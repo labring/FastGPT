@@ -8,6 +8,7 @@ import type { ActivateAccountBody } from '@fastgpt/global/openapi/support/user/a
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 import activateAccountApi from '@/pages/api/support/user/account/password/activate';
@@ -280,6 +281,14 @@ describe('password/activate API', () => {
       id: pendingUser._id,
       data: { username: 'tenant-user' }
     });
+    await injectRepo(UserAccountRepoToken).bind({
+      data: {
+        userId: String(pendingUser._id),
+        type: 'sso',
+        externalId: 'tenant-user',
+        rawUsername: 'tenant-user'
+      }
+    });
     // SSO 接入状态来自 Pro，feConfigs 只承载策略开关。
     getSystemInstanceConfig().proEnv.ssoUrl = 'https://sso.example.com';
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
@@ -296,6 +305,27 @@ describe('password/activate API', () => {
     ).resolves.toBe(true);
     await expect(
       userRepo.existsByIdAndStatus({ id: pendingUser._id, status: UserStatusEnum.inactive })
+    ).resolves.toBe(true);
+  });
+
+  it('allows an unbound hyphenated user to activate when SSO password policy is enabled', async () => {
+    const userRepo = injectRepo(UserRepoToken);
+    global.getSsoConfiguredHandler = () => true;
+    await userRepo.updateProfileById({
+      id: pendingUser._id,
+      data: { username: 'tenant-user' }
+    });
+    getSystemInstanceConfig().proEnv.ssoUrl = 'https://sso.example.com';
+    getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
+
+    const response = await Call<ActivateAccountBody, Record<string, never>, Credentials>(
+      activateAccountApi,
+      { body: getBody(), auth: getAuth() }
+    );
+
+    expect(response.code).toBe(200);
+    await expect(
+      userRepo.existsByIdAndStatus({ id: pendingUser._id, status: UserStatusEnum.active })
     ).resolves.toBe(true);
   });
 });

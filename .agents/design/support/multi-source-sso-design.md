@@ -59,7 +59,7 @@ packages/dal/db/repos/userAccount/
 | --- | --- | --- | --- |
 | `_id` | `EntityId`（24-hex） | 是 | 绑定记录主键 |
 | `userId` | `EntityId`（24-hex） | 是 | 关联 `users._id` |
-| `type` | `string`（1..64 字符） | 是 | 外部认证来源标识：内置非 SSO 保留值为 `'wecom-saas'` \| `'wechat'` \| `'github'` \| `'google'` \| `'microsoft'`；SSO 体系由 `sso-service` 返回动态 `type`（缺省 `'sso'`，支持 `'wecom'` / `'feishu'` / `'dingtalk'` / `'ldap'` 等） |
+| `type` | `string`（1..64 字符） | 是 | 外部认证来源标识：内置非 SSO 保留值为 `'wecom-saas'` \| `'wechat'` \| `'github'` \| `'google'` \| `'microsoft'`；SSO 体系由 `sso-service` 或自定义 SSO 显式返回非空 `type`（支持 `'wecom'` / `'feishu'` / `'dingtalk'` / `'ldap'` / `'sso'` 等，FastGPT 侧不再对缺失 `type` 静默回退） |
 | `externalId` | `string` | 是 | 外部源内的原始用户唯一 ID（不含平台前缀；如 GitHub `login`、Google `sub`、WeChat `openid`、WeCom `open_userid`、SSO 原始标识） |
 | `rawUsername` | `string` | 否 | 兼容记录历史带前缀 `username`（如 `git-xxx` / SSO 原返回值），用于审计、展示与过渡期核对 |
 | `boundAt` | `Date` | 是 | 绑定创建时间 |
@@ -110,9 +110,9 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 | Microsoft | `admin/src/service/support/user/account/verification/oauth/providers/microsoft.ts` | `microsoft` | `userData.id` | `microsoft-${userData.id}` |
 | WeCom OAuth (SaaS) | `admin/src/service/support/user/account/verification/oauth/providers/wecom.ts` | `wecom-saas` | `data.open_userid` | `wecom-${data.open_userid}` |
 | WeChat | `admin/src/service/support/user/account/verification/wechat/service.ts` | `wechat` | `userInfo.openid` | `wechat-${userInfo.openid}` |
-| SSO | `admin/src/service/support/user/account/verification/oauth/providers/sso.ts` | `resolveSsoExternalAccountType(data.type)`（缺省 `'sso'`） | `data.username`（原样保存，不再依赖或拆分前缀） | `data.username` |
+| SSO | `admin/src/service/support/user/account/verification/oauth/providers/sso.ts` | `resolveSsoExternalAccountType(data.type)`（必填非空，缺失直接拒绝） | `data.username`（按 `ExternalAccountIdSchema` 归一化，不再依赖或拆分前缀） | `data.username` |
 
-> 说明：SSO 场景直接以 `externalId = data.username` 配合 `sso-service` 返回的 `type`（未返回时缺省 `'sso'`）落库，FastGPT 侧完全不依赖 `username` 是否带前缀；SaaS 企业微信固定使用 `type: 'wecom-saas'`，与私有化 `sso-service` 的 `type: 'wecom'` 彻底隔离。
+> 说明：SSO 场景直接以 `externalId = data.username` 配合 `sso-service` 显式返回的 `type` 落库，FastGPT 侧不再对缺失 `type` 静默回退为 `'sso'`（避免先升级 FastGPT 后升级 `sso-service` 导致绑定键漂移），也完全不依赖 `username` 是否带前缀；SaaS 企业微信固定使用 `type: 'wecom-saas'`，与私有化 `sso-service` 的 `type: 'wecom'` 彻底隔离。
 
 ### 3.2 登录主流程（`usernameLoginCore`）
 
@@ -127,7 +127,7 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 
 改造 `fastgpt-pro/admin/src/service/support/user/controller.ts`（`syncUser`）与 `sync.ts`（`syncUserAndOrg`）：
 
-- **彻底移除前缀圈人并按 `(type, externalId)` 精确匹配**：删除 `legacyPrefix` 与正则前缀圈人，读取本轮同步响应顶层的 `res.type`（未传或空白时缺省 `'sso'`，不支持单条 `user.type` 混源同步）并通过 `userAccountRepo.listByUserIds({ userIds: teamUserIds })` 拉取当前团队成员绑定：
+- **彻底移除前缀圈人、前置整批校验并按 `(type, externalId)` 精确匹配**：删除 `legacyPrefix` 与正则前缀圈人，在计算差集和任何写库前一次性校验 `/user/list` 响应顶层必填 `res.type`（不支持缺省回退与单条 `user.type` 混源同步）及全部成员的 `username`（按 `ExternalAccountIdSchema` 归一化；非法清单整批拒绝，零成员状态/绑定/会话副作用），并通过 `userAccountRepo.listByUserIds({ userIds: teamUserIds })` 拉取当前团队成员绑定：
   - 已绑定且 `binding.type === syncType` 的成员直接纳入同步管理集合；
   - 已绑定其他外部源（如 `wecom-saas` / `github` / `wechat` 或其他 SSO 源）的成员直接排除，防止跨源误接管；
   - 尚无任何外部绑定的存量成员，仅当 `user.username` **精确命中**本轮上游清单且对应 `(syncType, externalId)` 未被他人占用时，纳入管理并自动 `bulkBind` 补绑（完全不依赖 `username` 前缀或连字符）。
@@ -155,7 +155,7 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 
 ### 4.1 滚动升级与双轨过渡
 
-1. **先建表建索引 + 分路径兼容**：发版后 Mongo 异步只增创建 `user_external_accounts` 与 `fg_*` 索引；密码策略、登录校验、二次核验与组织同步已彻底剥离 `username` 前缀解析并仅依据绑定表判定；登录入口（`usernameLoginCore`）、身份归属核验及 SaaS 企微读路径对尚无任何外部绑定的存量用户保留精确 `username` 兜底与 Lazy Backfill（`syncUser` 亦仅按精确 `username` 自动补绑未绑定存量成员），确保迁移任务完成前及升级窗口内零故障。
+1. **升级顺序与分路径兼容**：发版后 Mongo 异步只增创建 `user_external_accounts` 与 `fg_*` 索引。**必须先升级 `fastgpt-sso`（或改造自建 SSO 适配器在 `/login/oauth/getUserInfo` 与 `/user/list` 返回 `type`），再升级 FastGPT**；FastGPT 侧对缺失或空白 `type` 直接 fail-fast 拒绝（不静默回退 `'sso'`），防止新旧版本交替写入漂移绑定键。同一部署在后续升级与回滚期间须保持 `SSO_EXTERNAL_ACCOUNT_TYPE`（或推导出的来源键）固定不变；若切换来源需显式迁移绑定表，跨源冲突保护继续拒绝静默合并。密码策略、登录校验、二次核验与组织同步已彻底剥离 `username` 前缀解析并仅依据绑定表判定；登录入口（`usernameLoginCore`）、身份归属核验及 SaaS 企微读路径对尚无任何外部绑定的存量用户保留精确 `username` 兜底与 Lazy Backfill（`syncUser` 亦仅按精确 `username` 自动补绑未绑定存量成员），确保迁移任务完成前及升级窗口内零故障。
 2. **Pro 与主仓兼容**：`UserAccountRepository` 定义在主仓 `@fastgpt/dal/db/repos/userAccount/`，供主仓与 `fastgpt-pro` 共同消费，无跨服务新增接口或 `.strict()` 破坏风险。
 
 ### 4.2 系统自动迁移回填任务
@@ -193,7 +193,7 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 - [x] **Pro 认证、组织同步与二次核验接入绑定表（`fastgpt-pro`）**
   - GitHub / Google / Microsoft / WeCom / WeChat / SSO Provider 输出结构化 `externalAccount`（SaaS 企微固定 `type: 'wecom-saas'`，SSO 支持动态 `type`）。
   - `usernameLoginCore` 接入绑定表优先查找 + Lazy Backfill + 建号同事务写绑定。
-  - `syncUser` / `syncUserAndOrg` 移除 `split('-')[0]` 与正则前缀圈人，切换为 `UserAccountRepository` 按本轮顶层 `res.type`（缺省 `'sso'`）圈人与写入（未绑定存量成员仅按精确 `username` 自动补绑）。
+  - `syncUser` / `syncUserAndOrg` 移除 `split('-')[0]` 与正则前缀圈人，前置校验顶层必填 `res.type` 与全部成员 `externalId`，切换为 `UserAccountRepository` 按 `(syncType, externalId)` 圈人与写入（未绑定存量成员仅按精确 `username` 自动补绑）。
   - `resolvePasswordChangeVerification` 与 `getAccountCancellationEligibility` 及回调校验切换为基于绑定表验证归属。
 - [x] **存量回填系统迁移任务与验证（主仓 + `fastgpt-pro`）**
   - 在 `projects/app/src/migration/tasks/` 实现幂等分批回填任务（含 `wecom-` 归属判定与跳过兜底策略）及回归测试。

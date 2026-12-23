@@ -44,6 +44,7 @@ fastgpt-sso:
     - AUTH_TOKEN=xxxxx # 鉴权信息，fastgpt-pro 会用到。
     # 可选：显式指定写入外部身份绑定表的认证源 type（最多 64 字符，不可使用 wechat / github / google / microsoft / wecom-saas 等内置非 SSO 保留值）。
     # 未配置时按 SSO_PROVIDER > SSO_SYNC_PROVIDER > sso 依次推导，可保证登录与同步使用一致的 type。
+    # 注意：升级 FastGPT v4.19+ 前请先升级 fastgpt-sso；已有绑定数据后请保持同一部署的 type 固定不变（升级/回滚均不可随意更改，切换来源需显式迁移绑定表）。
     # - SSO_EXTERNAL_ACCOUNT_TYPE=custom-sso
     # 具体对接提供商的环境变量。
 ```
@@ -744,7 +745,7 @@ curl -X GET "https://oauth.example/login/oauth/getUserInfo?code=xxxxxx" \
 }
 ```
 
-- `type`（非必填）：外部认证源类型（如 `feishu` / `dingtalk` / `wecom` / `oauth2`），长度不超过 64 字符，不可使用 `wechat` / `github` / `google` / `microsoft` / `wecom-saas` 等内置非 SSO 保留值；未传或为空时缺省为 `sso`。
+- `type`（必填）：外部认证源类型（如 `feishu` / `dingtalk` / `wecom` / `oauth2` / `sso`），长度不超过 64 字符，不可使用 `wechat` / `github` / `google` / `microsoft` / `wecom-saas` 等内置非 SSO 保留值。FastGPT 不再对缺失或空白的 `type` 静默回退；升级 FastGPT v4.19+ 前需先升级 `fastgpt-sso`（或同步改造自建 SSO 返回该字段），且同一部署在升级与回滚期间须保持 `type` 固定不变。
 - `username`（必填）：外部用户唯一 ID（不再要求携带前缀），需与 `/user/list` 返回的 `username` 保持一致。
 
 失败：
@@ -834,7 +835,7 @@ curl -X GET "https://example.com/user/list" \
 type UserListResponseListType = {
   message?: string; // 报错信息
   success: boolean;
-  type?: string; // 可选：本轮同步的外部认证源类型（如 feishu / dingtalk / wecom / ldap）；未传时缺省为 sso
+  type: string; // 必填：本轮同步的外部认证源类型（如 feishu / dingtalk / wecom / ldap / sso），需与 /login/oauth/getUserInfo 返回值一致
   userList: {
     username: string; // 外部用户唯一 ID，与 SSO 接口返回的 username 对应（不再要求携带前缀）
     memberName?: string; // 名字，作为 tmbname
@@ -851,6 +852,7 @@ type UserListResponseListType = {
 {
   "success": true,
   "message": "",
+  "type": "feishu",
   "userList": [
     {
       "username": "fastgpt-123456789",

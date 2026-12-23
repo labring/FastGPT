@@ -8,6 +8,7 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
@@ -196,6 +197,20 @@ describe('checkPswExpired API', () => {
         isRoot: false,
         sessionId: 'session123'
       } as any;
+
+      // 无外部绑定的连字符用户名仍按普通本地账号检查密码过期
+      const unbound = await Call(checkPswExpiredApi.default, { auth });
+      expect(unbound.code).toBe(200);
+      expect(unbound.data).toBe(true);
+
+      await injectRepo(UserAccountRepoToken).bind({
+        data: {
+          userId: String(testUser._id),
+          type: 'sso',
+          externalId: 'tenant-user',
+          rawUsername: 'tenant-user'
+        }
+      });
 
       const restricted = await Call(checkPswExpiredApi.default, { auth });
       expect(restricted.code).toBe(200);

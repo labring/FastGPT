@@ -10,6 +10,7 @@ import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   TeamMemberRoleEnum,
@@ -417,6 +418,14 @@ describe('password/update API', () => {
       id: testUser._id,
       data: { username: 'tenant-user' }
     });
+    await injectRepo(UserAccountRepoToken).bind({
+      data: {
+        userId: String(testUser._id),
+        type: 'sso',
+        externalId: 'tenant-user',
+        rawUsername: 'tenant-user'
+      }
+    });
     getSystemInstanceConfig().proEnv.ssoUrl = 'https://sso.example.com';
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
     vi.mocked(delUserAllSession).mockClear();
@@ -440,5 +449,32 @@ describe('password/update API', () => {
     ).resolves.toBe(true);
     const unchangedUser = await userRepo.findPasswordCheckById({ id: testUser._id });
     expect(unchangedUser?.passwordUpdateTime).toBeUndefined();
+  });
+
+  it('allows an unbound hyphenated user to update password when SSO password policy is enabled', async () => {
+    const userRepo = injectRepo(UserRepoToken);
+    global.getSsoConfiguredHandler = () => true;
+    await userRepo.updateProfileById({
+      id: testUser._id,
+      data: { username: 'tenant-user' }
+    });
+    getSystemInstanceConfig().proEnv.ssoUrl = 'https://sso.example.com';
+    getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
+
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
+      updatePasswordApi,
+      {
+        body: await getBody(),
+        auth: getAuth()
+      }
+    );
+
+    expect(response.code).toBe(200);
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr('new-password')
+      })
+    ).resolves.toBe(true);
   });
 });

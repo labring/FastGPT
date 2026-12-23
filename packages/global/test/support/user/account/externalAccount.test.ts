@@ -5,10 +5,13 @@ import {
 } from '@fastgpt/global/support/user/account/externalAccount';
 
 describe('externalAccount type helpers', () => {
-  it('defaults blank or missing SSO types to sso and rejects reserved non-SSO types', () => {
-    expect(resolveSsoExternalAccountType(undefined)).toBe('sso');
-    expect(resolveSsoExternalAccountType(null)).toBe('sso');
-    expect(resolveSsoExternalAccountType('   ')).toBe('sso');
+  it('requires explicit non-empty SSO types and rejects missing, blank, or reserved non-SSO types', () => {
+    expect(resolveSsoExternalAccountType(undefined)).toBeUndefined();
+    expect(resolveSsoExternalAccountType(null)).toBeUndefined();
+    expect(resolveSsoExternalAccountType('')).toBeUndefined();
+    expect(resolveSsoExternalAccountType('   ')).toBeUndefined();
+    expect(resolveSsoExternalAccountType('sso')).toBe('sso');
+    expect(resolveSsoExternalAccountType(' sso ')).toBe('sso');
     expect(resolveSsoExternalAccountType('feishu')).toBe('feishu');
     expect(resolveSsoExternalAccountType(' dingtalk ')).toBe('dingtalk');
     expect(resolveSsoExternalAccountType('wecom')).toBe('wecom');

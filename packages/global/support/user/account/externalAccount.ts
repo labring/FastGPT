@@ -10,7 +10,7 @@ export const BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPES = [
   WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE
 ] as const;
 
-/** 当 sso-service 或自定义 SSO 未返回 type 时的缺省绑定类型。 */
+/** 通用 SSO 外部认证源标识；FastGPT 侧不再对缺失 type 静默回退，由 sso-service 或自定义 SSO 显式返回。 */
 export const DEFAULT_SSO_EXTERNAL_ACCOUNT_TYPE = 'sso';
 
 /** 外部认证源标识最大长度（与未来 OceanBase VARCHAR(64) 对齐）。 */
@@ -30,20 +30,15 @@ const normalizeExternalAccountType = (rawType?: string | null): string | undefin
 
 /**
  * 解析 SSO 登录或同步接口返回的外部认证源 type。
- * - 未传或空白时缺省为 `'sso'`（兼容尚未升级的 sso-service 或自定义 SSO）；
- * - 允许 `'wecom'`、`'feishu'`、`'dingtalk'`、`'ldap'` 等私有化 SSO provider type；
- * - 显式传入非法值（超长、非字符串）或保留的非 SSO 类型（`wechat` / `github` / `google` / `microsoft` / `wecom-saas`）时返回 undefined，交由调用方拒绝。
+ * - 必须显式传入非空字符串（长度 1..64），不再静默回退为 `'sso'`，避免升级顺序不一致导致绑定键漂移；
+ * - 允许 `'sso'`、`'wecom'`、`'feishu'`、`'dingtalk'`、`'ldap'`、`'oauth2'` 等私有化及多源 SSO type；
+ * - 缺失、空白、超长、非字符串或保留的非 SSO 类型（`wechat` / `github` / `google` / `microsoft` / `wecom-saas`）时返回 undefined，交由调用方直接拒绝。
  */
 export const resolveSsoExternalAccountType = (rawType?: string | null): string | undefined => {
-  if (rawType === undefined || rawType === null) {
-    return DEFAULT_SSO_EXTERNAL_ACCOUNT_TYPE;
-  }
-  if (typeof rawType !== 'string') return undefined;
-  const trimmed = rawType.trim();
-  if (!trimmed) return DEFAULT_SSO_EXTERNAL_ACCOUNT_TYPE;
-  if (trimmed.length > EXTERNAL_ACCOUNT_TYPE_MAX_LENGTH) return undefined;
-  if (BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPE_SET.has(trimmed)) return undefined;
-  return trimmed;
+  const normalized = normalizeExternalAccountType(rawType);
+  if (!normalized) return undefined;
+  if (BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPE_SET.has(normalized)) return undefined;
+  return normalized;
 };
 
 /**
