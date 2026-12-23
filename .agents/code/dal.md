@@ -10,12 +10,12 @@
 
 ## Phase 1B 过渡期边界
 
-**新功能 PR 按仓储逐一判断是否需要同步修改 OceanBase。** 主仓与 Pro 均核对目标分支和本次改动中各仓储 `repo.ts` 的 `oceanbase` 注册及对应实现。仅调用已有方法且不改变仓储行为时，无需改动仓储。
+**普通 PR 不改 OceanBase。** 主仓和 Pro 的新功能、缺陷修复、重构等均按此规则执行。无论仓储是否已适配，同一需求中的 OceanBase 改动都须另开 PR。
 
-- **已适配或本次接入 OceanBase 的仓储**新增或变更字段、方法、查询或分页时，须在同一 PR 内同步更新 MongoDB 和 OceanBase，保证两端编译通过、契约一致。
-- **未适配 OceanBase 的仓储**可以只改 MongoDB，无需先接入 OceanBase 或提供双库验证。新增集合或只读视图可先补齐契约、Mongo 实现、挂载、注册与导出，无需更新 `PENDING_OCEANBASE_REPOS`，后续集中补齐 OceanBase。
+- **普通 PR** 可修改业务逻辑、数据库无关的共享契约、MongoDB 实现及相应测试。新增集合或只读视图可仅注册 MongoDB，无需修改 `PENDING_OCEANBASE_REPOS`。共享契约变更须保持现有实现可编译、已有功能可用。若无法独立合入，拆分兼容步骤并说明合入顺序，不得跳过检查或在普通 PR 中补写 OceanBase。
+- **独立 OceanBase PR** 负责 OceanBase 实现、SQL、表结构与索引、迁移、方言注册及专项测试。按 [OceanBase §0](./oceanbase.md#0-mongodb-改动范围与双引擎契约) 核对标签限制和双引擎契约。仅调用已有方法且不改变仓储行为时，无需另开 PR。
 
-两类仓储都须遵守 DAL 边界和批量操作规范。例如新增批量游标分页，已适配仓储须验证两端的分页结果和首页、续页执行计划，未适配仓储只验证 MongoDB。`refactor-dal` 迁移的 MongoDB 改动限制见 [OceanBase §0](./oceanbase.md#0-mongodb-改动范围与双引擎契约)。
+例如，给已有双库实现的仓储增加游标分页，普通 PR 验证 MongoDB 分页结果及首页、续页执行计划。独立适配 PR 再对拍双库结果并验证 SeekDB 首页、续页执行计划。两者都须遵守 DAL 边界和批量操作规范。
 
 ## 0. 核心不变量
 

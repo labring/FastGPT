@@ -9,10 +9,10 @@
 
 ## 0. MongoDB 改动范围与双引擎契约
 
-1. **PR 标签中包含 `refactor-dal` 时才要求 MongoDB 零改动**
-   - 一审、复审和二审均读取当前 PR 的 GitHub 标签，标签信息缺失时先补查。主仓 PR 同时核对其引入的 Pro 变更。创建 PR 前按任务明确指定的标签自查。命中 §5.2 专项审查、带 `oceanbase` 标签、标题或路径涉及 DAL 均不能代替 `refactor-dal`。
+1. **先核对 PR 范围，再按标签核对 MongoDB 改动**
+   - 按 [DAL 过渡期边界](./dal.md#phase-1b-过渡期边界) 核对 PR 目标及主仓、Pro 的实际差异。普通 PR 混入 OceanBase 适配时，要求将适配拆到独立 PR。检查范围包括共享文件中的 OceanBase 专用逻辑。
+   - 仅当前标签含 `refactor-dal` 时要求 MongoDB 零改动。创建前按任务指定的标签自查，一审、复审和二审读取 GitHub 最新标签，缺失时先补查。`oceanbase` 标签、标题、路径或命中 §5.2 均不能代替 `refactor-dal`。
    - **带 `refactor-dal`** 的 PR 禁止新增、修改或删除 MongoDB 集合、Schema、字段、索引、仓储及底层实现。OceanBase 的事务、批量、索引或 SQL 限制通过 OceanBase 实现、统一接口协议（`repo.type.ts`）或上层编排解决。确需改 MongoDB 的独立需求或修复另开不带该标签的 PR。跨引擎契约冲突无法在本次迁移内解决时转 `needs_human`。
-   - **未带 `refactor-dal`** 时，新功能、缺陷修复等可在同一 PR 内修改 MongoDB 和 OceanBase，无须按引擎拆分。新功能按 [DAL 过渡期边界](./dal.md#phase-1b-过渡期边界) 逐仓储确定同步范围。按实际改动核对存量兼容、索引、迁移、编译和契约测试。
 
 2. **两端遵守同一 `repo.type.ts`，以对外可观测的最终结果验收**
    - 相同业务输入下，核对返回 DTO（字段集合、`null` / `undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、持久化结果、筛选、计数、分页及错误契约（含非法 ID、空结果与唯一冲突）。上层 Service / API 不感知方言。
@@ -205,12 +205,13 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 
 ### 5.2 审查触发条件、一审输出与二审分工
 
-- **触发条件**。命中任一项即执行专项审查（排除历史向量库 `packages/service/common/vectorDB/oceanbase/**`）。MongoDB 改动另按 §0.1 判定。
+- **触发条件**。命中任一项先按 §0.1 核对范围（排除历史向量库 `packages/service/common/vectorDB/oceanbase/**`）。
   - 显式带 `oceanbase` 标签。
   - 新增或修改 `packages/dal/**/oceanbase/**`、`pro/admin/src/dal/**/oceanbase/**` 或 `scripts/db/*oceanbase*`。
   - 修改已有 `oceanbase/repo.ts` 的仓储域（包括只改共享契约 `repo.type.ts` 或 Mongo 实现），或修改 `packages/dal/**`、`pro/admin/src/dal/**` 中涉及 OceanBase / SeekDB / Kysely 的代码，包括注册、运行时、事务、迁移、双引擎测试和临时方言收尾。纯 Phase 1A 注释与 fail-closed 守卫单测除外。
 
-- 一审和二审按 §0.1 **逐仓储确定验证范围**。新功能对已适配或本次接入 OceanBase 的仓储执行 §5.1 双库验证，包括本次新增的方法。同一 PR 中其他 Mongo-only 仓储无需先完成 OceanBase 适配。
+- **普通 PR** 按 [DAL §7](./dal.md#7-测试要求) 验证本次改动。仅因标签、已适配仓储或共享契约命中上述条件时，一审、复审和二审均将 OceanBase 专项验证记为不适用并说明依据。不得据此要求前置适配 PR、同步修改 OceanBase 或提供 §5.1 双库实测。实际编译失败或已有行为回归仍按原规则定级。
+- **独立 OceanBase PR** 执行 §5.1 及下列专项审查，首次接入和已有实现的增量适配均适用。
 - **一审**完成静态审查，按 [PR 审查报告模板](../skills/system/pr-review/SKILL.md#6-输出与结论) 输出专项结论。自动流程缺库且尚无 CI 实测时，静态无阻塞可标明「SeekDB 实库待二审/CI 验证」。人工离线审核缺同提交实库证据则 `blocked`。
 - **二审**在隔离 SeekDB 和 MongoDB 上独立验证。固定套件仅按 [DAL §7](./dal.md#审查时复用验证证据) 复用，逐项记录证据。复审轮次与增量范围按 [PR 审查 §5](../skills/system/pr-review/SKILL.md#5-复审与收敛) 执行。审查通过不授予合入权限。
   - T0 核对架构、标签及范围。T1–T3 核验静态门禁、双库契约、结构守卫与 DDL 幂等，用 `SHOW CREATE TABLE` 和 `information_schema` 对照声明、迁移与实际结构。
@@ -222,7 +223,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 
 | 发现情形 | 默认定级 |
 | --- | --- |
-| 违反 §0.1 的 MongoDB 改动限制或 §1 的架构、复用与收敛要求 | `必须修复`（规范 / 方案 / 收敛） |
+| 普通 PR 混入 OceanBase 适配、违反 §0.1 的 MongoDB 改动限制或 §1 的架构、复用与收敛要求 | `必须修复`（规范 / 方案 / 收敛） |
 | 违反 §0.2 或 §2–4 的契约、DDL、SQL、事务、TTL、运行时与迁移硬约束 | `必须修复`（BUG / 兼容 / 规范） |
 | 缺失 §5.1 强制契约、执行计划断言或适用的核心验证失败 | `必须修复`（测试） |
 | 仅实现过程不同，满足最终结果及全部硬约束 | 不判问题 |
