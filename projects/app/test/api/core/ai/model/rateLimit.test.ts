@@ -15,7 +15,7 @@ import {
   setTestLicenseActive
 } from '@test/utils/instanceConfigSnapshot';
 import { Call } from '@test/utils/request';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   searchChannelLogs: vi.fn(),
@@ -57,6 +57,8 @@ const logsQueryBase = {
 
 describe('model management API member-level rate limits', () => {
   beforeEach(async () => {
+    // 内存 Redis 用 Date.now() 判断窗口过期。仅固定日期，让数据库和请求的异步计时正常运行。
+    vi.useFakeTimers({ toFake: ['Date'] });
     vi.clearAllMocks();
     await getRedisRuntime().getCommandConnection().flushdb();
     global.systemInstanceConfig = createDefaultInstanceConfig();
@@ -67,6 +69,10 @@ describe('model management API member-level rate limits', () => {
     mocks.resolveChannelForOperation.mockResolvedValue({ id: 1 });
     mocks.testModelConnection.mockResolvedValue(undefined);
     mocks.replaceTeamModelReferences.mockResolvedValue({ completed: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('enforces QPS=2 per member on team channel log queries and isolates distinct members in the same team', async () => {
@@ -157,24 +163,31 @@ describe('model management API member-level rate limits', () => {
       }
     };
 
+    const windowStart = Date.now();
     for (let i = 0; i < 3; i++) {
       const res = await Call(testModelApi, { auth: root, method: 'POST', body: draftBody });
       expect(res.code).toBe(200);
     }
-    for (let i = 0; i < 2; i++) {
-      const res = await Call(testModelApi, {
+
+    const testInstalledModel = () =>
+      Call(testModelApi, {
         auth: root,
         method: 'GET',
         query: { modelId: String(installedModel._id), channelType: 'system', channelId: '1' }
       });
+    for (let i = 0; i < 2; i++) {
+      const res = await testInstalledModel();
       expect(res.code).toBe(200);
     }
-    const sixth = await Call(testModelApi, {
-      auth: root,
-      method: 'GET',
-      query: { modelId: String(installedModel._id), channelType: 'system', channelId: '1' }
-    });
+
+    vi.setSystemTime(windowStart + 999);
+    const sixth = await testInstalledModel();
     expect(sixth.error).toBe(ERROR_ENUM.tooManyRequest);
     expect(mocks.testModelConnection).toHaveBeenCalledTimes(5);
+
+    vi.setSystemTime(windowStart + 1001);
+    const nextWindow = await testInstalledModel();
+    expect(nextWindow.code).toBe(200);
+    expect(mocks.testModelConnection).toHaveBeenCalledTimes(6);
   });
 });
