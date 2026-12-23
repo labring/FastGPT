@@ -1,3 +1,5 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+
 /**
  * 插件扁平单层 `secretSchema` 密钥配置的共享加解密、脱敏与合并工具。
  * 供内容审查插件（moderation）与第三方知识库插件（externalDataset）复用，确保密钥语义一致。
@@ -5,30 +7,39 @@
 
 export const PLUGIN_SECRET_MASKED_VALUE = '******';
 
+/** 判断值是否为已加密的插件密文对象 `{ secret: string }`。 */
+export const isPluginSecretCipherObject = (value: unknown): value is { secret: string } =>
+  isPlainRecord(value) && 'secret' in value && typeof value.secret === 'string';
+
+const tryDecryptCipherObject = (
+  value: unknown,
+  decrypt: (cipher: string) => string
+): string | undefined => {
+  if (!isPluginSecretCipherObject(value) || value.secret.length === 0) return undefined;
+  try {
+    return decrypt(value.secret);
+  } catch {
+    return undefined;
+  }
+};
+
 /** 从插件单层 JSON Schema `secretSchema` 中提取 `isSecret: true` 的字段名集合。 */
 export const extractPluginSecretKeys = (secretSchema?: unknown): Set<string> => {
-  if (!secretSchema || typeof secretSchema !== 'object') return new Set();
-
-  const properties = (secretSchema as { properties?: unknown }).properties;
-  if (!properties || typeof properties !== 'object') return new Set();
+  if (!isPlainRecord(secretSchema) || !isPlainRecord(secretSchema.properties)) return new Set();
 
   return new Set(
-    Object.entries(properties as Record<string, unknown>).flatMap(([key, field]) => {
-      if (!field || typeof field !== 'object') return [];
-      return (field as { isSecret?: unknown }).isSecret === true ? [key] : [];
-    })
+    Object.entries(secretSchema.properties).flatMap(([key, field]) =>
+      isPlainRecord(field) && field.isSecret === true ? [key] : []
+    )
   );
 };
 
 /** 校验配置字段是否已有有效值（兼容加密对象 `{ secret }` 结构）。 */
 export const hasConfiguredPluginSecretValue = (value: unknown): boolean => {
   if (value === undefined || value === null || value === '') return false;
-
   if (typeof value === 'object' && 'secret' in (value as object)) {
-    const secret = (value as { secret?: unknown }).secret;
-    return typeof secret === 'string' && secret.length > 0;
+    return isPluginSecretCipherObject(value) && value.secret.length > 0;
   }
-
   return true;
 };
 
@@ -53,7 +64,7 @@ export const mergePluginSecretsForUpdate = ({
 
   const result: Record<string, unknown> = { ...(existing ?? {}) };
 
-  Object.entries(incoming).forEach(([key, value]) => {
+  for (const [key, value] of Object.entries(incoming)) {
     if (secretKeys.has(key) && value === maskedValue) {
       const existingValue = existing?.[key];
       if (hasConfiguredPluginSecretValue(existingValue)) {
@@ -61,16 +72,16 @@ export const mergePluginSecretsForUpdate = ({
       } else {
         delete result[key];
       }
-      return;
+      continue;
     }
 
     if (value === undefined || value === null || value === '') {
       delete result[key];
-      return;
+      continue;
     }
 
     result[key] = value;
-  });
+  }
 
   return result;
 };
@@ -91,13 +102,9 @@ export const encryptPluginSecrets = ({
     Object.entries(secrets).flatMap(([key, value]) => {
       if (!secretKeys.has(key)) return [[key, value]];
       if (value === undefined || value === null || value === '') return [];
-
       if (typeof value === 'object' && 'secret' in (value as object)) {
-        const secret = (value as { secret?: unknown }).secret;
-        if (typeof secret === 'string' && secret.length > 0) return [[key, value]];
-        return [];
+        return isPluginSecretCipherObject(value) && value.secret.length > 0 ? [[key, value]] : [];
       }
-
       return [[key, { secret: encrypt(String(value)) }]];
     })
   );
@@ -124,10 +131,7 @@ export const maskPluginSecrets = ({
     Object.entries(secrets).map(([key, value]) => {
       const isSecretBySchema = secretKeys.has(key) && hasConfiguredPluginSecretValue(value);
       const isSecretCipherObject =
-        maskCipherObjectsFallback &&
-        typeof value === 'object' &&
-        value !== null &&
-        'secret' in value;
+        maskCipherObjectsFallback && isPlainRecord(value) && 'secret' in value;
 
       return [key, isSecretBySchema || isSecretCipherObject ? maskedValue : value];
     })
@@ -159,37 +163,18 @@ export const decryptPluginSecrets = ({
   return Object.fromEntries(
     Object.entries(secrets).flatMap(([key, value]) => {
       if (!secretKeys.has(key)) {
-        if (
-          decryptCipherObjectsFallback &&
-          typeof value === 'object' &&
-          value !== null &&
-          'secret' in value
-        ) {
-          const cipher = (value as { secret?: unknown }).secret;
-          if (typeof cipher === 'string' && cipher.length > 0) {
-            try {
-              return [[key, decrypt(cipher)]];
-            } catch {
-              return [];
-            }
-          }
-          return [];
+        if (decryptCipherObjectsFallback && isPlainRecord(value) && 'secret' in value) {
+          const decrypted = tryDecryptCipherObject(value, decrypt);
+          return decrypted !== undefined ? [[key, decrypted]] : [];
         }
         return [[key, value]];
       }
 
       if (value === maskedValue) return [];
       if (allowPlainSecretStrings && typeof value === 'string') return [[key, value]];
-      if (typeof value !== 'object' || value === null || !('secret' in value)) return [];
 
-      const secret = (value as { secret?: unknown }).secret;
-      if (typeof secret !== 'string' || secret.length === 0) return [];
-
-      try {
-        return [[key, decrypt(secret)]];
-      } catch {
-        return [];
-      }
+      const decrypted = tryDecryptCipherObject(value, decrypt);
+      return decrypted !== undefined ? [[key, decrypted]] : [];
     })
   );
 };

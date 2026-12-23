@@ -203,35 +203,70 @@ const ChatItem = (props: Props) => {
     const collectionIdList = collectionId
       ? [collectionId]
       : [...new Set(quoteList.map((quote) => quote.collectionId))];
-    // 外部知识库无本地 Mongo collection，禁止误入 CollectionQuoteReader 触发 ObjectId 校验失败。
     const isExternalCollection =
       !!collectionId &&
-      quoteList.some((quote) => quote.collectionId === collectionId && quote.isExternalDataset);
+      (item?.isExternalDataset === true ||
+        quoteList.some((quote) => quote.collectionId === collectionId && quote.isExternalDataset));
+    const matchedExternalQuote = isExternalCollection
+      ? (selectedQuote ??
+        quoteList.find(
+          (quote) =>
+            quote.collectionId === collectionId &&
+            quote.isExternalDataset &&
+            quote.canReadExternalSource &&
+            quote.remoteDocumentId
+        ))
+      : undefined;
+    const remoteDocumentId = item?.remoteDocumentId ?? matchedExternalQuote?.remoteDocumentId;
+    const canReadExternalSource = Boolean(
+      (item?.canReadExternalSource ?? matchedExternalQuote?.canReadExternalSource) &&
+      remoteDocumentId
+    );
+    const resolvedDatasetId =
+      item?.datasetId ?? matchedExternalQuote?.datasetId ?? selectedQuote?.datasetId ?? '';
 
     setCiteModalData({
       rawSearch,
       singleQuote: isSingleQuote,
       metadata:
-        collectionId && isShowFullText && !isExternalCollection
+        isExternalCollection &&
+        !isSingleQuote &&
+        isShowFullText &&
+        canReadExternalSource &&
+        remoteDocumentId &&
+        collectionId &&
+        resolvedDatasetId
           ? {
               ...chatAuthTarget,
               chatId,
               chatItemDataId: chat.dataId,
               collectionId,
-              collectionIdList,
-              sourceId: item?.sourceId ?? selectedQuote?.sourceId ?? '',
-              sourceName: item?.sourceName ?? selectedQuote?.sourceName ?? '',
-              datasetId: item?.datasetId ?? selectedQuote?.datasetId ?? '',
-              quoteId: normalizedQuoteId
+              datasetId: resolvedDatasetId,
+              remoteDocumentId,
+              sourceName: item?.sourceName ?? matchedExternalQuote?.sourceName ?? '',
+              sourceUrl: matchedExternalQuote?.sourceUrl,
+              quoteId: normalizedQuoteId ?? matchedExternalQuote?.id
             }
-          : {
-              ...chatAuthTarget,
-              chatId,
-              chatItemDataId: chat.dataId,
-              collectionIdList,
-              sourceId: item?.sourceId ?? selectedQuote?.sourceId,
-              sourceName: item?.sourceName ?? selectedQuote?.sourceName
-            }
+          : collectionId && isShowFullText && !isExternalCollection
+            ? {
+                ...chatAuthTarget,
+                chatId,
+                chatItemDataId: chat.dataId,
+                collectionId,
+                collectionIdList,
+                sourceId: item?.sourceId ?? selectedQuote?.sourceId ?? '',
+                sourceName: item?.sourceName ?? selectedQuote?.sourceName ?? '',
+                datasetId: resolvedDatasetId,
+                quoteId: normalizedQuoteId
+              }
+            : {
+                ...chatAuthTarget,
+                chatId,
+                chatItemDataId: chat.dataId,
+                collectionIdList,
+                sourceId: item?.sourceId ?? selectedQuote?.sourceId,
+                sourceName: item?.sourceName ?? selectedQuote?.sourceName
+              }
     });
   });
 

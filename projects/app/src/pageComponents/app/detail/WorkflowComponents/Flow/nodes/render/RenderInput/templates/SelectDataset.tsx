@@ -1,8 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
 import type { RenderInputProps } from '../type';
 import { Box, Button, Flex, Grid, Switch, useDisclosure } from '@chakra-ui/react';
-import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { useTranslation } from 'next-i18next';
 import dynamic from 'next/dynamic';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -10,10 +8,15 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { useContextSelector } from 'use-context-selector';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
 import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetTagFilterRawValue } from '@fastgpt/global/core/dataset/search/tagFilter';
-import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import {
+  hasMultipleDatasetEmbeddingModels,
+  isSingleExternalDatasetOnly
+} from '@fastgpt/global/core/dataset/search/utils';
 import { AppContext } from '@/pageComponents/app/detail/context';
 import type { DatasetParamsModalFormType } from '@/components/core/app/DatasetParamsModal';
 import DatasetCard from '@/components/core/app/DatasetCard';
@@ -160,21 +163,22 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
   } = useDisclosure();
 
   const hasInlineDatasetParams = useMemo(() => hasInlineDatasetParamsInput(inputs), [inputs]);
-  const hasExternalDataset = useMemo(
-    () =>
-      Array.isArray(item?.value) &&
-      (item.value as SelectedDatasetType[]).some(
-        (d) => d?.type === DatasetTypeEnum.externalDataset
-      ),
+  const normalizedSelectedDatasets = useMemo(
+    () => (Array.isArray(item?.value) ? normalizeSelectedDatasets(item.value) : []),
     [item?.value]
+  );
+  const canEditDatasetParams = useMemo(
+    () => hasInlineDatasetParams && !isSingleExternalDatasetOnly(normalizedSelectedDatasets),
+    [hasInlineDatasetParams, normalizedSelectedDatasets]
   );
   const datasetIds = useMemo(() => getStaticDatasetIds(item), [item]);
   const hasMultiEmbeddingModels = useMemo(
-    () =>
-      Array.isArray(item.value)
-        ? hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(item.value))
-        : false,
-    [item.value]
+    () => hasMultipleDatasetEmbeddingModels(normalizedSelectedDatasets),
+    [normalizedSelectedDatasets]
+  );
+  const hasExternalDataset = useMemo(
+    () => normalizedSelectedDatasets.some((d) => d?.type === DatasetTypeEnum.externalDataset),
+    [normalizedSelectedDatasets]
   );
   const datasetParams = useMemo(() => getDatasetSearchParams(inputs), [inputs]);
 
@@ -232,7 +236,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
           />
         </Flex>
       )}
-      {hasInlineDatasetParams && !hasExternalDataset && (
+      {canEditDatasetParams && (
         <Button
           variant={'transparentBase'}
           leftIcon={<MyIcon name={'edit'} w={'12px'} />}
@@ -246,7 +250,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
           {t('common:Params')}
         </Button>
       )}
-      {isOpenDatasetParams && !hasExternalDataset && (
+      {isOpenDatasetParams && canEditDatasetParams && (
         <DatasetParamsModal
           {...datasetParams}
           appId={appId || undefined}
@@ -255,6 +259,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
           canSwitchTagFilterMode
           datasetIds={datasetIds}
           hasMultiEmbeddingModels={hasMultiEmbeddingModels}
+          hasExternalDataset={hasExternalDataset}
           tagFilterReferenceList={referenceList}
           onClose={onCloseDatasetParams}
           onSuccess={onChangeDatasetParams}

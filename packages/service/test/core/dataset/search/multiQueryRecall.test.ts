@@ -346,23 +346,32 @@ describe('multiQueryRecall collection filter routing', () => {
     let active = 0;
     let maxActive = 0;
     const resolvers: Array<() => void> = [];
-    embeddingRecallMock.mockImplementation(async () => {
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      await new Promise<void>((resolve) => {
-        resolvers.push(resolve);
-        if (resolvers.length >= MAX_RECALL_GROUP_CONCURRENCY) {
-          resolvers.shift()?.();
-        }
-      });
-      active -= 1;
-      return {
-        tokens: 10,
-        textEmbeddingRecallResults: [],
-        imageCaptionEmbeddingRecallResults: [],
-        imageVectorRecallResults: []
-      };
-    });
+    embeddingRecallMock.mockImplementation(
+      async ({
+        model,
+        onEmbeddingUsage
+      }: {
+        model: EmbeddingModelDataType;
+        onEmbeddingUsage?: (usage: { model: EmbeddingModelDataType; inputTokens: number }) => void;
+      }) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        onEmbeddingUsage?.({ model, inputTokens: 10 });
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+          if (resolvers.length >= MAX_RECALL_GROUP_CONCURRENCY) {
+            resolvers.shift()?.();
+          }
+        });
+        active -= 1;
+        return {
+          tokens: 10,
+          textEmbeddingRecallResults: [],
+          imageCaptionEmbeddingRecallResults: [],
+          imageVectorRecallResults: []
+        };
+      }
+    );
     const groups = Array.from({ length: MAX_RECALL_GROUP_CONCURRENCY + 1 }, (_, i) => ({
       model: makeEmbeddingModel(`507f1f77bcf86cd7994391${String(i).padStart(2, '0')}`, `m-${i}`),
       datasetIds: [`ds-${i}`]
@@ -441,8 +450,19 @@ describe('multiQueryRecall collection filter routing', () => {
     const doneModel = makeEmbeddingModel('507f1f77bcf86cd799439301', 'm-done');
     const cancelledModel = makeEmbeddingModel('507f1f77bcf86cd799439302', 'm-cancelled');
     embeddingRecallMock.mockImplementation(
-      async ({ datasetIds, stopSignal }: { datasetIds: string[]; stopSignal?: AbortSignal }) => {
+      async ({
+        datasetIds,
+        model,
+        stopSignal,
+        onEmbeddingUsage
+      }: {
+        datasetIds: string[];
+        model: EmbeddingModelDataType;
+        stopSignal?: AbortSignal;
+        onEmbeddingUsage?: (usage: { model: EmbeddingModelDataType; inputTokens: number }) => void;
+      }) => {
         if (datasetIds[0] === 'ds-done') {
+          onEmbeddingUsage?.({ model, inputTokens: 18 });
           externalController.abort();
           return {
             tokens: 18,

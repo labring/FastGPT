@@ -1,10 +1,11 @@
-import { GET, POST } from '@/web/common/api/request';
+import { GET, POST, PUT } from '@/web/common/api/request';
 import type {
   DisableExternalDatasetPluginBodyType,
   DisableExternalDatasetPluginResponseType,
   GetAdminExternalDatasetPluginListResponseType,
   RestoreExternalDatasetPluginBodyType,
-  RestoreExternalDatasetPluginResponseType
+  RestoreExternalDatasetPluginResponseType,
+  UpdateExternalDatasetPluginOrderBodyType
 } from '@fastgpt/global/openapi/core/plugin/admin/externalDataset/api';
 
 /** 获取已安装（含已停用）第三方知识库插件管理列表 */
@@ -24,5 +25,14 @@ export const postAdminDisableExternalDatasetPlugin = (data: DisableExternalDatas
 export const postAdminRestoreExternalDatasetPlugin = (data: RestoreExternalDatasetPluginBodyType) =>
   POST<RestoreExternalDatasetPluginResponseType>({
     url: '/core/plugin/admin/externalDataset/restore',
+    data
+  });
+
+/** 批量更新第三方知识库插件排序 */
+export const putAdminUpdateExternalDatasetPluginOrder = (
+  data: UpdateExternalDatasetPluginOrderBodyType
+) =>
+  PUT({
+    url: '/core/plugin/admin/externalDataset/updateOrder',
     data
   });

@@ -80,3 +80,25 @@ export const RestoreExternalDatasetPluginResponseSchema = z
 export type RestoreExternalDatasetPluginResponseType = z.infer<
   typeof RestoreExternalDatasetPluginResponseSchema
 >;
+
+/* ============================================================================
+ * API: 更新第三方知识库插件展示顺序（管理端）
+ * Route: PUT /api/core/plugin/admin/externalDataset/updateOrder
+ * Method: PUT
+ * Description: 按拖拽后的数组顺序批量保存第三方知识库插件的展示顺序
+ * Tags: ['PluginAdmin', 'Update']
+ * ============================================================================ */
+
+export const UpdateExternalDatasetPluginOrderBodySchema = z.object({
+  pluginIds: z
+    .array(
+      z.string().trim().min(1).meta({
+        description: '第三方知识库插件 ID',
+        example: 'dify-dataset'
+      })
+    )
+    .meta({ description: '按期望展示顺序排列的第三方知识库插件 ID 列表' })
+});
+export type UpdateExternalDatasetPluginOrderBodyType = z.infer<
+  typeof UpdateExternalDatasetPluginOrderBodySchema
+>;

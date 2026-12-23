@@ -1433,7 +1433,10 @@ type ChatInitResAppChatConfigVariablesItemDatasetOptionsItem struct {
 	// 可选知识库头像
 	Avatar *string `json:"avatar,omitempty"`
 	// 可选知识库名称
-	Name        string                                                             `json:"name"`
+	Name string `json:"name"`
+	// 可选知识库类型快照
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
+	Type        *string                                                            `json:"type,omitempty"`
 	VectorModel ChatInitResAppChatConfigVariablesItemDatasetOptionsItemVectorModel `json:"vectorModel"`
 	Error       *string                                                            `json:"error,omitempty"`
 }
@@ -2580,11 +2583,13 @@ type ChatQuoteItemScoreItem struct {
 }
 
 type ChatQuoteItem struct {
-	// 数据 ID
+	// 问题/主文本
+	Q *string `json:"q,omitempty"`
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
 	ID string `json:"id"`
 	// 数据集 ID
 	DatasetID string `json:"datasetId"`
-	// 集合 ID
+	// 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
 	CollectionID string `json:"collectionId"`
 	// 来源名称
 	SourceName string `json:"sourceName"`
@@ -2594,10 +2599,22 @@ type ChatQuoteItem struct {
 	ChunkIndex float64 `json:"chunkIndex"`
 	// 评分列表（兼容历史数值评分）
 	Score []ChatQuoteItemScoreItem `json:"score"`
+	// 自定义元数据
+	Metadata map[string]any `json:"metadata,omitempty"`
 	// 检索排名
-	RetrievalRank  *float64 `json:"retrievalRank,omitempty"`
-	legacyScore    float64
-	hasLegacyScore bool
+	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
+	// 外部知识库原文链接（安全 http/https）
+	SourceURL *string `json:"sourceUrl,omitempty"`
+	// 是否来自第三方只读知识库（本地无分块记录）
+	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
+	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
+	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
+	// 外部知识库引用是否支持服务端按需拉取原文
+	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
+	// 外部知识库所属插件多语言名称（仅展示）
+	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
+	legacyScore               float64
+	hasLegacyScore            bool
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
@@ -2675,11 +2692,11 @@ type ChatQuoteItemFull struct {
 	A *string `json:"a,omitempty"`
 	// 图片 ID
 	ImageID *string `json:"imageId,omitempty"`
-	// 数据 ID
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
 	ID string `json:"id"`
 	// 数据集 ID
 	DatasetID string `json:"datasetId"`
-	// 集合 ID
+	// 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
 	CollectionID string `json:"collectionId"`
 	// 图片预览 URL
 	ImagePreivewURL *string `json:"imagePreivewUrl,omitempty"`
@@ -2706,8 +2723,18 @@ type ChatQuoteItemFull struct {
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 分块或用户问题中出现的原词到标准词映射
 	SynonymMappings map[string]string `json:"synonymMappings,omitempty"`
-	legacyScore     float64
-	hasLegacyScore  bool
+	// 外部知识库原文链接（安全 http/https）
+	SourceURL *string `json:"sourceUrl,omitempty"`
+	// 是否来自第三方只读知识库（本地无分块记录）
+	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
+	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
+	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
+	// 外部知识库引用是否支持服务端按需拉取原文
+	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
+	// 外部知识库所属插件多语言名称（仅展示）
+	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
+	legacyScore               float64
+	hasLegacyScore            bool
 }
 
 // LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
@@ -2793,20 +2820,34 @@ func (u ChatQuoteItem) AsFull() (*ChatQuoteItemFull, bool) {
 
 // 搜索数据引用响应项（精简）
 type ChatQuoteItemBrief struct {
-	// 数据 ID
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
 	ID string `json:"id"`
 	// 块索引
 	ChunkIndex float64 `json:"chunkIndex"`
 	// 数据集 ID
 	DatasetID string `json:"datasetId"`
-	// 集合 ID
+	// 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
 	CollectionID string `json:"collectionId"`
 	// 来源 ID
 	SourceID *string `json:"sourceId,omitempty"`
 	// 来源名称
 	SourceName string `json:"sourceName"`
+	// 外部知识库原文链接（安全 http/https）
+	SourceURL *string `json:"sourceUrl,omitempty"`
+	// 是否来自第三方只读知识库（本地无分块记录）
+	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
+	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
+	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
+	// 外部知识库引用是否支持服务端按需拉取原文
+	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
+	// 外部知识库所属插件多语言名称（仅展示）
+	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
+	// 外部知识库只读引用正文快照
+	Q *string `json:"q,omitempty"`
+	// 引用扩展元数据
+	Metadata map[string]any `json:"metadata,omitempty"`
 	// 评分列表（兼容历史数值评分）
 	Score          []ChatQuoteItemScoreItem `json:"score"`
 	legacyScore    float64
@@ -6178,6 +6219,12 @@ func (u DatasetsCollectionsDetailResTagsItem) MarshalJSON() ([]byte, error) {
 	return []byte("null"), nil
 }
 
+// 文档权限切换中，仅公开方向
+type DatasetsCollectionsDetailResDatasetCollectionPermissionTask struct {
+	// 正在开启文档权限，false 表示正在清理
+	Enable bool `json:"enable"`
+}
+
 // 网站配置
 type DatasetsCollectionsDetailResDatasetWebsiteConfig struct {
 	// 网站 URL
@@ -6285,6 +6332,20 @@ type DatasetsCollectionsDetailResDatasetAPIDatasetServer struct {
 	PermissionSync *bool `json:"permissionSync,omitempty"`
 }
 
+// 第三方只读知识库插件配置
+type DatasetsCollectionsDetailResDatasetExternalDatasetConfig struct {
+	// 第三方知识库插件 ID
+	PluginID string `json:"pluginId"`
+	// 插件来源，默认 system
+	Source *string `json:"source,omitempty"`
+	// 远端平台知识库 ID（支持 listDatasets 的插件）
+	RemoteDatasetID *string `json:"remoteDatasetId,omitempty"`
+	// 远端平台知识库名称（仅展示）
+	RemoteDatasetName *string `json:"remoteDatasetName,omitempty"`
+	// 插件实例配置（密文字段入库加密、接口返回脱敏）
+	Secrets map[string]any `json:"secrets,omitempty"`
+}
+
 type DatasetsCollectionsDetailResDataset struct {
 	// 数据集 ID
 	ID_ string `json:"_id"`
@@ -6306,6 +6367,8 @@ type DatasetsCollectionsDetailResDataset struct {
 	UpdateTime string `json:"updateTime"`
 	// 继承权限
 	InheritPermission bool `json:"inheritPermission"`
+	// 文档权限切换中，仅公开方向
+	CollectionPermissionTask *DatasetsCollectionsDetailResDatasetCollectionPermissionTask `json:"collectionPermissionTask,omitempty"`
 	// collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）
 	CollectionPermissionEnabled *bool `json:"collectionPermissionEnabled,omitempty"`
 	// 头像
@@ -6315,7 +6378,7 @@ type DatasetsCollectionsDetailResDataset struct {
 	// 简介
 	Intro string `json:"intro"`
 	// 数据集类型
-	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown".
 	Type string `json:"type"`
 	// 向量模型 ID
 	VectorModelID *string `json:"vectorModelId,omitempty"`
@@ -6343,6 +6406,8 @@ type DatasetsCollectionsDetailResDataset struct {
 	SangforFileParseConfig *DatasetsCollectionsDetailResDatasetSangforFileParseConfig `json:"sangforFileParseConfig,omitempty"`
 	// API 服务器配置
 	APIDatasetServer *DatasetsCollectionsDetailResDatasetAPIDatasetServer `json:"apiDatasetServer,omitempty"`
+	// 第三方只读知识库插件配置
+	ExternalDatasetConfig *DatasetsCollectionsDetailResDatasetExternalDatasetConfig `json:"externalDatasetConfig,omitempty"`
 	// 删除时间
 	DeleteTime *string `json:"deleteTime,omitempty"`
 	// 自动同步
@@ -6810,6 +6875,20 @@ type DatasetsCreateParamsAPIDatasetServer struct {
 	PermissionSync Opt[bool] `json:"permissionSync,omitzero"`
 }
 
+// 基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填）
+type DatasetsCreateParamsExternalDatasetConfig struct {
+	// 第三方知识库插件 ID
+	PluginID string `json:"pluginId"`
+	// 插件来源，默认 system
+	Source Opt[string] `json:"source,omitzero"`
+	// 远端平台知识库 ID（支持 listDatasets 的插件）
+	RemoteDatasetID Opt[string] `json:"remoteDatasetId,omitzero"`
+	// 远端平台知识库名称（仅展示）
+	RemoteDatasetName Opt[string] `json:"remoteDatasetName,omitzero"`
+	// 插件实例配置（密文字段入库加密、接口返回脱敏）
+	Secrets Opt[map[string]any] `json:"secrets,omitzero"`
+}
+
 // 外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效
 type DatasetsCreateParamsSangforFileParseConfig struct {
 	// 是否保留页眉页脚，默认关闭（删除页眉页脚）
@@ -6827,7 +6906,7 @@ type DatasetsCreateParams struct {
 	// 父级文件夹 ID,不传则创建在根目录
 	ParentID Opt[string] `json:"parentId,omitzero"`
 	// 知识库类型
-	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk".
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
 	Type string `json:"type"`
 	// 知识库名称
 	Name string `json:"name"`
@@ -6855,6 +6934,8 @@ type DatasetsCreateParams struct {
 	VLMModel Opt[string] `json:"vlmModel,omitzero"`
 	// 第三方知识库服务器配置(API/飞书/语雀/钉钉)
 	APIDatasetServer Opt[DatasetsCreateParamsAPIDatasetServer] `json:"apiDatasetServer,omitzero"`
+	// 基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填）
+	ExternalDatasetConfig Opt[DatasetsCreateParamsExternalDatasetConfig] `json:"externalDatasetConfig,omitzero"`
 	// 外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效
 	SangforFileParseConfig Opt[DatasetsCreateParamsSangforFileParseConfig] `json:"sangforFileParseConfig,omitzero"`
 	// 是否继承父级权限（默认 true）：true = 创建时合并父级权限快照，并跟随父级后续权限变更；false = 独立创建，仅写创建者 owner 权限，不合并父级权限，父级后续权限变更也不再传播到该节点
@@ -7225,6 +7306,24 @@ type DatasetsDetailResVLMModel struct {
 	Avatar  *string                           `json:"avatar,omitempty"`
 }
 
+// 第三方知识库关联插件的实时可用状态与能力声明
+type DatasetsDetailResExternalDatasetMeta struct {
+	// 绑定插件当前是否处于激活可用状态
+	Available bool `json:"available"`
+	// 不可用原因说明
+	Reason *string `json:"reason,omitempty"`
+	// 插件多语言名称
+	PluginName any `json:"pluginName,omitempty"`
+	// 插件图标 URL
+	PluginAvatar *string `json:"pluginAvatar,omitempty"`
+	// 插件单层配置 Schema
+	SecretSchema map[string]any `json:"secretSchema,omitempty"`
+	// 插件检索参数能力 Schema
+	InputSchema map[string]any `json:"inputSchema,omitempty"`
+	// 插件声明支持的运行时事件集合
+	SupportedEvents []string `json:"supportedEvents,omitempty"`
+}
+
 // DatasetsDetailRes represents the response payload for datasets.detail (GET /core/dataset/detail).
 type DatasetsDetailRes struct {
 	// 数据集 ID
@@ -7243,6 +7342,8 @@ type DatasetsDetailRes struct {
 	UpdateTime string `json:"updateTime"`
 	// 继承权限
 	InheritPermission bool `json:"inheritPermission"`
+	// 文档权限切换中，仅公开方向
+	CollectionPermissionTask *DatasetsCollectionsDetailResDatasetCollectionPermissionTask `json:"collectionPermissionTask,omitempty"`
 	// collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）
 	CollectionPermissionEnabled *bool `json:"collectionPermissionEnabled,omitempty"`
 	// 头像
@@ -7252,7 +7353,7 @@ type DatasetsDetailRes struct {
 	// 简介
 	Intro string `json:"intro"`
 	// 数据集类型
-	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown".
 	Type string `json:"type"`
 	// 向量模型 ID
 	VectorModelID *string `json:"vectorModelId,omitempty"`
@@ -7268,6 +7369,8 @@ type DatasetsDetailRes struct {
 	SangforFileParseConfig *DatasetsCollectionsDetailResDatasetSangforFileParseConfig `json:"sangforFileParseConfig,omitempty"`
 	// API 服务器配置
 	APIDatasetServer *DatasetsCollectionsDetailResDatasetAPIDatasetServer `json:"apiDatasetServer,omitempty"`
+	// 第三方只读知识库插件配置
+	ExternalDatasetConfig *DatasetsCollectionsDetailResDatasetExternalDatasetConfig `json:"externalDatasetConfig,omitempty"`
 	// 删除时间
 	DeleteTime *string `json:"deleteTime,omitempty"`
 	// 自动同步
@@ -7316,6 +7419,8 @@ type DatasetsDetailRes struct {
 	AgentModel *DatasetsDetailResAgentModel `json:"agentModel,omitempty"`
 	// 视觉语言模型
 	VLMModel *DatasetsDetailResVLMModel `json:"vlmModel,omitempty"`
+	// 第三方知识库关联插件的实时可用状态与能力声明
+	ExternalDatasetMeta *DatasetsDetailResExternalDatasetMeta `json:"externalDatasetMeta,omitempty"`
 	// 权限对象序列化后的 JSON 结构
 	Permission DatasetsCollectionsDetailResPermission `json:"permission"`
 }
@@ -7387,7 +7492,7 @@ type DatasetsListResListItem struct {
 	// 简介
 	Intro string `json:"intro"`
 	// 数据集类型
-	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown".
 	Type string `json:"type"`
 	// 权限对象序列化后的 JSON 结构
 	Permission DatasetsCollectionsDetailResPermission `json:"permission"`
@@ -7404,6 +7509,10 @@ type DatasetsListResListItem struct {
 	// 文件夹访问方式；navigate 仅允许浏览可读后代，不授予真实读取权限
 	// Allowed values: "read", "navigate".
 	FolderAccessMode *string `json:"folderAccessMode,omitempty"`
+	// 外部知识库关联插件展示名称（如 Dify 知识库）
+	ExternalDatasetPluginName *string `json:"externalDatasetPluginName,omitempty"`
+	// 外部知识库关联插件图标
+	ExternalDatasetPluginAvatar *string `json:"externalDatasetPluginAvatar,omitempty"`
 	// 来源成员
 	SourceMember *AppsLogsSearchResListItemSourceMember `json:"sourceMember,omitempty"`
 }
@@ -7777,11 +7886,11 @@ type DatasetsSearchResListItem struct {
 	A *string `json:"a,omitempty"`
 	// 图片 ID
 	ImageID *string `json:"imageId,omitempty"`
-	// 数据 ID
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
 	ID string `json:"id"`
 	// 数据集 ID
 	DatasetID string `json:"datasetId"`
-	// 集合 ID
+	// 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
 	CollectionID string `json:"collectionId"`
 	// 图片预览 URL
 	ImagePreivewURL *string `json:"imagePreivewUrl,omitempty"`
@@ -7808,6 +7917,16 @@ type DatasetsSearchResListItem struct {
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 分块或用户问题中出现的原词到标准词映射
 	SynonymMappings map[string]string `json:"synonymMappings,omitempty"`
+	// 外部知识库原文链接（安全 http/https）
+	SourceURL *string `json:"sourceUrl,omitempty"`
+	// 是否来自第三方只读知识库（本地无分块记录）
+	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
+	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
+	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
+	// 外部知识库引用是否支持服务端按需拉取原文
+	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
+	// 外部知识库所属插件多语言名称（仅展示）
+	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
 }
 
 type DatasetsSearchResMeta struct {
@@ -7907,6 +8026,8 @@ type DatasetsUpdateParams struct {
 	ExternalReadURL Opt[string] `json:"externalReadUrl,omitzero"`
 	// 第三方知识库服务器配置(API/飞书/语雀/钉钉)
 	APIDatasetServer Opt[DatasetsCreateParamsAPIDatasetServer] `json:"apiDatasetServer,omitzero"`
+	// 基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）
+	ExternalDatasetConfig Opt[DatasetsCreateParamsExternalDatasetConfig] `json:"externalDatasetConfig,omitzero"`
 	// 是否自动同步
 	AutoSync Opt[bool] `json:"autoSync,omitzero"`
 	// 是否开启第三方知识库整库全量同步（仅 API 知识库生效；开启后会同时恢复库内所有已暂停同步的子目录）

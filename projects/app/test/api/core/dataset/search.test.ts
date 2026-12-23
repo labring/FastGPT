@@ -198,4 +198,35 @@ describe('structured knowledge search HTTP boundary', () => {
     ).rejects.toThrow('unauthorized');
     expect(mocks.search).not.toHaveBeenCalled();
   });
+
+  it('strips internal externalTargetFingerprint from public HTTP search response DTO (#16)', async () => {
+    mocks.search.mockResolvedValueOnce({
+      list: [
+        {
+          id: 'ext-chunk-1',
+          q: 'External snippet',
+          a: '',
+          datasetId: id,
+          collectionId: `external:${id}:doc-1`,
+          sourceName: 'Remote.md',
+          chunkIndex: 0,
+          score: [],
+          updateTime: new Date(),
+          isExternalDataset: true,
+          externalTargetFingerprint: 'v1:must-never-leak'
+        }
+      ],
+      meta: {
+        durationMs: 12,
+        searchMode: 'embedding',
+        similarity: 0,
+        usingSimilarityFilter: false,
+        usingReRank: false
+      }
+    });
+
+    const response = await handler(request({ scope: { datasetIds: [id] }, query: { text: 'q' } }));
+    expect(response.list).toHaveLength(1);
+    expect(response.list[0]).not.toHaveProperty('externalTargetFingerprint');
+  });
 });

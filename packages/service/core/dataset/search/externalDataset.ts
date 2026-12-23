@@ -1,34 +1,30 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
-import {
-  DatasetSearchModeEnum,
-  DatasetTypeEnum,
-  SearchScoreTypeEnum
-} from '@fastgpt/global/core/dataset/constants';
+import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
+import { DatasetTypeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type {
   ExternalDatasetConfigType,
+  InternalSearchDataResponseItemType,
   SearchDataResponseItemType
 } from '@fastgpt/global/core/dataset/type';
-import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import type { ExternalDatasetChunkType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { decryptSecret } from '../../../common/secret/aes256gcm';
 import { countPromptTokens } from '../../../common/string/tiktoken';
-import { queryExtension } from '../../ai/functions/queryExtension';
 import {
   getExternalDatasetPluginDetail,
   searchExternalDatasetPlugin
 } from '../../../thirdProvider/fastgptPlugin/externalDataset';
 import {
+  buildExternalDatasetTargetFingerprint,
   decryptExternalDatasetSecrets,
   getExternalDatasetSecretKeys,
   getExternalDatasetSupportedInputKeys
 } from '../externalDataset/config';
-import type { SearchDatasetDataResponse } from './type';
+import { parseExternalDatasetSearchFilter } from './externalDatasetFilter';
 
 const DEFAULT_EXTERNAL_DATASET_SEARCH_TIMEOUT_MS = 30_000;
+const MAX_EXTERNAL_RECALL_CONCURRENCY = 4;
 
 export type ExternalDatasetSearchTarget = {
   _id: string;
@@ -38,28 +34,17 @@ export type ExternalDatasetSearchTarget = {
   externalDatasetConfig?: ExternalDatasetConfigType;
 };
 
-/**
- * OD-1（方案 B）统一校验：v1 禁止将第三方知识库与原生知识库或其他第三方知识库混选。
- * 返回唯一的外部知识库目标；若全是原生库则返回 undefined。
- */
-export const resolveSingleExternalDatasetTarget = <
-  T extends Pick<ExternalDatasetSearchTarget, '_id' | 'type'>
->(
-  datasets: readonly T[]
-): T | undefined => {
-  const externalDatasets = datasets.filter(
-    (dataset) => dataset.type === DatasetTypeEnum.externalDataset
-  );
-  if (externalDatasets.length === 0) return undefined;
-
-  if (datasets.length > 1) {
-    throw new UserConfigError(
-      'External datasets cannot be mixed with native datasets or other external datasets in a single search',
-      i18nT('dataset:external_dataset_no_mix')
-    );
-  }
-
-  return externalDatasets[0];
+export type PreparedExternalDatasetTarget = {
+  dataset: ExternalDatasetSearchTarget;
+  pluginId: string;
+  pluginName?: unknown;
+  pluginSource: string;
+  remoteDatasetId?: string;
+  decryptedSecrets?: Record<string, unknown>;
+  supportedKeys: Set<string>;
+  supportsGetDocument: boolean;
+  targetFingerprint: string;
+  resolvedFilter?: Record<string, unknown>;
 };
 
 /** 过滤出需要本地向量/索引模型解析的原生知识库（供成员搜索与反向调用两个运行时共用）。 */
@@ -67,8 +52,10 @@ export const filterNativeSearchDatasets = <T extends { type: DatasetTypeEnum }>(
   datasets: readonly T[]
 ): T[] => datasets.filter((dataset) => dataset.type !== DatasetTypeEnum.externalDataset);
 
-const isSafeHttpUrl = (value?: string): value is string =>
-  typeof value === 'string' && /^https?:\/\//i.test(value.trim());
+/** 过滤出参与联合召回的外部只读知识库列表。 */
+export const filterExternalSearchDatasets = <T extends { type: DatasetTypeEnum }>(
+  datasets: readonly T[]
+): T[] => datasets.filter((dataset) => dataset.type === DatasetTypeEnum.externalDataset);
 
 /**
  * 为外部知识库分块生成带知识库身份隔离、长度固定（29 字符）且对 Markdown `[id](CITE)` 安全的稳定引用 ID：
@@ -94,19 +81,28 @@ export const buildExternalDatasetChunkId = ({
 export const normalizeExternalDatasetChunks = ({
   chunks,
   datasetId,
-  datasetName
+  datasetName,
+  supportsGetDocument = false,
+  pluginName,
+  externalTargetFingerprint
 }: {
   chunks: ExternalDatasetChunkType[];
   datasetId: string;
   datasetName: string;
-}): SearchDataResponseItemType[] => {
+  supportsGetDocument?: boolean;
+  pluginName?: unknown;
+  externalTargetFingerprint?: string;
+}): InternalSearchDataResponseItemType[] => {
   const now = new Date();
   return chunks
     .filter((chunk) => typeof chunk.content === 'string' && chunk.content.trim().length > 0)
     .map((chunk, idx) => {
       const rawChunkId = chunk.id?.trim() || undefined;
+      const remoteDocumentId = chunk.documentId?.trim() || undefined;
+      const canReadExternalSource = Boolean(supportsGetDocument && remoteDocumentId);
       const sourceName = chunk.sourceName?.trim() || chunk.title?.trim() || datasetName;
-      const safeSourceUrl = isSafeHttpUrl(chunk.sourceUrl) ? chunk.sourceUrl.trim() : undefined;
+      const safeSourceUrl =
+        chunk.sourceUrl && isValidHttpUrl(chunk.sourceUrl) ? chunk.sourceUrl.trim() : undefined;
       // 仅在上游返回正数有效分时透传（如 Dify 经济/倒排模式会返回 0，视为无分数不展示假 0.0000）
       const score =
         typeof chunk.score === 'number' && Number.isFinite(chunk.score) && chunk.score > 0
@@ -125,13 +121,17 @@ export const normalizeExternalDatasetChunks = ({
         q: chunk.content,
         a: '',
         datasetId,
-        collectionId: `external:${datasetId}:${sourceName}`,
+        collectionId: `external:${datasetId}:${remoteDocumentId ?? sourceName}`,
         sourceName,
         ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
+        ...(remoteDocumentId ? { remoteDocumentId } : {}),
+        ...(canReadExternalSource ? { canReadExternalSource: true } : {}),
         chunkIndex: typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : idx,
         updateTime: now,
         score,
         isExternalDataset: true,
+        ...(pluginName ? { externalDatasetPluginName: pluginName } : {}),
+        ...(externalTargetFingerprint ? { externalTargetFingerprint } : {}),
         ...(mergedMetadata ? { metadata: mergedMetadata } : {})
       };
     });
@@ -184,10 +184,18 @@ export const truncateExternalChunksByTokenLimit = async ({
       break;
     }
     if (kept.length === 0 && tokens > limit) {
-      // 单条即超预算时截断首条文本，避免上游明明命中却被静默清空为空数组
-      const truncatedQ = await truncateTextToTokenLimit(item.q, Math.floor(limit));
-      if (truncatedQ) {
-        kept.push({ ...item, q: truncatedQ, a: '' });
+      // 单条即超预算时截断首条文本至预算内，避免跨源首块突破 maxTokens 或被静默清空。
+      const tokenBudget = Math.floor(limit);
+      if (item.q) {
+        const truncatedQ = await truncateTextToTokenLimit(item.q, tokenBudget);
+        if (truncatedQ) {
+          kept.push({ ...item, q: truncatedQ, a: '' });
+        }
+      } else if (item.a) {
+        const truncatedA = await truncateTextToTokenLimit(item.a, tokenBudget);
+        if (truncatedA) {
+          kept.push({ ...item, q: '', a: truncatedA });
+        }
       }
       break;
     }
@@ -198,274 +206,299 @@ export const truncateExternalChunksByTokenLimit = async ({
   return kept;
 };
 
-/** 解析并规范化过滤条件对象（兼容结构化 filter 与序列化的 collectionFilterMatch 字符串）。 */
-const parseFilterObject = (
-  filter?: Record<string, unknown>,
-  collectionFilterMatch?: string
-): Record<string, unknown> | undefined => {
-  if (filter && Object.keys(filter).length > 0) {
-    return filter;
-  }
-  if (collectionFilterMatch && collectionFilterMatch.trim().length > 0) {
-    try {
-      const parsed = JSON.parse(collectionFilterMatch) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const entries = Object.entries(parsed as Record<string, unknown>).filter(
-          ([, v]) => v !== undefined && v !== null
-        );
-        if (entries.length > 0) {
-          return Object.fromEntries(entries);
-        }
-      }
-    } catch {
-      return { raw: collectionFilterMatch };
-    }
-  }
-  return undefined;
-};
-
 /**
- * 第三方只读知识库统一检索执行器（供 search/service.ts、工作流节点、Agent 子工具共用）：
- * 1. 动态解析当前激活插件版本（停用/缺失时直接 fail-fast）；
- * 2. 依据插件 `inputSchema` 执行能力门禁（不支持 filter 时严格抛 UserConfigError 拒绝）；
- * 3. 可选执行 Query Extension 文本改写（不调用 embedding 模型）；
- * 4. 默认 30s 超时保护并严格 Fail-Fast，绝不静默返回空数组；
- * 5. 归一化结果（不伪造分数）并在本地严格执行 `limit` Token 截断。
+ * 召回前置校验与插件凭据准备（在 Query Extension 和原生向量化之前执行，确保停用插件或不支持显式 filter 立即 fail-fast）：
+ * 1. 并行解析每个外部知识库当前激活的插件详情并检查可用性；
+ * 2. 按各插件 `inputSchema` 校验显式 `filter` / `imageUrls` 能力门禁；
+ * 3. 解密对应密钥凭据，供后续单路或多路并发召回直接复用。
  */
-export const searchExternalDatasetCore = async ({
-  dataset,
-  teamId,
-  tmbId,
+export const prepareExternalDatasetSearchTargets = async ({
+  datasets,
   textQueries,
   imageQueries = [],
-  limit,
-  topk,
-  similarity,
   filter,
-  collectionFilterMatch,
-  histories = [],
-  userKey,
-  datasetSearchUsingExtensionQuery,
-  datasetSearchExtensionModel,
-  datasetSearchExtensionBg,
   strictImageGate = true,
-  onQueryExtensionComplete,
-  stopSignal,
-  timeoutMs = DEFAULT_EXTERNAL_DATASET_SEARCH_TIMEOUT_MS
+  hasNativeDatasets = false
 }: {
-  dataset: ExternalDatasetSearchTarget;
-  teamId: string;
-  tmbId?: string;
-  textQueries: string[];
-  imageQueries?: string[];
-  limit: number;
-  topk?: number;
-  similarity?: number;
+  datasets: readonly ExternalDatasetSearchTarget[];
+  textQueries: readonly string[];
+  imageQueries?: readonly string[];
   filter?: Record<string, unknown>;
-  collectionFilterMatch?: string;
-  histories?: ChatItemMiniType[];
-  userKey?: OpenaiAccountType;
-  datasetSearchUsingExtensionQuery?: boolean;
-  datasetSearchExtensionModel?: LLMModelDataType;
-  datasetSearchExtensionBg?: string;
-  /** true（默认，开放检索 API）：插件不支持图片时显式拒绝；false（对话/工作流多模态）：存在文本时忽略附图继续检索。 */
   strictImageGate?: boolean;
-  /** 查询扩展一旦完成即刻交付用量结果，确保后续插件失败或请求取消时入口仍能准确结算一次。 */
-  onQueryExtensionComplete?: (
-    result: NonNullable<SearchDatasetDataResponse['queryExtensionResult']>
-  ) => void | Promise<void>;
-  stopSignal?: AbortSignal;
-  timeoutMs?: number;
-}): Promise<SearchDatasetDataResponse> => {
-  const config = dataset.externalDatasetConfig;
-  if (!config?.pluginId) {
-    throw new UserConfigError(
-      'External dataset is missing plugin configuration',
-      i18nT('dataset:external_dataset_plugin_unavailable')
-    );
-  }
+  /** 存在原生库且 `strictImageGate === false` 时，纯图查询允许跳过外部库而由原生库继续完成图片检索。 */
+  hasNativeDatasets?: boolean;
+}): Promise<PreparedExternalDatasetTarget[]> => {
+  if (datasets.length === 0) return [];
 
-  const pluginSource = config.source || 'system';
-  let pluginDetail;
-  try {
-    pluginDetail = await getExternalDatasetPluginDetail({
-      pluginId: config.pluginId,
-      source: pluginSource,
-      fallbackLatestVersion: true
-    });
-  } catch (err) {
-    throw new UserConfigError(
-      `External dataset plugin "${config.pluginId}" is unavailable: ${err instanceof Error ? err.message : String(err)}`,
-      i18nT('dataset:external_dataset_plugin_unavailable')
-    );
-  }
-
-  const supportedKeys = getExternalDatasetSupportedInputKeys(pluginDetail.inputSchema);
-  const resolvedFilter = parseFilterObject(filter, collectionFilterMatch);
-  if (resolvedFilter && !supportedKeys.has('filter')) {
-    throw new UserConfigError(
-      `External dataset plugin "${config.pluginId}" does not support metadata filter`,
-      i18nT('dataset:external_dataset_filter_unsupported')
-    );
-  }
-
+  const resolvedFilter = parseExternalDatasetSearchFilter(filter);
   const rawQuery = textQueries
     .map((q) => q.trim())
     .filter(Boolean)
     .join('\n');
 
-  const pluginSupportsImageUrls = supportedKeys.has('imageUrls');
-  if (imageQueries.length > 0 && !pluginSupportsImageUrls && (strictImageGate || !rawQuery)) {
-    throw new UserConfigError(
-      `External dataset plugin "${config.pluginId}" does not support image queries`,
-      i18nT('dataset:external_dataset_image_unsupported')
-    );
-  }
-  // 外部知识库插件契约要求 `query` 非空，即使插件声明支持 `imageUrls`，缺文本的纯图请求也不能静默返回 0 命中。
-  if (imageQueries.length > 0 && !rawQuery) {
-    throw new UserConfigError(
-      `External dataset plugin "${config.pluginId}" requires a non-empty text query even when imageUrls are provided`,
-      i18nT('dataset:external_dataset_text_query_required')
-    );
+  return Promise.all(
+    datasets.map(async (dataset) => {
+      const config = dataset.externalDatasetConfig;
+      if (!config?.pluginId) {
+        throw new UserConfigError(
+          'External dataset is missing plugin configuration',
+          i18nT('dataset:external_dataset_plugin_unavailable')
+        );
+      }
+
+      const pluginSource = config.source || 'system';
+      let pluginDetail;
+      try {
+        pluginDetail = await getExternalDatasetPluginDetail({
+          pluginId: config.pluginId,
+          source: pluginSource,
+          fallbackLatestVersion: true
+        });
+      } catch (err) {
+        throw new UserConfigError(
+          `External dataset plugin "${config.pluginId}" is unavailable: ${err instanceof Error ? err.message : String(err)}`,
+          i18nT('dataset:external_dataset_plugin_unavailable')
+        );
+      }
+
+      const supportedKeys = getExternalDatasetSupportedInputKeys(pluginDetail.inputSchema);
+      if (resolvedFilter && !supportedKeys.has('filter')) {
+        throw new UserConfigError(
+          `External dataset plugin "${config.pluginId}" does not support metadata filter`,
+          i18nT('dataset:external_dataset_filter_unsupported')
+        );
+      }
+
+      const pluginSupportsImageUrls = supportedKeys.has('imageUrls');
+      const allowSkipExternalForPureImage = !strictImageGate && hasNativeDatasets && !rawQuery;
+      if (
+        !allowSkipExternalForPureImage &&
+        imageQueries.length > 0 &&
+        !pluginSupportsImageUrls &&
+        (strictImageGate || !rawQuery)
+      ) {
+        throw new UserConfigError(
+          `External dataset plugin "${config.pluginId}" does not support image queries`,
+          i18nT('dataset:external_dataset_image_unsupported')
+        );
+      }
+      // 外部知识库插件契约要求 `query` 非空，即使插件声明支持 `imageUrls`，纯外库缺文本请求也不能静默返回 0 命中。
+      if (!allowSkipExternalForPureImage && imageQueries.length > 0 && !rawQuery) {
+        throw new UserConfigError(
+          `External dataset plugin "${config.pluginId}" requires a non-empty text query even when imageUrls are provided`,
+          i18nT('dataset:external_dataset_text_query_required')
+        );
+      }
+
+      const secretKeys = getExternalDatasetSecretKeys(pluginDetail.secretSchema);
+      const decryptedSecrets = decryptExternalDatasetSecrets({
+        secrets: config.secrets,
+        secretKeys,
+        decrypt: decryptSecret
+      });
+
+      const supportedEvents = Array.isArray(pluginDetail.supportedEvents)
+        ? (pluginDetail.supportedEvents as string[])
+        : [];
+
+      const targetFingerprint = buildExternalDatasetTargetFingerprint({
+        config,
+        secretSchema: pluginDetail.secretSchema
+      });
+
+      return {
+        dataset,
+        pluginId: config.pluginId,
+        pluginName: pluginDetail.name,
+        pluginSource,
+        remoteDatasetId: config.remoteDatasetId,
+        decryptedSecrets,
+        supportedKeys,
+        supportsGetDocument: supportedEvents.includes('getDocument'),
+        targetFingerprint,
+        resolvedFilter
+      };
+    })
+  );
+};
+
+/**
+ * 在共享取消域下按有界并发执行多个已校验外部知识库的插件检索：
+ * - 单外部库且未开启多源重排时透传 `scoreThreshold` 与 `maxTokens`；
+ * - 多源联合检索（>=2 路）时按候选数拉取，交由统一 Rerank 与预算截断处理，不透传异构裸相似度阈值；
+ * - 任一外部插件返回非取消错误立即中止其余并发分支并抛出首错（严格 fail-fast）。
+ */
+export const recallPreparedExternalDatasets = async ({
+  targets,
+  teamId,
+  tmbId,
+  query,
+  imageQueries = [],
+  limit,
+  topk,
+  similarity,
+  rerankCandidateNum,
+  isMultiSource,
+  stopSignal,
+  timeoutMs = DEFAULT_EXTERNAL_DATASET_SEARCH_TIMEOUT_MS
+}: {
+  targets: readonly PreparedExternalDatasetTarget[];
+  teamId: string;
+  tmbId?: string;
+  query: string;
+  imageQueries?: readonly string[];
+  limit: number;
+  topk?: number;
+  similarity?: number;
+  rerankCandidateNum?: number;
+  isMultiSource: boolean;
+  stopSignal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{
+  lists: InternalSearchDataResponseItemType[][];
+  usingPluginScoreThreshold: boolean;
+}> => {
+  const finalQuery = query.trim();
+  if (targets.length === 0 || !finalQuery || stopSignal?.aborted) {
+    return { lists: [], usingPluginScoreThreshold: false };
   }
 
-  let finalQuery = rawQuery;
-  let queryExtensionResult: SearchDatasetDataResponse['queryExtensionResult'];
-
-  if (rawQuery && datasetSearchUsingExtensionQuery && datasetSearchExtensionModel) {
-    const startExt = Date.now();
-    const ext = await queryExtension({
-      chatBg: datasetSearchExtensionBg,
-      query: rawQuery,
-      histories,
-      llmModel: datasetSearchExtensionModel,
-      userKey,
-      teamId,
-      generateCount: 3,
-      signal: stopSignal
-    });
-    const rewritten = ext.extensionQueries.map((q) => q.trim()).filter(Boolean);
-    if (rewritten.length > 0) {
-      finalQuery = rewritten.join('\n');
+  const stageAbortController = targets.length > 1 ? new AbortController() : undefined;
+  const effectiveSignal = stageAbortController?.signal ?? stopSignal;
+  const onExternalAbort = () => stageAbortController?.abort(stopSignal?.reason);
+  if (stageAbortController && stopSignal) {
+    if (stopSignal.aborted) {
+      stageAbortController.abort(stopSignal.reason);
+      return { lists: [], usingPluginScoreThreshold: false };
     }
-    // 严格复用 queryExtension 返回的实际模型名与 userKey 计费标记，避免空对象 userKey={} 造成 0 计费
-    queryExtensionResult = {
-      llmModel: ext.llmModel,
-      embeddingModel: '',
-      requestId: ext.requestId,
-      seconds: (Date.now() - startExt) / 1000,
-      inputTokens: ext.inputTokens,
-      outputTokens: ext.outputTokens,
-      cacheReadTokens: ext.cacheReadTokens,
-      cacheCreationTokens: ext.cacheCreationTokens,
-      usedUserOpenAIKey: ext.usedUserOpenAIKey,
-      embeddingTokens: 0,
-      query: finalQuery
-    };
-    await onQueryExtensionComplete?.(queryExtensionResult);
+    stopSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  if (!finalQuery) {
-    return {
-      searchRes: [],
-      embeddingTokens: 0,
-      reRankInputTokens: 0,
-      searchMode: DatasetSearchModeEnum.embedding,
-      limit,
-      similarity: similarity ?? 0,
-      usingReRank: false,
-      usingSimilarityFilter: false,
-      queryExtensionResult
-    };
-  }
-
-  const secretKeys = getExternalDatasetSecretKeys(pluginDetail.secretSchema);
-  const decryptedSecrets = decryptExternalDatasetSecrets({
-    secrets: config.secrets,
-    secretKeys,
-    decrypt: decryptSecret
-  });
-
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = stopSignal ? AbortSignal.any([stopSignal, timeoutSignal]) : timeoutSignal;
-
-  const pluginInput: {
-    query: string;
-    topK?: number;
-    maxTokens?: number;
-    scoreThreshold?: number;
-    filter?: Record<string, unknown>;
-    imageUrls?: string[];
-  } = {
-    query: finalQuery
+  let hasError = false;
+  let firstError: unknown;
+  const recordError = (error: unknown) => {
+    if (stopSignal?.aborted) return;
+    if (!hasError) {
+      hasError = true;
+      firstError = error;
+      stageAbortController?.abort(error);
+    }
   };
 
-  const suggestedTopK =
-    typeof topk === 'number' && Number.isFinite(topk) && topk >= 1
+  const lists: InternalSearchDataResponseItemType[][] = new Array(targets.length);
+  let usingPluginScoreThreshold = false;
+  let nextIndex = 0;
+
+  const suggestedTopK = isMultiSource
+    ? Math.min(100, Math.max(20, rerankCandidateNum ?? 50))
+    : typeof topk === 'number' && Number.isFinite(topk) && topk >= 1
       ? Math.min(200, Math.floor(topk))
       : Number.isFinite(limit) && limit > 0
         ? Math.min(50, Math.max(10, Math.ceil(limit / 200)))
         : 20;
 
-  if (supportedKeys.has('topK')) {
-    pluginInput.topK = suggestedTopK;
-  }
-  if (supportedKeys.has('maxTokens') && Number.isFinite(limit) && Math.floor(limit) > 0) {
-    pluginInput.maxTokens = Math.floor(limit);
-  }
-  if (
-    supportedKeys.has('scoreThreshold') &&
-    typeof similarity === 'number' &&
-    similarity > 0 &&
-    similarity <= 1
-  ) {
-    pluginInput.scoreThreshold = similarity;
-  }
-  if (supportedKeys.has('filter') && resolvedFilter) {
-    pluginInput.filter = resolvedFilter;
-  }
-  if (supportedKeys.has('imageUrls') && imageQueries.length > 0) {
-    pluginInput.imageUrls = imageQueries;
-  }
+  const runWorker = async () => {
+    while (!hasError && !effectiveSignal?.aborted) {
+      const currentIndex = nextIndex++;
+      if (currentIndex >= targets.length) return;
 
-  const pluginResult = await searchExternalDatasetPlugin(
-    {
-      pluginId: config.pluginId,
-      source: pluginSource,
-      ...(config.remoteDatasetId ? { remoteDatasetId: config.remoteDatasetId } : {}),
-      secrets: decryptedSecrets,
-      input: pluginInput,
-      systemVar: {
-        app: { id: teamId, name: dataset.name },
-        chat: { chatId: tmbId || teamId, uid: tmbId || teamId },
-        invokeToken: '',
-        time: new Date().toISOString()
+      const target = targets[currentIndex];
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const signal = effectiveSignal
+        ? AbortSignal.any([effectiveSignal, timeoutSignal])
+        : timeoutSignal;
+
+      const pluginInput: {
+        query: string;
+        topK?: number;
+        maxTokens?: number;
+        scoreThreshold?: number;
+        filter?: Record<string, unknown>;
+        imageUrls?: string[];
+      } = {
+        query: finalQuery
+      };
+
+      if (target.supportedKeys.has('topK')) {
+        pluginInput.topK = suggestedTopK;
       }
-    },
-    { signal }
-  );
+      if (
+        !isMultiSource &&
+        target.supportedKeys.has('maxTokens') &&
+        Number.isFinite(limit) &&
+        Math.floor(limit) > 0
+      ) {
+        pluginInput.maxTokens = Math.floor(limit);
+      }
+      if (
+        !isMultiSource &&
+        target.supportedKeys.has('scoreThreshold') &&
+        typeof similarity === 'number' &&
+        similarity > 0 &&
+        similarity <= 1
+      ) {
+        pluginInput.scoreThreshold = similarity;
+        usingPluginScoreThreshold = true;
+      }
+      if (target.supportedKeys.has('filter') && target.resolvedFilter) {
+        pluginInput.filter = target.resolvedFilter;
+      }
+      if (target.supportedKeys.has('imageUrls') && imageQueries.length > 0) {
+        pluginInput.imageUrls = [...imageQueries];
+      }
 
-  const normalized = normalizeExternalDatasetChunks({
-    chunks: pluginResult.chunks,
-    datasetId: String(dataset._id),
-    datasetName: dataset.name
-  });
+      try {
+        const pluginResult = await searchExternalDatasetPlugin(
+          {
+            pluginId: target.pluginId,
+            source: target.pluginSource,
+            ...(target.remoteDatasetId ? { remoteDatasetId: target.remoteDatasetId } : {}),
+            secrets: target.decryptedSecrets,
+            input: pluginInput,
+            systemVar: {
+              app: { id: teamId, name: target.dataset.name },
+              chat: { chatId: tmbId || teamId, uid: tmbId || teamId },
+              invokeToken: '',
+              time: new Date().toISOString()
+            }
+          },
+          { signal }
+        );
 
-  const truncated = await truncateExternalChunksByTokenLimit({
-    items: normalized,
-    limit,
-    topk
-  });
+        lists[currentIndex] = normalizeExternalDatasetChunks({
+          chunks: pluginResult.chunks,
+          datasetId: String(target.dataset._id),
+          datasetName: target.dataset.name,
+          supportsGetDocument: target.supportsGetDocument,
+          pluginName: target.pluginName,
+          externalTargetFingerprint: target.targetFingerprint
+        });
+      } catch (error) {
+        if (stopSignal?.aborted || stageAbortController?.signal.aborted) {
+          return;
+        }
+        recordError(error);
+        return;
+      }
+    }
+  };
+
+  const workerCount = Math.min(MAX_EXTERNAL_RECALL_CONCURRENCY, targets.length);
+  const workers = Array.from({ length: workerCount }, () => runWorker());
+  try {
+    await Promise.all(workers);
+  } finally {
+    if (stageAbortController) {
+      stopSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  if (hasError) {
+    throw firstError;
+  }
 
   return {
-    searchRes: truncated,
-    embeddingTokens: 0,
-    reRankInputTokens: 0,
-    searchMode: DatasetSearchModeEnum.embedding,
-    limit,
-    similarity: similarity ?? 0,
-    usingReRank: false,
-    usingSimilarityFilter: Boolean(pluginInput.scoreThreshold !== undefined),
-    queryExtensionResult
+    lists: lists.map((list) => list ?? []),
+    usingPluginScoreThreshold
   };
 };

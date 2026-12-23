@@ -10,6 +10,10 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/context';
 import { describe, expect, it, vi } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  ModerationActionEnum,
+  ModerationStageEnum
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { createWorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeResponseStorage';
@@ -612,5 +616,159 @@ describe('createWorkflowEntryNodeResponseSink', () => {
         });
       }
     );
+  });
+
+  it('普通分享 v2 实时帧在 showFullText 未显式开启时绝不提前下发 quoteList/retrievalResults；显式开启全文时也剥离内部指纹与任意外部 metadata', async () => {
+    const externalQuote = {
+      id: 'ext-1',
+      datasetId: 'ds-ext',
+      collectionId: 'external:ds-ext:doc-1',
+      sourceName: 'Remote.md',
+      q: 'secret snippet',
+      a: '',
+      chunkIndex: 0,
+      score: [],
+      isExternalDataset: true,
+      sourceUrl: 'https://internal.example.org/doc',
+      externalTargetFingerprint: 'v1:deadbeef',
+      metadata: { remoteChunkId: 'rc-1', internalSecret: 'hidden' }
+    };
+    const datasetResponse = {
+      id: 'ds-live-1',
+      nodeId: 'dataset-node',
+      moduleName: 'Dataset Search',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      runningTime: 0.4,
+      quoteList: [externalQuote],
+      retrievalResults: [{ ...externalQuote, id: 'ext-cand' }]
+    } as ChatHistoryItemResType;
+
+    // 1. 普通分享 showCite=true, showFullText=false 与 showFullText=undefined（fail-closed）均不得提前下发 quoteList / retrievalResults
+    for (const showFullText of [false, undefined] as const) {
+      const workflowStreamResponse = vi.fn();
+      await runWithTestWorkflowContext(
+        {
+          checkIsStopping: () => false,
+          mcpClientMemory: {},
+          fileContext: await createTestWorkflowFileContext(),
+          workflowStreamResponse
+        },
+        async () => {
+          const sink = createWorkflowEntryNodeResponseSink({
+            writer: createWriter() as any,
+            apiVersion: 'v2',
+            responseAllData: false,
+            responseDetail: true,
+            showFullText,
+            isPublicShare: true
+          });
+          await sink.publish([{ response: datasetResponse }]);
+        }
+      );
+
+      expect(workflowStreamResponse).toHaveBeenCalledTimes(1);
+      const emitted = workflowStreamResponse.mock.calls[0]?.[0]?.data;
+      expect(emitted).toEqual({
+        id: 'ds-live-1',
+        nodeId: 'dataset-node',
+        moduleName: 'Dataset Search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        runningTime: 0.4
+      });
+      expect(emitted).not.toHaveProperty('quoteList');
+      expect(emitted).not.toHaveProperty('retrievalResults');
+    }
+
+    // 2. 普通分享显式 showFullText=true：允许随帧返回白名单引用，但必须剥离内部指纹与非 remoteChunkId 的外部 metadata
+    const fullTextStream = vi.fn();
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        workflowStreamResponse: fullTextStream
+      },
+      async () => {
+        const sink = createWorkflowEntryNodeResponseSink({
+          writer: createWriter() as any,
+          apiVersion: 'v2',
+          responseAllData: false,
+          responseDetail: true,
+          showFullText: true,
+          isPublicShare: true
+        });
+        await sink.publish([{ response: datasetResponse }]);
+      }
+    );
+    const fullTextEmitted = fullTextStream.mock.calls[0]?.[0]?.data;
+    expect(fullTextEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(fullTextEmitted.quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-1' });
+
+    // 3. 工具分享（responseAllData=true, isPublicShare=true）：保留工具输出字段，但 showFullText=false 时不提前泄露引用与候选、并剥离审核记录
+    const toolStream = vi.fn();
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        workflowStreamResponse: toolStream
+      },
+      async () => {
+        const sink = createWorkflowEntryNodeResponseSink({
+          writer: createWriter() as any,
+          apiVersion: 'v2',
+          responseAllData: true,
+          responseDetail: true,
+          showFullText: false,
+          isPublicShare: true
+        });
+        await sink.publish([
+          {
+            response: {
+              ...datasetResponse,
+              pluginOutput: { answer: 'tool-ok' },
+              moderationRecords: [
+                {
+                  stage: ModerationStageEnum.output,
+                  verdict: 'pass',
+                  actionTaken: ModerationActionEnum.pass,
+                  hits: []
+                }
+              ]
+            }
+          }
+        ]);
+      }
+    );
+    const toolEmitted = toolStream.mock.calls[0]?.[0]?.data;
+    expect(toolEmitted.pluginOutput).toEqual({ answer: 'tool-ok' });
+    expect(toolEmitted).not.toHaveProperty('quoteList');
+    expect(toolEmitted).not.toHaveProperty('retrievalResults');
+    expect(toolEmitted).not.toHaveProperty('moderationRecords');
+
+    // 4. 内部有权限完整详情（responseAllData=true, isPublicShare=false）：保留引用但必须剥离内部 externalTargetFingerprint
+    const internalStream = vi.fn();
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        workflowStreamResponse: internalStream
+      },
+      async () => {
+        const sink = createWorkflowEntryNodeResponseSink({
+          writer: createWriter() as any,
+          apiVersion: 'v2',
+          responseAllData: true,
+          responseDetail: true,
+          isPublicShare: false
+        });
+        await sink.publish([{ response: datasetResponse }]);
+      }
+    );
+    const internalEmitted = internalStream.mock.calls[0]?.[0]?.data;
+    expect(internalEmitted.quoteList?.[0]?.id).toBe('ext-1');
+    expect(internalEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(internalEmitted.retrievalResults?.[0]).not.toHaveProperty('externalTargetFingerprint');
   });
 });

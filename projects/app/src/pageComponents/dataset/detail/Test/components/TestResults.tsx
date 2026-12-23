@@ -9,10 +9,12 @@ import type { SearchTestStoreItemType } from '@/web/core/dataset/store/searchTes
 
 const TestResults = ({
   datasetTestItem,
-  isExternalDataset = false
+  isExternalDataset = false,
+  externalDatasetLabel
 }: {
   datasetTestItem?: SearchTestStoreItemType;
   isExternalDataset?: boolean;
+  externalDatasetLabel?: string;
 }) => {
   const { t } = useTranslation();
 
@@ -56,6 +58,7 @@ const TestResults = ({
               quoteItem={item}
               canDownloadSource={!item.isExternalDataset}
               canEditData={!item.isExternalDataset}
+              externalDatasetLabel={externalDatasetLabel}
             />
           </Box>
         ))}

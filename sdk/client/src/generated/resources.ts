@@ -800,6 +800,7 @@ const DATASETS_CREATE_SPEC: OperationSpec = {
     'vlmModelId',
     'vlmModel',
     'apiDatasetServer',
+    'externalDatasetConfig',
     'sangforFileParseConfig',
     'inheritPermission'
   ]
@@ -967,6 +968,7 @@ const DATASETS_UPDATE_SPEC: OperationSpec = {
     'websiteConfig',
     'externalReadUrl',
     'apiDatasetServer',
+    'externalDatasetConfig',
     'autoSync',
     'syncAll',
     'chunkSettings',

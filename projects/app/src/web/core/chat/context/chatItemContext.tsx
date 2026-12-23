@@ -82,12 +82,23 @@ export type GetCollectionQuoteDataProps = GetQuoteDataBasicProps & {
   sourceName: string;
   datasetId: string;
 };
+export type GetExternalQuoteSourceDataProps = GetQuoteDataBasicProps & {
+  quoteId?: string;
+  collectionId: string;
+  datasetId: string;
+  remoteDocumentId: string;
+  sourceName: string;
+  sourceUrl?: string;
+};
 export type GetAllQuoteDataProps = GetQuoteDataBasicProps & {
   collectionIdList: string[];
   sourceId?: string;
   sourceName?: string;
 };
-export type GetQuoteProps = GetAllQuoteDataProps | GetCollectionQuoteDataProps;
+export type GetQuoteProps =
+  | GetAllQuoteDataProps
+  | GetCollectionQuoteDataProps
+  | GetExternalQuoteSourceDataProps;
 export type QuoteDataType = {
   rawSearch: SearchDataResponseQuoteListItemType[];
   metadata: GetQuoteProps;
@@ -100,6 +111,9 @@ export type OnOpenCiteModalProps = {
   datasetId?: string;
   quoteId?: string;
   singleQuote?: boolean;
+  isExternalDataset?: boolean;
+  remoteDocumentId?: string;
+  canReadExternalSource?: boolean;
 };
 
 type ChatItemContextType = {

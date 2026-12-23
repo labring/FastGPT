@@ -592,8 +592,7 @@ const prepareCollectionInsertInput = async ({
   backupParse?: boolean;
   maxChunks?: number;
   estimatedChunkCount?: number;
-  tx?: DbSession;
-}): Promise<CreateCollectionWithResultResponseType> => {
+}) => {
   assertWritableDataset(dataset);
 
   const {
@@ -727,6 +726,8 @@ export const createCollectionAndInsertData = async ({
 
   tx?: DbSession;
 }): Promise<CreateCollectionWithResultResponseType> => {
+  assertWritableDataset(dataset);
+
   const needsParse = !rawText && !importedTable && !imageIds;
   if (asyncStaging && !needsParse) {
     if (tx) {

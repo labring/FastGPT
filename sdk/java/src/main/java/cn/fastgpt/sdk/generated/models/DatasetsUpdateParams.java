@@ -63,6 +63,9 @@ public final class DatasetsUpdateParams {
   @JsonProperty("apiDatasetServer")
   private final JsonField<DatasetsUpdateParamsApiDatasetServer> apiDatasetServer;
 
+  @JsonProperty("externalDatasetConfig")
+  private final JsonField<DatasetsUpdateParamsExternalDatasetConfig> externalDatasetConfig;
+
   @JsonProperty("autoSync")
   private final JsonField<Boolean> autoSync;
 
@@ -88,6 +91,7 @@ public final class DatasetsUpdateParams {
     this.websiteConfig = builder.websiteConfig;
     this.externalReadUrl = builder.externalReadUrl;
     this.apiDatasetServer = builder.apiDatasetServer;
+    this.externalDatasetConfig = builder.externalDatasetConfig;
     this.autoSync = builder.autoSync;
     this.syncAll = builder.syncAll;
     this.chunkSettings = builder.chunkSettings;
@@ -112,6 +116,7 @@ public final class DatasetsUpdateParams {
     b.websiteConfig = this.websiteConfig;
     b.externalReadUrl = this.externalReadUrl;
     b.apiDatasetServer = this.apiDatasetServer;
+    b.externalDatasetConfig = this.externalDatasetConfig;
     b.autoSync = this.autoSync;
     b.syncAll = this.syncAll;
     b.chunkSettings = this.chunkSettings;
@@ -220,6 +225,14 @@ public final class DatasetsUpdateParams {
   }
 
   /**
+   * 基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）
+   */
+  @JsonProperty("externalDatasetConfig")
+  public JsonField<DatasetsUpdateParamsExternalDatasetConfig> externalDatasetConfig() {
+    return externalDatasetConfig;
+  }
+
+  /**
    * 是否自动同步
    */
   @JsonProperty("autoSync")
@@ -264,6 +277,7 @@ public final class DatasetsUpdateParams {
     private JsonField<DatasetsUpdateParamsWebsiteConfig> websiteConfig = JsonField.ofMissing();
     private JsonField<String> externalReadUrl = JsonField.ofMissing();
     private JsonField<DatasetsUpdateParamsApiDatasetServer> apiDatasetServer = JsonField.ofMissing();
+    private JsonField<DatasetsUpdateParamsExternalDatasetConfig> externalDatasetConfig = JsonField.ofMissing();
     private JsonField<Boolean> autoSync = JsonField.ofMissing();
     private JsonField<Boolean> syncAll = JsonField.ofMissing();
     private JsonField<DatasetsUpdateParamsChunkSettings> chunkSettings = JsonField.ofMissing();
@@ -539,6 +553,29 @@ public final class DatasetsUpdateParams {
 
     public Builder omitApiDatasetServer() {
       this.apiDatasetServer = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）
+     */
+    public Builder externalDatasetConfig(DatasetsUpdateParamsExternalDatasetConfig value) {
+      this.externalDatasetConfig = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder externalDatasetConfigField(JsonField<DatasetsUpdateParamsExternalDatasetConfig> field) {
+      this.externalDatasetConfig = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder externalDatasetConfigNull() {
+      this.externalDatasetConfig = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitExternalDatasetConfig() {
+      this.externalDatasetConfig = JsonField.ofMissing();
       return this;
     }
 
@@ -1426,6 +1463,202 @@ public final class DatasetsUpdateParams {
 
       public DatasetsUpdateParamsApiDatasetServer build() {
         return new DatasetsUpdateParamsApiDatasetServer(this);
+      }
+    }
+  }
+
+  /**
+   * 基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）
+   */
+  public static final class DatasetsUpdateParamsExternalDatasetConfig {
+    @JsonProperty("pluginId")
+    private final String pluginId;
+
+    @JsonProperty("source")
+    private final JsonField<String> source;
+
+    @JsonProperty("remoteDatasetId")
+    private final JsonField<String> remoteDatasetId;
+
+    @JsonProperty("remoteDatasetName")
+    private final JsonField<String> remoteDatasetName;
+
+    @JsonProperty("secrets")
+    private final JsonField<Map<String, Object>> secrets;
+
+    private DatasetsUpdateParamsExternalDatasetConfig(Builder builder) {
+      this.pluginId = Objects.requireNonNull(builder.pluginId, "pluginId must not be null");
+      this.source = builder.source;
+      this.remoteDatasetId = builder.remoteDatasetId;
+      this.remoteDatasetName = builder.remoteDatasetName;
+      this.secrets = builder.secrets;
+    }
+
+    public static Builder builder() {
+      return new Builder();
+    }
+
+    public Builder toBuilder() {
+      Builder b = new Builder();
+      b.pluginId = this.pluginId;
+      b.source = this.source;
+      b.remoteDatasetId = this.remoteDatasetId;
+      b.remoteDatasetName = this.remoteDatasetName;
+      b.secrets = this.secrets;
+      return b;
+    }
+
+    /**
+     * 第三方知识库插件 ID
+     */
+    @JsonProperty("pluginId")
+    public String pluginId() {
+      return pluginId;
+    }
+
+    /**
+     * 插件来源，默认 system
+     */
+    @JsonProperty("source")
+    public JsonField<String> source() {
+      return source;
+    }
+
+    /**
+     * 远端平台知识库 ID（支持 listDatasets 的插件）
+     */
+    @JsonProperty("remoteDatasetId")
+    public JsonField<String> remoteDatasetId() {
+      return remoteDatasetId;
+    }
+
+    /**
+     * 远端平台知识库名称（仅展示）
+     */
+    @JsonProperty("remoteDatasetName")
+    public JsonField<String> remoteDatasetName() {
+      return remoteDatasetName;
+    }
+
+    /**
+     * 插件实例配置（密文字段入库加密、接口返回脱敏）
+     */
+    @JsonProperty("secrets")
+    public JsonField<Map<String, Object>> secrets() {
+      return secrets;
+    }
+
+    public static final class Builder {
+      private String pluginId;
+      private JsonField<String> source = JsonField.ofMissing();
+      private JsonField<String> remoteDatasetId = JsonField.ofMissing();
+      private JsonField<String> remoteDatasetName = JsonField.ofMissing();
+      private JsonField<Map<String, Object>> secrets = JsonField.ofMissing();
+
+      private Builder() {}
+
+      /**
+       * 第三方知识库插件 ID
+       */
+      public Builder pluginId(String value) {
+        this.pluginId = value;
+        return this;
+      }
+
+      /**
+       * 插件来源，默认 system
+       */
+      public Builder source(String value) {
+        this.source = JsonField.ofNullable(value);
+        return this;
+      }
+
+      public Builder sourceField(JsonField<String> field) {
+        this.source = field == null ? JsonField.ofMissing() : field;
+        return this;
+      }
+
+      public Builder sourceNull() {
+        this.source = JsonField.ofNull();
+        return this;
+      }
+
+      public Builder omitSource() {
+        this.source = JsonField.ofMissing();
+        return this;
+      }
+
+      /**
+       * 远端平台知识库 ID（支持 listDatasets 的插件）
+       */
+      public Builder remoteDatasetId(String value) {
+        this.remoteDatasetId = JsonField.ofNullable(value);
+        return this;
+      }
+
+      public Builder remoteDatasetIdField(JsonField<String> field) {
+        this.remoteDatasetId = field == null ? JsonField.ofMissing() : field;
+        return this;
+      }
+
+      public Builder remoteDatasetIdNull() {
+        this.remoteDatasetId = JsonField.ofNull();
+        return this;
+      }
+
+      public Builder omitRemoteDatasetId() {
+        this.remoteDatasetId = JsonField.ofMissing();
+        return this;
+      }
+
+      /**
+       * 远端平台知识库名称（仅展示）
+       */
+      public Builder remoteDatasetName(String value) {
+        this.remoteDatasetName = JsonField.ofNullable(value);
+        return this;
+      }
+
+      public Builder remoteDatasetNameField(JsonField<String> field) {
+        this.remoteDatasetName = field == null ? JsonField.ofMissing() : field;
+        return this;
+      }
+
+      public Builder remoteDatasetNameNull() {
+        this.remoteDatasetName = JsonField.ofNull();
+        return this;
+      }
+
+      public Builder omitRemoteDatasetName() {
+        this.remoteDatasetName = JsonField.ofMissing();
+        return this;
+      }
+
+      /**
+       * 插件实例配置（密文字段入库加密、接口返回脱敏）
+       */
+      public Builder secrets(Map<String, Object> value) {
+        this.secrets = value == null ? JsonField.ofNull() : JsonField.of(Collections.unmodifiableMap(new LinkedHashMap<>(value)));
+        return this;
+      }
+
+      public Builder secretsField(JsonField<Map<String, Object>> field) {
+        this.secrets = field == null ? JsonField.ofMissing() : field;
+        return this;
+      }
+
+      public Builder secretsNull() {
+        this.secrets = JsonField.ofNull();
+        return this;
+      }
+
+      public Builder omitSecrets() {
+        this.secrets = JsonField.ofMissing();
+        return this;
+      }
+
+      public DatasetsUpdateParamsExternalDatasetConfig build() {
+        return new DatasetsUpdateParamsExternalDatasetConfig(this);
       }
     }
   }

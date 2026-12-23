@@ -9,7 +9,10 @@ import { useContextSelector } from 'use-context-selector';
 import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import {
+  hasMultipleDatasetEmbeddingModels,
+  isSingleExternalDatasetOnly
+} from '@fastgpt/global/core/dataset/search/utils';
 import type {
   FlowNodeInputItemType,
   SelectedDatasetType
@@ -51,24 +54,25 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
     );
   }, [currentInputs]);
 
-  const { hasMultiEmbeddingModels, hasExternalDataset } = useMemo(() => {
+  const { hasMultiEmbeddingModels, hasExternalDataset, isSingleExternalOnly } = useMemo(() => {
     const datasetsInput = currentInputs.find(
       (input) => input.key === NodeInputKeyEnum.datasetSelectList
     );
     const selected = Array.isArray(datasetsInput?.value)
       ? (datasetsInput.value as SelectedDatasetType[])
       : [];
+    const normalized = normalizeSelectedDatasets(selected);
+    const externalSelected = normalized.some((d) => d?.type === DatasetTypeEnum.externalDataset);
     return {
-      hasMultiEmbeddingModels: hasMultipleDatasetEmbeddingModels(
-        normalizeSelectedDatasets(selected)
-      ),
-      hasExternalDataset: selected.some((d) => d?.type === DatasetTypeEnum.externalDataset)
+      hasMultiEmbeddingModels: hasMultipleDatasetEmbeddingModels(normalized),
+      hasExternalDataset: externalSelected,
+      isSingleExternalOnly: isSingleExternalDatasetOnly(normalized)
     };
   }, [currentInputs]);
 
   const { isOpen, onOpen, onClose } = useDisclosure();
 
-  if (hasExternalDataset) return null;
+  if (isSingleExternalOnly) return null;
 
   return (
     <>
@@ -92,6 +96,7 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
         limit={data.limit}
         usingReRank={data.usingReRank}
         hasMultiEmbeddingModels={hasMultiEmbeddingModels}
+        hasExternalDataset={hasExternalDataset}
         usingExtensionQuery={data.datasetSearchUsingExtensionQuery}
         queryExtensionModel={data.datasetSearchExtensionModelId}
       />
@@ -102,6 +107,7 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
           appId={appId || undefined}
           maxTokens={llmMaxQuoteContext}
           hasMultiEmbeddingModels={hasMultiEmbeddingModels}
+          hasExternalDataset={hasExternalDataset}
           onClose={onClose}
           onSuccess={(e) => {
             // 记录级增改：以派发瞬间的 inputs 为基准合并后一次提交，避免逐条提交产生多条历史。

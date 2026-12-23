@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
 import { ExternalDatasetSecretMaskedValue } from '@fastgpt/global/core/dataset/constants';
 import type { ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { isHttpUrl } from '@fastgpt/global/common/string/url';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -7,12 +10,12 @@ import {
   encryptPluginSecrets,
   extractPluginSecretKeys,
   hasConfiguredPluginSecretValue,
+  isPluginSecretCipherObject,
   maskPluginSecrets,
   mergePluginSecretsForUpdate
 } from '../../plugin/secretUtils';
 
 const TARGET_ENDPOINT_KEY_PATTERN = /(?:url|endpoint|host|origin|domain|server)/i;
-const HTTP_URL_PREFIX_PATTERN = /^https?:\/\//i;
 
 const isTargetEndpointField = ({
   key,
@@ -27,16 +30,87 @@ const isTargetEndpointField = ({
 }): boolean => {
   if (TARGET_ENDPOINT_KEY_PATTERN.test(key)) return true;
 
-  const properties =
-    secretSchema && typeof secretSchema === 'object'
-      ? (secretSchema as { properties?: Record<string, { format?: unknown }> }).properties
-      : undefined;
+  const properties = isPlainRecord(secretSchema)
+    ? (secretSchema.properties as Record<string, { format?: unknown }> | undefined)
+    : undefined;
   if (properties?.[key]?.format === 'uri') return true;
 
   return (
-    (typeof existingValue === 'string' && HTTP_URL_PREFIX_PATTERN.test(existingValue.trim())) ||
-    (typeof incomingValue === 'string' && HTTP_URL_PREFIX_PATTERN.test(incomingValue.trim()))
+    (typeof existingValue === 'string' && isHttpUrl(existingValue)) ||
+    (typeof incomingValue === 'string' && isHttpUrl(incomingValue))
   );
+};
+
+const canonicalizeNonSecretValue = (value: unknown, isEndpoint: boolean): unknown => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === ExternalDatasetSecretMaskedValue) return undefined;
+    return isEndpoint ? trimmed.replace(/\/+$/, '') : trimmed;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => canonicalizeNonSecretValue(item, false))
+      .filter((item) => item !== undefined);
+  }
+  if (isPlainRecord(value)) {
+    if (isPluginSecretCipherObject(value)) return undefined;
+    const sortedEntries = Object.keys(value)
+      .sort()
+      .map((k) => [k, canonicalizeNonSecretValue(value[k], false)])
+      .filter(([, v]) => v !== undefined);
+    return sortedEntries.length > 0 ? Object.fromEntries(sortedEntries) : undefined;
+  }
+  return undefined;
+};
+
+/**
+ * 基于外部知识库的非敏感目标身份（`pluginId`、`source`、`remoteDatasetId` 与剔除全部密钥后的连接目标配置）
+ * 计算确定性 SHA-256 指纹，用于绑定历史引用快照并在 `getExternalQuoteSource` 代理前防止管理员改绑目标后的跨目标错读。
+ * 严禁将任何明文凭据、密文对象或脱敏占位符纳入指纹计算。
+ */
+export const buildExternalDatasetTargetFingerprint = ({
+  config,
+  secretSchema
+}: {
+  config?: ExternalDatasetConfigType | null;
+  secretSchema?: unknown;
+}): string => {
+  const pluginId = config?.pluginId?.trim() || '';
+  const source = config?.source?.trim() || 'system';
+  const remoteDatasetId = config?.remoteDatasetId?.trim() || '';
+  const secretKeys = getExternalDatasetSecretKeys(secretSchema);
+
+  const nonSecretConfig: Record<string, unknown> = {};
+  if (config?.secrets && typeof config.secrets === 'object') {
+    for (const key of Object.keys(config.secrets).sort()) {
+      if (secretKeys.has(key)) continue;
+      const rawValue = config.secrets[key];
+      if (isPluginSecretCipherObject(rawValue)) continue;
+      const normalized = canonicalizeNonSecretValue(
+        rawValue,
+        isTargetEndpointField({
+          key,
+          existingValue: rawValue,
+          incomingValue: rawValue,
+          secretSchema
+        })
+      );
+      if (normalized !== undefined) {
+        nonSecretConfig[key] = normalized;
+      }
+    }
+  }
+
+  const canonicalPayload = JSON.stringify({
+    v: 1,
+    pluginId,
+    source,
+    remoteDatasetId,
+    nonSecretConfig
+  });
+  return `v1:${createHash('sha256').update(canonicalPayload).digest('hex').slice(0, 32)}`;
 };
 
 const normalizeTargetValue = (value: unknown): string => {
@@ -52,13 +126,10 @@ export const getExternalDatasetSecretKeys = (secretSchema?: unknown): Set<string
   extractPluginSecretKeys(secretSchema);
 
 /** 从 `inputSchema` 中提取插件声明支持的标准检索入参名集合。 */
-export const getExternalDatasetSupportedInputKeys = (inputSchema?: unknown): Set<string> => {
-  if (!inputSchema || typeof inputSchema !== 'object') return new Set(['query']);
-  const properties = (inputSchema as { properties?: unknown }).properties;
-  if (!properties || typeof properties !== 'object') return new Set(['query']);
-
-  return new Set(Object.keys(properties as Record<string, unknown>));
-};
+export const getExternalDatasetSupportedInputKeys = (inputSchema?: unknown): Set<string> =>
+  isPlainRecord(inputSchema) && isPlainRecord(inputSchema.properties)
+    ? new Set(Object.keys(inputSchema.properties))
+    : new Set(['query']);
 
 /**
  * 将前端提交的配置与已保存的密文配置合并：
@@ -187,7 +258,7 @@ export const decryptExternalDatasetSecrets = ({
     decryptCipherObjectsFallback: true
   });
 
-/** 按插件 `secretSchema.required` 校验必填项是否齐全（有 default 的字段允许缺省）。 */
+/** 按插件 `secretSchema.required` 校验必填项是否齐全。 */
 export const assertRequiredExternalDatasetSecrets = ({
   secrets,
   secretSchema
@@ -198,16 +269,13 @@ export const assertRequiredExternalDatasetSecrets = ({
   if (!secretSchema || typeof secretSchema !== 'object') return;
   const schema = secretSchema as {
     required?: unknown;
-    properties?: Record<string, { default?: unknown }>;
   };
   if (!Array.isArray(schema.required)) return;
 
   const missing: string[] = [];
   for (const key of schema.required) {
     if (typeof key !== 'string') continue;
-    const fieldDef = schema.properties?.[key];
-    const hasDefault = fieldDef && fieldDef.default !== undefined;
-    if (!hasDefault && !hasConfiguredPluginSecretValue(secrets?.[key])) {
+    if (!hasConfiguredPluginSecretValue(secrets?.[key])) {
       missing.push(key);
     }
   }

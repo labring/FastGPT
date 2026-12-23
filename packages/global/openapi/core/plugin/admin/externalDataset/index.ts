@@ -5,7 +5,8 @@ import {
   DisableExternalDatasetPluginResponseSchema,
   GetAdminExternalDatasetPluginListResponseSchema,
   RestoreExternalDatasetPluginBodySchema,
-  RestoreExternalDatasetPluginResponseSchema
+  RestoreExternalDatasetPluginResponseSchema,
+  UpdateExternalDatasetPluginOrderBodySchema
 } from './api';
 
 export const AdminPluginExternalDatasetPath: OpenAPIPath = {
@@ -73,6 +74,26 @@ export const AdminPluginExternalDatasetPath: OpenAPIPath = {
               schema: RestoreExternalDatasetPluginResponseSchema
             }
           }
+        }
+      }
+    }
+  },
+  '/core/plugin/admin/externalDataset/updateOrder': {
+    put: {
+      summary: '更新第三方知识库插件顺序',
+      description: '按拖拽后的数组顺序批量保存第三方知识库插件的展示顺序，需要系统管理员权限',
+      tags: [DevApiTagsMap.pluginAdmin],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: UpdateExternalDatasetPluginOrderBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '成功更新第三方知识库插件顺序'
         }
       }
     }

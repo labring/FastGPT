@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import ComplianceTip from '@/components/common/ComplianceTip/index';
 import AIModelSelector from '@/components/Select/AIModelSelector';
 import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
@@ -6,9 +6,11 @@ import { getDocPath } from '@/web/common/system/doc';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
 import { postCreateDataset } from '@/web/core/dataset/api';
 import { Box, Button, Flex, HStack, Input } from '@chakra-ui/react';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
 import type { CreateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
+import type { ExternalDatasetDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { useUploadAvatar } from '@fastgpt/web/common/file/hooks/useUploadAvatar';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -21,7 +23,7 @@ import { useTranslation } from 'next-i18next';
 import { useRouter } from 'next/router';
 import { useForm } from 'react-hook-form';
 import ApiDatasetForm from '../ApiDatasetForm';
-import ExternalDatasetForm from '../ExternalDatasetForm';
+import ExternalDatasetForm, { buildDefaultExternalSecrets } from '../ExternalDatasetForm';
 
 export type CreateDatasetType =
   | DatasetTypeEnum.dataset
@@ -35,29 +37,54 @@ export type CreateDatasetType =
 const CreateModal = ({
   onClose,
   parentId,
-  type
+  type,
+  externalPlugin
 }: {
   onClose: () => void;
   parentId?: string;
   type: CreateDatasetType;
+  externalPlugin?: ExternalDatasetDetailType;
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const router = useRouter();
+  const isExternalDataset = type === DatasetTypeEnum.externalDataset;
+
+  const initialExternalConfig = useMemo(() => {
+    if (!isExternalDataset || !externalPlugin) return undefined;
+    return {
+      pluginId: externalPlugin.pluginId,
+      source: 'system',
+      secrets: buildDefaultExternalSecrets(externalPlugin.secretSchema)
+    };
+  }, [externalPlugin, isExternalDataset]);
+
+  const modalTitle = useMemo(() => {
+    if (isExternalDataset && externalPlugin) {
+      const pluginName =
+        parseI18nString(externalPlugin.name as any, i18n.language || 'zh-CN') ||
+        externalPlugin.pluginId;
+      return t('dataset:create_dataset_title', { name: pluginName });
+    }
+    return t('dataset:create_dataset_title', { name: t(DatasetTypeMap[type].label) });
+  }, [externalPlugin, i18n.language, isExternalDataset, t, type]);
 
   const form = useForm<CreateDatasetBody>({
     defaultValues: {
       parentId,
       type: type || DatasetTypeEnum.dataset,
-      avatar: DatasetTypeMap[type].avatar,
+      avatar:
+        isExternalDataset && externalPlugin?.icon
+          ? externalPlugin.icon
+          : DatasetTypeMap[type].avatar,
       name: '',
       intro: '',
       vectorModelId: '',
       agentModelId: '',
-      vlmModelId: ''
+      vlmModelId: '',
+      ...(initialExternalConfig ? { externalDatasetConfig: initialExternalConfig } : {})
     }
   });
   const { register, setValue, handleSubmit, watch } = form;
-  const isExternalDataset = type === DatasetTypeEnum.externalDataset;
   useEffect(() => {
     if (isExternalDataset) return;
     let active = true;
@@ -126,7 +153,7 @@ const CreateModal = ({
       onClose={onClose}
       size={'md'}
       isCentered
-      title={t('dataset:create_dataset_title', { name: t(DatasetTypeMap[type].label) })}
+      title={modalTitle}
       borderRadius={'10px'}
       footer={
         <>
@@ -173,6 +200,7 @@ const CreateModal = ({
                   h={['28px', '32px']}
                   cursor={'pointer'}
                   borderRadius={'md'}
+                  {...(isExternalDataset ? { bg: 'white', boxShadow: '3' } : {})}
                   onClick={handleAvatarSelectorOpen}
                 />
               </MyTooltip>
@@ -293,6 +321,8 @@ const CreateModal = ({
           <Box mt={4} w={'100%'}>
             <ExternalDatasetForm
               value={externalDatasetConfig}
+              lockedPluginId={externalPlugin?.pluginId}
+              pluginDetailOverride={externalPlugin}
               onChange={(next) => setValue('externalDatasetConfig', next, { shouldDirty: true })}
               onSuggestName={(suggested) => {
                 if (!form.getValues('name')) {
@@ -322,7 +352,17 @@ const CreateModal = ({
           </Box>
         )}
 
-        <ComplianceTip pb={0} pt={0} px={0} type={'dataset'} />
+        <ComplianceTip
+          mt={2}
+          pt={0}
+          pb={0}
+          px={0}
+          textAlign={'left'}
+          fontSize={'12px'}
+          lineHeight={'16px'}
+          color={'myGray.400'}
+          type={'dataset'}
+        />
 
         <AvatarUploader />
       </Flex>

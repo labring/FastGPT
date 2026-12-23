@@ -23,6 +23,7 @@ import type {
 } from '@fastgpt/global/common/parentFolder/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   hasMultipleDatasetEmbeddingModels,
@@ -65,7 +66,8 @@ export const DatasetSelectModal = ({
   onClose: () => void;
 }) => {
   // Translation function
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n?.language || 'zh-CN';
   // Current selected datasets, initialized with defaultSelectedDatasets
   const [selectedDatasets, setSelectedDatasets] =
     useState<SelectedDatasetType[]>(defaultSelectedDatasets);
@@ -112,13 +114,16 @@ export const DatasetSelectModal = ({
           let changed = false;
           const next = new Map(prev);
           for (const item of loaded) {
-            if (!item.vectorModel) continue;
+            if (item.type === DatasetTypeEnum.folder || item.type === UNKNOWN_ENUM_VALUE) {
+              continue;
+            }
             const existing = next.get(item._id);
             if (
               !existing ||
-              existing.vectorModel?.modelId !== item.vectorModel.modelId ||
-              existing.vectorModel?.model !== item.vectorModel.model ||
-              existing.vectorModel?.name !== item.vectorModel.name
+              existing.type !== item.type ||
+              existing.vectorModel?.modelId !== item.vectorModel?.modelId ||
+              existing.vectorModel?.model !== item.vectorModel?.model ||
+              existing.vectorModel?.name !== item.vectorModel?.name
             ) {
               next.set(item._id, item);
               changed = true;
@@ -131,28 +136,35 @@ export const DatasetSelectModal = ({
   );
   const { datasets, paths } = data;
 
-  // 合并历史目录/搜索缓存与当前列表，切换目录或搜索后仍保留已选知识库的 vectorModel 回填信息。
+  // 合并历史目录/搜索缓存与当前列表，切换目录或搜索后仍保留已选原生/外部知识库的 type 与 vectorModel 回填信息。
   const loadedDatasetMap = useMemo(() => {
     const merged = new Map(cachedDatasetMap);
     datasets.forEach((item) => {
-      if (item.vectorModel) {
+      if (item.type !== DatasetTypeEnum.folder && item.type !== UNKNOWN_ENUM_VALUE) {
         merged.set(item._id, item);
       }
     });
     return merged;
   }, [cachedDatasetMap, datasets]);
-  // 从已加载缓存中按 _id 回填缺失的 vectorModel，兼容历史未存 modelId 或旧入口只存基本字段的已选知识库。
+  // 从已加载缓存中按 _id 回填缺失的 type 与 vectorModel，兼容无 vectorModel 的外部库及历史未存 modelId 的原生库。
   const enrichDatasets = useCallback(
     (items: SelectedDatasetType[]) =>
       items.map((selected) => {
         const loaded = loadedDatasetMap.get(selected.datasetId);
-        if (!loaded?.vectorModel) return selected;
-        if (selected.vectorModel?.modelId && selected.vectorModel?.model) {
+        if (!loaded) return selected;
+        const nextType =
+          selected.type ?? (loaded.type === UNKNOWN_ENUM_VALUE ? undefined : loaded.type);
+        const nextVectorModel =
+          selected.vectorModel?.modelId && selected.vectorModel?.model
+            ? selected.vectorModel
+            : (loaded.vectorModel ?? selected.vectorModel);
+        if (nextType === selected.type && nextVectorModel === selected.vectorModel) {
           return selected;
         }
         return {
           ...selected,
-          vectorModel: loaded.vectorModel
+          ...(nextType ? { type: nextType } : {}),
+          ...(nextVectorModel ? { vectorModel: nextVectorModel } : {})
         };
       }),
     [loadedDatasetMap]
@@ -208,6 +220,7 @@ export const DatasetSelectModal = ({
     if (item.type === UNKNOWN_ENUM_VALUE) {
       return;
     }
+    const datasetType = item.type;
     if (checked) {
       if (!isSelectableDataset(item)) {
         return toast({
@@ -222,7 +235,7 @@ export const DatasetSelectModal = ({
           datasetId: item._id,
           avatar: item.avatar,
           name: item.name,
-          type: item.type,
+          type: datasetType,
           vectorModel: item.vectorModel ?? { model: '' }
         }
       ]);
@@ -239,11 +252,16 @@ export const DatasetSelectModal = ({
   const isRootEmpty = useMemo(() => {
     return datasets.length === 0 && paths.length === 0 && !searchKey && !isFetching;
   }, [datasets.length, isFetching, paths.length, searchKey]);
+  const hasExternalDataset = useMemo(
+    () =>
+      enrichedSelectedDatasets.some((dataset) => dataset.type === DatasetTypeEnum.externalDataset),
+    [enrichedSelectedDatasets]
+  );
   const isAutoRerankCandidate =
     !isRootEmpty &&
     !usingReRank &&
     hasMultiEmbeddingModels &&
-    searchMode !== DatasetSearchModeEnum.fullTextRecall;
+    (hasExternalDataset || searchMode !== DatasetSearchModeEnum.fullTextRecall);
   const { data: queriedAutoRerankStatus, error: autoRerankQueryError } = useModelQuery({
     enabled: isAutoRerankCandidate,
     queryKey: 'autoRerankStatus',
@@ -498,7 +516,11 @@ export const DatasetSelectModal = ({
                               ) : item.type === UNKNOWN_ENUM_VALUE ? (
                                 <>{t('common:UnKnow')}</>
                               ) : item.type === DatasetTypeEnum.externalDataset ? (
-                                <>{t('dataset:external_dataset')}</>
+                                <>
+                                  {(item.externalDatasetPluginName
+                                    ? parseI18nString(item.externalDatasetPluginName as any, lang)
+                                    : undefined) || t('dataset:external_dataset')}
+                                </>
                               ) : (
                                 <>
                                   {t('app:Index')}:{' '}
@@ -540,7 +562,7 @@ export const DatasetSelectModal = ({
                               datasetId: item._id,
                               avatar: item.avatar,
                               name: item.name,
-                              type: item.type,
+                              type: item.type === UNKNOWN_ENUM_VALUE ? undefined : item.type,
                               vectorModel: item.vectorModel ?? { model: '' }
                             }));
                             setSelectedDatasets((prev) => [...prev, ...newSelections]);
@@ -584,17 +606,25 @@ export const DatasetSelectModal = ({
                           <EmptyTip text={t('app:No_selected_dataset')} />
                         )}
                         {enrichedSelectedDatasets.map((item) => {
-                          const loadedVectorModel = loadedDatasetMap.get(
-                            item.datasetId
-                          )?.vectorModel;
-                          const vectorModelLabel =
-                            loadedVectorModel?.name ||
-                            (item.vectorModel &&
-                            'name' in item.vectorModel &&
-                            typeof item.vectorModel.name === 'string'
-                              ? item.vectorModel.name
-                              : undefined) ||
-                            item.vectorModel?.model;
+                          const loadedItem = loadedDatasetMap.get(item.datasetId);
+                          const isExternal =
+                            loadedItem?.type === DatasetTypeEnum.externalDataset ||
+                            item.type === DatasetTypeEnum.externalDataset;
+                          const externalPluginLabel = isExternal
+                            ? (loadedItem?.externalDatasetPluginName
+                                ? parseI18nString(loadedItem.externalDatasetPluginName as any, lang)
+                                : undefined) || t('dataset:external_dataset')
+                            : undefined;
+                          const loadedVectorModel = loadedItem?.vectorModel;
+                          const vectorModelLabel = !isExternal
+                            ? loadedVectorModel?.name ||
+                              (item.vectorModel &&
+                              'name' in item.vectorModel &&
+                              typeof item.vectorModel.name === 'string'
+                                ? item.vectorModel.name
+                                : undefined) ||
+                              item.vectorModel?.model
+                            : undefined;
                           return (
                             <Flex
                               key={item.datasetId}
@@ -619,8 +649,8 @@ export const DatasetSelectModal = ({
                                     {item.name}
                                   </Box>
                                 </MyTooltip>
-                                {vectorModelLabel && (
-                                  <MyTooltip label={vectorModelLabel} showOnlyWhenOverflow>
+                                {externalPluginLabel ? (
+                                  <MyTooltip label={externalPluginLabel} showOnlyWhenOverflow>
                                     <Box
                                       fontSize="xs"
                                       color="myGray.500"
@@ -628,9 +658,23 @@ export const DatasetSelectModal = ({
                                       lineHeight={1.2}
                                       mt={0.5}
                                     >
-                                      {t('app:Index')}: {vectorModelLabel}
+                                      {externalPluginLabel}
                                     </Box>
                                   </MyTooltip>
+                                ) : (
+                                  vectorModelLabel && (
+                                    <MyTooltip label={vectorModelLabel} showOnlyWhenOverflow>
+                                      <Box
+                                        fontSize="xs"
+                                        color="myGray.500"
+                                        className="textEllipsis"
+                                        lineHeight={1.2}
+                                        mt={0.5}
+                                      >
+                                        {t('app:Index')}: {vectorModelLabel}
+                                      </Box>
+                                    </MyTooltip>
+                                  )
                                 )}
                               </Box>
                               <IconButton

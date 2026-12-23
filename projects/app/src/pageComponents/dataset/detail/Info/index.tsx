@@ -10,21 +10,10 @@ import {
 import { postRebuildEmbedding } from '@/web/core/dataset/api/training';
 import { postDisableCollectionPermission, putDatasetById } from '@/web/core/dataset/api';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
-import {
-  Alert,
-  AlertIcon,
-  Box,
-  Button,
-  Flex,
-  Input,
-  Switch,
-  Skeleton,
-  SkeletonText,
-  Text
-} from '@chakra-ui/react';
+import { Box, Button, Flex, Input, Switch, Skeleton, SkeletonText, Text } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import ExternalDatasetForm from '../../ExternalDatasetForm';
+import ExternalDatasetForm, { buildDefaultExternalSecrets } from '../../ExternalDatasetForm';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
@@ -78,6 +67,17 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   const { feConfigs } = useSystemStore();
   const isApiDataset = isApiDatasetType(datasetDetail.type);
   const isExternalDataset = datasetDetail.type === DatasetTypeEnum.externalDataset;
+  const externalPluginDisplayName = isExternalDataset
+    ? (datasetDetail.externalDatasetMeta?.pluginName
+        ? parseI18nString(
+            datasetDetail.externalDatasetMeta.pluginName as any,
+            i18n.language || 'zh-CN'
+          )
+        : undefined) || datasetDetail.externalDatasetConfig?.pluginId
+    : undefined;
+  const externalPluginAvatar = isExternalDataset
+    ? datasetDetail.externalDatasetMeta?.pluginAvatar
+    : undefined;
 
   const [editedDataset, setEditedDataset] = useState<EditResourceInfoFormType>();
   const [editedAPIDataset, setEditedAPIDataset] = useState<EditAPIDatasetInfoFormType>();
@@ -274,7 +274,11 @@ const Info = ({ datasetId }: { datasetId: string }) => {
         </Flex>
         {datasetDetail.type && (
           <Flex alignItems={'center'} justifyContent={'space-between'}>
-            <DatasetTypeTag type={datasetDetail.type} />
+            <DatasetTypeTag
+              type={datasetDetail.type}
+              label={externalPluginDisplayName}
+              iconSrc={externalPluginAvatar}
+            />
           </Flex>
         )}
         <MyTooltip
@@ -306,61 +310,44 @@ const Info = ({ datasetId }: { datasetId: string }) => {
 
         {isExternalDataset ? (
           <Box mt={5} w={'100%'}>
-            {datasetDetail.externalDatasetMeta?.available === false && (
-              <Alert status={'error'} borderRadius={'md'} fontSize={'xs'} mb={3}>
-                <AlertIcon />
-                {t('dataset:external_dataset_plugin_unavailable')}
-              </Alert>
-            )}
             <Flex flexDir={'column'} gap={2}>
-              <Box>
-                <FormLabel fontSize={'mini'} fontWeight={'500'}>
-                  {t('dataset:external_dataset_plugin')}
-                </FormLabel>
-                <Text fontSize={'mini'} color={'myGray.700'} mt={1}>
-                  {datasetDetail.externalDatasetMeta?.pluginName
-                    ? parseI18nString(
-                        datasetDetail.externalDatasetMeta.pluginName as any,
-                        i18n.language || 'zh-CN'
-                      )
-                    : datasetDetail.externalDatasetConfig?.pluginId || '-'}
-                </Text>
-              </Box>
               {datasetDetail.externalDatasetConfig?.remoteDatasetId && (
                 <Box>
                   <FormLabel fontSize={'mini'} fontWeight={'500'}>
                     {t('dataset:external_dataset_remote_target')}
                   </FormLabel>
                   <Text fontSize={'mini'} color={'myGray.700'} mt={1} wordBreak={'break-all'}>
-                    {datasetDetail.externalDatasetConfig.remoteDatasetName
-                      ? `${datasetDetail.externalDatasetConfig.remoteDatasetName} (${datasetDetail.externalDatasetConfig.remoteDatasetId})`
-                      : datasetDetail.externalDatasetConfig.remoteDatasetId}
+                    {datasetDetail.externalDatasetConfig.remoteDatasetName ||
+                      datasetDetail.externalDatasetConfig.remoteDatasetId}
                   </Text>
                 </Box>
               )}
               {datasetDetail.permission.hasManagePer && datasetDetail.externalDatasetConfig && (
-                <MyTooltip
-                  label={
-                    datasetDetail.externalDatasetMeta?.available === false
-                      ? t('dataset:external_dataset_plugin_unavailable')
-                      : undefined
-                  }
-                >
-                  <Button
-                    mt={2}
-                    size={'xs'}
-                    variant={'whitePrimary'}
-                    isDisabled={datasetDetail.externalDatasetMeta?.available === false}
-                    onClick={() =>
-                      setEditingExternalConfig({
-                        ...datasetDetail.externalDatasetConfig!,
-                        secrets: { ...(datasetDetail.externalDatasetConfig!.secrets ?? {}) }
-                      })
+                <Button
+                  mt={2}
+                  size={'xs'}
+                  variant={'whitePrimary'}
+                  onClick={() => {
+                    if (datasetDetail.externalDatasetMeta?.available === false) {
+                      toast({
+                        status: 'error',
+                        title: t('dataset:external_dataset_plugin_unavailable')
+                      });
+                      return;
                     }
-                  >
-                    {t('dataset:edit_dataset_config')}
-                  </Button>
-                </MyTooltip>
+                    setEditingExternalConfig({
+                      ...datasetDetail.externalDatasetConfig!,
+                      secrets: {
+                        ...buildDefaultExternalSecrets(
+                          datasetDetail.externalDatasetMeta?.secretSchema
+                        ),
+                        ...(datasetDetail.externalDatasetConfig!.secrets ?? {})
+                      }
+                    });
+                  }}
+                >
+                  {t('dataset:edit_config')}
+                </Button>
               )}
             </Flex>
           </Box>

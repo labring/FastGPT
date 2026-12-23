@@ -48,6 +48,9 @@ public final class DatasetsDetailRes {
   @JsonProperty("inheritPermission")
   private Boolean inheritPermission;
 
+  @JsonProperty("collectionPermissionTask")
+  private DatasetsDetailResCollectionPermissionTask collectionPermissionTask;
+
   @JsonProperty("collectionPermissionEnabled")
   private Boolean collectionPermissionEnabled;
 
@@ -83,6 +86,9 @@ public final class DatasetsDetailRes {
 
   @JsonProperty("apiDatasetServer")
   private DatasetsDetailResApiDatasetServer apiDatasetServer;
+
+  @JsonProperty("externalDatasetConfig")
+  private DatasetsDetailResExternalDatasetConfig externalDatasetConfig;
 
   @JsonProperty("deleteTime")
   private String deleteTime;
@@ -140,6 +146,9 @@ public final class DatasetsDetailRes {
 
   @JsonProperty("vlmModel")
   private DatasetsDetailResVlmModel vlmModel;
+
+  @JsonProperty("externalDatasetMeta")
+  private DatasetsDetailResExternalDatasetMeta externalDatasetMeta;
 
   @JsonProperty("permission")
   private DatasetsDetailResPermission permission;
@@ -207,6 +216,14 @@ public final class DatasetsDetailRes {
   }
 
   /**
+   * 文档权限切换中，仅公开方向
+   */
+  @JsonProperty("collectionPermissionTask")
+  public DatasetsDetailResCollectionPermissionTask collectionPermissionTask() {
+    return collectionPermissionTask;
+  }
+
+  /**
    * collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）
    */
   @JsonProperty("collectionPermissionEnabled")
@@ -240,7 +257,7 @@ public final class DatasetsDetailRes {
 
   /**
    * 数据集类型
-   * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
+   * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown".
    */
   @JsonProperty("type")
   public String type() {
@@ -301,6 +318,14 @@ public final class DatasetsDetailRes {
   @JsonProperty("apiDatasetServer")
   public DatasetsDetailResApiDatasetServer apiDatasetServer() {
     return apiDatasetServer;
+  }
+
+  /**
+   * 第三方只读知识库插件配置
+   */
+  @JsonProperty("externalDatasetConfig")
+  public DatasetsDetailResExternalDatasetConfig externalDatasetConfig() {
+    return externalDatasetConfig;
   }
 
   /**
@@ -454,6 +479,14 @@ public final class DatasetsDetailRes {
   }
 
   /**
+   * 第三方知识库关联插件的实时可用状态与能力声明
+   */
+  @JsonProperty("externalDatasetMeta")
+  public DatasetsDetailResExternalDatasetMeta externalDatasetMeta() {
+    return externalDatasetMeta;
+  }
+
+  /**
    * 权限对象序列化后的 JSON 结构
    */
   @JsonProperty("permission")
@@ -471,6 +504,39 @@ public final class DatasetsDetailRes {
   @JsonAnyGetter
   public Map<String, Object> additionalProperties() {
     return Collections.unmodifiableMap(additionalProperties);
+  }
+
+  /**
+   * 文档权限切换中，仅公开方向
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResCollectionPermissionTask {
+    @JsonProperty("enable")
+    private Boolean enable;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResCollectionPermissionTask() {}
+
+    /**
+     * 正在开启文档权限，false 表示正在清理
+     */
+    @JsonProperty("enable")
+    public Boolean enable() {
+      return enable;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
   }
 
   /**
@@ -1064,6 +1130,83 @@ public final class DatasetsDetailRes {
     @JsonProperty("permissionSync")
     public Boolean permissionSync() {
       return permissionSync;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * 第三方只读知识库插件配置
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResExternalDatasetConfig {
+    @JsonProperty("pluginId")
+    private String pluginId;
+
+    @JsonProperty("source")
+    private String source;
+
+    @JsonProperty("remoteDatasetId")
+    private String remoteDatasetId;
+
+    @JsonProperty("remoteDatasetName")
+    private String remoteDatasetName;
+
+    @JsonProperty("secrets")
+    private Map<String, Object> secrets;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResExternalDatasetConfig() {}
+
+    /**
+     * 第三方知识库插件 ID
+     */
+    @JsonProperty("pluginId")
+    public String pluginId() {
+      return pluginId;
+    }
+
+    /**
+     * 插件来源，默认 system
+     */
+    @JsonProperty("source")
+    public String source() {
+      return source;
+    }
+
+    /**
+     * 远端平台知识库 ID（支持 listDatasets 的插件）
+     */
+    @JsonProperty("remoteDatasetId")
+    public String remoteDatasetId() {
+      return remoteDatasetId;
+    }
+
+    /**
+     * 远端平台知识库名称（仅展示）
+     */
+    @JsonProperty("remoteDatasetName")
+    public String remoteDatasetName() {
+      return remoteDatasetName;
+    }
+
+    /**
+     * 插件实例配置（密文字段入库加密、接口返回脱敏）
+     */
+    @JsonProperty("secrets")
+    public Map<String, Object> secrets() {
+      return secrets;
     }
 
     @JsonAnySetter
@@ -2505,6 +2648,105 @@ public final class DatasetsDetailRes {
     @JsonProperty("avatar")
     public String avatar() {
       return avatar;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * 第三方知识库关联插件的实时可用状态与能力声明
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResExternalDatasetMeta {
+    @JsonProperty("available")
+    private Boolean available;
+
+    @JsonProperty("reason")
+    private String reason;
+
+    @JsonProperty("pluginName")
+    private Object pluginName;
+
+    @JsonProperty("pluginAvatar")
+    private String pluginAvatar;
+
+    @JsonProperty("secretSchema")
+    private Map<String, Object> secretSchema;
+
+    @JsonProperty("inputSchema")
+    private Map<String, Object> inputSchema;
+
+    @JsonProperty("supportedEvents")
+    private List<String> supportedEvents;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResExternalDatasetMeta() {}
+
+    /**
+     * 绑定插件当前是否处于激活可用状态
+     */
+    @JsonProperty("available")
+    public Boolean available() {
+      return available;
+    }
+
+    /**
+     * 不可用原因说明
+     */
+    @JsonProperty("reason")
+    public String reason() {
+      return reason;
+    }
+
+    /**
+     * 插件多语言名称
+     */
+    @JsonProperty("pluginName")
+    public Object pluginName() {
+      return pluginName;
+    }
+
+    /**
+     * 插件图标 URL
+     */
+    @JsonProperty("pluginAvatar")
+    public String pluginAvatar() {
+      return pluginAvatar;
+    }
+
+    /**
+     * 插件单层配置 Schema
+     */
+    @JsonProperty("secretSchema")
+    public Map<String, Object> secretSchema() {
+      return secretSchema;
+    }
+
+    /**
+     * 插件检索参数能力 Schema
+     */
+    @JsonProperty("inputSchema")
+    public Map<String, Object> inputSchema() {
+      return inputSchema;
+    }
+
+    /**
+     * 插件声明支持的运行时事件集合
+     */
+    @JsonProperty("supportedEvents")
+    public List<String> supportedEvents() {
+      return supportedEvents;
     }
 
     @JsonAnySetter

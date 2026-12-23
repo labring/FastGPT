@@ -93,9 +93,23 @@ describe('legacy searchTest HTTP boundary', () => {
     expect(mocks.auth).not.toHaveBeenCalled();
   });
 
-  it('validates service output and strips private implementation fields', async () => {
+  it('validates service output and strips private implementation fields including externalTargetFingerprint (#16)', async () => {
     mocks.search.mockResolvedValueOnce({
-      list: [],
+      list: [
+        {
+          id: 'ext-chunk-1',
+          q: 'External snippet',
+          a: '',
+          datasetId: id,
+          collectionId: `external:${id}:doc-1`,
+          sourceName: 'Remote.md',
+          chunkIndex: 0,
+          score: [],
+          updateTime: new Date(),
+          isExternalDataset: true,
+          externalTargetFingerprint: 'v1:must-never-leak'
+        }
+      ],
       duration: '0s',
       limit: 5000,
       searchMode: 'embedding',
@@ -103,7 +117,10 @@ describe('legacy searchTest HTTP boundary', () => {
       similarity: 0,
       apikey: 'private'
     });
-    expect(await handler(request({ datasetId: id, text: 'q' }))).not.toHaveProperty('apikey');
+    const parsed = await handler(request({ datasetId: id, text: 'q' }));
+    expect(parsed).not.toHaveProperty('apikey');
+    expect(parsed.list).toHaveLength(1);
+    expect(parsed.list[0]).not.toHaveProperty('externalTargetFingerprint');
     mocks.search.mockResolvedValueOnce({ list: 'invalid' });
     await expect(handler(request({ datasetId: id, text: 'q' }))).rejects.toThrow();
   });

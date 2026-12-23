@@ -20,6 +20,7 @@ const SearchParamsTip = ({
   responseEmptyText,
   usingReRank = false,
   hasMultiEmbeddingModels = false,
+  hasExternalDataset = false,
   usingExtensionQuery,
   queryExtensionModel,
   showTagFilter = false,
@@ -31,6 +32,7 @@ const SearchParamsTip = ({
   responseEmptyText?: string;
   usingReRank?: boolean;
   hasMultiEmbeddingModels?: boolean;
+  hasExternalDataset?: boolean;
   usingExtensionQuery?: boolean;
   queryExtensionModel?: string;
   showTagFilter?: boolean;
@@ -44,7 +46,9 @@ const SearchParamsTip = ({
   const hasReRankModel = true;
   const hasEmptyResponseMode = responseEmptyText !== undefined;
   const isAutoReRank =
-    !usingReRank && hasMultiEmbeddingModels && searchMode !== DatasetSearchModeEnum.fullTextRecall;
+    !usingReRank &&
+    hasMultiEmbeddingModels &&
+    (hasExternalDataset || searchMode !== DatasetSearchModeEnum.fullTextRecall);
   const hasSimilarityMode =
     usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);
   const isTagFilterEnabled = isDatasetTagFilterOpen(collectionFilterMatch);
@@ -130,9 +134,19 @@ const SearchParamsTip = ({
             </Td>
             {showTagFilter && (
               <Td pt={0} pb={2}>
-                {isTagFilterEnabled
-                  ? t('common:core.app.whisper.Open')
-                  : t('common:core.app.whisper.Close')}
+                {isTagFilterEnabled ? (
+                  <Flex alignItems={'center'}>
+                    {t('common:core.app.whisper.Open')}
+                    {hasExternalDataset && (
+                      <QuestionTip
+                        ml={1}
+                        label={t('dataset:external_dataset_tag_filter_native_only_tip')}
+                      />
+                    )}
+                  </Flex>
+                ) : (
+                  t('common:core.app.whisper.Close')
+                )}
               </Td>
             )}
             {hasEmptyResponseMode && (

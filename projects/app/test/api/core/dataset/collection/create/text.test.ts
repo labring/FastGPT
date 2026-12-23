@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
@@ -135,5 +136,31 @@ describe('dataset collection create/text audit snapshot', () => {
         location: '产品手册/快速开始'
       }
     });
+  });
+
+  it('rejects read-only externalDataset at authDatasetCollectionCreate before model auth, index limit or S3 upload', async () => {
+    mockAuthDatasetCollectionCreate.mockRejectedValueOnce(
+      new UserConfigError('External datasets are read-only', 'dataset:external_dataset_readonly')
+    );
+
+    await expect(
+      Reflect.apply(textHandler, undefined, [
+        {
+          body: {
+            datasetId,
+            parentId,
+            name: '只读阻断测试',
+            text: 'should fail early'
+          }
+        }
+      ])
+    ).rejects.toMatchObject({
+      name: UserConfigError.name,
+      displayMessage: 'dataset:external_dataset_readonly'
+    });
+    expect(mockGetDatasetModelAuthContext).not.toHaveBeenCalled();
+    expect(mockCheckDatasetIndexLimit).not.toHaveBeenCalled();
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
   });
 });

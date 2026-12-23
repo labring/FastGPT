@@ -58,6 +58,19 @@ const ChatItemResponseQuoteEntityIdSchema = z
   .optional()
   .catch(undefined);
 
+const ChatItemResponseExternalQuoteMetadataSchema = z
+  .custom<Record<string, unknown>>(isPlainObject)
+  .pipe(
+    z.object({
+      remoteChunkId: z.string().trim().min(1).optional().catch(undefined)
+    })
+  )
+  .transform((meta): Record<string, unknown> | undefined =>
+    meta.remoteChunkId ? { remoteChunkId: meta.remoteChunkId } : undefined
+  )
+  .optional()
+  .catch(undefined);
+
 const chatItemResponsePreviewQuoteShape = {
   id: ChatItemResponseQuoteEntityIdSchema,
   collectionId: ChatItemResponseQuoteEntityIdSchema,
@@ -66,8 +79,14 @@ const chatItemResponsePreviewQuoteShape = {
   sourceName: z.string().optional().catch(undefined),
   sourceUrl: z.string().optional().catch(undefined),
   isExternalDataset: z.boolean().optional().catch(undefined),
+  remoteDocumentId: z.string().optional().catch(undefined),
+  canReadExternalSource: z.boolean().optional().catch(undefined),
+  externalDatasetPluginName: z
+    .union([z.string(), z.record(z.string(), z.string())])
+    .optional()
+    .catch(undefined),
   q: z.string().optional().catch(undefined),
-  metadata: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  metadata: ChatItemResponseExternalQuoteMetadataSchema,
   chunkIndex: z.number().optional().catch(undefined),
   score: SearchDataResponseQuoteScoreSchema.optional().catch(undefined)
 };
@@ -81,6 +100,9 @@ const ChatItemResponsePreviewQuoteItemSchema = z
     if (normalized.isExternalDataset !== true) {
       delete normalized.q;
       delete normalized.metadata;
+      delete normalized.remoteDocumentId;
+      delete normalized.canReadExternalSource;
+      delete normalized.externalDatasetPluginName;
     }
     return normalized;
   });
@@ -101,6 +123,8 @@ const ChatItemResponseReadQuoteItemSchema = z
   .pipe(
     z.looseObject({
       ...chatItemResponsePreviewQuoteShape,
+      metadata: z.record(z.string(), z.unknown()).optional().catch(undefined),
+      externalTargetFingerprint: z.string().optional().catch(undefined),
       retrievalRank: z.number().optional().catch(undefined)
     })
   )
@@ -324,10 +348,30 @@ const ChatItemResponseQuoteAuthQuoteItemSchema = z
   .pipe(
     z.object({
       id: ChatItemResponseQuoteEntityIdSchema,
-      collectionId: ChatItemResponseQuoteEntityIdSchema
+      collectionId: ChatItemResponseQuoteEntityIdSchema,
+      datasetId: z.string().optional().catch(undefined),
+      isExternalDataset: z.boolean().optional().catch(undefined),
+      remoteDocumentId: z.string().optional().catch(undefined),
+      externalTargetFingerprint: z.string().optional().catch(undefined),
+      chunkIndex: z.number().optional().catch(undefined),
+      sourceName: z.string().optional().catch(undefined),
+      metadata: ChatItemResponseExternalQuoteMetadataSchema
     })
   )
-  .transform(omitUndefinedEntries);
+  .transform((item) => {
+    const normalized = omitUndefinedEntries(item);
+    // 原生知识库引文鉴权仅需 id/collectionId；第三方外部知识库额外保留目标绑定校验与原文定位最小字段。
+    if (normalized.isExternalDataset !== true) {
+      delete normalized.datasetId;
+      delete normalized.isExternalDataset;
+      delete normalized.remoteDocumentId;
+      delete normalized.externalTargetFingerprint;
+      delete normalized.chunkIndex;
+      delete normalized.sourceName;
+      delete normalized.metadata;
+    }
+    return normalized;
+  });
 export type ChatItemResponseQuoteAuthQuoteItem = z.infer<
   typeof ChatItemResponseQuoteAuthQuoteItemSchema
 >;

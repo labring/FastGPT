@@ -10,7 +10,7 @@ import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { assertAppDatasetIndexModelsAvailable, getAssertedDatasetEmbeddingModel } from '../model';
 import { resolveAutoRerankModel } from './autoRerank';
 import { defaultSearchDatasetData } from './index';
-import { filterNativeSearchDatasets, searchExternalDatasetCore } from './externalDataset';
+import { filterNativeSearchDatasets } from './externalDataset';
 import { findFirstDatasetSearchVlmModel } from './vlm';
 import type { DatasetSearchActor, DatasetSearchRuntime } from './type';
 
@@ -95,10 +95,12 @@ export const createDatasetSearchRuntime = ({
         action: 'use'
       });
 
-      // 跨 Embedding 模型且未显式开启重排时，严格解析全局系统默认 Rerank；未配置或无权使用直接报错。
-      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      // 多召回源（多 Embedding 模型 / 多外部库 / 原生 + 外部）且未显式开启重排时，严格解析全局系统默认 Rerank；未配置或无权使用直接报错。
+      const distinctNativeEmbeddingCount = new Set(embeddings.map((model) => model.modelId)).size;
+      const externalDatasetCount = datasets.length - nativeDatasets.length;
+      const hasMultipleSources = distinctNativeEmbeddingCount + externalDatasetCount >= 2;
       const autoRerankModel =
-        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+        !rerank.enabled && allowAutoRerank && hasMultipleSources
           ? await resolveAutoRerankModel({
               modelHandle: handle,
               loadMemberAuth: () => ({
@@ -122,7 +124,6 @@ export const createDatasetSearchRuntime = ({
         return url;
       }
     },
-    recall: defaultSearchDatasetData,
-    externalRecall: searchExternalDatasetCore
+    recall: defaultSearchDatasetData
   };
 };

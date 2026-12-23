@@ -9,6 +9,10 @@ import {
   type UserChatItemValueItemType
 } from './type';
 import { sliceStrStartEnd } from '../../common/string/tools';
+import { normalizeEntityId } from '../../common/string/entityId';
+import { isPlainRecord } from '../../common/system/utils';
+import { type SearchDataResponseQuoteListItemType } from '../dataset/type';
+import { stripExternalTargetFingerprint } from '../dataset/search/utils';
 import { PublishChannelEnum } from '../../support/outLink/constant';
 import { removeDatasetCiteText } from '../ai/llm/utils';
 import { childrenResponseFields, getChildrenResponses } from './utils/mergeNode';
@@ -174,34 +178,155 @@ const treeNodeResponseFields: Record<string, boolean> = {
   errorText: true
 };
 
+/** 从 AI 回复 `value` 数组中拼接所有文本片段，供引用 ID 提取与公开响应裁剪复用。 */
+export const extractAiResponseTextFromValue = (value?: readonly unknown[]): string => {
+  if (!Array.isArray(value)) return '';
+
+  return value
+    .map((item) => {
+      if (!isPlainRecord(item)) return '';
+      const text = item.text;
+      if (!isPlainRecord(text)) return '';
+      return typeof text.content === 'string' ? text.content : '';
+    })
+    .join('');
+};
+
+/** 从 AI 回复正文中提取规范化后的 `[id](CITE|QUOTE)` 引文 ID 列表（兼容 Mongo ObjectId 与外部知识库分块 ID）。 */
+export const extractCitationIdsFromText = (text: string): string[] => {
+  if (!text) return [];
+
+  const citeRegex = /\[([^\[\]()\s]+)\]\((?:CITE|QUOTE)\)/gi;
+  const ids = new Set<string>();
+  for (const match of text.matchAll(citeRegex)) {
+    const id = match[1];
+    if (id) {
+      ids.add(normalizeEntityId(id));
+    }
+  }
+
+  return Array.from(ids);
+};
+
+const resolveCitedQuoteIdSet = ({
+  showFullText,
+  citedQuoteIds,
+  aiResponseValue
+}: {
+  showFullText?: boolean;
+  citedQuoteIds?: Iterable<string>;
+  aiResponseValue?: readonly unknown[];
+}): Set<string> | undefined => {
+  if (citedQuoteIds !== undefined) {
+    const ids = new Set<string>();
+    for (const id of citedQuoteIds) {
+      if (typeof id === 'string' && id) {
+        ids.add(normalizeEntityId(id));
+      }
+    }
+    return ids;
+  }
+
+  if (aiResponseValue !== undefined) {
+    return new Set(extractCitationIdsFromText(extractAiResponseTextFromValue(aiResponseValue)));
+  }
+
+  // 未授权查看全文但调用方未提供正文/引用集合时，fail-closed 返回空集合避免未引用分块外泄。
+  return showFullText === false ? new Set<string>() : undefined;
+};
+
+/**
+ * 公开/分享边界的引用条目白名单裁剪：
+ * - 始终剥离服务端内部目标绑定指纹 `externalTargetFingerprint`；
+ * - 外部引用剥离任意插件 `metadata`（仅 `showFullText !== false` 时保留定位高亮所需的 `remoteChunkId`）；
+ * - `showFullText === false` 时仅保留引文预览必需字段：移除 `retrievalRank`、`metadata`、`remoteDocumentId`、
+ *   `canReadExternalSource`、`sourceUrl` 以及原生分块内联 `q`/`a`（原生正文走 `getQuote` 接口二次鉴权，
+ *   外部引用因无本地分块记录仅保留被实际引用的 `q` 预览片段）。
+ */
+const sanitizePublicQuoteItem = (
+  quote: SearchDataResponseQuoteListItemType,
+  { showFullText }: { showFullText?: boolean }
+): SearchDataResponseQuoteListItemType => {
+  if (showFullText === false) {
+    return {
+      id: quote.id,
+      chunkIndex: quote.chunkIndex,
+      datasetId: quote.datasetId,
+      collectionId: quote.collectionId,
+      ...(quote.sourceId !== undefined ? { sourceId: quote.sourceId } : {}),
+      sourceName: quote.sourceName,
+      score: quote.score,
+      ...(quote.isExternalDataset
+        ? {
+            isExternalDataset: true,
+            ...(typeof quote.q === 'string' ? { q: quote.q } : {}),
+            ...(quote.externalDatasetPluginName !== undefined
+              ? { externalDatasetPluginName: quote.externalDatasetPluginName }
+              : {})
+          }
+        : {})
+    };
+  }
+
+  const rest = stripExternalTargetFingerprint(quote);
+  if (!rest.isExternalDataset) {
+    return rest;
+  }
+
+  const rawMeta = isPlainRecord(rest.metadata) ? rest.metadata : undefined;
+  const remoteChunkId =
+    typeof rawMeta?.remoteChunkId === 'string' && rawMeta.remoteChunkId.trim()
+      ? rawMeta.remoteChunkId.trim()
+      : undefined;
+  const { metadata: _metadata, ...externalRest } = rest;
+
+  return {
+    ...externalRest,
+    ...(remoteChunkId ? { metadata: { remoteChunkId } } : {})
+  };
+};
+
 const getNodeResponseFieldMap = ({
   responseDetail,
-  keepTreeFields
+  keepTreeFields,
+  showFullText
 }: {
   responseDetail: boolean;
   keepTreeFields: boolean;
+  showFullText?: boolean;
 }) => {
   const fields = keepTreeFields ? treeNodeResponseFields : publicNodeResponseFields;
 
-  return responseDetail
+  if (!responseDetail) {
+    return fields;
+  }
+
+  return showFullText === false
     ? {
+        quoteList: true,
+        ...fields
+      }
+    : {
         quoteList: true,
         retrievalResults: true,
         ...fields
-      }
-    : fields;
+      };
 };
 
 const filterNodeResponseData = ({
   nodeResponses = [],
   responseDetail = false,
-  keepTreeFields = false
+  keepTreeFields = false,
+  showFullText,
+  citedQuoteIdSet
 }: {
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   keepTreeFields?: boolean;
+  showFullText?: boolean;
+  citedQuoteIdSet?: Set<string>;
 }) => {
-  const fieldMap = getNodeResponseFieldMap({ responseDetail, keepTreeFields });
+  const fieldMap = getNodeResponseFieldMap({ responseDetail, keepTreeFields, showFullText });
 
   return nodeResponses
     .filter((item) => publicNodeMap[item.moduleType])
@@ -214,10 +339,30 @@ const filterNodeResponseData = ({
           obj[childField] = filterNodeResponseData({
             nodeResponses: childResponses,
             responseDetail,
-            keepTreeFields
+            keepTreeFields,
+            showFullText,
+            citedQuoteIdSet
           });
         } else if (fieldMap[key]) {
-          (obj as Record<string, unknown>)[key] = item[key as keyof ChatHistoryItemResType];
+          if (key === 'quoteList' && Array.isArray(item.quoteList)) {
+            const filteredQuotes =
+              showFullText === false
+                ? item.quoteList.filter(
+                    (quote) =>
+                      Boolean(quote?.id) &&
+                      Boolean(citedQuoteIdSet?.has(normalizeEntityId(quote.id)))
+                  )
+                : item.quoteList;
+            obj.quoteList = filteredQuotes.map((quote) =>
+              sanitizePublicQuoteItem(quote, { showFullText })
+            );
+          } else if (key === 'retrievalResults' && Array.isArray(item.retrievalResults)) {
+            obj.retrievalResults = item.retrievalResults.map((quote) =>
+              sanitizePublicQuoteItem(quote, { showFullText })
+            );
+          } else {
+            (obj as Record<string, unknown>)[key] = item[key as keyof ChatHistoryItemResType];
+          }
         }
       }
 
@@ -242,18 +387,28 @@ const filterNodeResponseData = ({
  * 过滤工作流节点对外可见的响应字段。
  *
  * 公共 API 和分享场景不应直接暴露完整 nodeResponse，只保留旧契约中的展示字段。
+ * 当 `responseDetail=true` 且 `showFullText=false` 时，结合 AI 回复实际引用的 ID 裁剪 `quoteList`、
+ * 排除 `retrievalResults` 候选集并对每条引用执行预览白名单裁剪。
  * childrenResponses 与历史 detail 字段会递归过滤，保证新旧数据结构返回口径一致。
  */
 export const filterPublicNodeResponseData = ({
   nodeRespones = [],
-  responseDetail = false
+  responseDetail = false,
+  showFullText,
+  citedQuoteIds,
+  aiResponseValue
 }: {
   nodeRespones?: ChatHistoryItemResType[];
   responseDetail?: boolean;
+  showFullText?: boolean;
+  citedQuoteIds?: Iterable<string>;
+  aiResponseValue?: readonly unknown[];
 }) =>
   filterNodeResponseData({
     nodeResponses: nodeRespones,
-    responseDetail
+    responseDetail,
+    showFullText,
+    citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue })
   });
 
 /**
@@ -264,16 +419,118 @@ export const filterPublicNodeResponseData = ({
  */
 export const filterNodeResponseTreeData = ({
   nodeResponses = [],
-  responseDetail = false
+  responseDetail = false,
+  showFullText,
+  citedQuoteIds,
+  aiResponseValue
 }: {
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
+  showFullText?: boolean;
+  citedQuoteIds?: Iterable<string>;
+  aiResponseValue?: readonly unknown[];
 }) =>
   filterNodeResponseData({
     nodeResponses,
     responseDetail,
-    keepTreeFields: true
+    keepTreeFields: true,
+    showFullText,
+    citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue })
   });
+
+/**
+ * 递归剥离节点响应中的服务端内部引用字段（如 `externalTargetFingerprint`），
+ * 适用于已鉴权的完整详情/流式/工具响应出站，确保内部目标绑定指纹不泄露给客户端。
+ */
+export const stripInternalQuoteFieldsFromNodeResponses = (
+  nodeResponses: ChatHistoryItemResType[] = []
+): ChatHistoryItemResType[] =>
+  nodeResponses.map((item) => {
+    const nextItem: ChatHistoryItemResType = { ...item };
+    if (Array.isArray(nextItem.quoteList)) {
+      nextItem.quoteList = nextItem.quoteList.map((quote) => stripExternalTargetFingerprint(quote));
+    }
+    if (Array.isArray(nextItem.retrievalResults)) {
+      nextItem.retrievalResults = nextItem.retrievalResults.map((quote) =>
+        stripExternalTargetFingerprint(quote)
+      );
+    }
+    for (const childField of childrenResponseFields) {
+      const childList = nextItem[childField] as ChatHistoryItemResType[] | undefined;
+      if (Array.isArray(childList)) {
+        nextItem[childField] = stripInternalQuoteFieldsFromNodeResponses(childList);
+      }
+    }
+    return nextItem;
+  });
+
+/**
+ * 独立于节点形态（含 `workflowTool` 工具分享与完整节点链路）执行知识库引用权限投影：
+ * - 非公开分享：仅剥离内部指纹字段 `externalTargetFingerprint`；
+ * - 公开分享：按 `showCite`、`showFullText` 与 AI 实际引用 ID 裁剪 `quoteList` / `retrievalResults`，
+ *   工具本身非引用输出字段完整保留，不允许因 `responseAllData` 或 `workflowTool` 绕过引用权限。
+ */
+export const sanitizeNodeResponseQuotes = ({
+  nodeResponses = [],
+  isPublicShare = false,
+  showCite = false,
+  showFullText,
+  citedQuoteIds,
+  aiResponseValue
+}: {
+  nodeResponses?: ChatHistoryItemResType[];
+  isPublicShare?: boolean;
+  showCite?: boolean;
+  showFullText?: boolean;
+  citedQuoteIds?: Iterable<string>;
+  aiResponseValue?: readonly unknown[];
+}): ChatHistoryItemResType[] => {
+  if (!isPublicShare) {
+    return stripInternalQuoteFieldsFromNodeResponses(nodeResponses);
+  }
+
+  const effectiveShowFullText = showFullText === true;
+  const citedQuoteIdSet = resolveCitedQuoteIdSet({
+    showFullText: effectiveShowFullText,
+    citedQuoteIds,
+    aiResponseValue
+  });
+
+  const walk = (items: ChatHistoryItemResType[]): ChatHistoryItemResType[] =>
+    items.map((item) => {
+      const { quoteList, retrievalResults, ...rest } = item;
+      const nextItem: ChatHistoryItemResType = { ...rest };
+
+      if (showCite) {
+        if (Array.isArray(quoteList)) {
+          const filteredQuotes = !effectiveShowFullText
+            ? quoteList.filter(
+                (quote) =>
+                  Boolean(quote?.id) && Boolean(citedQuoteIdSet?.has(normalizeEntityId(quote.id)))
+              )
+            : quoteList;
+          nextItem.quoteList = filteredQuotes.map((quote) =>
+            sanitizePublicQuoteItem(quote, { showFullText: effectiveShowFullText })
+          );
+        }
+        if (effectiveShowFullText && Array.isArray(retrievalResults)) {
+          nextItem.retrievalResults = retrievalResults.map((quote) =>
+            sanitizePublicQuoteItem(quote, { showFullText: true })
+          );
+        }
+      }
+
+      for (const childField of childrenResponseFields) {
+        const childList = nextItem[childField] as ChatHistoryItemResType[] | undefined;
+        if (Array.isArray(childList)) {
+          nextItem[childField] = walk(childList);
+        }
+      }
+      return nextItem;
+    });
+
+  return walk(nodeResponses);
+};
 
 /**
  * 递归剔除节点响应中的内容审核详情记录（moderationRecords）。

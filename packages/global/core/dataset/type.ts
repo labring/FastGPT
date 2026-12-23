@@ -239,7 +239,7 @@ export const ExternalDatasetRuntimeMetaSchema = z
       .meta({ description: '插件检索参数能力 Schema' }),
     supportedEvents: z
       .array(
-        strictEnum(['search', 'validate', 'listDatasets'] as const, {
+        strictEnum(['search', 'validate', 'listDatasets', 'getDocument'] as const, {
           reason: 'external dataset plugin supported runtime events contract'
         })
       )
@@ -736,6 +736,14 @@ export const DatasetListItemSchema = z.object({
     example: 'navigate',
     description: '文件夹访问方式；navigate 仅允许浏览可读后代，不授予真实读取权限'
   }),
+  externalDatasetPluginName: z
+    .string()
+    .optional()
+    .meta({ description: '外部知识库关联插件展示名称（如 Dify 知识库）' }),
+  externalDatasetPluginAvatar: z
+    .string()
+    .optional()
+    .meta({ description: '外部知识库关联插件图标' }),
   sourceMember: SourceMemberSchema.optional().meta({ description: '来源成员' })
 });
 export type DatasetListItemType = z.infer<typeof DatasetListItemSchema>;
@@ -946,10 +954,27 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
     isExternalDataset: z
       .boolean()
       .optional()
-      .meta({ description: '是否来自第三方只读知识库（本地无分块记录）' })
+      .meta({ description: '是否来自第三方只读知识库（本地无分块记录）' }),
+    remoteDocumentId: z
+      .string()
+      .optional()
+      .meta({ description: '外部知识库远端文档 ID（用于服务端按需代理拉取原文）' }),
+    canReadExternalSource: z
+      .boolean()
+      .optional()
+      .meta({ description: '外部知识库引用是否支持服务端按需拉取原文' }),
+    externalDatasetPluginName: z
+      .any()
+      .optional()
+      .meta({ description: '外部知识库所属插件多语言名称（仅展示）' })
   })
   .meta({ description: '搜索数据响应项' });
 export type SearchDataResponseItemType = z.infer<typeof SearchDataResponseItemSchema>;
+
+/** 服务端内部检索结果类型：仅在召回落库与服务端 `quoteAuth` 校验阶段携带目标身份指纹，严禁进入公开出站 DTO。 */
+export type InternalSearchDataResponseItemType = SearchDataResponseItemType & {
+  externalTargetFingerprint?: string;
+};
 
 /** 引用快照评分契约：兼容现行结构化评分数组与历史标量数值评分。 */
 export const SearchDataResponseQuoteScoreSchema = z
@@ -966,6 +991,9 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   sourceName: true,
   sourceUrl: true,
   isExternalDataset: true,
+  remoteDocumentId: true,
+  canReadExternalSource: true,
+  externalDatasetPluginName: true,
   retrievalRank: true
 })
   .extend({
@@ -975,6 +1003,10 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   })
   .meta({ description: '搜索数据引用响应项（精简）' });
 export type SearchDataResponseQuoteItemType = z.infer<typeof SearchDataResponseQuoteItemSchema>;
+
+export type InternalSearchDataResponseQuoteItemType = SearchDataResponseQuoteItemType & {
+  externalTargetFingerprint?: string;
+};
 
 /** 聊天引用完整快照契约：保留正文与详情字段，同时兼容历史缺失 updateTime 与标量数值评分。 */
 export const SearchDataResponseFullQuoteItemSchema = SearchDataResponseItemSchema.extend({

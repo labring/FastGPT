@@ -1,7 +1,7 @@
 # FastGPT 第三方知识库（`externalDataset`）跨仓联合开发技术设计文档
 
-> **状态**：待开发（OD-1 / OD-2 已拍板，可直接按本文档一次性推进全链路开发）  
-> **涉及仓库**：`fastgpt-plugin`（运行时 & SDK） · `fastgpt-official-plugins`（官方插件包） · `FastGPT`（主仓社区版） · `fastgpt-pro`（按需商业钩子）  
+> **状态**：已定稿并完成主仓实现对齐（OD-1 / OD-2 及管理员排序审计已于 `item:15` 全部拍板）
+> **涉及仓库**：`fastgpt-plugin`（运行时 & SDK） · `fastgpt-official-plugins`（官方插件包） · `FastGPT`（主仓社区版） · `fastgpt-pro`（按需商业钩子）
 > **参考先例**：`moderation` 内容审查插件接入方案（`.agents/design/plugin/moderation-plugin-integration.md`）
 
 ---
@@ -14,40 +14,49 @@
 
 | 维度 | v1 纳入范围（In Scope） | v1 明确非目标（Out of Scope） |
 | --- | --- | --- |
-| **核心能力** | 只读检索（Read-only Search）；保留上层可选 Query Extension 文本改写。 | 文档上传/解析/分块、向量/全文索引构建、FastGPT 侧 Rerank。 |
+| **核心能力** | 只读检索（Read-only Search）与按需原文代理（`getDocument`）；支持单外部库、原生+外部混选及多外部库混选（多源自动/强制重排）；保留上层可选 Query Extension 文本改写。 | 外部知识库文档上传/解析/分块、向量/全文索引构建、写操作 API。 |
 | **实体与权限** | 作为 FastGPT 一等公民 `Dataset` 落库（`datasets` 集合，`type = 'externalDataset'`），复用目录树、ACL 权限、选库与全部检索入口。 | 集合管理、分块增删改、同步入库型外部数据源（留给未来 `datasetSource` 插件类型）。 |
 | **插件形态** | **按平台独立插件包**（`dify` / `ragflow` / `maxkb` / `custom-http`），统一走 `fastgpt-plugin` 协议。 | 在 `FastGPT` 主仓内维护第二套原生 HTTP 外部知识库客户端；单插件大杂烩聚合多平台。 |
-| **安装治理** | 系统管理员安装与启停（同步支持 Marketplace），所有团队建库时可选。 | v1 不做团队级自定义插件上传（保持数据结构兼容 `team_installed_plugins`）。 |
+| **安装治理** | 系统管理员安装、启停（同步支持 Marketplace）、`DndDrag` 自由拖拽排序（不强制置底 `custom-http`）与排序成功写管理员操作审计，所有团队建库时按服务端排序可选。 | v1 不做团队级自定义插件上传（保持数据结构兼容 `team_installed_plugins`），不新增独立上移/下移排序按钮。 |
 
-### 1.2 已拍板关键决策（含 OD-1 / OD-2）
+### 1.2 已拍板关键决策（OD-1 / OD-2 / 排序与审计定稿）
 
 1. **统一命名 1:1 对齐**：
    - `FastGPT` 主仓：`DatasetTypeEnum.externalDataset = 'externalDataset'`
    - `fastgpt-plugin`：`PluginTypeEnum.externalDataset = 'externalDataset'`（与 `tool`、`moderation` 并列）
-2. **OD-1（多库混合检索）→ 方案 B（v1 禁止混选）**：
-   - 同一次检索目标只能**全为原生库**，或**仅选单个 `externalDataset`**。
-   - 前后端统一强校验（选库器互斥置灰 + 服务端 4 大入口统一拦截抛 `UserConfigError`）。
-3. **OD-2（插件运行时事件范围）→ `['search', 'validate', 'listDatasets']`（协议全集 + 插件按需实现）**：
-   - `search`：**必填**，所有 `externalDataset` 插件必须实现。
-   - `validate`：**可选**，用于验证连接与凭证可用性；未实现时前端隐藏「测试连接」按钮。
-   - `listDatasets`：**可选**，用于多库平台拉取远端知识库列表；插件声明支持时前端走「填凭证 → 下拉选远端库」两步式建库，未声明时走一步式建库。
-4. **单层 `secretSchema` 与 `remoteDatasetId` 解耦**：
+2. **OD-1（多库混合检索、自动重排、严格 Token 预算与本地标签过滤隔离）**：
+   - **支持混选 + 自动重排授权**：允许单节点内选择**原生库 + 外部库**或**多个外部库**联合召回；跨源文本检索统一要求重排模型（显式开启使用指定/默认模型，未显式配置时自动解析全局系统默认重排模型并校验当前身份权限或应用快照，未配置/无权使用或显式关闭直接拒绝，绝不静默降级）。
+   - **跨源统一严格 Token 预算**：凡包含外部知识库的检索（纯外部库及跨源混选），合并/重排后统一按真实 tokenizer 执行严格预算控制——首条结果超 `maxTokens` 时截断正文至 `maxTokens` 以内，后续条目纳入前先校验剩余预算，确保最终总 Token 严格不超过 `maxTokens`。
+   - **本地集合标签过滤隔离与 UI 提示**：应用（SimpleApp / ChatAgent）与工作流检索节点配置的本地集合标签过滤（`collectionFilterMatch`）**仅作用于本地原生知识库，对外部知识库直接忽略不生效**，不再因外部插件未声明 `filter` 能力或本地 `collectionIds` 阻断混选；混选时在检索参数与标签过滤 UI 显式提示「标签过滤仅对本地知识库生效」。
+   - **开放 API 显式过滤门禁严格保留**：`/api/core/dataset/search` 与 `/api/invoke/dataset/search` 调用方显式传入外部专用 `filter` 参数时，仍按统一公开 `DatasetSearchFilter` 契约校验插件 `inputSchema.properties.filter` 能力，遇无能力插件或本地 `collectionIds` 在发起任何模型/插件调用前立即拒绝（`UserConfigError`，`paid=0`）。
+3. **OD-2（插件运行时事件范围、目标指纹绑定与原文代理安全边界）**：
+   - 协议事件全集：`['search', 'validate', 'listDatasets', 'getDocument']`（按需实现）：
+     - `search`：**必填**，所有 `externalDataset` 插件必须实现。
+     - `validate`：**可选**，用于验证连接与凭证可用性；未实现时前端隐藏「测试连接」按钮。
+     - `listDatasets`：**可选**，用于多库平台拉取远端知识库列表（支持分页与手动输入精确 ID）；插件声明支持时走两步式建库，未声明时走一步式建库。
+     - `getDocument`：**可选（本期启用）**，用于受控原文代理阅读；需配套发布包含 `getDocument` / `ExternalDatasetGetDocument*` 契约的公共 `@fastgpt-plugin/sdk-client` 版本作为最终交付前置。
+   - **目标身份指纹绑定与出站剥离**：外部引用快照持久化时绑定非敏感确定性目标指纹 `externalTargetFingerprint`（严禁存密钥明文）；`getExternalQuoteSource` 代理拉取远端原文前校验历史引用指纹与当前库目标身份一致、文档 ID 匹配，并按预览白名单裁剪响应字段；所有公开搜索 API、工作流输出变量（`quoteQA`）、工具输出、SSE 帧与客户端聊天记录 DTO 均严格剥离 `externalTargetFingerprint`。
+   - **公开分享边界**：`showFullText=false` 时按 AI 正文实际引用 ID 裁剪 `quoteList`，排除未引用项、重排候选正文、任意插件 `metadata` 及 `sourceUrl`，仅输出最小预览白名单；受限 v2 流式分享在实时帧阶段不提前下发 `quoteList`/`retrievalResults`，终态前同步补发白名单引用帧与 `answerStop`。
+4. **管理员排序与操作审计**：
+   - 管理端外部知识库插件列表支持 `DndDrag` 拖拽排序，允许 `custom-http` 排在任意位置不强制置底；后端以去重后的有序 `pluginIds` 数组作为唯一写入依据，建库菜单直接消费服务端顺序。
+   - 排序保存成功后写入系统管理员操作审计事件 `ADMIN_UPDATE_EXTERNAL_DATASET_ORDER`（归属 `SYSTEM_ADMIN_AUDIT_TEAM_ID`，记录保存后的有序 `pluginIds`）；保存失败不写审计并回滚前端顺序。
+5. **单层 `secretSchema` 与 `remoteDatasetId` 解耦**：
    - 插件仅声明单层扁平 `secretSchema`（存放连接凭证与适配器级参数，复用 `jsonSchema2SecretInput` 与 `systemTool/secrets.ts` 按 `isSecret` 加密脱敏）。
    - 远端知识库标识抽为标准顶层字段 `externalDatasetConfig.remoteDatasetId`（及展示用 `remoteDatasetName`），避免与两步式 `listDatasets` 的 `secretSchema` 必填校验冲突。
 
 ### 1.3 核心不变量（编码与 Code Review 红线）
 
 - **类型隔离不串类**：`listTools` / `listModerationPlugins` / `listExternalDatasetPlugins` 必须严格按 `type` 过滤，第三方知识库插件绝不能泄漏到工作流工具列表或审查列表。
-- **过滤条件严格拒绝**：调用方传入非空 `filter` 但目标插件 `inputSchema` 未声明 `filter` 时，必须抛 `UserConfigError`，**绝不静默忽略过滤条件导致召回范围扩大**。
+- **过滤边界清晰**：应用/工作流的本地 `collectionFilterMatch` 仅过滤本地原生库，外部库忽略不生效；开放 API / Invoke 显式传入非空 `filter` 时，目标插件未声明 `filter` 或传入本地 `collectionIds` 必须在计费前抛 `UserConfigError`，绝不静默扩大范围。
 - **严禁伪造分数**：上游未返回 `score` 时保持分数为空（`score: []`），绝不编造虚假相似度。
-- **超时与 Fail-Fast**：外部检索默认超时 **30s**（`AbortSignal.timeout(30_000)`），超时、网络异常、插件停用或上游错误必须明确报错，绝不静默降级返回空数组。
+- **超时与 Fail-Fast**：外部检索默认超时 **30s**（`AbortSignal.timeout(30_000)`），超时、网络异常、插件停用或上游错误必须明确报错，绝不静默降级返回空数组；前置已完成阶段模型消耗（embedding / queryExtension / imageCaption / rerank）由单一账源恰好结算一次，不丢账也不重复计费。
 - **下线不级联删除**：管理员停用/卸载插件时仅提示当前引用的知识库数量，**绝不级联删除用户 Dataset**；UI 标为不可用，运行时检索直接 Fail-Fast。
-- **只读实体后端兜底**：所有写入类 Dataset API（集合创建、导入、预签名上传、导出、重建索引）必须在服务端显式拒绝 `externalDataset`。
-- **密钥零明文回传**：`secrets` 入库加密，所有读接口只返回脱敏占位；编辑更新时未修改的密文字段保留原密文，绝不被占位符覆盖；日志严禁打印 `secrets` 与检索正文。
+- **只读实体后端兜底**：所有写入类 Dataset API（集合创建、导入、预签名上传、导出、重建索引）必须在鉴权取得目标 `dataset` 后即刻拒绝 `externalDataset`，早于模型鉴权与上传限流。
+- **密钥零明文回传与指纹不外泄**：`secrets` 入库加密，所有读接口只返回脱敏占位；编辑更新时未修改的密文字段保留原密文；日志严禁打印 `secrets` 与检索正文；内部 `externalTargetFingerprint` 仅用于服务端 DB 持久化与 `quoteAuth` 校验，绝不出现在任何出站响应与工具输出中。
 
 ### 1.4 端到端业务验收场景
 
-> **验收主链路**：管理员在后台插件市场安装并启用 `dify` 插件 → 团队成员在知识库页点击「新建第三方知识库」→ 选择 Dify 插件，输入 `baseUrl` 与 `apiKey`，点击「测试连接」通过 → 自动拉取 Dify 远端知识库列表并选中目标库保存 → 刷新详情页仅见「配置」与「搜索测试」，输入问题可正常召回并按 `maxTokens` 截断 → 将该知识库绑定到简易应用与工作流「知识库搜索」节点（确认选库器已禁用其他知识库）→ 发起对话，回复中的引用角标点击弹出只读分块预览并展示来源名与元数据（有 `sourceUrl` 可安全跳转）→ 管理员尝试停用 Dify 插件时看到「有 1 个知识库引用」提醒，强行停用后知识库未被删除、详情页显示不可用且发起检索立即报错而非返回空结果。
+> **验收主链路**：管理员在后台插件市场安装并启用 `dify` 插件，并可拖拽调整外部插件展示顺序（保存成功生成管理员审计日志）→ 团队成员在知识库页按服务端顺序点击「新建第三方知识库」选择 Dify，输入 `baseUrl` 与 `apiKey`，点击「测试连接」通过 → 自动拉取 Dify 远端知识库列表（支持 >100 分页与手动输入 ID）并选中目标库保存 → 刷新详情页仅见「配置」与「搜索测试」，输入问题可正常召回并严格按 `maxTokens` 截断 → 将该外部库单独或与本地知识库混选绑定到简易应用、Agent 与工作流「知识库搜索」节点（混选触发自动重排并提示标签过滤仅对本地库生效）→ 发起对话，回复中的引用角标点击弹出只读分块预览，有原文能力且满足目标指纹校验与全文权限时可代理阅读远端原文；`showFullText=false` 受限分享下隐藏 `sourceUrl`、未引用项及外部 `metadata`，v2 流式不提前泄漏并在终态前同步补发白名单帧 → 管理员尝试停用 Dify 插件时看到引用数提醒，停用后知识库未被删除、详情页显示不可用且发起检索立即报错而非返回空结果。
 
 ---
 
@@ -69,12 +78,12 @@ flowchart LR
 
 ### 2.2 本地联调实操步骤
 
-> ⚠️ **注意本地目录检查**：当前本机 `/Users/xxyyh/Desktop/fastgpt_project/fastgpt-plugin` 为 2025 年 7 月的旧版（`bun` + `modules/tool`），而 FastGPT 主仓已依赖新版 `@fastgpt-plugin/sdk-client`（`pnpm-workspace.yaml` 当前为 `1.2.0-beta.4`，最新结构包含 `sdk/client`、`packages/domain`、`apps/server`、`apps/cli`）。开始开发前请先拉取最新的 `fastgpt-plugin` 和 `fastgpt-official-plugins` 仓库。
+> ⚠️ **注意本地目录检查**：当前本机 `/Users/xxyyh/Desktop/fastgpt_project/fastgpt-plugin` 若停留在旧版结构，请先拉取最新的 `fastgpt-plugin` 和 `fastgpt-official-plugins` 仓库。FastGPT 主仓 `pnpm-workspace.yaml` 的 catalog 当前已配置 `@fastgpt-plugin/sdk-client: 1.2.0-beta.5`（含 `getDocument` 的联调阶段通过 `overrides` 指向本地 `.tgz` 打包产物；正式合并前需替换为包含 `getDocument` 契约的已发布公共版本号）。
 
 1. **Step 1：在 `fastgpt-plugin` 仓开发并构建 SDK**
-   - 完成 `externalDataset` 领域模型、服务端路由和 `sdk/client` 方法及 Zod Schema 导出。
+   - 完成 `externalDataset` 领域模型、服务端路由和 `sdk/client` 方法及 Zod Schema 导出（含 `getDocument`）。
    - 在 `fastgpt-plugin` 根目录构建 `sdk/client` 并启动本地插件服务（默认监听如 `http://localhost:3003`）。
-   - **关键踩坑（已由 `moderation` 验证）**：`fastgpt-plugin` 与 `FastGPT` 的 **`zod` 版本必须完全一致**（当前 FastGPT catalog 为 `4.1.12`），否则跨包 Zod Schema 会报 `Type '3' is not assignable to type '1'` 类型冲突。
+   - **关键踩坑（已由 `moderation` 验证）**：`fastgpt-plugin` 与 `FastGPT` 的 **`zod` 主次版本必须兼容对齐**（当前 FastGPT `pnpm-workspace.yaml` catalog 为 `zod: ^4.6.6`），否则跨包 Zod Schema 会报类型冲突。
 2. **Step 2：在 `FastGPT` 主仓本地关联 `sdk/client`**
    - 联调期间在 `FastGPT` 的 `pnpm-workspace.yaml` 或 `packages/global/package.json` 中临时通过 `file:/abs/path/to/fastgpt-plugin/sdk/client` 链接本地 SDK，执行 `pnpm install`。
    - **提交前务必改回正式发布的 npm 版本号**，严禁把本机绝对路径提交进仓库。
@@ -247,9 +256,9 @@ flowchart LR
 1. **`PluginTypeEnum` / `PluginTypeSchema`**：新增 `externalDataset = 'externalDataset'`。
 2. **`PluginTypeEventNames`**：
    ```ts
-   externalDataset: ['search', 'validate', 'listDatasets'] as const
+   externalDataset: ['search', 'validate', 'listDatasets', 'getDocument'] as const
    ```
-   运行时加载插件时校验：`search` 为必填导出事件，`validate` / `listDatasets` 为可选导出事件，并计算 `supportedEvents: ('search' | 'validate' | 'listDatasets')[]` 挂在插件元数据上。
+   运行时加载插件时校验：`search` 为必填导出事件，`validate` / `listDatasets` / `getDocument` 为可选导出事件，并计算 `supportedEvents: ('search' | 'validate' | 'listDatasets' | 'getDocument')[]` 挂在插件元数据上。
 
 ### 4.2 标准 Zod Schema 与类型（`packages/domain/src/value-objects/externalDataset.vo.ts`）
 
@@ -317,7 +326,7 @@ export const ExternalDatasetDetailSchema = z.object({
   avatar: z.string().optional(),
   secretSchema: z.record(z.string(), z.unknown()),
   inputSchema: z.record(z.string(), z.unknown()),
-  supportedEvents: z.array(z.enum(['search', 'validate', 'listDatasets']))
+  supportedEvents: z.array(z.enum(['search', 'validate', 'listDatasets', 'getDocument']))
 });
 ```
 
@@ -330,6 +339,7 @@ export const ExternalDatasetDetailSchema = z.object({
 | `POST /external-dataset/search` | `searchExternalDataset(params, { signal })` | `pluginId`, `version?`, `source?`, `remoteDatasetId?`, `secrets`, `systemVar`, `input` | 同步检索，支持 `AbortSignal` 超时取消 |
 | `POST /external-dataset/validate` | `validateExternalDataset(params, { signal })` | `pluginId`, `version?`, `source?`, `remoteDatasetId?`, `secrets`, `systemVar` | 连通性与凭证校验 |
 | `POST /external-dataset/list-datasets` | `listExternalDatasets(params, { signal })` | `pluginId`, `version?`, `source?`, `secrets`, `systemVar`, `input?` | 拉取远端知识库下拉列表 |
+| `POST /external-dataset/get-document` | `getExternalDatasetDocument(params, { signal })` | `pluginId`, `version?`, `source?`, `remoteDatasetId?`, `secrets`, `systemVar`, `input` | 按文档 ID 拉取远端原文（需经目标指纹与白名单校验） |
 
 ---
 
@@ -399,10 +409,13 @@ plugins/external-dataset/
    - 确认 `packages/service/core/app/tool/systemTool/systemTool.repo.ts` 不会返回 `externalDataset` 插件。
    - 确认 `packages/service/core/plugin/moderation/service.ts` 不会返回 `externalDataset` 插件。
 
-### 6.3 管理员安装、Marketplace 与下线保护
+### 6.3 管理员安装、Marketplace、拖拽排序与下线保护
 
 - **Marketplace & 安装链路**：
   - 检查 `projects/marketplace/` 及主仓 `projects/app/src/pages/api/core/plugin/admin/{installWithUrl,pkg/upload,pkg/confirm}.ts`，在允许的插件类型白名单中加入 `'externalDataset'`（与 `'tool' | 'moderation'` 并列）。
+- **拖拽排序与操作审计**：
+  - 管理端列表支持 `DndDrag` 自由拖拽排序（不增加独立上移/下移按钮，允许 `custom-http` 排在任意位置）；`POST /api/core/plugin/admin/externalDataset/updateOrder` 以去重后的有序 `pluginIds` 数组作为唯一写入依据落入 `system_instance_configs`（`externalDatasetPlugins.pluginOrder`），建库菜单直接消费服务端顺序。
+  - 排序保存成功后写入系统管理员操作审计事件 `ADMIN_UPDATE_EXTERNAL_DATASET_ORDER`（隔离写入 `SYSTEM_ADMIN_AUDIT_TEAM_ID`，记录保存后的有序 `pluginIds`）；保存失败不写审计并回滚前端顺序。
 - **下线保护**：
   - 停用/卸载插件接口及管理端弹窗调用 `datasetRepo.countByExternalPluginId(pluginId)`：
     - 若 `count > 0`，向管理员返回引用数量用于二次确认提示；
@@ -435,112 +448,90 @@ plugins/external-dataset/
 
 ### 6.5 检索核心引擎与四大入口对齐（最关键模块）
 
-#### 1. 新建共享核心模块：`packages/service/core/dataset/search/externalDataset.ts`
+#### 1. 共享核心模块：`packages/service/core/dataset/search/externalDataset.ts` + 统一多源召回管道
 
-统一封装外部知识库的完整检索执行流程：
-1. **OD-1 混选断言 helper (`assertExternalDatasetSelection`)**：
-   - 传入已鉴权的 `datasets[]`；若其中存在 `DatasetTypeEnum.externalDataset` 且 `datasets.length > 1`，直接抛 `UserConfigError('External dataset cannot be mixed with other datasets in v1', i18nT('dataset:external_dataset_no_mix'))`。
-2. **插件详情与 `inputSchema` 能力门禁**：
-   - 调用 `getExternalDatasetPluginDetail({ pluginId, source, fallbackLatestVersion: true })`；若插件已停用/不存在，直接 Fail-Fast 抛错。
-   - 提取 `supportedInputKeys = Object.keys(detail.inputSchema?.properties ?? {})`：
-     - **严格拒绝 `filter`**：若本次检索传入非空 `filter` 且 `!supportedInputKeys.includes('filter')`，抛 `UserConfigError('This external dataset does not support metadata filtering', i18nT('dataset:external_dataset_filter_unsupported'))`。
-     - 若传入非空 `imageUrls` 且 `!supportedInputKeys.includes('imageUrls')`，抛 `UserConfigError`。
-3. **Query Extension 兼容**：
-   - 若开启 `queryExtension`，先调用现有文本改写逻辑（不调用 embedding 模型，不计入 embedding token），用改写后的文本作为 `query`（为空则回退原问题）。
-4. **超时保护与插件调用**：
-   - 解密 `dataset.externalDatasetConfig.secrets`。
-   - 组装仅包含插件声明支持的字段的 `input`（`query`、`topK`、`maxTokens`、`scoreThreshold`、`filter`、`imageUrls`）。
-   - 使用 `AbortSignal.any([stopSignal, AbortSignal.timeout(30_000)])` 调用 `searchExternalDataset`，任何错误直接向上抛出（Fail-Fast）。
-5. **结果归一化与本地 Token 预算截断**：
-   - 遍历 `result.chunks` 映射为 `SearchDataResponseItemType`：
-     - `id`: `chunk.id || nanoid()`
-     - `q`: `chunk.content`
-     - `a`: `''`
-     - `datasetId`: `String(dataset._id)`
-     - `collectionId`: `external:${dataset._id}:${chunk.sourceName || 'default'}`（确定性占位 ID，供引用分组使用）
-     - `sourceName`: `chunk.sourceName || chunk.title || dataset.name`
-     - `sourceUrl`: 仅保留校验通过的 `http://` / `https://` URL
-     - `chunkIndex`: `chunk.chunkIndex ?? index`
-     - `score`: `typeof chunk.score === 'number' ? [{ type: SearchScoreTypeEnum.embedding, value: chunk.score, index: 0 }] : []`（**绝不伪造分数**）
-     - `isExternalDataset`: `true`
-     - `metadata`: `chunk.metadata`
-   - 若 `limit` 为有限数值（如工作流 `maxTokens`），使用 `countPromptTokens` 逐条累计严格截断，保证总 Token 不超预算。
+统一将单外部库、原生 + 外部混选及多外部库混选收口到 `defaultSearchDatasetData` → `defaultRecall` 单轨并行召回管道：
+1. **插件详情与显式 `filter` / `imageUrls` 能力门禁（`prepareExternalDatasetSearchTargets`）**：
+   - 在 Query Extension 与向量化之前并行加载各外部库激活插件详情，插件停用/不可用立即 Fail-Fast。
+   - **本地标签过滤隔离**：应用（SimpleApp / ChatAgent）与工作流节点的 `collectionFilterMatch` 仅传递给原生库 `multiQueryRecall`，不进入外部插件预检；仅当开放 API / Invoke 显式传入 `externalFilter` 时，按公开 `DatasetSearchFilter` 契约校验（拒绝本地 `collectionIds` 与无 `filter` 能力插件，计费前 Fail-Fast）。
+   - 纯图查询在 `strictImageGate=true`（开放 API）下若插件不支持 `imageUrls` 直接拒绝；在混选且含原生库的应用/工作流路径允许跳过外部库由原生库完成图片检索。
+2. **多源并发召回、自动重排与单一事实账源**：
+   - 原生多组向量/全文召回与多个外部库召回在共享取消域下并发执行；任一分支抛错立即中止其余分支。
+   - 多源（原生 + 外部 / 多外部 / 多 Embedding）文本检索强制使用重排模型（支持自动解析默认重排模型并校验授权）。
+   - 所有模型消耗（embedding / queryExtension / imageCaption / rerank）在模型响应返回第一时间登记至唯一 `createDatasetSearchUsageCollector`，无论成功、插件失败、路由/向量读失败、重排失败还是取消，四大入口均恰好结算一次。
+3. **结果归一化、目标指纹绑定与跨源严格 Token 预算**：
+   - `normalizeExternalDatasetChunks` 映射 `SearchDataResponseItemType`（含 `isExternalDataset: true`、安全 HTTP `sourceUrl`、`remoteDocumentId`、`canReadExternalSource`、非敏感 `externalTargetFingerprint` 及不伪造 `score`）。
+   - **跨源统一严格 Token 预算**：凡包含外部知识库的检索（纯外部库及跨源混选），在合并/重排与去重后统一执行 `truncateExternalChunksByTokenLimit`：首条超 `maxTokens` 时用真实 `countPromptTokens` 二分截断正文至 `maxTokens` 以内，后续条目纳入前校验剩余预算，确保最终总 Token 严格不超过 `maxTokens`。
+   - **内部指纹出站剥离**：公开搜索 API、Invoke、工作流 `data.quoteQA` 与工具输出、SSE 帧及客户端历史/详情 DTO 统一剥离 `externalTargetFingerprint`，仅在 DB `chatItemResponse`（`quoteAuth` 投影）中保留供 `getExternalQuoteSource` 校验。
 
 #### 2. 四大检索入口全部对齐
 
 | 入口文件 | 改造要点 |
 | --- | --- |
 | `packages/service/core/dataset/model.ts` | `assertAppDatasetIndexModelsAvailable` 跳过 `type === DatasetTypeEnum.externalDataset` 的数据集，不查 embedding 模型。 |
-| `packages/service/core/dataset/search/service.ts` & `runtime.ts` | ① 鉴权后先调 `assertExternalDatasetSelection(datasets)`；<br/>② 若命中单外部库，跳过 `resolveModels` 中的 `vectorModel` / `rerankModel` 校验（仅保留可选 `queryExtension` LLM 解析）和 `resolveReadableCollectionIds`；<br/>③ 直接调用 `searchExternalDatasetCore`，上报 `queryExtension` 用量与审计。 |
-| `packages/service/core/workflow/dispatch/dataset/search.ts` | ① 加载 `datasets` 后先调 `assertExternalDatasetSelection`；<br/>② 单外部库分支跳过 `vectorModel` / `rerankModel` 加载，直接调用 `searchExternalDatasetCore` 并输出标准 `quoteQA` 与节点响应。 |
-| `packages/service/core/workflow/dispatch/ai/agent/sub/dataset/index.ts` | 同工作流节点：先做 `assertExternalDatasetSelection`，单外部库分支直接走 `searchExternalDatasetCore`，复用现有 `formatDatasetSearchToolResponse` 返回给 Agent。 |
+| `packages/service/core/dataset/search/service.ts` & `runtime.ts` | ① 拆分原生与外部库，允许混选并执行多源重排授权校验；<br/>② 开放 API / Invoke 显式 `scope.filter` 透传 `externalFilter` 执行能力预检；<br/>③ 统一经 `defaultSearchDatasetData` 与单一阶段账源一次结算，出站剥离 `externalTargetFingerprint`。 |
+| `packages/service/core/workflow/dispatch/dataset/search.ts` | ① 拆分原生与外部库，允许混选并走统一多源召回与单一账源；<br/>② 本地 `collectionFilterMatch` 仅作用于原生库，对外部库忽略不生效；<br/>③ `data.quoteQA` 与 `toolResponse` 剥离 `externalTargetFingerprint`，`nodeResponse.quoteList` 落库供 `quoteAuth` 校验。 |
+| `packages/service/core/workflow/dispatch/ai/agent/sub/dataset/index.ts` | 同工作流节点：允许混选、本地 `collectionFilterMatch` 仅作用于原生库、单一账源一次结算、复用 `formatDatasetSearchResponse` 输出给 Agent。 |
 
 ### 6.6 前端 UI 增量改造清单
 
-1. **建库弹窗（`projects/app/src/pageComponents/dataset/list/CreateModal.tsx`）**：
-   - 新增「第三方知识库」类型卡片/入口。
-   - 选定后拉取 `GET /api/core/dataset/external/pluginList` 展示已安装平台图标卡片（Dify / RAGFlow / MaxKB / Custom HTTP）。
-   - 选中平台后复用 `jsonSchema2SecretInput` 渲染单层 `secretSchema` 表单：
-     - 若 `supportedEvents.includes('validate')`，展示「测试连接」按钮；
-     - 若 `supportedEvents.includes('listDatasets')`，进入第二步调用 `listRemoteDatasets` 下拉选择远端知识库（支持关键词搜索，选中后自动预填 Dataset 名称）。
+1. **建库弹窗（`projects/app/src/pageComponents/dataset/list/CreateModal.tsx` & `ExternalDatasetForm.tsx`）**：
+   - 建库菜单直接消费服务端已排序插件列表（不客户端二次覆盖排序）。
+   - 选中平台后动态渲染单层 `secretSchema` 表单，统一请求状态机协调预载/测试连接/加载更多防竞态卡死；连接真实变更立即清空旧选项与旧 `remoteDatasetId`；支持 >100 远端库分页加载与随时切换手动输入精确 ID。
 2. **只读详情页（`projects/app/src/pageComponents/dataset/detail/NavBar.tsx` & `Info/` & `Test/`）**：
-   - `NavBar.tsx`：当 `datasetDetail.type === DatasetTypeEnum.externalDataset` 时，隐藏 `TabEnum.collectionCard`，默认落到 `TabEnum.test`（或 `TabEnum.info`），只保留「搜索测试」和「配置」。
-   - `Info/`：渲染第三方知识库专属配置面板（插件信息、当前可用性横幅、脱敏的 `secretSchema` 编辑表单、只读/可切换的 `remoteDatasetName`、测试连接按钮），隐藏向量模型/文件解析模型/分块设置。
-   - `Test/`：根据 `inputSchema.properties` 隐藏或禁用上游不支持的参数（如检索模式、Rerank 开关、`scoreThreshold`、`filter`、`imageUrls`）；插件不可用时禁用测试按钮并展示明确原因。
-3. **选库器互斥（App / Agent / 工作流节点）**：
-   - 在通用知识库选择器组件中扩展现有 `vectorModel` 互斥判断：
-     - 已选列表包含 `externalDataset` → 禁用其他所有知识库；
-     - 已选列表包含原生库 → 禁用所有 `externalDataset`。
-   - 选中 `externalDataset` 时隐藏不生效的 FastGPT Rerank 选项，保持工作流节点标准入参不变。
-4. **聊天只读引用预览（`projects/app/src/pageComponents/chat/ChatQuoteList/QuoteReader.tsx` & `QuoteList.tsx`）**：
-   - 检查 `filterRawSearch` 中是否为外部库引用（`item.isExternalDataset`）：
-     - 仅对**非外部库**条目发起 `getQuoteDataList` 请求；
-     - 对外部库条目直接用 `searchItem.q`、`searchItem.sourceName`、`searchItem.metadata`、`searchItem.sourceUrl` 构造只读展示数据（不显示 `'Can not find Data'`，不展示「编辑/跳转本地知识库分块」按钮）；
-     - 若 `sourceUrl` 通过 `^https?://` 校验，展示可点击的「查看原文」外链（`target="_blank" rel="noopener noreferrer"`）。
+   - `NavBar.tsx`：当 `datasetDetail.type === DatasetTypeEnum.externalDataset` 时，隐藏 `TabEnum.collectionCard`，只保留「搜索测试」和「配置」。
+   - `Info/`：展示插件可用性横幅、脱敏 `secretSchema` 编辑表单与远端库目标。
+   - `Test/`：根据 `inputSchema.properties` 隐藏或禁用上游不支持的参数；插件不可用时禁用测试按钮并展示明确原因。
+3. **选库器与检索参数提示（SimpleApp / ChatAgent / 工作流节点）**：
+   - 选库器支持原生库与外部库混选、多外部库混选，无 `vectorModel` 的外部库按 `datasetId` 正确回填，快照全链路贯通 `type` 字段。
+   - 仅单外部库时统一隐藏不生效的本地检索参数入口；混选时保留参数配置与自动重排提示，并在检索参数弹窗、摘要卡片与工作流标签过滤区显式提示「标签过滤仅对本地知识库生效」。
+4. **聊天只读引用预览与原文代理（`QuoteReader.tsx` / `ExternalQuoteSourceReader.tsx` / `ResponseTags.tsx`）**：
+   - 仅对非外部库条目发起本地 `getQuoteDataList`；外部库直接展示只读快照，支持 `getDocument` 且满足权限与目标指纹校验时通过 `getExternalQuoteSource` 代理阅读远端原文（白名单字段）。
+   - `showFullText=false` 公开分享隐藏 `sourceUrl`、未引用项、重排候选正文及任意外部 `metadata`；v2 受限流式分享在终态前同步补发白名单引用帧与 `answerStop`。
+   - 截断来源名与标题包裹 `showOnlyWhenOverflow` 提示，交互入口具备完整键盘可达性。
 5. **管理后台（Admin / Marketplace）**：
-   - 参照 `moderation` 在管理端插件列表、上传、Marketplace 筛选中新增 `externalDataset` 分类；
-   - 停用/卸载操作前展示引用数提醒（`仍有 N 个第三方知识库正在使用该插件，停用后将无法检索但不会删除知识库`）。
+   - 管理端插件列表、上传、Marketplace 筛选接入 `externalDataset` 分类，支持 `DndDrag` 自由拖拽排序与失败回滚（不强制置底 `custom-http`，保存成功写管理员操作审计）；停用/卸载前展示引用数提醒且不级联删除。
 
 ---
 
 ## 7. 一次性全链路开发 Todo 清单与测试计划
 
 ### Phase 1：`fastgpt-plugin` 仓（底座与 SDK）
-- [ ] **P1.1** `packages/domain` 新增 `PluginTypeEnum.externalDataset`、`PluginTypeEventNames.externalDataset = ['search', 'validate', 'listDatasets']` 及 `externalDataset.vo.ts` 全部 Zod Schema。
-- [ ] **P1.2** 插件加载器解析 `supportedEvents`（强制校验 `search` 存在，`validate` / `listDatasets` 可选）与 `secretSchema` / `inputSchema`。
-- [ ] **P1.3** `apps/server` 新增 4 个路由：`GET /external-dataset`、`POST /external-dataset/search`、`POST /external-dataset/validate`、`POST /external-dataset/list-datasets`；确保 `GET /plugins` 按 `types` 严格隔离。
-- [ ] **P1.4** `sdk/client` 封装 4 个客户端方法（支持 `AbortSignal`）并导出全部 Zod Schema 与类型；确认 `zod` 版本与 FastGPT 一致（`4.1.12`）。
-- [ ] **P1.5** 补齐 `fastgpt-plugin` 单元测试（Schema 校验、事件校验、类型隔离）并本地构建 `sdk/client`。
+- [ ] **P1.1** `packages/domain` 新增 `PluginTypeEnum.externalDataset`、`PluginTypeEventNames.externalDataset = ['search', 'validate', 'listDatasets', 'getDocument']` 及 `externalDataset.vo.ts` 全部 Zod Schema（含 `ExternalDatasetGetDocument*`）。
+- [ ] **P1.2** 插件加载器解析 `supportedEvents`（强制校验 `search` 存在，`validate` / `listDatasets` / `getDocument` 可选）与 `secretSchema` / `inputSchema`。
+- [ ] **P1.3** `apps/server` 新增 5 个路由：`GET /external-dataset`、`POST /external-dataset/search`、`POST /external-dataset/validate`、`POST /external-dataset/list-datasets`、`POST /external-dataset/get-document`；确保 `GET /plugins` 按 `types` 严格隔离。
+- [ ] **P1.4** `sdk/client` 封装 5 个客户端方法（支持 `AbortSignal`）并导出全部 Zod Schema 与类型；确认 `zod` 版本与 FastGPT catalog（`^4.6.6`）兼容一致。
+- [ ] **P1.5** 补齐 `fastgpt-plugin` 单元测试（Schema 校验、事件校验、类型隔离）并发布公共 `@fastgpt-plugin/sdk-client` 版本。
 
 ### Phase 2：`fastgpt-official-plugins` 仓（4 个官方插件包）
 - [ ] **P2.1** 抽离公共 `externalDatasetHelper`（HTTP 客户端、超时/错误映射、Chunk 归一化与 URL 安全清洗）。
-- [ ] **P2.2** 实现 `dify` 插件包（`search` + `validate` + `listDatasets`）及 Mock 单测。
-- [ ] **P2.3** 实现 `ragflow` 插件包（`search` + `validate` + `listDatasets`，含 `code !== 0` 错误校验）及 Mock 单测。
-- [ ] **P2.4** 实现 `maxkb` 插件包（`search` + `validate` + `listDatasets`，兼容 v2/v1 路由与 `workspaceId`）及 Mock 单测。
-- [ ] **P2.5** 实现 `custom-http` 通用插件包（`search` + 可选 `validate`）及 Mock 单测。
+- [ ] **P2.2** 实现 `dify` 插件包（`search` + `validate` + `listDatasets` + 可选 `getDocument`）及 Mock 单测。
+- [ ] **P2.3** 实现 `ragflow` 插件包（`search` + `validate` + `listDatasets` + 可选 `getDocument`，含 `code !== 0` 错误校验）及 Mock 单测。
+- [ ] **P2.4** 实现 `maxkb` 插件包（`search` + `validate` + `listDatasets` + 可选 `getDocument`，兼容 v2/v1 路由与 `workspaceId`）及 Mock 单测。
+- [ ] **P2.5** 实现 `custom-http` 通用插件包（`search` + 可选 `validate` / `getDocument`）及 Mock 单测。
 - [ ] **P2.6** 打包产出 4 个插件包，在本地 `fastgpt-plugin` 服务中加载并验证冒烟调用。
 
 ### Phase 3：`FastGPT` 主仓后端（DAL → Plugin 适配 → 检索 → API）
-- [ ] **P3.1** 本地 link `@fastgpt-plugin/sdk-client`；`packages/global` 新增 `DatasetTypeEnum.externalDataset`、`ExternalDatasetConfigSchema`、`SearchDataResponseItemType` 扩展字段及 OpenAPI Schema。
-- [ ] **P3.2** `packages/dal/db/repos/dataset/` 扩展 `externalDatasetConfig` 字段、`fg_datasets_external_plugin_id` 索引与 `countByExternalPluginId` 方法；同步 `datasetTransfer.ts`。
-- [ ] **P3.3** 新增 `packages/service/thirdProvider/fastgptPlugin/externalDataset.ts` 与 `packages/service/core/dataset/externalDataset/config.ts`（加解密/脱敏/保留未改密文）。
-- [ ] **P3.4** 新增 `packages/service/core/dataset/search/externalDataset.ts`（OD-1 互斥、`inputSchema` / `filter` 门禁、Query Extension、30s 超时 Fail-Fast、不伪造分数、本地 Token 截断）。
-- [ ] **P3.5** 改造 `model.ts`、`search/service.ts`、`search/runtime.ts`、`workflow/dispatch/dataset/search.ts`、`workflow/dispatch/ai/agent/sub/dataset/index.ts` 打通 4 大检索入口。
-- [ ] **P3.6** 改造 `dataset/create.ts`、`update.ts`、`detail.ts`，新增 `external/{pluginList,validate,listRemoteDatasets}.ts`，并在全部写操作 API 中拦截 `externalDataset`。
-- [ ] **P3.7** Admin 插件安装/Marketplace 白名单加入 `externalDataset`，停用/卸载链路加入 `countByExternalPluginId` 引用提示且不级联删除。
-- [ ] **P3.8** 编写并运行后端单测（`config.test.ts`、`externalDataset.search.test.ts`、`isolation.test.ts`、`create/update/readonly-guard.test.ts`）+ `pnpm typecheck:test`。
+- [ ] **P3.1** 接入 `@fastgpt-plugin/sdk-client`；`packages/global` 新增 `DatasetTypeEnum.externalDataset`、`ExternalDatasetConfigSchema`、`SearchDataResponseItemType` 扩展字段、内部指纹拆分（`InternalSearchDataResponseItemType`）及 OpenAPI Schema。
+- [ ] **P3.2** `packages/dal/db/repos/dataset/` 扩展 `externalDatasetConfig` 字段、`fg_datasets_external_plugin_id` 索引与 `countByExternalPluginId` 方法；`chatItemResponse` 支持 `preview` / `full` / `quoteAuth` 投影；同步 `datasetTransfer.ts`。
+- [ ] **P3.3** 新增 `packages/service/thirdProvider/fastgptPlugin/externalDataset.ts` 与 `packages/service/core/dataset/externalDataset/config.ts`（加解密/脱敏/保留未改密文/非敏感目标身份指纹）。
+- [ ] **P3.4** 新增 `packages/service/core/dataset/search/externalDataset.ts` 并接入统一多源召回管道（OD-1 支持混选与自动重排、跨源严格 Token 预算截断、本地 `collectionFilterMatch` 仅作用于原生库、开放 API 显式 `filter` 门禁、Query Extension、30s 超时 Fail-Fast、单一事实账源一次结算、不伪造分数）。
+- [ ] **P3.5** 改造 `model.ts`、`search/service.ts`、`search/runtime.ts`、`workflow/dispatch/dataset/search.ts`、`workflow/dispatch/ai/agent/sub/dataset/index.ts` 打通 4 大检索入口，剥离工作流输出与公开出站 DTO 中的内部指纹。
+- [ ] **P3.6** 改造 `dataset/create.ts`、`update.ts`、`detail.ts`，新增 `external/{pluginList,validate,listRemoteDatasets}.ts` 与 `chat/record/getExternalQuoteSource.ts`（目标指纹校验 + 白名单响应），并在集合创建鉴权入口前置只读拦截。
+- [ ] **P3.7** Admin 插件安装/Marketplace 白名单加入 `externalDataset`，接入 `updateOrder`（`DndDrag` 自由拖拽排序 + 保存成功后写 `ADMIN_UPDATE_EXTERNAL_DATASET_ORDER` 系统管理员审计），停用/卸载链路加入 `countByExternalPluginId` 引用提示且不级联删除。
+- [ ] **P3.8** 编写并运行后端单测、真实 MongoDB DAL 契约测试、SDK 校验（`pnpm sdk:check` / `pnpm sdk:test`）与 `pnpm typecheck:test`。
 
 ### Phase 4：`FastGPT` 主仓前端（UI 与引用预览）
-- [ ] **P4.1** 建库弹窗（`CreateModal.tsx`）接入第三方知识库一步式/两步式向导（含 `secretSchema` 动态表单、测试连接、远端库下拉选择）。
+- [ ] **P4.1** 建库菜单按服务端排序展示；`CreateModal.tsx` 与 `ExternalDatasetForm.tsx` 接入一步式/两步式向导（统一请求状态机防竞态、连接变更清旧库、支持 >100 分页与手动输入 ID）。
 - [ ] **P4.2** 详情页（`NavBar.tsx`、`Info/`、`Test/`）实现只读态裁剪、不可用提示横幅、`inputSchema` 参数裁剪。
-- [ ] **P4.3** 选库弹窗实现 OD-1 互斥置灰（简易应用、Agent、工作流节点共用）。
-- [ ] **P4.4** 聊天引用预览（`QuoteReader.tsx` / `QuoteList.tsx`）支持外部库只读分块预览与安全 `sourceUrl` 外链跳转。
-- [ ] **P4.5** 管理后台插件列表与 Marketplace 接入 `externalDataset` 分类及停用/卸载引用数确认提示；补齐中英文 i18n 文案。
+- [ ] **P4.3** 选库弹窗支持 OD-1 混选（原生+外部、多外部、无 `vectorModel` 外部库回填与 `type` 贯通）；混选时展示自动重排及「标签过滤仅对本地知识库生效」提示；单外部库隐藏本地检索参数入口。
+- [ ] **P4.4** 聊天引用预览（`QuoteReader.tsx` / `ExternalQuoteSourceReader.tsx` / `ResponseTags.tsx`）支持外部库只读快照、按权限与目标指纹代理阅读原文、`showFullText=false` 严格裁剪与 v2 流式终态前同步补发白名单帧，以及截断溢出提示与键盘可达性。
+- [ ] **P4.5** 管理后台插件列表与 Marketplace 接入 `externalDataset` 分类、`DndDrag` 自由拖拽排序与失败回滚、停用/卸载引用数确认提示；补齐全部 6 语种静态 i18n 文案并通过 `pnpm check:i18n-loaders`。
 
 ### Phase 5：三仓联合验收与收尾
 - [ ] **P5.1** 按第 1.4 节端到端业务场景，至少使用 1 个真实或本地部署的 Dify / RAGFlow / MaxKB 实例跑通全链路。
-- [ ] **P5.2** `fastgpt-plugin` 发布 `@fastgpt-plugin/sdk-client` 正式版，将 `FastGPT` 中的本地 `file:` link 恢复为 catalog 正式版本号。
-- [ ] **P5.3** 全仓 `lint`、`typecheck`、受影响测试套件全绿，分仓提交 PR。
+- [ ] **P5.2** `fastgpt-plugin` 发布包含 `getDocument` 契约的 `@fastgpt-plugin/sdk-client` 公共版本，清理 `FastGPT` 的本地 `.tgz` override 并对齐 `pnpm-lock.yaml`。
+- [ ] **P5.3** 全仓 `lint`、`typecheck`、`sdk:check`/`sdk:test`、受影响测试套件全绿，完成 `pro` 子模块同步后分仓提交 PR。
 
 ---
 

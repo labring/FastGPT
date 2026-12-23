@@ -15,6 +15,7 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getTeamModelHandle } from '../ai/model/catalog/service';
 import { computeDatasetModelIssues, createReferenceModelLookup } from '../ai/model/issue';
 import type { DatasetModelAuthContext } from './collection/controller';
+import { assertWritableDataset } from './externalDataset/service';
 import { getAuthorizedModelIds } from '../../support/permission/model/auth';
 
 type DatasetModelFields = Pick<
@@ -79,6 +80,7 @@ export const getDatasetModelAuthContext = async ({
   tmbId: string;
   isRoot: boolean;
 }): Promise<DatasetModelAuthContext> => {
+  assertWritableDataset(dataset);
   const modelHandle = await getTeamModelHandle({ teamId });
   const authorizedIds = await getAuthorizedModelIds({
     actor: { teamId, tmbId, isRoot },

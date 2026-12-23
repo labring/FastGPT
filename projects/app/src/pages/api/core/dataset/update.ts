@@ -17,7 +17,7 @@ import {
 } from '@fastgpt/service/core/ai/model/issue';
 import {
   buildExternalDatasetConfigForSave,
-  resolveExternalDatasetPluginDetailForSave
+  resolveActiveExternalDatasetPluginDetail
 } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { getExternalDatasetSecretKeys } from '@fastgpt/service/core/dataset/externalDataset/config';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -156,7 +156,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   // 防止并发密钥轮换期间被旧快照掩码覆盖回滚。
   const externalPluginDetail =
     incomingExternalDatasetConfig !== undefined
-      ? await resolveExternalDatasetPluginDetailForSave({
+      ? await resolveActiveExternalDatasetPluginDetail({
           pluginId: incomingExternalDatasetConfig.pluginId,
           source:
             incomingExternalDatasetConfig.source?.trim() ||
@@ -471,6 +471,5 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   if (shouldEnqueueFullSync) {
     await enqueueDatasetPermissionSync({ datasetId: String(id) });
   }
-
 }
 export default NextAPI(handler);

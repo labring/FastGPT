@@ -968,4 +968,64 @@ describe('MySelect menu width', () => {
       });
     }
   });
+
+  it('locks menu width to trigger width, applies custom menuMaxH, and truncates long options when matchTriggerWidth is enabled', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const longDescription =
+      'useful for when you want to answer queries about ' + 'very-long-filename-'.repeat(20);
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'BUTTON' ? 480 : 0;
+      });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              isSearch: true,
+              matchTriggerWidth: true,
+              menuMaxH: '240px',
+              value: 'ds-1',
+              valueLabel: 'Selected Dataset',
+              list: [
+                {
+                  label: 'Long Dataset Name',
+                  description: longDescription,
+                  value: 'ds-1'
+                }
+              ]
+            })
+          )
+        );
+      });
+
+      const trigger = host.querySelector('button')!;
+      expect(trigger.hasAttribute('matchTriggerWidth')).toBe(false);
+      expect(trigger.hasAttribute('menuMaxH')).toBe(false);
+
+      await act(async () => trigger.click());
+
+      const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      const menuStyles = getComputedStyle(menuList);
+      expect(menuStyles.width).toBe('480px');
+      expect(menuStyles.minWidth).toBe('min(480px, calc(100vw - 24px))');
+      expect(menuStyles.maxWidth).toBe('calc(100vw - 24px)');
+      expect(menuStyles.maxHeight).toBe('240px');
+
+      const descNode = Array.from(menuList.querySelectorAll<HTMLElement>('div')).find(
+        (el) => el.textContent === longDescription
+      );
+      expect(descNode).toBeDefined();
+      expect(getComputedStyle(descNode!).textOverflow).toBe('ellipsis');
+    } finally {
+      await act(async () => root.unmount());
+      offsetWidthSpy.mockRestore();
+    }
+  });
 });

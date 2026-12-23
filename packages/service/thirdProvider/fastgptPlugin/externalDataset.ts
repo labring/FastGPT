@@ -3,6 +3,8 @@ import { pluginClient, withPluginClientLocale } from './index';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 import type {
   ExternalDatasetDetailType,
+  ExternalDatasetGetDocumentParamsType,
+  ExternalDatasetGetDocumentResultType,
   ExternalDatasetListDatasetsParamsType,
   ExternalDatasetListDatasetsResultType,
   ExternalDatasetSearchParamsType,
@@ -83,6 +85,16 @@ export const listExternalDatasetRemoteDatasets = (
   options?: { signal?: AbortSignal }
 ): Promise<ExternalDatasetListDatasetsResultType> =>
   pluginClient.listExternalDatasets(
+    params,
+    options?.signal ? { signal: options.signal } : undefined
+  );
+
+/** 按需读取第三方知识库命中引用对应的原文（分块、纯文本或安全预览链接）。 */
+export const getExternalDatasetDocument = (
+  params: ExternalDatasetGetDocumentParamsType,
+  options?: { signal?: AbortSignal }
+): Promise<ExternalDatasetGetDocumentResultType> =>
+  pluginClient.getExternalDatasetDocument(
     params,
     options?.signal ? { signal: options.signal } : undefined
   );

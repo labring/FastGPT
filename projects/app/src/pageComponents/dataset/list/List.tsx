@@ -175,7 +175,6 @@ function List() {
     }
   );
 
-
   const { openConfirm, ConfirmModal } = useConfirm({
     type: 'delete'
   });
@@ -271,6 +270,16 @@ function List() {
               <Box flexShrink={0} mr={-5}>
                 <SideTag
                   type={dataset.type}
+                  label={
+                    dataset.type === DatasetTypeEnum.externalDataset
+                      ? dataset.externalDatasetPluginName
+                      : undefined
+                  }
+                  iconSrc={
+                    dataset.type === DatasetTypeEnum.externalDataset
+                      ? dataset.externalDatasetPluginAvatar
+                      : undefined
+                  }
                   py={0.5}
                   px={2}
                   borderLeftRadius={'sm'}

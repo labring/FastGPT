@@ -201,7 +201,8 @@ export const multiQueryRecall = async ({
   fullTextLimit,
   textQueries,
   imageCaptionQueries,
-  stopSignal
+  stopSignal,
+  onEmbeddingUsage
 }: {
   teamId: string;
   datasetIds: string[];
@@ -215,6 +216,8 @@ export const multiQueryRecall = async ({
   textQueries: string[];
   imageCaptionQueries: string[];
   stopSignal?: AbortSignal;
+  /** 单个向量模型分组完成即刻回调其 token 用量，防止后续兄弟分支或外部召回失败导致漏计费。 */
+  onEmbeddingUsage?: (usage: DatasetSearchEmbeddingUsage) => void;
 }) => {
   if (groups.length === 0 || datasetIds.length === 0 || stopSignal?.aborted) {
     return emptyMultiQueryRecallResult();
@@ -289,6 +292,22 @@ export const multiQueryRecall = async ({
   };
 
   const groupOutputs: Array<GroupEmbeddingRecallOutput | undefined> = new Array(groups.length);
+  const recordedUsageMap = new Map<string, DatasetSearchEmbeddingUsage>();
+  let recordedTokens = 0;
+  const recordEmbeddingUsage = (usage: DatasetSearchEmbeddingUsage) => {
+    if (usage.inputTokens <= 0) return;
+    recordedTokens += usage.inputTokens;
+    const existing = recordedUsageMap.get(usage.model.modelId);
+    if (existing) {
+      existing.inputTokens += usage.inputTokens;
+    } else {
+      recordedUsageMap.set(usage.model.modelId, {
+        model: usage.model,
+        inputTokens: usage.inputTokens
+      });
+    }
+    onEmbeddingUsage?.(usage);
+  };
   let textFullTextRecallResults: SearchDataResponseItemType[] = [];
   let imageCaptionFullTextRecallResults: SearchDataResponseItemType[] = [];
 
@@ -331,7 +350,8 @@ export const multiQueryRecall = async ({
             limit: embeddingLimit,
             forbidCollectionIdList,
             filterCollectionIdList: groupFilterCollectionIdList,
-            stopSignal: effectiveSignal
+            stopSignal: effectiveSignal,
+            onEmbeddingUsage: recordEmbeddingUsage
           });
           groupOutputs[currentIndex] = { ...result, model: spec.model };
         } catch (error) {
@@ -389,30 +409,14 @@ export const multiQueryRecall = async ({
     throw firstError;
   }
 
-  // Step 4: 统一合并各组向量召回结果（length === 1 原生直通）并按模型归并 Embedding 用量。
+  // Step 4: 统一合并各组向量召回结果（length === 1 原生直通）；Embedding 用量已随模型响应实时归并。
   const completedOutputs = groupOutputs.filter(
     (item): item is GroupEmbeddingRecallOutput => item !== undefined
   );
-  const usageMap = new Map<string, DatasetSearchEmbeddingUsage>();
-  let tokens = 0;
-  for (const output of completedOutputs) {
-    const groupTokens = output.tokens || 0;
-    if (groupTokens <= 0) continue;
-    tokens += groupTokens;
-    const existing = usageMap.get(output.model.modelId);
-    if (existing) {
-      existing.inputTokens += groupTokens;
-    } else {
-      usageMap.set(output.model.modelId, {
-        model: output.model,
-        inputTokens: groupTokens
-      });
-    }
-  }
 
   return {
-    tokens,
-    embeddingUsages: Array.from(usageMap.values()),
+    tokens: recordedTokens,
+    embeddingUsages: Array.from(recordedUsageMap.values()),
     textEmbeddingRecallResults: concatWeightedRecallLists(
       completedOutputs.map((item) => ({ weight: 1, list: item.textEmbeddingRecallResults }))
     ),

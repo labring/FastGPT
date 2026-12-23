@@ -1,7 +1,8 @@
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { Types } from '@fastgpt/service/common/mongo';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
@@ -1010,5 +1011,74 @@ describe('authDatasetData imageId signing binding', () => {
     });
 
     expect(result.datasetData.updateTime).toEqual(new Date(0));
+  });
+});
+
+describe('authDatasetCollectionCreate externalDataset read-only guard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockParseHeaderCert.mockResolvedValue({
+      teamId: 'team-a',
+      tmbId: 'tmb-a',
+      authType: 'token',
+      isRoot: false
+    });
+    mockGetTmbInfoByTmbId.mockResolvedValue({
+      teamId: 'team-a',
+      permission: new TeamPermission({ role: OwnerRoleVal })
+    });
+  });
+
+  it('rejects collection creation on externalDataset immediately before rebuilding check or model/upload steps', async () => {
+    mockDatasetQuery({
+      _id: datasetId,
+      teamId: 'team-a',
+      tmbId: 'tmb-a',
+      type: DatasetTypeEnum.externalDataset,
+      inheritPermission: false
+    });
+
+    await expect(
+      authDatasetCollectionCreate({
+        req: mockReq,
+        authToken: true,
+        datasetId
+      })
+    ).rejects.toMatchObject({
+      name: UserConfigError.name,
+      displayMessage: 'dataset:external_dataset_readonly'
+    });
+  });
+
+  it('rejects nested collection creation under externalDataset parentId with read-only error', async () => {
+    mockGetCollectionWithDataset.mockResolvedValue({
+      _id: collectionId,
+      teamId: 'team-a',
+      tmbId: 'tmb-a',
+      datasetId,
+      type: DatasetCollectionTypeEnum.folder,
+      dataset: {
+        _id: datasetId,
+        teamId: 'team-a',
+        tmbId: 'tmb-a',
+        type: DatasetTypeEnum.externalDataset,
+        inheritPermission: false
+      }
+    });
+    mockResolveCollectionPermission.mockResolvedValue({
+      permission: { hasWritePer: true, checkPer: () => true }
+    });
+
+    await expect(
+      authDatasetCollectionCreate({
+        req: mockReq,
+        authToken: true,
+        datasetId,
+        parentId: collectionId
+      })
+    ).rejects.toMatchObject({
+      name: UserConfigError.name,
+      displayMessage: 'dataset:external_dataset_readonly'
+    });
   });
 });

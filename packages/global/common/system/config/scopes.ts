@@ -27,6 +27,11 @@ export const OperationsConfigSchema = z.strictObject({
   activityAd: ActivityAdConfigSchema.optional()
 });
 
+/** 外部知识库插件管理端展示顺序配置。 */
+export const ExternalDatasetPluginsConfigSchema = z.object({
+  pluginOrder: z.array(z.string().min(1)).default([])
+});
+
 /**
  * 辅助系统 scope 的持久化合约，与 11 个管理表单业务域分开。
  * License 缓存保留历史字段和授权版本，由 Pro 验签归一化，存储迁移不改变授权语义。
@@ -46,5 +51,6 @@ export const systemInstanceConfigScopeSchemaMap = {
         : value,
     SystemModerationPolicyReadSchema.passthrough()
   ),
-  operations: OperationsConfigSchema
+  operations: OperationsConfigSchema,
+  externalDatasetPlugins: ExternalDatasetPluginsConfigSchema
 };

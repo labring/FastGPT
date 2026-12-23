@@ -12,6 +12,7 @@ const datasetDataReRank = async ({
   query,
   teamId,
   onSynonymRerankResult,
+  onUsage,
   stopSignal
 }: {
   rerankModel?: RerankModelDataType;
@@ -19,6 +20,7 @@ const datasetDataReRank = async ({
   query: string;
   teamId: string;
   onSynonymRerankResult?: (result: { triggered: boolean; failed: boolean }) => void;
+  onUsage?: (inputTokens: number) => void;
   stopSignal?: AbortSignal;
 }): Promise<{
   results: SearchDataResponseItemType[];
@@ -36,6 +38,9 @@ const datasetDataReRank = async ({
     })),
     onSynonymRerankResult
   });
+  if (inputTokens > 0) {
+    onUsage?.(inputTokens);
+  }
 
   if (results.length === 0) {
     return Promise.reject('Rerank error');
@@ -73,6 +78,7 @@ export const reRankSearchResults = async ({
   rerankCandidateNum,
   teamId,
   throwOnError = false,
+  onUsage,
   stopSignal
 }: {
   usingReRank: boolean;
@@ -84,6 +90,7 @@ export const reRankSearchResults = async ({
   teamId: string;
   /** 跨 Embedding 联合检索强制重排：有文本候选时重排异常必须向上传播，禁止静默降级为未重排结果。 */
   throwOnError?: boolean;
+  onUsage?: (inputTokens: number) => void;
   stopSignal?: AbortSignal;
 }): Promise<{
   results: SearchDataResponseItemType[];
@@ -118,6 +125,7 @@ export const reRankSearchResults = async ({
           query,
           data: candidates,
           onSynonymRerankResult,
+          onUsage,
           stopSignal
         });
         recordResult({ inputTokens });

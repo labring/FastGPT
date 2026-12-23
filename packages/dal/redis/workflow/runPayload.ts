@@ -156,6 +156,7 @@ export const WorkflowAppChatRunInputSchema = z.object({
   appVersionId: z.string().min(1).optional(),
   detail: z.boolean(),
   showCite: z.boolean(),
+  showFullText: z.boolean().optional(),
   showRunningStatus: z.boolean(),
   responseAllData: z.boolean(),
   workflowRetainDatasetCite: z.boolean(),

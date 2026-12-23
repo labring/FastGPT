@@ -12,6 +12,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dynamic from 'next/dynamic';
 import MyBox from '@fastgpt/web/components/common/MyBox';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { SearchScoreTypeEnum, SearchScoreTypeMap } from '@fastgpt/global/core/dataset/constants';
 import type { ReadCollectionSourceBodyType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import Markdown from '@/components/Markdown';
@@ -87,6 +88,7 @@ const QuoteItem = ({
   canDownloadSource,
   canEditData,
   canEditDataset,
+  externalDatasetLabel,
   appId,
   skillId,
   sourceType,
@@ -101,9 +103,18 @@ const QuoteItem = ({
   canDownloadSource?: boolean;
   canEditData?: boolean;
   canEditDataset?: boolean;
+  externalDatasetLabel?: string;
 } & Omit<ReadCollectionSourceBodyType, 'collectionId' | 'customUid' | 'authProxy'>) => {
-  const { t } = useSafeTranslation();
+  const { t, i18n } = useSafeTranslation();
   const [editInputData, setEditInputData] = useState<{ dataId: string; collectionId: string }>();
+
+  const resolvedExternalLabel = quoteItem.isExternalDataset
+    ? externalDatasetLabel ||
+      (quoteItem.externalDatasetPluginName
+        ? parseI18nString(quoteItem.externalDatasetPluginName as any, i18n?.language || 'zh-CN')
+        : undefined) ||
+      t('dataset:external_dataset')
+    : undefined;
 
   const score = useMemo(() => {
     return formatScore(quoteItem.score);
@@ -127,8 +138,8 @@ const QuoteItem = ({
             {score?.primaryScore && (
               <MyTooltip
                 label={
-                  quoteItem.isExternalDataset
-                    ? t('dataset:external_dataset')
+                  resolvedExternalLabel && score.primaryScore.type !== SearchScoreTypeEnum.reRank
+                    ? resolvedExternalLabel
                     : t(SearchScoreTypeMap[score.primaryScore.type]?.desc)
                 }
               >
@@ -151,8 +162,8 @@ const QuoteItem = ({
                     mx={2}
                   />
                   <Box>
-                    {quoteItem.isExternalDataset
-                      ? t('dataset:external_dataset')
+                    {resolvedExternalLabel && score.primaryScore.type !== SearchScoreTypeEnum.reRank
+                      ? resolvedExternalLabel
                       : t(SearchScoreTypeMap[score.primaryScore.type]?.label)}
                     {quoteItem.isExternalDataset ||
                     SearchScoreTypeMap[score.primaryScore.type]?.showScore
@@ -164,9 +175,18 @@ const QuoteItem = ({
             )}
             {score.secondaryScore.map((item, i) => {
               const theme = scoreTheme[i];
+              const isExternalSecondary =
+                Boolean(resolvedExternalLabel) && item.type !== SearchScoreTypeEnum.reRank;
 
               return (
-                <MyTooltip key={item.type} label={t(SearchScoreTypeMap[item.type]?.desc)}>
+                <MyTooltip
+                  key={item.type}
+                  label={
+                    isExternalSecondary
+                      ? resolvedExternalLabel
+                      : t(SearchScoreTypeMap[item.type]?.desc)
+                  }
+                >
                   <Box fontSize={'xs'}>
                     <Flex alignItems={'flex-start'} lineHeight={1.2} mb={1}>
                       <Box
@@ -183,7 +203,10 @@ const QuoteItem = ({
                         <Box transform={'scale(0.9)'}>#{item.index + 1}</Box>
                       </Box>
                       <Box transform={'scale(0.9)'}>
-                        {t(SearchScoreTypeMap[item.type]?.label)}: {item.value.toFixed(4)}
+                        {isExternalSecondary
+                          ? resolvedExternalLabel
+                          : t(SearchScoreTypeMap[item.type]?.label)}
+                        : {item.value.toFixed(4)}
                       </Box>
                     </Flex>
                     <Box h={'4px'}>

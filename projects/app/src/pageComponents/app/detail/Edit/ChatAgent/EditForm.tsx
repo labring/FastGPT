@@ -29,7 +29,10 @@ import { useAgentSandboxCapability } from '../../hooks/useAgentSandboxCapability
 import { SmallAddIcon } from '@chakra-ui/icons';
 import { SANDBOX_ICON } from '@fastgpt/global/core/ai/sandbox/tools';
 import { hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
-import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import {
+  hasMultipleDatasetEmbeddingModels,
+  isSingleExternalDatasetOnly
+} from '@fastgpt/global/core/dataset/search/utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -409,7 +412,7 @@ const EditForm = ({
                 />
               </Flex>
             )}
-            {!appForm.dataset.datasets.some((d) => d.type === DatasetTypeEnum.externalDataset) && (
+            {!isSingleExternalDatasetOnly(selectDatasets) && (
               <Button
                 variant={'transparentBase'}
                 leftIcon={<MyIcon name={'edit'} w={'14px'} />}
@@ -433,25 +436,27 @@ const EditForm = ({
               {t('common:Choose')}
             </Button>
           </Flex>
-          {appForm.dataset.datasets?.length > 0 &&
-            !appForm.dataset.datasets.some((d) => d.type === DatasetTypeEnum.externalDataset) && (
-              <Box my={3}>
-                <SearchParamsTip
-                  searchMode={appForm.dataset.searchMode}
-                  similarity={appForm.dataset.similarity}
-                  limit={appForm.dataset.limit}
-                  usingReRank={appForm.dataset.usingReRank}
-                  hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
-                  usingExtensionQuery={appForm.dataset.datasetSearchUsingExtensionQuery}
-                  queryExtensionModel={
-                    appForm.dataset.datasetSearchExtensionModelId ||
-                    appForm.dataset.datasetSearchExtensionModel
-                  }
-                  showTagFilter={!!feConfigs?.isPlus}
-                  collectionFilterMatch={appForm.dataset.collectionFilterMatch}
-                />
-              </Box>
-            )}
+          {selectDatasets.length > 0 && !isSingleExternalDatasetOnly(selectDatasets) && (
+            <Box my={3}>
+              <SearchParamsTip
+                searchMode={appForm.dataset.searchMode}
+                similarity={appForm.dataset.similarity}
+                limit={appForm.dataset.limit}
+                usingReRank={appForm.dataset.usingReRank}
+                hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
+                hasExternalDataset={selectDatasets.some(
+                  (d) => d.type === DatasetTypeEnum.externalDataset
+                )}
+                usingExtensionQuery={appForm.dataset.datasetSearchUsingExtensionQuery}
+                queryExtensionModel={
+                  appForm.dataset.datasetSearchExtensionModelId ||
+                  appForm.dataset.datasetSearchExtensionModel
+                }
+                showTagFilter={!!feConfigs?.isPlus}
+                collectionFilterMatch={appForm.dataset.collectionFilterMatch}
+              />
+            </Box>
+          )}
           <Grid gridTemplateColumns={'repeat(2, minmax(0, 1fr))'} gridGap={[2, 4]}>
             {selectDatasets.map((dataset) => (
               <DatasetCard
@@ -599,6 +604,7 @@ const EditForm = ({
             datasetId: item.datasetId,
             name: item.name,
             avatar: item.avatar,
+            type: item.type,
             vectorModel: item.vectorModel,
             error: item.error
           }))}
@@ -616,28 +622,30 @@ const EditForm = ({
           }}
         />
       )}
-      {isOpenDatasetParams &&
-        !appForm.dataset.datasets.some((d) => d.type === DatasetTypeEnum.externalDataset) && (
-          <DatasetParamsModal
-            {...appForm.dataset}
-            appId={appId || undefined}
-            maxTokens={tokenLimit}
-            showTagFilter={!!feConfigs?.isPlus}
-            datasetIds={datasetIds}
-            hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
-            tagFilterReferenceList={tagFilterReferenceList}
-            onClose={onCloseDatasetParams}
-            onSuccess={(e) => {
-              setAppForm((state) => ({
-                ...state,
-                dataset: {
-                  ...state.dataset,
-                  ...e
-                }
-              }));
-            }}
-          />
-        )}
+      {isOpenDatasetParams && !isSingleExternalDatasetOnly(selectDatasets) && (
+        <DatasetParamsModal
+          {...appForm.dataset}
+          appId={appId || undefined}
+          maxTokens={tokenLimit}
+          showTagFilter={!!feConfigs?.isPlus}
+          datasetIds={datasetIds}
+          hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
+          hasExternalDataset={selectDatasets.some(
+            (d) => d.type === DatasetTypeEnum.externalDataset
+          )}
+          tagFilterReferenceList={tagFilterReferenceList}
+          onClose={onCloseDatasetParams}
+          onSuccess={(e) => {
+            setAppForm((state) => ({
+              ...state,
+              dataset: {
+                ...state.dataset,
+                ...e
+              }
+            }));
+          }}
+        />
+      )}
       <ConfirmModal />
       {isOpenRecharge && <RechargeModal onClose={onCloseRecharge} onPaySuccess={onCloseRecharge} />}
       {skillManager.toolConfigModal}

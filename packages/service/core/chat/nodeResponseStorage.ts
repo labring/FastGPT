@@ -23,6 +23,8 @@ import {
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   DatasetSearchModeReadSchema,
+  type InternalSearchDataResponseItemType,
+  type InternalSearchDataResponseQuoteItemType,
   type SearchDataResponseQuoteListItemType
 } from '@fastgpt/global/core/dataset/type';
 import {
@@ -87,26 +89,49 @@ const getResponseId = (response: ChatHistoryItemResType) => response.id || getNa
 
 const getParentId = (response: ChatHistoryItemResType) => response.parentId;
 
-const slimQuoteItem = (quote: SearchDataResponseQuoteListItemType) => ({
-  id: quote.id,
-  chunkIndex: quote.chunkIndex,
-  datasetId: quote.datasetId,
-  collectionId: quote.collectionId,
-  sourceId: quote.sourceId,
-  sourceName: quote.sourceName,
-  score: quote.score,
-  // 召回排名是调用方对比召回/重排的必备字段，必须随快照一起落库。
-  ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {}),
-  // 第三方只读知识库在本地无 MongoDatasetData 记录，刷新页面后需依赖快照展示只读引用预览。
-  ...(quote.isExternalDataset
-    ? {
-        isExternalDataset: true,
-        ...(quote.sourceUrl ? { sourceUrl: quote.sourceUrl } : {}),
-        ...(typeof quote.q === 'string' ? { q: quote.q } : {}),
-        ...(quote.metadata ? { metadata: quote.metadata } : {})
-      }
-    : {})
-});
+const slimQuoteItem = (
+  quote:
+    | SearchDataResponseQuoteListItemType
+    | InternalSearchDataResponseItemType
+    | InternalSearchDataResponseQuoteItemType,
+  { preserveExternalSnippet = true }: { preserveExternalSnippet?: boolean } = {}
+): InternalSearchDataResponseQuoteItemType => {
+  const internalFingerprint =
+    'externalTargetFingerprint' in quote && typeof quote.externalTargetFingerprint === 'string'
+      ? quote.externalTargetFingerprint
+      : undefined;
+  return {
+    id: quote.id,
+    chunkIndex: quote.chunkIndex,
+    datasetId: quote.datasetId,
+    collectionId: quote.collectionId,
+    sourceId: quote.sourceId,
+    sourceName: quote.sourceName,
+    score: quote.score,
+    // 召回排名是调用方对比召回/重排的必备字段，必须随快照一起落库。
+    ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {}),
+    // 第三方只读知识库在本地无 MongoDatasetData 记录，仅 quoteList 保留只读引用预览与目标绑定指纹；
+    // retrievalResults 重排候选集始终剥离正文与扩展元数据，防止大体积写入及未引用正文外泄。
+    ...(quote.isExternalDataset
+      ? {
+          isExternalDataset: true,
+          ...(preserveExternalSnippet
+            ? {
+                ...(quote.sourceUrl ? { sourceUrl: quote.sourceUrl } : {}),
+                ...(quote.remoteDocumentId ? { remoteDocumentId: quote.remoteDocumentId } : {}),
+                ...(quote.canReadExternalSource ? { canReadExternalSource: true } : {}),
+                ...(quote.externalDatasetPluginName
+                  ? { externalDatasetPluginName: quote.externalDatasetPluginName }
+                  : {}),
+                ...(internalFingerprint ? { externalTargetFingerprint: internalFingerprint } : {}),
+                ...(typeof quote.q === 'string' ? { q: quote.q } : {}),
+                ...(quote.metadata ? { metadata: quote.metadata } : {})
+              }
+            : {})
+        }
+      : {})
+  };
+};
 
 /**
  * 数据集搜索节点可能携带完整 quote q/a 文本，体积很大且详情展示只需要来源元信息。
@@ -124,8 +149,18 @@ const slimQuoteListForStorage = (response: ChatHistoryItemResType): ChatHistoryI
 
   return {
     ...response,
-    ...(quoteList ? { quoteList: quoteList.map(slimQuoteItem) } : {}),
-    ...(retrievalResults ? { retrievalResults: retrievalResults.map(slimQuoteItem) } : {})
+    ...(quoteList
+      ? {
+          quoteList: quoteList.map((item) => slimQuoteItem(item, { preserveExternalSnippet: true }))
+        }
+      : {}),
+    ...(retrievalResults
+      ? {
+          retrievalResults: retrievalResults.map((item) =>
+            slimQuoteItem(item, { preserveExternalSnippet: false })
+          )
+        }
+      : {})
   };
 };
 

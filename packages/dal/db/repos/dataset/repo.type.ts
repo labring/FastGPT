@@ -326,7 +326,7 @@ export const DatasetAccessibleCardReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetAccessibleCardDTO = z.infer<typeof DatasetAccessibleCardReadSchema>;
 
-/** 知识库列表项窄 Read Schema（覆盖 list / listV2 所需字段）。 */
+/** 知识库列表项窄 Read Schema（覆盖 list / listV2 所需字段；externalDatasetConfig 仅投影 pluginId，不读密钥）。 */
 export const DatasetListItemReadSchema = DatasetReadSchema.pick({
   _id: true,
   parentId: true,
@@ -346,6 +346,12 @@ export const DatasetListItemReadSchema = DatasetReadSchema.pick({
   createTime: true,
   updateTime: true,
   apiDatasetServer: true
+}).extend({
+  externalDatasetConfig: tolerantLegacyObjectField(
+    z.object({
+      pluginId: optionalNullToUndefined(z.string())
+    })
+  )
 });
 export type DatasetListItemDTO = z.infer<typeof DatasetListItemReadSchema>;
 

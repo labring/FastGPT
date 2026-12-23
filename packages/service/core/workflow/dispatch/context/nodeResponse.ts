@@ -2,7 +2,10 @@ import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
   filterNodeResponseTreeData,
-  isToolExecutionResponse
+  isToolExecutionResponse,
+  sanitizeNodeResponseQuotes,
+  stripInternalQuoteFieldsFromNodeResponses,
+  stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import {
   childrenResponseFields,
@@ -103,6 +106,8 @@ export const createWorkflowEntryNodeResponseSink = (
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    showFullText?: boolean;
+    isPublicShare?: boolean;
   } & (
       | { writer: WorkflowNodeResponseWriter }
       | { output: WorkflowNodeResponseOutputLike }
@@ -291,23 +296,31 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
+  private readonly showFullText?: boolean;
+  private readonly isPublicShare: boolean;
   private closed = false;
 
   constructor({
     writer,
     apiVersion,
     responseAllData = true,
-    responseDetail = true
+    responseDetail = true,
+    showFullText,
+    isPublicShare = false
   }: {
     writer: WorkflowNodeResponseWriter;
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    showFullText?: boolean;
+    isPublicShare?: boolean;
   }) {
     this.writer = writer;
     this.apiVersion = apiVersion;
     this.responseAllData = responseAllData;
     this.responseDetail = responseDetail;
+    this.showFullText = showFullText;
+    this.isPublicShare = isPublicShare;
   }
 
   /** 接收一批同一调度步骤产生的响应，保持 writer 的批量写入顺序并发布可见响应。 */
@@ -338,11 +351,24 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       }
 
       const responsesToEmit = targetResponses.filter((_, index) => inputs[index]?.emit !== false);
+      // v2 实时帧在 AI 正文尚未结束前无法核对实际引用 ID：
+      // - 非完整响应（普通分享）仅当显式 `showFullText === true` 时随帧带出白名单引用，其余一律 fail-closed 不提前下发引用与候选；
+      // - 工具分享（`responseAllData && isPublicShare`）保留工具链路结构，但引用字段同样受 `showCite && showFullText === true` 门禁约束；
+      // - 已鉴权内部响应仅剥离内部目标指纹 `externalTargetFingerprint`。
+      const allowLiveQuotes = this.responseDetail && this.showFullText === true;
       const visibleResponses = this.responseAllData
-        ? responsesToEmit
+        ? this.isPublicShare
+          ? sanitizeNodeResponseQuotes({
+              nodeResponses: stripModerationRecordsFromNodeResponses(responsesToEmit),
+              isPublicShare: true,
+              showCite: allowLiveQuotes,
+              showFullText: this.showFullText
+            })
+          : stripInternalQuoteFieldsFromNodeResponses(responsesToEmit)
         : filterNodeResponseTreeData({
             nodeResponses: responsesToEmit,
-            responseDetail: this.responseDetail
+            responseDetail: allowLiveQuotes,
+            showFullText: allowLiveQuotes ? true : false
           });
 
       visibleResponses.forEach((response) => {

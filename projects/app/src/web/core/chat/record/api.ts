@@ -4,6 +4,8 @@ import type {
   GetQuoteResponseType,
   GetCollectionQuoteBodyType,
   GetCollectionQuoteResType,
+  GetExternalQuoteSourceBodyType,
+  GetExternalQuoteSourceResponseType,
   GetRecordsV2BodyType,
   GetRecordsV2ResponseType,
   GetResDataQueryType,
@@ -58,6 +60,12 @@ export const getQuoteDataList = (data: GetQuoteBodyType) =>
 
 export const getCollectionQuote = (data: GetCollectionQuoteBodyType) =>
   POST<GetCollectionQuoteResType>({ url: `/core/chat/record/getCollectionQuote`, data });
+
+export const getExternalQuoteSource = (data: GetExternalQuoteSourceBodyType) =>
+  POST<GetExternalQuoteSourceResponseType>({
+    url: `/core/chat/record/getExternalQuoteSource`,
+    data
+  });
 
 /** 按根会话权限懒加载指定子 Agent 单轮执行步骤。 */
 export const getSubAgentItems = (data: GetSubAgentItemsQueryType) =>

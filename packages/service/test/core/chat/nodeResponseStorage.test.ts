@@ -103,7 +103,7 @@ describe('createChatItemResponseRows', () => {
     expect(response.quoteList?.[0]).not.toHaveProperty('q');
   });
 
-  it('preserves read-only snippet fields for external dataset quotes', async () => {
+  it('preserves read-only snippet fields and target fingerprint on quoteList while stripping body/metadata from retrievalResults', async () => {
     const externalQuote = {
       id: 'ext-chunk-1',
       datasetId: 'ext-dataset-id',
@@ -114,7 +114,10 @@ describe('createChatItemResponseRows', () => {
       score: [],
       q: 'External readonly quote content',
       isExternalDataset: true,
-      metadata: { author: 'ops' }
+      remoteDocumentId: 'doc-ext-1',
+      canReadExternalSource: true,
+      externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
+      metadata: { author: 'ops', remoteChunkId: 'seg-1' }
     };
     const createMany = vi.fn().mockResolvedValue(1);
     const writer = new WorkflowNodeResponseWriter({
@@ -126,17 +129,34 @@ describe('createChatItemResponseRows', () => {
       makeResponse({
         id: 'ext-search',
         moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [externalQuote]
+        quoteList: [externalQuote],
+        retrievalResults: [externalQuote]
       })
     ]);
     const savedQuote = createMany.mock.calls[0][0].items[0].data.quoteList?.[0];
     expect(savedQuote).toMatchObject({
       id: 'ext-chunk-1',
       isExternalDataset: true,
+      remoteDocumentId: 'doc-ext-1',
+      canReadExternalSource: true,
+      externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
       q: 'External readonly quote content',
       sourceUrl: 'https://docs.example.com/handbook',
-      metadata: { author: 'ops' }
+      metadata: { author: 'ops', remoteChunkId: 'seg-1' }
     });
+
+    const savedCandidate = createMany.mock.calls[0][0].items[0].data.retrievalResults?.[0];
+    expect(savedCandidate).toMatchObject({
+      id: 'ext-chunk-1',
+      isExternalDataset: true,
+      sourceName: 'Handbook'
+    });
+    expect(savedCandidate).not.toHaveProperty('q');
+    expect(savedCandidate).not.toHaveProperty('metadata');
+    expect(savedCandidate).not.toHaveProperty('sourceUrl');
+    expect(savedCandidate).not.toHaveProperty('remoteDocumentId');
+    expect(savedCandidate).not.toHaveProperty('canReadExternalSource');
+    expect(savedCandidate).not.toHaveProperty('externalTargetFingerprint');
   });
 
   it('creates one row per input response and keeps childrenResponses inline', () => {

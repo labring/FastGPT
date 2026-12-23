@@ -10,7 +10,7 @@ import React, {
   useCallback
 } from 'react';
 import { Menu, MenuItem, Button, useDisclosure, MenuButton, Box, Flex } from '@chakra-ui/react';
-import type { ButtonProps, MenuItemProps, MenuProps } from '@chakra-ui/react';
+import type { ButtonProps, MenuItemProps, MenuListProps, MenuProps } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import MyIcon from '../Icon';
 import { useRequest } from '../../../hooks/useRequest';
@@ -62,6 +62,10 @@ export type SelectProps<T = any> = Omit<ButtonProps, 'onChange' | 'value'> & {
   customOnOpen?: () => void;
   customOnClose?: () => void;
   menuPlacement?: MenuProps['placement'];
+  /** 下拉菜单宽度锁定与触发器一致，并对过长选项文本做单行省略 */
+  matchTriggerWidth?: boolean;
+  /** 自定义下拉菜单最大高度，默认 45vh */
+  menuMaxH?: MenuListProps['maxH'];
 
   isInvalid?: boolean;
   isDisabled?: boolean;
@@ -123,7 +127,15 @@ const SelectButtonContent = React.memo(function SelectButtonContent({
     >
       {isSelecting && <MyIcon mr={2} name="common/loading" w="1rem" />}
       {valueLabel ? (
-        <>{valueLabel}</>
+        typeof valueLabel === 'string' && valueLabel.length > 0 ? (
+          <MyTooltip label={valueLabel} showOnlyWhenOverflow shouldWrapChildren={false}>
+            <Box flex="1 1 auto" minW={0} isTruncated wordBreak="normal">
+              {valueLabel}
+            </Box>
+          </MyTooltip>
+        ) : (
+          <>{valueLabel}</>
+        )
       ) : (
         <>
           {selectItem?.icon && (
@@ -228,6 +240,8 @@ const SelectMenu = React.memo(function SelectMenu({
   isLoading: _isLoading = false,
   ScrollData,
   menuPlacement,
+  matchTriggerWidth = false,
+  menuMaxH,
   isInvalid,
   isDisabled,
   selectItem,
@@ -387,22 +401,53 @@ const SelectMenu = React.memo(function SelectMenu({
                     onClickChange(item.value);
                   }
                 }}
-                whiteSpace="pre-wrap"
+                whiteSpace={matchTriggerWidth ? 'normal' : 'pre-wrap'}
                 fontSize="sm"
                 display="block"
                 mb={0.5}
+                {...(matchTriggerWidth ? { w: '100%', overflow: 'hidden' } : {})}
               >
-                <Flex alignItems="center">
+                <Flex alignItems="center" minW={0}>
                   {item.icon && (
-                    <Avatar mr={2} src={item.icon as any} w={item.iconSize ?? '1rem'} />
+                    <Avatar
+                      mr={2}
+                      src={item.icon as any}
+                      w={item.iconSize ?? '1rem'}
+                      flexShrink={0}
+                    />
                   )}
-                  {item.label}
+                  {matchTriggerWidth ? (
+                    typeof item.label === 'string' && item.label.length > 0 ? (
+                      <MyTooltip label={item.label} showOnlyWhenOverflow shouldWrapChildren={false}>
+                        <Box flex="1 1 auto" minW={0} isTruncated>
+                          {item.label}
+                        </Box>
+                      </MyTooltip>
+                    ) : (
+                      <Box flex="1 1 auto" minW={0} isTruncated>
+                        {item.label}
+                      </Box>
+                    )
+                  ) : (
+                    item.label
+                  )}
                 </Flex>
-                {item.description && (
-                  <Box color="myGray.500" fontSize="xs">
-                    {item.description}
-                  </Box>
-                )}
+                {item.description &&
+                  (matchTriggerWidth ? (
+                    <MyTooltip
+                      label={item.description}
+                      showOnlyWhenOverflow
+                      shouldWrapChildren={false}
+                    >
+                      <Box color="myGray.500" fontSize="xs" isTruncated>
+                        {item.description}
+                      </Box>
+                    </MyTooltip>
+                  ) : (
+                    <Box color="myGray.500" fontSize="xs">
+                      {item.description}
+                    </Box>
+                  ))}
               </MenuItem>
               {item.showBorder && <MyDivider my={2} />}
             </Box>
@@ -416,7 +461,7 @@ const SelectMenu = React.memo(function SelectMenu({
         )}
       </>
     );
-  }, [filterList, isListLoading, isMounted, onClickChange, value]);
+  }, [filterList, isListLoading, isMounted, matchTriggerWidth, onClickChange, value]);
 
   const selectButtonProps = {
     ref: ButtonRef,
@@ -448,6 +493,8 @@ const SelectMenu = React.memo(function SelectMenu({
     />
   );
 
+  const constrainedMenuWidth = menuWidth ? `min(${menuWidth}px, ${menuMaxWidth})` : undefined;
+
   return (
     <Box ref={MenuRef}>
       <Menu
@@ -468,8 +515,8 @@ const SelectMenu = React.memo(function SelectMenu({
           <CanvasMenuList
             ref={MenuListRef}
             className={props.className}
-            w="max-content"
-            minW={menuWidth ? `min(${menuWidth}px, ${menuMaxWidth})` : undefined}
+            w={matchTriggerWidth && menuWidth ? `${menuWidth}px` : 'max-content'}
+            minW={constrainedMenuWidth}
             maxW={menuMaxWidth}
             onCanvasViewportChange={handleCanvasViewportChange}
             px="6px"
@@ -477,7 +524,7 @@ const SelectMenu = React.memo(function SelectMenu({
             border="1px solid #fff"
             boxShadow="0px 2px 4px rgba(161, 167, 179, 0.25), 0px 0px 1px rgba(121, 141, 159, 0.25);"
             zIndex={99}
-            maxH="45vh"
+            maxH={menuMaxH ?? '45vh'}
             overflowX="hidden"
             display={ScrollData || isSearch ? 'flex' : undefined}
             flexDirection={ScrollData || isSearch ? 'column' : undefined}
@@ -579,6 +626,8 @@ const MySelect = <T = any,>(
     customOnOpen,
     customOnClose,
     menuPlacement,
+    matchTriggerWidth,
+    menuMaxH,
     isInvalid,
     isDisabled,
     ...props
@@ -630,6 +679,8 @@ const MySelect = <T = any,>(
         isLoading={isLoading}
         ScrollData={ScrollData}
         menuPlacement={menuPlacement}
+        matchTriggerWidth={matchTriggerWidth}
+        menuMaxH={menuMaxH}
         isInvalid={isInvalid}
         isDisabled={isDisabled}
         selectItem={selectItem}

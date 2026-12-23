@@ -14,9 +14,9 @@ import {
 
 const sampleSecretSchema = {
   type: 'object',
-  required: ['baseUrl', 'apiKey', 'workspaceId'],
+  required: ['baseUrl', 'apiKey'],
   properties: {
-    baseUrl: { type: 'string' },
+    baseUrl: { type: 'string', default: 'https://api.example.com/v1' },
     apiKey: { type: 'string', isSecret: true },
     token: { type: 'string', isSecret: true },
     workspaceId: { type: 'string', default: 'default' }
@@ -153,7 +153,7 @@ describe('externalDataset config helpers', () => {
     });
   });
 
-  it('validates required secrets while allowing fields with defaults', () => {
+  it('validates all required secrets (including those with default values) while allowing optional fields', () => {
     expect(() =>
       assertRequiredExternalDatasetSecrets({
         secrets: {
@@ -167,6 +167,13 @@ describe('externalDataset config helpers', () => {
     expect(() =>
       assertRequiredExternalDatasetSecrets({
         secrets: { baseUrl: 'https://example.com' },
+        secretSchema: sampleSecretSchema
+      })
+    ).toThrow(UserConfigError);
+
+    expect(() =>
+      assertRequiredExternalDatasetSecrets({
+        secrets: { apiKey: { secret: 'enc:abc' } },
         secretSchema: sampleSecretSchema
       })
     ).toThrow(UserConfigError);

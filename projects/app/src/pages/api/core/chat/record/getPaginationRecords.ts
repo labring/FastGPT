@@ -17,6 +17,8 @@ import {
   GetChatTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import {
+  sanitizeNodeResponseQuotes,
+  stripInternalQuoteFieldsFromNodeResponses,
   stripModerationRecordsFromNodeResponses,
   removeAIResponseCite
 } from '@fastgpt/global/core/chat/utils';
@@ -114,7 +116,10 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
     // Remove important information
     if (isOutLink && appType !== AppTypeEnum.workflowTool) {
       if (item.obj === ChatRoleEnum.AI) {
-        item = sanitizeOutLinkChatHistoryItem(item, authRes.showCite);
+        item = sanitizeOutLinkChatHistoryItem(item, {
+          showCite: authRes.showCite,
+          showFullText: authRes.showFullText
+        });
 
         if (authRes.showRunningStatus === false) {
           item.value = item.value.filter((v) => !('tool' in v) && !v.tools && !v.skills);
@@ -122,8 +127,20 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
           item.value = item.value.filter((v) => !v.skills);
         }
       }
-    } else if (authRes.canWrite === false && item.obj === ChatRoleEnum.AI && item.responseData) {
-      item.responseData = stripModerationRecordsFromNodeResponses(item.responseData);
+    } else if (isOutLink && appType === AppTypeEnum.workflowTool) {
+      if (item.obj === ChatRoleEnum.AI && item.responseData) {
+        item.responseData = sanitizeNodeResponseQuotes({
+          nodeResponses: stripModerationRecordsFromNodeResponses(item.responseData),
+          isPublicShare: true,
+          showCite: authRes.showCite,
+          showFullText: authRes.showFullText,
+          aiResponseValue: item.value
+        });
+      }
+    } else if (item.obj === ChatRoleEnum.AI && item.responseData) {
+      const stripped = stripInternalQuoteFieldsFromNodeResponses(item.responseData);
+      item.responseData =
+        authRes.canWrite === false ? stripModerationRecordsFromNodeResponses(stripped) : stripped;
     }
 
     if (!authRes.showCite) {

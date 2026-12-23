@@ -5,6 +5,7 @@ import {
   createMultiEmbeddingRerankError,
   datasetSearchResultConcat,
   hasMultipleDatasetEmbeddingModels,
+  isSingleExternalDatasetOnly,
   MAX_SEARCH_EMBEDDING_MODEL_GROUPS,
   normalizeRerankCandidateNum,
   rerankCandidateNumRange
@@ -836,6 +837,24 @@ describe('hasMultipleDatasetEmbeddingModels', () => {
       ])
     ).toBe(false);
   });
+
+  it('treats each external dataset as an independent recall source', () => {
+    expect(
+      hasMultipleDatasetEmbeddingModels([{ datasetId: 'ext-1', type: 'externalDataset' }])
+    ).toBe(false);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { datasetId: 'ext-1', type: 'externalDataset' },
+        { datasetId: 'ext-2', type: 'externalDataset' }
+      ])
+    ).toBe(true);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { datasetId: 'native-1', type: 'dataset', vectorModel: { modelId: 'm1' } },
+        { datasetId: 'ext-1', type: 'externalDataset' }
+      ])
+    ).toBe(true);
+  });
 });
 
 describe('assertSearchEmbeddingModelLimit', () => {
@@ -866,5 +885,20 @@ describe('createMultiEmbeddingRerankError', () => {
       name: 'UserConfigError',
       displayMessage: 'dataset:search_multi_embedding_rerank_required'
     });
+  });
+});
+
+describe('isSingleExternalDatasetOnly', () => {
+  it('returns true only when exactly one external dataset is selected', () => {
+    expect(isSingleExternalDatasetOnly([])).toBe(false);
+    expect(isSingleExternalDatasetOnly(undefined)).toBe(false);
+    expect(isSingleExternalDatasetOnly([{ type: 'dataset' }])).toBe(false);
+    expect(isSingleExternalDatasetOnly([{ type: 'externalDataset' }])).toBe(true);
+    expect(isSingleExternalDatasetOnly([{ type: 'dataset' }, { type: 'externalDataset' }])).toBe(
+      false
+    );
+    expect(
+      isSingleExternalDatasetOnly([{ type: 'externalDataset' }, { type: 'externalDataset' }])
+    ).toBe(false);
   });
 });

@@ -16,7 +16,14 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { FolderIcon } from '@fastgpt/global/common/file/image/constants';
 import { type EditFolderFormType } from '@fastgpt/web/components/common/MyModal/EditFolderModal';
 import dynamic from 'next/dynamic';
-import { postCreateDatasetFolder, resumeInheritPer } from '@/web/core/dataset/api';
+import {
+  postCreateDatasetFolder,
+  resumeInheritPer,
+  getExternalDatasetPlugins
+} from '@/web/core/dataset/api';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
+import type { ExternalDatasetDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import FolderSlideCard from '@/components/common/folder/SlideCard';
 import { DatasetRoleList } from '@fastgpt/global/support/permission/dataset/constant';
 import {
@@ -47,8 +54,9 @@ const CreateModal = dynamic(() => import('@/pageComponents/dataset/list/CreateMo
 
 const Dataset = () => {
   const { isPc } = useSystem();
-  const { t } = useSafeTranslation();
+  const { t, i18n } = useSafeTranslation();
   const router = useRouter();
+  const lang = i18n?.language || 'zh-CN';
   const parentId = normalizeParentId(router.query.parentId);
 
   const {
@@ -81,7 +89,17 @@ const Dataset = () => {
 
   const [editFolderData, setEditFolderData] = useState<EditFolderFormType>();
   const [createDatasetType, setCreateDatasetType] = useState<CreateDatasetType>();
+  const [selectedExternalPlugin, setSelectedExternalPlugin] = useState<ExternalDatasetDetailType>();
   const [proModalOpen, setProModalOpen] = useState(false);
+
+  const { data: externalDatasetPlugins = [] } = useRequest(
+    async () => (hasCreatePer ? getExternalDatasetPlugins() : []),
+    {
+      manual: false,
+      refreshDeps: [hasCreatePer],
+      errorToast: ''
+    }
+  );
 
   const onSelectDatasetType = useCallback(
     (type: CreateDatasetType) => {
@@ -89,10 +107,48 @@ const Dataset = () => {
         setProModalOpen(true);
         return;
       }
+      setSelectedExternalPlugin(undefined);
       setCreateDatasetType(type);
     },
     [feConfigs?.isPlus]
   );
+
+  const onSelectExternalPlugin = useCallback((plugin: ExternalDatasetDetailType) => {
+    setSelectedExternalPlugin(plugin);
+    setCreateDatasetType(DatasetTypeEnum.externalDataset);
+  }, []);
+
+  const externalDatasetSubMenu = useMemo(() => {
+    if (externalDatasetPlugins.length === 0) {
+      return [
+        {
+          children: [
+            {
+              icon: 'core/dataset/pluginDatasetColor',
+              label: t('dataset:external_dataset_no_plugin_short'),
+              disabled: true,
+              disabledTip: t('dataset:external_dataset_no_plugin_tip')
+            }
+          ]
+        }
+      ];
+    }
+
+    return [
+      {
+        children: externalDatasetPlugins.map((plugin) => ({
+          icon: plugin.icon || 'core/dataset/pluginDatasetColor',
+          iconStyle: {
+            bg: 'white',
+            borderRadius: '6px',
+            boxShadow: '3'
+          },
+          label: parseI18nString(plugin.name as any, lang) || plugin.pluginId,
+          onClick: () => onSelectExternalPlugin(plugin)
+        }))
+      }
+    ];
+  }, [externalDatasetPlugins, lang, onSelectExternalPlugin, t]);
 
   const RenderSearchInput = useMemo(
     () => (
@@ -190,6 +246,7 @@ const Dataset = () => {
                 {hasCreatePer && (
                   <MultipleMenu
                     size="md"
+                    width={'300px'}
                     Trigger={
                       <Button variant={'primary'} px="0">
                         <Flex alignItems={'center'} px={5}>
@@ -217,7 +274,7 @@ const Dataset = () => {
                             icon: 'core/dataset/pluginDatasetColor',
                             label: t('dataset:external_dataset'),
                             description: t('dataset:external_dataset_desc'),
-                            onClick: () => onSelectDatasetType(DatasetTypeEnum.externalDataset)
+                            menuList: externalDatasetSubMenu
                           },
                           {
                             icon: 'core/dataset/otherDataset',
@@ -373,7 +430,11 @@ const Dataset = () => {
       {createDatasetType && (
         <CreateModal
           type={createDatasetType}
-          onClose={() => setCreateDatasetType(undefined)}
+          externalPlugin={selectedExternalPlugin}
+          onClose={() => {
+            setCreateDatasetType(undefined);
+            setSelectedExternalPlugin(undefined);
+          }}
           parentId={parentId || undefined}
         />
       )}

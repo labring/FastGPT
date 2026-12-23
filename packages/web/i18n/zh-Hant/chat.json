@@ -329,5 +329,13 @@
   "sandbox_connection_closed": "沙箱連線已中斷",
   "sandbox_invalid_file_name": "檔名不合法",
   "processing_parallel_tools": "並行執行 {{count}} 個工具",
-  "external_dataset_no_full_text_tip": "外部知識庫不支援檢視原文"
+  "external_dataset_no_full_text_tip": "外部知識庫不支援檢視原文",
+  "external_source_load_failed": "原文載入失敗",
+  "external_source_hit_chunk": "命中分塊",
+  "external_source_open_link": "在新視窗開啟原文",
+  "external_source_prev_page": "上一頁",
+  "external_source_next_page": "下一頁",
+  "external_source_page_info": "第 {{page}} 頁（共 {{total}} 段）",
+  "external_source_fallback_snapshot": "已保留本次命中的引用快照：",
+  "external_source_view": "檢視原文"
 }

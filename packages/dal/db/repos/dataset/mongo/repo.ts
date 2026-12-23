@@ -179,7 +179,8 @@ const LIST_ITEM_PROJECTION = {
   inheritPermission: 1,
   createTime: 1,
   updateTime: 1,
-  apiDatasetServer: 1
+  apiDatasetServer: 1,
+  'externalDatasetConfig.pluginId': 1
 } as const;
 const ADMIN_LIST_ITEM_PROJECTION = {
   _id: 1,

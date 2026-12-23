@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -51,6 +52,8 @@ import {
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import {
   removeAIResponseCite,
+  sanitizeNodeResponseQuotes,
+  stripInternalQuoteFieldsFromNodeResponses,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import { getChatItemValueType } from '@/service/core/chat/utils';
@@ -147,7 +150,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     outLinkAuthData,
     authToken: true
   });
-  const { teamId, showCite = true, canWrite = false } = authRes;
+  const { teamId, showCite = true, showFullText = false, canWrite = false } = authRes;
   const isOutLink = authRes.authType === AuthUserTypeEnum.outLink;
   const canReadModerationRecords = Boolean(canWrite);
   const resolvedSourceId = authRes.sourceId;
@@ -198,7 +201,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     });
     const histories =
       isOutLink && !isPlugin
-        ? previewHistories.map((item) => sanitizeOutLinkChatHistoryItem(item, showCite))
+        ? previewHistories.map((item) =>
+            sanitizeOutLinkChatHistoryItem(item, { showCite, showFullText })
+          )
         : previewHistories;
 
     const rawList = isPlugin ? histories : transformPreviewHistories(histories, showCite);
@@ -217,8 +222,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           type: getChatItemValueType(value)
         }));
       }
-      if (!canReadModerationRecords && chatItem.obj === ChatRoleEnum.AI && chatItem.responseData) {
-        chatItem.responseData = stripModerationRecordsFromNodeResponses(chatItem.responseData);
+      if (chatItem.obj === ChatRoleEnum.AI && chatItem.responseData) {
+        if (isOutLink && isPlugin) {
+          chatItem.responseData = sanitizeNodeResponseQuotes({
+            nodeResponses: stripModerationRecordsFromNodeResponses(chatItem.responseData),
+            isPublicShare: true,
+            showCite,
+            showFullText,
+            aiResponseValue: chatItem.value
+          });
+        } else {
+          const stripped = stripInternalQuoteFieldsFromNodeResponses(chatItem.responseData);
+          chatItem.responseData = !canReadModerationRecords
+            ? stripModerationRecordsFromNodeResponses(stripped)
+            : stripped;
+        }
       }
       return chatItem;
     });
@@ -555,7 +573,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           } else {
             // `/v1` `detail=true` 的 `flowResponses` 不塞入 Redis Stream，终态在此回查 DB 按订阅者权限裁剪补发。
             if (terminalPayload.shouldBackfillFlowResponses && terminalPayload.responseChatItemId) {
-              const [rawFlowResponses, appType] = await Promise.all([
+              const [rawFlowResponses, appType, aiValueItem] = await Promise.all([
                 getChatItemResponseData({
                   sourceType,
                   sourceId: resolvedSourceId,
@@ -568,14 +586,29 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
                     : injectRepo(AppRepoToken)
                         .findTypeById({ id: resolvedSourceId })
                         .catch(() => null)
+                  : Promise.resolve(null),
+                isOutLink && showCite && !showFullText
+                  ? injectRepo(ChatItemRepoToken)
+                      .findByDataId({
+                        sourceType,
+                        sourceId: resolvedSourceId,
+                        chatId,
+                        dataId: terminalPayload.responseChatItemId,
+                        obj: ChatRoleEnum.AI,
+                        includeDeleted: true,
+                        fields: ['obj', 'value']
+                      })
+                      .catch(() => null)
                   : Promise.resolve(null)
               ]);
               const isPlugin = appType === AppTypeEnum.workflowTool;
               const feResponseData = filterWorkflowFinalResponseData({
                 responseData: rawFlowResponses,
                 canReadModerationRecords,
+                isPublicShare: isOutLink,
                 responseAllData: !isOutLink || isPlugin,
-                responseDetail: showCite
+                responseDetail: showCite,
+                ...(isOutLink ? { showFullText, aiResponseValue: aiValueItem?.value ?? [] } : {})
               });
               writeSseEvent(
                 res,

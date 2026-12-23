@@ -8,7 +8,14 @@ import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/d
 
 const mocks = vi.hoisted(() => ({
   isPc: true,
+  isShowFullText: true,
   getQuoteDataList: vi.fn()
+}));
+
+vi.mock('use-context-selector', () => ({
+  createContext: <T>(defaultValue: T) => ({ _currentValue: defaultValue }),
+  useContextSelector: (_ctx: unknown, selector: (v: Record<string, unknown>) => unknown) =>
+    selector({ isShowFullText: mocks.isShowFullText })
 }));
 
 vi.mock('next-i18next', () => ({
@@ -86,7 +93,43 @@ vi.mock('@/components/core/dataset/QuoteItem', () => ({
 vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', {}, children),
   Flex: ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) =>
-    React.createElement('div', { onClick }, children)
+    React.createElement('div', { onClick }, children),
+  Button: ({
+    children,
+    onClick,
+    isDisabled,
+    type = 'button',
+    'aria-label': ariaLabel
+  }: {
+    children?: React.ReactNode;
+    onClick?: () => void;
+    isDisabled?: boolean;
+    type?: 'button' | 'submit' | 'reset';
+    'aria-label'?: string;
+  }) =>
+    React.createElement(
+      'button',
+      { type, onClick, disabled: Boolean(isDisabled), 'aria-label': ariaLabel },
+      children
+    ),
+  IconButton: ({
+    icon,
+    onClick,
+    isDisabled,
+    type = 'button',
+    'aria-label': ariaLabel
+  }: {
+    icon?: React.ReactNode;
+    onClick?: () => void;
+    isDisabled?: boolean;
+    type?: 'button' | 'submit' | 'reset';
+    'aria-label'?: string;
+  }) =>
+    React.createElement(
+      'button',
+      { type, onClick, disabled: Boolean(isDisabled), 'aria-label': ariaLabel },
+      icon
+    )
 }));
 
 describe('QuoteReader', () => {
@@ -97,6 +140,7 @@ describe('QuoteReader', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isPc = true;
+    mocks.isShowFullText = true;
     dom = new JSDOM('<!doctype html><body></body>', { url: 'https://fastgpt.test/chat' });
     vi.stubGlobal('React', React);
     vi.stubGlobal('window', dom.window);
@@ -218,5 +262,98 @@ describe('QuoteReader', () => {
 
     const sourceOccurrences = (container.textContent?.match(/产品定价手册\.pdf/g) ?? []).length;
     expect(sourceOccurrences).toBe(1);
+  });
+
+  it('renders external quote snapshot without calling getQuoteDataList and gates source-reader button by isShowFullText and canReadExternalSource', async () => {
+    mocks.isPc = false;
+    const onOpenExternalSource = vi.fn();
+    const metadata: GetAllQuoteDataProps = {
+      appId: '6b23713be09dd5cc72890be3',
+      chatId: 'chat-ext-1',
+      chatItemDataId: 'msg-ext-1',
+      collectionIdList: ['external:ds-ext-1:remote-doc-1']
+    };
+    const rawSearch: SearchDataResponseQuoteListItemType[] = [
+      {
+        id: 'ext-chunk-1',
+        collectionId: 'external:ds-ext-1:remote-doc-1',
+        datasetId: 'ds-ext-1',
+        sourceName: 'Dify 外部文档.md',
+        q: '来自外部知识库的只读分块正文',
+        chunkIndex: 2,
+        score: [],
+        isExternalDataset: true,
+        remoteDocumentId: 'remote-doc-1',
+        canReadExternalSource: true
+      }
+    ];
+
+    // 1. 允许全文且插件支持 getDocument：详情 tab 不请求本地 getQuoteDataList 直接展示快照，切到来源 tab 可触发原文代理
+    await act(async () => {
+      root.render(
+        React.createElement(QuoteReader, {
+          rawSearch,
+          metadata,
+          onClose: vi.fn(),
+          onOpenCollectionQuote: vi.fn(),
+          onOpenExternalSource
+        })
+      );
+    });
+
+    expect(mocks.getQuoteDataList).not.toHaveBeenCalled();
+    const items = Array.from(container.querySelectorAll('[data-testid="quote-reader-item"]'));
+    expect(items.map((el) => el.textContent)).toEqual([
+      'Dify 外部文档.md:来自外部知识库的只读分块正文'
+    ]);
+
+    const sourceTabButton = container.querySelector<HTMLButtonElement>('button[data-tab="source"]');
+    expect(sourceTabButton).not.toBeNull();
+    await act(async () => {
+      sourceTabButton?.click();
+    });
+
+    const sourceButton = Array.from(container.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Dify 外部文档.md')
+    );
+    expect(sourceButton).toBeDefined();
+    expect(sourceButton?.disabled).toBe(false);
+    await act(async () => {
+      sourceButton?.click();
+    });
+    expect(onOpenExternalSource).toHaveBeenCalledTimes(1);
+    expect(onOpenExternalSource).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetId: 'ds-ext-1',
+        remoteDocumentId: 'remote-doc-1',
+        quoteId: 'ext-chunk-1',
+        sourceName: 'Dify 外部文档.md'
+      })
+    );
+
+    // 2. showFullText=false 时：来源 tab 原文代理入口按钮禁用回退仅读快照
+    onOpenExternalSource.mockClear();
+    mocks.isShowFullText = false;
+    await act(async () => {
+      root.render(
+        React.createElement(QuoteReader, {
+          rawSearch,
+          metadata,
+          onClose: vi.fn(),
+          onOpenCollectionQuote: vi.fn(),
+          onOpenExternalSource
+        })
+      );
+    });
+
+    const restrictedButton = Array.from(container.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Dify 外部文档.md')
+    );
+    expect(restrictedButton).toBeDefined();
+    expect(restrictedButton?.disabled).toBe(true);
+    await act(async () => {
+      restrictedButton?.click();
+    });
+    expect(onOpenExternalSource).not.toHaveBeenCalled();
   });
 });

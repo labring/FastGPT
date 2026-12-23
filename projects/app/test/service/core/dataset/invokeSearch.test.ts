@@ -8,6 +8,7 @@ import type {
   LLMModelDataType,
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
+import type { InternalSearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetSearchParamsSchema } from '@fastgpt/global/core/dataset/search/type';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
@@ -1041,7 +1042,7 @@ describe('searchDatasetForInvoke', () => {
     expect(readableCollections).toBeUndefined();
   });
 
-  it('skips embedding model resolution for externalDataset with queryExtension and injects externalRecall', async () => {
+  it('skips embedding model resolution for externalDataset with queryExtension and triggers auto-rerank on mixed sources', async () => {
     const extId = '507f1f77bcf86cd799439099';
     // 仅包含扩展 LLM、不含任何 embedding 模型：若误对外部知识库解析向量模型会直接抛出 modelUnConfigured。
     const handle = createModelHandle({
@@ -1072,6 +1073,139 @@ describe('searchDatasetForInvoke', () => {
 
     expect(models.embeddings).toEqual([]);
     expect(models.queryExtension?.modelId).toBe(LLM_MODEL_ID);
-    expect(typeof runtime.externalRecall).toBe('function');
+    expect(models.rerank).toBeUndefined();
+
+    // 原生 + 外部混选时自动触发默认重排解析（无需显式开启 rerank），同时仅解析原生库的向量模型
+    const mixedHandle = createModelHandle({
+      models: [embeddingSnapshotModel, rerankModel, extensionLLMModel],
+      configuredDefaultModelIds: { rerank: RERANK_MODEL_ID },
+      revision: 1,
+      version: 'v1'
+    });
+    const mixedRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID, extId],
+      authorizedModelIds: [EMBEDDING_SNAPSHOT_MODEL_ID],
+      autoRerankAuthorization: {
+        modelId: RERANK_MODEL_ID,
+        datasetGroups: [[DATASET_SNAPSHOT_ID, extId]]
+      },
+      hasVerifiedMember: false,
+      modelHandle: mixedHandle
+    });
+
+    const mixedModels = await mixedRuntime.resolveModels({
+      actor,
+      datasets: [
+        {
+          _id: DATASET_SNAPSHOT_ID,
+          teamId: 'team-1',
+          name: 'Native KB',
+          type: DatasetTypeEnum.dataset,
+          vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
+        },
+        {
+          _id: extId,
+          teamId: 'team-1',
+          name: 'External KB',
+          type: DatasetTypeEnum.externalDataset
+        }
+      ],
+      rerank: { enabled: false },
+      allowAutoRerank: true,
+      queryExtension: { enabled: false }
+    });
+
+    expect(mixedModels.embeddings.map((m) => m.modelId)).toEqual([EMBEDDING_SNAPSHOT_MODEL_ID]);
+    expect(mixedModels.rerank?.modelId).toBe(RERANK_MODEL_ID);
+  });
+
+  it('runs real search orchestration through searchDatasetForInvoke and strips externalTargetFingerprint from DatasetSearchResultSchema (#13/#16)', async () => {
+    const extId = '507f1f77bcf86cd799439099';
+    const { search: actualSearch } = await vi.importActual<
+      typeof import('@fastgpt/service/core/dataset/search/service')
+    >('@fastgpt/service/core/dataset/search/service');
+    const { DatasetSearchResultSchema } = await vi.importActual<
+      typeof import('@fastgpt/global/core/dataset/search/type')
+    >('@fastgpt/global/core/dataset/search/type');
+
+    mocks.formatModelChars2Points.mockReturnValue({
+      totalPoints: 6,
+      modelName: 'Snapshot Embedding'
+    });
+    mocks.search.mockImplementationOnce(async (props) =>
+      actualSearch({
+        ...props,
+        deps: {
+          ...props.deps,
+          permissions: {
+            loadReadableDataset: async ({ datasetId }) => ({
+              _id: datasetId,
+              teamId: 'team-1',
+              name: 'External KB',
+              type: DatasetTypeEnum.externalDataset
+            }),
+            resolveReadableCollectionIds: async () => undefined
+          },
+          resolveModels: async () => ({
+            embeddings: [],
+            rerank: undefined
+          }),
+          recall: async () => {
+            const internalHit: InternalSearchDataResponseItemType = {
+              id: 'ext-invoke-1',
+              q: 'External invoke hit',
+              a: '',
+              datasetId: extId,
+              collectionId: `external:${extId}:doc-1`,
+              sourceName: 'Remote.md',
+              chunkIndex: 0,
+              score: [],
+              updateTime: new Date(),
+              isExternalDataset: true,
+              externalTargetFingerprint: 'v1:must-not-leak'
+            };
+            return {
+              searchRes: [internalHit],
+              embeddingTokens: 0,
+              reRankInputTokens: 0,
+              searchMode: 'embedding',
+              limit: 5000,
+              similarity: 0,
+              usingReRank: false,
+              usingSimilarityFilter: false
+            };
+          }
+        }
+      })
+    );
+
+    const res = await searchDatasetForInvoke({
+      params: DatasetSearchParamsSchema.parse({
+        scope: {
+          datasetIds: [extId]
+        },
+        query: {
+          text: 'invoke external search'
+        }
+      }),
+      session: {
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'user-1',
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        toolId: 'systemTool-kbHelper',
+        permissions: [PluginPermissionEnum['dataset:read']],
+        authorizedDatasetIds: [extId],
+        authorizedModelIds: []
+      },
+      resolveToolName: async () => 'Hybrid Tool'
+    });
+
+    expect(res.list).toHaveLength(1);
+    expect(res.list[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(DatasetSearchResultSchema.parse(res).list[0]).not.toHaveProperty(
+      'externalTargetFingerprint'
+    );
   });
 });

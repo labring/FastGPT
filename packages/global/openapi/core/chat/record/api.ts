@@ -168,6 +168,99 @@ export const GetCollectionQuoteResSchema = z.object({
 export type GetCollectionQuoteResType = z.infer<typeof GetCollectionQuoteResSchema>;
 
 /* ============================================================================
+ * API: 按需代理拉取外部知识库引用原文
+ * Route: POST /api/core/chat/record/getExternalQuoteSource
+ * Method: POST
+ * Description: 校验对话权限、全文可见性及当条消息引用白名单后，通过外部知识库插件按需拉取原文分块、纯文本或安全预览链接
+ * Tags: ['Chat', 'Read']
+ * ============================================================================ */
+
+const ExternalQuoteSourceBodyPropsSchema = {
+  chatId: ChatIdSchema.min(1).meta({ example: 'chat_abc123', description: '会话 ID' }),
+  chatItemDataId: z.string().min(1).max(256).meta({
+    example: 'item_abc123',
+    description: '对话消息 dataId'
+  }),
+  datasetId: ObjectIdSchema.meta({
+    example: '68ad85a7463006c963799a05',
+    description: '外部知识库 ID'
+  }),
+  documentId: z.string().trim().min(1).max(512).meta({
+    example: 'doc-12345',
+    description: '外部知识库远端文档 ID'
+  }),
+  quoteId: z.string().trim().min(1).max(256).optional().meta({
+    example: 'ext-12345678-abcdef0123456789',
+    description: '命中的外部引用分块 ID（用于定位与高亮）'
+  }),
+  page: z.number().int().min(1).default(1).meta({
+    example: 1,
+    description: '分页页码（从 1 开始）'
+  }),
+  pageSize: z.number().int().min(1).max(50).default(20).meta({
+    example: 20,
+    description: '每页分块数，默认 20，范围 [1, 50]'
+  })
+};
+
+export const GetExternalQuoteSourceBodyRawSchema = createOutLinkChatTargetInputSchema(
+  ExternalQuoteSourceBodyPropsSchema
+);
+export const GetExternalQuoteSourceBodySchema = GetExternalQuoteSourceBodyRawSchema.transform(
+  transformChatAuthTargetInput
+);
+export type GetExternalQuoteSourceBodyType = z.infer<typeof GetExternalQuoteSourceBodyRawSchema>;
+export type GetExternalQuoteSourceBodyRuntimeType = z.infer<
+  typeof GetExternalQuoteSourceBodySchema
+>;
+
+const ExternalQuoteSourcePreviewChunkSchema = z.object({
+  id: z.string().optional().meta({ description: '远端分块 ID（用于命中高亮定位）' }),
+  content: z.string().meta({ description: '分块正文内容' }),
+  chunkIndex: z.number().int().optional().meta({ description: '分块序号' }),
+  title: z.string().optional().meta({ description: '分块标题' })
+});
+
+const ExternalQuoteSourceMimeTypeSchema = strictEnum(['text/plain', 'text/markdown'] as const, {
+  reason: '外部原文纯文本预览仅支持明确声明的文本或 Markdown MIME 类型'
+});
+
+export const GetExternalQuoteSourceResponseSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('chunks'),
+      documentId: z.string().meta({ description: '远端文档 ID' }),
+      title: z.string().optional().meta({ description: '文档标题' }),
+      sourceUrl: z.string().optional().meta({ description: '安全的 http/https 原文链接' }),
+      chunks: z
+        .array(ExternalQuoteSourcePreviewChunkSchema)
+        .meta({ description: '分页原文分块列表' }),
+      total: z.number().int().optional().meta({ description: '总分块数' }),
+      page: z.number().int().optional().meta({ description: '当前页码' }),
+      pageSize: z.number().int().optional().meta({ description: '每页分块数' }),
+      hasMore: z.boolean().optional().meta({ description: '是否还有下一页' })
+    }),
+    z.object({
+      kind: z.literal('text'),
+      documentId: z.string().meta({ description: '远端文档 ID' }),
+      title: z.string().optional().meta({ description: '文档标题' }),
+      sourceUrl: z.string().optional().meta({ description: '安全的 http/https 原文链接' }),
+      content: z.string().meta({ description: '原文纯文本或 Markdown 内容' }),
+      mimeType: ExternalQuoteSourceMimeTypeSchema.optional().meta({ description: '文本 MIME 类型' })
+    }),
+    z.object({
+      kind: z.literal('url'),
+      documentId: z.string().meta({ description: '远端文档 ID' }),
+      title: z.string().optional().meta({ description: '文档标题' }),
+      url: z.string().meta({ description: '安全的 http/https 原文预览链接' })
+    })
+  ])
+  .meta({ description: '经服务端白名单裁剪后的外部知识库原文预览响应' });
+export type GetExternalQuoteSourceResponseType = z.infer<
+  typeof GetExternalQuoteSourceResponseSchema
+>;
+
+/* ============================================================================
  * API: 分页获取对话
  * Route: POST /api/core/chat/record/getPaginationRecords
  * Method: POST

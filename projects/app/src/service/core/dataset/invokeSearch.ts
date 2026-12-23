@@ -248,9 +248,11 @@ export const createInvokeDatasetSearchRuntime = ({
           return requestedDatasetIds.every((id) => groupSet.has(id));
         });
       };
-      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      const distinctNativeEmbeddingCount = new Set(embeddings.map((model) => model.modelId)).size;
+      const externalDatasetCount = datasets.length - nativeDatasets.length;
+      const hasMultipleSources = distinctNativeEmbeddingCount + externalDatasetCount >= 2;
       const autoRerankModel =
-        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+        !rerank.enabled && allowAutoRerank && hasMultipleSources
           ? await resolveAutoRerankModel({
               modelHandle: handle,
               isSnapshotAuthorized: isScopedAutoRerankAuthorized,
@@ -274,8 +276,7 @@ export const createInvokeDatasetSearchRuntime = ({
       };
     },
     images: baseRuntime.images,
-    recall: baseRuntime.recall,
-    externalRecall: baseRuntime.externalRecall
+    recall: baseRuntime.recall
   };
 };
 

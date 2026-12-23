@@ -1094,6 +1094,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -1479,6 +1490,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -1892,6 +1914,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -2277,6 +2310,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -2690,6 +2734,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -3075,6 +3130,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -3486,6 +3552,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -3871,6 +3948,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -4329,11 +4417,11 @@ export type ChatRecordsGetResponseDataRes = Array<{
         a?: string;
         /** 图片 ID */
         imageId?: string;
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
         id: string;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
@@ -4378,22 +4466,46 @@ export type ChatRecordsGetResponseDataRes = Array<{
         retrievalRank?: number;
         /** 分块或用户问题中出现的原词到标准词映射 */
         synonymMappings?: Record<string, string>;
+        /** 外部知识库原文链接（安全 http/https） */
+        sourceUrl?: string;
+        /** 是否来自第三方只读知识库（本地无分块记录） */
+        isExternalDataset?: boolean;
+        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+        remoteDocumentId?: string;
+        /** 外部知识库引用是否支持服务端按需拉取原文 */
+        canReadExternalSource?: boolean;
+        /** 外部知识库所属插件多语言名称（仅展示） */
+        externalDatasetPluginName?: unknown;
       }
     | {
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
         id: string;
         /** 块索引 */
         chunkIndex: number;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
         /** 来源 ID */
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
+        /** 外部知识库原文链接（安全 http/https） */
+        sourceUrl?: string;
+        /** 是否来自第三方只读知识库（本地无分块记录） */
+        isExternalDataset?: boolean;
+        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+        remoteDocumentId?: string;
+        /** 外部知识库引用是否支持服务端按需拉取原文 */
+        canReadExternalSource?: boolean;
+        /** 外部知识库所属插件多语言名称（仅展示） */
+        externalDatasetPluginName?: unknown;
         /** 检索排名 */
         retrievalRank?: number;
+        /** 外部知识库只读引用正文快照 */
+        q?: string;
+        /** 引用扩展元数据 */
+        metadata?: Record<string, unknown>;
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
@@ -4456,11 +4568,11 @@ export type ChatRecordsGetResponseDataRes = Array<{
         a?: string;
         /** 图片 ID */
         imageId?: string;
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
         id: string;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
@@ -4505,22 +4617,46 @@ export type ChatRecordsGetResponseDataRes = Array<{
         retrievalRank?: number;
         /** 分块或用户问题中出现的原词到标准词映射 */
         synonymMappings?: Record<string, string>;
+        /** 外部知识库原文链接（安全 http/https） */
+        sourceUrl?: string;
+        /** 是否来自第三方只读知识库（本地无分块记录） */
+        isExternalDataset?: boolean;
+        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+        remoteDocumentId?: string;
+        /** 外部知识库引用是否支持服务端按需拉取原文 */
+        canReadExternalSource?: boolean;
+        /** 外部知识库所属插件多语言名称（仅展示） */
+        externalDatasetPluginName?: unknown;
       }
     | {
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
         id: string;
         /** 块索引 */
         chunkIndex: number;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
         /** 来源 ID */
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
+        /** 外部知识库原文链接（安全 http/https） */
+        sourceUrl?: string;
+        /** 是否来自第三方只读知识库（本地无分块记录） */
+        isExternalDataset?: boolean;
+        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+        remoteDocumentId?: string;
+        /** 外部知识库引用是否支持服务端按需拉取原文 */
+        canReadExternalSource?: boolean;
+        /** 外部知识库所属插件多语言名称（仅展示） */
+        externalDatasetPluginName?: unknown;
         /** 检索排名 */
         retrievalRank?: number;
+        /** 外部知识库只读引用正文快照 */
+        q?: string;
+        /** 引用扩展元数据 */
+        metadata?: Record<string, unknown>;
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
@@ -4840,11 +4976,11 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
@@ -4889,22 +5025,46 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
+              /** 外部知识库原文链接（安全 http/https） */
+              sourceUrl?: string;
+              /** 是否来自第三方只读知识库（本地无分块记录） */
+              isExternalDataset?: boolean;
+              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+              remoteDocumentId?: string;
+              /** 外部知识库引用是否支持服务端按需拉取原文 */
+              canReadExternalSource?: boolean;
+              /** 外部知识库所属插件多语言名称（仅展示） */
+              externalDatasetPluginName?: unknown;
             }
           | {
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 来源 ID */
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
+              /** 外部知识库原文链接（安全 http/https） */
+              sourceUrl?: string;
+              /** 是否来自第三方只读知识库（本地无分块记录） */
+              isExternalDataset?: boolean;
+              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+              remoteDocumentId?: string;
+              /** 外部知识库引用是否支持服务端按需拉取原文 */
+              canReadExternalSource?: boolean;
+              /** 外部知识库所属插件多语言名称（仅展示） */
+              externalDatasetPluginName?: unknown;
               /** 检索排名 */
               retrievalRank?: number;
+              /** 外部知识库只读引用正文快照 */
+              q?: string;
+              /** 引用扩展元数据 */
+              metadata?: Record<string, unknown>;
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -4958,11 +5118,11 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
@@ -5007,22 +5167,46 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
+              /** 外部知识库原文链接（安全 http/https） */
+              sourceUrl?: string;
+              /** 是否来自第三方只读知识库（本地无分块记录） */
+              isExternalDataset?: boolean;
+              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+              remoteDocumentId?: string;
+              /** 外部知识库引用是否支持服务端按需拉取原文 */
+              canReadExternalSource?: boolean;
+              /** 外部知识库所属插件多语言名称（仅展示） */
+              externalDatasetPluginName?: unknown;
             }
           | {
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 来源 ID */
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
+              /** 外部知识库原文链接（安全 http/https） */
+              sourceUrl?: string;
+              /** 是否来自第三方只读知识库（本地无分块记录） */
+              isExternalDataset?: boolean;
+              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+              remoteDocumentId?: string;
+              /** 外部知识库引用是否支持服务端按需拉取原文 */
+              canReadExternalSource?: boolean;
+              /** 外部知识库所属插件多语言名称（仅展示） */
+              externalDatasetPluginName?: unknown;
               /** 检索排名 */
               retrievalRank?: number;
+              /** 外部知识库只读引用正文快照 */
+              q?: string;
+              /** 引用扩展元数据 */
+              metadata?: Record<string, unknown>;
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -5818,11 +6002,11 @@ export type ChatRecordsListByAnchorRes = {
                 a?: string;
                 /** 图片 ID */
                 imageId?: string;
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
                 id: string;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
@@ -5867,22 +6051,46 @@ export type ChatRecordsListByAnchorRes = {
                 retrievalRank?: number;
                 /** 分块或用户问题中出现的原词到标准词映射 */
                 synonymMappings?: Record<string, string>;
+                /** 外部知识库原文链接（安全 http/https） */
+                sourceUrl?: string;
+                /** 是否来自第三方只读知识库（本地无分块记录） */
+                isExternalDataset?: boolean;
+                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+                remoteDocumentId?: string;
+                /** 外部知识库引用是否支持服务端按需拉取原文 */
+                canReadExternalSource?: boolean;
+                /** 外部知识库所属插件多语言名称（仅展示） */
+                externalDatasetPluginName?: unknown;
               }
             | {
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
                 id: string;
                 /** 块索引 */
                 chunkIndex: number;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
                 /** 来源 ID */
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
+                /** 外部知识库原文链接（安全 http/https） */
+                sourceUrl?: string;
+                /** 是否来自第三方只读知识库（本地无分块记录） */
+                isExternalDataset?: boolean;
+                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+                remoteDocumentId?: string;
+                /** 外部知识库引用是否支持服务端按需拉取原文 */
+                canReadExternalSource?: boolean;
+                /** 外部知识库所属插件多语言名称（仅展示） */
+                externalDatasetPluginName?: unknown;
                 /** 检索排名 */
                 retrievalRank?: number;
+                /** 外部知识库只读引用正文快照 */
+                q?: string;
+                /** 引用扩展元数据 */
+                metadata?: Record<string, unknown>;
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
@@ -5945,11 +6153,11 @@ export type ChatRecordsListByAnchorRes = {
                 a?: string;
                 /** 图片 ID */
                 imageId?: string;
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
                 id: string;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
@@ -5994,22 +6202,46 @@ export type ChatRecordsListByAnchorRes = {
                 retrievalRank?: number;
                 /** 分块或用户问题中出现的原词到标准词映射 */
                 synonymMappings?: Record<string, string>;
+                /** 外部知识库原文链接（安全 http/https） */
+                sourceUrl?: string;
+                /** 是否来自第三方只读知识库（本地无分块记录） */
+                isExternalDataset?: boolean;
+                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+                remoteDocumentId?: string;
+                /** 外部知识库引用是否支持服务端按需拉取原文 */
+                canReadExternalSource?: boolean;
+                /** 外部知识库所属插件多语言名称（仅展示） */
+                externalDatasetPluginName?: unknown;
               }
             | {
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
                 id: string;
                 /** 块索引 */
                 chunkIndex: number;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
                 /** 来源 ID */
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
+                /** 外部知识库原文链接（安全 http/https） */
+                sourceUrl?: string;
+                /** 是否来自第三方只读知识库（本地无分块记录） */
+                isExternalDataset?: boolean;
+                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+                remoteDocumentId?: string;
+                /** 外部知识库引用是否支持服务端按需拉取原文 */
+                canReadExternalSource?: boolean;
+                /** 外部知识库所属插件多语言名称（仅展示） */
+                externalDatasetPluginName?: unknown;
                 /** 检索排名 */
                 retrievalRank?: number;
+                /** 外部知识库只读引用正文快照 */
+                q?: string;
+                /** 引用扩展元数据 */
+                metadata?: Record<string, unknown>;
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
@@ -6198,11 +6430,11 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
@@ -6247,22 +6479,46 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
+              /** 外部知识库原文链接（安全 http/https） */
+              sourceUrl?: string;
+              /** 是否来自第三方只读知识库（本地无分块记录） */
+              isExternalDataset?: boolean;
+              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+              remoteDocumentId?: string;
+              /** 外部知识库引用是否支持服务端按需拉取原文 */
+              canReadExternalSource?: boolean;
+              /** 外部知识库所属插件多语言名称（仅展示） */
+              externalDatasetPluginName?: unknown;
             }
           | {
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 来源 ID */
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
+              /** 外部知识库原文链接（安全 http/https） */
+              sourceUrl?: string;
+              /** 是否来自第三方只读知识库（本地无分块记录） */
+              isExternalDataset?: boolean;
+              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+              remoteDocumentId?: string;
+              /** 外部知识库引用是否支持服务端按需拉取原文 */
+              canReadExternalSource?: boolean;
+              /** 外部知识库所属插件多语言名称（仅展示） */
+              externalDatasetPluginName?: unknown;
               /** 检索排名 */
               retrievalRank?: number;
+              /** 外部知识库只读引用正文快照 */
+              q?: string;
+              /** 引用扩展元数据 */
+              metadata?: Record<string, unknown>;
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -6751,6 +7007,11 @@ export type DatasetsCollectionsDetailRes = {
     updateTime: string;
     /** 继承权限 */
     inheritPermission: boolean;
+    /** 文档权限切换中，仅公开方向 */
+    collectionPermissionTask?: {
+      /** 正在开启文档权限，false 表示正在清理 */
+      enable: boolean;
+    };
     /** collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset） */
     collectionPermissionEnabled?: boolean;
     /** 头像 */
@@ -6769,6 +7030,7 @@ export type DatasetsCollectionsDetailRes = {
       | 'feishu'
       | 'yuque'
       | 'dingtalk'
+      | 'externalDataset'
       | 'unknown';
     /** 向量模型 ID */
     vectorModelId?: string;
@@ -6876,6 +7138,19 @@ export type DatasetsCollectionsDetailRes = {
       };
       /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
       permissionSync?: boolean;
+    };
+    /** 第三方只读知识库插件配置 */
+    externalDatasetConfig?: {
+      /** 第三方知识库插件 ID */
+      pluginId: string;
+      /** 插件来源，默认 system */
+      source?: string;
+      /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+      remoteDatasetId?: string;
+      /** 远端平台知识库名称（仅展示） */
+      remoteDatasetName?: string;
+      /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+      secrets?: Record<string, unknown>;
     };
     /** 删除时间 */
     deleteTime?: string | null;
@@ -7209,7 +7484,8 @@ export type DatasetsCreateReq = {
     | 'apiDataset'
     | 'feishu'
     | 'yuque'
-    | 'dingtalk';
+    | 'dingtalk'
+    | 'externalDataset';
   /** 知识库名称 */
   name: string;
   /** 知识库简介 */
@@ -7269,6 +7545,19 @@ export type DatasetsCreateReq = {
     };
     /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
     permissionSync?: boolean;
+  };
+  /** 基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填） */
+  externalDatasetConfig?: {
+    /** 第三方知识库插件 ID */
+    pluginId: string;
+    /** 插件来源，默认 system */
+    source?: string;
+    /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+    remoteDatasetId?: string;
+    /** 远端平台知识库名称（仅展示） */
+    remoteDatasetName?: string;
+    /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+    secrets?: Record<string, unknown>;
   };
   /** 外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效 */
   sangforFileParseConfig?: {
@@ -7536,6 +7825,11 @@ export type DatasetsDetailRes = {
   updateTime: string;
   /** 继承权限 */
   inheritPermission: boolean;
+  /** 文档权限切换中，仅公开方向 */
+  collectionPermissionTask?: {
+    /** 正在开启文档权限，false 表示正在清理 */
+    enable: boolean;
+  };
   /** collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset） */
   collectionPermissionEnabled?: boolean;
   /** 头像 */
@@ -7554,6 +7848,7 @@ export type DatasetsDetailRes = {
     | 'feishu'
     | 'yuque'
     | 'dingtalk'
+    | 'externalDataset'
     | 'unknown';
   /** 向量模型 ID */
   vectorModelId?: string;
@@ -7646,6 +7941,19 @@ export type DatasetsDetailRes = {
     };
     /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
     permissionSync?: boolean;
+  };
+  /** 第三方只读知识库插件配置 */
+  externalDatasetConfig?: {
+    /** 第三方知识库插件 ID */
+    pluginId: string;
+    /** 插件来源，默认 system */
+    source?: string;
+    /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+    remoteDatasetId?: string;
+    /** 远端平台知识库名称（仅展示） */
+    remoteDatasetName?: string;
+    /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+    secrets?: Record<string, unknown>;
   };
   /** 删除时间 */
   deleteTime?: string | null;
@@ -7874,6 +8182,23 @@ export type DatasetsDetailRes = {
     modelId: string;
     avatar?: string;
   };
+  /** 第三方知识库关联插件的实时可用状态与能力声明 */
+  externalDatasetMeta?: {
+    /** 绑定插件当前是否处于激活可用状态 */
+    available: boolean;
+    /** 不可用原因说明 */
+    reason?: string;
+    /** 插件多语言名称 */
+    pluginName?: unknown;
+    /** 插件图标 URL */
+    pluginAvatar?: string;
+    /** 插件单层配置 Schema */
+    secretSchema?: Record<string, unknown>;
+    /** 插件检索参数能力 Schema */
+    inputSchema?: Record<string, unknown>;
+    /** 插件声明支持的运行时事件集合 */
+    supportedEvents?: Array<'search' | 'validate' | 'listDatasets' | 'getDocument'>;
+  };
   /** 权限对象序列化后的 JSON 结构 */
   permission: {
     /** 权限角色值 */
@@ -7910,6 +8235,7 @@ export type DatasetsListReq = {
     | 'feishu'
     | 'yuque'
     | 'dingtalk'
+    | 'externalDataset'
     | Array<
         | 'folder'
         | 'dataset'
@@ -7919,6 +8245,7 @@ export type DatasetsListReq = {
         | 'feishu'
         | 'yuque'
         | 'dingtalk'
+        | 'externalDataset'
       >;
   /** 搜索关键词,按名称和简介模糊匹配 */
   searchKey?: string;
@@ -7968,6 +8295,7 @@ export type DatasetsListRes = {
       | 'feishu'
       | 'yuque'
       | 'dingtalk'
+      | 'externalDataset'
       | 'unknown';
     /** 权限对象序列化后的 JSON 结构 */
     permission: {
@@ -8036,6 +8364,10 @@ export type DatasetsListRes = {
     private?: boolean;
     /** 文件夹访问方式；navigate 仅允许浏览可读后代，不授予真实读取权限 */
     folderAccessMode?: 'read' | 'navigate';
+    /** 外部知识库关联插件展示名称（如 Dify 知识库） */
+    externalDatasetPluginName?: string;
+    /** 外部知识库关联插件图标 */
+    externalDatasetPluginAvatar?: string;
     /** 来源成员 */
     sourceMember?: {
       /** 成员名称 */
@@ -8231,11 +8563,11 @@ export type DatasetsSearchRes = {
     a?: string;
     /** 图片 ID */
     imageId?: string;
-    /** 数据 ID */
+    /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
     id: string;
     /** 数据集 ID */
     datasetId: string;
-    /** 集合 ID */
+    /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
     collectionId: string;
     /** 图片预览 URL */
     imagePreivewUrl?: string;
@@ -8278,6 +8610,16 @@ export type DatasetsSearchRes = {
     retrievalRank?: number;
     /** 分块或用户问题中出现的原词到标准词映射 */
     synonymMappings?: Record<string, string>;
+    /** 外部知识库原文链接（安全 http/https） */
+    sourceUrl?: string;
+    /** 是否来自第三方只读知识库（本地无分块记录） */
+    isExternalDataset?: boolean;
+    /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
+    remoteDocumentId?: string;
+    /** 外部知识库引用是否支持服务端按需拉取原文 */
+    canReadExternalSource?: boolean;
+    /** 外部知识库所属插件多语言名称（仅展示） */
+    externalDatasetPluginName?: unknown;
   }>;
   meta: {
     /** 搜索耗时，毫秒 */
@@ -8358,6 +8700,19 @@ export type DatasetsUpdateReq = {
     };
     /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
     permissionSync?: boolean;
+  };
+  /** 基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文） */
+  externalDatasetConfig?: {
+    /** 第三方知识库插件 ID */
+    pluginId: string;
+    /** 插件来源，默认 system */
+    source?: string;
+    /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+    remoteDatasetId?: string;
+    /** 远端平台知识库名称（仅展示） */
+    remoteDatasetName?: string;
+    /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+    secrets?: Record<string, unknown>;
   };
   /** 是否自动同步 */
   autoSync?: boolean;

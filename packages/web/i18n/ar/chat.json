@@ -329,5 +329,13 @@
   "sandbox_connection_closed": "أُغلق اتصال البيئة المعزولة",
   "sandbox_invalid_file_name": "اسم الملف غير صالح",
   "processing_parallel_tools": "جارٍ تشغيل {{count}} أدوات بالتوازي",
-  "external_dataset_no_full_text_tip": "لا تدعم قواعد المعرفة الخارجية عرض المستند الأصلي"
+  "external_dataset_no_full_text_tip": "لا تدعم قواعد المعرفة الخارجية عرض المستند الأصلي",
+  "external_source_load_failed": "تعذر تحميل النص الأصلي",
+  "external_source_hit_chunk": "الجزء المطابق",
+  "external_source_open_link": "فتح المصدر في علامة تبويب جديدة",
+  "external_source_prev_page": "السابق",
+  "external_source_next_page": "التالي",
+  "external_source_page_info": "الصفحة {{page}} (إجمالي {{total}} جزء)",
+  "external_source_fallback_snapshot": "تظل لقطة الجزء المقتبس متاحة للقراءة:",
+  "external_source_view": "عرض المصدر"
 }

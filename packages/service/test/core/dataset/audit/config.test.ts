@@ -14,6 +14,8 @@ import {
   resolveDatasetAuditModel
 } from '@fastgpt/service/core/dataset/audit/config';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 
 describe('dataset level audit events', () => {
   it('keeps every dataset event registered in the team audit event list', () => {
@@ -426,11 +428,24 @@ describe('resolveDatasetAuditModel', () => {
       version: 'v1'
     });
     const secretKeys = new Set(['apiKey', 'customAuthToken']);
+    const externalDatasetFixture: DatasetEntityType = {
+      _id: '68ad85a7463006c963799a05',
+      parentId: null,
+      teamId: '68ad85a7463006c963799a00',
+      tmbId: '68ad85a7463006c963799a01',
+      createTime: new Date('2026-01-01T00:00:00.000Z'),
+      updateTime: new Date('2026-01-01T00:00:00.000Z'),
+      inheritPermission: true,
+      avatar: '',
+      name: 'External KB',
+      intro: '',
+      type: DatasetTypeEnum.externalDataset
+    };
 
     // 即使插件自定义非密文字段与顶层平台字段同名（如 remoteDatasetId / pluginId），
     // 顶层目标变更也不会被遮蔽，且插件非密文字段独立归档于 pluginSettings 下。
     const unchangedMaskedLogs = buildDatasetUpdateAuditLogs({
-      dataset: {} as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['dataset'],
+      dataset: externalDatasetFixture,
       modelHandle,
       update: {
         clearVlmModel: false,
@@ -477,7 +492,7 @@ describe('resolveDatasetAuditModel', () => {
     ]);
 
     const rotatedLogs = buildDatasetUpdateAuditLogs({
-      dataset: {} as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['dataset'],
+      dataset: externalDatasetFixture,
       modelHandle,
       update: {
         clearVlmModel: false,
