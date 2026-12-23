@@ -96,7 +96,7 @@ export const recordChatTitleUsage = async ({
     try {
       return await write();
     } catch (error) {
-      if (await injectRepo(UsageRepoToken).hasPlatformTitle({ usageId, useReadReplica: false }))
+      if (await injectRepo(UsageRepoToken).hasPlatformTitle?.({ usageId, useReadReplica: false }))
         return;
       if (attempt === 1) throw error;
     }

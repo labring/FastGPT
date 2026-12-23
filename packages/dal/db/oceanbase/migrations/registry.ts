@@ -1921,24 +1921,5 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_dpc_collection\` (\`collection_id\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
-  },
-  {
-    id: '20261223_0001_granular_usage',
-    datasource: 'main',
-    description: 'Add usage classification, token totals and metered targets',
-    up: [
-      'ALTER TABLE `usages` MODIFY COLUMN `team_id` VARCHAR(24) NULL, MODIFY COLUMN `tmb_id` VARCHAR(24) NULL',
-      'ALTER TABLE `usage_items` MODIFY COLUMN `team_id` VARCHAR(24) NULL',
-      'ALTER TABLE `usages` ADD COLUMN `usage_category` VARCHAR(32) NULL',
-      'ALTER TABLE `usages` ADD COLUMN `usage_scene` VARCHAR(32) NULL',
-      'ALTER TABLE `usages` ADD COLUMN `source_channel` VARCHAR(64) NULL',
-      'ALTER TABLE `usages` ADD COLUMN `related_object_type` VARCHAR(24) NULL',
-      'ALTER TABLE `usages` ADD COLUMN `related_object_id` MEDIUMTEXT NULL',
-      'ALTER TABLE `usages` ADD COLUMN `related_object_name` MEDIUMTEXT NULL',
-      'ALTER TABLE `usages` ADD COLUMN `total_tokens` DOUBLE NULL',
-      'ALTER TABLE `usage_items` ADD COLUMN `related_object_type` VARCHAR(24) NULL',
-      'ALTER TABLE `usage_items` ADD COLUMN `related_object_id` MEDIUMTEXT NULL',
-      'ALTER TABLE `eval_items` ADD COLUMN `claim_model_id` MEDIUMTEXT NULL'
-    ]
   }
 ];

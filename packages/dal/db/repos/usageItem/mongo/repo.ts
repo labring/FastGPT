@@ -7,7 +7,7 @@ import { DEFAULT_MONGO_INSERT_CHUNK_SIZE, normalizeMongoNumericFields } from '..
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
-  CreateUsageItemWriteSchema,
+  CreateUsageItemBatchWriteSchema,
   IncrementUsageItemWriteSchema,
   UsageItemDomainReadSchema,
   UsageItemTrainingKeyReadSchema,
@@ -190,7 +190,7 @@ export class UsageItemMongoRepository
 
     const now = new Date();
     const docsToInsert = items.map((item) => {
-      const parsed = CreateUsageItemWriteSchema.parse(item);
+      const parsed = CreateUsageItemBatchWriteSchema.parse(item);
       const cacheReadTokens = getUsedCacheTokens(parsed.cacheReadTokens);
       const cacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokens);
 

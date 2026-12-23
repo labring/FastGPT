@@ -308,7 +308,7 @@ const usageBase = z.object({
   appName: z.string().default(''),
   time: PersistedDateSchema.optional()
 });
-const legacyUsage = usageBase.extend({
+export const CreateUsageWriteSchema = usageBase.extend({
   usageCategory: z.never().optional(),
   usageScene: z.never().optional(),
   relatedObjectType: z.never().optional(),
@@ -328,7 +328,7 @@ const legacyUsage = usageBase.extend({
   datasetId: EntityIdStringSchema.optional(),
   trainingCollectionId: EntityIdStringSchema.optional()
 });
-export const CreateUsageWriteSchema = z.union([
+export const CreateTeamUsageWriteSchema = z.union([
   usageBase
     .extend({
       teamId: EntityIdStringSchema,
@@ -337,14 +337,15 @@ export const CreateUsageWriteSchema = z.union([
       totalTokens: z.number().nonnegative().optional()
     })
     .and(TeamUsageOriginSchema),
-  legacyUsage
+  CreateUsageWriteSchema
 ]);
 export const CreateUsageBatchWriteSchema = z.union([
-  CreateUsageWriteSchema,
+  CreateTeamUsageWriteSchema,
   usageBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageOriginSchema)
 ]);
 export type CreateUsageBatchWriteInput = z.input<typeof CreateUsageBatchWriteSchema>;
-export type CreateUsageWriteInput = z.input<typeof CreateUsageWriteSchema>;
+export type CreateUsageWriteInput = CreateUsageBatchWriteInput;
+export type CreateTeamUsageWriteInput = z.input<typeof CreateTeamUsageWriteSchema>;
 
 /** 账单积分累加与版本锁推进写契约（单条更新强制携带 `teamId` 租户边界）。 */
 export const IncrementUsagePointsWriteSchema = z.object({
@@ -407,7 +408,7 @@ export type UsageTeamQueryFilter = {
 };
 
 export type UsageRepository = {
-  create: (params: { data: CreateUsageWriteInput } & DbWriteOptions) => Promise<UsageDomainDTO>;
+  create: (params: { data: CreateTeamUsageWriteInput } & DbWriteOptions) => Promise<UsageDomainDTO>;
 
   createMany: (
     params: { items: readonly CreateUsageBatchWriteInput[] } & DbWriteOptions
@@ -434,8 +435,8 @@ export type UsageRepository = {
   ) => Promise<UsageScopeKeyDTO[]>;
 
   /** 仅用于确认同一事件的标题事务是否已提交，不返回跨团队数据。 */
-  hasPlatformTitle: (params: { usageId: string } & DbReadOptions) => Promise<boolean>;
-  findTeamUsage: (
+  hasPlatformTitle?: (params: { usageId: string } & DbReadOptions) => Promise<boolean>;
+  findTeamUsage?: (
     params: { teamId: string; usageId: string } & DbReadOptions
   ) => Promise<UsageDomainDTO | null>;
   findTeamPage: (

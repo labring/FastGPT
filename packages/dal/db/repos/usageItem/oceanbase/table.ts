@@ -2,9 +2,7 @@ export const UsageItemTableName = 'usage_items';
 
 export type UsageItemOceanBaseRow = {
   _id: string;
-  related_object_type: string | null;
-  related_object_id: string | null;
-  team_id: string | null;
+  team_id: string;
   usage_id: string;
   name: string | null;
   amount: number | null;
@@ -35,7 +33,7 @@ export type UsageItemDatabase = {
  */
 export const USAGE_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usage_items\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`team_id\` VARCHAR(24) NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
   \`usage_id\` VARCHAR(24) NOT NULL,
   \`name\` MEDIUMTEXT NULL,
   \`amount\` DOUBLE NULL,
@@ -52,8 +50,6 @@ export const USAGE_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usage_item
   \`count\` DOUBLE NULL,
   \`model_id\` MEDIUMTEXT NULL,
   \`model\` MEDIUMTEXT NULL,
-  \`related_object_type\` VARCHAR(24) NULL,
-  \`related_object_id\` MEDIUMTEXT NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_usage_items_usage_id\` (\`usage_id\`, \`_id\`),
   KEY \`fg_usage_items_time_id\` (\`time\`, \`_id\`)

@@ -59,7 +59,6 @@ const EVAL_ITEM_SELECT_COLUMNS = [
   'question',
   'expected_response',
   'history',
-  'claim_model_id',
   'global_variables',
   'response',
   'response_time',
@@ -137,7 +136,6 @@ export class OceanBaseEvalItemRepository
       question: row.question,
       expectedResponse: row.expected_response,
       history: row.history,
-      claimModelId: row.claim_model_id,
       globalVariables: parseOceanBaseJsonColumn(row.global_variables),
       response: row.response,
       responseTime: row.response_time,
@@ -229,7 +227,6 @@ export class OceanBaseEvalItemRepository
             score: parsed.score ?? null,
             error_message: parsed.errorMessage ?? null,
             claim_expired_at: null,
-            claim_model_id: null,
             claim_token: null
           };
         })
@@ -568,7 +565,6 @@ export class OceanBaseEvalItemRepository
             .updateTable(EvalItemTableName)
             .set({
               claim_expired_at: buildLeaseExpirySql(leaseMs),
-              claim_model_id: null,
               claim_token: null
             })
             .where('_id', '=', lockedRow._id)
@@ -581,7 +577,6 @@ export class OceanBaseEvalItemRepository
           .set({
             status: EvaluationStatusEnum.evaluating,
             claim_expired_at: buildLeaseExpirySql(leaseMs),
-            claim_model_id: null,
             claim_token: claimToken
           })
           .where('_id', '=', lockedRow._id)
@@ -656,10 +651,7 @@ export class OceanBaseEvalItemRepository
     const res = await executor
       .updateTable(EvalItemTableName)
       .set({
-        claim_expired_at: buildLeaseExpirySql(parsed.leaseMs),
-        ...(parsed.claimModelId
-          ? { claim_model_id: sql<string>`COALESCE(claim_model_id, ${parsed.claimModelId})` }
-          : {})
+        claim_expired_at: buildLeaseExpirySql(parsed.leaseMs)
       })
       .where((eb) =>
         this.buildActiveClaimWhere(eb, {
@@ -716,7 +708,6 @@ export class OceanBaseEvalItemRepository
           : {}),
         error_message: null,
         claim_expired_at: null,
-        claim_model_id: null,
         claim_token: null
       })
       .where((eb) =>
@@ -743,7 +734,6 @@ export class OceanBaseEvalItemRepository
         retry: sql<number>`GREATEST(0, COALESCE(retry, 0) - 1)`,
         error_message: parsed.errorMessage,
         claim_expired_at: sql<Date>`UTC_TIMESTAMP(3)`,
-        claim_model_id: null,
         claim_token: null
       })
       .where((eb) =>
@@ -772,7 +762,6 @@ export class OceanBaseEvalItemRepository
         status: EvaluationStatusEnum.completed,
         finish_time: parsed.finishTime ?? new Date(),
         claim_expired_at: null,
-        claim_model_id: null,
         claim_token: null
       })
       .where((eb) =>
@@ -814,7 +803,6 @@ export class OceanBaseEvalItemRepository
         semantic_accuracy: null,
         score: null,
         claim_expired_at: null,
-        claim_model_id: null,
         claim_token: null
       })
       .where('_id', '=', this.normalizeId(parsed.id))

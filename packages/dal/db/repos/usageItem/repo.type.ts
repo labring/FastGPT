@@ -160,10 +160,13 @@ export const CreateUsageItemWriteSchema = z.union([
   itemBase
     .extend({ teamId: EntityIdStringSchema, amount: z.number().nonnegative() })
     .and(UsageMeterWriteSchema),
-  itemBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageMeterSchema),
   legacyItem
 ]);
-export type CreateUsageItemWriteInput = z.input<typeof CreateUsageItemWriteSchema>;
+export const CreateUsageItemBatchWriteSchema = z.union([
+  CreateUsageItemWriteSchema,
+  itemBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageMeterSchema)
+]);
+export type CreateUsageItemWriteInput = z.input<typeof CreateUsageItemBatchWriteSchema>;
 
 export const IncrementUsageItemWriteSchema = z
   .object({

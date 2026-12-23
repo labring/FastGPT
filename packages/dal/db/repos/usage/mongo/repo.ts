@@ -21,7 +21,7 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   BulkIncrementUsagePointsWriteSchema,
   ClaimTrainingUsageWriteSchema,
-  CreateUsageWriteSchema,
+  CreateTeamUsageWriteSchema,
   DEFAULT_USAGE_EXPORT_BATCH_LIMIT,
   DEFAULT_USAGE_PAGE_LIMIT,
   IncrementUsagePointsWriteSchema,
@@ -36,7 +36,7 @@ import {
   UsageTimezoneSchema,
   type BulkIncrementUsagePointsWriteInput,
   type ClaimTrainingUsageWriteInput,
-  type CreateUsageWriteInput,
+  type CreateTeamUsageWriteInput,
   type CreateUsageBatchWriteInput,
   CreateUsageBatchWriteSchema,
   type IncrementUsagePointsWriteInput,
@@ -409,9 +409,9 @@ export class UsageMongoRepository
   async create({
     data,
     tx
-  }: { data: CreateUsageWriteInput } & DbWriteOptions): Promise<UsageDomainDTO> {
+  }: { data: CreateTeamUsageWriteInput } & DbWriteOptions): Promise<UsageDomainDTO> {
     const txOpts = this.txOpts(tx);
-    const parsed = CreateUsageWriteSchema.parse(data);
+    const parsed = CreateTeamUsageWriteSchema.parse(data);
     const doc = this.buildDocument(parsed);
     if (parsed.time !== undefined) {
       const [created] = await this.withUniqueConflict(() =>

@@ -306,7 +306,7 @@ describe('createEvaluationUsage', () => {
         }),
       { repos: [UsageRepoToken, UsageItemRepoToken] }
     );
-    expect(await injectRepo(UsageRepoToken).findTeamUsage({ teamId, usageId })).toMatchObject({
+    expect(await injectRepo(UsageRepoToken).findTeamUsage?.({ teamId, usageId })).toMatchObject({
       appId,
       relatedObjectId: evaluationId,
       relatedObjectName: 'Evaluation',
