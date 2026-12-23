@@ -1,11 +1,13 @@
 import { defineRepoToken } from '../../container';
 import type { DatasetQaTrainingRepository } from './repo.type';
 import { MongoDatasetQaTrainingRepository } from './mongo/repo';
+import { OceanBaseDatasetQaTrainingRepository } from './oceanbase/repo';
 
-/** DatasetQaTraining 仓储 DI Token（Phase 1A Mongo-first，Phase 1B 补齐 OceanBase 实现）。 */
+/** DatasetQaTraining 仓储 DI Token（已支持 MongoDB 与 OceanBase 双引擎）。 */
 export const DatasetQaTrainingRepoToken = defineRepoToken<DatasetQaTrainingRepository>(
   'DatasetQaTrainingRepository',
   {
-    mongo: (runtime) => new MongoDatasetQaTrainingRepository(runtime)
+    mongo: (runtime) => new MongoDatasetQaTrainingRepository(runtime),
+    oceanbase: (runtime) => new OceanBaseDatasetQaTrainingRepository(runtime)
   }
 );

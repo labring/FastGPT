@@ -51,16 +51,6 @@ type DatasetSynonymMutationProps = {
     }
 );
 
-/** 同义词切换事务实际触及的全部仓储（含训练阻塞校验与重建登记）。 */
-const DATASET_SYNONYM_MUTATION_TX_REPOS = [
-  DatasetRepoToken,
-  DatasetCollectionRepoToken,
-  DatasetDataRepoToken,
-  DatasetQaTrainingRepoToken,
-  DatasetSynonymRepoToken,
-  DatasetSynonymMappingRepoToken
-] as const;
-
 /**
  * 原子切换当前同义词 matcher，并创建独立的同义词重建任务。
  * mapping、配置与重建任务在同一事务中提交；保留历史词表供差量比较。
@@ -246,7 +236,16 @@ export const createDatasetSynonymMutation = async ({
       tx.afterCommit(() => invalidateDatasetSynonymMatcherCache({ teamId, datasetId }));
       return result;
     },
-    { repos: DATASET_SYNONYM_MUTATION_TX_REPOS }
+    {
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        DatasetSynonymRepoToken,
+        DatasetSynonymMappingRepoToken
+      ]
+    }
   );
   const affectedDataCount = await runRebuild({ scope, task });
 

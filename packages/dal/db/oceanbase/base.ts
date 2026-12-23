@@ -137,13 +137,25 @@ export const sqlOceanBaseVarbinaryIn = (
   return branches.length === 1 ? branches[0]! : sql<SqlBool>`(${sql.join(branches, sql` OR `)})`;
 };
 
-/** 将 OceanBase `VARBINARY` 列返回的 `Buffer` 按 UTF-8 解码为字符串；透传 `undefined`、`null` 与非二进制值。 */
-export const parseOceanBaseUtf8Binary = (raw: unknown): unknown => {
+/**
+ * 将 OceanBase `VARBINARY` 列返回的 `Buffer` 按 UTF-8 解码为字符串；透传 `undefined`、`null` 与非二进制值。
+ * 对 `Buffer | string` 与可空组合返回窄重载，避免调用方重复强转。
+ */
+export function parseOceanBaseUtf8Binary(raw: Buffer | string): string;
+export function parseOceanBaseUtf8Binary(raw: null): null;
+export function parseOceanBaseUtf8Binary(raw: undefined): undefined;
+export function parseOceanBaseUtf8Binary(raw: Buffer | string | null): string | null;
+export function parseOceanBaseUtf8Binary(raw: Buffer | string | undefined): string | undefined;
+export function parseOceanBaseUtf8Binary(
+  raw: Buffer | string | null | undefined
+): string | null | undefined;
+export function parseOceanBaseUtf8Binary(raw: unknown): unknown;
+export function parseOceanBaseUtf8Binary(raw: unknown): unknown {
   if (raw === undefined || raw === null) {
     return raw;
   }
   return Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
-};
+}
 
 /**
  * 按 `*_is_null` 哨兵列还原 OceanBase 可空字符串三态（`undefined` 缺失 / `null` 显式空值 / `string`），

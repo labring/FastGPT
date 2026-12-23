@@ -2985,6 +2985,8 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(parseOceanBaseUtf8Binary(null)).toBeNull();
     expect(parseOceanBaseUtf8Binary(Buffer.from('a\\b ', 'utf8'))).toBe('a\\b ');
     expect(parseOceanBaseUtf8Binary('plain')).toBe('plain');
+    const nonBinaryUnknown: unknown = 123;
+    expect(parseOceanBaseUtf8Binary(nonBinaryUnknown)).toBe(123);
 
     expect(decodeOceanBaseThreeStateString(null, 0)).toBeUndefined();
     expect(decodeOceanBaseThreeStateString(null, 1)).toBeNull();

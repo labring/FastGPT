@@ -5,7 +5,6 @@ import {
   reconcileDatasetTraining
 } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
@@ -212,7 +211,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
   }
 });
 
-it('fails closed before callback in mixed mode after OB-19 regardless of synonym flag', async () => {
+it('routes reconcileDatasetTraining to OceanBase in mixed mode after OB-19/OB-20 regardless of synonym flag, and commits in pure Mongo mode', async () => {
   const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
   const origRunInTransaction = dalTransaction.runInTransaction;
   let mockCollectionRow: Record<string, unknown> = {};
@@ -316,7 +315,7 @@ it('fails closed before callback in mixed mode after OB-19 regardless of synonym
       }
     });
 
-    // 1. 启用同义词：必须在进入回调前 fail-closed 拒绝，且训练状态不被清除
+    // 1. 启用同义词：OB-19/OB-20 后参与仓储全部具备 OB 能力，混合模式直接路由 OceanBase 事务，不修改伴生 Mongo。
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     let callbackExecuted = false;
     vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
@@ -325,18 +324,37 @@ it('fails closed before callback in mixed mode after OB-19 regardless of synonym
         return callback(tx);
       }, options)
     );
-    await expect(reconcileDatasetTraining(scope.collectionId)).rejects.toThrow(
-      DbConfigurationError
-    );
-    expect(callbackExecuted).toBe(false);
-    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    await reconcileDatasetTraining(scope.collectionId);
+    expect(callbackExecuted).toBe(true);
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(1);
 
-    // 2. 关闭同义词：因 DatasetCollectionRepoToken 已具备 OB 能力而 DatasetDataRepoToken 仍为 Mongo-only，同样在回调前 fail-closed
+    // 2. 关闭同义词：同样直接路由 OceanBase 事务，不修改伴生 Mongo 中的活跃训练状态。
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
-    await expect(reconcileDatasetTraining(scope.collectionId)).rejects.toThrow(
-      DbConfigurationError
+    let callbackExecutedDisabled = false;
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+      origRunInTransaction(async (tx) => {
+        callbackExecutedDisabled = true;
+        return callback(tx);
+      }, options)
     );
-    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    await reconcileDatasetTraining(scope.collectionId);
+    expect(callbackExecutedDisabled).toBe(true);
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(2);
+    await closeDbRuntime();
+    configureDalRuntime({ dialect: 'mongo' });
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
+    ).toMatchObject({
+      status: 'active',
+      usageId: training.usageId
+    });
+
+    // 3. 纯 Mongo 模式下关闭同义词正常收尾清除训练状态
+    await reconcileDatasetTraining(scope.collectionId);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
+    ).toBeUndefined();
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(2);
   } finally {
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
     await closeDbRuntime();
