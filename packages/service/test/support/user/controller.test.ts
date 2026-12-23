@@ -3,7 +3,8 @@ import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
@@ -101,7 +102,16 @@ describe('getUserDetail error handling', () => {
     expect(createTeamIfUnavailable).not.toHaveBeenCalled();
   });
 
-  it('preserves unAuthTeam fallback and unAuthorization semantics when the member is unavailable', async () => {
+  it('reports a missing user separately from a missing membership', async () => {
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: `detail-missing-${Date.now()}`, password: 'password' }
+    });
+    const tmb = await runInTransaction((tx) => createDefaultTeam({ userId: user._id, tx }));
+    vi.spyOn(resolveRepoInstance(UserRepoToken), 'findDetailById').mockResolvedValueOnce(null);
+    await expect(getUserDetail({ tmbId: tmb._id })).rejects.toBe(UserErrEnum.notUser);
+  });
+
+  it('reports unAuthTeam unless the login flow can select another team', async () => {
     const user = await injectRepo(UserRepoToken).create({
       data: { username: `detail-unauth-fallback-${Date.now()}`, password: 'password' }
     });
@@ -124,10 +134,8 @@ describe('getUserDetail error handling', () => {
       updateTime: new Date()
     });
 
-    await expect(getUserDetail({ tmbId: leftTmb._id })).rejects.toBe(ERROR_ENUM.unAuthorization);
-    await expect(getUserDetail({ tmbId: 'invalid-tmb-id' })).rejects.toBe(
-      ERROR_ENUM.unAuthorization
-    );
+    await expect(getUserDetail({ tmbId: leftTmb._id })).rejects.toBe(TeamErrEnum.unAuthTeam);
+    await expect(getUserDetail({ tmbId: 'invalid-tmb-id' })).rejects.toBe(TeamErrEnum.unAuthTeam);
 
     const detail = await getUserDetail({ tmbId: leftTmb._id, userId: user._id });
     expect(detail.team.tmbId).toBe(activeTmb._id);

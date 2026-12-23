@@ -1,3 +1,4 @@
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import type { WhoamiResponseType } from '@fastgpt/global/openapi/support/user/account/whoami/api';
@@ -78,7 +79,7 @@ export async function getWhoamiDetail({
     // 1. 直接复用 parseHeaderCert 已验证并附带的会话生命周期，不重复查 Redis。
     const lifecycle = certificate.session;
     if (!lifecycle) {
-      return Promise.reject(ERROR_ENUM.unAuthorization);
+      throw SessionErrEnum.accessInvalid;
     }
 
     const expiresAt = lifecycle.refreshExpiresAt;
@@ -89,14 +90,8 @@ export async function getWhoamiDetail({
       loadActiveTmbInfo(certificate.tmbId)
     ]);
 
-    if (
-      !user ||
-      !isUserStatusAllowedForAuth(user.status) ||
-      !tmb ||
-      tmb.teamId !== certificate.teamId
-    ) {
-      return Promise.reject(ERROR_ENUM.unAuthorization);
-    }
+    if (!user || !isUserStatusAllowedForAuth(user.status)) throw TeamErrEnum.userForbidden;
+    if (!tmb || tmb.teamId !== certificate.teamId) throw TeamErrEnum.unAuthTeam;
 
     // 3. Root 会话按团队所有者权限返回摘要，普通用户保留成员自身权限。
     const effectivePermission = certificate.isRoot

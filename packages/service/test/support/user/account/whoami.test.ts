@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -173,7 +175,7 @@ describe('getWhoamiDetail', () => {
           isRoot: false
         }
       })
-    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    ).rejects.toBe(SessionErrEnum.accessInvalid);
 
     await expect(
       getWhoamiDetail({
@@ -186,12 +188,24 @@ describe('getWhoamiDetail', () => {
           sessionId: `${owner.userId}:expired`
         }
       })
-    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    ).rejects.toBe(SessionErrEnum.accessInvalid);
 
     // 即使该用户在另一个团队仍是 active，会话绑定团队的成员离职后也不能静默回退到其他团队。
     const otherTeam = await injectRepo(TeamRepoToken).create({
       data: { name: 'Other Team', ownerId: member.userId }
     });
+    await expect(
+      getWhoamiDetail({
+        certificate: {
+          userId: member.userId,
+          teamId: otherTeam._id,
+          tmbId: member.tmbId,
+          authType: AuthUserTypeEnum.token,
+          isRoot: false,
+          session: makeLifecycle(`${member.userId}:mismatch`, 1000)
+        }
+      })
+    ).rejects.toBe(TeamErrEnum.unAuthTeam);
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     await teamMemberRepo.create({
       data: {
@@ -219,7 +233,7 @@ describe('getWhoamiDetail', () => {
           session: makeLifecycle(`${member.userId}:left`, 1000)
         }
       })
-    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    ).rejects.toBe(TeamErrEnum.unAuthTeam);
 
     await injectRepo(UserRepoToken).updateProfileById({
       id: owner.userId,
@@ -236,7 +250,7 @@ describe('getWhoamiDetail', () => {
           session: makeLifecycle(`${owner.userId}:forbidden`, 1000)
         }
       })
-    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    ).rejects.toBe(TeamErrEnum.userForbidden);
 
     // 跨版本未知账号状态（如 future_locked）按 fail-closed 拒绝 token 会话查询。
     await connectionMongo.connection
@@ -253,7 +267,7 @@ describe('getWhoamiDetail', () => {
           session: makeLifecycle(`${owner.userId}:unknown-status`, 1000)
         }
       })
-    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    ).rejects.toBe(TeamErrEnum.userForbidden);
   });
 
   it('returns personal API Key details with masked secret, permissions, and quota calculations', async () => {

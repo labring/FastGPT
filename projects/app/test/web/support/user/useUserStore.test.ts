@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { useUserStore as useUserStoreType } from '@/web/support/user/useUserStore';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import type { UserType } from '@fastgpt/global/support/user/type';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 
@@ -7,6 +12,8 @@ const i18nMocks = vi.hoisted(() => ({
   setLangToStorage: vi.fn(),
   getLangMapping: vi.fn((lang: string) => lang)
 }));
+const userMocks = vi.hoisted(() => ({ getTokenLogin: vi.fn() }));
+vi.mock('@/web/support/user/api', () => userMocks);
 const planMocks = vi.hoisted(() => ({ getTeamPlanStatus: vi.fn() }));
 vi.mock('@/web/support/user/team/api', () => ({
   getTeamPlanStatus: planMocks.getTeamPlanStatus
@@ -40,28 +47,29 @@ vi.mock('@fastgpt/web/i18n/utils', () => ({
 
 let useUserStore: typeof useUserStoreType;
 
-const buildUser = (language: UserType['language']): UserType =>
-  ({
-    _id: 'user-id',
-    username: 'user@example.com',
-    status: 'active',
+const buildUser = (language: UserType['language']): UserType => ({
+  _id: 'user-id',
+  username: 'user@example.com',
+  status: UserStatusEnum.active,
+  hasPassword: true,
+  avatar: '',
+  timezone: 'Asia/Shanghai',
+  language,
+  team: {
+    userId: 'user-id',
+    tmbId: 'tmb-id',
+    teamId: 'team-id',
+    teamName: 'Team',
+    memberName: 'Member',
     avatar: '',
-    timezone: 'Asia/Shanghai',
-    language,
-    team: {
-      userId: 'user-id',
-      tmbId: 'tmb-id',
-      teamId: 'team-id',
-      teamName: 'Team',
-      memberName: 'Member',
-      avatar: '',
-      role: 'owner',
-      status: 'active',
-      permission: new TeamPermission({ isOwner: true })
-    },
-    permission: new TeamPermission({ isOwner: true }),
-    tags: []
-  }) as UserType;
+    role: TeamMemberRoleEnum.owner,
+    isSetMemberName: true,
+    status: TeamMemberStatusEnum.active,
+    permission: new TeamPermission({ isOwner: true })
+  },
+  permission: new TeamPermission({ isOwner: true }),
+  tags: []
+});
 
 describe('useUserStore', () => {
   beforeEach(async () => {
@@ -75,6 +83,21 @@ describe('useUserStore', () => {
       userInfo: null,
       isTeamAdmin: false
     });
+  });
+
+  it('exposes initialization errors to the page and allows a retry without signing in', async () => {
+    const error = { code: 500, statusText: 'error' };
+    const user = buildUser('en');
+    planMocks.getTeamPlanStatus.mockResolvedValue(null);
+    userMocks.getTokenLogin
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(user);
+    await expect(useUserStore.getState().loadUserInfo()).rejects.toBe(error);
+    await expect(useUserStore.getState().initUserInfo()).resolves.toBeNull();
+    expect(useUserStore.getState().userInfo).toBeNull();
+    await useUserStore.getState().loadUserInfo();
+    expect(useUserStore.getState().userInfo?._id).toBe(user._id);
   });
 
   it('does not persist backend language when setting user info', () => {

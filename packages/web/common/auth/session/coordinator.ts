@@ -51,15 +51,13 @@ const isRecoverableSessionError = (error: unknown) => {
   return reason === SessionErrEnum.accessExpired || reason === SessionErrEnum.accessMissing;
 };
 
-const isTerminalSessionError = (error: unknown) =>
-  [
-    SessionErrEnum.accessInvalid,
-    SessionErrEnum.revoked,
-    SessionErrEnum.refreshExpired,
-    SessionErrEnum.refreshInvalid,
-    SessionErrEnum.refreshReused,
-    SessionErrEnum.contextChanged
-  ].includes(getSessionErrorReason(error) as SessionErrEnum);
+/** 仅这些凭证错误需要重新登录。Access 过期或缺失先走续期，上下文变更只同步页面。 */
+export const isSessionInvalid = (reason: unknown) =>
+  reason === SessionErrEnum.accessInvalid ||
+  reason === SessionErrEnum.revoked ||
+  reason === SessionErrEnum.refreshExpired ||
+  reason === SessionErrEnum.refreshInvalid ||
+  reason === SessionErrEnum.refreshReused;
 
 /**
  * 页内认证协调器：发前 60s 预刷新 + Access 过期后单次兜底重试。
@@ -271,10 +269,12 @@ export class SessionCoordinator {
         await this.wait(this.refresh(), signal);
       } catch (error) {
         this.assertContext(initialContext);
+        const reason = getSessionErrorReason(error);
         if (
           signal?.aborted ||
           error instanceof SessionRequestContextChangedError ||
-          isTerminalSessionError(error) ||
+          isSessionInvalid(reason) ||
+          reason === SessionErrEnum.contextChanged ||
           this.deadline <= this.now()
         )
           throw error;

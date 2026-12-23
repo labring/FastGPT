@@ -16,6 +16,7 @@ type State = {
 
   userInfo: UserType | null;
   isTeamAdmin: boolean;
+  loadUserInfo: () => Promise<UserType>;
   initUserInfo: () => Promise<UserType | null>;
   setUserInfo: (user: UserType | null) => void;
   updateUserInfo: (user: UserUpdateParams) => Promise<void>;
@@ -48,25 +49,19 @@ export const useUserStore = create<State>()(
 
         userInfo: null,
         isTeamAdmin: false,
-        async initUserInfo() {
-          get().initTeamPlanStatus();
-
-          try {
-            const res = await getTokenLogin();
-            get().setUserInfo(res);
-
-            //设置html的fontsize
-            const html = document?.querySelector('html');
-            if (html) {
-              // html.style.fontSize = '16px';
-            }
-
-            return res;
-          } catch (error) {
-            console.log('[Init user] error', error);
-            return null;
-          }
+        // 页面鉴权需要区分加载失败与无权限，其他调用方保持失败返回 null 的约定。
+        async loadUserInfo() {
+          void get()
+            .initTeamPlanStatus()
+            .catch(() => {});
+          const user = await getTokenLogin();
+          get().setUserInfo(user);
+          return user;
         },
+        initUserInfo: () =>
+          get()
+            .loadUserInfo()
+            .catch(() => null),
         setUserInfo(user: UserType | null) {
           setCurrentAuthTmbId(user?.team?.tmbId);
           set((state) => {
