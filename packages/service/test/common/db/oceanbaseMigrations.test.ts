@@ -57,6 +57,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
         '20261208_0001_app_registrations',
         '20261215_0100_infra_locks',
         '20261215_0200_s3_moderation',
+        '20261215_0400_migration_ai_models',
         '20261215_0600_openapi_mcp_chat_pref',
         '20261215_0701_tracks_main',
         '20261215_0702_telemetry_log',
@@ -128,5 +129,11 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`agent_skills_versions`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`agent_skills`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`agent_skill_categories`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_migration_states`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_migration_failed_records`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`model_status_probe_records`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`ai_default_models`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`ai_default_model_pending_scans`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`ai_models`'))).toBe(true);
   });
 });

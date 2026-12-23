@@ -24,11 +24,13 @@ import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/u
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
@@ -891,7 +893,7 @@ describe('commercial template app creation avatar lifecycle', () => {
     }
   });
 
-  it('rejects hybrid transaction dialect mismatch before copying S3 avatar and omits AIModelRepoToken when no model IDs are missing', async () => {
+  it('omits AIModelRepoToken when no model IDs are missing and routes missing-model lookup through OceanBase in hybrid mode', async () => {
     const { owner } = await getFakeUsers(1);
     const missingModelId = String(new Types.ObjectId());
     const sourceAvatar = `/api/system/img/avatar/${owner.teamId}/hybrid-src.png`;
@@ -929,8 +931,14 @@ describe('commercial template app creation avatar lifecycle', () => {
         expect(call[1]?.repos).not.toContain(AIModelRepoToken);
       }
 
-      // 2. 混合模式下携带缺失模型引用（需 AIModelRepoToken）与 S3 copyAvatar：必须在 copyAvatar 前 fail-closed。
-      const { db } = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: 0n }));
+      // 2. 混合模式下携带缺失模型引用（需 AIModelRepoToken）与 S3 copyAvatar：
+      // AIModelRepoToken 已适配 OceanBase，头像复制后事务应统一路由至主方言并在 OB 内查询已删模型。
+      const { db, queries } = createMockOceanBaseKysely((query) => {
+        if (query.sql.toLowerCase().includes('count(*)')) {
+          return { rows: [{ total: 0 }] };
+        }
+        return { rows: [], numAffectedRows: 0n };
+      });
       const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
       const formatSpy = vi
         .spyOn(appController, 'beforeUpdateAppFormat')
@@ -967,19 +975,33 @@ describe('commercial template app creation avatar lifecycle', () => {
       });
 
       try {
-        await expect(
-          createapi.onCreateApp({
-            teamId: owner.teamId,
-            tmbId: owner.tmbId,
-            name: 'Should Reject Before S3 Copy',
-            type: AppTypeEnum.workflow,
-            avatar: sourceAvatar,
-            copyAvatar: true,
-            nodes: [startNode]
-          })
-        ).rejects.toThrow(DbConfigurationError);
-
-        expect(copyAvatarSpy).not.toHaveBeenCalled();
+        const hybridCallStart = txSpy.mock.calls.length;
+        const appId = await createapi.onCreateApp({
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          name: 'Hybrid Missing Model Lookup',
+          type: AppTypeEnum.workflow,
+          avatar: sourceAvatar,
+          copyAvatar: true,
+          nodes: [startNode]
+        });
+        expect(typeof appId).toBe('string');
+        expect(copyAvatarSpy).toHaveBeenCalledTimes(1);
+        expect(deletedSpy).toHaveBeenCalledTimes(1);
+        const appCreateCall = txSpy.mock.calls
+          .slice(hybridCallStart)
+          .find((call) => call[1]?.repos?.includes(AIModelRepoToken));
+        expect(appCreateCall).toBeDefined();
+        expect(appCreateCall?.[1]?.repos).toEqual([
+          AppRepoToken,
+          ResourcePermissionRepoToken,
+          AppVersionRepoToken,
+          AIModelRepoToken,
+          S3TtlRepoToken
+        ]);
+        expect(queries.some((query) => query.sql.toLowerCase().includes('from `ai_models`'))).toBe(
+          true
+        );
       } finally {
         filterSpy.mockRestore();
         authorizedModelIdsSpy.mockRestore();

@@ -12,6 +12,8 @@ const MODEL_ISSUE_SCAN_DELAY_MS = 60 * 60 * 1000;
 const ENQUEUE_LEASE_TTL_MS = 15_000;
 const RUN_LEASE_TTL_MS = 120_000;
 const RUN_RETRY_DELAY_MS = 60_000;
+/** 单次确认的修订号分批上限，避免单条 DELETE 参数无界增长。 */
+const MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE = 400;
 
 type ModelIssueScanScope = { scope: 'system' } | { scope: 'team'; teamId: string };
 type ModelStatus = 'active' | ModelIssueStatus;
@@ -301,7 +303,16 @@ export class ModelIssueScanMQService {
           assertActive();
           await processor(data, assertActive);
           assertActive();
-          if (revisions.length) await outbox.acknowledge(revisions);
+          // 从尾部按上限确认，把窗口首修订号留到最后：补建投递器按首修订号定位已接手任务，
+          // 首修订号仍待确认时即可识别整个窗口已被接手，避免分批间隙误建仅含尾批的新任务导致重复扫描。
+          const chunks: number[][] = [];
+          for (let end = revisions.length; end > 0; end -= MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE) {
+            chunks.push(revisions.slice(Math.max(0, end - MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE), end));
+          }
+          for (const [index, chunk] of chunks.entries()) {
+            if (index > 0) assertActive();
+            await outbox.acknowledge(chunk);
+          }
         };
         try {
           await this.withRunLease(dedupId, async (lease) => {

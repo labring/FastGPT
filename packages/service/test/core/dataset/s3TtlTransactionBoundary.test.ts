@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
@@ -37,6 +37,7 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
+import * as modelCatalogService from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   cleanupDeletedCollections,
   createCollectionAndInsertData,
@@ -54,7 +55,7 @@ import {
 } from '@fastgpt/service/core/dataset/training/orchestration';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getFakeUsers } from '@test/datas/users';
-import { getModelTestDefaults } from '@test/modelCache';
+import { createDefaultTestModelHandle, getModelTestDefaults } from '@test/modelCache';
 import { insertAppDoc } from '@test/utils/appFixture';
 import { countChatItemDocs } from '@test/utils/chatItemFixture';
 import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
@@ -146,6 +147,13 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     sharedObUrl = parsedUrl.toString();
     await restoreMongoRuntime();
   }, 60_000);
+
+  beforeEach(() => {
+    // 模型目录读取与本文件的 S3-TTL 事务边界无关，固定返回内存测试目录，避免独立模型仓储切换 OceanBase 后干扰断言。
+    vi.spyOn(modelCatalogService, 'getTeamModelHandle').mockResolvedValue(
+      createDefaultTestModelHandle()
+    );
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();

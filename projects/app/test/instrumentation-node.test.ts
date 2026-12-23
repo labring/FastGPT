@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   opsPerf: vi.fn(),
   loadModels: vi.fn(),
   reloadModels: vi.fn(),
+  useRealModelLoaders: false,
   getInitConfig: vi.fn(),
   initSystemUser: vi.fn(),
   runCoreOceanBaseDdlMigrations: vi.fn(),
@@ -54,11 +55,21 @@ vi.mock('@fastgpt/service/support/user/systemUser', () => ({
 vi.mock('@fastgpt/service/common/db/oceanbaseMigrations', () => ({
   runCoreOceanBaseDdlMigrations: mocks.runCoreOceanBaseDdlMigrations
 }));
-vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/catalog/service')>()),
-  loadSystemModels: mocks.loadModels,
-  loadInstalledModels: mocks.reloadModels
-}));
+vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/ai/model/catalog/service')>();
+  return {
+    ...actual,
+    loadSystemModels: (...args: Parameters<typeof actual.loadSystemModels>) =>
+      mocks.useRealModelLoaders
+        ? actual.loadSystemModels(...args)
+        : mocks.loadModels(...(args as Parameters<typeof mocks.loadModels>)),
+    loadInstalledModels: (...args: Parameters<typeof actual.loadInstalledModels>) =>
+      mocks.useRealModelLoaders
+        ? actual.loadInstalledModels(...args)
+        : mocks.reloadModels(...(args as Parameters<typeof mocks.reloadModels>))
+  };
+});
 vi.mock('@fastgpt/service/core/ai/model/template', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/template')>()),
   getPluginModelDocuments: vi.fn(async () => [])
@@ -112,6 +123,13 @@ vi.mock('@fastgpt/service/common/metrics', () => ({
 
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  getCachedSystemModelHandle,
+  publishSystemModelHandle
+} from '@fastgpt/service/core/ai/model/catalog/cache';
 import * as dalRuntime from '@fastgpt/service/common/db/dalRuntime';
 import { SYSTEM_INSTANCE_CONFIG_DOMAINS } from '@fastgpt/global/common/system/config/schema';
 import {
@@ -122,12 +140,14 @@ import {
 import * as mongoInit from '@fastgpt/service/common/mongo/init';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { registerNodeInstrumentation } from '@/instrumentation-node';
+import * as systemMigrationRunnerModule from '@/migration/runner';
 import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { getSystemMigrationStateCollection as getMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { FastGPTPluginClient } from '@fastgpt/global/sdk/fastgpt-plugin';
 
 afterEach(async () => {
+  mocks.useRealModelLoaders = false;
   const runner = global.systemMigrationRunner;
   runner?.stop();
   await runner?.tick();
@@ -322,23 +342,97 @@ describe('registerNodeInstrumentation', () => {
 
     vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
     vi.stubEnv('MONGODB_URI', process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt');
+    const catalogId = createEntityId();
+    const { db: mockObDb, queries: mockObQueries } = createMockOceanBaseKysely((compiled) => {
+      const querySql = compiled.sql.toLowerCase();
+      if (querySql.includes('from `ai_default_models`')) {
+        return {
+          rows: [
+            {
+              _id: catalogId,
+              scope: ModelScopeEnum.system,
+              team_id: null,
+              default_model_ids: '{}',
+              default_model_ids_json_type: 'OBJECT',
+              catalog_revision: 4
+            }
+          ]
+        };
+      }
+      if (querySql.includes('from `ai_models`')) {
+        return { rows: [] };
+      }
+      return {
+        rows: [],
+        numAffectedRows: 1n,
+        numUpdatedRows: 1n,
+        numChangedRows: 1n,
+        numDeletedRows: 1n
+      };
+    });
+    const txOptions: Array<Record<string, unknown>> = [];
     const actualConfigure = dalRuntime.configureDalRuntime;
     vi.spyOn(dalRuntime, 'configureDalRuntime').mockImplementationOnce((opts) =>
-      actualConfigure({ ...opts, dialect: 'oceanbase' })
+      actualConfigure({
+        ...opts,
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockObDb,
+        transactionRunner: async ({ execute, datasource, timeoutMs, ...rest }) => {
+          txOptions.push({ datasource, timeoutMs, ...rest });
+          return execute(mockObDb);
+        }
+      })
     );
+    const startMigrationRunnerSpy = vi
+      .spyOn(systemMigrationRunnerModule, 'startSystemMigrationRunner')
+      .mockResolvedValueOnce({
+        runnerId: 'test-runner',
+        hasBlockingMigrations: false,
+        tick: vi.fn().mockResolvedValue(undefined),
+        wake: vi.fn().mockResolvedValue(undefined),
+        start: vi.fn().mockResolvedValue(undefined),
+        waitForBlockingMigrations: vi.fn().mockResolvedValue(undefined),
+        startBackgroundMigrations: vi.fn(),
+        stop: vi.fn()
+      });
 
+    const previousModelHandle = getCachedSystemModelHandle();
+    mocks.useRealModelLoaders = true;
+    publishSystemModelHandle(undefined);
     await closeDbRuntime();
     try {
       await registerNodeInstrumentation();
       expect(mocks.exit).not.toHaveBeenCalled();
       expect(mocks.runCoreOceanBaseDdlMigrations).toHaveBeenCalledTimes(1);
+      expect(startMigrationRunnerSpy).toHaveBeenCalledTimes(1);
       expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.getInitConfig.mock.invocationCallOrder[0]
       );
       expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.initSystemUser.mock.invocationCallOrder[0]
       );
+      expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        startMigrationRunnerSpy.mock.invocationCallOrder[0]
+      );
+      // 使用真实 loadSystemModels / loadInstalledModels 启动路径，验证 mixed-mode snapshot/majority 事务与模型目录读取顺序
+      expect(mocks.loadModels).not.toHaveBeenCalled();
+      expect(mocks.reloadModels).not.toHaveBeenCalled();
+      expect(getCachedSystemModelHandle()?.revision).toBe(4);
+      expect(txOptions[0]).toMatchObject({
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      });
+      expect(mockObQueries.some((query) => query.sql.includes('from `ai_default_models`'))).toBe(
+        true
+      );
+      expect(
+        mockObQueries.some((query) => /from `ai_models`.*order by `_id` desc/i.test(query.sql))
+      ).toBe(true);
     } finally {
+      mocks.useRealModelLoaders = false;
+      publishSystemModelHandle(previousModelHandle);
+      startMigrationRunnerSpy.mockRestore();
       global.systemMigrationRunner?.stop();
       vi.unstubAllEnvs();
       await closeDbRuntime();

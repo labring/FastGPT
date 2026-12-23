@@ -40,16 +40,26 @@ export const defineRepoToken = <TRepo extends object>(
 
 const runtimeInstanceCache = new WeakMap<DbRuntime, Map<RepoToken<object>, object>>();
 
-const resolveRepoInstance = <TRepo extends object>(token: RepoToken<TRepo>): TRepo => {
-  const primary = getDbRuntime();
-  let targetRuntime = primary;
+/**
+ * 解析领域仓储单例：未指定 `runtime` 时按主 Runtime（含混合模式 Mongo-only 回退）选择；
+ * 显式指定 `runtime` 时固定绑定到该 Runtime，复用同一 `DbRuntime` 生命周期级实例缓存。
+ */
+export const resolveRepoInstance = <TRepo extends object>(
+  token: RepoToken<TRepo>,
+  runtime?: DbRuntime
+): TRepo => {
+  let targetRuntime = runtime;
+  if (targetRuntime === undefined) {
+    const primary = getDbRuntime();
+    targetRuntime = primary;
 
-  if (primary.dialect === 'oceanbase' && !token.supportsDialect('oceanbase')) {
-    const fallbackMongo = getConfiguredDbRuntime('mongo');
-    if (fallbackMongo === undefined) {
-      throw new DbConfigurationError(`OceanBase ${token.name} is not yet implemented`);
+    if (primary.dialect === 'oceanbase' && !token.supportsDialect('oceanbase')) {
+      const fallbackMongo = getConfiguredDbRuntime('mongo');
+      if (fallbackMongo === undefined) {
+        throw new DbConfigurationError(`OceanBase ${token.name} is not yet implemented`);
+      }
+      targetRuntime = fallbackMongo;
     }
-    targetRuntime = fallbackMongo;
   }
 
   let scopedMap = runtimeInstanceCache.get(targetRuntime);

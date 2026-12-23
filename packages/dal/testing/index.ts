@@ -2812,3 +2812,35 @@ export const clearTestDalMongoModels = (clients: readonly (Mongoose | undefined)
     }
   }
 };
+
+/**
+ * 递归收集错误对象及其 `cause` / `writeErrors` / `errors` 子节点上的驱动错误码（`code` / `errno`），
+ * 供契约测试对 Mongo / OceanBase 原生驱动异常断言具体错误码与主键冲突归因。
+ */
+export const collectTestErrorCodes = (value: unknown): unknown[] => {
+  const codes: unknown[] = [];
+  const seen = new Set<unknown>();
+  const visit = (current: unknown): void => {
+    if (
+      current === null ||
+      current === undefined ||
+      typeof current !== 'object' ||
+      seen.has(current)
+    ) {
+      return;
+    }
+    seen.add(current);
+    const record = current as Record<string, unknown>;
+    if (record.code !== undefined) codes.push(record.code);
+    if (record.errno !== undefined) codes.push(record.errno);
+    if (Array.isArray(record.writeErrors)) {
+      for (const writeError of record.writeErrors) visit(writeError);
+    }
+    if (Array.isArray(record.errors)) {
+      for (const nestedError of record.errors) visit(nestedError);
+    }
+    if (record.cause !== undefined) visit(record.cause);
+  };
+  visit(value);
+  return codes;
+};

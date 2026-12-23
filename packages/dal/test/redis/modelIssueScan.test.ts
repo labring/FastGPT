@@ -7,6 +7,7 @@ import {
   type ModelIssueScanJobData,
   type ModelStatusChange
 } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
+import type { PendingModelIssueScan } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import { createBinding, getWrappedProcessor } from './bullmqTestHelpers';
@@ -38,11 +39,12 @@ const initialJobData = {
   delta: { revisions: [1], dueAt, changes: { 'model-a': initialChange } }
 } satisfies ModelIssueScanJobData;
 
-const makeJob = (data: ModelIssueScanJobData = initialJobData) => {
+const makeJob = (data: ModelIssueScanJobData = initialJobData, attemptsMade = 0) => {
   const job = {
     id: 'job-1',
     deduplicationId: 'system',
     data,
+    attemptsMade,
     moveToDelayed: vi.fn().mockResolvedValue(undefined),
     updateData: vi.fn(async (data: ModelIssueScanJobData) => {
       job.data = data;
@@ -91,6 +93,113 @@ const makeService = () => {
     getOutbox,
     binding
   };
+};
+
+type InMemoryJobState = 'waiting' | 'active' | 'failed' | 'completed';
+
+type QueueAddOptions = {
+  jobId?: string;
+  deduplication?: { id: string };
+  [key: string]: unknown;
+};
+
+const createRevisionChange = (revision: number): ModelStatusChange => ({
+  modelId: `model-${revision}`,
+  modelScope: 'system',
+  revision,
+  initialStatus: 'active',
+  nextStatus: 'disabled'
+});
+
+const createInMemoryJob = ({ id, data }: { id: string; data: ModelIssueScanJobData }) => {
+  const job = {
+    id,
+    deduplicationId: 'system',
+    data,
+    attemptsMade: 0,
+    state: 'waiting' as InMemoryJobState,
+    getState: vi.fn(),
+    retry: vi.fn(),
+    moveToDelayed: vi.fn().mockResolvedValue(undefined),
+    updateData: vi.fn(async (next: ModelIssueScanJobData) => {
+      job.data = next;
+    })
+  };
+  job.getState.mockImplementation(async () => job.state);
+  job.retry.mockImplementation(async () => {
+    job.state = 'waiting';
+  });
+  return job;
+};
+
+/** 内存队列桩：按 jobId 与 deduplicationId 记录等待/活动任务，供真实 deliverPending + Worker 交错回归。 */
+const createInMemoryQueueFixture = () => {
+  const jobs = new Map<string, ReturnType<typeof createInMemoryJob>>();
+  const deduplication = new Map<string, string>();
+  const added: Array<{ data: ModelIssueScanJobData; options: QueueAddOptions }> = [];
+  const queue = {
+    getDeduplicationJobId: vi.fn(),
+    getJob: vi.fn(),
+    add: vi.fn(),
+    removeDeduplicationKey: vi.fn()
+  };
+  queue.getDeduplicationJobId.mockImplementation(async (dedupId: string) => {
+    const jobId = deduplication.get(dedupId);
+    return jobId !== undefined && jobs.has(jobId) ? jobId : null;
+  });
+  queue.getJob.mockImplementation(async (jobId: string) => jobs.get(jobId));
+  queue.removeDeduplicationKey.mockImplementation(async (dedupId: string) =>
+    deduplication.delete(dedupId) ? 1 : 0
+  );
+  queue.add.mockImplementation(
+    async (_name: string, data: ModelIssueScanJobData, options?: QueueAddOptions) => {
+      const jobId = options?.jobId ?? `auto-${jobs.size + 1}`;
+      const existing = jobs.get(jobId);
+      if (existing) return existing;
+      const dedupId = options?.deduplication?.id;
+      if (dedupId !== undefined) {
+        const pendingId = deduplication.get(dedupId);
+        const pending = pendingId ? jobs.get(pendingId) : undefined;
+        if (pending) return pending;
+      }
+      const job = createInMemoryJob({ id: jobId, data });
+      jobs.set(jobId, job);
+      if (dedupId !== undefined) deduplication.set(dedupId, jobId);
+      added.push({ data, options: options ?? {} });
+      return job;
+    }
+  );
+  return { queue, jobs, deduplication, added };
+};
+
+const createInterleavingScanFixture = () => {
+  const queueState = createInMemoryQueueFixture();
+  const binding = createBinding({ queue: queueState.queue });
+  const lease = { signal: new AbortController().signal, assertValid: vi.fn() };
+  const leaseCache = new LeaseCache();
+  vi.spyOn(leaseCache, 'withLease').mockImplementation(({ fn }) => fn(lease));
+  vi.spyOn(leaseCache, 'withConcurrency').mockImplementation(({ fn }) => fn(lease));
+  const service = new ModelIssueScanMQService(binding, leaseCache);
+  return { ...queueState, binding, lease, service };
+};
+
+const createRevisionOutbox = (revisionCount: number) => {
+  const timing = getModelIssueScanTiming();
+  const pending = new Map<number, PendingModelIssueScan>();
+  for (let revision = 1; revision <= revisionCount; revision += 1) {
+    pending.set(revision, {
+      revision,
+      ...timing,
+      changes: [createRevisionChange(revision)]
+    });
+  }
+  const load = vi.fn(async () =>
+    Array.from(pending.values()).sort((left, right) => left.revision - right.revision)
+  );
+  const acknowledge = vi.fn(async (revisions: readonly number[]) => {
+    for (const revision of revisions) pending.delete(revision);
+  });
+  return { pending, outbox: { load, acknowledge }, acknowledge };
 };
 
 afterEach(() => {
@@ -327,6 +436,214 @@ describe('model issue scan queue', () => {
     expect(queue.removeDeduplicationKey).not.toHaveBeenCalled();
     expect(processor).not.toHaveBeenCalled();
     expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges scanned revisions in bounded batches without touching concurrent additions', async () => {
+    const { queue, service, binding } = makeService();
+    const pending = new Map<number, PendingModelIssueScan>();
+    for (let revision = 1; revision <= 802; revision++) {
+      pending.set(revision, { revision, changes: [] });
+    }
+    const acknowledged: number[][] = [];
+    const outbox = {
+      load: vi.fn(async () => Array.from(pending.values())),
+      acknowledge: vi.fn(async (revisions: readonly number[]) => {
+        acknowledged.push([...revisions]);
+        for (const revision of revisions) {
+          pending.delete(revision);
+        }
+      })
+    };
+    const revisions = Array.from({ length: 801 }, (_, index) => index + 1);
+    const job = makeJob({
+      scope: 'system',
+      delta: { dueAt, changes: {}, revisions }
+    });
+    queue.getJob.mockResolvedValue(job);
+    const processor = vi.fn(async () => undefined);
+    service.getWorker(processor, () => outbox);
+
+    await getWrappedProcessor<ReturnType<typeof makeJob>>(binding)(job, 'token');
+
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect(acknowledged.map((chunk) => [chunk.length, chunk[0], chunk.at(-1)])).toEqual([
+      [400, 402, 801],
+      [400, 2, 401],
+      [1, 1, 1]
+    ]);
+    expect(Array.from(pending.keys())).toEqual([802]);
+  });
+
+  it('retries remaining acknowledgement batches after lease loss between chunks', async () => {
+    const { queue, service, binding, lease } = makeService();
+    const pending = new Map<number, PendingModelIssueScan>();
+    for (let revision = 1; revision <= 801; revision++) {
+      pending.set(revision, { revision, changes: [] });
+    }
+    const revisions = Array.from({ length: 801 }, (_, index) => index + 1);
+    const acknowledged: number[][] = [];
+    let leaseLost = false;
+    lease.assertValid.mockImplementation(() => {
+      if (leaseLost) throw new Error('Lease lost');
+    });
+    const outbox = {
+      load: vi.fn(async () => Array.from(pending.values())),
+      acknowledge: vi.fn(async (chunk: readonly number[]) => {
+        acknowledged.push([...chunk]);
+        for (const revision of chunk) {
+          pending.delete(revision);
+        }
+        if (acknowledged.length === 1) {
+          leaseLost = true;
+        }
+      })
+    };
+    const job = makeJob({
+      scope: 'system',
+      delta: { dueAt, changes: {}, revisions }
+    });
+    queue.getJob.mockResolvedValue(job);
+    const processor = vi.fn(async () => undefined);
+    service.getWorker(processor, () => outbox);
+    const process = getWrappedProcessor<ReturnType<typeof makeJob>>(binding);
+
+    await expect(process(job, 'token')).rejects.toThrow('Lease lost');
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect(acknowledged).toEqual([revisions.slice(401)]);
+    expect(Array.from(pending.keys())).toEqual(revisions.slice(0, 401));
+    expect(outbox.load).not.toHaveBeenCalled();
+
+    leaseLost = false;
+    job.attemptsMade = 1;
+    await process(job, 'token');
+    expect(processor).toHaveBeenCalledTimes(2);
+    expect(outbox.load).toHaveBeenCalledTimes(1);
+    expect(acknowledged).toEqual([
+      revisions.slice(401),
+      revisions.slice(401),
+      revisions.slice(1, 401),
+      revisions.slice(0, 1)
+    ]);
+    expect(Array.from(pending.keys())).toEqual([]);
+  });
+
+  it.each([400, 401])(
+    'does not dispatch a duplicate tail scan when backfill runs after the first acknowledgement batch (%i revisions)',
+    async (revisionCount) => {
+      const { jobs, added, binding, service } = createInterleavingScanFixture();
+      const { pending, outbox, acknowledge } = createRevisionOutbox(revisionCount);
+      await service.deliverPending({ scope: 'system' }, outbox);
+      expect(added).toHaveLength(1);
+      const job = jobs.get('scan-system-1');
+      if (!job) throw new Error('Expected initial scan job');
+
+      let ackBatches = 0;
+      acknowledge.mockImplementation(async (revisions) => {
+        for (const revision of revisions) pending.delete(revision);
+        ackBatches += 1;
+        if (ackBatches === 1) {
+          // 模拟首批确认后、后续批次确认前，定时补建扫描当前剩余待办。
+          await service.deliverPending({ scope: 'system' }, outbox);
+        }
+      });
+
+      const scannedPayloads: string[][] = [];
+      const processor = vi.fn(async (data: ModelIssueScanData) => {
+        scannedPayloads.push(Object.keys(data.changes));
+      });
+      service.getWorker(processor, () => outbox);
+      const processJob = getWrappedProcessor<ReturnType<typeof createInMemoryJob>>(binding);
+      job.state = 'active';
+      await processJob(job, 'token');
+      job.state = 'completed';
+
+      // 若补建误投递了尾批新任务，继续执行内存队列中残留任务以暴露重复扫描。
+      for (const queued of jobs.values()) {
+        if (queued.state !== 'waiting') continue;
+        queued.state = 'active';
+        await processJob(queued, 'token');
+        queued.state = 'completed';
+      }
+
+      expect(scannedPayloads).toHaveLength(1);
+      expect(scannedPayloads[0]).toHaveLength(revisionCount);
+      expect(new Set(scannedPayloads[0]).size).toBe(revisionCount);
+      expect(scannedPayloads[0]).toContain(`model-${revisionCount}`);
+      expect(processor).toHaveBeenCalledTimes(1);
+      expect(added).toHaveLength(1);
+      expect(jobs.size).toBe(1);
+      expect(Array.from(pending.keys())).toEqual([]);
+    }
+  );
+
+  it('recovers the claimed job instead of dispatching a duplicate tail job when the first acknowledgement batch is interrupted', async () => {
+    const { jobs, added, binding, lease, service } = createInterleavingScanFixture();
+    const { pending, outbox, acknowledge } = createRevisionOutbox(401);
+    await service.deliverPending({ scope: 'system' }, outbox);
+    expect(added).toHaveLength(1);
+    const job = jobs.get('scan-system-1');
+    if (!job) throw new Error('Expected initial scan job');
+
+    let attempt = 1;
+    let ackBatches = 0;
+    let leaseLost = false;
+    lease.assertValid.mockImplementation(() => {
+      if (leaseLost) throw new Error('Lease lost');
+    });
+    acknowledge.mockImplementation(async (revisions) => {
+      for (const revision of revisions) pending.delete(revision);
+      ackBatches += 1;
+      if (attempt === 1 && ackBatches === 1) {
+        leaseLost = true;
+      }
+    });
+
+    const scannedPayloads: number[] = [];
+    const processor = vi.fn(async (data: ModelIssueScanData) => {
+      scannedPayloads.push(Object.keys(data.changes).length);
+    });
+    service.getWorker(processor, () => outbox);
+    const processJob = getWrappedProcessor<ReturnType<typeof createInMemoryJob>>(binding);
+    job.state = 'active';
+    await expect(processJob(job, 'token')).rejects.toThrow('Lease lost');
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect(ackBatches).toBe(1);
+    expect(Array.from(pending.keys())).toEqual([1]);
+
+    // 模拟 Worker 失权失败后，补建在下一轮执行前读取剩余待办：应按首修订号找回原任务并重试。
+    job.state = 'failed';
+    job.attemptsMade = 1;
+    leaseLost = false;
+    await service.deliverPending({ scope: 'system' }, outbox);
+    expect(job.retry).toHaveBeenCalledExactlyOnceWith('failed');
+    expect(added).toHaveLength(1);
+    expect(jobs.has('scan-system-401')).toBe(false);
+
+    attempt = 2;
+    job.state = 'active';
+    await processJob(job, 'token');
+    expect(processor).toHaveBeenCalledTimes(2);
+    expect(scannedPayloads).toEqual([401, 401]);
+    expect(Array.from(pending.keys())).toEqual([]);
+    expect(added).toHaveLength(1);
+  });
+
+  it('skips rescan when the retry has no pending scanned revisions left', async () => {
+    const { queue, service, binding } = makeService();
+    const outbox = {
+      load: vi.fn(async () => []),
+      acknowledge: vi.fn(async () => undefined)
+    };
+    const job = makeJob(initialJobData, 1);
+    queue.getJob.mockResolvedValue(job);
+    const processor = vi.fn(async () => undefined);
+    service.getWorker(processor, () => outbox);
+
+    await getWrappedProcessor<ReturnType<typeof makeJob>>(binding)(job, 'token');
+
+    expect(outbox.load).toHaveBeenCalledTimes(1);
+    expect(processor).not.toHaveBeenCalled();
+    expect(outbox.acknowledge).not.toHaveBeenCalled();
   });
 
   it('normalizes uppercase 24-hex teamId in deduplication ID, lease key, and job payload', async () => {

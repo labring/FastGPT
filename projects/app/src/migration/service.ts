@@ -6,11 +6,15 @@ import {
   type SystemMigrationFailedRecordsResponse,
   type SystemMigrationListResponse
 } from '@fastgpt/global/migration/schema';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
-import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import type { SystemMigrationStateDTO } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
-import { getMigrationFailedRecords } from './entity';
+import {
+  countSystemMigrationFailedRecords,
+  ensureSystemMigrationStates,
+  getMigrationFailedRecords,
+  getSystemMigrationServerTime,
+  getSystemMigrationStates,
+  resolveSystemMigrationStateRepo
+} from './entity';
 import { systemMigrations, type SystemMigration } from './registry';
 import { SystemMigrationDependencyError } from './error';
 import { createSystemMigrationPlan } from './plan';
@@ -26,7 +30,7 @@ const assertMigrationDependenciesComplete = async (
   const dependencyIds = migration.dependsOn ?? [];
   if (!dependencyIds.length) return;
   const stateMap = getStateMap(
-    await injectRepo(SystemMigrationStateRepoToken).findByIds({ migrationIds: [...dependencyIds] })
+    await getSystemMigrationStates({ migrationIds: dependencyIds, registry })
   );
   const incompleteId = dependencyIds.find(
     (id) => stateMap.get(id)?.status !== SystemMigrationStatusEnum.succeeded
@@ -40,27 +44,26 @@ const assertMigrationDependenciesComplete = async (
   }
 };
 
-/** 合并不可变静态元数据和 Mongo 最新运行状态，供管理员页面读取。 */
+/** 合并不可变静态元数据和任务归属库中的最新运行状态，供管理员页面读取。 */
 export const getSystemMigrationList = async (
   migrations: readonly SystemMigration[] = systemMigrations
 ): Promise<SystemMigrationListResponse> => {
   const startupIds = new Set(
     createSystemMigrationPlan(migrations).startupMigrations.map((migration) => migration.id)
   );
-  const stateRepo = injectRepo(SystemMigrationStateRepoToken);
-  const failedRecordRepo = injectRepo(SystemMigrationFailedRecordRepoToken);
   const migrationIds = migrations.map((migration) => migration.id);
-  let states = await stateRepo.findByIds({ migrationIds });
+  let states = await getSystemMigrationStates({ migrationIds, registry: migrations });
   const existingIds = new Set(states.map((state) => state._id));
   const missingMigrations = migrations.filter((migration) => !existingIds.has(migration.id));
   if (missingMigrations.length > 0) {
     // 页面可能先于 runner 请求列表；按注册模式原子初始化，手动任务不能短暂暴露为 pending。
-    await stateRepo.ensureStates({ entries: missingMigrations });
-    states = await stateRepo.findByIds({ migrationIds });
+    await ensureSystemMigrationStates({ migrations: missingMigrations });
+    states = await getSystemMigrationStates({ migrationIds, registry: migrations });
   }
   const stateMap = getStateMap(states);
-  const failedRecordCounts = await failedRecordRepo.countByMigrationIdsAndStage({
-    migrationIds
+  const failedRecordCounts = await countSystemMigrationFailedRecords({
+    migrationIds,
+    registry: migrations
   });
   const failedRecordCountMap = new Map<string, Map<string, number>>();
   for (const { migrationId, stageKey, count } of failedRecordCounts) {
@@ -70,7 +73,7 @@ export const getSystemMigrationList = async (
   }
 
   return SystemMigrationListResponseSchema.parse({
-    serverTime: await stateRepo.getServerTime(),
+    serverTime: await getSystemMigrationServerTime({ migrations }),
     migrations: migrations.map((migration, index) => {
       const state = stateMap.get(migration.id);
       const stageFailedRecordCounts =
@@ -144,7 +147,7 @@ export const getSystemMigrationFailedRecords = async ({
   return SystemMigrationFailedRecordsResponseSchema.parse({
     migrationId,
     stageKey,
-    failedRecords: await getMigrationFailedRecords(migrationId, stageKey)
+    failedRecords: await getMigrationFailedRecords({ migration, stageKey })
   });
 };
 
@@ -163,7 +166,11 @@ export const retrySystemMigration = async (
     );
   }
   await assertMigrationDependenciesComplete(migration, migrations);
-  if (!(await injectRepo(SystemMigrationStateRepoToken).resetFailed({ migrationId }))) {
+  if (
+    !(await resolveSystemMigrationStateRepo(migration).resetFailed({
+      migrationId
+    }))
+  ) {
     // 条件更新把重复点击、执行中和已成功任务统一挡在状态边界外。
     throw new UserError('Only a failed system migration can be retried');
   }
@@ -180,7 +187,7 @@ export const startManualSystemMigration = async (
     throw new UserError('Only a manual system migration can be started');
   }
   await assertMigrationDependenciesComplete(migration, migrations);
-  const stateRepo = injectRepo(SystemMigrationStateRepoToken);
+  const stateRepo = resolveSystemMigrationStateRepo(migration);
   await stateRepo.ensureStates({ entries: [migration] });
   if (!(await stateRepo.enqueueManual({ migrationId }))) {
     throw new UserError('Only a waiting system migration can be started');
