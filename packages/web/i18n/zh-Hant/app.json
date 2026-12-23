@@ -671,5 +671,6 @@
   "toolkit_incompatible_badge": "需升級服務",
   "toolkit_incompatible_version_tip": "需要升級外掛服務至 {{version}}",
   "toolkit_plugin_server_requirement": "外掛服務要求",
-  "toolkit_newer_version_requires_upgrade": "最新版本 v{{version}} 需要升級外掛服務"
+  "toolkit_newer_version_requires_upgrade": "最新版本 v{{version}} 需要升級外掛服務",
+  "toolkit_switch_version": "切換至此版本"
 }

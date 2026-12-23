@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const toolDataMocks = vi.hoisted(() => ({
@@ -217,39 +218,39 @@ describe('/api/tool/list', () => {
     ]);
 
     const { default: handler } = await import('../../../../src/pages/api/tool/list');
-    const res = createResponse();
-    await handler(
-      {
-        method: 'POST',
-        headers: { 'x-fastgpt-plugin-version': '1.3.2' },
-        query: {},
-        body: {
-          pageNum: 1,
-          pageSize: 10
-        }
-      } as any,
-      res as any
-    );
-
-    expect(res.body).toMatchObject({
-      code: 200,
-      data: {
-        total: 2,
-        list: [
-          {
-            toolId: 'compat-older',
-            version: '1.1.0',
-            latestVersion: '2.0.0',
-            isLatestVersion: false,
-            compatible: true,
-            engines: { pluginServer: '>=1.3.0' }
-          },
-          {
-            toolId: 'legacy-no-flag',
-            version: '1.0.0'
-          }
-        ]
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/tool/list',
+      headers: { 'x-fastgpt-plugin-version': '1.3.2' },
+      query: {},
+      body: {
+        pageNum: 1,
+        pageSize: 10
       }
     });
+    await handler(req, res);
+
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 200,
+        data: {
+          total: 2,
+          list: [
+            expect.objectContaining({
+              toolId: 'compat-older',
+              version: '1.1.0',
+              latestVersion: '2.0.0',
+              isLatestVersion: false,
+              compatible: true,
+              engines: { pluginServer: '>=1.3.0' }
+            }),
+            expect.objectContaining({
+              toolId: 'legacy-no-flag',
+              version: '1.0.0'
+            })
+          ]
+        }
+      })
+    );
   });
 });

@@ -21,12 +21,6 @@ let inflightRequest:
     }
   | undefined;
 
-/** 清空内存缓存与在途去重状态（用于测试隔离）。 */
-export const resetPluginServerVersionCache = () => {
-  cachedVersion = undefined;
-  inflightRequest = undefined;
-};
-
 /**
  * 获取当前连接的 fastgpt-plugin 服务端规范化版本号：
  * - 通过 `getPluginServiceFeatures` 读取（3s 超时）；

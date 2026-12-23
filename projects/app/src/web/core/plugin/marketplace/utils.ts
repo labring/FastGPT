@@ -371,6 +371,7 @@ export const buildMarketplaceDisplayTools = ({
             return parseI18nString(currentTag?.tagName || '', language) || '';
           }),
           installed: isInstalled,
+          installedVersion: installedTool?.version,
           update,
           version: tool.version,
           etag: tool.etag,

@@ -86,9 +86,16 @@ type CachedToolIndexEntry = {
   indexes: MarketplaceToolIndexSchemaType[];
 };
 
+type InflightToolIndexLoad = {
+  token: symbol;
+  promise: Promise<MarketplaceToolIndexSchemaType[]>;
+};
+
 declare global {
   var marketplacePluginManifestCache: Map<string, MarketplaceToolManifestSchemaType> | undefined;
   var marketplacePluginIndexCache: Map<'tool' | 'moderation', CachedToolIndexEntry> | undefined;
+  var marketplacePluginIndexInflight: Map<'tool' | 'moderation', InflightToolIndexLoad> | undefined;
+  var marketplacePluginIndexCacheVersion: number | undefined;
   var marketplaceSupersededRevisionCleanupSweeper: ReturnType<typeof setInterval> | undefined;
 }
 
@@ -104,6 +111,13 @@ const getIndexCache = () => {
     global.marketplacePluginIndexCache = new Map();
   }
   return global.marketplacePluginIndexCache;
+};
+
+const getIndexInflight = () => {
+  if (!global.marketplacePluginIndexInflight) {
+    global.marketplacePluginIndexInflight = new Map();
+  }
+  return global.marketplacePluginIndexInflight;
 };
 
 const getCacheKey = (
@@ -178,6 +192,7 @@ export class PluginRepo {
   /**
    * 按插件类型缓存全量轻量索引，TTL 严格复用 MARKETPLACE_TOOL_LIST_CACHE_TTL_MS（10 分钟），
    * 小于同版本覆盖延迟回收窗口 SUPERSEDED_REVISION_CLEANUP_DELAY_MS（11 分钟）。
+   * 通过缓存代数与请求令牌校验归属，防止并发失效时旧查询回写缓存或误释新请求锁。
    */
   async listCachedToolIndexes(type: 'tool' | 'moderation' = 'tool') {
     const cache = getIndexCache();
@@ -187,12 +202,35 @@ export class PluginRepo {
       return cached.indexes;
     }
 
-    const indexes = await this.listToolIndexes({ type });
-    cache.set(type, {
-      expiresAt: now + MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
-      indexes
+    const inflightMap = getIndexInflight();
+    const existingInflight = inflightMap.get(type);
+    if (existingInflight) {
+      return existingInflight.promise;
+    }
+
+    const cacheVersion = global.marketplacePluginIndexCacheVersion ?? 0;
+    const requestToken = Symbol('marketplace-tool-index-cache');
+    const promise = this.listToolIndexes({ type })
+      .then((indexes) => {
+        if ((global.marketplacePluginIndexCacheVersion ?? 0) === cacheVersion) {
+          cache.set(type, {
+            expiresAt: now + MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
+            indexes
+          });
+        }
+        return indexes;
+      })
+      .finally(() => {
+        if (inflightMap.get(type)?.token === requestToken) {
+          inflightMap.delete(type);
+        }
+      });
+
+    inflightMap.set(type, {
+      token: requestToken,
+      promise
     });
-    return indexes;
+    return promise;
   }
 
   /**
@@ -563,7 +601,10 @@ export class PluginRepo {
   }
 
   invalidateToolCache(filter?: { pluginId?: string; version?: string }) {
+    global.marketplacePluginIndexCacheVersion =
+      (global.marketplacePluginIndexCacheVersion ?? 0) + 1;
     getIndexCache().clear();
+    getIndexInflight().clear();
 
     if (!filter?.pluginId) {
       getManifestCache().clear();

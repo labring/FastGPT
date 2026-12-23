@@ -510,4 +510,34 @@ describe('uploadMarketplacePkg', () => {
       expect(sysErr.message).toBe('S3 public endpoint not configured');
     }
   });
+
+  it('preserves 500 for explicit structured server errors and maps structured client validation errors to 400', async () => {
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    sdkMocks.parsePkg.mockResolvedValueOnce([
+      null,
+      {
+        code: 'http.internal_server_error',
+        reason: { en: 'Upstream storage fault', 'zh-CN': '上游存储异常' }
+      }
+    ]);
+    const serverErr = await uploadMarketplacePkg({ buffer: Buffer.from('pkg') }).catch(
+      (err: unknown) => err
+    );
+    expect(serverErr).toBeInstanceOf(Error);
+    expect(serverErr).not.toBeInstanceOf(MarketplaceHttpError);
+
+    sdkMocks.parsePkg.mockResolvedValueOnce([
+      null,
+      {
+        code: 'http.validation_failed',
+        reason: { en: 'Invalid manifest schema', 'zh-CN': '清单格式非法' }
+      }
+    ]);
+    await expect(uploadMarketplacePkg({ buffer: Buffer.from('pkg') })).rejects.toMatchObject({
+      name: MarketplaceHttpError.name,
+      statusCode: 400
+    });
+  });
 });

@@ -552,4 +552,35 @@ describe('PluginRepo', () => {
       'moderation:mod-a'
     ]);
   });
+
+  it('does not write stale inflight index results back to cache after concurrent invalidateToolCache', async () => {
+    let resolveFirst!: (rows: unknown[]) => void;
+    const firstPromise = new Promise<unknown[]>((resolve) => {
+      resolveFirst = resolve;
+    });
+
+    modelMocks.find
+      .mockReturnValueOnce({ lean: vi.fn(() => firstPromise) })
+      .mockReturnValueOnce(
+        mockLean([createIndex({ type: 'tool', pluginId: 'tool-fresh', version: '2.0.0' })])
+      );
+
+    const { PluginRepo } = await import('../../../src/service/plugin/repo');
+    const repo = new PluginRepo();
+    repo.invalidateToolCache();
+
+    const staleCall = repo.listCachedToolIndexes('tool');
+    repo.invalidateToolCache();
+
+    const freshCall = repo.listCachedToolIndexes('tool');
+    const freshResult = await freshCall;
+    expect(freshResult.map((item) => item.pluginId)).toEqual(['tool-fresh']);
+
+    resolveFirst([createIndex({ type: 'tool', pluginId: 'tool-stale', version: '1.0.0' })]);
+    await staleCall;
+
+    const cachedAfterStale = await repo.listCachedToolIndexes('tool');
+    expect(cachedAfterStale.map((item) => item.pluginId)).toEqual(['tool-fresh']);
+    expect(modelMocks.find).toHaveBeenCalledTimes(2);
+  });
 });

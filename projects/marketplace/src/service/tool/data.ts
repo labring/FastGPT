@@ -27,14 +27,20 @@ type CachedDownloadCountsEntry = {
   counts: DownloadCountsMap;
 };
 
+type InflightDownloadCounts = {
+  token: symbol;
+  promise: Promise<DownloadCountsMap>;
+};
+
 declare global {
   var marketplaceDownloadCountsCache: CachedDownloadCountsEntry | undefined;
-  var marketplaceDownloadCountsInflight: Promise<DownloadCountsMap> | undefined;
+  var marketplaceDownloadCountsInflight: InflightDownloadCounts | undefined;
+  var marketplaceDownloadCountsCacheVersion: number | undefined;
 }
 
 /**
- * 独立按前台列表缓存 TTL（10 分钟）缓存全站下载统计，并合并冷启动并发请求，
- * 避免翻页/多版本查询重复触发全表聚合。
+ * 独立按前台列表缓存 TTL（10 分钟）缓存全站下载统计，并合并冷启动并发请求；
+ * 通过缓存代数与请求令牌校验归属，避免并发 refreshToolList 时陈旧响应覆写新缓存或误释新锁。
  */
 const getCachedDownloadCounts = async (): Promise<DownloadCountsMap> => {
   const now = Date.now();
@@ -43,23 +49,32 @@ const getCachedDownloadCounts = async (): Promise<DownloadCountsMap> => {
     return cached.counts;
   }
   if (global.marketplaceDownloadCountsInflight) {
-    return global.marketplaceDownloadCountsInflight;
+    return global.marketplaceDownloadCountsInflight.promise;
   }
 
-  const inflight = getDownloadCounts()
+  const cacheVersion = global.marketplaceDownloadCountsCacheVersion ?? 0;
+  const requestToken = Symbol('marketplace-download-counts');
+  const promise = getDownloadCounts()
     .then((counts) => {
-      global.marketplaceDownloadCountsCache = {
-        expiresAt: Date.now() + MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
-        counts
-      };
+      if ((global.marketplaceDownloadCountsCacheVersion ?? 0) === cacheVersion) {
+        global.marketplaceDownloadCountsCache = {
+          expiresAt: Date.now() + MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
+          counts
+        };
+      }
       return counts;
     })
     .finally(() => {
-      global.marketplaceDownloadCountsInflight = undefined;
+      if (global.marketplaceDownloadCountsInflight?.token === requestToken) {
+        global.marketplaceDownloadCountsInflight = undefined;
+      }
     });
 
-  global.marketplaceDownloadCountsInflight = inflight;
-  return inflight;
+  global.marketplaceDownloadCountsInflight = {
+    token: requestToken,
+    promise
+  };
+  return promise;
 };
 
 export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
@@ -624,6 +639,8 @@ export const getToolDetails = async ({
 
 export const refreshToolList = async () => {
   pluginRepo.invalidateToolCache();
+  global.marketplaceDownloadCountsCacheVersion =
+    (global.marketplaceDownloadCountsCacheVersion ?? 0) + 1;
   global.marketplaceDownloadCountsCache = undefined;
   global.marketplaceDownloadCountsInflight = undefined;
 };

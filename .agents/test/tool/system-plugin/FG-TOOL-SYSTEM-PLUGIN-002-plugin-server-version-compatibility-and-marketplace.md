@@ -7,7 +7,7 @@ types: [api, ui, e2e, integration]
 category: boundary
 scenario: special
 priority: P1
-status: ready
+status: draft
 tags: [系统插件, 插件市场, 版本兼容, engines, SemVer, 批量更新, 历史兼容, 覆盖基础场景, 覆盖异常场景, 覆盖边界场景]
 evidence: [response, ui, database, storage, log]
 sources:

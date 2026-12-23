@@ -131,50 +131,37 @@ const formatPkgParseError = (error: unknown) => {
   return error instanceof Error ? error.message : String(error);
 };
 
-const DETERMINISTIC_TOP_LEVEL_PKG_ERRORS = new Set([
-  'Failed to read plugin package',
-  'Missing index.js in plugin package',
-  'Missing manifest.json in plugin package'
-]);
-
-const DETERMINISTIC_LOAD_PLUGIN_ERRORS = new Set([
-  'parse manifest.json failed',
-  'parse manifest.json failed: can not find type field',
-  'parse tool failed',
-  'parse moderation plugin failed'
-]);
-
 /**
- * 判定 `parsePkg` 返回的失败是否属于确定的客户端插件包格式/清单校验错误（应返回 400）；
- * 资源地址解析等服务端运行期异常保留原异常分类（500）。
+ * 依据结构化错误码与 httpStatus 判断 `parsePkg` 返回的失败是否显式标记为服务端 5xx 异常；
+ * 仅遍历错误与 cause 链，不依赖自然语言文案推断。
  */
-const isDeterministicPkgFormatError = (error: unknown): boolean => {
-  const reasons = collectPkgParseReasons(error);
-  const englishReasons = reasons
-    .map((item) => item.en)
-    .filter((value): value is string => typeof value === 'string' && value.length > 0);
-  if (englishReasons.length === 0) {
-    return false;
-  }
+const isServerSideParseError = (error: unknown): boolean => {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
 
-  const topReason = englishReasons[0];
-  if (
-    DETERMINISTIC_TOP_LEVEL_PKG_ERRORS.has(topReason) ||
-    topReason.startsWith('Failed to read extracted file:') ||
-    topReason.startsWith('Unsupported or non-canonical README filename:') ||
-    topReason.startsWith('Duplicate README filename:')
-  ) {
-    return true;
-  }
+  for (let depth = 0; depth <= 5 && current !== undefined && current !== null; depth++) {
+    if (typeof current !== 'object' || seen.has(current)) {
+      break;
+    }
+    seen.add(current);
 
-  if (topReason === 'Can not load plugin') {
-    return englishReasons
-      .slice(1)
-      .some(
-        (reason) =>
-          DETERMINISTIC_LOAD_PLUGIN_ERRORS.has(reason) ||
-          reason.startsWith('unsupported plugin type:')
-      );
+    if (isRecord(current)) {
+      if (typeof current.httpStatus === 'number' && current.httpStatus >= 500) {
+        return true;
+      }
+      if (current.code === 'http.internal_server_error') {
+        return true;
+      }
+      if ('error' in current && current.error !== undefined) {
+        current = current.error;
+        continue;
+      }
+      if ('cause' in current && current.cause !== undefined) {
+        current = current.cause;
+        continue;
+      }
+    }
+    break;
   }
 
   return false;
@@ -218,10 +205,10 @@ export const uploadMarketplacePkg = async ({
 
   if (parseError || !parsedPkg) {
     const message = formatPkgParseError(parseError || 'Parse pkg failed');
-    if (isDeterministicPkgFormatError(parseError)) {
-      throw new MarketplaceHttpError(400, message);
+    if (isServerSideParseError(parseError)) {
+      throw new Error(message);
     }
-    throw new Error(message);
+    throw new MarketplaceHttpError(400, message);
   }
 
   const tool = parsedPkg.info;

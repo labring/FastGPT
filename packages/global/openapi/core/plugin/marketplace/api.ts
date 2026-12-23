@@ -14,6 +14,16 @@ import { PluginEnginesSchema, PluginPermissionListSchema } from '../../../../sdk
 export const MarketplaceOfficialSource = 'official';
 export const MarketplaceCommunitySource = 'community';
 export const MARKETPLACE_PLUGIN_VERSION_HEADER = 'x-fastgpt-plugin-version';
+export const MarketplacePluginVersionHeaderSchema = z.object({
+  [MARKETPLACE_PLUGIN_VERSION_HEADER]: z
+    .string()
+    .optional()
+    .meta({
+      example: '1.4.0',
+      description:
+        'fastgpt-plugin 服务端版本：合法 SemVer 按版本兼容筛选；* 返回全量最新版本（官网浏览）；缺省或非法时按历史基线过滤'
+    })
+});
 export const MarketplacePkgSourceSchema = z.string().trim().min(1);
 export const MarketplaceSourceFilterSchema = optionalFallbackEnum([
   MarketplaceOfficialSource,

@@ -675,5 +675,6 @@
   "toolkit_incompatible_badge": "Upgrade Required",
   "toolkit_incompatible_version_tip": "Requires plugin server {{version}}",
   "toolkit_plugin_server_requirement": "Plugin Server",
-  "toolkit_newer_version_requires_upgrade": "Latest v{{version}} requires upgrading plugin server"
+  "toolkit_newer_version_requires_upgrade": "Latest v{{version}} requires upgrading plugin server",
+  "toolkit_switch_version": "Switch to this version"
 }

@@ -32,7 +32,8 @@ import {
 import {
   buildToolVersionMenuItems,
   getIncompatibleVersionTip,
-  hasIncompatibleLatestVersion
+  hasIncompatibleLatestVersion,
+  resolveToolDetailActionState
 } from './ToolDetail/compatibility';
 import { getInitialToolDetailVersion, isToolVersionInstalled } from './utils';
 
@@ -214,16 +215,24 @@ const ToolDetailDrawer = ({
     toolVersions[0]?.version ??
     selectedTool.version;
   const isLatestVersionSelected = currentVersion === latestCompatibleVersion;
-  const hasUpdateButton =
-    !!isInstalled &&
-    !!onUpdate &&
-    mode !== 'marketplace' &&
-    (isCurrentVersionIncompatible ||
-      (isLatestVersionSelected &&
-        (!!selectedTool.update || (!!installedVersion && installedVersion !== currentVersion))));
-  const showInstallButton = showActionButton && !isCurrentVersionInstalled && !hasUpdateButton;
-  const showUninstallButton =
-    (mode === 'admin' || mode === 'team') && !!isInstalled && !!onDelete && !showInstallButton;
+  const {
+    showInstallButton,
+    showUpdateButton: hasUpdateButton,
+    updateButtonKind,
+    showUninstallButton
+  } = resolveToolDetailActionState({
+    mode,
+    isInstalled: !!isInstalled,
+    isCurrentVersionInstalled,
+    isCurrentVersionIncompatible,
+    isLatestVersionSelected,
+    hasAvailableUpdate: !!selectedTool.update,
+    installedVersion,
+    currentVersion,
+    showActionButton,
+    hasOnUpdate: !!onUpdate,
+    hasOnDelete: !!onDelete
+  });
 
   return (
     <Drawer isOpen={true} onClose={onClose} placement="right" blockScrollOnMount={false}>
@@ -370,7 +379,9 @@ const ToolDetailDrawer = ({
                             }
                           }}
                         >
-                          {t('app:custom_plugin_update')}
+                          {updateButtonKind === 'switch'
+                            ? t('app:toolkit_switch_version')
+                            : t('app:custom_plugin_update')}
                         </Button>
                       </MyTooltip>
                     )}

@@ -570,9 +570,57 @@ describe('marketplace tool data service', () => {
     ).toEqual(['1.0.0', '3.0.0']);
   });
 
-  it('refreshes list by invalidating repo cache', async () => {
-    const { refreshToolList } = await import('../../../src/service/tool/data');
+  it('refreshes list by invalidating repo cache and guards download counts against stale inflight overwrite', async () => {
+    let resolveFirstCounts!: (counts: Map<string, { downloadCount: number }>) => void;
+    const firstCountsPromise = new Promise<Map<string, { downloadCount: number }>>((resolve) => {
+      resolveFirstCounts = resolve;
+    });
+    let resolveSecondCounts!: (counts: Map<string, { downloadCount: number }>) => void;
+    const secondCountsPromise = new Promise<Map<string, { downloadCount: number }>>((resolve) => {
+      resolveSecondCounts = resolve;
+    });
+
+    const index = createIndex({ pluginId: 'tool-a', version: '1.0.0' });
+    repoMocks.listCachedToolIndexes.mockResolvedValue([index]);
+    repoMocks.getToolManifest.mockResolvedValue(
+      createManifest({ pluginId: 'tool-a', version: '1.0.0' })
+    );
+    downloadMocks.getDownloadCounts
+      .mockReturnValueOnce(firstCountsPromise)
+      .mockReturnValueOnce(secondCountsPromise);
+
+    const { getToolList, refreshToolList } = await import('../../../src/service/tool/data');
     await refreshToolList();
     expect(repoMocks.invalidateToolCache).toHaveBeenCalledTimes(1);
+
+    const staleListPromise = getToolList({ client: { mode: 'all' } });
+    // 等待第一批 listCachedToolIndexes resolve 并真正进入 getDownloadCounts 在途态后再触发 refreshToolList
+    await vi.waitFor(() => {
+      expect(downloadMocks.getDownloadCounts).toHaveBeenCalledTimes(1);
+    });
+    await refreshToolList();
+
+    const freshListPromise = getToolList({ client: { mode: 'all' } });
+    const dedupedFreshPromise = getToolList({ client: { mode: 'all' } });
+    await vi.waitFor(() => {
+      expect(downloadMocks.getDownloadCounts).toHaveBeenCalledTimes(2);
+    });
+
+    resolveFirstCounts(new Map([['tool-a', { downloadCount: 1 }]]));
+    await staleListPromise;
+
+    // 旧请求结束后不得解除新请求的在途锁，也不得写入陈旧计数
+    const thirdDuringSecondInflight = getToolList({ client: { mode: 'all' } });
+    resolveSecondCounts(new Map([['tool-a', { downloadCount: 99 }]]));
+
+    const [freshList, dedupedList, thirdList] = await Promise.all([
+      freshListPromise,
+      dedupedFreshPromise,
+      thirdDuringSecondInflight
+    ]);
+    expect(freshList[0]?.downloadCount).toBe(99);
+    expect(dedupedList[0]?.downloadCount).toBe(99);
+    expect(thirdList[0]?.downloadCount).toBe(99);
+    expect(downloadMocks.getDownloadCounts).toHaveBeenCalledTimes(2);
   });
 });

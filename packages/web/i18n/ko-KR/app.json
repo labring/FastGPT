@@ -669,7 +669,8 @@
   "chat_agent_config_applied": "구성이 적용되었습니다",
   "chat_agent_config_expired": "구성이 만료되었습니다",
   "toolkit_incompatible_badge": "업그레이드 필요",
-  "toolkit_incompatible_version_tip": "플러그인 서버 {{version}} 이상 필요",
+  "toolkit_incompatible_version_tip": "플러그인 서버 {{version}} 필요",
   "toolkit_plugin_server_requirement": "플러그인 서버 요구 사항",
-  "toolkit_newer_version_requires_upgrade": "최신 버전 v{{version}}은 플러그인 서버 업그레이드가 필요합니다"
+  "toolkit_newer_version_requires_upgrade": "최신 버전 v{{version}}은 플러그인 서버 업그레이드가 필요합니다",
+  "toolkit_switch_version": "이 버전으로 전환"
 }

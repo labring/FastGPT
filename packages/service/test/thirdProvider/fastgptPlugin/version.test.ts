@@ -16,23 +16,25 @@ vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/index', () => ({
   pluginClient: pluginClientMocks
 }));
 
-import {
-  getPluginServerVersion,
-  resetPluginServerVersionCache
-} from '@fastgpt/service/thirdProvider/fastgptPlugin/version';
+type GetPluginServerVersion =
+  typeof import('@fastgpt/service/thirdProvider/fastgptPlugin/version').getPluginServerVersion;
 
 describe('getPluginServerVersion', () => {
-  beforeEach(() => {
+  let getPluginServerVersion: GetPluginServerVersion;
+
+  beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
     envState.PLUGIN_BASE_URL = 'http://plugin-server:3000';
     pluginClientMocks.getPluginServiceFeatures.mockReset();
-    resetPluginServerVersionCache();
+    vi.resetModules();
+    ({ getPluginServerVersion } = await import(
+      '@fastgpt/service/thirdProvider/fastgptPlugin/version'
+    ));
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    resetPluginServerVersionCache();
   });
 
   it('fetches, normalizes, deduplicates concurrent calls, and caches for 60s', async () => {

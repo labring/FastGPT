@@ -58,6 +58,7 @@ import {
   getInstallFailureMessage,
   hasMarketplaceToolUpdate,
   parseTeamInstallFailure,
+  shouldReinstallOfflineMarketplaceTool,
   summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
@@ -470,7 +471,12 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       }
 
       const offlineTool = systemInstalledPlugins?.allMap.get(tool.id);
-      const shouldReinstallOfflineTool = offlineTool?.status === PluginStatusEnum.Offline;
+      const targetVersion = version ?? tool.version;
+      const shouldReinstallOfflineTool = shouldReinstallOfflineMarketplaceTool({
+        isOffline: offlineTool?.status === PluginStatusEnum.Offline,
+        installedVersion: offlineTool?.version,
+        targetVersion
+      });
       const updateSystemToolStatus = async (systemToolId: string, status: PluginStatusType) => {
         await putAdminUpdateSystemTool({
           id: systemToolId,
@@ -548,7 +554,22 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           if (selectedTool?.id === tool.id && shouldReinstallOfflineTool) {
             setSelectedTool(null);
           } else if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: true, update: false } : null));
+            setSelectedTool((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    installed: true,
+                    installedVersion: targetVersion ?? prev.installedVersion,
+                    update:
+                      targetVersion && prev.version && targetVersion !== prev.version
+                        ? hasMarketplaceToolUpdate({
+                            installedVersion: targetVersion,
+                            marketplaceVersion: prev.version
+                          })
+                        : false
+                  }
+                : null
+            );
           }
           if (mode === 'team' || activeTab === 'moderation' || !shouldReinstallOfflineTool) {
             await refreshInstalledPlugins();
@@ -602,8 +623,24 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           });
 
           // If the currently selected tool is the tool to be updated, update its status
+          const nextInstalledVersion = version ?? tool.version;
           if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: true, update: false } : null));
+            setSelectedTool((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    installed: true,
+                    installedVersion: nextInstalledVersion ?? prev.installedVersion,
+                    update:
+                      nextInstalledVersion && prev.version && nextInstalledVersion !== prev.version
+                        ? hasMarketplaceToolUpdate({
+                            installedVersion: nextInstalledVersion,
+                            marketplaceVersion: prev.version
+                          })
+                        : false
+                  }
+                : null
+            );
           }
           await refreshInstalledPlugins();
         } finally {
@@ -670,7 +707,9 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           }
 
           if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: false, update: false } : null));
+            setSelectedTool((prev) =>
+              prev ? { ...prev, installed: false, installedVersion: undefined, update: false } : null
+            );
           }
           if (mode === 'team' || activeTab === 'moderation') {
             await refreshInstalledPlugins();
@@ -1395,6 +1434,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           isUpdating={updatingToolIds.has(selectedTool.id)}
           isLoading={installingOrDeletingToolIds.has(selectedTool.id)}
           mode="admin"
+          installedVersion={selectedTool.installedVersion}
           showActionButton={!selectedTool.installed}
           onFetchDetail={async (toolId: string, version?: string) =>
             await getMarketplaceToolDetail({ toolId, version, type: selectedTool.type })

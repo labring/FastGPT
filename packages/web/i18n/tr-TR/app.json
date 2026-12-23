@@ -671,5 +671,6 @@
   "toolkit_incompatible_badge": "Güncelleme Gerekli",
   "toolkit_incompatible_version_tip": "Eklenti sunucusu {{version}} gereklidir",
   "toolkit_plugin_server_requirement": "Eklenti Sunucusu",
-  "toolkit_newer_version_requires_upgrade": "En son v{{version}} sürümü eklenti sunucusu güncellemesi gerektirir"
+  "toolkit_newer_version_requires_upgrade": "En son v{{version}} sürümü eklenti sunucusu güncellemesi gerektirir",
+  "toolkit_switch_version": "Bu sürüme geç"
 }

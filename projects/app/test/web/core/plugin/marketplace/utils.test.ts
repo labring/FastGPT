@@ -13,6 +13,7 @@ import {
   summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
+import { resolveToolDetailActionState } from '@fastgpt/web/components/core/plugin/tool/ToolDetail/compatibility';
 import { isToolVersionInstalled } from '@fastgpt/web/components/core/plugin/tool/utils';
 
 const createInstalledPlugins = () => {
@@ -435,10 +436,123 @@ describe('marketplace install failure helpers', () => {
     expect(cards).toHaveLength(1);
     expect(cards[0]).toMatchObject({
       id: 'tool-new',
+      installedVersion: '1.0.0',
       compatible: false,
       engines: { pluginServer: '>=1.5.0' },
       latestVersion: '2.0.0',
       update: false
+    });
+  });
+
+  it('computes ToolDetailDrawer action buttons across incompatible, upgrade, and compatible rollback cases', () => {
+    // 场景 #7/#8：已安装且当前查看版本不兼容 -> 不误显禁用「更新」，仅保留「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: true,
+        isCurrentVersionIncompatible: true,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        installedVersion: '2.0.0',
+        currentVersion: '2.0.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: false,
+      updateButtonKind: 'update',
+      showUninstallButton: true
+    });
+
+    // 场景 #9：服务降级后已装 2.0.0，当前查看兼容旧版 1.1.0 -> 允许「切换至此版本」+「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        installedVersion: '2.0.0',
+        currentVersion: '1.1.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      updateButtonKind: 'switch',
+      showUninstallButton: true
+    });
+
+    // 场景 #5：已装 1.0.0，当前查看兼容新版 1.1.0 -> 显示「更新」+「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: true,
+        installedVersion: '1.0.0',
+        currentVersion: '1.1.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      updateButtonKind: 'update',
+      showUninstallButton: true
+    });
+
+    // 同版本 ETag 覆盖更新：installedVersion === currentVersion 且 hasAvailableUpdate 为 true -> 显示「更新」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: true,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: true,
+        installedVersion: '1.1.0',
+        currentVersion: '1.1.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      updateButtonKind: 'update',
+      showUninstallButton: true
+    });
+
+    // 场景 #3：未安装且当前版本不兼容 -> 保留「安装」（由组件置灰禁用），不显示「更新」或「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: false,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: true,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        installedVersion: undefined,
+        currentVersion: '2.0.0',
+        showActionButton: true,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: true,
+      showUpdateButton: false,
+      updateButtonKind: 'update',
+      showUninstallButton: false
     });
   });
 });
