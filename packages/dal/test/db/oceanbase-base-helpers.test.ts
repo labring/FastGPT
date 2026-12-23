@@ -29,10 +29,12 @@ import {
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
   getOceanBaseExecutor,
+  isOceanBasePlainObject,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
+  minimizeOceanBasePlainObjectForCreate,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
@@ -50,6 +52,7 @@ import {
   sqlBinaryEq,
   sqlBinaryIn,
   sqlBinaryLikeWithEscape,
+  sqlBinaryNotEquals,
   sqlCaseInsensitiveContains,
   sqlIndexedBinaryEq,
   sqlLikeWithEscape,
@@ -57,6 +60,8 @@ import {
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
   sqlOceanBaseJsonLiteral,
+  sqlOceanBaseNullableJson,
+  sqlOceanBaseNullableUtf8Bin,
   sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryIn,
   utcTimestampOffsetExpr
@@ -878,6 +883,13 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       ).rejects.toBeInstanceOf(DbConfigurationError);
       await expect(
         repo.claimNextPending({ worker: 'w1', windowSize: 0, tx: foreignMongoTx.session })
+      ).rejects.toBeInstanceOf(DbConfigurationError);
+      await expect(
+        repo.upsertItem({
+          values: rows[0]!,
+          update: { score: 1 },
+          tx: foreignMongoTx.session
+        })
       ).rejects.toBeInstanceOf(DbConfigurationError);
     } finally {
       foreignMongoTx.dispose('aborted');
@@ -1792,6 +1804,118 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(() => sqlBinaryEq('bad col; DROP TABLE x', 'u1')).toThrow(RangeError);
     expect(() => sqlBinaryIn('bad col; DROP TABLE x', ['u1'])).toThrow(RangeError);
   });
+
+  it('binds UTF-8 and binary literals as Buffers to stay immune to NO_BACKSLASH_ESCAPES and trailing spaces', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+
+    const utf8BinSingle = sqlOceanBaseUtf8Bin('a\\b').compile(db);
+    expect(utf8BinSingle.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(utf8BinSingle.parameters).toEqual([Buffer.from('a\\b', 'utf8')]);
+
+    const utf8BinDouble = sqlOceanBaseUtf8Bin('a\\\\b').compile(db);
+    expect(utf8BinDouble.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(utf8BinDouble.parameters).toEqual([Buffer.from('a\\\\b', 'utf8')]);
+
+    const binarySingleSpaced = sqlOceanBaseBinary('a\\b ').compile(db);
+    expect(binarySingleSpaced.sql).toBe('CAST(? AS BINARY)');
+    expect(binarySingleSpaced.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
+    const binaryDouble = sqlOceanBaseBinary('a\\\\b').compile(db);
+    expect(binaryDouble.sql).toBe('CAST(? AS BINARY)');
+    expect(binaryDouble.parameters).toEqual([Buffer.from('a\\\\b', 'utf8')]);
+  });
+
+  it('minimizes plain objects for create while preserving arrays and built-in non-plain objects', () => {
+    const nullProtoObj = Object.create(null) as Record<string, unknown>;
+    nullProtoObj.kept = 'ok';
+    nullProtoObj.empty = Object.create(null);
+
+    const sampleDate = new Date('2026-12-19T00:00:00.000Z');
+    const sampleRegex = /abc/i;
+    const sampleBuffer = Buffer.from('hi');
+
+    expect(isOceanBasePlainObject({})).toBe(true);
+    expect(isOceanBasePlainObject(nullProtoObj)).toBe(true);
+    expect(isOceanBasePlainObject([])).toBe(false);
+    expect(isOceanBasePlainObject(sampleDate)).toBe(false);
+    expect(isOceanBasePlainObject(sampleRegex)).toBe(false);
+    expect(isOceanBasePlainObject(sampleBuffer)).toBe(false);
+    expect(isOceanBasePlainObject(null)).toBe(false);
+
+    expect(minimizeOceanBasePlainObjectForCreate({})).toBeUndefined();
+    expect(minimizeOceanBasePlainObjectForCreate({ a: {}, b: { c: undefined } })).toBeUndefined();
+    expect(minimizeOceanBasePlainObjectForCreate(sampleDate)).toBeUndefined();
+    expect(
+      minimizeOceanBasePlainObjectForCreate({
+        nodes: [],
+        edges: [],
+        chatConfig: { welcomeText: 'hello', welcomeConfig: {}, fileSelectConfig: {} },
+        dropped: undefined,
+        empty: {},
+        createdAt: sampleDate,
+        pattern: sampleRegex,
+        raw: sampleBuffer,
+        nullProto: nullProtoObj
+      })
+    ).toEqual({
+      nodes: [],
+      edges: [],
+      chatConfig: { welcomeText: 'hello' },
+      createdAt: sampleDate,
+      pattern: sampleRegex,
+      raw: sampleBuffer,
+      nullProto: { kept: 'ok' }
+    });
+
+    // 递归遍历数组：保留顺序、长度、空数组与直接空对象元素，裁剪元素内部空对象属性。
+    expect(
+      minimizeOceanBasePlainObjectForCreate({
+        nodes: [
+          {
+            inputs: [
+              { key: 'a', value: {} },
+              { key: 'b', value: [{ key: 1, nested: {} }] },
+              { key: 'c', value: [{}] }
+            ]
+          }
+        ],
+        matrix: [[{ a: 1, empty: {} }, {}]],
+        emptyNested: [{ nested: {} }],
+        leaves: [sampleDate, sampleRegex, sampleBuffer, null, 'str', 0, false]
+      })
+    ).toEqual({
+      nodes: [
+        {
+          inputs: [{ key: 'a' }, { key: 'b', value: [{ key: 1 }] }, { key: 'c', value: [{}] }]
+        }
+      ],
+      matrix: [[{ a: 1 }, {}]],
+      emptyNested: [{}],
+      leaves: [sampleDate, sampleRegex, sampleBuffer, null, 'str', 0, false]
+    });
+
+    // 自有可枚举 '__proto__' 属性须通过 defineProperty 保留为自有键，不得篡改结果原型链。
+    const withOwnProto: unknown = JSON.parse(
+      '{"__proto__":{"keep":1,"drop":{}},"list":[{"__proto__":{"nested":2,"empty":{}}}],"ok":true}'
+    );
+    const minimizedProto = minimizeOceanBasePlainObjectForCreate(withOwnProto);
+    expect(minimizedProto).toBeDefined();
+    expect(Object.getPrototypeOf(minimizedProto)).toBe(Object.prototype);
+    expect(Object.hasOwn(minimizedProto!, '__proto__')).toBe(true);
+    expect(Object.keys(minimizedProto!)).toEqual(['__proto__', 'list', 'ok']);
+    expect(Object.getOwnPropertyDescriptor(minimizedProto!, '__proto__')?.value).toEqual({
+      keep: 1
+    });
+    const minimizedListFirst = (minimizedProto!.list as Array<Record<string, unknown>>)[0]!;
+    expect(Object.getPrototypeOf(minimizedListFirst)).toBe(Object.prototype);
+    expect(Object.hasOwn(minimizedListFirst, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(minimizedListFirst, '__proto__')?.value).toEqual({
+      nested: 2
+    });
+    expect(
+      minimizeOceanBasePlainObjectForCreate(JSON.parse('{"__proto__":{"onlyEmpty":{}}}'))
+    ).toBeUndefined();
+  });
 });
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
@@ -2305,6 +2429,188 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
           digest: hashStr(sample)
         }))
       );
+
+      // 9. 实库验证 sqlOceanBaseUtf8Bin 与 sqlOceanBaseBinary 在 NO_BACKSLASH_ESCAPES 下区分单反斜杠、双反斜杠与尾随空格
+      await sql`DROP TABLE IF EXISTS \`ob_backslash_probe\``.execute(harness.db);
+      await sql`
+        CREATE TABLE \`ob_backslash_probe\` (
+          \`_id\` VARCHAR(24) NOT NULL,
+          \`code\` VARCHAR(64) NOT NULL,
+          \`payload\` JSON NULL,
+          \`label\` VARCHAR(32) NOT NULL,
+          PRIMARY KEY (\`_id\`),
+          KEY \`fg_ob0_bs_code\` (\`code\`)
+        ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+      `.execute(harness.db);
+      try {
+        await sql`
+          INSERT INTO \`ob_backslash_probe\` (\`_id\`, \`code\`, \`label\`)
+          VALUES
+            (${createEntityId()}, ${'a\\b'}, 'bs1'),
+            (${createEntityId()}, ${'a\\\\b'}, 'bs2'),
+            (${createEntityId()}, ${'a\\b '}, 'bs1sp')
+        `.execute(harness.db);
+        await harness.db.connection().execute(async (conn) => {
+          const origMode =
+            (await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(conn)).rows[0]
+              ?.mode ?? '';
+          await sql`SET SESSION sql_mode = ${origMode ? `${origMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES'}`.execute(
+            conn
+          );
+          try {
+            const matchUtf8Bin = async (target: string) => {
+              const rows = (
+                await sql<{ label: string }>`
+                  SELECT \`label\` FROM \`ob_backslash_probe\`
+                  WHERE \`code\` = ${sqlOceanBaseUtf8Bin(target)}
+                  ORDER BY \`label\` ASC
+                `.execute(conn)
+              ).rows;
+              return rows.map((row) => row.label);
+            };
+            const matchBinary = async (target: string) => {
+              const rows = (
+                await sql<{ label: string }>`
+                  SELECT \`label\` FROM \`ob_backslash_probe\`
+                  WHERE ${sqlBinaryEq('code', target)}
+                  ORDER BY \`label\` ASC
+                `.execute(conn)
+              ).rows;
+              return rows.map((row) => row.label);
+            };
+            const matchBinaryNot = async (target: string) => {
+              const rows = (
+                await sql<{ label: string }>`
+                  SELECT \`label\` FROM \`ob_backslash_probe\`
+                  WHERE ${sqlBinaryNotEquals('code', target)}
+                  ORDER BY \`label\` ASC
+                `.execute(conn)
+              ).rows;
+              return rows.map((row) => row.label);
+            };
+
+            // utf8mb4_bin 为 PAD SPACE，但 Buffer 绑定确保单/双反斜杠严格区分
+            expect(await matchUtf8Bin('a\\b')).toEqual(['bs1', 'bs1sp']);
+            expect(await matchUtf8Bin('a\\\\b')).toEqual(['bs2']);
+            // CAST(... AS BINARY) 同时区分单/双反斜杠与尾随空格
+            expect(await matchBinary('a\\b')).toEqual(['bs1']);
+            expect(await matchBinary('a\\\\b')).toEqual(['bs2']);
+            expect(await matchBinary('a\\b ')).toEqual(['bs1sp']);
+            expect(await matchBinaryNot('a\\b')).toEqual(['bs1sp', 'bs2']);
+
+            // NO_BACKSLASH_ESCAPES 下经共享原语写入空串、单/双反斜杠文本与 JSON（含纯 ASCII 对象与数组），无 3140 且字节无损
+            const jsonWriteId = createEntityId();
+            const emptyWriteId = createEntityId();
+            await sql`
+              INSERT INTO \`ob_backslash_probe\` (\`_id\`, \`code\`, \`payload\`, \`label\`)
+              VALUES
+                (${jsonWriteId}, ${sqlOceanBaseUtf8Bin('w\\1')}, ${sqlOceanBaseJson({
+                  plain: 'hello',
+                  nodes: [],
+                  slash: 'x\\y',
+                  quote: 'a"b',
+                  empty: ''
+                })}, 'json-write'),
+                (${emptyWriteId}, ${sqlOceanBaseUtf8Bin('')}, ${sqlOceanBaseNullableJson(null)}, 'empty-write')
+            `.execute(conn);
+
+            const jsonRead = (
+              await sql<{ code: string; code_bytes: string | number; payload: unknown }>`
+                SELECT \`code\`, OCTET_LENGTH(\`code\`) AS code_bytes, \`payload\`
+                FROM \`ob_backslash_probe\`
+                WHERE \`_id\` = ${jsonWriteId}
+              `.execute(conn)
+            ).rows[0];
+            expect(jsonRead?.code).toBe('w\\1');
+            expect(Number(jsonRead?.code_bytes)).toBe(Buffer.byteLength('w\\1', 'utf8'));
+            expect(parseOceanBaseJsonColumn(jsonRead?.payload)).toEqual({
+              plain: 'hello',
+              nodes: [],
+              slash: 'x\\y',
+              quote: 'a"b',
+              empty: ''
+            });
+
+            const emptyRead = (
+              await sql<{ code: string; code_bytes: string | number; payload: unknown }>`
+                SELECT \`code\`, OCTET_LENGTH(\`code\`) AS code_bytes, \`payload\`
+                FROM \`ob_backslash_probe\`
+                WHERE \`_id\` = ${emptyWriteId}
+              `.execute(conn)
+            ).rows[0];
+            expect(emptyRead?.code).toBe('');
+            expect(Number(emptyRead?.code_bytes)).toBe(0);
+            expect(emptyRead?.payload).toBeNull();
+
+            // 验证 sqlOceanBaseJson('') 序列化为合法 JSON 字符串 ""
+            const emptyJsonStr = (
+              await sql<{ val: unknown }>`SELECT ${sqlOceanBaseJson('')} AS val`.execute(conn)
+            ).rows[0]?.val;
+            expect(parseOceanBaseJsonColumn(emptyJsonStr)).toBe('');
+          } finally {
+            await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+          }
+        });
+      } finally {
+        await sql`DROP TABLE IF EXISTS \`ob_backslash_probe\``.execute(harness.db);
+      }
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
+
+  it('rolls back upsertRow inside explicit OceanBase tx and commits outside tx', async () => {
+    if (REQUIRE_LIVE_OB && LIVE_OB_URI.length === 0) {
+      throw new Error('FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI');
+    }
+    if (LIVE_OB_URI.length === 0) {
+      return;
+    }
+
+    const harness = await createOceanBaseTestHarness({
+      uri: LIVE_OB_URI,
+      tables: ['ob_helper_item_tags', 'ob_helper_items'],
+      ddls: [OB_HELPER_ITEMS_DDL, OB_HELPER_ITEM_TAGS_DDL]
+    });
+
+    try {
+      const repo = new TestHelperOceanBaseRepository();
+
+      // 显式 OceanBase 事务内通过 upsertRow 写入后回滚：新增行不落库
+      const rollbackUpsertId = createEntityId();
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.upsertItem({
+              values: {
+                _id: rollbackUpsertId,
+                code: 'upsert-rollback',
+                score: 1,
+                perm: 0,
+                status: 'pending'
+              },
+              update: { score: 2 },
+              tx
+            });
+            throw new Error('force-upsert-rollback');
+          },
+          { dialect: 'oceanbase' }
+        )
+      ).rejects.toThrow('force-upsert-rollback');
+      expect(await repo.findById(rollbackUpsertId)).toBeUndefined();
+
+      // 无外层 tx：upsertRow 正常提交
+      await repo.upsertItem({
+        values: {
+          _id: rollbackUpsertId,
+          code: 'upsert-rollback',
+          score: 1,
+          perm: 0,
+          status: 'pending'
+        },
+        update: { score: 2 }
+      });
+      expect((await repo.findById(rollbackUpsertId))?.score).toBe(1);
     } finally {
       await harness.close();
     }
@@ -2386,6 +2692,59 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         value
       })
     ).toThrow(RangeError);
+  });
+
+  it('compiles nullable utf8mb4_bin, JSON, and BINARY equality helpers safely and rejects invalid inputs', () => {
+    expect(sqlOceanBaseNullableUtf8Bin(null)).toBeNull();
+    expect(sqlOceanBaseNullableUtf8Bin(undefined)).toBeNull();
+    expect(sqlOceanBaseNullableJson(null)).toBeNull();
+    expect(sqlOceanBaseNullableJson(undefined)).toBeNull();
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(() => 'fn')).toThrow(TypeError);
+    expect(() => sqlBinaryEq('bad col', 'v')).toThrow(RangeError);
+    expect(() => sqlBinaryNotEquals('a..b', 'v')).toThrow(RangeError);
+
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const emptyTextSql = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where('code', '=', sqlOceanBaseUtf8Bin(''))
+      .compile();
+    expect(emptyTextSql.sql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(emptyTextSql.parameters).toEqual([Buffer.from('', 'utf8')]);
+
+    const jsonCompiled = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where('code', '=', sqlOceanBaseJson({ slash: 'a\\b', quote: 'x"y' }))
+      .compile();
+    expect(jsonCompiled.sql).toContain('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonCompiled.parameters).toEqual([
+      Buffer.from(JSON.stringify({ slash: 'a\\b', quote: 'x"y' }), 'utf8')
+    ]);
+
+    const emptyJsonCompiled = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where('code', '=', sqlOceanBaseJson(''))
+      .compile();
+    expect(emptyJsonCompiled.parameters).toEqual([Buffer.from('""', 'utf8')]);
+
+    const eqCompiled = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryEq('ob_helper_items.code', 'a\\b '))
+      .compile();
+    expect(eqCompiled.sql).toContain('CAST(`ob_helper_items`.`code` AS BINARY) = ?');
+    expect(eqCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
+    const neqCompiled = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryNotEquals('code', ''))
+      .compile();
+    expect(neqCompiled.sql).toContain('CAST(`code` AS BINARY) != ?');
+    expect(neqCompiled.parameters).toEqual([Buffer.from('', 'utf8')]);
   });
 
   it('bounds deletes in deleteInBoundedBatches for both non-tx and external tx callers with fail-closed batchSize', async () => {

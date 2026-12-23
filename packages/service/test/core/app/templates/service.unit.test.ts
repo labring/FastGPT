@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RepoToken } from '@fastgpt/dal/db/container';
+import { DbBoundedDeleteBudgetError } from '@fastgpt/dal/db/errors';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import type {
   AppTemplateMetaRecord,
@@ -263,7 +264,8 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     });
     expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
       tag: 'category-a',
-      tx: session
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
     });
     expect(callbackCount()).toBe(1);
     expect(mocks.cacheRefresh).not.toHaveBeenCalled();
@@ -295,7 +297,8 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     });
     expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
       tag: 'category-b',
-      tx: session
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
     });
   });
 
@@ -328,7 +331,8 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     });
     expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
       tag: 'category-boundary',
-      tx: session
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
     });
     expect(mocks.cacheRefresh).toHaveBeenCalledTimes(1);
   });
@@ -394,6 +398,41 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     expect(runTx).toHaveBeenCalledTimes(1);
     expect(appTemplateTypeRepo.deleteByTypeId).not.toHaveBeenCalled();
     expect(appTemplateRepo.deleteByTag).not.toHaveBeenCalled();
+    expect(callbackCount()).toBe(0);
+    expect(mocks.cacheRefresh).not.toHaveBeenCalled();
+  });
+
+  it('maps repository delete budget overflow during deleteByTag to SyncDeleteLimitExceededError without cache refresh', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.deleteByTag).mockRejectedValueOnce(
+      new DbBoundedDeleteBudgetError({
+        table: 'app_templates',
+        maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS,
+        actualRows: MAX_SYNC_DELETE_AFFECTED_ROWS + 1
+      })
+    );
+    const { session, callbackCount } = createMockSession();
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async (fn) => {
+        await fn(session);
+      }
+    });
+
+    const error = await data.deleteType('category-race-over-limit').catch((err) => err);
+    expect(error).toBeInstanceOf(SyncDeleteLimitExceededError);
+    expect(error).toMatchObject({
+      operation: 'appTemplate.deleteType',
+      actualRows: MAX_SYNC_DELETE_AFFECTED_ROWS + 1,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+    expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
+      tag: 'category-race-over-limit',
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
     expect(callbackCount()).toBe(0);
     expect(mocks.cacheRefresh).not.toHaveBeenCalled();
   });

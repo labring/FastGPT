@@ -1,4 +1,5 @@
 import { injectRepo, type RepoToken } from '@fastgpt/dal/db/container';
+import { DbBoundedDeleteBudgetError } from '@fastgpt/dal/db/errors';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import type {
   AppTemplateRepository,
@@ -385,7 +386,24 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
           });
         }
         await this.appTemplateTypeRepo.deleteByTypeId({ typeId, tx: activeTx });
-        await this.appTemplateRepo.deleteByTag({ tag: typeId, tx: activeTx });
+        try {
+          // 写前计数用于静态超限的零写入快失败；`maxRows` 作为同一事务预检后的删除约束上限传给仓储，
+          // OceanBase 仓储在锁定待删父行后按父行与全部标签复核额度，超限（如预检后并发追加标签）抛预算错误
+          // 触发外层事务整体回滚且不注册提交后缓存刷新；Mongo 仓储保持基线直接删除语义。
+          await this.appTemplateRepo.deleteByTag({
+            tag: typeId,
+            tx: activeTx,
+            maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+          });
+        } catch (error) {
+          if (error instanceof DbBoundedDeleteBudgetError) {
+            throw new SyncDeleteLimitExceededError({
+              operation: 'appTemplate.deleteType',
+              actualRows: error.actualRows ?? error.maxRows + 1
+            });
+          }
+          throw error;
+        }
       },
       tx,
       [AppTemplateTypeRepoToken, AppTemplateRepoToken]
