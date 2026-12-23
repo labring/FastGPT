@@ -5,7 +5,8 @@ import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { type UserType } from '@fastgpt/global/support/user/type';
 import { getTmbInfoByTmbId } from './team/controller';
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getUserFallbackTeam } from './team/fallback';
@@ -61,9 +62,11 @@ export async function getUserDetail({
   const tmb = await (async () => {
     if (tmbId) {
       try {
-        const result = await getTmbInfoByTmbId({ tmbId, tx });
-        return result;
-      } catch {}
+        return await getTmbInfoByTmbId({ tmbId, tx });
+      } catch (error) {
+        // 仅登录流程允许回退团队。当前会话的团队权限错误和查询故障均原样上抛。
+        if (!userId || error !== TeamErrEnum.unAuthTeam) throw error;
+      }
     }
     if (userId) {
       const fallback = await getUserFallbackTeam({
@@ -79,7 +82,7 @@ export async function getUserDetail({
       });
       if (fallbackTmbId) return getTmbInfoByTmbId({ tmbId: fallbackTmbId, tx });
     }
-    return Promise.reject(ERROR_ENUM.unAuthorization);
+    throw TeamErrEnum.unAuthTeam;
   })();
   const user = await injectRepo(UserRepoToken).findDetailById({
     id: tmb.userId,
@@ -87,7 +90,7 @@ export async function getUserDetail({
   });
 
   if (!user) {
-    return Promise.reject(ERROR_ENUM.unAuthorization);
+    throw UserErrEnum.notUser;
   }
 
   const accountCancellation = await getActiveAccountCancellationByUserId(user._id);

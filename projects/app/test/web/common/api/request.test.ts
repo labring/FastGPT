@@ -34,7 +34,7 @@ import {
   SHARE_LANG_KEY
 } from '@fastgpt/web/i18n/utils';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { TOKEN_ERROR_CODE } from '@fastgpt/global/common/error/errorCode';
+import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { ToastHandledError } from '@fastgpt/global/common/error/utils';
 import { clearToken } from '@/web/support/user/auth';
 import { beginLogout, resetLogoutState } from '@/web/support/user/logoutState';
@@ -79,7 +79,7 @@ const mockLocation = {
   reload: vi.fn()
 };
 const dispatchEventMock = vi.fn();
-const tokenErrorCode = Number(Object.keys(TOKEN_ERROR_CODE)[0]);
+const revoked = ERROR_RESPONSE[SessionErrEnum.revoked];
 
 vi.stubGlobal('window', {
   location: mockLocation,
@@ -179,6 +179,22 @@ describe('request utils', () => {
     }
   );
 
+  it('keeps the browser session when an explicit token is rejected', async () => {
+    const send = vi
+      .spyOn(instance, 'request')
+      .mockRejectedValueOnce({ response: { data: revoked } });
+    try {
+      await expect(GET({ url: '/test', config: { headers: { token: 'other' } } })).rejects.toBe(
+        revoked
+      );
+      expect(dispatchEventMock).not.toHaveBeenCalled();
+      expect(clearToken).not.toHaveBeenCalled();
+      expect(mockLocation.replace).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  });
+
   it('ignores an old 401 arriving after a password rekey response updates session metadata', async () => {
     const initial = makeSession('user:rekey');
     browserSession.observe(initial, { login: true });
@@ -197,7 +213,7 @@ describe('request utils', () => {
         return responseSuccess({
           status: 200,
           statusText: 'OK',
-          data: { code: 200, data: 'changed' },
+          data: { code: 200, message: '', data: 'changed' },
           config: config as Parameters<typeof responseSuccess>[0]['config'],
           headers: {
             'x-fastgpt-session': JSON.stringify({ ...initial, contextVersion: 2, generation: 2 })
@@ -520,16 +536,26 @@ describe('request utils', () => {
   });
 
   describe('responseError', () => {
+    it.each([
+      ERROR_RESPONSE[ERROR_ENUM.unAuthorization],
+      ERROR_RESPONSE[ERROR_ENUM.unAuthProToken],
+      ERROR_RESPONSE[ERROR_ENUM.unAuthApiKey],
+      ERROR_RESPONSE[TeamErrEnum.unAuthTeam],
+      ERROR_RESPONSE[SessionErrEnum.accessExpired],
+      { code: 401 },
+      { code: 500, statusText: 'error' }
+    ])('does not end the browser session for %o', async (data) => {
+      mockLocation.pathname = '/dashboard';
+      await expect(responseError({ response: { data } })).rejects.toBe(data);
+      expect(dispatchEventMock).not.toHaveBeenCalled();
+      expect(clearToken).not.toHaveBeenCalled();
+      expect(mockLocation.replace).not.toHaveBeenCalled();
+    });
+
     it('suppresses concurrent token errors during intentional logout', async () => {
       mockLocation.pathname = '/dashboard';
       beginLogout();
-      const err = {
-        response: {
-          data: {
-            code: tokenErrorCode
-          }
-        }
-      };
+      const err = { response: { data: revoked } };
 
       await expect(responseError(err)).rejects.toBeInstanceOf(ToastHandledError);
       expect(dispatchEventMock).not.toHaveBeenCalled();
@@ -537,15 +563,15 @@ describe('request utils', () => {
       expect(mockLocation.replace).not.toHaveBeenCalled();
     });
 
-    it('should handle token error for non-outlink page', async () => {
+    it.each([
+      SessionErrEnum.accessInvalid,
+      SessionErrEnum.revoked,
+      SessionErrEnum.refreshExpired,
+      SessionErrEnum.refreshInvalid,
+      SessionErrEnum.refreshReused
+    ])('redirects when the browser session ends with %s', async (reason) => {
       mockLocation.pathname = '/dashboard';
-      const err = {
-        response: {
-          data: {
-            code: tokenErrorCode
-          }
-        }
-      };
+      const err = { response: { data: ERROR_RESPONSE[reason] } };
       await expect(responseError(err)).rejects.toEqual({ message: 'common:unauth_token' });
       expect(dispatchEventMock).toHaveBeenCalledWith(expect.any(CustomEvent));
       expect(dispatchEventMock.mock.calls[0]?.[0].type).toBe(AUTH_ERROR_EVENT_NAME);
@@ -559,13 +585,7 @@ describe('request utils', () => {
         event.detail.skipClearToken = true;
         return true;
       });
-      const err = {
-        response: {
-          data: {
-            code: tokenErrorCode
-          }
-        }
-      };
+      const err = { response: { data: revoked } };
 
       await expect(responseError(err)).rejects.toEqual({ message: 'common:unauth_token' });
 
@@ -580,13 +600,7 @@ describe('request utils', () => {
         event.detail.skipRedirect = true;
         return true;
       });
-      const err = {
-        response: {
-          data: {
-            code: tokenErrorCode
-          }
-        }
-      };
+      const err = { response: { data: revoked } };
 
       await expect(responseError(err)).rejects.toEqual({ message: 'common:unauth_token' });
 
@@ -596,13 +610,7 @@ describe('request utils', () => {
 
     it('should handle token error for outlink page', async () => {
       mockLocation.pathname = '/test-route/chat/share';
-      const err = {
-        response: {
-          data: {
-            code: tokenErrorCode
-          }
-        }
-      };
+      const err = { response: { data: revoked } };
       await expect(responseError(err)).rejects.toEqual({ message: 'common:unauth_token' });
       expect(clearToken).not.toHaveBeenCalled();
       expect(mockLocation.replace).not.toHaveBeenCalled();
@@ -610,13 +618,7 @@ describe('request utils', () => {
 
     it('should dispatch auth error without redirecting on chat page', async () => {
       mockLocation.pathname = '/test-route/chat';
-      const err = {
-        response: {
-          data: {
-            code: tokenErrorCode
-          }
-        }
-      };
+      const err = { response: { data: revoked } };
 
       await expect(responseError(err)).rejects.toEqual({ message: 'common:unauth_token' });
 

@@ -1,21 +1,25 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import * as tokenLoginApi from '@/pages/api/support/user/account/tokenLogin';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   TeamMemberCollectionName,
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
+import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 
 describe('tokenLogin API', () => {
@@ -52,6 +56,10 @@ describe('tokenLogin API', () => {
       data: { lastLoginTmbId: String(testTmb._id) }
     });
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('should return user detail on valid token', async () => {
@@ -259,5 +267,53 @@ describe('tokenLogin API', () => {
     const res = await Call(tokenLoginApi.default, {});
 
     expect(res.code).toBe(500);
+  });
+
+  it('returns HTTP 500 for lookup failures and HTTP 403 for inactive members', async () => {
+    const auth = {
+      userId: String(testUser._id),
+      teamId: String(testTeam._id),
+      tmbId: String(testTmb._id),
+      appId: '',
+      authType: AuthUserTypeEnum.token,
+      sourceName: undefined,
+      apikey: '',
+      isRoot: false,
+      sessionId: 'session123'
+    } satisfies parseHeaderCertRet;
+    const dbError = new Error('MongoServerSelectionError: connect ECONNREFUSED');
+
+    vi.spyOn(
+      resolveRepoInstance(TeamMemberRepoToken),
+      'findActiveOrPendingLeaveSessionById'
+    ).mockRejectedValueOnce(dbError);
+
+    const dbFailureRes = await Call(tokenLoginApi.default, { auth });
+    expect(dbFailureRes.error).toBe(dbError);
+    const { jsonRes } = await vi.importActual<typeof import('@fastgpt/service/common/response')>(
+      '@fastgpt/service/common/response'
+    );
+    const { res: failure } = createNextHttpContext();
+    jsonRes(failure, { code: 500, error: dbFailureRes.error });
+    expect(failure.statusCode).toBe(500);
+    expect(failure.json).toHaveBeenCalledWith(expect.objectContaining({ code: 500 }));
+
+    await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+      id: String(testTmb._id),
+      userId: String(testUser._id),
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
+
+    const inactiveRes = await Call(tokenLoginApi.default, { auth });
+    const { res: inactive } = createNextHttpContext();
+    jsonRes(inactive, { code: 500, error: inactiveRes.error });
+    expect(inactive.statusCode).toBe(403);
+    expect(inactive.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: ERROR_RESPONSE[TeamErrEnum.unAuthTeam].code,
+        statusText: TeamErrEnum.unAuthTeam
+      })
+    );
   });
 });

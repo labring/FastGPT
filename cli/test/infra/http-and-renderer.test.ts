@@ -161,6 +161,9 @@ describe('FastGptHttpClient (ky) & OutputRenderer (picocolors)', () => {
           403
         );
       }
+      if (url.endsWith('/support/user/account/whoami')) {
+        return jsonResponse({ code: 500019, statusText: 'userForbidden' }, 403);
+      }
       if (url.endsWith('/apikey-401')) {
         return jsonResponse(
           {
@@ -214,6 +217,14 @@ describe('FastGptHttpClient (ky) & OutputRenderer (picocolors)', () => {
       hint: expect.stringContaining('fastgpt login')
     });
 
+    await expect(
+      client.request({ method: 'GET', path: '/support/user/account/whoami' })
+    ).rejects.toMatchObject({
+      code: 'AUTH_INVALID',
+      exitCode: CliExitCode.auth,
+      hint: expect.stringContaining('account'),
+      details: { httpStatus: 403, serverCode: 500019, statusText: 'userForbidden' }
+    });
     await expect(client.request({ method: 'GET', path: '/apikey-401' })).rejects.toMatchObject({
       code: 'AUTH_INVALID',
       exitCode: CliExitCode.auth,

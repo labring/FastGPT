@@ -1,4 +1,7 @@
 import { create, devtools, persist, immer } from '@fastgpt/web/common/zustand';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { getErrResponse } from '@fastgpt/global/common/error/utils';
 
 import type { UserUpdateParams } from '@/types/user';
 import { getTokenLogin, putUserInfo } from '@/web/support/user/api';
@@ -16,6 +19,7 @@ type State = {
 
   userInfo: UserType | null;
   isTeamAdmin: boolean;
+  loadUserInfo: () => Promise<UserType>;
   initUserInfo: () => Promise<UserType | null>;
   setUserInfo: (user: UserType | null) => void;
   updateUserInfo: (user: UserUpdateParams) => Promise<void>;
@@ -29,82 +33,103 @@ type State = {
 export const useUserStore = create<State>()(
   devtools(
     persist(
-      immer((set, get) => ({
-        systemMsgReadId: '',
-        setSysMsgReadId(id: string) {
-          set((state) => {
-            state.systemMsgReadId = id;
-          });
-        },
-        enterpriseAuthNoticeReadTeamIds: [],
-        setEnterpriseAuthNoticeRead(teamId: string) {
-          if (!teamId) return;
+      immer((set, get) => {
+        // 仅在资料保存期间保留首个请求前的快照和按提交顺序排列的修改。
+        let edits: { base: UserType; changes: Set<UserUpdateParams>; pending: number } | undefined;
+        return {
+          systemMsgReadId: '',
+          setSysMsgReadId(id: string) {
+            set((state) => {
+              state.systemMsgReadId = id;
+            });
+          },
+          enterpriseAuthNoticeReadTeamIds: [],
+          setEnterpriseAuthNoticeRead(teamId: string) {
+            if (!teamId) return;
 
-          set((state) => {
-            if (state.enterpriseAuthNoticeReadTeamIds.includes(teamId)) return;
-            state.enterpriseAuthNoticeReadTeamIds.push(teamId);
-          });
-        },
+            set((state) => {
+              if (state.enterpriseAuthNoticeReadTeamIds.includes(teamId)) return;
+              state.enterpriseAuthNoticeReadTeamIds.push(teamId);
+            });
+          },
 
-        userInfo: null,
-        isTeamAdmin: false,
-        async initUserInfo() {
-          get().initTeamPlanStatus();
-
-          try {
-            const res = await getTokenLogin();
-            get().setUserInfo(res);
-
-            //设置html的fontsize
-            const html = document?.querySelector('html');
-            if (html) {
-              // html.style.fontSize = '16px';
+          userInfo: null,
+          isTeamAdmin: false,
+          // 页面鉴权需要区分加载失败与无权限，其他调用方保持失败返回 null 的约定。
+          async loadUserInfo() {
+            void get()
+              .initTeamPlanStatus()
+              .catch(() => {});
+            const user = await getTokenLogin().catch((error: unknown) => {
+              // 仅明确的身份拒绝使缓存失效。临时查询故障不能改变上一次确认的身份。
+              const reason = getErrResponse(error)?.statusText;
+              if (reason === TeamErrEnum.unAuthTeam || reason === UserErrEnum.notUser) {
+                get().setUserInfo(null);
+              }
+              throw error;
+            });
+            get().setUserInfo(user);
+            return user;
+          },
+          initUserInfo: () =>
+            get()
+              .loadUserInfo()
+              .catch(() => null),
+          setUserInfo(user: UserType | null) {
+            edits = undefined;
+            setCurrentAuthTmbId(user?.team?.tmbId);
+            set((state) => {
+              state.userInfo = user ? user : null;
+              state.isTeamAdmin = !!user?.team?.permission?.hasManagePer;
+            });
+          },
+          async updateUserInfo(user: UserUpdateParams) {
+            const current = get().userInfo;
+            if (!current) {
+              await putUserInfo(user);
+              return;
             }
-
-            return res;
-          } catch (error) {
-            console.log('[Init user] error', error);
-            return null;
-          }
-        },
-        setUserInfo(user: UserType | null) {
-          setCurrentAuthTmbId(user?.team?.tmbId);
-          set((state) => {
-            state.userInfo = user ? user : null;
-            state.isTeamAdmin = !!user?.team?.permission?.hasManagePer;
-          });
-        },
-        async updateUserInfo(user: UserUpdateParams) {
-          const oldInfo = (get().userInfo ? { ...get().userInfo } : null) as UserType | null;
-          set((state) => {
-            if (!state.userInfo) return;
-            state.userInfo = {
-              ...state.userInfo,
-              ...user
-            };
-          });
-          try {
-            await putUserInfo(user);
-          } catch (error) {
-            set((state) => {
-              state.userInfo = oldInfo;
+            const batch = (edits ??= {
+              base: current,
+              changes: new Set<UserUpdateParams>(),
+              pending: 0
             });
-            return Promise.reject(error);
-          }
-        },
-        // team
-        teamPlanStatus: null,
-        async initTeamPlanStatus() {
-          return getTeamPlanStatus().then((res) => {
-            set((state) => {
-              state.teamPlanStatus = res ?? null;
+            const change = { ...user };
+            batch.changes.add(change);
+            batch.pending++;
+            set({ userInfo: { ...current, ...change } });
+            try {
+              await putUserInfo(user);
+            } catch (error) {
+              // 身份清空或重载后丢弃旧回滚。否则只撤销失败的请求，保留后续修改。
+              if (edits === batch) {
+                batch.changes.delete(change);
+                const userInfo = [...batch.changes].reduce<UserType>(
+                  (info, patch) => ({ ...info, ...patch }),
+                  batch.base
+                );
+                set({ userInfo });
+              }
+              throw error;
+            } finally {
+              batch.pending--;
+              if (edits === batch && !batch.pending) edits = undefined;
+            }
+          },
+          // team
+          teamPlanStatus: null,
+          async initTeamPlanStatus() {
+            return getTeamPlanStatus().then((res) => {
+              set((state) => {
+                state.teamPlanStatus = res ?? null;
+              });
+              return res;
             });
-            return res;
-          });
-        },
-        teamMemberGroups: [],
-        teamOrgs: []
-      })),
+          },
+          teamMemberGroups: [],
+          teamOrgs: []
+        };
+      }),
       {
         name: 'userStore',
         partialize: (state) => ({
