@@ -14,7 +14,7 @@ import {
   normalizeUserInputFormItem
 } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { anyValueDecrypt } from '../../../../common/secret/utils';
+import { decryptSecretValue } from '../../../../common/secret/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import {
   normalizeChatFileStoreValues,
@@ -220,7 +220,7 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
       const inputConfig = inputConfigMap.get(key);
 
       if (inputConfig?.type === FlowNodeInputTypeEnum.password) {
-        return [key, anyValueDecrypt(value)] as const;
+        return [key, decryptSecretValue(value)] as const;
       }
       if (inputConfig?.type === FlowNodeInputTypeEnum.fileSelect) {
         return [

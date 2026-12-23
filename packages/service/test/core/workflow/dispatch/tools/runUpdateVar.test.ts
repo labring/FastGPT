@@ -17,6 +17,7 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
+import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 
 type AnyProps = Parameters<typeof dispatchUpdateVariable>[0];
@@ -27,36 +28,17 @@ type BuildOpts = {
   isChildApp?: boolean;
   chatConfig?: any;
   externalWorkflowVariables?: Record<string, any>;
-  storeVariables?: Record<string, any>;
 };
 
-const createTestVariableState = ({
-  variables,
-  storeVariables = {},
-  chatConfig = {}
-}: {
-  variables: Record<string, any>;
-  storeVariables?: Record<string, any>;
-  chatConfig?: any;
-}) => ({
+const createTestVariableState = (variables: Record<string, any>) => ({
   get: (key: string) => variables[key],
-  getStoreValue: (key: string) => storeVariables[key] ?? variables[key],
+  getStoreValue: (key: string) => variables[key],
   getFileStoreValueByRuntimeUrl: () => undefined,
   toRuntimeRecord: () => ({ ...variables }),
-  toStoreRecord: () => (Object.keys(storeVariables).length > 0 ? storeVariables : variables),
-  clone: () => createTestVariableState({ variables: { ...variables }, storeVariables, chatConfig }),
-  set: async (key: string, value: any) => {
+  toStoreRecord: () => variables,
+  clone: () => createTestVariableState({ ...variables }),
+  set: async (key: string, value: unknown) => {
     variables[key] = value;
-
-    const variableConfig = chatConfig.variables?.find((item: any) => item.key === key);
-    if (variableConfig?.type === VariableInputEnum.password) {
-      storeVariables[key] = {
-        secret: `mock-secret:${value}`
-      };
-    } else if (Object.keys(storeVariables).length > 0) {
-      storeVariables[key] = value;
-    }
-
     return value;
   }
 });
@@ -96,11 +78,7 @@ const buildProps = (
     usagePush: vi.fn(),
     chatConfig: opts.chatConfig ?? {},
     params: { updateList },
-    variableContext: createTestVariableState({
-      variables,
-      storeVariables: opts.storeVariables,
-      chatConfig: opts.chatConfig
-    }),
+    variableContext: createTestVariableState(variables),
     runtimeNodesMap,
     workflowStreamResponse: opts.workflowStreamResponse,
     externalProvider: { externalWorkflowVariables: opts.externalWorkflowVariables ?? {} },
@@ -339,36 +317,53 @@ describe('dispatchUpdateVariable — Boolean', () => {
 });
 
 describe('dispatchUpdateVariable — Store variables', () => {
-  it('should encrypt password values when writing storeVariables', async () => {
-    const variables = { pwd: 'old' };
-    const storeVariables: Record<string, any> = {};
-
-    const result = await dispatchUpdateVariable(
-      buildProps(
-        variables,
+  it.each([
+    ['123456', '123456', '1***6'],
+    [123456, '123456', '1***6'],
+    [false, 'false', 'f***e'],
+    [{ k: 'test' }, '{"k":"test"}', '{***}'],
+    [['test'], '["test"]', '[***]']
+  ] as const)(
+    '密码引用 %j 时，运行值为文本，仅密文进入存储和推流',
+    async (source, text, masked) => {
+      const workflowStreamResponse = vi.fn();
+      const variablesConfig = [
+        {
+          key: 'pwd',
+          label: 'pwd',
+          description: '',
+          type: VariableInputEnum.password,
+          valueType: WorkflowIOValueTypeEnum.string
+        }
+      ];
+      const props = buildProps(
+        {},
         [
           {
             variable: ref('pwd'),
-            value: ['', 'new-secret'],
-            valueType: WorkflowIOValueTypeEnum.string,
-            renderType: FlowNodeInputTypeEnum.input
+            value: ref('source'),
+            renderType: FlowNodeInputTypeEnum.reference
           }
         ],
-        {
-          storeVariables,
-          chatConfig: {
-            variables: [{ key: 'pwd', type: VariableInputEnum.password }]
-          }
-        }
-      )
-    );
-
-    expect(result).toMatchObject({ responseData: { updateVarResult: ['n***t'] } });
-    expect(variables.pwd).toBe('new-secret');
-    expect(storeVariables.pwd).toHaveProperty('secret');
-    expect(typeof storeVariables.pwd.secret).toBe('string');
-    expect(storeVariables.pwd.secret).not.toBe('new-secret');
-  });
+        { isChildApp: false, workflowStreamResponse, chatConfig: { variables: variablesConfig } }
+      );
+      const variableContext = await WorkflowVariableState.create({
+        ...props,
+        variablesConfig,
+        runtimeOnlyVariables: { source }
+      });
+      const result = await dispatchUpdateVariable({ ...props, variableContext });
+      expect(result).toMatchObject({ responseData: { updateVarResult: [masked] } });
+      expect(variableContext.get('pwd')).toBe(text);
+      const stored = variableContext.toStoreRecord();
+      expect(stored).toEqual({ pwd: { secret: expect.any(String) } });
+      expect(decryptSecretValue(stored.pwd)).toBe(text);
+      expect(workflowStreamResponse).toHaveBeenCalledWith({
+        event: 'updateVariables',
+        data: stored
+      });
+    }
+  );
 });
 
 describe('dispatchUpdateVariable — Array', () => {

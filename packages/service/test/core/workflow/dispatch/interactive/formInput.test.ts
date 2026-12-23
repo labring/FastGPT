@@ -86,7 +86,7 @@ describe('dispatchFormInput', () => {
             required: false,
             defaultValue: 'Alice'
           },
-          ...['code', 'long', 'numeric'].map((key) => ({
+          ...['code', 'long', 'numeric', 'digits'].map((key) => ({
             key,
             label: key,
             type: FlowNodeInputTypeEnum.password,
@@ -111,7 +111,13 @@ describe('dispatchFormInput', () => {
     expect(interactive.params.inputForm[0]).not.toHaveProperty('value');
     expect(interactive.params.inputForm[0]).not.toHaveProperty('valueType');
 
-    const values = { name: '🔒abc🐱', code: '09', long: '🔒abc🐱', numeric: 12345 };
+    const values = {
+      name: '🔒abc🐱',
+      code: '09',
+      long: '🔒abc🐱',
+      numeric: 12345,
+      digits: '123456'
+    };
     const content = JSON.stringify({
       ...values,
       code: { secret: encryptSecret(values.code) },
@@ -129,7 +135,8 @@ describe('dispatchFormInput', () => {
       name: '🔒abc🐱',
       code: '***',
       long: '🔒***🐱',
-      numeric: '***'
+      numeric: '***',
+      digits: '1***6'
     });
     expect(params.userInputForms[0]).toEqual({
       ...interactive.params.inputForm[0],
