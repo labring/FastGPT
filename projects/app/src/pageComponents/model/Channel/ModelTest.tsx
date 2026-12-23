@@ -8,7 +8,8 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
-import { getErrText } from '@fastgpt/global/common/error/utils';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { getErrResponse, getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun, delayWithSignal } from '@fastgpt/global/common/system/utils';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
@@ -32,22 +33,30 @@ const MODEL_TEST_WINDOW_LIMIT = 5;
 // 服务端 ModelTest 为 1s 固定窗口 5 QPS；客户端按 1.1s 滑动窗口限频，预留抖动余量避免边界撞窗。
 const MODEL_TEST_WINDOW_MS = 1100;
 
-/** 在客户端维持与服务端 5 QPS 匹配的派发速率，防止快速返回时触发 tooManyRequest 误报失败。 */
+type ModelTestWindow = {
+  recentStarts: number[];
+  resumeAt: number;
+};
+
+/** 同一弹窗的首次派发和重试共用额度，等待期间收到限流响应时重新计算放行时间。 */
 const waitForModelTestSlot = async (
-  recentStarts: number[],
+  limiter: ModelTestWindow,
   signal: AbortSignal
 ): Promise<boolean> => {
+  const { recentStarts } = limiter;
   while (true) {
     if (signal.aborted) return false;
     const now = Date.now();
     while (recentStarts.length > 0 && now - recentStarts[0] >= MODEL_TEST_WINDOW_MS) {
       recentStarts.shift();
     }
-    if (recentStarts.length < MODEL_TEST_WINDOW_LIMIT) {
+    const nextSlot =
+      recentStarts.length < MODEL_TEST_WINDOW_LIMIT ? now : recentStarts[0] + MODEL_TEST_WINDOW_MS;
+    const waitMs = Math.max(nextSlot, limiter.resumeAt) - now;
+    if (waitMs <= 0) {
       recentStarts.push(now);
       return true;
     }
-    const waitMs = Math.max(1, MODEL_TEST_WINDOW_MS - (now - recentStarts[0]));
     try {
       await delayWithSignal(waitMs, signal);
     } catch (error) {
@@ -90,7 +99,7 @@ const ModelTest = ({
   const [testModelList, setTestModelList] = useState<ModelTestItem[]>([]);
   const hasAutoStartedRef = useRef(false);
   const mountedRef = useRef(true);
-  const recentStartTimestampsRef = useRef<number[]>([]);
+  const limiterRef = useRef<ModelTestWindow>({ recentStarts: [], resumeAt: 0 });
   const activeControllersRef = useRef(new Set<AbortController>());
 
   useEffect(() => {
@@ -143,36 +152,39 @@ const ModelTest = ({
 
   /** 等待可用派发额度后执行单个模型测试并更新对应行状态，取消或卸载时直接退出。 */
   const executeSingleModelTest = async (modelId: string, signal: AbortSignal): Promise<boolean> => {
-    const acquired = await waitForModelTestSlot(recentStartTimestampsRef.current, signal);
-    if (!acquired || !mountedRef.current) return true;
-    setTestModelList((prev) =>
-      prev.map((item) =>
-        item.modelId === modelId ? { ...item, status: 'running', message: '', loading: true } : item
-      )
-    );
-    const start = Date.now();
-    try {
-      await testModel({ modelId, channelId, channelType });
-      if (!mountedRef.current) return true;
-      const duration = Date.now() - start;
+    const limiter = limiterRef.current;
+    const updateRow = (
+      change: Pick<ModelTestItem, 'status' | 'message' | 'duration' | 'loading'>
+    ) =>
       setTestModelList((prev) =>
-        prev.map((item) =>
-          item.modelId === modelId
-            ? { ...item, status: 'success', duration: duration / 1000, loading: false }
-            : item
-        )
+        prev.map((item) => (item.modelId === modelId ? { ...item, ...change } : item))
       );
-      return true;
-    } catch (error) {
-      if (!mountedRef.current) return false;
-      setTestModelList((prev) =>
-        prev.map((item) =>
-          item.modelId === modelId
-            ? { ...item, status: 'error', message: getErrText(error), loading: false }
-            : item
-        )
-      );
-      return false;
+
+    for (let attempt = 0; ; attempt++) {
+      const acquired = await waitForModelTestSlot(limiter, signal);
+      if (!acquired || signal.aborted || !mountedRef.current) return true;
+
+      updateRow({ status: 'running', message: '', loading: true });
+      const start = Date.now();
+      try {
+        await testModel({ modelId, channelId, channelType });
+        if (signal.aborted || !mountedRef.current) return true;
+        updateRow({ status: 'success', duration: (Date.now() - start) / 1000, loading: false });
+        return true;
+      } catch (error) {
+        if (signal.aborted || !mountedRef.current) return true;
+        const response = getErrResponse(error);
+        // 成员限流发生在调用模型前。以收到拒绝的时间重新计窗，只重排一次，避免重放上游请求。
+        if (response?.code === 429 && response.statusText === ERROR_ENUM.tooManyRequest) {
+          limiter.resumeAt = Date.now() + MODEL_TEST_WINDOW_MS;
+          if (attempt === 0) {
+            updateRow({ status: 'waiting' });
+            continue;
+          }
+        }
+        updateRow({ status: 'error', message: getErrText(error), loading: false });
+        return false;
+      }
     }
   };
 
