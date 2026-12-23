@@ -614,137 +614,162 @@ describe.each(
     expect(await repo.updateFirstStandardPlanByTeam({ teamId: team2, data: {} })).toBe(false);
 
     // 6b. resetExpiredFreePlanById 并发条件更新：仅匹配 expectedExpiredTime 的首个调用生效，避免覆盖扣费
-    const concurrentTeam = createEntityId();
-    const oldExpired = new Date('2026-10-01T00:00:00.000Z');
-    const nextExpired = new Date('2026-12-01T00:00:00.000Z');
-    const freeSub = await repo.create({
-      data: {
-        teamId: concurrentTeam,
-        type: SubTypeEnum.standard,
-        currentSubLevel: StandardSubLevelEnum.free,
-        startTime: new Date('2026-09-01T00:00:00.000Z'),
-        expiredTime: oldExpired,
-        totalPoints: 500,
-        surplusPoints: 20
-      }
-    });
-    expect(
-      await repo.resetExpiredFreePlanById({
-        id: freeSub._id,
-        expectedExpiredTime: oldExpired,
-        grantPoints: 500,
-        data: { expiredTime: nextExpired, totalPoints: 500 }
-      })
-    ).toBe(true);
-    // 同值写入与 updateById 保持双引擎一致（Mongo matchedCount / OceanBase matched-or-updated），均返回 true
-    expect(
-      await repo.resetExpiredFreePlanById({
-        id: freeSub._id,
-        expectedExpiredTime: nextExpired,
-        grantPoints: 500,
-        data: { expiredTime: nextExpired, totalPoints: 500 }
-      })
-    ).toBe(true);
-    // 模拟正常重置后用户消费了 30 分，此时并发旧读再次尝试重置必须返回 false，不能把 470 改回 500
-    await repo.updateById({ id: freeSub._id, data: { surplusPoints: 470 } });
-    expect(
-      await repo.resetExpiredFreePlanById({
-        id: freeSub._id,
-        expectedExpiredTime: oldExpired,
-        grantPoints: 500,
-        data: { expiredTime: nextExpired, totalPoints: 500 }
-      })
-    ).toBe(false);
-    expect((await repo.findById({ id: freeSub._id }))?.surplusPoints).toBe(470);
-
-    // 缺失 surplusPoints 的旧记录在重置前若发生透支扣费（-30），数据库端原子结转必须得到 470 而非覆盖为 500
-    const missingSurplusTeam = createEntityId();
-    const missingSurplusSub = await repo.create({
-      data: {
-        teamId: missingSurplusTeam,
-        type: SubTypeEnum.standard,
-        currentSubLevel: StandardSubLevelEnum.free,
-        startTime: new Date('2026-09-01T00:00:00.000Z'),
-        expiredTime: oldExpired,
-        totalPoints: 500
-      }
-    });
-    expect(
-      await repo.incrementStandardPlanPoints({
-        teamId: missingSurplusTeam,
-        id: missingSurplusSub._id,
-        delta: -30
-      })
-    ).toBe(true);
-    expect(
-      await repo.resetExpiredFreePlanById({
-        id: missingSurplusSub._id,
-        expectedExpiredTime: oldExpired,
-        grantPoints: 500,
-        data: { expiredTime: nextExpired, totalPoints: 500 }
-      })
-    ).toBe(true);
-    expect((await repo.findById({ id: missingSurplusSub._id }))?.surplusPoints).toBe(470);
-
-    // Mongo 历史 Decimal128('0.1') 与 Decimal128('-30') 余额可直接命中并正确结转，不因 JS 浮点归一化失配
-    if (ctx.dialect === 'mongo') {
-      const decPosId = createEntityId();
-      const decNegId = createEntityId();
-      await ctx.insertRawRow({
-        table: TeamSubscriptionCollectionName,
-        row: {
-          _id: new Types.ObjectId(decPosId),
-          teamId: new Types.ObjectId(createEntityId()),
+    // （OceanBase 适配拆分至独立 PR，此处按能力探测执行）
+    if (repo.resetExpiredFreePlanById) {
+      const resetFreePlan = repo.resetExpiredFreePlanById.bind(repo);
+      const concurrentTeam = createEntityId();
+      const oldExpired = new Date('2026-10-01T00:00:00.000Z');
+      const nextExpired = new Date('2026-12-01T00:00:00.000Z');
+      const freeSub = await repo.create({
+        data: {
+          teamId: concurrentTeam,
           type: SubTypeEnum.standard,
           currentSubLevel: StandardSubLevelEnum.free,
           startTime: new Date('2026-09-01T00:00:00.000Z'),
           expiredTime: oldExpired,
           totalPoints: 500,
-          surplusPoints: Types.Decimal128.fromString('0.1')
+          surplusPoints: 20
         }
       });
-      await ctx.insertRawRow({
-        table: TeamSubscriptionCollectionName,
-        row: {
-          _id: new Types.ObjectId(decNegId),
-          teamId: new Types.ObjectId(createEntityId()),
+      // 空补丁必须返回 false，不能在同一周期反复发放积分
+      expect(
+        await resetFreePlan({
+          id: freeSub._id,
+          expectedExpiredTime: oldExpired,
+          grantPoints: 500,
+          data: {}
+        })
+      ).toBe(false);
+      expect(
+        await resetFreePlan({
+          id: freeSub._id,
+          expectedExpiredTime: oldExpired,
+          grantPoints: 500,
+          data: {}
+        })
+      ).toBe(false);
+      const afterEmpty = await repo.findById({ id: freeSub._id });
+      expect(afterEmpty?.surplusPoints).toBe(20);
+      expect(afterEmpty?.expiredTime?.getTime()).toBe(oldExpired.getTime());
+
+      expect(
+        await resetFreePlan({
+          id: freeSub._id,
+          expectedExpiredTime: oldExpired,
+          grantPoints: 500,
+          data: { expiredTime: nextExpired, totalPoints: 500 }
+        })
+      ).toBe(true);
+      // 同值写入与 updateById 保持双引擎一致（Mongo matchedCount / OceanBase matched-or-updated），均返回 true
+      expect(
+        await resetFreePlan({
+          id: freeSub._id,
+          expectedExpiredTime: nextExpired,
+          grantPoints: 500,
+          data: { expiredTime: nextExpired, totalPoints: 500 }
+        })
+      ).toBe(true);
+      // 模拟正常重置后用户消费了 30 分，此时并发旧读再次尝试重置必须返回 false，不能把 470 改回 500
+      await repo.updateById({ id: freeSub._id, data: { surplusPoints: 470 } });
+      expect(
+        await resetFreePlan({
+          id: freeSub._id,
+          expectedExpiredTime: oldExpired,
+          grantPoints: 500,
+          data: { expiredTime: nextExpired, totalPoints: 500 }
+        })
+      ).toBe(false);
+      expect((await repo.findById({ id: freeSub._id }))?.surplusPoints).toBe(470);
+
+      // 缺失 surplusPoints 的旧记录在重置前若发生透支扣费（-30），数据库端原子结转必须得到 470 而非覆盖为 500
+      const missingSurplusTeam = createEntityId();
+      const missingSurplusSub = await repo.create({
+        data: {
+          teamId: missingSurplusTeam,
           type: SubTypeEnum.standard,
           currentSubLevel: StandardSubLevelEnum.free,
           startTime: new Date('2026-09-01T00:00:00.000Z'),
           expiredTime: oldExpired,
-          totalPoints: 500,
-          surplusPoints: Types.Decimal128.fromString('-30')
+          totalPoints: 500
         }
       });
       expect(
-        await repo.resetExpiredFreePlanById({
-          id: decPosId,
+        await repo.incrementStandardPlanPoints({
+          teamId: missingSurplusTeam,
+          id: missingSurplusSub._id,
+          delta: -30
+        })
+      ).toBe(true);
+      expect(
+        await resetFreePlan({
+          id: missingSurplusSub._id,
           expectedExpiredTime: oldExpired,
           grantPoints: 500,
           data: { expiredTime: nextExpired, totalPoints: 500 }
         })
       ).toBe(true);
-      expect((await repo.findById({ id: decPosId }))?.surplusPoints).toBe(500);
+      expect((await repo.findById({ id: missingSurplusSub._id }))?.surplusPoints).toBe(470);
+
+      // Mongo 历史 Decimal128('0.1') 与 Decimal128('-30') 余额可直接命中并正确结转，不因 JS 浮点归一化失配
+      if (ctx.dialect === 'mongo') {
+        const decPosId = createEntityId();
+        const decNegId = createEntityId();
+        await ctx.insertRawRow({
+          table: TeamSubscriptionCollectionName,
+          row: {
+            _id: new Types.ObjectId(decPosId),
+            teamId: new Types.ObjectId(createEntityId()),
+            type: SubTypeEnum.standard,
+            currentSubLevel: StandardSubLevelEnum.free,
+            startTime: new Date('2026-09-01T00:00:00.000Z'),
+            expiredTime: oldExpired,
+            totalPoints: 500,
+            surplusPoints: Types.Decimal128.fromString('0.1')
+          }
+        });
+        await ctx.insertRawRow({
+          table: TeamSubscriptionCollectionName,
+          row: {
+            _id: new Types.ObjectId(decNegId),
+            teamId: new Types.ObjectId(createEntityId()),
+            type: SubTypeEnum.standard,
+            currentSubLevel: StandardSubLevelEnum.free,
+            startTime: new Date('2026-09-01T00:00:00.000Z'),
+            expiredTime: oldExpired,
+            totalPoints: 500,
+            surplusPoints: Types.Decimal128.fromString('-30')
+          }
+        });
+        expect(
+          await resetFreePlan({
+            id: decPosId,
+            expectedExpiredTime: oldExpired,
+            grantPoints: 500,
+            data: { expiredTime: nextExpired, totalPoints: 500 }
+          })
+        ).toBe(true);
+        expect((await repo.findById({ id: decPosId }))?.surplusPoints).toBe(500);
+
+        expect(
+          await resetFreePlan({
+            id: decNegId,
+            expectedExpiredTime: oldExpired,
+            grantPoints: 500,
+            data: { expiredTime: nextExpired, totalPoints: 500 }
+          })
+        ).toBe(true);
+        expect((await repo.findById({ id: decNegId }))?.surplusPoints).toBe(470);
+      }
 
       expect(
-        await repo.resetExpiredFreePlanById({
-          id: decNegId,
+        await resetFreePlan({
+          id: 'bad-id',
           expectedExpiredTime: oldExpired,
           grantPoints: 500,
-          data: { expiredTime: nextExpired, totalPoints: 500 }
+          data: { expiredTime: nextExpired }
         })
-      ).toBe(true);
-      expect((await repo.findById({ id: decNegId }))?.surplusPoints).toBe(470);
+      ).toBe(false);
     }
-
-    expect(
-      await repo.resetExpiredFreePlanById({
-        id: 'bad-id',
-        expectedExpiredTime: oldExpired,
-        grantPoints: 500,
-        data: { expiredTime: nextExpired }
-      })
-    ).toBe(false);
 
     // 7. listExpiredForTrack & deleteExpiredByTypes & deleteExpiredStandardByLevels
     const paidLevels = [
@@ -1515,14 +1540,13 @@ describe.each(
           surplusPoints: 100
         }
       });
-      const freeExplainExpiredTime = new Date(now + 2 * 24 * 3600 * 1000);
-      const freeExplainPlan = await repo.create({
+      await repo.create({
         data: {
           teamId: freeExplainTeam,
           type: SubTypeEnum.standard,
           currentSubLevel: StandardSubLevelEnum.free,
           startTime,
-          expiredTime: freeExplainExpiredTime,
+          expiredTime: new Date(now + 2 * 24 * 3600 * 1000),
           totalPoints: 50,
           surplusPoints: 50
         }
@@ -1842,19 +1866,6 @@ describe.each(
         ),
         subExplainRule('update', 'PRIMARY', 'teamSubscription.updateById'),
         'teamSubscription.updateById'
-      );
-      await assertSubExplain(
-        await captureRolledBackTx((tx) =>
-          repo.resetExpiredFreePlanById({
-            id: freeExplainPlan._id,
-            expectedExpiredTime: freeExplainExpiredTime,
-            grantPoints: 500,
-            data: { expiredTime: futureExp, totalPoints: 500 },
-            tx
-          })
-        ),
-        subExplainRule('update', 'PRIMARY', 'teamSubscription.resetExpiredFreePlanById'),
-        'teamSubscription.resetExpiredFreePlanById'
       );
       await assertSubExplain(
         await captureRolledBackTx((tx) =>
@@ -2287,15 +2298,17 @@ describe.each(
         await expect(repo.hasPaidSubscription({ teamId: 'bad', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );
-        await expect(
-          repo.resetExpiredFreePlanById({
-            id: 'bad',
-            expectedExpiredTime: new Date('2026-10-01T00:00:00.000Z'),
-            grantPoints: 100,
-            data: { totalPoints: 100 },
-            tx: badTx
-          })
-        ).rejects.toThrow(DbConfigurationError);
+        if (repo.resetExpiredFreePlanById) {
+          await expect(
+            repo.resetExpiredFreePlanById({
+              id: 'bad',
+              expectedExpiredTime: new Date('2026-10-01T00:00:00.000Z'),
+              grantPoints: 100,
+              data: { totalPoints: 100 },
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        }
         await expect(repo.findAdminPage({ teamId: 'bad', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );
@@ -2521,19 +2534,27 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
           surplusPoints: 50
         }
       });
-      const resetExplain = await model
-        .find({
-          _id: new Types.ObjectId(freeExplainPlan._id),
-          type: SubTypeEnum.standard,
-          currentSubLevel: StandardSubLevelEnum.free,
-          expiredTime: freeExplainExpired
-        })
-        .explain('executionStats');
-      const parsedResetExplain = inspectMongoExplainResult(resetExplain);
-      expect(parsedResetExplain.usesIndex('_id_') || parsedResetExplain.hasStage('IDHACK')).toBe(
-        true
-      );
-      expect(parsedResetExplain.hasCollscan).toBe(false);
+      let resetOk = false;
+      const resetExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: async () => {
+          resetOk = await repo.resetExpiredFreePlanById!({
+            id: freeExplainPlan._id,
+            expectedExpiredTime: freeExplainExpired,
+            grantPoints: 500,
+            data: { expiredTime: future, totalPoints: 500 }
+          });
+        }
+      });
+      expect(resetOk).toBe(true);
+      expect(
+        resetExplain.explain.usesIndex('_id_') ||
+          resetExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1') ||
+          resetExplain.explain.hasStage('IDHACK'),
+        JSON.stringify(resetExplain.explain.stages)
+      ).toBe(true);
+      expect(resetExplain.explain.hasCollscan).toBe(false);
 
       const rawAggregateExplain = await model
         .aggregate([

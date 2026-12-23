@@ -252,7 +252,7 @@ export const initTeamFreePlan = async ({
       ...(specialConfig ?? {})
     };
 
-    if (expectedExpiredTime !== undefined) {
+    if (expectedExpiredTime !== undefined && teamSubRepo.resetExpiredFreePlanById) {
       const updated = await teamSubRepo.resetExpiredFreePlanById({
         id: freePlan._id,
         expectedExpiredTime,

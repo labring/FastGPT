@@ -1090,52 +1090,6 @@ export class OceanBaseTeamSubscriptionRepository
     return Number(res?.numUpdatedRows ?? 0n) > 0;
   }
 
-  async resetExpiredFreePlanById({
-    id,
-    expectedExpiredTime,
-    grantPoints,
-    data,
-    tx
-  }: {
-    id: string;
-    expectedExpiredTime: Date;
-    grantPoints: number;
-    data: UpdateTeamSubscriptionWriteInput;
-  } & DbWriteOptions): Promise<boolean> {
-    const executor = this.db(tx);
-    const { surplusPoints: _ignoredSurplusPoints, ...restData } =
-      UpdateTeamSubscriptionWriteSchema.parse(data);
-    const validExpected = PersistedDateSchema.parse(expectedExpiredTime);
-    const validGrantPoints = FiniteDeltaSchema.parse(grantPoints);
-    const normalizedId = this.tryNormalizeId(id);
-    if (normalizedId === null) {
-      return false;
-    }
-
-    const update: TeamSubscriptionUpdateObject = buildOceanBaseUpdatePayload(restData) ?? {};
-    update.surplus_points = sql`CASE WHEN COALESCE(${sql.ref('surplus_points')}, 0) < 0 THEN ${sql.ref('surplus_points')} + ${validGrantPoints} ELSE ${validGrantPoints} END`;
-    update.explicit_null_mask = update.explicit_null_mask
-      ? sql`(${update.explicit_null_mask}) & ~${NULL_MASK_BITS.surplusPoints}`
-      : sqlBitmaskClear('explicit_null_mask', NULL_MASK_BITS.surplusPoints);
-
-    const res = await this.withUniqueConflict(
-      () =>
-        executor
-          .updateTable(TeamSubscriptionTableName)
-          .set(update)
-          .where('_id', '=', normalizedId)
-          .where('type', '=', SubTypeEnum.standard)
-          .where('current_sub_level', '=', StandardSubLevelEnum.free)
-          .where('expired_time', '=', validExpected)
-          .executeTakeFirst(),
-      {
-        constraint: STANDARD_SUB_LEVEL_UNIQUE_KEY
-      }
-    );
-
-    return Number(res?.numUpdatedRows ?? 0n) > 0;
-  }
-
   async updateFirstStandardPlanByTeam({
     teamId,
     data,

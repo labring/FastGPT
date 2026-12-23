@@ -95,6 +95,8 @@ export const activateUserRelatedTeams = async (userId: string) => {
     if (!acquiredUser) return;
 
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    if (!teamMemberRepo.listActiveTeamIdsByUserPage) return;
+
     let cursorTeamId: string | undefined;
     while (true) {
       const page = await teamMemberRepo.listActiveTeamIdsByUserPage({

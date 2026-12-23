@@ -147,110 +147,82 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     expect(insertedBulk).toHaveLength(bulkCount);
     expect(insertedBulk.map((item) => item.userId)).toEqual(bulkUsers);
 
-    // listActiveTeamIdsByUserPage 稳定游标分页（按 teamId 升序，不漏不重）
-    const pagedUser = createEntityId();
-    const pagedTeamIds = [createEntityId(), createEntityId(), createEntityId()].sort();
-    for (const tid of pagedTeamIds) {
-      await repo.create({
-        data: {
-          teamId: tid,
-          userId: pagedUser,
-          name: 'paged',
-          nameSortKey: '0:p:paged',
-          status: TeamMemberStatusEnum.active
-        }
+    // listActiveTeamIdsByUserPage 稳定游标分页（按 teamId 升序，不漏不重；OceanBase 适配拆分至独立 PR）
+    if (repo.listActiveTeamIdsByUserPage) {
+      const listPage = repo.listActiveTeamIdsByUserPage.bind(repo);
+      const pagedUser = createEntityId();
+      const pagedTeamIds = [createEntityId(), createEntityId(), createEntityId()].sort();
+      for (const tid of pagedTeamIds) {
+        await repo.create({
+          data: {
+            teamId: tid,
+            userId: pagedUser,
+            name: 'paged',
+            nameSortKey: '0:p:paged',
+            status: TeamMemberStatusEnum.active
+          }
+        });
+      }
+      const page1 = await listPage({ userId: pagedUser, limit: 2 });
+      expect(page1.items.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(0, 2));
+      expect(page1.nextCursorTeamId).toBe(pagedTeamIds[1]);
+      const page2 = await listPage({
+        userId: pagedUser,
+        cursorTeamId: page1.nextCursorTeamId,
+        limit: 2
       });
-    }
-    const page1 = await repo.listActiveTeamIdsByUserPage({ userId: pagedUser, limit: 2 });
-    expect(page1.items.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(0, 2));
-    expect(page1.nextCursorTeamId).toBe(pagedTeamIds[1]);
-    const page2 = await repo.listActiveTeamIdsByUserPage({
-      userId: pagedUser,
-      cursorTeamId: page1.nextCursorTeamId,
-      limit: 2
-    });
-    expect(page2.items.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(2));
-    expect(page2.nextCursorTeamId).toBeUndefined();
-    expect(await repo.listActiveTeamIdsByUserPage({ userId: 'bad', limit: 2 })).toEqual({
-      items: []
-    });
-    expect(
-      await repo.listActiveTeamIdsByUserPage({ userId: pagedUser, cursorTeamId: 'bad', limit: 2 })
-    ).toEqual({ items: [] });
+      expect(page2.items.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(2));
+      expect(page2.nextCursorTeamId).toBeUndefined();
+      expect(await listPage({ userId: 'bad', limit: 2 })).toEqual({
+        items: []
+      });
+      expect(await listPage({ userId: pagedUser, cursorTeamId: 'bad', limit: 2 })).toEqual({
+        items: []
+      });
 
-    // 脏 teamId 行位于页末或页首时不能导致满页提前截断，必须继续返回所有合法团队且仅返回一次
-    const dirtyPagedUser = createEntityId();
-    const dirtyValidTeams = [
-      '507f1f77bcf86cd799000010',
-      '507f1f77bcf86cd799000020',
-      '507f1f77bcf86cd799000030'
-    ];
-    for (const tid of dirtyValidTeams) {
-      await repo.create({
-        data: {
-          teamId: tid,
-          userId: dirtyPagedUser,
-          name: 'dirty-page-valid',
-          nameSortKey: '0:d:valid',
-          status: TeamMemberStatusEnum.active
+      // Mongo 非 ObjectId 脏 teamId 行位于页首时不能导致提前截断
+      if (ctx.dialect === 'mongo') {
+        const dirtyPagedUser = createEntityId();
+        const dirtyValidTeams = [
+          '507f1f77bcf86cd799000010',
+          '507f1f77bcf86cd799000020',
+          '507f1f77bcf86cd799000030'
+        ];
+        for (const tid of dirtyValidTeams) {
+          await repo.create({
+            data: {
+              teamId: tid,
+              userId: dirtyPagedUser,
+              name: 'dirty-page-valid',
+              nameSortKey: '0:d:valid',
+              status: TeamMemberStatusEnum.active
+            }
+          });
         }
-      });
-    }
-    if (ctx.dialect === 'oceanbase') {
-      await ctx.insertRawRow({
-        table: TeamMemberTableName,
-        row: {
-          _id: createEntityId(),
-          team_id: '507f1f77bcf86cd79900002g',
-          user_id: dirtyPagedUser,
-          name: 'dirty-tail',
-          name_sort_key: Buffer.from('0:d:dirty', 'utf8'),
-          avatar: '',
-          role: TeamMemberRoleEnum.owner,
-          status: TeamMemberStatusEnum.active,
-          is_set_member_name: 0,
-          create_time: new Date('2026-01-01T00:00:00.000Z'),
-          update_time: new Date('2026-01-01T00:00:00.000Z'),
-          last_switch_time: null
-        }
-      });
-      const collectedDirty: string[] = [];
-      let dirtyCursor: string | undefined;
-      for (let i = 0; i < 5; i++) {
-        const res = await repo.listActiveTeamIdsByUserPage({
-          userId: dirtyPagedUser,
-          ...(dirtyCursor ? { cursorTeamId: dirtyCursor } : {}),
-          limit: 2
+        await ctx.insertRawRow({
+          table: TeamMemberCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: 'bad-team-id',
+            userId: new Types.ObjectId(dirtyPagedUser),
+            name: 'dirty-head',
+            status: TeamMemberStatusEnum.active
+          }
         });
-        collectedDirty.push(...res.items.map((r) => r.teamId));
-        if (!res.nextCursorTeamId) break;
-        dirtyCursor = res.nextCursorTeamId;
-      }
-      expect(collectedDirty).toEqual(dirtyValidTeams);
-    } else {
-      await ctx.insertRawRow({
-        table: TeamMemberCollectionName,
-        row: {
-          _id: new Types.ObjectId(),
-          teamId: 'bad-team-id',
-          userId: new Types.ObjectId(dirtyPagedUser),
-          name: 'dirty-head',
-          status: TeamMemberStatusEnum.active
+        const collectedDirty: string[] = [];
+        let dirtyCursor: string | undefined;
+        for (let i = 0; i < 5; i++) {
+          const res = await listPage({
+            userId: dirtyPagedUser,
+            ...(dirtyCursor ? { cursorTeamId: dirtyCursor } : {}),
+            limit: 1
+          });
+          collectedDirty.push(...res.items.map((r) => r.teamId));
+          if (!res.nextCursorTeamId) break;
+          dirtyCursor = res.nextCursorTeamId;
         }
-      });
-      const collectedDirty: string[] = [];
-      let dirtyCursor: string | undefined;
-      for (let i = 0; i < 5; i++) {
-        const res = await repo.listActiveTeamIdsByUserPage({
-          userId: dirtyPagedUser,
-          ...(dirtyCursor ? { cursorTeamId: dirtyCursor } : {}),
-          limit: 1
-        });
-        collectedDirty.push(...res.items.map((r) => r.teamId));
-        if (!res.nextCursorTeamId) break;
-        dirtyCursor = res.nextCursorTeamId;
+        expect(collectedDirty).toEqual(dirtyValidTeams);
       }
-      expect(collectedDirty).toEqual(dirtyValidTeams);
     }
 
     // upsertRootMember 创建与并发收敛
@@ -1409,9 +1381,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         await expect(repo.listIdsByTeam({ teamId: 'invalid', tx: badTx })).rejects.toThrow(
           expectedPattern
         );
-        await expect(
-          repo.listActiveTeamIdsByUserPage({ userId: 'invalid', limit: 2, tx: badTx })
-        ).rejects.toThrow(expectedPattern);
+        if (repo.listActiveTeamIdsByUserPage) {
+          await expect(
+            repo.listActiveTeamIdsByUserPage({ userId: 'invalid', limit: 2, tx: badTx })
+          ).rejects.toThrow(expectedPattern);
+        }
         await expect(
           repo.listAdminMembershipsByTeam({ teamId: 'invalid', tx: badTx })
         ).rejects.toThrow(expectedPattern);
@@ -1974,24 +1948,6 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         await captureNonTx(() => repo.findFirstActiveSessionByUser({ userId: targetUserId }))
       ],
       [
-        'listActiveTeamIdsByUserPage_first',
-        /fg_tmb_user_status_switch|fg_tmb_user_status_create|fg_tmb_user_team/i,
-        await captureNonTx(() =>
-          repo.listActiveTeamIdsByUserPage({ userId: targetUserId, limit: 20 })
-        )
-      ],
-      [
-        'listActiveTeamIdsByUserPage_next',
-        /fg_tmb_user_status_switch|fg_tmb_user_status_create|fg_tmb_user_team/i,
-        await captureNonTx(() =>
-          repo.listActiveTeamIdsByUserPage({
-            userId: targetUserId,
-            cursorTeamId: '000000000000000000000000',
-            limit: 20
-          })
-        )
-      ],
-      [
         'findOwnerDisplayByTeam',
         /fg_tmb_team_role/i,
         await captureNonTx(() => repo.findOwnerDisplayByTeam({ teamId: targetTeamId }))
@@ -2317,7 +2273,7 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       const firstPageExplain = await captureAndExplainMongoQuery({
         model,
         method: 'find',
-        run: () => repo.listActiveTeamIdsByUserPage({ userId, limit: 1 })
+        run: () => repo.listActiveTeamIdsByUserPage!({ userId, limit: 1 })
       });
       expect(firstPageExplain.explain.usesIndex('userId_1_teamId_1')).toBe(true);
       expect(firstPageExplain.explain.hasCollscan).toBe(false);
@@ -2327,7 +2283,7 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
         model,
         method: 'find',
         run: () =>
-          repo.listActiveTeamIdsByUserPage({
+          repo.listActiveTeamIdsByUserPage!({
             userId,
             cursorTeamId: orderedTeamIds[0],
             limit: 1

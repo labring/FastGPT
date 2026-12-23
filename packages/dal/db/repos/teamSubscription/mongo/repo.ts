@@ -644,8 +644,11 @@ export class MongoTeamSubscriptionRepository
     }
 
     const update = buildMongoUpdatePayload(parsed);
-    const setFields = update?.$set ?? {};
-    const unsetKeys = Object.keys(update?.$unset ?? {});
+    if (update === null) {
+      return false;
+    }
+    const setFields = update.$set ?? {};
+    const unsetKeys = Object.keys(update.$unset ?? {});
 
     const pipeline: Array<Record<string, unknown>> = [
       {

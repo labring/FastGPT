@@ -1081,7 +1081,7 @@ describe('initTeamFreePlan', () => {
       surplusPoints: -750
     };
     const resetMock = vi
-      .fn<TeamSubscriptionRepository['resetExpiredFreePlanById']>()
+      .fn<NonNullable<TeamSubscriptionRepository['resetExpiredFreePlanById']>>()
       .mockResolvedValue(false);
     const updateMock = vi.fn<TeamSubscriptionRepository['updateById']>();
     teamSubRepoOverrides.findByTeamAndStandardLevel = vi
@@ -1125,7 +1125,7 @@ describe('initTeamFreePlan', () => {
       .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
       .mockImplementation(async () => storedPlan);
     teamSubRepoOverrides.resetExpiredFreePlanById = vi
-      .fn<TeamSubscriptionRepository['resetExpiredFreePlanById']>()
+      .fn<NonNullable<TeamSubscriptionRepository['resetExpiredFreePlanById']>>()
       .mockImplementation(async ({ expectedExpiredTime, grantPoints }) => {
         if (!deducted) {
           deducted = true;
@@ -1234,7 +1234,7 @@ describe('initTeamFreePlan', () => {
       .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
       .mockResolvedValue(stuckPlan);
     teamSubRepoOverrides.resetExpiredFreePlanById = vi
-      .fn<TeamSubscriptionRepository['resetExpiredFreePlanById']>()
+      .fn<NonNullable<TeamSubscriptionRepository['resetExpiredFreePlanById']>>()
       .mockResolvedValue(false);
 
     await expect(getTeamPlanStatus({ teamId })).rejects.toThrow(

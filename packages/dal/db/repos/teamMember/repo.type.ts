@@ -578,9 +578,10 @@ export type TeamMemberRepository = {
   /**
    * 按 `(userId, teamId)` 稳定升序游标分页列举活跃团队摘要。
    * - `userId` 或显式传入的 `cursorTeamId` 非法时返回 `{ items: [] }`；
-   * - `nextCursorTeamId` 按实际扫描到的末行决定（即使本页含被归一化跳过的脏行仍可继续推进）。
+   * - `nextCursorTeamId` 按实际扫描到的末行决定（即使本页含被归一化跳过的脏行仍可继续推进）；
+   * - 过渡期暂设为可选（待独立 OceanBase 适配 PR 接入后收紧为必填）。
    */
-  listActiveTeamIdsByUserPage: (
+  listActiveTeamIdsByUserPage?: (
     params: {
       userId: string;
       cursorTeamId?: string;
