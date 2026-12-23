@@ -918,7 +918,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     const uppercaseDatasetId = lowercaseDatasetId.toUpperCase();
     const collectionId = createEntityId();
 
-    const [multiVectorDoc] = await repo.createMany({
+    const [multiVectorDoc, secondDoc] = await repo.createMany({
       items: [
         {
           teamId,
@@ -930,16 +930,27 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-cross-a', text: 'a' },
             { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-cross-b', text: 'b' }
           ]
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId: lowercaseDatasetId,
+          collectionId,
+          q: 'second-batch chunk',
+          indexes: [
+            { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-cross-second', text: 'second' }
+          ]
         }
       ]
     });
 
     const crossBatchVectorIds = Array.from(
-      { length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 },
+      { length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 2 },
       (_, index) => `vec-padding-${index}`
     );
     crossBatchVectorIds[0] = 'vec-cross-a';
     crossBatchVectorIds[DEFAULT_MONGO_INSERT_CHUNK_SIZE] = 'vec-cross-b';
+    crossBatchVectorIds[DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1] = 'vec-cross-second';
 
     const recalled = await repo.findRecallItemsByVectorIds({
       teamId,
@@ -947,8 +958,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       collectionIds: [collectionId],
       vectorIds: crossBatchVectorIds
     });
-    expect(recalled).toHaveLength(1);
-    expect(recalled[0]?._id).toBe(multiVectorDoc._id);
+    expect(recalled.map((item) => item._id)).toEqual([multiVectorDoc._id, secondDoc._id]);
 
     for (const collectionIds of [[collectionId.toUpperCase()], 'all'] as const) {
       const rows = await repo.listDeletionBatch({
@@ -956,13 +966,136 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         datasetId: uppercaseDatasetId,
         collectionIds
       });
-      expect(rows).toHaveLength(1);
-      expect('invalidCollectionId' in rows[0]!).toBe(false);
-      if (!('invalidCollectionId' in rows[0]!)) {
-        expect(rows[0]!.datasetId).toBe(lowercaseDatasetId);
-        expect(rows[0]!.collectionId).toBe(collectionId);
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect('invalidCollectionId' in row).toBe(false);
+        if (!('invalidCollectionId' in row)) {
+          expect(row.datasetId).toBe(lowercaseDatasetId);
+          expect(row.collectionId).toBe(collectionId);
+        }
       }
     }
+  });
+
+  it('handles empty inputs and invalid IDs consistently across recall, deletion batch, and save methods', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const customIndex = {
+      type: DatasetDataIndexTypeEnum.custom,
+      dataId: 'vec-invalid-id',
+      text: 'custom'
+    };
+
+    expect(
+      await repo.findRecallItemsByVectorIds({
+        teamId,
+        datasetIds: [datasetId],
+        collectionIds: [collectionId],
+        vectorIds: []
+      })
+    ).toEqual([]);
+    expect(
+      await repo.findRecallItemsByVectorIds({
+        teamId,
+        datasetIds: [],
+        collectionIds: [collectionId],
+        vectorIds: ['vec-any']
+      })
+    ).toEqual([]);
+    expect(
+      await repo.findRecallItemsByVectorIds({
+        teamId,
+        datasetIds: [datasetId],
+        collectionIds: [],
+        vectorIds: ['vec-any']
+      })
+    ).toEqual([]);
+    expect(
+      await repo.findRecallItemsByVectorIds({
+        teamId: 'invalid',
+        datasetIds: [datasetId],
+        collectionIds: [collectionId],
+        vectorIds: ['vec-any']
+      })
+    ).toEqual([]);
+    expect(
+      await repo.findRecallItemsByVectorIds({
+        teamId,
+        datasetIds: ['invalid'],
+        collectionIds: [collectionId],
+        vectorIds: ['vec-any']
+      })
+    ).toEqual([]);
+    expect(
+      await repo.findRecallItemsByVectorIds({
+        teamId,
+        datasetIds: [datasetId],
+        collectionIds: ['invalid'],
+        vectorIds: ['vec-any']
+      })
+    ).toEqual([]);
+
+    expect(
+      await repo.listDeletionBatch({
+        teamId,
+        datasetId,
+        collectionIds: []
+      })
+    ).toEqual([]);
+    expect(
+      await repo.listDeletionBatch({
+        teamId,
+        datasetId,
+        collectionIds: ['invalid']
+      })
+    ).toEqual([]);
+    await expect(
+      repo.listDeletionBatch({
+        teamId,
+        datasetId: 'invalid',
+        collectionIds: [collectionId]
+      })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    await expect(
+      repo.listDeletionBatch({
+        teamId,
+        datasetId: 'invalid',
+        collectionIds: 'all'
+      })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    await expect(
+      repo.listDeletionBatch({
+        teamId: 'invalid',
+        datasetId,
+        collectionIds: 'all'
+      })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+
+    expect(
+      await repo.updateContentAndIndexes({
+        id: 'invalid',
+        q: 'q',
+        a: 'a',
+        indexes: []
+      })
+    ).toBe(0);
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: 'invalid',
+        q: 'q',
+        a: 'a',
+        replaceAllIndexes: false,
+        nextIndexes: []
+      })
+    ).toBe(0);
+    expect(
+      await repo.replaceCustomIndex({
+        id: 'invalid',
+        oldVectorId: 'vec-invalid-id',
+        newIndex: customIndex
+      })
+    ).toBe(0);
   });
 
   it('returns matched semantics (1 on same-ms idempotent replay, 0 on mismatch) across save methods', async () => {
@@ -985,85 +1118,159 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       text: 'custom'
     };
 
-    const [doc] = await repo.createMany({
-      items: [
-        {
-          teamId,
-          tmbId,
-          datasetId,
-          collectionId,
-          q: 'same-ms q',
-          a: 'same-ms a',
-          indexes: [customIndex, systemIndex],
-          updateTime: sameTime
-        }
-      ]
-    });
+    // 每条入口使用独立样本连续同值重放 3 次，避免交替写重建或移除子文档 _id 掩盖 modifiedCount 回退。
+    const [contentDoc, systemKeepCustomDoc, systemReplaceAllDoc, customDoc] = await repo.createMany(
+      {
+        items: [
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            q: 'same-ms content q',
+            a: 'same-ms content a',
+            indexes: [],
+            updateTime: sameTime
+          },
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            q: 'same-ms sys-keep q',
+            a: 'same-ms sys-keep a',
+            indexes: [customIndex, systemIndex],
+            updateTime: sameTime
+          },
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            q: 'same-ms sys-all q',
+            a: 'same-ms sys-all a',
+            indexes: [customIndex, systemIndex],
+            updateTime: sameTime
+          },
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            q: 'same-ms custom q',
+            a: 'same-ms custom a',
+            indexes: [customIndex, systemIndex],
+            updateTime: sameTime
+          }
+        ]
+      }
+    );
 
+    const contentCounts: number[] = [];
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      expect(
+      contentCounts.push(
         await repo.updateContentAndIndexes({
-          id: doc._id,
-          q: 'same-ms q',
-          a: 'same-ms a',
-          indexes: [customIndex, systemIndex],
-          expectedVectorIds: ['vec-custom-same-ms', 'vec-sys-same-ms'],
+          id: contentDoc._id,
+          q: 'same-ms content q',
+          a: 'same-ms content a',
+          indexes: [],
+          expectedVectorIds: [],
           expectedUpdateTime: sameTime,
           updateTime: sameTime
         })
-      ).toBe(1);
-      expect(
+      );
+    }
+    expect(contentCounts).toEqual([1, 1, 1]);
+    expect(await repo.findById({ id: contentDoc._id })).toMatchObject({
+      q: 'same-ms content q',
+      a: 'same-ms content a',
+      indexes: [],
+      updateTime: sameTime
+    });
+
+    const systemKeepCustomCounts: number[] = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      systemKeepCustomCounts.push(
         await repo.updateSystemIndexesAndContent({
-          id: doc._id,
-          q: 'same-ms q',
-          a: 'same-ms a',
+          id: systemKeepCustomDoc._id,
+          q: 'same-ms sys-keep q',
+          a: 'same-ms sys-keep a',
           replaceAllIndexes: false,
           nextIndexes: [systemIndex],
           expectedVectorIds: ['vec-sys-same-ms'],
           expectedUpdateTime: sameTime,
           updateTime: sameTime
         })
-      ).toBe(1);
-      expect(
+      );
+    }
+    expect(systemKeepCustomCounts).toEqual([1, 1, 1]);
+    expect(await repo.findById({ id: systemKeepCustomDoc._id })).toMatchObject({
+      q: 'same-ms sys-keep q',
+      a: 'same-ms sys-keep a',
+      indexes: [customIndex, systemIndex],
+      updateTime: sameTime
+    });
+
+    const systemReplaceAllCounts: number[] = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      systemReplaceAllCounts.push(
         await repo.updateSystemIndexesAndContent({
-          id: doc._id,
-          q: 'same-ms q',
-          a: 'same-ms a',
+          id: systemReplaceAllDoc._id,
+          q: 'same-ms sys-all q',
+          a: 'same-ms sys-all a',
           replaceAllIndexes: true,
           nextIndexes: [customIndex, systemIndex],
           expectedVectorIds: ['vec-custom-same-ms', 'vec-sys-same-ms'],
           expectedUpdateTime: sameTime,
           updateTime: sameTime
         })
-      ).toBe(1);
-      expect(
+      );
+    }
+    expect(systemReplaceAllCounts).toEqual([1, 1, 1]);
+    expect(await repo.findById({ id: systemReplaceAllDoc._id })).toMatchObject({
+      q: 'same-ms sys-all q',
+      a: 'same-ms sys-all a',
+      indexes: [customIndex, systemIndex],
+      updateTime: sameTime
+    });
+
+    const customCounts: number[] = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      customCounts.push(
         await repo.replaceCustomIndex({
-          id: doc._id,
+          id: customDoc._id,
           oldVectorId: 'vec-custom-same-ms',
           newIndex: customIndex,
           expectedUpdateTime: sameTime,
           updateTime: sameTime
         })
-      ).toBe(1);
+      );
     }
+    expect(customCounts).toEqual([1, 1, 1]);
+    expect(await repo.findById({ id: customDoc._id })).toMatchObject({
+      q: 'same-ms custom q',
+      a: 'same-ms custom a',
+      indexes: [customIndex, systemIndex],
+      updateTime: sameTime
+    });
 
     // 错版本、错向量快照及缺失记录均返回 0。
     expect(
       await repo.updateContentAndIndexes({
-        id: doc._id,
-        q: 'same-ms q',
-        a: 'same-ms a',
-        indexes: [customIndex, systemIndex],
-        expectedVectorIds: ['vec-custom-same-ms', 'vec-sys-same-ms'],
+        id: contentDoc._id,
+        q: 'same-ms content q',
+        a: 'same-ms content a',
+        indexes: [],
+        expectedVectorIds: [],
         expectedUpdateTime: staleTime,
         updateTime: sameTime
       })
     ).toBe(0);
     expect(
       await repo.updateSystemIndexesAndContent({
-        id: doc._id,
-        q: 'same-ms q',
-        a: 'same-ms a',
+        id: systemKeepCustomDoc._id,
+        q: 'same-ms sys-keep q',
+        a: 'same-ms sys-keep a',
         replaceAllIndexes: false,
         nextIndexes: [systemIndex],
         expectedVectorIds: ['vec-wrong'],
@@ -1073,7 +1280,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     ).toBe(0);
     expect(
       await repo.replaceCustomIndex({
-        id: doc._id,
+        id: customDoc._id,
         oldVectorId: 'vec-missing',
         newIndex: customIndex,
         expectedUpdateTime: sameTime,
@@ -1803,6 +2010,45 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     }
   }, 60_000);
 
+  // 放在共享 runtime 用例之后，避免 harness.close() 提前清空后续依赖 ctx 的默认 runtime。
+  it('maps Mongo matchedCount=1 with modifiedCount=0 to 1 in replaceCustomIndex', async () => {
+    if (backend.name !== 'mongo') return;
+    const harness = await createMongoTestHarness({
+      collections: [datasetDataMongoCollection]
+    });
+    try {
+      const repoInstance = injectRepo(DatasetDataRepoToken);
+      const model = harness.getModel(datasetDataMongoCollection);
+      const updateOneSpy = vi.spyOn(model, 'updateOne').mockResolvedValueOnce({
+        acknowledged: true,
+        matchedCount: 1,
+        modifiedCount: 0,
+        upsertedCount: 0,
+        upsertedId: null
+      });
+      try {
+        expect(
+          await repoInstance.replaceCustomIndex({
+            id: createEntityId(),
+            oldVectorId: 'vec-custom-old',
+            newIndex: {
+              type: DatasetDataIndexTypeEnum.custom,
+              dataId: 'vec-custom-old',
+              text: 'custom'
+            },
+            expectedUpdateTime: new Date('2026-08-01T00:00:00.123Z'),
+            updateTime: new Date('2026-08-01T00:00:00.123Z')
+          })
+        ).toBe(1);
+        expect(updateOneSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        updateOneSpy.mockRestore();
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
     const teamId = createEntityId();
     const datasetId = createEntityId();
@@ -1844,6 +2090,46 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
 
         await assertRejectsOceanBaseTx((tx) =>
           repoInstance.listDeletionBatch({ teamId: 'invalid', datasetId, collectionIds: 'all', tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.findRecallItemsByVectorIds({
+            teamId: 'invalid',
+            datasetIds: [],
+            collectionIds: [],
+            vectorIds: [],
+            tx
+          })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.updateContentAndIndexes({
+            id: 'invalid',
+            q: 'q',
+            a: 'a',
+            indexes: [],
+            tx
+          })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.updateSystemIndexesAndContent({
+            id: 'invalid',
+            q: 'q',
+            a: 'a',
+            replaceAllIndexes: false,
+            nextIndexes: [],
+            tx
+          })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.replaceCustomIndex({
+            id: 'invalid',
+            oldVectorId: 'vec-missing',
+            newIndex: {
+              type: DatasetDataIndexTypeEnum.custom,
+              dataId: 'vec-new',
+              text: 't'
+            },
+            tx
+          })
         );
         await assertRejectsOceanBaseTx((tx) =>
           repoInstance.deleteBatch({ teamId: 'invalid', datasetId, ids: [], tx })
