@@ -120,7 +120,7 @@ async function handler(
       })
     });
 
-  const { result, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
+  const { result, calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
     await createQuestionGuide({
       messages,
       model: qgModelData,
@@ -135,6 +135,7 @@ async function handler(
       source: authType2UsageSource({ authType })
     }),
     model: qgModelData,
+    calls,
     inputTokens,
     outputTokens,
     cacheReadTokens,

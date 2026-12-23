@@ -316,7 +316,12 @@ export const dispatchDatasetSearch = async (
           cacheReadTokens: queryExtensionResult.cacheReadTokens,
           cacheCreationTokens: queryExtensionResult.cacheCreationTokens
         };
-        nodeUsages.push(queryExtensionUsage);
+        nodeUsages.push(
+          ...expandUsageCalls({
+            ...queryExtensionUsage,
+            calls: modelCallCharges(queryExtensionResult, queryExtensionUsage.totalPoints)
+          })
+        );
         childrenResponsePoints += queryExtensionUsage.totalPoints;
         childrenResponses.push(
           createQueryExtensionChildNodeResponse({

@@ -190,6 +190,7 @@ export type SearchDatasetDataResponse = {
   retrievalResults?: SearchDataResponseItemType[];
 
   queryExtensionResult?: {
+    calls?: ModelCallUsage[];
     llmModel: string;
     embeddingModel: string;
     requestId: string;

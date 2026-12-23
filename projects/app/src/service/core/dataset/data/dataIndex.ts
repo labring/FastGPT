@@ -576,6 +576,7 @@ export class DatasetDataIndexOperation {
       input: string | { type: 'image'; input: string };
     }[];
 
+    // 仅实际提交向量时才有写入凭据。调用方据此区分未调用和模型返回 0。
     let writingId: string | undefined;
     const insertResult = vectorInputItems.length
       ? await insertDatasetDataVector({
@@ -856,7 +857,7 @@ export class DatasetDataIndexOperation {
           retained: [createdIndex.dataId],
           tx
         });
-        await recordUsage?.(tokens, tx);
+        if (insertResult.writingId) await recordUsage?.(tokens, tx);
       },
       withMongoCommitTimeout([
         VectorTaskRepoToken,

@@ -1,3 +1,4 @@
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { authEditorTarget } from '@/service/support/wallet/usage/editor';
 import { NextAPI } from '@/service/middleware/entry';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -108,9 +109,7 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       }
     ];
 
-    const {
-      usage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }
-    } = await createLLMResponse({
+    const { usage } = await createLLMResponse({
       teamId,
       saveLLMResponseRecord: false,
       body: {
@@ -143,6 +142,7 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       data: OptimizePromptResponseSchema.parse('[DONE]')
     });
 
+    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage;
     const { totalPoints } = formatModelChars2Points({
       model: modelData,
       inputTokens,
@@ -159,18 +159,13 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       usageCategory: 'buildAssist',
       ...target,
       source: UsageSourceEnum.optimize_prompt,
-      list: [
-        {
-          moduleName: i18nT('common:support.wallet.usage.Optimize Prompt'),
-          itemType: UsageItemTypeEnum.optimizePrompt,
-          amount: totalPoints,
-          modelId: modelData.modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
+      list: modelCallCharges(usage, totalPoints).map(({ totalPoints: amount, ...meter }) => ({
+        moduleName: i18nT('common:support.wallet.usage.Optimize Prompt'),
+        itemType: UsageItemTypeEnum.optimizePrompt,
+        amount,
+        modelId: modelData.modelId,
+        ...meter
+      }))
     });
   } catch (error: any) {
     sseErrRes(res, error);

@@ -105,7 +105,7 @@ const UsageTableList = ({
               <Th>{t('account_usage:member')}</Th>
               <Th>{t('account_usage:user_type')}</Th>
               <Th>{t('account_usage:project_name')}</Th>
-              <Th>Tokens</Th>
+              <Th>{t('account_usage:token_length')}</Th>
               <Th>{t('account_usage:total_points')}</Th>
               <Th></Th>
             </Tr>

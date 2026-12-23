@@ -22,6 +22,7 @@ export type EvalItemOceanBaseRow = {
   error_message: string | null;
   claim_expired_at: Date | null;
   claim_token: string | null;
+  claim_model_id: string | null;
 };
 
 export type EvalItemDatabase = {
@@ -56,6 +57,7 @@ export const EVAL_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`eval_items\
   \`error_message\` MEDIUMTEXT NULL,
   \`claim_expired_at\` DATETIME(3) NULL,
   \`claim_token\` VARCHAR(128) NULL,
+  \`claim_model_id\` MEDIUMTEXT NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_eval_item_eval_sort_id\` (\`eval_id\`, \`sort_priority\`, \`_id\`),
   KEY \`fg_eval_items_eval_status_id\` (\`eval_id\`, \`status\`, \`_id\`),

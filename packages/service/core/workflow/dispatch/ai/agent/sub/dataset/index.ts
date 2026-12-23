@@ -168,6 +168,7 @@ ${chunkSummaries}
     const usage: ChatNodeUsageType = {
       totalPoints: response.usage.usedUserOpenAIKey ? 0 : totalPoints,
       itemType: UsageItemTypeEnum.chunkSelection,
+      calls: modelCallCharges(response.usage, response.usage.usedUserOpenAIKey ? 0 : totalPoints),
       moduleName: i18nT('account_usage:dataset_chunk_selection'),
       modelId: model.modelId,
       inputTokens: response.usage.inputTokens,
@@ -380,7 +381,12 @@ export const dispatchAgentDatasetSearch = async ({
           cacheReadTokens: queryExtensionResult.cacheReadTokens,
           cacheCreationTokens: queryExtensionResult.cacheCreationTokens
         };
-        usages.push(queryExtensionUsage);
+        usages.push(
+          ...expandUsageCalls({
+            ...queryExtensionUsage,
+            calls: modelCallCharges(queryExtensionResult, queryExtensionUsage.totalPoints)
+          })
+        );
         childrenResponsePoints += queryExtensionUsage.totalPoints;
         childrenResponses.push(
           createQueryExtensionChildNodeResponse({
@@ -521,7 +527,7 @@ export const dispatchAgentDatasetSearch = async ({
       }
       // 将 AI 分块选择记录为知识库搜索子调用，requestId 跟随 child nodeResponse 展示。
       if (pickResults.usage) {
-        usages.push({ ...pickResults.usage, datasetId: usageDatasetId });
+        usages.push(...expandUsageCalls({ ...pickResults.usage, datasetId: usageDatasetId }));
         childrenResponsePoints += pickResults.usage.totalPoints;
         childrenResponses.push(
           createChunkSelectionChildNodeResponse({

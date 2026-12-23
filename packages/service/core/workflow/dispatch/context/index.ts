@@ -273,7 +273,6 @@ export const runWithDerivedWorkflowFileContext = async <T>({
   histories?: ChatItemMiniType[];
   files: WorkflowFileInput[];
   resourceContext?: WorkflowResourceContext;
-  evaluationUsage?: InvokeSessionType['evaluation'];
   fn: (
     scope: Omit<Awaited<ReturnType<typeof prepareDerivedWorkflowFileContext>>, 'fileContext'>
   ) => Promise<T>;

@@ -201,6 +201,7 @@ export const search = async ({
     const usage = result.queryExtensionResult;
     recordUsage({
       phase: 'queryExtension',
+      calls: usage.calls,
       model: extensionModel,
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,

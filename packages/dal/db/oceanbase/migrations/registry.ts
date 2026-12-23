@@ -1935,7 +1935,8 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       'ALTER TABLE `usages` ADD COLUMN `evaluation_id` VARCHAR(24) NULL',
       'ALTER TABLE `usages` ADD COLUMN `total_tokens` DOUBLE NULL',
       'ALTER TABLE `usage_items` ADD COLUMN `tool_id` MEDIUMTEXT NULL',
-      'ALTER TABLE `usage_items` ADD COLUMN `dataset_id` VARCHAR(24) NULL'
+      'ALTER TABLE `usage_items` ADD COLUMN `dataset_id` VARCHAR(24) NULL',
+      'ALTER TABLE `eval_items` ADD COLUMN `claim_model_id` MEDIUMTEXT NULL'
     ]
   }
 ];

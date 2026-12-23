@@ -1,3 +1,4 @@
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { authEditorTarget } from '@/service/support/wallet/usage/editor';
 import { NextAPI } from '@/service/middleware/entry';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -159,13 +160,14 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       }
     });
 
-    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = llmResponse.usage;
+    const { usage } = llmResponse;
     responseWrite({
       res,
       event: SseResponseEventEnum.answer,
       data: OptimizeCodeResponseSchema.parse('[DONE]')
     });
 
+    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage;
     const { totalPoints } = formatModelChars2Points({
       model: modelData,
       inputTokens,
@@ -182,18 +184,13 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       usageCategory: 'buildAssist',
       ...target,
       source: UsageSourceEnum.code_copilot,
-      list: [
-        {
-          moduleName: i18nT('common:support.wallet.usage.Code Copilot'),
-          itemType: UsageItemTypeEnum.codeCopilot,
-          amount: totalPoints,
-          modelId: modelData.modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
+      list: modelCallCharges(usage, totalPoints).map(({ totalPoints: amount, ...meter }) => ({
+        moduleName: i18nT('common:support.wallet.usage.Code Copilot'),
+        itemType: UsageItemTypeEnum.codeCopilot,
+        amount,
+        modelId: modelData.modelId,
+        ...meter
+      }))
     });
   } catch (error) {
     logger.error('Failed to optimize workflow code', { error });

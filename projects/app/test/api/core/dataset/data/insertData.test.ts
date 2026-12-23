@@ -161,7 +161,6 @@ describe('POST /api/core/dataset/data/insertData', () => {
       datasetId,
       teamId: 'team-id',
       tmbId: 'tmb-id',
-      includeZero: true,
       model: embeddingModelData
     });
   });

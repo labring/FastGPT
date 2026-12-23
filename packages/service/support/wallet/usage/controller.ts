@@ -253,7 +253,14 @@ export const pushChatItemUsage = async (
     if (!first) return;
     return runInTransaction(
       async (tx) => {
-        if (!(await injectRepo(EvalItemRepoToken).renewItemLease({ ...lease, tx }))) return;
+        if (
+          !(await injectRepo(EvalItemRepoToken).renewItemLease({
+            ...lease,
+            claimModelId: first.modelId,
+            tx
+          }))
+        )
+          return;
         await submitUsage(
           { ...event, teamId, usageId, detailMode: 'aggregate', items: [first, ...rest] },
           { tx }

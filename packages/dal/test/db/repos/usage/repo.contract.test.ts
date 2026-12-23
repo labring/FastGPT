@@ -1608,6 +1608,36 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(ownerByUsageId.get(idsA[idsA.length - 1])).toBe(teamA);
   });
 
+  it('increments only reported token deltas for each order in a batch', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId();
+    const deltas = [undefined, 0, 12];
+    const ids = await repo.createMany({
+      items: deltas.map(() => ({
+        teamId,
+        source: UsageSourceEnum.fastgpt,
+        appId: createEntityId(),
+        usageCategory: 'appRun' as const,
+        usageSubcategory: 'online' as const,
+        totalPoints: 0
+      }))
+    });
+    await repo.bulkIncrementPoints({
+      items: ids.map((usageId, i) => ({
+        teamId,
+        usageId,
+        totalPointsDelta: 1,
+        totalTokensDelta: deltas[i],
+        touchTime: false
+      }))
+    });
+    for (const [i, usageId] of ids.entries()) {
+      const row = await repo.findTeamUsage({ teamId, usageId });
+      expect(row?.totalPoints).toBe(1);
+      expect(row?.totalTokens).toBe(deltas[i]);
+    }
+  });
+
   it('keeps list and detail reads on the same snapshot during concurrent settlement', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
@@ -2060,6 +2090,14 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         }))
       );
 
+      const detail = await captureAndExplainMongoQuery({
+        model: getUsageModel(),
+        method: 'findOne',
+        run: () => repo.findTeamUsage({ teamId, usageId: id1.toHexString() })
+      });
+      expect(detail.explain.hasCollscan).toBe(false);
+      expect(detail.explain.usesIndex('_id_')).toBe(true);
+
       // 验证 findTeamPage 命中复合索引，绝不 COLLSCAN
       const { explain } = await captureAndExplainMongoQuery({
         model: getUsageModel(),
@@ -2171,6 +2209,15 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           label: `${label}${count > 1 ? ` #${idx + 1}` : ''}`,
           scans: [{ table: UsageTableName, index }]
         }));
+
+      await assertOceanBaseExplainEntries({
+        captured: await captureNonTx(() =>
+          repo.findTeamUsage({ teamId, usageId: id1.toHexString() })
+        ),
+        explainQueries,
+        rules: usageExplainRules('select', 'PRIMARY', 'usage.findTeamUsage'),
+        label: 'usage.findTeamUsage'
+      });
 
       const pageCaptured = await captureNonTx(() =>
         repo.findTeamPage({

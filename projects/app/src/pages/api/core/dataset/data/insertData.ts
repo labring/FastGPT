@@ -120,8 +120,7 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
       datasetId: String(collection.datasetId),
       teamId,
       tmbId,
-      model: vectorModelData,
-      includeZero: true
+      model: vectorModelData
     }),
     embeddingModel: vectorModelData,
     imageIndex: !!imageIndex,

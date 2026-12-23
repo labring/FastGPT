@@ -245,6 +245,10 @@ describe('dispatchAgentDatasetSearch', () => {
       answerText: '[chunk_2]',
       requestId: 'req_chunk_selection',
       usage: {
+        calls: [
+          { inputTokens: 5, outputTokens: 1, cacheReadTokens: 5 },
+          { inputTokens: 2, outputTokens: 1, cacheCreationTokens: 1 }
+        ],
         inputTokens: 7,
         outputTokens: 2,
         cacheReadTokens: 5,
@@ -294,6 +298,10 @@ describe('dispatchAgentDatasetSearch', () => {
         llmModel: llmModelData('gpt-query'),
         requestId: 'req_query_extension',
         seconds: 1.2,
+        calls: [
+          { inputTokens: 8, outputTokens: 3, cacheReadTokens: 8 },
+          { inputTokens: 2, outputTokens: 2, cacheCreationTokens: 3 }
+        ],
         inputTokens: 10,
         outputTokens: 5,
         cacheReadTokens: 8,
@@ -377,12 +385,28 @@ describe('dispatchAgentDatasetSearch', () => {
     expect(result.usages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          moduleName: 'common:core.module.template.Query extension',
-          totalPoints: 0.15
+          moduleName: 'account_usage:dataset_chunk_selection',
+          inputTokens: 5,
+          outputTokens: 1,
+          totalPoints: 0
         }),
         expect.objectContaining({
           moduleName: 'account_usage:dataset_chunk_selection',
+          inputTokens: 2,
+          outputTokens: 1,
           totalPoints: 0.09
+        }),
+        expect.objectContaining({
+          moduleName: 'common:core.module.template.Query extension',
+          inputTokens: 8,
+          outputTokens: 3,
+          totalPoints: 0
+        }),
+        expect.objectContaining({
+          moduleName: 'common:core.module.template.Query extension',
+          inputTokens: 2,
+          outputTokens: 2,
+          totalPoints: 0.15
         })
       ])
     );

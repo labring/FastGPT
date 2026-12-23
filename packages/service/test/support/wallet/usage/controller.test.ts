@@ -326,6 +326,29 @@ describe('createEvaluationUsage', () => {
 });
 
 describe('recordChatTitleUsage', () => {
+  it('keeps title continuations on one platform order with one row per call', async () => {
+    const appId = createEntityId();
+    await recordChatTitleUsage({
+      appId,
+      modelId: 'llm',
+      usage: {
+        inputTokens: 6,
+        outputTokens: 4,
+        calls: [{ inputTokens: 2, outputTokens: 1 }, { totalTokens: 7 }]
+      }
+    });
+    const db = connectionMongo.connection.db!;
+    const order = await db.collection('usages').findOne({ appId: new Types.ObjectId(appId) });
+    expect(order?.totalTokens).toBe(10);
+    const rows = await db.collection('usage_items').find({ usageId: order?._id }).toArray();
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ inputTokens: 2, outputTokens: 1 }),
+        expect.objectContaining({ totalTokens: 7 })
+      ])
+    );
+  });
   it('keeps zero distinct from missing usage and writes no team identifiers', async () => {
     const appId = createEntityId(),
       modelId = createEntityId();

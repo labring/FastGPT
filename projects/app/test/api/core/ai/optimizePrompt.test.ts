@@ -86,13 +86,32 @@ describe('optimizePrompt SSE error handling', () => {
         app: { _id: id, type: usageSubcategory === 'agentV2' ? 'chatAgent' : 'advanced' }
       });
       mocks.authSkill.mockResolvedValue({ skill: { _id: id } });
-      mocks.createLLMResponse.mockResolvedValue({ usage: { inputTokens: 0, outputTokens: 2 } });
+      mocks.formatModelChars2Points.mockReturnValueOnce({ totalPoints: 7 });
+      mocks.createLLMResponse.mockResolvedValue({
+        usage: {
+          inputTokens: 0,
+          outputTokens: 2,
+          calls: [
+            { inputTokens: 0, outputTokens: 1 },
+            { inputTokens: 0, outputTokens: 1 }
+          ]
+        }
+      });
       await handler(
         { body: { ...target, optimizerInput: 'test', modelId: '68ad85a7463006c963799a05' } } as any,
         { setHeader: vi.fn(), write: vi.fn(), end: vi.fn() } as any
       );
       expect(mocks.submit).toHaveBeenCalledWith(
-        expect.objectContaining({ ...target, usageCategory: 'buildAssist', usageSubcategory })
+        expect.objectContaining({
+          ...target,
+          usageCategory: 'buildAssist',
+          usageSubcategory,
+          totalPoints: 7,
+          list: [
+            expect.objectContaining({ amount: 0, outputTokens: 1 }),
+            expect.objectContaining({ amount: 7, outputTokens: 1 })
+          ]
+        })
       );
     }
   );

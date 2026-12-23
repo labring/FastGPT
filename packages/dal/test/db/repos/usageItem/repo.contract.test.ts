@@ -378,6 +378,44 @@ describe('UsageItemRepository contract suite', () => {
         await backend.teardown();
       }, 60_000);
 
+      it('round-trips metered targets and excludes platform rows from team lookups', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamId = createEntityId(),
+          usageId = createEntityId(),
+          datasetId = createEntityId(),
+          platform = createEntityId();
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              usageId,
+              name: 'search',
+              amount: 0,
+              itemType: UsageItemTypeEnum.embedding,
+              modelId: 'vector',
+              toolId: 'search-tool',
+              datasetId,
+              inputTokens: 0
+            },
+            {
+              _id: platform,
+              usageId: platform,
+              name: 'title',
+              amount: 0,
+              itemType: UsageItemTypeEnum.chatTitle,
+              modelId: 'llm',
+              totalTokens: 3
+            }
+          ]
+        });
+        expect(await repo.listByUsageIds({ teamId, usageIds: [usageId, platform] })).toMatchObject([
+          { usageId, toolId: 'search-tool', datasetId, inputTokens: 0 }
+        ]);
+        expect(
+          await repo.listByUsageIds({ teamId: createEntityId(), usageIds: [usageId, platform] })
+        ).toEqual([]);
+      });
+
       it('isolates teams/usages, omits zero cache tokens in physical BSON, preserves explicit zeros, and handles >500 chunking', async () => {
         const repo = injectRepo(UsageItemRepoToken);
         const teamA = createEntityId();

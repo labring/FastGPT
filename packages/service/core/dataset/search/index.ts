@@ -92,6 +92,7 @@ export const defaultSearchDatasetData = async ({
         queryExtensionResult: aiExtensionResult
           ? {
               llmModel: aiExtensionResult.llmModel,
+              calls: aiExtensionResult.calls,
               requestId: aiExtensionResult.requestId,
               seconds: aiExtensionResult.seconds,
               inputTokens: aiExtensionResult.inputTokens,

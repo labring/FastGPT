@@ -1,3 +1,6 @@
+import { mockGetVectors } from '@test/mocks/core/ai/embedding';
+import createIndex from '@/pages/api/core/dataset/data/index/create';
+import updateIndex from '@/pages/api/core/dataset/data/index/update';
 import * as system from '@fastgpt/service/common/system/constants';
 import { usageSettlementMQService } from '@fastgpt/dal/redis/bullmq/services/usageSettlement';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -95,3 +98,38 @@ it.each(['retry', 'abort', 'unknown'])(
     }
   }
 );
+
+it('records an explicit zero for each new vector, but skips a reused index', async () => {
+  const { root, scope } = await createDatasetCollectionFixture();
+  await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+    teamId: scope.teamId,
+    datasetId: scope.datasetId,
+    vectorModelId: '68ad85a7463006c963799a69'
+  });
+  vi.spyOn(system, 'isProVersion').mockReturnValue(true);
+  vi.spyOn(usageSettlementMQService, 'enqueue').mockResolvedValue(undefined);
+  await Call(insertHandler, {
+    auth: root,
+    body: { collectionId: scope.collectionId, q: 'manual insert' }
+  });
+  const [row] = await findDatasetDataDocs({ collectionId: scope.collectionId });
+  const body = { dataId: String(row._id), type: 'custom', text: 'manual index' };
+  mockGetVectors.mockClear();
+  for (const [i, text] of ['manual index', 'changed', 'changed'].entries()) {
+    if (i < 2) {
+      mockGetVectors.mockResolvedValueOnce({ tokens: 0, vectors: [[1, 2]] });
+      mockVectorInsert.mockResolvedValueOnce({ insertIds: ['custom' + i] });
+    }
+    const res = await Call(i ? updateIndex : createIndex, {
+      auth: root,
+      body: { ...body, text, ...(i ? { indexDataId: 'custom' + (i - 1) } : {}) }
+    });
+    expect(res.code).toBe(200);
+  }
+  expect(mockGetVectors).toHaveBeenCalledTimes(2);
+  const tasks = await connectionMongo.connection
+    .collection('usage_tasks')
+    .find({ teamId: String(scope.teamId), 'payload.usage.list.inputTokens': 0 })
+    .toArray();
+  expect(tasks).toHaveLength(2);
+});

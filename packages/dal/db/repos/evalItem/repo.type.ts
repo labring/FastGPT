@@ -41,6 +41,7 @@ export const EvalItemReadSchema = z.object({
   question: z.string(),
   expectedResponse: z.string(),
   history: optionalNullToUndefined(z.string()),
+  claimModelId: optionalNullToUndefined(z.string().min(1)),
   globalVariables: optionalNullToUndefined(z.record(z.string(), z.unknown())),
   response: optionalNullToUndefined(z.string()),
   responseTime: optionalNullToUndefined(PersistedDateSchema),
@@ -180,6 +181,8 @@ export type FailEvalItemPermanentlyWriteInput = z.input<typeof FailEvalItemPerma
 export const RenewEvalItemLeaseWriteSchema = z.object({
   id: EntityIdStringSchema,
   claimToken: z.string().min(1),
+  /** 仅反向调用登记真实模型。心跳不覆盖，释放或接管租约时清理。 */
+  claimModelId: z.string().min(1).optional(),
   leaseMs: z.number().int().positive().default(DEFAULT_EVAL_ITEM_CLAIM_LEASE_MS)
 });
 export type RenewEvalItemLeaseWriteInput = z.input<typeof RenewEvalItemLeaseWriteSchema>;

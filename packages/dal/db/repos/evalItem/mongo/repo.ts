@@ -68,6 +68,7 @@ const EVAL_ITEM_PROJECTION = {
   question: 1,
   expectedResponse: 1,
   history: 1,
+  claimModelId: 1,
   globalVariables: 1,
   response: 1,
   responseTime: 1,
@@ -452,6 +453,7 @@ export class MongoEvalItemRepository
             $set: {
               status: EvaluationStatusEnum.evaluating,
               claimExpiredAt: { $add: ['$$NOW', leaseMs] },
+              claimModelId: '$$REMOVE',
               claimToken: { $cond: [needsGrace, '$$REMOVE', { $literal: claimToken }] }
             }
           }
@@ -567,7 +569,10 @@ export class MongoEvalItemRepository
       [
         {
           $set: {
-            claimExpiredAt: { $add: ['$$NOW', parsed.leaseMs] }
+            claimExpiredAt: { $add: ['$$NOW', parsed.leaseMs] },
+            ...(parsed.claimModelId
+              ? { claimModelId: { $ifNull: ['$claimModelId', { $literal: parsed.claimModelId }] } }
+              : {})
           }
         }
       ],
@@ -620,6 +625,7 @@ export class MongoEvalItemRepository
         $unset: {
           errorMessage: '',
           claimExpiredAt: '',
+          claimModelId: '',
           claimToken: ''
         }
       },
@@ -647,7 +653,7 @@ export class MongoEvalItemRepository
             claimExpiredAt: '$$NOW'
           }
         },
-        { $unset: 'claimToken' }
+        { $unset: ['claimToken', 'claimModelId'] }
       ],
       txOpts
     );
@@ -672,6 +678,7 @@ export class MongoEvalItemRepository
         },
         $unset: {
           claimExpiredAt: '',
+          claimModelId: '',
           claimToken: ''
         }
       },
@@ -712,6 +719,7 @@ export class MongoEvalItemRepository
           semanticAccuracy: '',
           score: '',
           claimExpiredAt: '',
+          claimModelId: '',
           claimToken: ''
         }
       },

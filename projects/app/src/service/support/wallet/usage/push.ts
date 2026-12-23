@@ -1,3 +1,5 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { getAudioTokens } from '@fastgpt/service/core/ai/audio/utils';
 import {
   TeamUsageOriginSchema,
@@ -28,8 +30,7 @@ export const createVectorUsageRecorder = ({
   datasetId,
   usageId,
   model,
-  synonymRebuild = false,
-  includeZero = false
+  synonymRebuild = false
 }: {
   teamId: string;
   tmbId: string;
@@ -37,11 +38,9 @@ export const createVectorUsageRecorder = ({
   usageId?: string;
   model: AIModelDataType;
   synonymRebuild?: boolean;
-  includeZero?: boolean;
 }): RecordVectorUsage => {
   const event = newUsageEvent();
   return async (inputTokens, tx) => {
-    if (!includeZero && inputTokens === 0) return;
     const { totalPoints, modelId } = formatModelChars2Points({ model, inputTokens });
     if (usageId) {
       await submitUsage(
@@ -97,6 +96,7 @@ export const createVectorUsageRecorder = ({
 
 export const pushQuestionGuideUsage = ({
   origin,
+  calls,
   model,
   inputTokens,
   outputTokens,
@@ -106,6 +106,7 @@ export const pushQuestionGuideUsage = ({
   tmbId
 }: {
   origin?: TeamUsageOrigin;
+  calls?: ModelCallUsage[];
   model: AIModelDataType;
   inputTokens: number;
   outputTokens: number;
@@ -128,18 +129,16 @@ export const pushQuestionGuideUsage = ({
     appName: i18nT('common:core.app.Question Guide'),
     totalPoints,
     ...(origin ?? { source: UsageSourceEnum.fastgpt }),
-    list: [
-      {
-        itemType: UsageItemTypeEnum.questionGuide,
-        moduleName: i18nT('common:core.app.Question Guide'),
-        amount: totalPoints,
-        modelId,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens
-      }
-    ]
+    list: modelCallCharges(
+      { calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens },
+      totalPoints
+    ).map(({ totalPoints: amount, ...meter }) => ({
+      itemType: UsageItemTypeEnum.questionGuide,
+      moduleName: i18nT('common:core.app.Question Guide'),
+      amount,
+      modelId,
+      ...meter
+    }))
   });
 };
 
