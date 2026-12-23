@@ -874,15 +874,15 @@ describe('POST /api/invoke/llm/chat/completions', () => {
   });
 
   describe('Real-time model usage billing (Task 6)', () => {
+    const evaluation = {
+      usageId: '67f000000000000000000101',
+      id: '67f000000000000000000102',
+      claimToken: 'lease',
+      leaseMs: 60000
+    };
     it.each([true, false])(
       'registers evaluation usage before streaming terminal frames (native=%s)',
       async (native) => {
-        const evaluation = {
-          usageId: '67f000000000000000000101',
-          id: '67f000000000000000000102',
-          claimToken: 'lease',
-          leaseMs: 60000
-        };
         const token = createInvokeToken({ evaluation });
         const meta = { id: 'chatcmpl-eval', created: 1700000101, model: 'gpt-4o-2024-11-20' };
         const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
@@ -913,8 +913,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
           isStreamResponse: native,
           requestMeta: { usedUserOpenAIKey: false }
         });
-        const ctx = createMockHttpContext({
-          authorization: `Bearer ${token}`,
+        const { req, res } = createNextHttpContext({
+          headers: { authorization: `Bearer ${token}` },
           body: {
             model: ACTIVE_SYSTEM_LLM_ID,
             messages: [{ role: 'user', content: 'Ask' }],
@@ -922,30 +922,24 @@ describe('POST /api/invoke/llm/chat/completions', () => {
             stream_options: { include_usage: true }
           }
         });
+        const write = vi.spyOn(res, 'write');
+        const output = () => write.mock.calls.map(([frame]) => String(frame)).join('');
         let beforeCommit = '';
         mocks.pushChatItemUsage.mockImplementationOnce(async () => {
           await Promise.resolve();
-          beforeCommit = ctx.writtenChunks.join('');
+          beforeCommit = output();
         });
-        await completionsRoute(ctx.req as any, ctx.res as any);
+        await completionsRoute(req, res);
         expect(mocks.pushChatItemUsage).toHaveBeenCalledTimes(1);
         if (native) expect(beforeCommit).toContain('Answer');
         expect(beforeCommit).not.toContain('[DONE]');
         expect(beforeCommit).not.toContain('"finish_reason":"stop"');
         expect(beforeCommit).not.toContain('total_tokens');
-        expect(ctx.writtenChunks.join('')).toMatch(
-          /"finish_reason":"stop".*"total_tokens":15.*\[DONE\]/s
-        );
+        expect(output()).toMatch(/"finish_reason":"stop".*"total_tokens":15.*\[DONE\]/s);
       }
     );
 
     it('routes an evaluation tool call using the signed lease and skips the standalone plugin order', async () => {
-      const evaluation = {
-        usageId: '67f000000000000000000101',
-        id: '67f000000000000000000102',
-        claimToken: 'lease',
-        leaseMs: 60000
-      };
       const token = createInvokeToken({ usageId: '', evaluation });
       mocks.createChatCompletion.mockResolvedValueOnce({
         response: {
@@ -961,11 +955,11 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         isStreamResponse: false,
         requestMeta: { usedUserOpenAIKey: false }
       });
-      const ctx = createMockHttpContext({
-        authorization: `Bearer ${token}`,
+      const { req, res } = createNextHttpContext({
+        headers: { authorization: `Bearer ${token}` },
         body: { model: ACTIVE_SYSTEM_LLM_ID, messages: [{ role: 'user', content: 'Analyze this' }] }
       });
-      await completionsRoute(ctx.req as any, ctx.res as any);
+      await completionsRoute(req, res);
       expect(mocks.pushChatItemUsage).toHaveBeenCalledWith(
         expect.objectContaining({
           evaluation,
@@ -975,6 +969,61 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       );
       expect(mocks.createUsage).not.toHaveBeenCalled();
     });
+
+    it.each([false, true])(
+      'streams the remaining choice immediately after the first finishes (interrupted=%s)',
+      async (interrupted) => {
+        const token = createInvokeToken({ evaluation });
+        const { req, res } = createNextHttpContext({
+          headers: { authorization: `Bearer ${token}` },
+          body: {
+            model: ACTIVE_SYSTEM_LLM_ID,
+            messages: [{ role: 'user', content: 'Ask' }],
+            stream: true,
+            n: 2
+          }
+        });
+        const write = vi.spyOn(res, 'write');
+        const output = () => write.mock.calls.map(([frame]) => String(frame)).join('');
+        let beforeEnd = '';
+        const meta = {
+          id: 'chatcmpl-two',
+          created: 1700000101,
+          model: 'gpt-4o-2024-11-20',
+          object: 'chat.completion.chunk'
+        };
+        async function* stream() {
+          yield {
+            ...meta,
+            choices: [
+              { index: 0, delta: { content: 'A' }, finish_reason: 'stop' },
+              { index: 1, delta: { content: 'B' }, finish_reason: null }
+            ]
+          };
+          yield { ...meta, choices: [{ index: 1, delta: { content: 'C' }, finish_reason: null }] };
+          beforeEnd = output();
+          if (interrupted) throw new Error('Interrupted');
+          yield { ...meta, choices: [{ index: 1, delta: {}, finish_reason: 'stop' }] };
+          yield {
+            ...meta,
+            choices: [],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+          };
+        }
+        mocks.createChatCompletion.mockResolvedValueOnce({
+          response: Object.assign(stream(), { controller: { abort: vi.fn() } }),
+          isStreamResponse: true,
+          requestMeta: { usedUserOpenAIKey: false }
+        });
+        await completionsRoute(req, res);
+        expect(beforeEnd).toMatch(/"content":"A".*"content":"B".*"content":"C"/s);
+        expect(output()).toContain(interrupted ? 'event: error' : '[DONE]');
+        expect(output().includes('[DONE]')).toBe(!interrupted);
+        expect(mocks.pushChatItemUsage).toHaveBeenCalledTimes(1);
+        expect(res.writableEnded).toBe(true);
+      }
+    );
+
     it('pushes usage item via pushChatItemUsage for non-streaming calls with resolved tool name and computed points', async () => {
       const usageId = '67f000000000000000000101';
       const token = createInvokeToken({

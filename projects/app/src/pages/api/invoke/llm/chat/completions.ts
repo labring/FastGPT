@@ -1025,14 +1025,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     };
 
     // 评测可能在工具收到结束帧时立即提交答案。先登记反向调用，避免成功计数读不到模型。
+    const finishedChoices = new Set<number>();
     const terminalFrames: string[] = [];
+    const flushTerminalFrames = () => {
+      for (const frame of terminalFrames.splice(0)) res.write(frame);
+    };
     const writeSseChunk = (
       chunk: Record<string, unknown> | ChatCompletionChunk,
       terminal = false
     ) => {
       if (!isResponseClosed()) {
         const frame = `data: ${JSON.stringify(chunk)}\n\n`;
-        if (session.evaluation && (terminal || terminalFrames.length)) terminalFrames.push(frame);
+        if (session.evaluation && terminal) terminalFrames.push(frame);
         else res.write(frame);
       }
     };
@@ -1043,7 +1047,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       if (abortController.signal.aborted || isResponseClosed()) {
         return;
       }
-      for (const frame of terminalFrames.splice(0)) res.write(frame);
+      flushTerminalFrames();
       if (callerRequestedUsage && latestUsage && !emittedUsageOnlyChunk) {
         writeSseChunk(
           buildUsageOnlyChunk({
@@ -1107,6 +1111,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           }
 
           for (const choice of chunk.choices ?? []) {
+            if (session.evaluation && choice.finish_reason) finishedChoices.add(choice.index ?? 0);
             const delta = choice?.delta as
               | (ChatCompletionChunk.Choice.Delta & { reasoning_content?: string })
               | undefined;
@@ -1135,7 +1140,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             continue;
           }
 
-          const terminal = chunk.choices?.some((choice) => Boolean(choice.finish_reason));
+          // 多候选独立结束。仍有候选在生成时，直接转发整帧（含同帧的其他候选内容）。
+          const terminal =
+            session.evaluation &&
+            finishedChoices.size >= (requestBody.n ?? 1) &&
+            chunk.choices?.every((choice) => Boolean(choice.finish_reason));
           // 内容帧统一剥离内嵌 usage，确保所有流响应只在独立尾帧输出 usage。
           if ('usage' in chunk && chunk.usage !== undefined) {
             const { usage: _omittedUsage, ...chunkWithoutUsage } = chunk;
@@ -1154,6 +1163,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
       if (session.evaluation) await settleStream();
       if (!abortController.signal.aborted && !isResponseClosed()) {
+        flushTerminalFrames();
         logger.error('Invoke chat completion stream interrupted', { error: streamError });
         const errPayload: InvokeOpenAIErrorResponseType = {
           error: {
