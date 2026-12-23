@@ -48,6 +48,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
+import { selectCoreOceanBaseDdls } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import {
   countDatasetDataDocs,
   findDatasetDataDocById,
@@ -63,12 +65,12 @@ import {
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { serviceEnv } from '@fastgpt/service/env';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createHybridOceanBaseRuntime,
+  withHybridOceanBaseMongoRuntime
+} from '@test/utils/hybridOceanBaseMongoFixture';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
@@ -150,8 +152,28 @@ const createMapping = (
   sourceRows: [1]
 });
 
+const synonymHybridTables = [
+  'datasets',
+  'dataset_ancestors',
+  'dataset_collections',
+  'dataset_collection_tag_values',
+  'dataset_datas',
+  'dataset_data_indexes',
+  'dataset_qa_trainings',
+  'dataset_synonyms',
+  'dataset_synonym_mappings',
+  'usages',
+  'usage_items',
+  'vector_tasks'
+] as const;
+const synonymHybridRuntime = createHybridOceanBaseRuntime({
+  tables: synonymHybridTables,
+  ddls: selectCoreOceanBaseDdls(synonymHybridTables)
+});
+
 describe('createDatasetSynonymMutation', () => {
   beforeAll(async () => {
+    await synonymHybridRuntime.setup();
     // 该套件执行真实事务，先等相关集合和索引建完，避免首个事务与后台建索引争锁。
     await Promise.all([
       injectRepo(DatasetRepoToken).findById({ id: String(datasetId) }),
@@ -163,6 +185,10 @@ describe('createDatasetSynonymMutation', () => {
         datasetId: String(datasetId)
       })
     ]);
+  });
+
+  afterAll(async () => {
+    await synonymHybridRuntime.teardown();
   });
 
   beforeEach(async () => {
@@ -674,7 +700,7 @@ describe('createDatasetSynonymMutation', () => {
     }
   );
 
-  it('fails closed before callback in mixed OceanBase + fallback Mongo mode with zero partial writes', async () => {
+  it('routes synonym upload into OceanBase in hybrid mode and leaves companion Mongo untouched when dataset is missing', async () => {
     const data = await insertDatasetDataDoc({
       teamId,
       tmbId,
@@ -683,56 +709,27 @@ describe('createDatasetSynonymMutation', () => {
       q: 'original',
       indexes: []
     });
-    const origRunInTransaction = dalTransaction.runInTransaction;
-    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
-    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
-    let callbackExecuted = false;
 
-    try {
-      await closeDbRuntime();
-      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        oceanBaseExecutorResolver: () => mockOb.db,
-        transactionRunner: oceanBaseTxSpy,
-        fallbackMongo: {
-          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
-          mongoModelBinder: mongoDeps.mongoModelBinder,
-          transactionRunner: mongoDeps.transactionRunner
-        }
-      });
+    await withHybridOceanBaseMongoRuntime(
+      async ({ oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        await expect(
+          createDatasetSynonymMutation({
+            req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
+            datasetId: String(datasetId),
+            mappings: [createMapping('mixed-term', 'mixed-alias')],
+            fileName: 'mixed.csv',
+            size: 12,
+            type: DatasetSynonymMutationTypeEnum.upload
+          })
+        ).rejects.toThrow('Dataset not found');
 
-      vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
-        origRunInTransaction(async (tx) => {
-          callbackExecuted = true;
-          return callback(tx);
-        }, options)
-      );
-
-      await expect(
-        createDatasetSynonymMutation({
-          req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
-          datasetId: String(datasetId),
-          mappings: [createMapping('mixed-term', 'mixed-alias')],
-          fileName: 'mixed.csv',
-          size: 12,
-          type: DatasetSynonymMutationTypeEnum.upload
-        })
-      ).rejects.toSatisfy(
-        (error: unknown) =>
-          error instanceof DbConfigurationError &&
-          error.message.includes('Cannot mix oceanbase-capable and mongo-only repositories')
-      );
-
-      expect(callbackExecuted).toBe(false);
-      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-      expect(mockCreateTrainingUsages).not.toHaveBeenCalled();
-      expect(mockEnqueue).not.toHaveBeenCalled();
-    } finally {
-      await closeDbRuntime();
-      configureDalRuntime({ dialect: 'mongo' });
-    }
+        expect(oceanBaseTxSpy).toHaveBeenCalledTimes(1);
+        expect(hasCallbackExecuted()).toBe(true);
+        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+        expect(mockCreateTrainingUsages).not.toHaveBeenCalled();
+        expect(mockEnqueue).not.toHaveBeenCalled();
+      }
+    );
 
     expect(
       await datasetSynonymService.getConfig({
@@ -748,4 +745,135 @@ describe('createDatasetSynonymMutation', () => {
     ).toBe(0);
     expect(await findDatasetDataDocById(data._id)).not.toHaveProperty('indexStatus');
   });
+
+  it('fails closed before callback when a transaction mixes OceanBase-capable and Mongo-only repositories', async () => {
+    await withHybridOceanBaseMongoRuntime(
+      async ({ oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        await expect(
+          dalTransaction.runInTransaction(async () => 'should-not-run', {
+            repos: [DatasetDataRepoToken, DatasetCollectionTagRepoToken]
+          })
+        ).rejects.toSatisfy(
+          (error: unknown) =>
+            error instanceof DbConfigurationError &&
+            error.message.includes('Cannot mix oceanbase-capable and mongo-only repositories')
+        );
+
+        expect(hasCallbackExecuted()).toBe(false);
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  it.runIf(Boolean(process.env.FASTGPT_TEST_OCEANBASE_URI?.trim()))(
+    'commits synonym upload and rebuild registration on real OceanBase without writing companion Mongo',
+    async () => {
+      const mongoData = await insertDatasetDataDoc({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId,
+        q: 'companion-mongo-chunk',
+        indexes: [],
+        indexStatus: DatasetDataIndexStatusEnum.indexed
+      });
+      const obDataId = String(new Types.ObjectId());
+      const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+
+      try {
+        await synonymHybridRuntime.withHybridRuntime(async ({ isRealOceanBase }) => {
+          expect(isRealOceanBase).toBe(true);
+          await injectRepo(DatasetRepoToken).create({
+            data: {
+              _id: String(datasetId),
+              teamId: String(teamId),
+              tmbId: String(tmbId),
+              name: 'OB Dataset',
+              vectorModel: 'embedding',
+              agentModel: 'agent-model'
+            }
+          });
+          await injectRepo(DatasetCollectionRepoToken).createMany({
+            items: [
+              {
+                _id: String(collectionId),
+                teamId: String(teamId),
+                tmbId: String(tmbId),
+                datasetId: String(datasetId),
+                name: 'OB Collection',
+                nameSortKey: buildDatasetCollectionNameSortKey('OB Collection'),
+                type: DatasetCollectionTypeEnum.file
+              }
+            ]
+          });
+          await injectRepo(DatasetDataRepoToken).createMany({
+            items: [
+              {
+                _id: obDataId,
+                teamId: String(teamId),
+                tmbId: String(tmbId),
+                datasetId: String(datasetId),
+                collectionId: String(collectionId),
+                q: 'ob-original',
+                a: '',
+                indexes: [],
+                indexStatus: DatasetDataIndexStatusEnum.indexed
+              }
+            ]
+          });
+
+          const result = await createDatasetSynonymMutation({
+            req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
+            datasetId: String(datasetId),
+            mappings: [createMapping('ob-term', 'ob-alias')],
+            fileName: 'ob.csv',
+            size: 16,
+            type: DatasetSynonymMutationTypeEnum.upload
+          });
+
+          expect(result.fileVersion).toBe(1);
+          expect(result.affectedDataCount).toBe(1);
+          expect(mockCreateTrainingUsages).toHaveBeenCalledTimes(1);
+          expect(mockEnqueue).toHaveBeenCalledExactlyOnceWith({
+            teamId: String(teamId),
+            collectionIds: [String(collectionId)]
+          });
+          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+
+          const obConfig = await datasetSynonymService.getConfig({
+            teamId: String(teamId),
+            datasetId: String(datasetId)
+          });
+          expect(obConfig?.version).toBe(1);
+          expect(
+            await datasetSynonymService.countMappings({
+              teamId: String(teamId),
+              datasetId: String(datasetId)
+            })
+          ).toBe(1);
+          const obChunk = await injectRepo(DatasetDataRepoToken).findById({ id: obDataId });
+          expect(obChunk?.indexStatus).toBe(DatasetDataIndexStageEnum.rebuildSynonymPending);
+        });
+      } finally {
+        mongoStartSessionSpy.mockRestore();
+      }
+
+      expect(
+        await datasetSynonymService.getConfig({
+          teamId: String(teamId),
+          datasetId: String(datasetId)
+        })
+      ).toBeNull();
+      expect(
+        await datasetSynonymService.countMappings({
+          teamId: String(teamId),
+          datasetId: String(datasetId)
+        })
+      ).toBe(0);
+      expect(await findDatasetDataDocById(mongoData._id)).toMatchObject({
+        indexStatus: DatasetDataIndexStatusEnum.indexed
+      });
+    }
+  );
 });

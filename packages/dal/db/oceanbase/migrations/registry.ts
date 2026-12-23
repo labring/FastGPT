@@ -1797,5 +1797,98 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_dctv_col_tag\` (\`collection_id\`, \`tag_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261215_2000_dataset_datas_qa',
+    datasource: 'main',
+    description:
+      'Create dataset_datas, dataset_data_indexes, dataset_qa_trainings, and vector_tasks tables (PR OB-20)',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`dataset_datas\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`tmb_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`collection_id\` VARCHAR(24) NOT NULL,
+  \`q\` MEDIUMTEXT NULL,
+  \`a\` MEDIUMTEXT NULL,
+  \`image_id\` VARCHAR(1024) NULL,
+  \`image_desc_map\` JSON NULL,
+  \`metadata\` JSON NULL,
+  \`history\` JSON NULL,
+  \`oldest_history_time\` DATETIME(3) NULL,
+  \`draft_indexes\` JSON NULL,
+  \`create_time\` DATETIME(3) NULL,
+  \`update_time\` DATETIME(3) NULL,
+  \`update_time_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
+  \`chunk_index\` DOUBLE NULL DEFAULT 0,
+  \`index_status\` VARCHAR(64) NULL,
+  \`index_status_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
+  \`indexes_state\` TINYINT NOT NULL DEFAULT 2,
+  \`index_error\` TINYINT(1) NULL,
+  \`index_error_msg\` MEDIUMTEXT NULL,
+  \`training_index_size\` DOUBLE NULL,
+  \`synonym_version\` DOUBLE NULL,
+  \`synonym_rebuilding_version\` DOUBLE NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_dd_scope_chunk_id\` (\`team_id\`, \`dataset_id\`, \`collection_id\`, \`chunk_index\`, \`_id\`),
+  KEY \`fg_dd_scope_status_err_id\` (\`team_id\`, \`dataset_id\`, \`collection_id\`, \`index_status\`, \`index_error\`, \`_id\`),
+  KEY \`fg_dd_team_ds_status_col\` (\`team_id\`, \`dataset_id\`, \`index_status\`, \`index_error\`, \`collection_id\`),
+  KEY \`fg_dd_team_ds_syn\` (\`team_id\`, \`dataset_id\`, \`synonym_version\`, \`synonym_rebuilding_version\`),
+  KEY \`fg_dd_update_time\` (\`update_time\`, \`_id\`),
+  KEY \`fg_dd_ds_col_id\` (\`team_id\`, \`dataset_id\`, \`collection_id\`, \`_id\`),
+  KEY \`fg_dd_team_ds_id\` (\`team_id\`, \`dataset_id\`, \`_id\`),
+  KEY \`fg_dd_col_id\` (\`collection_id\`, \`_id\`),
+  KEY \`fg_dd_dataset_col\` (\`dataset_id\`, \`collection_id\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`dataset_data_indexes\` (
+  \`dataset_data_id\` VARCHAR(24) NOT NULL,
+  \`seq\` INT NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`collection_id\` VARCHAR(24) NOT NULL,
+  \`index_type\` VARCHAR(32) NOT NULL DEFAULT 'custom',
+  \`vector_id\` VARBINARY(1024) NOT NULL,
+  \`index_text\` MEDIUMTEXT NOT NULL,
+  PRIMARY KEY (\`dataset_data_id\`, \`seq\`),
+  KEY \`fg_ddi_scope_vec\` (\`team_id\`, \`dataset_id\`, \`collection_id\`, \`vector_id\`, \`dataset_data_id\`),
+  KEY \`fg_ddi_scope_doc_vec\` (\`team_id\`, \`dataset_id\`, \`collection_id\`, \`dataset_data_id\`, \`seq\`, \`vector_id\`),
+  KEY \`fg_ddi_col_id\` (\`collection_id\`, \`dataset_data_id\`),
+  KEY \`fg_ddi_dataset_col\` (\`dataset_id\`, \`collection_id\`, \`dataset_data_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`dataset_qa_trainings\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`tmb_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`collection_id\` VARCHAR(24) NOT NULL,
+  \`q\` MEDIUMTEXT NULL,
+  \`chunk_index\` DOUBLE NULL DEFAULT 0,
+  \`data_metadata\` JSON NULL,
+  \`status\` VARCHAR(64) NULL DEFAULT 'active',
+  \`error_msg\` MEDIUMTEXT NULL,
+  \`create_time\` DATETIME(3) NULL,
+  \`update_time\` DATETIME(3) NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_dqt_scope_status_chunk_id\` (\`team_id\`, \`dataset_id\`, \`collection_id\`, \`status\`, \`chunk_index\`, \`_id\`),
+  KEY \`fg_dqt_ds_col_id\` (\`dataset_id\`, \`collection_id\`, \`_id\`),
+  KEY \`fg_dqt_col_id\` (\`collection_id\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`vector_tasks\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`type\` VARCHAR(16) NOT NULL,
+  \`store_key\` VARBINARY(1024) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`collection_id\` VARCHAR(24) NOT NULL,
+  \`expired_time\` DATETIME(3) NOT NULL,
+  \`lease_token\` VARBINARY(24) NULL,
+  \`write_completed\` TINYINT(1) NULL,
+  \`vector_ids\` JSON NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_vt_due\` (\`store_key\`, \`expired_time\`, \`_id\`),
+  KEY \`fg_vt_scope_due\` (\`store_key\`, \`team_id\`, \`dataset_id\`, \`collection_id\`, \`type\`, \`expired_time\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];

@@ -8,7 +8,7 @@ import {
   type VectorScope,
   type VectorTask
 } from '@fastgpt/dal/db/repos/vectorTask/repo.type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { deleteScopedVectors, listVectorIds } from '../../../common/vectorDB/controller';
@@ -147,7 +147,7 @@ export async function scheduleScopeVectorDeletion({
     if (!rows.length) break;
     const taskId = await scheduleBatchVectorDeletion({ teamId, rows, tx, wake });
     if (taskId) wake = false;
-    afterId = rows[rows.length - 1]._id;
+    afterId = rows[rows.length - 1]!._id;
   }
 }
 
@@ -176,7 +176,7 @@ async function reconcileCollection(tasks: VectorTask[], scope: VectorScope) {
         async (tx) => {
           await repo.publish({ scope, vectorIds, tx });
         },
-        { repos: [VectorTaskRepoToken], timeoutScope: 'commit' }
+        withMongoCommitTimeout([VectorTaskRepoToken])
       );
     }
     const last = ids[ids.length - 1];
@@ -207,10 +207,10 @@ async function processVectorTask(id?: string): Promise<boolean> {
     const tasks =
       id !== undefined
         ? await repo.claim({ storeKey, id })
-        : await runInTransaction((tx) => repo.claim({ storeKey, tx }), {
-            repos: [VectorTaskRepoToken],
-            timeoutScope: 'commit'
-          });
+        : await runInTransaction(
+            (tx) => repo.claim({ storeKey, tx }),
+            withMongoCommitTimeout([VectorTaskRepoToken])
+          );
     const [task] = tasks;
     if (!task) return false;
     id = task._id;
