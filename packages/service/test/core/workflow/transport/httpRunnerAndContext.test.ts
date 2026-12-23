@@ -2,12 +2,15 @@ import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const dalRepoOverrides = vi.hoisted(() => ({
-  chatItem: {} as Partial<ChatItemRepository>
+  chatItem: {} as Partial<ChatItemRepository>,
+  chat: { findGenerationStateBySourceChatId: async () => null } as Partial<ChatRepository>
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -15,17 +18,25 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof DalContainerModule>()
   ]);
-  return createDalRepoContainerMock({
-    actual,
-    tokenName: 'ChatItemRepository',
-    overrides: dalRepoOverrides.chatItem
-  });
+  const wrap = (a: typeof actual, tokenName: string, overrides: object) =>
+    createDalRepoContainerMock({ actual: a, tokenName, overrides });
+  return wrap(
+    wrap(actual, 'ChatItemRepository', dalRepoOverrides.chatItem),
+    'ChatRepository',
+    dalRepoOverrides.chat
+  );
 });
 
-import type { WorkflowAppChatRunInput } from '@fastgpt/dal/redis/workflow/runPayload';
-import type {
-  ParsedWorkflowStreamEntry,
-  WorkflowStreamSseItem
+import { workflowRunStateStore } from '@fastgpt/dal/redis/workflow/runState';
+import {
+  workflowRunPayloadStore,
+  type WorkflowAppChatRunInput
+} from '@fastgpt/dal/redis/workflow/runPayload';
+import {
+  workflowStreamStore,
+  type ParsedWorkflowStreamEntry,
+  type WorkflowNotifyDoorbell,
+  type WorkflowStreamSseItem
 } from '@fastgpt/dal/redis/workflow/stream';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import {
@@ -63,6 +74,7 @@ import * as generationLeaseMod from '@fastgpt/service/core/chat/generationLease'
 import * as resumeMod from '@fastgpt/service/core/chat/resume';
 import * as saveChatMod from '@fastgpt/service/core/chat/saveChat';
 import * as stopMod from '@fastgpt/service/core/chat/stop';
+import * as prepareMod from '@fastgpt/service/core/chat/utils/prepare';
 import {
   consumeEntryModerationChecked,
   markEntryModerationChecked
@@ -74,7 +86,10 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { createClientAbortTracker } from '@fastgpt/service/core/workflow/dispatch/utils/clientAbort';
 import * as memoryGuardMod from '@fastgpt/service/core/workflow/stream/memoryGuard';
-import type { WorkflowStreamSubscribeOptions } from '@fastgpt/service/core/workflow/stream/mux';
+import {
+  WorkflowStreamMux,
+  type WorkflowStreamSubscribeOptions
+} from '@fastgpt/service/core/workflow/stream/mux';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
 import {
   createErrorFromWorkflowTransportPayload,
@@ -85,6 +100,7 @@ import {
   assertWorkflowInputWithinTransportLimit,
   resolveZombieTimeoutRound,
   runWorkflowViaTransport,
+  settleUnstartedPreparedRound,
   writeZombieTimeoutStreamError
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import {
@@ -273,14 +289,12 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
     mock2
       .getSubscribeOpts()!
       .onFrame({ id: '1-0', seq: 0, kind: 'started', payload: { startedAt: Date.now() } });
-    mock2
-      .getSubscribeOpts()!
-      .onFrame({
-        id: '2-0',
-        seq: 1,
-        kind: 'terminal',
-        payload: { status: 'completed', doneEvent: '[DONE]' }
-      });
+    mock2.getSubscribeOpts()!.onFrame({
+      id: '2-0',
+      seq: 1,
+      kind: 'terminal',
+      payload: { status: 'completed', doneEvent: '[DONE]' }
+    });
     await expect(p2).resolves.toMatchObject({
       kind: 'terminal',
       terminal: { status: 'completed' }
@@ -300,7 +314,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
     const stopSpy = vi.spyOn(stopMod, 'setAgentRuntimeStop').mockResolvedValue(undefined);
 
     const detachedDone = Promise.withResolvers<void>();
-    const v1Aborted = Promise.withResolvers<boolean>();
+    const v1Completed = Promise.withResolvers<boolean>();
     let observedLeaseLostSignal: AbortSignal | undefined;
 
     registerWorkflowLoopbackExecutor(
@@ -309,7 +323,6 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
         input,
         writer,
         setResult,
-        abortSignal,
         leaseLostSignal,
         releaseLocalLease,
         isLocalExecution
@@ -342,13 +355,10 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
           await writer.finish({ status: 'completed', doneEvent: '[DONE]' });
         } else if (input.runId === 'run-fb-v1') {
           writer.writeSse({ event: SseResponseEventEnum.answer, data: '{"chunk":"start"}' });
-          await new Promise<void>((r) =>
-            abortSignal?.aborted
-              ? r()
-              : abortSignal?.addEventListener('abort', () => r(), { once: true })
-          );
-          v1Aborted.resolve(Boolean(abortSignal?.aborted));
-          await writer.finish({ status: 'stopped' });
+          await detachedDone.promise;
+          v1Completed.resolve(true);
+          await releaseLocalLease?.();
+          await writer.finish({ status: 'completed', doneEvent: '[DONE]' });
         }
       }
     );
@@ -416,7 +426,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
       }
     });
 
-    // 3. v2 disconnect: retains lease until detached executor commits; 4. v1 disconnect: aborts in-memory without Redis
+    // 3 & 4. Unified v1/v2 disconnect: BOTH detach without aborting background executor and retain lease until commit
     const r3 = createMockReqRes();
     const v2Started = Promise.withResolvers<void>();
     const v2Released = Promise.withResolvers<void>();
@@ -433,31 +443,32 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
     });
     await v2Started.promise;
     r3.resEmitter.emit('close');
-    expect(await v2Promise).toEqual({ kind: 'disconnected', cancelledBeforeStart: false });
+    expect(await v2Promise).toEqual({ kind: 'disconnected' });
     expect(v2ReleaseFn).not.toHaveBeenCalled();
-    detachedDone.resolve();
-    await v2Released.promise;
-    expect(v2ReleaseFn).toHaveBeenCalledTimes(1);
 
     const r4 = createMockReqRes();
     const v1Started = Promise.withResolvers<void>();
     const v1Released = Promise.withResolvers<void>();
+    const v1ReleaseFn = vi.fn(() => v1Released.resolve());
     const v1Promise = runWorkflowViaTransport({
       input: createAppChatInput({ runId: 'run-fb-v1', apiVersion: 'v1' }),
       transport: mock.transport,
       stream: true,
       ...r4,
       canReadModerationRecords: false,
-      isV1AbortOnDisconnect: true,
-      stopSignalTarget: { sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1', chatId: 'run:v1' },
-      adoptLocalLease: () => () => v1Released.resolve(),
+      adoptLocalLease: () => v1ReleaseFn,
       writeSseItem: () => v1Started.resolve()
     });
     await v1Started.promise;
     r4.reqEmitter.emit('aborted');
-    expect(await v1Promise).toEqual({ kind: 'disconnected', cancelledBeforeStart: false });
-    expect(await v1Aborted.promise).toBe(true);
-    await v1Released.promise;
+    expect(await v1Promise).toEqual({ kind: 'disconnected' });
+    expect(v1ReleaseFn).not.toHaveBeenCalled();
+
+    detachedDone.resolve();
+    await Promise.all([v2Released.promise, v1Released.promise]);
+    expect(v2ReleaseFn).toHaveBeenCalledTimes(1);
+    expect(v1ReleaseFn).toHaveBeenCalledTimes(1);
+    expect(await v1Completed.promise).toBe(true);
 
     expect(stopSpy).not.toHaveBeenCalled();
     expect(mock.payloadStore.setInput).not.toHaveBeenCalled();
@@ -791,72 +802,48 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
     await expect(lbPromise).resolves.toMatchObject({ kind: 'terminal' });
   });
 
-  it('Guardrail 4: v1 disconnect handles pre-enqueue, in-flight enqueue, before-start, after-start, and draining', async () => {
+  it('Guardrail 4: unified v1/v2 disconnect never aborts background Worker, and pure-append SSE handles dirty streamReset explicitly', async () => {
     const setStopSpy = vi.spyOn(stopMod, 'setAgentRuntimeStop').mockResolvedValue(undefined);
 
-    // 1. Pre-enqueue disconnect via clientAbortTracker
+    // 1. Pre-enqueue disconnect via clientAbortTracker: still enqueues & hands off lease, skips mux subscription
     const rPre = createMockReqRes();
     const tracker = createClientAbortTracker(rPre);
     rPre.reqEmitter.emit('aborted');
     const preMock = createBullmqTransportMock();
+    const handoffPre = vi.fn();
     const relPre = vi.fn().mockResolvedValue(true);
     expect(
       await runWorkflowViaTransport({
-        input: createAppChatInput({ runId: 'run-pre-abort' }),
+        input: createAppChatInput({ runId: 'run-pre-abort', apiVersion: 'v1' }),
         transport: preMock.transport,
         stream: true,
         ...rPre,
         canReadModerationRecords: false,
-        isV1AbortOnDisconnect: true,
         clientAbortTracker: tracker,
+        handoffLease: handoffPre,
         releaseLeaseIfCancelled: relPre
       })
-    ).toEqual({ kind: 'disconnected', cancelledBeforeStart: true });
+    ).toEqual({ kind: 'disconnected' });
     tracker.cleanup();
-    expect(preMock.payloadStore.setInput).not.toHaveBeenCalled();
-    expect(relPre).toHaveBeenCalledTimes(1);
-
-    // 2. Disconnect before start -> removePendingJob + releaseLease
-    const mBefore = createBullmqTransportMock({
-      mq: { removePendingJob: vi.fn().mockResolvedValue(true) }
-    });
-    const rBefore = createMockReqRes();
-    const relBefore = vi.fn().mockResolvedValue(undefined);
-    const pBefore = runWorkflowViaTransport({
-      input: createAppChatInput({ runId: 'run-v1-before' }),
-      transport: mBefore.transport,
-      stream: true,
-      ...rBefore,
-      canReadModerationRecords: false,
-      isV1AbortOnDisconnect: true,
-      stopSignalTarget: {
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'app-1',
-        chatId: 'NO_RECORD:before'
-      },
-      releaseLeaseIfCancelled: relBefore
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    rBefore.reqEmitter.emit('aborted');
-    await expect(pBefore).resolves.toEqual({ kind: 'disconnected', cancelledBeforeStart: true });
-    expect(relBefore).toHaveBeenCalledTimes(1);
+    expect(preMock.mqService.enqueueRun).toHaveBeenCalledTimes(1);
+    expect(handoffPre).toHaveBeenCalledTimes(1);
+    expect(preMock.subscribe).not.toHaveBeenCalled();
+    expect(relPre).not.toHaveBeenCalled();
     expect(setStopSpy).not.toHaveBeenCalled();
 
-    // 3. Disconnect after started -> writes isolated stop signal
-    const mAfter = createBullmqTransportMock();
+    // 2. Disconnect after enqueue / after start -> unsubscribes SSE only, never cancels pending job or writes stop signal
+    const mAfter = createBullmqTransportMock({
+      mq: { removePendingJob: vi.fn().mockResolvedValue(true) }
+    });
     const rAfter = createMockReqRes();
+    const relAfter = vi.fn().mockResolvedValue(undefined);
     const pAfter = runWorkflowViaTransport({
-      input: createAppChatInput({ runId: 'run-v1-after' }),
+      input: createAppChatInput({ runId: 'run-v1-after', apiVersion: 'v1' }),
       transport: mAfter.transport,
       stream: true,
       ...rAfter,
       canReadModerationRecords: false,
-      isV1AbortOnDisconnect: true,
-      stopSignalTarget: {
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'app-1',
-        chatId: 'NO_RECORD:after'
-      }
+      releaseLeaseIfCancelled: relAfter
     });
     await vi.advanceTimersByTimeAsync(0);
     mAfter
@@ -864,44 +851,13 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
       .onFrame({ id: '1-0', seq: 0, kind: 'started', payload: { startedAt: Date.now() } });
     await vi.advanceTimersByTimeAsync(0);
     rAfter.reqEmitter.emit('aborted');
-    await expect(pAfter).resolves.toEqual({ kind: 'disconnected', cancelledBeforeStart: false });
-    expect(setStopSpy).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'app-1',
-      chatId: 'NO_RECORD:after'
-    });
-
-    // 4. Disconnect while isProcessDraining() -> MUST NOT kill Worker or release lease
-    setStopSpy.mockClear();
-    vi.spyOn(dalRuntimeMod, 'isProcessDraining').mockReturnValue(true);
-    const mDrain = createBullmqTransportMock({
-      mq: { removePendingJob: vi.fn().mockResolvedValue(true) }
-    });
-    const rDrain = createMockReqRes();
-    const relDrain = vi.fn().mockResolvedValue(undefined);
-    const pDrain = runWorkflowViaTransport({
-      input: createAppChatInput({ runId: 'run-v1-draining' }),
-      transport: mDrain.transport,
-      stream: true,
-      ...rDrain,
-      canReadModerationRecords: false,
-      isV1AbortOnDisconnect: true,
-      stopSignalTarget: {
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'app-1',
-        chatId: 'NO_RECORD:drain'
-      },
-      releaseLeaseIfCancelled: relDrain
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    rDrain.reqEmitter.emit('aborted');
-    await expect(pDrain).resolves.toEqual({ kind: 'disconnected', cancelledBeforeStart: false });
-    expect(mDrain.mqService.removePendingJob).not.toHaveBeenCalled();
-    expect(relDrain).not.toHaveBeenCalled();
+    await expect(pAfter).resolves.toEqual({ kind: 'disconnected' });
+    expect(mAfter.mqService.removePendingJob).not.toHaveBeenCalled();
+    expect(relAfter).not.toHaveBeenCalled();
     expect(setStopSpy).not.toHaveBeenCalled();
+    expect(mAfter.subHandle.unsubscribe).toHaveBeenCalledTimes(1);
 
-    // 5. Disconnect during in-flight enqueue -> defers cancel, never hands off or subscribes
-    vi.spyOn(dalRuntimeMod, 'isProcessDraining').mockReturnValue(false);
+    // 3. Disconnect during in-flight enqueue -> hands off lease cleanly, skips subscribe, never cancels job
     vi.useRealTimers();
     const enqueueDeferred = Promise.withResolvers<void>();
     const mInflight = createBullmqTransportMock({
@@ -912,27 +868,114 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
     const handoffInflight = vi.fn();
     const relInflight = vi.fn().mockResolvedValue(true);
     const pInflight = runWorkflowViaTransport({
-      input: createAppChatInput({ runId: 'run-inflight-abort' }),
+      input: createAppChatInput({ runId: 'run-inflight-abort', apiVersion: 'v1' }),
       transport: mInflight.transport,
       stream: true,
       ...rInflight,
       canReadModerationRecords: false,
-      isV1AbortOnDisconnect: true,
       handoffLease: handoffInflight,
       releaseLeaseIfCancelled: relInflight
     });
     await Promise.resolve();
     rInflight.reqEmitter.emit('aborted');
     enqueueDeferred.resolve();
-    await expect(pInflight).resolves.toEqual({ kind: 'disconnected', cancelledBeforeStart: true });
-    expect(mInflight.mqService.removePendingJob).toHaveBeenCalledWith({
-      runId: 'run-inflight-abort',
-      epoch: 1
-    });
-    expect(mInflight.payloadStore.deleteInput).toHaveBeenCalledWith('run-inflight-abort');
-    expect(handoffInflight).not.toHaveBeenCalled();
+    await expect(pInflight).resolves.toEqual({ kind: 'disconnected' });
+    expect(mInflight.mqService.removePendingJob).not.toHaveBeenCalled();
+    expect(mInflight.payloadStore.deleteInput).not.toHaveBeenCalled();
+    expect(handoffInflight).toHaveBeenCalledTimes(1);
     expect(mInflight.subscribe).not.toHaveBeenCalled();
-    expect(relInflight).toHaveBeenCalledTimes(1);
+    expect(relInflight).not.toHaveBeenCalled();
+
+    // 4. Pure-append SSE (supportsStreamReset: false) receiving streamReset -> calls onDirtyStreamReset and unsubscribes without forwarding duplicate chunks
+    const mDirty = createBullmqTransportMock();
+    const rDirty = createMockReqRes();
+    const writtenDirty: WorkflowStreamSseItem[] = [];
+    const dirtyResetErrors: unknown[] = [];
+    const pDirty = runWorkflowViaTransport({
+      input: createAppChatInput({
+        runId: 'run-dirty-reset',
+        apiVersion: 'v1',
+        supportsStreamReset: false
+      }),
+      transport: mDirty.transport,
+      stream: true,
+      ...rDirty,
+      canReadModerationRecords: false,
+      writeSseItem: (item) => {
+        writtenDirty.push(item);
+        return true;
+      },
+      onDirtyStreamReset: (err) => {
+        dirtyResetErrors.push(err);
+      }
+    });
+    await vi.waitFor(() => expect(mDirty.getSubscribeOpts()).toBeDefined());
+    mDirty.getSubscribeOpts()!.onFrame({
+      id: '2-0',
+      seq: 1,
+      kind: 'sse',
+      payload: {
+        items: [
+          { event: SseResponseEventEnum.streamReset, data: JSON.stringify({ epoch: 2 }) },
+          { event: SseResponseEventEnum.answer, data: '{"choices":[{"delta":{"content":"dup"}}]}' }
+        ]
+      }
+    });
+    await expect(pDirty).resolves.toEqual({ kind: 'disconnected' });
+    expect(dirtyResetErrors).toHaveLength(1);
+    expect(dirtyResetErrors[0]).toMatchObject({ reason: 'stream_truncated' });
+    expect(writtenDirty).toHaveLength(0);
+    expect(mDirty.subHandle.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(setStopSpy).not.toHaveBeenCalled();
+
+    // 5. streamReset-capable V2 SSE forwards streamReset normally to writeSseItem
+    const mV2Reset = createBullmqTransportMock();
+    const rV2Reset = createMockReqRes();
+    const writtenV2: WorkflowStreamSseItem[] = [];
+    const v2DirtyCallback = vi.fn();
+    const pV2Reset = runWorkflowViaTransport({
+      input: createAppChatInput({
+        runId: 'run-v2-reset',
+        apiVersion: 'v2',
+        supportsStreamReset: true
+      }),
+      transport: mV2Reset.transport,
+      stream: true,
+      ...rV2Reset,
+      canReadModerationRecords: false,
+      writeSseItem: (item) => {
+        writtenV2.push(item);
+        return true;
+      },
+      onDirtyStreamReset: v2DirtyCallback
+    });
+    await vi.waitFor(() => expect(mV2Reset.getSubscribeOpts()).toBeDefined());
+    mV2Reset.getSubscribeOpts()!.onFrame({
+      id: '3-0',
+      seq: 1,
+      kind: 'sse',
+      payload: {
+        items: [
+          { event: SseResponseEventEnum.streamReset, data: JSON.stringify({ epoch: 2 }) },
+          {
+            event: SseResponseEventEnum.answer,
+            data: '{"choices":[{"delta":{"content":"clean"}}]}'
+          }
+        ]
+      }
+    });
+    mV2Reset.getSubscribeOpts()!.onFrame({
+      id: '4-0',
+      seq: 2,
+      kind: 'terminal',
+      payload: { status: 'completed' }
+    });
+    await expect(pV2Reset).resolves.toMatchObject({ kind: 'terminal' });
+    expect(v2DirtyCallback).not.toHaveBeenCalled();
+    expect(writtenV2.map((i) => i.event)).toEqual([
+      SseResponseEventEnum.streamReset,
+      SseResponseEventEnum.answer
+    ]);
   });
 
   it('handles lease probes, late unsubscribe cleanup, zombie recovery, lease-fenced rollback, indeterminate enqueue, onGap, and 12MiB limit', async () => {
@@ -967,7 +1010,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
     expect(mLate.mqService.isJobAlive).toHaveBeenCalledWith({ runId: 'run-late-unsub', epoch: 1 });
     rLate.reqEmitter.emit('aborted');
     subDeferred.resolve({ pause: vi.fn(), resume: vi.fn(), unsubscribe: lateUnsubscribe });
-    await expect(pLate).resolves.toEqual({ kind: 'disconnected', cancelledBeforeStart: false });
+    await expect(pLate).resolves.toEqual({ kind: 'disconnected' });
     expect(lateUnsubscribe).toHaveBeenCalledTimes(1);
 
     // 2. Lease probe propagates Redis error (fallbackOnError: false)
@@ -1021,6 +1064,265 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
     });
     expect(await resolveZombieTimeoutRound(zp)).toEqual({ status: 'failed' });
     expect(failSpy).toHaveBeenCalledTimes(1);
+    expect(failSpy).toHaveBeenLastCalledWith(expect.objectContaining({ onlyIfPending: true }));
+
+    // 3a. DAL I2: failChatRound returning already_committed / unknown / superseded
+    findByDataId.mockClear();
+    findByDataId.mockResolvedValueOnce({
+      _id: 'id-1',
+      dataId: 'resp-z',
+      obj: ChatRoleEnum.AI,
+      value: []
+    });
+    failSpy.mockResolvedValueOnce({
+      status: 'already_committed',
+      aiItem: {
+        _id: 'id-1',
+        dataId: 'resp-z',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'raced-commit-answer' } }]
+      }
+    });
+    expect(await resolveZombieTimeoutRound(zp)).toEqual({
+      status: 'committed',
+      aiItem: {
+        dataId: 'resp-z',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'raced-commit-answer' } }]
+      }
+    });
+    // already_committed returns directly without a redundant second DB read
+    expect(findByDataId).toHaveBeenCalledTimes(1);
+
+    findByDataId.mockResolvedValueOnce({
+      _id: 'id-1',
+      dataId: 'resp-z',
+      obj: ChatRoleEnum.AI,
+      value: []
+    });
+    failSpy.mockResolvedValueOnce({ status: 'unknown' });
+    expect(await resolveZombieTimeoutRound(zp)).toEqual({ status: 'unknown' });
+
+    const claimOkSpy = vi
+      .spyOn(workflowRunStateStore, 'claimTerminalIfEpochMatches')
+      .mockResolvedValue('ok');
+    const deleteInputSpy = vi.spyOn(workflowRunPayloadStore, 'deleteInput').mockResolvedValue(true);
+
+    findByDataId
+      .mockResolvedValueOnce({
+        _id: 'id-1',
+        dataId: 'resp-z',
+        obj: ChatRoleEnum.AI,
+        value: []
+      })
+      .mockResolvedValueOnce({
+        _id: 'id-1',
+        dataId: 'resp-z',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'superseded-commit-answer' } }]
+      });
+    failSpy.mockResolvedValueOnce({ status: 'superseded' });
+    expect(await resolveZombieTimeoutRound({ ...zp, runId: 'run-sup' })).toEqual({
+      status: 'committed',
+      aiItem: {
+        dataId: 'resp-z',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'superseded-commit-answer' } }]
+      }
+    });
+    expect(claimOkSpy).toHaveBeenCalledWith({
+      runId: 'run-sup',
+      expectedEpoch: 1,
+      reason: 'zombie_timeout'
+    });
+    expect(deleteInputSpy).toHaveBeenCalledWith('run-sup');
+
+    // 3a-bis. Observer CAS conflict / missing / Redis error: MUST NOT delete wf:input and MUST NOT call failChatRound
+    for (const casOutcome of ['conflict', 'missing', 'error'] as const) {
+      failSpy.mockClear();
+      deleteInputSpy.mockClear();
+      if (casOutcome === 'error') {
+        claimOkSpy.mockRejectedValueOnce(new Error('Redis ETIMEDOUT'));
+      } else {
+        claimOkSpy.mockResolvedValueOnce(casOutcome);
+      }
+      findByDataId.mockResolvedValueOnce({
+        _id: 'id-1',
+        dataId: 'resp-z',
+        obj: ChatRoleEnum.AI,
+        value: []
+      });
+      expect(
+        await resolveZombieTimeoutRound({ ...zp, runId: `run-${casOutcome}`, epoch: 2 })
+      ).toEqual({ status: 'unknown' });
+      expect(claimOkSpy).toHaveBeenLastCalledWith({
+        runId: `run-${casOutcome}`,
+        expectedEpoch: 2,
+        reason: 'zombie_timeout'
+      });
+      expect(deleteInputSpy).not.toHaveBeenCalled();
+      expect(failSpy).not.toHaveBeenCalled();
+    }
+    // Even on CAS conflict, if DB is already committed, read-only inspection still returns committed
+    failSpy.mockClear();
+    deleteInputSpy.mockClear();
+    claimOkSpy.mockResolvedValueOnce('conflict');
+    findByDataId.mockResolvedValueOnce({
+      _id: 'id-1',
+      dataId: 'resp-z',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 'e2-already-committed' } }]
+    });
+    expect(
+      await resolveZombieTimeoutRound({ ...zp, runId: 'run-conflict-committed', epoch: 1 })
+    ).toEqual({
+      status: 'committed',
+      aiItem: {
+        dataId: 'resp-z',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'e2-already-committed' } }]
+      }
+    });
+    expect(deleteInputSpy).not.toHaveBeenCalled();
+    expect(failSpy).not.toHaveBeenCalled();
+
+    // Unanchored settleUnstartedPreparedRound passes onlyIfPending: true
+    failSpy.mockClear();
+    await settleUnstartedPreparedRound({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-z',
+      chatId: 'chat-z',
+      responseChatItemId: 'resp-z',
+      preparedRound: {
+        chatId: 'chat-z',
+        responseChatItemId: 'resp-z',
+        shouldPersistChatRound: true,
+        shouldFinalizePreparedRound: true,
+        chatEpochArmed: false
+      },
+      error: new Error('pre-start failure')
+    });
+    expect(failSpy).toHaveBeenCalledWith(expect.objectContaining({ onlyIfPending: true }));
+
+    // 3b. 跨代合并流帧遵守 streamReset（仅保留最后一次重置后增量），无重置则正常续接
+    const ansEntry = (
+      id: string,
+      delta: Record<string, string>,
+      withReset = false
+    ): ParsedWorkflowStreamEntry => ({
+      id,
+      seq: 0,
+      kind: 'sse',
+      payload: {
+        items: [
+          ...(withReset ? [{ event: SseResponseEventEnum.streamReset, data: '{}' }] : []),
+          { event: SseResponseEventEnum.answer, data: JSON.stringify({ choices: [{ delta }] }) }
+        ]
+      }
+    });
+    const streamFixtures: Record<string, Record<number, ParsedWorkflowStreamEntry[]>> = {
+      'run-with-reset': {
+        1: [ansEntry('1-0', { reasoning_content: 'OldReason', content: 'Old' })],
+        2: [ansEntry('2-0', { content: 'New' }, true)]
+      },
+      'run-no-reset': {
+        1: [ansEntry('1-0', { content: 'Prefix' })],
+        2: [ansEntry('2-0', { content: '-Continuation' })]
+      }
+    };
+    const rangeSpy = vi
+      .spyOn(workflowStreamStore, 'rangeEntries')
+      .mockImplementation(async ({ runId: rid, epoch: ep }) => streamFixtures[rid]?.[ep] ?? []);
+    failSpy.mockClear();
+    const emptyAi = { _id: 'id-r', dataId: 'resp-z', obj: ChatRoleEnum.AI, value: [] };
+    for (const [rid, expectedText] of [
+      ['run-with-reset', 'New'],
+      ['run-no-reset', 'Prefix-Continuation']
+    ] as const) {
+      findByDataId.mockResolvedValueOnce(emptyAi);
+      await resolveZombieTimeoutRound({ ...zp, runId: rid, epoch: 1 });
+      expect(failSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ partialAiValue: [{ text: { content: expectedText } }] })
+      );
+    }
+    rangeSpy.mockRestore();
+    // 3b-bis. CE 3 generationGuard: other runId / genEpoch > epoch abort; genEpoch >= 0 uses guard
+    const [origGen, findGen] = [dalRepoOverrides.chat.findGenerationStateBySourceChatId, vi.fn()];
+    dalRepoOverrides.chat.findGenerationStateBySourceChatId = findGen;
+    onTestFinished(() => void (dalRepoOverrides.chat.findGenerationStateBySourceChatId = origGen));
+    const gCases = [
+      ['other-run', 1, undefined, 'unknown'],
+      ['run-gen', 2, undefined, 'unknown'],
+      ['run-gen', 1, { status: 'superseded' as const }, 'unknown'],
+      ['run-gen', 0, { status: 'settled' as const }, 'failed']
+    ] as const;
+    for (const [genRunId, genEpoch, failRes, status] of gCases) {
+      failSpy.mockClear();
+      findByDataId.mockResolvedValueOnce(emptyAi);
+      if (failRes?.status === 'superseded') findByDataId.mockResolvedValueOnce(emptyAi);
+      findGen.mockResolvedValueOnce({ genRunId, genEpoch, genFinalized: false });
+      if (failRes) failSpy.mockResolvedValueOnce(failRes);
+      const r = await resolveZombieTimeoutRound({ ...zp, runId: 'run-gen', epoch: 1 });
+      const a = failSpy.mock.lastCall?.[0];
+      const got = [r.status, failSpy.mock.calls.length, a?.generationGuard, a?.fenceRunId];
+      const guard = failRes ? { genRunId, genEpoch } : undefined;
+      expect(got).toEqual([status, failRes ? 1 : 0, guard, undefined]);
+    }
+    dalRepoOverrides.chat.findGenerationStateBySourceChatId = origGen;
+    onTestFinished(() => (claimOkSpy.mockRestore(), deleteInputSpy.mockRestore()));
+
+    // 3c. DAL I3：遇 DbTransactionOutcomeUnknownError (6225) 原样透传、零二次补写，观察者返回 unknown
+    const ob6225Cause = Object.assign(new Error('Transaction result is unknown'), { errno: 6225 });
+    const unknownTxErr = new DbTransactionOutcomeUnknownError(ob6225Cause);
+    failSpy.mockClear();
+    const rollbackSpy = vi
+      .spyOn(prepareMod, 'rollbackUnstartedQueryInteractiveRound')
+      .mockRejectedValueOnce(unknownTxErr);
+    const settleCaught = await settleUnstartedPreparedRound({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-z',
+      chatId: 'chat-z',
+      responseChatItemId: 'resp-z',
+      preparedRound: {
+        chatId: 'chat-z',
+        responseChatItemId: 'resp-z',
+        shouldPersistChatRound: true,
+        shouldFinalizePreparedRound: true,
+        chatEpochArmed: true,
+        runId: 'run-6225',
+        activeCheckpoint: {
+          _id: 'cp-1',
+          teamId: 'team-1',
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'app-z',
+          chatId: 'chat-z',
+          aiChatItemDataId: 'ai-prev',
+          scopes: {},
+          pendingInterrupts: [],
+          createdAt: new Date(),
+          updatedAt: new Date()
+        },
+        answeringInterrupt: {
+          interruptId: 'int-1',
+          scopePath: 'root/n1',
+          priority: 1,
+          rootEntryNodeId: 'n1',
+          sourceNodeId: 'n1',
+          prompt: { type: 'userSelect', params: { description: 'pick', userSelectOptions: [] } }
+        }
+      },
+      error: new Error('enqueue failed')
+    }).catch((e: unknown) => e);
+    expect(rollbackSpy).toHaveBeenCalledTimes(1);
+    expect(settleCaught).toBe(unknownTxErr);
+    expect((settleCaught as DbTransactionOutcomeUnknownError).cause).toBe(ob6225Cause);
+    expect(failSpy).not.toHaveBeenCalled();
+    rollbackSpy.mockRestore();
+
+    failSpy.mockRejectedValueOnce(unknownTxErr);
+    findByDataId.mockResolvedValueOnce(emptyAi).mockResolvedValueOnce(emptyAi);
+    expect(await resolveZombieTimeoutRound(zp)).toEqual({ status: 'unknown' });
+    expect(failSpy).toHaveBeenCalledTimes(1);
 
     const streamErrors: unknown[] = [];
     writeZombieTimeoutStreamError({
@@ -1030,7 +1332,90 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
         aiItem: { dataId: 'resp-z', obj: ChatRoleEnum.AI, value: [{ text: { content: 'a' } }] }
       }
     });
+    writeZombieTimeoutStreamError({
+      ctx: { writeStreamError: (e) => streamErrors.push(e) },
+      recovery: { status: 'unknown' }
+    });
     expect(streamErrors[0]).toMatchObject({ reason: 'stream_truncated' });
+    expect(streamErrors[1]).toMatchObject({ reason: 'stream_truncated' });
+
+    // 3d. DAL I3 入口级：入队失败与排队超时触发 cancelUnstartedWithLeaseFence 时，回滚抛 6225 必须透传原错、保留租约/载荷并解绑监听
+    for (const mode of ['enqueue_fail', 'queue_timeout'] as const) {
+      const m = createBullmqTransportMock({
+        mq:
+          mode === 'enqueue_fail'
+            ? { enqueueRun: vi.fn().mockRejectedValueOnce(new Error('redis down')) }
+            : { removePendingJob: vi.fn().mockResolvedValueOnce(true) }
+      });
+      const rr = createMockReqRes();
+      const [handoff, release] = [vi.fn(), vi.fn().mockResolvedValue(undefined)];
+      const caught = await runWorkflowViaTransport({
+        input: createAppChatInput({ runId: `run-6225-${mode}` }),
+        transport: m.transport,
+        stream: true,
+        queueTimeoutMs: mode === 'queue_timeout' ? 5 : 1_000,
+        ...rr,
+        canReadModerationRecords: false,
+        handoffLease: handoff,
+        releaseLeaseIfCancelled: release,
+        onCancelUnstartedRound: async () => {
+          throw unknownTxErr;
+        }
+      }).catch((e: unknown) => e);
+      expect(caught).toBe(unknownTxErr);
+      expect((caught as DbTransactionOutcomeUnknownError).cause).toBe(ob6225Cause);
+      expect(handoff).toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+      if (mode === 'queue_timeout') {
+        expect(m.payloadStore.deleteInput).not.toHaveBeenCalled();
+      }
+      expect(rr.reqEmitter.listenerCount('aborted')).toBe(0);
+    }
+
+    // 3e. DAL I3 本机高水位直跑：执行器抛未知事务异常时须交接租约、零释租、零错误终态帧并原样透传 cause；准入拒绝回滚抛未知异常仍须解绑监听
+    for (const streamFlag of [true, false] as const) {
+      registerWorkflowLoopbackExecutor('appChat', async () => {
+        throw unknownTxErr;
+      });
+      const rr = createMockReqRes();
+      const [releaseLocal, handoffLocal, onTerminalLocal] = [vi.fn(), vi.fn(), vi.fn()];
+      const caught = await runWorkflowViaTransport({
+        input: createAppChatInput({ runId: `run-local-unknown-${String(streamFlag)}` }),
+        transport: createBullmqTransportMock({ blocked: true }).transport,
+        stream: streamFlag,
+        ...rr,
+        canReadModerationRecords: false,
+        adoptLocalLease: () => releaseLocal,
+        handoffLease: handoffLocal,
+        onTerminal: onTerminalLocal
+      }).catch((e: unknown) => e);
+      expect(caught).toBe(unknownTxErr);
+      expect((caught as DbTransactionOutcomeUnknownError).cause).toBe(ob6225Cause);
+      expect(handoffLocal).toHaveBeenCalledTimes(1);
+      expect(releaseLocal).not.toHaveBeenCalled();
+      expect(onTerminalLocal).not.toHaveBeenCalled();
+      expect(rr.reqEmitter.listenerCount('aborted')).toBe(0);
+      expect(rr.resEmitter.listenerCount('close')).toBe(0);
+    }
+    setLocalFallbackMaxConcurrencyForTest(0);
+    try {
+      const rr = createMockReqRes();
+      const caught = await runWorkflowViaTransport({
+        input: createAppChatInput({ runId: 'run-local-reject-unknown' }),
+        transport: createBullmqTransportMock({ blocked: true }).transport,
+        stream: true,
+        ...rr,
+        canReadModerationRecords: false,
+        onCancelUnstartedRound: async () => {
+          throw unknownTxErr;
+        }
+      }).catch((e: unknown) => e);
+      expect(caught).toBe(unknownTxErr);
+      expect(rr.reqEmitter.listenerCount('aborted')).toBe(0);
+      expect(rr.resEmitter.listenerCount('close')).toBe(0);
+    } finally {
+      setLocalFallbackMaxConcurrencyForTest(undefined);
+    }
 
     // 4. Lease-fenced rollback order, lost-lease no-rollback, indeterminate enqueue 503
     const order: string[] = [];
@@ -1147,9 +1532,89 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
       })
     ).rejects.toThrow('zombie recovery crashed');
 
-    expect(() =>
-      assertWorkflowInputWithinTransportLimit({ text: 'b'.repeat(12 * 1024 * 1024 + 128) }, 'test')
-    ).toThrow(/exceeds max bytes/i);
+    // Verify supportsStreamReset, checked info.epoch priority, and fallback to promoted epoch
+    const st: Record<string, ParsedWorkflowStreamEntry[]> = {};
+    let db: ((d: WorkflowNotifyDoorbell) => void) | undefined;
+    const sl = (k: string, c: string) =>
+      (st[k] ?? []).filter((e) => c === '-' || c === '0-0' || e.id > c.replace(/^\(/, ''));
+    const noop = async () => undefined;
+    const subH = { subscribeRun: noop, unsubscribeRun: noop, close: noop };
+    const mux = new WorkflowStreamMux({
+      store: {
+        rangeEntries: async (p) => sl(`${p.runId}:${p.epoch}`, p.start),
+        readStreamsNonBlocking: async ({ streams: rs }) =>
+          new Map(rs.map((r) => [`${r.runId}:${r.epoch}`, sl(`${r.runId}:${r.epoch}`, r.cursor)])),
+        createNotifySubscriber: (h) => ((db = (d) => void h.onDoorbell(d)), subH)
+      },
+      coalesceReadMs: 1,
+      fallbackPollIntervalMs: 15
+    });
+    onTestFinished(() => mux.close());
+    const ok = { status: 'completed' as const };
+    const okR = { ...ok, hasResultPayload: true };
+    const e3 = { runId: 'ce5', epoch: 3, ...ok, assistantResponses: [{ text: { content: 'e3' } }] };
+    const getResult = vi.fn().mockResolvedValue(e3);
+    const sub5 = mux.subscribe.bind(mux);
+    const m5 = createBullmqTransportMock({ subscribe: sub5, payload: { getResult } });
+    type RunP = Parameters<typeof runWorkflowViaTransport>[0];
+    const go = (i: Partial<WorkflowAppChatRunInput>, x?: Partial<RunP>) => {
+      const b = { input: createAppChatInput(i), transport: m5.transport, stream: i.stream ?? true };
+      const args = { ...b, ...createMockReqRes(), canReadModerationRecords: false, ...x };
+      return runWorkflowViaTransport(args);
+    };
+    let [curEp, capSub] = [1, undefined as WorkflowStreamSubscribeOptions | undefined];
+    const [zEpochs, getCap] = [[] as number[], () => capSub];
+    const onZombieTimeout = ({ epoch: ep }: { epoch: number }) => void zEpochs.push(ep);
+    const pMock = createBullmqTransportMock({
+      subscribe: vi.fn(async (o: WorkflowStreamSubscribeOptions) => {
+        capSub = o;
+        const h = { pause: vi.fn(), resume: vi.fn(), unsubscribe: noop, getEpoch: () => curEp };
+        return (o.onSubscription?.(h), h);
+      })
+    });
+    const zOpt1 = { transport: pMock.transport, onZombieTimeout };
+    for (const info of [undefined, { epoch: 1 }] as const) {
+      [capSub, curEp] = [undefined, info ? 2 : 3];
+      const p = go({ runId: info ? 'run-z-i' : 'run-z-p', supportsStreamReset: false }, zOpt1);
+      await vi.waitFor(() => expect(getCap()).toBeDefined());
+      await getCap()!.onZombieTimeout?.(info);
+      expect([getCap()?.supportsStreamReset, await p]).toEqual([false, { kind: 'zombie' }]);
+    }
+    expect(zEpochs).toEqual([3, 1]);
+
+    // CE 3 & CE 5 (real Mux): stale E1 zombie preserves E2; non-stream skips empty E2 -> E3 JSON
+    const st0 = { startedAt: 1 };
+    const s0: ParsedWorkflowStreamEntry = { id: '1', kind: 'started', seq: 0, payload: st0 };
+    const hit = Promise.withResolvers<void>();
+    const rel = Promise.withResolvers<{ status: ChatGenerateStatusEnum }>();
+    leaseSpy.mockImplementationOnce(() => (hit.resolve(), rel.promise));
+    const onZ = vi.fn();
+    for (const s of [claimOkSpy, deleteInputSpy, failSpy]) s.mockClear();
+    st['ce3:1'] = [s0];
+    const leaseTarget = { ...zp, roundToken: 't' };
+    const zOpt = { observerIdleTimeoutMs: 25, leaseTarget, onZombieTimeout: onZ };
+    const ce3 = go({ runId: 'ce3' }, zOpt);
+    await hit.promise;
+    st['ce3:2'] = [{ ...s0, id: '2' }];
+    db?.({ runId: 'ce3', epoch: 2, seq: 0, isTerminal: false });
+    await new Promise((r) => setTimeout(r, 15));
+    rel.resolve({ status: ChatGenerateStatusEnum.done });
+    await new Promise((r) => setTimeout(r, 10));
+    st['ce3:2'].push({ id: '3', kind: 'terminal', seq: 1, payload: ok });
+    db?.({ runId: 'ce3', epoch: 2, seq: 1, isTerminal: true });
+    expect(await ce3).toMatchObject({ kind: 'terminal', terminal: ok });
+    const zCounts = [onZ, claimOkSpy, deleteInputSpy, failSpy].map((s) => s.mock.calls.length);
+    expect(zCounts).toEqual([0, 0, 0, 0]);
+    st['ce5:1'] = [s0];
+    const t5: ParsedWorkflowStreamEntry = { id: '5', kind: 'terminal', seq: 1, payload: okR };
+    st['ce5:3'] = [{ ...s0, id: '4' }, t5];
+    const ce5 = await go({ runId: 'ce5', stream: false, supportsStreamReset: false });
+    const expCe5 = { kind: 'terminal', terminal: okR, result: e3, resultFetchError: undefined };
+    expect([ce5, getResult.mock.calls]).toEqual([expCe5, [['ce5', 3]]]);
+    const ce5S = go({ runId: 'ce5', stream: true, supportsStreamReset: false });
+    await expect(ce5S).rejects.toMatchObject({ reason: 'stream_truncated' });
+    const huge = { text: 'b'.repeat(12 * 1024 * 1024 + 128) };
+    expect(() => assertWorkflowInputWithinTransportLimit(huge, 'test')).toThrow(/exceeds max/i);
   });
 });
 

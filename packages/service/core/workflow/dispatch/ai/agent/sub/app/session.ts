@@ -160,15 +160,22 @@ export const resolveSubAgentSessionForRun = async ({
   scope,
   targetAppId,
   resumeAgentId,
+  deterministicSubSessionId,
   repo = injectRepo(ChatSubagentItemRepoToken)
 }: {
   scope: SubAgentRootScope;
   targetAppId: string;
   resumeAgentId?: string;
+  /** 阶段二跨代续跑传入按 `(runId, memoKey, callId)` 派生的确定性 24-hex 会话 ID，防重跑落出重复子 Agent 树。 */
+  deterministicSubSessionId?: string;
   repo?: ChatSubagentItemRepository;
 }): Promise<ResolveSubAgentSessionResult> => {
   if (!resumeAgentId) {
-    return { ok: true, subSessionId: createEntityId(), runSeq: 1, histories: [] };
+    const resolvedNewId =
+      deterministicSubSessionId && EntityIdStringSchema.safeParse(deterministicSubSessionId).success
+        ? deterministicSubSessionId
+        : createEntityId();
+    return { ok: true, subSessionId: resolvedNewId, runSeq: 1, histories: [] };
   }
 
   const parsedId = EntityIdStringSchema.safeParse(resumeAgentId);

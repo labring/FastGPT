@@ -1,3 +1,4 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { maskSecretValue } from '../utils/maskSecretValue';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
@@ -562,6 +563,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     };
   } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) throw error;
     return getNodeErrResponse({
       error,
       [DispatchNodeResponseKeyEnum.nodeResponse]: { moduleLogo: workflowTool?.avatar }

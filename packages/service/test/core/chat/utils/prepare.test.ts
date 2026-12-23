@@ -1564,6 +1564,49 @@ describe('prepare chat round', () => {
     expect(retry.answeringInterrupt?.interruptId).toBe('int-q-1');
     expect(retry.responseChatItemId).toBe('unstarted-round-503');
 
+    // 1b. Fence isolation: while `retry`'s empty placeholder is STILL latest active item,
+    // if another round has already armed `genRunId`, fenced rollback MUST return false
+    // WITHOUT archiving placeholder, restoring interactive cards, or recreating checkpoint.
+    await updateChatPublishSource({
+      ...roundInput('round-b-arm'),
+      chatId,
+      genRunId: 'run-b-already-armed'
+    });
+    expect(
+      await rollbackUnstartedQueryInteractiveRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        responseChatItemId: retry.responseChatItemId,
+        activeCheckpoint: retry.activeCheckpoint!,
+        answeringInterrupt: retry.answeringInterrupt!,
+        fenceRunId: 'run-a-stale-fence'
+      })
+    ).toBe(false);
+    const untouchedPlaceholder = await findOneChatItemDoc({
+      appId: testAppId,
+      chatId,
+      dataId: retry.responseChatItemId,
+      obj: ChatRoleEnum.AI
+    });
+    expect(untouchedPlaceholder).toBeTruthy();
+    const untouchedCards = await findOneChatItemDoc({
+      appId: testAppId,
+      chatId,
+      dataId: aiDataId
+    });
+    expect(
+      untouchedCards?.obj === ChatRoleEnum.AI &&
+        untouchedCards.value.map((v) => v.interactive?.status)
+    ).toEqual(['submitted', 'expired']);
+    expect(
+      await chatCheckpointService.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      })
+    ).toBeNull();
+
     // 2. Round isolation: while `retry` is STILL generating, once Round B pre-writes to the same chat,
     // late rollback of `retry` MUST be blocked by the latest-round guard (leaving checkpoint deleted).
     const roundB = await preChatRound(

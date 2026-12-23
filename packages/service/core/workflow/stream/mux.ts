@@ -1,5 +1,6 @@
 import { getConfiguredRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { getConfiguredStreamRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
+import { MAX_WORKFLOW_TERMINAL_STREAM_EPOCH } from '@fastgpt/dal/redis/workflow/runState';
 import {
   workflowStreamStore,
   type ParsedWorkflowStreamEntry,
@@ -22,6 +23,7 @@ export const WORKFLOW_STREAM_READ_COUNT = 100;
 export const WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS = 65_000;
 export const WORKFLOW_STREAM_SUBSCRIBER_MAX_QUEUED_FRAMES = 256;
 export const WORKFLOW_STREAM_SUBSCRIBER_MAX_QUEUED_BYTES = 4 * 1024 * 1024;
+export const WORKFLOW_STREAM_MAX_TERMINAL_ERROR_PROBE_RETRIES = 5;
 
 const isNodeResponseRecord = (value: unknown): value is ChatHistoryItemResType =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -85,12 +87,14 @@ export type WorkflowStreamSubscribeOptions = {
   runId: string;
   epoch: number;
   canReadModerationRecords?: boolean;
+  /** 订阅者是否支持 `streamReset` 清泡重置（默认 true）；纯追加流（false）跨代追平严格按 `epoch + 1` 逐代校验与交付，严禁跳代漏帧。 */
+  supportsStreamReset?: boolean;
   idleTimeoutMs?: number;
   checkLeaseAlive?: () => Promise<boolean>;
   onSubscription?: (subscription: WorkflowStreamSubscription) => void;
   onFrame: (frame: ParsedWorkflowStreamEntry) => boolean | void;
   onCatchupComplete?: (info: { reachedTerminal: boolean }) => boolean | void;
-  onZombieTimeout?: () => Promise<void> | void;
+  onZombieTimeout?: (info?: { epoch: number }) => Promise<void> | void;
   onGap?: (info: { expectedSeq: number; actualSeq: number }) => void;
   onOverflow?: () => void;
   onError?: (error: unknown) => void;
@@ -100,6 +104,8 @@ export type WorkflowStreamSubscription = {
   pause: () => void;
   resume: () => void;
   unsubscribe: () => Promise<void>;
+  /** 返回当前订阅者所处代次（升代后反映最新 epoch，供非流式读取按代次隔离的 `wf:result`）。 */
+  getEpoch?: () => number;
 };
 
 type ActiveSubscriber = {
@@ -107,11 +113,12 @@ type ActiveSubscriber = {
   epoch: number;
   streamRef: string;
   canReadModerationRecords: boolean;
+  supportsStreamReset: boolean;
   idleTimeoutMs: number;
   checkLeaseAlive?: () => Promise<boolean>;
   onFrame: (frame: ParsedWorkflowStreamEntry) => boolean | void;
   onCatchupComplete?: (info: { reachedTerminal: boolean }) => boolean | void;
-  onZombieTimeout?: () => Promise<void> | void;
+  onZombieTimeout?: (info?: { epoch: number }) => Promise<void> | void;
   onGap?: (info: { expectedSeq: number; actualSeq: number }) => void;
   onOverflow?: () => void;
   onError?: (error: unknown) => void;
@@ -123,11 +130,24 @@ type ActiveSubscriber = {
   catchupInFlight: boolean;
   needExtraCatchupPass: boolean;
   pendingCatchupComplete: boolean;
+  catchupCompleteFired: boolean;
   catchupBoundarySeq: number;
   paused: boolean;
   pausedSince: number;
   closed: boolean;
   checkingIdle: boolean;
+  /** 已发现的更高代次目标；必须先将当前代次尾帧与 `queuedFrames` 全部排空交付后再切换，严禁丢帧。 */
+  pendingTargetEpoch?: number;
+  probingHigherEpoch: boolean;
+  /** 纯追加流探测确认目标代次非空并切入后置位，直至实际读到至少一帧清除；若首轮追平空读且高代次已存在则判定失帧，严禁静默跳代。 */
+  expectNonEmptyCatchup: boolean;
+  /** 已消费并暂存在订阅者有界内存缓冲内的未确认旧代次 error terminal，防止暂停跨越 30s TTL 后重查 Redis 丢帧。 */
+  pendingErrorTerminal?: ParsedWorkflowStreamEntry;
+  pendingErrorTerminalBytes: number;
+  /** 追平遇旧代次 error terminal 且高代次探测遇 Redis 瞬时异常时挂起有界兜底重试，严禁忙循环或误投未确认错误。 */
+  pendingTerminalProbeRetry: boolean;
+  terminalProbeRetryCount: number;
+  lastTerminalProbeError?: unknown;
   queuedFrames: ParsedWorkflowStreamEntry[];
   queuedBytes: number;
 };
@@ -141,6 +161,12 @@ type ActiveStreamBucket = {
   lastReadAt: number;
   subscribers: Set<ActiveSubscriber>;
 };
+
+type HigherEpochProbeResult =
+  | { kind: 'none' }
+  | { kind: 'promote'; targetEpoch: number }
+  | { kind: 'missing_intermediate'; missingEpoch: number; higherEpoch: number }
+  | { kind: 'error'; error: unknown };
 
 type NotifySubscriberHandle = ReturnType<WorkflowStreamStore['createNotifySubscriber']>;
 
@@ -175,6 +201,7 @@ export class WorkflowStreamMux {
   private readonly maxQueuedBytes: number;
 
   private readonly streams = new Map<string, ActiveStreamBucket>();
+  private readonly subscribersByRunId = new Map<string, Set<ActiveSubscriber>>();
   private readonly runRefCounts = new Map<string, number>();
   private readonly dirtyStreams = new Set<string>();
   private notifySubscriber: NotifySubscriberHandle | undefined;
@@ -209,11 +236,142 @@ export class WorkflowStreamMux {
     return this.runRefCounts.size;
   }
 
+  private clearPendingErrorTerminal(sub: ActiveSubscriber) {
+    if (sub.pendingErrorTerminalBytes > 0) {
+      sub.queuedBytes = Math.max(0, sub.queuedBytes - sub.pendingErrorTerminalBytes);
+      sub.pendingErrorTerminalBytes = 0;
+    }
+    sub.pendingErrorTerminal = undefined;
+    sub.pendingTerminalProbeRetry = false;
+    sub.terminalProbeRetryCount = 0;
+    sub.lastTerminalProbeError = undefined;
+  }
+
+  private canBufferSubscriberFrame(sub: ActiveSubscriber, frameBytes: number): boolean {
+    const queuedFrames = sub.queuedFrames.length + (sub.pendingErrorTerminal ? 1 : 0);
+    return (
+      queuedFrames < this.maxQueuedFrames && sub.queuedBytes + frameBytes <= this.maxQueuedBytes
+    );
+  }
+
+  private ensureSubscriberBufferCapacity(sub: ActiveSubscriber, frameBytes: number): boolean {
+    if (!this.canBufferSubscriberFrame(sub, frameBytes)) {
+      logger.warn('Slow workflow stream subscriber exceeded backpressure buffer; detaching', {
+        runId: sub.runId,
+        epoch: sub.epoch,
+        queuedFrames: sub.queuedFrames.length + (sub.pendingErrorTerminal ? 1 : 0),
+        queuedBytes: sub.queuedBytes
+      });
+      this.detachSubscriber(sub, () => sub.onOverflow?.());
+      return false;
+    }
+    return true;
+  }
+
+  private bufferPendingErrorTerminal(
+    sub: ActiveSubscriber,
+    frame: ParsedWorkflowStreamEntry
+  ): boolean {
+    if (sub.pendingErrorTerminal) {
+      sub.expectNonEmptyCatchup = false;
+      sub.lastDeliveredSeq = frame.seq;
+      sub.lastStreamId = frame.id;
+      sub.lastActivityAt = Date.now();
+      return true;
+    }
+    const frameBytes = estimateWorkflowStreamFrameBytes(frame);
+    if (!this.ensureSubscriberBufferCapacity(sub, frameBytes)) return false;
+    sub.expectNonEmptyCatchup = false;
+    sub.lastDeliveredSeq = frame.seq;
+    sub.lastStreamId = frame.id;
+    sub.lastActivityAt = Date.now();
+    sub.pendingErrorTerminal = frame;
+    sub.pendingErrorTerminalBytes = frameBytes;
+    sub.queuedBytes += frameBytes;
+    return true;
+  }
+
+  private async resolvePendingErrorTerminal(
+    sub: ActiveSubscriber
+  ): Promise<'promoted' | 'delivered' | 'retry' | 'detached' | 'paused'> {
+    if (!sub.pendingErrorTerminal || sub.closed || sub.reachedTerminal) return 'detached';
+    if (sub.paused || sub.queuedFrames.length > 0) return 'paused';
+    const targetStreamRef = sub.streamRef;
+    const probe = await this.probeNextEpoch(sub);
+    if (sub.closed || sub.reachedTerminal) return 'detached';
+    if (sub.paused) return 'paused';
+    if (sub.streamRef !== targetStreamRef) return 'promoted';
+    if (probe.kind === 'promote' && probe.targetEpoch > sub.epoch) {
+      this.switchSubscriberToEpoch(sub, probe.targetEpoch, { expectNonEmpty: true });
+      return 'promoted';
+    }
+    if (probe.kind === 'missing_intermediate') {
+      this.detachSubscriberOnMissingIntermediateEpoch(sub, probe.missingEpoch, probe.higherEpoch);
+      return 'detached';
+    }
+    if (probe.kind === 'error') {
+      sub.catchingUp = true;
+      sub.pendingTerminalProbeRetry = true;
+      sub.terminalProbeRetryCount += 1;
+      sub.lastTerminalProbeError = probe.error;
+      if (this.isTerminalProbeExhausted(sub, Date.now())) {
+        this.detachSubscriberOnTerminalProbeExhausted(sub);
+        return 'detached';
+      }
+      return 'retry';
+    }
+    const frame = sub.pendingErrorTerminal;
+    if (!frame) return 'detached';
+    this.clearPendingErrorTerminal(sub);
+    this.invokeSubscriberFrame(sub, frame);
+    return 'delivered';
+  }
+
+  private resumeOrDetachPendingTerminalProbe(sub: ActiveSubscriber, now: number) {
+    if (this.isTerminalProbeExhausted(sub, now)) {
+      this.detachSubscriberOnTerminalProbeExhausted(sub);
+      return;
+    }
+    if (!sub.paused && !sub.catchupInFlight) void this.runCatchupStep(sub, false);
+  }
+
   private clearSubscriberState(sub: ActiveSubscriber) {
     sub.closed = true;
     sub.pausedSince = 0;
+    sub.expectNonEmptyCatchup = false;
+    this.clearPendingErrorTerminal(sub);
     sub.queuedFrames.length = 0;
     sub.queuedBytes = 0;
+  }
+
+  private isTerminalProbeExhausted(sub: ActiveSubscriber, now: number): boolean {
+    return (
+      sub.terminalProbeRetryCount > WORKFLOW_STREAM_MAX_TERMINAL_ERROR_PROBE_RETRIES ||
+      now - sub.lastActivityAt >= sub.idleTimeoutMs
+    );
+  }
+
+  private detachSubscriberOnTerminalProbeExhausted(sub: ActiveSubscriber) {
+    if (sub.closed || sub.reachedTerminal) return;
+    const err =
+      sub.lastTerminalProbeError ??
+      new Error(`Workflow stream higher-epoch probe failed (${sub.terminalProbeRetryCount}x)`);
+    logger.warn('WorkflowStreamMux exhausted old-error terminal probes; detaching', {
+      runId: sub.runId,
+      epoch: sub.epoch,
+      retryCount: sub.terminalProbeRetryCount,
+      error: err
+    });
+    const exhaustedEpoch = sub.epoch;
+    this.detachSubscriber(sub, () => {
+      if (sub.onZombieTimeout) {
+        void Promise.resolve(sub.onZombieTimeout({ epoch: exhaustedEpoch })).catch((e) =>
+          sub.onError?.(e)
+        );
+      } else {
+        sub.onError?.(err);
+      }
+    });
   }
 
   private detachSubscriber(sub: ActiveSubscriber, notify?: () => void) {
@@ -242,7 +400,24 @@ export class WorkflowStreamMux {
     this.notifySubscriber ??= this.store.createNotifySubscriber({
       onDoorbell: (doorbell) => this.handleDoorbell(doorbell),
       onReconnect: () => {
-        for (const streamRef of this.streams.keys()) this.dirtyStreams.add(streamRef);
+        const now = Date.now();
+        for (const [streamRef, bucket] of this.streams) {
+          let hasLiveSubscriber = false;
+          for (const sub of Array.from(bucket.subscribers)) {
+            if (sub.closed || sub.reachedTerminal) continue;
+            if (sub.pendingTerminalProbeRetry) {
+              this.resumeOrDetachPendingTerminalProbe(sub, now);
+              continue;
+            }
+            if (!sub.catchingUp && !sub.pendingErrorTerminal) {
+              hasLiveSubscriber = true;
+              if (sub.epoch < MAX_WORKFLOW_TERMINAL_STREAM_EPOCH && !sub.probingHigherEpoch) {
+                void this.probeAndPromoteHigherEpoch(sub);
+              }
+            }
+          }
+          if (hasLiveSubscriber) this.dirtyStreams.add(streamRef);
+        }
         this.scheduleBatchRead();
       },
       logger
@@ -250,7 +425,228 @@ export class WorkflowStreamMux {
     return this.notifySubscriber;
   }
 
+  /**
+   * 探测更高代次流：
+   * - `supportsStreamReset === true`：倒序探测最新有帧代次，支持跨多代次一步直跳，减少回放已废弃中间代次；
+   * - `supportsStreamReset === false`（纯追加 SSE）：严格按 `sub.epoch + 1` 顺序探测；
+   *   若 `sub.epoch + 1` 确认无帧而更高代次已有帧，返回 `missing_intermediate` 由上层触发 `onGap`；
+   *   若 Redis 瞬时探测异常，返回 `error` 保留 `pendingTargetEpoch` 待下轮兜底重试，绝不误报 `onGap`。
+   */
+  private async probeNextEpoch(sub: ActiveSubscriber): Promise<HigherEpochProbeResult> {
+    if (sub.closed || sub.reachedTerminal || sub.epoch >= MAX_WORKFLOW_TERMINAL_STREAM_EPOCH) {
+      return { kind: 'none' };
+    }
+    const maxCandidate = Math.max(MAX_WORKFLOW_TERMINAL_STREAM_EPOCH, sub.pendingTargetEpoch ?? 0);
+
+    if (sub.supportsStreamReset) {
+      let probeError: { error: unknown } | undefined;
+      for (let candidate = maxCandidate; candidate > sub.epoch; candidate--) {
+        try {
+          const entries = await this.store.rangeEntries({
+            runId: sub.runId,
+            epoch: candidate,
+            start: '-',
+            end: '+',
+            count: 1
+          });
+          if (entries.length > 0) return { kind: 'promote', targetEpoch: candidate };
+        } catch (error) {
+          probeError = { error };
+          logger.warn('WorkflowStreamMux failed to probe higher epoch stream', {
+            runId: sub.runId,
+            fromEpoch: sub.epoch,
+            candidateEpoch: candidate,
+            error
+          });
+        }
+      }
+      return probeError ? { kind: 'error', error: probeError.error } : { kind: 'none' };
+    }
+
+    const nextEpoch = sub.epoch + 1;
+    try {
+      const nextEntries = await this.store.rangeEntries({
+        runId: sub.runId,
+        epoch: nextEpoch,
+        start: '-',
+        end: '+',
+        count: 1
+      });
+      if (nextEntries.length > 0) {
+        return { kind: 'promote', targetEpoch: nextEpoch };
+      }
+    } catch (error) {
+      logger.warn('WorkflowStreamMux failed to probe next sequential epoch stream', {
+        runId: sub.runId,
+        fromEpoch: sub.epoch,
+        candidateEpoch: nextEpoch,
+        error
+      });
+      return { kind: 'error', error };
+    }
+
+    for (let candidate = nextEpoch + 1; candidate <= maxCandidate; candidate++) {
+      try {
+        const entries = await this.store.rangeEntries({
+          runId: sub.runId,
+          epoch: candidate,
+          start: '-',
+          end: '+',
+          count: 1
+        });
+        if (entries.length > 0) {
+          return {
+            kind: 'missing_intermediate',
+            missingEpoch: nextEpoch,
+            higherEpoch: candidate
+          };
+        }
+      } catch (error) {
+        logger.warn(
+          'WorkflowStreamMux failed to probe higher epoch stream for sequential gap check',
+          {
+            runId: sub.runId,
+            fromEpoch: sub.epoch,
+            candidateEpoch: candidate,
+            error
+          }
+        );
+        return { kind: 'error', error };
+      }
+    }
+    return { kind: 'none' };
+  }
+
+  private detachSubscriberOnMissingIntermediateEpoch(
+    sub: ActiveSubscriber,
+    missingEpoch: number,
+    higherEpoch: number
+  ) {
+    if (sub.closed || sub.reachedTerminal) return;
+    logger.warn(
+      'WorkflowStreamMux detected missing intermediate epoch stream for pure-append subscriber; detaching with gap',
+      {
+        runId: sub.runId,
+        currentEpoch: sub.epoch,
+        missingEpoch,
+        higherEpoch
+      }
+    );
+    this.detachSubscriber(sub, () => {
+      if (sub.onGap) {
+        sub.onGap({ expectedSeq: 0, actualSeq: -1 });
+      } else {
+        sub.onError?.(
+          new Error(
+            `Workflow stream intermediate epoch ${missingEpoch} missing while epoch ${higherEpoch} is active`
+          )
+        );
+      }
+    });
+  }
+
+  private detachIfExpectedEpochExpired(sub: ActiveSubscriber, higherEpoch: number): boolean {
+    if (!sub.supportsStreamReset && sub.expectNonEmptyCatchup && sub.lastDeliveredSeq === -1) {
+      this.detachSubscriberOnMissingIntermediateEpoch(sub, sub.epoch, higherEpoch);
+      return true;
+    }
+    return false;
+  }
+
+  private async probeAndPromoteHigherEpoch(sub: ActiveSubscriber): Promise<void> {
+    if (sub.closed || sub.reachedTerminal || sub.catchingUp || sub.probingHigherEpoch) return;
+    sub.probingHigherEpoch = true;
+    const probeEpoch = sub.epoch;
+    try {
+      const probe = await this.probeNextEpoch(sub);
+      if (sub.closed || sub.reachedTerminal || sub.catchingUp || sub.epoch !== probeEpoch) return;
+      const higherEpoch =
+        probe.kind === 'promote' && probe.targetEpoch > sub.epoch
+          ? probe.targetEpoch
+          : probe.kind === 'missing_intermediate'
+            ? probe.higherEpoch
+            : undefined;
+      if (higherEpoch !== undefined && !this.detachIfExpectedEpochExpired(sub, higherEpoch)) {
+        this.requestSubscriberEpochPromotion(sub, higherEpoch);
+      }
+    } finally {
+      sub.probingHigherEpoch = false;
+    }
+  }
+
+  /**
+   * 登记代次升级请求：不立即清空旧代次未读缓冲或抛弃旧 Stream 尾帧，
+   * 而是先通过 `runCatchupStep` 将旧代次全部尾帧与 `queuedFrames` 排空交付，再切换至新代次从头追平。
+   */
+  private requestSubscriberEpochPromotion(sub: ActiveSubscriber, nextEpoch: number) {
+    if (sub.closed || sub.reachedTerminal || nextEpoch <= sub.epoch) return;
+    sub.pendingTargetEpoch = Math.max(sub.pendingTargetEpoch ?? 0, nextEpoch);
+    // 旧代次 error terminal 探测重试期间仅合并目标代次，不重置重试预算或活跃时间，避免连续门铃引发无限探测风暴。
+    if (sub.pendingTerminalProbeRetry) return;
+    sub.lastActivityAt = Date.now();
+    sub.catchingUp = true;
+    sub.needExtraCatchupPass = true;
+    if (!sub.catchupInFlight && !sub.paused) {
+      void this.runCatchupStep(sub, false);
+    }
+  }
+
+  /** 在确认当前代次流尾帧与 `queuedFrames` 均已完全交付后，原子将订阅者迁入高代次 Stream 桶。 */
+  private switchSubscriberToEpoch(
+    sub: ActiveSubscriber,
+    nextEpoch: number,
+    options?: { expectNonEmpty?: boolean }
+  ) {
+    if (sub.closed || sub.reachedTerminal || nextEpoch <= sub.epoch) return;
+    this.clearPendingErrorTerminal(sub);
+    const oldBucket = this.streams.get(sub.streamRef);
+    if (oldBucket) {
+      oldBucket.subscribers.delete(sub);
+      if (oldBucket.subscribers.size === 0) {
+        this.streams.delete(sub.streamRef);
+        this.dirtyStreams.delete(sub.streamRef);
+      }
+    }
+
+    const nextStreamRef = `${sub.runId}:${nextEpoch}`;
+    sub.epoch = nextEpoch;
+    sub.streamRef = nextStreamRef;
+    sub.pendingTargetEpoch =
+      sub.pendingTargetEpoch !== undefined && sub.pendingTargetEpoch > nextEpoch
+        ? sub.pendingTargetEpoch
+        : undefined;
+    sub.lastDeliveredSeq = -1;
+    sub.lastStreamId = '';
+    sub.lastActivityAt = Date.now();
+    sub.catchingUp = true;
+    sub.needExtraCatchupPass = false;
+    sub.expectNonEmptyCatchup = Boolean(!sub.supportsStreamReset && options?.expectNonEmpty);
+
+    let nextBucket = this.streams.get(nextStreamRef);
+    if (!nextBucket) {
+      nextBucket = {
+        runId: sub.runId,
+        epoch: nextEpoch,
+        streamRef: nextStreamRef,
+        cursor: '0-0',
+        lastPulledSeq: -1,
+        lastReadAt: Date.now(),
+        subscribers: new Set()
+      };
+      this.streams.set(nextStreamRef, nextBucket);
+    }
+    nextBucket.subscribers.add(sub);
+  }
+
   private handleDoorbell(doorbell: WorkflowNotifyDoorbell) {
+    const runSubscribers = this.subscribersByRunId.get(doorbell.runId);
+    if (runSubscribers) {
+      for (const sub of Array.from(runSubscribers)) {
+        if (!sub.closed && !sub.reachedTerminal && doorbell.epoch > sub.epoch) {
+          this.requestSubscriberEpochPromotion(sub, doorbell.epoch);
+        }
+      }
+    }
     const streamRef = `${doorbell.runId}:${doorbell.epoch}`;
     const bucket = this.streams.get(streamRef);
     if (!bucket || (doorbell.seq <= bucket.lastPulledSeq && !doorbell.isTerminal)) return;
@@ -270,6 +666,17 @@ export class WorkflowStreamMux {
   private routeEntryToSubscriber(sub: ActiveSubscriber, entry: ParsedWorkflowStreamEntry) {
     if (sub.closed || sub.reachedTerminal || entry.seq <= sub.lastDeliveredSeq) return;
     if (sub.catchingUp) {
+      // 追平暂停态收到紧邻下一帧且缓冲有余量时直接入队/暂存，防止跨 30s TTL 后补读失帧；缓冲满则退回补读不误触发 onOverflow。
+      if (sub.paused && !sub.catchupInFlight && entry.seq === sub.lastDeliveredSeq + 1) {
+        const filtered = filterWorkflowStreamFrameForSubscriber({
+          frame: entry,
+          canReadModerationRecords: sub.canReadModerationRecords
+        });
+        if (this.canBufferSubscriberFrame(sub, estimateWorkflowStreamFrameBytes(filtered))) {
+          this.deliverFrameToSubscriber(sub, entry);
+          return;
+        }
+      }
       // 追平期间不缓存内存副本，直接标记末尾补跑一轮 XRANGE 从 Redis 权威游标续读，O(1) 堆占用且零丢帧。
       sub.needExtraCatchupPass = true;
       return;
@@ -354,52 +761,64 @@ export class WorkflowStreamMux {
     }
   }
 
-  private deliverFrameToSubscriber(sub: ActiveSubscriber, rawFrame: ParsedWorkflowStreamEntry) {
-    if (sub.closed || sub.reachedTerminal || rawFrame.seq <= sub.lastDeliveredSeq) return;
+  private checkSubscriberFrameSeq(
+    sub: ActiveSubscriber,
+    frame: ParsedWorkflowStreamEntry
+  ): 'ok' | 'skip' | 'gap' {
+    if (sub.closed || sub.reachedTerminal || frame.seq <= sub.lastDeliveredSeq) return 'skip';
     const expectedSeq = sub.lastDeliveredSeq + 1;
-    if (rawFrame.seq > expectedSeq) {
+    if (frame.seq > expectedSeq) {
       logger.warn('WorkflowStreamMux detected missing workflow stream frame seq gap; detaching', {
         runId: sub.runId,
         epoch: sub.epoch,
         expectedSeq,
-        actualSeq: rawFrame.seq
+        actualSeq: frame.seq
       });
       this.detachSubscriber(sub, () => {
-        if (sub.onGap) sub.onGap({ expectedSeq, actualSeq: rawFrame.seq });
+        if (sub.onGap) sub.onGap({ expectedSeq, actualSeq: frame.seq });
         else {
           sub.onError?.(
             new Error(
-              `Workflow stream frame gap detected (expected seq ${expectedSeq}, got ${rawFrame.seq})`
+              `Workflow stream frame gap detected (expected seq ${expectedSeq}, got ${frame.seq})`
             )
           );
         }
       });
-      return;
+      return 'gap';
     }
+    return 'ok';
+  }
+
+  private deliverFrameToSubscriber(sub: ActiveSubscriber, rawFrame: ParsedWorkflowStreamEntry) {
+    if (this.checkSubscriberFrameSeq(sub, rawFrame) !== 'ok') return;
 
     const frame = filterWorkflowStreamFrameForSubscriber({
       frame: rawFrame,
       canReadModerationRecords: sub.canReadModerationRecords
     });
+
+    if (
+      frame.kind === 'terminal' &&
+      frame.payload.status === 'error' &&
+      sub.epoch < MAX_WORKFLOW_TERMINAL_STREAM_EPOCH
+    ) {
+      // 未确认旧代次 error terminal 消费并暂存于订阅者有界内存缓冲：暂停态跨 30s TTL 恢复无需重查 Redis，活跃态立即进入统一探测。
+      if (!this.bufferPendingErrorTerminal(sub, frame)) return;
+      if (!sub.paused) {
+        sub.catchingUp = true;
+        if (!sub.catchupInFlight) void this.runCatchupStep(sub, false);
+      }
+      return;
+    }
+
+    sub.expectNonEmptyCatchup = false;
     sub.lastDeliveredSeq = frame.seq;
     sub.lastStreamId = frame.id;
     sub.lastActivityAt = Date.now();
 
     if (sub.paused) {
       const frameBytes = estimateWorkflowStreamFrameBytes(frame);
-      if (
-        sub.queuedFrames.length >= this.maxQueuedFrames ||
-        sub.queuedBytes + frameBytes > this.maxQueuedBytes
-      ) {
-        logger.warn('Slow workflow stream subscriber exceeded backpressure buffer; detaching', {
-          runId: sub.runId,
-          epoch: sub.epoch,
-          queuedFrames: sub.queuedFrames.length,
-          queuedBytes: sub.queuedBytes
-        });
-        this.detachSubscriber(sub, () => sub.onOverflow?.());
-        return;
-      }
+      if (!this.ensureSubscriberBufferCapacity(sub, frameBytes)) return;
       sub.queuedFrames.push(frame);
       sub.queuedBytes += frameBytes;
       return;
@@ -428,6 +847,9 @@ export class WorkflowStreamMux {
   private fireCatchupComplete(sub: ActiveSubscriber) {
     if (sub.closed || !sub.pendingCatchupComplete) return;
     sub.pendingCatchupComplete = false;
+    // 跨代次切换后不重复发射 `onCatchupComplete`，避免 `/resume` 等调用方重复下发 `live` 相位事件。
+    if (sub.catchupCompleteFired) return;
+    sub.catchupCompleteFired = true;
     try {
       if (sub.onCatchupComplete?.({ reachedTerminal: sub.reachedTerminal }) === false) {
         this.pauseSubscriber(sub);
@@ -457,13 +879,24 @@ export class WorkflowStreamMux {
       this.invokeSubscriberFrame(sub, next);
     }
 
+    if (sub.catchingUp && sub.reachedTerminal && !sub.closed) {
+      sub.catchingUp = false;
+      sub.pendingCatchupComplete = true;
+      sub.catchupBoundarySeq = sub.lastDeliveredSeq;
+      if (!sub.paused) this.fireCatchupComplete(sub);
+    }
+
     if (
-      sub.catchingUp &&
+      (sub.catchingUp ||
+        sub.pendingTargetEpoch !== undefined ||
+        sub.pendingErrorTerminal !== undefined) &&
       !sub.catchupInFlight &&
       !sub.paused &&
       !sub.closed &&
-      !sub.reachedTerminal
+      !sub.reachedTerminal &&
+      sub.queuedFrames.length === 0
     ) {
+      sub.catchingUp = true;
       void this.runCatchupStep(sub, false);
     }
   }
@@ -472,7 +905,7 @@ export class WorkflowStreamMux {
     if (this.closed || this.streams.size === 0) return;
     const now = Date.now();
     for (const [streamRef, bucket] of this.streams) {
-      if (now - bucket.lastReadAt >= this.fallbackPollIntervalMs) this.dirtyStreams.add(streamRef);
+      let hasLiveSubscriber = false;
       for (const sub of Array.from(bucket.subscribers)) {
         if (sub.closed || sub.reachedTerminal) continue;
         if (sub.paused) {
@@ -483,15 +916,33 @@ export class WorkflowStreamMux {
                 runId: sub.runId,
                 epoch: sub.epoch,
                 catchingUp: sub.catchingUp,
-                queuedFrames: sub.queuedFrames.length
+                queuedFrames: sub.queuedFrames.length + (sub.pendingErrorTerminal ? 1 : 0)
               }
             );
             this.detachSubscriber(sub, () => sub.onOverflow?.());
+            continue;
+          }
+          if (!sub.catchingUp && !sub.pendingTerminalProbeRetry && !sub.pendingErrorTerminal) {
+            hasLiveSubscriber = true;
           }
           continue;
         }
+        if (sub.pendingTerminalProbeRetry) {
+          this.resumeOrDetachPendingTerminalProbe(sub, now);
+          continue;
+        }
+        if (!sub.catchingUp && !sub.pendingErrorTerminal) hasLiveSubscriber = true;
+        if (
+          !sub.catchingUp &&
+          !sub.pendingErrorTerminal &&
+          sub.epoch < MAX_WORKFLOW_TERMINAL_STREAM_EPOCH &&
+          !sub.probingHigherEpoch
+        ) {
+          void this.probeAndPromoteHigherEpoch(sub);
+        }
         if (
           sub.catchingUp ||
+          sub.pendingErrorTerminal !== undefined ||
           sub.checkingIdle ||
           !sub.onZombieTimeout ||
           now - sub.lastActivityAt < sub.idleTimeoutMs
@@ -503,31 +954,109 @@ export class WorkflowStreamMux {
           sub.checkingIdle = false;
         });
       }
+      if (hasLiveSubscriber && now - bucket.lastReadAt >= this.fallbackPollIntervalMs) {
+        this.dirtyStreams.add(streamRef);
+      }
     }
     if (this.dirtyStreams.size > 0) this.scheduleBatchRead();
   }
 
-  /** 观察者防假死（护栏 ③）：查租约存活 → 失租后最终 XRANGE 补拉 → 仍无终止帧则交由上层回查 DB/报错。 */
+  /** 观察者防假死（护栏 ③）：查租约存活 → 失租后最终 XRANGE 补拉与高代次探测 → 仍无终止帧则交由上层回查 DB/报错。 */
   private async checkSubscriberZombie(sub: ActiveSubscriber): Promise<void> {
+    const startEpoch = sub.epoch;
+    const startStreamRef = sub.streamRef;
+    const startLastActivityAt = sub.lastActivityAt;
+    const startLastDeliveredSeq = sub.lastDeliveredSeq;
     const hasPendingTerminal = () =>
-      sub.closed || sub.reachedTerminal || sub.queuedFrames.some((f) => f.kind === 'terminal');
-    if (sub.catchingUp || hasPendingTerminal()) return;
+      sub.closed ||
+      sub.reachedTerminal ||
+      sub.pendingErrorTerminal !== undefined ||
+      sub.queuedFrames.some((f) => f.kind === 'terminal');
+    // 跨每次 await 校验代次、流引用与活跃度/游标快照，防止并发升代或同毫秒新帧抵达后把旧检查误判为假死。
+    const isCheckStale = () =>
+      sub.closed ||
+      sub.reachedTerminal ||
+      sub.catchingUp ||
+      sub.paused ||
+      sub.epoch !== startEpoch ||
+      sub.streamRef !== startStreamRef ||
+      sub.lastActivityAt !== startLastActivityAt ||
+      sub.lastDeliveredSeq !== startLastDeliveredSeq ||
+      hasPendingTerminal();
+    if (isCheckStale()) return;
     try {
-      if (sub.checkLeaseAlive && (await sub.checkLeaseAlive())) {
-        sub.lastActivityAt = Date.now();
+      const probe = await this.probeNextEpoch(sub);
+      if (isCheckStale()) return;
+      if (probe.kind === 'promote' && probe.targetEpoch > sub.epoch) {
+        if (!this.detachIfExpectedEpochExpired(sub, probe.targetEpoch)) {
+          this.requestSubscriberEpochPromotion(sub, probe.targetEpoch);
+        }
         return;
+      }
+      if (probe.kind === 'missing_intermediate') {
+        if (!this.detachIfExpectedEpochExpired(sub, probe.higherEpoch)) {
+          this.requestSubscriberEpochPromotion(sub, probe.higherEpoch);
+        }
+        return;
+      }
+      if (probe.kind === 'error') {
+        return;
+      }
+      if (sub.checkLeaseAlive) {
+        const leaseAlive = await sub.checkLeaseAlive();
+        if (isCheckStale()) return;
+        if (leaseAlive) {
+          sub.lastActivityAt = Date.now();
+          return;
+        }
       }
       const finishedCatchup = await this.catchUpSubscriberRange(sub);
-      if (!finishedCatchup && !sub.closed) {
-        this.dirtyStreams.add(sub.streamRef);
-        this.scheduleBatchRead();
+      if (sub.epoch !== startEpoch) {
+        if (
+          sub.catchingUp &&
+          !sub.catchupInFlight &&
+          !sub.paused &&
+          !sub.closed &&
+          !sub.reachedTerminal
+        ) {
+          void this.runCatchupStep(sub, false);
+        }
         return;
       }
-      if (hasPendingTerminal()) return;
+      if (isCheckStale()) return;
+      if (!finishedCatchup && !sub.closed) {
+        if (!sub.pendingTerminalProbeRetry && !sub.pendingErrorTerminal) {
+          this.dirtyStreams.add(sub.streamRef);
+          this.scheduleBatchRead();
+        }
+        return;
+      }
+      const lateProbe = await this.probeNextEpoch(sub);
+      if (isCheckStale()) return;
+      if (lateProbe.kind === 'promote' && lateProbe.targetEpoch > sub.epoch) {
+        if (!this.detachIfExpectedEpochExpired(sub, lateProbe.targetEpoch)) {
+          this.requestSubscriberEpochPromotion(sub, lateProbe.targetEpoch);
+        }
+        return;
+      }
+      if (lateProbe.kind === 'missing_intermediate') {
+        if (!this.detachIfExpectedEpochExpired(sub, lateProbe.higherEpoch)) {
+          this.detachSubscriberOnMissingIntermediateEpoch(
+            sub,
+            lateProbe.missingEpoch,
+            lateProbe.higherEpoch
+          );
+        }
+        return;
+      }
+      if (lateProbe.kind === 'error') {
+        return;
+      }
 
+      if (isCheckStale()) return;
       sub.reachedTerminal = true;
       try {
-        await sub.onZombieTimeout?.();
+        await sub.onZombieTimeout?.({ epoch: startEpoch });
       } catch (callbackError) {
         await this.removeSubscriber(sub);
         sub.onError?.(callbackError);
@@ -542,15 +1071,34 @@ export class WorkflowStreamMux {
   }
 
   private async catchUpSubscriberRange(sub: ActiveSubscriber): Promise<boolean> {
-    const bucket = this.streams.get(sub.streamRef);
-    while (!sub.closed && !sub.reachedTerminal && !sub.paused) {
+    const targetStreamRef = sub.streamRef;
+    const targetEpoch = sub.epoch;
+    const bucket = this.streams.get(targetStreamRef);
+    const syncBucket = (entry: ParsedWorkflowStreamEntry) => {
+      if (!bucket) return;
+      bucket.lastReadAt = Date.now();
+      if (entry.seq > bucket.lastPulledSeq) {
+        bucket.lastPulledSeq = entry.seq;
+        bucket.cursor = entry.id;
+        for (const peer of Array.from(bucket.subscribers)) {
+          if (peer !== sub) this.routeEntryToSubscriber(peer, entry);
+        }
+      }
+    };
+    while (
+      !sub.closed &&
+      !sub.reachedTerminal &&
+      !sub.paused &&
+      sub.streamRef === targetStreamRef
+    ) {
       const entries = await this.store.rangeEntries({
         runId: sub.runId,
-        epoch: sub.epoch,
+        epoch: targetEpoch,
         start: sub.lastStreamId ? `(${sub.lastStreamId}` : '-',
         end: '+',
         count: this.readCount
       });
+      if (sub.streamRef !== targetStreamRef) return false;
       if (sub.closed || sub.reachedTerminal) return true;
       if (entries.length === 0) {
         if (sub.needExtraCatchupPass) {
@@ -561,21 +1109,59 @@ export class WorkflowStreamMux {
       }
 
       for (const entry of entries) {
+        if (sub.streamRef !== targetStreamRef) return false;
         if (sub.closed || sub.reachedTerminal) return true;
-        if (sub.paused) return false;
-        if (bucket) {
-          bucket.lastReadAt = Date.now();
-          if (entry.seq > bucket.lastPulledSeq) {
-            bucket.lastPulledSeq = entry.seq;
-            bucket.cursor = entry.id;
-            for (const peer of Array.from(bucket.subscribers)) {
-              if (peer !== sub) this.routeEntryToSubscriber(peer, entry);
+        if (sub.paused) {
+          if (
+            entry.kind === 'terminal' &&
+            entry.payload.status === 'error' &&
+            sub.epoch < MAX_WORKFLOW_TERMINAL_STREAM_EPOCH
+          ) {
+            const seqState = this.checkSubscriberFrameSeq(sub, entry);
+            if (seqState === 'skip') continue;
+            if (seqState === 'gap') return true;
+            if (!this.canBufferSubscriberFrame(sub, estimateWorkflowStreamFrameBytes(entry))) {
+              return false;
             }
+            this.bufferPendingErrorTerminal(sub, entry);
+            return false;
           }
+          if (entry.seq <= sub.lastDeliveredSeq) continue;
+          const filtered = filterWorkflowStreamFrameForSubscriber({
+            frame: entry,
+            canReadModerationRecords: sub.canReadModerationRecords
+          });
+          if (!this.canBufferSubscriberFrame(sub, estimateWorkflowStreamFrameBytes(filtered))) {
+            return false;
+          }
+          syncBucket(entry);
+          this.deliverFrameToSubscriber(sub, entry);
+          continue;
         }
+        // 旧代次遇 error terminal 先缓冲入有界内存并经统一探测确认：仅确认 none 才更新桶游标、路由兄弟并交付。
+        if (
+          entry.kind === 'terminal' &&
+          entry.payload.status === 'error' &&
+          sub.epoch < MAX_WORKFLOW_TERMINAL_STREAM_EPOCH
+        ) {
+          const seqState = this.checkSubscriberFrameSeq(sub, entry);
+          if (seqState !== 'ok') {
+            if (seqState === 'skip') continue;
+            return true;
+          }
+          if (!this.bufferPendingErrorTerminal(sub, entry)) return true;
+          const outcome = await this.resolvePendingErrorTerminal(sub);
+          if (outcome === 'delivered') {
+            syncBucket(entry);
+            return true;
+          }
+          return outcome === 'detached';
+        }
+        syncBucket(entry);
         this.deliverFrameToSubscriber(sub, entry);
       }
 
+      if (sub.streamRef !== targetStreamRef) return false;
       if (sub.closed || sub.reachedTerminal) return true;
       if (sub.paused) return false;
       if (entries.length < this.readCount) {
@@ -595,13 +1181,69 @@ export class WorkflowStreamMux {
     let failed = false;
     try {
       while (!sub.closed && !sub.reachedTerminal && !sub.paused) {
+        if (sub.pendingErrorTerminal !== undefined && sub.queuedFrames.length === 0) {
+          const outcome = await this.resolvePendingErrorTerminal(sub);
+          if (outcome === 'promoted') continue;
+          if (outcome === 'delivered') break;
+          return;
+        }
+        const prevEpoch = sub.epoch;
         const finishedCatchup = await this.catchUpSubscriberRange(sub);
-        if (!finishedCatchup || sub.closed) return;
+        if (!finishedCatchup) {
+          if (sub.epoch !== prevEpoch && !sub.closed && !sub.reachedTerminal && !sub.paused) {
+            continue;
+          }
+          return;
+        }
+        if (sub.closed) return;
         // 同步复查：内层 catchUpSubscriberRange 返回后、此处恢复前的微任务窗口内，
         // 兄弟订阅者或批量 XREAD 可能推进共享游标并置位 needExtraCatchupPass；仍落后则保持追平继续从自身 lastStreamId 补读。
         if (sub.needExtraCatchupPass && !sub.reachedTerminal && !sub.paused) {
           sub.needExtraCatchupPass = false;
           continue;
+        }
+        if (sub.reachedTerminal || sub.paused || sub.queuedFrames.length > 0) {
+          break;
+        }
+        // 当前代次尾帧与缓冲已完全排空交付：
+        // - `supportsStreamReset=true`：支持跨代次直跳至最新高代次；
+        // - `supportsStreamReset=false`（纯追加 SSE）：严格先探 `sub.epoch + 1` 逐代追平，中间代次缺失立即 `onGap`。
+        if (sub.supportsStreamReset) {
+          let nextTargetEpoch =
+            sub.pendingTargetEpoch !== undefined && sub.pendingTargetEpoch > sub.epoch
+              ? sub.pendingTargetEpoch
+              : undefined;
+          if (nextTargetEpoch === undefined && sub.epoch < MAX_WORKFLOW_TERMINAL_STREAM_EPOCH) {
+            const probe = await this.probeNextEpoch(sub);
+            if (probe.kind === 'promote') {
+              nextTargetEpoch = probe.targetEpoch;
+            }
+          }
+          if (nextTargetEpoch !== undefined && nextTargetEpoch > sub.epoch && !sub.closed) {
+            this.switchSubscriberToEpoch(sub, nextTargetEpoch);
+            continue;
+          }
+          break;
+        }
+
+        if (sub.epoch < MAX_WORKFLOW_TERMINAL_STREAM_EPOCH) {
+          const probe = await this.probeNextEpoch(sub);
+          if (sub.closed || sub.reachedTerminal) return;
+          if (probe.kind === 'promote' && probe.targetEpoch > sub.epoch) {
+            if (this.detachIfExpectedEpochExpired(sub, probe.targetEpoch)) return;
+            this.switchSubscriberToEpoch(sub, probe.targetEpoch, { expectNonEmpty: true });
+            continue;
+          }
+          if (probe.kind === 'missing_intermediate') {
+            if (!this.detachIfExpectedEpochExpired(sub, probe.higherEpoch)) {
+              this.detachSubscriberOnMissingIntermediateEpoch(
+                sub,
+                probe.missingEpoch,
+                probe.higherEpoch
+              );
+            }
+            return;
+          }
         }
         break;
       }
@@ -618,7 +1260,14 @@ export class WorkflowStreamMux {
       if (!sub.closed) sub.onError?.(error);
     } finally {
       sub.catchupInFlight = false;
-      if (!failed && sub.catchingUp && !sub.paused && !sub.closed && !sub.reachedTerminal) {
+      if (
+        !failed &&
+        sub.catchingUp &&
+        !sub.paused &&
+        !sub.closed &&
+        !sub.reachedTerminal &&
+        !sub.pendingTerminalProbeRetry
+      ) {
         void this.runCatchupStep(sub, false);
       }
     }
@@ -626,6 +1275,14 @@ export class WorkflowStreamMux {
 
   private async removeSubscriber(sub: ActiveSubscriber): Promise<void> {
     this.clearSubscriberState(sub);
+    const runSubscribers = this.subscribersByRunId.get(sub.runId);
+    if (runSubscribers) {
+      runSubscribers.delete(sub);
+      if (runSubscribers.size === 0) {
+        this.subscribersByRunId.delete(sub.runId);
+      }
+    }
+
     const bucket = this.streams.get(sub.streamRef);
     if (!bucket || !bucket.subscribers.delete(sub)) return;
 
@@ -662,6 +1319,7 @@ export class WorkflowStreamMux {
       epoch: options.epoch,
       streamRef,
       canReadModerationRecords: Boolean(options.canReadModerationRecords),
+      supportsStreamReset: options.supportsStreamReset ?? true,
       idleTimeoutMs: options.idleTimeoutMs ?? WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS,
       checkLeaseAlive: options.checkLeaseAlive,
       onFrame: options.onFrame,
@@ -678,11 +1336,17 @@ export class WorkflowStreamMux {
       catchupInFlight: false,
       needExtraCatchupPass: false,
       pendingCatchupComplete: false,
+      catchupCompleteFired: false,
       catchupBoundarySeq: -1,
       paused: false,
       pausedSince: 0,
       closed: false,
       checkingIdle: false,
+      probingHigherEpoch: false,
+      expectNonEmptyCatchup: false,
+      pendingErrorTerminalBytes: 0,
+      pendingTerminalProbeRetry: false,
+      terminalProbeRetryCount: 0,
       queuedFrames: [],
       queuedBytes: 0
     };
@@ -690,7 +1354,8 @@ export class WorkflowStreamMux {
     const handle: WorkflowStreamSubscription = {
       pause: () => this.pauseSubscriber(sub),
       resume: () => this.resumeSubscriber(sub),
-      unsubscribe: () => this.removeSubscriber(sub)
+      unsubscribe: () => this.removeSubscriber(sub),
+      getEpoch: () => sub.epoch
     };
 
     let bucket = this.streams.get(streamRef);
@@ -707,6 +1372,12 @@ export class WorkflowStreamMux {
       this.streams.set(streamRef, bucket);
     }
     bucket.subscribers.add(sub);
+    let runSubscribers = this.subscribersByRunId.get(options.runId);
+    if (!runSubscribers) {
+      runSubscribers = new Set();
+      this.subscribersByRunId.set(options.runId, runSubscribers);
+    }
+    runSubscribers.add(sub);
     this.runRefCounts.set(options.runId, (this.runRefCounts.get(options.runId) ?? 0) + 1);
     options.onSubscription?.(handle);
 
@@ -736,6 +1407,7 @@ export class WorkflowStreamMux {
       bucket.subscribers.clear();
     }
     this.streams.clear();
+    this.subscribersByRunId.clear();
     this.runRefCounts.clear();
 
     const notify = this.notifySubscriber;

@@ -1,5 +1,32 @@
 import type { ChatHistoryItemResType } from '../type';
+import { FlowNodeTypeEnum } from '../../workflow/node/constant';
 import type { CompressTextAgentResponseType } from '../../workflow/runtime/type';
+
+/**
+ * 跨代次续跑时允许在更高 `runEpoch` 容器父节点下保留已备忘旧代次子节点的容器类型集合：
+ * - 循环、并行、子应用、工作流插件/工具均会在子作用域透传 `stepMemoContext`，其内部节点可命中 epoch=1 备忘而容器本身在 epoch=2 收尾；
+ * - 非容器节点（如 `agent`、`toolCall`）整节点跨代重跑时，上一代残留的挂靠子响应必须随旧代次一同丢弃。
+ */
+const CROSS_EPOCH_MEMO_CONTAINER_MODULE_TYPES = new Set<string>([
+  FlowNodeTypeEnum.loop,
+  FlowNodeTypeEnum.loopRun,
+  FlowNodeTypeEnum.parallelRun,
+  FlowNodeTypeEnum.appModule,
+  FlowNodeTypeEnum.pluginModule,
+  FlowNodeTypeEnum.runApp,
+  FlowNodeTypeEnum.tool
+]);
+
+const isCrossEpochMemoContainer = (moduleType: unknown): boolean =>
+  typeof moduleType === 'string' && CROSS_EPOCH_MEMO_CONTAINER_MODULE_TYPES.has(moduleType);
+
+const getNodeResponseRunKey = (item: { runId?: string }): string =>
+  typeof item.runId === 'string' && item.runId.length > 0 ? item.runId : '';
+
+const getNodeResponseRunEpoch = (item: { runEpoch?: number }): number =>
+  typeof item.runEpoch === 'number' && Number.isInteger(item.runEpoch) && item.runEpoch > 0
+    ? item.runEpoch
+    : 0;
 
 const deprecatedChildrenResponseFields = [
   'pluginDetail',
@@ -51,22 +78,28 @@ type NodeResponseComputedMergePatch<TChild> = NodeResponseChildLists<TChild> &
     compressTextAgent?: CompressTextAgentResponseType;
   };
 
-/** 参与 `id + parentId` 增量合并的公共递归契约（覆盖身份、累计数值、追踪 ID、压缩统计与全部子节点列表）。 */
+/** 参与 `id + parentId` 增量合并的公共递归契约（覆盖身份、代次、累计数值、追踪 ID、压缩统计与全部子节点列表）。 */
 type NodeResponseMergeFields<TChild> = {
   id?: string;
   parentId?: string;
+  moduleType?: unknown;
+  runId?: string;
+  runEpoch?: number;
   llmRequestIds?: string[];
   compressTextAgent?: CompressTextAgentResponseType;
 } & NodeResponseIncrementNumbers &
   NodeResponseChildLists<TChild>;
 
 /**
- * 稀疏持久化节点响应的合并输入契约（允许缺省展示必填字段并携带历史 `childTotalPoints` 及扩展字段）。
+ * 稀疏持久化节点响应的合并输入契约（允许缺省展示必填字段并携带历史 `childTotalPoints`、代次元数据及扩展字段）。
  * 子节点列表、累计数值、追踪 ID 与压缩统计须在读取边界完成校验后传入。
  */
 export type SparseNodeResponseMergeItem = NodeResponseIncrementNumbers & {
   id?: string;
   parentId?: string;
+  moduleType?: unknown;
+  runId?: string;
+  runEpoch?: number;
   llmRequestIds?: string[];
   compressTextAgent?: CompressTextAgentResponseType;
   childTotalPoints?: number;
@@ -88,6 +121,9 @@ export type SparseNodeResponseMergeItem = NodeResponseIncrementNumbers & {
 export type MergedSparseNodeResponseItem = NodeResponseIncrementNumbers & {
   id?: string;
   parentId?: string;
+  moduleType?: unknown;
+  runId?: string;
+  runEpoch?: number;
   llmRequestIds?: string[];
   compressTextAgent?: CompressTextAgentResponseType;
   childTotalPoints?: never;
@@ -251,13 +287,9 @@ const createNodeResponseMerger = <
   };
 
   /**
-   * 合并同一个 nodeResponse 的增量数据。
-   *
-   * SSE、恢复生成、旧会话 append 都可能多次收到相同 `id` 的节点结果：标量字段以后
-   * 到达且非 `undefined` 的 incoming 为准（稀疏增量不覆盖前序已有字段），子节点则递归按
-   * `id/parentId` 合并，避免后续增量覆盖掉已经挂载好的 childrenResponses。历史 detail 字段只做兼容合并。
+   * 合并同一个 nodeResponse 的增量数据（同轮同代次或跨交互轮次累加合并）。
    */
-  const mergeNodeResponse = (current: TItem, incoming: TItem): TItem => {
+  const mergeSameEpochOrTurnNodeResponse = (current: TItem, incoming: TItem): TItem => {
     const childrenResponses = mergeChildResponseList(
       current.childrenResponses,
       incoming.childrenResponses
@@ -294,28 +326,130 @@ const createNodeResponseMerger = <
     return ops.applyPatch(applyDefinedFields(current, incoming), patch);
   };
 
+  /**
+   * 代次感知合并同一个 nodeResponse（与到达顺序无关）：
+   * - 同轮（`runId` 相同或均缺省）下代次不同时：始终以高 `runEpoch` 为胜出父节点，丢弃低代次统计与错误；
+   *   若属于编排容器（`loopRun`/`parallelRun`/`appModule` 等），按代次合并两侧子树（含旧版 `*Detail` 字段）以保留已备忘子节点；
+   *   非容器节点（如 `agent`/`toolCall`）整条替换并丢弃低代次子树；
+   * - 同轮同代次或跨轮交互续跑（`runId` 不同）：按既有规则累加合并。
+   */
+  const mergeNodeResponse = (current: TItem, incoming: TItem): TItem => {
+    if (getNodeResponseRunKey(current) === getNodeResponseRunKey(incoming)) {
+      const currentEpoch = getNodeResponseRunEpoch(current);
+      const incomingEpoch = getNodeResponseRunEpoch(incoming);
+      if (incomingEpoch !== currentEpoch) {
+        const winner = incomingEpoch > currentEpoch ? incoming : current;
+        const loser = incomingEpoch > currentEpoch ? current : incoming;
+        if (!isCrossEpochMemoContainer(winner.moduleType ?? loser.moduleType)) {
+          return winner;
+        }
+        const patch: NodeResponseComputedMergePatch<TItem> = {};
+        const childrenResponses = mergeChildResponseList(
+          loser.childrenResponses,
+          winner.childrenResponses
+        );
+        if (childrenResponses.length > 0) {
+          patch.childrenResponses = childrenResponses;
+        }
+        for (const field of deprecatedChildrenResponseFields) {
+          const merged = mergeChildResponseList(loser[field], winner[field]);
+          if (merged.length > 0) {
+            patch[field] = merged;
+          }
+        }
+        return Object.keys(patch).length > 0 ? ops.applyPatch(winner, patch) : winner;
+      }
+    }
+
+    return mergeSameEpochOrTurnNodeResponse(current, incoming);
+  };
+
   const mergeNodeResponsesByIdentity = (responses: TItem[]): TItem[] => {
-    const indexByIdentity = new Map<string, number>();
-    return responses.reduce<TItem[]>((list, child) => {
+    type IdentityEntry = {
+      orderIndex: number;
+      byRunKey: Map<string, TItem>;
+    };
+    const entriesByIdentity = new Map<string, IdentityEntry>();
+    const orderedSlots: Array<{ kind: 'raw'; item: TItem } | { kind: 'identity'; key: string }> =
+      [];
+
+    for (const child of responses) {
       if (!child.id) {
-        list.push(child);
-        return list;
+        orderedSlots.push({ kind: 'raw', item: child });
+        continue;
       }
 
       const identity = getNodeResponseIdentityKey(child);
-      const existingIndex = indexByIdentity.get(identity);
-      if (existingIndex === undefined) {
-        indexByIdentity.set(identity, list.length);
-        list.push(child);
-        return list;
+      let entry = entriesByIdentity.get(identity);
+      if (!entry) {
+        entry = { orderIndex: orderedSlots.length, byRunKey: new Map() };
+        entriesByIdentity.set(identity, entry);
+        orderedSlots.push({ kind: 'identity', key: identity });
       }
 
-      list[existingIndex] = mergeNodeResponse(list[existingIndex], child);
-      return list;
-    }, []);
+      const runKey = getNodeResponseRunKey(child);
+      const existingInRun = entry.byRunKey.get(runKey);
+      entry.byRunKey.set(runKey, existingInRun ? mergeNodeResponse(existingInRun, child) : child);
+    }
+
+    return orderedSlots.map((slot) => {
+      if (slot.kind === 'raw') {
+        return slot.item;
+      }
+      const entry = entriesByIdentity.get(slot.key)!;
+      const perRunItems = Array.from(entry.byRunKey.values());
+      return perRunItems.reduce((acc, item) => mergeSameEpochOrTurnNodeResponse(acc, item));
+    });
   };
 
-  const attachNodeResponsesByParent = (responses: TItem[]): TItem[] => {
+  const buildParentMaxEpochMap = (
+    responses: readonly TItem[]
+  ): Map<string, Map<string, number>> => {
+    const map = new Map<string, Map<string, number>>();
+    for (const response of responses) {
+      if (!response.id) continue;
+      const epoch = getNodeResponseRunEpoch(response);
+      if (epoch <= 0) continue;
+      const runKey = getNodeResponseRunKey(response);
+      let byRun = map.get(response.id);
+      if (!byRun) {
+        byRun = new Map();
+        map.set(response.id, byRun);
+      }
+      const prev = byRun.get(runKey) ?? 0;
+      if (epoch > prev) {
+        byRun.set(runKey, epoch);
+      }
+    }
+    return map;
+  };
+
+  const shouldDropStaleChildForParent = ({
+    parent,
+    child,
+    maxEpochByParentAndRun
+  }: {
+    parent: TItem;
+    child: TItem;
+    maxEpochByParentAndRun: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  }): boolean => {
+    if (!parent.id || isCrossEpochMemoContainer(parent.moduleType)) {
+      return false;
+    }
+    const parentRunMaxEpoch = maxEpochByParentAndRun
+      .get(parent.id)
+      ?.get(getNodeResponseRunKey(child));
+    return (
+      parentRunMaxEpoch !== undefined &&
+      parentRunMaxEpoch > 0 &&
+      getNodeResponseRunEpoch(child) < parentRunMaxEpoch
+    );
+  };
+
+  const attachNodeResponsesByParent = (
+    responses: TItem[],
+    maxEpochByParentAndRun: ReadonlyMap<string, ReadonlyMap<string, number>>
+  ): TItem[] => {
     const parentById = new Map<string, TItem>();
 
     responses.forEach((response) => {
@@ -330,6 +464,10 @@ const createNodeResponseMerger = <
           ? parentById.get(response.parentId)
           : undefined;
       if (!parent) return [...roots, response];
+
+      if (shouldDropStaleChildForParent({ parent, child: response, maxEpochByParentAndRun })) {
+        return roots;
+      }
 
       // 中间父节点挂到祖先后仍可能继续收到恢复执行产生的 child，必须保留同一对象引用。
       ops.setChildrenResponses(
@@ -383,7 +521,11 @@ const createNodeResponseMerger = <
    */
   const mergeNodeResponseListByParent = (responseDataList: TItem[] = []): TItem[] => {
     const normalizedResponses = responseDataList.map(normalizeNodeResponseChildren);
-    return attachNodeResponsesByParent(mergeNodeResponsesByIdentity(normalizedResponses));
+    const maxEpochByParentAndRun = buildParentMaxEpochMap(normalizedResponses);
+    return attachNodeResponsesByParent(
+      mergeNodeResponsesByIdentity(normalizedResponses),
+      maxEpochByParentAndRun
+    );
   };
 
   const mergeList = (responseDataList: TItem[] = []): TStripped[] =>
@@ -536,6 +678,20 @@ export const appendNodeResponseByParent = (
   );
 
   // child 可能比 parent 更早到达并临时出现在 root 层；parent 到达后回收这些 orphan。
+  // 对非容器父节点（如 agent/toolCall），同一 runId 内低于父节点 runEpoch 的废弃子行不挂载。
+  const isStaleChildForParent = (
+    parent: ChatHistoryItemResType & { runId?: string; runEpoch?: number },
+    child: ChatHistoryItemResType & { runId?: string; runEpoch?: number }
+  ): boolean => {
+    if (isCrossEpochMemoContainer(parent.moduleType)) return false;
+    const parentEpoch = getNodeResponseRunEpoch(parent);
+    if (parentEpoch <= 0) return false;
+    return (
+      getNodeResponseRunKey(parent) === getNodeResponseRunKey(child) &&
+      getNodeResponseRunEpoch(child) < parentEpoch
+    );
+  };
+
   const orphanResult = nodeResponseId
     ? removeNodeResponses(
         duplicateResult.responses,
@@ -543,10 +699,13 @@ export const appendNodeResponseByParent = (
       )
     : { responses: duplicateResult.responses, removed: [] };
   const incomingWithChildren = orphanResult.removed.reduce(
-    (current, child) => ({
-      ...current,
-      childrenResponses: mergeNodeResponseList(current.childrenResponses || [], child)
-    }),
+    (current, child) =>
+      isStaleChildForParent(current, child)
+        ? current
+        : {
+            ...current,
+            childrenResponses: mergeNodeResponseList(current.childrenResponses || [], child)
+          },
     mergedIncoming
   );
 
@@ -562,6 +721,9 @@ export const appendNodeResponseByParent = (
     items.map((item) => {
       if (item.id === parentId) {
         inserted = true;
+        if (isStaleChildForParent(item, incomingWithChildren)) {
+          return item;
+        }
         return {
           ...item,
           childrenResponses: mergeNodeResponseList(item.childrenResponses || [], {
@@ -622,3 +784,88 @@ export function mergeNodeResponseDataByIdAndParent(
 ): ChatHistoryItemResType[] | MergedSparseNodeResponseItem[] {
   return sparseNodeResponseMerger.mergeList(responseDataList);
 }
+
+/**
+ * 聊天列表 `mode: 'preview'` 平铺窄行按 `(runId, runEpoch)` 去重：
+ * 1. 同 `(id, parentId, runId)` 仅保留最高 `runEpoch` 的行（同代次多行保留原序），防旧代次 `errorText`/`quoteList` 污染列表徽标；
+ * 2. 若某行任一非容器祖先在同 `runId` 下存在更高 `runEpoch`，同步剔除该旧代次残留子行，并维持原有平铺输出形态。
+ */
+export const dedupePreviewNodeResponsesByRunEpoch = <
+  T extends {
+    id?: string;
+    parentId?: string;
+    moduleType?: unknown;
+    runId?: string;
+    runEpoch?: number;
+  }
+>(
+  items: readonly T[]
+): T[] => {
+  const maxEpochByIdentityAndRun = new Map<string, number>();
+  const nodeMetaById = new Map<
+    string,
+    { parentId?: string; moduleType?: unknown; maxEpochByRun: Map<string, number> }
+  >();
+
+  for (const item of items) {
+    const epoch = getNodeResponseRunEpoch(item);
+    const runKey = getNodeResponseRunKey(item);
+    if (item.id) {
+      const idRunKey = `${getNodeResponseIdentityKey(item)}\u0000${runKey}`;
+      const prev = maxEpochByIdentityAndRun.get(idRunKey) ?? -1;
+      if (epoch > prev) {
+        maxEpochByIdentityAndRun.set(idRunKey, epoch);
+      }
+
+      let meta = nodeMetaById.get(item.id);
+      if (!meta) {
+        meta = {
+          parentId: item.parentId,
+          moduleType: item.moduleType,
+          maxEpochByRun: new Map()
+        };
+        nodeMetaById.set(item.id, meta);
+      } else {
+        if (item.parentId !== undefined) meta.parentId = item.parentId;
+        if (item.moduleType !== undefined) meta.moduleType = item.moduleType;
+      }
+      if (epoch > (meta.maxEpochByRun.get(runKey) ?? 0)) {
+        meta.maxEpochByRun.set(runKey, epoch);
+      }
+    }
+  }
+
+  const hasStaleNonContainerAncestor = (item: T): boolean => {
+    const childEpoch = getNodeResponseRunEpoch(item);
+    const runKey = getNodeResponseRunKey(item);
+    const visited = new Set<string>();
+    let currentParentId = item.parentId;
+    while (currentParentId && !visited.has(currentParentId)) {
+      visited.add(currentParentId);
+      const parentMeta = nodeMetaById.get(currentParentId);
+      if (!parentMeta) break;
+      const parentEpoch = parentMeta.maxEpochByRun.get(runKey);
+      if (
+        parentEpoch !== undefined &&
+        parentEpoch > 0 &&
+        childEpoch < parentEpoch &&
+        !isCrossEpochMemoContainer(parentMeta.moduleType)
+      ) {
+        return true;
+      }
+      currentParentId = parentMeta.parentId;
+    }
+    return false;
+  };
+
+  return items.filter((item) => {
+    if (item.id) {
+      const idRunKey = `${getNodeResponseIdentityKey(item)}\u0000${getNodeResponseRunKey(item)}`;
+      const maxEpoch = maxEpochByIdentityAndRun.get(idRunKey) ?? 0;
+      if (getNodeResponseRunEpoch(item) < maxEpoch) {
+        return false;
+      }
+    }
+    return !hasStaleNonContainerAncestor(item);
+  });
+};

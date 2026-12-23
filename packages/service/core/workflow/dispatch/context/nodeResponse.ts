@@ -75,6 +75,10 @@ const removePublishedChildren = (
 /** 请求级输出 Adapter；只在入口构建时注入，不直接放进节点的运行 Context。 */
 export type WorkflowNodeResponseOutputLike = {
   publish: (inputs: WorkflowNodeResponseInput[]) => Promise<ChatHistoryItemResType[]>;
+  /** 仅向 V2 SSE 流重放已落盘节点详情卡片（不写库、不重复累加 `workflowRuntimeSummary`）。 */
+  emitOnly?: (responses: ChatHistoryItemResType[]) => void;
+  flush?: () => Promise<void> | void;
+  getFailedFlushCount?: () => number;
   hasOutput?: boolean;
   close?: () => Promise<void> | void;
   isClosed?: () => boolean;
@@ -84,6 +88,9 @@ export type WorkflowNodeResponseOutputLike = {
 /** 当前流程的完整响应能力；无输出时也保留独立 summary 和派生能力。 */
 export type WorkflowNodeResponseContext = {
   publish: WorkflowNodeResponseOutputLike['publish'];
+  emitOnly: (responses: ChatHistoryItemResType[]) => void;
+  flush: () => Promise<void>;
+  getFailedFlushCount: () => number;
   readonly hasOutput: boolean;
   readonly workflowRuntimeSummary: WorkflowRuntimeSummaryType;
   getChildContext: (overrides?: WorkflowNodeResponseScopeOptions) => WorkflowNodeResponseContext;
@@ -113,6 +120,9 @@ export const createWorkflowEntryNodeResponseSink = (
           chatId: string;
           chatItemDataId: string;
           nodeResponseWriteConfig: WorkflowNodeResponseWriteConfig;
+          /** 阶段二节点持久化归属运行 ID 与代次，供读路径按 `(runId, runEpoch)` 替换跨代重跑详情。 */
+          runId?: string;
+          runEpoch?: number;
         }
       | { writer?: undefined; output?: undefined }
     ) = {}
@@ -132,7 +142,9 @@ export const createWorkflowEntryNodeResponseSink = (
           chatId: props.chatId,
           chatItemDataId: props.chatItemDataId,
           persistToDb: props.nodeResponseWriteConfig.persistToDb,
-          retainInMemory: props.nodeResponseWriteConfig.retainInMemory
+          retainInMemory: props.nodeResponseWriteConfig.retainInMemory,
+          runId: props.runId,
+          runEpoch: props.runEpoch
         });
       }
     })();
@@ -187,6 +199,22 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
     this.activity = activity;
     this.isBlocked = isBlocked;
     this.hasOutput = !!output && (output.hasOutput ?? true) && (record || emit);
+  }
+
+  async flush(): Promise<void> {
+    if (this.output?.isClosed?.()) return;
+    await this.output?.flush?.();
+  }
+
+  getFailedFlushCount(): number {
+    return this.output?.getFailedFlushCount?.() ?? 0;
+  }
+
+  emitOnly(responses: ChatHistoryItemResType[]): void {
+    if (!this.emit || responses.length === 0 || this.output?.isClosed?.() || this.isBlocked?.()) {
+      return;
+    }
+    this.output?.emitOnly?.(responses);
   }
 
   async publish(inputs: WorkflowNodeResponseInput[]): Promise<ChatHistoryItemResType[]> {
@@ -377,6 +405,34 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
 
   isClosed() {
     return this.closed;
+  }
+
+  emitOnly(responses: ChatHistoryItemResType[]): void {
+    if (this.closed || responses.length === 0 || this.apiVersion !== 'v2') {
+      return;
+    }
+    const workflowStreamResponse = WorkflowContext.getStore()?.workflowStreamResponse;
+    if (!workflowStreamResponse) {
+      return;
+    }
+    const visibleResponses = this.responseAllData
+      ? responses
+      : filterNodeResponseTreeData({
+          nodeResponses: responses,
+          responseDetail: this.responseDetail
+        });
+    visibleResponses.forEach((response) => {
+      workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
+    });
+  }
+
+  async flush() {
+    if (this.closed) return;
+    await this.writer.flush();
+  }
+
+  getFailedFlushCount(): number {
+    return this.writer.getFailedFlushCount();
   }
 
   async close() {

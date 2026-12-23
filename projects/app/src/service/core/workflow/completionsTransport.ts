@@ -6,7 +6,9 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  STREAM_RESET_REQUEST_HEADER,
+  STREAM_RESET_REQUEST_HEADER_ENABLED
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import type {
@@ -47,7 +49,6 @@ import {
   writeZombieTimeoutStreamError,
   type WorkflowClientAbortTracker
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
-import { buildWorkflowRunStopSignalChatId } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { resolveWorkflowRunAuthPolicy } from '@fastgpt/service/support/user/team/utils';
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
 import { filterWorkflowFinalResponseData } from './nodeResponse';
@@ -199,6 +200,12 @@ export const runAppChatCompletionsViaTransport = async (
     enqueuedAt: Date.now(),
     shouldPersistChatRound: preparedRound.shouldPersistChatRound,
     shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+    ...(preparedRound.chatEpochArmed !== undefined
+      ? { chatEpochArmed: preparedRound.chatEpochArmed }
+      : {}),
+    ...(stream && req.headers[STREAM_RESET_REQUEST_HEADER] === STREAM_RESET_REQUEST_HEADER_ENABLED
+      ? { supportsStreamReset: true }
+      : {}),
     shouldGenerateTitle: Boolean(preparedRound.shouldGenerateTitle),
     ...(pluginFixedTitle ? { fixedTitle: pluginFixedTitle } : {}),
     ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
@@ -357,11 +364,7 @@ export const runAppChatCompletionsViaTransport = async (
     req,
     res,
     canReadModerationRecords: Boolean(canReadModerationRecords),
-    isV1AbortOnDisconnect: apiVersion === 'v1',
     clientAbortTracker,
-    ...(apiVersion === 'v1'
-      ? { stopSignalTarget: { ...chatSource, chatId: buildWorkflowRunStopSignalChatId(runId) } }
-      : {}),
     leaseTarget:
       preparedRound.shouldPersistChatRound && leaseValue
         ? { ...chatSource, chatId: saveChatId, roundToken: preparedRound.generationToken }
@@ -385,6 +388,11 @@ export const runAppChatCompletionsViaTransport = async (
         event: item.event as SseResponseEventEnum | undefined,
         data: item.data
       }),
+    onDirtyStreamReset: async (dirtyError) => {
+      markRoundFinalized();
+      const ctx = await ensureStreamContext();
+      ctx?.writeStreamError(dirtyError);
+    },
     onTerminal: async ({ terminal, result, resultFetchError }) => {
       markRoundFinalized();
 
@@ -479,22 +487,30 @@ export const runAppChatCompletionsViaTransport = async (
         throw resultFetchError ?? new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE);
       }
 
+      const rawFlowResponses =
+        result.flowResponses !== undefined
+          ? (result.flowResponses as ChatHistoryItemResType[])
+          : detail && preparedRound.shouldPersistChatRound
+            ? await loadFlowResponses()
+            : [];
       await writeJsonCompletion({
         assistantResponses: (result.assistantResponses ?? []) as AIChatItemValueItemType[],
         newVariables: result.newVariables ?? {},
         generatedTitle: result.generatedTitle,
         finalError: result.finalError,
-        rawFlowResponses: (result.flowResponses ?? []) as ChatHistoryItemResType[]
+        rawFlowResponses
       });
     },
-    onZombieTimeout: async () => {
+    onZombieTimeout: async ({ epoch: liveEpoch }) => {
       markRoundFinalized();
       const recovery = await resolveZombieTimeoutRound({
         ...chatSource,
         chatId: saveChatId,
         responseChatItemId: finalResponseChatItemId,
         shouldPersistChatRound: preparedRound.shouldPersistChatRound,
-        shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
+        shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+        runId,
+        epoch: liveEpoch
       });
 
       if (stream) {
@@ -510,6 +526,18 @@ export const runAppChatCompletionsViaTransport = async (
         await writeJsonCompletion({
           assistantResponses: recovery.aiItem.value as AIChatItemValueItemType[],
           rawFlowResponses: await loadFlowResponses()
+        });
+        return;
+      }
+
+      if (recovery.status === 'unknown') {
+        jsonRes(res, {
+          code: 503,
+          error: new WorkflowServiceUnavailableError({
+            reason: 'stream_truncated',
+            message:
+              'Workflow completion state is currently unknown; please refresh to verify the saved result.'
+          })
         });
         return;
       }

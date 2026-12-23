@@ -322,6 +322,29 @@ describe('updateChatPublishSource', () => {
     });
     expect((await findOneChatDoc({ chatId: 'online-chat' }))?.metadata).toBeUndefined();
   });
+
+  it('三态租约复核：lost 立即拒绝、unconfirmed 拒覆未终结他轮、owned 首轮允许接管遗留未终结会话', async () => {
+    const base = { ...scope, chatId: 'gen-ownership-3state', source: ChatSourceEnum.online };
+    const readGenRunId = async () =>
+      (await injectRepo(ChatRepoToken).findGenerationStateBySourceChatId?.(base))?.genRunId;
+    await updateChatPublishSource({ ...base, genRunId: 'run-abandoned' });
+    for (const ownership of ['lost', 'unconfirmed'] as const) {
+      await expect(
+        updateChatPublishSource({
+          ...base,
+          genRunId: `run-${ownership}`,
+          verifyOwnership: () => ownership
+        })
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    }
+    expect(await readGenRunId()).toBe('run-abandoned');
+    await updateChatPublishSource({
+      ...base,
+      genRunId: 'run-takeover',
+      verifyOwnership: () => 'owned'
+    });
+    expect(await readGenRunId()).toBe('run-takeover');
+  });
 });
 
 describe('extendChatPublishSources', () => {

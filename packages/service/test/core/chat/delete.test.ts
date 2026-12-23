@@ -12,6 +12,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
@@ -1378,5 +1379,122 @@ describe('deleteChatResourcesBySource', () => {
     });
     expect(await countChatItemDocs({ appId: sourceId, chatId: orphanTree.chatId })).toBe(0);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
+  });
+
+  it('paginates >2000 chat_step_memos inside deleteChildPage budget across batch, whole-source, and orphan cleanups', async () => {
+    const sourceId = createEntityId();
+    const siblingSourceId = createEntityId();
+    const { chatId, teamId, tmbId } = await createChatTree({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId
+    });
+    await createChatTree({ sourceType: ChatSourceTypeEnum.app, sourceId: siblingSourceId });
+    const memoRepo = injectRepo(ChatStepMemoRepoToken);
+    const { connectionMongo, Types } = await import('@fastgpt/service/common/mongo');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 86_400_000);
+    const memoCol = connectionMongo.connection.collection('chat_step_memos');
+
+    // 插入 2001 条 chat_step_memos（超过单页 2000 预算）+ 1 条兄弟应用备忘
+    await memoCol.insertMany([
+      ...Array.from({ length: 2001 }, (_, idx) => ({
+        teamId: new Types.ObjectId(teamId),
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: new Types.ObjectId(sourceId),
+        chatId,
+        runId: 'run-big-memo',
+        epoch: 1,
+        memoKey: `root::n-${idx}::0`,
+        outputPayload: { idx },
+        createdAt: now,
+        expiresAt
+      })),
+      {
+        teamId: new Types.ObjectId(teamId),
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: new Types.ObjectId(siblingSourceId),
+        chatId: 'sibling-chat',
+        runId: 'run-sibling-keep',
+        epoch: 1,
+        memoKey: 'root::keep::0',
+        outputPayload: { ok: true },
+        createdAt: now,
+        expiresAt
+      }
+    ]);
+
+    // 1. 首批消耗 2000 预算（1 响应 + 1 消息 + 1998 备忘），尾页注错回滚时父会话与剩余 3 条备忘保留，重试后彻底清空；
+    //    同步断言 MongoDB 下首次删除、续删与孤儿清理事务声明的 options.repos 均包含 ChatStepMemoRepoToken（DAL I3）。
+    const dalTxMod = await import('@fastgpt/dal/db/transaction');
+    const txSpy = vi.spyOn(dalTxMod, 'runInTransaction');
+    try {
+      mocks.scheduleChatFilesDeletionByPrefixes.mockRejectedValueOnce(new Error('tail page fail'));
+      await expect(
+        deleteChatResourcesBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatIds: [chatId],
+          scope: { teamId, tmbId }
+        })
+      ).rejects.toThrow('tail page fail');
+      expect(txSpy).toHaveBeenCalled();
+      for (const [, opts] of txSpy.mock.calls) {
+        expect(opts?.repos).toContain(ChatStepMemoRepoToken);
+      }
+      txSpy.mockClear();
+
+      expect(await memoCol.countDocuments({ sourceId: new Types.ObjectId(sourceId) })).toBe(3);
+      expect(await countChatDocs({ appId: sourceId, chatId, cleanupId: { $exists: true } })).toBe(
+        1
+      );
+
+      await updateOneChatDoc(
+        { appId: sourceId, chatId },
+        { $set: { deleteTime: new Date('2020-01-01') } }
+      );
+      await recoverChatCleanups(vi.fn());
+      expect(txSpy).toHaveBeenCalled();
+      for (const [, opts] of txSpy.mock.calls) {
+        expect(opts?.repos).toContain(ChatStepMemoRepoToken);
+      }
+      txSpy.mockClear();
+
+      expect(await memoRepo.findByRunId({ runId: 'run-big-memo' })).toEqual([]);
+      expect(await countChatDocs({ appId: sourceId, chatId })).toBe(0);
+      expect(await memoRepo.findByRunId({ runId: 'run-sibling-keep' })).toHaveLength(1);
+
+      // 2. 孤儿清理（无 chats 父记录）与整源清理均能彻底清空 chat_step_memos
+      await memoRepo.upsertByRunAndKey({
+        data: {
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'orphan-chat',
+          runId: 'run-orphan-memo',
+          epoch: 1,
+          memoKey: 'root::orphan::0',
+          outputPayload: { ok: true }
+        },
+        now
+      });
+      await deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        scope: { teamId }
+      });
+      expect(txSpy).toHaveBeenCalled();
+      for (const [, opts] of txSpy.mock.calls) {
+        expect(opts?.repos).toContain(ChatStepMemoRepoToken);
+      }
+      expect(await memoRepo.findByRunId({ runId: 'run-orphan-memo' })).toEqual([]);
+
+      await deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: siblingSourceId
+      });
+      expect(await memoRepo.findByRunId({ runId: 'run-sibling-keep' })).toEqual([]);
+    } finally {
+      txSpy.mockRestore();
+    }
   });
 });

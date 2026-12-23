@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
 import { getRedisRuntime, FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
+import { workflowRunStateStore } from '@fastgpt/dal/redis/workflow/runState';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
 import { StreamResumeCache } from '@fastgpt/dal/redis/lease/chat/streamResume';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
@@ -1480,6 +1481,7 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
     await redis.flushdb();
     chatMocks.overrides.existsByScope = chatMocks.existsByScope;
     chatMocks.overrides.markAsRead = chatMocks.markAsRead;
+    delete chatMocks.overrides.findGenerationStateBySourceChatId;
     chatMocks.existsByScope.mockResolvedValue(true);
     chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItemResponseData).mockResolvedValue([]);
@@ -1918,4 +1920,62 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
       }
     }
   );
+
+  it('treats polling Redis/DB read errors as uncertain without premature markAsRead and propagates checkLeaseAlive getState errors', async () => {
+    vi.useFakeTimers();
+    const sse = () =>
+      invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+    const [gen, done] = [ChatGenerateStatusEnum.generating, ChatGenerateStatusEnum.done];
+    try {
+      let reads = 0;
+      vi.mocked(getChatGenerationLeaseState).mockImplementation(async (p) => {
+        if (++reads === 1) return { status: gen, token: 't', streamResumeEnabled: false };
+        if (reads === 2 && p.fallbackOnError === false) throw new Error('redis poll err');
+        return { status: done };
+      });
+      chatMocks.overrides.findGenerationStateBySourceChatId = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('mongo poll err'))
+        .mockResolvedValue({ genRunId: 'run-e2', genEpoch: 2, genFinalized: true });
+      vi.mocked(getChatItems).mockResolvedValue({
+        histories: [],
+        total: 0,
+        hasMorePrev: false,
+        hasMoreNext: false
+      } as Awaited<ReturnType<typeof getChatItems>>);
+      const p = sse();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(chatMocks.markAsRead).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(300);
+      const { chunks, res } = await p;
+      expect(chunks.join('')).toContain(`event: ${StreamResumeCompletedEvent}`);
+      expect([chatMocks.markAsRead.mock.calls.length, res.end.mock.calls.length]).toEqual([1, 1]);
+
+      let checkLeaseAlive: (() => Promise<boolean>) | undefined;
+      vi.mocked(getChatGenerationLeaseState)
+        .mockResolvedValueOnce({ status: gen, token: 't', runId: 'r1', epoch: 1 })
+        .mockResolvedValue({ status: done });
+      const getStateSpy = vi
+        .spyOn(workflowRunStateStore, 'getState')
+        .mockRejectedValueOnce(new Error('wf:run err'));
+      const subSpy = vi
+        .spyOn(getWorkflowStreamMux(), 'subscribe')
+        .mockImplementationOnce(async (o) => {
+          checkLeaseAlive = o.checkLeaseAlive;
+          const h = { pause: vi.fn(), resume: vi.fn(), unsubscribe: vi.fn(async () => undefined) };
+          o.onSubscription?.(h);
+          o.onFrame({ id: '1-0', seq: 0, kind: 'terminal', payload: { status: 'completed' } });
+          return h;
+        });
+      await sse().finally(() => subSpy.mockRestore());
+      await expect(checkLeaseAlive?.())
+        .rejects.toThrow('wf:run err')
+        .finally(() => getStateSpy.mockRestore());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import { workflowScheduleMessages } from './schedule/messages';
 import { cloneDeep } from 'lodash-es';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SpanStatusCode, type Span } from '@opentelemetry/api';
 import type {
@@ -54,11 +55,25 @@ import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type
 import { getLogger, LogCategories } from '../../../common/logger';
 import { surrenderProcess } from '../../../common/system/tools';
 import type { WorkflowRuntimeSummaryType, WorkflowDebugResponse, RunWorkflowProps } from './type';
-import { createNodeSummary, mergeWorkflowRuntimeSummary } from './utils/summary';
+import {
+  createNodeSummary,
+  createWorkflowRuntimeSummary,
+  mergeWorkflowRuntimeSummary,
+  summarizeRuntimeNodeResponses
+} from './utils/summary';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { callbackMap } from './constants';
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { createUsageSink } from '../../../support/wallet/usage/controller';
+import {
+  buildDeterministicNodeResponseId,
+  buildStepMemoKey,
+  buildWorkflowIdempotencyKey,
+  isContainerForwardingMemoNode,
+  isVisibleWorkflowSseEvent,
+  shouldAttachHttpIdempotencyKey,
+  shouldMemoizeNode
+} from '../memo/policy';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { WorkflowRunStateSnapshot } from './utils/containerRunState';
@@ -129,6 +144,63 @@ type NodeResponseCompleteType = Omit<NodeResponseType, 'responseData'> & {
   [DispatchNodeResponseKeyEnum.nodeResponse]?: ChatHistoryItemResType;
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
   failed?: boolean;
+};
+
+/** 在 `streamReset` 清泡续跑命中已完成节点备忘时，按顺序回放已过审的可见输出到当前 SSE 流。 */
+const replayMemoizedVisibleOutput = ({
+  assistantResponses,
+  answerText,
+  reasoningText,
+  workflowStreamResponse
+}: {
+  assistantResponses?: AIChatItemValueItemType[];
+  answerText?: string;
+  reasoningText?: string;
+  workflowStreamResponse?: WorkflowResponseType;
+}): void => {
+  if (!workflowStreamResponse) return;
+  const items: AIChatItemValueItemType[] =
+    assistantResponses && assistantResponses.length > 0
+      ? assistantResponses
+      : reasoningText || answerText
+        ? [
+            {
+              ...(reasoningText ? { reasoning: { content: reasoningText } } : {}),
+              ...(answerText ? { text: { content: answerText } } : {})
+            }
+          ]
+        : [];
+
+  for (const item of items) {
+    if (item.reasoning?.content) {
+      workflowStreamResponse(workflowSseEvent.reasoningDelta(item.reasoning.content));
+    }
+    if (item.text?.content) {
+      workflowStreamResponse(workflowSseEvent.fastAnswerDelta(item.text.content));
+    }
+    if (item.plan) {
+      workflowStreamResponse(
+        workflowSseEvent.plan({
+          ...item.plan,
+          steps: item.plan.steps.map((step) => ({
+            ...step,
+            status: step.status === 'unknown' ? 'pending' : step.status
+          }))
+        })
+      );
+    }
+    if (item.skills) {
+      for (const skill of item.skills) {
+        workflowStreamResponse(workflowSseEvent.skillCall(skill));
+      }
+    }
+    const tools = item.tools ?? (item.tool ? [item.tool] : undefined);
+    if (tools) {
+      for (const tool of tools) {
+        workflowStreamResponse(workflowSseEvent.toolCall(tool));
+      }
+    }
+  }
 };
 
 /** 合并既有已恢复输出与本轮实际执行节点的新输出（1× 增量，不扫描未执行的外层父节点）。 */
@@ -518,6 +590,7 @@ export class WorkflowQueue {
     const budget = this.runtimeControl.budget;
     const running = new Set<Promise<void>>();
     const abort = new AbortController();
+    let fatalUnknownError: unknown;
     this.stopSignal = this.stopSignal
       ? AbortSignal.any([this.stopSignal, abort.signal])
       : abort.signal;
@@ -630,6 +703,13 @@ export class WorkflowQueue {
         schedule.claim(task);
         const job = this.dispatch(node, task)
           .catch((error) => {
+            if (isDbTransactionOutcomeUnknownError(error)) {
+              // DAL I3 提交结果未知异常（如 OB 6225）严禁吞进运行摘要 errorCount，必须立即中止并待在途任务收敛后原样上抛。
+              fatalUnknownError ??= error;
+              this.halted = true;
+              abort.abort();
+              return;
+            }
             fail(error);
             abort.abort();
           })
@@ -652,12 +732,21 @@ export class WorkflowQueue {
         }
       }
     } catch (error) {
-      fail(error);
-      abort.abort();
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        fatalUnknownError ??= error;
+        this.halted = true;
+        abort.abort();
+      } else {
+        fail(error);
+        abort.abort();
+      }
     } finally {
       await Promise.allSettled(running);
-      if (budget.exhausted) fail(new UserError(budget.exhausted));
+      if (!fatalUnknownError && budget.exhausted) fail(new UserError(budget.exhausted));
       this.closed = true;
+    }
+    if (fatalUnknownError !== undefined) {
+      throw fatalUnknownError;
     }
   }
   /** 在挂起游标保存完局部值之后，仅将已提交输出留给调用方。 */
@@ -753,12 +842,25 @@ export class WorkflowQueue {
         this.checkpointContext.isResuming &&
         answeringPromptType !== undefined &&
         getInteractiveContinuationMode(answeringPromptType) === 'submit';
+      const workflowContext = getWorkflowContext();
+      const stepMemoContext = this.isDebugMode ? undefined : workflowContext.stepMemoContext;
+      const activationIdx = stepMemoContext ? stepMemoContext.nextActivationIndex(node.nodeId) : 0;
+      const memoKey = stepMemoContext
+        ? buildStepMemoKey({
+            scopePath: stepMemoContext.scopePath,
+            nodeId: node.nodeId,
+            activationIdx
+          })
+        : undefined;
       const nodeResponseId =
-        isSubmitResume && priorPaused?.nodeResponseId ? priorPaused.nodeResponseId : getNanoid();
-      // push run status messages
-      if (node.showStatus && !isInsideToolCall(this.runtimeControl)) {
-        getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
-      }
+        isSubmitResume && priorPaused?.nodeResponseId
+          ? priorPaused.nodeResponseId
+          : stepMemoContext && memoKey
+            ? buildDeterministicNodeResponseId({
+                runId: stepMemoContext.runId,
+                memoKey
+              })
+            : getNanoid();
       let startTime = Date.now();
       // 隔离并行循环未发布的值。上轮回边的值仅覆盖当前消费者的引用视图。
       const hidden = this.schedule!.unpublished(options.task);
@@ -778,7 +880,7 @@ export class WorkflowQueue {
       const params = getWorkflowNodeRunParams({
         node,
         runtimeNodesMap: visibleMap,
-        variableState: getWorkflowContext().variableContext,
+        variableState: workflowContext.variableContext,
         chatConfig: this.data.chatConfig,
         isDebugMode: this.isDebugMode,
         getReferenceGraph: () =>
@@ -787,16 +889,160 @@ export class WorkflowQueue {
             runtimeNodesMap: this.runtimeNodesMap
           }))
       });
+      const memoPolicyTarget = {
+        flowNodeType: node.flowNodeType,
+        ...(node.pluginId ? { pluginId: node.pluginId } : {})
+      };
+      const nodeMemoEligible = Boolean(
+        stepMemoContext &&
+        memoKey &&
+        !options.allowResumeScope &&
+        shouldMemoizeNode(memoPolicyTarget)
+      );
+      const memoLookup =
+        nodeMemoEligible && stepMemoContext && memoKey
+          ? stepMemoContext.lookupMemo({ memoKey })
+          : { status: 'miss' as const };
+
+      // 阶段二备忘命中短路：跳过上游调用、跳过 DB 重复写库与计费推送（首代落备忘前已刷盘 usage 与节点详情）；
+      // 若客户端已通过 `streamReset` 清空前端气泡，则按 DAG 拓扑回放已过审可见输出与预加载的 V2 节点卡片。
+      if (memoLookup.status === 'hit') {
+        const restoredPayload = memoLookup.payload;
+        const shouldReplayVisible = Boolean(stepMemoContext?.shouldReplayVisibleOutput);
+        if (shouldReplayVisible) {
+          replayMemoizedVisibleOutput({
+            assistantResponses: restoredPayload.assistantResponses,
+            answerText: restoredPayload.answerText,
+            reasoningText: restoredPayload.reasoningText,
+            workflowStreamResponse: workflowContext.workflowStreamResponse
+          });
+          if (memoLookup.nodeResponse) {
+            workflowContext.nodeResponseSink.emitOnly([
+              {
+                ...cloneDeep(memoLookup.nodeResponse),
+                id: nodeResponseId,
+                ...(this.data.nodeResponseParentId
+                  ? { parentId: this.data.nodeResponseParentId }
+                  : {}),
+                nodeId: node.nodeId
+              }
+            ]);
+          }
+        }
+        const restoredNodeSummary = createNodeSummary();
+        restoredNodeSummary.mergeNodeSummary({
+          finishedNodeIds: [node.nodeId],
+          responseIds: [nodeResponseId],
+          ...(restoredPayload.nodeSummary ?? {})
+        });
+        const shouldDropPersisted = workflowContext.nodeResponseSink.hasOutput;
+        const restoredData = restoredPayload.data ? cloneDeep(restoredPayload.data) : undefined;
+        if (restoredData) {
+          node.outputs.forEach((item) => {
+            if (!item.required) return;
+            if (restoredData[item.key] !== undefined) return;
+            restoredData[item.key] = valueTypeFormat({
+              value: item.defaultValue,
+              valueType: item.valueType
+            });
+          });
+        }
+        if (stepSpan) {
+          stepSpan.setStatus({ code: SpanStatusCode.OK });
+        }
+        return {
+          node,
+          runStatus: 'run',
+          nodeResponseId,
+          result: {
+            ...(restoredData !== undefined ? { data: restoredData } : {}),
+            ...(restoredPayload.skipHandleId
+              ? { [DispatchNodeResponseKeyEnum.skipHandleId]: [...restoredPayload.skipHandleId] }
+              : {}),
+            ...(restoredPayload.answerText !== undefined
+              ? { [DispatchNodeResponseKeyEnum.answerText]: restoredPayload.answerText }
+              : {}),
+            ...(restoredPayload.reasoningText !== undefined
+              ? { [DispatchNodeResponseKeyEnum.reasoningText]: restoredPayload.reasoningText }
+              : {}),
+            ...(restoredPayload.assistantResponses !== undefined
+              ? {
+                  [DispatchNodeResponseKeyEnum.assistantResponses]: cloneDeep(
+                    restoredPayload.assistantResponses
+                  )
+                }
+              : {}),
+            ...(restoredPayload.toolResponse !== undefined
+              ? {
+                  [DispatchNodeResponseKeyEnum.toolResponse]: cloneDeep(
+                    restoredPayload.toolResponse
+                  )
+                }
+              : {}),
+            ...(restoredPayload.customFeedbacks
+              ? {
+                  [DispatchNodeResponseKeyEnum.customFeedbacks]: [
+                    ...restoredPayload.customFeedbacks
+                  ]
+                }
+              : {}),
+            ...(restoredPayload.system_memories
+              ? {
+                  [DispatchNodeResponseKeyEnum.memories]: cloneDeep(restoredPayload.system_memories)
+                }
+              : {}),
+            workflowRuntimeSummary: mergeWorkflowRuntimeSummary({
+              nodeSummary: restoredNodeSummary
+            }),
+            ...(shouldDropPersisted
+              ? { [DispatchNodeResponseKeyEnum.nodeResponse]: undefined }
+              : {
+                  [DispatchNodeResponseKeyEnum.nodeResponse]: memoLookup.nodeResponse
+                    ? cloneDeep(memoLookup.nodeResponse)
+                    : undefined
+                })
+          }
+        };
+      }
+
+      // push run status messages
+      if (node.showStatus && !isInsideToolCall(this.runtimeControl)) {
+        workflowContext.workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
+      }
       const nodeSummary = createNodeSummary();
-      const workflowContext = getWorkflowContext();
       // 为当前节点建立独立的子调度器追踪器与脱钩闸门：
       // 仅当本节点无活跃子调度器（即叶子节点）时受 1s 停止兜底保护；超时仅脱钩本节点，不影响其他并发兄弟节点。
       let nodeDetached = false;
       const nodeChildTracker = createStopChildSchedulerTracker();
       const parentStreamResponse = workflowContext.workflowStreamResponse;
+      // 追踪本节点是否向客户端吐出了尚未落备忘的可见流：首次吐流前同步置位 Redis，备忘落盘成功后立即清位，
+      // 使纯追加 SSE 客户端能精准区分“流式节点中途崩溃（场景 1）”与“流式节点已备忘、下游节点崩溃（场景 2）”。
+      // 编排容器（loopRun/parallelRun/appModule/workflow pluginModule/runApp/loop）仅转发子队列流帧且自身不落备忘，
+      // 由子作用域实际执行单元单次登记与清除，避免同一帧被父子两层重复计数导致引用计数泄漏。
+      let nodeEmittedUnmemoizedVisibleStream = false;
+      let pendingVisibleStreamMark: Promise<void> | undefined;
+      const shouldTrackOwnVisibleStream = Boolean(
+        stepMemoContext && !isContainerForwardingMemoNode(memoPolicyTarget)
+      );
       const gatedNodeStreamResponse: WorkflowResponseType | undefined = parentStreamResponse
         ? (eventParams) => {
             if (nodeDetached || this.closed) return;
+            if (
+              shouldTrackOwnVisibleStream &&
+              !nodeEmittedUnmemoizedVisibleStream &&
+              isVisibleWorkflowSseEvent(eventParams)
+            ) {
+              nodeEmittedUnmemoizedVisibleStream = true;
+              pendingVisibleStreamMark = Promise.resolve(
+                stepMemoContext!.beginInFlightVisibleStream()
+              ).catch((err) => {
+                logger.warn('Failed to mark in-flight visible stream state', {
+                  runId: stepMemoContext!.runId,
+                  nodeId: node.nodeId,
+                  error: err
+                });
+              });
+            }
             parentStreamResponse(eventParams);
           }
         : undefined;
@@ -810,6 +1056,28 @@ export class WorkflowQueue {
       const nodeCheckpointContext = this.checkpointContext.forkScope(node.nodeId, {
         bypass: this.checkpointContext.isResuming && !options.allowResumeScope
       });
+      // agent / toolCall 整节点跨代重跑（内循环断点留独立 PR），严禁向其内部动态子工具继承 stepMemoContext；
+      // 同时保留只读 stepExecutionIdentity，使内部子 Agent 仍可按 (runId, epoch, memoKey) 派生确定性会话 ID。
+      const isWholeNodeStatefulLoop =
+        node.flowNodeType === FlowNodeTypeEnum.agent ||
+        node.flowNodeType === FlowNodeTypeEnum.toolCall;
+      const nodeStepMemoContext = isWholeNodeStatefulLoop
+        ? undefined
+        : stepMemoContext?.forkScope(
+            activationIdx > 0 ? `${node.nodeId}#${activationIdx}` : node.nodeId
+          );
+      const stepExecutionIdentity =
+        stepMemoContext && memoKey
+          ? {
+              runId: stepMemoContext.runId,
+              epoch: stepMemoContext.epoch,
+              memoKey
+            }
+          : undefined;
+      const nodeIdempotencyKey =
+        stepMemoContext && memoKey && shouldAttachHttpIdempotencyKey(memoPolicyTarget)
+          ? buildWorkflowIdempotencyKey({ runId: stepMemoContext.runId, memoKey })
+          : undefined;
       // 旧实现通过节点 props 捕获预算；现在由节点 Context 保留同一时机的快照。
       // Debug 队列只控制当前层，节点启动的子流程仍按 test 模式执行。
       // 变量更新节点先写入副本，成功时只提交实际变化的键。并发写同键由后提交者覆盖。
@@ -830,7 +1098,10 @@ export class WorkflowQueue {
         ...(updates ? { variableContext: updates.variableContext } : {}),
         workflowStreamResponse: updates?.workflowStreamResponse ?? gatedNodeStreamResponse,
         nodeResponseSink: gatedNodeResponseSink,
-        checkpointContext: nodeCheckpointContext
+        checkpointContext: nodeCheckpointContext,
+        stepMemoContext: nodeStepMemoContext,
+        ...(stepExecutionIdentity ? { stepExecutionIdentity } : {}),
+        ...(nodeIdempotencyKey ? { nodeIdempotencyKey } : {})
       });
       const nodeUsage = { inputTokens: 0, outputTokens: 0 };
       // 正向选择节点业务输入，禁止入口配置、Queue 闭包和旧依赖随对象展开进入 callback。
@@ -936,6 +1207,13 @@ export class WorkflowQueue {
               return {};
             }
             const result = raceResult.value;
+            // 兜底防御：任何节点即使将 DAL I3（6225）返回为 rawError，父队列也必须立即原样上抛，严禁按普通错误或 catchError 吞掉。
+            if (
+              Object.hasOwn(result, 'rawError') &&
+              isDbTransactionOutcomeUnknownError(result.rawError)
+            ) {
+              throw result.rawError;
+            }
             // 原始异常缺少故障详情时补展示文本；错误分支的数据不参与异常判定。
             // 若节点未返回外层 responseData 且已在当前层发布可见错误响应（如平铺对话 Agent 的主模型调用失败），不再重复合成空壳节点响应。
             if (
@@ -1002,6 +1280,9 @@ export class WorkflowQueue {
               ).filter(Boolean)
             };
           } catch (error) {
+            if (isDbTransactionOutcomeUnknownError(error)) {
+              throw error;
+            }
             const errorText = getErrText(error);
             // Skip all edges and return error
             let skipHandleId = targetEdges.map((item) => item.sourceHandle);
@@ -1259,6 +1540,7 @@ export class WorkflowQueue {
       // 成功和失败 response 使用同一条链路：sink scope 先统计，
       // 再由请求级 sink 统一写库、发布 V2 SSE 并执行 Share 字段裁剪。
       const { nodeResponseSink } = getWorkflowContext();
+      const failedFlushCountBeforePublish = nodeResponseSink.getFailedFlushCount();
       const persistedNodeResponses = await nodeResponseSink.publish(
         nodeResponsesForWrite.map((response) => ({
           // 每个实际写入的节点响应都要实时发布。父子关系通过 parentId 表达；
@@ -1289,6 +1571,108 @@ export class WorkflowQueue {
             valueType: item.valueType
           });
         });
+      }
+
+      // 阶段二节点备忘追加：所有未停止、未挂起且执行成功的应备忘节点（含已完成流式节点）均持久化至 `chat_step_memos`。
+      // 落备忘前先刷盘本节点响应与根层用量，保证 `chat_item_responses` 与 `usage_items` 先于备忘落库，
+      // 从而在跨代续跑命中备忘时跳过重复扣费与重复写详情，并支持 streamReset 回放卡片。
+      const canSaveMemo = Boolean(
+        nodeMemoEligible &&
+        stepMemoContext &&
+        memoKey &&
+        !this.closed &&
+        !detachedByStopGrace &&
+        !isStoppingNow &&
+        !this.isStopping(workflowContext) &&
+        !dispatchRes[DispatchNodeResponseKeyEnum.interactive] &&
+        !dispatchRes.rawError &&
+        !dispatchRes.error &&
+        stepStatus === 'ok'
+      );
+      if (canSaveMemo) {
+        if (pendingVisibleStreamMark) {
+          await pendingVisibleStreamMark;
+        }
+        await nodeResponseSink.flush();
+        // 详情落库降级（非 6225 失败）时绝不放弃业务备忘（避免非幂等 HTTP 节点重跑），
+        // 仅将 nodeResponseId 置空，防止 streamReset 指向未落盘的详情卡片。
+        const detailFlushFailed =
+          nodeResponseSink.getFailedFlushCount() > failedFlushCountBeforePublish;
+        if (detailFlushFailed) {
+          logger.warn(
+            'Workflow node response flush degraded; persisting business step memo without nodeResponseId',
+            {
+              runId: stepMemoContext!.runId,
+              epoch: stepMemoContext!.epoch,
+              nodeId: node.nodeId,
+              memoKey: memoKey!,
+              nodeResponseId
+            }
+          );
+        }
+        if (this.isRootRuntime) {
+          await this.flushUsage();
+        }
+        const combinedSummary = mergeWorkflowRuntimeSummary({
+          nodeSummary,
+          workflowRuntimeSummary: formatCurrentNodeResponse
+            ? summarizeRuntimeNodeResponses(createWorkflowRuntimeSummary(), [
+                formatCurrentNodeResponse
+              ])
+            : undefined
+        });
+        const memoSaved = await stepMemoContext!.saveMemo({
+          memoKey: memoKey!,
+          ...(detailFlushFailed ? {} : { nodeResponseId }),
+          payload: {
+            ...(dispatchRes.data !== undefined ? { data: dispatchRes.data } : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.skipHandleId]
+              ? { skipHandleId: dispatchRes[DispatchNodeResponseKeyEnum.skipHandleId] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.answerText] !== undefined
+              ? { answerText: dispatchRes[DispatchNodeResponseKeyEnum.answerText] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] !== undefined
+              ? { reasoningText: dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] !== undefined
+              ? {
+                  assistantResponses: dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses]
+                }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] !== undefined
+              ? { toolResponse: dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.customFeedbacks]
+              ? { customFeedbacks: dispatchRes[DispatchNodeResponseKeyEnum.customFeedbacks] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.memories]
+              ? { system_memories: dispatchRes[DispatchNodeResponseKeyEnum.memories] }
+              : {}),
+            nodeSummary: {
+              ...(combinedSummary.llmInputTokens
+                ? { llmInputTokens: combinedSummary.llmInputTokens }
+                : {}),
+              ...(combinedSummary.llmOutputTokens
+                ? { llmOutputTokens: combinedSummary.llmOutputTokens }
+                : {}),
+              ...(combinedSummary.totalPoints ? { totalPoints: combinedSummary.totalPoints } : {}),
+              ...(combinedSummary.childResponseCount
+                ? { childResponseCount: combinedSummary.childResponseCount }
+                : {}),
+              ...(combinedSummary.citeCollectionIds && combinedSummary.citeCollectionIds.length > 0
+                ? { citeCollectionIds: combinedSummary.citeCollectionIds }
+                : {}),
+              ...(combinedSummary.hasModerationBlock ? { hasModerationBlock: true } : {}),
+              ...(combinedSummary.hasToolResultModerated ? { hasToolResultModerated: true } : {}),
+              ...(combinedSummary.hasToolStop ? { hasToolStop: true } : {})
+            }
+          }
+        });
+        // 仅当备忘成功落库时清回在途未备忘可见流标记（若超大载荷跳过持久化，保留标记以防纯追加流二次吐字）。
+        if (memoSaved && nodeEmittedUnmemoizedVisibleStream) {
+          await stepMemoContext!.endInFlightVisibleStream();
+        }
       }
 
       onWorkflowNodeEnd({

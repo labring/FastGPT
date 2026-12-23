@@ -19,6 +19,7 @@ import {
 import z from 'zod';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { dedupePreviewNodeResponsesByRunEpoch } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../common/logger';
 import {
@@ -657,9 +658,9 @@ export async function getChatItems({
       responsesMap.set(
         dataId,
         shouldReadNodeResponse === 'preview'
-          ? itemRows.flatMap((row) =>
-              row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []
-            )
+          ? dedupePreviewNodeResponsesByRunEpoch(
+              itemRows.flatMap((row) => (row.data ? [row.data] : []))
+            ).map(normalizeChatItemResponsePreviewData)
           : composeChatItemResponseData({ rows: itemRows })
       );
     });

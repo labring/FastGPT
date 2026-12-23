@@ -9,6 +9,7 @@ import type { WorkflowVariableStateLike } from './variables';
 import type { WorkflowNodeResponseContext } from './nodeResponse';
 import type { WorkflowMemoryContext } from './memory';
 import type { WorkflowCheckpointContext } from '../../checkpoint/type';
+import type { WorkflowStepMemoContext } from '../../memo/context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
   createStopChildSchedulerTracker,
@@ -137,6 +138,13 @@ export type WorkflowSandboxContext = Readonly<{
   responseChatItemId?: string;
 }>;
 
+/** 当前节点执行的只读身份锚点（即使节点因整节点有状态循环清空 `stepMemoContext`，内部子工具仍可据此派生确定性 ID 与判别代次）。 */
+export type WorkflowStepExecutionIdentity = Readonly<{
+  runId: string;
+  epoch: number;
+  memoKey: string;
+}>;
+
 type WorkflowContextData = {
   /** 本层运行控制；派生 Context 时浅拷贝外层结构，共享同一请求级 `budget` 引用。 */
   runtimeControl: WorkflowRuntimeControl;
@@ -158,6 +166,12 @@ type WorkflowContextData = {
   nodeResponseSink: WorkflowNodeResponseContext;
   /** 当前作用域的扁平断点运行期上下文（严禁携带数据库事务句柄）。 */
   checkpointContext?: WorkflowCheckpointContext;
+  /** 阶段二节点级备忘上下文（按嵌套作用域独立派生）。 */
+  stepMemoContext?: WorkflowStepMemoContext;
+  /** 当前节点的只读执行身份（随 `nodeContext` 注入；`agent`/`toolCall` 清空 `stepMemoContext` 后仍保留，供子 Agent 派生确定性会话 ID）。 */
+  stepExecutionIdentity?: WorkflowStepExecutionIdentity;
+  /** 当前叶子节点的确定性外部 HTTP 幂等键（严禁跨 `getChildContext` 自动继承到子流程或 Agent 子工具）。 */
+  nodeIdempotencyKey?: string;
   resourceContext?: WorkflowResourceContext;
   sandboxContext?: WorkflowSandboxContext;
 };
@@ -193,10 +207,12 @@ const createWorkflowContext = (value: WorkflowContextData): ContextType => {
       if ('runtimeControl' in overrides && !overrides.runtimeControl) {
         throw new Error('Workflow runtime control is unavailable');
       }
-      // 控制状态外层浅拷贝以隔离 mode/callStack/toolCallPath；budget 保持同一请求级引用以实时共享限额。
+      // 控制状态外层浅拷贝以隔离 mode/callStack/toolCallPath；budget 保持同一请求级引用以实时共享限额；
+      // 叶子幂等键绝不跨子作用域继承，防止 Agent 内部多轮 HTTP 工具调用误共用外层节点键。
       return createWorkflowContext({
         ...this,
         ...overrides,
+        nodeIdempotencyKey: overrides.nodeIdempotencyKey,
         runtimeControl: { ...this.runtimeControl, ...overrides.runtimeControl }
       });
     }

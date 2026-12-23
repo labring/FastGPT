@@ -1,16 +1,27 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type {
+  ChatGenerationEpochGuard,
+  ChatGenerationStateDTO
+} from '@fastgpt/dal/db/repos/chat/repo.type';
 import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import {
+  MAX_WORKFLOW_TERMINAL_STREAM_EPOCH,
+  workflowRunStateStore
+} from '@fastgpt/dal/redis/workflow/runState';
+import {
   assertWorkflowRunInputSizeWithinLimit,
+  workflowRunPayloadStore,
   type WorkflowRunInputPayload,
   type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
-import type {
-  ParsedWorkflowStreamEntry,
-  WorkflowStreamSseItem,
-  WorkflowStreamTerminalPayload
+import {
+  workflowStreamStore,
+  type ParsedWorkflowStreamEntry,
+  type WorkflowStreamSseItem,
+  type WorkflowStreamTerminalPayload
 } from '@fastgpt/dal/redis/workflow/stream';
 import {
   ChatGenerateStatusEnum,
@@ -18,13 +29,16 @@ import {
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import type { HistoricalAIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
-import { StreamResumeUnavailableReasonEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  SseResponseEventEnum,
+  StreamResumeUnavailableReasonEnum
+} from '@fastgpt/global/core/workflow/runtime/constants';
 import { isProcessDraining } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
+import { inspectPreparedAiRound } from '../../chat/generationEpoch';
 import { getChatGenerationLeaseState } from '../../chat/generationLease';
 import { setStreamResumeUnavailableState } from '../../chat/resume';
 import { failChatRound } from '../../chat/saveChat';
-import { setAgentRuntimeStop } from '../../chat/stop';
 import {
   rollbackUnstartedQueryInteractiveRound,
   type PreChatRoundResult
@@ -32,6 +46,7 @@ import {
 import type { WorkflowStreamResponseContext } from '../dispatch/context/streamResponse';
 import { createClientAbortTracker } from '../dispatch/utils/clientAbort';
 import { WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS } from '../stream/mux';
+import { extractPartialAssistantResponsesFromStreamEntries } from '../stream/writer';
 import {
   isWorkflowServiceUnavailableError,
   WORKFLOW_INTERRUPTED_I18N_MESSAGE,
@@ -122,6 +137,7 @@ export const settleUnstartedPreparedRound = async ({
 }): Promise<void> => {
   if (!preparedRound?.shouldPersistChatRound || !preparedRound.shouldFinalizePreparedRound) return;
 
+  const fenceRunId = preparedRound.chatEpochArmed ? preparedRound.runId : undefined;
   if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
     try {
       await rollbackUnstartedQueryInteractiveRound({
@@ -130,10 +146,14 @@ export const settleUnstartedPreparedRound = async ({
         chatId,
         responseChatItemId,
         activeCheckpoint: preparedRound.activeCheckpoint,
-        answeringInterrupt: preparedRound.answeringInterrupt
+        answeringInterrupt: preparedRound.answeringInterrupt,
+        ...(fenceRunId ? { fenceRunId } : {})
       });
       return;
     } catch (rollbackError) {
+      if (isDbTransactionOutcomeUnknownError(rollbackError)) {
+        throw rollbackError;
+      }
       logger.warn(
         'Failed to rollback unstarted query interactive round; falling back to failChatRound',
         {
@@ -147,7 +167,14 @@ export const settleUnstartedPreparedRound = async ({
     }
   }
 
-  await failChatRound({ sourceType, sourceId, chatId, responseChatItemId, error });
+  await failChatRound({
+    sourceType,
+    sourceId,
+    chatId,
+    responseChatItemId,
+    error,
+    ...(fenceRunId ? { fenceRunId } : { onlyIfPending: true })
+  });
 };
 
 /** 原 SSE 连接观察者超时（护栏 ③）收尾：未收终止帧绝不伪发 `[DONE]`，明确输出流截断或落库错误。 */
@@ -167,6 +194,16 @@ export const writeZombieTimeoutStreamError = ({
             message:
               'Workflow stream ended before completion frame; please refresh to load the saved result.'
           })
+    );
+    return;
+  }
+  if (recovery.status === 'unknown') {
+    ctx?.writeStreamError(
+      new WorkflowServiceUnavailableError({
+        reason: 'stream_truncated',
+        message:
+          'Workflow completion state is currently unknown; please refresh to verify the saved result.'
+      })
     );
     return;
   }
@@ -206,9 +243,7 @@ export type RunWorkflowViaTransportParams = {
   canReadModerationRecords: boolean;
   queueTimeoutMs?: number;
   observerIdleTimeoutMs?: number;
-  isV1AbortOnDisconnect?: boolean;
   clientAbortTracker?: WorkflowClientAbortTracker;
-  stopSignalTarget?: { sourceType: ChatSourceTypeEnum; sourceId: string; chatId: string };
   leaseTarget?: {
     sourceType: ChatSourceTypeEnum;
     sourceId: string;
@@ -222,12 +257,14 @@ export type RunWorkflowViaTransportParams = {
   leaseLostSignal?: AbortSignal;
   onStarted?: () => Promise<void> | void;
   writeSseItem?: (item: WorkflowStreamSseItem) => boolean | void;
+  /** 纯追加 SSE 客户端（不支持 streamReset）遭遇流式节点中途崩溃后的新代次 streamReset 时触发，用于显式报错断连而不中止后台续跑。 */
+  onDirtyStreamReset?: (error: WorkflowServiceUnavailableError) => Promise<void> | void;
   onTerminal?: (params: {
     terminal: WorkflowStreamTerminalPayload;
     result?: WorkflowRunResultPayload;
     resultFetchError?: unknown;
   }) => Promise<void> | void;
-  onZombieTimeout?: () => Promise<void> | void;
+  onZombieTimeout?: (info: { epoch: number }) => Promise<void> | void;
 };
 
 export type RunWorkflowViaTransportOutcome =
@@ -238,14 +275,14 @@ export type RunWorkflowViaTransportOutcome =
       resultFetchError?: unknown;
     }
   | { kind: 'zombie' }
-  | { kind: 'disconnected'; cancelledBeforeStart: boolean };
+  | { kind: 'disconnected' };
 
 /**
  * 统一 HTTP 入口到 `WorkflowRunTransport` 的调度与流消费编排器（集中落地 4 条线上护栏）：
  * 1. 排队超时（15s）：原子 `removePendingJob()` + 持租围栏回滚释租 + 503；
  * 2. 流式 Redis 内存水位：命中红线切换 `startLocalFallbackWorkflowRun` 本机直跑（零 Redis 载荷/流写，停机/并发闸门 + 失租护栏 + 有界背压）；
  * 3. 观察者防假死（65s）：探活租约/Job，失活最终补拉后回查 DB 或报错；
- * 4. `v1` 客户端主动断连（`!isProcessDraining()`）：未开跑移出队列回滚释租，已开跑触发停止信号。
+ * 4. 统一断连与纯追加流保护：V1/V2 网络断连均仅退订 SSE、不中止后台执行；不支持 `streamReset` 的纯追加流收到上代中途崩溃引发的 `streamReset` 时以显式错误关闭脏连接。
  */
 export const runWorkflowViaTransport = async ({
   input,
@@ -256,9 +293,7 @@ export const runWorkflowViaTransport = async ({
   canReadModerationRecords,
   queueTimeoutMs = WORKFLOW_QUEUE_WAIT_TIMEOUT_MS,
   observerIdleTimeoutMs = WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS,
-  isV1AbortOnDisconnect = false,
   clientAbortTracker,
-  stopSignalTarget,
   leaseTarget,
   handoffLease,
   onCancelUnstartedRound,
@@ -267,6 +302,7 @@ export const runWorkflowViaTransport = async ({
   leaseLostSignal,
   onStarted,
   writeSseItem,
+  onDirtyStreamReset,
   onTerminal,
   onZombieTimeout
 }: RunWorkflowViaTransportParams): Promise<RunWorkflowViaTransportOutcome> => {
@@ -330,37 +366,38 @@ export const runWorkflowViaTransport = async ({
         handoffLease?.();
         return false;
       }
+      let outcomeUnknownError: unknown;
       try {
         await onCancelUnstartedRound?.(reasonError);
       } catch (rollbackError) {
-        logger.warn('Failed to settle unstarted round inside lease fence', {
-          runId,
-          epoch,
-          error: rollbackError
-        });
+        if (isDbTransactionOutcomeUnknownError(rollbackError)) {
+          outcomeUnknownError = rollbackError;
+        } else {
+          logger.warn('Failed to settle unstarted round inside lease fence', {
+            runId,
+            epoch,
+            error: rollbackError
+          });
+        }
       } finally {
-        await releaseLeaseIfCancelled?.().catch(() => undefined);
+        // DAL I3：事务提交结果未知时绝不释放租约掩盖未决状态，改走 handoffLease 保留核验窗口并向上透传原错。
+        if (outcomeUnknownError) {
+          handoffLease?.();
+        } else {
+          await releaseLeaseIfCancelled?.().catch(() => undefined);
+        }
+      }
+      if (outcomeUnknownError) {
+        throw outcomeUnknownError;
       }
       return true;
     })();
     return cancelSettlementPromise;
   };
 
-  // 入队前 v1 断连快速退场（含 auth/preChatRound 阶段已断连的请求）
-  const checkV1PreAbort = async () => {
-    if (!isV1AbortOnDisconnect || isProcessDraining() || !abortTracker?.isClientAborted()) {
-      return false;
-    }
-    await cancelUnstartedWithLeaseFence(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
-    if (ownsAbortTracker) abortTracker?.cleanup();
-    return true;
-  };
-  if (await checkV1PreAbort()) return { kind: 'disconnected', cancelledBeforeStart: true };
-
   // 0. 护栏 ②：流式 Redis 高水位时直接走极简本机 API Pod 直跑，彻底隔离 BullMQ/Mux 状态机。
   if (transport.mode === 'bullmq' && transport.shouldFallbackToLocal) {
     if (await transport.shouldFallbackToLocal()) {
-      if (await checkV1PreAbort()) return { kind: 'disconnected', cancelledBeforeStart: true };
       if (stream && leaseTarget?.roundToken && !isProcessDraining()) {
         await setStreamResumeUnavailableState(
           {
@@ -384,7 +421,6 @@ export const runWorkflowViaTransport = async ({
           );
         });
       }
-      if (await checkV1PreAbort()) return { kind: 'disconnected', cancelledBeforeStart: true };
 
       let localHandle: ReturnType<typeof startLocalFallbackWorkflowRun>;
       try {
@@ -397,21 +433,28 @@ export const runWorkflowViaTransport = async ({
           runInRequestContext,
           leaseLostSignal,
           adoptLocalLease,
+          handoffLocalLease: handoffLease,
           onStarted,
           writeSseItem,
           onTerminal
         });
       } catch (error) {
-        await cancelUnstartedWithLeaseFence(error);
-        if (ownsAbortTracker) abortTracker?.cleanup();
+        try {
+          await cancelUnstartedWithLeaseFence(error);
+        } finally {
+          if (ownsAbortTracker) abortTracker?.cleanup();
+        }
         throw error;
       }
 
       const onLocalDisconnect = () => {
         if (res.writableEnded) return;
-        localHandle.detach({ abortExecutor: isV1AbortOnDisconnect && !isProcessDraining() });
+        localHandle.detach();
       };
       bindDisconnect(onLocalDisconnect);
+      if (abortTracker?.isClientAborted() || req.aborted) {
+        onLocalDisconnect();
+      }
       try {
         return await localHandle.promise;
       } finally {
@@ -428,7 +471,7 @@ export const runWorkflowViaTransport = async ({
   let settled = false;
   let hasStarted = false;
   let enqueueInFlight = false;
-  let disconnectedDuringEnqueue = false;
+  let disconnectedDuringEnqueue = Boolean(abortTracker?.isClientAborted() || req.aborted);
   let startedPromise: Promise<void> | undefined;
   let queueTimer: ReturnType<typeof setTimeout> | undefined;
   let activeDrainListener: (() => void) | undefined;
@@ -500,46 +543,13 @@ export const runWorkflowViaTransport = async ({
     return startedPromise;
   };
 
-  const cancelOrStopEnqueuedV1Run = async (): Promise<boolean> => {
-    let cancelledBeforeStart = false;
-    if (!hasStarted) {
-      cancelledBeforeStart = await transport.removePendingJob({ runId, epoch }).catch((error) => {
-        logger.warn('Failed to remove pending v1 job on client disconnect', {
-          runId,
-          epoch,
-          error
-        });
-        return false;
-      });
-      if (cancelledBeforeStart) {
-        await transport.deleteInput(runId).catch(() => undefined);
-        await cancelUnstartedWithLeaseFence(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
-      }
-    }
-    if (!cancelledBeforeStart && stopSignalTarget) {
-      await setAgentRuntimeStop(stopSignalTarget).catch((error) => {
-        logger.warn('Failed to set stop signal on v1 client disconnect', { runId, epoch, error });
-      });
-    }
-    return cancelledBeforeStart;
-  };
-
   const handleClientDisconnect = () => {
     if (settled || res.writableEnded) return;
     if (enqueueInFlight) {
       disconnectedDuringEnqueue = true;
       return;
     }
-    if (!isV1AbortOnDisconnect || isProcessDraining()) {
-      void finishWith(() =>
-        deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
-      );
-      return;
-    }
-    void (async () => {
-      const cancelledBeforeStart = await cancelOrStopEnqueuedV1Run();
-      await finishWith(() => deferred.resolve({ kind: 'disconnected', cancelledBeforeStart }));
-    })();
+    void finishWith(() => deferred.resolve({ kind: 'disconnected' }));
   };
 
   bindDisconnect(handleClientDisconnect);
@@ -550,27 +560,22 @@ export const runWorkflowViaTransport = async ({
     await transport.enqueue({ input });
   } catch (error) {
     enqueueInFlight = false;
-    if (isWorkflowServiceUnavailableError(error) && error.reason === 'enqueue_indeterminate') {
-      handoffLease?.();
-    } else {
-      await cancelUnstartedWithLeaseFence(error);
+    try {
+      if (isWorkflowServiceUnavailableError(error) && error.reason === 'enqueue_indeterminate') {
+        handoffLease?.();
+      } else {
+        await cancelUnstartedWithLeaseFence(error);
+      }
+    } finally {
+      detachListeners();
     }
-    detachListeners();
     throw error;
   }
   enqueueInFlight = false;
 
-  if (disconnectedDuringEnqueue || (isV1AbortOnDisconnect && abortTracker?.isClientAborted())) {
-    if (!isV1AbortOnDisconnect || isProcessDraining()) {
-      handoffLease?.();
-      await finishWith(() =>
-        deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
-      );
-      return deferred.promise;
-    }
-    const cancelledBeforeStart = await cancelOrStopEnqueuedV1Run();
-    if (!cancelledBeforeStart) handoffLease?.();
-    await finishWith(() => deferred.resolve({ kind: 'disconnected', cancelledBeforeStart }));
+  if (disconnectedDuringEnqueue) {
+    handoffLease?.();
+    await finishWith(() => deferred.resolve({ kind: 'disconnected' }));
     return deferred.promise;
   }
 
@@ -598,8 +603,13 @@ export const runWorkflowViaTransport = async ({
           reason: 'queue_timeout',
           message: 'Workflow queue wait timed out. Please retry later.'
         });
+        try {
+          await cancelUnstartedWithLeaseFence(timeoutError);
+        } catch (cancelError) {
+          await finishWith(() => deferred.reject(cancelError));
+          return;
+        }
         await transport.deleteInput(runId).catch(() => undefined);
-        await cancelUnstartedWithLeaseFence(timeoutError);
         await finishWith(() => deferred.reject(timeoutError));
       })();
     }, queueTimeoutMs);
@@ -623,6 +633,21 @@ export const runWorkflowViaTransport = async ({
             if (settled || !stream || !writeSseItem) return;
             for (const item of frame.payload.items) {
               if (settled || res.closed || res.writableEnded || res.destroyed) return;
+              // 不支持 streamReset 的纯追加流遇到流式节点中途崩溃后的续跑重置帧：
+              // 以显式中断错误关闭脏连接（绝不把新代次回答拼在半截旧回答后），同时不中止后台 Worker 继续跑完并落库。
+              if (item.event === SseResponseEventEnum.streamReset && !input.supportsStreamReset) {
+                const dirtyResetError = new WorkflowServiceUnavailableError({
+                  reason: 'stream_truncated',
+                  message: WORKFLOW_INTERRUPTED_I18N_MESSAGE
+                });
+                if (onDirtyStreamReset) {
+                  await onDirtyStreamReset(dirtyResetError);
+                  await finishWith(() => deferred.resolve({ kind: 'disconnected' }));
+                } else {
+                  await finishWith(() => deferred.reject(dirtyResetError));
+                }
+                return;
+              }
               if (writeSseItem(item) === false || res.writableNeedDrain === true) {
                 await waitForDrain();
               }
@@ -633,14 +658,15 @@ export const runWorkflowViaTransport = async ({
           hasStarted = true;
           let result: WorkflowRunResultPayload | undefined;
           let resultFetchError: unknown;
+          const terminalEpoch = subscription?.getEpoch?.() ?? epoch;
           if (frame.payload.hasResultPayload) {
             try {
-              result = await transport.getResult(runId);
+              result = await transport.getResult(runId, terminalEpoch);
             } catch (error) {
               resultFetchError = error;
               logger.warn('Failed to load workflow result payload from Redis', {
                 runId,
-                epoch,
+                epoch: terminalEpoch,
                 error
               });
             }
@@ -673,6 +699,7 @@ export const runWorkflowViaTransport = async ({
       runId,
       epoch,
       canReadModerationRecords,
+      supportsStreamReset: !stream || !input.stream || Boolean(input.supportsStreamReset),
       idleTimeoutMs: observerIdleTimeoutMs,
       onSubscription: (handle) => {
         subscription = handle;
@@ -715,10 +742,11 @@ export const runWorkflowViaTransport = async ({
           )
           .catch((error) => void finishWith(() => deferred.reject(error)));
       },
-      onZombieTimeout: async () => {
+      onZombieTimeout: async (info) => {
         if (settled) return;
+        const liveEpoch = info?.epoch ?? subscription?.getEpoch?.() ?? epoch;
         try {
-          await runInRequestContext(() => Promise.resolve(onZombieTimeout?.()));
+          await runInRequestContext(() => Promise.resolve(onZombieTimeout?.({ epoch: liveEpoch })));
           await finishWith(() => deferred.resolve({ kind: 'zombie' }));
         } catch (error) {
           await finishWith(() => deferred.reject(error));
@@ -767,7 +795,10 @@ export const runWorkflowViaTransport = async ({
 
 /**
  * 观察者防假死超时（护栏 ③）后的权威终态裁决（四入口共用）：
- * 点查本轮 AI 记录——已定稿返回 committed，DB 查错/缺失返回 unknown（不覆写），仅确认空白占位时调用 `failChatRound`。
+ * 携带 `runId` 时须先通过按代次 CAS `claimTerminalIfEpochMatches` 原子认领终态封口：
+ * - 仅当 CAS 返回 `'ok'`（或未提供 `runId`）时才删除 `wf:input` 并对空白占位经 `fenceRunId` + `onlyIfPending` 落盘失败；
+ * - 若返回 `'conflict'` / `'missing'` 或 Redis 异常（如已被高代次接管或状态未决），严禁删 `wf:input` 或写 `failChatRound`，
+ *   仅只读回查权威 AI 记录（已提交返回 `committed`，否则返回 `unknown`）。
  */
 export const resolveZombieTimeoutRound = async ({
   sourceType,
@@ -775,7 +806,9 @@ export const resolveZombieTimeoutRound = async ({
   chatId,
   responseChatItemId,
   shouldPersistChatRound,
-  shouldFinalizePreparedRound
+  shouldFinalizePreparedRound,
+  runId,
+  epoch = 1
 }: {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -783,6 +816,10 @@ export const resolveZombieTimeoutRound = async ({
   responseChatItemId: string;
   shouldPersistChatRound: boolean;
   shouldFinalizePreparedRound: boolean;
+  /** 可选：当前运行 runId；提供时按代次 CAS 认领 `wf:run` 封口，仅成功时删 `wf:input`、回收半截流并用 `fenceRunId` 保护 DB CAS。 */
+  runId?: string;
+  /** 可选：当前观察代次（默认 1，升代后须传入订阅者实时 epoch）。 */
+  epoch?: number;
 }): Promise<
   | {
       status: 'committed';
@@ -794,53 +831,140 @@ export const resolveZombieTimeoutRound = async ({
   | { status: 'failed' }
   | { status: 'unknown' }
 > => {
-  if (!shouldPersistChatRound) return { status: 'failed' };
-
-  let matched: ChatItemProjectedDTO | null;
-  try {
-    matched = await injectRepo(ChatItemRepoToken).findByDataId({
-      sourceType,
-      sourceId,
-      chatId,
-      dataId: responseChatItemId,
-      obj: ChatRoleEnum.AI,
-      fields: ['dataId', 'obj', 'value', 'memories', 'customFeedbacks', 'errorMsg']
-    });
-  } catch (error) {
-    logger.warn('Failed to query authoritative DB state during zombie timeout recovery', {
-      sourceType,
-      sourceId,
-      chatId,
-      responseChatItemId,
-      error
-    });
-    return { status: 'unknown' };
+  let canSettleFailure = !runId;
+  if (runId) {
+    const sealStatus = await workflowRunStateStore
+      .claimTerminalIfEpochMatches({
+        runId,
+        expectedEpoch: epoch,
+        reason: 'zombie_timeout'
+      })
+      .catch((error) => {
+        logger.warn(
+          'Zombie timeout claimTerminalIfEpochMatches failed; falling back to read-only DB inspection',
+          { runId, epoch, error }
+        );
+        return undefined;
+      });
+    canSettleFailure = sealStatus === 'ok';
+    if (canSettleFailure) {
+      await workflowRunPayloadStore.deleteInput(runId).catch(() => undefined);
+    }
   }
-  if (!matched) return { status: 'unknown' };
+  if (!shouldPersistChatRound) return { status: canSettleFailure ? 'failed' : 'unknown' };
 
-  const value = Array.isArray(matched.value) ? matched.value : [];
-  if (value.length > 0 || Boolean(matched.errorMsg)) {
+  const inspection = await inspectPreparedAiRound({
+    sourceType,
+    sourceId,
+    chatId,
+    responseChatItemId
+  });
+  if (inspection.status === 'unknown') return { status: 'unknown' };
+
+  const toCommittedResult = (item: ChatItemProjectedDTO) => {
+    const val = Array.isArray(item.value) ? item.value : [];
     return {
-      status: 'committed',
+      status: 'committed' as const,
       aiItem: {
-        dataId: matched.dataId ?? responseChatItemId,
-        obj: ChatRoleEnum.AI,
-        value: value as HistoricalAIChatItemType['value'],
-        ...(matched.memories ? { memories: matched.memories } : {}),
-        ...(matched.customFeedbacks ? { customFeedbacks: matched.customFeedbacks } : {}),
-        ...(matched.errorMsg ? { errorMsg: matched.errorMsg } : {})
+        dataId: item.dataId ?? responseChatItemId,
+        obj: ChatRoleEnum.AI as const,
+        value: val as HistoricalAIChatItemType['value'],
+        ...(item.memories ? { memories: item.memories } : {}),
+        ...(item.customFeedbacks ? { customFeedbacks: item.customFeedbacks } : {}),
+        ...(item.errorMsg ? { errorMsg: item.errorMsg } : {})
       }
     };
+  };
+
+  if (inspection.status === 'committed') {
+    return toCommittedResult(inspection.aiItem);
+  }
+
+  if (!canSettleFailure) {
+    return { status: 'unknown' };
   }
 
   if (shouldFinalizePreparedRound) {
-    await failChatRound({
+    // 落盘失败前先读 DB 当前代次状态：已被更高代次认领立即放弃，否则优先走 (genRunId, genEpoch) 严格双字段 CAS。
+    let generationGuard: ChatGenerationEpochGuard | undefined;
+    if (runId) {
+      let genState: ChatGenerationStateDTO | null | undefined;
+      try {
+        const findGenerationState = injectRepo(ChatRepoToken).findGenerationStateBySourceChatId;
+        if (findGenerationState) {
+          genState = await findGenerationState({
+            sourceType,
+            sourceId: String(sourceId),
+            chatId
+          });
+        }
+      } catch (error) {
+        logger.warn(
+          'Zombie timeout failed to inspect chat generation state; aborting failChatRound',
+          { sourceType, sourceId, chatId, runId, epoch, error }
+        );
+        return { status: 'unknown' };
+      }
+      if (genState?.genRunId && genState.genRunId !== runId) {
+        return { status: 'unknown' };
+      }
+      if (genState?.genRunId === runId && typeof genState.genEpoch === 'number') {
+        if (genState.genEpoch > epoch) {
+          return { status: 'unknown' };
+        }
+        if (Number.isInteger(genState.genEpoch) && genState.genEpoch >= 0) {
+          generationGuard = { genRunId: runId, genEpoch: genState.genEpoch };
+        }
+      }
+    }
+
+    const partialAiValue = runId
+      ? await (async () => {
+          const allEntries: ParsedWorkflowStreamEntry[] = [];
+          const maxEpoch = Math.max(epoch, MAX_WORKFLOW_TERMINAL_STREAM_EPOCH);
+          for (let e = 1; e <= maxEpoch; e++) {
+            const entries = await workflowStreamStore
+              .rangeEntries({ runId, epoch: e, start: '-', end: '+', count: 2000 })
+              .catch(() => []);
+            allEntries.push(...entries);
+          }
+          return extractPartialAssistantResponsesFromStreamEntries(allEntries);
+        })()
+      : [];
+
+    let fencedConflict = false;
+    let outcomeUnknown = false;
+    const failOutcome = await failChatRound({
       sourceType,
       sourceId,
       chatId,
       responseChatItemId,
-      error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
+      error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE),
+      onlyIfPending: true,
+      ...(generationGuard ? { generationGuard } : runId ? { fenceRunId: runId } : {}),
+      ...(partialAiValue.length > 0 ? { partialAiValue } : {}),
+      metadataPatch: {
+        terminationStatus: 'interrupted',
+        terminationReason: 'stall'
+      },
+      onGenerationConflict: () => {
+        fencedConflict = true;
+      }
     }).catch((error) => {
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        outcomeUnknown = true;
+        logger.warn(
+          'Zombie timeout failChatRound outcome unknown; checking authoritative DB before deciding status',
+          {
+            sourceType,
+            sourceId,
+            chatId,
+            responseChatItemId,
+            error
+          }
+        );
+        return undefined;
+      }
       logger.warn('Failed to mark orphaned prepared round failed after zombie timeout', {
         sourceType,
         sourceId,
@@ -848,7 +972,30 @@ export const resolveZombieTimeoutRound = async ({
         responseChatItemId,
         error
       });
+      return { status: 'unknown' as const };
     });
+
+    if (failOutcome?.status === 'already_committed') {
+      return toCommittedResult(failOutcome.aiItem);
+    }
+    if (failOutcome?.status === 'unknown') {
+      return { status: 'unknown' };
+    }
+
+    // 若 CAS 失配说明 Worker 恰在最后毫秒推进代次或完成提交，复读权威 DB 记录避免误报失败；
+    // 若提交结果未知（如 OceanBase 6225）或被高代次接管仍处于待完成态，仅查到已落盘记录才判 committed，否则返回 unknown。
+    if (fencedConflict || failOutcome?.status === 'superseded' || outcomeUnknown) {
+      const latest = await inspectPreparedAiRound({
+        sourceType,
+        sourceId,
+        chatId,
+        responseChatItemId
+      });
+      if (latest.status === 'committed') {
+        return toCommittedResult(latest.aiItem);
+      }
+      return { status: 'unknown' };
+    }
   }
 
   return { status: 'failed' };

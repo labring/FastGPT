@@ -33,6 +33,7 @@ import {
   runWithContext,
   type WorkflowRuntimeControl
 } from '../context';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { WorkflowFileInput } from '../context/file';
 import { WorkflowMemoryContext } from '../context/memory';
@@ -263,6 +264,7 @@ export const executeChildWorkflow = async ({
         workflowStreamResponse,
         memoryContext: childMemoryContext,
         checkpointContext: childCheckpointContext,
+        stepMemoContext: derivedParentContext.stepMemoContext?.forkScope('child'),
         ...(runtimeControlOverrides ? { runtimeControl: runtimeControlOverrides } : {}),
         variableContext: childrenVariableState,
         nodeResponseSink: derivedParentContext.nodeResponseSink.getChildContext({
@@ -552,6 +554,7 @@ export const dispatchRunAppNode = async (props: Props): Promise<Response> => {
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     };
   } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) throw error;
     return getNodeErrResponse({ error });
   }
 };

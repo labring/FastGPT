@@ -1,3 +1,4 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { createWorkflowRuntimeSummary } from '../utils/summary';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -125,6 +126,9 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             memoryContext: taskMemoryContext,
             variableContext: taskStateSnapshot.variableContext,
             checkpointContext: taskCheckpointContext,
+            stepMemoContext: currentWorkflowContext.stepMemoContext?.forkScope(
+              maxRetryAttempts > 0 ? `task:${index}:attempt:${attempt}` : `task:${index}`
+            ),
             runtimeControl: {
               callStack: pushWorkflowCallFrame(currentWorkflowContext.runtimeControl, {
                 kind: 'container'
@@ -195,6 +199,10 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
 
           lastResult = taskResult;
         } catch (err) {
+          // DAL I3 提交结果未知异常（如 OB 6225）严禁重试，避免新 attempt / memoKey 下重复执行外部写操作。
+          if (isDbTransactionOutcomeUnknownError(err)) {
+            throw err;
+          }
           if (isWorkflowStopping(workflowContext)) {
             return (
               lastResult ?? parseTaskError(index, i18nT('workflow:parallel_task_not_reach_end'))
