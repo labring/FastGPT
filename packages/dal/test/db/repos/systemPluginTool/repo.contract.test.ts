@@ -1,12 +1,18 @@
+import { sql } from 'kysely';
 import { mongo, Schema, Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 import {
   SystemPluginToolCollectionName,
   systemPluginToolMongoCollection,
   type SystemPluginToolMongoDoc
 } from '../../../../db/repos/systemPluginTool/mongo/schema';
+import {
+  SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL,
+  SystemPluginToolTableName
+} from '../../../../db/repos/systemPluginTool/oceanbase/table';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import {
   SYSTEM_PLUGIN_TOOL_STATUS_CODE,
@@ -14,16 +20,22 @@ import {
   encodeSystemPluginToolStatus
 } from '@fastgpt/dal/db/repos/systemPluginTool/repo.type';
 import { systemPluginToolTagMongoCollection } from '../../../../db/repos/systemPluginToolTag/mongo/schema';
+import {
+  SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL,
+  SystemPluginToolTagTableName
+} from '../../../../db/repos/systemPluginToolTag/oceanbase/table';
 import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
-import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
+  assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createOceanBaseExplainCapture,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { SystemToolCodec } from '@fastgpt/global/core/app/tool/systemTool/codec';
@@ -31,9 +43,100 @@ import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 
 const legacySystemPluginToolIndexes = [{ key: { pluginId: 1 } }] as const;
 
+describe('SystemPluginToolRepository OceanBase DDL & L0 SQL behavior', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with associated_plugin_id index and fg_ naming', () => {
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `system_plugin_tools`'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain('`status` TINYINT NULL DEFAULT 1');
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      '`secrets_disabled` TINYINT(1) NOT NULL DEFAULT 0'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      '`plugin_id_key` VARBINARY(1020) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      '`associated_plugin_id_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`associated_plugin_id` AS BINARY)) STORED'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'KEY `fg_sys_tool_plugin_id` (`plugin_id_key`)'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'KEY `fg_sys_tool_plugin_order` (`plugin_order`)'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'KEY `fg_sys_tool_assoc_plugin` (`associated_plugin_id_key`)'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
+  });
+
+  it('compiles OceanBase Kysely queries, preserves secrets_disabled three-state, and escapes LIKE wildcards', async () => {
+    const id = new Types.ObjectId().toHexString();
+    const mock = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.startsWith('update')) {
+        return { rows: [], numAffectedRows: 1n, numChangedRows: 1n };
+      }
+      return {
+        rows: [
+          {
+            _id: id,
+            plugin_id: 'systemTool-a',
+            status: 3,
+            origin_cost: 0,
+            current_cost: 0,
+            has_token_fee: 0,
+            system_key_cost: 0,
+            plugin_order: null,
+            promote_tags: null,
+            hide_tags: null,
+            secrets_val: null,
+            secrets_disabled: 1,
+            input_list_val: { apiKey: 'legacy' },
+            associated_plugin_id: 'app-1',
+            custom_config: { name: 'Tool A' }
+          }
+        ]
+      };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
+    });
+    try {
+      const repo = injectRepo(SystemPluginToolRepoToken);
+      const found = await repo.findByPluginId({ pluginId: 'systemTool-a' });
+      expect(found?.status).toBe(PluginStatusEnum.Offline);
+      expect(found?.secretsVal).toBeNull();
+      expect(found?.customConfig?.associatedPluginId).toBe('app-1');
+
+      await repo.updateChildrenByParentPrefix({
+        parentPluginId: 'tool_100%\\x',
+        data: { status: PluginStatusEnum.Hidden }
+      });
+      const updateQuery = mock.queries.find(
+        (q) => q.sql.includes("ESCAPE '!'") && q.sql.startsWith('update')
+      );
+      expect(updateQuery).toBeDefined();
+      const likePattern = (updateQuery?.parameters ?? []).find((parameter) =>
+        Buffer.isBuffer(parameter)
+      );
+      expect(likePattern).toBeDefined();
+      expect(Buffer.from(likePattern as Buffer).toString('utf8')).toBe('tool!_100!%\\x/%');
+    } finally {
+      await closeDbRuntime();
+    }
+  });
+});
+
 describe.each(
   createContractBackends({
-    mongoCollections: [systemPluginToolMongoCollection, systemPluginToolTagMongoCollection]
+    mongoCollections: [systemPluginToolMongoCollection, systemPluginToolTagMongoCollection],
+    oceanBaseTables: [SystemPluginToolTableName, SystemPluginToolTagTableName],
+    oceanBaseDdls: [SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL, SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL]
   })
 )('SystemPluginToolRepository contract (%s backend)', (backend) => {
   const repo = injectRepo(SystemPluginToolRepoToken);
@@ -105,14 +208,25 @@ describe.each(
 
   it('preserves secretsVal three-state semantics (absent vs null vs object) with legacy inputListVal fallback', async () => {
     // 1. 仅存在历史 inputListVal 且 secretsVal 缺省 -> 允许回退读取 inputListVal
+    const rawTable =
+      ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName;
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-legacy-secret',
-        status: 1,
-        inputListVal: { apiKey: 'legacy-token' }
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-legacy-secret',
+              status: 1,
+              inputListVal: { apiKey: 'legacy-token' }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-legacy-secret',
+              status: 1,
+              secrets_disabled: 0,
+              input_list_val: JSON.stringify({ apiKey: 'legacy-token' })
+            }
     });
     const legacyRow = await repo.findByPluginId({ pluginId: 'systemTool-legacy-secret' });
     expect(legacyRow).not.toBeNull();
@@ -152,32 +266,59 @@ describe.each(
   });
 
   it('tolerates historical dirty non-core fields in authoritative reads without silently dropping valid tools', async () => {
+    const rawTable =
+      ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName;
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-dirty-noncore',
-        status: 99,
-        originCost: 'not-a-number',
-        currentCost: null,
-        hasTokenFee: 'invalid',
-        systemKeyCost: Number.NaN,
-        pluginOrder: null,
-        promoteTags: ['wecom', 'unknown-future-tag'],
-        hideTags: 'not-an-array',
-        customConfig: {
-          tags: ['search', 123],
-          avatar: null
-        }
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-dirty-noncore',
+              status: 99,
+              originCost: 'not-a-number',
+              currentCost: null,
+              hasTokenFee: 'invalid',
+              systemKeyCost: Number.NaN,
+              pluginOrder: null,
+              promoteTags: ['wecom', 'unknown-future-tag'],
+              hideTags: 'not-an-array',
+              customConfig: {
+                tags: ['search', 123],
+                avatar: null
+              }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-dirty-noncore',
+              status: 99,
+              origin_cost: null,
+              current_cost: null,
+              has_token_fee: null,
+              system_key_cost: null,
+              plugin_order: null,
+              promote_tags: JSON.stringify(['wecom', 'unknown-future-tag']),
+              hide_tags: JSON.stringify('not-an-array'),
+              custom_config: JSON.stringify({
+                tags: ['search', 123],
+                avatar: null
+              })
+            }
     });
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: '',
-        status: 1
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: '',
+              status: 1
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: '',
+              status: 1
+            }
     });
 
     const all = await repo.listAll();
@@ -200,6 +341,10 @@ describe.each(
   });
 
   it('matches legacy Mongoose read semantics for string status/cost/boolean/pluginOrder and keeps findMinPluginOrder symmetric', async () => {
+    if (ctx.dialect !== 'mongo') {
+      return;
+    }
+
     await ctx.insertRawRow({
       table: SystemPluginToolCollectionName,
       row: {
@@ -462,19 +607,34 @@ describe.each(
   });
 
   it('merges customConfig partially without dropping legacy keys and handles missing/null/corrupted parent customConfig', async () => {
+    const rawTable =
+      ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName;
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-legacy-extra-keys',
-        status: 1,
-        currentCost: 1,
-        customConfig: {
-          tags: ['old-tag'],
-          toolDescription: 'v4.14.6 legacy tool description',
-          legacyExtra: { nested: true }
-        }
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-legacy-extra-keys',
+              status: 1,
+              currentCost: 1,
+              customConfig: {
+                tags: ['old-tag'],
+                toolDescription: 'v4.14.6 legacy tool description',
+                legacyExtra: { nested: true }
+              }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-legacy-extra-keys',
+              status: 1,
+              current_cost: 1,
+              custom_config: JSON.stringify({
+                tags: ['old-tag'],
+                toolDescription: 'v4.14.6 legacy tool description',
+                legacyExtra: { nested: true }
+              })
+            }
     });
 
     // 1. 仅更新价格（省略 customConfig）-> 原始 BSON 的 customConfig 与未知历史键完整保留
@@ -512,28 +672,51 @@ describe.each(
       expect(Object.prototype.hasOwnProperty.call(rawDoc, 'originCost')).toBe(false);
     }
 
-    // 3. 历史父字段 customConfig 缺失 / null / 非对象脏值时局部更新均安全不抛 Mongo 28
+    // 3. 历史父字段 customConfig 缺失 / null / 非对象脏值时局部更新均安全不报错
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: { _id: new Types.ObjectId(), pluginId: 'systemTool-missing-cc', status: 1 }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? { _id: new Types.ObjectId(), pluginId: 'systemTool-missing-cc', status: 1 }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-missing-cc',
+              status: 1
+            }
     });
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-null-cc',
-        status: 1,
-        customConfig: null
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-null-cc',
+              status: 1,
+              customConfig: null
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-null-cc',
+              status: 1,
+              custom_config: null
+            }
     });
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-bad-cc',
-        status: 1,
-        customConfig: 'not-an-object'
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-bad-cc',
+              status: 1,
+              customConfig: 'not-an-object'
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-bad-cc',
+              status: 1,
+              custom_config: JSON.stringify('not-an-object')
+            }
     });
 
     await repo.upsertByPluginId({
@@ -653,38 +836,70 @@ describe.each(
       (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)2/child' }))?.secretsVal
     ).toEqual({ k: 'prefix-collision' });
 
-    // 2. 兼容历史字符串状态码（"3"、" 3 "）与非法脏状态行（"Offline"）对称恢复：
-    //    可识别为 Offline 的字符串状态须与数字 3 一并恢复并写回规范数字 1，非数字字符串不误改。
-    await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-a.b+c(1)/legacy-str-offline',
-        status: '3'
+    // 2. SQL LIKE 通配符边界测试（含 %、_、\ 字面量不误匹配相似前缀工具），并在 Mongo 测试遗留字符串状态码
+    await repo.create({
+      data: {
+        pluginId: 'systemTool-like_100%\\a',
+        status: PluginStatusEnum.Offline
       }
     });
-    await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline',
-        status: ' 3 '
+    await repo.create({
+      data: {
+        pluginId: 'systemTool-like_100%\\a/child',
+        status: PluginStatusEnum.Offline
       }
     });
-    await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-a.b+c(1)/string-status',
-        status: 'Offline'
+    await repo.create({
+      data: {
+        pluginId: 'systemTool-likeX1005\\a/child',
+        status: PluginStatusEnum.Offline
       }
     });
+    expect(
+      await repo.updateChildrenByParentPrefix({
+        parentPluginId: 'systemTool-like_100%\\a',
+        data: { secretsVal: null }
+      })
+    ).toBe(1);
+    expect(
+      (await repo.findByPluginId({ pluginId: 'systemTool-like_100%\\a/child' }))?.secretsVal
+    ).toBeNull();
+    expect(
+      (await repo.findByPluginId({ pluginId: 'systemTool-likeX1005\\a/child' }))?.secretsVal
+    ).toBeUndefined();
 
-    // 3. restoreOfflineByPluginPrefixes 仅将精确匹配及 `${prefix}/...` 下 Offline(3 / "3" / " 3 ") 恢复为 Normal(1)
+    if (ctx.dialect === 'mongo') {
+      await ctx.insertRawRow({
+        table: SystemPluginToolCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          pluginId: 'systemTool-a.b+c(1)/legacy-str-offline',
+          status: '3'
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline',
+          status: ' 3 '
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          pluginId: 'systemTool-a.b+c(1)/string-status',
+          status: 'Offline'
+        }
+      });
+    }
+
+    // 3. restoreOfflineByPluginPrefixes 仅将精确匹配及 `${prefix}/...` 下 Offline 恢复为 Normal
     const restored = await repo.restoreOfflineByPluginPrefixes({
       pluginPrefixes: ['systemTool-a.b+c(1)', '']
     });
-    expect(restored).toBe(5);
+    expect(restored).toBe(ctx.dialect === 'mongo' ? 5 : 3);
     expect((await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)' }))?.status).toBe(
       PluginStatusEnum.Normal
     );
@@ -694,14 +909,14 @@ describe.each(
     expect(
       (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/nested/sub' }))?.status
     ).toBe(PluginStatusEnum.Normal);
-    expect(
-      (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-str-offline' }))?.status
-    ).toBe(PluginStatusEnum.Normal);
-    expect(
-      (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline' }))
-        ?.status
-    ).toBe(PluginStatusEnum.Normal);
     if (ctx.dialect === 'mongo') {
+      expect(
+        (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-str-offline' }))?.status
+      ).toBe(PluginStatusEnum.Normal);
+      expect(
+        (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline' }))
+          ?.status
+      ).toBe(PluginStatusEnum.Normal);
       const model = getDbRuntime('mongo').bindMongoModel<
         SystemPluginToolMongoDoc,
         Model<SystemPluginToolMongoDoc>
@@ -738,17 +953,27 @@ describe.each(
         }
       }
     });
-    // 插入 customConfig.tags 为非数组字符串（且值恰好等于目标 tagId）的脏行，验证不抛 Mongo 16837
+    // 插入 customConfig.tags 为非数组字符串（且值恰好等于目标 tagId）的脏行，验证安全跳过不报错
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-non-array-tags',
-        status: 1,
-        customConfig: {
-          tags: 'tag-remove'
-        }
-      }
+      table: ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-non-array-tags',
+              status: 1,
+              customConfig: {
+                tags: 'tag-remove'
+              }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-non-array-tags',
+              status: 1,
+              custom_config: JSON.stringify({
+                tags: 'tag-remove'
+              })
+            }
     });
 
     expect(await repo.removeTagFromAll({ tagId: 'tag-remove' })).toBe(1);
@@ -804,6 +1029,64 @@ describe.each(
     expect(afterUnlink?.customConfig?.tags).toEqual(['tag-keep']);
   });
 
+  it('aligns omitted vs explicit null tag semantics and preserves duplicate pluginId create/update/upsert behavior', async () => {
+    const omitted = await repo.create({ data: { pluginId: 'tag-defaults-omitted' } });
+    expect(omitted.promoteTags).toEqual([]);
+    expect(omitted.hideTags).toEqual([]);
+    const omittedRead = await repo.findByPluginId({ pluginId: 'tag-defaults-omitted' });
+    expect(omittedRead?.promoteTags).toEqual([]);
+    expect(omittedRead?.hideTags).toEqual([]);
+
+    const explicitNull = await repo.create({
+      data: { pluginId: 'tag-defaults-null', promoteTags: null, hideTags: null }
+    });
+    expect(explicitNull.promoteTags).toBeUndefined();
+    expect(explicitNull.hideTags).toBeUndefined();
+    const nullRead = await repo.findByPluginId({ pluginId: 'tag-defaults-null' });
+    expect(nullRead?.promoteTags).toBeUndefined();
+    expect(nullRead?.hideTags).toBeUndefined();
+
+    const explicit = await repo.create({
+      data: { pluginId: 'tag-defaults-array', promoteTags: ['wecom'], hideTags: ['wecom'] }
+    });
+    expect(explicit.promoteTags).toEqual(['wecom']);
+    expect((await repo.findByPluginId({ pluginId: 'tag-defaults-array' }))?.hideTags).toEqual([
+      'wecom'
+    ]);
+
+    const dup1 = await repo.create({ data: { pluginId: 'duplicate-plugin', currentCost: 1 } });
+    const dup2 = await repo.create({ data: { pluginId: 'duplicate-plugin', currentCost: 2 } });
+    expect(dup1._id).not.toBe(dup2._id);
+    const dupRows = (await repo.findByPluginIds({ pluginIds: ['duplicate-plugin'] })).filter(
+      (item) => item._id === dup1._id || item._id === dup2._id
+    );
+    expect(dupRows).toHaveLength(2);
+
+    const updateResult = await repo.updateByPluginId({
+      pluginId: 'duplicate-plugin',
+      data: { currentCost: 9 }
+    });
+    expect(updateResult).toEqual({ matchedCount: 1, modifiedCount: 1 });
+    const afterUpdate = (await repo.findByPluginIds({ pluginIds: ['duplicate-plugin'] })).filter(
+      (item) => item._id === dup1._id || item._id === dup2._id
+    );
+    expect(afterUpdate).toHaveLength(2);
+    expect(afterUpdate.filter((item) => item.currentCost === 9)).toHaveLength(1);
+    expect(afterUpdate.filter((item) => item.currentCost !== 9)).toHaveLength(1);
+
+    await repo.upsertByPluginId({ pluginId: 'duplicate-plugin', data: { currentCost: 11 } });
+    const afterUpsert = (await repo.findByPluginIds({ pluginIds: ['duplicate-plugin'] })).filter(
+      (item) => item._id === dup1._id || item._id === dup2._id
+    );
+    expect(afterUpsert).toHaveLength(2);
+    expect(afterUpsert.filter((item) => item.currentCost === 11)).toHaveLength(1);
+
+    await repo.upsertByPluginId({ pluginId: 'tag-defaults-upsert-new', data: {} });
+    const upsertedNew = await repo.findByPluginId({ pluginId: 'tag-defaults-upsert-new' });
+    expect(upsertedNew?.promoteTags).toEqual([]);
+    expect(upsertedNew?.hideTags).toEqual([]);
+  });
+
   it('computes findMinPluginOrder symmetrically, supports updateByPluginId/upsertByPluginId, and chunks bulk operations', async () => {
     expect(await repo.findMinPluginOrder()).toBeNull();
 
@@ -847,6 +1130,23 @@ describe.each(
       pluginOrder: idx
     }));
     await repo.upsertPluginOrders({ data: { plugins: bulkPlugins } });
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getOceanBaseExecutor({ datasource: 'main' });
+      const capture = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: SystemPluginToolRepoToken
+      });
+      const capturedQueries = await capture.captureNonTx(() => repo.listAll());
+      expect(capturedQueries).toHaveLength(2);
+      for (const query of capturedQueries) {
+        expect(query.sql).toContain('where `_id` > ? order by `_id` asc limit ?');
+        expect(query.parameters).toHaveLength(2);
+        expect(query.parameters[1]).toBe(500);
+      }
+      expect(capturedQueries[0]?.parameters[0]).toBe('');
+      expect(capturedQueries[1]?.parameters[0]).toMatch(/^[0-9a-f]{24}$/);
+    }
 
     const allTools = await repo.listAll();
     expect(allTools.length).toBeGreaterThanOrEqual(total);
@@ -909,10 +1209,672 @@ describe.each(
     expect(
       (await repo.findByPluginId({ pluginId: 'systemTool-tx-tagged' }))?.customConfig?.tags
     ).toEqual(['keep-tag']);
+
+    // 跨方言 foreign tx 在空数组/早退路径也必须第一时间拒绝
+    const foreignManaged = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: { engine: 'foreign-mock' }
+    });
+    const foreignTx = foreignManaged.session;
+    try {
+      await expect(repo.findByPluginId({ pluginId: '', tx: foreignTx })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(repo.findByPluginIds({ pluginIds: [], tx: foreignTx })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: [], tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.clearAssociatedPluginIds({ associatedPluginIds: [], tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(repo.removeTagFromAll({ tagId: '', tx: foreignTx })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.upsertPluginOrders({ data: { plugins: [] }, tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.updateChildrenByParentPrefix({ parentPluginId: '', data: {}, tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignManaged.dispose('aborted');
+    }
   });
+
+  it('preserves NO-PAD trailing-space semantics for pluginId, associatedPluginId, and prefix boundaries', async () => {
+    const base = await repo.create({
+      data: {
+        pluginId: 'tool-nopad',
+        status: PluginStatusEnum.Offline,
+        customConfig: { name: 'Base', associatedPluginId: 'app-nopad' }
+      }
+    });
+    const spaced = await repo.create({
+      data: {
+        pluginId: 'tool-nopad ',
+        status: PluginStatusEnum.Offline,
+        customConfig: { name: 'Spaced', associatedPluginId: 'app-nopad ' }
+      }
+    });
+    const child = await repo.create({
+      data: { pluginId: 'tool-nopad/child', status: PluginStatusEnum.Offline }
+    });
+
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad' }))?._id).toBe(base._id);
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad ' }))?._id).toBe(spaced._id);
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad/child' }))?._id).toBe(child._id);
+    expect((await repo.findByPluginIds({ pluginIds: ['tool-nopad'] })).map((i) => i._id)).toEqual([
+      base._id
+    ]);
+
+    // 精确前缀仅命中自身与 '/' 子工具，不因 PAD SPACE 误命中尾空格工具
+    expect(await repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: ['tool-nopad'] })).toBe(2);
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad' }))?.status).toBe(
+      PluginStatusEnum.Normal
+    );
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad/child' }))?.status).toBe(
+      PluginStatusEnum.Normal
+    );
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad ' }))?.status).toBe(
+      PluginStatusEnum.Offline
+    );
+
+    expect(
+      await repo.updateChildrenByParentPrefix({
+        parentPluginId: 'tool-nopad',
+        data: { status: PluginStatusEnum.Hidden }
+      })
+    ).toBe(1);
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad/child' }))?.status).toBe(
+      PluginStatusEnum.Hidden
+    );
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad ' }))?.status).toBe(
+      PluginStatusEnum.Offline
+    );
+
+    expect(
+      await repo.updateByPluginId({
+        pluginId: 'tool-nopad',
+        data: { status: PluginStatusEnum.Hidden }
+      })
+    ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad' }))?.status).toBe(
+      PluginStatusEnum.Hidden
+    );
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad ' }))?.status).toBe(
+      PluginStatusEnum.Offline
+    );
+
+    await repo.upsertByPluginId({
+      pluginId: 'tool-nopad ',
+      data: { status: PluginStatusEnum.Normal }
+    });
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad ' }))?.status).toBe(
+      PluginStatusEnum.Normal
+    );
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad' }))?.status).toBe(
+      PluginStatusEnum.Hidden
+    );
+
+    await repo.upsertPluginOrders({
+      data: { plugins: [{ pluginId: 'tool-nopad ', pluginOrder: 42 }] }
+    });
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad ' }))?.pluginOrder).toBe(42);
+    expect((await repo.findByPluginId({ pluginId: 'tool-nopad' }))?.pluginOrder).toBeUndefined();
+
+    expect(await repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-nopad'] })).toBe(1);
+    expect(
+      (await repo.findByPluginId({ pluginId: 'tool-nopad' }))?.customConfig?.associatedPluginId
+    ).toBeUndefined();
+    expect(
+      (await repo.findByPluginId({ pluginId: 'tool-nopad ' }))?.customConfig?.associatedPluginId
+    ).toBe('app-nopad ');
+    expect(await repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-nopad'] })).toBe(0);
+    expect(await repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-nopad '] })).toBe(1);
+  });
+
+  if (backend.dialect === 'oceanbase') {
+    it('scans tools by bounded primary-key batches before locking only tag-matched rows for removeTagFromAll', async () => {
+      const repo = injectRepo(SystemPluginToolRepoToken);
+      const obDb = getOceanBaseExecutor({ datasource: 'main' });
+      const targetIds = ['fffffffffffffffffffffffe', 'ffffffffffffffffffffffff'];
+      const rows = [
+        ...Array.from({ length: 505 }, (_, i) => ({
+          _id: i.toString(16).padStart(24, '0'),
+          plugin_id: `remove-tag-bulk-${i}`,
+          status: 1,
+          origin_cost: 0,
+          current_cost: 0,
+          has_token_fee: 0,
+          system_key_cost: 0,
+          plugin_order: i,
+          promote_tags: null,
+          hide_tags: null,
+          secrets_val: null,
+          secrets_disabled: 0,
+          input_list_val: null,
+          associated_plugin_id: null,
+          custom_config: JSON.stringify({ name: `Tool ${i}`, tags: ['tag-other'] })
+        })),
+        ...targetIds.map((id, index) => ({
+          _id: id,
+          plugin_id: `remove-tag-target-${index}`,
+          status: 1,
+          origin_cost: 0,
+          current_cost: 0,
+          has_token_fee: 0,
+          system_key_cost: 0,
+          plugin_order: 505 + index,
+          promote_tags: null,
+          hide_tags: null,
+          secrets_val: null,
+          secrets_disabled: 0,
+          input_list_val: null,
+          associated_plugin_id: null,
+          custom_config: JSON.stringify({
+            name: `Target ${index}`,
+            tags: ['tag-late', 'tag-keep']
+          })
+        }))
+      ];
+      for (let offset = 0; offset < rows.length; offset += 500) {
+        await obDb
+          .insertInto(SystemPluginToolTableName)
+          .values(rows.slice(offset, offset + 500))
+          .execute();
+      }
+      await sql`ANALYZE TABLE system_plugin_tools`.execute(obDb);
+
+      const capture = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: SystemPluginToolRepoToken
+      });
+      const captured = await capture.captureRolledBackTx((tx) =>
+        repo.removeTagFromAll({ tagId: 'tag-late', tx })
+      );
+      expect(captured).toHaveLength(4);
+      expect(captured[0]?.sql).toContain('where `_id` > ? order by `_id` asc limit ?');
+      expect(captured[1]?.sql).toContain('where `_id` > ? order by `_id` asc limit ?');
+      expect(captured[0]?.parameters[0]).toBe('');
+      expect(captured[1]?.parameters[0]).toMatch(/^[0-9a-f]{24}$/);
+      const lockQuery = captured[2];
+      expect(lockQuery?.sql).toContain('where `_id` in (?, ?) order by `_id` asc for update');
+      expect(lockQuery?.parameters).toEqual(targetIds);
+      expect(lockQuery?.parameters).not.toContain('000000000000000000000000');
+      expect(captured[3]?.sql).toContain('set `custom_config` = CASE `_id`');
+      expect(captured[3]?.sql).toContain('where `_id` in (?, ?)');
+
+      expect(await repo.removeTagFromAll({ tagId: 'tag-late' })).toBe(2);
+      expect(
+        (await repo.findByPluginId({ pluginId: 'remove-tag-target-0' }))?.customConfig?.tags
+      ).toEqual(['tag-keep']);
+      expect(
+        (await repo.findByPluginId({ pluginId: 'remove-tag-target-1' }))?.customConfig?.tags
+      ).toEqual(['tag-keep']);
+      expect(
+        (await repo.findByPluginId({ pluginId: 'remove-tag-bulk-0' }))?.customConfig?.tags
+      ).toEqual(['tag-other']);
+    });
+
+    it('uses fg_ and PRIMARY index plans without TABLE FULL SCAN on OceanBase core queries', async () => {
+      const repo = injectRepo(SystemPluginToolRepoToken);
+      const obDb = getOceanBaseExecutor({ datasource: 'main' });
+      const noiseRows = Array.from({ length: 505 }, (_, i) => ({
+        _id: i.toString(16).padStart(24, '0'),
+        plugin_id: `systemTool-explain-noise-${i}`,
+        status: 1,
+        origin_cost: 0,
+        current_cost: 0,
+        has_token_fee: 0,
+        system_key_cost: 0,
+        plugin_order: i,
+        promote_tags: null,
+        hide_tags: null,
+        secrets_val: null,
+        secrets_disabled: 0,
+        input_list_val: null,
+        associated_plugin_id: null,
+        custom_config: null
+      }));
+      const parentId = 'fffffffffffffffffffffff0';
+      const childId = 'fffffffffffffffffffffff1';
+      const targetRows = [
+        {
+          _id: parentId,
+          plugin_id: 'systemTool-explain',
+          status: 3,
+          origin_cost: 0,
+          current_cost: 0,
+          has_token_fee: 0,
+          system_key_cost: 0,
+          plugin_order: 2,
+          promote_tags: null,
+          hide_tags: null,
+          secrets_val: null,
+          secrets_disabled: 0,
+          input_list_val: null,
+          associated_plugin_id: 'app-explain',
+          custom_config: JSON.stringify({
+            name: 'Explain',
+            version: 'v1',
+            tags: ['tag-explain'],
+            associatedPluginId: 'app-explain'
+          })
+        },
+        {
+          _id: childId,
+          plugin_id: 'systemTool-explain/child',
+          status: 3,
+          origin_cost: 0,
+          current_cost: 0,
+          has_token_fee: 0,
+          system_key_cost: 0,
+          plugin_order: null,
+          promote_tags: null,
+          hide_tags: null,
+          secrets_val: null,
+          secrets_disabled: 0,
+          input_list_val: null,
+          associated_plugin_id: null,
+          custom_config: null
+        }
+      ];
+      await obDb
+        .insertInto(SystemPluginToolTableName)
+        .values([...noiseRows.slice(0, 500)])
+        .execute();
+      await obDb
+        .insertInto(SystemPluginToolTableName)
+        .values([...noiseRows.slice(500), ...targetRows])
+        .execute();
+      await sql`ANALYZE TABLE system_plugin_tools`.execute(obDb);
+      const capture = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: SystemPluginToolRepoToken
+      });
+
+      const findByPluginIdCaptured = await capture.captureNonTx(() =>
+        repo.findByPluginId({ pluginId: 'systemTool-explain' })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: findByPluginIdCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.findByPluginId',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
+            sqlIncludes: /where `plugin_id_key` = /,
+            label: 'findByPluginId'
+          }
+        ]
+      });
+
+      const findByPluginIdsCaptured = await capture.captureNonTx(() =>
+        repo.findByPluginIds({ pluginIds: ['systemTool-explain', 'systemTool-explain/child'] })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: findByPluginIdsCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.findByPluginIds',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
+            label: 'findByPluginIds'
+          }
+        ]
+      });
+
+      const listAllCaptured = await capture.captureNonTx(() => repo.listAll());
+      await assertOceanBaseExplainEntries({
+        captured: listAllCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.listAll',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /where `_id` > \? order by `_id` asc limit \?/,
+            label: 'listAll(page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /where `_id` > \? order by `_id` asc limit \?/,
+            label: 'listAll(page2)'
+          }
+        ]
+      });
+
+      const minOrderCaptured = await capture.captureNonTx(() => repo.findMinPluginOrder());
+      await assertOceanBaseExplainEntries({
+        captured: minOrderCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.findMinPluginOrder',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_order' }],
+            sqlIncludes: /where `plugin_order` >= \? order by `plugin_order` asc limit \?/,
+            label: 'findMinPluginOrder(min nonnull)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_order' }],
+            sqlIncludes: /where `plugin_order` is null limit \?/,
+            label: 'findMinPluginOrder(null existence)'
+          }
+        ]
+      });
+
+      const updateCaptured = await capture.captureRolledBackTx((tx) =>
+        repo.updateByPluginId({
+          pluginId: 'systemTool-explain',
+          data: { currentCost: 5 },
+          tx
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: updateCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.updateByPluginId',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
+            sqlIncludes: /for update/,
+            label: 'updateByPluginId(lock)'
+          },
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /where `_id` = \?/,
+            label: 'updateByPluginId(update)'
+          }
+        ]
+      });
+
+      const upsertCaptured = await capture.captureRolledBackTx((tx) =>
+        repo.upsertByPluginId({
+          pluginId: 'systemTool-explain',
+          data: { currentCost: 6 },
+          tx
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: upsertCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.upsertByPluginId',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
+            sqlIncludes: /for update/,
+            label: 'upsertByPluginId(lock)'
+          },
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /where `_id` = \?/,
+            label: 'upsertByPluginId(update)'
+          }
+        ]
+      });
+
+      const childrenCaptured = await capture.captureRolledBackTx((tx) =>
+        repo.updateChildrenByParentPrefix({
+          parentPluginId: 'systemTool-explain',
+          data: { status: PluginStatusEnum.Hidden },
+          tx
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: childrenCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.updateChildrenByParentPrefix',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
+            sqlIncludes: /`plugin_id_key` like .* escape '!'/i,
+            label: 'updateChildrenByParentPrefix'
+          }
+        ]
+      });
+
+      const ordersCaptured = await capture.captureRolledBackTx((tx) =>
+        repo.upsertPluginOrders({
+          data: {
+            plugins: [
+              { pluginId: 'systemTool-explain', pluginOrder: 10 },
+              { pluginId: 'systemTool-order-new', pluginOrder: 11 }
+            ]
+          },
+          tx
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: ordersCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.upsertPluginOrders',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
+            label: 'upsertPluginOrders(select existing)'
+          },
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /where `_id` = \?/,
+            label: 'upsertPluginOrders(update)'
+          }
+        ]
+      });
+
+      const removeTagCaptured = await capture.captureRolledBackTx((tx) =>
+        repo.removeTagFromAll({ tagId: 'tag-explain', tx })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: removeTagCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.removeTagFromAll',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /where `_id` > \? order by `_id` asc limit \?/,
+            label: 'removeTagFromAll(scan page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /where `_id` > \? order by `_id` asc limit \?/,
+            label: 'removeTagFromAll(scan page2)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /for update/,
+            label: 'removeTagFromAll(lock matched)'
+          },
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: SystemPluginToolTableName, index: 'PRIMARY' }],
+            sqlIncludes: /case `_id`/i,
+            label: 'removeTagFromAll(update matched)'
+          }
+        ]
+      });
+
+      const clearAssocCaptured = await capture.captureRolledBackTx((tx) =>
+        repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-explain'], tx })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: clearAssocCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.clearAssociatedPluginIds',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_assoc_plugin' }],
+            sqlIncludes: /where `associated_plugin_id_key` = /,
+            label: 'clearAssociatedPluginIds'
+          }
+        ]
+      });
+
+      const countAssocCaptured = await capture.captureNonTx(() =>
+        repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-explain'] })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: countAssocCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.countByAssociatedPluginIds',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_assoc_plugin' }],
+            sqlIncludes: /where `associated_plugin_id_key` = /,
+            label: 'countByAssociatedPluginIds'
+          }
+        ]
+      });
+
+      const restoreCaptured = await capture.captureRolledBackTx((tx) =>
+        repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: ['systemTool-explain'], tx })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: restoreCaptured,
+        explainQueries: capture.explainQueries,
+        label: 'systemPluginTool.restoreOfflineByPluginPrefixes',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
+            sqlIncludes: /`plugin_id_key` like .* escape '!'/i,
+            label: 'restoreOfflineByPluginPrefixes'
+          }
+        ]
+      });
+    });
+
+    it('round-trips backslash, JSON and escaped prefix LIKE under NO_BACKSLASH_ESCAPES', async () => {
+      const repo = injectRepo(SystemPluginToolRepoToken);
+      const parentPluginId = 'nbs\\parent_%!';
+      const childPluginId = `${parentPluginId}/child\\1_%!`;
+      const tagId = 'tag\\nbs_%!';
+      const associatedPluginId = 'app\\nbs_%!';
+
+      await runInTransaction(
+        async (tx) => {
+          const db = getOceanBaseExecutor({ datasource: 'main', tx });
+          const modeRow = await sql<{ mode: string }>`
+            SELECT @@SESSION.sql_mode AS mode
+          `.execute(db);
+          const originalMode = modeRow.rows[0]?.mode ?? '';
+          try {
+            await sql`
+              SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+            `.execute(db);
+            await repo.create({
+              data: {
+                pluginId: parentPluginId,
+                status: PluginStatusEnum.Offline,
+                promoteTags: ['wecom'],
+                hideTags: null,
+                secretsVal: { token: 'a\\b"c' },
+                customConfig: {
+                  name: 'Parent\\"x',
+                  associatedPluginId,
+                  tags: [tagId, 'tag-keep']
+                }
+              },
+              tx
+            });
+            await repo.create({
+              data: {
+                pluginId: childPluginId,
+                status: PluginStatusEnum.Offline,
+                customConfig: { name: 'Child\\x', tags: [tagId] }
+              },
+              tx
+            });
+
+            const parent = await repo.findByPluginId({ pluginId: parentPluginId, tx });
+            expect(parent).toMatchObject({
+              pluginId: parentPluginId,
+              status: PluginStatusEnum.Offline,
+              promoteTags: ['wecom'],
+              secretsVal: { token: 'a\\b"c' },
+              customConfig: {
+                name: 'Parent\\"x',
+                associatedPluginId,
+                tags: [tagId, 'tag-keep']
+              }
+            });
+            expect(parent?.hideTags).toBeUndefined();
+
+            expect(
+              await repo.restoreOfflineByPluginPrefixes({
+                pluginPrefixes: [parentPluginId],
+                tx
+              })
+            ).toBe(2);
+            expect((await repo.findByPluginId({ pluginId: childPluginId, tx }))?.status).toBe(
+              PluginStatusEnum.Normal
+            );
+
+            expect(
+              await repo.updateChildrenByParentPrefix({
+                parentPluginId,
+                data: { status: PluginStatusEnum.Hidden, secretsVal: { token: 'c\\d"e' } },
+                tx
+              })
+            ).toBe(1);
+            const parentAfterChildUpdate = await repo.findByPluginId({
+              pluginId: parentPluginId,
+              tx
+            });
+            expect(parentAfterChildUpdate?.status).toBe(PluginStatusEnum.Normal);
+            expect(parentAfterChildUpdate?.secretsVal).toEqual({ token: 'a\\b"c' });
+            expect(await repo.findByPluginId({ pluginId: childPluginId, tx })).toMatchObject({
+              status: PluginStatusEnum.Hidden,
+              secretsVal: { token: 'c\\d"e' }
+            });
+
+            expect(await repo.removeTagFromAll({ tagId, tx })).toBe(2);
+            expect(
+              (await repo.findByPluginId({ pluginId: parentPluginId, tx }))?.customConfig?.tags
+            ).toEqual(['tag-keep']);
+            expect(
+              (await repo.findByPluginId({ pluginId: childPluginId, tx }))?.customConfig?.tags
+            ).toEqual([]);
+
+            expect(
+              await repo.clearAssociatedPluginIds({
+                associatedPluginIds: [associatedPluginId],
+                tx
+              })
+            ).toBe(1);
+            const clearedParent = await repo.findByPluginId({ pluginId: parentPluginId, tx });
+            expect(clearedParent?.customConfig?.associatedPluginId).toBeUndefined();
+            expect(clearedParent?.customConfig?.name).toBe('Parent\\"x');
+          } finally {
+            await sql`SET SESSION sql_mode = ${originalMode}`.execute(db);
+          }
+        },
+        { dialect: 'oceanbase' }
+      );
+    });
+  }
 });
 
-describe('SystemPluginToolRepository MongoDB index, explain, and Phase 1A runtime guardrails', () => {
+describe('SystemPluginToolRepository MongoDB index & explain verification', () => {
   it('preserves legacy pluginId_1 index in-place and adds sparse fg_sys_tool_assoc_plugin with zero drift', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
     try {
@@ -1017,96 +1979,5 @@ describe('SystemPluginToolRepository MongoDB index, explain, and Phase 1A runtim
     } finally {
       await harness.close();
     }
-  });
-
-  it('supports hybrid OceanBase+Mongo tx isolation and rejects foreign OceanBase sessions even on early returns', async () => {
-    await runPhase1AHybridVerification({
-      collections: [systemPluginToolMongoCollection],
-      verify: async ({ harness, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(SystemPluginToolRepoToken);
-
-        await runInTransaction(
-          async (tx) => {
-            await repo.upsertByPluginId({
-              pluginId: 'systemTool-hybrid',
-              data: { status: PluginStatusEnum.Hidden, currentCost: 2 },
-              tx
-            });
-          },
-          { repos: [SystemPluginToolRepoToken] }
-        );
-        expect((await repo.findByPluginId({ pluginId: 'systemTool-hybrid' }))?.status).toBe(
-          PluginStatusEnum.Hidden
-        );
-
-        await assertRejectsOceanBaseTx((obTx) => repo.findByPluginId({ pluginId: '', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.findByPluginIds({ pluginIds: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.clearAssociatedPluginIds({ associatedPluginIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.countByAssociatedPluginIds({ associatedPluginIds: [], tx: obTx })
-        );
-
-        const activeSession = await harness.client.startSession();
-        try {
-          await expect(
-            activeSession.withTransaction(async () => {
-              const managed = createManagedDbSession({
-                dialect: 'mongo',
-                datasource: 'main',
-                nativeTx: activeSession
-              });
-              try {
-                await repo.upsertByPluginId({
-                  pluginId: 'systemTool-hybrid-aborted',
-                  data: { status: PluginStatusEnum.Offline },
-                  tx: managed.session
-                });
-                throw new Error('abort native session');
-              } finally {
-                managed.dispose('aborted');
-              }
-            })
-          ).rejects.toThrow('abort native session');
-          expect(await repo.findByPluginId({ pluginId: 'systemTool-hybrid-aborted' })).toBeNull();
-        } finally {
-          await activeSession.endSession();
-        }
-      }
-    });
-  });
-
-  it('fails closed across all operations in Phase 1A pure OceanBase mode', async () => {
-    const repo = injectRepo(SystemPluginToolRepoToken);
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.findByPluginId({ pluginId: 'systemTool-a' }),
-        () => repo.findByPluginIds({ pluginIds: ['systemTool-a'] }),
-        () => repo.listAll(),
-        () => repo.findMinPluginOrder(),
-        () => repo.create({ data: { pluginId: 'systemTool-a' } }),
-        () => repo.updateByPluginId({ pluginId: 'systemTool-a', data: { currentCost: 1 } }),
-        () => repo.upsertByPluginId({ pluginId: 'systemTool-a', data: { currentCost: 1 } }),
-        () =>
-          repo.updateChildrenByParentPrefix({
-            parentPluginId: 'systemTool-a',
-            data: { status: PluginStatusEnum.Offline }
-          }),
-        () =>
-          repo.upsertPluginOrders({
-            data: { plugins: [{ pluginId: 'systemTool-a', pluginOrder: 0 }] }
-          }),
-        () => repo.removeTagFromAll({ tagId: 'tag-a' }),
-        () => repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-1'] }),
-        () => repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-1'] }),
-        () => repo.countByAssociatedPluginIds({ associatedPluginIds: [] }),
-        () => repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: ['systemTool-a'] })
-      ]
-    });
   });
 });
