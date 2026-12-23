@@ -107,7 +107,7 @@ export type WorkflowRealtimeMQBinding = {
 export class WorkflowRealtimeMQService {
   constructor(private readonly binding: WorkflowRealtimeMQBinding = bullMQ) {}
 
-  /** 获取在线实时工作流队列（`attempts: 1`，严禁静默重放非幂等对话工作流）。 */
+  /** 获取在线实时工作流队列（`workflowRealtime`）。 */
   getQueue(): WorkflowRealtimeQueueClient {
     return this.binding.getQueue<WorkflowRealtimeJobData>(
       QueueNames.workflowRealtime,
@@ -116,7 +116,7 @@ export class WorkflowRealtimeMQService {
   }
 
   /**
-   * 创建在线实时工作流 Worker（默认并发 50、`maxStalledCount: 0`、`lockDuration: 120_000`）。
+   * 创建在线实时工作流 Worker（`workflowRealtime`，默认并发 50、`maxStalledCount: 1`、`lockDuration: 30_000`）。
    */
   getWorker(
     processor: Processor<WorkflowRealtimeJobData>,

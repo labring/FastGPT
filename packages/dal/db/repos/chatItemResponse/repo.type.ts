@@ -138,11 +138,16 @@ const ChatItemResponseReadCompressTextAgentSchema = z
   .optional()
   .catch(undefined);
 
+const ChatItemResponseRunIdWriteSchema = z.string().min(1).optional();
+const ChatItemResponseRunEpochWriteSchema = z.number().int().min(1).optional();
+
 const chatItemResponsePreviewDataShape = {
   id: ChatHistoryItemResSchema.shape.id.optional().catch(undefined),
   parentId: ChatHistoryItemResSchema.shape.parentId.catch(undefined),
   moduleType: ChatHistoryItemResSchema.shape.moduleType.optional().catch(undefined),
   moduleName: ChatHistoryItemResSchema.shape.moduleName.optional().catch(undefined),
+  runId: ChatItemResponseRunIdWriteSchema.catch(undefined),
+  runEpoch: ChatItemResponseRunEpochWriteSchema.catch(undefined),
   quoteList: ChatItemResponsePreviewQuoteListSchema,
   toolId: ChatHistoryItemResSchema.shape.toolId.catch(undefined),
   toolRes: ChatHistoryItemResSchema.shape.toolRes,
@@ -228,6 +233,8 @@ const ChatItemResponseWriteDataBaseSchema = ChatHistoryItemResSchema.pick({
 })
   .extend({
     id: ChatHistoryItemResSchema.shape.id.min(1),
+    runId: ChatItemResponseRunIdWriteSchema,
+    runEpoch: ChatItemResponseRunEpochWriteSchema,
     agentPlanStatus: AgentPlanNodeStatusWriteSchema.optional(),
     historyPreview: z.array(DispatchHistoryPreviewItemWriteSchema).optional(),
     searchMode: DatasetSearchModeWriteSchema.optional()
@@ -332,6 +339,8 @@ const ChatItemResponseQuoteAuthDataBaseObjectSchema = z.object({
   id: ChatHistoryItemResSchema.shape.id.optional().catch(undefined),
   parentId: ChatHistoryItemResSchema.shape.parentId.catch(undefined),
   moduleType: ChatHistoryItemResSchema.shape.moduleType.optional().catch(undefined),
+  runId: ChatItemResponseRunIdWriteSchema.catch(undefined),
+  runEpoch: ChatItemResponseRunEpochWriteSchema.catch(undefined),
   quoteList: ChatItemResponseQuoteAuthQuoteListSchema
 });
 

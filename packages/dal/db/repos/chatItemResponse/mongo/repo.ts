@@ -46,6 +46,8 @@ const CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION: ProjectionType<ChatItemResponseMong
   'data.parentId': 1,
   'data.moduleType': 1,
   'data.moduleName': 1,
+  'data.runId': 1,
+  'data.runEpoch': 1,
   'data.quoteList.id': 1,
   'data.quoteList.collectionId': 1,
   'data.quoteList.datasetId': 1,
@@ -71,6 +73,8 @@ const CHAT_ITEM_RESPONSE_QUOTE_AUTH_PROJECTION: ProjectionType<ChatItemResponseM
   'data.id': 1,
   'data.parentId': 1,
   'data.moduleType': 1,
+  'data.runId': 1,
+  'data.runEpoch': 1,
   'data.quoteList.id': 1,
   'data.quoteList.collectionId': 1,
   ...Object.fromEntries(childrenResponseFields.map((field) => [`data.${field}`, 1] as const))

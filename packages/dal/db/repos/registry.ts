@@ -66,6 +66,7 @@ import {
   CHAT_SETTING_OCEANBASE_DDL,
   CHAT_SETTING_QUICK_APP_OCEANBASE_DDL
 } from './chatSetting/oceanbase/table';
+import { chatStepMemoMongoCollection } from './chatStepMemo/mongo/schema';
 import { chatSubagentItemMongoCollection } from './chatSubagentItem/mongo/schema';
 import { CHAT_SUBAGENT_ITEM_OCEANBASE_DDL } from './chatSubagentItem/oceanbase/table';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
@@ -210,6 +211,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   chatItemMongoCollection,
   chatItemResponseMongoCollection,
   chatSettingMongoCollection,
+  chatStepMemoMongoCollection,
   chatSubagentItemMongoCollection,
   countLimitMongoCollection,
   datasetMongoCollection,
