@@ -3,11 +3,19 @@
 本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线。涉及 OceanBase 时另按 [OceanBase 规范](./oceanbase.md) §0 核对 MongoDB 改动范围与双引擎契约，按 §5 执行专项验证。
 
 - 架构决策与演进路线见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)、Redis/BullMQ 合同见 [Data Access Layer 设计](../design/common/dal/data-access-layer.md)；本文只写「必须怎么做」。
-- **Phase 1B 过渡期边界**：全量 OceanBase 改造收口前，非 DAL/非 OceanBase 业务功能 PR 新增集合或只读视图允许以 Mongo-only 形态落地（仅补齐 `repo.type.ts`、`mongo/{schema,repo}.ts`、`repo.ts` 挂载 `mongo`、`registry.ts` Mongo 注册与 `exports`，不强制同步建 OceanBase 表/仓储/迁移或改 `PENDING_OCEANBASE_REPOS`），待全量 OceanBase 改造完成后集中补齐；但若 PR 修改了**已适配 OceanBase 的存量仓储**或主动涉及 `oceanbase/`，仍须保持其既有双引擎实现编译通过与契约一致。
 - `fastgpt/dal-db-kernel-redlines`、`fastgpt/dal-db-repo-redlines`、`fastgpt/dal-contract-purity` 与 `privateBoundary.mjs` 已强制的语法和导入红线不在此重复。
 - 跨层通用约束（`tx` 透传、S3 事务一致性、投影与分页）见 [代码规范 · 数据库与持久化访问](./syntax.md#数据库与持久化访问)。
 
 按改动查阅：[核心不变量](#0-核心不变量) · [分层](#1-分层与职责边界) · [契约](#2-仓储契约repotypets) · [Mongo 实现](#3-mongo-仓储实现) · [事务与并发](#4-事务并发与副作用) · [历史数据](#5-历史数据兼容) · [修复类 PR](#6-修复类-dal-pr) · [测试](#7-测试要求) · [速查清单](#8-评审速查清单)。
+
+## Phase 1B 过渡期边界
+
+**新功能 PR 按仓储逐一判断是否需要同步修改 OceanBase。** 主仓与 Pro 均核对目标分支和本次改动中各仓储 `repo.ts` 的 `oceanbase` 注册及对应实现。仅调用已有方法且不改变仓储行为时，无需改动仓储。
+
+- **已适配或本次接入 OceanBase 的仓储**新增或变更字段、方法、查询或分页时，须在同一 PR 内同步更新 MongoDB 和 OceanBase，保证两端编译通过、契约一致。
+- **未适配 OceanBase 的仓储**可以只改 MongoDB，无需先接入 OceanBase 或提供双库验证。新增集合或只读视图可先补齐契约、Mongo 实现、挂载、注册与导出，无需更新 `PENDING_OCEANBASE_REPOS`，后续集中补齐 OceanBase。
+
+两类仓储都须遵守 DAL 边界和批量操作规范。例如新增批量游标分页，已适配仓储须验证两端的分页结果和首页、续页执行计划，未适配仓储只验证 MongoDB。`refactor-dal` 迁移的 MongoDB 改动限制见 [OceanBase §0](./oceanbase.md#0-mongodb-改动范围与双引擎契约)。
 
 ## 0. 核心不变量
 
