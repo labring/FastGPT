@@ -63,14 +63,13 @@ const ids = {
   dataset: '65f000000000000000000203',
   collection: '65f000000000000000000204'
 };
-const remoteTime = new Date('2024-11-26T03:05:24.759Z');
-const remoteMs = remoteTime.getTime();
+const remoteTime = '2024-11-26T03:05:24.759Z';
 const rawText = 'latest raw text';
 const apiServer: ApiDatasetServerType = { apiServer: { baseUrl: 'https://api.example.com' } };
 const sourceKey = 'https://api.example.com|';
 /** 时间与来源必须成对落库，只写时间的旧标记不再被预筛认可 */
-const pairedMetadata = (updateTimeMs = remoteMs, source = sourceKey) => ({
-  [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs,
+const pairedMetadata = (updateTime = remoteTime, source = sourceKey) => ({
+  [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTime,
   [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: source
 });
 
@@ -179,7 +178,7 @@ describe('syncCollection updateTime 预筛', () => {
       expect.objectContaining({ allowRawTextCache: false, type: 'apiFile', sourceId: 'doc' })
     );
     const stored = await readStored();
-    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteMs);
+    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteTime);
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(sourceKey);
   });
 
@@ -238,7 +237,7 @@ describe('syncCollection updateTime 预筛', () => {
   });
 
   it('正文变化后重解析落地，下一轮同正文用本轮远端时间回填标记', async () => {
-    const nextTime = new Date('2024-12-01T00:00:00.000Z');
+    const nextTime = '2024-12-01T00:00:00.000Z';
     const changed = 'changed raw text';
     await seedCollection({
       metadata: { ...pairedMetadata(), other: 'keep' }
@@ -267,7 +266,7 @@ describe('syncCollection updateTime 预筛', () => {
     const stored = await readStored();
     expect(stored?.metadata).toEqual({
       other: 'keep',
-      ...pairedMetadata(nextTime.getTime())
+      ...pairedMetadata(nextTime)
     });
   });
 
@@ -281,7 +280,7 @@ describe('syncCollection updateTime 预筛', () => {
 
     const stored = await readStored();
     expect(stored?.name).toBe('Renamed');
-    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteMs);
+    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteTime);
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(sourceKey);
   });
 
@@ -308,7 +307,7 @@ describe('syncCollection updateTime 预筛', () => {
 
     expect(mocks.read).toHaveBeenCalledTimes(1);
     const stored = await readStored();
-    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteMs);
+    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteTime);
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(
       'https://b.example.com|'
     );
@@ -317,7 +316,7 @@ describe('syncCollection updateTime 预筛', () => {
   it('回填来源只取本条 dataset 快照，不重新读取最新配置', async () => {
     // 数据库里已是另一来源的标记，但本条同步用的是来源 A 的快照：写回必须是 A
     const sourceA: ApiDatasetServerType = { apiServer: { baseUrl: 'https://a.example.com' } };
-    await seedCollection({ metadata: pairedMetadata(remoteMs, 'https://b.example.com|') });
+    await seedCollection({ metadata: pairedMetadata(remoteTime, 'https://b.example.com|') });
 
     await expect(
       syncCollection(makeCollection({ apiDatasetServer: sourceA }), {
@@ -366,7 +365,7 @@ describe('syncCollection 手动同步时间来源', () => {
     expect(mocks.read).not.toHaveBeenCalled();
     const stored = await readStored();
     expect(stored?.name).toBe('Renamed');
-    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteMs);
+    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteTime);
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(sourceKey);
   });
 

@@ -1465,7 +1465,7 @@ describe('dataset api file updateTime source invalidation', () => {
     });
     // 标记自带来源指纹：来源变化后由下一轮预筛判失效，配置更新本身不再写全库
     const metadata = {
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: '1700000000000',
       [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://old.example.com|',
       other: 'keep'
     };
@@ -1506,7 +1506,7 @@ describe('dataset api file updateTime source invalidation', () => {
     });
     // token 不参与来源身份，轮换凭据不应触发全库重读
     const metadata = {
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: '1700000000000',
       [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://example.com|'
     };
     const collection = await createApiFileCollection({
@@ -1550,7 +1550,7 @@ describe('dataset api file updateTime source invalidation', () => {
       tmbId,
       datasetId: String(dataset._id),
       metadata: {
-        [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+        [API_FILE_UPDATE_TIME_METADATA_KEY]: '1700000000000',
         [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://example.com|'
       }
     });
@@ -1564,7 +1564,7 @@ describe('dataset api file updateTime source invalidation', () => {
       (await readApiFileCollection(String(dataset._id), collection._id))?.metadata?.[
         API_FILE_UPDATE_TIME_METADATA_KEY
       ]
-    ).toBe(1700000000000);
+    ).toBe('1700000000000');
 
     const enabled = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
       auth: owner,
@@ -1572,7 +1572,7 @@ describe('dataset api file updateTime source invalidation', () => {
     });
     expect(enabled.code).toBe(200);
     const enabledCollection = await readApiFileCollection(String(dataset._id), collection._id);
-    expect(enabledCollection?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(1700000000000);
+    expect(enabledCollection?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe('1700000000000');
     expect(enabledCollection?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(
       'https://example.com|'
     );

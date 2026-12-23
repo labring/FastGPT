@@ -287,7 +287,7 @@ describe('buildApiFileTree', () => {
     ).rejects.toThrow('list files failed');
   });
   it('列表返回的 updateTime 透传到正文记录，目录记录不携带', async () => {
-    const updateTime = new Date('2024-11-26T03:05:24.759Z');
+    const updateTime = '2024-11-26T03:05:24.759Z';
     listFiles.mockResolvedValueOnce([{ ...file('doc', 'file'), updateTime }]);
 
     const records = buildApiFileRecords(
@@ -301,7 +301,7 @@ describe('buildApiFileTree', () => {
     expect(records.find((record) => record.type === 'folder')).not.toHaveProperty('updateTime');
   });
   it('自动祖先占位被显式种子升级后补齐远端时间', async () => {
-    const updateTime = new Date('2024-11-26T03:05:24.759Z');
+    const updateTime = '2024-11-26T03:05:24.759Z';
     listFiles.mockResolvedValue([]);
 
     const records = buildApiFileRecords(

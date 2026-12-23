@@ -760,7 +760,7 @@ export type LegacyApiFileFolderMigrationRepoItem = {
 };
 
 /** API 文件同步收敛时已确认的远端时间标记（时间与来源指纹必须成对写入）。 */
-export type ApiFileUpdateTimeStateRepo = { updateTimeMs: number; sourceKey: string };
+export type ApiFileUpdateTimeStateRepo = { updateTime: string; sourceKey: string };
 
 /** 列表查询父级范围（数据库无关）。 */
 export type DatasetCollectionListParentScope =

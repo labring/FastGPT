@@ -1,6 +1,7 @@
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { toApiFileDirId, type ApiFileRecord } from './tree';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
+import { normalizeApiFileUpdateTime } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { ApiFileUpdateTimeStateRepo } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 
 /** 本地 collection 的身份与父级快照；兼容 lean 字符串和 Mongoose ObjectId。 */
@@ -95,14 +96,14 @@ export const usesDingtalkDataset = (apiDatasetServer?: ApiDatasetServerType) =>
 export const canSyncApiFileByUpdateTime = (apiDatasetServer?: ApiDatasetServerType) =>
   resolveApiDatasetProvider(apiDatasetServer)?.type === 'api';
 
-/** 已确认正文内容对应的远端 updateTime（epoch ms）在 collection.metadata 中的落点。 */
+/** 已确认正文内容对应的远端 updateTime 原始值（轻量规范化字符串）在 collection.metadata 中的落点。 */
 export const API_FILE_UPDATE_TIME_METADATA_KEY = 'apiFileUpdateTime';
 /** 产生上面时间的来源指纹，与时间成对写入/删除；缺任一键的标记都不可信。 */
 export const API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY = 'apiFileUpdateTimeSource';
 
 const readStoredApiFileUpdateTime = (metadata?: Record<string, unknown>) => {
   const value = metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY];
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 };
 
 const readStoredApiFileUpdateTimeSource = (metadata?: Record<string, unknown>) => {
@@ -123,28 +124,11 @@ export const getApiFileUpdateTimeSourceKey = (apiDatasetServer?: ApiDatasetServe
 /** 远端时间与来源指纹成对的标记；未启用预筛或时间缺失时返回 undefined。 */
 export const buildApiFileUpdateTimeMetadata = (
   apiDatasetServer: ApiDatasetServerType | undefined,
-  remoteUpdateTime: Date | undefined
+  remoteUpdateTime: unknown
 ): ApiFileUpdateTimeStateRepo | undefined => {
-  const updateTimeMs = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
-  if (updateTimeMs === undefined) return undefined;
-  return { updateTimeMs, sourceKey: getApiFileUpdateTimeSourceKey(apiDatasetServer) };
-};
-
-/** 重建集合用的 metadata：剔除旧标记；本轮有有效标记才成对写回，其余键原样保留。 */
-export const buildApiFileSyncMetadata = (
-  metadata: Record<string, unknown> | undefined,
-  marker: ApiFileUpdateTimeStateRepo | undefined
-) => {
-  const rest = { ...(metadata ?? {}) };
-  delete rest[API_FILE_UPDATE_TIME_METADATA_KEY];
-  delete rest[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY];
-  return marker
-    ? {
-        ...rest,
-        [API_FILE_UPDATE_TIME_METADATA_KEY]: marker.updateTimeMs,
-        [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: marker.sourceKey
-      }
-    : rest;
+  const updateTime = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
+  if (updateTime === undefined) return undefined;
+  return { updateTime, sourceKey: getApiFileUpdateTimeSourceKey(apiDatasetServer) };
 };
 
 /**
@@ -157,29 +141,28 @@ export const normalizeApiFileUpdateTimeMetadata = (
   apiDatasetServer: ApiDatasetServerType | undefined
 ) => {
   const rest = { ...(metadata ?? {}) };
-  const updateTimeMs = readStoredApiFileUpdateTime(rest);
+  const updateTime = readStoredApiFileUpdateTime(rest);
   delete rest[API_FILE_UPDATE_TIME_METADATA_KEY];
   delete rest[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY];
-  if (updateTimeMs === undefined || !canSyncApiFileByUpdateTime(apiDatasetServer)) return rest;
+  if (updateTime === undefined || !canSyncApiFileByUpdateTime(apiDatasetServer)) return rest;
   return {
     ...rest,
-    [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs,
+    [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTime,
     [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: getApiFileUpdateTimeSourceKey(apiDatasetServer)
   };
 };
 
-/** 读取需要回填到 collection.metadata 的远端时间；仅在启用预筛且远端时间合法时返回。 */
+/** 读取需要回填到 collection.metadata 的远端时间；仅在启用预筛且远端时间可规范化时返回。 */
 export const resolveApiFileUpdateTimeMetadata = (
   apiDatasetServer: ApiDatasetServerType | undefined,
-  remoteUpdateTime: Date | undefined
+  remoteUpdateTime: unknown
 ) => {
-  if (!canSyncApiFileByUpdateTime(apiDatasetServer) || !remoteUpdateTime) return undefined;
-  const remoteMs = remoteUpdateTime.getTime();
-  return Number.isFinite(remoteMs) ? remoteMs : undefined;
+  if (!canSyncApiFileByUpdateTime(apiDatasetServer)) return undefined;
+  return normalizeApiFileUpdateTime(remoteUpdateTime);
 };
 
 /**
- * updateTime 预筛：仅当自定义 API、正文已成功索引过，且远端时间与来源指纹都与落库标记严格相等时跳过正文拉取。
+ * updateTime 预筛：仅当自定义 API、正文已成功索引过，且远端时间与来源指纹都与落库标记相等时跳过正文拉取。
  * 来源不符（地址/目录起点变化，或旧任务写出的无来源标记）一律退回正文 + MD5 校验。
  */
 export const canSkipApiFileContentSync = ({
@@ -189,7 +172,7 @@ export const canSkipApiFileContentSync = ({
 }: {
   collection: Pick<ApiFileLocalCollection, 'type' | 'hashRawText' | 'metadata'>;
   apiDatasetServer?: ApiDatasetServerType;
-  remoteUpdateTime?: Date;
+  remoteUpdateTime?: unknown;
 }) => {
   if (collection.type !== DatasetCollectionTypeEnum.apiFile) return false;
   if (!canSyncApiFileByUpdateTime(apiDatasetServer)) return false;
@@ -201,8 +184,10 @@ export const canSkipApiFileContentSync = ({
     getApiFileUpdateTimeSourceKey(apiDatasetServer)
   )
     return false;
-  const remoteMs = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
-  return remoteMs !== undefined && readStoredApiFileUpdateTime(collection.metadata) === remoteMs;
+  const updateTime = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
+  return (
+    updateTime !== undefined && readStoredApiFileUpdateTime(collection.metadata) === updateTime
+  );
 };
 
 /**

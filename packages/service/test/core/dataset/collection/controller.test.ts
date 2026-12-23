@@ -957,11 +957,11 @@ describe('createApiFileCollectionsBatch', () => {
     await createApiFileCollectionsBatch({
       dataset: makeDataset({ apiDatasetServer: { apiServer: { baseUrl: 'https://api.example.com' } } }),
       files: [
-        { ...makeFile('a'), metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 123, other: 'keep' } },
+        { ...makeFile('a'), metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: '123', other: 'keep' } },
         {
           ...makeFile('b'),
           metadata: {
-            [API_FILE_UPDATE_TIME_METADATA_KEY]: 456,
+            [API_FILE_UPDATE_TIME_METADATA_KEY]: '456',
             [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://old.example.com|'
           }
         }
@@ -973,11 +973,11 @@ describe('createApiFileCollectionsBatch', () => {
     const { items: docs } = mockCreateMany.mock.calls[0][0];
     expect(docs[0].metadata).toEqual({
       other: 'keep',
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: 123,
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: '123',
       [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
     });
     expect(docs[1].metadata).toEqual({
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: 456,
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: '456',
       [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
     });
   });
@@ -988,7 +988,7 @@ describe('createApiFileCollectionsBatch', () => {
       files: [
         {
           ...makeFile('a'),
-          metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 123, other: 'keep' }
+          metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: '123', other: 'keep' }
         }
       ],
       createCollectionParams: collectionParams,

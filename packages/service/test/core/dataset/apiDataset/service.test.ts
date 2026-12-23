@@ -326,8 +326,8 @@ describe('createApiDatasetCollection', () => {
   });
 
   it('自定义 API 导入的正文时间取服务端根列表，客户端时间不落库', async () => {
-    const serverTime = new Date('2026-01-02T03:04:05.000Z');
-    const clientTime = new Date('2020-01-01T00:00:00.000Z');
+    const serverTime = '2026-01-02T03:04:05.000Z';
+    const clientTime = '2020-01-01T00:00:00.000Z';
     mockListFiles.mockImplementation(async ({ parentId }: any) =>
       parentId === undefined ? [{ ...apiFile('f1', 'file'), updateTime: serverTime }] : []
     );
@@ -340,7 +340,7 @@ describe('createApiDatasetCollection', () => {
     // 客户端时间决定下一轮是否跳过正文，必须以服务端根列表为准
     expect(createdBatchFiles()[0].metadata).toEqual({
       relatedImgId: 'f1',
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: serverTime.getTime(),
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: serverTime,
       [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
     });
     // 根列表已命中，不再补查详情
@@ -348,8 +348,8 @@ describe('createApiDatasetCollection', () => {
   });
 
   it('根列表未命中时补查详情，单文件（嵌套）导入落库详情时间', async () => {
-    const detailTime = new Date('2026-02-03T04:05:06.000Z');
-    const clientTime = new Date('2020-01-01T00:00:00.000Z');
+    const detailTime = '2026-02-03T04:05:06.000Z';
+    const clientTime = '2020-01-01T00:00:00.000Z';
     mockListFiles.mockResolvedValue([]);
     mockGetFileDetail.mockResolvedValue({
       success: true,
@@ -364,7 +364,7 @@ describe('createApiDatasetCollection', () => {
     expect(mockGetFileDetail).toHaveBeenCalledWith({ apiFileId: 'nested' });
     expect(createdBatchFiles()[0].metadata).toEqual({
       relatedImgId: 'nested',
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: detailTime.getTime(),
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: detailTime,
       [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
     });
   });
@@ -377,7 +377,7 @@ describe('createApiDatasetCollection', () => {
     setup();
 
     await call({
-      apiFiles: [{ ...apiFile('nested', 'file'), updateTime: new Date('2026-02-03T04:05:06.000Z') }],
+      apiFiles: [{ ...apiFile('nested', 'file'), updateTime: '2026-02-03T04:05:06.000Z' }],
       dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
     });
 
@@ -388,7 +388,7 @@ describe('createApiDatasetCollection', () => {
     mockListFiles.mockRejectedValue(new Error('root list failed'));
 
     await call({
-      apiFiles: [{ ...apiFile('f1', 'file'), updateTime: new Date('2026-01-02T03:04:05.000Z') }],
+      apiFiles: [{ ...apiFile('f1', 'file'), updateTime: '2026-01-02T03:04:05.000Z' }],
       dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
     });
 

@@ -4,7 +4,6 @@ import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
   API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
   buildApiFileParentUpdates,
-  buildApiFileSyncMetadata,
   buildApiFileUpdateTimeMetadata,
   canSkipApiFileContentSync,
   canSyncApiFileByUpdateTime,
@@ -467,8 +466,7 @@ describe('updateTime prefilter', () => {
   const apiServer: ApiDatasetServerType = {
     apiServer: { baseUrl: 'https://api.example.com' }
   };
-  const remoteTime = new Date('2024-11-26T03:05:24.759Z');
-  const remoteMs = remoteTime.getTime();
+  const remoteTime = '2024-11-26T03:05:24.759Z';
   const sourceKey = 'https://api.example.com|';
 
   it('仅自定义 API provider 启用', () => {
@@ -485,9 +483,12 @@ describe('updateTime prefilter', () => {
     expect(canSyncApiFileByUpdateTime(undefined)).toBe(false);
   });
 
-  it('时间元数据只在启用且时间合法时返回毫秒值', () => {
-    expect(resolveApiFileUpdateTimeMetadata(apiServer, remoteTime)).toBe(remoteMs);
+  it('时间元数据只在启用且时间可规范化时返回原始值字符串', () => {
+    expect(resolveApiFileUpdateTimeMetadata(apiServer, remoteTime)).toBe(remoteTime);
+    expect(resolveApiFileUpdateTimeMetadata(apiServer, 1700000000000)).toBe('1700000000000');
     expect(resolveApiFileUpdateTimeMetadata(apiServer, undefined)).toBeUndefined();
+    expect(resolveApiFileUpdateTimeMetadata(apiServer, null)).toBeUndefined();
+    expect(resolveApiFileUpdateTimeMetadata(apiServer, new Date())).toBeUndefined();
     expect(resolveApiFileUpdateTimeMetadata(undefined, remoteTime)).toBeUndefined();
     expect(
       resolveApiFileUpdateTimeMetadata({ yuqueServer: { userId: 'u' } }, remoteTime)
@@ -517,8 +518,8 @@ describe('updateTime prefilter', () => {
     expect(getApiFileUpdateTimeSourceKey(undefined)).toBe('');
   });
 
-  const pairedMetadata = (updateTimeMs = remoteMs, source = sourceKey) => ({
-    [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs,
+  const pairedMetadata = (updateTime = remoteTime, source = sourceKey) => ({
+    [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTime,
     [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: source
   });
 
@@ -550,7 +551,8 @@ describe('updateTime prefilter', () => {
 
   it('任一时间/身份条件不满足都退回正文校验', () => {
     expect(canSkip({ remoteUpdateTime: undefined })).toBe(false);
-    expect(canSkip({ remoteUpdateTime: new Date(remoteMs + 1) })).toBe(false);
+    expect(canSkip({ remoteUpdateTime: '2024-11-26T03:05:24.760Z' })).toBe(false);
+    expect(canSkip({ remoteUpdateTime: new Date(remoteTime) })).toBe(false);
     expect(canSkip({ apiDatasetServer: undefined })).toBe(false);
     expect(canSkip({ apiDatasetServer: { yuqueServer: { userId: 'u' } } })).toBe(false);
     expect(canSkip({ collection: syncable({ hashRawText: undefined }) })).toBe(false);
@@ -569,7 +571,7 @@ describe('updateTime prefilter', () => {
     // 旧任务在清理后回填的无来源标记不可信
     expect(
       canSkip({
-        collection: syncable({ metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteMs } })
+        collection: syncable({ metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteTime } })
       })
     ).toBe(false);
     expect(
@@ -582,12 +584,12 @@ describe('updateTime prefilter', () => {
     // 同 ID、同时间但来源不同（地址或目录起点变化）必须重读正文
     expect(
       canSkip({
-        collection: syncable({ metadata: pairedMetadata(remoteMs, 'https://a.example.com|') })
+        collection: syncable({ metadata: pairedMetadata(remoteTime, 'https://a.example.com|') })
       })
     ).toBe(false);
     expect(
       canSkip({
-        collection: syncable({ metadata: pairedMetadata(remoteMs, 'https://api.example.com|docs') })
+        collection: syncable({ metadata: pairedMetadata(remoteTime, 'https://api.example.com|docs') })
       })
     ).toBe(false);
     // 仅轮换凭据不改变来源
@@ -598,27 +600,29 @@ describe('updateTime prefilter', () => {
     ).toBe(true);
   });
 
-  it('标记与来源成对构造/剔除', () => {
+  it('标记与来源成对构造', () => {
     expect(buildApiFileUpdateTimeMetadata(apiServer, remoteTime)).toEqual({
-      updateTimeMs: remoteMs,
+      updateTime: remoteTime,
+      sourceKey
+    });
+    expect(buildApiFileUpdateTimeMetadata(apiServer, 1700000000000)).toEqual({
+      updateTime: '1700000000000',
       sourceKey
     });
     expect(buildApiFileUpdateTimeMetadata(apiServer, undefined)).toBeUndefined();
     expect(buildApiFileUpdateTimeMetadata(undefined, remoteTime)).toBeUndefined();
-
-    expect(buildApiFileSyncMetadata({ other: 'keep' }, undefined)).toEqual({ other: 'keep' });
-    expect(
-      buildApiFileSyncMetadata(
-        { other: 'keep', ...pairedMetadata(remoteMs - 1, 'stale') },
-        { updateTimeMs: remoteMs, sourceKey }
-      )
-    ).toEqual({ other: 'keep', ...pairedMetadata() });
   });
 
-  it('批量创建归一：按 dataset 补来源，非自定义 provider 剔除标记', () => {
+  it('批量创建归一：按 dataset 补来源，非自定义 provider 与旧数字标记剔除', () => {
     expect(
       normalizeApiFileUpdateTimeMetadata(
-        { other: 'keep', [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteMs },
+        { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000 },
+        apiServer
+      )
+    ).toEqual({});
+    expect(
+      normalizeApiFileUpdateTimeMetadata(
+        { other: 'keep', [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteTime },
         apiServer
       )
     ).toEqual({ other: 'keep', ...pairedMetadata() });
@@ -627,7 +631,7 @@ describe('updateTime prefilter', () => {
     ).toEqual({ other: 'keep' });
     expect(
       normalizeApiFileUpdateTimeMetadata(
-        { [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteMs },
+        { [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteTime },
         { yuqueServer: { userId: 'u' } }
       )
     ).toEqual({});

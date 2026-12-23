@@ -278,14 +278,14 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       collectionId: target._id,
       name: 'Renamed',
       nameSortKey: '0:r:1:renamed',
-      apiFileUpdateTime: { updateTimeMs: 1_700_000_000_000, sourceKey: 'https://a|' }
+      apiFileUpdateTime: { updateTime: '2024-11-26T03:05:24.759Z', sourceKey: 'https://a|' }
     });
 
     const updated = await repo.findById({ id: target._id, teamId, datasetId });
     expect(updated?.name).toBe('Renamed');
     expect(updated?.metadata).toEqual({
       other: 'keep',
-      apiFileUpdateTime: 1_700_000_000_000,
+      apiFileUpdateTime: '2024-11-26T03:05:24.759Z',
       apiFileUpdateTimeSource: 'https://a|'
     });
     // 另一 dataset 下的记录不受影响
@@ -299,17 +299,17 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       teamId,
       datasetId: otherDatasetId,
       collectionId: target._id,
-      apiFileUpdateTime: { updateTimeMs: 1, sourceKey: 'x' }
+      apiFileUpdateTime: { updateTime: '1', sourceKey: 'x' }
     });
     await repo.updateApiFileSyncStateById({
       teamId,
       datasetId,
       collectionId: 'invalid-id',
-      apiFileUpdateTime: { updateTimeMs: 1, sourceKey: 'x' }
+      apiFileUpdateTime: { updateTime: '1', sourceKey: 'x' }
     });
     expect((await repo.findById({ id: target._id }))?.metadata).toEqual({
       other: 'keep',
-      apiFileUpdateTime: 1_700_000_000_000,
+      apiFileUpdateTime: '2024-11-26T03:05:24.759Z',
       apiFileUpdateTimeSource: 'https://a|'
     });
 
@@ -318,7 +318,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       teamId,
       datasetId,
       collectionId: target._id,
-      apiFileUpdateTime: { updateTimeMs: 1, sourceKey: 'x' },
+      apiFileUpdateTime: { updateTime: '1', sourceKey: 'x' },
       clearApiFileUpdateTime: true
     });
     expect((await repo.findById({ id: target._id }))?.metadata).toEqual({ other: 'keep' });

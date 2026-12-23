@@ -1818,7 +1818,7 @@ export class MongoDatasetCollectionRepository
       unsetFields['metadata.apiFileUpdateTimeSource'] = '';
     } else if (params.apiFileUpdateTime !== undefined) {
       // 派生标记与 `metadata.apiFileSourceId` 同型：键名在仓储内固化，时间与来源必须成对写入。
-      setFields['metadata.apiFileUpdateTime'] = params.apiFileUpdateTime.updateTimeMs;
+      setFields['metadata.apiFileUpdateTime'] = params.apiFileUpdateTime.updateTime;
       setFields['metadata.apiFileUpdateTimeSource'] = params.apiFileUpdateTime.sourceKey;
     }
     if (Object.keys(setFields).length === 0 && Object.keys(unsetFields).length === 0) {

@@ -1,5 +1,8 @@
 import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import { isKnownApiFileItem } from '@fastgpt/global/core/dataset/apiDataset/utils';
+import {
+  isKnownApiFileItem,
+  normalizeApiFileUpdateTime
+} from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { getApiDatasetRequest } from './index';
 
 export type ApiFileTreeNode = {
@@ -24,8 +27,8 @@ export type ApiFileTreeNode = {
   isAutoAncestor?: boolean;
   /** 即使远端已无子文档，也保留该文档的派生目录（用于维持 docA#dir.syncChildren=false 的暂停状态） */
   preserveDir?: boolean;
-  /** 远端修改时间（仅列表返回可信时间的 provider 才有），用于 updateTime 增量预筛 */
-  updateTime?: Date;
+  /** 远端修改时间原始值（轻量规范化字符串），用于 updateTime 增量预筛 */
+  updateTime?: string;
 };
 
 export type ApiFileTreeSeed = Pick<APIFileItemType, 'id' | 'name' | 'type' | 'hasChild'> & {
@@ -39,8 +42,8 @@ export type ApiFileTreeSeed = Pick<APIFileItemType, 'id' | 'name' | 'type' | 'ha
   expandChildren?: boolean;
   /** 标记该种子是否为自动补建祖先占位节点 */
   isAutoAncestor?: boolean;
-  /** 远端修改时间；种子均来自 listFiles 结果时透传，配置根种子合成时缺失 */
-  updateTime?: Date;
+  /** 远端修改时间原始值；种子均来自 listFiles 结果时透传，配置根种子合成时缺失 */
+  updateTime?: unknown;
 };
 
 /**
@@ -61,8 +64,8 @@ export type ApiFileRecord = {
   depth: number;
   /** 目录级同步范围标记；自动补建祖先为 false，显式或自动展开目录为 true */
   syncChildren?: boolean;
-  /** 远端修改时间，仅正文记录的增量预筛使用 */
-  updateTime?: Date;
+  /** 远端修改时间原始值（轻量规范化字符串），仅正文记录的增量预筛使用 */
+  updateTime?: string;
 };
 
 type ApiDatasetRequest = Awaited<ReturnType<typeof getApiDatasetRequest>>;
@@ -175,7 +178,7 @@ export const buildApiFileTree = async ({
         existing.isAutoAncestor = false;
         existing.syncChildren = seed.syncChildren ?? true;
         // 占位节点只有 id，升级时补齐远端修改时间，供正文增量预筛使用
-        existing.updateTime ??= seed.updateTime;
+        existing.updateTime ??= normalizeApiFileUpdateTime(seed.updateTime);
       }
       if (existing && wantExpand && seed.hasChild && !expanded.has(seed.id)) {
         expanded.add(seed.id);
@@ -193,6 +196,7 @@ export const buildApiFileTree = async ({
     }
     visited.add(seed.id);
 
+    const updateTime = normalizeApiFileUpdateTime(seed.updateTime);
     const node: ApiFileTreeNode = {
       serverId: seed.id,
       serverParentId,
@@ -203,7 +207,7 @@ export const buildApiFileTree = async ({
       hasChild: Boolean(seed.hasChild),
       ...(seed.syncChildren !== undefined ? { syncChildren: seed.syncChildren } : {}),
       ...(isAutoAncestor ? { isAutoAncestor: true } : {}),
-      ...(seed.updateTime !== undefined ? { updateTime: seed.updateTime } : {})
+      ...(updateTime !== undefined ? { updateTime } : {})
     };
     nodes.push(node);
     nodeById.set(seed.id, node);

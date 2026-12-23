@@ -53,7 +53,8 @@ import { getLogger, LogCategories } from '../../../common/logger';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import {
   isKnownApiFileItem,
-  isPermissionSyncDataset
+  isPermissionSyncDataset,
+  normalizeApiFileUpdateTime
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
@@ -346,13 +347,15 @@ export const createApiDatasetCollection = async ({
     }
     // V1 单文件导入的嵌套文件不在根列表里，服务端补查一次详情取时间；按 id 缓存，
     // 失败视作无时间（仍不使用客户端时间），退回正文 MD5。
-    const detailUpdateTimeCache = new Map<string, Promise<Date | undefined>>();
+    const detailUpdateTimeCache = new Map<string, Promise<string | undefined>>();
     const getTrustedDetailUpdateTime = (apiFileId: string) => {
       let pending = detailUpdateTimeCache.get(apiFileId);
       if (!pending) {
         pending = request
           .getFileDetail({ apiFileId })
-          .then((detail) => (detail.success ? detail.data.updateTime : undefined))
+          .then((detail) =>
+            detail.success ? normalizeApiFileUpdateTime(detail.data.updateTime) : undefined
+          )
           .catch(() => undefined);
         detailUpdateTimeCache.set(apiFileId, pending);
       }
@@ -707,7 +710,7 @@ export const createApiDatasetCollection = async ({
       return {
         relatedImgId: record.apiFileId,
         ...(apiFileUpdateTime && {
-          [API_FILE_UPDATE_TIME_METADATA_KEY]: apiFileUpdateTime.updateTimeMs,
+          [API_FILE_UPDATE_TIME_METADATA_KEY]: apiFileUpdateTime.updateTime,
           [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: apiFileUpdateTime.sourceKey
         })
       };

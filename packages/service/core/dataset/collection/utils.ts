@@ -59,6 +59,7 @@ import {
   settleDatasetTrainingRoundAfterWrite
 } from '../training/runtime';
 import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils';
+import { normalizeApiFileUpdateTime } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
   API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
@@ -454,8 +455,8 @@ export const syncCollection = async (
       rawText: string;
       title?: string;
     };
-    /** 每日同步从远端列表带入的修改时间；缺省时手动路径可补查一次详情 */
-    apiFileUpdateTime?: Date;
+    /** 每日同步从远端列表带入的修改时间原始值；缺省时手动路径可补查一次详情 */
+    apiFileUpdateTime?: string;
     /** 每日同步逐文件关闭详情请求；手动单集合同步默认允许 best-effort 补查 */
     useRemoteDetail?: boolean;
   }
@@ -468,20 +469,24 @@ export const syncCollection = async (
 
   // 预筛只适用于自定义 API 文件库；详情查询是尽力而为，失败退回正文 MD5
   const apiFileDetail = await (async (): Promise<
-    { updateTime?: Date; name?: string } | undefined
+    { updateTime?: string; name?: string } | undefined
   > => {
     if (
       collection.type !== DatasetCollectionTypeEnum.apiFile ||
       !canSyncApiFileByUpdateTime(dataset.apiDatasetServer)
     )
       return undefined;
-    if (options?.apiFileUpdateTime) return { updateTime: options.apiFileUpdateTime };
+    const optionUpdateTime = normalizeApiFileUpdateTime(options?.apiFileUpdateTime);
+    if (optionUpdateTime !== undefined) return { updateTime: optionUpdateTime };
     if (options?.useRemoteDetail === false || !collection.apiFileId) return undefined;
     try {
       const request = await getApiDatasetRequest(dataset.apiDatasetServer);
       const detail = await request.getFileDetail({ apiFileId: collection.apiFileId });
       return detail.success
-        ? { updateTime: detail.data.updateTime, name: detail.data.name }
+        ? {
+            updateTime: normalizeApiFileUpdateTime(detail.data.updateTime),
+            name: detail.data.name
+          }
         : undefined;
     } catch {
       return undefined;

@@ -2,25 +2,12 @@ import z from 'zod';
 import { BoolSchema } from '../../../common/zod';
 import { requiredFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { ensureHttpProtocol } from '../../../common/string/url';
-import { toValidApiFileDate } from './utils';
 import {
   ManageRoleVal,
   OwnerRoleVal,
   ReadRoleVal,
   WriteRoleVal
 } from '../../../support/permission/constant';
-
-/**
- * 远端时间字段：必须与 provider 响应解析共用同一严格口径。
- * 外层 optional 只对原始 undefined 短路；null/''/布尔/非法串经 transform 统一变成 undefined（视为未提供），
- * 不能用 preprocess + z.coerce.date()——那样 null 会被拒，true 会变成 1ms。
- * transform 上必须标注 type：否则 OpenAPI 请求文档退化为无类型 `{}`，响应侧生成会直接抛错。
- */
-const ApiFileRemoteDateSchema = z
-  .unknown()
-  .transform(toValidApiFileDate)
-  .meta({ type: 'string' })
-  .optional();
 
 const ApiFileItemTypeWriteSchema = strictEnum(['file', 'folder'] as const, {
   reason: 'API 文件节点类型写与导入入参决定目录递归与文件创建，非法值须拒绝'
@@ -35,9 +22,8 @@ export const APIFileItemSchema = z.object({
   parentId: z.string().nullish(),
   name: z.string(),
   type: ApiFileItemTypeWriteSchema,
-  /** 老服务端可能不返回时间；缺失时下游按不可信处理，退回全量 MD5 校验 */
-  updateTime: ApiFileRemoteDateSchema,
-  createTime: ApiFileRemoteDateSchema,
+  updateTime: z.coerce.date(),
+  createTime: z.coerce.date(),
   hasChild: z.boolean().optional()
 });
 export type APIFileItemType = z.infer<typeof APIFileItemSchema>;
