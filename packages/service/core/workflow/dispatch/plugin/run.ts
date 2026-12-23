@@ -1,4 +1,4 @@
-import { maskSecretValue } from '../context/logSanitizer';
+import { maskSecretValue } from '../utils/maskSecretValue';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
   filterWorkflowToolInputVariables,
@@ -254,7 +254,6 @@ export const runPluginWorkflow = async ({
           val ??= input.defaultValue;
           if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
             val = anyValueDecrypt(val);
-            parentContext.variableContext.secretRegistry?.register(val);
             if (hasExternalValue) maskedPasswords[input.key] = maskSecretValue(val);
           } else if (
             input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&

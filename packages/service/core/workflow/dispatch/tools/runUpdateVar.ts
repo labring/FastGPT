@@ -1,4 +1,4 @@
-import { maskSecretValue } from '../context/logSanitizer';
+import { maskSecretValue } from '../utils/maskSecretValue';
 import { getWorkflowContext } from '../context';
 import {
   type NodeInputKeyEnum,

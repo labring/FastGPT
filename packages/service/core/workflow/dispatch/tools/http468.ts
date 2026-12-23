@@ -200,8 +200,6 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       })
   });
 
-  variableState.secretRegistry?.registerHeaders(sensitiveHeaders);
-
   const params = formatHttpProps(httpParams).reduce((acc: Record<string, string>, item) => {
     const { key, value } = item;
     acc[key] = valueTypeFormat({ value, valueType: WorkflowIOValueTypeEnum.string });

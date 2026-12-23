@@ -1,6 +1,6 @@
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import { anyValueDecrypt } from '../../../../../../../common/secret/utils';
-import { maskSecretValue } from '../../../../context/logSanitizer';
+import { maskSecretValue } from '../../../../utils/maskSecretValue';
 import z from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -369,9 +369,7 @@ export const dispatchSubAgentTool = async (
 
     for (const { key, type } of childVersion.chatConfig?.variables ?? []) {
       if (type !== VariableInputEnum.password || !Object.hasOwn(resolvedVariables, key)) continue;
-      const password = anyValueDecrypt(resolvedVariables[key]);
-      parentContext.variableContext.secretRegistry?.register(password);
-      toolInput[key] = maskSecretValue(password);
+      toolInput[key] = maskSecretValue(anyValueDecrypt(resolvedVariables[key]));
     }
 
     const rootContext = getWorkflowSandboxContext({

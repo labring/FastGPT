@@ -360,7 +360,6 @@ export async function dispatchWorkFlow({
 
     const nodeResponseSink = await profileStage({ event: 'wf.sink.create' }, () =>
       createWorkflowEntryNodeResponseSink({
-        secretRegistry: variableState.secretRegistry,
         teamId: data.runningAppInfo.teamId,
         sourceType: data.runningAppInfo.sourceType,
         sourceId: data.runningAppInfo.sourceId,

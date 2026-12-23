@@ -33,7 +33,6 @@ export type RunHTTPToolParams = {
   params: Record<string, any>;
   apiSchemaStr?: string;
   headerSecret?: StoreSecretValueType | null;
-  registerSecretHeaders?: (headers: Record<string, string>) => void;
   customHeaders?: Record<string, string>;
   staticParams?: HttpToolConfigReadType['staticParams'];
   staticHeaders?: HttpToolConfigReadType['staticHeaders'];
@@ -52,7 +51,6 @@ const buildHttpRequest = ({
   method,
   params,
   headerSecret,
-  registerSecretHeaders,
   customHeaders,
   staticParams,
   staticHeaders,
@@ -117,15 +115,10 @@ const buildHttpRequest = ({
   })();
 
   const contentType = contentTypeMap[staticBodyType || ContentTypes.none];
-  const secretHeaders = getSecretValue({
-    storeSecret: headerSecret ?? undefined,
-    resolveReference
-  });
-  registerSecretHeaders?.(secretHeaders);
   const headers = {
     ...(contentType && { 'Content-Type': contentType }),
     ...(customHeaders || {}),
-    ...secretHeaders,
+    ...(headerSecret ? getSecretValue({ storeSecret: headerSecret, resolveReference }) : {}),
     ...(staticHeaders?.reduce(
       (acc, { key, value }) => {
         const replacedKey = replaceVariables(key);
@@ -174,7 +167,6 @@ export const runHTTPTool = async ({
   method = 'POST',
   params,
   headerSecret,
-  registerSecretHeaders,
   customHeaders,
   staticParams,
   staticHeaders,
@@ -190,7 +182,6 @@ export const runHTTPTool = async ({
       method,
       params,
       headerSecret,
-      registerSecretHeaders,
       customHeaders,
       staticParams,
       staticHeaders,

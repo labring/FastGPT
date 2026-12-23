@@ -1,4 +1,3 @@
-import { RuntimeSecretRegistry } from '@fastgpt/service/core/workflow/dispatch/context/logSanitizer';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -36,131 +35,6 @@ const errRes = (id: string, extra?: Partial<ChatHistoryItemResType>): ChatHistor
 });
 
 describe('createWorkflowEntryNodeResponseSink', () => {
-  it('剔除循环子节点，保留当前节点的详情和摘要且只交付一次', async () => {
-    const send = vi.fn();
-    const sink = createWorkflowEntryNodeResponseSink({
-      apiVersion: 'v2',
-      teamId: '654a4107c32f3bf5f998452f',
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: '67e0d5535c02d1d5cdede721',
-      chatId: 'c1',
-      chatItemDataId: 'i1',
-      nodeResponseWriteConfig: { persistToDb: false, retainInMemory: true }
-    });
-    const child = errRes('child', { totalPoints: 3 });
-    child.childrenResponses = [child];
-    await runWithTestWorkflowContext(
-      {
-        fileContext: await createTestWorkflowFileContext(),
-        mcpClientMemory: {},
-        checkIsStopping: () => false,
-        workflowStreamResponse: send,
-        nodeResponseSink: sink
-      },
-      async () => {
-        const [row] = await sink.publish([{ response: child }]);
-        expect(row.childrenResponses).toBeUndefined();
-        expect(sink.getFlatNodeResponses()).toHaveLength(1);
-        expect(send).toHaveBeenCalledOnce();
-        expect(sink.workflowRuntimeSummary).toMatchObject({ errorText: 'err', totalPoints: 3 });
-        expect(child.childrenResponses?.[0]).toBe(child);
-      }
-    );
-  });
-
-  it('只对日志副本递归脱敏，保留摘要、节点标识和计费', async () => {
-    const secretRegistry = new RuntimeSecretRegistry();
-    secretRegistry.register({
-      values: ['inputTokens', 'abc', 'abcd', 'abcdef', '🔒abc', '🔒abc🐱']
-    });
-    secretRegistry.registerHeaders({ Authorization: 'Bearer raw-token' });
-    secretRegistry.registerToolSecrets({ url: 'https://example.com', key: 'xy.z+' });
-    const sink = createWorkflowEntryNodeResponseSink({
-      secretRegistry,
-      teamId: '654a4107c32f3bf5f998452f',
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: '67e0d5535c02d1d5cdede721',
-      chatId: 'c1',
-      chatItemDataId: 'i1',
-      nodeResponseWriteConfig: { persistToDb: false, retainInMemory: true }
-    });
-    const errorText = '401 Bearer abcdef, Basic YWJjZA== raw-token abc abcd abcdef 🔒abc 🔒abc🐱';
-    const payload: Record<string, unknown> = {
-      status: 401,
-      id: 'abcdef',
-      text: 'xy.z+ https://example.com',
-      nested: [{ 'key-abcdef': 'value', 'Bearer demo': 1 }]
-    };
-    payload.self = payload;
-    let deep: unknown = 'unreachable';
-    for (let i = 0; i < 100; i++) deep = [deep];
-    payload.deep = deep;
-    const response = errRes('abcdef', {
-      errorText,
-      inputTokens: 7,
-      totalPoints: 11,
-      compressTextAgent: { inputTokens: 3, outputTokens: 2, totalPoints: 1 },
-      llmRequestIds: ['abcdef'],
-      httpResult: { 'key-abcdef': 2, 'Bearer first': 1, 'Basic second': 2, safe: 'ok' },
-      httpErrorResult: payload,
-      childrenResponses: [
-        errRes('child', {
-          errorText: undefined,
-          pluginDetail: [
-            errRes('leaf', { errorText: undefined, customOutputs: { list: ['abcdef'] } })
-          ]
-        })
-      ]
-    });
-    const [row] = await sink.publish([{ response }]);
-    expect(row).toMatchObject({
-      id: 'abcdef',
-      nodeId: 'abcdef',
-      inputTokens: 7,
-      totalPoints: 11,
-      compressTextAgent: { inputTokens: 3, outputTokens: 2, totalPoints: 1 },
-      errorText: '401 ***, *** r***n abc *** a***f *** 🔒***🐱',
-      httpErrorResult: { status: 401, id: 'a***f', text: 'x***+ https://example.com' },
-      childrenResponses: [
-        {
-          parentId: 'abcdef',
-          pluginDetail: [{ parentId: 'child', customOutputs: { list: ['a***f'] } }]
-        }
-      ]
-    });
-    expect(JSON.parse(JSON.stringify(row.httpResult))).toEqual({ 'key-a***f': 2, safe: 'ok' });
-    expect(row.httpErrorResult?.nested).toEqual([{ 'key-a***f': 'value', '***': 1 }]);
-    expect(payload.nested).toEqual([{ 'key-abcdef': 'value', 'Bearer demo': 1 }]);
-    expect(row.llmRequestIds).toEqual(['abcdef']);
-    expect(row.httpErrorResult?.self).toBeUndefined();
-    expect(JSON.stringify(row.httpErrorResult)).not.toContain('unreachable');
-    expect(sink.workflowRuntimeSummary.errorText).toBe(errorText);
-    expect(response.httpErrorResult?.id).toBe('abcdef');
-    expect(sink.getFlatNodeResponses()[0].errorText).toBe(row.errorText);
-    const [plugin, parallel] = await sink.publish([
-      {
-        response: errRes('plugin', {
-          moduleType: FlowNodeTypeEnum.pluginOutput,
-          pluginOutput: { value: 'abcdef' },
-          errorText: undefined
-        })
-      },
-      {
-        response: errRes('task', {
-          moduleType: FlowNodeTypeEnum.nestedEnd,
-          loopOutputValue: 'abcdef',
-          errorText: undefined
-        })
-      }
-    ]);
-    expect(plugin.pluginOutput).toEqual({ value: 'a***f' });
-    expect(parallel.loopOutputValue).toBe('a***f');
-    expect(sink.workflowRuntimeSummary).toMatchObject({
-      pluginOutput: { value: 'abcdef' },
-      nestedEndOutput: 'abcdef'
-    });
-  });
-
   it.each([
     { scopeEmit: true, itemEmit: true, channel: true, record: true, sends: 1 },
     { scopeEmit: false, itemEmit: true, channel: true, record: true, sends: 0 },
@@ -200,7 +74,6 @@ describe('createWorkflowEntryNodeResponseSink', () => {
                 nodeId: 'node',
                 moduleName: 'Node',
                 moduleType: FlowNodeTypeEnum.textEditor,
-                headers: { Authorization: 'Bearer sample' },
                 inputTokens: 7
               },
               emit: itemEmit,
@@ -209,8 +82,6 @@ describe('createWorkflowEntryNodeResponseSink', () => {
           ])
       );
       expect(send).toHaveBeenCalledTimes(sends);
-      if (sends) expect(send.mock.calls[0][0].data.headers.Authorization).toBe('***');
-      if (record) expect(writer.record.mock.calls[0][0][0].headers?.Authorization).toBe('***');
       expect(writer.record).toHaveBeenCalledTimes(record ? 1 : 0);
       expect(sink.workflowRuntimeSummary.llmInputTokens).toBe(7);
     }
@@ -537,7 +408,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     ]);
   });
 
-  it('V2 按输入顺序逐条发布，并允许父响应只入库不发布', async () => {
+  it('V2 原样推送和保存指定回复，父响应可只入库不发布', async () => {
     const writer = createWriter();
     const workflowStreamResponse = vi.fn();
     return runWithTestWorkflowContext(
@@ -558,7 +429,8 @@ describe('createWorkflowEntryNodeResponseSink', () => {
           id: 'child',
           nodeId: 'child-node',
           moduleName: 'Child',
-          moduleType: FlowNodeTypeEnum.agent
+          moduleType: FlowNodeTypeEnum.answerNode,
+          textOutput: '示例格式 Bearer test / Basic dGVzdA=='
         };
         const parent = {
           id: 'parent',

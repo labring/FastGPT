@@ -1,4 +1,3 @@
-import { RuntimeSecretRegistry } from '@fastgpt/service/core/workflow/dispatch/context/logSanitizer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MCPClient } from '@fastgpt/service/core/app/mcp';
 import * as secretUtils from '@fastgpt/service/common/secret/utils';
@@ -2778,7 +2777,7 @@ describe('Workflow raw error logging', () => {
 describe('runWorkflow inline MCP discovery timing', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(['output', 'variable', 'resume', 'shared', 'failure'] as const)(
+  it.each(['output', 'variable', 'resume', 'shared'] as const)(
     'discovers tools with current credentials at ToolCall execution (%s)',
     async (scenario) => {
       vi.spyOn(teamLimit, 'checkTeamAIPoints').mockResolvedValue(undefined);
@@ -2787,23 +2786,8 @@ describe('runWorkflow inline MCP discovery timing', () => {
         .mockResolvedValue([
           { name: 'search', description: 'Search', inputSchema: { type: 'object', properties: {} } }
         ]);
-      if (scenario === 'failure')
-        discovery.mockRejectedValueOnce(new Error('Rejected current-token'));
       const secrets = vi.spyOn(secretUtils, 'getSecretValue');
-      const secretRegistry = new RuntimeSecretRegistry();
-      const nodeResponseSink = WorkflowNodeResponse.createWorkflowEntryNodeResponseSink({
-        secretRegistry,
-        teamId: '654a4107c32f3bf5f998452f',
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: '67e0d5535c02d1d5cdede721',
-        chatId: 'mcp',
-        chatItemDataId: 'mcp-response',
-        nodeResponseWriteConfig: { persistToDb: false, retainInMemory: true }
-      });
-      const variableContext = {
-        ...createTestVariableContext({ token: 'stale-token' }),
-        secretRegistry
-      };
+      const variableContext = createTestVariableContext({ token: 'stale-token' });
       const login = createNode('login', FlowNodeTypeEnum.textEditor);
       login.isEntry = scenario !== 'resume';
       login.outputs = [
@@ -2904,26 +2888,17 @@ describe('runWorkflow inline MCP discovery timing', () => {
         runtimeNodes,
         runtimeEdges,
         variableContext,
-        nodeResponseSink,
         externalProvider: {},
         workflowDispatchDeep: 0,
         maxRunTimes: 10,
         stream: false
       } as any);
 
-      expect(discovery).toHaveBeenCalledOnce();
-      expect(secrets.mock.results[0]?.value).toEqual({ Authorization: 'current-token' });
-      if (scenario === 'failure') {
-        expect(executeToolCall).not.toHaveBeenCalled();
-        expect(nodeResponseSink.getFlatNodeResponses()).toContainEqual(
-          expect.objectContaining({ errorText: expect.stringContaining('Rejected c***n') })
-        );
-        return;
-      }
       expect(result.workflowRuntimeSummary.errorCount).toBe(0);
       expect(executeLogin).toHaveBeenCalledTimes(scenario === 'resume' ? 0 : 1);
       expect(executeToolCall).toHaveBeenCalledTimes(scenario === 'shared' ? 2 : 1);
-      expect(secretRegistry.sanitizeText('stale-token current-token')).toBe('stale-token c***n');
+      expect(discovery).toHaveBeenCalledOnce();
+      expect(secrets.mock.results[0]?.value).toEqual({ Authorization: 'current-token' });
     }
   );
 });

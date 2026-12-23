@@ -1,9 +1,6 @@
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import {
-  childrenResponseFields,
-  getChildrenResponses
-} from '@fastgpt/global/core/chat/utils/mergeNode';
+import { getChildrenResponses } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { isToolExecutionResponse } from '@fastgpt/global/core/chat/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { WorkflowRuntimeSummaryType } from '../type';
@@ -369,27 +366,6 @@ export const summarizeRuntimeNodeResponses = (
   return summary;
 };
 
-// 发布和摘要分别读取原始响应。仅剔除含环或过深的子树，避免交付后统计溢栈。
-const isBoundedResponse = (response: ChatHistoryItemResType, depth = 0): boolean =>
-  depth < 64 &&
-  childrenResponseFields.every(
-    (field) => !response[field]?.some((child) => !isBoundedResponse(child, depth + 1))
-  );
-
-export const omitInvalidResponseBranches = (response: ChatHistoryItemResType) => {
-  let result = response;
-  for (const field of childrenResponseFields) {
-    const children = response[field];
-    if (!children?.length) continue;
-    const valid = children.filter((child) => isBoundedResponse(child));
-    if (valid.length === children.length) continue;
-    if (result === response) result = { ...response };
-    if (valid.length) result[field] = valid;
-    else delete result[field];
-  }
-  return result;
-};
-
 /** 将一批当前层 response 的摘要增量写入同一个可变 workflow summary。 */
 export const updateWorkflowRuntimeSummary = ({
   summary,
@@ -398,10 +374,7 @@ export const updateWorkflowRuntimeSummary = ({
   summary: WorkflowRuntimeSummaryType;
   nodeResponses: ChatHistoryItemResType[];
 }) => {
-  const nextSummary = summarizeRuntimeNodeResponses(
-    summary,
-    nodeResponses.map(omitInvalidResponseBranches)
-  );
+  const nextSummary = summarizeRuntimeNodeResponses(summary, nodeResponses);
   Object.assign(summary, nextSummary);
   runtimeSummaryParentTracking.set(summary, getParentTracking(nextSummary));
 };

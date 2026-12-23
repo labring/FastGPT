@@ -27,13 +27,7 @@ export const dispatchPluginInput = async (
 ): Promise<PluginInputResponse> => {
   const { params, query, node } = props;
   const { files } = chatValue2RuntimePrompt(query);
-  const { fileContext, variableContext } = getWorkflowContext();
-  // 插件独立调试和直接运行不会经过父工作流的插件节点。
-  for (const input of node.inputs) {
-    if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-      variableContext.secretRegistry?.register(params[input.key]);
-    }
-  }
+  const { fileContext } = getWorkflowContext();
   const userMaxFileAmount = fileContext.limits.maxFileAmount;
   const fileInputMaxFiles = new Map(
     node.inputs

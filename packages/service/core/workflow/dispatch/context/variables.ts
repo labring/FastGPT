@@ -1,4 +1,3 @@
-import { RuntimeSecretRegistry } from './logSanitizer';
 import type { AppChatConfigType, EntryPointItemType } from '@fastgpt/global/core/app/type';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { EntryPointItemsTypeSchema } from '@fastgpt/global/core/app/type';
@@ -27,7 +26,6 @@ const DEFAULT_VARIABLE_FILE_INPUT_MAX_FILES = 5;
 
 /** 运行作用域中的变量能力；实现统一维护运行值、存储值和文件原始 metadata。 */
 export type WorkflowVariableStateLike = {
-  readonly secretRegistry?: RuntimeSecretRegistry;
   get: (key: string) => unknown;
   set: (key: string, value: unknown) => Promise<unknown>;
   getStoreValue: (key: string) => unknown;
@@ -224,8 +222,7 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     private readonly state: Map<string, WorkflowVariableStateItem>,
     private readonly fileMetaMap: Map<string, ChatFileStoreValue>,
     private readonly sourceVariableState?: WorkflowVariableStateLike,
-    private readonly closedRef: { current: boolean } = { current: false },
-    readonly secretRegistry = sourceVariableState?.secretRegistry ?? new RuntimeSecretRegistry()
+    private readonly closedRef: { current: boolean } = { current: false }
   ) {}
 
   /**
@@ -352,7 +349,6 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     const item = this.state.get(key);
     const config = item?.config;
 
-    if (config?.type === VariableInputEnum.password) this.secretRegistry.register(value);
     if (item?.runtimeOnly) {
       this.state.set(key, {
         ...item,
@@ -439,13 +435,7 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
   clone() {
     // 一次复制保留本实例中 store/runtime 值与 metadata 的内部引用关系。
     const { state, fileMetaMap } = cloneDeep({ state: this.state, fileMetaMap: this.fileMetaMap });
-    return new WorkflowVariableState(
-      state,
-      fileMetaMap,
-      this.sourceVariableState,
-      this.closedRef,
-      this.secretRegistry
-    );
+    return new WorkflowVariableState(state, fileMetaMap, this.sourceVariableState, this.closedRef);
   }
 
   /** 封锁变量写入，防止强制脱钩后的孤儿分支修改最终存储值。 */
@@ -469,7 +459,6 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
 
     if (config.type === VariableInputEnum.password) {
       const runtimeValue = anyValueDecrypt(value);
-      this.secretRegistry.register(runtimeValue);
       const storeValue =
         typeof runtimeValue === 'string'
           ? {
@@ -518,11 +507,8 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
   private setRuntimeOnlyVariables(variables: Record<string, unknown>) {
     Object.entries(variables).forEach(([key, value]) => {
       if (value === undefined) return;
-      const config = this.state.get(key)?.config;
-      if (config?.type === VariableInputEnum.password) this.secretRegistry.register(value);
       this.state.set(key, {
         key,
-        config,
         storeValue: undefined,
         runtimeValue: value,
         runtimeOnly: true

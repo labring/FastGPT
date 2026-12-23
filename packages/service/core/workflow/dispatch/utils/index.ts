@@ -45,7 +45,6 @@ import { fetchOpenAPISchemaByUrl } from '../../../app/httpTool/schema';
 import { getWorkflowResourceContext } from '../context';
 import { filterWorkflowToolList } from '../context/resource';
 import { loadWorkflowAppResource } from '../../resource/service';
-import type { RuntimeSecretRegistry } from '../context/logSanitizer';
 import { getSecretValue } from '../../../../common/secret/utils';
 import {
   getSavedToolInputSelectedType,
@@ -427,20 +426,19 @@ const mergeToolSetChildDescriptions = <T extends { name: string; description?: s
 /** 按执行时鉴权发现内联 MCP 工具；摘要只覆盖描述，完整定义仅用于本轮临时子节点。 */
 export const getInlineMcpToolSetRuntimeNodes = async ({
   toolSetNode,
-  secretRegistry,
   resolveReference
 }: {
   toolSetNode: RuntimeNodeItemType;
-  secretRegistry?: RuntimeSecretRegistry;
   resolveReference?: Parameters<typeof getSecretValue>[0]['resolveReference'];
 }): Promise<RuntimeNodeItemType[]> => {
   const mcpToolSet = McpToolSetNodeConfigSchema.parse(toolSetNode.toolConfig?.mcpToolSet);
-  const headers = getSecretValue({
-    storeSecret: mcpToolSet.headerSecret ?? undefined,
-    ...(resolveReference ? { resolveReference } : {})
-  });
-  secretRegistry?.registerHeaders(headers);
-  const remoteToolList = await new MCPClient({ url: mcpToolSet.url, headers }).getTools();
+  const remoteToolList = await new MCPClient({
+    url: mcpToolSet.url,
+    headers: getSecretValue({
+      storeSecret: mcpToolSet.headerSecret ?? undefined,
+      ...(resolveReference ? { resolveReference } : {})
+    })
+  }).getTools();
   const toolList = mergeToolSetChildDescriptions({
     toolList: remoteToolList,
     summaries: mcpToolSet.toolList

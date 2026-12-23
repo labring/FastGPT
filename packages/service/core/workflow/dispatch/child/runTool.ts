@@ -140,7 +140,6 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
     const context = getWorkflowContext();
     const headers = getSecretValue({ storeSecret: headerSecret ?? undefined, resolveReference });
-    variableState.secretRegistry?.registerHeaders(headers);
     // 认证引用会随 workflow 变量变化；缓存键保存摘要，避免包含密钥原文。
     const headersFingerprint = createHash('sha256')
       .update(
@@ -182,7 +181,6 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         method: tool.method,
         params,
         headerSecret: tool.headerSecret || headerSecret,
-        registerSecretHeaders: (headers) => variableState.secretRegistry?.registerHeaders(headers),
         customHeaders: customHeaders
           ? typeof customHeaders === 'string'
             ? JSON.parse(customHeaders)
@@ -299,7 +297,6 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         inputList,
         resolveReference
       });
-      variableState.secretRegistry?.registerToolSecrets(inputConfigParams, inputList);
       const rawToolInput = Object.fromEntries(
         Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
       );
@@ -561,12 +558,13 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
       await assertMCPUrlNotInternal(url);
 
-      const headers = getSecretValue({
-        storeSecret: normalizeLegacyMcpHeaderSecret(headerSecret),
-        resolveReference
+      const mcpClient = new MCPClient({
+        url,
+        headers: getSecretValue({
+          storeSecret: normalizeLegacyMcpHeaderSecret(headerSecret),
+          resolveReference
+        })
       });
-      variableState.secretRegistry?.registerHeaders(headers);
-      const mcpClient = new MCPClient({ url, headers });
       toolInput = restParams;
       const mcpRace = await raceWithAbortSignal(
         mcpClient.toolCall({ toolName, params: restParams, signal: stopSignal }),

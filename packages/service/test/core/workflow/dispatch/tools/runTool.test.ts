@@ -1,4 +1,3 @@
-import { RuntimeSecretRegistry } from '@fastgpt/service/core/workflow/dispatch/context/logSanitizer';
 import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext,
@@ -568,7 +567,6 @@ describe('dispatchRunTool runtime toolset auth', () => {
       method: tool.method,
       params: { query: 'fastgpt' },
       headerSecret: tool.headerSecret,
-      registerSecretHeaders: expect.any(Function),
       customHeaders: { 'X-Trace': 'enabled' },
       staticParams: undefined,
       staticHeaders: undefined,
@@ -700,22 +698,20 @@ describe('dispatchRunTool runtime toolset auth', () => {
     const url = 'https://mcp.example.com';
     mcpToolCallMock.mockResolvedValueOnce({ ok: true });
 
-    const props = createRunToolProps(
-      {
-        mcpTool: {
-          name: 'search',
-          description: 'Search documents',
-          inputSchema: { type: 'object' },
-          url,
-          headerSecret: { 'X-API-Key': { value: 'inline-token', secret: '' } }
-        }
-      },
-      { query: 'fastgpt' }
+    const result = await dispatchRunTool(
+      createRunToolProps(
+        {
+          mcpTool: {
+            name: 'search',
+            description: 'Search documents',
+            inputSchema: { type: 'object' },
+            url,
+            headerSecret: { 'X-API-Key': { value: 'inline-token', secret: '' } }
+          }
+        },
+        { query: 'fastgpt' }
+      )
     );
-    const registry = new RuntimeSecretRegistry();
-    props.variableContext.secretRegistry = registry;
-    const result = await dispatchRunTool(props);
-    expect(registry.sanitizeText('inline-token')).toBe('i***n');
 
     expect(authAppByTmbIdMock).not.toHaveBeenCalled();
     expect(getMCPChildrenMock).not.toHaveBeenCalled();
@@ -1447,10 +1443,7 @@ describe('parseToolId', () => {
     props.runningAppInfo = { ...props.runningAppInfo, teamId: 'app-owner-team' };
     props.runningUserInfo = { ...props.runningUserInfo, teamId: 'caller-other-team' };
 
-    const registry = new RuntimeSecretRegistry();
-    props.variableContext.secretRegistry = registry;
     await dispatchRunTool(props);
-    expect(registry.sanitizeText('app-team-secret')).toBe('a***t');
 
     expect(resolveSystemToolInputConfigMock).toHaveBeenCalledWith(
       expect.objectContaining({

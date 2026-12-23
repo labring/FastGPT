@@ -1,4 +1,3 @@
-import { RuntimeSecretRegistry } from '@fastgpt/service/core/workflow/dispatch/context/logSanitizer';
 import {
   createTestWorkflowDispatch,
   createTestWorkflowFileContext,
@@ -1068,10 +1067,7 @@ describe('dispatchTool runtime toolset auth', () => {
     props.runningAppInfo = { ...props.runningAppInfo, teamId: 'app-owner-team' };
     props.runningUserInfo = { ...props.runningUserInfo, teamId: 'caller-other-team' };
 
-    const registry = new RuntimeSecretRegistry();
-    props.variableContext.secretRegistry = registry;
     await dispatchTool(props);
-    expect(registry.sanitizeText('app-team-secret')).toBe('a***t');
 
     expect(resolveSystemToolInputConfigMock).toHaveBeenCalledWith(
       expect.objectContaining({
