@@ -56,7 +56,7 @@ FastGPT 是使用 pnpm workspaces 的 AI Agent 构建平台。开发环境按根
 | --- | --- |
 | API 路由 | 按 [API 开发规范](./.agents/skills/system/api-development/SKILL.md)同步合约与 OpenAPI，执行[审查检查清单](./.agents/skills/system/api-development/SKILL.md#审查检查清单)。错误分类见[请求入参错误设计](./.agents/design/api/zod-request-parse-error-handling.md) |
 | `packages/dal/db/**`、`pro/admin/src/dal/**`，或 Service/编排层开启事务、注入仓储 | 先识别 [DAL 核心不变量](./.agents/code/dal.md#0-核心不变量)，按规范执行并逐条核对[评审速查清单](./.agents/code/dal.md#8-评审速查清单)。存量迁移另按 [multi-db-repo-refactor](./.agents/skills/system/multi-db-repo-refactor/SKILL.md) 保持 1:1 行为等价 |
-| OceanBase 仓储、DDL 或迁移 | 开发与审查共用 [OceanBase 接入与审查统一规范](./.agents/code/oceanbase.md)（严禁修改 MongoDB、结果一致允许实现过程差异、严禁平行 `helpers.ts` 与重复实现） |
+| OceanBase 仓储、DDL 或迁移 | 开发与审查共用 [OceanBase 接入与审查统一规范](./.agents/code/oceanbase.md)（仅 `refactor-dal` 标签要求 MongoDB 零改动，其他 PR 可同步修改双引擎。结果一致允许实现过程差异，严禁平行 `helpers.ts` 与重复实现） |
 | 批量读写、级联删除、全量同步或重建 | 按[批量操作选型](./.agents/code/design-principles.md#批量操作选型)核算单次请求的下游规模、原子生效范围和中断后的接管方，即使只传一个父 ID |
 | 持久化结构、配置默认值、公开 API/SDK 或跨仓共享能力 | 查[契约兼容与跨仓联动](./.agents/code/syntax.md#契约兼容与跨仓联动)。设计文档或 PR 写明存量、滚动升级、回滚影响与升级动作。升级文档与部署模板由版本发布时统一更新 |
 | 新增或修改自动升级任务 | 执行[系统迁移规范](./.agents/skills/system/system-migration-development/SKILL.md) |

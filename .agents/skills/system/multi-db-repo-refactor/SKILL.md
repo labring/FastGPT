@@ -9,7 +9,7 @@ description: >-
 
 # FastGPT MongoDB + OceanBase 领域仓储重构 SOP
 
-本技能用于将领域持久化实现收敛为 **MongoDB + OceanBase（4.3+ / SeekDB，MySQL 兼容模式）** 双引擎领域仓储，不兼容 PostgreSQL 或标准 MySQL，不做异构迁移或运行期双写。仓储契约、实现、事务并发与测试的通用规范以 [DAL 设计规范](../../../code/dal.md) 为准；本技能补充存量迁移专属的 1:1 行为等价红线与落地流程。OceanBase 接入与审查共用 [OceanBase 接入与审查统一规范](../../../code/oceanbase.md)（严禁修改 MongoDB，允许内部实现与数据过程存在差异、只要最终结果一致），架构设计见 [多库仓储架构设计](../../../design/common/dal/multi-db-repository-architecture.md) 与 [代码规范](../../../code/syntax.md)。
+本技能用于将领域持久化实现收敛为 **MongoDB + OceanBase（4.3+ / SeekDB，MySQL 兼容模式）** 双引擎领域仓储，不兼容 PostgreSQL 或标准 MySQL，不做异构迁移或运行期双写。仓储契约、实现、事务并发与测试的通用规范以 [DAL 设计规范](../../../code/dal.md) 为准；本技能补充存量迁移专属的 1:1 行为等价红线与落地流程。OceanBase 接入与审查共用 [OceanBase 接入与审查统一规范](../../../code/oceanbase.md)（MongoDB 改动范围见 §0.1，允许实现过程不同，对外结果须一致），架构设计见 [多库仓储架构设计](../../../design/common/dal/multi-db-repository-architecture.md) 与 [代码规范](../../../code/syntax.md)。
 
 ## 0. 第一红线：纯架构迁移 · 零业务逻辑改动
 
@@ -27,7 +27,7 @@ DAL 迁移 PR 的**唯一目标**是将既有裸 `Mongo*` 读写平稳迁入领�
 ## 1. 分期策略与范围边界
 
 - **Phase 1A（当前默认 · Mongo 先行收口）**：将业务表重构为 **DB 无关领域契约（`repo.type.ts`）+ `mongo/` 实现 + `XxxService` 注入**，物理删除旧 `schema.ts`；暂不写 `oceanbase/`。`defineRepoToken({ mongo })` 在无 `fallbackMongo` 的纯 OceanBase 下 fail-closed 抛 `DbConfigurationError`，在混合模式（主 OceanBase + 伴生 `fallbackMongo`）下自动路由伴生 Mongo；仅操作 Mongo-only 仓储的事务编排优先调用 `runInTransaction(fn, { repos: [XxxRepoToken] })` 自动推导方言（无 Token 上下文时再显式传 `{ dialect: 'mongo' }`）。
-- **Phase 1B（集中补齐 OceanBase）**：严格遵循 [OceanBase 接入与审查统一规范](../../../code/oceanbase.md)——**严禁修改任何 MongoDB 集合、Schema/索引或 `mongo/repo.ts`**；基于已定型 `repo.type.ts` 补齐 `oceanbase/{table.ts,repo.ts}`、`coreOceanBaseDdls`/`proOceanBaseDdls` 与真实 SeekDB 双引擎结果对拍验证（允许双引擎数据过程与实现方式存在差异，保证对外最终结果一致即可），并将编排层显式 `{ dialect: 'mongo' }` 切回默认主方言事务。
+- **Phase 1B（集中补齐 OceanBase）**：严格遵循 [OceanBase 接入与审查统一规范](../../../code/oceanbase.md)。仅带 `refactor-dal` 标签的 PR 要求 MongoDB 零改动。基于已定型 `repo.type.ts` 补齐 `oceanbase/{table.ts,repo.ts}`、`coreOceanBaseDdls`/`proOceanBaseDdls` 与真实 SeekDB 双引擎结果对拍验证（允许双引擎数据过程与实现方式存在差异，保证对外最终结果一致即可），并将编排层显式 `{ dialect: 'mongo' }` 切回默认主方言事务。
 - **范围外与架构禁区**：
   - `packages/service/core/dataset/image/schema.ts`（Mongo GridFS 历史遗留）：OceanBase 模式下不建表，走只读空降级；
   - `projects/marketplace/**`：独立应用，不在主仓多库改造范围内；
