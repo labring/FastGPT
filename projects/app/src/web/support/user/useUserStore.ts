@@ -1,4 +1,7 @@
 import { create, devtools, persist, immer } from '@fastgpt/web/common/zustand';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { getErrResponse } from '@fastgpt/global/common/error/utils';
 
 import type { UserUpdateParams } from '@/types/user';
 import { getTokenLogin, putUserInfo } from '@/web/support/user/api';
@@ -54,7 +57,14 @@ export const useUserStore = create<State>()(
           void get()
             .initTeamPlanStatus()
             .catch(() => {});
-          const user = await getTokenLogin();
+          const user = await getTokenLogin().catch((error: unknown) => {
+            // 仅明确的身份拒绝使缓存失效。临时查询故障不能改变上一次确认的身份。
+            const reason = getErrResponse(error)?.statusText;
+            if (reason === TeamErrEnum.unAuthTeam || reason === UserErrEnum.notUser) {
+              get().setUserInfo(null);
+            }
+            throw error;
+          });
           get().setUserInfo(user);
           return user;
         },
@@ -70,21 +80,15 @@ export const useUserStore = create<State>()(
           });
         },
         async updateUserInfo(user: UserUpdateParams) {
-          const oldInfo = (get().userInfo ? { ...get().userInfo } : null) as UserType | null;
-          set((state) => {
-            if (!state.userInfo) return;
-            state.userInfo = {
-              ...state.userInfo,
-              ...user
-            };
-          });
+          const oldInfo = get().userInfo;
+          const updated = oldInfo && { ...oldInfo, ...user };
+          set({ userInfo: updated });
           try {
             await putUserInfo(user);
           } catch (error) {
-            set((state) => {
-              state.userInfo = oldInfo;
-            });
-            return Promise.reject(error);
+            // 只回滚本次乐观更新，避免覆盖期间已清空或重新加载的身份。
+            if (get().userInfo === updated) set({ userInfo: oldInfo });
+            throw error;
           }
         },
         // team
