@@ -1,4 +1,3 @@
-import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { NextAPI } from '@/service/middleware/entry';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
@@ -64,8 +63,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       app: usageApp,
       skill: usageSkill,
       sourceType: resolvedSourceType,
-      sourceId: resolvedSourceId,
-      chat
+      sourceId: resolvedSourceId
     } = await authChatTargetCrud({
       chatId,
       customUid,
@@ -131,7 +129,6 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
         try {
           await pushAudioSpeechUsage({
             upstream: usage,
-            debug: chat?.source === ChatSourceEnum.test,
             relatedObjectName: usageSkill?.name || usageApp?.name,
             ...getUsageTarget(resolvedSourceType, resolvedSourceId),
             model,

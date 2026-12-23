@@ -39,12 +39,12 @@ export const UsageCommonFiltersSchema = z.object({
     .meta({ description: '发起使用的入口', example: 'web' }),
   usageCategory: strictEnum(teamUsageCategories, { reason: '仅允许团队可见的一级来源' })
     .optional()
-    .meta({ description: '使用来源一级分类' }),
+    .meta({ description: '使用来源一级分类', example: 'debug' }),
   usageScenes: z
     .array(z.literal(teamUsageScenes))
     .overwrite((values) => [...new Set(values)])
     .optional()
-    .meta({ description: '同一一级来源下的二级分类，空数组表示全部' }),
+    .meta({ description: '同一一级来源下的二级分类，空数组表示全部', example: ['app', 'node'] }),
   dateStart: DateSchema.optional().meta({
     example: '2026-01-01T00:00:00+08:00',
     description: '查询开始时间（包含），按自带偏移解释；无偏移时按服务器时区'

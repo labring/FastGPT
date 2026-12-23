@@ -30,15 +30,45 @@ export const AdminLlmParagraphResponseSchema = z.object({
   calls: z
     .array(
       z.object({
-        totalTokens: z.number().int().nonnegative().optional(),
-        inputTokens: z.number().int().nonnegative().optional(),
-        outputTokens: z.number().int().nonnegative().optional(),
-        cacheReadTokens: z.number().int().nonnegative().optional(),
-        cacheCreationTokens: z.number().int().nonnegative().optional()
+        totalTokens: z.number().int().nonnegative().optional().meta({
+          description: '单次调用返回的 Token 总量，优先于分项合计。缺省表示未返回，0 表示明确为零',
+          example: 120
+        }),
+        inputTokens: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .meta({ description: '输入 Token 数，包含缓存读取和创建', example: 90 }),
+        outputTokens: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .meta({ description: '输出 Token 数，未返回时省略', example: 30 }),
+        cacheReadTokens: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .meta({ description: '输入中读取缓存的 Token 数', example: 0 }),
+        cacheCreationTokens: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .meta({ description: '输入中创建缓存的 Token 数', example: 10 })
       })
     )
     .optional()
-    .meta({ description: '各次分段模型调用的用量。计价继续使用合计字段。' }),
+    .meta({
+      description: '各次分段模型调用的用量。计价继续使用合计字段。',
+      example: [
+        { totalTokens: 12 },
+        { totalTokens: 0 },
+        { inputTokens: 90, outputTokens: 30, cacheReadTokens: 0, cacheCreationTokens: 10 }
+      ]
+    }),
   resultText: z.string().meta({ description: '补充段落标题后的文本' }),
   totalInputTokens: z.number().nonnegative().meta({ description: '模型输入 Token 数' }),
   totalOutputTokens: z.number().nonnegative().meta({ description: '模型输出 Token 数' }),

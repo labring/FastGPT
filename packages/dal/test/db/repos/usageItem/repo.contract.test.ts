@@ -479,7 +479,7 @@ describe('UsageItemRepository contract suite', () => {
         }
       );
 
-      it('isolates teams/usages, omits zero cache tokens in physical BSON, preserves explicit zeros, and handles >500 chunking', async () => {
+      it('isolates teams/usages, persists explicit zeros including cache tokens, and handles >500 chunking', async () => {
         const repo = injectRepo(UsageItemRepoToken);
         const teamA = createEntityId();
         const teamB = createEntityId();

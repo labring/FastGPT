@@ -388,7 +388,6 @@ export const pushSTTUsage = async ({
   source: UsageSourceEnum;
   appId?: string;
   skillId?: string;
-  debug?: boolean;
   relatedObjectName?: string;
   upstream?: Parameters<typeof getAudioTokens>[0];
 }) => {

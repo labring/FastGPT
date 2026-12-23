@@ -1,4 +1,3 @@
-import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getUsageTarget, authType2UsageSource } from '@/service/support/wallet/usage/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -44,7 +43,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       authType,
       app: usageApp,
       skill: usageSkill,
-      chat,
       sourceType: targetType,
       sourceId: targetId
     } = await authChatTargetCrud({
@@ -76,7 +74,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       model,
       usage: getSTTBillableUsage({ pricing: model.pricing, usage: transcriptionsResult.usage }),
       source: authType2UsageSource({ authType }),
-      debug: chat?.source === ChatSourceEnum.test,
       upstream: transcriptionsResult.usage,
       relatedObjectName: usageSkill?.name || usageApp?.name,
       ...getUsageTarget(targetType, targetId)
