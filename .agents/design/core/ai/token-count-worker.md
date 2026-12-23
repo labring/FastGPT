@@ -28,8 +28,8 @@
 
 ## 构建、降级与兼容性
 
-App 的 `build:workers` 将锁定版本的 `@goliapkg/tiktoken-wasm` 及其词表随 Worker 复制到运行目录。每线程首次计数时加载一次。加载或计数失败时记录一次 `worker.token.wasm_fallback`，当前批次整批改用 JS 重算，此线程后续任务继续使用 JS。新线程会重新尝试 WASM。JS 分词异常的单条文本沿用字符长度兜底，并记录 `worker.token.js_fallback`。
+App 和 Pro Admin 的 `build:workers` 将锁定版本的 `@goliapkg/tiktoken-wasm` 及其词表随 Worker 复制到运行目录。每线程首次计数时加载一次。加载或计数失败时记录一次 `worker.token.wasm_fallback`，当前批次整批改用 JS 重算，此线程后续任务继续使用 JS。新线程会重新尝试 WASM。JS 分词异常的单条文本沿用字符长度兜底，并记录 `worker.token.js_fallback`。
 
-业务调用的返回值仍为数字或数字数组。Worker 内部响应增加引擎和字节数，构建、发布和回滚时主程序和 Worker 产物应来自同一版本。各实例独立持有本地线程，滚动升级不跨实例传递此消息。Pro 独立构建未携带 WASM 包时沿用 JS。无需迁移数据、重建索引或修改公开接口。
+业务调用的返回值仍为数字或数字数组。Worker 内部响应增加引擎和字节数，构建、发布和回滚时主程序和 Worker 产物应来自同一版本。各实例独立持有本地线程，滚动升级不跨实例传递此消息。Pro Admin 构建镜像时检查分词器的 WASM 文件，缺失则构建失败。无需迁移数据、重建索引或修改公开接口。
 
 少量 Unicode 边界的计数会改变，例如普通文本 `a\uFEFFb` 从旧 JS 的 4 变为 WASM 的 3。接近阈值时，可能影响上下文裁剪、文档拆分和上游缺失用量时的估算。回滚到旧版会恢复原计数规则。
