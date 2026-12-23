@@ -1,11 +1,4 @@
-import {
-  Mongoose,
-  Schema,
-  Types,
-  type FilterQuery,
-  type Model,
-  type ProjectionType
-} from 'mongoose';
+import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { sql, type CompiledQuery, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
@@ -34,7 +27,6 @@ import {
   createMongoTestHarness,
   createOceanBaseExplainCapture,
   getCurrentMongoServerTime,
-  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
@@ -48,6 +40,7 @@ import {
   ChatInitDetailReadSchema,
   ChatPublishSourceGuardReadSchema,
   CreatePublishSourceChatWriteSchema,
+  type ChatAppLogExportFilter,
   type ChatAppLogFilter
 } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
@@ -1807,13 +1800,13 @@ describe('ChatRepository live contract', () => {
             run: () =>
               repo.listAppLogsPage({
                 filter: cursorTmbFilter,
-                sort: { updateTime: -1 },
+                sort: { updateTime: -1, _id: -1 },
                 limit: 3
               })
           });
           expect(cursorListPlan.explain.hasCollscan).toBe(false);
           expect(cursorListPlan.explain.hasSort).toBe(false);
-          expect(cursorListPlan.explain.usesIndex('appId_1_tmbId_1_updateTime_-1')).toBe(true);
+          expect(cursorListPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
 
           const exportFilteredPlan = await captureAndExplainMongoQuery({
             model,
@@ -1833,23 +1826,6 @@ describe('ChatRepository live contract', () => {
           expect(
             exportFilteredPlan.explain.usesIndex('appId_1_hasGoodFeedback_1_updateTime_-1')
           ).toBe(true);
-
-          const exportCursorPlan = await captureAndExplainMongoQuery({
-            model,
-            method: 'find',
-            run: async () => {
-              const stream = repo.openAppLogExportStream({
-                filter: cursorTmbFilter,
-                needVersionName: false,
-                needVariables: false,
-                batchSize: 2
-              });
-              await Array.fromAsync(stream);
-            }
-          });
-          expect(exportCursorPlan.explain.hasCollscan).toBe(false);
-          expect(exportCursorPlan.explain.hasSort).toBe(false);
-          expect(exportCursorPlan.explain.usesIndex('appId_1_tmbId_1_updateTime_-1')).toBe(true);
 
           const historyPlan = await captureAndExplainMongoQuery({
             model,
@@ -2071,7 +2047,7 @@ describe('ChatRepository live contract', () => {
             null;
           const cleanupSampleId = pendingCleanupRows[0]!.cleanup_id;
           const exportEndDate = new Date(now.getTime() + 60_000);
-          const exportExplainFilter: ChatAppLogFilter = {
+          const exportExplainFilter: ChatAppLogExportFilter = {
             ...filter,
             dateEnd: exportEndDate
           };
@@ -3426,7 +3402,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           });
         }
 
-        const sparseFilter: ChatAppLogFilter = {
+        const sparseFilter: ChatAppLogExportFilter = {
           appId,
           dateStart: new Date(now.getTime() - HOUR_MS),
           dateEnd: new Date(now.getTime() + HOUR_MS)
@@ -3827,7 +3803,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           });
         }
 
-        const filter: ChatAppLogFilter = {
+        const filter: ChatAppLogExportFilter = {
           appId,
           dateStart: new Date(sameTime.getTime() - HOUR_MS),
           dateEnd: new Date(sameTime.getTime() + HOUR_MS)
@@ -3947,13 +3923,92 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             errorCount: 1
           });
         }
-        const sortFilter: ChatAppLogFilter = {
+        const sortFilter: ChatAppLogExportFilter = {
           appId: sortAppId,
           dateStart: new Date(sameTime.getTime() - HOUR_MS),
           dateEnd: new Date(sameTime.getTime() + HOUR_MS)
         };
         const expectedDesc = ['log-6', 'log-5', 'log-4', 'log-3', 'log-2', 'log-1'];
-        // OceanBase 索引含 _id 稳定按 _id 决胜；Mongo 保持原冻结索引排序，不额外引入边界回表排序。
+        // 双引擎共用：携带 filter.cursor 续页时必须显式声明 sort { updateTime: -1, _id: -1 }，两库均完整取齐无漏行/重复，不匹配排序或向导出流透传 cursor 时统一 fail-closed。
+        const cursorSort = { updateTime: -1 as const, _id: -1 as const };
+        const cursorP1 = await chatRepo.listAppLogsPage({
+          filter: { ...sortFilter, tmbIds: [tmbId] },
+          sort: cursorSort,
+          limit: 3
+        });
+        expect(cursorP1.map((r) => r.chatId)).toEqual(['log-6', 'log-5', 'log-4']);
+        const cursorP2 = await chatRepo.listAppLogsPage({
+          filter: {
+            ...sortFilter,
+            tmbIds: [tmbId],
+            cursor: { id: cursorP1[2]!._id, timestamp: cursorP1[2]!.updateTime!.getTime() }
+          },
+          sort: cursorSort,
+          limit: 3
+        });
+        expect(cursorP2.map((r) => r.chatId)).toEqual(['log-3', 'log-2', 'log-1']);
+
+        const invalidCursor = {
+          id: cursorP1[2]!._id,
+          timestamp: cursorP1[2]!.updateTime!.getTime()
+        };
+        await expect(
+          chatRepo.listAppLogsPage({
+            filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
+            limit: 3
+          })
+        ).rejects.toThrow(RangeError);
+        await expect(
+          chatRepo.listAppLogsPage({
+            filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
+            sort: { updateTime: 1, _id: -1 },
+            limit: 3
+          })
+        ).rejects.toThrow(RangeError);
+        expect(() =>
+          chatRepo.openAppLogExportStream({
+            filter: {
+              ...sortFilter,
+              tmbIds: [tmbId],
+              cursor: JSON.parse(JSON.stringify(invalidCursor))
+            },
+            needVersionName: false,
+            needVariables: false
+          })
+        ).toThrow(RangeError);
+
+        const ascAppId = createEntityId();
+        for (const n of [11, 12, 13, 14, 15, 16]) {
+          await insertSortLogRow({
+            appId: ascAppId,
+            id: makeId(n),
+            chatId: `asc-${n}`,
+            updateTime: sameTime
+          });
+        }
+        const ascFilter: ChatAppLogFilter = {
+          appId: ascAppId,
+          dateStart: new Date(sameTime.getTime() - HOUR_MS),
+          dateEnd: new Date(sameTime.getTime() + HOUR_MS),
+          tmbIds: [tmbId]
+        };
+        const ascP1 = await chatRepo.listAppLogsPage({
+          filter: ascFilter,
+          sort: cursorSort,
+          limit: 3
+        });
+        expect(ascP1.map((r) => r.chatId)).toEqual(['asc-16', 'asc-15', 'asc-14']);
+        const ascP2 = await chatRepo.listAppLogsPage({
+          filter: {
+            ...ascFilter,
+            cursor: { id: ascP1[2]!._id, timestamp: ascP1[2]!.updateTime!.getTime() }
+          },
+          sort: cursorSort,
+          limit: 3
+        });
+        expect(ascP2.map((r) => r.chatId)).toEqual(['asc-13', 'asc-12', 'asc-11']);
+
+        // OceanBase 索引含 _id 稳定按 _id 决胜；Mongo 无 cursor 场景保持原冻结索引排序，不额外引入边界回表排序。
         if (backend.dialect === 'oceanbase') {
           for (const extra of [
             { tmbIds: [tmbId] },
@@ -3980,73 +4035,17 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             ];
             expect(pages.map((r) => r.chatId)).toEqual(expectedDesc);
 
-            // Filtered export with limit splitting the same-ms group + cursor continuation.
-            const exp1 = await Array.fromAsync(
+            const expAll = await Array.fromAsync(
               chatRepo.openAppLogExportStream({
                 filter: { ...sortFilter, ...extra },
                 needVersionName: false,
                 needVariables: false,
-                limit: 3,
+                limit: 6,
                 batchSize: 2
               })
             );
-            expect(exp1.map((r) => r.chatId)).toEqual(['log-6', 'log-5', 'log-4']);
-            const exp2 = await Array.fromAsync(
-              chatRepo.openAppLogExportStream({
-                filter: {
-                  ...sortFilter,
-                  ...extra,
-                  cursor: { id: exp1[2]!._id, timestamp: exp1[2]!.updateTime!.getTime() }
-                },
-                needVersionName: false,
-                needVariables: false,
-                limit: 3,
-                batchSize: 2
-              })
-            );
-            expect(exp2.map((r) => r.chatId)).toEqual(['log-3', 'log-2', 'log-1']);
+            expect(expAll.map((r) => r.chatId)).toEqual(expectedDesc);
           }
-          // Default cursor page 1 -> page 2 continuation (no drops, no duplicates) for both non-monotonic & ascending inserts.
-          const cursorP1 = await chatRepo.listAppLogsPage({
-            filter: { ...sortFilter, tmbIds: [tmbId] },
-            limit: 3
-          });
-          expect(cursorP1.map((r) => r.chatId)).toEqual(['log-6', 'log-5', 'log-4']);
-          const cursorP2 = await chatRepo.listAppLogsPage({
-            filter: {
-              ...sortFilter,
-              tmbIds: [tmbId],
-              cursor: { id: cursorP1[2]!._id, timestamp: cursorP1[2]!.updateTime!.getTime() }
-            },
-            limit: 3
-          });
-          expect(cursorP2.map((r) => r.chatId)).toEqual(['log-3', 'log-2', 'log-1']);
-
-          const ascAppId = createEntityId();
-          for (const n of [11, 12, 13, 14, 15, 16]) {
-            await insertSortLogRow({
-              appId: ascAppId,
-              id: makeId(n),
-              chatId: `asc-${n}`,
-              updateTime: sameTime
-            });
-          }
-          const ascFilter: ChatAppLogFilter = {
-            appId: ascAppId,
-            dateStart: new Date(sameTime.getTime() - HOUR_MS),
-            dateEnd: new Date(sameTime.getTime() + HOUR_MS),
-            tmbIds: [tmbId]
-          };
-          const ascP1 = await chatRepo.listAppLogsPage({ filter: ascFilter, limit: 3 });
-          expect(ascP1.map((r) => r.chatId)).toEqual(['asc-16', 'asc-15', 'asc-14']);
-          const ascP2 = await chatRepo.listAppLogsPage({
-            filter: {
-              ...ascFilter,
-              cursor: { id: ascP1[2]!._id, timestamp: ascP1[2]!.updateTime!.getTime() }
-            },
-            limit: 3
-          });
-          expect(ascP2.map((r) => r.chatId)).toEqual(['asc-13', 'asc-12', 'asc-11']);
 
           const ascNoTmb = await chatRepo.listAppLogsPage({
             filter: sortFilter,
@@ -4491,7 +4490,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         await seedMeta('meta-empty', 4, { extra: 'secret-large' });
         await seedMeta('meta-none', 5, null);
 
-        const filter: ChatAppLogFilter = {
+        const filter: ChatAppLogExportFilter = {
           appId,
           dateStart: new Date(now.getTime() - HOUR_MS),
           dateEnd: new Date(now.getTime() + HOUR_MS)
@@ -4867,21 +4866,17 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             variables: { tag: 'older-2' }
           });
 
-          const filter: ChatAppLogFilter = {
+          const filter: ChatAppLogExportFilter = {
             appId: exportAppId,
             dateStart: new Date(baseTime.getTime() - HOUR_MS),
             dateEnd: new Date(baseTime.getTime() + HOUR_MS),
             tmbIds: [tmbId]
           };
 
-          const runExport = (opts: {
-            limit: number;
-            batchSize: number;
-            cursor?: ChatAppLogFilter['cursor'];
-          }) =>
+          const runExport = (opts: { limit: number; batchSize: number }) =>
             Array.fromAsync(
               chatRepo.openAppLogExportStream({
-                filter: opts.cursor ? { ...filter, cursor: opts.cursor } : filter,
+                filter,
                 needVersionName: false,
                 needVariables: true,
                 limit: opts.limit,
@@ -4918,12 +4913,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             'exp-older-1',
             'exp-older-2'
           ]);
-          const afterTie5 = await runExport({
-            limit: 3,
-            batchSize: 2,
-            cursor: { id: top3[2]!._id, timestamp: baseTime.getTime() }
-          });
-          expect(afterTie5.map((r) => r.chatId)).toEqual(['exp-tie-4', 'exp-tie-3', 'exp-tie-2']);
 
           const earlyStream = chatRepo.openAppLogExportStream({
             filter,
@@ -5292,7 +5281,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
 
           await sql`ANALYZE TABLE chats`.execute(obDb);
 
-          const errFilter: ChatAppLogFilter = {
+          const errFilter: ChatAppLogExportFilter = {
             appId: targetAppId,
             dateStart: new Date(baseMs - 1000),
             dateEnd: new Date(baseMs + totalTargetRows * 1000 + 1000),

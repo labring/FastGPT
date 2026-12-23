@@ -56,6 +56,7 @@ import {
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
   type ChatAccessRecordDTO,
+  type ChatAppLogExportFilter,
   type ChatAppLogExportStream,
   type ChatAppLogFilter,
   type ChatAppLogRowDTO,
@@ -1465,6 +1466,11 @@ export class MongoChatRepository
     limit?: number;
   } & DbReadOptions): Promise<ChatAppLogRowDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
+    if (filter.cursor !== undefined && ((sort.updateTime ?? -1) !== -1 || sort._id !== -1)) {
+      throw new RangeError(
+        'ChatRepository.listAppLogsPage with filter.cursor requires sort { updateTime: -1, _id: -1 }'
+      );
+    }
     const mongoFilter = this.buildAppLogMongoFilter(filter);
     if (mongoFilter === null) {
       return [];
@@ -1529,13 +1535,16 @@ export class MongoChatRepository
     tx,
     useReadReplica = true
   }: {
-    filter: ChatAppLogFilter;
+    filter: ChatAppLogExportFilter;
     needVersionName: boolean;
     needVariables: boolean;
     limit?: number;
     batchSize?: number;
   } & DbReadOptions): ChatAppLogExportStream {
     const readOpts = this.readOpts({ tx, useReadReplica });
+    if ('cursor' in filter && (filter as ChatAppLogFilter).cursor !== undefined) {
+      throw new RangeError('ChatRepository.openAppLogExportStream does not support filter.cursor');
+    }
     const mongoFilter = this.buildAppLogMongoFilter(filter);
     if (mongoFilter === null) {
       return {
