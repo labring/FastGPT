@@ -230,6 +230,23 @@ export const resolveTransactionDialect = (repos: readonly DialectAwareRepoToken[
   return 'mongo';
 };
 
+/**
+ * 基于参与事务的仓储 Token 推导目标方言并构造 `runInTransaction` 选项：
+ * - 仅在推导为 Mongo 时保留原 `timeoutScope: 'commit'` 提交预算；
+ * - OceanBase 暂不支持 commit-only 超时范围，省略 `timeoutScope` 改用整笔事务超时；
+ * - 混合双引擎与仅 Mongo 仓储由 `resolveTransactionDialect` 提前 fail-closed 抛 `DbConfigurationError`。
+ * 直接调用 `runInTransaction` 时显式传入的非法 `timeoutScope` 仍由 DAL 校验拒绝。
+ */
+export const withMongoCommitTimeout = (
+  repos: readonly DialectAwareRepoToken[]
+): Pick<RunInTransactionOptions, 'repos' | 'timeoutScope'> => {
+  const dialect = resolveTransactionDialect(repos);
+  return {
+    repos,
+    ...(dialect === 'mongo' ? { timeoutScope: 'commit' as const } : {})
+  };
+};
+
 export type RunInTransactionOptions = {
   datasource?: DbDatasource;
   /**

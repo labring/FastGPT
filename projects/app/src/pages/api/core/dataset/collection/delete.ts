@@ -9,7 +9,7 @@ import { createApiFileSourceResolver } from '@fastgpt/service/core/dataset/apiDa
 import { disableApiDatasetSyncAllInSession } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { NextAPI } from '@/service/middleware/entry';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -228,10 +228,7 @@ async function handler(req: ApiRequestProps) {
         }
       }
     },
-    {
-      repos: [DatasetCollectionRepoToken, DatasetRepoToken, S3TtlRepoToken],
-      timeoutScope: 'commit'
-    }
+    withMongoCommitTimeout([DatasetCollectionRepoToken, DatasetRepoToken, S3TtlRepoToken])
   );
 
   // 仅记录实际删除的显式选中项；隐式删除的后代不展开，避免大型目录生成过大的日志。

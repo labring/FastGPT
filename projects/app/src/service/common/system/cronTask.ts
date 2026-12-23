@@ -2,8 +2,10 @@ import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { scheduleScopeVectorDeletion } from '@fastgpt/service/core/dataset/vectorTask/service';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
   cleanupDatasetParseChunksByScope,
@@ -69,7 +71,12 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
               await cleanupDatasetParseChunksByScope(item);
             });
           },
-          { dialect: 'mongo', timeoutScope: 'commit' }
+          withMongoCommitTimeout([
+            DatasetCollectionRepoToken,
+            DatasetDataRepoToken,
+            DatasetQaTrainingRepoToken,
+            VectorTaskRepoToken
+          ])
         );
       }
     } catch (error) {

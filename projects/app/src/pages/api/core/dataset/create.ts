@@ -15,7 +15,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
@@ -129,62 +129,59 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
         ...(S3AvatarSource.extractManagedKey(avatar) ? [S3TtlRepoToken] : [])
       ];
 
-      return runInTransaction(
-        async (tx) => {
-          const ancestorIds = isFolder
-            ? await getFolderAncestorIdsFromParentId({
-                parentId: parentId ? String(parentId) : null,
-                findFolder: (id) =>
-                  datasetRepo.findParentLinkById({
-                    id: String(id),
-                    teamId: String(teamId),
-                    folderOnly: true,
-                    tx
-                  })
-              })
-            : undefined;
-          const dataset = await datasetRepo.create({
-            data: {
+      return runInTransaction(async (tx) => {
+        const ancestorIds = isFolder
+          ? await getFolderAncestorIdsFromParentId({
               parentId: parentId ? String(parentId) : null,
-              ...(ancestorIds ? { ancestorIds } : {}),
-              name,
-              intro,
-              teamId: String(teamId),
-              tmbId: String(tmbId),
-              ...buildDatasetModelFields({
-                agent: agentModelStore,
-                embedding: vectorModelStore,
-                vlm: vlmModelStore,
-                isFolder
-              }),
-              avatar,
-              type,
-              apiDatasetServer,
-              // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
-              // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
-              ...(apiDatasetServer?.permissionSync === true &&
-                !isFolder && { collectionPermissionEnabled: true }),
-              ...(sangforFileParseConfig && { sangforFileParseConfig }),
-              // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
-              inheritPermission
-            },
-            tx
-          });
+              findFolder: (id) =>
+                datasetRepo.findParentLinkById({
+                  id: String(id),
+                  teamId: String(teamId),
+                  folderOnly: true,
+                  tx
+                })
+            })
+          : undefined;
+        const dataset = await datasetRepo.create({
+          data: {
+            parentId: parentId ? String(parentId) : null,
+            ...(ancestorIds ? { ancestorIds } : {}),
+            name,
+            intro,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            ...buildDatasetModelFields({
+              agent: agentModelStore,
+              embedding: vectorModelStore,
+              vlm: vlmModelStore,
+              isFolder
+            }),
+            avatar,
+            type,
+            apiDatasetServer,
+            // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
+            // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
+            ...(apiDatasetServer?.permissionSync === true &&
+              !isFolder && { collectionPermissionEnabled: true }),
+            ...(sangforFileParseConfig && { sangforFileParseConfig }),
+            // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
+            inheritPermission
+          },
+          tx
+        });
 
-          await createResourceDefaultCollaborators({
-            resource: dataset,
-            resourceType: PerResourceTypeEnum.dataset,
-            tmbId,
-            tx
-          });
+        await createResourceDefaultCollaborators({
+          resource: dataset,
+          resourceType: PerResourceTypeEnum.dataset,
+          tmbId,
+          tx
+        });
 
-          await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-          lease.assertValid();
+        await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+        lease.assertValid();
 
-          return dataset._id;
-        },
-        { repos, timeoutScope: 'commit' }
-      );
+        return dataset._id;
+      }, withMongoCommitTimeout(repos));
     }
   );
 

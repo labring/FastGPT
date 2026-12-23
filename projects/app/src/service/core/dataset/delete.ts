@@ -7,7 +7,7 @@ import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mo
 import { addDatasetDeleteJob } from '@fastgpt/service/core/dataset/delete';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -46,7 +46,7 @@ export const deleteDataset = async ({
         await addDatasetDeleteJob({ teamId, datasetId: id });
       });
     },
-    { repos: [DatasetRepoToken, DatasetCollectionRepoToken], timeoutScope: 'commit' }
+    withMongoCommitTimeout([DatasetRepoToken, DatasetCollectionRepoToken])
   );
 
   addAuditLog({

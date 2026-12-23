@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
+import { defineRepoToken } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
@@ -36,6 +38,8 @@ type CapturedOceanBaseQuery = {
   sql: string;
   parameters: readonly unknown[];
 };
+
+const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
 
 const configureMixedRuntime = ({
   onOceanBaseQuery = () => undefined,
@@ -169,7 +173,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
           match: { preLoginCode: '123456' }
         },
         handler,
-        { repos: [DatasetRepoToken] }
+        { repos: [mongoOnlyTestRepoToken] }
       )
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
@@ -202,7 +206,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
 
     await expect(
       consumeLoginVerification(
-        { challenge: 'challenge-token', code: '123456', repos: [DatasetRepoToken] },
+        { challenge: 'challenge-token', code: '123456', repos: [mongoOnlyTestRepoToken] },
         handler
       )
     ).rejects.toBeInstanceOf(DbConfigurationError);
@@ -266,14 +270,14 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
       }
     });
 
-    // DatasetRepoToken 仍为 Mongo 专属；跨方言事务中缓存失效必须延后到 commit 之后执行。
+    // 专用 Mongo-only 测试仓储；跨方言事务中缓存失效必须延后到 commit 之后执行。
     await runInTransaction(
       async (tx) => {
         events.push('mongo-write');
         await clearMemberModelsCache({ teamId, tx });
         events.push('before-commit');
       },
-      { repos: [DatasetRepoToken] }
+      { repos: [mongoOnlyTestRepoToken] }
     );
     expect(events).toEqual(['mongo-write', 'before-commit', 'cache-deleted']);
 
@@ -285,7 +289,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
           await clearMemberModelsCache({ teamId, tx });
           throw new Error('rollback-trigger');
         },
-        { repos: [DatasetRepoToken] }
+        { repos: [mongoOnlyTestRepoToken] }
       )
     ).rejects.toThrow('rollback-trigger');
     expect(events).toEqual(['mongo-write']);
@@ -376,7 +380,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
 
     await expect(
       runInTransaction(callback, {
-        repos: [DatasetRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken, ImageRepoToken]
+        repos: [mongoOnlyTestRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken, ImageRepoToken]
       })
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
@@ -385,11 +389,13 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     expect(obQueries).toHaveLength(0);
     expect(mongoTxEvents).toHaveLength(0);
 
-    // #9151 完成 AgentSkill 与 AgentSkillsVersion 适配后，该组合全量支持 OceanBase，直接路由至 OceanBase 事务。
+    // #9151 完成 AgentSkill 与 AgentSkillsVersion 适配、OB-19 完成 Dataset 与 DatasetCollection 适配后，该组合全量支持 OceanBase，直接路由至 OceanBase 事务。
     await runInTransaction(callback, {
       repos: [
         AgentSkillRepoToken,
         AgentSkillsVersionRepoToken,
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
         ResourcePermissionRepoToken,
         S3TtlRepoToken,
         ImageRepoToken

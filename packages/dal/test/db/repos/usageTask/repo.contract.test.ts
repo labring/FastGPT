@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
@@ -238,6 +238,7 @@ describe('UsageTaskRepository OceanBase DDL, L0 SQL & runtime boundaries', () =>
       oceanBaseExecutorResolver: () => db
     });
 
+    const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
     const migratedTokenSets = [
       // Pro settlement.ts:233-239
       [
@@ -248,20 +249,25 @@ describe('UsageTaskRepository OceanBase DDL, L0 SQL & runtime boundaries', () =>
         TeamRepoToken
       ],
       // Main delete/processor.ts:155
-      [UsageTaskRepoToken, TeamSubscriptionRepoToken, TeamRepoToken]
+      [UsageTaskRepoToken, TeamSubscriptionRepoToken, TeamRepoToken],
+      // Main reTrainingCollection.ts:114-120（OB-19 已完成 DatasetCollection 双引擎适配）
+      [DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken]
     ] as const;
 
     for (const repos of migratedTokenSets) {
       expect(resolveTransactionDialect(repos)).toBe('oceanbase');
     }
 
-    // Main reTrainingCollection.ts:110 仍混用未迁出的 Mongo 专用 DatasetCollection 与已迁 OceanBase 仓储。
+    // 纯路由反例：混用仅提供 Mongo 的测试 Token 与已迁 OceanBase 仓储必须在回调前 fail-closed。
     const mixedTokenSets = [
-      [DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken]
+      [mongoOnlyTestRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken]
     ] as const;
 
     for (const repos of mixedTokenSets) {
       expect(() => resolveTransactionDialect(repos)).toThrow(DbConfigurationError);
+      expect(() => resolveTransactionDialect(repos)).toThrow(
+        /Cannot mix oceanbase-capable and mongo-only/
+      );
       const callback = vi.fn(async () => 'should-not-run');
       await expect(runInTransaction(callback, { repos: [...repos] })).rejects.toThrow(
         DbConfigurationError

@@ -18,7 +18,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
@@ -135,7 +135,7 @@ export const applyApiDatasetSyncAll = async ({
   if (tx) {
     await apply(tx);
   } else {
-    await runInTransaction(apply, { dialect: 'mongo' });
+    await runInTransaction(apply, { repos: [DatasetRepoToken, DatasetCollectionRepoToken] });
   }
 };
 
@@ -188,10 +188,10 @@ export const applyLegacyApiFileFolders = async ({
   };
   return tx
     ? apply(tx)
-    : runInTransaction(apply, {
-        repos: [DatasetRepoToken, DatasetCollectionRepoToken],
-        timeoutScope: 'commit'
-      });
+    : runInTransaction(
+        apply,
+        withMongoCommitTimeout([DatasetRepoToken, DatasetCollectionRepoToken])
+      );
 };
 
 /**
@@ -609,10 +609,11 @@ export const createApiDatasetCollection = async ({
     // ACL 迁移必须先于 parentId 写入（要读变更前的父级），两者同一事务
     const correctionResult = await runInTransaction(
       (tx) => bulkMoveCollectionsParent({ teamId, items: corrections, tx }),
-      {
-        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        ResourcePermissionRepoToken
+      ])
     );
 
     if (correctionResult.failedIds.length) {
@@ -690,7 +691,10 @@ export const createApiDatasetCollection = async ({
             tx
           }),
         // 整批（4w 量级）一个事务，默认 60s 提交上限不够
-        { repos: txRepos, timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS, timeoutScope: 'commit' }
+        {
+          ...withMongoCommitTimeout(txRepos),
+          timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS
+        }
       );
       successCount += writable.length;
       createdCollectionIds = result.collectionIds;
@@ -737,7 +741,7 @@ export const createApiDatasetCollection = async ({
           tx: writeTx
         });
       },
-      { dialect: 'mongo' }
+      { repos: [DatasetRepoToken, DatasetCollectionRepoToken] }
     );
   }
 

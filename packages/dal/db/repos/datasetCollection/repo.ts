@@ -1,11 +1,13 @@
 import { defineRepoToken } from '../../container';
 import type { DatasetCollectionRepository } from './repo.type';
 import { MongoDatasetCollectionRepository } from './mongo/repo';
+import { OceanBaseDatasetCollectionRepository } from './oceanbase/repo';
 
-/** DatasetCollection 领域仓储 DI Token（当前仅提供 MongoDB 实现）。 */
+/** DatasetCollection 领域仓储 DI Token。 */
 export const DatasetCollectionRepoToken = defineRepoToken<DatasetCollectionRepository>(
   'DatasetCollectionRepository',
   {
-    mongo: (runtime) => new MongoDatasetCollectionRepository(runtime)
+    mongo: (runtime) => new MongoDatasetCollectionRepository(runtime),
+    oceanbase: (runtime) => new OceanBaseDatasetCollectionRepository(runtime)
   }
 );

@@ -7,14 +7,28 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { PermissionSyncDeadlineError } from '@fastgpt/service/core/dataset/apiDataset/permission/utils';
 
-const markIndependent = vi.fn();
-const findDatasetIdById = vi.fn();
-const findDirectChildren = vi.fn();
-const syncResourceTreePermissions = vi.fn();
-const replaceResources = vi.fn();
-const fakeTx = { id: 'tx-1', dialect: 'mongo', datasource: 'main', afterCommit: vi.fn() };
-const runInTransaction = vi.fn(async (cb: (tx: unknown) => Promise<void>) => cb(fakeTx));
-const bumpCollectionPermissionVersion = vi.fn();
+const {
+  markIndependent,
+  findDatasetIdById,
+  findDirectChildren,
+  syncResourceTreePermissions,
+  replaceResources,
+  fakeTx,
+  runInTransaction,
+  bumpCollectionPermissionVersion
+} = vi.hoisted(() => {
+  const fakeTx = { id: 'tx-1', dialect: 'mongo', datasource: 'main', afterCommit: vi.fn() };
+  return {
+    markIndependent: vi.fn(),
+    findDatasetIdById: vi.fn(),
+    findDirectChildren: vi.fn(),
+    syncResourceTreePermissions: vi.fn(),
+    replaceResources: vi.fn(),
+    fakeTx,
+    runInTransaction: vi.fn(async (cb: (tx: unknown) => Promise<void>) => cb(fakeTx)),
+    bumpCollectionPermissionVersion: vi.fn()
+  };
+});
 
 vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();

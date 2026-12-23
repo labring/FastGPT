@@ -6,7 +6,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { createHash, randomUUID } from 'node:crypto';
 import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
@@ -407,7 +407,7 @@ export async function runPermissionSwitch(
           await acl.upsertResourceCollaborators({ teamId, resourceType, entries, tx });
         return advance({ building: true, source: p.source, cursor, offset });
       },
-      { repos, timeoutScope: 'commit' }
+      withMongoCommitTimeout(repos)
     );
     if (!next) return;
     task = next;
@@ -422,10 +422,7 @@ type SwitchRequest = Scope & { actorTmbId?: string };
 async function switchPermissions({ actorTmbId, ...scope }: SwitchRequest, enable: boolean) {
   const result = await runInTransaction(
     (tx) => beginPermissionSwitch(scope, { enable, tx, actorTmbId }),
-    {
-      repos,
-      timeoutScope: 'commit'
-    }
+    withMongoCommitTimeout(repos)
   );
   if (result.task) await runPermissionSwitch(scope, { task: result.task, items: result.items });
   return { collectionCount: result.collectionCount };

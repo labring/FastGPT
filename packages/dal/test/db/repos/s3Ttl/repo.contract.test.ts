@@ -16,7 +16,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '../../../../db/transaction';
-import { injectRepo } from '../../../../db/container';
+import { defineRepoToken, injectRepo } from '../../../../db/container';
 import { DbConfigurationError, DbError } from '../../../../db/errors';
 import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
@@ -2182,14 +2182,30 @@ describe('PR OB-2 hybrid mode real-Token transaction verification', () => {
       ).resolves.toBe('oceanbase');
       expect(accountCallback).toHaveBeenCalledTimes(1);
 
-      const reTrainingCallback = vi.fn(async () => 'should-not-run');
+      const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
+      const reTrainingCallback = vi.fn(async (tx) => tx.dialect);
       await expect(
         runInTransaction(reTrainingCallback, {
           datasource: 'main',
           repos: [DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken]
         })
+      ).resolves.toBe('oceanbase');
+      expect(reTrainingCallback).toHaveBeenCalledTimes(1);
+
+      const mixedCallback = vi.fn(async () => 'should-not-run');
+      await expect(
+        runInTransaction(mixedCallback, {
+          datasource: 'main',
+          repos: [mongoOnlyTestRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken]
+        })
       ).rejects.toThrow(DbConfigurationError);
-      expect(reTrainingCallback).not.toHaveBeenCalled();
+      await expect(
+        runInTransaction(mixedCallback, {
+          datasource: 'main',
+          repos: [mongoOnlyTestRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken]
+        })
+      ).rejects.toThrow(/Cannot mix oceanbase-capable and mongo-only/);
+      expect(mixedCallback).not.toHaveBeenCalled();
 
       const pureOb2Dialect = await runInTransaction(async (tx) => tx.dialect, {
         datasource: 'main',

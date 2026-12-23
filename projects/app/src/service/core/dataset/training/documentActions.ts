@@ -10,7 +10,7 @@ import { documentIndexTrainingModes } from '@fastgpt/dal/db/repos/datasetData/re
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
@@ -257,16 +257,13 @@ const retryDocumentTrainingItems = async ({
       });
       return retryParse || dataModifiedCount > 0 || qaMatchedCount > 0;
     },
-    {
-      repos: [
-        DatasetRepoToken,
-        DatasetCollectionRepoToken,
-        DatasetDataRepoToken,
-        DatasetQaTrainingRepoToken,
-        S3TtlRepoToken
-      ],
-      timeoutScope: 'commit'
-    }
+    withMongoCommitTimeout([
+      DatasetRepoToken,
+      DatasetCollectionRepoToken,
+      DatasetDataRepoToken,
+      DatasetQaTrainingRepoToken,
+      S3TtlRepoToken
+    ])
   );
 };
 

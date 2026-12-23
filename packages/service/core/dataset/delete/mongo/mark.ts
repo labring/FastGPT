@@ -10,7 +10,9 @@ export const markDatasetsForDeletion = async (
   tx?: DbSession
 ): Promise<void> => {
   if (!tx) {
-    return runInTransaction((tx) => markDatasetsForDeletion(input, tx), { dialect: 'mongo' });
+    return runInTransaction((tx) => markDatasetsForDeletion(input, tx), {
+      repos: [DatasetRepoToken, DatasetCollectionRepoToken]
+    });
   }
   const { teamId, datasetIds } = input;
   const normalizedTeamId = String(teamId);
