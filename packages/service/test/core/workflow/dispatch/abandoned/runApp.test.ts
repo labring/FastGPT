@@ -4,6 +4,7 @@ import {
   getCapturedTestWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   NodeInputKeyEnum,
@@ -46,7 +47,8 @@ const createParentVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      id: 'parent-app',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'parent-app',
       teamId: 'team',
       tmbId: 'parent-tmb',
       name: 'parent'
@@ -153,7 +155,8 @@ describe('abandoned dispatchAppRequest', () => {
     const nodeSummary = createNodeSummary();
     const result = await dispatchAppRequest({
       runningAppInfo: {
-        id: 'parent-app',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'parent-app',
         teamId: 'team',
         tmbId: 'parent-tmb',
         name: 'parent'
@@ -194,7 +197,8 @@ describe('abandoned dispatchAppRequest', () => {
     expect(parentVariableState.get('shared')).toBe('parent-value');
     expect(usagePush).toHaveBeenCalledWith([
       {
-        moduleName: 'child',
+        moduleName: 'child model',
+        toolId: 'child-app',
         totalPoints: 5
       }
     ]);

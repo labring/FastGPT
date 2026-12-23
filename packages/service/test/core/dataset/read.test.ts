@@ -120,6 +120,7 @@ describe('readDatasetSourceRawText', () => {
       caller: 'dataset_import',
       teamId: 'team-a',
       tmbId: 'tmb-a',
+      datasetId: 'dataset-a',
       source: csvSource,
       getFormatText: false,
       forceSystemParse: true

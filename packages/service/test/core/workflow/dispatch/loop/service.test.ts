@@ -6,7 +6,7 @@ import {
   pushSubWorkflowUsage
 } from '@fastgpt/service/core/workflow/dispatch/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
@@ -30,7 +30,7 @@ const makeNode = (
   inputs: inputs.map((i) => ({
     key: i.key,
     renderTypeList: [],
-    valueType: 'any',
+    valueType: WorkflowIOValueTypeEnum.any,
     label: '',
     value: i.value
   })),
@@ -174,43 +174,23 @@ describe('loop/service', () => {
 
   // ────────────────────────────────────────────────────────────────────────────
   describe('pushSubWorkflowUsage', () => {
-    it('返回 flowUsages 中 totalPoints 之和', () => {
+    it('返回积分小计，向父流程只传递原始明细，保留零积分调用', () => {
       const usagePush = vi.fn();
-      const response = makeDispatchFlowResponse({
-        flowUsages: [
-          { totalPoints: 10, moduleName: 'a' } as any,
-          { totalPoints: 5, moduleName: 'b' } as any
-        ]
-      });
-      const pts = pushSubWorkflowUsage({ usagePush, response, name: 'myNode', iteration: 0 });
-      expect(pts).toBe(15);
+      const flowUsages = [
+        { totalPoints: 10, moduleName: 'a', modelId: 'model', inputTokens: 7 },
+        { totalPoints: 5, moduleName: 'b', modelId: 'model', outputTokens: 3 },
+        { totalPoints: 0, moduleName: 'free', modelId: 'free-model', totalTokens: 2 }
+      ];
+      const response = makeDispatchFlowResponse({ flowUsages });
+      expect(pushSubWorkflowUsage({ usagePush, response })).toBe(15);
+      expect(usagePush).toHaveBeenCalledExactlyOnceWith(flowUsages);
     });
 
-    it('调用 usagePush 一次，参数包含 totalPoints 和正确的 moduleName', () => {
-      const usagePush = vi.fn();
-      const response = makeDispatchFlowResponse({
-        flowUsages: [{ totalPoints: 7, moduleName: 'x' } as any]
-      });
-      pushSubWorkflowUsage({ usagePush, response, name: 'loopNode', iteration: 3 });
-      expect(usagePush).toHaveBeenCalledOnce();
-      expect(usagePush).toHaveBeenCalledWith([{ totalPoints: 7, moduleName: 'loopNode-3' }]);
-    });
-
-    it('flowUsages 为空时返回 0', () => {
+    it('没有明细时返回 0，不追加小计行', () => {
       const usagePush = vi.fn();
       const response = makeDispatchFlowResponse({ flowUsages: [] });
-      const pts = pushSubWorkflowUsage({ usagePush, response, name: 'node', iteration: 0 });
-      expect(pts).toBe(0);
-      expect(usagePush).toHaveBeenCalledWith([{ totalPoints: 0, moduleName: 'node-0' }]);
-    });
-
-    it('iteration 正确拼接到 moduleName', () => {
-      const usagePush = vi.fn();
-      const response = makeDispatchFlowResponse({
-        flowUsages: [{ totalPoints: 1, moduleName: 'z' } as any]
-      });
-      pushSubWorkflowUsage({ usagePush, response, name: 'parallel', iteration: 99 });
-      expect(usagePush).toHaveBeenCalledWith([{ totalPoints: 1, moduleName: 'parallel-99' }]);
+      expect(pushSubWorkflowUsage({ usagePush, response })).toBe(0);
+      expect(usagePush).not.toHaveBeenCalled();
     });
   });
 

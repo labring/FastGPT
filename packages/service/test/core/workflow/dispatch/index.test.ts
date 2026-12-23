@@ -947,7 +947,9 @@ describe('dispatchWorkFlow entry context isolation', () => {
       );
       expect(executionContexts[0].agentSandboxPrepareActions).toBe(agentSandboxPrepareActions);
       expect(executionContexts[0].node).toBe(node);
-      expect(concatUsage).toHaveBeenCalledExactlyOnceWith(2);
+      expect(concatUsage).toHaveBeenCalledExactlyOnceWith([
+        { moduleName: 'context test', totalPoints: 2 }
+      ]);
       expect(variableValues).toEqual(['http-context-chat']);
       // 入口激活流程 Context 时持有初始预算；进入节点 callback 前已同步预扣 1 步。
       expect(contextRun).toHaveBeenCalledTimes(2);

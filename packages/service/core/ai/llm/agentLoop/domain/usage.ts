@@ -1,7 +1,25 @@
-import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import type { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 
-export type AgentLoopUsage = ChatNodeUsageType;
+type AgentModelCall = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  totalPoints: number;
+};
+
+/** Agent Loop 只描述执行用量，由调用方的适配层转换为工作流账单。 */
+export type AgentLoopUsage = AgentModelCall & {
+  calls?: AgentModelCall[];
+  itemType?: UsageItemTypeEnum;
+  moduleName: string;
+  modelId?: string;
+  toolId?: string;
+  datasetId?: string;
+  pages?: number;
+};
 
 /** 过滤 provider 或工具返回的空 usage，统一 Agent Loop 内部的数组处理。 */
 export const normalizeAgentLoopUsages = (usages?: Array<AgentLoopUsage | undefined>) =>

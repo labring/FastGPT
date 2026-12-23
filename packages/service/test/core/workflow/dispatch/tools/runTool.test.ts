@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext,
@@ -352,6 +353,8 @@ describe('dispatchRunTool runtime toolset auth', () => {
       expect(props.usagePush).toHaveBeenCalledWith([
         {
           moduleName: 'Tool node',
+          itemType: UsageItemTypeEnum.toolFee,
+          toolId: 'search',
           totalPoints: expectedPoints
         }
       ]);
@@ -1514,6 +1517,8 @@ describe('parseToolId', () => {
     expect(legacyProps.usagePush).toHaveBeenCalledWith([
       {
         moduleName: 'Tool node',
+        itemType: UsageItemTypeEnum.toolFee,
+        toolId: 'search',
         totalPoints: 6
       }
     ]);

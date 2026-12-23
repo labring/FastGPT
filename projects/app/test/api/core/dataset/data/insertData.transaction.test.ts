@@ -1,6 +1,8 @@
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import createIndex from '@/pages/api/core/dataset/data/index/create';
 import updateIndex from '@/pages/api/core/dataset/data/index/update';
+import * as tiktoken from '@fastgpt/service/common/string/tiktoken';
+import { countPromptTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
 import * as system from '@fastgpt/service/common/system/constants';
 import { usageSettlementMQService } from '@fastgpt/dal/redis/bullmq/services/usageSettlement';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -100,6 +102,9 @@ it.each(['retry', 'abort', 'unknown'])(
 );
 
 it('records an explicit zero for each new vector, but skips a reused index', async () => {
+  vi.spyOn(tiktoken, 'countPromptTokens').mockImplementation(async (text) =>
+    countPromptTokensInWorker(text)
+  );
   const { root, scope } = await createDatasetCollectionFixture();
   await injectRepo(DatasetRepoToken).updateEmbeddingModel({
     teamId: scope.teamId,
