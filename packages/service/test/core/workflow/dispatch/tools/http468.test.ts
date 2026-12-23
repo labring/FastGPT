@@ -79,6 +79,20 @@ describe('dispatchHttp468Request empty keys', () => {
     isInternalAddressMock.mockResolvedValue(false);
   });
 
+  it('专用请求头只用于发送，节点详情原样保留普通头', async () => {
+    const props = buildProps(ContentTypes.none);
+    props.params[NodeInputKeyEnum.headerSecret] = { 'X-Secret': { value: 'token-1234' } };
+    props.params[NodeInputKeyEnum.httpHeaders] = [
+      { key: 'X-API-Key', type: 'string', value: 'tenant-a' }
+    ];
+    const result = await dispatchHttp468Request(props);
+    expect(axiosMock.mock.calls[0][0].headers).toMatchObject({
+      'X-Secret': 'token-1234',
+      'X-API-Key': 'tenant-a'
+    });
+    expect(result.responseData?.headers).toEqual({ 'X-API-Key': 'tenant-a' });
+  });
+
   it.each(
     [ContentTypes.formData, ContentTypes.xWwwFormUrlencoded].flatMap((httpContentType) =>
       [true, false].map((hasType) => ({ httpContentType, hasType }))

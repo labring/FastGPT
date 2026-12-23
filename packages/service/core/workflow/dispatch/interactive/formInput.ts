@@ -1,3 +1,4 @@
+import { maskSecretValue } from '../utils/maskSecretValue';
 import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -247,7 +248,14 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
     },
     [DispatchNodeResponseKeyEnum.toolResponse]: userInputVal,
     [DispatchNodeResponseKeyEnum.nodeResponse]: {
-      formInputResult: userInputVal
+      formInputResult: Object.fromEntries(
+        userInputEntries.map(([key, value]) => [
+          key,
+          inputConfigMap.get(key)?.type === FlowNodeInputTypeEnum.password
+            ? maskSecretValue(value)
+            : value
+        ])
+      )
     }
   };
 };

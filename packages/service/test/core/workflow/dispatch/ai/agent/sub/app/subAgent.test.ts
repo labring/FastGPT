@@ -471,7 +471,10 @@ describe('dispatchSubAgentTool orchestration', () => {
       ]
     }
   ])('rejects cycle guard violation: $name', async ({ callStack }) => {
-    const res = await dispatchSubAgentTool(createBaseProps({ runtimeControl: { callStack } }));
+    const res = await dispatchSubAgentTool(
+      createBaseProps({ customAppVariables: { code: '09' }, runtimeControl: { callStack } })
+    );
+    expect(res.nodeResponse?.toolInput).toEqual({ userChatInput: 'Analyze Q4 revenue' });
     expect(res.errorMessage).toContain('recursive call cycle');
     expect(mocks.runWorkflow).not.toHaveBeenCalled();
   });
@@ -861,6 +864,7 @@ describe('dispatchSubAgentTool orchestration', () => {
       dispatchSubAgentTool(
         createBaseProps({
           resumeAgentId: SUB_SESSION_ID,
+          customAppVariables: { code: '09' },
           runtimeControl: { persistSubagent: true, budget: sharedBudget }
         })
       );
@@ -873,6 +877,10 @@ describe('dispatchSubAgentTool orchestration', () => {
     // Sibling Call 2 arrives during parent moderation window -> blocked by active occupation without running child workflow
     const call2DuringModeration = await resumeCall();
     expect(call2DuringModeration.errorMessage).toContain('[Sub-agent busy]');
+    expect(call2DuringModeration.nodeResponse?.toolInput).toEqual({
+      userChatInput: 'Analyze Q4 revenue',
+      resumeAgentId: SUB_SESSION_ID
+    });
     expect(mocks.runWorkflow).toHaveBeenCalledTimes(1);
 
     await call1Res.settleAfterModeration?.(true);

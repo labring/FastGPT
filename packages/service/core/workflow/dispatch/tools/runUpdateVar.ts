@@ -1,6 +1,8 @@
+import { maskSecretValue } from '../utils/maskSecretValue';
 import { getWorkflowContext } from '../context';
 import {
   type NodeInputKeyEnum,
+  VariableInputEnum,
   VARIABLE_NODE_ID,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
@@ -175,6 +177,9 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
     // 写回
     if (varNodeId === VARIABLE_NODE_ID) {
       value = await variableState.set(varKey, value);
+      if (variables.find(({ key }) => key === varKey)?.type === VariableInputEnum.password) {
+        value = maskSecretValue(value);
+      }
     } else {
       const node = runtimeNodesMap.get(varNodeId);
       node?.outputs?.find((output) => {
