@@ -20,8 +20,8 @@ import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 
 const ModelProvider = () => {
   const { t } = useSafeTranslation();
-  const { feConfigs, initd } = useSystemStore();
-  const { userInfo } = useUserStore();
+  const { feConfigs, initd, subPlans } = useSystemStore();
+  const { userInfo, teamPlanStatus, initTeamPlanStatus } = useUserStore();
   const { toast } = useToast();
   const router = useRouter();
 
@@ -34,8 +34,46 @@ const ModelProvider = () => {
   );
   const teamId = userInfo?.team?.teamId;
   const tmbId = userInfo?.team?.tmbId;
+  const hasCommercialStandardPlans = Boolean(subPlans?.standard);
+  const [settledPlanTeamId, setSettledPlanTeamId] = useState<string>();
   const [replaceSession, setReplaceSession] = useState<{ teamId: string; tmbId?: string }>();
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
+
+  // 开启团队模型时刷新当前团队套餐，避免切换团队、开关商业套餐或管理员改配额后沿用旧缓存状态。
+  useEffect(() => {
+    if (!initd || !feConfigs.isPlus || !feConfigs.enable_team_model) return;
+    if (!teamId || !initTeamPlanStatus) return;
+
+    let active = true;
+    void initTeamPlanStatus()
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) {
+          setSettledPlanTeamId(teamId);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [feConfigs.enable_team_model, feConfigs.isPlus, initTeamPlanStatus, initd, teamId]);
+
+  const isTeamPlanForCurrentTeam = Boolean(
+    teamPlanStatus &&
+    (!teamPlanStatus.standard?.teamId || !teamId || teamPlanStatus.standard.teamId === teamId)
+  );
+  const isWaitingTeamPlan = Boolean(
+    feConfigs.enable_team_model &&
+    hasCommercialStandardPlans &&
+    teamId &&
+    !isTeamPlanForCurrentTeam &&
+    settledPlanTeamId !== teamId
+  );
+  // 商业套餐启用时，teamModelRequestsPerMinute 未配置或为 0 表示禁止使用团队模型，直接隐藏管理入口。
+  const isTeamModelPlanSupported = isTeamPlanForCurrentTeam
+    ? !teamPlanStatus?.standard || (teamPlanStatus.standard.teamModelRequestsPerMinute ?? 0) > 0
+    : !hasCommercialStandardPlans;
+  const showTeamModelManagement = Boolean(feConfigs.enable_team_model && isTeamModelPlanSupported);
   const referenceStatusQuery = useModelQuery({
     enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
     // 有意不监听目录变更，避免手工启停/编辑模型时高频触发全团队 exists 扫描；仅在页面进入与替换提交后刷新。
@@ -95,18 +133,33 @@ const ModelProvider = () => {
     void router.replace('/account/info');
   }, [feConfigs.isPlus, initd, router]);
 
+  useEffect(() => {
+    if (!router.isReady || isWaitingTeamPlan || showTeamModelManagement) return;
+    if (router.query?.modelTab === undefined) return;
+
+    const { modelTab: _removedTab, ...restQuery } = router.query;
+    void router.replace(
+      {
+        pathname: router.pathname,
+        query: restQuery
+      },
+      undefined,
+      { shallow: true }
+    );
+  }, [isWaitingTeamPlan, router, showTeamModelManagement]);
+
   if (replaceSession && (replaceSession.teamId !== teamId || replaceSession.tmbId !== tmbId)) {
     setReplaceSession(undefined);
   }
 
-  if (!initd || !feConfigs.isPlus) {
+  if (!initd || !feConfigs.isPlus || isWaitingTeamPlan) {
     return <AccountContainer isLoading>{null}</AccountContainer>;
   }
 
   return (
     <AccountContainer>
       <Flex {...accountPageRootStyles} flexDirection={'column'}>
-        {!feConfigs.enable_team_model && (
+        {!showTeamModelManagement && (
           <Flex
             display={['none', 'flex']}
             h={'64px'}
@@ -129,7 +182,7 @@ const ModelProvider = () => {
           py={6}
           pt={[4, 6]}
         >
-          {feConfigs.enable_team_model ? (
+          {showTeamModelManagement ? (
             <ModelManagementContainer
               channelType="team"
               scrollPositionKey="account-model-tabs"
