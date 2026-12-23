@@ -13,6 +13,7 @@ import {
 import { PluginInputModule } from '../../template/system/pluginInput';
 import { PluginOutputModule } from '../../template/system/pluginOutput';
 import { WorkflowStart } from '../../template/system/workflowStart';
+import { normalizeUserInputFormItem } from '../../template/system/interactive/constants';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
 import { BoolSchema } from '../../../../common/zod';
@@ -351,17 +352,15 @@ export const migrateLegacyWorkflowStructureData = ({
       }
       const cleanedInput = stripInvalidTimeGranularity(input);
 
-      // 旧表单清空长度上限后保存空串，画布表单配置只接受可选数字。
+      // 旧表单清空可选数值限制后可能保存空串，或以 undefined 落库为 null；画布表单配置只接受可选数字。
       if (
         node.flowNodeType === FlowNodeTypeEnum.formInput &&
         cleanedInput.key === NodeInputKeyEnum.userInputForms &&
         Array.isArray(cleanedInput.value)
       ) {
-        cleanedInput.value = cleanedInput.value.map((field: unknown) => {
-          if (!isRecord(field) || field.maxLength !== '') return field;
-          const { maxLength: _maxLength, ...rest } = field;
-          return rest;
-        });
+        cleanedInput.value = cleanedInput.value.map((field: unknown) =>
+          isRecord(field) ? normalizeUserInputFormItem(field) : field
+        );
       }
 
       const inputList = normalizeInputList(cleanedInput.inputList);
