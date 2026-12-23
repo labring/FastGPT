@@ -1347,6 +1347,8 @@ describe.each(datasetErrorBackends)(
       const dsRebuildFailed = createEntityId();
       const dsChunkPaused = createEntityId();
       const dsManyDeleting = createEntityId();
+      const dsManyDeletingChunks = createEntityId();
+      const dsManyDeletingRebuild = createEntityId();
 
       const colPP = createEntityId();
       const colQE = createEntityId();
@@ -1355,6 +1357,8 @@ describe.each(datasetErrorBackends)(
       const colRF = createEntityId();
       const colCP = createEntityId();
       const colLiveAfterDeleting = 'ffffffffffffffffffffff99';
+      const colLiveChunks = 'ffffffffffffffffffffff98';
+      const colLiveRebuild = 'ffffffffffffffffffffff97';
 
       await obDb
         .insertInto(DatasetCollectionTableName)
@@ -1419,6 +1423,22 @@ describe.each(datasetErrorBackends)(
             tmb_id: targetTmbId,
             dataset_id: dsManyDeleting,
             name: 'Live After 401 Deleting',
+            type: DatasetCollectionTypeEnum.file
+          },
+          {
+            _id: colLiveChunks,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsManyDeletingChunks,
+            name: 'Live Chunks After 401 Deleting',
+            type: DatasetCollectionTypeEnum.file
+          },
+          {
+            _id: colLiveRebuild,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsManyDeletingRebuild,
+            name: 'Live Rebuild After 401 Deleting',
             type: DatasetCollectionTypeEnum.file
           }
         ])
@@ -1564,6 +1584,77 @@ describe.each(datasetErrorBackends)(
         ])
         .execute();
 
+      const seedManyDeletingChunksDataset = async ({
+        datasetId,
+        liveCollectionId,
+        indexStatus,
+        indexError
+      }: {
+        datasetId: string;
+        liveCollectionId: string;
+        indexStatus: string;
+        indexError: number | null;
+      }) => {
+        const extraDelCols: Record<string, unknown>[] = [];
+        const extraDelIds: string[] = [];
+        const extraChunks: Record<string, unknown>[] = [];
+        for (let i = 0; i < 401; i += 1) {
+          const dcId = createEntityId();
+          extraDelIds.push(dcId);
+          extraDelCols.push({
+            _id: dcId,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: datasetId,
+            name: `DelChunk ${i}`,
+            type: DatasetCollectionTypeEnum.file,
+            delete_time: noiseNow
+          });
+        }
+        // 严格按递增排序取前 105 个软删集合（均小于 ffffffffffffffffffffff9x），迫使游标翻过第 1/2 页
+        const sortedDelIds = [...extraDelIds].sort();
+        for (let i = 0; i < 105; i += 1) {
+          extraChunks.push({
+            _id: createEntityId(),
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: datasetId,
+            collection_id: sortedDelIds[i]!,
+            q: '',
+            chunk_index: i,
+            index_status: indexStatus,
+            index_error: indexError,
+            indexes_state: DATASET_DATA_INDEXES_STATE.array
+          });
+        }
+        extraChunks.push({
+          _id: createEntityId(),
+          team_id: targetTeamId,
+          tmb_id: targetTmbId,
+          dataset_id: datasetId,
+          collection_id: liveCollectionId,
+          q: 'live chunk after 401 deleting',
+          chunk_index: 1,
+          index_status: indexStatus,
+          index_error: indexError,
+          indexes_state: DATASET_DATA_INDEXES_STATE.array
+        });
+        await obDb.insertInto(DatasetCollectionTableName).values(extraDelCols).execute();
+        await obDb.insertInto(DatasetDataTableName).values(extraChunks).execute();
+      };
+      await seedManyDeletingChunksDataset({
+        datasetId: dsManyDeletingChunks,
+        liveCollectionId: colLiveChunks,
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: 1
+      });
+      await seedManyDeletingChunksDataset({
+        datasetId: dsManyDeletingRebuild,
+        liveCollectionId: colLiveRebuild,
+        indexStatus: DatasetDataIndexStatusEnum.rebuildIndexFailed,
+        indexError: null
+      });
+
       await sql
         .raw(
           `ANALYZE TABLE \`${DatasetCollectionTableName}\`, \`${DatasetQaTrainingTableName}\`, \`${DatasetDataTableName}\`, \`${DatasetDataIndexTableName}\``
@@ -1668,6 +1759,12 @@ describe.each(datasetErrorBackends)(
         expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsManyDeleting })).toBe(
           true
         );
+        expect(
+          await repo.hasErrors({ teamId: targetTeamId, datasetId: dsManyDeletingChunks })
+        ).toBe(true);
+        expect(
+          await repo.hasErrors({ teamId: targetTeamId, datasetId: dsManyDeletingRebuild })
+        ).toBe(true);
         const manyDelItems = await repo.getItemPage({
           scope: { teamId: targetTeamId, datasetId: dsManyDeleting },
           offset: 0,
@@ -1713,7 +1810,26 @@ describe.each(datasetErrorBackends)(
       });
 
       const plans = await explainCapture.explainQueries(captured);
-      expect(plans.length).toBeGreaterThanOrEqual(25);
+      expect(plans.length).toBeGreaterThanOrEqual(30);
+      // 显式确认 dataset_datas 两条 needsScan = true 游标扫描（chunkErrorFound / rebuildFailedFound）第 1/2 页均已实际执行。
+      const chunkErrScanQueries = captured.filter(
+        (entry) =>
+          /select\s+distinct\s+`collection_id`\s+from\s+`dataset_datas`/i.test(entry.sql) &&
+          /`index_error`\s*=\s*/i.test(entry.sql)
+      );
+      const rebuildScanQueries = captured.filter(
+        (entry) =>
+          /select\s+distinct\s+`collection_id`\s+from\s+`dataset_datas`/i.test(entry.sql) &&
+          !/`index_error`\s*=\s*/i.test(entry.sql)
+      );
+      expect(chunkErrScanQueries.length).toBeGreaterThanOrEqual(2);
+      expect(chunkErrScanQueries.some((entry) => /`collection_id`\s*>\s*/i.test(entry.sql))).toBe(
+        true
+      );
+      expect(rebuildScanQueries.length).toBeGreaterThanOrEqual(2);
+      expect(rebuildScanQueries.some((entry) => /`collection_id`\s*>\s*/i.test(entry.sql))).toBe(
+        true
+      );
       const expectedIndexRe =
         /TABLE GET|PRIMARY|range_key\(\[dataset_data_indexes\.dataset_data_id\]|fg_dc_pending_delete|fg_dc_team_ds_train|fg_dqt_scope_status_chunk_id|fg_dd_team_ds_status_col|fg_dd_scope_status_err_id|fg_dd_ds_col_id|fg_dd_team_ds_id/i;
       for (const entry of plans) {

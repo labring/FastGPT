@@ -342,7 +342,7 @@ export class OceanBaseDatasetTrainingErrorRepository
       paused.deletingIds.length > 0 && paused.deletingIds.length <= INLINE_DELETING_ID_THRESHOLD
         ? paused.deletingIds
         : undefined;
-    const baseFixedParams = 24 + (inlineDeletingIds?.length ?? 0);
+    const baseFixedParams = 25 + (inlineDeletingIds?.length ?? 0);
     const scopeChunks = chunkIdsForBudget(resolved.collectionIds, baseFixedParams);
 
     // 1. 解析错误与暂停阻塞的活跃解析任务。
@@ -414,7 +414,7 @@ export class OceanBaseDatasetTrainingErrorRepository
       }
     }
 
-    const pausedChunks = chunkIdsForBudget(paused.pausedIds, 16);
+    const pausedChunks = chunkIdsForBudget(paused.pausedIds, 24);
     for (const pausedChunk of pausedChunks) {
       if (pausedChunk === undefined || pausedChunk.length === 0) continue;
       const qaPaused = await executor
