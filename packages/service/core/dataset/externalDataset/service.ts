@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
@@ -520,7 +521,13 @@ export const resolveExternalDatasetPluginDisplayMap = async ({
 /** 统计活跃且引用指定第三方知识库插件的知识库数量（停用/卸载前提醒，绝不级联删除）。 */
 export const countExternalDatasetsByPluginId = async (pluginId: string): Promise<number> => {
   if (!pluginId) return 0;
-  return injectRepo(DatasetRepoToken).countActiveByExternalPluginId({ pluginId });
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  if (!datasetRepo.countActiveByExternalPluginId) {
+    throw new DbConfigurationError(
+      'DatasetRepository.countActiveByExternalPluginId is not implemented for current dialect'
+    );
+  }
+  return datasetRepo.countActiveByExternalPluginId({ pluginId });
 };
 
 /** 断言目标知识库非只读第三方知识库，防止写操作 API 绕过前端拦截。 */

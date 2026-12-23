@@ -1797,15 +1797,5 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_dctv_col_tag\` (\`collection_id\`, \`tag_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
-  },
-  {
-    id: '20261223_0100_dataset_external_config',
-    datasource: 'main',
-    description: 'Add external_dataset_config_json and plugin index to datasets table',
-    up: [
-      `ALTER TABLE \`datasets\` ADD COLUMN \`external_dataset_config_json\` JSON NULL;`,
-      `ALTER TABLE \`datasets\` ADD COLUMN \`external_plugin_id_hash\` CHAR(64) NULL;`,
-      `ALTER TABLE \`datasets\` ADD KEY \`fg_ds_ext_plugin_active\` (\`type\`, \`external_plugin_id_hash\`, \`delete_time\`, \`_id\`);`
-    ]
   }
 ];

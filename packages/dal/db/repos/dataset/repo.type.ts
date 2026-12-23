@@ -309,9 +309,10 @@ export const DatasetDetailRefReadSchema = DatasetReadSchema.pick({
   _id: true,
   avatar: true,
   name: true,
-  type: true,
   vectorModelId: true,
   vectorModel: true
+}).extend({
+  type: optionalNullToUndefined(DatasetTypeWriteSchema)
 });
 export type DatasetDetailRefDTO = z.infer<typeof DatasetDetailRefReadSchema>;
 
@@ -516,9 +517,10 @@ export type DatasetSyncScopeDTO = z.infer<typeof DatasetSyncScopeReadSchema>;
 /** 向量索引模型引用窄 Read Schema。 */
 export const DatasetIndexModelRefReadSchema = DatasetReadSchema.pick({
   _id: true,
-  type: true,
   vectorModelId: true,
   vectorModel: true
+}).extend({
+  type: optionalNullToUndefined(DatasetTypeWriteSchema)
 });
 export type DatasetIndexModelRefDTO = z.infer<typeof DatasetIndexModelRefReadSchema>;
 
@@ -1058,8 +1060,8 @@ export type DatasetRepository = {
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetIndexModelRefDTO[]>;
 
-  /** 统计未软删除且引用指定第三方知识库插件的知识库数量（用于停用/卸载前提示）。 */
-  countActiveByExternalPluginId: (params: { pluginId: string } & DbReadOptions) => Promise<number>;
+  /** 统计未软删除且引用指定第三方知识库插件的知识库数量（用于停用/卸载前提示；独立 OceanBase 适配前仅 Mongo 实现）。 */
+  countActiveByExternalPluginId?: (params: { pluginId: string } & DbReadOptions) => Promise<number>;
 
   /** 读取切换向量模型所需的知识库窄快照（支持按批量替换模式控制是否投影历史模型名字段）。 */
   findActiveForEmbeddingSwitch: (

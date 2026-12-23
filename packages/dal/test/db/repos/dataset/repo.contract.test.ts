@@ -448,7 +448,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       _id: presetId,
       avatar: undefined,
       name: 'API Docs Updated',
-      type: DatasetTypeEnum.apiDataset,
+      ...(backend.dialect === 'mongo' ? { type: DatasetTypeEnum.apiDataset } : {}),
       vectorModelId: 'vec-1',
       vectorModel: undefined
     });
@@ -1066,7 +1066,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
     expect(chunkedIndexRefs.find((row) => row._id === chunkDocId)).toEqual({
       _id: chunkDocId,
-      type: DatasetTypeEnum.dataset,
+      ...(backend.dialect === 'mongo' ? { type: DatasetTypeEnum.dataset } : {}),
       vectorModelId: chunkModelId
     });
   });
@@ -1165,124 +1165,6 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(scanExistingSlash.map((r) => r._id)).toEqual([slashDs._id]);
     expect(scanExistingPlain.map((r) => r._id)).toEqual([plainDs._id]);
     expect(scanExistingPlainSpace).toEqual([]);
-  });
-
-  it('supports externalDatasetConfig persistence, narrow projections, exact countActiveByExternalPluginId, and foreign-tx guard', async () => {
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const backslashPluginId = 'official/dify\\v1';
-    const created = await repo.create({
-      data: {
-        teamId,
-        tmbId,
-        type: DatasetTypeEnum.externalDataset,
-        name: 'External Dify KB',
-        externalDatasetConfig: {
-          pluginId: backslashPluginId,
-          source: 'system',
-          remoteDatasetId: 'remote-ds-1',
-          remoteDatasetName: 'Remote Docs',
-          secrets: {
-            baseUrl: 'https://api.dify.ai/v1',
-            apiKey: { secret: 'enc\\cipher+1' }
-          }
-        }
-      }
-    });
-    const deletedExt = await repo.create({
-      data: {
-        teamId,
-        tmbId,
-        type: DatasetTypeEnum.externalDataset,
-        name: 'External Dify Deleted',
-        externalDatasetConfig: {
-          pluginId: backslashPluginId,
-          source: 'system',
-          remoteDatasetId: 'remote-ds-2'
-        }
-      }
-    });
-    await repo.markDeleted({ teamId, datasetIds: [deletedExt._id] });
-
-    // Full read & narrow projections
-    const foundFull = await repo.findById({ id: created._id, teamId });
-    expect(foundFull?.externalDatasetConfig).toEqual({
-      pluginId: backslashPluginId,
-      source: 'system',
-      remoteDatasetId: 'remote-ds-1',
-      remoteDatasetName: 'Remote Docs',
-      secrets: {
-        baseUrl: 'https://api.dify.ai/v1',
-        apiKey: { secret: 'enc\\cipher+1' }
-      }
-    });
-
-    const detailRef = await repo.findActiveDetailRefById({ id: created._id, teamId });
-    expect(detailRef?.type).toBe(DatasetTypeEnum.externalDataset);
-
-    const searchTarget = await repo.findActiveSearchTargetById({
-      datasetId: created._id,
-      teamId
-    });
-    expect(searchTarget?.externalDatasetConfig?.pluginId).toBe(backslashPluginId);
-    expect(searchTarget?.externalDatasetConfig?.remoteDatasetId).toBe('remote-ds-1');
-
-    const indexRefs = await repo.listActiveIndexModelRefsByIds({
-      teamId,
-      datasetIds: [created._id]
-    });
-    expect(indexRefs).toEqual([{ _id: created._id, type: DatasetTypeEnum.externalDataset }]);
-
-    // List item projection exposes pluginId only (no secrets)
-    const listPage = await repo.findActivePageForList({
-      teamId,
-      access: { kind: 'all' },
-      parentScope: { kind: 'any' },
-      offset: 0,
-      limit: 10
-    });
-    const listedExt = listPage.list.find((item) => item._id === created._id);
-    expect(listedExt?.externalDatasetConfig).toEqual({ pluginId: backslashPluginId });
-
-    // Lock for permission update returns externalDatasetConfig
-    const locked = await repo.lockPermissionUpdateState({ teamId, datasetId: created._id });
-    expect(locked?.externalDatasetConfig?.remoteDatasetId).toBe('remote-ds-1');
-
-    // Exact match countActiveByExternalPluginId (excludes soft-deleted, trailing-space, empty)
-    expect(await repo.countActiveByExternalPluginId({ pluginId: backslashPluginId })).toBe(1);
-    expect(await repo.countActiveByExternalPluginId({ pluginId: `${backslashPluginId} ` })).toBe(0);
-    expect(await repo.countActiveByExternalPluginId({ pluginId: '' })).toBe(0);
-
-    // updateConfigById syncs both externalDatasetConfig JSON and plugin index hash
-    const updatedPluginId = 'official/ragflow';
-    expect(
-      await repo.updateConfigById({
-        id: created._id,
-        data: {
-          externalDatasetConfig: {
-            pluginId: updatedPluginId,
-            source: 'system',
-            remoteDatasetId: 'remote-rf-1',
-            remoteDatasetName: 'RAGFlow Docs',
-            secrets: { baseUrl: 'https://ragflow.example.com', apiKey: { secret: 'enc-2' } }
-          }
-        }
-      })
-    ).toBe(true);
-    expect(await repo.countActiveByExternalPluginId({ pluginId: backslashPluginId })).toBe(0);
-    expect(await repo.countActiveByExternalPluginId({ pluginId: updatedPluginId })).toBe(1);
-    const updated = await repo.findById({ id: created._id, teamId });
-    expect(updated?.externalDatasetConfig?.remoteDatasetId).toBe('remote-rf-1');
-
-    // Line-1 foreign-tx guard even when pluginId is empty
-    const foreignTx = createManagedDbSession({
-      dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
-      datasource: 'main',
-      nativeTx: {}
-    }).session;
-    await expect(
-      repo.countActiveByExternalPluginId({ pluginId: '', tx: foreignTx })
-    ).rejects.toThrow(DbConfigurationError);
   });
 });
 
@@ -2181,19 +2063,73 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
       });
       await repo.markDeleted({ teamId, datasetIds: [extDeleted._id] });
 
-      expect(await repo.countActiveByExternalPluginId({ pluginId: 'dify' })).toBe(1);
-      expect(await repo.countActiveByExternalPluginId({ pluginId: '' })).toBe(0);
+      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'dify' })).toBe(1);
+      expect(await repo.countActiveByExternalPluginId?.({ pluginId: '' })).toBe(0);
+      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'dify ' })).toBe(0);
       const foundExt = await repo.findById({ id: extActive._id, teamId });
       expect(foundExt?.externalDatasetConfig?.pluginId).toBe('dify');
       expect(foundExt?.externalDatasetConfig?.remoteDatasetId).toBe('remote-1');
+      expect((await repo.findActiveDetailRefById({ id: extActive._id, teamId }))?.type).toBe(
+        DatasetTypeEnum.externalDataset
+      );
+      expect(
+        (await repo.findActiveSearchTargetById({ datasetId: extActive._id, teamId }))
+          ?.externalDatasetConfig?.remoteDatasetId
+      ).toBe('remote-1');
+      expect(
+        await repo.listActiveIndexModelRefsByIds({ teamId, datasetIds: [extActive._id] })
+      ).toEqual([{ _id: extActive._id, type: DatasetTypeEnum.externalDataset }]);
+      const listPage = await repo.findActivePageForList({
+        teamId,
+        access: { kind: 'all' },
+        parentScope: { kind: 'any' },
+        offset: 0,
+        limit: 10
+      });
+      expect(
+        listPage.list.find((item) => item._id === extActive._id)?.externalDatasetConfig
+      ).toEqual({ pluginId: 'dify' });
+      expect(
+        (await repo.lockPermissionUpdateState({ teamId, datasetId: extActive._id }))
+          ?.externalDatasetConfig?.remoteDatasetId
+      ).toBe('remote-1');
+
+      const foreignTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      }).session;
+      await expect(
+        repo.countActiveByExternalPluginId?.({ pluginId: '', tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+
+      const countActiveByExternalPluginId = repo.countActiveByExternalPluginId!;
+      expect(countActiveByExternalPluginId).toBeTypeOf('function');
 
       const explainExternalPlugin = await captureAndExplainMongoQuery({
         model,
         method: 'countDocuments',
-        run: () => repo.countActiveByExternalPluginId({ pluginId: 'dify' })
+        run: () => countActiveByExternalPluginId({ pluginId: 'dify' })
       });
       expect(explainExternalPlugin.explain.hasCollscan).toBe(false);
       expect(explainExternalPlugin.explain.usesIndex('fg_datasets_external_plugin_id')).toBe(true);
+
+      expect(
+        await repo.updateConfigById({
+          id: extActive._id,
+          data: {
+            externalDatasetConfig: {
+              pluginId: 'ragflow',
+              source: 'system',
+              remoteDatasetId: 'remote-rf-1',
+              remoteDatasetName: 'RAGFlow Docs',
+              secrets: { baseUrl: 'https://ragflow.example.com', apiKey: { secret: 'enc-2' } }
+            }
+          }
+        })
+      ).toBe(true);
+      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'dify' })).toBe(0);
+      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'ragflow' })).toBe(1);
     } finally {
       await harness.close();
     }
@@ -2753,20 +2689,6 @@ describe.each(obBackends)(
         }
       });
 
-      await repo.create({
-        data: {
-          teamId,
-          tmbId,
-          type: DatasetTypeEnum.externalDataset,
-          name: 'OB External Plugin Sample',
-          externalDatasetConfig: {
-            pluginId: 'official/dify',
-            source: 'system',
-            remoteDatasetId: 'ob-remote-1'
-          }
-        }
-      });
-
       await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
       await sql.raw(`ANALYZE TABLE \`${DatasetAncestorTableName}\``).execute(executor);
 
@@ -2922,13 +2844,6 @@ describe.each(obBackends)(
               parentIds: [rootFolder._id]
             });
             expect(result.map((row) => row._id)).toContain(childFolder._id);
-          }
-        },
-        {
-          name: 'countActiveByExternalPluginId',
-          expectedIndex: /fg_ds_ext_plugin_active/,
-          run: async () => {
-            expect(await repo.countActiveByExternalPluginId({ pluginId: 'official/dify' })).toBe(1);
           }
         }
       ];
@@ -3782,8 +3697,7 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
             inherit_permission: 1,
             create_time: new Date(),
             update_time: new Date(),
-            api_dataset_server_json: null,
-            external_plugin_id: null
+            api_dataset_server_json: null
           });
         }
         if (hasMatchInChunk) {
@@ -3805,8 +3719,7 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
             inherit_permission: 1,
             create_time: new Date(),
             update_time: new Date(),
-            api_dataset_server_json: null,
-            external_plugin_id: null
+            api_dataset_server_json: null
           });
         }
         return { rows };
@@ -3836,141 +3749,5 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
     expect(mockOb.queries.some((q) => q.sql.includes('parent_id') && /\blike\b/i.test(q.sql))).toBe(
       true
     );
-  });
-
-  it('projects only external_plugin_id in SQL for list queries and omits external_dataset_config_json in embedding switch', async () => {
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const extId = createEntityId();
-    const nativeId = createEntityId();
-    const now = new Date();
-
-    const mockOb = createMockOceanBaseKysely((query) => {
-      if (/\bcount\s*\(\s*\*\s*\)/i.test(query.sql)) {
-        return { rows: [{ cnt: '2' }] };
-      }
-      if (query.sql.includes('`external_plugin_id`')) {
-        return {
-          rows: [
-            {
-              _id: extId,
-              parent_id: null,
-              team_id: teamId,
-              tmb_id: tmbId,
-              avatar: '',
-              name: 'External KB',
-              intro: '',
-              type: DatasetTypeEnum.externalDataset,
-              vector_model_id: null,
-              agent_model_id: null,
-              vlm_model_id: null,
-              vector_model: null,
-              agent_model: null,
-              vlm_model: null,
-              inherit_permission: 1,
-              create_time: now,
-              update_time: now,
-              api_dataset_server_json: null,
-              external_plugin_id: 'official/dify'
-            },
-            {
-              _id: nativeId,
-              parent_id: null,
-              team_id: teamId,
-              tmb_id: tmbId,
-              avatar: '',
-              name: 'Native KB',
-              intro: '',
-              type: DatasetTypeEnum.dataset,
-              vector_model_id: 'vec-1',
-              agent_model_id: null,
-              vlm_model_id: null,
-              vector_model: null,
-              agent_model: null,
-              vlm_model: null,
-              inherit_permission: 1,
-              create_time: now,
-              update_time: now,
-              api_dataset_server_json: null,
-              external_plugin_id: null
-            }
-          ]
-        };
-      }
-      return {
-        rows: [
-          {
-            _id: nativeId,
-            name: 'Native KB',
-            avatar: '',
-            type: DatasetTypeEnum.dataset,
-            agent_model_id: null,
-            vector_model_id: 'vec-1',
-            vector_model: null,
-            vlm_model_id: null,
-            vlm_model: null
-          }
-        ]
-      };
-    });
-
-    const runtime = new DbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => mockOb.db,
-      transactionRunner: async ({ execute }) => execute(mockOb.db)
-    });
-    const obRepo = new OceanBaseDatasetRepository(runtime);
-
-    const listItems = await obRepo.listActiveForList({
-      teamId,
-      access: { kind: 'all' },
-      parentScope: { kind: 'any' }
-    });
-    const pageResult = await obRepo.findActivePageForList({
-      teamId,
-      access: { kind: 'all' },
-      parentScope: { kind: 'any' },
-      offset: 0,
-      limit: 10
-    });
-    const byIds = await obRepo.listActiveListItemsByIds({
-      teamId,
-      ids: [extId, nativeId]
-    });
-    const switchTarget = await obRepo.findActiveForEmbeddingSwitch({
-      teamId,
-      datasetId: nativeId
-    });
-
-    expect(listItems.find((item) => item._id === extId)?.externalDatasetConfig).toEqual({
-      pluginId: 'official/dify'
-    });
-    expect(listItems.find((item) => item._id === nativeId)?.externalDatasetConfig).toBeUndefined();
-    expect(pageResult.list.find((item) => item._id === extId)?.externalDatasetConfig).toEqual({
-      pluginId: 'official/dify'
-    });
-    expect(byIds.find((item) => item._id === extId)?.externalDatasetConfig).toEqual({
-      pluginId: 'official/dify'
-    });
-    expect(switchTarget?._id).toBe(nativeId);
-
-    const listQueries = mockOb.queries.filter(
-      (q) => !/\bcount\s*\(\s*\*\s*\)/i.test(q.sql) && q.sql.includes('`external_plugin_id`')
-    );
-    expect(listQueries).toHaveLength(3);
-    for (const q of listQueries) {
-      expect(q.sql).toContain(
-        "JSON_UNQUOTE(JSON_EXTRACT(`external_dataset_config_json`, '$.pluginId'))"
-      );
-      // 严禁把整列 external_dataset_config_json 当作独立投影列选出（防传输凭据密文）。
-      expect(q.sql).not.toMatch(/,\s*`external_dataset_config_json`\s*(?:,|from\b)/i);
-    }
-
-    const switchQueries = mockOb.queries.filter(
-      (q) => !/\bcount\s*\(\s*\*\s*\)/i.test(q.sql) && !q.sql.includes('`external_plugin_id`')
-    );
-    expect(switchQueries).toHaveLength(1);
-    expect(switchQueries[0]?.sql).not.toContain('external_dataset_config_json');
   });
 });
