@@ -64,11 +64,7 @@ describe('UsageDetail STT quantities', () => {
     { quantity: { tokens: 77 }, header: 'account_usage:token_length', value: '77' }
   ])('shows only the stored quantity column for $quantity', ({ quantity, header, value }) => {
     const { headers, cells } = renderTable([{ moduleName: 'STT', amount: 1.25, ...quantity }]);
-    expect(headers).toEqual([
-      'account_usage:module_name',
-      header,
-      'account_usage:total_points_consumed'
-    ]);
+    expect(headers).toEqual(['account_usage:charge_item', header, 'account_usage:total_points']);
     expect(cells).toEqual(['STT', value, '1.25']);
   });
 
@@ -82,11 +78,11 @@ describe('UsageDetail STT quantities', () => {
     (quantities) => {
       const { headers, cells } = renderTable([{ moduleName: 'STT', amount: 0, ...quantities }]);
       expect(headers).toEqual([
-        'account_usage:module_name',
+        'account_usage:charge_item',
         'account_usage:token_length',
         'account_usage:input_token_length',
         'account_usage:output_token_length',
-        'account_usage:total_points_consumed'
+        'account_usage:total_points'
       ]);
       expect(cells).toEqual([
         'STT',
@@ -104,38 +100,61 @@ describe('UsageDetail STT quantities', () => {
       { moduleName: 'Duration STT', amount: 0, duration: 0 }
     ]);
     expect(headers).toEqual([
-      'account_usage:module_name',
+      'account_usage:charge_item',
       'account_usage:token_length',
       'account_usage:duration_seconds',
-      'account_usage:total_points_consumed'
+      'account_usage:total_points'
     ]);
     expect(cells).toEqual(['Old STT', '77', '—', '1.25', 'Duration STT', '—', '0', '0']);
   });
 });
 
+it('uses translated charge names and does not invent a total for partial aggregated directions', () => {
+  const { cells, headers } = renderTable([
+    {
+      moduleName: 'User node-1',
+      amount: 0,
+      chargeItem: 'workflowSummary',
+      multipleModels: true,
+      inputTokens: 8,
+      outputTokens: 2
+    }
+  ]);
+  expect(headers).not.toContain('account_usage:token_length');
+  expect(cells).toEqual([
+    'account_usage:charge_workflowSummary',
+    'account_usage:multiple_models',
+    '8',
+    '2',
+    '0'
+  ]);
+});
+
 describe('UsageDetail cache token columns', () => {
-  it('hides both cache columns when every module has missing or zero usage', () => {
-    const { headers } = renderTable([
+  it('retains explicit zero cache counters and distinguishes absent counters', () => {
+    const { headers, cells } = renderTable([
       { moduleName: 'Historical zero', amount: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
       { moduleName: 'No cache', amount: 1 }
     ]);
-    expect(headers).toEqual(['account_usage:module_name', 'account_usage:total_points_consumed']);
+    expect(headers).toEqual([
+      'account_usage:charge_item',
+      'account_usage:cache_read_token_length',
+      'account_usage:cache_creation_token_length',
+      'account_usage:total_points'
+    ]);
+    expect(cells).toEqual(['Historical zero', '0', '0', '0', 'No cache', '—', '—', '1']);
   });
 
   it.each([
     ['cacheReadTokens', 'account_usage:cache_read_token_length'],
     ['cacheCreationTokens', 'account_usage:cache_creation_token_length']
-  ] as const)('shows %s only when used and leaves other modules blank', (key, header) => {
+  ] as const)('shows %s including zero when the other counter is absent', (key, header) => {
     const { headers, cells } = renderTable([
       { moduleName: 'Cached', amount: 1, [key]: 128 },
-      { moduleName: 'Uncached', amount: 2, cacheReadTokens: 0, cacheCreationTokens: 0 }
+      { moduleName: 'Uncached', amount: 2, [key]: 0 }
     ]);
-    expect(headers).toEqual([
-      'account_usage:module_name',
-      header,
-      'account_usage:total_points_consumed'
-    ]);
-    expect(cells).toEqual(['Cached', '128', '1', 'Uncached', '—', '2']);
+    expect(headers).toEqual(['account_usage:charge_item', header, 'account_usage:total_points']);
+    expect(cells).toEqual(['Cached', '128', '1', 'Uncached', '0', '2']);
   });
 
   it('renders common:UnKnow when usage source is unknown or an unrecognized cross-version string', () => {

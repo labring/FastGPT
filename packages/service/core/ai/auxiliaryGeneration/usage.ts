@@ -1,10 +1,7 @@
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { createChatUsageRecord, createUsageSink } from '../../../support/wallet/usage/controller';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  UsageItemTypeEnum,
-  type UsageSourceEnum
-} from '@fastgpt/global/support/wallet/usage/constants';
+import { type UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 
 type CreateAuxiliaryGenerationUsageParams = {
   teamId: string;
@@ -35,11 +32,22 @@ export const createAuxiliaryGenerationUsage = async ({
     teamId,
     tmbId,
     usageCategory: 'buildAssist',
+    sourceChannel: 'internal',
     ...(sourceType === ChatSourceTypeEnum.skillEdit
-      ? { usageSubcategory: 'skill', skillId: sourceId }
-      : { usageSubcategory: 'agentV2', appId: sourceId }),
+      ? {
+          usageScene: 'skillGenerate',
+          skillId: sourceId,
+          relatedObjectType: 'skill',
+          relatedObjectId: sourceId
+        }
+      : {
+          usageScene: 'agentHelper',
+          appId: sourceId,
+          relatedObjectType: 'app',
+          relatedObjectId: sourceId
+        }),
     source: usageSource
   });
-  const sink = createUsageSink(teamId, { usageId, assistant: UsageItemTypeEnum.agentHelper });
+  const sink = createUsageSink(teamId, { usageId });
   return { usageId, pushUsage: sink.push, flush: sink.flush };
 };

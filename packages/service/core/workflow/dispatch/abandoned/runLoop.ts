@@ -14,6 +14,7 @@ import { getWorkflowMaxLoopTimes } from '../../constants';
 import {
   collectResponseFeedbacks,
   injectNestedStartInputs,
+  iterationCharge,
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
@@ -110,7 +111,9 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       workflowStreamResponse: parentContext.workflowStreamResponse,
       nodeOutputs: { sourceNodes: isolatedNodes, targetNodes: runtimeNodes, childrenNodeIdList }
     });
+    const charge = iterationCharge(props.node.name, index);
     const iterationContext = parentContext.getChildContext({
+      parentCharge: parentContext.parentCharge ?? charge,
       variableContext: snapshot.variableContext,
       workflowStreamResponse: snapshot.workflowStreamResponse,
       memoryContext: loopMemory.fork(),
@@ -144,10 +147,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       outputValueArr.push(getNestedEndOutputValue(response));
     }
     assistantResponses.push(...response.assistantResponses);
-    const iterationPoints = pushSubWorkflowUsage({
-      usagePush: props.usagePush,
-      response
-    });
+    const iterationPoints = pushSubWorkflowUsage({ charge, usagePush: props.usagePush, response });
     props.nodeSummary.mergeNodeSummary({
       llmInputTokens: childSummary.llmInputTokens,
       llmOutputTokens: childSummary.llmOutputTokens,

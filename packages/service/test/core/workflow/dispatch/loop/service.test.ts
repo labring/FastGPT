@@ -3,6 +3,7 @@ import { getNestedEndOutputValue } from '@fastgpt/service/core/workflow/dispatch
 import {
   collectResponseFeedbacks,
   injectNestedStartInputs,
+  iterationCharge,
   pushSubWorkflowUsage
 } from '@fastgpt/service/core/workflow/dispatch/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -174,7 +175,7 @@ describe('loop/service', () => {
 
   // ────────────────────────────────────────────────────────────────────────────
   describe('pushSubWorkflowUsage', () => {
-    it('返回积分小计，向父流程只传递原始明细，保留零积分调用', () => {
+    it('返回积分小计，每轮只向父流程传递一行，保留零积分调用用量', () => {
       const usagePush = vi.fn();
       const flowUsages = [
         { totalPoints: 10, moduleName: 'a', modelId: 'model', inputTokens: 7 },
@@ -182,14 +183,29 @@ describe('loop/service', () => {
         { totalPoints: 0, moduleName: 'free', modelId: 'free-model', totalTokens: 2 }
       ];
       const response = makeDispatchFlowResponse({ flowUsages });
-      expect(pushSubWorkflowUsage({ usagePush, response })).toBe(15);
-      expect(usagePush).toHaveBeenCalledExactlyOnceWith(flowUsages);
+      expect(
+        pushSubWorkflowUsage({ usagePush, response, charge: iterationCharge('loop', 3) })
+      ).toBe(15);
+      expect(usagePush).toHaveBeenCalledExactlyOnceWith([
+        {
+          itemType: 25,
+          summaryId: expect.any(String),
+          moduleName: 'loop-3',
+          totalPoints: 15,
+          multipleModels: true,
+          inputTokens: 7,
+          outputTokens: 3,
+          totalTokens: 2
+        }
+      ]);
     });
 
     it('没有明细时返回 0，不追加小计行', () => {
       const usagePush = vi.fn();
       const response = makeDispatchFlowResponse({ flowUsages: [] });
-      expect(pushSubWorkflowUsage({ usagePush, response })).toBe(0);
+      expect(
+        pushSubWorkflowUsage({ usagePush, response, charge: iterationCharge('loop', 3) })
+      ).toBe(0);
       expect(usagePush).not.toHaveBeenCalled();
     });
   });

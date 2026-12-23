@@ -100,6 +100,9 @@ export type ChatNodeUsageType = ModelCallUsage & {
   /** 单次模型调用明细。仅用于内部传递，结算前展开。 */
   calls?: (ModelCallUsage & { totalPoints: number })[];
   itemType?: UsageItemTypeEnum;
+  multipleModels?: true;
+  summaryId?: string;
+  appId?: string;
   toolId?: string;
   datasetId?: string;
   totalPoints: number;

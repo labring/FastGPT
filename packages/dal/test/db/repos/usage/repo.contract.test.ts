@@ -169,6 +169,7 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
           model: '',
           inputTokens: 100,
           outputTokens: 0,
+          cacheReadTokens: 0,
           cacheCreationTokens: 20,
           duration: 0
         },
@@ -1610,15 +1611,19 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
 
   it('increments only reported token deltas for each order in a batch', async () => {
     const repo = injectRepo(UsageRepoToken);
-    const teamId = createEntityId();
+    const teamId = createEntityId(),
+      appId = createEntityId();
     const deltas = [undefined, 0, 12];
     const ids = await repo.createMany({
       items: deltas.map(() => ({
         teamId,
         source: UsageSourceEnum.fastgpt,
-        appId: createEntityId(),
+        appId,
         usageCategory: 'appRun' as const,
-        usageSubcategory: 'online' as const,
+        usageScene: 'appUsage' as const,
+        relatedObjectType: 'app' as const,
+        relatedObjectId: appId,
+        sourceChannel: 'web' as const,
         totalPoints: 0
       }))
     });
@@ -1640,16 +1645,20 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
 
   it('keeps list and detail reads on the same snapshot during concurrent settlement', async () => {
     const repo = injectRepo(UsageRepoToken);
-    const teamId = createEntityId();
+    const teamId = createEntityId(),
+      appId = createEntityId();
     const time = new Date();
     const { _id: usageId } = await repo.create({
       data: {
         teamId,
-        appId: createEntityId(),
+        appId,
         source: UsageSourceEnum.fastgpt,
         time,
         usageCategory: 'appRun',
-        usageSubcategory: 'online',
+        usageScene: 'appUsage',
+        relatedObjectType: 'app',
+        relatedObjectId: appId,
+        sourceChannel: 'web',
         totalPoints: 1,
         totalTokens: 5
       }
@@ -1703,7 +1712,10 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         {
           ...team,
           usageCategory: 'appRun',
-          usageSubcategory: 'online',
+          usageScene: 'appUsage',
+          relatedObjectType: 'app',
+          relatedObjectId: appId,
+          sourceChannel: 'web',
           totalPoints: 2,
           totalTokens: 0
         },
@@ -1711,7 +1723,10 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           ...team,
           tmbId,
           usageCategory: 'debug',
-          usageSubcategory: 'appChat',
+          usageScene: 'app',
+          relatedObjectType: 'app',
+          relatedObjectId: appId,
+          sourceChannel: 'web',
           totalPoints: 4,
           totalTokens: 12
         },
@@ -1719,7 +1734,9 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: platformId,
           time,
           usageCategory: 'platform',
-          usageSubcategory: 'chatTitle',
+          usageScene: 'chatTitle',
+          relatedObjectType: 'platform',
+          sourceChannel: 'internal',
           totalPoints: 0,
           totalTokens: 20
         }
@@ -1732,7 +1749,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       scope: { kind: 'all' as const },
       categoryFilter: {
         category: 'appRun',
-        subcategories: ['online'],
+        scenes: ['appUsage'],
         legacySources: [UsageSourceEnum.fastgpt]
       }
     };
@@ -1742,7 +1759,10 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const summary = (await repo.findTeamExportPage({ ...filter, limit: 10 })).items;
     expect(summary).toHaveLength(2);
     expect(summary.find((row) => row.usageCategory === 'appRun')).toMatchObject({
-      usageSubcategory: 'online',
+      usageScene: 'appUsage',
+      relatedObjectType: 'app',
+      relatedObjectId: appId,
+      sourceChannel: 'web',
       totalTokens: 0
     });
     const points = await repo.aggregateTeamDashboardPoints({
@@ -1985,7 +2005,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       });
       expect(pageInTx.list[3].totalPoints).toBe(1.5);
       expect(pageInTx.list[3].list).toEqual([
-        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
+        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100, cacheReadTokens: 0 }
       ]);
     } else {
       // SQL DOUBLE NULL 归约为 0，故 corruptedPointsId 在 DomainRead 中也合法，仅 corruptedTmbId 被 Warn & Skip
@@ -2004,7 +2024,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       });
       expect(pageInTx.list[4].totalPoints).toBe(1.5);
       expect(pageInTx.list[4].list).toEqual([
-        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
+        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100, cacheReadTokens: 0 }
       ]);
     }
 
@@ -2109,7 +2129,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             sources: [UsageSourceEnum.api],
             categoryFilter: {
               category: 'appRun',
-              subcategories: ['api'],
+              scenes: ['appUsage'],
               legacySources: [UsageSourceEnum.api]
             },
             dateStart: dayStart,
@@ -2126,7 +2146,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         sources: [UsageSourceEnum.api],
         categoryFilter: {
           category: 'appRun',
-          subcategories: ['api'],
+          scenes: ['appUsage'],
           legacySources: [UsageSourceEnum.api]
         }
       };
@@ -2226,7 +2246,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           sources: [UsageSourceEnum.api],
           categoryFilter: {
             category: 'appRun',
-            subcategories: ['api'],
+            scenes: ['appUsage'],
             legacySources: [UsageSourceEnum.api]
           },
           dateStart: dayStart,
@@ -2247,7 +2267,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           sources: [UsageSourceEnum.api],
           categoryFilter: {
             category: 'appRun',
-            subcategories: ['api'],
+            scenes: ['appUsage'],
             legacySources: [UsageSourceEnum.api]
           },
           dateStart: dayStart,
@@ -2270,7 +2290,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           sources: [UsageSourceEnum.api],
           categoryFilter: {
             category: 'appRun',
-            subcategories: ['api'],
+            scenes: ['appUsage'],
             legacySources: [UsageSourceEnum.api]
           },
           cursor: exportPage1.nextCursor,
@@ -2316,7 +2336,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           sources: [UsageSourceEnum.api],
           categoryFilter: {
             category: 'appRun',
-            subcategories: ['api'],
+            scenes: ['appUsage'],
             legacySources: [UsageSourceEnum.api]
           },
           dateStart: dayStart,

@@ -3,7 +3,7 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import { formatUsageSource } from '@fastgpt/global/support/wallet/usage/constants';
+import { formatUsageType } from '@fastgpt/global/support/wallet/usage/constants';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -47,7 +47,8 @@ const UsageTableList = ({
   });
 
   const [loadingId, setLoadingId] = useState<string>();
-  const [usageDetail, setUsageDetail] = useState<UsageListItemResponseType>();
+  const [detail, setUsageDetail] = useState<{ query: string; usage: UsageListItemResponseType }>();
+  const usageDetail = detail?.query === controller.queryKey ? detail?.usage : undefined;
 
   return (
     <MyBox
@@ -104,7 +105,7 @@ const UsageTableList = ({
               <Th>{t('common:user.Time')}</Th>
               <Th>{t('account_usage:member')}</Th>
               <Th>{t('account_usage:user_type')}</Th>
-              <Th>{t('account_usage:project_name')}</Th>
+              <Th>{t('account_usage:related_object')}</Th>
               <Th>{t('account_usage:token_length')}</Th>
               <Th>{t('account_usage:total_points')}</Th>
               <Th></Th>
@@ -117,10 +118,12 @@ const UsageTableList = ({
                 <Td>
                   <UsageMember member={item.sourceMember} />
                 </Td>
-                <Td>{formatUsageSource(item, t)}</Td>
+                <Td>{formatUsageType(item, t)}</Td>
                 <Td maxW={'400px'}>
-                  <MyTooltip label={t(item.appName)} showOnlyWhenOverflow>
-                    <Box className="textEllipsis">{t(item.appName) || '-'}</Box>
+                  <MyTooltip label={item.relatedObjectName || t(item.appName)} showOnlyWhenOverflow>
+                    <Box className="textEllipsis">
+                      {item.relatedObjectName || t(item.appName) || '—'}
+                    </Box>
                   </MyTooltip>
                 </Td>
                 <Td>{item.totalTokens?.toLocaleString() ?? '—'}</Td>
@@ -134,7 +137,8 @@ const UsageTableList = ({
                     onClick={async () => {
                       setLoadingId(item.id);
                       try {
-                        setUsageDetail(await controller.fetchDetail(item.id));
+                        const usage = await controller.fetchDetail(item.id);
+                        if (usage) setUsageDetail({ query: controller.queryKey, usage });
                       } finally {
                         setLoadingId(undefined);
                       }

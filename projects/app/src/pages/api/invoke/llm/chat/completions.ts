@@ -243,18 +243,29 @@ export const settleInvokeModelUsage = async (
     });
     const totalPoints = context.usedUserOpenAIKey ? 0 : calculatedPoints;
 
+    // 计价继续用原有兜底值，统计优先采用同一次请求的完整总量。
+    const meter = {
+      inputTokens:
+        context.usage?.total_tokens !== undefined ? context.usage.prompt_tokens : inputTokens,
+      outputTokens:
+        context.usage?.total_tokens !== undefined ? context.usage.completion_tokens : outputTokens,
+      totalTokens: context.usage?.total_tokens,
+      cacheReadTokens,
+      cacheCreationTokens
+    };
     // 3. 解析工具展示名作为账单模块名。
     const moduleName = await context.processor.resolveToolName({ lang: context.lang });
 
     // 4. 优先写入当前对话/工作流 usageId；无 usageId 且非调试来源时创建独立插件账单。
     const tool = context.session.toolId
-      ? { toolId: context.session.toolId, itemType: UsageItemTypeEnum.toolModel as const }
+      ? { toolId: context.session.toolId, itemType: UsageItemTypeEnum.chat as const }
       : {};
     const evaluation = context.session.evaluation;
     const usageId = evaluation?.usageId ?? context.session.usageId?.trim() ?? '';
     if (usageId !== '') {
       await pushChatItemUsage({
         ...(evaluation ? { evaluation } : {}),
+        ...(context.session.parentCharge ? { parentCharge: context.session.parentCharge } : {}),
         teamId: context.session.teamId,
         usageId,
         nodeUsages: [
@@ -262,10 +273,7 @@ export const settleInvokeModelUsage = async (
             ...tool,
             moduleName,
             modelId,
-            inputTokens,
-            outputTokens,
-            cacheReadTokens,
-            cacheCreationTokens,
+            ...meter,
             totalPoints
           }
         ]
@@ -289,10 +297,7 @@ export const settleInvokeModelUsage = async (
           moduleName,
           amount: totalPoints,
           modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
+          ...meter
         }
       ]
     });

@@ -1,3 +1,4 @@
+import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import { maskSecretValue } from '../utils/maskSecretValue';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
@@ -141,6 +142,7 @@ export type RunPluginWorkflowParams = Omit<
   queryFiles?: UserChatItemFileItemType[];
   forbidStream?: boolean;
   isToolCall?: boolean;
+  isCommercial?: boolean;
   memoryScopeSegment?: string;
   shouldStoreChildNodeResponses?: boolean;
   mergeMemoryToParent?: boolean;
@@ -159,6 +161,7 @@ export const runPluginWorkflow = async ({
   queryFiles = [],
   forbidStream = false,
   isToolCall,
+  isCommercial,
   memoryScopeSegment,
   shouldStoreChildNodeResponses = true,
   mergeMemoryToParent = false,
@@ -198,6 +201,7 @@ export const runPluginWorkflow = async ({
 
   const workflowResult = await executeChildWorkflow({
     ...workflowProps,
+    workflowToolCharge: { waivePoints: !!isCommercial && !workflowTool.hasTokenFee },
     query: undefined,
     childRunningAppInfo: {
       sourceType: ChatSourceTypeEnum.app,
@@ -311,6 +315,7 @@ export const runPluginWorkflow = async ({
  * - 审核阻断与暂停态不视作执行失败。
  */
 export const settlePluginWorkflowResult = async ({
+  summaryId,
   workflowTool,
   isCommercial,
   runtimeSummary,
@@ -323,6 +328,7 @@ export const settlePluginWorkflowResult = async ({
 }: {
   workflowTool: AppToolRuntimeType;
   isCommercial: boolean;
+  summaryId?: string;
   runtimeSummary: WorkflowRuntimeSummaryType;
   flowUsages: ChatNodeUsageType[];
   childrenPoints: number;
@@ -380,24 +386,19 @@ export const settlePluginWorkflowResult = async ({
     pluginOutputError,
     filteredPluginOutput,
     errorText,
-    usages: [
-      ...(ownUsagePoints > 0
+    usages:
+      flowUsages.length || usagePoints > 0
         ? [
             {
-              itemType: UsageItemTypeEnum.toolFee,
-              toolId: workflowTool.id,
+              itemType: UsageItemTypeEnum.toolCall as const,
               moduleName: workflowTool.name,
-              totalPoints: ownUsagePoints
+              toolId: workflowTool.id,
+              summaryId,
+              totalPoints: usagePoints,
+              ...summarizeUsage(flowUsages)
             }
           ]
-        : []),
-      ...flowUsages.map((item) => ({
-        ...item,
-        toolId: item.toolId ?? workflowTool.id,
-        totalPoints:
-          isCommercial && (!workflowTool.hasTokenFee || hasBillingError) ? 0 : item.totalPoints
-      }))
-    ],
+        : [],
     ownUsagePoints,
     childUsagePoints
   };
@@ -475,6 +476,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
     const shouldStoreChildNodeResponses = !workflowTool.associatedPluginId;
     const {
       flowUsages,
+      summaryId,
       assistantResponses,
       runTimes,
       system_memories,
@@ -486,6 +488,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       workflowToolVariables,
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     } = await runPluginWorkflow({
+      isCommercial: source === AppToolSourceEnum.commercial,
       ...props,
       workflowTool,
       workflowToolResourceContext: loaded.resourceContext,
@@ -509,6 +512,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       ownUsagePoints,
       childUsagePoints
     } = await settlePluginWorkflowResult({
+      summaryId,
       workflowTool,
       isCommercial: source === AppToolSourceEnum.commercial,
       runtimeSummary,

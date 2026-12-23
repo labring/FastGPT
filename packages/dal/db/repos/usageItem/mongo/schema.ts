@@ -10,8 +10,9 @@ export type UsageItemMongoDoc = {
   usageId: Types.ObjectId;
   name: string;
   amount?: number;
-  toolId?: string;
-  datasetId?: Types.ObjectId;
+  relatedObjectType?: string;
+  relatedObjectId?: string;
+  multipleModels?: boolean;
   itemType?: number;
   time?: Date;
   inputTokens?: number;
@@ -42,12 +43,10 @@ const UsageItemMongoSchema = new Schema<UsageItemMongoDoc>(
       type: String,
       required: true
     },
-    amount: {
-      type: Number,
-      default: 0
-    },
-    toolId: String,
-    datasetId: Schema.Types.ObjectId,
+    amount: Number,
+    relatedObjectType: String,
+    relatedObjectId: String,
+    multipleModels: Boolean,
     itemType: Number,
     time: {
       type: Date,

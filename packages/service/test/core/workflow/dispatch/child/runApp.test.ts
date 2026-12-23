@@ -152,7 +152,13 @@ describe('dispatchRunAppNode', () => {
 
     expect(result.data?.[NodeOutputKeyEnum.answerText]).toBe('child output');
     expect(usagePush).toHaveBeenCalledWith([
-      { toolId: 'child-app-id', moduleName: 'Child App', totalPoints: 10 }
+      {
+        appId: 'child-app-id',
+        itemType: 23,
+        summaryId: expect.any(String),
+        moduleName: 'Child App',
+        totalPoints: 10
+      }
     ]);
   });
 

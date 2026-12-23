@@ -29,15 +29,13 @@ export const createVectorUsageRecorder = ({
   tmbId,
   datasetId,
   usageId,
-  model,
-  synonymRebuild = false
+  model
 }: {
   teamId: string;
   tmbId: string;
   datasetId: string;
   usageId?: string;
   model: AIModelDataType;
-  synonymRebuild?: boolean;
 }): RecordVectorUsage => {
   const event = newUsageEvent();
   return async (inputTokens, tx) => {
@@ -54,9 +52,7 @@ export const createVectorUsageRecorder = ({
               amount: totalPoints,
               inputTokens,
               modelId,
-              itemType: synonymRebuild
-                ? UsageItemTypeEnum.synonymRebuild
-                : UsageItemTypeEnum.training_vector
+              itemType: UsageItemTypeEnum.training_vector
             }
           ]
         },
@@ -74,7 +70,10 @@ export const createVectorUsageRecorder = ({
             appName: name,
             totalPoints,
             usageCategory: 'dataset',
-            usageSubcategory: 'training',
+            usageScene: 'training',
+            sourceChannel: 'internal',
+            relatedObjectType: 'dataset',
+            relatedObjectId: datasetId,
             datasetId,
             source: UsageSourceEnum.fastgpt,
             list: [
@@ -149,8 +148,8 @@ export const pushAudioSpeechUsage = ({
   usage,
   appId,
   skillId,
+  relatedObjectName,
   upstream,
-  debug,
   teamId,
   tmbId,
   source = UsageSourceEnum.fastgpt
@@ -164,6 +163,7 @@ export const pushAudioSpeechUsage = ({
   appId?: string;
   skillId?: string;
   debug?: boolean;
+  relatedObjectName?: string;
   upstream?: Parameters<typeof getAudioTokens>[0];
 }) => {
   const pricing = resolveTTSPricing(model.pricing);
@@ -186,7 +186,11 @@ export const pushAudioSpeechUsage = ({
       source,
       appId,
       skillId,
-      sourceChannel: skillId ? 'skill' : debug && source === 'fastgpt' ? 'appChat' : undefined
+      usageScene: 'tts',
+      sourceChannel: 'internal',
+      relatedObjectType: skillId ? 'skill' : appId ? 'app' : undefined,
+      relatedObjectId: skillId ?? appId,
+      relatedObjectName
     }),
     list: [
       {

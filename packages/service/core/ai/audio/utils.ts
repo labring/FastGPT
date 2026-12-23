@@ -92,6 +92,5 @@ export const getAudioTokens = (usage?: STTUpstreamUsageType & TTSUpstreamUsageTy
   const outputTokens = count(
     usage?.output_tokens === undefined ? usage?.completion_tokens : usage.output_tokens
   );
-  if (inputTokens !== undefined || outputTokens !== undefined) return { inputTokens, outputTokens };
-  return { totalTokens: count(usage?.total_tokens) };
+  return { inputTokens, outputTokens, totalTokens: count(usage?.total_tokens) };
 };

@@ -4,7 +4,9 @@ import { BoolSchema, DateSchema, IntSchema, NumSchema } from '../../../../common
 import { strictEnum } from '../../../../common/zod/enum';
 import {
   UsageCategoryReadSchema,
-  UsageSubcategoryReadSchema
+  UsageObjectReadSchema,
+  UsageChannelReadSchema,
+  UsageSceneReadSchema
 } from '../../../../support/wallet/usage/origin';
 import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
 import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
@@ -59,8 +61,19 @@ const UsageFilterSchema = UsageCommonFiltersSchema.extend({
 const UsageItemSchema = z
   .object({
     itemType: IntSchema.optional().meta({ description: '计量用途编号' }),
-    toolId: z.string().optional().meta({ description: '工具 ID' }),
-    datasetId: ObjectIdSchema.optional().meta({ description: '明细关联知识库 ID' }),
+    chargeItem: z.string().optional().meta({ description: '标准扣费项键', example: 'chat' }),
+    relatedObjectType: UsageObjectReadSchema.meta({
+      description: '实际调用的对象类型',
+      example: 'tool'
+    }),
+    relatedObjectId: z
+      .string()
+      .optional()
+      .meta({ description: '实际调用对象 ID', example: 'search' }),
+    multipleModels: BoolSchema.optional().meta({
+      description: '该行合并了多个模型',
+      example: true
+    }),
     moduleName: z.string().meta({ example: 'AI 对话', description: '消耗模块名称' }),
     amount: NumSchema.meta({ example: 10.5, description: '该模块消耗的积分' }),
     modelId: z.string().optional().meta({ description: '模型 ID' }),
@@ -84,7 +97,7 @@ const UsageItemSchema = z
     }),
     totalTokens: IntSchema.optional().meta({
       example: 77,
-      description: '仅返回总量时的 Token 数'
+      description: '本扣费项可计算的 Token 总量'
     }),
     charsLength: IntSchema.optional().meta({ example: 2400, description: '文本字符数' }),
     duration: NumSchema.optional().meta({
@@ -110,8 +123,21 @@ export const UsageListItemSchema = z
       example: UsageSourceEnum.fastgpt,
       description: '使用来源'
     }),
-    usageCategory: UsageCategoryReadSchema.meta({ description: '一级来源' }),
-    usageSubcategory: UsageSubcategoryReadSchema.meta({ description: '二级来源' }),
+    usageCategory: UsageCategoryReadSchema.meta({ description: '一级业务类别', example: 'appRun' }),
+    sourceChannel: UsageChannelReadSchema.meta({ description: '发起入口', example: 'web' }),
+    relatedObjectType: UsageObjectReadSchema.meta({
+      description: '主单关联对象类型',
+      example: 'app'
+    }),
+    relatedObjectId: z
+      .string()
+      .optional()
+      .meta({ description: '主单关联对象 ID', example: '68ee0bd23d17260b7829b139' }),
+    relatedObjectName: z
+      .string()
+      .optional()
+      .meta({ description: '触发时的对象名称', example: '客服助手' }),
+    usageScene: UsageSceneReadSchema.meta({ description: '二级使用场景', example: 'appUsage' }),
     totalTokens: IntSchema.optional().meta({ description: '主单 Token 汇总，历史单可能缺省' }),
     totalPoints: NumSchema.meta({ example: 10.5, description: '本条记录总积分消耗' }),
     list: z.array(UsageItemSchema).meta({ description: '使用明细列表' }),
@@ -125,9 +151,13 @@ export const GetUsageBodySchema = createPaginationSchema({
   summaryOnly: BoolSchema.optional().meta({ description: '仅返回主单，旧客户端默认携带明细' }),
   usageId: ObjectIdSchema.optional().meta({ description: '按当前团队与成员权限展开指定主单' })
 })
+  .refine((body) => !(body.usageId && body.summaryOnly), {
+    path: ['usageId'],
+    message: 'Detail and summary modes are exclusive'
+  })
   .refine(validUsageCategories, {
-    path: ['usageSubcategories'],
-    message: 'Invalid usage subcategory'
+    path: ['usageScenes'],
+    message: 'Invalid usage scene'
   })
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({
@@ -157,7 +187,7 @@ export const GetUsageDashboardBodySchema = UsageFilterSchema.extend({
   }).meta({ example: 'day', description: '统计粒度' })
 })
   .refine(validUsageCategories, {
-    path: ['usageSubcategories'],
+    path: ['usageScenes'],
     message: 'Invalid usage subcategory'
   })
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
@@ -201,6 +231,10 @@ export const ExportUsageBodySchema = UsageFilterSchema.extend({
     example: { 'core.app.Question Guide': '问题引导' },
     description: '应用名称翻译映射'
   }),
+  channelMap: z
+    .record(z.string(), z.string())
+    .optional()
+    .meta({ description: '导出来源多语言映射', example: { web: '平台网页' } }),
   categoryMap: z
     .record(z.string(), z.string())
     .optional()
@@ -214,7 +248,7 @@ export const ExportUsageBodySchema = UsageFilterSchema.extend({
     .meta({ example: '时间,成员,来源,应用,积分', description: '使用英文逗号分隔的表头' })
 })
   .refine(validUsageCategories, {
-    path: ['usageSubcategories'],
+    path: ['usageScenes'],
     message: 'Invalid usage subcategory'
   })
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)

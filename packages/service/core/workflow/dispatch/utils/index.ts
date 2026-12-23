@@ -1,3 +1,6 @@
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -943,20 +946,29 @@ export const getNodeErrResponse = <TError extends Record<string, any> = Record<s
 export const safePoints = (val: number | undefined | null): number =>
   Number.isFinite(val) ? (val as number) : 0;
 
-/** 向根运行逐条转交本次调用，积分小计只供节点摘要使用。 */
+export const iterationCharge = (name: string, iteration: number) => ({
+  summaryId: createEntityId(),
+  itemType: UsageItemTypeEnum.workflowSummary as const,
+  moduleName: name + '-' + iteration
+});
+
+/** 每次迭代或并行尝试只提交本次实际增量。 */
 export const pushSubWorkflowUsage = ({
   usagePush,
-  response
+  response,
+  charge
 }: {
   usagePush: (usages: ChatNodeUsageType[]) => void;
   response: DispatchFlowResponse;
+  charge: ReturnType<typeof iterationCharge>;
 }): number => {
-  const itemUsagePoint = response.flowUsages.reduce(
+  const totalPoints = response.flowUsages.reduce(
     (acc, usage) => acc + safePoints(usage.totalPoints),
     0
   );
-  if (response.flowUsages.length) usagePush(response.flowUsages);
-  return itemUsagePoint;
+  if (response.flowUsages.length)
+    usagePush([{ ...charge, totalPoints, ...summarizeUsage(response.flowUsages) }]);
+  return totalPoints;
 };
 
 /**

@@ -98,7 +98,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
   const newUsageId = await createChatUsageRecord({
     usageId,
     usageCategory: 'debug',
-    usageSubcategory: 'node',
+    usageScene: 'node',
+    sourceChannel: 'web',
+    relatedObjectId: app._id,
+    relatedObjectType: 'app',
     appName: app.name,
     appId: app._id,
     teamId: app.teamId,

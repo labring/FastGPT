@@ -3,6 +3,7 @@ import {
   PlatformUsageMeterSchema
 } from '@fastgpt/global/support/wallet/usage/task';
 import z from 'zod';
+import { UsageObjectReadSchema } from '@fastgpt/global/support/wallet/usage/origin';
 import {
   EntityIdSchema,
   EntityIdStringSchema,
@@ -54,7 +55,7 @@ const OptionalUsageModelIdReadSchema = z.preprocess((val) => {
 }, z.string().optional());
 
 /**
- * 历史零值与缺省/`null` 统一归约为 `undefined`，与写入端 `getUsedCacheTokens` 保持一致。
+ * 明确的缓存零值与缺省分开处理。
  */
 const OptionalUsedCacheTokensReadSchema = z
   .number()
@@ -79,8 +80,9 @@ const UsageItemDomainBaseReadSchema = z.object({
   duration: optionalNullToUndefined(z.number().finite()),
   pages: optionalNullToUndefined(z.number().finite()),
   count: optionalNullToUndefined(z.number().finite()),
-  toolId: optionalNullToUndefined(z.string()),
-  datasetId: optionalNullToUndefined(EntityIdSchema),
+  relatedObjectType: UsageObjectReadSchema,
+  relatedObjectId: optionalNullToUndefined(z.string()),
+  multipleModels: optionalNullToUndefined(z.literal(true)),
   modelId: OptionalUsageModelIdReadSchema,
   model: optionalNullToUndefined(z.string())
 });
@@ -103,8 +105,9 @@ export const UsageItemDomainReadSchema = UsageItemDomainBaseReadSchema.transform
     duration: doc.duration,
     pages: doc.pages,
     count: doc.count,
-    toolId: doc.toolId,
-    datasetId: doc.datasetId,
+    relatedObjectType: doc.relatedObjectType,
+    relatedObjectId: doc.relatedObjectId,
+    multipleModels: doc.multipleModels,
     modelId: doc.modelId,
     model: doc.model
   })
@@ -127,8 +130,9 @@ const UsageModelIdWriteSchema = z.string().transform(normalizeEntityId);
 const NonEmptyUsageModelIdWriteSchema = z.string().min(1).transform(normalizeEntityId);
 
 const legacyItem = z.object({
-  toolId: z.never().optional(),
-  datasetId: z.never().optional(),
+  relatedObjectType: z.never().optional(),
+  relatedObjectId: z.never().optional(),
+  multipleModels: z.never().optional(),
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   usageId: EntityIdStringSchema,
@@ -160,25 +164,53 @@ export const CreateUsageItemWriteSchema = z.union([
 ]);
 export type CreateUsageItemWriteInput = z.input<typeof CreateUsageItemWriteSchema>;
 
-export const IncrementUsageItemWriteSchema = z.object({
-  teamId: EntityIdStringSchema,
-  usageId: EntityIdStringSchema,
-  itemType: UsageItemTypeSchema,
-  modelId: NonEmptyUsageModelIdWriteSchema.optional(),
-  /** 指定非空名称时启用 upsert（用于按实际执行模型按需补建训练明细）。 */
-  occurredAt: PersistedDateSchema.optional(),
-  upsertName: z.string().min(1).optional(),
-  amountDelta: z.number().finite(),
-  totalTokensDelta: z.number().nonnegative().optional(),
-  inputTokensDelta: z.number().finite().optional(),
-  outputTokensDelta: z.number().finite().optional(),
-  cacheReadTokensDelta: z.number().finite().optional(),
-  cacheCreationTokensDelta: z.number().finite().optional(),
-  charsLengthDelta: z.number().finite().optional(),
-  durationDelta: z.number().finite().optional(),
-  pagesDelta: z.number().finite().optional(),
-  countDelta: z.number().finite().optional()
-});
+export const IncrementUsageItemWriteSchema = z
+  .object({
+    teamId: EntityIdStringSchema,
+    usageId: EntityIdStringSchema,
+    itemType: UsageItemTypeSchema,
+    /** 训练用 modelId 匹配行。汇总模型只作为待合并的值，不能参加选择器。 */
+    modelId: NonEmptyUsageModelIdWriteSchema.optional(),
+    summaryModelId: NonEmptyUsageModelIdWriteSchema.optional(),
+    summaryId: EntityIdStringSchema.optional(),
+    relatedObjectType: z.literal(['app', 'tool']).optional(),
+    relatedObjectId: z.string().min(1).optional(),
+    multipleModels: z.literal(true).optional(),
+    /** 指定非空名称时启用 upsert（用于按实际执行模型按需补建训练明细）。 */
+    occurredAt: PersistedDateSchema.optional(),
+    upsertName: z.string().min(1).optional(),
+    amountDelta: z.number().finite(),
+    totalTokensDelta: z.number().nonnegative().optional(),
+    inputTokensDelta: z.number().finite().optional(),
+    outputTokensDelta: z.number().finite().optional(),
+    cacheReadTokensDelta: z.number().finite().optional(),
+    cacheCreationTokensDelta: z.number().finite().optional(),
+    charsLengthDelta: z.number().finite().optional(),
+    durationDelta: z.number().finite().optional(),
+    pagesDelta: z.number().finite().optional(),
+    countDelta: z.number().finite().optional()
+  })
+  .refine(
+    (row) =>
+      !(
+        (row.summaryModelId && row.multipleModels) ||
+        (row.modelId && (row.summaryModelId || row.multipleModels))
+      ),
+    'Conflicting model selectors'
+  )
+  .refine((row) => {
+    if (!row.summaryId) return !row.relatedObjectType && !row.relatedObjectId;
+    if (row.modelId || !row.upsertName) return false;
+    if (row.itemType === UsageItemTypeEnum.workflowSummary)
+      return !row.relatedObjectType && !row.relatedObjectId;
+    if (row.itemType === UsageItemTypeEnum.appCall)
+      return row.relatedObjectType === 'app' && !!row.relatedObjectId;
+    return (
+      row.itemType === UsageItemTypeEnum.toolCall &&
+      row.relatedObjectType === 'tool' &&
+      !!row.relatedObjectId
+    );
+  }, 'Invalid summary target');
 export type IncrementUsageItemWriteInput = z.input<typeof IncrementUsageItemWriteSchema>;
 
 export type UsageItemRepository = {

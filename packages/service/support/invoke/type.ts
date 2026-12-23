@@ -4,6 +4,24 @@ import z from 'zod';
 import { UploadFileByBodySchema } from '../../common/s3/contracts/type';
 import { PluginPermissionListSchema } from '@fastgpt/global/sdk/fastgpt-plugin';
 
+import { UsageItemTypeEnum as Item } from '@fastgpt/global/support/wallet/usage/constants';
+
+/** 根运行首次进入汇总分支时分配。只有服务端签发的工具会话可引用该明细。 */
+const parentCharge = z
+  .object({
+    summaryId: EntityIdStringSchema,
+    moduleName: z.string().min(1),
+    waivePoints: z.boolean().optional()
+  })
+  .and(
+    z.discriminatedUnion('itemType', [
+      z.object({ itemType: z.literal(Item.workflowSummary) }),
+      z.object({ itemType: z.literal(Item.appCall), appId: EntityIdStringSchema }),
+      z.object({ itemType: z.literal(Item.toolCall), toolId: z.string().min(1) })
+    ])
+  );
+export type ParentCharge = z.infer<typeof parentCharge>;
+
 export const InvokeSessionSchema = z.object({
   appId: z.string().nonempty(),
   chatId: ChatIdSchema.nonempty(),
@@ -13,6 +31,7 @@ export const InvokeSessionSchema = z.object({
   /** Current chat usage record; injected for backend-side plugin usage push. */
   usageId: z.string().optional(),
   // 仅供服务端签发的反向调用使用，不能从工具请求体读取。
+  parentCharge: parentCharge.optional(),
   evaluation: z
     .object({
       usageId: EntityIdStringSchema,

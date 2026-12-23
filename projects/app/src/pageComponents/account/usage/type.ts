@@ -7,9 +7,8 @@ export type UnitType = 'day' | 'month';
 export type UsageFilterParams = {
   dateRange: DateRangeType;
   usageCategory?: UsageCommonFilters['usageCategory'];
-  sourceFilter: MultiSelectFilterValue<
-    NonNullable<UsageCommonFilters['usageSubcategories']>[number]
-  >;
+  sourceChannel?: UsageCommonFilters['sourceChannel'];
+  sceneFilter: MultiSelectFilterValue<NonNullable<UsageCommonFilters['usageScenes']>[number]>;
   projectName: string;
   unit: UnitType;
 };

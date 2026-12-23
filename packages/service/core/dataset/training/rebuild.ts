@@ -73,7 +73,7 @@ async function startRounds(
       tmbId,
       vectorModelId,
       datasetId,
-      usageSubcategory: 'rebuild',
+      usageScene: 'indexBuild',
       bills: newRounds.map(({ _id, name }) => ({
         appName: name,
         trainingCollectionId: String(_id)

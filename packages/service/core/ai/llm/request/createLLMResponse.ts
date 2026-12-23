@@ -96,6 +96,17 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     messages: rewriteMessages
   });
   const calls: ModelCallUsage[] = [];
+  // 单次分项完整且与计价量一致时沿用原返回形状。总量冲突、明确零及续写逐次保留。
+  const usageCalls = (inputTokens: number, outputTokens: number) => {
+    const [call] = calls;
+    return calls.length > 1 ||
+      (call?.totalTokens !== undefined &&
+        (call.inputTokens !== inputTokens ||
+          call.outputTokens !== outputTokens ||
+          call.totalTokens !== inputTokens + outputTokens))
+      ? { calls }
+      : {};
+  };
   const accumulator = useLLMResponseAccumulator({ supportReason: model.config.reasoning });
   const initialRequestMessages = normalizeRequestMessages(
     requestBody.messages as ChatCompletionMessageParam[]
@@ -417,9 +428,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
           ? {
               inputTokens: round.prompt_tokens,
               outputTokens: round.completion_tokens,
-              ...(round.prompt_tokens === undefined && round.completion_tokens === undefined
-                ? { totalTokens: round.total_tokens }
-                : {}),
+              totalTokens: round.total_tokens,
               ...normalizeLLMCacheUsage(round)
             }
           : {}
@@ -514,9 +523,9 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     if (calls.length > 1) {
       // 现有模型层仅对整个响应兜底。无分项时只在最后一轮记录该方向的返回值。
       const last = calls[calls.length - 1]!;
-      if (!usage.prompt_tokens && !calls.some((row) => row.totalTokens !== undefined))
+      if (!calls.some((row) => row.inputTokens !== undefined || row.totalTokens !== undefined))
         last.inputTokens = inputTokens;
-      if (!usage.completion_tokens && !calls.some((row) => row.totalTokens !== undefined))
+      if (!calls.some((row) => row.outputTokens !== undefined || row.totalTokens !== undefined))
         last.outputTokens = outputTokens;
     }
 
@@ -595,7 +604,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       ...(Object.keys(blockedToolCalls).length > 0 ? { blockedToolCalls } : {}),
       finish_reason,
       usage: {
-        ...(calls.length > 1 ? { calls } : {}),
+        ...usageCalls(inputTokens, outputTokens),
         inputTokens,
         outputTokens,
         cacheReadTokens: usage.cache_read_tokens,
@@ -638,7 +647,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         ...(toolCalls?.length ? { toolCalls } : {}),
         finish_reason: 'close',
         usage: {
-          ...(calls.length > 1 ? { calls } : {}),
+          ...usageCalls(usage.prompt_tokens, usage.completion_tokens),
           inputTokens: usage.prompt_tokens,
           outputTokens: usage.completion_tokens,
           cacheReadTokens: usage.cache_read_tokens,

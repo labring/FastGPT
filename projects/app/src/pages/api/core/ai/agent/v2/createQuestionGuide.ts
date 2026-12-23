@@ -47,6 +47,8 @@ async function handler(
     teamId,
     isRoot,
     authType,
+    app: usageApp,
+    skill: usageSkill,
     sourceType: resolvedSourceType,
     sourceId: resolvedSourceId,
     chat
@@ -131,6 +133,7 @@ async function handler(
   await pushQuestionGuideUsage({
     origin: getChatUsageOrigin({
       debug: chat?.source === ChatSourceEnum.test,
+      relatedObjectName: usageSkill?.name || usageApp?.name,
       ...getUsageTarget(resolvedSourceType, resolvedSourceId),
       source: authType2UsageSource({ authType })
     }),

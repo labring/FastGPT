@@ -233,7 +233,10 @@ export const runScheduledTriggerApp = async ({
     teamId: app.teamId,
     tmbId: app.tmbId,
     usageCategory: 'appRun',
-    usageSubcategory: 'cronJob',
+    usageScene: 'appUsage',
+    sourceChannel: 'cronJob',
+    relatedObjectId: app._id,
+    relatedObjectType: 'app',
     source: UsageSourceEnum.cronJob
   });
 

@@ -704,7 +704,7 @@ describe('dispatchTool runtime toolset auth', () => {
         {
           moduleName: 'Agent tool',
           toolId: 'search',
-          itemType: UsageItemTypeEnum.toolFee,
+          itemType: UsageItemTypeEnum.toolCall,
           totalPoints: expectedPoints
         }
       ]);

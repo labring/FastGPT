@@ -234,6 +234,7 @@ export const dispatchTool = async ({
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
         evaluation: workflowContext.evaluationUsage,
+        parentCharge: workflowContext.parentCharge,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail?.inputSchema,
         rawToolInput: Object.fromEntries(Object.entries(params)),
@@ -324,7 +325,7 @@ export const dispatchTool = async ({
         usages: [
           {
             moduleName: name,
-            itemType: UsageItemTypeEnum.toolFee,
+            itemType: UsageItemTypeEnum.toolCall,
             toolId: tool.id,
             totalPoints: usagePoints
           }

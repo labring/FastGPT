@@ -1,3 +1,6 @@
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import z from 'zod';
 import type {
   ChatItemMiniType,
@@ -143,6 +146,7 @@ export type ExecuteChildWorkflowParams = Omit<
   restoredCheckpointState?: ChildWorkflowCheckpointState;
   stream: boolean;
   workflowStreamResponse?: WorkflowResponseType;
+  workflowToolCharge?: { waivePoints: boolean };
   runtimeControlOverrides?: Partial<WorkflowRuntimeControl>;
   nodeResponseScopeOverrides?: Omit<WorkflowNodeResponseScopeOptions, 'workflowRuntimeSummary'>;
   prepareExecution?: (params: ExecuteChildWorkflowPrepareParams) => {
@@ -174,6 +178,7 @@ export const executeChildWorkflow = async ({
   stream,
   workflowStreamResponse,
   runtimeControlOverrides,
+  workflowToolCharge,
   nodeResponseScopeOverrides,
   prepareExecution,
   getCheckpointExtraState,
@@ -259,7 +264,20 @@ export const executeChildWorkflow = async ({
       const effectiveQuery = prepared?.query ?? childQuery;
 
       const derivedParentContext = getWorkflowContext();
+      const summaryId = createEntityId();
+      const parentCharge = derivedParentContext.parentCharge;
+      const charge = parentCharge ?? {
+        summaryId,
+        moduleName: childRunningAppInfo.name,
+        ...(workflowToolCharge
+          ? { itemType: UsageItemTypeEnum.toolCall as const, toolId: childRunningAppInfo.sourceId }
+          : { itemType: UsageItemTypeEnum.appCall as const, appId: childRunningAppInfo.sourceId })
+      };
       const childContext = derivedParentContext.getChildContext({
+        parentCharge: {
+          ...charge,
+          waivePoints: parentCharge?.waivePoints || workflowToolCharge?.waivePoints
+        },
         workflowStreamResponse,
         memoryContext: childMemoryContext,
         checkpointContext: childCheckpointContext,
@@ -305,6 +323,7 @@ export const executeChildWorkflow = async ({
 
       return {
         ...result,
+        summaryId,
         childRunningAppInfo,
         runtimeSummary,
         isSuspended,
@@ -420,9 +439,17 @@ export const runChildAppWorkflow = async ({
     (sum, item) => sum + safePoints(item.totalPoints),
     0
   );
-  workflowProps.usagePush?.(
-    workflowResult.flowUsages.map((item) => ({ ...item, toolId: item.toolId ?? appId }))
-  );
+  if (workflowResult.flowUsages.length)
+    workflowProps.usagePush?.([
+      {
+        itemType: UsageItemTypeEnum.appCall,
+        appId,
+        summaryId: workflowResult.summaryId,
+        moduleName: appData.name,
+        totalPoints,
+        ...summarizeUsage(workflowResult.flowUsages)
+      }
+    ]);
   workflowProps.nodeSummary?.mergeNodeSummary({
     llmInputTokens: runtimeSummary.llmInputTokens,
     llmOutputTokens: runtimeSummary.llmOutputTokens,

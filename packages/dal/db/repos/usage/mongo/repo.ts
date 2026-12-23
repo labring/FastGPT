@@ -51,22 +51,27 @@ import {
 } from '../repo.type';
 import { usageMongoCollection, type UsageMongoDoc } from './schema';
 
-const USAGE_LIST_PROJECTION: ProjectionType<UsageMongoDoc> = {
+const USAGE_HEADER_PROJECTION: ProjectionType<UsageMongoDoc> = {
   _id: 1,
   teamId: 1,
   tmbId: 1,
   usageCategory: 1,
-  usageSubcategory: 1,
+  usageScene: 1,
   totalTokens: 1,
   source: 1,
   appName: 1,
   totalPoints: 1,
   time: 1,
-  evaluationId: 1,
+  relatedObjectType: 1,
+  relatedObjectId: 1,
+  relatedObjectName: 1,
   sourceChannel: 1,
   appId: 1,
   skillId: 1,
-  datasetId: 1,
+  datasetId: 1
+};
+const USAGE_LIST_PROJECTION: ProjectionType<UsageMongoDoc> = {
+  ...USAGE_HEADER_PROJECTION,
   list: 1
 };
 
@@ -74,11 +79,18 @@ const USAGE_EXPORT_PROJECTION: ProjectionType<UsageMongoDoc> = {
   _id: 1,
   tmbId: 1,
   usageCategory: 1,
-  usageSubcategory: 1,
+  usageScene: 1,
   totalTokens: 1,
   source: 1,
   appName: 1,
   time: 1,
+  sourceChannel: 1,
+  relatedObjectType: 1,
+  relatedObjectId: 1,
+  relatedObjectName: 1,
+  appId: 1,
+  skillId: 1,
+  datasetId: 1,
   totalPoints: 1
 };
 
@@ -281,17 +293,42 @@ export class UsageMongoRepository
     };
 
     if (categoryFilter) {
-      const { category, subcategories, legacySources } = categoryFilter;
+      const {
+        category,
+        scenes,
+        sourceChannel,
+        legacySources,
+        legacyNames = [],
+        excludedNames = []
+      } = categoryFilter;
       const current = {
-        usageCategory: category,
-        ...(subcategories.length ? { usageSubcategory: { $in: subcategories } } : {})
+        usageCategory: category ?? { $exists: true },
+        ...(sourceChannel ? { sourceChannel } : {}),
+        ...(scenes.length ? { usageScene: { $in: scenes } } : {})
       };
-      if (legacySources.length)
-        filter.$or = [
-          current,
-          { usageCategory: { $exists: false }, source: { $in: legacySources } }
-        ];
-      else Object.assign(filter, current);
+      const legacy = { usageCategory: { $exists: false } };
+      const choices: FilterQuery<UsageMongoDoc>[] = [current];
+      if (legacyNames.length)
+        choices.push({ ...legacy, appId: null, skillId: null, appName: { $in: legacyNames } });
+      if (legacySources.length) {
+        const conditions: FilterQuery<UsageMongoDoc>[] = [];
+        if (excludedNames.length)
+          conditions.push({
+            $or: [
+              { appId: { $ne: null } },
+              { skillId: { $ne: null } },
+              { appName: { $nin: excludedNames } }
+            ]
+          });
+        if (category && legacySources.includes('fastgpt'))
+          conditions.push({ $or: [{ source: { $ne: 'fastgpt' } }, { appId: { $ne: null } }] });
+        choices.push({
+          ...legacy,
+          source: { $in: legacySources },
+          ...(conditions.length ? { $and: conditions } : {})
+        });
+      }
+      filter.$or = choices;
     }
     return filter;
   }
@@ -354,13 +391,15 @@ export class UsageMongoRepository
       totalPoints: parsed.totalPoints,
       ...(parsed.totalTokens !== undefined ? { totalTokens: parsed.totalTokens } : {}),
       ...(parsed.usageCategory ? { usageCategory: parsed.usageCategory } : {}),
-      ...(parsed.usageSubcategory ? { usageSubcategory: parsed.usageSubcategory } : {}),
+      ...(parsed.usageScene ? { usageScene: parsed.usageScene } : {}),
       ...(parsed.sourceChannel ? { sourceChannel: parsed.sourceChannel } : {}),
       ...(parsed.time ? { time: parsed.time, createdAt: parsed.time } : {}),
       ...(parsed.appId ? { appId: this.oid(parsed.appId) } : {}),
       ...(parsed.skillId ? { skillId: this.oid(parsed.skillId) } : {}),
       ...(parsed.datasetId ? { datasetId: this.oid(parsed.datasetId) } : {}),
-      ...(parsed.evaluationId ? { evaluationId: this.oid(parsed.evaluationId) } : {}),
+      ...(parsed.relatedObjectType ? { relatedObjectType: parsed.relatedObjectType } : {}),
+      ...(parsed.relatedObjectId ? { relatedObjectId: parsed.relatedObjectId } : {}),
+      ...(parsed.relatedObjectName ? { relatedObjectName: parsed.relatedObjectName } : {}),
       ...(parsed.trainingCollectionId
         ? { trainingCollectionId: this.oid(parsed.trainingCollectionId) }
         : {})
@@ -535,6 +574,18 @@ export class UsageMongoRepository
     }));
   }
 
+  async hasPlatformTitle({ usageId, tx, useReadReplica }: { usageId: string } & DbReadOptions) {
+    const id = this.tryOid(usageId);
+    if (!id) return false;
+    return !!(await this.model
+      .findOne(
+        { _id: id, teamId: { $exists: false }, usageCategory: 'platform', usageScene: 'chatTitle' },
+        { _id: 1 },
+        this.readOpts({ tx, useReadReplica })
+      )
+      .lean());
+  }
+
   async findTeamUsage({
     teamId,
     usageId,
@@ -559,11 +610,13 @@ export class UsageMongoRepository
     categoryFilter,
     sources,
     projectName,
+    summaryOnly,
     offset,
     limit,
     tx,
     useReadReplica
   }: UsageTeamQueryFilter & {
+    summaryOnly?: boolean;
     offset?: number;
     limit?: number;
   } & DbReadOptions): Promise<{ total: number; list: UsageDomainDTO[] }> {
@@ -592,7 +645,7 @@ export class UsageMongoRepository
       runFirst: () => this.model.countDocuments(filter, readOpts),
       runSecond: () =>
         this.model
-          .find(filter, USAGE_LIST_PROJECTION, {
+          .find(filter, summaryOnly ? USAGE_HEADER_PROJECTION : USAGE_LIST_PROJECTION, {
             ...readOpts,
             sort: { _id: -1 },
             skip: safeOffset,

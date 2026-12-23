@@ -1,3 +1,4 @@
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { recordChatTitleUsage } from '../../support/wallet/usage/title';
 import { LangEnum, type localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
@@ -172,13 +173,11 @@ export const canWriteGeneratedTitle = (
  * - 若当前系统未配置标题模型，则直接降级截取问题前 20 字符。
  */
 const generateChatTitleFromQuestion = async ({
-  appId,
   question,
   teamId,
   signal
 }: {
   question: string;
-  appId?: string;
   teamId: string;
   signal: AbortSignal;
 }): Promise<string | undefined> => {
@@ -196,6 +195,7 @@ Return only the title.`;
   const lowestReasoningEffort = getLowestReasoningEffort(titleModel);
   let answerText = '';
   try {
+    const usageId = createEntityId();
     const response = await createLLMResponse({
       teamId,
       throwError: false,
@@ -219,9 +219,12 @@ Return only the title.`;
       }
     });
     answerText = response.answerText;
-    await recordChatTitleUsage({ appId, modelId: titleModel.modelId, usage: response.usage }).catch(
+    await recordChatTitleUsage({ usageId, model: titleModel, usage: response.usage }).catch(
       (error) => {
-        logger.warn('Failed to record title usage', { error });
+        logger.warn('Failed to record title usage', {
+          usageId,
+          errorType: error instanceof Error ? error.name : 'unknown'
+        });
       }
     );
     logger.info('Generate title success', {
@@ -310,7 +313,6 @@ export const syncGeneratedChatTitleFromUserContent = async ({
           // 有问题，ai 生成
           if (questionText) {
             return generateChatTitleFromQuestion({
-              appId: sourceType === ChatSourceTypeEnum.app ? sourceId : undefined,
               question: questionText,
               teamId,
               signal

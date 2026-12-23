@@ -5,24 +5,29 @@ import { TeamUsageOriginSchema } from './origin';
 import { type UsageCategory, UsageItemTypeEnum as Item, UsageSourceEnum } from './constants';
 
 const value = z.number().nonnegative();
+const quantity = value.int();
 const modelId = z.string().trim().min(1).transform(normalizeEntityId);
 export const usageMetrics = {
   amount: value,
-  totalTokens: value.optional(),
-  inputTokens: value.optional(),
-  outputTokens: value.optional(),
-  cacheReadTokens: value.optional(),
-  cacheCreationTokens: value.optional(),
-  charsLength: value.optional(),
+  totalTokens: quantity.optional(),
+  inputTokens: quantity.optional(),
+  outputTokens: quantity.optional(),
+  cacheReadTokens: quantity.optional(),
+  cacheCreationTokens: quantity.optional(),
+  charsLength: quantity.optional(),
   duration: value.optional(),
-  pages: value.optional(),
-  count: value.optional()
+  pages: quantity.optional(),
+  count: quantity.optional()
 };
 const none = z.never().optional();
-const toolId = z.string().trim().min(1);
+const objectId = z.string().trim().min(1);
+const objectRef = {
+  relatedObjectId: objectId.optional(),
+  relatedObjectType: z.literal(['app', 'tool', 'skill', 'dataset']).optional()
+};
 const noMeter = {
   usageCategory: none,
-  usageSubcategory: none,
+  usageScene: none,
   inputTokens: none,
   outputTokens: none,
   totalTokens: none,
@@ -34,18 +39,23 @@ const noMeter = {
   count: none,
   modelId: none,
   model: none,
-  toolId: none,
-  datasetId: none
+  multipleModels: none,
+  relatedObjectId: none,
+  relatedObjectType: none
 };
 const model = {
   ...noMeter,
   modelId,
-  toolId: toolId.optional(),
-  inputTokens: value.optional(),
-  outputTokens: value.optional(),
-  totalTokens: value.optional(),
-  cacheReadTokens: value.optional(),
-  cacheCreationTokens: value.optional()
+  inputTokens: quantity.optional(),
+  outputTokens: quantity.optional(),
+  totalTokens: quantity.optional(),
+  cacheReadTokens: quantity.optional(),
+  cacheCreationTokens: quantity.optional()
+};
+const summary = {
+  ...model,
+  modelId: modelId.optional(),
+  multipleModels: z.literal(true).optional()
 };
 export const TrainingUsageTypeSchema = z.literal([
   Item.training_vector,
@@ -55,29 +65,32 @@ export const TrainingUsageTypeSchema = z.literal([
   Item.training_paragraph,
   Item.training_audioParse,
   Item.training_videoParse,
-  Item.training_imageParse,
-  Item.synonymRebuild
+  Item.training_imageParse
 ]);
+const evaluation = z.literal([Item.evaluation_generateAnswer, Item.evaluation_answerAccuracy]);
 
-/** 只接受本次调用实际使用的计量单位。各方向与总量同时返回时在采集处保留分项。 */
+/** 只在对应扣费项接受业务数量，汇总可携带一个模型或多模型标志。 */
 export const UsageMeterWriteSchema = z
   .discriminatedUnion('itemType', [
-    z.object({ ...noMeter, itemType: z.literal(Item.toolFee), toolId }),
     z.object({
-      ...noMeter,
-      itemType: z.literal(Item.pdfParse),
-      pages: value,
-      toolId: toolId.optional()
+      ...summary,
+      itemType: z.literal(Item.toolCall),
+      relatedObjectType: z.literal('tool').optional(),
+      relatedObjectId: objectId.optional()
     }),
     z.object({
-      ...model,
-      itemType: z.literal(Item.tts),
-      charsLength: value.optional(),
-      toolId: none
+      ...summary,
+      itemType: z.literal(Item.appCall),
+      relatedObjectType: z.literal('app'),
+      relatedObjectId: EntityIdStringSchema
     }),
-    z.object({ ...model, itemType: z.literal(Item.stt), duration: value.optional(), toolId: none }),
+    z.object({ ...summary, itemType: z.literal(Item.workflowSummary) }),
+    z.object({ ...noMeter, itemType: z.literal(Item.pdfParse), pages: quantity }),
+    z.object({ ...model, itemType: z.literal(Item.tts), charsLength: quantity.optional() }),
+    z.object({ ...model, itemType: z.literal(Item.stt), duration: value.optional() }),
     z.object({
       ...model,
+      ...objectRef,
       itemType: z.literal([
         Item.chat,
         Item.agentCall,
@@ -86,78 +99,86 @@ export const UsageMeterWriteSchema = z
         Item.questionGuide,
         Item.contextCompress,
         Item.toolResponseCompress,
-        Item.fileCompress,
-        Item.agentHelper,
-        Item.optimizePrompt,
-        Item.codeCopilot,
-        Item.workflowBuilder
-      ])
-    }),
-    z.object({
-      ...model,
-      itemType: z.literal([
         Item.embedding,
         Item.rerank,
         Item.queryExtension,
         Item.queryExtensionEmbedding,
         Item.imageCaption,
         Item.chunkSelection
-      ]),
-      datasetId: EntityIdStringSchema.optional()
+      ])
     }),
-    z.object({ ...model, itemType: z.literal(Item.toolModel), toolId }),
-    z.object({ ...model, itemType: TrainingUsageTypeSchema }),
+    z.object({
+      ...summary,
+      itemType: z.literal(Item.datasetSearch),
+      relatedObjectType: z.literal('dataset').optional(),
+      relatedObjectId: EntityIdStringSchema.optional()
+    }),
     z.object({
       ...model,
-      itemType: z.literal(Item.evaluation_generateAnswer),
-      count: value.optional()
+      itemType: TrainingUsageTypeSchema,
+      relatedObjectType: z.literal('dataset').optional(),
+      relatedObjectId: EntityIdStringSchema.optional()
     }),
-    z.object({ ...model, itemType: z.literal(Item.evaluation_answerAccuracy) })
+    z.object({ ...summary, itemType: evaluation, count: quantity.optional() })
   ])
   .refine((row) => {
-    const parts = row.inputTokens !== undefined || row.outputTokens !== undefined;
-    if (parts && row.totalTokens !== undefined) return false;
-    if (
-      !parts &&
-      row.totalTokens === undefined &&
-      (row.cacheReadTokens !== undefined || row.cacheCreationTokens !== undefined)
-    )
+    if ((row.relatedObjectType === undefined) !== (row.relatedObjectId === undefined)) return false;
+    if (row.multipleModels && row.modelId) return false;
+    const tokens =
+      row.inputTokens !== undefined ||
+      row.outputTokens !== undefined ||
+      row.totalTokens !== undefined;
+    if (!tokens && (row.cacheReadTokens !== undefined || row.cacheCreationTokens !== undefined))
       return false;
+    if (row.itemType === Item.tts) return row.charsLength !== undefined || tokens;
+    if (row.itemType === Item.stt) return row.duration !== undefined || tokens;
+    if (row.itemType === Item.toolCall && tokens)
+      return !!row.relatedObjectId && !!(row.modelId || row.multipleModels);
     return true;
-  }, 'Incompatible token or audio units');
+  }, 'Invalid meter or object for this charge');
 
 export const PlatformUsageMeterSchema = z
   .object({
     ...model,
-    toolId: none,
     itemType: z.literal(Item.chatTitle),
     teamId: none,
-    amount: z.literal(0)
+    amount: value.optional()
   })
   .refine(
     (row) =>
-      (row.totalTokens !== undefined) !==
-      (row.inputTokens !== undefined || row.outputTokens !== undefined),
-    'Title requires token usage'
+      row.totalTokens !== undefined ||
+      row.amount !== undefined ||
+      row.inputTokens !== undefined ||
+      row.outputTokens !== undefined,
+    'Title requires usage'
   );
 
 const detail = z
   .object({
     usageCategory: none,
-    usageSubcategory: none,
+    usageScene: none,
     ...usageMetrics,
+    ...objectRef,
+    summaryId: EntityIdStringSchema.optional(),
+    multipleModels: z.literal(true).optional(),
     moduleName: z.string().min(1),
     modelId: modelId.optional(),
     model: z.string().optional(),
-    toolId: toolId.optional(),
-    datasetId: EntityIdStringSchema.optional(),
     itemType: strictEnum(Item, { reason: '消费写入只接受已知计费项' }).optional()
   })
   .refine(
     (row) =>
-      row.itemType === undefined ||
-      row.itemType <= Item.evaluation_answerAccuracy ||
-      UsageMeterWriteSchema.safeParse(row).success,
+      !row.summaryId ||
+      row.itemType === Item.workflowSummary ||
+      row.itemType === Item.appCall ||
+      (row.itemType === Item.toolCall && !!row.relatedObjectId),
+    'Invalid parent charge'
+  )
+  .refine(
+    (row) =>
+      row.itemType === undefined || row.itemType <= Item.evaluation_answerAccuracy
+        ? !row.relatedObjectId && !row.relatedObjectType && !row.multipleModels
+        : UsageMeterWriteSchema.safeParse(row).success,
     'Invalid usage meter'
   );
 
@@ -165,33 +186,30 @@ const aggregateItem = z
   .union([
     z.object({
       ...usageMetrics,
-      toolId: none,
-      datasetId: none,
       usageCategory: none,
-      usageSubcategory: none,
+      usageScene: none,
       itemType: TrainingUsageTypeSchema,
-      modelId
+      modelId,
+      multipleModels: none
     }),
     z.object({
       ...usageMetrics,
-      toolId: none,
-      datasetId: none,
       usageCategory: none,
-      usageSubcategory: none,
+      usageScene: none,
       modelId: modelId.optional(),
-      itemType: z.literal([Item.evaluation_generateAnswer, Item.evaluation_answerAccuracy])
+      multipleModels: z.literal(true).optional(),
+      itemType: evaluation
     })
   ])
-  .refine(
-    (row) => row.modelId === undefined || UsageMeterWriteSchema.safeParse(row).success,
-    'Invalid aggregate meter'
-  );
+  .refine((row) => UsageMeterWriteSchema.safeParse(row).success, 'Invalid aggregate meter');
 
 const usageBase = z.object({ appName: z.string(), totalPoints: value });
 const legacyUsage = usageBase.extend({
   usageCategory: none,
-  usageSubcategory: none,
-  evaluationId: none,
+  usageScene: none,
+  relatedObjectType: none,
+  relatedObjectId: none,
+  relatedObjectName: none,
   sourceChannel: none,
   tmbId: EntityIdStringSchema,
   source: strictEnum(UsageSourceEnum, { reason: '旧版消费登记仍须校验来源' }).transform(
@@ -207,14 +225,14 @@ export const acceptsUsageItem = (category: UsageCategory, item: Item | undefined
   if (item === undefined || item === Item.chatTitle) return false;
   if (category === 'tts' || item === Item.tts) return category === 'tts' && item === Item.tts;
   if (category === 'stt' || item === Item.stt) return category === 'stt' && item === Item.stt;
-  if (category === 'evaluation') return item === Item.pdfParse || item === Item.toolFee;
+  if (category === 'evaluation') return false;
   if (item === Item.evaluation_generateAnswer || item === Item.evaluation_answerAccuracy)
     return false;
   if (TrainingUsageTypeSchema.safeParse(item).success) return category === 'dataset';
   if (category === 'dataset')
-    return item === Item.pdfParse || (item >= Item.embedding && item <= Item.chunkSelection);
-  if (item >= Item.agentHelper && item <= Item.workflowBuilder) return category === 'buildAssist';
-  return category === 'debug' || category === 'appRun' || category === 'buildAssist';
+    return item === Item.pdfParse || (item >= Item.datasetSearch && item <= Item.imageCaption);
+  if (category === 'buildAssist') return item >= Item.chat && item <= Item.toolResponseCompress;
+  return category === 'debug' || category === 'appRun';
 };
 
 const matchesUsageTotal = ({
@@ -287,7 +305,7 @@ export const CreateUsageRequestSchema = legacyUsage
 export const PushUsageItemsRequestSchema = z.object({
   teamId: EntityIdStringSchema,
   usageId: EntityIdStringSchema,
-  list: z.array(detail)
+  list: z.array(detail.refine((row) => !row.summaryId, 'Internal summary only'))
 });
 export const ConcatUsageRequestSchema = z.object({
   ...z.object(usageMetrics).omit({ amount: true }).shape,

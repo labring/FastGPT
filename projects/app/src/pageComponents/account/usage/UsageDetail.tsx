@@ -2,14 +2,22 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo } from 'react';
 import { Flex, Box, Table, Thead, Tbody, Tr, Th, Td } from '@chakra-ui/react';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import dayjs from 'dayjs';
-import { formatUsageSource } from '@fastgpt/global/support/wallet/usage/constants';
+
+import {
+  formatUsageType,
+  channelLabels,
+  chargeLabels,
+  getUsageSourceLabel
+} from '@fastgpt/global/support/wallet/usage/constants';
 import { usageTokens, getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { UsageMember } from './UsageMember';
+
+// 新汇总行可能包含来自不同次调用的残缺方向，不能在展示时重新拼出总量。
+const detailTokens = (item: UsageListItemResponseType['list'][number]) =>
+  item.totalTokens ?? item.tokens ?? (item.chargeItem ? undefined : usageTokens(item));
 
 const UsageDetail = ({
   usage,
@@ -19,10 +27,7 @@ const UsageDetail = ({
   onClose: () => void;
 }) => {
   const { t } = useSafeTranslation();
-  const filterBillList = useMemo(
-    () => usage.list.filter((item) => item && item.moduleName),
-    [usage.list]
-  );
+  const filterBillList = usage.list;
 
   const {
     hasModel,
@@ -48,11 +53,11 @@ const UsageDetail = ({
     let hasCount = false;
 
     filterBillList.forEach((item) => {
-      if (item.modelId !== undefined || item.model !== undefined) {
+      if (item.multipleModels || item.modelId !== undefined || item.model !== undefined) {
         hasModel = true;
       }
 
-      if (usageTokens(item) !== undefined || typeof item.tokens === 'number') {
+      if (detailTokens(item) !== undefined) {
         hasToken = true;
       }
       if (typeof item.inputTokens === 'number') {
@@ -91,41 +96,41 @@ const UsageDetail = ({
     };
   }, [filterBillList]);
 
+  const fields = [
+    [t('account_usage:record_id'), usage.id],
+    [t('account_usage:user_type'), formatUsageType(usage, t)],
+    [t('account_usage:related_object'), usage.relatedObjectName || t(usage.appName) || '—'],
+    [
+      t('account_usage:source'),
+      usage.sourceChannel
+        ? t(channelLabels[usage.sourceChannel])
+        : t(getUsageSourceLabel(usage.source))
+    ],
+    [t('account_usage:token_length'), usage.totalTokens?.toLocaleString()],
+    [
+      t('account_usage:total_points'),
+      usage.totalPoints === undefined ? undefined : formatNumber(usage.totalPoints)
+    ]
+  ];
   return (
     <MyModal isOpen={true} onClose={onClose} title={t('account_usage:usage_detail')} w={'1000px'}>
-      <Flex alignItems={'center'} pb={4}>
-        <FormLabel flex={'0 0 80px'}>{t('account_usage:order_number')}:</FormLabel>
-        <Box>{usage.id}</Box>
-      </Flex>
-      <Flex alignItems={'center'} pb={4}>
-        <FormLabel flex={'0 0 80px'}>{t('account_usage:generation_time')}:</FormLabel>
-        <Box>{dayjs(usage.time).format('YYYY/MM/DD HH:mm:ss')}</Box>
-      </Flex>
-      <Flex alignItems={'center'} pb={4}>
-        <FormLabel flex={'0 0 80px'}>{t('account_usage:member')}:</FormLabel>
-        <UsageMember member={usage.sourceMember} />
-      </Flex>
-      <Flex alignItems={'center'} pb={4}>
-        <FormLabel flex={'0 0 80px'}>{t('account_usage:app_name')}:</FormLabel>
-        <Box>{t(usage.appName) || '-'}</Box>
-      </Flex>
-      <Flex alignItems={'center'} pb={4}>
-        <FormLabel flex={'0 0 80px'}>{t('account_usage:source')}:</FormLabel>
-        <Box>{formatUsageSource(usage, t)}</Box>
-      </Flex>
-      <Flex alignItems={'center'} pb={4}>
-        <FormLabel flex={'0 0 80px'}>{t('account_usage:total_points_consumed')}:</FormLabel>
-        <Box fontWeight={'bold'}>{formatNumber(usage.totalPoints)}</Box>
+      <Flex direction="column" gap={3} pb={4}>
+        {fields.map(
+          ([label, value]) =>
+            value !== undefined && (
+              <Flex key={label} gap={3} align="baseline">
+                <FormLabel minW="110px">{label}</FormLabel>
+                <Box overflowWrap="anywhere">{value}</Box>
+              </Flex>
+            )
+        )}
       </Flex>
       <Box pb={4}>
-        <FormLabel flex={'0 0 80px'} mb={1}>
-          {t('account_usage:billing_module')}
-        </FormLabel>
         <FixedTableContainer fontSize={'sm'} maxH="none">
           <Table>
             <Thead>
               <Tr>
-                <Th>{t('account_usage:module_name')}</Th>
+                <Th>{t('account_usage:charge_item')}</Th>
                 {hasModel && <Th>{t('account_usage:ai_model')}</Th>}
                 {hasToken && <Th>{t('account_usage:token_length')}</Th>}
                 {hasInputToken && <Th>{t('account_usage:input_token_length')}</Th>}
@@ -140,22 +145,25 @@ const UsageDetail = ({
                 {hasCharsLen && <Th>{t('account_usage:text_length')}</Th>}
                 {hasDuration && <Th>{t('account_usage:duration_seconds')}</Th>}
                 {hasPages && <Th>{t('account_usage:pages')}</Th>}
-                <Th>{t('account_usage:total_points_consumed')}</Th>
+                <Th>{t('account_usage:total_points')}</Th>
               </Tr>
             </Thead>
             <Tbody>
               {filterBillList.map((item, i) => (
                 <Tr key={i}>
-                  <Td>{t(item.moduleName)}</Td>
-                  {hasModel && <Td>{item.model ?? '—'}</Td>}
-                  {hasToken && (
+                  <Td>
+                    {item.chargeItem && Object.hasOwn(chargeLabels, item.chargeItem)
+                      ? t(chargeLabels[item.chargeItem as keyof typeof chargeLabels])
+                      : t(item.moduleName) || '—'}
+                  </Td>
+                  {hasModel && (
                     <Td>
-                      {(usage.usageCategory ? item.totalTokens : undefined) ??
-                        usageTokens(item) ??
-                        item.tokens ??
-                        '—'}
+                      {item.multipleModels
+                        ? t('account_usage:multiple_models')
+                        : (item.model ?? item.modelId ?? '—')}
                     </Td>
                   )}
+                  {hasToken && <Td>{detailTokens(item) ?? '—'}</Td>}
                   {hasInputToken && <Td>{item.inputTokens ?? '—'}</Td>}
                   {hasOutputToken && <Td>{item.outputTokens ?? '—'}</Td>}
                   {hasCacheReadToken && <Td>{getUsedCacheTokens(item.cacheReadTokens) ?? '—'}</Td>}

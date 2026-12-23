@@ -1304,7 +1304,7 @@ export const createApiFileCollectionsBatch = async ({
         agentModelId: agentModelData.modelId,
         vllmModelId: vlmModelData?.modelId,
         datasetId: String(dataset._id),
-        usageSubcategory: 'training',
+        usageScene: 'training',
         bills: files.map(({ name }, index) => ({
           appName: name,
           trainingCollectionId: ids[index]

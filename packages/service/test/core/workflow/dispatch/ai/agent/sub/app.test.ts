@@ -366,18 +366,13 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBeUndefined();
     expect(result.usages).toEqual([
       {
-        itemType: UsageItemTypeEnum.toolFee,
+        itemType: UsageItemTypeEnum.toolCall,
         toolId: 'commercial-system-workflow',
         moduleName: 'System Workflow',
-        totalPoints: 10
-      },
-      {
-        moduleName: 'Child token/tool usage',
-        toolId: 'commercial-system-workflow',
-        totalPoints: expectedPoints - 10,
+        totalPoints: expectedPoints,
         inputTokens: 27,
         modelId: 'model',
-        itemType: UsageItemTypeEnum.chat
+        summaryId: expect.any(String)
       }
     ]);
     expect(result.nodeResponse?.totalPoints).toBe(10);
@@ -412,7 +407,9 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBe('child failed');
     expect(result.usages).toEqual([
       {
-        moduleName: 'Failed child usage',
+        moduleName: 'System Workflow',
+        summaryId: expect.any(String),
+        itemType: UsageItemTypeEnum.toolCall,
         toolId: 'commercial-system-workflow',
         totalPoints: 0
       }
@@ -447,7 +444,9 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBe('upstream unavailable');
     expect(result.usages).toEqual([
       {
-        moduleName: 'Child usage',
+        moduleName: 'System Workflow',
+        summaryId: expect.any(String),
+        itemType: UsageItemTypeEnum.toolCall,
         toolId: 'commercial-system-workflow',
         totalPoints: 0
       }

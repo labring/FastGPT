@@ -1,6 +1,8 @@
 import {
   UsageCategoryReadSchema,
-  UsageSubcategoryReadSchema,
+  UsageChannelReadSchema,
+  UsageObjectReadSchema,
+  UsageSceneReadSchema,
   TeamUsageOriginSchema,
   PlatformUsageOriginSchema
 } from '@fastgpt/global/support/wallet/usage/origin';
@@ -186,10 +188,12 @@ const UsageDomainBaseReadSchema = z.object({
   teamId: EntityIdSchema,
   tmbId: optionalNullToUndefined(EntityIdSchema),
   usageCategory: UsageCategoryReadSchema,
-  usageSubcategory: UsageSubcategoryReadSchema,
+  usageScene: UsageSceneReadSchema,
   totalTokens: optionalNullToUndefined(FiniteNumericReadSchema),
-  evaluationId: optionalNullToUndefined(EntityIdSchema),
-  sourceChannel: optionalNullToUndefined(z.string()),
+  relatedObjectType: UsageObjectReadSchema,
+  relatedObjectId: optionalNullToUndefined(z.string()),
+  relatedObjectName: optionalNullToUndefined(z.string()),
+  sourceChannel: UsageChannelReadSchema,
   // 复用共享用量来源读契约，存量或滚动升级期间的未知来源统一回退为 'unknown'，避免列表页静默丢行并与 total 口径漂移。
   source: UsageSourceReadSchema,
   appName: nullishToDefault(z.string(), ''),
@@ -212,9 +216,11 @@ export const UsageDomainReadSchema = UsageDomainBaseReadSchema.transform((doc) =
   ...omitUndefinedFields({
     tmbId: doc.tmbId,
     usageCategory: doc.usageCategory,
-    usageSubcategory: doc.usageSubcategory,
+    usageScene: doc.usageScene,
     totalTokens: doc.totalTokens,
-    evaluationId: doc.evaluationId,
+    relatedObjectType: doc.relatedObjectType,
+    relatedObjectId: doc.relatedObjectId,
+    relatedObjectName: doc.relatedObjectName,
     sourceChannel: doc.sourceChannel,
     appId: doc.appId,
     skillId: doc.skillId,
@@ -255,12 +261,22 @@ const ExportTotalPointsReadSchema = z.unknown().transform((val): number | undefi
 export const UsageExportRowReadSchema = UsageDomainBaseReadSchema.pick({
   _id: true,
   usageCategory: true,
-  usageSubcategory: true,
+  usageScene: true,
+  sourceChannel: true,
+  relatedObjectType: true,
+  relatedObjectName: true,
+  relatedObjectId: true,
+  appId: true,
+  skillId: true,
+  datasetId: true,
   totalTokens: true,
   appName: true,
   time: true
 }).extend({
   tmbId: ExportTmbIdReadSchema.optional(),
+  appId: ExportTmbIdReadSchema.optional(),
+  skillId: ExportTmbIdReadSchema.optional(),
+  datasetId: ExportTmbIdReadSchema.optional(),
   source: nullishToDefault(z.string(), ''),
   totalPoints: ExportTotalPointsReadSchema
 });
@@ -294,8 +310,10 @@ const usageBase = z.object({
 });
 const legacyUsage = usageBase.extend({
   usageCategory: z.never().optional(),
-  usageSubcategory: z.never().optional(),
-  evaluationId: z.never().optional(),
+  usageScene: z.never().optional(),
+  relatedObjectType: z.never().optional(),
+  relatedObjectId: z.never().optional(),
+  relatedObjectName: z.never().optional(),
   sourceChannel: z.never().optional(),
   totalTokens: z.never().optional(),
   _id: EntityIdStringSchema.optional(),
@@ -371,7 +389,14 @@ export type UsageQueryScope =
 
 /** 团队用量列表、导出与趋势看板共用的 DB 无关筛选参数。 */
 export type UsageTeamQueryFilter = {
-  categoryFilter?: { category: string; subcategories: string[]; legacySources: UsageSource[] };
+  categoryFilter?: {
+    category?: string;
+    sourceChannel?: string;
+    scenes: string[];
+    legacySources: UsageSource[];
+    legacyNames?: string[];
+    excludedNames?: string[];
+  };
   teamId: string;
   scope: UsageQueryScope;
   dateStart: Date;
@@ -408,11 +433,14 @@ export type UsageRepository = {
     params: { usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageScopeKeyDTO[]>;
 
+  /** 仅用于确认同一事件的标题事务是否已提交，不返回跨团队数据。 */
+  hasPlatformTitle: (params: { usageId: string } & DbReadOptions) => Promise<boolean>;
   findTeamUsage: (
     params: { teamId: string; usageId: string } & DbReadOptions
   ) => Promise<UsageDomainDTO | null>;
   findTeamPage: (
     params: UsageTeamQueryFilter & {
+      summaryOnly?: boolean;
       offset?: number;
       limit?: number;
     } & DbReadOptions

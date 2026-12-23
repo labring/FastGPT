@@ -161,6 +161,7 @@ type WorkflowContextData = {
   checkpointContext?: WorkflowCheckpointContext;
   resourceContext?: WorkflowResourceContext;
   evaluationUsage?: InvokeSessionType['evaluation'];
+  parentCharge?: InvokeSessionType['parentCharge'];
   sandboxContext?: WorkflowSandboxContext;
 };
 

@@ -158,7 +158,7 @@ describe('workflow debug API chatId', () => {
         appId,
         usageId: 'usage-id',
         usageCategory: 'debug',
-        usageSubcategory: 'node'
+        usageScene: 'node'
       })
     );
     expect(mocks.getNanoid).toHaveBeenCalledTimes(1);

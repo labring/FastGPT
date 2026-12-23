@@ -1077,12 +1077,13 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 100,
             outputTokens: 50,
+            totalTokens: 150,
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
             totalPoints: 0.2
@@ -1129,12 +1130,13 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 100,
             outputTokens: 50,
+            totalTokens: 150,
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
             totalPoints: 0
@@ -1213,12 +1215,13 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId: sharedUsageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 40,
             outputTokens: 10,
+            totalTokens: 50,
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
             totalPoints: 0.06
@@ -1230,12 +1233,13 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId: sharedUsageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 120,
             outputTokens: 30,
+            totalTokens: 150,
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
             totalPoints: 0.18
@@ -1304,12 +1308,13 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 25,
             outputTokens: 15,
+            totalTokens: 40,
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
             totalPoints: 0.055
@@ -1393,7 +1398,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: '联网搜索工具',
             modelId: ACTIVE_SYSTEM_LLM_ID,
@@ -1518,7 +1523,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: '联网搜索工具',
             modelId: ACTIVE_SYSTEM_LLM_ID,
@@ -1589,13 +1594,14 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         source: UsageSourceEnum.plugin,
         list: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             amount: 0.1,
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 50,
             outputTokens: 25,
+            totalTokens: 75,
             cacheReadTokens: 0,
             cacheCreationTokens: 0
           }
@@ -1913,12 +1919,13 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 1000,
             outputTokens: 100,
+            totalTokens: 1100,
             cacheReadTokens: 500,
             cacheCreationTokens: 200,
             totalPoints: 0.9
@@ -2005,13 +2012,14 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         source: UsageSourceEnum.plugin,
         list: [
           {
-            itemType: UsageItemTypeEnum.toolModel,
+            itemType: UsageItemTypeEnum.chat,
             toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             amount: 0.9,
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 1000,
             outputTokens: 100,
+            totalTokens: 1100,
             cacheReadTokens: 500,
             cacheCreationTokens: 200
           }

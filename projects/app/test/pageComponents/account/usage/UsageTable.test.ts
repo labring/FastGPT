@@ -4,11 +4,12 @@ import { ChakraProvider } from '@chakra-ui/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { GetUsageBodyType } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import type { DateRangeType } from '@fastgpt/web/components/common/DateRangePicker';
-import type { MultiSelectFilterValue } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
+import type { ComponentProps } from 'react';
+import type UsageTypeFilter from '@/pageComponents/account/usage/UsageTypeFilter';
 import type { UsageFilterController } from '@/pageComponents/account/usage/useUsageFilterController';
 import UsagePage from '@/pages/account/usage';
 import { contextFor } from './fixtures';
@@ -29,11 +30,8 @@ const mocks = vi.hoisted(() => ({
     }
   },
   latestController: undefined as UsageFilterController | undefined,
-  latestSourceChange: undefined as
-    | ((value: MultiSelectFilterValue<UsageSourceEnum>) => void)
-    | undefined,
-  selectCategory: undefined as ((value: 'appRun' | 'stt') => void) | undefined,
-  latestSourceValue: undefined as MultiSelectFilterValue<UsageSourceEnum> | undefined,
+  latestSourceChange: undefined as ((value?: 'share') => void) | undefined,
+  selectCategory: undefined as ComponentProps<typeof UsageTypeFilter>['onChange'] | undefined,
   latestDateSuccess: undefined as ((range: DateRangeType) => void) | undefined
 }));
 
@@ -109,29 +107,18 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
   );
   return {
     ...actual,
-    useCommonFilterLabels: () => ({
-      all: 'common:All',
-      searchPlaceholder: 'common:Search',
-      emptyText: 'common:No_data',
-      selectedSelf: 'common:filter_me'
-    }),
-    SingleSelectFilter: ({ onChange }: { onChange: (value: 'appRun' | 'stt') => void }) => {
-      mocks.selectCategory = onChange;
-      return null;
-    },
-    MultiSelectFilter: ({
-      value,
-      onChange
-    }: {
-      value: MultiSelectFilterValue<UsageSourceEnum>;
-      onChange: (next: MultiSelectFilterValue<UsageSourceEnum>) => void;
-    }) => {
-      mocks.latestSourceValue = value;
+    SingleSelectFilter: ({ onChange }: { onChange: (value?: 'share') => void }) => {
       mocks.latestSourceChange = onChange;
       return null;
     }
   };
 });
+vi.mock('@/pageComponents/account/usage/UsageTypeFilter', () => ({
+  default: ({ onChange }: ComponentProps<typeof UsageTypeFilter>) => {
+    mocks.selectCategory = onChange;
+    return null;
+  }
+}));
 
 describe('UsageTableList empty state', () => {
   let dom: JSDOM;
@@ -204,7 +191,7 @@ describe('UsageTableList empty state', () => {
     };
     mocks.latestController = undefined;
     mocks.latestSourceChange = undefined;
-    mocks.latestSourceValue = undefined;
+
     mocks.latestDateSuccess = undefined;
     mocks.downloadFetch.mockReset();
     mocks.toast.mockReset();
@@ -258,7 +245,7 @@ describe('UsageTableList empty state', () => {
     }
 
     await act(async () => {
-      mocks.latestSourceChange?.({ mode: 'selected', values: [] });
+      mocks.latestSourceChange?.(undefined);
     });
     await flush();
     expectGenericEmptyState();
@@ -342,7 +329,7 @@ describe('UsageTableList empty state', () => {
       to: new Date('2026-11-05T00:00:00.000Z')
     };
     await act(async () => {
-      mocks.selectCategory?.('appRun');
+      mocks.selectCategory?.('debug', { mode: 'selected', values: ['app', 'node'] });
     });
     await flush();
     await act(async () => {
@@ -353,7 +340,7 @@ describe('UsageTableList empty state', () => {
         name: 'Engineering',
         status: TeamMemberStatusEnum.active
       });
-      mocks.latestSourceChange?.({ mode: 'selected', values: [UsageSourceEnum.share] });
+      mocks.latestSourceChange?.('share');
     });
     await flush();
 
@@ -363,9 +350,10 @@ describe('UsageTableList empty state', () => {
       type: 'department',
       ids: ['300000000000000000000001']
     });
-    expect(mocks.latestSourceValue).toEqual({
-      mode: 'selected',
-      values: [UsageSourceEnum.share]
+    expect(mocks.latestController?.requestParams).toMatchObject({
+      usageCategory: 'debug',
+      usageScenes: ['app', 'node'],
+      sourceChannel: 'share'
     });
 
     const clearButton = expectFilteredEmptyState();
@@ -376,7 +364,8 @@ describe('UsageTableList empty state', () => {
 
     expect(mocks.latestController?.subjectFilter).toEqual({ type: 'department', ids: [] });
     expect(mocks.latestController?.requestParams.usageCategory).toBeUndefined();
-    expect(mocks.latestController?.requestParams.usageSubcategories).toBeUndefined();
+    expect(mocks.latestController?.requestParams.usageScenes).toBeUndefined();
+    expect(mocks.latestController?.requestParams.sourceChannel).toBeUndefined();
     expect(mocks.latestController?.requestParams.dateStart).toBe(dateStartBeforeClear);
     expect(mocks.latestController?.requestParams.dateEnd).toBe(dateEndBeforeClear);
     expectGenericEmptyState();
@@ -399,7 +388,7 @@ describe('UsageTableList empty state', () => {
         if (hasManagePer) {
           mocks.latestController?.changeType('group');
         }
-        mocks.selectCategory?.('appRun');
+        mocks.selectCategory?.('debug', { mode: 'selected', values: ['app', 'node'] });
       });
       await flush();
 
@@ -410,7 +399,8 @@ describe('UsageTableList empty state', () => {
       await flush();
 
       expect(mocks.latestController?.requestParams.usageCategory).toBeUndefined();
-      expect(mocks.latestController?.requestParams.usageSubcategories).toBeUndefined();
+      expect(mocks.latestController?.requestParams.usageScenes).toBeUndefined();
+      expect(mocks.latestController?.requestParams.sourceChannel).toBeUndefined();
       expect(mocks.latestController?.subjectFilter).toEqual({
         type: hasManagePer ? 'group' : 'member',
         ids: []

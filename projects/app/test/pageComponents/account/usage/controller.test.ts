@@ -46,7 +46,7 @@ const team = '100000000000000000000001',
   b = '200000000000000000000002';
 const filters = {
   dateRange: { from: new Date('2026-11-01T00:00:00Z'), to: new Date('2026-11-03T00:00:00Z') },
-  sourceFilter: { mode: 'all' as const, values: [] },
+  sceneFilter: { mode: 'all' as const, values: [] },
   projectName: 'App',
   unit: 'day' as const
 };

@@ -536,6 +536,26 @@ describe('createLLMResponse', () => {
       }
     );
 
+    it.each([
+      { total_tokens: 37 },
+      { total_tokens: 0 },
+      { prompt_tokens: 5, completion_tokens: 2, total_tokens: 12 }
+    ])('keeps the model total on the call independently of pricing fallback %j', async (usage) => {
+      const create = vi.fn().mockResolvedValue({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage
+      });
+      mockGetAIApi.mockReturnValue(createMockAIApiResult({ chat: { completions: { create } } }));
+      const result = await createLLMResponse({
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: 'user', content: 'Hi' }],
+          stream: false
+        }
+      });
+      expect(result.usage.calls).toMatchObject([{ totalTokens: usage.total_tokens }]);
+      if (!('prompt_tokens' in usage)) expect(result.usage.calls?.[0]?.inputTokens).toBeUndefined();
+    });
     it('should normalize split assistant fields before sending request', async () => {
       const mockResponse = {
         choices: [

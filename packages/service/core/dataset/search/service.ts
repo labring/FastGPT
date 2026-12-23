@@ -231,6 +231,7 @@ export const search = async ({
   }
   await deps.onUsage({
     items,
+    datasetName: datasets.length === 1 ? datasets[0]?.name : undefined,
     datasetId: resolvedDatasetIds.length === 1 ? resolvedDatasetIds[0] : undefined
   });
   const response = {

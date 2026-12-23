@@ -353,7 +353,7 @@ describe('dispatchRunTool runtime toolset auth', () => {
       expect(props.usagePush).toHaveBeenCalledWith([
         {
           moduleName: 'Tool node',
-          itemType: UsageItemTypeEnum.toolFee,
+          itemType: UsageItemTypeEnum.toolCall,
           toolId: 'search',
           totalPoints: expectedPoints
         }
@@ -1517,7 +1517,7 @@ describe('parseToolId', () => {
     expect(legacyProps.usagePush).toHaveBeenCalledWith([
       {
         moduleName: 'Tool node',
-        itemType: UsageItemTypeEnum.toolFee,
+        itemType: UsageItemTypeEnum.toolCall,
         toolId: 'search',
         totalPoints: 6
       }

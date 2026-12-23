@@ -1,7 +1,7 @@
 import type { ModelCallUsage, ChatNodeUsageType } from '../bill/type';
 /* bill common  */
 import { PRICE_SCALE } from '../constants';
-import { UsageSourceEnum } from './constants';
+import { UsageSourceEnum, UsageItemTypeEnum as Item } from './constants';
 import { AuthUserTypeEnum } from '../../permission/constant';
 import { PublishChannelEnum } from '../../outLink/constant';
 
@@ -12,11 +12,11 @@ export const formatStorePrice2Read = (val = 0, multiple = 1) => {
   return Number(((val / PRICE_SCALE) * multiple).toFixed(10));
 };
 
-/** 账单只记录实际发生的缓存用量，历史零值也按无用量显示。 */
-export const getUsedCacheTokens = (tokens = 0) =>
-  tokens > 0 && Number.isFinite(tokens) ? tokens : undefined;
+/** 已返回的缓存数量（含 0）和未提供数量在账单中分别展示。 */
+export const getUsedCacheTokens = (tokens?: number) =>
+  tokens !== undefined && tokens >= 0 && Number.isFinite(tokens) ? tokens : undefined;
 
-/** 提取正值缓存 Token 字段，省略零值与未定义项，供节点响应构造统一复用。 */
+/** 节点响应仍只显示实际命中的缓存。 */
 export const pickUsedCacheTokens = ({
   cacheReadTokens,
   cacheCreationTokens
@@ -28,10 +28,8 @@ export const pickUsedCacheTokens = ({
   const usedCacheCreationTokens = getUsedCacheTokens(cacheCreationTokens);
 
   return {
-    ...(usedCacheReadTokens !== undefined ? { cacheReadTokens: usedCacheReadTokens } : {}),
-    ...(usedCacheCreationTokens !== undefined
-      ? { cacheCreationTokens: usedCacheCreationTokens }
-      : {})
+    ...(usedCacheReadTokens ? { cacheReadTokens: usedCacheReadTokens } : {}),
+    ...(usedCacheCreationTokens ? { cacheCreationTokens: usedCacheCreationTokens } : {})
   };
 };
 
@@ -74,19 +72,26 @@ export const getUsageSourceByPublishChannel = (publishchannel: PublishChannelEnu
   }
 };
 
-/** 有分项时只计已知方向，缓存已包含在输入中。 */
+/** 单次调用优先采用返回的总量，双向模型不能用缺失的一侧补零。 */
 export const usageTokens = ({
   inputTokens,
   outputTokens,
-  totalTokens
-}: {
-  inputTokens?: number;
-  outputTokens?: number;
-  totalTokens?: number;
-}) =>
-  inputTokens === undefined && outputTokens === undefined
-    ? totalTokens
-    : (inputTokens ?? 0) + (outputTokens ?? 0);
+  totalTokens,
+  itemType
+}: ModelCallUsage & { itemType?: number }) => {
+  if (totalTokens !== undefined) return totalTokens;
+  if (itemType === Item.workflowSummary || itemType === Item.appCall || itemType === Item.toolCall)
+    return;
+  if (inputTokens === undefined) return;
+  if (outputTokens !== undefined) return inputTokens + outputTokens;
+  if (
+    itemType === Item.embedding ||
+    itemType === Item.queryExtensionEmbedding ||
+    itemType === Item.training_vector ||
+    itemType === Item.rerank
+  )
+    return inputTokens;
+};
 
 /** 全部缺失保留缺省，明确返回零则参与累加。 */
 export const sumUsageTokens = (items: Parameters<typeof usageTokens>[0][]) =>
@@ -114,4 +119,38 @@ export const expandUsageCalls = (item: ChatNodeUsageType): ChatNodeUsageType[] =
   if (!item.calls?.length) return [item];
   const { moduleName, itemType, modelId, toolId, datasetId } = item;
   return item.calls.map((call) => ({ moduleName, itemType, modelId, toolId, datasetId, ...call }));
+};
+
+type SummaryModel = { modelId?: string; multipleModels?: true };
+
+/** 汇总结果只能从无模型变为单模型，再变为多模型。 */
+export const mergeUsageModels = (current: SummaryModel, next: SummaryModel): SummaryModel => {
+  if (
+    current.multipleModels ||
+    next.multipleModels ||
+    (current.modelId && next.modelId && current.modelId !== next.modelId)
+  )
+    return { multipleModels: true };
+  const modelId = current.modelId ?? next.modelId;
+  return modelId ? { modelId } : {};
+};
+
+/** 只合计各次可确认的总量。嵌套汇总不能将不同调用的残缺方向重新相加。 */
+export const summarizeUsage = (items: ChatNodeUsageType[]) => {
+  let models: SummaryModel = {};
+  const totals: ModelCallUsage = {};
+  for (const item of items.flatMap(expandUsageCalls)) {
+    models = mergeUsageModels(models, item);
+    for (const key of [
+      'inputTokens',
+      'outputTokens',
+      'cacheReadTokens',
+      'cacheCreationTokens',
+      'totalTokens'
+    ] as const) {
+      const value = key === 'totalTokens' ? usageTokens(item) : item[key];
+      if (value !== undefined) totals[key] = (totals[key] ?? 0) + value;
+    }
+  }
+  return { ...totals, ...models };
 };

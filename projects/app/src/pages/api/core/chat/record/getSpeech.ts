@@ -61,6 +61,8 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       tmbId,
       isRoot,
       authType,
+      app: usageApp,
+      skill: usageSkill,
       sourceType: resolvedSourceType,
       sourceId: resolvedSourceId,
       chat
@@ -130,6 +132,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
           await pushAudioSpeechUsage({
             upstream: usage,
             debug: chat?.source === ChatSourceEnum.test,
+            relatedObjectName: usageSkill?.name || usageApp?.name,
             ...getUsageTarget(resolvedSourceType, resolvedSourceId),
             model,
             usage: getTTSBillableUsage({

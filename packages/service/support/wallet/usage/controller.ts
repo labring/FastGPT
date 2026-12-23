@@ -1,4 +1,5 @@
 import type { InvokeSessionType } from '../../invoke/type';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
 import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { getAudioTokens } from '../../../core/ai/audio/utils';
@@ -28,7 +29,11 @@ import {
   UsageItemTypeEnum,
   UsageSourceEnum
 } from '@fastgpt/global/support/wallet/usage/constants';
-import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
+import {
+  getUsedCacheTokens,
+  usageTokens,
+  summarizeUsage
+} from '@fastgpt/global/support/wallet/usage/tools';
 import { newUsageEvent, submitUsage, submitNewUsage } from './submit';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { formatModelChars2Points } from './utils';
@@ -70,14 +75,15 @@ export const createPdfParseUsage = async ({
       tmbId,
       appName: i18nT('account_usage:pdf_enhanced_parse'),
       totalPoints,
-      ...(datasetId
-        ? {
-            usageCategory: 'dataset' as const,
-            usageSubcategory: 'preview' as const,
-            datasetId,
-            source: UsageSourceEnum.pdfParse as const
-          }
-        : { source: UsageSourceEnum.pdfParse as const }),
+      ...TeamUsageOriginSchema.parse({
+        usageCategory: 'dataset',
+        usageScene: 'fileParse',
+        sourceChannel: 'internal',
+        source: UsageSourceEnum.pdfParse,
+        ...(datasetId
+          ? { datasetId, relatedObjectType: 'dataset', relatedObjectId: datasetId }
+          : {})
+      }),
       list: [
         {
           itemType: UsageItemTypeEnum.pdfParse,
@@ -164,38 +170,67 @@ export const createChatUsageRecord = async ({
       bill.skillId !== (origin.skillId ? normalizeEntityId(origin.skillId) : undefined) ||
       (bill.usageCategory
         ? bill.usageCategory !== origin.usageCategory ||
-          bill.usageSubcategory !== origin.usageSubcategory
+          bill.usageScene !== origin.usageScene ||
+          bill.relatedObjectType !== origin.relatedObjectType ||
+          bill.relatedObjectId !== origin.relatedObjectId ||
+          bill.sourceChannel !== origin.sourceChannel
         : bill.source !== origin.source)
     )
       throw new Error('Invalid usage owner or target');
     return bill._id;
   }
   const created = await repo.create({
-    data: { teamId, tmbId, appName, totalPoints: 0, ...origin }
+    data: {
+      teamId,
+      tmbId,
+      appName,
+      totalPoints: 0,
+      ...TeamUsageOriginSchema.parse({
+        ...origin,
+        relatedObjectName: origin.relatedObjectType
+          ? (origin.relatedObjectName ?? appName)
+          : undefined
+      })
+    }
   });
   return created._id;
 };
 
-/** 只按已验证的入口映射正式运行的二级分类。 */
+/** 按服务端运行模式决定场景，正式使用另记已鉴权的渠道。 */
 export const getChatUsageOrigin = ({
   appId,
   skillId,
   source,
   debug,
-  isWorkflowTool
+  isWorkflowTool,
+  relatedObjectName
 }: {
   appId?: string;
   skillId?: string;
   source: UsageSourceEnum;
   debug?: boolean;
   isWorkflowTool?: boolean;
+  relatedObjectName?: string;
 }): TeamUsageOrigin => {
   if (skillId)
-    return { usageCategory: 'debug', usageSubcategory: 'skill', skillId, source: 'fastgpt' };
+    return {
+      usageCategory: 'debug',
+      usageScene: 'skill',
+      skillId,
+      source: 'fastgpt',
+      sourceChannel: 'web',
+      relatedObjectType: 'skill',
+      relatedObjectId: skillId,
+      relatedObjectName
+    };
   if (debug)
     return TeamUsageOriginSchema.parse({
       usageCategory: 'debug',
-      usageSubcategory: isWorkflowTool ? 'appTool' : 'appChat',
+      usageScene: isWorkflowTool ? 'tool' : 'app',
+      sourceChannel: 'web',
+      relatedObjectType: isWorkflowTool ? 'tool' : 'app',
+      relatedObjectId: appId,
+      relatedObjectName,
       appId,
       source
     });
@@ -203,48 +238,57 @@ export const getChatUsageOrigin = ({
   const channels: Partial<Record<UsageSourceEnum, string>> = runChannels;
   return TeamUsageOriginSchema.parse({
     usageCategory: 'appRun',
-    usageSubcategory: channels[source],
+    usageScene: 'appUsage',
+    sourceChannel: channels[source],
+    relatedObjectType: 'app',
+    relatedObjectId: appId,
+    relatedObjectName,
     appId,
     source
   });
 };
 
 /** 工作流回调和工具反向调用共用生成明细，成功次数仅由评测执行器登记。 */
-export const toEvaluationGenerationItem = ({
-  modelId,
-  totalPoints,
-  inputTokens,
-  outputTokens,
-  totalTokens,
-  cacheReadTokens,
-  cacheCreationTokens
-}: ChatNodeUsageType) => {
-  if (!modelId) throw new Error('Missing evaluation model');
-  return {
-    itemType: UsageItemTypeEnum.evaluation_generateAnswer as const,
-    modelId,
-    amount: totalPoints,
-    inputTokens,
-    outputTokens,
-    totalTokens: inputTokens === undefined && outputTokens === undefined ? totalTokens : undefined,
-    cacheReadTokens,
-    cacheCreationTokens
-  };
+export const toEvaluationGenerationItem = (row: ChatNodeUsageType) => ({
+  itemType: UsageItemTypeEnum.evaluation_generateAnswer as const,
+  modelId: row.modelId,
+  multipleModels: row.multipleModels,
+  amount: row.totalPoints,
+  inputTokens: row.inputTokens,
+  outputTokens: row.outputTokens,
+  totalTokens: usageTokens(row),
+  cacheReadTokens: row.cacheReadTokens,
+  cacheCreationTokens: row.cacheCreationTokens
+});
+/** 相关对象只取本次扣费项的直接目标。 */
+const getChargeTarget = (item: ChatNodeUsageType) => {
+  if (item.itemType === UsageItemTypeEnum.pdfParse) return {};
+  if (item.itemType === UsageItemTypeEnum.appCall)
+    return { relatedObjectType: 'app' as const, relatedObjectId: item.appId };
+  if (item.datasetId)
+    return { relatedObjectType: 'dataset' as const, relatedObjectId: item.datasetId };
+  if (item.toolId) return { relatedObjectType: 'tool' as const, relatedObjectId: item.toolId };
+  return {};
 };
+
 export const pushChatItemUsage = async (
   {
     teamId,
     usageId,
     nodeUsages,
+    parentCharge,
     evaluation
   }: {
     teamId: string;
     usageId: string;
     nodeUsages: ChatNodeUsageType[];
+    parentCharge?: InvokeSessionType['parentCharge'];
     evaluation?: InvokeSessionType['evaluation'];
   },
   event = newUsageEvent()
 ) => {
+  if (parentCharge?.waivePoints)
+    nodeUsages = nodeUsages.map((item) => ({ ...item, totalPoints: 0 }));
   if (evaluation) {
     // 反向调用在工具服务返回前独立上报，只有仍持有该样本租约的执行可登记。成功数由生成提交负责。
     const { usageId: orderId, ...lease } = evaluation;
@@ -269,14 +313,21 @@ export const pushChatItemUsage = async (
       { repos: [EvalItemRepoToken, UsageTaskRepoToken] }
     );
   }
+  // 反向调用直接登记到最外层的父行，回调与父流程各自只带自己的增量。
+  if (parentCharge && nodeUsages.length)
+    nodeUsages = [
+      {
+        ...parentCharge,
+        totalPoints: nodeUsages.reduce((sum, row) => sum + row.totalPoints, 0),
+        ...summarizeUsage(nodeUsages)
+      }
+    ];
   const items = nodeUsages.map((item) => ({
+    summaryId: item.summaryId,
     itemType: item.itemType,
-    toolId: item.toolId,
-    datasetId: item.datasetId,
-    totalTokens:
-      item.inputTokens === undefined && item.outputTokens === undefined
-        ? item.totalTokens
-        : undefined,
+    ...getChargeTarget(item),
+    multipleModels: item.multipleModels,
+    totalTokens: usageTokens(item),
     moduleName: item.moduleName,
     amount: item.totalPoints,
     modelId: item.modelId,
@@ -298,16 +349,7 @@ export const pushChatItemUsage = async (
 };
 
 /** 同步回调立即启动登记，在所属运行结束前统一等待并向上抛出登记错误。 */
-export const createUsageSink = (
-  teamId: string,
-  {
-    usageId,
-    assistant
-  }: {
-    usageId: string;
-    assistant?: UsageItemTypeEnum.agentHelper | UsageItemTypeEnum.workflowBuilder;
-  }
-) => {
+export const createUsageSink = (teamId: string, { usageId }: { usageId: string }) => {
   const pending: Promise<void>[] = [];
   let failure: unknown;
   return {
@@ -316,13 +358,7 @@ export const createUsageSink = (
         pushChatItemUsage({
           teamId,
           usageId,
-          nodeUsages: assistant
-            ? nodeUsages.map((item) =>
-                item.itemType === UsageItemTypeEnum.agentCall
-                  ? { ...item, itemType: assistant }
-                  : item
-              )
-            : nodeUsages
+          nodeUsages
         }).catch((error) => {
           failure = error;
         })
@@ -347,8 +383,8 @@ export const pushSTTUsage = async ({
   usage,
   appId,
   skillId,
+  relatedObjectName,
   upstream,
-  debug,
   source
 }: {
   teamId: string;
@@ -359,6 +395,7 @@ export const pushSTTUsage = async ({
   appId?: string;
   skillId?: string;
   debug?: boolean;
+  relatedObjectName?: string;
   upstream?: Parameters<typeof getAudioTokens>[0];
 }) => {
   const pricing = resolveSTTPricing(model.pricing);
@@ -379,7 +416,11 @@ export const pushSTTUsage = async ({
       source,
       appId,
       skillId,
-      sourceChannel: skillId ? 'skill' : debug && source === 'fastgpt' ? 'appChat' : undefined
+      usageScene: 'stt',
+      sourceChannel: 'internal',
+      relatedObjectType: skillId ? 'skill' : appId ? 'app' : undefined,
+      relatedObjectId: skillId ?? appId,
+      relatedObjectName
     }),
     list: [
       {
@@ -428,12 +469,7 @@ export const buildUsageItemIncrementInput = ({
   pages,
   count
 }: ConcatUsageProps): IncrementUsageItemWriteInput => {
-  const names: Partial<Record<UsageItemTypeEnum, string>> = {
-    ...trainingUsageItemNames,
-    [UsageItemTypeEnum.synonymRebuild]: i18nT('account_usage:synonym_rebuild'),
-    [UsageItemTypeEnum.evaluation_generateAnswer]: i18nT('account_usage:generate_answer'),
-    [UsageItemTypeEnum.evaluation_answerAccuracy]: i18nT('account_usage:answer_accuracy')
-  };
+  const names: Partial<Record<UsageItemTypeEnum, string>> = trainingUsageItemNames;
   const upsertName = modelId ? names[itemType] : undefined;
   const usedCacheReadTokens = getUsedCacheTokens(cacheReadTokens);
   const usedCacheCreationTokens = getUsedCacheTokens(cacheCreationTokens);
@@ -451,10 +487,10 @@ export const buildUsageItemIncrementInput = ({
     ...(usedCacheCreationTokens !== undefined
       ? { cacheCreationTokensDelta: usedCacheCreationTokens }
       : {}),
-    ...(charsLength ? { charsLengthDelta: charsLength } : {}),
-    ...(duration ? { durationDelta: duration } : {}),
-    ...(pages ? { pagesDelta: pages } : {}),
-    ...(count ? { countDelta: count } : {})
+    ...(charsLength !== undefined ? { charsLengthDelta: charsLength } : {}),
+    ...(duration !== undefined ? { durationDelta: duration } : {}),
+    ...(pages !== undefined ? { pagesDelta: pages } : {}),
+    ...(count !== undefined ? { countDelta: count } : {})
   };
 };
 
@@ -633,6 +669,9 @@ export const createTrainingUsage = async ({
   tx?: DbSession;
 }): Promise<{ usageId: string }> => {
   const create = async (tx: DbSession) => {
+    const relatedObjectName =
+      (await injectRepo(DatasetRepoToken).findNameById({ id: datasetId, teamId, tx }))?.name ||
+      undefined;
     const created = await injectRepo(UsageRepoToken).create({
       data: {
         teamId: String(teamId),
@@ -640,7 +679,11 @@ export const createTrainingUsage = async ({
         source: billSource,
         datasetId,
         usageCategory: 'dataset',
-        usageSubcategory: 'training',
+        sourceChannel: 'internal',
+        relatedObjectType: 'dataset',
+        relatedObjectId: datasetId,
+        usageScene: 'training',
+        relatedObjectName,
         appName,
         ...(trainingCollectionId ? { trainingCollectionId: String(trainingCollectionId) } : {}),
         totalPoints: 0
@@ -662,7 +705,7 @@ export const createTrainingUsage = async ({
   };
   return tx
     ? create(tx)
-    : runInTransaction(create, { repos: [UsageRepoToken, UsageItemRepoToken] });
+    : runInTransaction(create, { repos: [DatasetRepoToken, UsageRepoToken, UsageItemRepoToken] });
 };
 
 /** 批量建立文档训练账单，明细和账户由调用方事务一起提交。 */
@@ -672,13 +715,13 @@ export const createTrainingUsages = async (
     tmbId,
     bills,
     datasetId,
-    usageSubcategory,
+    usageScene,
     ...models
   }: TrainingUsageModelIds & {
     teamId: string;
     tmbId: string;
     datasetId: string;
-    usageSubcategory: 'training' | 'rebuild';
+    usageScene: 'training' | 'indexBuild';
     bills: { appName: string; trainingCollectionId: string }[];
   },
   tx?: DbSession
@@ -686,16 +729,18 @@ export const createTrainingUsages = async (
   if (bills.length === 0) return [];
   if (!tx) {
     return runInTransaction(
-      (tx) =>
-        createTrainingUsages({ teamId, tmbId, bills, datasetId, usageSubcategory, ...models }, tx),
+      (tx) => createTrainingUsages({ teamId, tmbId, bills, datasetId, usageScene, ...models }, tx),
       {
-        repos: [UsageRepoToken, UsageItemRepoToken]
+        repos: [DatasetRepoToken, UsageRepoToken, UsageItemRepoToken]
       }
     );
   }
   const usageRepo = injectRepo(UsageRepoToken);
   const usageItemRepo = injectRepo(UsageItemRepoToken);
   const ids: string[] = [];
+  const relatedObjectName =
+    (await injectRepo(DatasetRepoToken).findNameById({ id: datasetId, teamId, tx }))?.name ||
+    undefined;
   const batchSize = 1000;
 
   for (let offset = 0; offset < bills.length; offset += batchSize) {
@@ -707,7 +752,11 @@ export const createTrainingUsages = async (
         tmbId: String(tmbId),
         source: UsageSourceEnum.training,
         usageCategory: 'dataset',
-        usageSubcategory,
+        sourceChannel: 'internal',
+        relatedObjectType: 'dataset',
+        relatedObjectId: datasetId,
+        usageScene,
+        relatedObjectName,
         datasetId,
         totalPoints: 0
       })),
@@ -725,13 +774,14 @@ export const createTrainingUsages = async (
   return ids;
 };
 
-// 新评测按实际模型建明细，评测和主单由调用方一起提交。
+// 评测、主单与生成和评分两行在创建事务中一起提交。
 export const createEvaluationUsage = async ({
   teamId,
   tmbId,
   appName,
   appId,
   evaluationId,
+  evaluationName,
   tx
 }: {
   teamId: string;
@@ -739,6 +789,7 @@ export const createEvaluationUsage = async ({
   appName: string;
   appId: string;
   evaluationId: string;
+  evaluationName: string;
   tx: DbSession;
 }) => {
   const { _id: usageId } = await injectRepo(UsageRepoToken).create({
@@ -747,13 +798,36 @@ export const createEvaluationUsage = async ({
       tmbId,
       appName,
       appId,
-      evaluationId,
+      relatedObjectId: evaluationId,
+      relatedObjectType: 'evaluation',
+      relatedObjectName: evaluationName,
+      sourceChannel: 'internal',
       source: UsageSourceEnum.evaluation,
       usageCategory: 'evaluation',
-      usageSubcategory: 'evaluation',
+      usageScene: 'evaluation',
       totalPoints: 0
     },
     tx
+  });
+  await injectRepo(UsageItemRepoToken).createMany({
+    tx,
+    items: [
+      {
+        teamId,
+        usageId,
+        itemType: UsageItemTypeEnum.evaluation_generateAnswer,
+        name: i18nT('account_usage:generate_answer'),
+        amount: 0,
+        count: 0
+      },
+      {
+        teamId,
+        usageId,
+        itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
+        name: i18nT('account_usage:answer_accuracy'),
+        amount: 0
+      }
+    ]
   });
   return { usageId };
 };

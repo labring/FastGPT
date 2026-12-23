@@ -157,11 +157,13 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       appName: i18nT('common:support.wallet.usage.Optimize Prompt'),
       totalPoints,
       usageCategory: 'buildAssist',
+      usageScene: 'promptOptimization',
+      sourceChannel: 'internal',
       ...target,
       source: UsageSourceEnum.optimize_prompt,
       list: modelCallCharges(usage, totalPoints).map(({ totalPoints: amount, ...meter }) => ({
         moduleName: i18nT('common:support.wallet.usage.Optimize Prompt'),
-        itemType: UsageItemTypeEnum.optimizePrompt,
+        itemType: UsageItemTypeEnum.chat,
         amount,
         modelId: modelData.modelId,
         ...meter

@@ -10,14 +10,28 @@ import {
   PlatformUsageMeterSchema,
   SubmitUsageSchema
 } from '@fastgpt/global/support/wallet/usage/task';
-import { sumUsageTokens } from '@fastgpt/global/support/wallet/usage/tools';
+import {
+  usageTokens,
+  sumUsageTokens,
+  summarizeUsage,
+  getUsedCacheTokens
+} from '@fastgpt/global/support/wallet/usage/tools';
 import {
   UsageCommonFiltersSchema,
   validUsageCategories
 } from '@fastgpt/global/support/wallet/usage/filter';
 
 const id = '68ad85a7463006c963799a06';
-const run = { appId: id, usageCategory: 'appRun', usageSubcategory: 'online', source: 'fastgpt' };
+const run = {
+  appId: id,
+  usageCategory: 'appRun',
+  usageScene: 'appUsage',
+  sourceChannel: 'web',
+  relatedObjectType: 'app',
+  relatedObjectId: id,
+  relatedObjectName: 'demo',
+  source: 'fastgpt'
+};
 const chat = { itemType: Item.chat, modelId: 'model' };
 describe('usage event contracts', () => {
   it('requires a matching channel and disallows ambiguous objects', () => {
@@ -28,15 +42,16 @@ describe('usage event contracts', () => {
       false
     );
     expect(
-      TeamUsageOriginSchema.safeParse({ ...run, source: 'pdfParse', sourceChannel: 'fastgpt' })
-        .success
+      TeamUsageOriginSchema.safeParse({ ...run, source: 'pdfParse', sourceChannel: 'web' }).success
     ).toBe(true);
     expect(UsageCategoryReadSchema.parse('future')).toBeUndefined();
   });
   it('isolates platform titles from team writes and filters', () => {
     const title = {
       usageCategory: 'platform',
-      usageSubcategory: 'chatTitle',
+      usageScene: 'chatTitle',
+      sourceChannel: 'internal',
+      relatedObjectType: 'platform',
       totalPoints: 0,
       totalTokens: 0
     };
@@ -49,9 +64,7 @@ describe('usage event contracts', () => {
     expect(PlatformUsageMeterSchema.safeParse({ ...row, teamId: id }).success).toBe(false);
     expect(UsageMeterWriteSchema.safeParse(row).success).toBe(false);
     expect(UsageCommonFiltersSchema.safeParse({ usageCategory: 'platform' }).success).toBe(false);
-    expect(validUsageCategories({ usageCategory: 'debug', usageSubcategories: ['online'] })).toBe(
-      false
-    );
+    expect(validUsageCategories({ usageCategory: 'debug', usageScenes: ['appUsage'] })).toBe(false);
   });
   it('allows audio units with tokens and rejects unrelated meters', () => {
     expect(
@@ -62,7 +75,7 @@ describe('usage event contracts', () => {
       { ...chat, pages: 1 },
       { ...chat, cacheReadTokens: 5 },
       { ...chat, itemType: 999 },
-      { itemType: Item.toolFee, toolId: 't', inputTokens: 0 }
+      { itemType: Item.toolCall, relatedObjectType: 'tool', relatedObjectId: 't', inputTokens: 0 }
     ]) {
       expect(UsageMeterWriteSchema.safeParse(row).success).toBe(false);
     }
@@ -79,19 +92,61 @@ describe('usage event contracts', () => {
     expect(
       SubmitUsageSchema.safeParse({
         ...event,
-        usage: { ...usage, usageCategory: 'tts', usageSubcategory: undefined, tmbId: id }
+        usage: { ...usage, usageCategory: 'tts', usageScene: undefined, tmbId: id }
       }).success
     ).toBe(false);
   });
-  it('counts known directions once, including zero but excluding missing amounts', () => {
-    expect(sumUsageTokens([{}])).toBeUndefined();
-    expect(sumUsageTokens([{}, { inputTokens: 0 }])).toBe(0);
+  it('uses per-call totals and preserves explicit zero', () => {
+    expect(sumUsageTokens([{}, { inputTokens: 0 }, { outputTokens: 0 }])).toBeUndefined();
+    expect(sumUsageTokens([{}, { inputTokens: 0, itemType: Item.embedding }])).toBe(0);
     expect(
       sumUsageTokens([
-        { inputTokens: 1, totalTokens: 100 },
+        { inputTokens: 1, outputTokens: 2, totalTokens: 100 },
         { outputTokens: 2 },
-        { totalTokens: 3 }
+        { totalTokens: 3 },
+        { inputTokens: 5, outputTokens: 0, cacheReadTokens: 4, cacheCreationTokens: 1 }
       ])
-    ).toBe(6);
+    ).toBe(108);
+    expect(getUsedCacheTokens(0)).toBe(0);
+    expect(getUsedCacheTokens()).toBeUndefined();
+  });
+
+  it('never joins partial calls into a synthetic total across nested summaries', () => {
+    const base = { ...chat, totalPoints: 0, moduleName: 'step' };
+    const partial = summarizeUsage([
+      { ...base, inputTokens: 4 },
+      { ...base, outputTokens: 7 }
+    ]);
+    expect(partial).toEqual({ modelId: 'model', inputTokens: 4, outputTokens: 7 });
+    const child = { ...base, ...partial, itemType: Item.appCall };
+    expect(usageTokens(child)).toBeUndefined();
+    expect(summarizeUsage([child, { ...base, modelId: 'B', totalTokens: 5 }, base])).toEqual({
+      multipleModels: true,
+      inputTokens: 4,
+      outputTokens: 7,
+      totalTokens: 5
+    });
+  });
+
+  it('checks object identity, model scope and speech quantities', () => {
+    expect(
+      TeamUsageOriginSchema.safeParse({ ...run, relatedObjectId: '68ad85a7463006c963799a07' })
+        .success
+    ).toBe(false);
+    expect(UsageMeterWriteSchema.safeParse({ ...chat, itemType: Item.tts }).success).toBe(false);
+    expect(
+      UsageMeterWriteSchema.safeParse({
+        ...chat,
+        itemType: Item.workflowSummary,
+        multipleModels: true
+      }).success
+    ).toBe(false);
+    expect(
+      UsageMeterWriteSchema.safeParse({ itemType: Item.evaluation_generateAnswer, amount: 2 })
+        .success
+    ).toBe(true);
+    expect(
+      UsageMeterWriteSchema.safeParse({ ...chat, inputTokens: 8, totalTokens: 12 }).success
+    ).toBe(true);
   });
 });

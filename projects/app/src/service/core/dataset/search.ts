@@ -1,3 +1,4 @@
+import { TeamUsageOriginSchema } from '@fastgpt/global/support/wallet/usage/origin';
 import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
@@ -44,8 +45,11 @@ export const buildDatasetSearchUsageItems = (
       ({ totalPoints, ...meter }) =>
         ({
           itemType: UsageItemTypeEnum[item.phase],
-          datasetId,
-          toolId,
+          ...(datasetId
+            ? { relatedObjectId: datasetId, relatedObjectType: 'dataset' as const }
+            : toolId
+              ? { relatedObjectId: toolId, relatedObjectType: 'tool' as const }
+              : {}),
           moduleName: moduleNames[item.phase],
           modelId: item.model.modelId,
           ...meter,
@@ -90,17 +94,27 @@ export const searchDatasetForApi = ({
         onRateLimit?.(result);
         await checkTeamAIPoints(auth.teamId);
       },
-      onUsage: async ({ items, datasetId }) => {
+      onUsage: async ({ items, datasetId, datasetName }) => {
         if (items.length === 0) return;
         const { list, totalPoints } = buildDatasetSearchUsageItems(items, { datasetId });
         await submitNewUsage({
           teamId: auth.teamId,
           tmbId: auth.tmbId,
-          usageCategory: 'dataset',
-          usageSubcategory: 'searchTest',
-          datasetId,
+          ...TeamUsageOriginSchema.parse({
+            usageCategory: 'dataset',
+            usageScene: 'searchTest',
+            sourceChannel: 'internal',
+            ...(datasetId
+              ? {
+                  datasetId,
+                  relatedObjectName: datasetName || undefined,
+                  relatedObjectType: 'dataset' as const,
+                  relatedObjectId: datasetId
+                }
+              : {}),
+            source: auth.apikey ? UsageSourceEnum.api : UsageSourceEnum.fastgpt
+          }),
           appName: usageAppName,
-          source: auth.apikey ? UsageSourceEnum.api : UsageSourceEnum.fastgpt,
           list,
           totalPoints
         });

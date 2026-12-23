@@ -197,8 +197,10 @@ describe('abandoned dispatchAppRequest', () => {
     expect(parentVariableState.get('shared')).toBe('parent-value');
     expect(usagePush).toHaveBeenCalledWith([
       {
-        moduleName: 'child model',
-        toolId: 'child-app',
+        moduleName: 'child',
+        appId: 'child-app',
+        itemType: 23,
+        summaryId: expect.any(String),
         totalPoints: 5
       }
     ]);

@@ -182,11 +182,13 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       appName: i18nT('common:support.wallet.usage.Code Copilot'),
       totalPoints,
       usageCategory: 'buildAssist',
+      usageScene: 'codeCopilot',
+      sourceChannel: 'internal',
       ...target,
       source: UsageSourceEnum.code_copilot,
       list: modelCallCharges(usage, totalPoints).map(({ totalPoints: amount, ...meter }) => ({
         moduleName: i18nT('common:support.wallet.usage.Code Copilot'),
-        itemType: UsageItemTypeEnum.codeCopilot,
+        itemType: UsageItemTypeEnum.chat,
         amount,
         modelId: modelData.modelId,
         ...meter

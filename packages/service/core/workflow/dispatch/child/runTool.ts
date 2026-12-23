@@ -330,6 +330,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
         evaluation: workflowContext.evaluationUsage,
+        parentCharge: workflowContext.parentCharge,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail.inputSchema,
         rawToolInput,
@@ -439,7 +440,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       props.usagePush([
         {
           moduleName: name,
-          itemType: UsageItemTypeEnum.toolFee,
+          itemType: UsageItemTypeEnum.toolCall,
           toolId: tool.id,
           totalPoints: usagePoints
         }

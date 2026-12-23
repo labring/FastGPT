@@ -7,58 +7,98 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { sumUsageTokens, usageTokens } from '@fastgpt/global/support/wallet/usage/tools';
 
-/** 每次模型请求独立记账。主键在事务外生成，事务重试不能重复插入同一次消耗。 */
+import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { calculateModelPrice } from '@fastgpt/global/core/ai/model/pricing';
+
+/** 标题只用于平台成本分析。调用方提供稳定主键，同一事务重放不能重复登记。 */
 export const recordChatTitleUsage = async ({
-  appId,
-  modelId,
+  usageId,
+  model,
   usage
 }: {
-  appId?: string;
-  modelId: string;
+  usageId: string;
+  model: LLMModelDataType;
   usage?: ModelCallUsage & { calls?: ModelCallUsage[] };
 }) => {
   if (!usage) return;
-  const calls = (usage.calls?.length ? usage.calls : [usage]).filter(
-    (call) => usageTokens(call) !== undefined
-  );
-  const totalTokens = sumUsageTokens(calls);
-  if (totalTokens === undefined) return;
-  const usageId = createEntityId();
   const time = new Date();
-  const items = calls.map(
-    ({ inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheCreationTokens }, index) => ({
-      _id: index === 0 ? usageId : createEntityId(),
-      usageId,
-      time,
-      name: 'chatTitle',
-      amount: 0 as const,
-      modelId,
-      itemType: UsageItemTypeEnum.chatTitle as const,
+  const items = (usage.calls?.length ? usage.calls : [usage]).flatMap((call, index) => {
+    const totalTokens = usageTokens(call);
+    if (
+      totalTokens === undefined &&
+      call.inputTokens === undefined &&
+      call.outputTokens === undefined
+    )
+      return [];
+    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = call;
+    const price = calculateModelPrice({
+      config: model,
       inputTokens,
       outputTokens,
       cacheReadTokens,
-      cacheCreationTokens,
-      totalTokens: inputTokens === undefined && outputTokens === undefined ? totalTokens : undefined
-    })
+      cacheCreationTokens
+    });
+    // 只有总量时无法套用输入/输出单价，保留 Token，积分缺省。
+    const amount =
+      totalTokens === 0
+        ? 0
+        : price.matchedTier && inputTokens !== undefined && outputTokens !== undefined
+          ? price.totalPoints
+          : undefined;
+    if (totalTokens === undefined && amount === undefined) return [];
+    return [
+      {
+        _id: index === 0 ? usageId : createEntityId(),
+        usageId,
+        time,
+        name: 'chatTitle',
+        amount,
+        modelId: model.modelId,
+        itemType: UsageItemTypeEnum.chatTitle as const,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens,
+        totalTokens
+      }
+    ];
+  });
+  if (!items.length) return;
+  const totalTokens = sumUsageTokens(items);
+  const totalPoints = items.reduce<number | undefined>(
+    (sum, item) => (item.amount === undefined ? sum : (sum ?? 0) + item.amount),
+    undefined
   );
-  await runInTransaction(
-    async (tx) => {
-      await injectRepo(UsageRepoToken).createMany({
-        tx,
-        items: [
-          {
-            _id: usageId,
-            time,
-            appId,
-            usageCategory: 'platform',
-            usageSubcategory: 'chatTitle',
-            totalPoints: 0,
-            totalTokens
-          }
-        ]
-      });
-      await injectRepo(UsageItemRepoToken).createMany({ tx, items });
-    },
-    { repos: [UsageRepoToken, UsageItemRepoToken] }
-  );
+  const write = () =>
+    runInTransaction(
+      async (tx) => {
+        await injectRepo(UsageRepoToken).createMany({
+          tx,
+          items: [
+            {
+              _id: usageId,
+              time,
+              usageCategory: 'platform',
+              usageScene: 'chatTitle',
+              sourceChannel: 'internal',
+              relatedObjectType: 'platform',
+              totalPoints,
+              totalTokens
+            }
+          ]
+        });
+        await injectRepo(UsageItemRepoToken).createMany({ tx, items });
+      },
+      { repos: [UsageRepoToken, UsageItemRepoToken] }
+    );
+  // 只有同一标题事务已经提交才能忽略冲突。未知提交结果使用原 ID 再试一次。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await write();
+    } catch (error) {
+      if (await injectRepo(UsageRepoToken).hasPlatformTitle({ usageId, useReadReplica: false }))
+        return;
+      if (attempt === 1) throw error;
+    }
+  }
 };

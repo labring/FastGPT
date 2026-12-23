@@ -766,7 +766,7 @@ export const compressLargeContent = async ({
   content,
   model,
   compressedTokenLimit,
-  itemType = UsageItemTypeEnum.fileCompress,
+  itemType = UsageItemTypeEnum.contextCompress,
   moduleName = i18nT('account_usage:llm_compress_text'),
   reasoningEffort,
   userKey,
@@ -777,7 +777,7 @@ export const compressLargeContent = async ({
   content: string;
   model: LLMModelDataType;
   compressedTokenLimit: number;
-  itemType?: UsageItemTypeEnum.fileCompress | UsageItemTypeEnum.toolResponseCompress;
+  itemType?: UsageItemTypeEnum.contextCompress | UsageItemTypeEnum.toolResponseCompress;
   moduleName?: string;
   reasoningEffort?: CreateLLMResponseProps['body']['reasoning_effort'];
   userKey?: OpenaiAccountType;
@@ -1162,7 +1162,7 @@ export const compressLargeContent = async ({
       ...(hasUsage
         ? {
             usage: {
-              ...(result.usage.calls.length > 1 ? { calls: result.usage.calls } : {}),
+              ...(result.usage.calls.length > 0 ? { calls: result.usage.calls } : {}),
               itemType,
               moduleName,
               modelId: model.modelId,

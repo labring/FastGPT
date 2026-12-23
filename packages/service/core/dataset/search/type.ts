@@ -62,6 +62,7 @@ export type DatasetSearchRuntime = {
 };
 
 export type DatasetSearchUsage = {
+  datasetName?: string;
   datasetId?: string;
   items: Array<{
     phase: 'embedding' | 'rerank' | 'queryExtension' | 'queryExtensionEmbedding' | 'imageCaption';

@@ -79,11 +79,11 @@ describe('optimizePrompt SSE error handling', () => {
 
   it.each(['skill', 'agentV2', 'workflow'])(
     'attributes prompts to the authorized %s editor',
-    async (usageSubcategory) => {
+    async (usageScene) => {
       const id = '68ad85a7463006c963799a06';
-      const target = usageSubcategory === 'skill' ? { skillId: id } : { appId: id };
+      const target = usageScene === 'skill' ? { skillId: id } : { appId: id };
       mocks.authApp.mockResolvedValue({
-        app: { _id: id, type: usageSubcategory === 'agentV2' ? 'chatAgent' : 'advanced' }
+        app: { _id: id, type: usageScene === 'agentV2' ? 'chatAgent' : 'advanced' }
       });
       mocks.authSkill.mockResolvedValue({ skill: { _id: id } });
       mocks.formatModelChars2Points.mockReturnValueOnce({ totalPoints: 7 });
@@ -105,7 +105,10 @@ describe('optimizePrompt SSE error handling', () => {
         expect.objectContaining({
           ...target,
           usageCategory: 'buildAssist',
-          usageSubcategory,
+          usageScene: 'promptOptimization',
+          relatedObjectType: usageScene === 'skill' ? 'skill' : 'app',
+          relatedObjectId: id,
+          sourceChannel: 'internal',
           totalPoints: 7,
           list: [
             expect.objectContaining({ amount: 0, outputTokens: 1 }),

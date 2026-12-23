@@ -12,11 +12,13 @@ export type UsageMongoDoc = {
   source?: `${UsageSourceEnum}`;
   appName: string;
   usageCategory?: string;
-  usageSubcategory?: string;
-  evaluationId?: Types.ObjectId;
+  usageScene?: string;
+  relatedObjectType?: string;
+  relatedObjectId?: string;
+  relatedObjectName?: string;
   sourceChannel?: string;
   totalTokens?: number;
-  totalPoints: number;
+  totalPoints?: number;
   time: Date;
   appId?: Types.ObjectId;
   skillId?: Types.ObjectId;
@@ -53,14 +55,13 @@ const UsageMongoSchema = new Schema<UsageMongoDoc>(
       default: ''
     },
     usageCategory: String,
-    usageSubcategory: String,
+    usageScene: String,
     sourceChannel: String,
-    evaluationId: Schema.Types.ObjectId,
+    relatedObjectType: String,
+    relatedObjectId: String,
+    relatedObjectName: String,
     totalTokens: Number,
-    totalPoints: {
-      type: Number,
-      required: true
-    },
+    totalPoints: Number,
     time: {
       type: Date,
       default: () => new Date()

@@ -42,6 +42,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       teamId,
       tmbId,
       authType,
+      app: usageApp,
+      skill: usageSkill,
       chat,
       sourceType: targetType,
       sourceId: targetId
@@ -76,6 +78,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       source: authType2UsageSource({ authType }),
       debug: chat?.source === ChatSourceEnum.test,
       upstream: transcriptionsResult.usage,
+      relatedObjectName: usageSkill?.name || usageApp?.name,
       ...getUsageTarget(targetType, targetId)
     });
 

@@ -3,139 +3,162 @@ import { EntityIdStringSchema as id } from '../../../common/string/entityId';
 import { optionalFallbackEnum } from '../../../common/zod/enum';
 import {
   runChannels,
-  usageSubcategories,
+  usageScenes,
+  usageChannels,
+  usageObjectTypes,
   type UsageCategory,
-  type UsageSubcategory
+  type UsageScene
 } from './constants';
 
-export const usageCategories = Object.keys(usageSubcategories) as [
-  UsageCategory,
-  ...UsageCategory[]
-];
+export const usageCategories = Object.keys(usageScenes) as [UsageCategory, ...UsageCategory[]];
 export const UsageCategoryReadSchema = optionalFallbackEnum(usageCategories);
-export const UsageSubcategoryReadSchema = optionalFallbackEnum(
-  Object.values(usageSubcategories).flat() as [UsageSubcategory, ...UsageSubcategory[]]
+export const UsageSceneReadSchema = optionalFallbackEnum(
+  Object.values(usageScenes).flat() as [UsageScene, ...UsageScene[]]
 );
+export const UsageChannelReadSchema = optionalFallbackEnum(usageChannels);
+export const UsageObjectReadSchema = optionalFallbackEnum(usageObjectTypes);
 
 const none = z.never().optional();
-const channel = z.literal(Object.keys(runChannels) as (keyof typeof runChannels)[]);
-const target = {
+const runSource = z.literal(Object.keys(runChannels) as (keyof typeof runChannels)[]);
+const unbound = {
   appId: none,
   skillId: none,
   datasetId: none,
-  evaluationId: none,
   trainingCollectionId: none,
-  sourceChannel: none
+  relatedObjectType: none,
+  relatedObjectId: none,
+  relatedObjectName: none
 };
-
-/** 同一 source 可能表示动作，只有这类独立单才另外保存触发渠道。 */
-const appRun = z
-  .object({
-    ...target,
-    sourceChannel: channel.optional(),
-    usageCategory: z.literal('appRun'),
-    appId: id,
-    usageSubcategory: z.literal(usageSubcategories.appRun)
-  })
-  .and(
-    z.union([
-      z.object({ source: channel, sourceChannel: none }),
-      z.object({ source: z.literal(['plugin', 'pdfParse']), sourceChannel: channel })
-    ])
-  )
-  .refine(
-    (row) =>
-      runChannels[row.sourceChannel !== undefined ? row.sourceChannel : row.source] ===
-      row.usageSubcategory,
-    'Invalid run channel'
-  );
-
-const build = {
-  ...target,
-  usageCategory: z.literal('buildAssist'),
-  source: z.literal(['fastgpt', 'optimize_prompt', 'code_copilot', 'assist_generate_skill'])
-};
+const target = <T extends 'app' | 'skill' | 'dataset' | 'tool' | 'evaluation'>(type: T) => ({
+  ...unbound,
+  relatedObjectType: z.literal(type),
+  relatedObjectId: type === 'tool' ? z.string().trim().min(1) : id,
+  relatedObjectName: z.string().min(1).optional()
+});
+const app = { ...target('app'), appId: id };
+const skill = { ...target('skill'), skillId: id };
+const dataset = { ...target('dataset'), datasetId: id };
+const tool = { ...target('tool'), appId: id.optional() };
+const internal = { sourceChannel: z.literal('internal') };
 const debug = {
-  ...target,
   usageCategory: z.literal('debug'),
+  sourceChannel: z.literal('web'),
   source: z.literal(['fastgpt', 'plugin', 'pdfParse'])
 };
-const dataset = {
-  ...target,
-  usageCategory: z.literal('dataset'),
-  datasetId: id
+const build = {
+  ...internal,
+  usageCategory: z.literal('buildAssist'),
+  source: z.literal(['fastgpt', 'optimize_prompt', 'code_copilot', 'assist_generate_skill']),
+  usageScene: z.literal(usageScenes.buildAssist)
 };
-const voice = {
-  ...target,
-  usageCategory: z.literal(['tts', 'stt']),
-  usageSubcategory: none
-};
-
-/** 业务入口在鉴权后确定对象，互斥字段显式禁止，未来未知字段仍可剔除。 */
-export const TeamUsageOriginSchema = z.union([
-  appRun,
+const knowledge = { ...internal, usageCategory: z.literal('dataset') };
+const voice = z.discriminatedUnion('usageCategory', [
   z.object({
-    ...build,
-    usageSubcategory: z.literal(['agentV2', 'workflow']),
-    appId: id.optional()
-  }),
-  z.object({ ...build, usageSubcategory: z.literal('skill'), skillId: id.optional() }),
-  z.object({ ...debug, usageSubcategory: z.literal(['appChat', 'node', 'appTool']), appId: id }),
-  z.object({ ...debug, usageSubcategory: z.literal('skill'), skillId: id }),
-  z.object({
-    ...debug,
-    usageSubcategory: z.literal(['systemTool', 'httpTool', 'mcpTool'])
+    ...internal,
+    source: runSource,
+    usageCategory: z.literal('tts'),
+    usageScene: z.literal('tts')
   }),
   z.object({
-    ...target,
-    usageCategory: z.literal('evaluation'),
-    usageSubcategory: z.literal('evaluation'),
-    source: z.literal('evaluation'),
-    evaluationId: id,
-    appId: id
-  }),
-  z.object({
-    ...dataset,
-    datasetId: id.optional(),
-    usageSubcategory: z.literal('searchTest'),
-    source: z.literal(['api', 'fastgpt'])
-  }),
-  z.object({ ...dataset, usageSubcategory: z.literal('preview'), source: z.literal('pdfParse') }),
-  z.object({
-    ...dataset,
-    usageSubcategory: z.literal('training'),
-    source: z.literal(['api', 'fastgpt', 'pdfParse'])
-  }),
-  z.object({
-    ...dataset,
-    usageSubcategory: z.literal(['training', 'rebuild']),
-    source: z.literal('training'),
-    trainingCollectionId: id.optional()
-  }),
-  z.object({ ...voice, source: channel, appId: id.optional() }),
-  z.object({
-    ...voice,
-    source: z.literal('fastgpt'),
-    sourceChannel: z.literal(['appChat', 'node']),
-    appId: id.optional()
-  }),
-  z.object({
-    ...voice,
-    source: z.literal('fastgpt'),
-    sourceChannel: z.literal('skill').optional(),
-    skillId: id
+    ...internal,
+    source: runSource,
+    usageCategory: z.literal('stt'),
+    usageScene: z.literal('stt')
   })
 ]);
+const editableTarget = z.union([z.object(app), z.object(skill), z.object(tool), z.object(unbound)]);
+
+/** 业务归属取自已鉴权的入口，旧业务关联 ID 和新快照必须指向同一对象。 */
+export const TeamUsageOriginSchema = z
+  .union([
+    z
+      .object({
+        ...app,
+        usageCategory: z.literal('appRun'),
+        usageScene: z.literal('appUsage'),
+        sourceChannel: z.literal(Object.values(runChannels)),
+        source: z.union([runSource, z.literal('pdfParse')])
+      })
+      .refine(
+        (row) =>
+          row.source === 'pdfParse' ||
+          row.source === 'plugin' ||
+          runChannels[row.source] === row.sourceChannel,
+        'Invalid run channel'
+      ),
+    z
+      .object(build)
+      .and(editableTarget)
+      .refine(
+        (row) =>
+          (row.usageScene !== 'skillGenerate' ||
+            !row.relatedObjectType ||
+            row.relatedObjectType === 'skill') &&
+          (row.source !== 'code_copilot' || row.usageScene === 'codeCopilot') &&
+          (row.source !== 'optimize_prompt' || row.usageScene === 'promptOptimization') &&
+          (row.source !== 'assist_generate_skill' || row.usageScene === 'skillGenerate')
+      ),
+    z.object({ ...debug, ...app, usageScene: z.literal(['app', 'node']) }),
+    z.object({ ...debug, ...skill, usageScene: z.literal('skill') }),
+    z.object({ ...debug, ...tool, usageScene: z.literal('tool') }),
+    z.object({
+      ...internal,
+      ...target('evaluation'),
+      usageCategory: z.literal('evaluation'),
+      usageScene: z.literal('evaluation'),
+      source: z.literal('evaluation'),
+      appId: id
+    }),
+    // 跨库检索没有唯一关联对象，不能任选一个库。
+    z.object({
+      ...knowledge,
+      ...unbound,
+      usageScene: z.literal('searchTest'),
+      source: z.literal(['api', 'fastgpt'])
+    }),
+    z.object({
+      ...knowledge,
+      ...dataset,
+      usageScene: z.literal(['searchTest', 'training']),
+      source: z.literal(['api', 'fastgpt', 'pdfParse'])
+    }),
+    z.object({
+      ...knowledge,
+      ...dataset,
+      usageScene: z.literal(['training', 'indexBuild']),
+      source: z.literal('training'),
+      trainingCollectionId: id.optional()
+    }),
+    z
+      .object({ ...knowledge, usageScene: z.literal('fileParse'), source: z.literal('pdfParse') })
+      .and(z.union([z.object(dataset), z.object(unbound)])),
+    voice.and(editableTarget)
+  ])
+  .refine((row) => {
+    switch (row.relatedObjectType) {
+      case 'app':
+        return row.relatedObjectId === row.appId;
+      case 'skill':
+        return row.relatedObjectId === row.skillId;
+      case 'dataset':
+        return row.relatedObjectId === row.datasetId;
+      default:
+        return true;
+    }
+  }, 'Mismatched usage target');
 export type TeamUsageOrigin = z.infer<typeof TeamUsageOriginSchema>;
 
-export const PlatformUsageOriginSchema = z.object({
-  ...target,
-  usageCategory: z.literal('platform'),
-  usageSubcategory: z.literal('chatTitle'),
-  appId: id.optional(),
-  teamId: none,
-  tmbId: none,
-  source: none,
-  totalPoints: z.literal(0),
-  totalTokens: z.number().nonnegative()
-});
+export const PlatformUsageOriginSchema = z
+  .object({
+    ...unbound,
+    ...internal,
+    usageCategory: z.literal('platform'),
+    usageScene: z.literal('chatTitle'),
+    relatedObjectType: z.literal('platform'),
+    teamId: none,
+    tmbId: none,
+    source: none,
+    totalPoints: z.number().nonnegative().optional(),
+    totalTokens: z.number().int().nonnegative().optional()
+  })
+  .refine((row) => row.totalTokens !== undefined || row.totalPoints !== undefined);

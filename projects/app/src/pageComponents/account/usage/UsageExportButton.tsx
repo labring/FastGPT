@@ -1,7 +1,11 @@
 import React from 'react';
 import { Button, type ButtonProps } from '@chakra-ui/react';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
-import { usageLabels, UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  usageLabels,
+  channelLabels,
+  UsageSourceMap
+} from '@fastgpt/global/support/wallet/usage/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { UsageFilterController } from './useUsageFilterController';
@@ -49,6 +53,9 @@ const UsageExportButton = ({
             'support.wallet.usage.Whisper': t('common:support.wallet.usage.Whisper'),
             'core.dataset.training.Auto mode': t('common:core.dataset.training.Auto mode')
           },
+          channelMap: Object.fromEntries(
+            Object.entries(channelLabels).map(([key, label]) => [key, t(label)])
+          ),
           categoryMap: Object.fromEntries(
             Object.entries(usageLabels).map(([key, label]) => [key, t(label)])
           ),

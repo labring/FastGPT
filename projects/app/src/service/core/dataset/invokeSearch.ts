@@ -332,11 +332,12 @@ export const searchDatasetForInvoke = ({
           if (usageId !== '') {
             await pushChatItemUsage({
               ...(evaluation ? { evaluation } : {}),
+              ...(session.parentCharge ? { parentCharge: session.parentCharge } : {}),
               teamId: session.teamId,
               usageId,
               nodeUsages: list.map((item) => ({
                 itemType: item.itemType,
-                toolId: item.toolId,
+                toolId: session.toolId,
                 datasetId,
                 moduleName: toolName,
                 modelId: item.modelId,

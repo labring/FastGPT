@@ -21,6 +21,7 @@ import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../type';
 import {
   collectResponseFeedbacks,
   getNodeErrResponse,
+  iterationCharge,
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
@@ -248,7 +249,9 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     });
     const iterationVariableState = iterationStateSnapshot.variableContext;
     const currentWorkflowContext = getWorkflowContext();
+    const charge = iterationCharge(props.node.name, iteration);
     const iterationContext = currentWorkflowContext.getChildContext({
+      parentCharge: currentWorkflowContext.parentCharge ?? charge,
       workflowStreamResponse: iterationStateSnapshot.workflowStreamResponse,
       memoryContext: iterationMemoryContext,
       variableContext: iterationVariableState,
@@ -284,6 +287,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     const iterationRunningTime = +((Date.now() - iterationStartTime) / 1000).toFixed(2);
     assistantResponses.push(...response.assistantResponses);
     const iterationTotalPoints = pushSubWorkflowUsage({
+      charge,
       usagePush: props.usagePush,
       response
     });

@@ -1930,12 +1930,15 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       'ALTER TABLE `usages` MODIFY COLUMN `team_id` VARCHAR(24) NULL, MODIFY COLUMN `tmb_id` VARCHAR(24) NULL',
       'ALTER TABLE `usage_items` MODIFY COLUMN `team_id` VARCHAR(24) NULL',
       'ALTER TABLE `usages` ADD COLUMN `usage_category` VARCHAR(32) NULL',
-      'ALTER TABLE `usages` ADD COLUMN `usage_subcategory` VARCHAR(32) NULL',
+      'ALTER TABLE `usages` ADD COLUMN `usage_scene` VARCHAR(32) NULL',
       'ALTER TABLE `usages` ADD COLUMN `source_channel` VARCHAR(64) NULL',
-      'ALTER TABLE `usages` ADD COLUMN `evaluation_id` VARCHAR(24) NULL',
+      'ALTER TABLE `usages` ADD COLUMN `related_object_type` VARCHAR(24) NULL',
+      'ALTER TABLE `usages` ADD COLUMN `related_object_id` MEDIUMTEXT NULL',
+      'ALTER TABLE `usages` ADD COLUMN `related_object_name` MEDIUMTEXT NULL',
       'ALTER TABLE `usages` ADD COLUMN `total_tokens` DOUBLE NULL',
-      'ALTER TABLE `usage_items` ADD COLUMN `tool_id` MEDIUMTEXT NULL',
-      'ALTER TABLE `usage_items` ADD COLUMN `dataset_id` VARCHAR(24) NULL',
+      'ALTER TABLE `usage_items` ADD COLUMN `related_object_type` VARCHAR(24) NULL',
+      'ALTER TABLE `usage_items` ADD COLUMN `related_object_id` MEDIUMTEXT NULL',
+      'ALTER TABLE `usage_items` ADD COLUMN `multiple_models` TINYINT NULL',
       'ALTER TABLE `eval_items` ADD COLUMN `claim_model_id` MEDIUMTEXT NULL'
     ]
   }

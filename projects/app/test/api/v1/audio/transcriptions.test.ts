@@ -178,7 +178,7 @@ describe('audio transcription API', () => {
     expect(bill.list?.[0].amount).toBeCloseTo((duration / 60) * 0.2, 10);
     if (usage && 'input_tokens' in usage) {
       expect(bill.list?.[0]).toMatchObject({ inputTokens: 60, outputTokens: 17 });
-      expect(bill.list?.[0]?.totalTokens).toBeUndefined();
+      expect(bill.list?.[0]?.totalTokens).toBe(999);
     } else expect(bill.list?.[0]?.totalTokens).toBe(usage?.total_tokens);
     expect(bill.list?.[0]).not.toHaveProperty('sttBilling');
     expect(result).toMatchObject({ status: 200, body: { code: 200, data: '测试文本' } });
