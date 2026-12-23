@@ -3,8 +3,7 @@
 本文是 FastGPT **OceanBase（4.3+ / SeekDB，MySQL 兼容模式，`mysql2` + `Kysely`）** 领域仓储**开发改造与 PR 审查（一审、二审、推前自检）共用的唯一规范**，与 [DAL 设计规范](./dal.md)（核心五不变量与 Mongo 实现）互补，对抗性实库探测明细见 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md)。
 
 - 架构背景与边界见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)；
-- 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫，本文不重复罗列其已拦截项；
-- 新集合或只读视图能否暂用 Mongo-only，按 [DAL 的 Phase 1B 过渡期边界](./dal.md) 判断。已适配仓储的审查范围见 §5.2。
+- 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫，本文不重复罗列其已拦截项。
 
 ---
 
@@ -13,7 +12,7 @@
 1. **PR 标签中包含 `refactor-dal` 时才要求 MongoDB 零改动**
    - 一审、复审和二审均读取当前 PR 的 GitHub 标签，标签信息缺失时先补查。主仓 PR 同时核对其引入的 Pro 变更。创建 PR 前按任务明确指定的标签自查。命中 §5.2 专项审查、带 `oceanbase` 标签、标题或路径涉及 DAL 均不能代替 `refactor-dal`。
    - **带 `refactor-dal`** 的 PR 禁止新增、修改或删除 MongoDB 集合、Schema、字段、索引、仓储及底层实现。OceanBase 的事务、批量、索引或 SQL 限制通过 OceanBase 实现、统一接口协议（`repo.type.ts`）或上层编排解决。确需改 MongoDB 的独立需求或修复另开不带该标签的 PR。跨引擎契约冲突无法在本次迁移内解决时转 `needs_human`。
-   - **未带 `refactor-dal`** 时，新功能、缺陷修复等可在同一 PR 内按需修改 MongoDB 和 OceanBase，无须按引擎拆分。例如为已适配的仓储新增业务字段，可同时更新契约、Mongo Schema 与索引、OceanBase DDL 与两端仓储。仍须核对存量兼容、索引与迁移规范、双引擎编译和契约测试。
+   - **未带 `refactor-dal`** 时，新功能、缺陷修复等可在同一 PR 内修改 MongoDB 和 OceanBase，无须按引擎拆分。新功能按 [DAL 过渡期边界](./dal.md#phase-1b-过渡期边界) 逐仓储确定同步范围。按实际改动核对存量兼容、索引、迁移、编译和契约测试。
 
 2. **两端遵守同一 `repo.type.ts`，以对外可观测的最终结果验收**
    - 相同业务输入下，核对返回 DTO（字段集合、`null` / `undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、持久化结果、筛选、计数、分页及错误契约（含非法 ID、空结果与唯一冲突）。上层 Service / API 不感知方言。
@@ -211,6 +210,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
   - 新增或修改 `packages/dal/**/oceanbase/**`、`pro/admin/src/dal/**/oceanbase/**` 或 `scripts/db/*oceanbase*`。
   - 修改已有 `oceanbase/repo.ts` 的仓储域（包括只改共享契约 `repo.type.ts` 或 Mongo 实现），或修改 `packages/dal/**`、`pro/admin/src/dal/**` 中涉及 OceanBase / SeekDB / Kysely 的代码，包括注册、运行时、事务、迁移、双引擎测试和临时方言收尾。纯 Phase 1A 注释与 fail-closed 守卫单测除外。
 
+- 一审和二审按 §0.1 **逐仓储确定验证范围**。新功能对已适配或本次接入 OceanBase 的仓储执行 §5.1 双库验证，包括本次新增的方法。同一 PR 中其他 Mongo-only 仓储无需先完成 OceanBase 适配。
 - **一审**完成静态审查，按 [PR 审查报告模板](../skills/system/pr-review/SKILL.md#6-输出与结论) 输出专项结论。自动流程缺库且尚无 CI 实测时，静态无阻塞可标明「SeekDB 实库待二审/CI 验证」。人工离线审核缺同提交实库证据则 `blocked`。
 - **二审**在隔离 SeekDB 和 MongoDB 上独立验证。固定套件仅按 [DAL §7](./dal.md#审查时复用验证证据) 复用，逐项记录证据。复审轮次与增量范围按 [PR 审查 §5](../skills/system/pr-review/SKILL.md#5-复审与收敛) 执行。审查通过不授予合入权限。
   - T0 核对架构、标签及范围。T1–T3 核验静态门禁、双库契约、结构守卫与 DDL 幂等，用 `SHOW CREATE TABLE` 和 `information_schema` 对照声明、迁移与实际结构。
