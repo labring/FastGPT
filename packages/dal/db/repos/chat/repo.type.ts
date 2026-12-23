@@ -427,6 +427,8 @@ export type ChatAppLogFilter = {
   };
 };
 
+export type ChatAppLogExportFilter = Omit<ChatAppLogFilter, 'cursor'> & { cursor?: never };
+
 export type ChatAppLogSort = {
   updateTime?: 1 | -1;
   _id?: 1 | -1;
@@ -707,6 +709,10 @@ export type ChatRepository = {
   ) => Promise<number>;
 
   // ---- 应用日志分页、统计与流式导出 ----
+  /**
+   * 分页查询应用日志。使用 `filter.cursor` 游标续页时，须从首页起显式传入
+   * `sort: { updateTime: -1, _id: -1 }`；携带 `filter.cursor` 但未显式指定该排序时抛 `RangeError`。
+   */
   listAppLogsPage: (
     params: {
       filter: ChatAppLogFilter;
@@ -722,9 +728,10 @@ export type ChatRepository = {
     } & DbReadOptions
   ) => Promise<number>;
 
+  /** 单次流式导出应用日志（不支持 `filter.cursor` 分段续取）。 */
   openAppLogExportStream: (
     params: {
-      filter: ChatAppLogFilter;
+      filter: ChatAppLogExportFilter;
       needVersionName: boolean;
       needVariables: boolean;
       limit?: number;

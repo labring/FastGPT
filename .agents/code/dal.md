@@ -1,6 +1,6 @@
 # DAL 设计规范
 
-本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 编码与防发散架构约束按 [OceanBase 编码与架构规范](./oceanbase.md)，审查与对抗验证按 [OceanBase 接入专项审查](../skills/system/pr-review/references/oceanbase-adaptation-review.md)。
+本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 开发改造与审查共用 [OceanBase 接入与审查统一规范](./oceanbase.md)（严禁修改 MongoDB，结果一致即可）。
 
 - 架构决策与演进路线见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)、Redis/BullMQ 合同见 [Data Access Layer 设计](../design/common/dal/data-access-layer.md)；本文只写「必须怎么做」。
 - **Phase 1B 过渡期边界**：全量 OceanBase 改造收口前，非 DAL/非 OceanBase 业务功能 PR 新增集合或只读视图允许以 Mongo-only 形态落地（仅补齐 `repo.type.ts`、`mongo/{schema,repo}.ts`、`repo.ts` 挂载 `mongo`、`registry.ts` Mongo 注册与 `exports`，不强制同步建 OceanBase 表/仓储/迁移或改 `PENDING_OCEANBASE_REPOS`），待全量 OceanBase 改造完成后集中补齐；但若 PR 修改了**已适配 OceanBase 的存量仓储**或主动涉及 `oceanbase/`，仍须保持其既有双引擎实现编译通过与契约一致。
@@ -18,7 +18,7 @@
 | I1 边界归一 | 数据只在跨越边界时转换一次：请求入参严、读出口宽、写入口严；库内过滤、计数与聚合按读出口的同一语义执行；外部调用结果区分成功、确定失败与未知 | 单条历史记录拖垮整页；计数有数但列表为空；缺失字段漏算金额；查单超时被当成未支付 | [§2](#2-仓储契约repotypets)、[§3.4–3.5](#34-读出口归一化)、[§5](#5-历史数据兼容) |
 | I2 决策原子 | 「读 → 判断 → 写」落在同一个一致性单元：同一 `tx` 内读取、条件更新（CAS）或租约串行；决定不可逆动作的读取走主库 | 并发双倍兑换积分；主表与权限表负责人不一致；按从库结果删除付费团队数据 | [§4.1](#41-决策原子i2) |
 | I3 事务体可重放 | `runInTransaction` 的回调可能重跑或整体回滚：回调内只读写已声明的仓储，不可重放的效果在提交后执行，异常原样上抛 | 冲突重试重复扣费或重复通知；回滚后缓存、内存集合、审计已被改变；多表半写 | [§4.2](#42-事务体可重放i3) |
-| I4 存储语义显式 | 不依赖驱动与 ODM 的隐式行为：软删中间件、`strict` 剥离、TTL 回收延迟、从库延迟、应用时钟与查询计划，都在代码和测试中显式声明 | `$unset` 被静默丢弃；读到已过期临时记录；高频查询全表扫描 | [§3.3](#33-隐式查询中间件与软删除)、[§3.6–3.8](#36-复用基类原语保持有界)、[§5](#5-历史数据兼容) |
+| I4 存储语义显式 | 不依赖驱动与 ODM 的隐式行为：软删中间件、`strict` 剥离、强时效租约/验证码的过期校验、从库延迟、应用时钟与查询计划，都在代码和测试中显式声明；常规生命周期数据则优先复用数据库原生能力（如原生 TTL 索引）减少手动处理 | `$unset` 被静默丢弃；租约/验证码未用服务端时钟判过期；高频查询全表扫描 | [§3.3](#33-隐式查询中间件与软删除)、[§3.6–3.8](#36-复用基类原语保持有界)、[§5](#5-历史数据兼容) |
 | I5 生命周期闭环 | 每类资源在创建、换主、删除、团队注销、迁移与纯 OceanBase 运行时都有归宿；身份比较使用规范化 `EntityId`；持久化树和图的遍历有界 | 团队注销残留新资源；纯 OceanBase 模式调用旧 Mongo 服务报错；大写 ID 绕过拦截；`parentId` 成环拖死查询 | [§4.3](#43-运行时与生命周期i5) |
 
 ## 1. 分层与职责边界
@@ -116,7 +116,7 @@ Mongo 的过滤、计数、排序与原子更新在 `ReadSchema` 之前按原始
 - **公共原语单一收口，禁止平行造轮子**：跨多个仓储或跨主仓/`pro` 复用的底层能力（隐式写事务封装、列/文档双态解析、服务端时钟读取、模式转义、唯一冲突映射）必须沉淀到 `@fastgpt/dal` 对应方言基类（`MongoRepositoryBase` / `OceanBaseRepositoryBase`）；严禁在单个业务域或 `pro/admin/src/dal/` 内复制平行 `helpers.ts`，更不得覆写唯一冲突的 `constraint` / `table` 归因语义导致同一仓储内不同写方法行为分裂。
 - 分片读写、分页与批量写入优先复用基类：`findManyByInChunks`、`deleteManyByInChunks`、`chunkBatch`、`insertChunked` / `insertChunkedCount`、`findOffsetPage`、`findKeysetPage`、`findAllByIdCursor`、`bulkUpsertChunked`、`upsertRow`、`deleteExpiredBatch`。基类只抽象被 2–3 个以上仓储复用或具备复杂并发状态机的原语，不新增单调用方薄壳。
 - 数据规模由用户决定的读写必须分批（游标或固定批大小），排序附带 `_id` 副键；多分支 `OR` / 复合 `IN` 批处理必须按**单条查询累计参数或总条目预算**切批，严禁仅按外层分支数切批导致乘积突破数据库占位符上限或租户内存上限；列表与回表显式投影，不拉取 `content`、`vectorData`、`fileContent` 等大字段。
-- 过期、租期与「当前时间」判断统一使用数据库服务端时钟（查询中的 `$$NOW` 或 `this.getServerTime()`），不使用应用进程时钟。
+- **MongoDB TTL 直接使用数据库原生 TTL 索引，优先利用各数据库原生能力减少手动处理**：日志、运维事件、监控统计桶、长周期站内信等常规生命周期数据，在 MongoDB 侧一律直接依赖原生 TTL 索引（`expireAfterSeconds`）由后台自动清理（接受其约 60 秒异步回收窗口），无需业务或仓储手动清理，严禁为了对齐 OceanBase 内联过滤而在 Mongo 读写路径叠加手动 `$expr` 过滤、聚合管道重写或占位回收逻辑；OceanBase 侧物理回收统一登记到集中声明式 TTL 框架（`oceanbase/ttl/registry.ts`），不在 `repo.type.ts` 为每张表各加清理方法。仅对强时效安全/并发原语（租约锁、验证码、短期幂等令牌）才在读写路径显式使用数据库服务端时钟（`$$NOW` / `this.getServerTime()`）做过期校验，且一律不使用应用进程时钟。
 - 活跃事务内不得在同一会话上并发查询，需要两次读取时使用 `this.runMongoReadPair` 串行。
 - 沿 `parentId`、`path` 等持久化引用遍历树或图时，按层迭代并记录已访问节点、设置深度上限；历史成环数据只能终止遍历，不得引发无限查询。
 

@@ -47,6 +47,10 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
+  assertChatAppLogCursorSort,
+  assertChatAppLogExportFilterWithoutCursor
+} from '../../_shared/chat';
+import {
   CHAT_CHUNK_SIZE,
   ChatAccessRecordReadSchema,
   ChatAppLogExportRowReadSchema,
@@ -78,6 +82,7 @@ import {
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
   type ChatAccessRecordDTO,
+  type ChatAppLogExportFilter,
   type ChatAppLogExportStream,
   type ChatAppLogFilter,
   type ChatAppLogRowDTO,
@@ -1988,6 +1993,7 @@ export class OceanBaseChatRepository
     limit?: number;
   } & DbReadOptions): Promise<ChatAppLogRowDTO[]> {
     const executor = this.readDb({ tx, useReadReplica });
+    assertChatAppLogCursorSort(filter, sort);
     const slices = this.resolveAppLogUserSlices(filter);
     if (slices === null) {
       return [];
@@ -2286,13 +2292,14 @@ export class OceanBaseChatRepository
     tx,
     useReadReplica = true
   }: {
-    filter: ChatAppLogFilter;
+    filter: ChatAppLogExportFilter;
     needVersionName: boolean;
     needVariables: boolean;
     limit?: number;
     batchSize?: number;
   } & DbReadOptions): ChatAppLogExportStream {
     const executor = this.readDb({ tx, useReadReplica });
+    assertChatAppLogExportFilterWithoutCursor(filter);
     const slices = this.resolveAppLogUserSlices(filter);
     const check =
       slices !== null

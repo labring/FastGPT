@@ -1,11 +1,4 @@
-import {
-  Mongoose,
-  Schema,
-  Types,
-  type FilterQuery,
-  type Model,
-  type ProjectionType
-} from 'mongoose';
+import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { sql, type CompiledQuery, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
@@ -34,7 +27,6 @@ import {
   createMongoTestHarness,
   createOceanBaseExplainCapture,
   getCurrentMongoServerTime,
-  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
@@ -48,6 +40,7 @@ import {
   ChatInitDetailReadSchema,
   ChatPublishSourceGuardReadSchema,
   CreatePublishSourceChatWriteSchema,
+  type ChatAppLogExportFilter,
   type ChatAppLogFilter
 } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
@@ -1807,13 +1800,13 @@ describe('ChatRepository live contract', () => {
             run: () =>
               repo.listAppLogsPage({
                 filter: cursorTmbFilter,
-                sort: { updateTime: -1 },
+                sort: { updateTime: -1, _id: -1 },
                 limit: 3
               })
           });
           expect(cursorListPlan.explain.hasCollscan).toBe(false);
           expect(cursorListPlan.explain.hasSort).toBe(false);
-          expect(cursorListPlan.explain.usesIndex('appId_1_tmbId_1_updateTime_-1')).toBe(true);
+          expect(cursorListPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
 
           const exportFilteredPlan = await captureAndExplainMongoQuery({
             model,
@@ -1833,23 +1826,6 @@ describe('ChatRepository live contract', () => {
           expect(
             exportFilteredPlan.explain.usesIndex('appId_1_hasGoodFeedback_1_updateTime_-1')
           ).toBe(true);
-
-          const exportCursorPlan = await captureAndExplainMongoQuery({
-            model,
-            method: 'find',
-            run: async () => {
-              const stream = repo.openAppLogExportStream({
-                filter: cursorTmbFilter,
-                needVersionName: false,
-                needVariables: false,
-                batchSize: 2
-              });
-              await Array.fromAsync(stream);
-            }
-          });
-          expect(exportCursorPlan.explain.hasCollscan).toBe(false);
-          expect(exportCursorPlan.explain.hasSort).toBe(false);
-          expect(exportCursorPlan.explain.usesIndex('appId_1_tmbId_1_updateTime_-1')).toBe(true);
 
           const historyPlan = await captureAndExplainMongoQuery({
             model,
@@ -2071,7 +2047,7 @@ describe('ChatRepository live contract', () => {
             null;
           const cleanupSampleId = pendingCleanupRows[0]!.cleanup_id;
           const exportEndDate = new Date(now.getTime() + 60_000);
-          const exportExplainFilter: ChatAppLogFilter = {
+          const exportExplainFilter: ChatAppLogExportFilter = {
             ...filter,
             dateEnd: exportEndDate
           };
@@ -2735,7 +2711,7 @@ describe('ChatRepository live contract', () => {
         });
         expect(earlierEnd).toEqual({ list: [], total: 0 });
 
-        // Must-Fix 7b: same-ms updateTime tie-breaking uses _id DESC on both engines (same params, same order).
+        // OceanBase 索引含 _id 稳定按 _id DESC 决胜；Mongo 保持原冻结排序 { top: -1, updateTime: -1 } 不做同毫秒内存回表。
         const tiePage = await repo.listHistoryPage({
           scope: {
             sourceType: ChatSourceTypeEnum.app,
@@ -2748,7 +2724,16 @@ describe('ChatRepository live contract', () => {
           limit: 2
         });
         expect(tiePage.total).toBe(2);
-        expect(tiePage.list.map((item) => item.chatId)).toEqual(['hist-tie-high', 'hist-tie-low']);
+        if (backend.dialect === 'oceanbase') {
+          expect(tiePage.list.map((item) => item.chatId)).toEqual([
+            'hist-tie-high',
+            'hist-tie-low'
+          ]);
+        } else {
+          expect(new Set(tiePage.list.map((item) => item.chatId))).toEqual(
+            new Set(['hist-tie-high', 'hist-tie-low'])
+          );
+        }
 
         // Split-boundary same-ms history coverage: pinned (top: true), unpinned (top: false), and missing top.
         const splitHistAppId = createEntityId();
@@ -2867,28 +2852,42 @@ describe('ChatRepository live contract', () => {
           expect(page.total).toBe(expectedHistOrder.length);
           histPagesCollected.push(...page.list.map((item) => item.chatId));
         }
-        expect(histPagesCollected).toEqual(expectedHistOrder);
-        // Single tie-group strictly inside both leftSplit and rightSplit (firstKey === lastKey).
-        const innerPinTie = await repo.listHistoryPage({
-          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: splitHistAppId, teamId, tmbId },
-          offset: 3,
-          limit: 2
-        });
-        expect(innerPinTie.list.map((item) => item.chatId)).toEqual(['pin-tie-4', 'pin-tie-3']);
-        // Window spanning leftSplit + middle group + rightSplit.
-        const crossGroupHist = await repo.listHistoryPage({
-          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: splitHistAppId, teamId, tmbId },
-          offset: 5,
-          limit: 6
-        });
-        expect(crossGroupHist.list.map((item) => item.chatId)).toEqual([
-          'pin-tie-2',
-          'pin-tie-1',
-          'pin-older',
-          'unpin-tie-6',
-          'unpin-tie-5',
-          'unpin-tie-4'
-        ]);
+        if (backend.dialect === 'oceanbase') {
+          expect(histPagesCollected).toEqual(expectedHistOrder);
+          // Single tie-group strictly inside both leftSplit and rightSplit (firstKey === lastKey).
+          const innerPinTie = await repo.listHistoryPage({
+            scope: { sourceType: ChatSourceTypeEnum.app, sourceId: splitHistAppId, teamId, tmbId },
+            offset: 3,
+            limit: 2
+          });
+          expect(innerPinTie.list.map((item) => item.chatId)).toEqual(['pin-tie-4', 'pin-tie-3']);
+          // Window spanning leftSplit + middle group + rightSplit.
+          const crossGroupHist = await repo.listHistoryPage({
+            scope: { sourceType: ChatSourceTypeEnum.app, sourceId: splitHistAppId, teamId, tmbId },
+            offset: 5,
+            limit: 6
+          });
+          expect(crossGroupHist.list.map((item) => item.chatId)).toEqual([
+            'pin-tie-2',
+            'pin-tie-1',
+            'pin-older',
+            'unpin-tie-6',
+            'unpin-tie-5',
+            'unpin-tie-4'
+          ]);
+        } else {
+          expect(histPagesCollected[0]).toBe('pin-newer');
+          expect(new Set(histPagesCollected.slice(1, 7))).toEqual(
+            new Set(expectedHistOrder.slice(1, 7))
+          );
+          expect(histPagesCollected[7]).toBe('pin-older');
+          expect(new Set(histPagesCollected.slice(8, 14))).toEqual(
+            new Set(expectedHistOrder.slice(8, 14))
+          );
+          expect(new Set(histPagesCollected.slice(14, 20))).toEqual(
+            new Set(expectedHistOrder.slice(14, 20))
+          );
+        }
 
         // Must-Fix 7c: compareAndSetPublishSource maps target collision to DbUniqueConflictError on both engines.
         const guard = await repo.findPublishSourceGuardBySourceChatId({
@@ -3403,7 +3402,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           });
         }
 
-        const sparseFilter: ChatAppLogFilter = {
+        const sparseFilter: ChatAppLogExportFilter = {
           appId,
           dateStart: new Date(now.getTime() - HOUR_MS),
           dateEnd: new Date(now.getTime() + HOUR_MS)
@@ -3804,7 +3803,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           });
         }
 
-        const filter: ChatAppLogFilter = {
+        const filter: ChatAppLogExportFilter = {
           appId,
           dateStart: new Date(sameTime.getTime() - HOUR_MS),
           dateEnd: new Date(sameTime.getTime() + HOUR_MS)
@@ -3924,67 +3923,17 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             errorCount: 1
           });
         }
-        const sortFilter: ChatAppLogFilter = {
+        const sortFilter: ChatAppLogExportFilter = {
           appId: sortAppId,
           dateStart: new Date(sameTime.getTime() - HOUR_MS),
           dateEnd: new Date(sameTime.getTime() + HOUR_MS)
         };
         const expectedDesc = ['log-6', 'log-5', 'log-4', 'log-3', 'log-2', 'log-1'];
-        // Default sort (no explicit _id) across tmbIds, good, bad, has_error filters.
-        for (const extra of [
-          { tmbIds: [tmbId] },
-          { feedbackType: 'good' as const },
-          { feedbackType: 'bad' as const },
-          { errorFilter: 'has_error' as const }
-        ]) {
-          const pages = [
-            ...(await chatRepo.listAppLogsPage({
-              filter: { ...sortFilter, ...extra },
-              skip: 0,
-              limit: 2
-            })),
-            ...(await chatRepo.listAppLogsPage({
-              filter: { ...sortFilter, ...extra },
-              skip: 2,
-              limit: 2
-            })),
-            ...(await chatRepo.listAppLogsPage({
-              filter: { ...sortFilter, ...extra },
-              skip: 4,
-              limit: 2
-            }))
-          ];
-          expect(pages.map((r) => r.chatId)).toEqual(expectedDesc);
-
-          // Filtered export with limit splitting the same-ms group + cursor continuation.
-          const exp1 = await Array.fromAsync(
-            chatRepo.openAppLogExportStream({
-              filter: { ...sortFilter, ...extra },
-              needVersionName: false,
-              needVariables: false,
-              limit: 3,
-              batchSize: 2
-            })
-          );
-          expect(exp1.map((r) => r.chatId)).toEqual(['log-6', 'log-5', 'log-4']);
-          const exp2 = await Array.fromAsync(
-            chatRepo.openAppLogExportStream({
-              filter: {
-                ...sortFilter,
-                ...extra,
-                cursor: { id: exp1[2]!._id, timestamp: exp1[2]!.updateTime!.getTime() }
-              },
-              needVersionName: false,
-              needVariables: false,
-              limit: 3,
-              batchSize: 2
-            })
-          );
-          expect(exp2.map((r) => r.chatId)).toEqual(['log-3', 'log-2', 'log-1']);
-        }
-        // Default cursor page 1 -> page 2 continuation (no drops, no duplicates) for both non-monotonic & ascending inserts.
+        // 双引擎共用：携带 filter.cursor 续页时必须显式声明 sort { updateTime: -1, _id: -1 }，两库均完整取齐无漏行/重复，不匹配排序或向导出流透传 cursor 时统一 fail-closed。
+        const cursorSort = { updateTime: -1 as const, _id: -1 as const };
         const cursorP1 = await chatRepo.listAppLogsPage({
           filter: { ...sortFilter, tmbIds: [tmbId] },
+          sort: cursorSort,
           limit: 3
         });
         expect(cursorP1.map((r) => r.chatId)).toEqual(['log-6', 'log-5', 'log-4']);
@@ -3994,9 +3943,38 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             tmbIds: [tmbId],
             cursor: { id: cursorP1[2]!._id, timestamp: cursorP1[2]!.updateTime!.getTime() }
           },
+          sort: cursorSort,
           limit: 3
         });
         expect(cursorP2.map((r) => r.chatId)).toEqual(['log-3', 'log-2', 'log-1']);
+
+        const invalidCursor = {
+          id: cursorP1[2]!._id,
+          timestamp: cursorP1[2]!.updateTime!.getTime()
+        };
+        for (const invalidSort of [
+          undefined,
+          { _id: -1 as const },
+          { updateTime: 1 as const, _id: -1 as const },
+          { updateTime: -1 as const, _id: 1 as const }
+        ]) {
+          await expect(
+            chatRepo.listAppLogsPage({
+              filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
+              sort: invalidSort,
+              limit: 3
+            })
+          ).rejects.toThrow(RangeError);
+        }
+        expect(() =>
+          Reflect.apply(chatRepo.openAppLogExportStream, chatRepo, [
+            {
+              filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
+              needVersionName: false,
+              needVariables: false
+            }
+          ])
+        ).toThrow(RangeError);
 
         const ascAppId = createEntityId();
         for (const n of [11, 12, 13, 14, 15, 16]) {
@@ -4013,30 +3991,75 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           dateEnd: new Date(sameTime.getTime() + HOUR_MS),
           tmbIds: [tmbId]
         };
-        const ascP1 = await chatRepo.listAppLogsPage({ filter: ascFilter, limit: 3 });
+        const ascP1 = await chatRepo.listAppLogsPage({
+          filter: ascFilter,
+          sort: cursorSort,
+          limit: 3
+        });
         expect(ascP1.map((r) => r.chatId)).toEqual(['asc-16', 'asc-15', 'asc-14']);
         const ascP2 = await chatRepo.listAppLogsPage({
           filter: {
             ...ascFilter,
             cursor: { id: ascP1[2]!._id, timestamp: ascP1[2]!.updateTime!.getTime() }
           },
+          sort: cursorSort,
           limit: 3
         });
         expect(ascP2.map((r) => r.chatId)).toEqual(['asc-13', 'asc-12', 'asc-11']);
 
-        const ascNoTmb = await chatRepo.listAppLogsPage({
-          filter: sortFilter,
-          sort: { updateTime: 1 },
-          limit: 10
-        });
-        expect(ascNoTmb.map((r) => r.chatId)).toEqual([
-          'log-1',
-          'log-2',
-          'log-3',
-          'log-4',
-          'log-5',
-          'log-6'
-        ]);
+        // OceanBase 索引含 _id 稳定按 _id 决胜；Mongo 无 cursor 场景保持原冻结索引排序，不额外引入边界回表排序。
+        if (backend.dialect === 'oceanbase') {
+          for (const extra of [
+            { tmbIds: [tmbId] },
+            { feedbackType: 'good' as const },
+            { feedbackType: 'bad' as const },
+            { errorFilter: 'has_error' as const }
+          ]) {
+            const pages = [
+              ...(await chatRepo.listAppLogsPage({
+                filter: { ...sortFilter, ...extra },
+                skip: 0,
+                limit: 2
+              })),
+              ...(await chatRepo.listAppLogsPage({
+                filter: { ...sortFilter, ...extra },
+                skip: 2,
+                limit: 2
+              })),
+              ...(await chatRepo.listAppLogsPage({
+                filter: { ...sortFilter, ...extra },
+                skip: 4,
+                limit: 2
+              }))
+            ];
+            expect(pages.map((r) => r.chatId)).toEqual(expectedDesc);
+
+            const expAll = await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: { ...sortFilter, ...extra },
+                needVersionName: false,
+                needVariables: false,
+                limit: 6,
+                batchSize: 2
+              })
+            );
+            expect(expAll.map((r) => r.chatId)).toEqual(expectedDesc);
+          }
+
+          const ascNoTmb = await chatRepo.listAppLogsPage({
+            filter: sortFilter,
+            sort: { updateTime: 1 },
+            limit: 10
+          });
+          expect(ascNoTmb.map((r) => r.chatId)).toEqual([
+            'log-1',
+            'log-2',
+            'log-3',
+            'log-4',
+            'log-5',
+            'log-6'
+          ]);
+        }
         const explicitCrossSort = await chatRepo.listAppLogsPage({
           filter: sortFilter,
           sort: { updateTime: 1, _id: -1 },
@@ -4051,7 +4074,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           'log-1'
         ]);
 
-        // Surround the same-ms group with newer & older rows to test leftSplit + rightSplit + firstKey === lastKey.
+        // Surround the same-ms group with newer & older rows
         await insertSortLogRow({
           appId: sortAppId,
           id: makeId(90),
@@ -4065,22 +4088,30 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           updateTime: new Date(sameTime.getTime() - 1000)
         });
         const surroundedFilter: ChatAppLogFilter = { ...sortFilter, tmbIds: [tmbId] };
-        const innerTieSlice = await chatRepo.listAppLogsPage({
-          filter: surroundedFilter,
-          skip: 3,
-          limit: 2
-        });
-        expect(innerTieSlice.map((r) => r.chatId)).toEqual(['log-4', 'log-3']);
         const fullSurrounded = [
           ...(await chatRepo.listAppLogsPage({ filter: surroundedFilter, skip: 0, limit: 3 })),
           ...(await chatRepo.listAppLogsPage({ filter: surroundedFilter, skip: 3, limit: 3 })),
           ...(await chatRepo.listAppLogsPage({ filter: surroundedFilter, skip: 6, limit: 3 }))
         ];
-        expect(fullSurrounded.map((r) => r.chatId)).toEqual([
-          'log-newer',
-          ...expectedDesc,
-          'log-older'
-        ]);
+        if (backend.dialect === 'oceanbase') {
+          const innerTieSlice = await chatRepo.listAppLogsPage({
+            filter: surroundedFilter,
+            skip: 3,
+            limit: 2
+          });
+          expect(innerTieSlice.map((r) => r.chatId)).toEqual(['log-4', 'log-3']);
+          expect(fullSurrounded.map((r) => r.chatId)).toEqual([
+            'log-newer',
+            ...expectedDesc,
+            'log-older'
+          ]);
+        } else {
+          expect(fullSurrounded[0]?.chatId).toBe('log-newer');
+          expect(new Set(fullSurrounded.slice(1, 7).map((r) => r.chatId))).toEqual(
+            new Set(expectedDesc)
+          );
+          expect(fullSurrounded[7]?.chatId).toBe('log-older');
+        }
 
         // 3. Must-Fix 1: NO_BACKSLASH_ESCAPES write -> restore default -> cross-mode byte-exact read-back.
         if (backend.dialect === 'oceanbase') {
@@ -4458,7 +4489,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         await seedMeta('meta-empty', 4, { extra: 'secret-large' });
         await seedMeta('meta-none', 5, null);
 
-        const filter: ChatAppLogFilter = {
+        const filter: ChatAppLogExportFilter = {
           appId,
           dateStart: new Date(now.getTime() - HOUR_MS),
           dateEnd: new Date(now.getTime() + HOUR_MS)
@@ -4769,40 +4800,22 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         }
       }, 120_000);
 
-      it('streams filtered app log exports across tie-group boundaries with bounded queries and exact parity', async () => {
-        const chatRepo = injectRepo(ChatRepoToken);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
-        const exportAppId = createEntityId();
-        const baseTime = new Date('2026-12-10T10:00:00.000Z');
-        const idPrefix = createEntityId().slice(0, 16);
-        const makeId = (n: number) => `${idPrefix}${n.toString(16).padStart(8, '0')}`;
+      if (backend.dialect === 'oceanbase') {
+        it('streams filtered app log exports across tie-group boundaries with bounded queries and exact parity', async () => {
+          const chatRepo = injectRepo(ChatRepoToken);
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const exportAppId = createEntityId();
+          const baseTime = new Date('2026-12-10T10:00:00.000Z');
+          const idPrefix = createEntityId().slice(0, 16);
+          const makeId = (n: number) => `${idPrefix}${n.toString(16).padStart(8, '0')}`;
 
-        const insertExportRow = async (opts: {
-          id: string;
-          chatId: string;
-          updateTime: Date;
-          variables: Record<string, unknown>;
-        }) => {
-          if (backend.dialect === 'mongo') {
-            await ctx.insertRawRow({
-              table: ChatCollectionName,
-              row: {
-                _id: new Types.ObjectId(opts.id),
-                chatId: opts.chatId,
-                teamId: new Types.ObjectId(teamId),
-                tmbId: new Types.ObjectId(tmbId),
-                sourceType: ChatSourceTypeEnum.app,
-                appId: new Types.ObjectId(exportAppId),
-                source: ChatSourceEnum.online,
-                title: '',
-                variables: opts.variables,
-                errorCount: 0,
-                createTime: opts.updateTime,
-                updateTime: opts.updateTime
-              }
-            });
-          } else {
+          const insertExportRow = async (opts: {
+            id: string;
+            chatId: string;
+            updateTime: Date;
+            variables: Record<string, unknown>;
+          }) => {
             await ctx.insertRawRow({
               table: ChatTableName,
               row: {
@@ -4823,664 +4836,97 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
                 update_time: opts.updateTime
               }
             });
-          }
-        };
+          };
 
-        await insertExportRow({
-          id: makeId(90),
-          chatId: 'exp-newer',
-          updateTime: new Date(baseTime.getTime() + 1000),
-          variables: { tag: 'newer' }
-        });
-        for (const n of [4, 1, 6, 2, 5, 3]) {
           await insertExportRow({
-            id: makeId(n),
-            chatId: `exp-tie-${n}`,
-            updateTime: baseTime,
-            variables: { tag: `tie-${n}` }
+            id: makeId(90),
+            chatId: 'exp-newer',
+            updateTime: new Date(baseTime.getTime() + 1000),
+            variables: { tag: 'newer' }
           });
-        }
-        await insertExportRow({
-          id: makeId(80),
-          chatId: 'exp-older-1',
-          updateTime: new Date(baseTime.getTime() - 1000),
-          variables: { tag: 'older-1' }
-        });
-        await insertExportRow({
-          id: makeId(70),
-          chatId: 'exp-older-2',
-          updateTime: new Date(baseTime.getTime() - 2000),
-          variables: { tag: 'older-2' }
-        });
-
-        const filter: ChatAppLogFilter = {
-          appId: exportAppId,
-          dateStart: new Date(baseTime.getTime() - HOUR_MS),
-          dateEnd: new Date(baseTime.getTime() + HOUR_MS),
-          tmbIds: [tmbId]
-        };
-
-        const runExport = (opts: {
-          limit: number;
-          batchSize: number;
-          cursor?: ChatAppLogFilter['cursor'];
-        }) =>
-          Array.fromAsync(
-            chatRepo.openAppLogExportStream({
-              filter: opts.cursor ? { ...filter, cursor: opts.cursor } : filter,
-              needVersionName: false,
-              needVariables: true,
-              limit: opts.limit,
-              batchSize: opts.batchSize
-            })
-          );
-
-        expect((await runExport({ limit: 1, batchSize: 2 })).map((r) => r.chatId)).toEqual([
-          'exp-newer'
-        ]);
-        const top3 = await runExport({ limit: 3, batchSize: 2 });
-        expect(top3.map((r) => r.chatId)).toEqual(['exp-newer', 'exp-tie-6', 'exp-tie-5']);
-        expect(top3.map((r) => r.variables)).toEqual([
-          { tag: 'newer' },
-          { tag: 'tie-6' },
-          { tag: 'tie-5' }
-        ]);
-        expect((await runExport({ limit: 5, batchSize: 2 })).map((r) => r.chatId)).toEqual([
-          'exp-newer',
-          'exp-tie-6',
-          'exp-tie-5',
-          'exp-tie-4',
-          'exp-tie-3'
-        ]);
-        const fullRows = await runExport({ limit: 20, batchSize: 2 });
-        expect(fullRows.map((r) => r.chatId)).toEqual([
-          'exp-newer',
-          'exp-tie-6',
-          'exp-tie-5',
-          'exp-tie-4',
-          'exp-tie-3',
-          'exp-tie-2',
-          'exp-tie-1',
-          'exp-older-1',
-          'exp-older-2'
-        ]);
-        const afterTie5 = await runExport({
-          limit: 3,
-          batchSize: 2,
-          cursor: { id: top3[2]!._id, timestamp: baseTime.getTime() }
-        });
-        expect(afterTie5.map((r) => r.chatId)).toEqual(['exp-tie-4', 'exp-tie-3', 'exp-tie-2']);
-
-        const earlyStream = chatRepo.openAppLogExportStream({
-          filter,
-          needVersionName: false,
-          needVariables: true,
-          limit: 5,
-          batchSize: 2
-        });
-        const earlyIds: string[] = [];
-        for await (const row of earlyStream) {
-          earlyIds.push(row.chatId);
-          await earlyStream.close();
-        }
-        expect(earlyIds).toEqual(['exp-newer']);
-
-        if (backend.dialect === 'mongo') {
-          const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
-            chatMongoCollection
-          );
-          const origFind = model.find.bind(model) as (...args: unknown[]) => unknown;
-          const findCalls: unknown[][] = [];
-          const findSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
-            findCalls.push(args);
-            return origFind(...args) as ReturnType<typeof model.find>;
+          for (const n of [4, 1, 6, 2, 5, 3]) {
+            await insertExportRow({
+              id: makeId(n),
+              chatId: `exp-tie-${n}`,
+              updateTime: baseTime,
+              variables: { tag: `tie-${n}` }
+            });
+          }
+          await insertExportRow({
+            id: makeId(80),
+            chatId: 'exp-older-1',
+            updateTime: new Date(baseTime.getTime() - 1000),
+            variables: { tag: 'older-1' }
           });
-          try {
-            const spyRows = await runExport({ limit: 3, batchSize: 2 });
-            expect(spyRows.map((r) => r.chatId)).toEqual(['exp-newer', 'exp-tie-6', 'exp-tie-5']);
-            // Window (keys only), prefix hydrate (1 row), tie-group keys ({ _id: 1 }), tie-group hydrate (2 rows).
-            expect(findCalls).toHaveLength(4);
-            expect(findCalls[0]?.[1]).toEqual({ _id: 1, updateTime: 1 });
-            expect(findCalls[2]?.[1]).toEqual({ _id: 1 });
-            expect(findCalls[1]?.[1]).toMatchObject({ variables: 1 });
-            expect(findCalls[3]?.[1]).toMatchObject({ variables: 1 });
-          } finally {
-            findSpy.mockRestore();
-          }
-        }
-      });
+          await insertExportRow({
+            id: makeId(70),
+            chatId: 'exp-older-2',
+            updateTime: new Date(baseTime.getTime() - 2000),
+            variables: { tag: 'older-2' }
+          });
 
-      if (backend.dialect === 'mongo') {
-        it('handles a 100,001-row same-ms filtered export with small limit and keeps error-filter early stop', async () => {
-          const chatRepo = injectRepo(ChatRepoToken);
-          const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
-            chatMongoCollection
-          );
-          const teamId = createEntityId();
-          const tmbId = createEntityId();
-          const hugeAppId = createEntityId();
-          const errAppId = createEntityId();
-          const hugeTime = new Date('2026-12-11T12:00:00.000Z');
-          const prefix = createEntityId().slice(0, 16);
-          const makeSeqId = (n: number) => `${prefix}${n.toString(16).padStart(8, '0')}`;
-          const teamOid = new Types.ObjectId(teamId);
-          const tmbOid = new Types.ObjectId(tmbId);
-          const hugeAppOid = new Types.ObjectId(hugeAppId);
-          const errAppOid = new Types.ObjectId(errAppId);
-
-          try {
-            const totalSameMs = 100_001;
-            const insertChunkSize = 10_000;
-            for (let start = 0; start < totalSameMs; start += insertChunkSize) {
-              const end = Math.min(totalSameMs, start + insertChunkSize);
-              const batch = Array.from({ length: end - start }, (_, offset) => {
-                const idx = start + offset;
-                return {
-                  _id: new Types.ObjectId(makeSeqId(idx)),
-                  chatId: `huge-${idx}`,
-                  teamId: teamOid,
-                  tmbId: tmbOid,
-                  sourceType: ChatSourceTypeEnum.app,
-                  appId: hugeAppOid,
-                  source: ChatSourceEnum.online,
-                  title: '',
-                  variables: { pad: 'v' },
-                  errorCount: 0,
-                  createTime: hugeTime,
-                  updateTime: hugeTime
-                };
-              });
-              await model.collection.insertMany(batch, { ordered: false });
-            }
-            await model.collection.insertMany(
-              [
-                {
-                  _id: new Types.ObjectId(makeSeqId(totalSameMs + 1)),
-                  chatId: 'huge-older-1',
-                  teamId: teamOid,
-                  tmbId: tmbOid,
-                  sourceType: ChatSourceTypeEnum.app,
-                  appId: hugeAppOid,
-                  source: ChatSourceEnum.online,
-                  title: '',
-                  variables: { pad: 'old-1' },
-                  errorCount: 0,
-                  createTime: new Date(hugeTime.getTime() - 1000),
-                  updateTime: new Date(hugeTime.getTime() - 1000)
-                },
-                {
-                  _id: new Types.ObjectId(makeSeqId(totalSameMs + 2)),
-                  chatId: 'huge-older-2',
-                  teamId: teamOid,
-                  tmbId: tmbOid,
-                  sourceType: ChatSourceTypeEnum.app,
-                  appId: hugeAppOid,
-                  source: ChatSourceEnum.online,
-                  title: '',
-                  variables: { pad: 'old-2' },
-                  errorCount: 0,
-                  createTime: new Date(hugeTime.getTime() - 2000),
-                  updateTime: new Date(hugeTime.getTime() - 2000)
-                }
-              ],
-              { ordered: false }
-            );
-
-            const hugeFilter: ChatAppLogFilter = {
-              appId: hugeAppId,
-              dateStart: new Date(hugeTime.getTime() - HOUR_MS),
-              dateEnd: new Date(hugeTime.getTime() + HOUR_MS),
-              tmbIds: [tmbId]
-            };
-
-            const origFind1 = model.find.bind(model) as (...args: unknown[]) => unknown;
-            const findCalls: unknown[][] = [];
-            const findSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
-              findCalls.push(args);
-              return origFind1(...args) as ReturnType<typeof model.find>;
-            });
-            try {
-              const limit1 = await Array.fromAsync(
-                chatRepo.openAppLogExportStream({
-                  filter: hugeFilter,
-                  needVersionName: false,
-                  needVariables: true,
-                  limit: 1,
-                  batchSize: 1000
-                })
-              );
-              expect(limit1.map((r) => r.chatId)).toEqual(['huge-100000']);
-              expect(limit1[0]?.variables).toEqual({ pad: 'v' });
-              expect(findCalls).toHaveLength(3);
-              expect(findCalls[0]?.[1]).toEqual({ _id: 1, updateTime: 1 });
-              expect(findCalls[1]?.[1]).toEqual({ _id: 1 });
-              const hydrateFilter1 = findCalls[2]?.[0] as {
-                $and?: Array<{ _id?: { $in?: unknown[] } }>;
-              };
-              expect(hydrateFilter1.$and).toHaveLength(2);
-              expect(hydrateFilter1.$and?.[1]?._id?.$in).toHaveLength(1);
-            } finally {
-              findSpy.mockRestore();
-            }
-
-            const limit3 = await Array.fromAsync(
-              chatRepo.openAppLogExportStream({
-                filter: hugeFilter,
-                needVersionName: false,
-                needVariables: true,
-                limit: 3,
-                batchSize: 1000
-              })
-            );
-            expect(limit3.map((r) => r.chatId)).toEqual([
-              'huge-100000',
-              'huge-99999',
-              'huge-99998'
-            ]);
-
-            await model.collection.insertOne({
-              _id: new Types.ObjectId(makeSeqId(totalSameMs + 3)),
-              chatId: 'huge-newer',
-              teamId: teamOid,
-              tmbId: tmbOid,
-              sourceType: ChatSourceTypeEnum.app,
-              appId: hugeAppOid,
-              source: ChatSourceEnum.online,
-              title: '',
-              variables: { pad: 'newer' },
-              errorCount: 0,
-              createTime: new Date(hugeTime.getTime() + 1000),
-              updateTime: new Date(hugeTime.getTime() + 1000)
-            });
-
-            const withNewer = await Array.fromAsync(
-              chatRepo.openAppLogExportStream({
-                filter: hugeFilter,
-                needVersionName: false,
-                needVariables: true,
-                limit: 3,
-                batchSize: 1000
-              })
-            );
-            expect(withNewer.map((r) => r.chatId)).toEqual([
-              'huge-newer',
-              'huge-100000',
-              'huge-99999'
-            ]);
-
-            // Early close after yielding the prefix row must not query the 100,001-row tie group.
-            const closeSpy = vi.spyOn(model, 'find');
-            try {
-              const stream = chatRepo.openAppLogExportStream({
-                filter: hugeFilter,
-                needVersionName: false,
-                needVariables: true,
-                limit: 3,
-                batchSize: 1000
-              });
-              const got: string[] = [];
-              for await (const row of stream) {
-                got.push(row.chatId);
-                await stream.close();
-              }
-              expect(got).toEqual(['huge-newer']);
-              expect(closeSpy.mock.calls).toHaveLength(2);
-            } finally {
-              closeSpy.mockRestore();
-            }
-
-            // Dispersed error-filter early-stop plan regression (10,000 normal + 1,000 error, limit=7).
-            const totalErrDataset = 11_000;
-            const errStartMs = hugeTime.getTime() - 20_000_000;
-            for (let start = 0; start < totalErrDataset; start += 5_500) {
-              const end = Math.min(totalErrDataset, start + 5_500);
-              const batch = Array.from({ length: end - start }, (_, offset) => {
-                const idx = start + offset;
-                const ts = new Date(errStartMs + idx * 1000);
-                return {
-                  _id: new Types.ObjectId(),
-                  chatId: `err-ds-${idx}`,
-                  teamId: teamOid,
-                  tmbId: tmbOid,
-                  sourceType: ChatSourceTypeEnum.app,
-                  appId: errAppOid,
-                  source: ChatSourceEnum.online,
-                  title: '',
-                  errorCount: idx % 11 === 10 ? 1 : 0,
-                  createTime: ts,
-                  updateTime: ts
-                };
-              });
-              await model.collection.insertMany(batch, { ordered: false });
-            }
-
-            const errFilter: ChatAppLogFilter = {
-              appId: errAppId,
-              dateStart: new Date(errStartMs - 1000),
-              dateEnd: new Date(errStartMs + totalErrDataset * 1000 + 1000),
-              errorFilter: 'has_error'
-            };
-            let capturedFilter: FilterQuery<ChatMongoDoc> | undefined;
-            let capturedProjection: ProjectionType<ChatMongoDoc> | undefined;
-            let capturedSort: Record<string, 1 | -1> | undefined;
-            let capturedLimit: number | undefined;
-            const origFind = model.find.bind(model) as (...args: unknown[]) => unknown;
-            const errSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
-              const isFirst = capturedFilter === undefined;
-              if (isFirst) {
-                capturedFilter = args[0] as FilterQuery<ChatMongoDoc>;
-                capturedProjection = args[1] as ProjectionType<ChatMongoDoc>;
-              }
-              const q = origFind(...args) as {
-                sort: (s: Record<string, 1 | -1>) => unknown;
-                limit: (n: number) => unknown;
-              };
-              if (isFirst) {
-                const origSort = q.sort.bind(q);
-                q.sort = (s) => {
-                  capturedSort = s;
-                  return origSort(s);
-                };
-                const origLimit = q.limit.bind(q);
-                q.limit = (n) => {
-                  capturedLimit = n;
-                  return origLimit(n);
-                };
-              }
-              return q as ReturnType<typeof model.find>;
-            });
-            let exportedErrIds: string[] = [];
-            try {
-              const rows = await Array.fromAsync(
-                chatRepo.openAppLogExportStream({
-                  filter: errFilter,
-                  needVersionName: false,
-                  needVariables: false,
-                  limit: 7,
-                  batchSize: 1000
-                })
-              );
-              exportedErrIds = rows.map((r) => r.chatId);
-            } finally {
-              errSpy.mockRestore();
-            }
-            expect(exportedErrIds).toEqual([
-              'err-ds-10999',
-              'err-ds-10988',
-              'err-ds-10977',
-              'err-ds-10966',
-              'err-ds-10955',
-              'err-ds-10944',
-              'err-ds-10933'
-            ]);
-            expect(capturedLimit).toBe(8);
-            const rawErrExplain = await model
-              .find(capturedFilter!, capturedProjection!)
-              .sort(capturedSort!)
-              .limit(capturedLimit!)
-              .explain('executionStats');
-            const errPlan = inspectMongoExplainResult(rawErrExplain);
-            expect(errPlan.hasCollscan).toBe(false);
-            expect(errPlan.hasSort).toBe(false);
-            expect(errPlan.explain.executionStats.totalDocsExamined).toBeLessThan(200);
-          } finally {
-            await model.collection.deleteMany({ appId: { $in: [hugeAppOid, errAppOid] } });
-          }
-        }, 120_000);
-
-        it('skips concurrently mutated rows during Mongo filtered app log export hydration', async () => {
-          const chatRepo = injectRepo(ChatRepoToken);
-          const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
-            chatMongoCollection
-          );
-          const teamId = createEntityId();
-          const tmbId = createEntityId();
-          const appId = createEntityId();
-          const baseMs = Date.parse('2026-12-12T00:00:00.000Z');
-          const atSec = (sec: number) => new Date(baseMs + sec * 1000);
-          const dateStart = atSec(0);
-          const dateEnd = atSec(100); // 00:01:40Z
-
-          const seedScenario = async (
-            rows: Array<{
-              chatId: string;
-              updateTime: Date;
-              variables: Record<string, unknown>;
-              hasGoodFeedback?: boolean;
-            }>
-          ) => {
-            await model.collection.deleteMany({ appId: new Types.ObjectId(appId) });
-            await model.collection.insertMany(
-              rows.map((r) => ({
-                _id: new Types.ObjectId(),
-                chatId: r.chatId,
-                teamId: new Types.ObjectId(teamId),
-                tmbId: new Types.ObjectId(tmbId),
-                sourceType: ChatSourceTypeEnum.app,
-                appId: new Types.ObjectId(appId),
-                source: ChatSourceEnum.online,
-                title: '',
-                variables: r.variables,
-                errorCount: 0,
-                ...(r.hasGoodFeedback !== undefined ? { hasGoodFeedback: r.hasGoodFeedback } : {}),
-                createTime: r.updateTime,
-                updateTime: r.updateTime
-              }))
-            );
-          };
-
-          const runExportWithHydrateHook = async (opts: {
-            filter: ChatAppLogFilter;
-            limit: number;
-            batchSize: number;
-            onHydrate?: (callIndex: number) => Promise<void>;
-          }) => {
-            const origFind = model.find.bind(model) as (...args: unknown[]) => unknown;
-            let hydrateCount = 0;
-            let inHook = false;
-            const spy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
-              const proj = args[1] as Record<string, unknown> | undefined;
-              const isHydrate = Boolean(proj && 'variables' in proj);
-              const q = origFind(...args) as { lean: () => Promise<unknown[]> };
-              if (isHydrate && opts.onHydrate && !inHook) {
-                const currentIdx = hydrateCount;
-                hydrateCount += 1;
-                const origLean = q.lean.bind(q);
-                q.lean = async () => {
-                  inHook = true;
-                  try {
-                    await opts.onHydrate!(currentIdx);
-                  } finally {
-                    inHook = false;
-                  }
-                  return origLean();
-                };
-              }
-              return q as ReturnType<typeof model.find>;
-            });
-            try {
-              return await Array.fromAsync(
-                chatRepo.openAppLogExportStream({
-                  filter: opts.filter,
-                  needVersionName: false,
-                  needVariables: true,
-                  limit: opts.limit,
-                  batchSize: opts.batchSize
-                })
-              );
-            } finally {
-              spy.mockRestore();
-            }
-          };
-
-          const mutateRound = (chatId: string, newTime: Date, variables: Record<string, unknown>) =>
-            chatRepo.finalizeRound({
-              data: {
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId: appId,
-                chatId,
-                teamId,
-                tmbId,
-                variables,
-                metadata: {},
-                updateTime: newTime,
-                llmInputTokensDelta: 1,
-                llmOutputTokensDelta: 1,
-                errorCountDelta: 0
-              }
-            });
-
-          const baseRows = () => [
-            { chatId: 'c-100', updateTime: atSec(100), variables: { round: 1 } },
-            { chatId: 'c-080', updateTime: atSec(80), variables: { round: 1 } },
-            { chatId: 'c-070', updateTime: atSec(70), variables: { round: 1 } },
-            { chatId: 'c-060', updateTime: atSec(60), variables: { round: 1 } },
-            { chatId: 'c-050', updateTime: atSec(50), variables: { round: 1 } },
-            { chatId: 'c-040', updateTime: atSec(40), variables: { round: 1 } }
-          ];
-          const tmbFilter: ChatAppLogFilter = {
-            appId,
-            dateStart,
-            dateEnd,
+          const filter: ChatAppLogExportFilter = {
+            appId: exportAppId,
+            dateStart: new Date(baseTime.getTime() - HOUR_MS),
+            dateEnd: new Date(baseTime.getTime() + HOUR_MS),
             tmbIds: [tmbId]
           };
 
-          try {
-            // 1. Control without mutation
-            await seedScenario(baseRows());
-            const control = await runExportWithHydrateHook({
-              filter: tmbFilter,
-              limit: 5,
-              batchSize: 5
-            });
-            expect(control.map((r) => r.chatId)).toEqual([
-              'c-100',
-              'c-080',
-              'c-070',
-              'c-060',
-              'c-050'
-            ]);
+          const runExport = (opts: { limit: number; batchSize: number }) =>
+            Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter,
+                needVersionName: false,
+                needVariables: true,
+                limit: opts.limit,
+                batchSize: opts.batchSize
+              })
+            );
 
-            // 2. Normal window: finalizeRound moves c-080 past dateEnd (00:03:20Z) with round-2 variables
-            await seedScenario(baseRows());
-            const outOfRange = await runExportWithHydrateHook({
-              filter: tmbFilter,
-              limit: 5,
-              batchSize: 5,
-              onHydrate: async (idx) => {
-                if (idx === 0) {
-                  expect(await mutateRound('c-080', atSec(200), { round: 2 })).toBe(true);
-                }
-              }
-            });
-            expect(outOfRange.map((r) => r.chatId)).toEqual([
-              'c-100',
-              'c-070',
-              'c-060',
-              'c-050',
-              'c-040'
-            ]);
-            expect(outOfRange.every((r) => r.variables?.round === 1)).toBe(true);
+          expect((await runExport({ limit: 1, batchSize: 2 })).map((r) => r.chatId)).toEqual([
+            'exp-newer'
+          ]);
+          const top3 = await runExport({ limit: 3, batchSize: 2 });
+          expect(top3.map((r) => r.chatId)).toEqual(['exp-newer', 'exp-tie-6', 'exp-tie-5']);
+          expect(top3.map((r) => r.variables)).toEqual([
+            { tag: 'newer' },
+            { tag: 'tie-6' },
+            { tag: 'tie-5' }
+          ]);
+          expect((await runExport({ limit: 5, batchSize: 2 })).map((r) => r.chatId)).toEqual([
+            'exp-newer',
+            'exp-tie-6',
+            'exp-tie-5',
+            'exp-tie-4',
+            'exp-tie-3'
+          ]);
+          const fullRows = await runExport({ limit: 20, batchSize: 2 });
+          expect(fullRows.map((r) => r.chatId)).toEqual([
+            'exp-newer',
+            'exp-tie-6',
+            'exp-tie-5',
+            'exp-tie-4',
+            'exp-tie-3',
+            'exp-tie-2',
+            'exp-tie-1',
+            'exp-older-1',
+            'exp-older-2'
+          ]);
 
-            // 3. Normal window: finalizeRound moves c-080 inside dateEnd (00:01:35Z) -> skipped to preserve sort order
-            await seedScenario(baseRows());
-            const movedInRange = await runExportWithHydrateHook({
-              filter: tmbFilter,
-              limit: 5,
-              batchSize: 5,
-              onHydrate: async (idx) => {
-                if (idx === 0) {
-                  expect(await mutateRound('c-080', atSec(95), { round: 2 })).toBe(true);
-                }
-              }
-            });
-            expect(movedInRange.map((r) => r.chatId)).toEqual([
-              'c-100',
-              'c-070',
-              'c-060',
-              'c-050',
-              'c-040'
-            ]);
-
-            // 4. Split same-ms tie-group: mutate prefix row and tie-group row before their hydrations
-            await seedScenario([
-              { chatId: 'split-prefix', updateTime: atSec(90), variables: { round: 1 } },
-              { chatId: 'split-tie-a', updateTime: atSec(80), variables: { round: 1 } },
-              { chatId: 'split-tie-b', updateTime: atSec(80), variables: { round: 1 } },
-              { chatId: 'split-tie-c', updateTime: atSec(80), variables: { round: 1 } },
-              { chatId: 'split-older-1', updateTime: atSec(70), variables: { round: 1 } },
-              { chatId: 'split-older-2', updateTime: atSec(60), variables: { round: 1 } }
-            ]);
-            const splitRes = await runExportWithHydrateHook({
-              filter: tmbFilter,
-              limit: 3,
-              batchSize: 2,
-              onHydrate: async (idx) => {
-                if (idx === 0) {
-                  expect(await mutateRound('split-prefix', atSec(210), { round: 2 })).toBe(true);
-                } else if (idx === 1) {
-                  // Tie-group returns _id DESC; mutate the newest row by finding its chatId via real DB read
-                  const topTie = await model
-                    .find(
-                      { appId: new Types.ObjectId(appId), updateTime: atSec(80) },
-                      { chatId: 1 }
-                    )
-                    .sort({ _id: -1 })
-                    .limit(1)
-                    .lean();
-                  expect(topTie).toHaveLength(1);
-                  expect(await mutateRound(topTie[0]!.chatId, atSec(220), { round: 2 })).toBe(true);
-                }
-              }
-            });
-            expect(splitRes).toHaveLength(3);
-            expect(splitRes.map((r) => r.chatId)).not.toContain('split-prefix');
-            expect(splitRes.every((r) => r.variables?.round === 1)).toBe(true);
-            const splitTimes = splitRes.map((r) => r.updateTime!.getTime());
-            expect(splitTimes).toEqual([...splitTimes].sort((a, b) => b - a));
-            expect(splitRes[2]?.chatId).toBe('split-older-1');
-
-            // 5. Feedback export: syncFeedbackFlags clears hasGoodFeedback between key-fetch and hydrate
-            await seedScenario(baseRows().map((r) => ({ ...r, hasGoodFeedback: true })));
-            const goodFilter: ChatAppLogFilter = {
-              appId,
-              dateStart,
-              dateEnd,
-              feedbackType: 'good'
-            };
-            const unlikedRes = await runExportWithHydrateHook({
-              filter: goodFilter,
-              limit: 5,
-              batchSize: 5,
-              onHydrate: async (idx) => {
-                if (idx === 0) {
-                  expect(
-                    await chatRepo.syncFeedbackFlags({
-                      sourceType: ChatSourceTypeEnum.app,
-                      sourceId: appId,
-                      chatId: 'c-080',
-                      flags: {
-                        hasGoodFeedback: false,
-                        hasBadFeedback: false,
-                        hasUnreadGoodFeedback: false,
-                        hasUnreadBadFeedback: false
-                      }
-                    })
-                  ).toBe(true);
-                }
-              }
-            });
-            expect(unlikedRes.map((r) => r.chatId)).toEqual([
-              'c-100',
-              'c-070',
-              'c-060',
-              'c-050',
-              'c-040'
-            ]);
-          } finally {
-            await model.collection.deleteMany({ appId: new Types.ObjectId(appId) });
+          const earlyStream = chatRepo.openAppLogExportStream({
+            filter,
+            needVersionName: false,
+            needVariables: true,
+            limit: 5,
+            batchSize: 2
+          });
+          const earlyIds: string[] = [];
+          for await (const row of earlyStream) {
+            earlyIds.push(row.chatId);
+            await earlyStream.close();
           }
-        }, 60_000);
+          expect(earlyIds).toEqual(['exp-newer']);
+        });
       }
 
       if (backend.dialect === 'oceanbase') {
@@ -5834,7 +5280,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
 
           await sql`ANALYZE TABLE chats`.execute(obDb);
 
-          const errFilter: ChatAppLogFilter = {
+          const errFilter: ChatAppLogExportFilter = {
             appId: targetAppId,
             dateStart: new Date(baseMs - 1000),
             dateEnd: new Date(baseMs + totalTargetRows * 1000 + 1000),

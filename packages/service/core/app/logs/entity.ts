@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import type {
+  ChatAppLogExportFilter,
   ChatAppLogExportRowDTO,
   ChatAppLogFilter,
   ChatAppLogSort
@@ -193,7 +194,7 @@ export const createAppChatLogExportCursor = ({
   limit = 50000,
   batchSize = 1000
 }: {
-  filter: ChatAppLogFilter;
+  filter: ChatAppLogExportFilter;
   needVersionName: boolean;
   needVariables: boolean;
   limit?: number;

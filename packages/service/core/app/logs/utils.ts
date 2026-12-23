@@ -1,4 +1,7 @@
-import type { ChatAppLogFilter } from '@fastgpt/dal/db/repos/chat/repo.type';
+import type {
+  ChatAppLogExportFilter,
+  ChatAppLogFilter
+} from '@fastgpt/dal/db/repos/chat/repo.type';
 import type {
   AppLogsListItemType,
   AppChatLogSearchType,
@@ -23,7 +26,7 @@ export const buildAppChatLogFilter = ({
 }: Omit<getAppChatLogsBody, 'pageNum' | 'pageSize'> & {
   appId: string;
   searchType?: AppChatLogSearchType;
-}): ChatAppLogFilter => {
+}): ChatAppLogExportFilter => {
   const normalizedChatSearch =
     chatSearch && (searchType === 'chatId' || chatSearch.trim()) ? chatSearch : undefined;
 
