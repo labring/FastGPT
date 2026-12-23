@@ -1,4 +1,5 @@
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { delay } from '@fastgpt/global/common/system/utils';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -125,6 +126,7 @@ describe('Channel ModelTest auto-start', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await act(async () => {
       root.unmount();
     });
@@ -266,6 +268,74 @@ describe('Channel ModelTest auto-start', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('requeues only the rejected rows when the first five requests reach the server late', async () => {
+    vi.useFakeTimers();
+    const models = Array.from({ length: 8 }, (_, i) => ({
+      modelId: `id-${i}`,
+      model: `model-${i}`,
+      name: `Model ${i}`,
+      provider: 'OpenAI'
+    }));
+    mocks.availableModels = models;
+    const start = Date.now();
+    const executed: string[] = [];
+    mocks.testModel.mockImplementation(async ({ modelId }: { modelId: string }) => {
+      // 首批在 400ms 才进入服务端窗口，1100ms 派发的后三项全部被挡在模型调用之前。
+      if (Date.now() - start < 400) await delay(400);
+      if (Date.now() - start < 1400 && executed.length >= 5) {
+        await delay(modelId === 'id-7' ? 300 : 50);
+        throw ERROR_RESPONSE[ERROR_ENUM.tooManyRequest];
+      }
+      executed.push(modelId);
+    });
+
+    await renderModal(models.map((item) => item.model));
+    await act(() => vi.advanceTimersByTimeAsync(2400));
+    // 最后一条限流响应在 1400ms 返回，同一弹窗内的重试都要等新的派发窗口。
+    expect(mocks.testModel).toHaveBeenCalledTimes(8);
+    expect(container.querySelectorAll('tbody tr span')[5].textContent).toBe(
+      'config_model:waiting_test'
+    );
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(mocks.testModel).toHaveBeenCalledTimes(11);
+    expect(executed.sort()).toEqual(models.map((item) => item.modelId));
+    expect([...container.querySelectorAll('tbody tr span')].map((el) => el.textContent)).toEqual(
+      Array(8).fill('common:Success')
+    );
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('retries a member limit only once and never replays a provider 429', async () => {
+    vi.useFakeTimers();
+    mocks.testModel
+      .mockRejectedValueOnce({ code: 429, statusText: 'error', message: 'upstream' })
+      .mockRejectedValue(ERROR_RESPONSE[ERROR_ENUM.tooManyRequest]);
+    await renderModal(['gpt-4o', 'qwen-plus']);
+    await act(() => vi.advanceTimersByTimeAsync(3300));
+    expect(mocks.testModel.mock.calls.map(([query]) => query.modelId)).toEqual([
+      'id-1',
+      'id-2',
+      'id-2'
+    ]);
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+    expect([...container.querySelectorAll('tbody tr span')].map((el) => el.textContent)).toEqual([
+      'common:failed',
+      'common:failed'
+    ]);
+  });
+
+  it('cancels the pending retry when the modal closes during cooldown', async () => {
+    vi.useFakeTimers();
+    mocks.testModel.mockRejectedValueOnce(ERROR_RESPONSE[ERROR_ENUM.tooManyRequest]);
+    await renderModal(['gpt-4o']);
+    expect(container.querySelector('tbody tr span')?.textContent).toBe('config_model:waiting_test');
+    await act(() => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+    await act(() => vi.advanceTimersByTimeAsync(2200));
+    expect(mocks.testModel).toHaveBeenCalledTimes(1);
+    expect(mocks.toast).not.toHaveBeenCalled();
   });
 
   it('cancels queued model tests when the modal unmounts mid-batch', async () => {
