@@ -70,9 +70,12 @@ import { chatSubagentItemMongoCollection } from './chatSubagentItem/mongo/schema
 import { CHAT_SUBAGENT_ITEM_OCEANBASE_DDL } from './chatSubagentItem/oceanbase/table';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
-import { datasetTrainingPauseMongoCollection } from './datasetTrainingPause/mongo/schema';
-import { DATASET_TRAINING_PAUSE_OCEANBASE_DDL } from './datasetTrainingPause/oceanbase/table';
+import { DATASET_ANCESTOR_OCEANBASE_DDL, DATASET_OCEANBASE_DDL } from './dataset/oceanbase/table';
 import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
+import {
+  DATASET_COLLECTION_OCEANBASE_DDL,
+  DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL
+} from './datasetCollection/oceanbase/table';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
 import {
@@ -80,8 +83,13 @@ import {
   DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL
 } from './datasetCollectionTagV2/oceanbase/table';
 import { datasetDataMongoCollection } from './datasetData/mongo/schema';
+import {
+  DATASET_DATA_INDEX_OCEANBASE_DDL,
+  DATASET_DATA_OCEANBASE_DDL
+} from './datasetData/oceanbase/table';
 import { datasetParseChunkMongoCollection } from './datasetParseChunk/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
+import { DATASET_QA_TRAINING_OCEANBASE_DDL } from './datasetQaTraining/oceanbase/table';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
 import { DATASET_SYNONYM_OCEANBASE_DDL } from './datasetSynonym/oceanbase/table';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
@@ -129,6 +137,7 @@ import { RESOURCE_PERMISSION_OCEANBASE_DDL } from './resourcePermission/oceanbas
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { S3_DOWNLOAD_ALIAS_OCEANBASE_DDL } from './s3DownloadAlias/oceanbase/table';
 import { vectorTaskMongoCollection } from './vectorTask/mongo/schema';
+import { VECTOR_TASK_OCEANBASE_DDL } from './vectorTask/oceanbase/table';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { S3_TTL_OCEANBASE_DDL } from './s3Ttl/oceanbase/table';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
@@ -202,7 +211,6 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   chatSubagentItemMongoCollection,
   countLimitMongoCollection,
   datasetMongoCollection,
-  datasetTrainingPauseMongoCollection,
   datasetCollectionMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,
@@ -343,5 +351,12 @@ export const coreOceanBaseDdls: readonly string[] = [
   USAGE_OCEANBASE_DDL,
   USAGE_ITEM_OCEANBASE_DDL,
   USAGE_TASK_OCEANBASE_DDL,
-  DATASET_TRAINING_PAUSE_OCEANBASE_DDL
+  DATASET_OCEANBASE_DDL,
+  DATASET_ANCESTOR_OCEANBASE_DDL,
+  DATASET_COLLECTION_OCEANBASE_DDL,
+  DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL,
+  DATASET_DATA_OCEANBASE_DDL,
+  DATASET_DATA_INDEX_OCEANBASE_DDL,
+  DATASET_QA_TRAINING_OCEANBASE_DDL,
+  VECTOR_TASK_OCEANBASE_DDL
 ];

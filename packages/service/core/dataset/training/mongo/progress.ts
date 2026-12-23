@@ -9,8 +9,13 @@ import type {
   DatasetParseChunkDeleteScope,
   DatasetParseChunkScanCursor
 } from '@fastgpt/dal/db/repos/datasetParseChunk/repo.type';
-import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
-import type { DatasetTrainingPause } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo.type';
+import {
+  getOceanBaseDatasetTrainingPauseRepo,
+  isOceanBaseDatasetTrainingOrchestrationActive,
+  requireOceanBaseDatasetCollectionRepoMethod,
+  requireOceanBaseDatasetRepoMethod,
+  type DatasetTrainingPause
+} from '../../../../common/db/datasetTrainingPause';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -443,7 +448,7 @@ export type DatasetTrainingGate = {
   trainingPause?: DatasetTrainingPause;
 };
 
-/** 读取训练门禁：知识库已删除/不存在时不再读取暂停决定。 */
+/** 读取训练门禁：MongoDB 沿用 `existsActive`；OceanBase 合并知识库删除状态与团队暂停决定。 */
 export const findDatasetTrainingGate = async ({
   teamId,
   datasetId,
@@ -453,14 +458,25 @@ export const findDatasetTrainingGate = async ({
   datasetId: string;
   tx?: DbSession;
 }): Promise<DatasetTrainingGate | null> => {
-  const datasetGate = await injectRepo(DatasetRepoToken).findTrainingGate({
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  if (!isOceanBaseDatasetTrainingOrchestrationActive()) {
+    const active = await datasetRepo.existsActive({
+      id: datasetId,
+      teamId,
+      useReadReplica: false,
+      tx
+    });
+    return { active };
+  }
+  const findTrainingGate = requireOceanBaseDatasetRepoMethod(datasetRepo, 'findTrainingGate');
+  const datasetGate = await findTrainingGate({
     teamId,
     datasetId,
     tx
   });
   if (!datasetGate) return null;
   if (!datasetGate.active) return { active: false };
-  const trainingPause = await injectRepo(DatasetTrainingPauseRepoToken).findTeamTrainingPause({
+  const trainingPause = await getOceanBaseDatasetTrainingPauseRepo().findTeamTrainingPause({
     teamId,
     tx
   });
@@ -471,8 +487,8 @@ export const findDatasetTrainingGate = async ({
 };
 
 /**
- * 训练提交前门禁锁：先与知识库删除决定互斥占锁，再在同一事务内争用团队暂停决定记录。
- * `allowPaused` 仅用于已提交暂存批次转正豁免与暂停决定源库存活校验；传入 `tx` 时由调用方事务统一提交/回滚。
+ * OceanBase 训练提交前门禁锁：先与知识库删除决定互斥占锁，再在同一事务内争用 `dataset_training_pauses`。
+ * MongoDB 沿用既有 `lockDatasetTrainingRun` 写锁，此处直接返回 `true`。
  */
 export const lockDatasetTrainingCommit = async ({
   teamId,
@@ -485,9 +501,16 @@ export const lockDatasetTrainingCommit = async ({
   allowPaused?: boolean;
   tx?: DbSession;
 }): Promise<boolean> => {
+  if (!isOceanBaseDatasetTrainingOrchestrationActive()) {
+    return true;
+  }
+  const lockForTrainingCommit = requireOceanBaseDatasetRepoMethod(
+    injectRepo(DatasetRepoToken),
+    'lockForTrainingCommit'
+  );
   const lock = async (activeTx: DbSession) => {
     if (
-      !(await injectRepo(DatasetRepoToken).lockForTrainingCommit({
+      !(await lockForTrainingCommit({
         teamId,
         datasetId,
         tx: activeTx
@@ -496,14 +519,14 @@ export const lockDatasetTrainingCommit = async ({
       return false;
     }
     if (allowPaused) return true;
-    return injectRepo(DatasetTrainingPauseRepoToken).lockTrainingGate({
+    return getOceanBaseDatasetTrainingPauseRepo().lockTrainingGate({
       teamId,
       tx: activeTx
     });
   };
   if (tx) return lock(tx);
   return runInTransaction(lock, {
-    repos: [DatasetRepoToken, DatasetTrainingPauseRepoToken]
+    repos: [DatasetRepoToken, DatasetCollectionRepoToken]
   });
 };
 
@@ -514,19 +537,21 @@ export const claimDatasetTrainingRun = async (
 ): Promise<DatasetCollectionSchemaType | null> => {
   if (!tx)
     return runInTransaction((active) => claimDatasetTrainingRun({ collectionId, runId }, active), {
-      repos: [DatasetRepoToken, DatasetCollectionRepoToken, DatasetTrainingPauseRepoToken]
+      repos: [DatasetRepoToken, DatasetCollectionRepoToken]
     });
   const docs = injectRepo(DatasetCollectionRepoToken);
   const doc = await docs.findActiveTrainingForReconcile({ collectionId, tx });
   if (!doc) return null;
-  // 与删除/团队暂停共用知识库文档守卫：决定已提交时拒绝领取，避免旧 Worker 继续提交。
-  const gate = await findDatasetTrainingGate({
-    teamId: String(doc.teamId),
-    datasetId: String(doc.datasetId),
-    tx
-  });
-  if (!gate?.active) return null;
-  if (gate.trainingPause && !doc.training?.parse?.parseRunId) return null;
+  if (isOceanBaseDatasetTrainingOrchestrationActive()) {
+    // OceanBase 下与删除/团队暂停共用知识库与暂停协调表守卫：决定已提交时拒绝领取，避免旧 Worker 继续提交。
+    const gate = await findDatasetTrainingGate({
+      teamId: String(doc.teamId),
+      datasetId: String(doc.datasetId),
+      tx
+    });
+    if (!gate?.active) return null;
+    if (gate.trainingPause && !doc.training?.parse?.parseRunId) return null;
+  }
   if (
     await isPreparingDocument(
       { teamId: doc.teamId, datasetId: doc.datasetId, collectionId: doc._id },
@@ -597,7 +622,7 @@ export const clearDatasetTrainingProgress = async (
     tx
   });
 
-/** 校验当前执行权并原子暂停触发集合，返回所属知识库 ID；已失权或刚恢复时返回 null。 */
+/** MongoDB 路径：校验当前执行权并原子暂停触发集合，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次。 */
 export const pauseOwnedDatasetTrainingRun = async (
   {
     teamId,
@@ -611,11 +636,60 @@ export const pauseOwnedDatasetTrainingRun = async (
     pausedAt: Date;
   },
   tx?: DbSession
-): Promise<string | null> =>
+): Promise<boolean> =>
   injectRepo(DatasetCollectionRepoToken).pauseOwnedTrainingRun({
     teamId: String(teamId),
     collectionId: String(run.collectionId),
     runId: run.runId,
+    status,
+    pausedAt,
+    tx
+  });
+
+/** OceanBase 路径：校验当前执行权并原子暂停触发集合，返回所属知识库 ID；失权或刚恢复返回 null。 */
+export const pauseOwnedDatasetTrainingRunWithDatasetId = async (
+  {
+    teamId,
+    run,
+    status,
+    pausedAt
+  }: {
+    teamId: string;
+    run: DatasetTrainingRun;
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  },
+  tx?: DbSession
+): Promise<string | null> => {
+  const pauseOwned = requireOceanBaseDatasetCollectionRepoMethod(
+    injectRepo(DatasetCollectionRepoToken),
+    'pauseOwnedTrainingRunWithDatasetId'
+  );
+  return pauseOwned({
+    teamId: String(teamId),
+    collectionId: String(run.collectionId),
+    runId: run.runId,
+    status,
+    pausedAt,
+    tx
+  });
+};
+
+/** MongoDB 路径：按条件直接原地暂停团队内全部待解析集合，避免将大批量积压集合读入 Worker 内存。 */
+export const pauseTeamActiveParseTrainingRuns = async (
+  {
+    teamId,
+    status,
+    pausedAt
+  }: {
+    teamId: string;
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  },
+  tx?: DbSession
+): Promise<number> =>
+  injectRepo(DatasetCollectionRepoToken).pauseTeamActiveParseTrainingRuns({
+    teamId: String(teamId),
     status,
     pausedAt,
     tx
@@ -641,3 +715,28 @@ export const findCollectionIdsWithRunnableDatasetIndex = async (
     synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
     tx
   });
+
+/** MongoDB 路径：在当前事务内按集合 ID 批量暂停团队活跃轮次。 */
+export const pauseTeamDatasetTrainingCollections = async (
+  {
+    teamId,
+    collectionIds,
+    status,
+    pausedAt
+  }: {
+    teamId: string;
+    collectionIds: string[];
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  },
+  tx?: DbSession
+): Promise<number> => {
+  if (collectionIds.length === 0) return 0;
+  return injectRepo(DatasetCollectionRepoToken).pauseTeamTrainingCollections({
+    teamId: String(teamId),
+    collectionIds: collectionIds.map(String),
+    status,
+    pausedAt,
+    tx
+  });
+};

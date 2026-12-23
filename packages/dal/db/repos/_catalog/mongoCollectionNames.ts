@@ -12,7 +12,6 @@ export const DAL_MONGO_COLLECTION_NAMES = {
   datasetDatas: 'dataset_datas',
   datasetParseChunks: 'dataset_parse_chunks',
   datasetQaTrainings: 'dataset_qa_trainings',
-  datasetTrainingPauses: 'dataset_training_pauses',
   evals: 'evals',
   evalItems: 'eval_items',
   groupMembers: 'team_group_members',

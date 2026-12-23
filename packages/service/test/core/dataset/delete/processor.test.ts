@@ -116,54 +116,6 @@ describe('datasetDeleteProcessor', () => {
     });
   });
 
-  it('blocks old worker commits on deletion decision and replays pending training revocation before deletion', async () => {
-    const { scope } = await createDatasetCollectionFixture();
-    const training = {
-      status: 'active',
-      revision: 1,
-      usageId: String(new Types.ObjectId()),
-      runId: 'in-flight',
-      runningItems: { [scope.collectionId]: TrainingModeEnum.parse }
-    };
-    const collections = connectionMongo.connection.db!.collection('dataset_collections');
-    await collections.updateOne(
-      { _id: new Types.ObjectId(scope.collectionId) },
-      { $set: { training } }
-    );
-
-    // 模拟删除决定已提交，但提交后撤销训练的分批任务尚未执行（进程中断）。
-    await injectRepo(DatasetRepoToken).markDeleted({
-      teamId: scope.teamId,
-      datasetIds: [scope.datasetId]
-    });
-    expect(
-      await injectRepo(DatasetRepoToken).lockForTrainingCommit({
-        teamId: scope.teamId,
-        datasetId: scope.datasetId
-      })
-    ).toBe(false);
-    expect(
-      (await collections.findOne({ _id: new Types.ObjectId(scope.collectionId) }))?.training
-    ).toMatchObject({ status: 'active', runId: 'in-flight', revision: 1 });
-
-    let revokedBeforeIndexRemoval: unknown;
-    mocks.removeIndexes.mockImplementationOnce(async () => {
-      const doc = await collections.findOne({ _id: new Types.ObjectId(scope.collectionId) });
-      revokedBeforeIndexRemoval = doc?.training;
-    });
-
-    await datasetDeleteProcessor(
-      createDeleteJob({ teamId: scope.teamId, datasetId: scope.datasetId })
-    );
-    expect(revokedBeforeIndexRemoval).toMatchObject({
-      status: 'active',
-      revision: 2
-    });
-    expect(revokedBeforeIndexRemoval).not.toHaveProperty('runId');
-    expect(revokedBeforeIndexRemoval).not.toHaveProperty('runningItems');
-    expect(await injectRepo(DatasetRepoToken).findById({ id: scope.datasetId })).toBeNull();
-  });
-
   it('waits for index removal before deleting vectors or the dataset record', async () => {
     const user = await getUser('dataset-delete-index-order');
     const dataset = await injectRepo(DatasetRepoToken).create({

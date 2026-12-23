@@ -5,7 +5,6 @@ import {
   reconcileDatasetTraining
 } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
@@ -212,10 +211,20 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
   }
 });
 
-it('fails closed before callback in mixed mode regardless of synonym flag once training pause repository is OceanBase-capable', async () => {
+it('routes reconcileDatasetTraining to OceanBase in mixed mode after OB-19/OB-20 regardless of synonym flag, and commits in pure Mongo mode', async () => {
   const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
   const origRunInTransaction = dalTransaction.runInTransaction;
-  const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+  let mockCollectionRow: Record<string, unknown> = {};
+  let mockDatasetRow: Record<string, unknown> = {};
+  const mockOb = createMockOceanBaseKysely((compiled) => {
+    if (compiled.sql.includes('`dataset_collections`')) {
+      return { rows: [mockCollectionRow] };
+    }
+    if (compiled.sql.includes('`datasets`')) {
+      return { rows: [mockDatasetRow] };
+    }
+    return { rows: [] };
+  });
   const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
 
   try {
@@ -224,6 +233,73 @@ it('fails closed before callback in mixed mode regardless of synonym flag once t
     await connectionMongo.connection
       .db!.collection('dataset_collections')
       .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { training } });
+    mockCollectionRow = {
+      _id: String(collection._id),
+      team_id: String(scope.teamId),
+      dataset_id: String(scope.datasetId),
+      training_status: 'active',
+      training_paused_at: null,
+      training_revision: 1,
+      training_run_id: null,
+      training_usage_id: training.usageId,
+      training_parse_status: null,
+      training_parse_run_id: null,
+      training_parse_clear_before_promote: null,
+      training_parse_next_promote_seq: null,
+      training_parse_raw_text_s3_key: null,
+      training_json: JSON.stringify(training)
+    };
+    mockDatasetRow = {
+      _id: String(scope.datasetId),
+      parent_id: null,
+      ancestor_ids_json: JSON.stringify([]),
+      user_id: null,
+      team_id: String(scope.teamId),
+      tmb_id: String(scope.tmbId),
+      type: 'dataset',
+      avatar: null,
+      name: 'reconcile-dataset',
+      intro: '',
+      create_time: new Date(),
+      update_time: new Date(),
+      vector_model: null,
+      vector_model_id: null,
+      agent_model: null,
+      agent_model_id: null,
+      vlm_model: null,
+      vlm_model_id: null,
+      model_issues_json: null,
+      has_model_issues: 0,
+      website_config_json: null,
+      website_rebuild_pending: null,
+      chunk_settings_json: null,
+      sangfor_file_parse_config_json: null,
+      inherit_permission: 1,
+      collection_permission_enabled: 0,
+      collection_permission_task_enable: null,
+      collection_permission_task_run_id: null,
+      collection_permission_task_step: null,
+      collection_permission_task_json: null,
+      collection_permission_task_updated_at: null,
+      collection_permission_version: 0,
+      rebuild_task_json: null,
+      rebuild_task_run_id: null,
+      rebuild_task_step: null,
+      rebuild_task_updated_at: null,
+      sync_scope_version: 0,
+      vector_data_json: null,
+      api_dataset_server_json: null,
+      delete_time: null,
+      auto_sync: null,
+      next_sync_at: null,
+      sync_all: 0,
+      external_read_url: null,
+      default_permission: null,
+      api_server_json: null,
+      feishu_server_json: null,
+      yuque_server_json: null,
+      dingtalk_server_json: null
+    };
 
     await closeDbRuntime();
     const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
@@ -239,7 +315,7 @@ it('fails closed before callback in mixed mode regardless of synonym flag once t
       }
     });
 
-    // 1. 启用同义词：必须在进入回调前 fail-closed 拒绝，且训练状态不被清除
+    // 1. 启用同义词：OB-19/OB-20 后参与仓储全部具备 OB 能力，混合模式直接路由 OceanBase 事务，不修改伴生 Mongo。
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     let callbackExecuted = false;
     vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
@@ -248,11 +324,24 @@ it('fails closed before callback in mixed mode regardless of synonym flag once t
         return callback(tx);
       }, options)
     );
-    await expect(reconcileDatasetTraining(scope.collectionId)).rejects.toThrow(
-      DbConfigurationError
+    await reconcileDatasetTraining(scope.collectionId);
+    expect(callbackExecuted).toBe(true);
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(1);
+
+    // 2. 关闭同义词：同样直接路由 OceanBase 事务，不修改伴生 Mongo 中的活跃训练状态。
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+    let callbackExecutedDisabled = false;
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+      origRunInTransaction(async (tx) => {
+        callbackExecutedDisabled = true;
+        return callback(tx);
+      }, options)
     );
-    expect(callbackExecuted).toBe(false);
-    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    await reconcileDatasetTraining(scope.collectionId);
+    expect(callbackExecutedDisabled).toBe(true);
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(2);
+    await closeDbRuntime();
+    configureDalRuntime({ dialect: 'mongo' });
     expect(
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
     ).toMatchObject({
@@ -260,26 +349,12 @@ it('fails closed before callback in mixed mode regardless of synonym flag once t
       usageId: training.usageId
     });
 
-    // 2. 关闭同义词：DatasetTrainingPauseRepoToken 已支持 OceanBase，而 dataset 域仓储仍为
-    // Mongo-only，混合事务同样在回调前 fail-closed，且训练状态不被清除。
-    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
-    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
-      origRunInTransaction(async (tx) => {
-        callbackExecuted = true;
-        return callback(tx);
-      }, options)
-    );
-    await expect(reconcileDatasetTraining(scope.collectionId)).rejects.toThrow(
-      DbConfigurationError
-    );
-    expect(callbackExecuted).toBe(false);
-    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    // 3. 纯 Mongo 模式下关闭同义词正常收尾清除训练状态
+    await reconcileDatasetTraining(scope.collectionId);
     expect(
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
-    ).toMatchObject({
-      status: 'active',
-      usageId: training.usageId
-    });
+    ).toBeUndefined();
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(2);
   } finally {
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
     await closeDbRuntime();

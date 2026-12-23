@@ -1,5 +1,4 @@
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
@@ -16,7 +15,7 @@ import {
 } from '@fastgpt/global/core/dataset/type';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetModelAuthContext } from '@fastgpt/service/core/dataset/model';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { checkCollectionIsFolder } from '@fastgpt/global/core/dataset/collection/utils';
@@ -112,17 +111,13 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
         },
         tx
       ),
-    {
-      repos: [
-        DatasetRepoToken,
-        DatasetCollectionRepoToken,
-        DatasetTrainingPauseRepoToken,
-        UsageRepoToken,
-        UsageItemRepoToken,
-        S3TtlRepoToken
-      ],
-      timeoutScope: 'commit'
-    }
+    withMongoCommitTimeout([
+      DatasetRepoToken,
+      DatasetCollectionRepoToken,
+      UsageRepoToken,
+      UsageItemRepoToken,
+      S3TtlRepoToken
+    ])
   );
 
   // 主库重训事务确认提交后再写独立审计日志，避免事务回滚或 WriteConflict 重试造成孤立审计记录。

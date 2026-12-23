@@ -10,7 +10,6 @@ import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrain
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -30,20 +29,9 @@ import {
   findDatasetDataDocs,
   insertDatasetDataDoc
 } from '@test/utils/datasetDataFixture';
-import {
-  appendDatasetIndexTraining,
-  appendDatasetQaTraining,
-  getCollectionTrainingPauseIdentity
-} from '@fastgpt/service/core/dataset/training/orchestration';
-import {
-  claimDatasetTrainingRun,
-  lockDatasetTrainingCommit
-} from '@fastgpt/service/core/dataset/training/mongo/progress';
+import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import {
-  pauseTeamDatasetTrainingRuns,
-  resumeUnpaidDatasetTraining
-} from '@fastgpt/service/core/dataset/training/runtime';
+import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import {
   checkDatasetIndexLimit,
   checkTeamAIPoints
@@ -194,11 +182,8 @@ it.skipIf(!redisUrl)(
       await cache.set({ teamId: scope.teamId, ...cachedPoints });
       expect(await cache.get(scope.teamId)).toEqual(cachedPoints);
 
-      const observedTrainingPause = getCollectionTrainingPauseIdentity(paused.training);
-      if (!observedTrainingPause) throw new Error('Expected observed paused identity');
       const appendInput = {
         ...input,
-        observedTrainingPause,
         teamPoints: { totalPoints: 100, usedPoints: 0 },
         data: [{ q: 'New chunk after balance refresh' }]
       };
@@ -496,252 +481,6 @@ it.skipIf(!redisUrl).each([
     } finally {
       commercial.subPlans = previousSubPlans;
       balance.mockReset();
-      await redis.close();
-    }
-  }
-);
-
-it.skipIf(!redisUrl)(
-  'keeps a newer same-status team pause decision when normal pushData admits against a stale balance read',
-  async () => {
-    const redis = await openTrainingQueue(redisUrl);
-    const { commercial } = getTestInstanceConfig();
-    const previousSubPlans = commercial.subPlans;
-    try {
-      commercial.subPlans = { standard: {} };
-      const { root, scope } = await createDatasetCollectionFixture();
-      const { llm, embedding } = getModelTestDefaults();
-      if (!llm || !embedding) throw new Error('Default test models are not initialized');
-      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
-        teamId: scope.teamId,
-        datasetId: scope.datasetId,
-        vectorModelId: embedding.modelId
-      });
-      await injectRepo(DatasetRepoToken).updateConfigById({
-        id: scope.datasetId,
-        data: { agentModelId: llm.modelId }
-      });
-      await appendDatasetIndexTraining({
-        ...scope,
-        vectorModelId: embedding.modelId,
-        agentModelId: llm.modelId,
-        data: [{ q: 'Previously paused chunk' }]
-      });
-      const oldPausedAt = new Date('2026-12-22T02:00:00.000Z');
-      const newerPausedAt = new Date('2026-12-22T03:00:00.000Z');
-      await getDatasetCollectionsRaw().updateOne(
-        { _id: new Types.ObjectId(scope.collectionId) },
-        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': oldPausedAt } }
-      );
-      await injectRepo(TeamSubscriptionRepoToken).updateFirstStandardPlanByTeam({
-        teamId: scope.teamId,
-        data: { surplusPoints: 100 }
-      });
-      const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
-      expect(
-        await pauseRepo.setTeamTrainingPause({
-          teamId: scope.teamId,
-          status: 'paused_unpaid',
-          pausedAt: oldPausedAt
-        })
-      ).toEqual({ status: 'paused_unpaid', pausedAt: oldPausedAt, version: 1 });
-
-      // 入口先读取到充足余额，随后另一请求登记 03:00 同原因 v2，普通追加事务才执行。
-      vi.mocked(checkDatasetIndexLimit).mockImplementationOnce(async (params) => {
-        const points = await teamLimitMocks.originalCheckDatasetIndexLimit!(params);
-        expect(
-          await pauseRepo.setTeamTrainingPause({
-            teamId: scope.teamId,
-            status: 'paused_unpaid',
-            pausedAt: newerPausedAt
-          })
-        ).toEqual({ status: 'paused_unpaid', pausedAt: newerPausedAt, version: 2 });
-        return points;
-      });
-
-      expect(
-        await Call(pushHandler, {
-          auth: root,
-          body: { collectionId: scope.collectionId, data: [{ q: 'New chunk after stale balance' }] }
-        })
-      ).toMatchObject({ code: 200, data: { insertLen: 1 } });
-
-      const newerDecision = {
-        status: 'paused_unpaid',
-        pausedAt: newerPausedAt,
-        version: 2
-      } as const;
-      expect(await pauseRepo.findTeamTrainingPause({ teamId: scope.teamId })).toEqual(
-        newerDecision
-      );
-      expect(
-        (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
-          ?.training
-      ).toMatchObject({
-        status: 'paused_unpaid',
-        pausedAt: oldPausedAt,
-        usageId: expect.any(String)
-      });
-      expect(
-        await lockDatasetTrainingCommit({
-          teamId: scope.teamId,
-          datasetId: scope.datasetId
-        })
-      ).toBe(false);
-    } finally {
-      commercial.subPlans = previousSubPlans;
-      vi.mocked(checkDatasetIndexLimit).mockImplementation((params) =>
-        teamLimitMocks.originalCheckDatasetIndexLimit!(params)
-      );
-      await redis.close();
-    }
-  }
-);
-
-it.skipIf(!redisUrl).each([
-  { trainingType: 'chunk', label: 'index' },
-  { trainingType: 'qa', label: 'qa' }
-] as const)(
-  'keeps a freshly paused collection paused when normal append admits against stale quota after a newer pause drained and cleared ($label)',
-  async ({ trainingType }) => {
-    const redis = await openTrainingQueue(redisUrl);
-    const { commercial } = getTestInstanceConfig();
-    const previousSubPlans = commercial.subPlans;
-    const balance = vi.mocked(checkTeamAIPoints);
-    balance.mockReset();
-    try {
-      commercial.subPlans = { standard: {} };
-      const { root, scope } = await createDatasetCollectionFixture();
-      const { llm, embedding } = getModelTestDefaults();
-      if (!llm || !embedding) throw new Error('Default test models are not initialized');
-      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
-        teamId: scope.teamId,
-        datasetId: scope.datasetId,
-        vectorModelId: embedding.modelId
-      });
-      await injectRepo(DatasetRepoToken).updateConfigById({
-        id: scope.datasetId,
-        data: { agentModelId: llm.modelId }
-      });
-      if (trainingType === 'qa') {
-        await appendDatasetQaTraining({
-          ...scope,
-          vectorModelId: embedding.modelId,
-          agentModelId: llm.modelId,
-          agentModel: llm,
-          data: [{ q: 'Existing target QA source' }]
-        });
-      } else {
-        await appendDatasetIndexTraining({
-          ...scope,
-          vectorModelId: embedding.modelId,
-          agentModelId: llm.modelId,
-          data: [{ q: 'Existing target index chunk' }]
-        });
-      }
-      const originalTraining = (
-        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
-      )?.training;
-      if (!originalTraining?.usageId) throw new Error('Expected active training round');
-      const [triggered] = await injectRepo(DatasetCollectionRepoToken).createMany({
-        items: [
-          {
-            teamId: scope.teamId,
-            tmbId: scope.tmbId,
-            datasetId: scope.datasetId,
-            name: 'Pause trigger',
-            nameSortKey: buildDatasetCollectionNameSortKey('Pause trigger'),
-            type: DatasetCollectionTypeEnum.file,
-            training: {
-              status: 'active',
-              usageId: String(new Types.ObjectId()),
-              revision: 1,
-              runId: 'run-trigger'
-            }
-          }
-        ]
-      });
-      await injectRepo(TeamSubscriptionRepoToken).updateFirstStandardPlanByTeam({
-        teamId: scope.teamId,
-        data: { surplusPoints: 100 }
-      });
-      const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
-      const oldPausedAt = new Date('2026-12-22T02:00:00.000Z');
-      expect(
-        await pauseRepo.setTeamTrainingPause({
-          teamId: scope.teamId,
-          status: 'paused_unpaid',
-          pausedAt: oldPausedAt
-        })
-      ).toEqual({ status: 'paused_unpaid', pausedAt: oldPausedAt, version: 1 });
-
-      // 入口先读到 100 分；随后余额降为 0，另一文档经真实暂停入口完成 v2 清扫并清除团队决定。
-      vi.mocked(checkDatasetIndexLimit).mockImplementationOnce(async (params) => {
-        const points = await teamLimitMocks.originalCheckDatasetIndexLimit!(params);
-        await injectRepo(TeamSubscriptionRepoToken).updateFirstStandardPlanByTeam({
-          teamId: scope.teamId,
-          data: { surplusPoints: 0 }
-        });
-        expect(
-          await pauseTeamDatasetTrainingRuns({
-            teamId: scope.teamId,
-            run: { collectionId: String(triggered._id), runId: 'run-trigger' },
-            status: 'paused_unpaid'
-          })
-        ).toBe(true);
-        return points;
-      });
-
-      expect(
-        await Call(pushHandler, {
-          auth: root,
-          body: {
-            collectionId: scope.collectionId,
-            trainingType,
-            data: [{ q: 'New chunk after stale quota' }]
-          }
-        })
-      ).toMatchObject({ code: 200, data: { insertLen: 1 } });
-
-      expect(await pauseRepo.findTeamTrainingPause({ teamId: scope.teamId })).toBeUndefined();
-      const stateAfterDrain = await pauseRepo.findTeamTrainingPauseState({
-        teamId: scope.teamId
-      });
-      expect(stateAfterDrain).toMatchObject({ version: 2 });
-      expect(stateAfterDrain?.status).toBeUndefined();
-      expect(stateAfterDrain?.pausedAt).toBeUndefined();
-      expect(
-        (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
-          ?.training
-      ).toMatchObject({
-        status: 'paused_unpaid',
-        pausedAt: expect.any(Date),
-        usageId: originalTraining.usageId,
-        revision: 3
-      });
-      expect(
-        await claimDatasetTrainingRun({
-          collectionId: scope.collectionId,
-          runId: 'run-after-stale-quota'
-        })
-      ).toBeNull();
-      if (trainingType === 'qa') {
-        expect(
-          await datasetQaTrainingService.count({
-            teamId: scope.teamId,
-            datasetId: scope.datasetId,
-            collectionId: scope.collectionId
-          })
-        ).toBe(2);
-      } else {
-        expect(await countDatasetDataDocs(scope)).toBe(2);
-      }
-    } finally {
-      commercial.subPlans = previousSubPlans;
-      balance.mockReset();
-      vi.mocked(checkDatasetIndexLimit).mockImplementation((params) =>
-        teamLimitMocks.originalCheckDatasetIndexLimit!(params)
-      );
       await redis.close();
     }
   }

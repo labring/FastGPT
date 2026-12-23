@@ -17,9 +17,9 @@ export type DatasetTrainingPauseDatabase = {
 /**
  * `dataset_training_pauses` 表的 OceanBase（MySQL 兼容模式）原生建表 DDL。
  *
- * 按团队主键持久化单条带版本决定：`_id` 即团队 ID，`status + paused_at` 为活跃暂停决定（清除后置 NULL 并保留
- * `version` / `gate_version` 供恢复版本绑定与并发争用）；部分索引等价语义由 `status` 前导索引承载，
- * 显式声明 `utf8mb4_bin` 并与 MongoDB 部分索引 `fg_dataset_training_pause_team` 对齐。
+ * 仅在 OceanBase 存储方言下启用的内部运行态协调表（不新建 MongoDB 集合或索引）：
+ * 按团队主键持久化单条带版本暂停决定，`_id` 即团队 ID，`status + paused_at` 为活跃暂停决定（清除后置 NULL 并保留
+ * `version` / `gate_version` 供恢复版本绑定与并发争用）；显式声明 `utf8mb4_bin`。
  */
 export const DATASET_TRAINING_PAUSE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`dataset_training_pauses\` (
   \`_id\` VARCHAR(24) NOT NULL,

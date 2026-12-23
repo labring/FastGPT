@@ -1,23 +1,116 @@
 import { sql } from 'kysely';
-import { DatasetCollectionTrainingPausedStatusSchema } from '@fastgpt/global/core/dataset/type';
-import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase, parseOceanBaseIntegerColumn } from '../../../oceanbase/base';
-import { PersistedDateSchema } from '../../../parse';
-import type { DbRuntime } from '../../../runtime';
+import z from 'zod';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
-  DatasetTrainingPauseSchema,
-  DatasetTrainingPauseStateSchema,
-  DatasetTrainingPauseTeamRowSchema,
-  DatasetTrainingPauseVersionSchema,
-  type DatasetTrainingPause,
-  type DatasetTrainingPauseRepository,
-  type DatasetTrainingPauseState
-} from '../repo.type';
+  DatasetCollectionTrainingPausedStatusSchema,
+  type DatasetCollectionTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/type';
+import { DbTransactionConflictError, isDbUniqueConflictError } from '../../errors';
+import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import type { DbRuntime } from '../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
+import { OceanBaseRepositoryBase, parseOceanBaseIntegerColumn } from '../base';
 import {
   DatasetTrainingPauseTableName,
   type DatasetTrainingPauseDatabase,
   type DatasetTrainingPauseOceanBaseRow
 } from './table';
+
+/** 团队训练暂停决定版本号（每次登记/替换单调递增）。 */
+export const DatasetTrainingPauseVersionSchema = z.number().int().nonnegative();
+
+/** 团队额度暂停训练决策：按团队持久化单条带版本的决定，供分页、恢复与 Worker 共同校验。 */
+export const DatasetTrainingPauseSchema = z.object({
+  status: DatasetCollectionTrainingPausedStatusSchema,
+  pausedAt: PersistedDateSchema,
+  version: DatasetTrainingPauseVersionSchema
+});
+export type DatasetTrainingPause = z.infer<typeof DatasetTrainingPauseSchema>;
+
+/** 团队暂停决定完整状态（含清除后保留的版本与门禁版本，供恢复版本绑定与团队清理）。 */
+export const DatasetTrainingPauseStateSchema = z
+  .object({
+    status: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema),
+    pausedAt: optionalNullToUndefined(PersistedDateSchema),
+    version: DatasetTrainingPauseVersionSchema,
+    gateVersion: DatasetTrainingPauseVersionSchema
+  })
+  .transform(({ version, gateVersion, ...optional }) => ({
+    version,
+    gateVersion,
+    ...omitUndefinedFields(optional)
+  }));
+export type DatasetTrainingPauseState = z.infer<typeof DatasetTrainingPauseStateSchema>;
+
+/** 团队暂停恢复扫描窄读模型。 */
+export const DatasetTrainingPauseTeamRowSchema = z.object({
+  teamId: EntityIdSchema
+});
+
+/** 暂停决定身份（精确匹配每轮决定，防止旧分页或旧恢复跨过终止/替换）。 */
+export type DatasetTrainingPauseIdentity = {
+  teamId: string;
+  status: DatasetCollectionTrainingPausedStatus;
+  pausedAt: Date;
+  version: number;
+};
+
+/** OceanBase 专用团队训练暂停决定协调仓储契约（不创建 MongoDB 集合或索引）。 */
+export type DatasetTrainingPauseRepository = {
+  /**
+   * 原子登记/替换团队训练暂停决定：按团队 upsert 单条带版本的决定记录（`version` 单调递增）。
+   * 返回新决定 `{ status, pausedAt, version }`；非法团队 ID 返回 null。
+   */
+  setTeamTrainingPause: (
+    params: {
+      teamId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<DatasetTrainingPause | null>;
+  /**
+   * 按决定精确身份（`status + pausedAt + version`）清除暂停决定；仅命中并清除本轮决定时返回 true。
+   * 决定已被替换或已清除返回 false；非法团队 ID 返回 false。
+   */
+  clearTrainingPause: (params: DatasetTrainingPauseIdentity & DbWriteOptions) => Promise<boolean>;
+  /**
+   * 按决定精确身份条件写团队决定记录（递增门禁版本），用于分页/Worker 提交与恢复/替换终止在同一记录上争用。
+   * 仅当本轮决定仍有效时返回 true；非法团队 ID 返回 false。
+   */
+  touchTeamTrainingPause: (
+    params: DatasetTrainingPauseIdentity & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 主库读取团队当前仍有效的暂停决定；无决定或非法 ID 返回 undefined。 */
+  findTeamTrainingPause: (
+    params: { teamId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingPause | undefined>;
+  /**
+   * 主库读取团队暂停决定完整状态（含清除后保留的 `version` / `gateVersion`）；无记录或非法 ID 返回 undefined。
+   */
+  findTeamTrainingPauseState: (
+    params: { teamId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingPauseState | undefined>;
+  /** 主库游标扫描仍持有暂停决定的不同团队 ID，供中断恢复（按 status + teamId 升序）。 */
+  iterateTrainingPauseTeamIds: () => AsyncGenerator<string>;
+  /**
+   * 按团队记录版本号条件写（递增 `gateVersion`），供恢复批次在同一事务内与并发新暂停/替换争用同一决定记录。
+   * 仅当记录存在且 `version === expectedVersion` 时返回 true；非法团队 ID 返回 false。
+   */
+  touchTeamTrainingPauseVersion: (
+    params: {
+      teamId: string;
+      version: number;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /**
+   * Worker 提交前暂停门禁写锁：确认团队当前无活跃暂停决定后，在同一事务内条件 upsert/递增团队决定记录的 `gateVersion`。
+   * 存在活跃暂停或非法团队 ID 返回 false。
+   */
+  lockTrainingGate: (params: { teamId: string } & DbWriteOptions) => Promise<boolean>;
+  /** 按团队主键幂等删除暂停决定记录（含仅保留版本的已清除记录）；返回删除行数，非法团队 ID 返回 0。 */
+  deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
+};
 
 const PAUSE_SELECT_COLUMNS = [
   '_id',
@@ -34,7 +127,7 @@ type DatasetTrainingPauseSelectedRow = Pick<
   (typeof PAUSE_SELECT_COLUMNS)[number]
 >;
 
-/** `dataset_training_pauses` 领域仓储的 OceanBase（Kysely + mysql2）策略实现。 */
+/** `dataset_training_pauses` 内部协调表的 OceanBase（Kysely + mysql2）实现。 */
 export class OceanBaseDatasetTrainingPauseRepository
   extends OceanBaseRepositoryBase<
     DatasetTrainingPauseDatabase,
@@ -369,3 +462,8 @@ export class OceanBaseDatasetTrainingPauseRepository
     return Number(res.numDeletedRows ?? 0n);
   }
 }
+
+/** 创建 OceanBase 专用团队训练暂停决定协调仓储实例。 */
+export const createOceanBaseDatasetTrainingPauseRepository = (
+  runtime?: DbRuntime
+): DatasetTrainingPauseRepository => new OceanBaseDatasetTrainingPauseRepository(runtime);

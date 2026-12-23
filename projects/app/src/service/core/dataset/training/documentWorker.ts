@@ -9,7 +9,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
@@ -59,6 +58,7 @@ import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openap
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
+import { isOceanBaseDatasetTrainingOrchestrationActive } from '@fastgpt/service/common/db/datasetTrainingPause';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import {
   getSystemInstanceConfig,
@@ -185,7 +185,6 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   const reconcileTxRepos: readonly DialectAwareRepoToken[] = [
     DatasetRepoToken,
     DatasetCollectionRepoToken,
-    DatasetTrainingPauseRepoToken,
     DatasetDataRepoToken,
     DatasetQaTrainingRepoToken,
     ...(synonymEnabled ? [DatasetSynonymRepoToken, DatasetSynonymMappingRepoToken] : [])
@@ -214,14 +213,14 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   const shouldEnqueue =
     collection.training.parse?.status === 'active' ||
     (await hasRunnableWork()) ||
-    (await runInTransaction(
-      async (tx) => {
-        // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
-        const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
-          collectionId: String(collectionId),
-          tx
-        });
-        if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
+    (await runInTransaction(async (tx) => {
+      // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
+      const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
+        collectionId: String(collectionId),
+        tx
+      });
+      if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
+      if (isOceanBaseDatasetTrainingOrchestrationActive()) {
         const gate = await findDatasetTrainingGate({
           teamId: String(scope.teamId),
           datasetId: String(scope.datasetId),
@@ -229,24 +228,23 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
         });
         if (!gate?.active) return false;
         if (gate.trainingPause && !locked.training.parse?.parseRunId) return false;
+      }
 
-        if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
-          return true;
-        }
-        await settleDatasetTrainingRoundAfterWrite(scope, tx);
-        // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
-        // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
-        if (synonymEnabled) {
-          await cleanupUnusedDatasetSynonymMappings({
-            teamId: String(scope.teamId),
-            datasetId: String(scope.datasetId),
-            tx
-          });
-        }
-        return false;
-      },
-      withMongoCommitTimeout(reconcileTxRepos)
-    ));
+      if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
+        return true;
+      }
+      await settleDatasetTrainingRoundAfterWrite(scope, tx);
+      // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
+      // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
+      if (synonymEnabled) {
+        await cleanupUnusedDatasetSynonymMappings({
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
+          tx
+        });
+      }
+      return false;
+    }, withMongoCommitTimeout(reconcileTxRepos)));
 
   if (shouldEnqueue) {
     await enqueueDatasetTrainingBatch({
@@ -1861,18 +1859,20 @@ async function canStartWork(
   { checkDatasetCapacity = false }: { checkDatasetCapacity?: boolean } = {}
 ) {
   if (!(await stillOwnsRun(ownership))) return false;
-  // 知识库被标记删除或处于团队暂停窗口时，当前 Worker 不再开始新工作（已提交暂存转正仍由提交守卫豁免）。
-  const datasetGate = await findDatasetTrainingGate({
-    teamId: String(teamId),
-    datasetId: String(scope.datasetId)
-  });
-  if (!datasetGate?.active) return false;
-  if (datasetGate.trainingPause) {
-    const parseState = await injectRepo(DatasetCollectionRepoToken).findActiveTrainingParseState({
-      collectionId: String(ownership.collectionId),
-      runId: ownership.runId
+  if (isOceanBaseDatasetTrainingOrchestrationActive()) {
+    // OceanBase 模式下知识库被标记删除或处于团队暂停窗口时，不再开始新工作（已提交暂存转正仍由提交守卫豁免）。
+    const datasetGate = await findDatasetTrainingGate({
+      teamId: String(teamId),
+      datasetId: String(scope.datasetId)
     });
-    if (!parseState?.parseRunId) return false;
+    if (!datasetGate?.active) return false;
+    if (datasetGate.trainingPause) {
+      const parseState = await injectRepo(DatasetCollectionRepoToken).findActiveTrainingParseState({
+        collectionId: String(ownership.collectionId),
+        runId: ownership.runId
+      });
+      if (!parseState?.parseRunId) return false;
+    }
   }
   try {
     if (checkDatasetCapacity) {
@@ -1909,17 +1909,15 @@ function writeWhileOwned<T>(
       this.name = 'TrainingCommitGuardError';
     }
   }
-  return runInTransaction(
-    async (tx) => {
-      // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
-      if (!(await lockDatasetTrainingRun(ownership, tx))) return false;
-      const result = await write(tx);
-      // 业务写入完成后再在提交前锁知识库文档复验删除/暂停决定：与暂停决定事务保持 collection -> dataset
-      // 同序加锁；同时避免在可能等待外部或 hook 的写入阶段长时间占用知识库写锁，阻塞并发取消/权限操作。
-      // 与训练准入（dataset -> collection）存在交叉加锁顺序，冲突由 Mongo WriteConflict / OB 1213 事务重试收敛。
-      // 仅已提交暂存批次的转正路径由调用方声明 allowPausedByCommittedParse，按写前状态固定豁免；
-      // 初始暂存提交（commitTrainingParseStaging）不得携带该标志，避免新暂存批次在暂停期间提交。
-      // 知识库删除锁与团队暂停决定门禁锁在同一事务内按 dataset -> pause 顺序协作争用。
+  const useOceanBaseOrchestration = isOceanBaseDatasetTrainingOrchestrationActive();
+  const txRepos = useOceanBaseOrchestration ? [...new Set([DatasetRepoToken, ...repos])] : repos;
+  return runInTransaction(async (tx) => {
+    // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
+    if (!(await lockDatasetTrainingRun(ownership, tx))) return false;
+    const result = await write(tx);
+    if (useOceanBaseOrchestration) {
+      // OceanBase 路径在业务写入完成后锁知识库文档及暂停协调表复验删除/暂停决定：
+      // 与暂停决定事务保持 collection -> dataset 同序加锁；仅已提交暂存批次转正传入 allowPausedByCommittedParse。
       if (
         !(await lockDatasetTrainingCommit({
           teamId: String(scope.teamId),
@@ -1930,10 +1928,9 @@ function writeWhileOwned<T>(
       ) {
         throw new TrainingCommitGuardError();
       }
-      return result;
-    },
-    withMongoCommitTimeout([...new Set([DatasetRepoToken, DatasetTrainingPauseRepoToken, ...repos])])
-  ).catch((error) => {
+    }
+    return result;
+  }, withMongoCommitTimeout(txRepos)).catch((error) => {
     if (error instanceof TrainingCommitGuardError) return false as T | false;
     throw error;
   });

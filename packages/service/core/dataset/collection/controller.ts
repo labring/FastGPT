@@ -34,7 +34,6 @@ import { hasLegacyMongoSource } from '../../../common/db/dialect';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -154,17 +153,12 @@ export const resolveCreateCollectionAndInsertTxRepos = ({
 }): DialectAwareRepoToken[] => {
   const trainingRepos: DialectAwareRepoToken[] = trainingMode
     ? trainingMode === TrainingModeEnum.qa
-      ? [
-          UsageRepoToken,
-          UsageItemRepoToken,
-          DatasetQaTrainingRepoToken,
-          DatasetTrainingPauseRepoToken
-        ]
+      ? [UsageRepoToken, UsageItemRepoToken, DatasetQaTrainingRepoToken]
       : resolveAppendDatasetIndexTrainingTxRepos({
           hasWork: true,
           hasS3Ttl: false
         })
-    : [UsageRepoToken, UsageItemRepoToken, DatasetTrainingPauseRepoToken];
+    : [UsageRepoToken, UsageItemRepoToken];
   return dedupeTxRepos([
     ...resolveCreateCollectionsTxRepos([{ datasetId, fileId, tags }]),
     ...trainingRepos,
@@ -1008,7 +1002,6 @@ export const resolveCollectionCreateTxRepos = ({
 const COLLECTION_CREATE_BASE_TX_REPOS = [
   DatasetCollectionRepoToken,
   DatasetRepoToken,
-  DatasetTrainingPauseRepoToken,
   ResourcePermissionRepoToken
 ] as const;
 

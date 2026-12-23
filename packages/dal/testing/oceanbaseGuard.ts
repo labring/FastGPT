@@ -38,7 +38,8 @@ export const inspectOceanBaseRootDirectoryPurity = ({
     allowedOceanBaseRootEntries ??
     (isProReposRoot
       ? new Set(['migrations', 'ttl'])
-      : new Set(['base.ts', 'runtime.ts', 'migrations', 'ttl']));
+      : // datasetTrainingPause 为 OceanBase 专用内部协调表（零 MongoDB 集合改动），与 migrations/ttl 同级受控白名单。
+        new Set(['base.ts', 'runtime.ts', 'migrations', 'ttl', 'datasetTrainingPause']));
   const violations: string[] = [];
   for (const entry of fs.readdirSync(oceanBaseRootDir, { withFileTypes: true })) {
     if (!allowedRootEntries.has(entry.name)) {

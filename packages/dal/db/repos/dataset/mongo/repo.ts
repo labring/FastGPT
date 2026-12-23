@@ -55,7 +55,6 @@ import {
   DatasetParentLinkReadSchema,
   DatasetRebuildTaskSchema,
   DatasetRebuildRowSchema,
-  DatasetTrainingGateReadSchema,
   CollectionPermissionTaskRowSchema,
   CollectionPermissionTaskSchema,
   DatasetPermissionLockReadSchema,
@@ -110,7 +109,6 @@ import {
   type DatasetSummaryDTO,
   type DatasetSyncScopeDTO,
   type DatasetTransferItemDTO,
-  type DatasetTrainingGateDTO,
   type DatasetTreeNodeDTO,
   type DatasetTypeApiServerDTO,
   type DatasetVectorDataRowDTO,
@@ -123,7 +121,6 @@ import { datasetMongoCollection, type DatasetMongoDoc } from './schema';
 const ID_PROJECTION = { _id: 1 } as const;
 const ID_PARENT_PROJECTION = { _id: 1, parentId: 1 } as const;
 const NAME_PROJECTION = { _id: 1, name: 1 } as const;
-const TRAINING_GATE_PROJECTION = { deleteTime: 1 } as const;
 const SUMMARY_PROJECTION = { _id: 1, name: 1, intro: 1 } as const;
 const DETAIL_REF_PROJECTION = {
   _id: 1,
@@ -506,47 +503,6 @@ export class MongoDatasetRepository
         ...opts,
         ...(isValidEntityId(vectorModelId) && { collation: { locale: 'en', strength: 2 } })
       }
-    );
-    return res.matchedCount === 1;
-  }
-
-  async findTrainingGate({
-    teamId,
-    datasetId,
-    tx
-  }: Parameters<DatasetRepository['findTrainingGate']>[0]): Promise<DatasetTrainingGateDTO | null> {
-    const readOpts = this.readOpts({ tx, forcePrimary: true });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return null;
-    }
-
-    const row = await this.model
-      .findOne({ _id: datasetOid, teamId: teamOid }, TRAINING_GATE_PROJECTION, readOpts)
-      .lean();
-    const parsed = this.parseNullable(row, DatasetTrainingGateReadSchema);
-    if (!parsed) return null;
-    return { active: parsed.deleteTime === undefined };
-  }
-
-  /** 知识库文档级删除互斥写锁：仅未删除时递增 `collectionPermissionVersion`。团队暂停门禁由暂停决定仓储在同一事务内协作。 */
-  async lockForTrainingCommit({
-    teamId,
-    datasetId,
-    tx
-  }: Parameters<DatasetRepository['lockForTrainingCommit']>[0]): Promise<boolean> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return false;
-    }
-
-    const res = await this.model.collection.updateOne(
-      { _id: datasetOid, teamId: teamOid, deleteTime: null },
-      { $inc: { collectionPermissionVersion: 1 } },
-      txOpts
     );
     return res.matchedCount === 1;
   }

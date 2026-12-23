@@ -4,6 +4,11 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import {
+  canRunOceanBaseDatasetTrainingOrchestrationRecovery,
+  isOceanBaseDatasetTrainingOrchestrationActive,
+  requireOceanBaseDatasetCollectionRepoMethod
+} from '../../../../common/db/datasetTrainingPause';
 
 /** 删除后撤销活跃训练的单页集合上限，保证单笔事务写入行数有界。 */
 const REVOKE_PAGE_SIZE = 500;
@@ -11,8 +16,8 @@ const REVOKE_PAGE_SIZE = 500;
 const REVOKE_DATASET_CHUNK_SIZE = 500;
 
 /**
- * 按稳定 `_id` 游标分页、逐批提交撤销指定团队/知识库内活跃训练的提交权。
- * 每批在新事务内执行且只处理当前页集合，过程可中断并从剩余活跃集合续跑。
+ * OceanBase 方言下按稳定 `_id` 游标分页、逐批提交撤销指定团队/知识库内活跃训练的提交权。
+ * MongoDB 沿用事务内 `revokeActiveTrainingByDatasets`，此函数在 Mongo 模式下直接返回。
  */
 export const drainDatasetTrainingRevocation = async ({
   teamId,
@@ -21,8 +26,19 @@ export const drainDatasetTrainingRevocation = async ({
   teamId: string;
   datasetIds?: readonly string[];
 }): Promise<void> => {
+  if (!canRunOceanBaseDatasetTrainingOrchestrationRecovery()) {
+    return;
+  }
   const normalizedTeamId = String(teamId);
   const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const listActivePage = requireOceanBaseDatasetCollectionRepoMethod(
+    collectionRepo,
+    'listActiveTeamTrainingPageForOrchestration'
+  );
+  const revokeCollections = requireOceanBaseDatasetCollectionRepoMethod(
+    collectionRepo,
+    'revokeActiveTrainingCollections'
+  );
   const datasetChunks: Array<string[] | undefined> =
     datasetIds === undefined
       ? [undefined]
@@ -38,7 +54,7 @@ export const drainDatasetTrainingRevocation = async ({
   for (const datasetChunk of datasetChunks) {
     let afterId: string | undefined;
     for (;;) {
-      const { items, nextCursor } = await collectionRepo.listActiveTeamTrainingPage({
+      const { items, nextCursor } = await listActivePage({
         teamId: normalizedTeamId,
         ...(datasetChunk !== undefined ? { datasetIds: datasetChunk } : {}),
         ...(afterId !== undefined ? { afterId } : {}),
@@ -48,7 +64,7 @@ export const drainDatasetTrainingRevocation = async ({
       if (items.length > 0) {
         await runInTransaction(
           (tx) =>
-            collectionRepo.revokeActiveTrainingCollections({
+            revokeCollections({
               teamId: normalizedTeamId,
               collectionIds: items.map((item) => item.collectionId),
               tx
@@ -63,9 +79,9 @@ export const drainDatasetTrainingRevocation = async ({
 };
 
 /**
- * 原子标记知识库删除（`deleteTime`）并在提交后分批撤销活跃训练提交权。
- * 传入 `tx` 时仅登记删除决定与提交后撤销回调，由外层事务统一提交或回滚；
- * 未传 `tx` 时自开短事务提交决定，再完成有界分批撤销。
+ * 标记知识库删除并撤销在途训练的提交权：
+ * - MongoDB 方言保持 `origin/main` 原生单事务路径（零集合/索引改动）；
+ * - OceanBase 方言原子写入 `deleteTime` 并在提交后按页短事务撤销活跃训练。
  */
 export const markDatasetsForDeletion = async (
   input: { teamId: string; datasetIds?: string[] },
@@ -74,6 +90,26 @@ export const markDatasetsForDeletion = async (
   const { teamId, datasetIds } = input;
   const normalizedTeamId = String(teamId);
   const normalizedDatasetIds = datasetIds?.map(String);
+
+  if (!isOceanBaseDatasetTrainingOrchestrationActive()) {
+    if (!tx) {
+      return runInTransaction((sessionTx) => markDatasetsForDeletion(input, sessionTx), {
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken]
+      });
+    }
+    await injectRepo(DatasetRepoToken).markDeleted({
+      teamId: normalizedTeamId,
+      ...(normalizedDatasetIds !== undefined ? { datasetIds: normalizedDatasetIds } : {}),
+      tx
+    });
+    // 集合版本和 Worker 回写使用同一写锁，也会锁住尚未分配 runId 的活跃轮次。
+    await injectRepo(DatasetCollectionRepoToken).revokeActiveTrainingByDatasets({
+      teamId: normalizedTeamId,
+      ...(normalizedDatasetIds !== undefined ? { datasetIds: normalizedDatasetIds } : {}),
+      tx
+    });
+    return;
+  }
 
   const execute = async (activeTx: DbSession) => {
     await injectRepo(DatasetRepoToken).markDeleted({

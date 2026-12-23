@@ -1454,8 +1454,6 @@ export type DatasetCollectionRepository = {
         | {
             kind: 'bump';
             resume?: boolean;
-            /** 核额前观察到的暂停身份；传值时恢复更新仅在集合仍处于同一暂停标识时生效。 */
-            resumeFrom?: DatasetCollectionTrainingPauseIdentity;
             activateParse?: boolean;
             parsePayload?: DatasetCollectionParsePayload;
           }
@@ -1487,15 +1485,75 @@ export type DatasetCollectionRepository = {
   unsetTrainingIfNoParse: (
     params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
   ) => Promise<boolean>;
+  revokeActiveTrainingByDatasets: (
+    params: { teamId: string; datasetIds?: readonly string[] } & DbWriteOptions
+  ) => Promise<void>;
+  pauseOwnedTrainingRun: (
+    params: {
+      teamId: string;
+      collectionId: string;
+      runId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  pauseTeamActiveParseTrainingRuns: (
+    params: {
+      teamId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  listActiveTeamTrainingPage: (
+    params: { teamId: string; afterId?: string; limit: number } & DbReadOptions
+  ) => Promise<{ items: Array<{ collectionId: string; datasetId: string }>; nextCursor?: string }>;
+  pauseTeamTrainingCollections: (
+    params: {
+      teamId: string;
+      collectionIds: readonly string[];
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
   /**
-   * 按有界集合 ID 批次撤销活跃训练提交权（清空 `runId`/`runningItems`、递增 `revision`，保留 `training.status: active`）。
-   * 仅更新本团队未软删且 `training.status: 'active'` 且仍持有 `runId` 或 `runningItems` 的集合，保证重放幂等；
-   * 忽略非法或重复 ID，空列表返回 0；不脱离传入的 `tx`。
+   * OceanBase 有界编排专用：按集合暂停身份守卫更新训练状态。
+   * 当 `mode.resume && mode.resumeFrom` 时，仅当集合当前暂停身份与核额前观察值一致才恢复。
+   * MongoDB 沿用既有 `bumpOrInitializeTraining`，无需实现该可选方法；OceanBase 实现必须提供。
    */
-  revokeActiveTrainingCollections: (
+  bumpOrInitializeTrainingWithPauseGuard?: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      mode:
+        | {
+            kind: 'bump';
+            resume?: boolean;
+            resumeFrom?: DatasetCollectionTrainingPauseIdentity;
+            activateParse?: boolean;
+            parsePayload?: DatasetCollectionParsePayload;
+          }
+        | {
+            kind: 'initialize';
+            usageId: string;
+            activateParse?: boolean;
+            parsePayload?: DatasetCollectionParsePayload;
+          };
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /**
+   * OceanBase 有界编排专用：按有界集合 ID 批次撤销活跃训练提交权（清空 `runId`/`runningItems`、递增 `revision`）。
+   * 仅更新本团队未软删且 `training.status === 'active'` 且仍持有 `runId` 或 `runningItems` 的集合，保证重放幂等。
+   * 超过仓储批量参数上限抛 `RangeError`；MongoDB 沿用 `revokeActiveTrainingByDatasets`。
+   */
+  revokeActiveTrainingCollections?: (
     params: { teamId: string; collectionIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
-  pauseOwnedTrainingRun: (
+  /**
+   * OceanBase 有界编排专用：校验当前执行权并原子暂停触发集合，返回所属知识库 ID；失权或已恢复返回 null。
+   * MongoDB 沿用 `pauseOwnedTrainingRun`。
+   */
+  pauseOwnedTrainingRunWithDatasetId?: (
     params: {
       teamId: string;
       collectionId: string;
@@ -1505,14 +1563,12 @@ export type DatasetCollectionRepository = {
     } & DbWriteOptions
   ) => Promise<string | null>;
   /**
-   * 按 `_id` 升序游标分页读取团队活跃训练集合（`deleteTime: null`）。
-   * - `includeParsing = false`（默认）：排除已提交暂存批次（存在 `parseRunId`）的转正集合；
-   * - `includeParsing = true`：包含转正集合，供删除时撤销全部活跃训练；
-   * - `datasetIds` 可选，调用方须分片传入（超过仓储批量参数上限抛 `RangeError`）；空数组返回空页；
-   * - `parseActive` 标识未提交暂存批次（无 `parseRunId`）且 `training.parse.status === 'active'` 的集合。
-   * 非法团队/游标 ID 返回空页。
+   * OceanBase 有界编排专用：按 `_id` 升序游标分页读取团队活跃训练集合（`deleteTime: null`）。
+   * `includeParsing = false`（默认）排除已提交暂存批次（存在 `parseRunId`）的转正集合；
+   * `parseActive` 标识未提交暂存批次且 `training.parse.status === 'active'` 的集合。
+   * MongoDB 沿用 `listActiveTeamTrainingPage`。
    */
-  listActiveTeamTrainingPage: (
+  listActiveTeamTrainingPageForOrchestration?: (
     params: {
       teamId: string;
       afterId?: string;
@@ -1525,10 +1581,10 @@ export type DatasetCollectionRepository = {
     nextCursor?: string;
   }>;
   /**
-   * 按有界集合 ID 批次原地暂停本团队活跃训练集合（存在 parseRunId 的转正集合不受影响）。
-   * 调用方须在各自事务单元内传入分页后的集合 ID：超过仓储批量参数上限抛 `RangeError`，避免在事务内循环。
+   * OceanBase 有界编排专用：按有界集合 ID 批次原地暂停本团队活跃训练集合（存在 `parseRunId` 的转正集合不受影响）。
+   * 超过仓储批量参数上限抛 `RangeError`；MongoDB 沿用 `pauseTeamTrainingCollections`。
    */
-  pauseTeamTrainingCollections: (
+  pauseTeamTrainingCollectionsForOrchestration?: (
     params: {
       teamId: string;
       collectionIds: readonly string[];

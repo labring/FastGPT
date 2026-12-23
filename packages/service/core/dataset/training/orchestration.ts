@@ -2,7 +2,11 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
-import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
+import {
+  getOceanBaseDatasetTrainingPauseRepo,
+  isOceanBaseDatasetTrainingOrchestrationActive,
+  requireOceanBaseDatasetCollectionRepoMethod
+} from '../../../common/db/datasetTrainingPause';
 import type { DatasetCollectionTrainingPauseIdentity } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetDataTrainingWorkMode } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
@@ -289,6 +293,9 @@ export const assertDatasetCollectionWritableDuringSync = async ({
   if (row?.training?.parse?.clearBeforePromote) {
     throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
   }
+  if (!isOceanBaseDatasetTrainingOrchestrationActive()) {
+    return undefined;
+  }
   return getCollectionTrainingPauseIdentity(row?.training);
 };
 
@@ -351,7 +358,6 @@ export const ensureDatasetCollectionTraining = async (
     const repos: DialectAwareRepoToken[] = [
       DatasetRepoToken,
       DatasetCollectionRepoToken,
-      DatasetTrainingPauseRepoToken,
       UsageRepoToken,
       UsageItemRepoToken,
       ...(input.parse && input.hasWork !== false ? [S3TtlRepoToken] : [])
@@ -414,43 +420,71 @@ export const ensureDatasetCollectionTraining = async (
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
   // 关账和追加都写同一个集合文档，并发发生写冲突时由 MongoDB 事务重试。
   if (collection.training) {
-    // 不使用入口外读余额单独解除团队决定或跨暂停恢复：普通追加必须核额前已观察到与写事务一致的集合暂停身份。
-    const currentPause = getCollectionTrainingPauseIdentity(collection.training);
-    const observedPauseMatches = isSameTrainingPauseIdentity(observedTrainingPause, currentPause);
-    const quotaConfirmedResume = Boolean(
-      !forceResume &&
-      observedPauseMatches &&
-      (collection.training.status === 'paused_unpaid' ||
-        (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
-      teamPoints &&
-      hasTeamAIPoints(teamPoints)
-    );
-    let canResumePaused = Boolean(forceResume || quotaConfirmedResume);
-    if (quotaConfirmedResume) {
-      // 团队暂停决定只由团队级恢复入口按持久版本解除；单文档准入不得凭入口外读余额解除决定或恢复暂停集合。
-      const activeTeamPause = await injectRepo(DatasetTrainingPauseRepoToken).findTeamTrainingPause(
-        {
+    const isOceanBase = isOceanBaseDatasetTrainingOrchestrationActive();
+    let canResumePaused = false;
+    let updated: boolean;
+    if (!isOceanBase) {
+      // MongoDB 沿用既有入口余额恢复语义，零额外协调表读写。
+      canResumePaused = Boolean(
+        forceResume ||
+        ((collection.training.status === 'paused_unpaid' ||
+          (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
+          teamPoints &&
+          hasTeamAIPoints(teamPoints))
+      );
+      updated = await datasetCollectionRepo.bumpOrInitializeTraining({
+        teamId: normalizedTeamId,
+        datasetId: normalizedDatasetId,
+        collectionId: normalizedCollectionId,
+        mode: {
+          kind: 'bump',
+          resume: canResumePaused,
+          activateParse: parse,
+          ...(parse && parsePayload ? { parsePayload } : {})
+        },
+        tx
+      });
+    } else {
+      // OceanBase 路径不使用入口外读余额单独解除团队决定或跨暂停恢复：普通追加必须核额前已观察到与写事务一致的集合暂停身份。
+      const currentPause = getCollectionTrainingPauseIdentity(collection.training);
+      const observedPauseMatches = isSameTrainingPauseIdentity(observedTrainingPause, currentPause);
+      const quotaConfirmedResume = Boolean(
+        !forceResume &&
+        observedPauseMatches &&
+        (collection.training.status === 'paused_unpaid' ||
+          (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
+        teamPoints &&
+        hasTeamAIPoints(teamPoints)
+      );
+      canResumePaused = Boolean(forceResume || quotaConfirmedResume);
+      if (quotaConfirmedResume) {
+        // 团队暂停决定只由团队级恢复入口按持久版本解除；单文档准入不得凭入口外读余额解除决定或恢复暂停集合。
+        const activeTeamPause = await getOceanBaseDatasetTrainingPauseRepo().findTeamTrainingPause({
           teamId: normalizedTeamId,
           tx
+        });
+        if (activeTeamPause) {
+          canResumePaused = false;
         }
-      );
-      if (activeTeamPause) {
-        canResumePaused = false;
       }
+      const bumpWithGuard = requireOceanBaseDatasetCollectionRepoMethod(
+        datasetCollectionRepo,
+        'bumpOrInitializeTrainingWithPauseGuard'
+      );
+      updated = await bumpWithGuard({
+        teamId: normalizedTeamId,
+        datasetId: normalizedDatasetId,
+        collectionId: normalizedCollectionId,
+        mode: {
+          kind: 'bump',
+          resume: canResumePaused,
+          ...(!forceResume && canResumePaused && currentPause ? { resumeFrom: currentPause } : {}),
+          activateParse: parse,
+          ...(parse && parsePayload ? { parsePayload } : {})
+        },
+        tx
+      });
     }
-    const updated = await datasetCollectionRepo.bumpOrInitializeTraining({
-      teamId: normalizedTeamId,
-      datasetId: normalizedDatasetId,
-      collectionId: normalizedCollectionId,
-      mode: {
-        kind: 'bump',
-        resume: canResumePaused,
-        ...(!forceResume && canResumePaused && currentPause ? { resumeFrom: currentPause } : {}),
-        activateParse: parse,
-        ...(parse && parsePayload ? { parsePayload } : {})
-      },
-      tx
-    });
     if (!updated) {
       throw syncingConflict();
     }
@@ -526,7 +560,6 @@ export const resolveAppendDatasetIndexTrainingTxRepos = ({
 }): DialectAwareRepoToken[] => [
   DatasetRepoToken,
   DatasetCollectionRepoToken,
-  DatasetTrainingPauseRepoToken,
   UsageRepoToken,
   UsageItemRepoToken,
   ...(hasWork ? [DatasetDataRepoToken] : []),
@@ -665,7 +698,6 @@ export const appendDatasetQaTraining = async (
   const repos: DialectAwareRepoToken[] = [
     DatasetRepoToken,
     DatasetCollectionRepoToken,
-    DatasetTrainingPauseRepoToken,
     UsageRepoToken,
     UsageItemRepoToken,
     ...(sourceChunks.length > 0 ? [DatasetQaTrainingRepoToken] : []),

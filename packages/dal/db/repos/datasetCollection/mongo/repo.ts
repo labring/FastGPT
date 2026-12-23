@@ -44,8 +44,6 @@ import {
   DatasetCollectionDatasetIdReadSchema,
   DatasetCollectionDeleteDetailReadSchema,
   DatasetCollectionIdDatasetReadSchema,
-  DatasetCollectionTrainingPageReadSchema,
-  DatasetCollectionTrainingPauseTargetReadSchema,
   DatasetCollectionIdParentReadSchema,
   DatasetCollectionIdReadSchema,
   DatasetCollectionIdTypeReadSchema,
@@ -134,12 +132,6 @@ const ID_PROJECTION = { _id: 1 } as const;
 const DATASET_ID_ONLY_PROJECTION = { _id: 0, datasetId: 1 } as const;
 const NAME_ONLY_PROJECTION = { _id: 0, name: 1 } as const;
 const ID_DATASET_PROJECTION = { _id: 1, datasetId: 1 } as const;
-const TRAINING_PAGE_PROJECTION = {
-  _id: 1,
-  datasetId: 1,
-  'training.parse.status': 1,
-  'training.parse.parseRunId': 1
-} as const;
 const ID_PARENT_PROJECTION = { _id: 1, parentId: 1 } as const;
 const ID_TYPE_PROJECTION = { _id: 1, type: 1 } as const;
 const PARENT_LINK_PROJECTION = { _id: 1, parentId: 1, type: 1 } as const;
@@ -324,7 +316,6 @@ const TRAINING_ADMISSION_PROJECTION = {
   name: 1,
   fileId: 1,
   'training.status': 1,
-  'training.pausedAt': 1,
   'training.usageId': 1,
   'training.revision': 1,
   'training.parse.status': 1,
@@ -4334,12 +4325,6 @@ export class MongoDatasetCollectionRepository
       };
       const filter: FilterQuery<DatasetCollectionMongoDoc> = {
         ...baseFilter,
-        ...(mode.resume && mode.resumeFrom
-          ? {
-              'training.status': mode.resumeFrom.status,
-              'training.pausedAt': mode.resumeFrom.pausedAt ?? null
-            }
-          : {}),
         ...(mode.activateParse
           ? {
               $or: [
@@ -4535,45 +4520,40 @@ export class MongoDatasetCollectionRepository
     return res.modifiedCount > 0;
   }
 
-  async revokeActiveTrainingCollections({
+  async revokeActiveTrainingByDatasets({
     teamId,
-    collectionIds,
+    datasetIds,
     tx
-  }: Parameters<
-    DatasetCollectionRepository['revokeActiveTrainingCollections']
-  >[0]): Promise<number> {
+  }: { teamId: string; datasetIds?: readonly string[] } & DbWriteOptions): Promise<void> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
-    const oids = this.validUniqueOids(collectionIds);
-    if (teamOid === null || oids.length === 0) {
-      return 0;
-    }
-    if (oids.length > MAX_MONGO_INSERT_CHUNK_SIZE) {
-      throw new RangeError(
-        `collectionIds exceeds maximum chunk size (${MAX_MONGO_INSERT_CHUNK_SIZE})`
-      );
+    if (teamOid === null) {
+      return;
     }
 
     const update: UpdateQuery<DatasetCollectionMongoDoc> = {
       $unset: { 'training.runId': '', 'training.runningItems': '' },
       $inc: { 'training.revision': 1 }
     };
-    const res = await this.model.updateMany(
-      {
-        teamId: teamOid,
-        _id: buildEqOrInFilter(oids),
-        deleteTime: null,
-        'training.status': 'active',
-        // 仅命中仍持有执行权字段的活跃集合，重放时不重复递增已撤销集合的 revision。
-        $or: [
-          { 'training.runId': { $exists: true } },
-          { 'training.runningItems': { $exists: true } }
-        ]
-      },
-      update,
-      txOpts
-    );
-    return res.modifiedCount ?? 0;
+
+    if (datasetIds !== undefined) {
+      const datasetOids = this.validUniqueOids(datasetIds);
+      if (datasetOids.length === 0) return;
+      for (const chunk of this.chunkBatch(datasetOids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
+        await this.model.updateMany(
+          {
+            teamId: teamOid,
+            datasetId: buildEqOrInFilter(chunk),
+            'training.status': 'active'
+          },
+          update,
+          txOpts
+        );
+      }
+      return;
+    }
+
+    await this.model.updateMany({ teamId: teamOid, 'training.status': 'active' }, update, txOpts);
   }
 
   async pauseOwnedTrainingRun({
@@ -4589,90 +4569,102 @@ export class MongoDatasetCollectionRepository
     runId: string;
     status: DatasetCollectionTrainingPausedStatus;
     pausedAt: Date;
-  } & DbWriteOptions): Promise<string | null> {
+  } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const colOid = this.tryOid(collectionId);
     if (teamOid === null || colOid === null || !runId) {
-      return null;
+      return false;
     }
 
     const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
-    const row = await this.model
-      .findOneAndUpdate(
-        {
-          _id: colOid,
-          teamId: teamOid,
-          'training.status': 'active',
-          'training.runId': runId
-        },
-        buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt }),
-        {
-          ...txOpts,
-          returnDocument: 'after',
-          projection: { datasetId: 1 }
-        }
-      )
-      .lean();
-    if (!row) return null;
-    return String(this.parseRow(row, DatasetCollectionTrainingPauseTargetReadSchema).datasetId);
+    const res = await this.model.updateOne(
+      {
+        _id: colOid,
+        teamId: teamOid,
+        'training.status': 'active',
+        'training.runId': runId
+      },
+      buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt }),
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async pauseTeamActiveParseTrainingRuns({
+    teamId,
+    status,
+    pausedAt,
+    tx
+  }: {
+    teamId: string;
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  } & DbWriteOptions): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return 0;
+    }
+
+    const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
+    const validPausedAt = PersistedDateSchema.parse(pausedAt);
+    // 已进入暂存搬运转正的文档（含 parseRunId）无 AI 或向量写入开销，不随团队配额暂停而滞留半生效状态。
+    const res = await this.model.updateMany(
+      {
+        teamId: teamOid,
+        'training.status': 'active',
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': { $exists: false }
+      },
+      buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt }),
+      txOpts
+    );
+    return res.modifiedCount ?? 0;
   }
 
   async listActiveTeamTrainingPage({
     teamId,
     afterId,
     limit,
-    datasetIds,
-    includeParsing = false,
     tx,
     useReadReplica
-  }: Parameters<DatasetCollectionRepository['listActiveTeamTrainingPage']>[0]): Promise<{
-    items: Array<{ collectionId: string; datasetId: string; parseActive: boolean }>;
+  }: {
+    teamId: string;
+    afterId?: string;
+    limit: number;
+  } & DbReadOptions): Promise<{
+    items: Array<{ collectionId: string; datasetId: string }>;
     nextCursor?: string;
   }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (datasetIds !== undefined && datasetIds.length > MAX_MONGO_INSERT_CHUNK_SIZE) {
-      throw new RangeError(
-        `datasetIds exceeds maximum chunk size (${MAX_MONGO_INSERT_CHUNK_SIZE})`
-      );
-    }
     const teamOid = this.tryOid(teamId);
     const afterOid = afterId !== undefined ? this.tryOid(afterId) : undefined;
     if (teamOid === null || afterOid === null) {
       return { items: [] };
-    }
-    let datasetFilter: FilterQuery<DatasetCollectionMongoDoc> = {};
-    if (datasetIds !== undefined) {
-      const oids = this.validUniqueOids(datasetIds);
-      if (oids.length === 0) {
-        return { items: [] };
-      }
-      datasetFilter = { datasetId: buildEqOrInFilter(oids) };
     }
 
     const { items, nextCursor } = await this.findKeysetPage({
       filter: {
         teamId: teamOid,
         'training.status': 'active',
-        ...datasetFilter,
-        ...(includeParsing ? {} : { 'training.parse.parseRunId': { $exists: false } }),
+        'training.parse.parseRunId': { $exists: false },
         ...(afterOid !== undefined ? { _id: { $gt: afterOid } } : {})
       },
-      projection: TRAINING_PAGE_PROJECTION,
+      projection: ID_DATASET_PROJECTION,
       sort: { _id: 1 },
       limit,
       defaultLimit: 1000,
       maxLimit: 5000,
       cursorSchema: ID_CURSOR_FROM_DOC_SCHEMA,
-      readSchema: DatasetCollectionTrainingPageReadSchema,
+      readSchema: DatasetCollectionIdDatasetReadSchema,
       readOpts
     });
     return {
       items: items.map((row) => ({
         collectionId: row._id,
-        datasetId: row.datasetId,
-        parseActive: row.training?.parseActive === true
+        datasetId: row.datasetId
       })),
       ...(nextCursor !== undefined ? { nextCursor } : {})
     };
@@ -4696,25 +4688,25 @@ export class MongoDatasetCollectionRepository
     if (teamOid === null || oids.length === 0) {
       return 0;
     }
-    if (oids.length > MAX_MONGO_INSERT_CHUNK_SIZE) {
-      throw new RangeError(
-        `collectionIds exceeds maximum chunk size (${MAX_MONGO_INSERT_CHUNK_SIZE})`
-      );
-    }
 
     const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
-    const res = await this.model.updateMany(
-      {
-        teamId: teamOid,
-        _id: buildEqOrInFilter(oids),
-        'training.status': 'active',
-        'training.parse.parseRunId': { $exists: false }
-      },
-      buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt }),
-      txOpts
-    );
-    return res.modifiedCount ?? 0;
+    const update = buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt });
+    let modifiedCount = 0;
+    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
+      const res = await this.model.updateMany(
+        {
+          teamId: teamOid,
+          _id: buildEqOrInFilter(chunk),
+          'training.status': 'active',
+          'training.parse.parseRunId': { $exists: false }
+        },
+        update,
+        txOpts
+      );
+      modifiedCount += res.modifiedCount ?? 0;
+    }
+    return modifiedCount;
   }
 
   async distinctPausedTrainingStatuses({

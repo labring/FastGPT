@@ -756,15 +756,19 @@ export type DatasetRepository = {
   lockForIndexWrite: (
     params: RebuildScope & { vectorModelId?: string } & DbWriteOptions
   ) => Promise<boolean>;
-  /** 训练提交前守卫窄读：按团队与知识库校验未删除状态；非法 ID 或未命中返回 null。 */
-  findTrainingGate: (
+  /**
+   * OceanBase 有界编排专用：训练提交前守卫窄读，按团队与知识库校验未删除状态；非法 ID 或未命中返回 null。
+   * MongoDB 沿用既有单事务基线，无需实现该可选方法；OceanBase 实现必须提供。
+   */
+  findTrainingGate?: (
     params: { teamId: string; datasetId: string } & Pick<DbReadOptions, 'tx'>
   ) => Promise<DatasetTrainingGateDTO | null>;
   /**
-   * 训练提交/暂停决定前的知识库删除互斥写锁：仅当知识库未删除时递增 `collectionPermissionVersion` 并返回 true。
-   * 非法 ID 或 `deleteTime` 非空返回 false；团队暂停决定门禁由 `DatasetTrainingPauseRepository.lockTrainingGate` 在同一事务内协作。
+   * OceanBase 有界编排专用：训练提交/暂停决定前的知识库删除互斥写锁，仅当知识库未删除时递增 `collectionPermissionVersion` 并返回 true。
+   * 非法 ID 或 `deleteTime` 非空返回 false；团队暂停决定门禁由 OceanBase `dataset_training_pauses` 协调表在同一事务内协作。
+   * MongoDB 沿用既有单事务基线，无需实现该可选方法；OceanBase 实现必须提供。
    */
-  lockForTrainingCommit: (
+  lockForTrainingCommit?: (
     params: { teamId: string; datasetId: string } & DbWriteOptions
   ) => Promise<boolean>;
 
