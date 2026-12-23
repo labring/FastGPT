@@ -121,6 +121,7 @@ import { ORG_MEMBER_OCEANBASE_DDL } from './orgMember/oceanbase/table';
 import { outLinkMongoCollection } from './outLink/mongo/schema';
 import { OUT_LINK_OCEANBASE_DDL } from './outLink/oceanbase/table';
 import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
+import { PLUGIN_TOOL_SECRET_OCEANBASE_DDL } from './pluginToolSecret/oceanbase/table';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
 import { RESOURCE_PERMISSION_OCEANBASE_DDL } from './resourcePermission/oceanbase/table';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
@@ -134,17 +135,22 @@ import { S3_UPLOAD_SESSION_OCEANBASE_DDL } from './s3UploadSession/oceanbase/tab
 import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { SANDBOX_INSTANCE_OCEANBASE_DDL } from './sandboxInstance/oceanbase/table';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
+import { SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL } from './systemInstanceConfig/oceanbase/table';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
 import { SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL } from './systemMigrationFailedRecord/oceanbase/table';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
 import { SYSTEM_MIGRATION_STATE_OCEANBASE_DDL } from './systemMigrationState/oceanbase/table';
 import { systemModerationPluginMongoCollection } from './systemModerationPlugin/mongo/schema';
+import { SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL } from './systemModerationPlugin/oceanbase/table';
 import { systemPluginToolMongoCollection } from './systemPluginTool/mongo/schema';
+import { SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL } from './systemPluginTool/oceanbase/table';
 import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/schema';
+import { SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL } from './systemPluginToolTag/oceanbase/table';
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { TEAM_AUDIT_OCEANBASE_DDL } from './teamAudit/oceanbase/table';
 import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
+import { TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL } from './teamInstalledPlugin/oceanbase/table';
 import { teamMongoCollection } from './team/mongo/schema';
 import { TEAM_OCEANBASE_DDL } from './team/oceanbase/table';
 import { teamMemberMongoCollection } from './teamMember/mongo/schema';
@@ -256,6 +262,12 @@ export const coreOceanBaseDdls: readonly string[] = [
   S3_UPLOAD_SESSION_OCEANBASE_DDL,
   S3_TTL_OCEANBASE_DDL,
   MODERATION_RECORD_OCEANBASE_DDL,
+  PLUGIN_TOOL_SECRET_OCEANBASE_DDL,
+  SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL,
+  SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL,
+  SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL,
+  SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL,
+  TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL,
   APP_RECORD_OCEANBASE_DDL,
   APP_LOG_KEYS_OCEANBASE_DDL,
   APP_TEMPLATE_TYPE_OCEANBASE_DDL,

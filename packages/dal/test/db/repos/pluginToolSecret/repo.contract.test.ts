@@ -1,8 +1,13 @@
 import { Types, type Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql, type Kysely } from 'kysely';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
@@ -11,15 +16,31 @@ import {
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
+import {
+  assertOceanBaseExplainEntries,
+  createMockOceanBaseKysely,
+  createOceanBaseExplainCapture
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { OceanBasePluginToolSecretRepository } from '../../../../db/repos/pluginToolSecret/oceanbase/repo';
 import { PluginToolSecretRepoToken } from '@fastgpt/dal/db/repos/pluginToolSecret/repo';
 import { PluginToolSecretDomainReadSchema } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import {
+  PluginToolSecretCollectionName,
   pluginToolSecretMongoCollection,
   type PluginToolSecretMongoDoc
 } from '../../../../db/repos/pluginToolSecret/mongo/schema';
+import {
+  PLUGIN_TOOL_SECRET_OCEANBASE_DDL,
+  PluginToolSecretTableName,
+  type PluginToolSecretDatabase
+} from '../../../../db/repos/pluginToolSecret/oceanbase/table';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  getOceanBaseExecutor
+} from '../../../../db/oceanbase/base';
 
-describe('PluginToolSecretRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('PluginToolSecretRepository OceanBase DDL, schema purity & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -56,54 +77,86 @@ describe('PluginToolSecretRepository Phase 1A dialect, schema purity & contract 
     }
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming', () => {
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `plugin_tool_secrets`'
+    );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      '`source_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`source` AS BINARY)) STORED NOT NULL'
+    );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      '`plugin_id_key` VARBINARY(1020) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
+    );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      '`name_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`name` AS BINARY)) STORED NOT NULL'
+    );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_pts_owner_name_uniq` (`team_id`, `tmb_id`, `source_key`, `plugin_id_key`, `name_key`)'
+    );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      'KEY `fg_pts_owner_tool` (`team_id`, `tmb_id`, `source_key`, `plugin_id_key`, `create_time`, `_id`)'
+    );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      'KEY `fg_pts_team_src_plugin` (`team_id`, `source_key`, `plugin_id_key`, `create_time`, `_id`)'
+    );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
+  });
+
+  it('compiles OceanBase Kysely queries and normalizes uppercase hex IDs without live DB', async () => {
+    const id = createEntityId();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const mock = createMockOceanBaseKysely(async () => ({
+      rows: [
+        {
+          _id: id.toUpperCase(),
+          team_id: teamId.toUpperCase(),
+          tmb_id: tmbId.toUpperCase(),
+          plugin_id: 'systemTool-dalle3',
+          source: 'system',
+          name: 'Key 1',
+          description: null,
+          secrets_val: { apiKey: { secret: 'enc' } },
+          create_time: now,
+          update_time: now
+        }
+      ]
+    }));
+
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
     });
 
     const repo = injectRepo(PluginToolSecretRepoToken);
-
-    expect(() => repo.findById({ id: createEntityId(), teamId: createEntityId() })).toThrow(
-      DbConfigurationError
-    );
-    expect(() =>
-      repo.listAccessibleByTool({
-        teamId: createEntityId(),
-        tmbId: createEntityId(),
-        source: 'system',
-        pluginId: 'systemTool-dalle3'
-      })
-    ).toThrow(/PluginToolSecretRepository/);
-    expect(() =>
-      repo.create({
-        data: {
-          teamId: createEntityId(),
-          tmbId: createEntityId(),
-          pluginId: 'systemTool-dalle3',
-          source: 'system',
-          name: 'Key 1'
-        }
-      })
-    ).toThrow(DbConfigurationError);
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [pluginToolSecretMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
-      }
+    const found = await repo.findById({
+      id: id.toUpperCase(),
+      teamId: teamId.toUpperCase()
     });
-
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(found).toEqual({
+      _id: id,
+      teamId,
+      tmbId,
+      pluginId: 'systemTool-dalle3',
+      source: 'system',
+      name: 'Key 1',
+      secretsVal: { apiKey: { secret: 'enc' } },
+      createTime: now,
+      updateTime: now
+    });
+    expect(mock.queries[0]?.parameters).toEqual([id, teamId]);
   });
 });
 
-describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
+describe('PluginToolSecretRepository live dual-engine contract', () => {
   const backends = createContractBackends({
-    mongoCollections: [pluginToolSecretMongoCollection]
+    mongoCollections: [pluginToolSecretMongoCollection],
+    oceanBaseTables: [PluginToolSecretTableName],
+    oceanBaseDdls: [PLUGIN_TOOL_SECRET_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -222,6 +275,26 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
         expect(updatedA?.description).toBeUndefined();
         expect(updatedA?.updateTime).toEqual(t2);
 
+        // 同一 owner 改名为已存在密钥名称抛 DbUniqueConflictError
+        const extraA = await repo.create({
+          data: {
+            teamId,
+            tmbId: ownerA,
+            pluginId: 'systemTool-dalle3',
+            source: 'system',
+            name: '备用 Key',
+            now: t2
+          }
+        });
+        await expect(
+          repo.updateByOwner({
+            id: extraA._id,
+            teamId,
+            tmbId: ownerA,
+            data: { name: '生产 Key v2' }
+          })
+        ).rejects.toThrow(DbUniqueConflictError);
+
         // 创建者本人可删除
         expect(await repo.deleteByOwner({ id: createdA._id, teamId, tmbId: ownerA })).toBe(true);
         expect(await repo.deleteByOwner({ id: createdA._id, teamId, tmbId: ownerA })).toBe(false);
@@ -313,7 +386,74 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
         expect(withShared.some((item) => item._id === bPrivate._id)).toBe(false);
       });
 
-      it('supports mongo transaction commit and rollback', async () => {
+      it('fails fast on corrupted single row, skips corrupted rows in list queries, and chunks findByIds > 500', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const valid = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            pluginId: 'systemTool-dalle3',
+            source: 'system',
+            name: 'Valid Key'
+          }
+        });
+        const corruptedId = createEntityId();
+        const now = new Date('2026-12-02T11:00:00.000Z');
+        await ctx.insertRawRow({
+          table:
+            ctx.dialect === 'mongo' ? PluginToolSecretCollectionName : PluginToolSecretTableName,
+          row:
+            ctx.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(corruptedId),
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  pluginId: 'systemTool-dalle3',
+                  source: 'system',
+                  name: '',
+                  createTime: now,
+                  updateTime: now
+                }
+              : {
+                  _id: corruptedId,
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  plugin_id: 'systemTool-dalle3',
+                  source: 'system',
+                  name: '',
+                  description: null,
+                  secrets_val: JSON.stringify({}),
+                  create_time: now,
+                  update_time: now
+                }
+        });
+
+        await expect(repo.findById({ id: corruptedId, teamId })).rejects.toThrow(
+          DbRecordCorruptedError
+        );
+        expect(
+          (
+            await repo.listAccessibleByTool({
+              teamId,
+              tmbId,
+              source: 'system',
+              pluginId: 'systemTool-dalle3'
+            })
+          ).map((item) => item._id)
+        ).toEqual([valid._id]);
+
+        const manyMissingIds = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE + 5 }, () =>
+          createEntityId()
+        );
+        const batch = await repo.findByIds({
+          ids: [...manyMissingIds, valid._id, corruptedId],
+          teamId
+        });
+        expect(batch.map((item) => item._id)).toEqual([valid._id]);
+      });
+
+      it('supports transaction commit and rollback', async () => {
         const teamId = createEntityId();
         const ownerA = createEntityId();
 
@@ -329,7 +469,7 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
               },
               tx
             }),
-          { dialect: 'mongo' }
+          { dialect: ctx.dialect }
         );
         expect(await repo.findById({ id: committed._id, teamId })).not.toBeNull();
 
@@ -350,7 +490,7 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
               });
               throw new Error('force rollback');
             },
-            { dialect: 'mongo' }
+            { dialect: ctx.dialect }
           )
         ).rejects.toThrow('force rollback');
 
@@ -358,57 +498,62 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('rejects wrong-dialect sessions fail-fast even on invalid IDs or empty inputs', async () => {
-        const fakeObTx = createManagedDbSession({
-          dialect: 'oceanbase',
+        const foreignManaged = createManagedDbSession({
+          dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
           datasource: 'main',
-          nativeTx: {}
-        }).session;
+          nativeTx: { engine: 'foreign-mock' }
+        });
+        const foreignTx = foreignManaged.session;
         const validId = createEntityId();
 
-        await expect(
-          repo.findById({ id: 'invalid-id', teamId: validId, tx: fakeObTx })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(repo.findByIds({ ids: [], teamId: validId, tx: fakeObTx })).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(
-          repo.listAccessibleByTool({
-            teamId: 'invalid-id',
-            tmbId: validId,
-            source: '',
-            pluginId: '',
-            tx: fakeObTx
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.create({
-            data: {
+        try {
+          await expect(
+            repo.findById({ id: 'invalid-id', teamId: validId, tx: foreignTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(repo.findByIds({ ids: [], teamId: validId, tx: foreignTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.listAccessibleByTool({
+              teamId: 'invalid-id',
+              tmbId: validId,
+              source: '',
+              pluginId: '',
+              tx: foreignTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.create({
+              data: {
+                teamId: validId,
+                tmbId: validId,
+                pluginId: 'systemTool-dalle3',
+                source: 'system',
+                name: 'wrong-dialect'
+              },
+              tx: foreignTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateByOwner({
+              id: 'invalid-id',
               teamId: validId,
               tmbId: validId,
-              pluginId: 'systemTool-dalle3',
-              source: 'system',
-              name: 'wrong-dialect'
-            },
-            tx: fakeObTx
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.updateByOwner({
-            id: 'invalid-id',
-            teamId: validId,
-            tmbId: validId,
-            data: { name: 'noop' },
-            tx: fakeObTx
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.deleteByOwner({
-            id: 'invalid-id',
-            teamId: validId,
-            tmbId: validId,
-            tx: fakeObTx
-          })
-        ).rejects.toThrow(DbConfigurationError);
+              data: { name: 'noop' },
+              tx: foreignTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deleteByOwner({
+              id: 'invalid-id',
+              teamId: validId,
+              tmbId: validId,
+              tx: foreignTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          foreignManaged.dispose('aborted');
+        }
       });
 
       it('uses managed fg_ indexes for listAccessibleByTool index scans', async () => {
@@ -471,6 +616,461 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
           sharedStages.some((stage) => stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN')
         ).toBe(true);
       });
+
+      it('keeps updateByOwner write and read-back atomic under interleaved concurrent updates', async () => {
+        const teamId = createEntityId();
+        const owner = createEntityId();
+        const created = await repo.create({
+          data: {
+            teamId,
+            tmbId: owner,
+            pluginId: 'systemTool-dalle3',
+            source: 'system',
+            name: 'Initial Key'
+          }
+        });
+
+        if (ctx.dialect === 'oceanbase') {
+          const proto: {
+            fetchOwnedRowFromExecutor: (
+              executor: Kysely<PluginToolSecretDatabase>,
+              normalizedId: string,
+              normalizedTeamId: string,
+              normalizedTmbId: string
+            ) => Promise<unknown>;
+          } = Object.getPrototypeOf(new OceanBasePluginToolSecretRepository());
+          const originalFetch = proto.fetchOwnedRowFromExecutor.bind(repo);
+          let triggered = false;
+          let concurrentSettledBeforeRead = false;
+          let concurrentSettled = false;
+          let concurrentPromise: Promise<unknown> | undefined;
+          const spy = vi
+            .spyOn(proto, 'fetchOwnedRowFromExecutor')
+            .mockImplementation(
+              async (executor, normalizedId, normalizedTeamId, normalizedTmbId) => {
+                if (!triggered) {
+                  triggered = true;
+                  concurrentPromise = repo
+                    .updateByOwner({
+                      id: created._id,
+                      teamId,
+                      tmbId: owner,
+                      data: { name: 'Writer B' }
+                    })
+                    .then(
+                      () => undefined,
+                      () => undefined
+                    )
+                    .finally(() => {
+                      concurrentSettled = true;
+                    });
+                  await new Promise((resolve) => setTimeout(resolve, 150));
+                  concurrentSettledBeforeRead = concurrentSettled;
+                }
+                return originalFetch(executor, normalizedId, normalizedTeamId, normalizedTmbId);
+              }
+            );
+
+          try {
+            const result = await repo.updateByOwner({
+              id: created._id,
+              teamId,
+              tmbId: owner,
+              data: { name: 'Writer A' }
+            });
+            expect(triggered).toBe(true);
+            expect(concurrentSettledBeforeRead).toBe(false);
+            expect(result?.name).toBe('Writer A');
+            await concurrentPromise;
+            expect(concurrentSettled).toBe(true);
+          } finally {
+            spy.mockRestore();
+          }
+
+          expect((await repo.findById({ id: created._id, teamId }))?.name).toBe('Writer B');
+          return;
+        }
+
+        const updated = await repo.updateByOwner({
+          id: created._id,
+          teamId,
+          tmbId: owner,
+          data: { name: 'Writer A' }
+        });
+        expect(updated?.name).toBe('Writer A');
+      });
+
+      it('preserves NO-PAD trailing-space semantics for source/pluginId uniqueness and exact listing', async () => {
+        const teamId = createEntityId();
+        const owner = createEntityId();
+        const base = await repo.create({
+          data: {
+            teamId,
+            tmbId: owner,
+            pluginId: 'tool-nopad',
+            source: 'system',
+            name: 'Key'
+          }
+        });
+        const spacedPlugin = await repo.create({
+          data: {
+            teamId,
+            tmbId: owner,
+            pluginId: 'tool-nopad ',
+            source: 'system',
+            name: 'Key'
+          }
+        });
+        const spacedSource = await repo.create({
+          data: {
+            teamId,
+            tmbId: owner,
+            pluginId: 'tool-nopad',
+            source: 'system ',
+            name: 'Key'
+          }
+        });
+        expect(new Set([base._id, spacedPlugin._id, spacedSource._id]).size).toBe(3);
+
+        await expect(
+          repo.create({
+            data: {
+              teamId,
+              tmbId: owner,
+              pluginId: 'tool-nopad',
+              source: 'system',
+              name: 'Key'
+            }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        // name 写契约 trim 后与已有 'Key' 冲突，与 Mongo 一致
+        await expect(
+          repo.create({
+            data: {
+              teamId,
+              tmbId: owner,
+              pluginId: 'tool-nopad',
+              source: 'system',
+              name: 'Key '
+            }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        expect(
+          (
+            await repo.listAccessibleByTool({
+              teamId,
+              tmbId: owner,
+              source: 'system',
+              pluginId: 'tool-nopad'
+            })
+          ).map((item) => item._id)
+        ).toEqual([base._id]);
+        expect(
+          (
+            await repo.listAccessibleByTool({
+              teamId,
+              tmbId: owner,
+              source: 'system',
+              pluginId: 'tool-nopad '
+            })
+          ).map((item) => item._id)
+        ).toEqual([spacedPlugin._id]);
+        expect(
+          (
+            await repo.listAccessibleByTool({
+              teamId,
+              tmbId: owner,
+              source: 'system ',
+              pluginId: 'tool-nopad'
+            })
+          ).map((item) => item._id)
+        ).toEqual([spacedSource._id]);
+
+        // sharedSecretIds 分支同样保持 NO-PAD：尾空格资源不跨值串入
+        expect(
+          (
+            await repo.listAccessibleByTool({
+              teamId,
+              tmbId: owner,
+              source: 'system',
+              pluginId: 'tool-nopad',
+              sharedSecretIds: [spacedSource._id]
+            })
+          ).map((item) => item._id)
+        ).toEqual([base._id]);
+        expect(
+          (
+            await repo.listAccessibleByTool({
+              teamId,
+              tmbId: owner,
+              source: 'system ',
+              pluginId: 'tool-nopad',
+              sharedSecretIds: [base._id]
+            })
+          ).map((item) => item._id)
+        ).toEqual([spacedSource._id]);
+      });
+
+      if (backend.dialect === 'oceanbase') {
+        it('uses fg_ and PRIMARY index plans without TABLE FULL SCAN on OceanBase core queries', async () => {
+          const teamId = createEntityId();
+          const ownerA = createEntityId();
+          const ownerB = createEntityId();
+          const target = await repo.create({
+            data: {
+              teamId,
+              tmbId: ownerA,
+              pluginId: 'systemTool-dalle3',
+              source: 'system',
+              name: 'Target Key'
+            }
+          });
+          const shared = await repo.create({
+            data: {
+              teamId,
+              tmbId: ownerB,
+              pluginId: 'systemTool-dalle3',
+              source: 'system',
+              name: 'Shared Key'
+            }
+          });
+
+          const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+            datasource: 'main'
+          }) as Kysely<PluginToolSecretDatabase>;
+          await obDb
+            .insertInto(PluginToolSecretTableName)
+            .values(
+              Array.from({ length: 80 }, (_, i) => ({
+                _id: createEntityId(),
+                team_id: createEntityId(),
+                tmb_id: createEntityId(),
+                plugin_id: `systemTool-noise-${i}`,
+                source: 'system',
+                name: `Noise Key ${i}`,
+                description: null,
+                secrets_val: null,
+                create_time: new Date(),
+                update_time: new Date()
+              }))
+            )
+            .execute();
+          await sql`ANALYZE TABLE plugin_tool_secrets`.execute(obDb);
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: PluginToolSecretRepoToken
+          });
+
+          const findByIdCaptured = await capture.captureNonTx(() =>
+            repo.findById({ id: target._id, teamId })
+          );
+          await assertOceanBaseExplainEntries({
+            captured: findByIdCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'pluginToolSecret.findById',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: PluginToolSecretTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` = \?/,
+                label: 'findById'
+              }
+            ]
+          });
+
+          const findByIdsCaptured = await capture.captureNonTx(() =>
+            repo.findByIds({ ids: [target._id, shared._id], teamId })
+          );
+          await assertOceanBaseExplainEntries({
+            captured: findByIdsCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'pluginToolSecret.findByIds',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: PluginToolSecretTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `team_id` = \? and `_id` in \(/,
+                label: 'findByIds'
+              }
+            ]
+          });
+
+          const listOwnCaptured = await capture.captureNonTx(() =>
+            repo.listAccessibleByTool({
+              teamId,
+              tmbId: ownerA,
+              source: 'system',
+              pluginId: 'systemTool-dalle3'
+            })
+          );
+          await assertOceanBaseExplainEntries({
+            captured: listOwnCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'pluginToolSecret.listAccessibleByTool(own)',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: PluginToolSecretTableName, index: 'fg_pts_owner_tool' }],
+                sqlIncludes: /order by `create_time` desc, `_id` desc/,
+                label: 'listAccessibleByTool(own)'
+              }
+            ]
+          });
+
+          const listSharedCaptured = await capture.captureNonTx(() =>
+            repo.listAccessibleByTool({
+              teamId,
+              tmbId: ownerA,
+              sharedSecretIds: [shared._id],
+              source: 'system',
+              pluginId: 'systemTool-dalle3'
+            })
+          );
+          await assertOceanBaseExplainEntries({
+            captured: listSharedCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'pluginToolSecret.listAccessibleByTool(shared)',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [
+                  {
+                    table: PluginToolSecretTableName,
+                    index: ['fg_pts_owner_tool', 'fg_pts_owner_name_uniq']
+                  }
+                ],
+                label: 'listAccessibleByTool(shared own)'
+              },
+              {
+                sqlPrefix: 'select',
+                scans: [
+                  {
+                    table: PluginToolSecretTableName,
+                    index: ['fg_pts_team_src_plugin', 'PRIMARY']
+                  }
+                ],
+                sqlIncludes:
+                  /where `team_id` = \? and `source_key` = .* and `plugin_id_key` = .* and `_id` in \(/,
+                label: 'listAccessibleByTool(shared authorized)'
+              }
+            ]
+          });
+
+          const updateCaptured = await capture.captureRolledBackTx(async (tx) => {
+            await repo.updateByOwner({
+              id: target._id,
+              teamId,
+              tmbId: ownerA,
+              data: { name: 'Updated Target' },
+              tx
+            });
+          });
+          await assertOceanBaseExplainEntries({
+            captured: updateCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'pluginToolSecret.updateByOwner',
+            rules: [
+              {
+                sqlPrefix: 'update',
+                scans: [{ table: PluginToolSecretTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` = \? and `team_id` = \? and `tmb_id` = \?/,
+                label: 'updateByOwner(update)'
+              },
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: PluginToolSecretTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` = \? and `team_id` = \? and `tmb_id` = \?/,
+                label: 'updateByOwner(readback)'
+              }
+            ]
+          });
+
+          const deleteCaptured = await capture.captureRolledBackTx(async (tx) => {
+            await repo.deleteByOwner({ id: target._id, teamId, tmbId: ownerA, tx });
+          });
+          await assertOceanBaseExplainEntries({
+            captured: deleteCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'pluginToolSecret.deleteByOwner',
+            rules: [
+              {
+                sqlPrefix: 'delete',
+                scans: [{ table: PluginToolSecretTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` = \? and `team_id` = \? and `tmb_id` = \?/,
+                label: 'deleteByOwner'
+              }
+            ]
+          });
+        });
+
+        it('round-trips backslash and JSON values under NO_BACKSLASH_ESCAPES', async () => {
+          const teamId = createEntityId();
+          const owner = createEntityId();
+          const source = 'src\\nbs';
+          const pluginId = 'systemTool\\nbs_%!';
+          const name = 'Key\\nbs "quoted"';
+          const description = 'desc\\path %_!';
+          const secretsVal = { apiKey: 'a\\"b\\\\c' };
+
+          await runInTransaction(
+            async (tx) => {
+              const db = getOceanBaseExecutor({ datasource: 'main', tx });
+              const modeRow = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS mode
+              `.execute(db);
+              const originalMode = modeRow.rows[0]?.mode ?? '';
+              try {
+                await sql`
+                  SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+                `.execute(db);
+                const created = await repo.create({
+                  data: { teamId, tmbId: owner, source, pluginId, name, description, secretsVal },
+                  tx
+                });
+                expect(created).toMatchObject({ source, pluginId, name, description, secretsVal });
+                const listed = await repo.listAccessibleByTool({
+                  teamId,
+                  tmbId: owner,
+                  source,
+                  pluginId,
+                  tx
+                });
+                expect(listed).toHaveLength(1);
+                expect(listed[0]).toMatchObject({
+                  _id: created._id,
+                  source,
+                  pluginId,
+                  name,
+                  secretsVal
+                });
+                const updated = await repo.updateByOwner({
+                  id: created._id,
+                  teamId,
+                  tmbId: owner,
+                  data: {
+                    name: 'Updated\\nbs "quoted"',
+                    description: 'next\\path',
+                    secretsVal: { apiKey: 'c\\d"e' }
+                  },
+                  tx
+                });
+                expect(updated).toMatchObject({
+                  name: 'Updated\\nbs "quoted"',
+                  description: 'next\\path',
+                  secretsVal: { apiKey: 'c\\d"e' }
+                });
+                expect(
+                  await repo.deleteByOwner({ id: created._id, teamId, tmbId: owner, tx })
+                ).toBe(true);
+              } finally {
+                await sql`SET SESSION sql_mode = ${originalMode}`.execute(db);
+              }
+            },
+            { dialect: 'oceanbase' }
+          );
+        });
+      }
     });
   }
 });

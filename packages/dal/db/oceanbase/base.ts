@@ -94,6 +94,15 @@ export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
 };
 
 /**
+ * 构造 `VARBINARY` 列的精确等值谓词（UTF-8 字节绑定），用于各域共享 `encodeBinaryKey` 包装的收口。
+ * 列侧走原生 `VARBINARY` 字节比较，保持与 MongoDB 一致的 NO-PAD 语义并免疫 `NO_BACKSLASH_ESCAPES`。
+ */
+export const sqlOceanBaseVarbinaryEq = (column: string, value: string): RawBuilder<SqlBool> => {
+  const safeCol = sql.ref(assertOceanBaseIdentifier(column, 'VARBINARY equality column'));
+  return sql<SqlBool>`${safeCol} = ${Buffer.from(value, 'utf8')}`;
+};
+
+/**
  * 构造 `VARBINARY` 列的精确 `IN` 谓词，兼容 SeekDB `IN (X'', ...)` 漏匹配空字节串 `X''` 的已知行为：
  * 将 `''` 拆为可命中索引的 `col = X''`（`Buffer.alloc(0)`），非空值按 UTF-8 `Buffer` 十六进制字面量走 `=` / `IN (...)`。
  */

@@ -57,6 +57,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
         '20261208_0001_app_registrations',
         '20261215_0100_infra_locks',
         '20261215_0200_s3_moderation',
+        '20261215_0300_plugin_config',
         '20261215_0400_migration_ai_models',
         '20261215_0500_app_aux_outlinks',
         '20261215_0600_openapi_mcp_chat_pref',
@@ -97,6 +98,12 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`s3_upload_sessions`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`s3_ttls`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`system_moderation_records`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`plugin_tool_secrets`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_instance_configs`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_moderation_plugins`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_plugin_tools`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_plugin_tool_tags`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_installed_plugins`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_records`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_log_keys`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_template_types`'))).toBe(true);

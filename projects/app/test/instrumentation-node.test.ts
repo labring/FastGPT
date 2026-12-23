@@ -144,6 +144,8 @@ import * as systemMigrationRunnerModule from '@/migration/runner';
 import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { getSystemMigrationStateCollection as getMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import * as systemInstanceConfigDefaultConfig from '@fastgpt/service/common/system/systemInstanceConfig/defaultConfig';
+import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { FastGPTPluginClient } from '@fastgpt/global/sdk/fastgpt-plugin';
 
 afterEach(async () => {
@@ -339,6 +341,10 @@ describe('registerNodeInstrumentation', () => {
       ]
     });
     vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
+    // 该启动编排单测使用不可达的占位 OCEANBASE_DB_URI，systemInstanceConfig 接入 OB 仓储后需隔离默认配置初始化的真实建连查询。
+    const ensureDefaultSpy = vi
+      .spyOn(systemInstanceConfigDefaultConfig, 'ensureDefaultInstanceConfigInitialized')
+      .mockResolvedValueOnce([]);
 
     vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
     vi.stubEnv('MONGODB_URI', process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt');
@@ -406,6 +412,10 @@ describe('registerNodeInstrumentation', () => {
       expect(mocks.exit).not.toHaveBeenCalled();
       expect(mocks.runCoreOceanBaseDdlMigrations).toHaveBeenCalledTimes(1);
       expect(startMigrationRunnerSpy).toHaveBeenCalledTimes(1);
+      expect(ensureDefaultSpy).toHaveBeenCalledTimes(1);
+      expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        ensureDefaultSpy.mock.invocationCallOrder[0]
+      );
       expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.getInitConfig.mock.invocationCallOrder[0]
       );
@@ -433,6 +443,108 @@ describe('registerNodeInstrumentation', () => {
       mocks.useRealModelLoaders = false;
       publishSystemModelHandle(previousModelHandle);
       startMigrationRunnerSpy.mockRestore();
+      ensureDefaultSpy.mockRestore();
+      global.systemMigrationRunner?.stop();
+      vi.unstubAllEnvs();
+      await closeDbRuntime();
+      actualConfigure({ dialect: 'mongo' });
+    }
+  });
+
+  it('executes real snapshot config read during OceanBase startup and publishes persisted overrides', async () => {
+    vi.clearAllMocks();
+    const previousSnapshot = global.systemInstanceConfig;
+    mocks.postHealth.mockResolvedValue({ auth: true, data: 'success' });
+    setTestLicenseActive(true);
+    vi.spyOn(FastGPTPluginClient.prototype, 'getPluginServiceFeatures').mockResolvedValue({
+      remoteDebug: false
+    } as Awaited<ReturnType<FastGPTPluginClient['getPluginServiceFeatures']>>);
+    vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
+    mocks.getInitConfig.mockImplementation(async (options) => mocks.actualGetInitConfig!(options));
+    mocks.initSystemUser.mockResolvedValue(undefined);
+    mocks.loadModels.mockResolvedValue(undefined);
+    mocks.reloadModels.mockResolvedValue(undefined);
+    mocks.runCoreOceanBaseDdlMigrations.mockResolvedValue({
+      scope: 'core',
+      logMode: 'shared',
+      datasources: [
+        {
+          datasource: 'main',
+          applied: ['20261208_0001_app_registrations'],
+          reapplied: [],
+          skippedApplied: [],
+          skippedUnknownFutureIds: []
+        }
+      ]
+    });
+    const ensureDefaultSpy = vi
+      .spyOn(systemInstanceConfigDefaultConfig, 'ensureDefaultInstanceConfigInitialized')
+      .mockResolvedValue([]);
+    const siteRow = {
+      _id: '0123456789abcdef01234567',
+      legacy_id: null,
+      domain: 'site',
+      schema_version: 1,
+      revision: 2,
+      overrides: { name: 'OceanBase Startup Site' },
+      overrides_json_type: 'OBJECT',
+      explicit_default_paths: [],
+      explicit_default_paths_json_type: 'ARRAY',
+      updated_by: null,
+      updated_by_json_type: null,
+      created_at: new Date('2026-01-01T00:00:00.000Z'),
+      updated_at: new Date('2026-01-01T00:00:00.000Z')
+    };
+    const mockOb = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.toLowerCase().includes('`system_instance_configs`')) {
+        return { rows: [siteRow] };
+      }
+      return { rows: [] };
+    });
+    const obTxSpy = vi.fn<(params: Parameters<DbTransactionRunner>[0]) => void>();
+    const obTxRunner: DbTransactionRunner = async (params) => {
+      obTxSpy(params);
+      return params.execute(mockOb.db);
+    };
+
+    vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
+    vi.stubEnv('MONGODB_URI', process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt');
+    const actualConfigure = dalRuntime.configureDalRuntime;
+    vi.spyOn(dalRuntime, 'configureDalRuntime').mockImplementationOnce((opts) =>
+      actualConfigure({
+        ...opts,
+        dialect: 'oceanbase',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: obTxRunner
+      })
+    );
+
+    await closeDbRuntime();
+    try {
+      await registerNodeInstrumentation();
+      expect(mocks.exit).not.toHaveBeenCalled();
+      expect(mocks.runCoreOceanBaseDdlMigrations).toHaveBeenCalledTimes(1);
+      expect(ensureDefaultSpy).toHaveBeenCalledTimes(1);
+      const snapshotTransactions = obTxSpy.mock.calls.filter(
+        ([options]) => (options as { readConsistency?: unknown }).readConsistency === 'snapshot'
+      );
+      expect(snapshotTransactions.length).toBeGreaterThanOrEqual(1);
+      expect(
+        snapshotTransactions.every(
+          ([options]) =>
+            (options as { timeoutScope?: unknown; writeDurability?: unknown }).timeoutScope !==
+            'commit'
+        )
+      ).toBe(true);
+      expect(
+        mockOb.queries.some((query) =>
+          query.sql.toLowerCase().includes('`system_instance_configs`')
+        )
+      ).toBe(true);
+      expect(getSystemInstanceConfig().site.name).toBe('OceanBase Startup Site');
+    } finally {
+      global.systemInstanceConfig = previousSnapshot;
+      ensureDefaultSpy.mockRestore();
       global.systemMigrationRunner?.stop();
       vi.unstubAllEnvs();
       await closeDbRuntime();
