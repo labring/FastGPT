@@ -1,3 +1,4 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { maskSecretValue } from '../utils/maskSecretValue';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
@@ -31,6 +32,7 @@ import { getWorkflowFileInputsFromValue } from '../context/variables';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
 import { executeChildWorkflow } from '../child/runApp';
 import { getWorkflowContext, isInsideToolCall, pushWorkflowCallFrame } from '../context';
+import { buildStepMemoKey, COMMERCIAL_PLUGIN_OWN_FEE_MEMO_NODE_ID } from '../../memo/policy';
 import { createSystemToolResourceContext } from '../context/resource';
 import { loadChildWorkflowWithResource } from '../../resource/service';
 import type {
@@ -364,6 +366,14 @@ export const settlePluginWorkflowResult = async ({
       ? getAppToolOwnUsage({ plugin: workflowTool, error: hasBillingError })
       : 0;
   const childUsagePoints = Math.max(0, usagePoints - ownUsagePoints);
+  // 跨代备忘重放时子节点 flowUsages 为空、积分已还原到 runtimeSummary.totalPoints；
+  // 区分计费增量（usagePoints/childUsagePoints）与统计汇总（summaryChildPoints），避免漏计已备忘子节点积分。
+  const totalChildPoints = Math.max(runtimeSummary.totalPoints ?? 0, childrenPoints);
+  const summaryChildPoints = isCommercial
+    ? !hasBillingError && workflowTool.hasTokenFee
+      ? totalChildPoints
+      : 0
+    : totalChildPoints;
 
   const filteredPluginOutput = pluginOutput
     ? Object.keys(pluginOutput)
@@ -381,7 +391,8 @@ export const settlePluginWorkflowResult = async ({
     errorText,
     usagePoints,
     ownUsagePoints,
-    childUsagePoints
+    childUsagePoints,
+    summaryChildPoints
   };
 };
 
@@ -487,9 +498,9 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       pluginOutput,
       filteredPluginOutput,
       errorText,
-      usagePoints,
       ownUsagePoints,
-      childUsagePoints
+      childUsagePoints,
+      summaryChildPoints
     } = await settlePluginWorkflowResult({
       workflowTool,
       isCommercial: source === AppToolSourceEnum.commercial,
@@ -500,6 +511,20 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       isSuspended,
       isToolModerationBlocked
     });
+    const pluginMemoContext = getWorkflowContext().stepMemoContext;
+    const ownFeeAlreadyBilled = Boolean(
+      source === AppToolSourceEnum.commercial &&
+      !isSuspended &&
+      ownUsagePoints > 0 &&
+      pluginMemoContext?.lookupMemo({
+        memoKey: buildStepMemoKey({
+          scopePath: pluginMemoContext.scopePath,
+          nodeId: COMMERCIAL_PLUGIN_OWN_FEE_MEMO_NODE_ID,
+          activationIdx: 0
+        })
+      }).status === 'hit'
+    );
+    const billableUsagePoints = (ownFeeAlreadyBilled ? 0 : ownUsagePoints) + childUsagePoints;
     props.nodeSummary.mergeNodeSummary({
       ...(shouldStoreChildNodeResponses
         ? {
@@ -507,7 +532,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
             llmOutputTokens: runtimeSummary.llmOutputTokens
           }
         : {}),
-      totalPoints: childUsagePoints,
+      totalPoints: summaryChildPoints,
       ...(shouldStoreChildNodeResponses
         ? { citeCollectionIds: runtimeSummary.citeCollectionIds }
         : {}),
@@ -516,13 +541,15 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
         ? { hasToolResultModerated: true }
         : {})
     });
-    // Child run not push usage
-    props.usagePush([
-      {
-        moduleName: workflowTool.name,
-        totalPoints: usagePoints
-      }
-    ]);
+    // Child run not push usage（跨代已计固定费且无新子用量时跳过零额冗余写单）
+    if (!ownFeeAlreadyBilled || billableUsagePoints > 0) {
+      props.usagePush([
+        {
+          moduleName: workflowTool.name,
+          totalPoints: billableUsagePoints
+        }
+      ]);
+    }
     const toolResponse = isToolModerationBlocked
       ? MODERATION_BLOCKED_REPLACE_TEXT
       : filteredPluginOutput;
@@ -562,6 +589,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     };
   } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) throw error;
     return getNodeErrResponse({
       error,
       [DispatchNodeResponseKeyEnum.nodeResponse]: { moduleLogo: workflowTool?.avatar }

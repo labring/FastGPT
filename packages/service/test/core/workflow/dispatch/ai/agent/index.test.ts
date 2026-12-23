@@ -49,6 +49,8 @@ import {
   createWorkflowEntryNodeResponseSink,
   type WorkflowNodeResponseInput
 } from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
+import { createAgentNodeResponseCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agent/nodeResponseCollector';
+import { WorkflowStepMemoContext } from '@fastgpt/service/core/workflow/memo/context';
 import { runWorkflow as runWorkflowWithoutContext } from '@fastgpt/service/core/workflow/dispatch/index';
 import { dispatchRunAgent as dispatchRunAgentWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent';
 import * as Tracing from '@fastgpt/service/common/tracing';
@@ -2275,7 +2277,10 @@ describe('dispatchRunAgent user context', () => {
   describe('WorkflowQueue error response deduplication & OTel span status', () => {
     type LoopRt = { emitEvent: (event: AgentLoopEvent) => void };
     type RunOpts = Partial<
-      Pick<Parameters<typeof runWf>[0], 'nodeResponseSink' | 'workflowStreamResponse'>
+      Pick<
+        Parameters<typeof runWf>[0],
+        'nodeResponseSink' | 'workflowStreamResponse' | 'stepMemoContext'
+      >
     > & { catchError?: boolean; withStart?: boolean };
     const runWf = createTestWorkflowDispatch(runWorkflowWithoutContext, { newWorkflow: true });
     const teamId = '654a4107c32f3bf5f998452f';
@@ -2346,6 +2351,7 @@ describe('dispatchRunAgent user context', () => {
         runtimeNodes: opts.withStart ? [start, agent] : [agent],
         runtimeEdges: opts.withStart ? [edge] : [],
         workflowStreamResponse: opts.workflowStreamResponse,
+        ...(opts.stepMemoContext ? { stepMemoContext: opts.stepMemoContext } : {}),
         nodeResponseSink: opts.nodeResponseSink ?? { hasOutput: true, publish: pub }
       });
       return { pub: pub.mock.calls.flatMap(([r]) => r.map((x) => x.response)), result };
@@ -2422,13 +2428,22 @@ describe('dispatchRunAgent user context', () => {
       }
     });
 
-    it.each(['item5-llm-error', 'item5-tool-then-done', 'item5-tool-then-error'] as const)(
-      'flat chatAgent workflowStart->Agent handles batch=5 DbTransactionOutcomeUnknownError (%s)',
+    it.each([
+      'item5-llm-error',
+      'item5-tool-then-done',
+      'item5-tool-then-error',
+      'item5-ordinary-degrade'
+    ] as const)(
+      'flat chatAgent workflowStart->Agent propagates batch=5 6225 and degrades ordinary failure (%s)',
       async (scenario) => {
+        const isOrdinary = scenario === 'item5-ordinary-degrade';
+        const isDone = scenario === 'item5-tool-then-done' || isOrdinary;
+        const first6225 = new DbTransactionOutcomeUnknownError(new Error('ack-1'));
         const batches: string[][] = [];
         const createMany = async ({ items }: { items: readonly { data: { id: string } }[] }) => {
           batches.push(items.map((x) => x.data.id));
-          if (batches.length === 1) throw new DbTransactionOutcomeUnknownError(new Error('ack'));
+          if (isOrdinary && batches.length <= 4) throw new Error('transient db write error');
+          if (!isOrdinary && batches.length === 1) throw first6225;
           return items.length;
         };
         const flow: Record<string, unknown>[] = [];
@@ -2439,8 +2454,16 @@ describe('dispatchRunAgent user context', () => {
         const wBase = { ...app, chatId: 'c', chatItemDataId: 'i' };
         const writer = createWorkflowNodeResponseWriter({ ...wBase, repo: { createMany } });
         const sink = createWorkflowEntryNodeResponseSink({ writer, apiVersion: 'v2' });
+        const memoCtx = new WorkflowStepMemoContext({
+          ...app,
+          runId: `run-${scenario}`,
+          epoch: 1,
+          chatId: 'c',
+          responseChatItemId: 'i',
+          canPersistMemos: true
+        });
+        const saveMemoSpy = vi.spyOn(memoCtx, 'saveMemo').mockResolvedValue(true);
         const err = new Error('upstream 500');
-        const isDone = scenario === 'item5-tool-then-done';
         runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
           emitLlm(runtime, 'tool_calls', undefined, 1);
           emitTool(runtime, 'c1');
@@ -2449,20 +2472,54 @@ describe('dispatchRunAgent user context', () => {
           emitLlm(runtime, isDone ? 'stop' : 'error', isDone ? undefined : err, 3);
           return isDone ? loopRes(undefined, 'done') : loopRes(err);
         });
-        const runOpts = { withStart: true, nodeResponseSink: sink, workflowStreamResponse: sse };
-        const { result } = await runAgentInQueue(true, runOpts);
-        await sink.close();
+        const runOpts = {
+          withStart: true,
+          nodeResponseSink: sink,
+          workflowStreamResponse: sse,
+          stepMemoContext: memoCtx
+        };
 
+        if (isOrdinary) {
+          const { result } = await runAgentInQueue(true, runOpts);
+          await sink.close();
+          expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+          expect(sink.getFailedFlushCount()).toBe(1);
+          expect(result.assistantResponses.at(-1)).toMatchObject({ text: { content: 'done' } });
+          expect(saveMemoSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ memoKey: 'root::a::0' })
+          );
+          // Collector preserves first 6225 over later 6225/ordinary failures
+          const second6225 = new DbTransactionOutcomeUnknownError(new Error('ack-2'));
+          const pub = vi
+            .fn()
+            .mockRejectedValueOnce(new Error('ordinary'))
+            .mockRejectedValueOnce(first6225)
+            .mockRejectedValueOnce(second6225);
+          const colSink = createWorkflowEntryNodeResponseSink({ output: { publish: pub } });
+          const col = createAgentNodeResponseCollector({ nodeResponseSink: colSink });
+          const r = {
+            id: 'r',
+            nodeId: 'a',
+            moduleName: 'Agent',
+            moduleType: FlowNodeTypeEnum.agent
+          };
+          col.appendNodeResponse(r);
+          col.appendNodeResponse(r);
+          col.appendNodeResponse(r);
+          await expect(col.flush()).rejects.toBe(first6225);
+          return;
+        }
+
+        await expect(runAgentInQueue(true, runOpts)).rejects.toBe(first6225);
+        await sink.close();
+        expect(saveMemoSpy).not.toHaveBeenCalled();
         expect(batches.map((b) => b.length)).toEqual(scenario === 'item5-llm-error' ? [5] : [5, 1]);
         if (batches.length === 2) {
           expect(batches[0]).not.toContain(batches[1][0]);
           expect(flow.at(-1)).toMatchObject({ id: batches[1][0], moduleName: master });
         }
-        expect(result.workflowRuntimeSummary.errorCount).toBe(isDone ? 0 : 1);
         const wantErr = isDone ? [] : [{ moduleName: master, errorText: err.message }];
         expect(flow.filter((d) => d.errorText)).toMatchObject(wantErr);
-        const ans = result.assistantResponses.at(-1);
-        if (isDone) expect(ans).toMatchObject({ text: { content: 'done' } });
       }
     );
 

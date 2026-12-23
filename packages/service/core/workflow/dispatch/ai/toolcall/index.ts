@@ -1,4 +1,5 @@
 import z from 'zod';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatItemMiniSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -273,6 +274,7 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     });
 
     if (error) {
+      if (isDbTransactionOutcomeUnknownError(error)) throw error;
       if (!isWorkflowStopping(workflowContext)) {
         checkpointContext?.clearScope();
       }
@@ -336,6 +338,7 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       [DispatchNodeResponseKeyEnum.nodeResponse]: nodeResponse
     };
   } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) throw error;
     if (!isWorkflowStopping(workflowContext)) {
       checkpointContext?.clearScope();
     }

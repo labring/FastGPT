@@ -36,6 +36,7 @@ const {
   getSystemToolRuntimeMock,
   getSystemToolDetailMock,
   resolveSystemToolInputConfigMock,
+  withPluginClientIdempotencyKeyMock,
   workflowContextMock,
   mockLogger
 } = vi.hoisted(() => ({
@@ -49,6 +50,7 @@ const {
   getSystemToolRuntimeMock: vi.fn(),
   getSystemToolDetailMock: vi.fn(),
   resolveSystemToolInputConfigMock: vi.fn(),
+  withPluginClientIdempotencyKeyMock: vi.fn((_key: string | undefined, fn: () => unknown) => fn()),
   workflowContextMock: { mcpClientMemory: {} as Record<string, unknown> },
   mockLogger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
@@ -98,7 +100,8 @@ vi.mock('@fastgpt/service/common/middle/tracks/utils', () => ({
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
   pluginClient: {
     runToolStream: runToolStreamMock
-  }
+  },
+  withPluginClientIdempotencyKey: withPluginClientIdempotencyKeyMock
 }));
 
 vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
@@ -1136,6 +1139,51 @@ describe('dispatchRunTool runtime toolset auth', () => {
     const token = runToolStreamMock.mock.calls[0][0].systemVar.invokeToken as string;
     const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
     expect(payload.authorizedDatasetIds).toEqual([datasetBoundHere]);
+  });
+  it('forwards workflowContext.nodeIdempotencyKey to system tools, modern MCP tools, and legacy MCP tools', async () => {
+    const idempotencyKey = 'run-idem-1:root::tool-node::0';
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        nodeIdempotencyKey: idempotencyKey
+      },
+      async () => {
+        // 1. System tool (via withPluginClientIdempotencyKey)
+        await dispatchRunToolWithoutContext(
+          createRunToolProps({ systemTool: { toolId: 'systemTool-search' } })
+        );
+        expect(withPluginClientIdempotencyKeyMock).toHaveBeenCalledWith(
+          idempotencyKey,
+          expect.any(Function)
+        );
+
+        // 2. Modern inline MCP tool
+        mcpToolCallMock.mockClear();
+        await dispatchRunToolWithoutContext(
+          createRunToolProps({
+            mcpTool: {
+              name: 'search',
+              description: 'Search',
+              inputSchema: { type: 'object' },
+              url: 'https://mcp.example.com'
+            }
+          })
+        );
+        expect(mcpToolCallMock).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey }));
+
+        // 3. Legacy single MCP tool (toolData)
+        mcpToolCallMock.mockClear();
+        const legacyProps = createRunToolProps({});
+        legacyProps.params = {
+          query: 'fastgpt',
+          toolData: { name: 'search', url: 'https://mcp.example.com' }
+        };
+        await dispatchRunToolWithoutContext(legacyProps);
+        expect(mcpToolCallMock).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey }));
+      }
+    );
   });
 });
 

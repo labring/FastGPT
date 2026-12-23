@@ -1,4 +1,4 @@
-import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
+import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -29,24 +29,32 @@ async function handler(req: NextApiRequest, _res: NextApiResponse): Promise<Stop
   });
   const resolvedSourceId = authRes.sourceId;
 
-  // Stop API 只负责可靠写入停止标记；客户端收到确认后会主动断开当前流。
-  await setAgentRuntimeStop({
+  // 先读取当前活跃租约中的 runId，将停止信号绑定到目标运行轮次，防止旧代次清理误删新一轮停止信号。
+  const leaseBeforeStop = await getChatGenerationLeaseState({
     sourceType,
     sourceId: resolvedSourceId,
     chatId
   });
 
-  const generationStatuses = await getChatGenerationStatuses({
+  // Stop API 只负责可靠写入停止标记；客户端收到确认后会主动断开当前流。
+  await setAgentRuntimeStop({
     sourceType,
     sourceId: resolvedSourceId,
-    chatIds: [chatId]
+    chatId,
+    ...(leaseBeforeStop.runId ? { runId: leaseBeforeStop.runId } : {})
+  });
+
+  const leaseAfterStop = await getChatGenerationLeaseState({
+    sourceType,
+    sourceId: resolvedSourceId,
+    chatId
   });
 
   return StopV2ChatResponseSchema.parse({
     success: true,
     // 兼容旧客户端字段：接口不再等待后台收尾，因此不确认 completed。
     completed: false,
-    chatGenerateStatus: generationStatuses.get(chatId) ?? ChatGenerateStatusEnum.done
+    chatGenerateStatus: leaseAfterStop.status ?? ChatGenerateStatusEnum.done
   });
 }
 

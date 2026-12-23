@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
-import { updateChatPublishSource } from '../publishSource/service';
+import {
+  updateChatPublishSource,
+  type PublishSourceOwnershipState
+} from '../publishSource/service';
+import { supportsChatGenerationEpoch } from '../generationEpoch';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
+  ChatGenerateStatusEnum,
   ChatRoleEnum,
   isSkipSaveChatId,
   NO_RECORD_CHAT_ID
@@ -15,6 +20,7 @@ import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat
 import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
@@ -29,7 +35,11 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { validateChatRoundDataIds } from './dataIdValidation';
 import { canWriteGeneratedTitle, syncGeneratedChatTitleFromUserContent } from '../title';
 import type { ChatSourceParams } from '../source';
-import { tryStartChatGenerationLease, type ChatGenerationLeaseRecovery } from '../generationLease';
+import {
+  getChatGenerationLeaseState,
+  tryStartChatGenerationLease,
+  type ChatGenerationLeaseRecovery
+} from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
 import { collectPersistChatFileKeys, persistChatFiles } from './persistChatFiles';
@@ -112,6 +122,8 @@ export type PreChatRoundParams = Omit<
   locale?: localeType;
   /** 可选：将首轮自动标题生成延后至 Worker 侧统一入流（防 HTTP/Worker 双写交错）。 */
   deferTitleGeneration?: boolean;
+  /** 可选：显式指定本轮运行 ID（如定时触发按 slotTime 派生的确定性 runId）；缺省自动生成 UUID。 */
+  runId?: string;
   /** 可选：当前请求是否为流式响应（默认 true；非流式传 false 使租约不暴露空流 runId，/resume 等释租回读 DB）。 */
   stream?: boolean;
 };
@@ -124,6 +136,8 @@ export type PreChatRoundResult = {
   runId?: string;
   /** 本次运行的 epoch 序号（阶段一固定为 1）。 */
   epoch?: number;
+  /** 标记 preChatRound 已在 chats 中预锚定 `{ genRunId, genEpoch: 0, genFinalized: false }`。 */
+  chatEpochArmed?: boolean;
   /** 本轮生成租约 token，供流恢复镜像绑定同一轮次；不持久化。 */
   generationToken?: string;
   /** 请求退出时释放独立续租；不持久化或向 workflow 传递租约身份。 */
@@ -403,12 +417,14 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
   chatId,
   responseChatItemId,
   activeCheckpoint,
-  answeringInterrupt
+  answeringInterrupt,
+  fenceRunId
 }: ChatSourceParams & {
   chatId: string;
   responseChatItemId: string;
   activeCheckpoint: ChatCheckpointDomainDTO;
   answeringInterrupt: PendingInterruptEntry;
+  fenceRunId?: string;
 }): Promise<boolean> => {
   if (isSkipSaveChatId(chatId)) return false;
 
@@ -421,9 +437,8 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
     .map((entry) => entry.interruptId)
     .filter((id) => id !== answeringInterrupt.interruptId);
 
-  let rolledBack = false;
-  await runInTransaction(
-    async (tx) => {
+  return runInTransaction(
+    async (tx): Promise<boolean> => {
       // 安全守卫（串行事务读）：
       // 1. 预创建的 AI 占位仍完全空白（未开跑）；
       // 2. 会话尚未产生新断点；
@@ -458,7 +473,18 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
         existingCheckpoint ||
         latestActiveItem?.dataId !== responseChatItemId
       ) {
-        return;
+        return false;
+      }
+
+      // 首次修改前先做 chats 围栏条件写：若新轮次已预写 genRunId 或本轮已封口，整笔跳过绝不篡改占位/卡片/断点。
+      const roundMatched = await injectRepo(ChatRepoToken).markRoundFailed({
+        ...chatSource,
+        chatId,
+        ...(fenceRunId ? { fenceRunId } : {}),
+        tx
+      });
+      if (fenceRunId && !roundMatched) {
+        return false;
       }
 
       // 将确认未开跑的 Human/AI 占位原位改名至归档 dataId 后再软删，释放原始 responseChatItemId 供客户端原样重试
@@ -520,12 +546,10 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
         tx
       });
 
-      rolledBack = true;
+      return true;
     },
-    { repos: [ChatItemRepoToken, ChatCheckpointRepoToken] }
+    { repos: [ChatRepoToken, ChatItemRepoToken, ChatCheckpointRepoToken] }
   );
-
-  return rolledBack;
 };
 
 /**
@@ -543,12 +567,14 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const shouldResolveCheckpoint = params.resolveInteractiveCheckpoint ?? true;
 
   const runEntryModerationWithStop = async (
-    moderationResponseChatItemId: string
+    moderationResponseChatItemId: string,
+    runId?: string
   ): Promise<{ stopped: boolean }> => {
     const entryStopController = await createChatStopController({
       sourceType: params.sourceType,
       sourceId: params.sourceId,
-      chatId
+      chatId,
+      ...(runId ? { runId } : {})
     });
     let stopped = false;
     try {
@@ -597,7 +623,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     if (params.interruptId?.trim()) {
       throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
     }
-    const runId = randomUUID();
+    const runId = params.runId || randomUUID();
     const epoch = 1;
     // 不落库的入口没有 lease，先在入口审核前重置上一轮遗留信号，再监听本轮审核期间的停止请求。
     await delAgentRuntimeStopSign({
@@ -605,7 +631,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       sourceId: params.sourceId,
       chatId
     });
-    const { stopped } = await runEntryModerationWithStop(responseChatItemId);
+    const { stopped } = await runEntryModerationWithStop(responseChatItemId, runId);
     return {
       chatId,
       responseChatItemId,
@@ -622,7 +648,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   }
 
   // 1. 先抢占生成租约并按快照清理上一轮遗留停止标记，持锁后再读取权威断点。
-  const runId = randomUUID();
+  const runId = params.runId || randomUUID();
   const epoch = 1;
   const generationToken = randomUUID();
   const lease = await tryStartChatGenerationLease({
@@ -636,6 +662,35 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     streamResumeEnabled: params.stream ?? true
   });
   if (!lease) throw ChatErrEnum.chatIsGenerating;
+
+  const hasConfirmedLease = lease.getLeaseValue().length > 0;
+  // 返回三态租约归属：确认持租（owned）、已失租或被他轮占用（lost）、Redis 降级未能确认（unconfirmed）。
+  // 即使获取阶段降级（hasConfirmedLease=false），仍主动查一次 Redis：若 Redis 已恢复并显示他轮持租即判 lost，
+  // 否则返回 unconfirmed，禁止覆盖 Mongo 中另一轮未终结的活跃锚点。
+  const verifyLeaseOwnership = async (): Promise<PublishSourceOwnershipState> => {
+    if (lease.leaseLostSignal.aborted) return 'lost';
+    try {
+      const state = await getChatGenerationLeaseState({
+        sourceType: params.sourceType,
+        sourceId: params.sourceId,
+        chatId,
+        fallbackOnError: false
+      });
+      if (
+        state.status === ChatGenerateStatusEnum.generating &&
+        state.token === generationToken &&
+        (state.runId === undefined || state.runId === runId)
+      ) {
+        return 'owned';
+      }
+      if (state.status === ChatGenerateStatusEnum.generating) {
+        return 'lost';
+      }
+      return hasConfirmedLease ? 'lost' : 'unconfirmed';
+    } catch {
+      return hasConfirmedLease ? 'lost' : 'unconfirmed';
+    }
+  };
 
   try {
     const resolvedCheckpoint = shouldResolveCheckpoint
@@ -707,7 +762,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       await lease.updateRecovery({ reusePreviousAi: true });
 
       const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
-        previousAiItem.dataId
+        previousAiItem.dataId,
+        runId
       );
       if (stoppedDuringEntryModeration) {
         await closeStoppedCheckpointInTx();
@@ -721,14 +777,20 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         };
       }
 
-      // 交互续跑复用原 AI，先确认记录有效，再在 preChat 中记录本次来源。
-      const publishSource = await updateChatPublishSource({ ...params, chatId });
+      const chatEpochArmed = supportsChatGenerationEpoch();
+      // 交互续跑复用原 AI，先确认记录有效，再在 preChat 中记录本次来源（支持代次 CAS 时同步预锚定 genRunId）。
+      const publishSource = await updateChatPublishSource({
+        ...params,
+        chatId,
+        ...(chatEpochArmed ? { genRunId: runId, verifyOwnership: verifyLeaseOwnership } : {})
+      });
 
       return {
         chatId,
         responseChatItemId: previousAiItem.dataId,
         runId,
         epoch,
+        chatEpochArmed,
         generationToken,
         releaseGenerationLease: lease.release,
         releaseGenerationLeaseIfOwned: lease.releaseIfOwned,
@@ -749,8 +811,10 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       };
     }
 
-    const { stopped: stoppedDuringEntryModeration } =
-      await runEntryModerationWithStop(responseChatItemId);
+    const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
+      responseChatItemId,
+      runId
+    );
     if (stoppedDuringEntryModeration) {
       await closeStoppedCheckpointInTx();
       await lease.release();
@@ -771,7 +835,12 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       responseChatItemId
     });
 
-    const publishSource = await updateChatPublishSource({ ...params, chatId });
+    const chatEpochArmed = supportsChatGenerationEpoch();
+    const publishSource = await updateChatPublishSource({
+      ...params,
+      chatId,
+      ...(chatEpochArmed ? { genRunId: runId, verifyOwnership: verifyLeaseOwnership } : {})
+    });
 
     const preparedChatRound = await prepareChatRound({
       ...params,
@@ -812,6 +881,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       responseChatItemId,
       runId,
       epoch,
+      chatEpochArmed,
       generationToken,
       releaseGenerationLease: lease.release,
       releaseGenerationLeaseIfOwned: lease.releaseIfOwned,
@@ -836,7 +906,12 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         : {})
     };
   } catch (error) {
-    await lease.release();
+    // DAL I3：事务提交结果未知（如 OceanBase 6225）时绝不释放租约，移交交由 TTL 保护并发核验窗口。
+    if (isDbTransactionOutcomeUnknownError(error)) {
+      lease.handoff();
+    } else {
+      await lease.release();
+    }
     throw error;
   }
 };
