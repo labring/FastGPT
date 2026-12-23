@@ -31,7 +31,6 @@ import {
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';

@@ -11,6 +11,7 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
+import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetRepository } from '../../../../db/repos/dataset/oceanbase/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
@@ -3407,26 +3408,13 @@ describe.each(obBackends)(
           .raw(`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`)
           .execute(conn);
         try {
-          const singleRuntime = {
-            dialect: 'oceanbase' as const,
-            assertOpen: () => undefined,
-            getOceanBaseExecutorResolver:
-              () =>
-              ({ nativeTx }: any) =>
-                nativeTx ?? conn,
-            getTransactionRunner:
-              () =>
-              async ({ execute }: any) =>
-                execute(conn),
-            resolveEffectiveDatasource: (ds: any) => ds,
-            getLogger: () => ({
-              debug: () => undefined,
-              info: () => undefined,
-              warn: () => undefined,
-              error: () => undefined
-            })
-          };
-          const escRepo = new OceanBaseDatasetRepository(singleRuntime as any);
+          const singleRuntime = new DbRuntime({
+            dialect: 'oceanbase',
+            mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+            oceanBaseExecutorResolver: ({ nativeTx }) => nativeTx ?? conn,
+            transactionRunner: async ({ execute }) => execute(conn)
+          });
+          const escRepo = new OceanBaseDatasetRepository(singleRuntime);
           const managedTx = createManagedDbSession({
             dialect: 'oceanbase',
             datasource: 'main',
@@ -3636,23 +3624,13 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
       }
       return { rows: [] };
     });
-    const fakeRuntime = {
-      dialect: 'oceanbase' as const,
-      assertOpen: () => undefined,
-      getOceanBaseExecutorResolver: () => () => mockOb.db,
-      getTransactionRunner:
-        () =>
-        async ({ execute }: any) =>
-          execute(mockOb.db),
-      resolveEffectiveDatasource: (ds: any) => ds,
-      getLogger: () => ({
-        debug: () => undefined,
-        info: () => undefined,
-        warn: () => undefined,
-        error: () => undefined
-      })
-    };
-    const obRepo = new OceanBaseDatasetRepository(fakeRuntime as any);
+    const runtime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mockOb.db,
+      transactionRunner: async ({ execute }) => execute(mockOb.db)
+    });
+    const obRepo = new OceanBaseDatasetRepository(runtime);
     const page = await obRepo.findActivePageForList({
       teamId,
       access: { kind: 'ids', datasetIds: accessIds },

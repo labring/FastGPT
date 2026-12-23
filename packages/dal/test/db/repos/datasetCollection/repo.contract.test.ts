@@ -20,7 +20,7 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetCollectionRepository } from '../../../../db/repos/datasetCollection/oceanbase/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
@@ -4024,26 +4024,13 @@ describe.each(obBackends)(
           .raw(`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`)
           .execute(conn);
         try {
-          const singleRuntime = {
-            dialect: 'oceanbase' as const,
-            assertOpen: () => undefined,
-            getOceanBaseExecutorResolver:
-              () =>
-              ({ nativeTx }: any) =>
-                nativeTx ?? conn,
-            getTransactionRunner:
-              () =>
-              async ({ execute }: any) =>
-                execute(conn),
-            resolveEffectiveDatasource: (ds: any) => ds,
-            getLogger: () => ({
-              debug: () => undefined,
-              info: () => undefined,
-              warn: () => undefined,
-              error: () => undefined
-            })
-          };
-          const escRepo = new OceanBaseDatasetCollectionRepository(singleRuntime as any);
+          const singleRuntime = new DbRuntime({
+            dialect: 'oceanbase',
+            mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+            oceanBaseExecutorResolver: ({ nativeTx }) => nativeTx ?? conn,
+            transactionRunner: async ({ execute }) => execute(conn)
+          });
+          const escRepo = new OceanBaseDatasetCollectionRepository(singleRuntime);
           const managedTx = createManagedDbSession({
             dialect: 'oceanbase',
             datasource: 'main',
@@ -4286,23 +4273,13 @@ describe.each(obBackends)(
 describe('OceanBaseDatasetCollectionRepository unit regressions (replay safety, snapshot filter, narrow read)', () => {
   const createMockRuntime = (responder: Parameters<typeof createMockOceanBaseKysely>[0]) => {
     const mockOb = createMockOceanBaseKysely(responder);
-    const runtime = {
-      dialect: 'oceanbase' as const,
-      assertOpen: () => undefined,
-      getOceanBaseExecutorResolver: () => () => mockOb.db,
-      getTransactionRunner:
-        () =>
-        async ({ execute }: any) =>
-          execute(mockOb.db),
-      resolveEffectiveDatasource: (ds: any) => ds,
-      getLogger: () => ({
-        debug: () => undefined,
-        info: () => undefined,
-        warn: () => undefined,
-        error: () => undefined
-      })
-    };
-    return { mockOb, repo: new OceanBaseDatasetCollectionRepository(runtime as any) };
+    const runtime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mockOb.db,
+      transactionRunner: async ({ execute }) => execute(mockOb.db)
+    });
+    return { mockOb, repo: new OceanBaseDatasetCollectionRepository(runtime) };
   };
 
   it('throws DbRecordCorruptedError (not ZodError) on corrupted narrow reads and returns null/undefined on miss', async () => {
