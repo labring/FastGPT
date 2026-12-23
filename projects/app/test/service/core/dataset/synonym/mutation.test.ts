@@ -49,7 +49,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
-import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { selectCoreOceanBaseDdls } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import {
   countDatasetDataDocs,
   findDatasetDataDocById,
@@ -166,17 +166,9 @@ const synonymHybridTables = [
   'usage_items',
   'vector_tasks'
 ] as const;
-const synonymHybridDdls = synonymHybridTables.map((table) => {
-  const tableHeader = new RegExp(`CREATE TABLE IF NOT EXISTS \`${table}\`\\s*\\(`);
-  const matched = coreOceanBaseDdls.find((ddl) => tableHeader.test(ddl));
-  if (!matched) {
-    throw new Error(`Missing OceanBase DDL for table: ${table}`);
-  }
-  return matched;
-});
 const synonymHybridRuntime = createHybridOceanBaseRuntime({
   tables: synonymHybridTables,
-  ddls: synonymHybridDdls
+  ddls: selectCoreOceanBaseDdls(synonymHybridTables)
 });
 
 describe('createDatasetSynonymMutation', () => {
