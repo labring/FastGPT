@@ -1665,6 +1665,46 @@ export class OceanBaseTeamMemberRepository
     );
   }
 
+  async listActiveTeamIdsByUserPage({
+    userId,
+    cursorTeamId,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    userId: string;
+    cursorTeamId?: string;
+    limit: number;
+  } & DbReadOptions): Promise<TeamMemberTeamIdDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedUserId = this.tryNormalizeId(userId);
+    if (normalizedUserId === null) {
+      return [];
+    }
+    const normalizedCursorTeamId =
+      cursorTeamId !== undefined ? this.tryNormalizeId(cursorTeamId) : null;
+    if (cursorTeamId !== undefined && normalizedCursorTeamId === null) {
+      return [];
+    }
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+
+    let query = executor
+      .selectFrom(TeamMemberTableName)
+      .select(['_id', 'team_id'])
+      .where('user_id', '=', normalizedUserId)
+      .where('status', '=', TeamMemberStatusEnum.active);
+
+    if (normalizedCursorTeamId !== null) {
+      query = query.where('team_id', '>', normalizedCursorTeamId);
+    }
+
+    const rows = await query.orderBy('team_id', 'asc').limit(safeLimit).execute();
+    return this.parseList(
+      rows.map((r) => ({ _id: r._id, teamId: r.team_id })),
+      TeamMemberTeamIdReadSchema
+    );
+  }
+
   async listMembershipsByUser({
     userId,
     tx,

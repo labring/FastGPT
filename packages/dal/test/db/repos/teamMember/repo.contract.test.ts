@@ -147,6 +147,33 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     expect(insertedBulk).toHaveLength(bulkCount);
     expect(insertedBulk.map((item) => item.userId)).toEqual(bulkUsers);
 
+    // listActiveTeamIdsByUserPage 稳定游标分页（按 teamId 升序，不漏不重）
+    const pagedUser = createEntityId();
+    const pagedTeamIds = [createEntityId(), createEntityId(), createEntityId()].sort();
+    for (const tid of pagedTeamIds) {
+      await repo.create({
+        data: {
+          teamId: tid,
+          userId: pagedUser,
+          name: 'paged',
+          nameSortKey: '0:p:paged',
+          status: TeamMemberStatusEnum.active
+        }
+      });
+    }
+    const page1 = await repo.listActiveTeamIdsByUserPage({ userId: pagedUser, limit: 2 });
+    expect(page1.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(0, 2));
+    const page2 = await repo.listActiveTeamIdsByUserPage({
+      userId: pagedUser,
+      cursorTeamId: page1[1].teamId,
+      limit: 2
+    });
+    expect(page2.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(2));
+    expect(await repo.listActiveTeamIdsByUserPage({ userId: 'bad', limit: 2 })).toEqual([]);
+    expect(
+      await repo.listActiveTeamIdsByUserPage({ userId: pagedUser, cursorTeamId: 'bad', limit: 2 })
+    ).toEqual([]);
+
     // upsertRootMember 创建与并发收敛
     const rootTeam = createEntityId();
     const rootUser = createEntityId();

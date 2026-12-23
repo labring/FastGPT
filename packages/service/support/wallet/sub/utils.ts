@@ -177,10 +177,13 @@ export const getPlansCanHideShareBrand = ({
 export const initTeamFreePlan = async ({
   teamId,
   isWecomTeam = false,
+  expectedExpiredTime,
   tx
 }: {
   teamId: string;
   isWecomTeam?: boolean;
+  /** 仅用于懒重置并发防重：传入观察到的旧 `expiredTime`，仅首个匹配更新会重置积分与周期。 */
+  expectedExpiredTime?: Date;
   tx?: DbSession;
 }) => {
   const normalizedTeamId = String(teamId);
@@ -246,11 +249,23 @@ export const initTeamFreePlan = async ({
       ...(specialConfig ?? {})
     };
 
-    await teamSubRepo.updateById({
-      id: freePlan._id,
-      data: resetPatch,
-      tx
-    });
+    if (expectedExpiredTime !== undefined) {
+      const updated = await teamSubRepo.resetExpiredFreePlanById({
+        id: freePlan._id,
+        expectedExpiredTime,
+        data: resetPatch,
+        tx
+      });
+      if (!updated) {
+        return freePlan;
+      }
+    } else {
+      await teamSubRepo.updateById({
+        id: freePlan._id,
+        data: resetPatch,
+        tx
+      });
+    }
     return {
       ...freePlan,
       ...resetPatch
@@ -388,7 +403,12 @@ const readTeamPlanSnapshot = async ({
     teamStandardPlans.length === 0
   ) {
     logger.info('Initializing free standard plan', { teamId });
-    await initTeamFreePlan({ teamId });
+    await initTeamFreePlan({
+      teamId,
+      ...(standardPlan?.currentSubLevel === StandardSubLevelEnum.free && standardPlan.expiredTime
+        ? { expectedExpiredTime: standardPlan.expiredTime }
+        : {})
+    });
     return readTeamPlanSnapshot({ teamId });
   }
 

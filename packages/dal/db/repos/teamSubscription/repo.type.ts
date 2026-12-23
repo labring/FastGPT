@@ -396,6 +396,19 @@ export type TeamSubscriptionRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
+  /**
+   * 仅当记录仍为免费标准套餐且 `expiredTime` 等于 `expectedExpiredTime` 时原子更新。
+   * - `id` 非法、无有效更新字段或已被并发重置/变更时返回 `false`；
+   * - 命中并完成更新返回 `true`。
+   */
+  resetExpiredFreePlanById: (
+    params: {
+      id: string;
+      expectedExpiredTime: Date;
+      data: UpdateTeamSubscriptionWriteInput;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
   updateFirstStandardPlanByTeam: (
     params: {
       teamId: string;

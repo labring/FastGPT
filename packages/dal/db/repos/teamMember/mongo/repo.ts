@@ -1235,6 +1235,42 @@ export class MongoTeamMemberRepository
     return this.parseList(docs, TeamMemberTeamIdReadSchema);
   }
 
+  async listActiveTeamIdsByUserPage({
+    userId,
+    cursorTeamId,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    userId: string;
+    cursorTeamId?: string;
+    limit: number;
+  } & DbReadOptions): Promise<TeamMemberTeamIdDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const userOid = this.tryOid(userId);
+    if (userOid === null) return [];
+    const cursorTeamOid = cursorTeamId !== undefined ? this.tryOid(cursorTeamId) : null;
+    if (cursorTeamId !== undefined && cursorTeamOid === null) return [];
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+
+    const docs = await this.model
+      .find(
+        {
+          userId: userOid,
+          status: TeamMemberStatusEnum.active,
+          ...(cursorTeamOid !== null ? { teamId: { $gt: cursorTeamOid } } : {})
+        },
+        TEAM_MEMBER_TEAM_ID_PROJECTION,
+        {
+          ...readOpts,
+          sort: { teamId: 1 },
+          limit: safeLimit
+        }
+      )
+      .lean();
+    return this.parseList(docs, TeamMemberTeamIdReadSchema);
+  }
+
   async listMembershipsByUser({
     userId,
     tx,

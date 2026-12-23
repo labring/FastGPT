@@ -622,6 +622,44 @@ export class MongoTeamSubscriptionRepository
     return (res.matchedCount ?? 0) > 0;
   }
 
+  async resetExpiredFreePlanById({
+    id,
+    expectedExpiredTime,
+    data,
+    tx
+  }: {
+    id: string;
+    expectedExpiredTime: Date;
+    data: UpdateTeamSubscriptionWriteInput;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = UpdateTeamSubscriptionWriteSchema.parse(data);
+    const validExpected = PersistedDateSchema.parse(expectedExpiredTime);
+    const oid = this.tryOid(id);
+    if (oid === null) {
+      return false;
+    }
+
+    const update = buildMongoUpdatePayload(parsed);
+    if (update === null) {
+      return false;
+    }
+
+    const res = await this.withUniqueConflict(() =>
+      this.model.updateOne(
+        {
+          _id: oid,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          expiredTime: validExpected
+        },
+        update,
+        txOpts
+      )
+    );
+    return (res.modifiedCount ?? 0) > 0;
+  }
+
   async updateFirstStandardPlanByTeam({
     teamId,
     data,

@@ -1090,6 +1090,45 @@ export class OceanBaseTeamSubscriptionRepository
     return Number(res?.numUpdatedRows ?? 0n) > 0;
   }
 
+  async resetExpiredFreePlanById({
+    id,
+    expectedExpiredTime,
+    data,
+    tx
+  }: {
+    id: string;
+    expectedExpiredTime: Date;
+    data: UpdateTeamSubscriptionWriteInput;
+  } & DbWriteOptions): Promise<boolean> {
+    const executor = this.db(tx);
+    const parsed = UpdateTeamSubscriptionWriteSchema.parse(data);
+    const validExpected = PersistedDateSchema.parse(expectedExpiredTime);
+    const normalizedId = this.tryNormalizeId(id);
+    if (normalizedId === null) {
+      return false;
+    }
+
+    const update = buildOceanBaseUpdatePayload(parsed);
+    if (update === null) {
+      return false;
+    }
+
+    const res = await this.withUniqueConflict(
+      () =>
+        executor
+          .updateTable(TeamSubscriptionTableName)
+          .set(update)
+          .where('_id', '=', normalizedId)
+          .where('type', '=', SubTypeEnum.standard)
+          .where('current_sub_level', '=', StandardSubLevelEnum.free)
+          .where('expired_time', '=', validExpected)
+          .executeTakeFirst(),
+      { constraint: STANDARD_SUB_LEVEL_UNIQUE_KEY }
+    );
+
+    return Number(res?.numUpdatedRows ?? 0n) > 0;
+  }
+
   async updateFirstStandardPlanByTeam({
     teamId,
     data,

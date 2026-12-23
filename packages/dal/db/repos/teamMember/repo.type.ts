@@ -575,6 +575,15 @@ export type TeamMemberRepository = {
     params: { userId: string; excludeTeamId?: string } & DbReadOptions
   ) => Promise<TeamMemberTeamIdDTO[]>;
 
+  /** 按 `(userId, teamId)` 稳定升序游标分页列举活跃团队摘要（命中 `userId_1_teamId_1` 唯一索引）。 */
+  listActiveTeamIdsByUserPage: (
+    params: {
+      userId: string;
+      cursorTeamId?: string;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<TeamMemberTeamIdDTO[]>;
+
   /** 按用户列举成员关系摘要（仅投影 `_id`/`teamId`/`userId`/`role`/`status`）。 */
   listMembershipsByUser: (
     params: { userId: string } & DbReadOptions

@@ -431,4 +431,31 @@ describe('user session service', () => {
       contextVersion: 3
     });
   });
+
+  it('triggers team keepalive dedupe on createUserSession when free plan is configured', async () => {
+    const { redisCacheAdapter } = await import('@fastgpt/dal/redis/adapter');
+    const setIfAbsentSpy = vi.spyOn(redisCacheAdapter, 'setIfAbsent').mockResolvedValue(false);
+    const prevSubPlans = (global as any).systemInstanceConfig?.commercial?.subPlans;
+    (global as any).systemInstanceConfig.commercial.subPlans = {
+      standard: { free: { totalPoints: 100 } }
+    };
+    try {
+      await createUserSession({
+        userId: 'user-keepalive',
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        isRoot: false
+      });
+      await vi.waitFor(() => {
+        expect(setIfAbsentSpy).toHaveBeenCalledWith({
+          key: 'cache:teamKeepAlive:user:user-keepalive',
+          value: '1',
+          ttlSeconds: 86400
+        });
+      });
+    } finally {
+      setIfAbsentSpy.mockRestore();
+      (global as any).systemInstanceConfig.commercial.subPlans = prevSubPlans;
+    }
+  });
 });

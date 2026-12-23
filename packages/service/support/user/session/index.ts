@@ -3,13 +3,13 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { normalizeEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 import type { SessionData, SessionTokenData } from '@fastgpt/dal/redis/session/account/schema';
-import { getTeamPlanStatus } from '../../wallet/sub/utils';
+import { getStandardPlansConfig, getTeamPlanStatus } from '../../wallet/sub/utils';
 import { UserSessionTokenService } from './tokenService';
 import type {
   SessionCredentials,
@@ -73,13 +73,18 @@ const delRedundantSession = async (userId: string) => {
 };
 
 const TEAM_KEEP_ALIVE_TTL_SECONDS = 24 * 60 * 60;
+const TEAM_KEEP_ALIVE_PAGE_SIZE = 100;
 
 /**
  * 账号登录/活跃后，按用户+团队双重 24h Redis 节流懒激活其所属全部活跃团队的免费套餐，
  * 避免长期停留在其他团队的用户被误判为未切换团队长期沉睡而收到清理短信。
- * Redis 故障时 fail-closed 跳过扇出；单个团队失败仅记告警，不阻断主流程或其他团队。
+ * - 未开启订阅配置（`commercial.subPlans.standard.free` 缺失）时直接跳过；
+ * - 按 `(userId, teamId)` 游标分批读取活跃团队，避免单用户无界加载；
+ * - Redis 故障时 fail-closed 跳过扇出；单个团队失败仅记告警，不阻断主流程或其他团队。
  */
 export const activateUserRelatedTeams = async (userId: string) => {
+  if (!getStandardPlansConfig()?.free) return;
+
   const normalizedUserId = normalizeEntityId(String(userId));
   try {
     const acquiredUser = await redisCacheAdapter.setIfAbsent({
@@ -89,28 +94,38 @@ export const activateUserRelatedTeams = async (userId: string) => {
     });
     if (!acquiredUser) return;
 
-    const memberships = await injectRepo(TeamMemberRepoToken).listActiveTeamIdsByUser({
-      userId: normalizedUserId
-    });
-    const teamIds = [...new Set(memberships.map((m) => normalizeEntityId(String(m.teamId))))];
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    let cursorTeamId: string | undefined;
+    while (true) {
+      const page = await teamMemberRepo.listActiveTeamIdsByUserPage({
+        userId: normalizedUserId,
+        cursorTeamId,
+        limit: TEAM_KEEP_ALIVE_PAGE_SIZE
+      });
+      if (page.length === 0) break;
 
-    for (const teamId of teamIds) {
-      try {
-        const acquiredTeam = await redisCacheAdapter.setIfAbsent({
-          key: asRedisLogicalKey(`cache:teamKeepAlive:team:${teamId}`),
-          value: '1',
-          ttlSeconds: TEAM_KEEP_ALIVE_TTL_SECONDS
-        });
-        if (!acquiredTeam) continue;
+      const teamIds = toUniqueEntityIds(page.map((m) => String(m.teamId)));
+      for (const teamId of teamIds) {
+        try {
+          const acquiredTeam = await redisCacheAdapter.setIfAbsent({
+            key: asRedisLogicalKey(`cache:teamKeepAlive:team:${teamId}`),
+            value: '1',
+            ttlSeconds: TEAM_KEEP_ALIVE_TTL_SECONDS
+          });
+          if (!acquiredTeam) continue;
 
-        await getTeamPlanStatus({ teamId });
-      } catch (error) {
-        logger.warn('Failed to activate related team plan status', {
-          userId: normalizedUserId,
-          teamId,
-          error
-        });
+          await getTeamPlanStatus({ teamId });
+        } catch (error) {
+          logger.warn('Failed to activate related team plan status', {
+            userId: normalizedUserId,
+            teamId,
+            error
+          });
+        }
       }
+
+      if (page.length < TEAM_KEEP_ALIVE_PAGE_SIZE) break;
+      cursorTeamId = page[page.length - 1]?.teamId;
     }
   } catch (error) {
     logger.warn('Failed to activate user related teams', {

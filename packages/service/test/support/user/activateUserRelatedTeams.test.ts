@@ -3,8 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   setIfAbsent: vi.fn(),
   teamMemberRepoOverrides: {
-    listActiveTeamIdsByUser: vi.fn()
+    listActiveTeamIdsByUserPage: vi.fn()
   },
+  getStandardPlansConfig: vi.fn(),
   getTeamPlanStatus: vi.fn(),
   loggerWarn: vi.fn()
 }));
@@ -32,6 +33,7 @@ vi.mock('@fastgpt/dal/db/container', async () => {
 });
 
 vi.mock('@fastgpt/service/support/wallet/sub/utils', () => ({
+  getStandardPlansConfig: mocks.getStandardPlansConfig,
   getTeamPlanStatus: mocks.getTeamPlanStatus
 }));
 
@@ -58,16 +60,26 @@ describe('activateUserRelatedTeams', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getStandardPlansConfig.mockReturnValue({ free: { totalPoints: 100 } });
   });
 
-  it('activates unique related teams with both user-level and team-level 24h Redis dedupe', async () => {
+  it('skips Redis and DB completely when free subscription plan is not configured', async () => {
+    mocks.getStandardPlansConfig.mockReturnValue(undefined);
+
+    await activateUserRelatedTeams(userId1);
+    expect(mocks.setIfAbsent).not.toHaveBeenCalled();
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).not.toHaveBeenCalled();
+    expect(mocks.getTeamPlanStatus).not.toHaveBeenCalled();
+  });
+
+  it('activates unique related teams with both user-level and team-level 86400s Redis dedupe', async () => {
     const seenKeys = new Set<string>();
     mocks.setIfAbsent.mockImplementation(async ({ key }: { key: string }) => {
       if (seenKeys.has(key)) return false;
       seenKeys.add(key);
       return true;
     });
-    mocks.teamMemberRepoOverrides.listActiveTeamIdsByUser.mockImplementation(
+    mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage.mockImplementation(
       async ({ userId }: { userId: string }) => {
         if (userId === userId1) {
           return [{ teamId: teamA.toUpperCase() }, { teamId: teamA }, { teamId: teamB }];
@@ -79,23 +91,72 @@ describe('activateUserRelatedTeams', () => {
 
     // 用户 1 首次触发：激活 teamA 和 teamB（去重并归一化小写）
     await activateUserRelatedTeams(userId1.toUpperCase());
-    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUser).toHaveBeenCalledTimes(1);
-    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUser).toHaveBeenCalledWith({
-      userId: userId1
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenCalledTimes(1);
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenCalledWith({
+      userId: userId1,
+      cursorTeamId: undefined,
+      limit: 100
     });
     expect(mocks.getTeamPlanStatus).toHaveBeenCalledTimes(2);
     expect(mocks.getTeamPlanStatus).toHaveBeenNthCalledWith(1, { teamId: teamA });
     expect(mocks.getTeamPlanStatus).toHaveBeenNthCalledWith(2, { teamId: teamB });
 
+    // 两层 Redis 键均使用 86400s TTL
+    expect(mocks.setIfAbsent).toHaveBeenCalledWith({
+      key: `cache:teamKeepAlive:user:${userId1}`,
+      value: '1',
+      ttlSeconds: 86400
+    });
+    expect(mocks.setIfAbsent).toHaveBeenCalledWith({
+      key: `cache:teamKeepAlive:team:${teamA}`,
+      value: '1',
+      ttlSeconds: 86400
+    });
+    expect(mocks.setIfAbsent).toHaveBeenCalledWith({
+      key: `cache:teamKeepAlive:team:${teamB}`,
+      value: '1',
+      ttlSeconds: 86400
+    });
+
     // 用户 1 当天重复触发：被用户级 dedupe 拦截，不查 DB
     await activateUserRelatedTeams(userId1);
-    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUser).toHaveBeenCalledTimes(1);
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenCalledTimes(1);
     expect(mocks.getTeamPlanStatus).toHaveBeenCalledTimes(2);
 
     // 用户 2 当天触发，也属于 teamB：被团队级 dedupe 拦截，不再调 getTeamPlanStatus(teamB)
     await activateUserRelatedTeams(userId2);
-    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUser).toHaveBeenCalledTimes(2);
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenCalledTimes(2);
     expect(mocks.getTeamPlanStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('paginates through multiple pages using cursorTeamId without missing teams', async () => {
+    mocks.setIfAbsent.mockResolvedValue(true);
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      teamId: `65f00000000000000000${String(i).padStart(4, '0')}`
+    }));
+    const lastTeamId = '65f000000000000000000100';
+    const page2 = [{ teamId: lastTeamId }];
+
+    mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage
+      .mockResolvedValueOnce(page1)
+      .mockResolvedValueOnce(page2);
+    mocks.getTeamPlanStatus.mockResolvedValue({});
+
+    await activateUserRelatedTeams(userId1);
+
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenCalledTimes(2);
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenNthCalledWith(1, {
+      userId: userId1,
+      cursorTeamId: undefined,
+      limit: 100
+    });
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenNthCalledWith(2, {
+      userId: userId1,
+      cursorTeamId: page1[99].teamId,
+      limit: 100
+    });
+    expect(mocks.getTeamPlanStatus).toHaveBeenCalledTimes(101);
+    expect(mocks.getTeamPlanStatus).toHaveBeenLastCalledWith({ teamId: lastTeamId });
   });
 
   it('fails closed on Redis errors without querying DB or throwing', async () => {
@@ -103,7 +164,7 @@ describe('activateUserRelatedTeams', () => {
     mocks.setIfAbsent.mockRejectedValueOnce(redisError);
 
     await expect(activateUserRelatedTeams(userId1)).resolves.toBeUndefined();
-    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUser).not.toHaveBeenCalled();
+    expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).not.toHaveBeenCalled();
     expect(mocks.getTeamPlanStatus).not.toHaveBeenCalled();
     expect(mocks.loggerWarn).toHaveBeenCalledWith('Failed to activate user related teams', {
       userId: userId1,
@@ -114,7 +175,7 @@ describe('activateUserRelatedTeams', () => {
   it('isolates single-team failures so remaining teams are still activated', async () => {
     const teamError = new Error('plan status failed');
     mocks.setIfAbsent.mockResolvedValue(true);
-    mocks.teamMemberRepoOverrides.listActiveTeamIdsByUser.mockResolvedValue([
+    mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage.mockResolvedValue([
       { teamId: teamA },
       { teamId: teamB }
     ]);

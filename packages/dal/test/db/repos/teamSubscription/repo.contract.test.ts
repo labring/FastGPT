@@ -613,6 +613,46 @@ describe.each(
     ).toBe(false);
     expect(await repo.updateFirstStandardPlanByTeam({ teamId: team2, data: {} })).toBe(false);
 
+    // 6b. resetExpiredFreePlanById 并发条件更新：仅匹配 expectedExpiredTime 的首个调用生效，避免覆盖扣费
+    const concurrentTeam = createEntityId();
+    const oldExpired = new Date('2026-10-01T00:00:00.000Z');
+    const nextExpired = new Date('2026-12-01T00:00:00.000Z');
+    const freeSub = await repo.create({
+      data: {
+        teamId: concurrentTeam,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.free,
+        startTime: new Date('2026-09-01T00:00:00.000Z'),
+        expiredTime: oldExpired,
+        totalPoints: 500,
+        surplusPoints: 20
+      }
+    });
+    expect(
+      await repo.resetExpiredFreePlanById({
+        id: freeSub._id,
+        expectedExpiredTime: oldExpired,
+        data: { expiredTime: nextExpired, totalPoints: 500, surplusPoints: 500 }
+      })
+    ).toBe(true);
+    // 模拟正常重置后用户消费了 30 分，此时并发旧读再次尝试重置必须返回 false，不能把 470 改回 500
+    await repo.updateById({ id: freeSub._id, data: { surplusPoints: 470 } });
+    expect(
+      await repo.resetExpiredFreePlanById({
+        id: freeSub._id,
+        expectedExpiredTime: oldExpired,
+        data: { expiredTime: nextExpired, totalPoints: 500, surplusPoints: 500 }
+      })
+    ).toBe(false);
+    expect((await repo.findById({ id: freeSub._id }))?.surplusPoints).toBe(470);
+    expect(
+      await repo.resetExpiredFreePlanById({
+        id: 'bad-id',
+        expectedExpiredTime: oldExpired,
+        data: { surplusPoints: 500 }
+      })
+    ).toBe(false);
+
     // 7. listExpiredForTrack & deleteExpiredByTypes & deleteExpiredStandardByLevels
     const paidLevels = [
       StandardSubLevelEnum.experience,
