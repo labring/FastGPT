@@ -34,13 +34,15 @@ import { datasetQuoteValueDesc } from '@fastgpt/global/core/workflow/node/consta
 import {
   AiChatQuoteSettingsSchema,
   type AiChatQuoteSettingsType,
-  DEFAULT_QUOTE_REPLY_LANGUAGE,
-  hasLegacyQuoteInputs,
-  legacyQuoteKeys,
   resolveAiChatQuoteRole,
   type AiChatQuoteRoleType
 } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
-import { AiChatQuotePrompt } from '@fastgpt/global/core/workflow/template/system/aiChat';
+import {
+  AiChatQuotePrompt,
+  AiChatQuoteSettings,
+  hasLegacyQuoteInputs,
+  legacyQuoteKeys
+} from '@fastgpt/global/core/workflow/template/system/aiChat';
 import MySelect from '@fastgpt/web/components/common/MySelect';
 import LightTip from '@fastgpt/web/components/common/LightTip';
 import { useFieldActions } from '@/web/core/workflow/editor/react/useField';
@@ -54,12 +56,27 @@ const LabelStyles: BoxProps = {
 };
 type ModalProps = { nodeId: string; onClose: () => void };
 
+// 导入的草稿可能尚未通过发布校验，只重置无效字段，确认时再严格校验。
+const quoteDraftSchema = AiChatQuoteSettingsSchema.extend({
+  replyLanguage: AiChatQuoteSettingsSchema.shape.replyLanguage.catch(''),
+  showCite: AiChatQuoteSettingsSchema.shape.showCite.catch(
+    AiChatQuoteSettings.defaultValue.showCite
+  ),
+  additionalRules: AiChatQuoteSettingsSchema.shape.additionalRules.catch(undefined)
+});
+
 const EditModal = (props: ModalProps) => {
   const inputs = useNode(props.nodeId, (node) => node?.data.inputs) ?? [];
   if (hasLegacyQuoteInputs(inputs)) return <LegacyQuoteModal {...props} currentInputs={inputs} />;
 
   const value = inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteSettings)?.value;
-  return <QuoteModal {...props} initial={AiChatQuoteSettingsSchema.parse(value ?? {})} />;
+  const draft = quoteDraftSchema.safeParse(value);
+  return (
+    <QuoteModal
+      {...props}
+      initial={draft.success ? draft.data : AiChatQuoteSettings.defaultValue}
+    />
+  );
 };
 
 const QuoteModal = ({
@@ -75,7 +92,10 @@ const QuoteModal = ({
   });
   const title = t('workflow:Quote_prompt_setting');
   const languages = [
-    { label: t('workflow:quote_language_auto'), value: DEFAULT_QUOTE_REPLY_LANGUAGE },
+    {
+      label: t('workflow:quote_language_auto'),
+      value: AiChatQuoteSettings.defaultValue.replyLanguage
+    },
     { label: t('workflow:quote_language_zh'), value: '中文' },
     { label: t('workflow:quote_language_en'), value: '英文' }
   ];

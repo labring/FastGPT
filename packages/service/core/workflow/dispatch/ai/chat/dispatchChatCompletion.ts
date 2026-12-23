@@ -1,8 +1,7 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import {
-  AiChatQuoteSettingsSchema,
-  hasLegacyQuoteInputs
-} from '@fastgpt/global/core/workflow/template/system/aiChat/type';
+import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
+import { hasLegacyQuoteInputs } from '@fastgpt/global/core/workflow/template/system/aiChat';
+import { AiChatQuoteSettingsSchema } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
 import { getHistoryPreview } from '@fastgpt/global/core/chat/utils';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -95,6 +94,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
         ? AiChatQuoteSettingsSchema.parse(aiChatQuoteSettings)
         : undefined;
 
+    const retainCite = retainDatasetCite && quoteSettings?.showCite !== false;
     const [datasetCiteData, userFiles] = await Promise.all([
       getDatasetCiteData({
         quoteQA,
@@ -168,7 +168,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
     const {
       completeMessages,
       reasoningText,
-      answerText,
+      answerText: rawAnswerText,
       finish_reason,
       responseEmptyTip,
       usage,
@@ -190,7 +190,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
           type: aiChatResponseFormat,
           json_schema: aiChatJsonSchema
         },
-        retainDatasetCite: retainDatasetCite && quoteSettings?.showCite !== false,
+        retainDatasetCite: retainCite,
         useVision: aiChatVision,
         useAudio: aiChatAudio,
         useVideo: aiChatVideo,
@@ -251,6 +251,13 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       }
     ]);
 
+    // 流式解析只过滤推送的分片。新节点的最终回复和本轮历史也要遵循同一角标设置。
+    const answerText =
+      quoteSettings && !retainCite ? removeDatasetCiteText(rawAnswerText, false) : rawAnswerText;
+    const last = completeMessages.at(-1);
+    if (answerText !== rawAnswerText && last?.role === 'assistant') {
+      last.content = answerText;
+    }
     const chatCompleteMessages = GPTMessages2Chats({ messages: completeMessages });
 
     if (error) {
@@ -281,7 +288,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
 
     return {
       data: {
-        answerText: answerText,
+        answerText,
         reasoningText,
         history: chatCompleteMessages
       },

@@ -50,6 +50,17 @@ export const AiChatQuotePrompt = {
   valueType: WorkflowIOValueTypeEnum.string
 };
 
+/** @deprecated 旧字段即使值为空，也须保留原有编辑与执行方式。 */
+export const legacyQuoteKeys = [
+  NodeInputKeyEnum.aiChatQuoteTemplate,
+  NodeInputKeyEnum.aiChatQuotePrompt,
+  NodeInputKeyEnum.aiChatQuoteRole
+] as const;
+
+/** @deprecated 旧节点兼容期间，界面和调度都以已存字段为准。 */
+export const hasLegacyQuoteInputs = (inputs: readonly { key: string }[]) =>
+  inputs.some(({ key }) => legacyQuoteKeys.some((legacyKey) => key === legacyKey));
+
 export const AiChatQuoteSettings = {
   key: NodeInputKeyEnum.aiChatQuoteSettings,
   renderTypeList: [FlowNodeInputTypeEnum.hidden],

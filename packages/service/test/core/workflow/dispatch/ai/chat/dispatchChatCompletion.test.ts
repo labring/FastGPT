@@ -1,3 +1,4 @@
+import { createStreamResponse } from '@fastgpt/service/core/ai/llm/request/response/stream';
 import { createCompleteResponse } from '@fastgpt/service/core/ai/llm/request/response/complete';
 import { AiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
@@ -409,6 +410,52 @@ describe('dispatchChatCompletion media file inputs', () => {
       usagePush: vi.fn()
     };
   };
+
+  it('关闭角标时，跨分片的引用不会回到最终答案、节点输出和本轮历史', async () => {
+    fixture.useRealFileFlow = true;
+    fixture.useRealDatasetCite = true;
+    const cite = '[0123456789abcdef01234567](CITE)';
+    const visible: string[] = [];
+    requestMock.mockImplementationOnce(async ({ body, onStreaming }) => {
+      const result = await createStreamResponse({
+        body,
+        response: (async function* () {
+          for (const content of ['参考', cite.slice(0, 10), cite.slice(10), '资料']) {
+            yield { choices: [{ delta: { content } }] };
+          }
+        })(),
+        onStreaming: ({ text }) => {
+          visible.push(text);
+          return onStreaming({ text });
+        }
+      });
+      return {
+        ...result,
+        completeMessages: [
+          { role: 'assistant', content: '上轮' + cite },
+          { role: 'user', content: '问题' },
+          { role: 'assistant', content: result.answerText }
+        ],
+        requestId: 'req',
+        usage: { inputTokens: 1, outputTokens: 1 }
+      };
+    });
+    const props = createMediaChatProps({
+      bindFileUrlInput: false,
+      params: { quoteQA: [], aiChatQuoteSettings: { replyLanguage: '中文', showCite: false } }
+    });
+    const result = await runInTestWorkflowContext(() =>
+      dispatchChatCompletion({ ...props, stream: true })
+    );
+    expect(visible.join('')).toBe('参考资料');
+    expect(result[DispatchNodeResponseKeyEnum.answerText]).toBe('参考资料');
+    expect(result.data?.answerText).toBe('参考资料');
+    expect(result.data?.history.map(({ value }) => value[0].text?.content)).toEqual([
+      '上轮' + cite,
+      '问题',
+      '参考资料'
+    ]);
+  });
 
   it.each([
     { showCite: true, retain: true, expected: true },

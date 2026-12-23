@@ -1,7 +1,7 @@
 /* v8 ignore file */
 import {
   type AiChatQuoteSettingsType,
-  DEFAULT_QUOTE_REPLY_LANGUAGE
+  AiChatQuoteSettingsSchema
 } from '../../workflow/template/system/aiChat/type';
 
 const citationRules = `同时，为了使回答结果更加可信并且可追溯，你需要在每段话结尾添加引用标记，标识参考了哪些内容。
@@ -80,11 +80,7 @@ export const legacyQuoteTemplate = buildQuoteContent({
 });
 
 /** @deprecated 仅旧节点使用带占位符的默认提示词。 */
-const legacySettings = {
-  quote: '{{quote}}',
-  replyLanguage: DEFAULT_QUOTE_REPLY_LANGUAGE,
-  showCite: true
-} as const;
+const legacySettings = { quote: '{{quote}}', ...AiChatQuoteSettingsSchema.parse({}) };
 
 /** @deprecated 旧节点的 System 消息不包含用户问题。 */
 export const legacyQuotePrompts = {
