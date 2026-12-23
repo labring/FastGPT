@@ -1809,6 +1809,9 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         ).total
       ).toBe(1);
       const usageId = page.list.find((row) => row.usageCategory === 'appRun')!._id;
+      expect(await repo.listOwnersByIds({ usageIds: [usageId] })).toEqual([
+        { teamId, usageId, usageCategory: 'appRun', usageScene: 'appUsage' }
+      ]);
       expect(await repo.findTeamUsage({ teamId, usageId })).toMatchObject({
         appId,
         usageCategory: 'appRun',

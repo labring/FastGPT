@@ -1,4 +1,3 @@
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import z from 'zod';
@@ -22,7 +21,13 @@ import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime
 import { type NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { getNodeErrResponse, getHistories, safePoints } from '../utils';
+import {
+  getNodeErrResponse,
+  getHistories,
+  safePoints,
+  PendingUsageSchema,
+  workflowSummaryId
+} from '../utils';
 import { getWorkflowFileVariableInputs, WorkflowVariableState } from '../context/variables';
 import { chatValue2RuntimePrompt, runtimePrompt2ChatsValue } from '@fastgpt/global/core/chat/adapt';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
@@ -52,6 +57,7 @@ import { getUserChatInfo } from '../../../../support/user/team/utils';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
 
 export const ChildWorkflowCheckpointStateSchema = z.object({
+  pendingUsage: PendingUsageSchema.optional(),
   childVariables: z.record(z.string(), z.any()).optional(),
   clearedVariableKeys: z.array(z.string()).optional(),
   childMemories: z.record(z.string(), z.any()).optional()
@@ -264,7 +270,7 @@ export const executeChildWorkflow = async ({
       const effectiveQuery = prepared?.query ?? childQuery;
 
       const derivedParentContext = getWorkflowContext();
-      const summaryId = createEntityId();
+      const summaryId = workflowSummaryId(workflowProps.usageId, restoredState?.pendingUsage);
       const parentCharge = derivedParentContext.parentCharge;
       const charge = parentCharge ?? {
         summaryId,
@@ -314,7 +320,14 @@ export const executeChildWorkflow = async ({
         isStopping,
         storeVariables: isSuspended ? childrenVariableState.toStoreRecord() : undefined,
         childMemoryContext,
-        extraState: isSuspended ? getCheckpointExtraState?.(result) : undefined
+        extraState: isSuspended
+          ? {
+              ...getCheckpointExtraState?.(result),
+              ...(workflowProps.usageId
+                ? { pendingUsage: { usageId: workflowProps.usageId, summaryId } }
+                : {})
+            }
+          : undefined
       });
 
       const runtimeSummary = getWorkflowRuntimeSummary({

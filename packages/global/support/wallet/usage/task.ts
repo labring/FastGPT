@@ -6,6 +6,7 @@ import {
   MULTIPLE_USAGE_MODELS,
   isUsageSummary,
   type UsageCategory,
+  type UsageScene,
   UsageItemTypeEnum as Item,
   UsageSourceEnum
 } from './constants';
@@ -220,13 +221,24 @@ const legacyUsage = usageBase.extend({
   list: z.array(detail).optional()
 });
 // 新单不能接收不属于该业务的事件。历史单仍由旧任务协议校验。
-export const acceptsUsageItem = (category: UsageCategory, item: Item | undefined) => {
+export const acceptsUsageItem = (
+  {
+    usageCategory: category,
+    usageScene: scene
+  }: { usageCategory: UsageCategory; usageScene?: UsageScene },
+  item: Item | undefined
+) => {
   if (item === undefined || item === Item.chatTitle) return false;
   if (category === 'tts' || item === Item.tts) return category === 'tts' && item === Item.tts;
   if (category === 'stt' || item === Item.stt) return category === 'stt' && item === Item.stt;
   if (category === 'evaluation') return false;
   if (item === Item.evaluation_generateAnswer || item === Item.evaluation_answerAccuracy)
     return false;
+  // 6 复用图片解析的已发布编号。应用内按次记录，训练仍按模型聚合。
+  if (item === Item.training_imageParse)
+    return (
+      category === 'appRun' || (category === 'debug' && scene === 'app') || category === 'dataset'
+    );
   if (TrainingUsageTypeSchema.safeParse(item).success) return category === 'dataset';
   if (category === 'dataset')
     return item === Item.pdfParse || (item >= Item.datasetSearch && item <= Item.imageCaption);
@@ -256,8 +268,7 @@ const usage = z
       })
       .and(TeamUsageOriginSchema)
       .refine(
-        (row) =>
-          row.list?.every((item) => acceptsUsageItem(row.usageCategory, item.itemType)) ?? true,
+        (row) => row.list?.every((item) => acceptsUsageItem(row, item.itemType)) ?? true,
         'Invalid billing category'
       ),
     legacyUsage

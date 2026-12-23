@@ -15,6 +15,7 @@ import {
   collectResponseFeedbacks,
   injectNestedStartInputs,
   iterationCharge,
+  PendingUsageSchema,
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
@@ -36,6 +37,7 @@ type Response = DispatchNodeResultType<{
 }>;
 
 const LegacyLoopCheckpointStateSchema = z.object({
+  pendingUsage: PendingUsageSchema.optional(),
   currentIndex: z.number().int().nonnegative(),
   loopResult: z.array(z.any()),
   loopMemories: z.record(z.string(), z.unknown()).optional()
@@ -111,7 +113,12 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       workflowStreamResponse: parentContext.workflowStreamResponse,
       nodeOutputs: { sourceNodes: isolatedNodes, targetNodes: runtimeNodes, childrenNodeIdList }
     });
-    const charge = iterationCharge(props.node.name, index);
+    const charge = iterationCharge({
+      name: props.node.name,
+      iteration: index,
+      usageId: props.usageId,
+      pending: isResumeIteration ? restoredState?.pendingUsage : undefined
+    });
     const iterationContext = parentContext.getChildContext({
       parentCharge: parentContext.parentCharge ?? charge,
       variableContext: snapshot.variableContext,
@@ -175,6 +182,9 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       pendingInterrupts = response.workflowSuspendResult.pendingInterrupts;
       const loopMemories = loopMemory.getDelta();
       checkpointContext?.writeNodeState({
+        ...(props.usageId
+          ? { pendingUsage: { usageId: props.usageId, summaryId: charge.summaryId } }
+          : {}),
         currentIndex: currentIterationIndex,
         loopResult: outputValueArr,
         ...(Object.keys(loopMemories).length ? { loopMemories } : {})

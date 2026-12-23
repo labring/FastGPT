@@ -3,7 +3,7 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import { formatUsageType } from '@fastgpt/global/support/wallet/usage/constants';
+import { formatUsageType, usageTimeFormat } from '@fastgpt/global/support/wallet/usage/constants';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -112,7 +112,7 @@ const UsageTableList = ({
           <Tbody fontSize={'sm'}>
             {usages.map((item) => (
               <Tr key={item.id}>
-                <Td>{dayjs(item.time).format('YYYY/MM/DD HH:mm:ss')}</Td>
+                <Td>{dayjs(item.time).format(usageTimeFormat)}</Td>
                 <Td>
                   <UsageMember member={item.sourceMember} />
                 </Td>

@@ -97,7 +97,8 @@ const USAGE_EXPORT_PROJECTION: ProjectionType<UsageMongoDoc> = {
 const USAGE_OWNER_PROJECTION: ProjectionType<UsageMongoDoc> = {
   _id: 1,
   teamId: 1,
-  usageCategory: 1
+  usageCategory: 1,
+  usageScene: 1
 };
 
 const LEGACY_USAGE_LIST_NUMERIC_FIELDS = [
@@ -570,6 +571,7 @@ export class UsageMongoRepository
     return rows.map((row) => ({
       teamId: row.teamId,
       ...(row.usageCategory ? { usageCategory: row.usageCategory } : {}),
+      ...(row.usageScene ? { usageScene: row.usageScene } : {}),
       usageId: row._id
     }));
   }

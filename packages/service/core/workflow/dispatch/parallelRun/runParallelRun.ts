@@ -119,7 +119,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           });
           const taskCheckpointContext = createWorkflowCheckpointContext();
           const currentWorkflowContext = getWorkflowContext();
-          const charge = iterationCharge(props.node.name, index);
+          const charge = iterationCharge({ name: props.node.name, iteration: index });
           const taskContext = currentWorkflowContext.getChildContext({
             parentCharge: currentWorkflowContext.parentCharge ?? charge,
             workflowStreamResponse: taskStateSnapshot.workflowStreamResponse,

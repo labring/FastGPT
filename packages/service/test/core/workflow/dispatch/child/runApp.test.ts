@@ -417,6 +417,7 @@ describe('dispatchRunAppNode', () => {
       timezone: 'Asia/Shanghai',
       uid: 'caller',
       chatId: 'checkpoint-chat',
+      usageId: '68ad85a7463006c963799a06',
       usagePush: vi.fn(),
       nodeSummary: createNodeSummary()
     };
@@ -456,6 +457,10 @@ describe('dispatchRunAppNode', () => {
     expect(mocks.runWorkflow).toHaveBeenCalledTimes(2);
     expect(parent.get('a')).toBe('parent');
     expect(resumedVariables).toHaveBeenCalledExactlyOnceWith('checkpoint', undefined);
+    expect(props.usagePush).toHaveBeenCalledTimes(2);
+    const [[[before]], [[after]]] = props.usagePush.mock.calls;
+    expect(before.summaryId).toBeDefined();
+    expect(after.summaryId).toBe(before.summaryId);
   });
 
   it('propagates full histories, toolResponse text, and sandbox usage for nested chatAgent', async () => {

@@ -96,6 +96,28 @@ describe('usage event contracts', () => {
       }).success
     ).toBe(false);
   });
+  it('allows image parsing in application runs and app debug without admitting training-only charges', () => {
+    const create = (usageCategory: string, usageScene: string, itemType: Item) =>
+      SubmitUsageSchema.safeParse({
+        detailMode: 'create',
+        teamId: id,
+        eventId: id,
+        occurredAt: new Date(),
+        usage: {
+          ...run,
+          usageCategory,
+          usageScene,
+          appName: 'test',
+          totalPoints: 0,
+          list: [{ ...chat, itemType, moduleName: 'parser', amount: 0, totalTokens: 3 }]
+        }
+      }).success;
+    expect(create('appRun', 'appUsage', Item.training_imageParse)).toBe(true);
+    expect(create('debug', 'app', Item.training_imageParse)).toBe(true);
+    expect(create('debug', 'node', Item.training_imageParse)).toBe(false);
+    expect(create('debug', 'app', Item.training_imageIndex)).toBe(false);
+  });
+
   it('uses per-call totals and preserves explicit zero', () => {
     expect(sumUsageTokens([{}, { inputTokens: 0 }, { outputTokens: 0 }])).toBeUndefined();
     expect(sumUsageTokens([{}, { inputTokens: 0, itemType: Item.embedding }])).toBe(0);

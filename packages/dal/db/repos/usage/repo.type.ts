@@ -286,11 +286,13 @@ export type UsageExportRowDTO = z.infer<typeof UsageExportRowReadSchema>;
 export const UsageOwnerReadSchema = UsageDomainBaseReadSchema.pick({
   _id: true,
   teamId: true,
-  usageCategory: true
+  usageCategory: true,
+  usageScene: true
 });
 
 export type UsageScopeKeyDTO = {
   usageCategory?: UsageDomainDTO['usageCategory'];
+  usageScene?: UsageDomainDTO['usageScene'];
   teamId: string;
   usageId: string;
 };

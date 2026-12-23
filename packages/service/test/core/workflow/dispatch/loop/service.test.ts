@@ -184,7 +184,11 @@ describe('loop/service', () => {
       ];
       const response = makeDispatchFlowResponse({ flowUsages });
       expect(
-        pushSubWorkflowUsage({ usagePush, response, charge: iterationCharge('loop', 3) })
+        pushSubWorkflowUsage({
+          usagePush,
+          response,
+          charge: iterationCharge({ name: 'loop', iteration: 3 })
+        })
       ).toBe(15);
       expect(usagePush).toHaveBeenCalledExactlyOnceWith([
         {
@@ -204,7 +208,11 @@ describe('loop/service', () => {
       const usagePush = vi.fn();
       const response = makeDispatchFlowResponse({ flowUsages: [] });
       expect(
-        pushSubWorkflowUsage({ usagePush, response, charge: iterationCharge('loop', 3) })
+        pushSubWorkflowUsage({
+          usagePush,
+          response,
+          charge: iterationCharge({ name: 'loop', iteration: 3 })
+        })
       ).toBe(0);
       expect(usagePush).not.toHaveBeenCalled();
     });

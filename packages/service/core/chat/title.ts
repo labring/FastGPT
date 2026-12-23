@@ -218,6 +218,13 @@ Return only the title.`;
         ...(lowestReasoningEffort ? { reasoning_effort: lowestReasoningEffort } : {})
       }
     });
+    // 请求失败或首轮响应前取消时，调用层会用全零计数兜底。已收到的用量（含显式 0）仍应入账。
+    if (
+      !response.rawUsage &&
+      !response.usage?.calls?.length &&
+      (response.finish_reason === 'error' || response.finish_reason === 'close')
+    )
+      return;
     answerText = response.answerText;
     await recordChatTitleUsage({ usageId, model: titleModel, usage: response.usage }).catch(
       (error) => {
