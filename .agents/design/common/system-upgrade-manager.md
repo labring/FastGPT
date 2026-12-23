@@ -101,7 +101,7 @@ FastGPT 当前存在多个需要管理员手动调用 API 或运行脚本的数�
 
 ### 6.1 模块归属
 
-迁移执行框架和任务全部归属 App，不进入 service 的 DDD 业务目录；前后端共同使用的状态枚举、Zod Schema 和 API 类型放在 global：
+迁移执行框架和任务统一放在 `projects/app/src/migration/`，不得放入 `packages/service/` 的业务目录。前后端共享的状态枚举、Zod Schema 和 API 类型放在 `packages/global/migration/`。
 
 ```text
 packages/global/migration/

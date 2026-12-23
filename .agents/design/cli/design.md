@@ -26,7 +26,7 @@ FastGPT 目前缺少统一的命令行入口。我们希望提供一个类似 la
 - `projects/mcp_server`：已验证 MCP 网关形态。
 - 认证现状：服务端支持三类运行时凭据——`token`（Session，全量管理接口）、`personal` API Key（团队成员级 OpenAPI 密钥）、`app` API Key（单应用绑定密钥，仅限对话/日志等 `authAppApiKey` 接口）；旧版仅提供面向 Session 的 `tokenLogin` 与面向 API Key 的 `/support/openapi/health`，缺少统一的 `whoami` 接口；多团队列表与切换仅商业版（Pro）提供。
 
-## 4. 架构设计（四层 DDD + 依赖注入）
+## 4. 四层架构与依赖注入
 
 ```text
 cli/
@@ -497,7 +497,7 @@ CLI 不能假设所有部署实例都已升级到包含 `whoami` 的版本，因
 - v0.4（2026-11-10）：细化第 6 节认证工程设计（三类凭据对齐 `origin/main`、HTTP 头协议、登录/2FA 状态机、配置与凭据分离 Schema、本地门禁流水线、`whoami` 接口 Zod 契约与三层降级策略）。
 - v0.5（2026-11-10）：完成 `GET /api/support/user/account/whoami` 服务端契约与接口实现，对齐 `WhoamiResponseSchema`（增加 `boundAppName`，移除未落地的 `capabilities` 占位数组）。
 - v0.6（2026-11-10）：调整里程碑为“认证底座优先、再定稿命令面”；完成 `packages/cli` 认证最小闭环（`login`/`logout`/`whoami`/`auth`/`config`/`doctor`/`commands`）与 Bun 编译兼容性验证。
-- v0.7（2026-11-10）：按四层 DDD 架构（`shared`/`infra`/`domain`/`cli`）重构 `packages/cli`，引入 `commander`、`@clack/prompts`、`ky`、`picocolors`，统一 `kebab-case` 命名与顶层 `function` 声明风格。
+- v0.7（2026-11-10）：按四层架构（`shared`/`infra`/`domain`/`cli`）重构 `packages/cli`，引入 `commander`、`@clack/prompts`、`ky`、`picocolors`，统一 `kebab-case` 命名与顶层 `function` 声明风格。
 - v0.8（2026-11-11）：确定第 5 节按业务领域拆分的顶层命令树（`workflow` 与 `mcp` 独立一级、`skill` 平台 vs `skills` Agent 包护栏）；补充 [engineering-standards.md](./engineering-standards.md) 与 [tasks/README.md](./tasks/README.md) 拆解多人并行任务。
 - v1.0（2026-11-11）：移除草稿状态，升级为协同开发正式参考基线；新增 [index.md](./index.md) 索引与飞书任务分配多维表格联动。
 - v1.1（2026-11-11）：将 `@fastgpt/cli` 从 `packages/cli/` 迁至仓库根目录 `cli/`（与 `projects/`、`packages/` 平级），彻底隔离主应用 Docker 构建与全局 `tsconfig` 扫描。
