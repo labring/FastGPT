@@ -36,6 +36,8 @@ const USAGE_ITEM_FULL_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   pages: 1,
   count: 1,
   modelId: 1,
+  toolId: 1,
+  datasetId: 1,
   model: 1
 };
 
@@ -118,6 +120,9 @@ export class UsageItemMongoRepository
       setStage.name = { $ifNull: ['$name', { $literal: parsed.upsertName }] };
       setStage.time = { $ifNull: ['$time', parsed.occurredAt ?? '$$NOW'] };
     }
+    if (parsed.totalTokensDelta !== undefined) {
+      setStage.totalTokens = { $add: [{ $ifNull: ['$totalTokens', 0] }, parsed.totalTokensDelta] };
+    }
     if (parsed.inputTokensDelta !== undefined) {
       setStage.inputTokens = { $add: [{ $ifNull: ['$inputTokens', 0] }, parsed.inputTokensDelta] };
     }
@@ -178,7 +183,9 @@ export class UsageItemMongoRepository
 
       return {
         _id: this.oid(parsed._id ?? createEntityId()),
-        teamId: this.oid(parsed.teamId),
+        ...(parsed.teamId ? { teamId: this.oid(parsed.teamId) } : {}),
+        ...(parsed.toolId ? { toolId: parsed.toolId } : {}),
+        ...(parsed.datasetId ? { datasetId: this.oid(parsed.datasetId) } : {}),
         usageId: this.oid(parsed.usageId),
         name: parsed.name,
         amount: parsed.amount,

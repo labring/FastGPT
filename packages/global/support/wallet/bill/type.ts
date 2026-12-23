@@ -1,3 +1,4 @@
+import type { UsageItemTypeEnum } from '../usage/constants';
 import { StandardSubLevelEnum, SubModeEnum } from '../sub/constants';
 import { BillPayWayEnum, BillStatusEnum, BillTypeEnum } from './constants';
 import type { TeamInvoiceHeaderType } from '../../user/team/type';
@@ -87,13 +88,20 @@ export const AdminPayBillItemSchema = BillSchema.extend({
 });
 export type AdminPayBillItemType = z.infer<typeof AdminPayBillItemSchema>;
 
-export type ChatNodeUsageType = {
+export type ModelCallUsage = {
   inputTokens?: number;
   outputTokens?: number;
-  /** 包含在 inputTokens 中的缓存读取量。 */
+  totalTokens?: number;
   cacheReadTokens?: number;
-  /** 包含在 inputTokens 中的缓存创建量。 */
   cacheCreationTokens?: number;
+};
+
+export type ChatNodeUsageType = ModelCallUsage & {
+  /** 单次模型调用明细。仅用于内部传递，结算前展开。 */
+  calls?: (ModelCallUsage & { totalPoints: number })[];
+  itemType?: UsageItemTypeEnum;
+  toolId?: string;
+  datasetId?: string;
   totalPoints: number;
   moduleName: string;
   modelId?: string;

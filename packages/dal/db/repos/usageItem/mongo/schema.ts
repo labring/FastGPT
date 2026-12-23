@@ -6,10 +6,12 @@ export const USAGE_ITEM_TTL_SECONDS = 360 * 24 * 60 * 60;
 
 export type UsageItemMongoDoc = {
   _id: Types.ObjectId;
-  teamId: Types.ObjectId;
+  teamId?: Types.ObjectId;
   usageId: Types.ObjectId;
   name: string;
   amount?: number;
+  toolId?: string;
+  datasetId?: Types.ObjectId;
   itemType?: number;
   time?: Date;
   inputTokens?: number;
@@ -29,8 +31,7 @@ const UsageItemMongoSchema = new Schema<UsageItemMongoDoc>(
   {
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: 'teams',
-      required: true
+      ref: 'teams'
     },
     usageId: {
       type: Schema.Types.ObjectId,
@@ -45,6 +46,8 @@ const UsageItemMongoSchema = new Schema<UsageItemMongoDoc>(
       type: Number,
       default: 0
     },
+    toolId: String,
+    datasetId: Schema.Types.ObjectId,
     itemType: Number,
     time: {
       type: Date,

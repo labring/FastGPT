@@ -1,3 +1,4 @@
+import type { ModelCallUsage, ChatNodeUsageType } from '../bill/type';
 /* bill common  */
 import { PRICE_SCALE } from '../constants';
 import { UsageSourceEnum } from './constants';
@@ -71,4 +72,46 @@ export const getUsageSourceByPublishChannel = (publishchannel: PublishChannelEnu
     default:
       return UsageSourceEnum.fastgpt;
   }
+};
+
+/** 有分项时只计已知方向，缓存已包含在输入中。 */
+export const usageTokens = ({
+  inputTokens,
+  outputTokens,
+  totalTokens
+}: {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}) =>
+  inputTokens === undefined && outputTokens === undefined
+    ? totalTokens
+    : (inputTokens ?? 0) + (outputTokens ?? 0);
+
+/** 全部缺失保留缺省，明确返回零则参与累加。 */
+export const sumUsageTokens = (items: Parameters<typeof usageTokens>[0][]) =>
+  items.reduce<number | undefined>((sum, item) => {
+    const tokens = usageTokens(item);
+    return tokens === undefined ? sum : (sum ?? 0) + tokens;
+  }, undefined);
+
+/** 续写沿用整次请求的阶梯价格，最后一行承接总积分，避免重新计价。 */
+export const modelCallCharges = (
+  usage: ModelCallUsage & { calls?: ModelCallUsage[] },
+  totalPoints: number
+) => {
+  const { inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheCreationTokens } = usage;
+  const calls = usage.calls?.length
+    ? usage.calls
+    : [{ inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheCreationTokens }];
+  return calls.map((call, index) => ({
+    ...call,
+    totalPoints: index === calls.length - 1 ? totalPoints : 0
+  }));
+};
+
+export const expandUsageCalls = (item: ChatNodeUsageType): ChatNodeUsageType[] => {
+  if (!item.calls?.length) return [item];
+  const { moduleName, itemType, modelId, toolId, datasetId } = item;
+  return item.calls.map((call) => ({ moduleName, itemType, modelId, toolId, datasetId, ...call }));
 };

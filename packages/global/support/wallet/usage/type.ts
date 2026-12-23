@@ -9,6 +9,7 @@ export const UsageSourceWriteSchema = strictEnum(UsageSourceEnum, {
 /** 用量来源读契约（兼容存量及滚动升级期未知来源，未命中枚举值时统一回退为 `'unknown'`）。 */
 export const UsageSourceReadSchema = fallbackEnum(UsageSourceEnum);
 
+/** @deprecated 旧接口 DTO，分类写入使用 TeamUsageOrigin 和 SubmitUsageInput。 */
 export type UsageSchemaType = {
   _id: string;
   time: Date;
@@ -48,6 +49,8 @@ export type UsageItemCountType = {
 };
 
 export type UsageItemType = UsageItemCountType & {
+  toolId?: string;
+  datasetId?: string;
   moduleName: string;
   amount: number;
   itemType?: UsageItemTypeEnum;

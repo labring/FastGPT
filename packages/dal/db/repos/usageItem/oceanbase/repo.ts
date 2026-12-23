@@ -51,6 +51,8 @@ const USAGE_ITEM_SELECT_COLUMNS = [
   'pages',
   'count',
   'model_id',
+  'tool_id',
+  'dataset_id',
   'model'
 ] as const;
 
@@ -96,7 +98,9 @@ const buildInsertRowFromIncrement = (
     time: parsed.occurredAt ?? sql<Date>`UTC_TIMESTAMP(3)`,
     input_tokens: parsed.inputTokensDelta ?? null,
     output_tokens: parsed.outputTokensDelta ?? null,
-    total_tokens: null,
+    tool_id: null,
+    dataset_id: null,
+    total_tokens: parsed.totalTokensDelta ?? null,
     cache_read_tokens: usedCacheReadTokens ?? null,
     cache_creation_tokens: usedCacheCreationTokens ?? null,
     chars_length: parsed.charsLengthDelta ? parsed.charsLengthDelta : null,
@@ -144,6 +148,8 @@ export class OceanBaseUsageItemRepository
       pages: toNullableNumber(row.pages),
       count: toNullableNumber(row.count),
       modelId: row.model_id,
+      toolId: row.tool_id,
+      datasetId: row.dataset_id,
       model: row.model
     };
   }
@@ -169,6 +175,9 @@ export class OceanBaseUsageItemRepository
                   ? sql`COALESCE(${sql.ref('time')}, ${parsed.occurredAt})`
                   : sql`COALESCE(${sql.ref('time')}, UTC_TIMESTAMP(3))`
             }
+          : {}),
+        ...(parsed.totalTokensDelta !== undefined
+          ? { total_tokens: sql`COALESCE(total_tokens,0) + ${parsed.totalTokensDelta}` }
           : {}),
         ...(parsed.inputTokensDelta !== undefined
           ? {
@@ -256,7 +265,9 @@ export class OceanBaseUsageItemRepository
 
           return {
             _id: parsed._id ?? createEntityId(),
-            team_id: parsed.teamId,
+            team_id: parsed.teamId ?? null,
+            tool_id: sqlOceanBaseNullableUtf8Bin(parsed.toolId),
+            dataset_id: parsed.datasetId ?? null,
             usage_id: parsed.usageId,
             name: sqlOceanBaseUtf8Bin(parsed.name),
             amount: parsed.amount,

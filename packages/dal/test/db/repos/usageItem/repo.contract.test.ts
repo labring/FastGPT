@@ -776,6 +776,7 @@ describe('UsageItemRepository contract suite', () => {
             upsertName: '$teamId',
             amountDelta: 2,
             inputTokensDelta: 50,
+            totalTokensDelta: 50,
             cacheReadTokensDelta: 10
           }
         });
@@ -786,6 +787,7 @@ describe('UsageItemRepository contract suite', () => {
             itemType: UsageItemTypeEnum.training_qa,
             modelId,
             upsertName: 'ShouldNotOverwrite',
+            totalTokensDelta: 25,
             amountDelta: 3,
             cacheReadTokensDelta: 0
           }
@@ -798,6 +800,7 @@ describe('UsageItemRepository contract suite', () => {
           name: '$teamId',
           modelId,
           amount: 5,
+          totalTokens: 75,
           inputTokens: 50,
           cacheReadTokens: 10
         });
@@ -1913,6 +1916,7 @@ describe('UsageItemRepository contract suite', () => {
                     itemType: UsageItemTypeEnum.training_qa,
                     modelId: 'd\\e',
                     upsertName: 'ShouldNotOverwrite',
+                    totalTokensDelta: 25,
                     amountDelta: 4
                   },
                   tx

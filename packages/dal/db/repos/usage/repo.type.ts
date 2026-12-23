@@ -1,3 +1,9 @@
+import {
+  UsageCategoryReadSchema,
+  UsageSubcategoryReadSchema,
+  TeamUsageOriginSchema,
+  PlatformUsageOriginSchema
+} from '@fastgpt/global/support/wallet/usage/origin';
 import z from 'zod';
 import {
   EntityIdSchema,
@@ -178,7 +184,12 @@ const OptionalLegacyUsageListReadSchema = z
 const UsageDomainBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
-  tmbId: EntityIdSchema,
+  tmbId: optionalNullToUndefined(EntityIdSchema),
+  usageCategory: UsageCategoryReadSchema,
+  usageSubcategory: UsageSubcategoryReadSchema,
+  totalTokens: optionalNullToUndefined(FiniteNumericReadSchema),
+  evaluationId: optionalNullToUndefined(EntityIdSchema),
+  sourceChannel: optionalNullToUndefined(z.string()),
   // 复用共享用量来源读契约，存量或滚动升级期间的未知来源统一回退为 'unknown'，避免列表页静默丢行并与 total 口径漂移。
   source: UsageSourceReadSchema,
   appName: nullishToDefault(z.string(), ''),
@@ -193,12 +204,18 @@ const UsageDomainBaseReadSchema = z.object({
 export const UsageDomainReadSchema = UsageDomainBaseReadSchema.transform((doc) => ({
   _id: doc._id,
   teamId: doc.teamId,
-  tmbId: doc.tmbId,
+
   source: doc.source,
   appName: doc.appName,
   totalPoints: doc.totalPoints,
   time: doc.time,
   ...omitUndefinedFields({
+    tmbId: doc.tmbId,
+    usageCategory: doc.usageCategory,
+    usageSubcategory: doc.usageSubcategory,
+    totalTokens: doc.totalTokens,
+    evaluationId: doc.evaluationId,
+    sourceChannel: doc.sourceChannel,
     appId: doc.appId,
     skillId: doc.skillId,
     datasetId: doc.datasetId,
@@ -237,10 +254,13 @@ const ExportTotalPointsReadSchema = z.unknown().transform((val): number | undefi
 /** CSV/XLSX 导出窄视图契约（严格投影基础字段，不拉取历史内嵌 `list` 数组；保留历史 `source: null`/未知来源、无法解析的 `tmbId` 与非数字 `totalPoints` 的基线输出）。 */
 export const UsageExportRowReadSchema = UsageDomainBaseReadSchema.pick({
   _id: true,
+  usageCategory: true,
+  usageSubcategory: true,
+  totalTokens: true,
   appName: true,
   time: true
 }).extend({
-  tmbId: ExportTmbIdReadSchema,
+  tmbId: ExportTmbIdReadSchema.optional(),
   source: nullishToDefault(z.string(), ''),
   totalPoints: ExportTotalPointsReadSchema
 });
@@ -249,10 +269,12 @@ export type UsageExportRowDTO = z.infer<typeof UsageExportRowReadSchema>;
 /** 批量合并写入前的账单归属窄视图契约，隔离无关历史字段。 */
 export const UsageOwnerReadSchema = UsageDomainBaseReadSchema.pick({
   _id: true,
-  teamId: true
+  teamId: true,
+  usageCategory: true
 });
 
 export type UsageScopeKeyDTO = {
+  usageCategory?: UsageDomainDTO['usageCategory'];
   teamId: string;
   usageId: string;
 };
@@ -265,7 +287,17 @@ export const UsagePointsBucketReadSchema = z.object({
 export type UsagePointsBucketDTO = z.infer<typeof UsagePointsBucketReadSchema>;
 
 /** 用量账单严格写契约（新写不接受已弃用的内嵌 `list`，明细统一写入 `usage_items`）。 */
-export const CreateUsageWriteSchema = z.object({
+const usageBase = z.object({
+  _id: EntityIdStringSchema.optional(),
+  appName: z.string().default(''),
+  time: PersistedDateSchema.optional()
+});
+const legacyUsage = usageBase.extend({
+  usageCategory: z.never().optional(),
+  usageSubcategory: z.never().optional(),
+  evaluationId: z.never().optional(),
+  sourceChannel: z.never().optional(),
+  totalTokens: z.never().optional(),
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
@@ -278,6 +310,22 @@ export const CreateUsageWriteSchema = z.object({
   datasetId: EntityIdStringSchema.optional(),
   trainingCollectionId: EntityIdStringSchema.optional()
 });
+export const CreateUsageWriteSchema = z.union([
+  usageBase
+    .extend({
+      teamId: EntityIdStringSchema,
+      tmbId: EntityIdStringSchema.optional(),
+      totalPoints: z.number().nonnegative(),
+      totalTokens: z.number().nonnegative().optional()
+    })
+    .and(TeamUsageOriginSchema),
+  legacyUsage
+]);
+export const CreateUsageBatchWriteSchema = z.union([
+  CreateUsageWriteSchema,
+  usageBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageOriginSchema)
+]);
+export type CreateUsageBatchWriteInput = z.input<typeof CreateUsageBatchWriteSchema>;
 export type CreateUsageWriteInput = z.input<typeof CreateUsageWriteSchema>;
 
 /** 账单积分累加与版本锁推进写契约（单条更新强制携带 `teamId` 租户边界）。 */
@@ -298,6 +346,7 @@ export type IncrementUsagePointsWriteInput = z.input<typeof IncrementUsagePoints
  * 用量结算按团队和账单同时匹配。省略团队只用于兼容原有仓储调用。
  */
 export const BulkIncrementUsagePointsWriteSchema = IncrementUsagePointsWriteSchema.extend({
+  totalTokensDelta: z.number().nonnegative().optional(),
   teamId: EntityIdStringSchema.optional()
 });
 export type BulkIncrementUsagePointsWriteInput = z.input<
@@ -322,6 +371,7 @@ export type UsageQueryScope =
 
 /** 团队用量列表、导出与趋势看板共用的 DB 无关筛选参数。 */
 export type UsageTeamQueryFilter = {
+  categoryFilter?: { category: string; subcategories: string[]; legacySources: UsageSource[] };
   teamId: string;
   scope: UsageQueryScope;
   dateStart: Date;
@@ -335,7 +385,7 @@ export type UsageRepository = {
   create: (params: { data: CreateUsageWriteInput } & DbWriteOptions) => Promise<UsageDomainDTO>;
 
   createMany: (
-    params: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions
+    params: { items: readonly CreateUsageBatchWriteInput[] } & DbWriteOptions
   ) => Promise<string[]>;
 
   claimTrainingBill: (params: ClaimTrainingUsageWriteInput & DbWriteOptions) => Promise<boolean>;
@@ -358,6 +408,9 @@ export type UsageRepository = {
     params: { usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageScopeKeyDTO[]>;
 
+  findTeamUsage: (
+    params: { teamId: string; usageId: string } & DbReadOptions
+  ) => Promise<UsageDomainDTO | null>;
   findTeamPage: (
     params: UsageTeamQueryFilter & {
       offset?: number;

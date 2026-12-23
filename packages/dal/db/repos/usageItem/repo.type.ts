@@ -1,3 +1,7 @@
+import {
+  UsageMeterWriteSchema,
+  PlatformUsageMeterSchema
+} from '@fastgpt/global/support/wallet/usage/task';
 import z from 'zod';
 import {
   EntityIdSchema,
@@ -75,6 +79,8 @@ const UsageItemDomainBaseReadSchema = z.object({
   duration: optionalNullToUndefined(z.number().finite()),
   pages: optionalNullToUndefined(z.number().finite()),
   count: optionalNullToUndefined(z.number().finite()),
+  toolId: optionalNullToUndefined(z.string()),
+  datasetId: optionalNullToUndefined(EntityIdSchema),
   modelId: OptionalUsageModelIdReadSchema,
   model: optionalNullToUndefined(z.string())
 });
@@ -97,6 +103,8 @@ export const UsageItemDomainReadSchema = UsageItemDomainBaseReadSchema.transform
     duration: doc.duration,
     pages: doc.pages,
     count: doc.count,
+    toolId: doc.toolId,
+    datasetId: doc.datasetId,
     modelId: doc.modelId,
     model: doc.model
   })
@@ -118,13 +126,17 @@ export type UsageItemTrainingKeyDTO = z.infer<typeof UsageItemTrainingKeyReadSch
 const UsageModelIdWriteSchema = z.string().transform(normalizeEntityId);
 const NonEmptyUsageModelIdWriteSchema = z.string().min(1).transform(normalizeEntityId);
 
-export const CreateUsageItemWriteSchema = z.object({
+const legacyItem = z.object({
+  toolId: z.never().optional(),
+  datasetId: z.never().optional(),
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   usageId: EntityIdStringSchema,
   name: z.string().min(1),
   amount: z.number().finite().default(0),
-  itemType: UsageItemTypeSchema.optional(),
+  itemType: UsageItemTypeSchema.refine(
+    (type) => type <= UsageItemTypeEnum.evaluation_answerAccuracy
+  ).optional(),
   time: PersistedDateSchema.optional(),
   inputTokens: z.number().finite().optional(),
   outputTokens: z.number().finite().optional(),
@@ -138,6 +150,14 @@ export const CreateUsageItemWriteSchema = z.object({
   modelId: UsageModelIdWriteSchema.optional(),
   model: z.string().optional()
 });
+const itemBase = legacyItem.pick({ _id: true, usageId: true, name: true, time: true });
+export const CreateUsageItemWriteSchema = z.union([
+  itemBase
+    .extend({ teamId: EntityIdStringSchema, amount: z.number().nonnegative() })
+    .and(UsageMeterWriteSchema),
+  itemBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageMeterSchema),
+  legacyItem
+]);
 export type CreateUsageItemWriteInput = z.input<typeof CreateUsageItemWriteSchema>;
 
 export const IncrementUsageItemWriteSchema = z.object({
@@ -149,6 +169,7 @@ export const IncrementUsageItemWriteSchema = z.object({
   occurredAt: PersistedDateSchema.optional(),
   upsertName: z.string().min(1).optional(),
   amountDelta: z.number().finite(),
+  totalTokensDelta: z.number().nonnegative().optional(),
   inputTokensDelta: z.number().finite().optional(),
   outputTokensDelta: z.number().finite().optional(),
   cacheReadTokensDelta: z.number().finite().optional(),

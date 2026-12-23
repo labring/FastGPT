@@ -1608,6 +1608,80 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(ownerByUsageId.get(idsA[idsA.length - 1])).toBe(teamA);
   });
 
+  it('intersects categories and legacy sources across team list, count, export and dashboard', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId(),
+      appId = createEntityId(),
+      tmbId = createEntityId();
+    const time = new Date();
+    const team = { teamId, appId, source: UsageSourceEnum.fastgpt, appName: 'Chat', time } as const;
+    const platformId = createEntityId();
+    await repo.createMany({
+      items: [
+        { ...team, tmbId, totalPoints: 1 },
+        {
+          ...team,
+          usageCategory: 'appRun',
+          usageSubcategory: 'online',
+          totalPoints: 2,
+          totalTokens: 0
+        },
+        {
+          ...team,
+          tmbId,
+          usageCategory: 'debug',
+          usageSubcategory: 'appChat',
+          totalPoints: 4,
+          totalTokens: 12
+        },
+        {
+          _id: platformId,
+          time,
+          usageCategory: 'platform',
+          usageSubcategory: 'chatTitle',
+          totalPoints: 0,
+          totalTokens: 20
+        }
+      ]
+    });
+    const filter = {
+      teamId,
+      dateStart: new Date(time.getTime() - 1000),
+      dateEnd: new Date(time.getTime() + 1000),
+      scope: { kind: 'all' as const },
+      categoryFilter: {
+        category: 'appRun',
+        subcategories: ['online'],
+        legacySources: [UsageSourceEnum.fastgpt]
+      }
+    };
+    const page = await repo.findTeamPage({ ...filter, limit: 10, offset: 0 });
+    expect(page.total).toBe(2);
+    expect(page.list.map((row) => row.totalPoints).sort()).toEqual([1, 2]);
+    const summary = (await repo.findTeamExportPage({ ...filter, limit: 10 })).items;
+    expect(summary).toHaveLength(2);
+    expect(summary.find((row) => row.usageCategory === 'appRun')).toMatchObject({
+      usageSubcategory: 'online',
+      totalTokens: 0
+    });
+    const points = await repo.aggregateTeamDashboardPoints({
+      ...filter,
+      granularity: 'day',
+      timezone: 'UTC'
+    });
+    expect(points.reduce((total, row) => total + row.totalPoints, 0)).toBe(3);
+    expect(
+      (await repo.findTeamPage({ ...filter, limit: 10, offset: 0, sources: [UsageSourceEnum.api] }))
+        .total
+    ).toBe(0);
+    expect(
+      (await repo.findTeamPage({ ...filter, scope: { kind: 'self', tmbId }, limit: 10, offset: 0 }))
+        .total
+    ).toBe(1);
+    expect(await repo.findTeamUsage({ teamId, usageId: platformId })).toBeNull();
+    expect(await repo.listOwnersByIds({ usageIds: [platformId] })).toEqual([]);
+  });
+
   it('paginates team usages with PaginationPageSizeLimit, legacy list/Decimal128 compat, keyset export cursor resilience, and index explain', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();

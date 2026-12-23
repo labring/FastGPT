@@ -6,7 +6,7 @@ import {
   type RedisLeaseContext,
   type WithLeaseOptions
 } from '../../../redis/caches/lease';
-import { isDbUniqueConflictError } from '../../errors';
+import { hasDbErrorCode, isDbUniqueConflictError } from '../../errors';
 import type { DbRuntime } from '../../runtime';
 import type { DbDatasource, DbLogger } from '../../types';
 import { getOceanBaseExecutor } from '../base';
@@ -441,6 +441,20 @@ export const runOceanBaseDdlMigrations = async ({
             try {
               await sql.raw(statement).execute(db);
             } catch (error) {
+              // SeekDB 不支持 ADD COLUMN IF NOT EXISTS。DDL 已提交但账本未写入时，仅接受结构完全吻合的可空列。
+              const add =
+                /^ALTER TABLE `(\w+)` ADD COLUMN `(\w+)` (VARCHAR\(\d+\)|DOUBLE|MEDIUMTEXT) NULL$/i.exec(
+                  statement
+                );
+              if (add && hasDbErrorCode(error, 1060)) {
+                const [, table, column, type] = add;
+                const { rows } = await sql<{ column_type: string }>`
+                  SELECT LOWER(COLUMN_TYPE) AS column_type FROM information_schema.COLUMNS
+                  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=${table} AND COLUMN_NAME=${column}
+                  AND IS_NULLABLE='YES' AND COLUMN_DEFAULT IS NULL AND EXTRA=''
+                  AND (COLLATION_NAME IS NULL OR COLLATION_NAME='utf8mb4_bin')`.execute(db);
+                if (rows[0]?.column_type === type.toLowerCase()) continue;
+              }
               throw new OceanBaseMigrationError({
                 reason: 'execution_failed',
                 scope: parsedScope,
