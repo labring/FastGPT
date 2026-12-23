@@ -104,6 +104,17 @@ const PREVIEW_QUOTE_LIST_SQL = sql<unknown>`CASE
             'datasetId', jt.dataset_id,
             'sourceId', jt.source_id,
             'sourceName', jt.source_name,
+            'sourceUrl', jt.source_url,
+            'isExternalDataset', jt.is_external_dataset,
+            'remoteDocumentId', jt.remote_document_id,
+            'canReadExternalSource', jt.can_read_external_source,
+            'externalDatasetPluginName', jt.external_dataset_plugin_name,
+            'q', CASE WHEN jt.is_external_dataset = CAST('true' AS JSON) THEN jt.q ELSE NULL END,
+            'metadata', CASE
+              WHEN jt.is_external_dataset = CAST('true' AS JSON) AND jt.remote_chunk_id IS NOT NULL
+                THEN JSON_OBJECT('remoteChunkId', jt.remote_chunk_id)
+              ELSE NULL
+            END,
             'chunkIndex', jt.chunk_index,
             'score', jt.score
           )
@@ -119,6 +130,13 @@ const PREVIEW_QUOTE_LIST_SQL = sql<unknown>`CASE
           dataset_id JSON PATH '$.datasetId',
           source_id JSON PATH '$.sourceId',
           source_name JSON PATH '$.sourceName',
+          source_url JSON PATH '$.sourceUrl',
+          is_external_dataset JSON PATH '$.isExternalDataset',
+          remote_document_id JSON PATH '$.remoteDocumentId',
+          can_read_external_source JSON PATH '$.canReadExternalSource',
+          external_dataset_plugin_name JSON PATH '$.externalDatasetPluginName',
+          q JSON PATH '$.q',
+          remote_chunk_id JSON PATH '$.metadata.remoteChunkId',
           chunk_index JSON PATH '$.chunkIndex',
           score JSON PATH '$.score'
         )
@@ -176,7 +194,18 @@ const QUOTE_AUTH_QUOTE_LIST_SQL = sql<unknown>`CASE
           'ord', jt.ord,
           'proj', JSON_OBJECT(
             'id', jt.id,
-            'collectionId', jt.collection_id
+            'collectionId', jt.collection_id,
+            'datasetId', jt.dataset_id,
+            'isExternalDataset', jt.is_external_dataset,
+            'remoteDocumentId', jt.remote_document_id,
+            'externalTargetFingerprint', jt.external_target_fingerprint,
+            'chunkIndex', jt.chunk_index,
+            'sourceName', jt.source_name,
+            'metadata', CASE
+              WHEN jt.remote_chunk_id IS NOT NULL
+                THEN JSON_OBJECT('remoteChunkId', jt.remote_chunk_id)
+              ELSE NULL
+            END
           )
         )
       )
@@ -186,7 +215,14 @@ const QUOTE_AUTH_QUOTE_LIST_SQL = sql<unknown>`CASE
           ord FOR ORDINALITY,
           el JSON PATH '$',
           id JSON PATH '$.id',
-          collection_id JSON PATH '$.collectionId'
+          collection_id JSON PATH '$.collectionId',
+          dataset_id JSON PATH '$.datasetId',
+          is_external_dataset JSON PATH '$.isExternalDataset',
+          remote_document_id JSON PATH '$.remoteDocumentId',
+          external_target_fingerprint JSON PATH '$.externalTargetFingerprint',
+          chunk_index JSON PATH '$.chunkIndex',
+          source_name JSON PATH '$.sourceName',
+          remote_chunk_id JSON PATH '$.metadata.remoteChunkId'
         )
       ) jt
       WHERE JSON_TYPE(jt.el) = 'OBJECT'
