@@ -1,3 +1,4 @@
+import { PendingUsageSchema, workflowSummary } from '../utils/usage';
 import z from 'zod';
 import {
   createWorkflowRuntimeSummary,
@@ -22,7 +23,6 @@ import {
   collectResponseFeedbacks,
   getNodeErrResponse,
   iterationCharge,
-  PendingUsageSchema,
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
@@ -77,7 +77,7 @@ const LoopRunPendingSummarySchema = z.object({
 });
 
 const LoopRunCheckpointStateSchema = z.object({
-  pendingUsage: PendingUsageSchema.optional(),
+  pendingUsage: PendingUsageSchema,
   iteration: z.number().int().positive(),
   loopHistory: z.array(LoopRunHistoryItemSchema),
   pendingIterationSummary: LoopRunPendingSummarySchema.optional(),
@@ -251,11 +251,16 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     });
     const iterationVariableState = iterationStateSnapshot.variableContext;
     const currentWorkflowContext = getWorkflowContext();
+    const summary = workflowSummary({
+      usageId: props.usageId,
+      scopePath: checkpointContext?.scopePath,
+      call: { kind: 'loop', nodeId: props.node.nodeId, iteration },
+      pending: isResumeIteration ? restoredState?.pendingUsage : undefined
+    });
     const charge = iterationCharge({
       name: props.node.name,
       iteration: iteration,
-      usageId: props.usageId,
-      pending: isResumeIteration ? restoredState?.pendingUsage : undefined
+      summaryId: summary.summaryId
     });
     const iterationContext = currentWorkflowContext.getChildContext({
       parentCharge: currentWorkflowContext.parentCharge ?? charge,
@@ -355,9 +360,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       loopMemoryContext.merge(response[DispatchNodeResponseKeyEnum.memories]);
       const pausedLoopMemories = loopMemoryContext.getDelta();
       checkpointContext?.writeNodeState({
-        ...(props.usageId
-          ? { pendingUsage: { usageId: props.usageId, summaryId: charge.summaryId } }
-          : {}),
+        ...summary.checkpoint(),
         iteration,
         loopHistory,
         pendingIterationSummary,

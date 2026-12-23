@@ -1,5 +1,4 @@
-import z from 'zod';
-import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
@@ -947,28 +946,16 @@ export const getNodeErrResponse = <TError extends Record<string, any> = Record<s
 export const safePoints = (val: number | undefined | null): number =>
   Number.isFinite(val) ? (val as number) : 0;
 
-// 断点只保留汇总行的身份，不重放已结算的计量值。换单或旧断点从新行开始。
-export const PendingUsageSchema = z.object({
-  usageId: EntityIdStringSchema,
-  summaryId: EntityIdStringSchema
-});
-export const workflowSummaryId = (
-  usageId?: string,
-  pending?: z.infer<typeof PendingUsageSchema>
-) => (pending && pending.usageId === usageId ? pending.summaryId : createEntityId());
-
 export const iterationCharge = ({
   name,
   iteration,
-  usageId,
-  pending
+  summaryId = createEntityId()
 }: {
   name: string;
   iteration: number;
-  usageId?: string;
-  pending?: z.infer<typeof PendingUsageSchema>;
+  summaryId?: string;
 }) => ({
-  summaryId: workflowSummaryId(usageId, pending),
+  summaryId,
   itemType: UsageItemTypeEnum.workflowSummary as const,
   moduleName: name + '-' + iteration
 });

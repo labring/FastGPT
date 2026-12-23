@@ -1,3 +1,4 @@
+import { PendingUsageSchema, workflowSummary } from '../utils/usage';
 /* Abandoned */
 import z from 'zod';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -15,7 +16,6 @@ import {
   collectResponseFeedbacks,
   injectNestedStartInputs,
   iterationCharge,
-  PendingUsageSchema,
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
@@ -37,7 +37,7 @@ type Response = DispatchNodeResultType<{
 }>;
 
 const LegacyLoopCheckpointStateSchema = z.object({
-  pendingUsage: PendingUsageSchema.optional(),
+  pendingUsage: PendingUsageSchema,
   currentIndex: z.number().int().nonnegative(),
   loopResult: z.array(z.any()),
   loopMemories: z.record(z.string(), z.unknown()).optional()
@@ -113,11 +113,16 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       workflowStreamResponse: parentContext.workflowStreamResponse,
       nodeOutputs: { sourceNodes: isolatedNodes, targetNodes: runtimeNodes, childrenNodeIdList }
     });
+    const summary = workflowSummary({
+      usageId: props.usageId,
+      scopePath: checkpointContext?.scopePath,
+      call: { kind: 'legacyLoop', nodeId: props.node.nodeId, iteration: index },
+      pending: isResumeIteration ? restoredState?.pendingUsage : undefined
+    });
     const charge = iterationCharge({
       name: props.node.name,
       iteration: index,
-      usageId: props.usageId,
-      pending: isResumeIteration ? restoredState?.pendingUsage : undefined
+      summaryId: summary.summaryId
     });
     const iterationContext = parentContext.getChildContext({
       parentCharge: parentContext.parentCharge ?? charge,
@@ -182,9 +187,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       pendingInterrupts = response.workflowSuspendResult.pendingInterrupts;
       const loopMemories = loopMemory.getDelta();
       checkpointContext?.writeNodeState({
-        ...(props.usageId
-          ? { pendingUsage: { usageId: props.usageId, summaryId: charge.summaryId } }
-          : {}),
+        ...summary.checkpoint(),
         currentIndex: currentIterationIndex,
         loopResult: outputValueArr,
         ...(Object.keys(loopMemories).length ? { loopMemories } : {})

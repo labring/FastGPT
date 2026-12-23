@@ -973,9 +973,9 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
     }
   );
 
-  it.each([true, false])(
-    'pauses a loop and only reuses the pending charge on the same order (same=%s)',
-    async (same) => {
+  it.each(['same', 'other order', 'wrong row', 'invalid signature', 'old checkpoint'])(
+    'only reuses the pending charge for the same iteration (%s)',
+    async (mode) => {
       const usageId = '68ad85a7463006c963799a06';
       const props = makeProps({
         [NodeInputKeyEnum.loopRunMode]: LoopRunModeEnum.array,
@@ -1004,9 +1004,13 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
         .mockResolvedValue(makeDispatchFlowResponse({ flowUsages: [next] }));
       await dispatchLoopRun({ ...props, usageId, checkpointContext });
       const state = JSON.parse(JSON.stringify(checkpointContext.snapshotScopes().root?.nodeState));
+      const otherRow = '68ad85a7463006c963799a08';
+      if (mode === 'wrong row') state.pendingUsage.summaryId = otherRow;
+      if (mode === 'invalid signature') state.pendingUsage.signature = 'invalid';
+      if (mode === 'old checkpoint') delete state.pendingUsage;
       await dispatchLoopRun({
         ...props,
-        usageId: same ? usageId : '68ad85a7463006c963799a07',
+        usageId: mode === 'other order' ? '68ad85a7463006c963799a07' : usageId,
         checkpointContext: makeLoopResumeCheckpointContext(state)
       });
       expect(props.usagePush).toHaveBeenCalledTimes(3);
@@ -1014,7 +1018,8 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
       expect(before.summaryId).toBeDefined();
       expect(before).toMatchObject({ modelId: 'A', totalTokens: 10 });
       expect(after).toMatchObject({ modelId: 'B', totalTokens: 15 });
-      expect(before.summaryId === after.summaryId).toBe(same);
+      expect(before.summaryId === after.summaryId).toBe(mode === 'same');
+      expect(after.summaryId).not.toBe(otherRow);
       expect(second.summaryId).not.toBe(after.summaryId);
     }
   );
