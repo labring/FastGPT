@@ -1,3 +1,8 @@
+import { getAudioTokens } from '@fastgpt/service/core/ai/audio/utils';
+import {
+  TeamUsageOriginSchema,
+  type TeamUsageOrigin
+} from '@fastgpt/global/support/wallet/usage/origin';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   newUsageEvent,
@@ -20,14 +25,18 @@ export type RecordVectorUsage = (tokens: number, tx: DbSession) => Promise<void>
 export const createVectorUsageRecorder = ({
   teamId,
   tmbId,
+  datasetId,
   usageId,
   model,
+  synonymRebuild = false,
   includeZero = false
 }: {
   teamId: string;
   tmbId: string;
+  datasetId: string;
   usageId?: string;
   model: AIModelDataType;
+  synonymRebuild?: boolean;
   includeZero?: boolean;
 }): RecordVectorUsage => {
   const event = newUsageEvent();
@@ -46,7 +55,9 @@ export const createVectorUsageRecorder = ({
               amount: totalPoints,
               inputTokens,
               modelId,
-              itemType: UsageItemTypeEnum.training_vector
+              itemType: synonymRebuild
+                ? UsageItemTypeEnum.synonymRebuild
+                : UsageItemTypeEnum.training_vector
             }
           ]
         },
@@ -63,8 +74,19 @@ export const createVectorUsageRecorder = ({
             tmbId,
             appName: name,
             totalPoints,
+            usageCategory: 'dataset',
+            usageSubcategory: 'training',
+            datasetId,
             source: UsageSourceEnum.fastgpt,
-            list: [{ moduleName: name, amount: totalPoints, modelId, inputTokens }]
+            list: [
+              {
+                itemType: UsageItemTypeEnum.training_vector,
+                moduleName: name,
+                amount: totalPoints,
+                modelId,
+                inputTokens
+              }
+            ]
           }
         },
         { tx }
@@ -74,6 +96,7 @@ export const createVectorUsageRecorder = ({
 };
 
 export const pushQuestionGuideUsage = ({
+  origin,
   model,
   inputTokens,
   outputTokens,
@@ -82,6 +105,7 @@ export const pushQuestionGuideUsage = ({
   teamId,
   tmbId
 }: {
+  origin?: TeamUsageOrigin;
   model: AIModelDataType;
   inputTokens: number;
   outputTokens: number;
@@ -103,9 +127,10 @@ export const pushQuestionGuideUsage = ({
     tmbId,
     appName: i18nT('common:core.app.Question Guide'),
     totalPoints,
-    source: UsageSourceEnum.fastgpt,
+    ...(origin ?? { source: UsageSourceEnum.fastgpt }),
     list: [
       {
+        itemType: UsageItemTypeEnum.questionGuide,
         moduleName: i18nT('common:core.app.Question Guide'),
         amount: totalPoints,
         modelId,
@@ -123,6 +148,10 @@ export const pushAudioSpeechUsage = ({
   appName = i18nT('common:support.wallet.usage.Audio Speech'),
   model,
   usage,
+  appId,
+  skillId,
+  upstream,
+  debug,
   teamId,
   tmbId,
   source = UsageSourceEnum.fastgpt
@@ -133,6 +162,10 @@ export const pushAudioSpeechUsage = ({
   teamId: string;
   tmbId: string;
   source: UsageSourceEnum;
+  appId?: string;
+  skillId?: string;
+  debug?: boolean;
+  upstream?: Parameters<typeof getAudioTokens>[0];
 }) => {
   const pricing = resolveTTSPricing(model.pricing);
   const billableUsage = TTSBillableUsageSchema.parse(usage);
@@ -149,15 +182,21 @@ export const pushAudioSpeechUsage = ({
     tmbId,
     appName,
     totalPoints,
-    source,
+    ...TeamUsageOriginSchema.parse({
+      usageCategory: 'tts',
+      source,
+      appId,
+      skillId,
+      sourceChannel: skillId ? 'skill' : debug && source === 'fastgpt' ? 'appChat' : undefined
+    }),
     list: [
       {
         moduleName: appName,
         amount: totalPoints,
+        itemType: UsageItemTypeEnum.tts,
         modelId: model.modelId,
-        ...(billableUsage.type === 'characters'
-          ? { charsLength: billableUsage.charsLength }
-          : { inputTokens: billableUsage.inputTokens, outputTokens: billableUsage.outputTokens })
+        ...(billableUsage.type === 'characters' ? { charsLength: billableUsage.charsLength } : {}),
+        ...getAudioTokens(upstream)
       }
     ]
   });

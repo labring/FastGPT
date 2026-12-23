@@ -115,7 +115,7 @@ export const dispatchPlugin = async (
     pluginOutputError,
     filteredPluginOutput,
     errorText: errorMessage,
-    usagePoints,
+    usages,
     ownUsagePoints,
     childUsagePoints
   } = await settlePluginWorkflowResult({
@@ -163,7 +163,7 @@ export const dispatchPlugin = async (
   return {
     response,
     ...(errorMessage ? { errorMessage } : {}),
-    usages: isCommercial ? [{ moduleName: app.name, totalPoints: usagePoints }] : flowUsages,
+    usages,
     nodeSummary,
     interactive: workflowSuspendResult?.pendingInterrupts,
     nodeResponse: {
@@ -496,7 +496,10 @@ export const dispatchSubAgentTool = async (
     if (isSuspended) {
       return {
         response: '',
-        usages: workflowResult.flowUsages,
+        usages: workflowResult.flowUsages.map((item) => ({
+          ...item,
+          toolId: item.toolId ?? app.id
+        })),
         nodeSummary: runtimeSummaryToNodeSummary(runtimeSummary),
         interactive: workflowResult.workflowSuspendResult?.pendingInterrupts,
         nodeResponse: buildNodeResponse('', toolInput, runtimeSummary.childResponseCount)
@@ -604,7 +607,7 @@ export const dispatchSubAgentTool = async (
     return {
       response: finalText,
       ...(hasError ? { errorMessage: runtimeSummary.errorText || 'Run workflow failed' } : {}),
-      usages: workflowResult.flowUsages,
+      usages: workflowResult.flowUsages.map((item) => ({ ...item, toolId: item.toolId ?? app.id })),
       nodeSummary: subNodeSummary,
       ...(subAgentRef
         ? {

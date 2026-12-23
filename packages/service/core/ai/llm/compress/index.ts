@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { countGptMessagesTokens, countPromptTokens } from '../../../../common/string/tiktoken';
 import {
@@ -48,6 +49,7 @@ import {
 } from './toolResponse';
 import type { ContextCheckpointValueType } from '@fastgpt/global/core/chat/type';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
@@ -612,6 +614,8 @@ export const compressRequestMessages = async ({
           cacheCreationTokens: usage.cacheCreationTokens
         }).totalPoints;
     const compressedUsage = {
+      ...(usage.calls ? { calls: modelCallCharges(usage, totalPoints) } : {}),
+      itemType: UsageItemTypeEnum.contextCompress,
       moduleName: i18nT('account_usage:compress_llm_messages'),
       modelId: model.modelId,
       totalPoints,
@@ -762,6 +766,7 @@ export const compressLargeContent = async ({
   content,
   model,
   compressedTokenLimit,
+  itemType = UsageItemTypeEnum.fileCompress,
   moduleName = i18nT('account_usage:llm_compress_text'),
   reasoningEffort,
   userKey,
@@ -772,6 +777,7 @@ export const compressLargeContent = async ({
   content: string;
   model: LLMModelDataType;
   compressedTokenLimit: number;
+  itemType?: UsageItemTypeEnum.fileCompress | UsageItemTypeEnum.toolResponseCompress;
   moduleName?: string;
   reasoningEffort?: CreateLLMResponseProps['body']['reasoning_effort'];
   userKey?: OpenaiAccountType;
@@ -785,6 +791,7 @@ export const compressLargeContent = async ({
 }> => {
   const isStopped = () => isStopRequested({ stopSignal: signal, checkIsStopping });
   type CompressUsageType = {
+    calls: ReturnType<typeof modelCallCharges>;
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
@@ -821,6 +828,7 @@ export const compressLargeContent = async ({
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
             totalPoints: 0,
+            calls: [],
             requestIds: []
           }
         };
@@ -878,6 +886,7 @@ export const compressLargeContent = async ({
         cacheReadTokens: usage.cacheReadTokens ?? 0,
         cacheCreationTokens: usage.cacheCreationTokens ?? 0,
         totalPoints,
+        calls: modelCallCharges(usage, totalPoints),
         requestIds: [requestId]
       };
 
@@ -936,6 +945,7 @@ export const compressLargeContent = async ({
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
       totalPoints: 0,
+      calls: [],
       requestIds: []
     };
 
@@ -954,6 +964,7 @@ export const compressLargeContent = async ({
         usage.cacheReadTokens += result.usage.cacheReadTokens;
         usage.cacheCreationTokens += result.usage.cacheCreationTokens;
         usage.totalPoints += result.usage.totalPoints;
+        usage.calls.push(...result.usage.calls);
         usage.requestIds.push(...result.usage.requestIds);
 
         return result.compressed;
@@ -1010,6 +1021,7 @@ export const compressLargeContent = async ({
         usage.cacheReadTokens += result.usage.cacheReadTokens;
         usage.cacheCreationTokens += result.usage.cacheCreationTokens;
         usage.totalPoints += result.usage.totalPoints;
+        usage.calls.push(...result.usage.calls);
         usage.requestIds.push(...result.usage.requestIds);
 
         if (isStopped()) {
@@ -1150,6 +1162,8 @@ export const compressLargeContent = async ({
       ...(hasUsage
         ? {
             usage: {
+              ...(result.usage.calls.length > 1 ? { calls: result.usage.calls } : {}),
+              itemType,
               moduleName,
               modelId: model.modelId,
               totalPoints: result.usage.totalPoints,
@@ -1301,6 +1315,7 @@ export const compressToolResponse = async ({
     content: lightProcessed.processed,
     model,
     compressedTokenLimit: llmCompressedTokenLimit,
+    itemType: UsageItemTypeEnum.toolResponseCompress,
     moduleName: i18nT('account_usage:tool_response_compress'),
     reasoningEffort,
     userKey,

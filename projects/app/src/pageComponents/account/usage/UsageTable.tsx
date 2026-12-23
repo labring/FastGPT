@@ -3,7 +3,7 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import { getUsageSourceLabel } from '@fastgpt/global/support/wallet/usage/constants';
+import { formatUsageSource } from '@fastgpt/global/support/wallet/usage/constants';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -46,6 +46,7 @@ const UsageTableList = ({
     scrollContainerRef
   });
 
+  const [loadingId, setLoadingId] = useState<string>();
   const [usageDetail, setUsageDetail] = useState<UsageListItemResponseType>();
 
   return (
@@ -104,6 +105,7 @@ const UsageTableList = ({
               <Th>{t('account_usage:member')}</Th>
               <Th>{t('account_usage:user_type')}</Th>
               <Th>{t('account_usage:project_name')}</Th>
+              <Th>Tokens</Th>
               <Th>{t('account_usage:total_points')}</Th>
               <Th></Th>
             </Tr>
@@ -115,15 +117,29 @@ const UsageTableList = ({
                 <Td>
                   <UsageMember member={item.sourceMember} />
                 </Td>
-                <Td>{t(getUsageSourceLabel(item.source))}</Td>
+                <Td>{formatUsageSource(item, t)}</Td>
                 <Td maxW={'400px'}>
                   <MyTooltip label={t(item.appName)} showOnlyWhenOverflow>
                     <Box className="textEllipsis">{t(item.appName) || '-'}</Box>
                   </MyTooltip>
                 </Td>
+                <Td>{item.totalTokens?.toLocaleString() ?? '—'}</Td>
                 <Td>{formatNumber(item.totalPoints) || 0}</Td>
                 <Td>
-                  <Button size={'sm'} variant={'whitePrimary'} onClick={() => setUsageDetail(item)}>
+                  <Button
+                    size={'sm'}
+                    variant={'whitePrimary'}
+                    isLoading={loadingId === item.id}
+                    isDisabled={!!loadingId}
+                    onClick={async () => {
+                      setLoadingId(item.id);
+                      try {
+                        setUsageDetail(await controller.fetchDetail(item.id));
+                      } finally {
+                        setLoadingId(undefined);
+                      }
+                    }}
+                  >
                     {t('account_usage:details')}
                   </Button>
                 </Td>

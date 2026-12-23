@@ -95,15 +95,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       : undefined
   );
 
-  const newUsageId = usageId
-    ? usageId
-    : await createChatUsageRecord({
-        appName: app.name,
-        appId: app._id,
-        teamId: app.teamId,
-        tmbId: tmbId,
-        source: UsageSourceEnum.fastgpt
-      });
+  const newUsageId = await createChatUsageRecord({
+    usageId,
+    usageCategory: 'debug',
+    usageSubcategory: 'node',
+    appName: app.name,
+    appId: app._id,
+    teamId: app.teamId,
+    tmbId: tmbId,
+    source: UsageSourceEnum.fastgpt
+  });
   const responseChatItemId = getNanoid();
   const resources = await prepareAppWorkflowResources({
     appId,

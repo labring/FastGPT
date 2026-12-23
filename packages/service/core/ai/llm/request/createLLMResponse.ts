@@ -1,3 +1,4 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import type { ChatCompletionCreateParams } from 'openai/resources';
 import type {
   ChatCompletionMessageParam,
@@ -22,6 +23,7 @@ import {
 } from './records';
 import { createCompleteResponse } from './response/complete';
 import {
+  normalizeLLMCacheUsage,
   isTerminatedFinishReason,
   normalizeCompletionFinishReason,
   reconcileFinalToolCalls,
@@ -93,6 +95,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     ...body,
     messages: rewriteMessages
   });
+  const calls: ModelCallUsage[] = [];
   const accumulator = useLLMResponseAccumulator({ supportReason: model.config.reasoning });
   const initialRequestMessages = normalizeRequestMessages(
     requestBody.messages as ChatCompletionMessageParam[]
@@ -407,6 +410,20 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         }
       }
 
+      // 以请求结束为边界，流式分片不单独记账。
+      const round = parsedResponse.usage;
+      calls.push(
+        round
+          ? {
+              inputTokens: round.prompt_tokens,
+              outputTokens: round.completion_tokens,
+              ...(round.prompt_tokens === undefined && round.completion_tokens === undefined
+                ? { totalTokens: round.total_tokens }
+                : {}),
+              ...normalizeLLMCacheUsage(round)
+            }
+          : {}
+      );
       accumulator.appendResponse({
         ...parsedResponse,
         finish_reason: effectiveRoundFinishReason,
@@ -494,6 +511,15 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         messages: [rawAssistantMessage]
       }));
 
+    if (calls.length > 1) {
+      // 现有模型层仅对整个响应兜底。无分项时只在最后一轮记录该方向的返回值。
+      const last = calls[calls.length - 1]!;
+      if (!usage.prompt_tokens && !calls.some((row) => row.totalTokens !== undefined))
+        last.inputTokens = inputTokens;
+      if (!usage.completion_tokens && !calls.some((row) => row.totalTokens !== undefined))
+        last.outputTokens = outputTokens;
+    }
+
     /**
      * 空响应不一定是请求异常，可能是模型返回 stop 但没有内容。
      * 用户自定义 key 场景需要给出更明确的排查信息，系统 key 场景保持 i18n 文案。
@@ -569,6 +595,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       ...(Object.keys(blockedToolCalls).length > 0 ? { blockedToolCalls } : {}),
       finish_reason,
       usage: {
+        ...(calls.length > 1 ? { calls } : {}),
         inputTokens,
         outputTokens,
         cacheReadTokens: usage.cache_read_tokens,
@@ -611,6 +638,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         ...(toolCalls?.length ? { toolCalls } : {}),
         finish_reason: 'close',
         usage: {
+          ...(calls.length > 1 ? { calls } : {}),
           inputTokens: usage.prompt_tokens,
           outputTokens: usage.completion_tokens,
           cacheReadTokens: usage.cache_read_tokens,

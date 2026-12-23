@@ -1636,10 +1636,12 @@ async function processIndexes(context: DocumentTrainingContext) {
           type: 'embedding'
         });
         const recordUsage = createVectorUsageRecorder({
+          datasetId: String(dataset._id),
           teamId,
           tmbId: String(item.tmbId),
           model,
           usageId,
+          synonymRebuild: diffSynonym,
           includeZero: true
         });
         const commit = async (

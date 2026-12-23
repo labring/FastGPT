@@ -44,12 +44,7 @@ const LegacyLoopCheckpointStateSchema = z.object({
 export const dispatchLoop = async (props: Props): Promise<Response> => {
   const parentContext = getWorkflowContext();
   const { checkpointContext } = parentContext;
-  const {
-    params,
-    runtimeEdges,
-    runtimeNodes,
-    node: { name }
-  } = props;
+  const { params, runtimeEdges, runtimeNodes } = props;
   const { loopInputArray = [], childrenNodeIdList = [] } = params;
 
   if (!Array.isArray(loopInputArray)) {
@@ -151,9 +146,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     assistantResponses.push(...response.assistantResponses);
     const iterationPoints = pushSubWorkflowUsage({
       usagePush: props.usagePush,
-      response,
-      name,
-      iteration: index
+      response
     });
     props.nodeSummary.mergeNodeSummary({
       llmInputTokens: childSummary.llmInputTokens,

@@ -894,6 +894,8 @@ export async function streamResumeFetch(params: StreamResumeFetchParams) {
 }
 
 export const onOptimizePrompt = async ({
+  appId,
+  skillId,
   originalPrompt,
   modelId,
   input,
@@ -903,11 +905,7 @@ export const onOptimizePrompt = async ({
   const controller = abortController || new AbortController();
   await streamFetch({
     url: '/api/core/ai/optimizePrompt',
-    data: {
-      originalPrompt,
-      optimizerInput: input,
-      modelId
-    },
+    data: { appId, skillId, originalPrompt, optimizerInput: input, modelId },
     onMessage: ({ event, text }) => {
       if (event === SseResponseEventEnum.answer && text) {
         onResult(text);
@@ -918,6 +916,7 @@ export const onOptimizePrompt = async ({
 };
 
 export const onOptimizeCode = async ({
+  appId,
   optimizerInput,
   modelId,
   conversationHistory = [],
@@ -927,11 +926,7 @@ export const onOptimizeCode = async ({
   const controller = abortController || new AbortController();
   await streamFetch({
     url: '/api/core/workflow/optimizeCode',
-    data: {
-      optimizerInput,
-      modelId,
-      conversationHistory
-    },
+    data: { appId, optimizerInput, modelId, conversationHistory },
     onMessage: ({ event, text }) => {
       if (event === SseResponseEventEnum.answer && text) {
         onResult(text);

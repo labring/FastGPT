@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { isProVersion } from '../../../../common/system/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -173,6 +174,7 @@ export const dispatchDatasetSearch = async (
       return emptyResult;
     }
     const resolvedDatasetIds = resolvedDatasets.map((dataset) => String(dataset._id));
+    const usageDatasetId = resolvedDatasetIds.length === 1 ? resolvedDatasetIds[0] : undefined;
     const {
       vectorModel,
       datasetModels,
@@ -270,6 +272,8 @@ export const dispatchDatasetSearch = async (
           inputTokens: usage.inputTokens
         });
         nodeUsages.push({
+          itemType: UsageItemTypeEnum.embedding,
+          datasetId: usageDatasetId,
           totalPoints: embeddingTotalPoints,
           moduleName: node.name,
           modelId: usage.model.modelId,
@@ -283,6 +287,8 @@ export const dispatchDatasetSearch = async (
           inputTokens: reRankInputTokens
         });
         nodeUsages.push({
+          itemType: UsageItemTypeEnum.rerank,
+          datasetId: usageDatasetId,
           totalPoints: reRankTotalPoints,
           moduleName: i18nT('account_usage:rerank'),
           modelId: rerankModelData.modelId,
@@ -301,6 +307,8 @@ export const dispatchDatasetSearch = async (
         const llmPoints = queryExtensionResult.usedUserOpenAIKey ? 0 : totalPoints;
         const queryExtensionUsage: ChatNodeUsageType = {
           totalPoints: llmPoints,
+          itemType: UsageItemTypeEnum.queryExtension,
+          datasetId: usageDatasetId,
           moduleName: i18nT('common:core.module.template.Query extension'),
           modelId: extensionModelData?.modelId,
           inputTokens: queryExtensionResult.inputTokens,
@@ -326,6 +334,8 @@ export const dispatchDatasetSearch = async (
           inputTokens: queryExtensionResult.embeddingTokens
         });
         nodeUsages.push({
+          itemType: UsageItemTypeEnum.queryExtensionEmbedding,
+          datasetId: usageDatasetId,
           totalPoints: embeddingPoints,
           moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
           modelId: vectorModel.modelId,
@@ -345,6 +355,8 @@ export const dispatchDatasetSearch = async (
         const imageCaptionPoints = imageCaptionResult.usedUserOpenAIKey ? 0 : totalPoints;
         const imageCaptionUsage: ChatNodeUsageType = {
           totalPoints: imageCaptionPoints,
+          itemType: UsageItemTypeEnum.imageCaption,
+          datasetId: usageDatasetId,
           moduleName: i18nT('account_usage:image_parse'),
           modelId: vlmModel?.modelId,
           inputTokens: imageCaptionResult.inputTokens,

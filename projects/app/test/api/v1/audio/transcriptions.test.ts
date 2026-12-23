@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import type { CreateUsageProps } from '@fastgpt/global/support/wallet/usage/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 
 const mocks = vi.hoisted(() => ({
@@ -46,7 +45,7 @@ vi.mock('@fastgpt/service/common/rateLimit/interface/member', () => ({
 import handler from '@/pages/api/v1/audio/transcriptions';
 
 describe('audio transcription API', () => {
-  const createUsageHandler = vi.fn<(data: CreateUsageProps) => Promise<void>>();
+  const createUsageHandler = vi.fn<typeof submission.submitNewUsage>();
   const temporaryFile = '/tmp/transcriptions-test.mp3';
   const invoke = async (data: Record<string, unknown>) => {
     mocks.resolveFormData.mockResolvedValue({
@@ -144,6 +143,12 @@ describe('audio transcription API', () => {
     },
     { label: 'legacy token-only usage', usage: { total_tokens: 77 }, duration: 0 },
     { label: 'missing usage', usage: undefined, duration: 0 },
+    {
+      label: 'explicit token zero',
+      usage: { type: 'duration', seconds: 0, total_tokens: 0 },
+      duration: 0
+    },
+    { label: 'duration only', usage: { type: 'duration', seconds: 5 }, duration: 5 },
     { label: 'zero seconds', usage: { seconds: 0, total_tokens: 77 }, duration: 0 },
     { label: 'subsecond audio', usage: { seconds: 0.2, total_tokens: 77 }, duration: 0.2 }
   ])('records duration and actual STT price for $label', async ({ usage, duration }) => {
@@ -171,7 +176,10 @@ describe('audio transcription API', () => {
     });
     expect(bill.totalPoints).toBeCloseTo((duration / 60) * 0.2, 10);
     expect(bill.list?.[0].amount).toBeCloseTo((duration / 60) * 0.2, 10);
-    expect(bill.list?.[0]).not.toHaveProperty('totalTokens');
+    if (usage && 'input_tokens' in usage) {
+      expect(bill.list?.[0]).toMatchObject({ inputTokens: 60, outputTokens: 17 });
+      expect(bill.list?.[0]?.totalTokens).toBeUndefined();
+    } else expect(bill.list?.[0]?.totalTokens).toBe(usage?.total_tokens);
     expect(bill.list?.[0]).not.toHaveProperty('sttBilling');
     expect(result).toMatchObject({ status: 200, body: { code: 200, data: '测试文本' } });
     expect(mocks.clearDiskTempFiles).toHaveBeenCalledWith([temporaryFile]);
@@ -204,9 +212,11 @@ describe('audio transcription API', () => {
     mocks.aiTranscriptions.mockResolvedValue({ text: '测试文本', usage: { seconds: 77 } });
     await invoke({ appId: '68ad85a7463006c963799a05', chatId: 'chat' });
     expect(createUsageHandler.mock.calls[0][0]).toMatchObject({
-      totalPoints: 0,
-      list: [{ inputTokens: 0, outputTokens: 0 }]
+      totalPoints: 0
     });
+    const item = createUsageHandler.mock.calls[0][0].list?.[0];
+    expect(item?.inputTokens).toBeUndefined();
+    expect(item?.outputTokens).toBeUndefined();
   });
 
   it('does not create a bill when upstream transcription fails', async () => {

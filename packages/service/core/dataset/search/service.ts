@@ -231,7 +231,10 @@ export const search = async ({
       usedUserOpenAIKey: usage.usedUserOpenAIKey
     });
   }
-  await deps.onUsage({ items });
+  await deps.onUsage({
+    items,
+    datasetId: resolvedDatasetIds.length === 1 ? resolvedDatasetIds[0] : undefined
+  });
   const response = {
     list: result.searchRes,
     meta: {

@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -99,6 +100,7 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       cacheCreationTokens
     });
     const usage = {
+      itemType: UsageItemTypeEnum.extract,
       moduleName: name,
       totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
       modelId: extractModel.modelId,

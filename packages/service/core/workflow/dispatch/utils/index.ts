@@ -943,28 +943,19 @@ export const getNodeErrResponse = <TError extends Record<string, any> = Record<s
 export const safePoints = (val: number | undefined | null): number =>
   Number.isFinite(val) ? (val as number) : 0;
 
-/**
- * 汇总一次子 workflow 的 usage，并追加到父节点 usage 列表。
- *
- * moduleName 会带上迭代序号，便于 loop/parallelRun 这类重复执行节点在账单详情中区分
- * 每次子流程执行产生的点数。
- */
+/** 向根运行逐条转交本次调用，积分小计只供节点摘要使用。 */
 export const pushSubWorkflowUsage = ({
   usagePush,
-  response,
-  name,
-  iteration
+  response
 }: {
   usagePush: (usages: ChatNodeUsageType[]) => void;
   response: DispatchFlowResponse;
-  name: string;
-  iteration: number;
 }): number => {
   const itemUsagePoint = response.flowUsages.reduce(
     (acc, usage) => acc + safePoints(usage.totalPoints),
     0
   );
-  usagePush([{ totalPoints: itemUsagePoint, moduleName: `${name}-${iteration}` }]);
+  if (response.flowUsages.length) usagePush(response.flowUsages);
   return itemUsagePoint;
 };
 

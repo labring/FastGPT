@@ -81,3 +81,17 @@ export const getTTSBillableUsage = ({
     outputTokens: getTokenCount(usage?.output_tokens, usage?.completion_tokens)
   };
 };
+
+/** 统计原始返回量，避免把计费适配时为缺项补的 0 写入明细。 */
+export const getAudioTokens = (usage?: STTUpstreamUsageType & TTSUpstreamUsageType) => {
+  const count = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const inputTokens = count(
+    usage?.input_tokens === undefined ? usage?.prompt_tokens : usage.input_tokens
+  );
+  const outputTokens = count(
+    usage?.output_tokens === undefined ? usage?.completion_tokens : usage.output_tokens
+  );
+  if (inputTokens !== undefined || outputTokens !== undefined) return { inputTokens, outputTokens };
+  return { totalTokens: count(usage?.total_tokens) };
+};

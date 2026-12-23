@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getQuoteTemplate } from '@fastgpt/global/core/ai/prompt/AIChat';
 import { DEFAULT_AI_CHAT_QUOTE_ROLE } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
@@ -6,6 +7,7 @@ import { getHistoryPreview } from '@fastgpt/global/core/chat/utils';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../../../support/wallet/usage/utils';
 import { createLLMResponse } from '../../../../ai/llm/request';
 import { prepareLastUserMessageMediaForRequest } from '../../../../ai/llm/utils';
@@ -231,17 +233,14 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       cacheCreationTokens: usage.cacheCreationTokens
     });
     const points = usage.usedUserOpenAIKey ? 0 : totalPoints;
-    props.usagePush([
-      {
+    props.usagePush(
+      modelCallCharges(usage, points).map((call) => ({
+        itemType: UsageItemTypeEnum.chat,
         moduleName: name,
-        totalPoints: points,
         modelId: modelConstantsData.modelId,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        cacheReadTokens: usage.cacheReadTokens,
-        cacheCreationTokens: usage.cacheCreationTokens
-      }
-    ]);
+        ...call
+      }))
+    );
 
     const chatCompleteMessages = GPTMessages2Chats({ messages: completeMessages });
 

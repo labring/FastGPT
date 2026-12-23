@@ -1,3 +1,5 @@
+import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
+import { getUsageTarget, authType2UsageSource } from '@/service/support/wallet/usage/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import {
@@ -13,7 +15,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AudioTranscriptionsDataSchema } from '@fastgpt/global/openapi/core/chat/record/api';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+
 import { multer } from '@fastgpt/service/common/file/multer';
 import {
   ApiRequestInputParseError,
@@ -36,7 +38,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       throw new Error('file not found');
     }
 
-    const { teamId, tmbId } = await authChatTargetCrud({
+    const {
+      teamId,
+      tmbId,
+      authType,
+      chat,
+      sourceType: targetType,
+      sourceId: targetId
+    } = await authChatTargetCrud({
       allowMissingChat: true,
       customUid,
       authProxy,
@@ -64,7 +73,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       tmbId,
       model,
       usage: getSTTBillableUsage({ pricing: model.pricing, usage: transcriptionsResult.usage }),
-      source: UsageSourceEnum.fastgpt
+      source: authType2UsageSource({ authType }),
+      debug: chat?.source === ChatSourceEnum.test,
+      upstream: transcriptionsResult.usage,
+      ...getUsageTarget(targetType, targetId)
     });
 
     jsonRes(res, {

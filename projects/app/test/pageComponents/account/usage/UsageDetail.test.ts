@@ -77,21 +77,26 @@ describe('UsageDetail STT quantities', () => {
     { inputTokens: 125, outputTokens: 0 },
     { inputTokens: 0, outputTokens: 17 },
     { inputTokens: 0, outputTokens: 0 }
-  ])('shows split counters including zero without a total or duration column: %j', (quantities) => {
-    const { headers, cells } = renderTable([{ moduleName: 'STT', amount: 0, ...quantities }]);
-    expect(headers).toEqual([
-      'account_usage:module_name',
-      'account_usage:input_token_length',
-      'account_usage:output_token_length',
-      'account_usage:total_points_consumed'
-    ]);
-    expect(cells).toEqual([
-      'STT',
-      String(quantities.inputTokens),
-      String(quantities.outputTokens),
-      '0'
-    ]);
-  });
+  ])(
+    'shows split counters including zero and their total without duration column: %j',
+    (quantities) => {
+      const { headers, cells } = renderTable([{ moduleName: 'STT', amount: 0, ...quantities }]);
+      expect(headers).toEqual([
+        'account_usage:module_name',
+        'account_usage:token_length',
+        'account_usage:input_token_length',
+        'account_usage:output_token_length',
+        'account_usage:total_points_consumed'
+      ]);
+      expect(cells).toEqual([
+        'STT',
+        String(quantities.inputTokens + quantities.outputTokens),
+        String(quantities.inputTokens),
+        String(quantities.outputTokens),
+        '0'
+      ]);
+    }
+  );
 
   it('keeps missing quantities distinct from zero when historical and new usage share a table', () => {
     const { headers, cells } = renderTable([
@@ -104,7 +109,7 @@ describe('UsageDetail STT quantities', () => {
       'account_usage:duration_seconds',
       'account_usage:total_points_consumed'
     ]);
-    expect(cells).toEqual(['Old STT', '77', '-', '1.25', 'Duration STT', '-', '0', '0']);
+    expect(cells).toEqual(['Old STT', '77', '—', '1.25', 'Duration STT', '—', '0', '0']);
   });
 });
 
@@ -130,7 +135,7 @@ describe('UsageDetail cache token columns', () => {
       header,
       'account_usage:total_points_consumed'
     ]);
-    expect(cells).toEqual(['Cached', '128', '1', 'Uncached', '', '2']);
+    expect(cells).toEqual(['Cached', '128', '1', 'Uncached', '—', '2']);
   });
 
   it('renders common:UnKnow when usage source is unknown or an unrecognized cross-version string', () => {

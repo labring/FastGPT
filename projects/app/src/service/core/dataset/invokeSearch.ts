@@ -317,12 +317,15 @@ export const searchDatasetForInvoke = ({
         });
         await checkTeamAIPoints(session.teamId);
       },
-      onUsage: async ({ items }) => {
+      onUsage: async ({ items, datasetId }) => {
         if (items.length === 0) return;
 
         try {
           const toolName = await resolveToolName();
-          const { list, totalPoints } = buildDatasetSearchUsageItems(items);
+          const { list, totalPoints } = buildDatasetSearchUsageItems(items, {
+            datasetId,
+            toolId: session.toolId
+          });
 
           const usageId = session.usageId?.trim() ?? '';
           if (usageId !== '') {
@@ -330,6 +333,9 @@ export const searchDatasetForInvoke = ({
               teamId: session.teamId,
               usageId,
               nodeUsages: list.map((item) => ({
+                itemType: item.itemType,
+                toolId: item.toolId,
+                datasetId,
                 moduleName: toolName,
                 modelId: item.modelId,
                 inputTokens: item.inputTokens,

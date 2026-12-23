@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   latestSourceChange: undefined as
     | ((value: MultiSelectFilterValue<UsageSourceEnum>) => void)
     | undefined,
+  selectCategory: undefined as ((value: 'appRun' | 'stt') => void) | undefined,
   latestSourceValue: undefined as MultiSelectFilterValue<UsageSourceEnum> | undefined,
   latestDateSuccess: undefined as ((range: DateRangeType) => void) | undefined
 }));
@@ -109,6 +110,10 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
       emptyText: 'common:No_data',
       selectedSelf: 'common:filter_me'
     }),
+    SingleSelectFilter: ({ onChange }: { onChange: (value: 'appRun' | 'stt') => void }) => {
+      mocks.selectCategory = onChange;
+      return null;
+    },
     MultiSelectFilter: ({
       value,
       onChange
@@ -310,6 +315,10 @@ describe('UsageTableList empty state', () => {
       to: new Date('2026-11-05T00:00:00.000Z')
     };
     await act(async () => {
+      mocks.selectCategory?.('appRun');
+    });
+    await flush();
+    await act(async () => {
       mocks.latestDateSuccess?.(customRange);
       mocks.latestController?.changeType('department');
       mocks.latestController?.toggleItem({
@@ -339,8 +348,8 @@ describe('UsageTableList empty state', () => {
     await flush();
 
     expect(mocks.latestController?.subjectFilter).toEqual({ type: 'department', ids: [] });
-    expect(mocks.latestSourceValue).toEqual({ mode: 'all', values: [] });
-    expect(mocks.latestController?.requestParams.sources).toBeUndefined();
+    expect(mocks.latestController?.requestParams.usageCategory).toBeUndefined();
+    expect(mocks.latestController?.requestParams.usageSubcategories).toBeUndefined();
     expect(mocks.latestController?.requestParams.dateStart).toBe(dateStartBeforeClear);
     expect(mocks.latestController?.requestParams.dateEnd).toBe(dateEndBeforeClear);
     expectGenericEmptyState();
@@ -363,7 +372,7 @@ describe('UsageTableList empty state', () => {
         if (hasManagePer) {
           mocks.latestController?.changeType('group');
         }
-        mocks.latestSourceChange?.({ mode: 'selected', values: [UsageSourceEnum.api] });
+        mocks.selectCategory?.('appRun');
       });
       await flush();
 
@@ -373,8 +382,8 @@ describe('UsageTableList empty state', () => {
       });
       await flush();
 
-      expect(mocks.latestSourceValue).toEqual({ mode: 'all', values: [] });
-      expect(mocks.latestController?.requestParams.sources).toBeUndefined();
+      expect(mocks.latestController?.requestParams.usageCategory).toBeUndefined();
+      expect(mocks.latestController?.requestParams.usageSubcategories).toBeUndefined();
       expect(mocks.latestController?.subjectFilter).toEqual({
         type: hasManagePer ? 'group' : 'member',
         ids: []

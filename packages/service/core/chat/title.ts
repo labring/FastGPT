@@ -1,3 +1,4 @@
+import { recordChatTitleUsage } from '../../support/wallet/usage/title';
 import { LangEnum, type localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { withTimeout } from '@fastgpt/global/common/system/utils';
@@ -171,11 +172,13 @@ export const canWriteGeneratedTitle = (
  * - 若当前系统未配置标题模型，则直接降级截取问题前 20 字符。
  */
 const generateChatTitleFromQuestion = async ({
+  appId,
   question,
   teamId,
   signal
 }: {
   question: string;
+  appId?: string;
   teamId: string;
   signal: AbortSignal;
 }): Promise<string | undefined> => {
@@ -216,6 +219,11 @@ Return only the title.`;
       }
     });
     answerText = response.answerText;
+    await recordChatTitleUsage({ appId, modelId: titleModel.modelId, usage: response.usage }).catch(
+      (error) => {
+        logger.warn('Failed to record title usage', { error });
+      }
+    );
     logger.info('Generate title success', {
       usage: response.rawUsage
     });
@@ -301,7 +309,12 @@ export const syncGeneratedChatTitleFromUserContent = async ({
           }
           // 有问题，ai 生成
           if (questionText) {
-            return generateChatTitleFromQuestion({ question: questionText, teamId, signal });
+            return generateChatTitleFromQuestion({
+              appId: sourceType === ChatSourceTypeEnum.app ? sourceId : undefined,
+              question: questionText,
+              teamId,
+              signal
+            });
           }
         })();
         if (!nextTitle) return;

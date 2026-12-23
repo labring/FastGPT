@@ -131,6 +131,7 @@ describe('workflow debug API chatId', () => {
   it('passes the upload session chatId to workflow dispatch', async () => {
     mocks.getNanoid.mockReturnValue('response-chat-item-id');
 
+    mocks.createChatUsageRecord.mockResolvedValue('usage-id');
     const response = await callDebug(
       {
         appId,
@@ -152,7 +153,14 @@ describe('workflow debug API chatId', () => {
     expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('defaultSkipNodeQueue');
     // 执行预算由 dispatchWorkFlow 从当前实例读取，HTTP 入口不得覆盖。
     expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('maxRunTimes');
-    expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
+    expect(mocks.createChatUsageRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId,
+        usageId: 'usage-id',
+        usageCategory: 'debug',
+        usageSubcategory: 'node'
+      })
+    );
     expect(mocks.getNanoid).toHaveBeenCalledTimes(1);
     expect(mocks.getAppDraftWorkflow).toHaveBeenCalledWith(appId, app);
     expect(mocks.prepareWorkflowFileQuery).toHaveBeenCalledWith(

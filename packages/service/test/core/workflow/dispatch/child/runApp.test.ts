@@ -41,7 +41,8 @@ const createParentVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      id: 'parent-app',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'parent-app',
       teamId: 'parent-team',
       tmbId: 'parent-owner-tmb',
       name: 'parent-app'
@@ -151,10 +152,7 @@ describe('dispatchRunAppNode', () => {
 
     expect(result.data?.[NodeOutputKeyEnum.answerText]).toBe('child output');
     expect(usagePush).toHaveBeenCalledWith([
-      {
-        moduleName: 'Child App',
-        totalPoints: 10
-      }
+      { toolId: 'child-app-id', moduleName: 'Child App', totalPoints: 10 }
     ]);
   });
 

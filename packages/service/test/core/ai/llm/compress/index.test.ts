@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   ChatCompletionRequestMessageRoleEnum,
   ModelScopeEnum,
@@ -336,6 +337,7 @@ describe('compressRequestMessages', () => {
       '<context_checkpoint>\n# Context Checkpoint\nold task summary\n</context_checkpoint>'
     );
     expect(result.usage).toEqual({
+      itemType: UsageItemTypeEnum.contextCompress,
       moduleName: 'account_usage:compress_llm_messages',
       modelId: model.modelId,
       totalPoints: 3,

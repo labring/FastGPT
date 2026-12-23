@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { withApiI18n } from '@/service/middleware/i18n';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -924,6 +924,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 100,
@@ -974,6 +976,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 100,
@@ -1056,6 +1060,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId: sharedUsageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 40,
@@ -1071,6 +1077,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId: sharedUsageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 120,
@@ -1143,6 +1151,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 25,
@@ -1230,6 +1240,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: '联网搜索工具',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 32,
@@ -1353,6 +1365,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: '联网搜索工具',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 20,
@@ -1422,6 +1436,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         source: UsageSourceEnum.plugin,
         list: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             amount: 0.1,
             modelId: ACTIVE_SYSTEM_LLM_ID,
@@ -1744,6 +1760,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 1000,
@@ -1834,6 +1852,8 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         source: UsageSourceEnum.plugin,
         list: [
           {
+            itemType: UsageItemTypeEnum.toolModel,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             amount: 0.9,
             modelId: ACTIVE_SYSTEM_LLM_ID,

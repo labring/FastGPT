@@ -420,7 +420,9 @@ export const runChildAppWorkflow = async ({
     (sum, item) => sum + safePoints(item.totalPoints),
     0
   );
-  workflowProps.usagePush?.([{ moduleName: appData.name, totalPoints }]);
+  workflowProps.usagePush?.(
+    workflowResult.flowUsages.map((item) => ({ ...item, toolId: item.toolId ?? appId }))
+  );
   workflowProps.nodeSummary?.mergeNodeSummary({
     llmInputTokens: runtimeSummary.llmInputTokens,
     llmOutputTokens: runtimeSummary.llmOutputTokens,

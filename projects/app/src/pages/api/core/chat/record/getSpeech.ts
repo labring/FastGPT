@@ -1,3 +1,4 @@
+import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { NextAPI } from '@/service/middleware/entry';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
@@ -5,7 +6,7 @@ import type { NextApiResponse } from 'next';
 
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { pushAudioSpeechUsage } from '@/service/support/wallet/usage/push';
-import { authType2UsageSource } from '@/service/support/wallet/usage/utils';
+import { getUsageTarget, authType2UsageSource } from '@/service/support/wallet/usage/utils';
 import { text2Speech } from '@fastgpt/service/core/ai/audio/speech';
 import { getTTSBillableUsage } from '@fastgpt/service/core/ai/audio/utils';
 
@@ -61,7 +62,8 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       isRoot,
       authType,
       sourceType: resolvedSourceType,
-      sourceId: resolvedSourceId
+      sourceId: resolvedSourceId,
+      chat
     } = await authChatTargetCrud({
       chatId,
       customUid,
@@ -126,6 +128,9 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
         // 首包已经发送，登记和缓存各自记录故障，不能再向音频流写入错误响应。
         try {
           await pushAudioSpeechUsage({
+            upstream: usage,
+            debug: chat?.source === ChatSourceEnum.test,
+            ...getUsageTarget(resolvedSourceType, resolvedSourceId),
             model,
             usage: getTTSBillableUsage({
               pricing: model.pricing,

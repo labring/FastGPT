@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createHash } from 'node:crypto';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -437,6 +438,8 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       props.usagePush([
         {
           moduleName: name,
+          itemType: UsageItemTypeEnum.toolFee,
+          toolId: tool.id,
           totalPoints: usagePoints
         }
       ]);

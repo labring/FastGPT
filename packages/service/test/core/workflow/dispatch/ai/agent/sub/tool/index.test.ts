@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   createTestWorkflowFileContext,
@@ -702,6 +703,8 @@ describe('dispatchTool runtime toolset auth', () => {
       expect(result.usages).toEqual([
         {
           moduleName: 'Agent tool',
+          toolId: 'search',
+          itemType: UsageItemTypeEnum.toolFee,
           totalPoints: expectedPoints
         }
       ]);

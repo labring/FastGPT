@@ -94,7 +94,6 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     checkpointContext
   } = workflowContext;
   const { params, runtimeNodes, runtimeEdges, node } = props;
-  const { name } = node;
   const mode = params[NodeInputKeyEnum.loopRunMode] ?? LoopRunModeEnum.array;
   const childrenNodeIdList = params[NodeInputKeyEnum.childrenNodeIdList] ?? [];
   const inputArray = params[NodeInputKeyEnum.loopRunInputArray] ?? [];
@@ -286,9 +285,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     assistantResponses.push(...response.assistantResponses);
     const iterationTotalPoints = pushSubWorkflowUsage({
       usagePush: props.usagePush,
-      response,
-      name,
-      iteration
+      response
     });
     props.nodeSummary.mergeNodeSummary({
       llmInputTokens: childRuntimeSummary.llmInputTokens,

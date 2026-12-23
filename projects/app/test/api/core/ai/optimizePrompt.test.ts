@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('@fastgpt/service/common/response');
 
 const mocks = vi.hoisted(() => ({
+  authApp: vi.fn(),
+  authSkill: vi.fn(),
+  submit: vi.fn(),
   authCert: vi.fn(),
   assertAuthModels: vi.fn(),
   getLLMModelData: vi.fn(),
@@ -48,9 +51,11 @@ vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
 }));
 
 vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
-  submitNewUsage: vi.fn()
+  submitNewUsage: mocks.submit
 }));
 
+vi.mock('@fastgpt/service/support/permission/app/auth', () => ({ authApp: mocks.authApp }));
+vi.mock('@fastgpt/service/support/permission/skill/auth', () => ({ authSkill: mocks.authSkill }));
 import handler from '@/pages/api/core/ai/optimizePrompt';
 
 describe('optimizePrompt SSE error handling', () => {
@@ -72,6 +77,25 @@ describe('optimizePrompt SSE error handling', () => {
     });
   });
 
+  it.each(['skill', 'agentV2', 'workflow'])(
+    'attributes prompts to the authorized %s editor',
+    async (usageSubcategory) => {
+      const id = '68ad85a7463006c963799a06';
+      const target = usageSubcategory === 'skill' ? { skillId: id } : { appId: id };
+      mocks.authApp.mockResolvedValue({
+        app: { _id: id, type: usageSubcategory === 'agentV2' ? 'chatAgent' : 'advanced' }
+      });
+      mocks.authSkill.mockResolvedValue({ skill: { _id: id } });
+      mocks.createLLMResponse.mockResolvedValue({ usage: { inputTokens: 0, outputTokens: 2 } });
+      await handler(
+        { body: { ...target, optimizerInput: 'test', modelId: '68ad85a7463006c963799a05' } } as any,
+        { setHeader: vi.fn(), write: vi.fn(), end: vi.fn() } as any
+      );
+      expect(mocks.submit).toHaveBeenCalledWith(
+        expect.objectContaining({ ...target, usageCategory: 'buildAssist', usageSubcategory })
+      );
+    }
+  );
   it('treats a missing original prompt as an empty string', async () => {
     mocks.createLLMResponse.mockResolvedValue({
       usage: { inputTokens: 1, outputTokens: 1 }

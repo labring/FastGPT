@@ -51,7 +51,6 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
     nodeResponseSink
   } = workflowContext;
   const { params, runtimeNodes, runtimeEdges, node } = props;
-  const { name } = node;
   const {
     loopInputArray = [],
     childrenNodeIdList = [],
@@ -149,9 +148,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           // Push usage per attempt (resources were consumed regardless of success)
           const attemptPoints = pushSubWorkflowUsage({
             usagePush: props.usagePush,
-            response,
-            name,
-            iteration: index
+            response
           });
           accumulatedPoints += attemptPoints;
           props.nodeSummary.mergeNodeSummary({

@@ -235,6 +235,7 @@ export const readFileRawTextByUrl = async ({
   });
   const { rawText } = await retryFn(() =>
     readFileContentBySource({
+      datasetId,
       caller: 'dataset',
       customPdfParse,
       sangforFileParseConfig,
@@ -317,6 +318,7 @@ export const readDatasetSourceRawText = async ({
       }
       // 模板与备份 CSV 必须与 importFile 保持一致：绕过外部解析与 rawText 缓存，直接用内置解析读取原文。
       const { rawText } = await readFileContentBySource({
+        datasetId,
         caller: 'dataset_import',
         teamId,
         tmbId,

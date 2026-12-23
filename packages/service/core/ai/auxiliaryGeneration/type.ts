@@ -67,7 +67,7 @@ export type AuxiliaryGenerationRunParams<T = unknown> = {
   files: AuxiliaryGenerationChatFileType[];
   data: T;
   histories: HistoricalChatItemType[];
-  usageSource: UsageSourceEnum;
+  usageSource: UsageSourceEnum.fastgpt | UsageSourceEnum.assist_generate_skill;
   processor: (
     params: AuxiliaryGenerationProcessorParams<T>
   ) => Promise<AuxiliaryGenerationProcessorResponse>;

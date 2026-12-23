@@ -1,4 +1,5 @@
 import { maskSecretValue } from '../utils/maskSecretValue';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
   filterWorkflowToolInputVariables,
@@ -379,7 +380,24 @@ export const settlePluginWorkflowResult = async ({
     pluginOutputError,
     filteredPluginOutput,
     errorText,
-    usagePoints,
+    usages: [
+      ...(ownUsagePoints > 0
+        ? [
+            {
+              itemType: UsageItemTypeEnum.toolFee,
+              toolId: workflowTool.id,
+              moduleName: workflowTool.name,
+              totalPoints: ownUsagePoints
+            }
+          ]
+        : []),
+      ...flowUsages.map((item) => ({
+        ...item,
+        toolId: item.toolId ?? workflowTool.id,
+        totalPoints:
+          isCommercial && (!workflowTool.hasTokenFee || hasBillingError) ? 0 : item.totalPoints
+      }))
+    ],
     ownUsagePoints,
     childUsagePoints
   };
@@ -487,7 +505,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       pluginOutput,
       filteredPluginOutput,
       errorText,
-      usagePoints,
+      usages,
       ownUsagePoints,
       childUsagePoints
     } = await settlePluginWorkflowResult({
@@ -516,13 +534,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
         ? { hasToolResultModerated: true }
         : {})
     });
-    // Child run not push usage
-    props.usagePush([
-      {
-        moduleName: workflowTool.name,
-        totalPoints: usagePoints
-      }
-    ]);
+    if (usages.length) props.usagePush(usages);
     const toolResponse = isToolModerationBlocked
       ? MODERATION_BLOCKED_REPLACE_TEXT
       : filteredPluginOutput;

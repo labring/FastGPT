@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getTeamModelHandle } from '../../../ai/model/catalog/service';
 /* Abandoned */
 
@@ -92,6 +93,7 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
   const totalPoints = llmPoints + embeddingPoints;
   usagePush([
     {
+      itemType: UsageItemTypeEnum.queryExtension,
       moduleName: node.name,
       totalPoints: llmPoints,
       modelId: llmModelId,
@@ -101,6 +103,7 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
       cacheCreationTokens
     },
     {
+      itemType: UsageItemTypeEnum.queryExtensionEmbedding,
       moduleName: `${node.name} - Embedding`,
       totalPoints: embeddingPoints,
       modelId: embeddingModelId,

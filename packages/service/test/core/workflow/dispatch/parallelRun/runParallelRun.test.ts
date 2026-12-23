@@ -310,7 +310,7 @@ describe('dispatchParallelRun', () => {
     );
 
     expect(runWorkflowMock).toHaveBeenCalledTimes(1);
-    expect(props.usagePush).toHaveBeenCalledWith([{ moduleName: 'ParallelRun-0', totalPoints: 2 }]);
+    expect(props.usagePush).toHaveBeenCalledWith([{ moduleName: 'parallel', totalPoints: 2 }]);
     expect(result.data?.[NodeOutputKeyEnum.parallelStatus]).toBe(ParallelRunStatusEnum.failed);
     expect(result.data?.[NodeOutputKeyEnum.parallelFullResults]).toMatchObject([
       { success: false, data: null, message: 'task failed before stop' }

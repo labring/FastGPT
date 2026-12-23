@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
@@ -333,7 +334,15 @@ describe('agent sub app dispatchPlugin', () => {
       }
     });
     mocks.runWorkflow.mockResolvedValueOnce({
-      flowUsages: [{ moduleName: 'Child token/tool usage', totalPoints: 3 }],
+      flowUsages: [
+        {
+          moduleName: 'Child token/tool usage',
+          totalPoints: 3,
+          inputTokens: 27,
+          modelId: 'model',
+          itemType: UsageItemTypeEnum.chat
+        }
+      ],
       workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [
         {
           id: 'pluginOutputResponse',
@@ -357,8 +366,18 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBeUndefined();
     expect(result.usages).toEqual([
       {
+        itemType: UsageItemTypeEnum.toolFee,
+        toolId: 'commercial-system-workflow',
         moduleName: 'System Workflow',
-        totalPoints: expectedPoints
+        totalPoints: 10
+      },
+      {
+        moduleName: 'Child token/tool usage',
+        toolId: 'commercial-system-workflow',
+        totalPoints: expectedPoints - 10,
+        inputTokens: 27,
+        modelId: 'model',
+        itemType: UsageItemTypeEnum.chat
       }
     ]);
     expect(result.nodeResponse?.totalPoints).toBe(10);
@@ -393,7 +412,8 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBe('child failed');
     expect(result.usages).toEqual([
       {
-        moduleName: 'System Workflow',
+        moduleName: 'Failed child usage',
+        toolId: 'commercial-system-workflow',
         totalPoints: 0
       }
     ]);
@@ -427,7 +447,8 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBe('upstream unavailable');
     expect(result.usages).toEqual([
       {
-        moduleName: 'System Workflow',
+        moduleName: 'Child usage',
+        toolId: 'commercial-system-workflow',
         totalPoints: 0
       }
     ]);

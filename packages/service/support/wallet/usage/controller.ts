@@ -1,3 +1,4 @@
+import { getAudioTokens } from '../../../core/ai/audio/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
@@ -14,7 +15,16 @@ import {
 import { calculateModelPrice, resolveSTTPricing } from '@fastgpt/global/core/ai/model/pricing';
 import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { ConcatUsageProps } from '@fastgpt/global/support/wallet/usage/api';
-import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { TrainingUsageTypeSchema } from '@fastgpt/global/support/wallet/usage/task';
+import {
+  TeamUsageOriginSchema,
+  type TeamUsageOrigin
+} from '@fastgpt/global/support/wallet/usage/origin';
+import {
+  runChannels,
+  UsageItemTypeEnum,
+  UsageSourceEnum
+} from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { newUsageEvent, submitUsage, submitNewUsage } from './submit';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
@@ -24,11 +34,13 @@ export const createPdfParseUsage = async ({
   teamId,
   tmbId,
   pages,
+  datasetId,
   usageId
 }: {
   teamId: string;
   tmbId: string;
   pages: number;
+  datasetId?: string;
   usageId?: string;
 }) => {
   const unitPrice = getSystemInstanceConfig().providers.documentParse.customPdf.price;
@@ -40,7 +52,14 @@ export const createPdfParseUsage = async ({
       detailMode: 'append',
       teamId,
       usageId,
-      items: [{ moduleName: i18nT('account_usage:pdf_enhanced_parse'), amount: totalPoints, pages }]
+      items: [
+        {
+          itemType: UsageItemTypeEnum.pdfParse,
+          moduleName: i18nT('account_usage:pdf_enhanced_parse'),
+          amount: totalPoints,
+          pages
+        }
+      ]
     });
   } else {
     await submitNewUsage({
@@ -48,9 +67,17 @@ export const createPdfParseUsage = async ({
       tmbId,
       appName: i18nT('account_usage:pdf_enhanced_parse'),
       totalPoints,
-      source: UsageSourceEnum.pdfParse,
+      ...(datasetId
+        ? {
+            usageCategory: 'dataset' as const,
+            usageSubcategory: 'preview' as const,
+            datasetId,
+            source: UsageSourceEnum.pdfParse as const
+          }
+        : { source: UsageSourceEnum.pdfParse as const }),
       list: [
         {
+          itemType: UsageItemTypeEnum.pdfParse,
           moduleName: i18nT('account_usage:pdf_enhanced_parse'),
           amount: totalPoints,
           pages
@@ -90,11 +117,6 @@ export const pushLLMTrainingUsage = async (
     cacheCreationTokens
   });
 
-  if (
-    type === UsageItemTypeEnum.evaluation_answerAccuracy ||
-    type === UsageItemTypeEnum.evaluation_generateAnswer
-  )
-    throw new Error('Expected training item');
   await submitUsage(
     {
       ...event,
@@ -103,7 +125,7 @@ export const pushLLMTrainingUsage = async (
       detailMode: 'aggregate',
       items: [
         {
-          itemType: type,
+          itemType: TrainingUsageTypeSchema.parse(type),
           modelId,
           amount: totalPoints,
           inputTokens,
@@ -119,38 +141,71 @@ export const pushLLMTrainingUsage = async (
   return { totalPoints };
 };
 
-/* Create usage, and return usageId */
-// Chat
+/**
+ * 运行入口由鉴权后的目标和服务端执行模式确定。客户端传回的续跑单还须匹配原成员、对象和场景。
+ */
 export const createChatUsageRecord = async ({
   appName,
-  appId,
-  skillId,
-  pluginId: _pluginId,
   teamId,
   tmbId,
-  source
-}: {
-  appName: string;
-  appId?: string;
-  skillId?: string;
-  pluginId?: string;
-  teamId: string;
-  tmbId: string;
-  source: UsageSourceEnum;
-}) => {
-  const created = await injectRepo(UsageRepoToken).create({
-    data: {
-      teamId: String(teamId),
-      tmbId: String(tmbId),
-      ...(appId ? { appId: String(appId) } : {}),
-      ...(skillId ? { skillId: String(skillId) } : {}),
-      appName,
-      source,
-      totalPoints: 0
-    }
+  usageId,
+  ...origin
+}: { appName: string; teamId: string; tmbId: string; usageId?: string } & TeamUsageOrigin) => {
+  const repo = injectRepo(UsageRepoToken);
+  if (usageId) {
+    const bill = await repo.findTeamUsage({ teamId, usageId });
+    if (
+      !bill ||
+      bill.tmbId !== normalizeEntityId(tmbId) ||
+      bill.appId !== (origin.appId ? normalizeEntityId(origin.appId) : undefined) ||
+      bill.skillId !== (origin.skillId ? normalizeEntityId(origin.skillId) : undefined) ||
+      (bill.usageCategory
+        ? bill.usageCategory !== origin.usageCategory ||
+          bill.usageSubcategory !== origin.usageSubcategory
+        : bill.source !== origin.source)
+    )
+      throw new Error('Invalid usage owner or target');
+    return bill._id;
+  }
+  const created = await repo.create({
+    data: { teamId, tmbId, appName, totalPoints: 0, ...origin }
   });
   return created._id;
 };
+
+/** 只按已验证的入口映射正式运行的二级分类。 */
+export const getChatUsageOrigin = ({
+  appId,
+  skillId,
+  source,
+  debug,
+  isWorkflowTool
+}: {
+  appId?: string;
+  skillId?: string;
+  source: UsageSourceEnum;
+  debug?: boolean;
+  isWorkflowTool?: boolean;
+}): TeamUsageOrigin => {
+  if (skillId)
+    return { usageCategory: 'debug', usageSubcategory: 'skill', skillId, source: 'fastgpt' };
+  if (debug)
+    return TeamUsageOriginSchema.parse({
+      usageCategory: 'debug',
+      usageSubcategory: isWorkflowTool ? 'appTool' : 'appChat',
+      appId,
+      source
+    });
+  if (!appId || !(source in runChannels)) throw new Error('Invalid application usage channel');
+  const channels: Partial<Record<UsageSourceEnum, string>> = runChannels;
+  return TeamUsageOriginSchema.parse({
+    usageCategory: 'appRun',
+    usageSubcategory: channels[source],
+    appId,
+    source
+  });
+};
+
 export const pushChatItemUsage = async ({
   teamId,
   usageId,
@@ -161,6 +216,13 @@ export const pushChatItemUsage = async ({
   nodeUsages: ChatNodeUsageType[];
 }) => {
   const items = nodeUsages.map((item) => ({
+    itemType: item.itemType,
+    toolId: item.toolId,
+    datasetId: item.datasetId,
+    totalTokens:
+      item.inputTokens === undefined && item.outputTokens === undefined
+        ? item.totalTokens
+        : undefined,
     moduleName: item.moduleName,
     amount: item.totalPoints,
     modelId: item.modelId,
@@ -182,13 +244,32 @@ export const pushChatItemUsage = async ({
 };
 
 /** 同步回调立即启动登记，在所属运行结束前统一等待并向上抛出登记错误。 */
-export const createUsageSink = (teamId: string, usageId: string) => {
+export const createUsageSink = (
+  teamId: string,
+  {
+    usageId,
+    assistant
+  }: {
+    usageId: string;
+    assistant?: UsageItemTypeEnum.agentHelper | UsageItemTypeEnum.workflowBuilder;
+  }
+) => {
   const pending: Promise<void>[] = [];
   let failure: unknown;
   return {
     push: (nodeUsages: ChatNodeUsageType[]) => {
       pending.push(
-        pushChatItemUsage({ teamId, usageId, nodeUsages }).catch((error) => {
+        pushChatItemUsage({
+          teamId,
+          usageId,
+          nodeUsages: assistant
+            ? nodeUsages.map((item) =>
+                item.itemType === UsageItemTypeEnum.agentCall
+                  ? { ...item, itemType: assistant }
+                  : item
+              )
+            : nodeUsages
+        }).catch((error) => {
           failure = error;
         })
       );
@@ -210,6 +291,10 @@ export const pushSTTUsage = async ({
   tmbId,
   model,
   usage,
+  appId,
+  skillId,
+  upstream,
+  debug,
   source
 }: {
   teamId: string;
@@ -217,6 +302,11 @@ export const pushSTTUsage = async ({
   model: STTModelDataType;
   usage: STTBillableUsageType;
   source: UsageSourceEnum;
+  appId?: string;
+  skillId?: string;
+  debug?: boolean;
+  isWorkflowTool?: boolean;
+  upstream?: Parameters<typeof getAudioTokens>[0];
 }) => {
   const pricing = resolveSTTPricing(model.pricing);
   const billableUsage = STTBillableUsageSchema.parse(usage);
@@ -231,15 +321,21 @@ export const pushSTTUsage = async ({
     tmbId,
     appName: name,
     totalPoints,
-    source,
+    ...TeamUsageOriginSchema.parse({
+      usageCategory: 'stt',
+      source,
+      appId,
+      skillId,
+      sourceChannel: skillId ? 'skill' : debug && source === 'fastgpt' ? 'appChat' : undefined
+    }),
     list: [
       {
         moduleName: name,
         amount: totalPoints,
+        itemType: UsageItemTypeEnum.stt,
         modelId: model.modelId,
-        ...(billableUsage.type === 'duration'
-          ? { duration: billableUsage.seconds }
-          : { inputTokens: billableUsage.inputTokens, outputTokens: billableUsage.outputTokens })
+        ...(billableUsage.type === 'duration' ? { duration: billableUsage.seconds } : {}),
+        ...getAudioTokens(upstream)
       }
     ]
   });
@@ -269,6 +365,7 @@ export const buildUsageItemIncrementInput = ({
   itemType,
   modelId,
   totalPoints,
+  totalTokens,
   inputTokens,
   outputTokens,
   cacheReadTokens,
@@ -278,7 +375,12 @@ export const buildUsageItemIncrementInput = ({
   pages,
   count
 }: ConcatUsageProps): IncrementUsageItemWriteInput => {
-  const names: Partial<Record<UsageItemTypeEnum, string>> = trainingUsageItemNames;
+  const names: Partial<Record<UsageItemTypeEnum, string>> = {
+    ...trainingUsageItemNames,
+    [UsageItemTypeEnum.synonymRebuild]: i18nT('account_usage:synonym_rebuild'),
+    [UsageItemTypeEnum.evaluation_generateAnswer]: i18nT('account_usage:generate_answer'),
+    [UsageItemTypeEnum.evaluation_answerAccuracy]: i18nT('account_usage:answer_accuracy')
+  };
   const upsertName = modelId ? names[itemType] : undefined;
   const usedCacheReadTokens = getUsedCacheTokens(cacheReadTokens);
   const usedCacheCreationTokens = getUsedCacheTokens(cacheCreationTokens);
@@ -289,6 +391,7 @@ export const buildUsageItemIncrementInput = ({
     itemType,
     ...(upsertName !== undefined ? { modelId: String(modelId), upsertName } : {}),
     amountDelta: totalPoints,
+    ...(totalTokens !== undefined ? { totalTokensDelta: totalTokens } : {}),
     ...(inputTokens !== undefined ? { inputTokensDelta: inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokensDelta: outputTokens } : {}),
     ...(usedCacheReadTokens !== undefined ? { cacheReadTokensDelta: usedCacheReadTokens } : {}),
@@ -457,6 +560,7 @@ export const createTrainingUsage = async ({
   tmbId,
   appName,
   billSource,
+  datasetId,
   trainingCollectionId,
   vectorModelId,
   agentModelId,
@@ -466,7 +570,8 @@ export const createTrainingUsage = async ({
   teamId: string;
   tmbId: string;
   appName: string;
-  billSource: UsageSourceEnum;
+  billSource: UsageSourceEnum.training;
+  datasetId: string;
   trainingCollectionId?: string;
 
   vectorModelId: string;
@@ -480,6 +585,9 @@ export const createTrainingUsage = async ({
         teamId: String(teamId),
         tmbId: String(tmbId),
         source: billSource,
+        datasetId,
+        usageCategory: 'dataset',
+        usageSubcategory: 'training',
         appName,
         ...(trainingCollectionId ? { trainingCollectionId: String(trainingCollectionId) } : {}),
         totalPoints: 0
@@ -510,19 +618,27 @@ export const createTrainingUsages = async (
     teamId,
     tmbId,
     bills,
+    datasetId,
+    usageSubcategory,
     ...models
   }: TrainingUsageModelIds & {
     teamId: string;
     tmbId: string;
+    datasetId: string;
+    usageSubcategory: 'training' | 'rebuild';
     bills: { appName: string; trainingCollectionId: string }[];
   },
   tx?: DbSession
 ): Promise<string[]> => {
   if (bills.length === 0) return [];
   if (!tx) {
-    return runInTransaction((tx) => createTrainingUsages({ teamId, tmbId, bills, ...models }, tx), {
-      repos: [UsageRepoToken, UsageItemRepoToken]
-    });
+    return runInTransaction(
+      (tx) =>
+        createTrainingUsages({ teamId, tmbId, bills, datasetId, usageSubcategory, ...models }, tx),
+      {
+        repos: [UsageRepoToken, UsageItemRepoToken]
+      }
+    );
   }
   const usageRepo = injectRepo(UsageRepoToken);
   const usageItemRepo = injectRepo(UsageItemRepoToken);
@@ -537,6 +653,9 @@ export const createTrainingUsages = async (
         teamId: String(teamId),
         tmbId: String(tmbId),
         source: UsageSourceEnum.training,
+        usageCategory: 'dataset',
+        usageSubcategory,
+        datasetId,
         totalPoints: 0
       })),
       tx
@@ -553,58 +672,35 @@ export const createTrainingUsages = async (
   return ids;
 };
 
-// Evaluation
+// 新评测按实际模型建明细，评测和主单由调用方一起提交。
 export const createEvaluationUsage = async ({
   teamId,
   tmbId,
   appName,
-  modelId
+  appId,
+  evaluationId,
+  tx
 }: {
   teamId: string;
   tmbId: string;
   appName: string;
-  modelId: string;
+  appId: string;
+  evaluationId: string;
+  tx: DbSession;
 }) => {
-  const { usageId } = await runInTransaction(
-    async (tx) => {
-      const created = await injectRepo(UsageRepoToken).create({
-        data: {
-          teamId: String(teamId),
-          tmbId: String(tmbId),
-          appName,
-          source: UsageSourceEnum.evaluation,
-          totalPoints: 0
-        },
-        tx
-      });
-      await injectRepo(UsageItemRepoToken).createMany({
-        items: [
-          {
-            teamId: String(teamId),
-            usageId: created._id,
-            itemType: UsageItemTypeEnum.evaluation_generateAnswer,
-            name: i18nT('account_usage:generate_answer'),
-            amount: 0,
-            count: 0
-          },
-          {
-            teamId: String(teamId),
-            usageId: created._id,
-            itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
-            name: i18nT('account_usage:answer_accuracy'),
-            amount: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            modelId: String(modelId)
-          }
-        ],
-        tx
-      });
-
-      return { usageId: created._id };
+  const { _id: usageId } = await injectRepo(UsageRepoToken).create({
+    data: {
+      teamId,
+      tmbId,
+      appName,
+      appId,
+      evaluationId,
+      source: UsageSourceEnum.evaluation,
+      usageCategory: 'evaluation',
+      usageSubcategory: 'evaluation',
+      totalPoints: 0
     },
-    { repos: [UsageRepoToken, UsageItemRepoToken] }
-  );
-
+    tx
+  });
   return { usageId };
 };

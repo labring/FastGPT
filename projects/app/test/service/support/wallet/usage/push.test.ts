@@ -68,6 +68,7 @@ describe('pushAudioSpeechUsage character pricing', () => {
     pushAudioSpeechUsage({
       model,
       usage: { type: 'tokens', inputTokens: 1000, outputTokens: 2000 },
+      upstream: { input_tokens: 1000, output_tokens: 2000 },
       teamId: '507f1f77bcf86cd799439011',
       tmbId: '507f1f77bcf86cd799439012',
       source: UsageSourceEnum.fastgpt

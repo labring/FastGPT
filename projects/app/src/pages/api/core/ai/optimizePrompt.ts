@@ -1,3 +1,4 @@
+import { authEditorTarget } from '@/service/support/wallet/usage/editor';
 import { NextAPI } from '@/service/middleware/entry';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
@@ -7,7 +8,7 @@ import {
   OptimizePromptResponseSchema,
   type OptimizePromptBody
 } from '@fastgpt/global/openapi/core/ai/api';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { responseWrite, sseErrRes } from '@fastgpt/service/common/response';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -72,7 +73,7 @@ ${originalPrompt}
 };
 
 async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiResponseType) {
-  const { originalPrompt, optimizerInput, modelId } = parseApiInput({
+  const { appId, skillId, originalPrompt, optimizerInput, modelId } = parseApiInput({
     req,
     bodySchema: OptimizePromptBodySchema
   }).body;
@@ -83,6 +84,7 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       authToken: true,
       authApiKey: true
     });
+    const target = await authEditorTarget({ req, appId, skillId });
     const {
       models: [modelData]
     } = await assertAuthModels({
@@ -154,10 +156,13 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       tmbId,
       appName: i18nT('common:support.wallet.usage.Optimize Prompt'),
       totalPoints,
+      usageCategory: 'buildAssist',
+      ...target,
       source: UsageSourceEnum.optimize_prompt,
       list: [
         {
           moduleName: i18nT('common:support.wallet.usage.Optimize Prompt'),
+          itemType: UsageItemTypeEnum.optimizePrompt,
           amount: totalPoints,
           modelId: modelData.modelId,
           inputTokens,

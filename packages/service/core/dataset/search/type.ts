@@ -61,6 +61,7 @@ export type DatasetSearchRuntime = {
 };
 
 export type DatasetSearchUsage = {
+  datasetId?: string;
   items: Array<{
     phase: 'embedding' | 'rerank' | 'queryExtension' | 'queryExtensionEmbedding' | 'imageCaption';
     model: AIModelDataType;

@@ -1,3 +1,5 @@
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { recordChatTitleUsage } from '@fastgpt/service/support/wallet/usage/title';
 import { submitUsage } from '@fastgpt/service/support/wallet/usage/submit';
 vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
   submitUsage: vi.fn(),
@@ -11,6 +13,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
+  getChatUsageOrigin,
   buildUsageItemIncrementInput,
   createEvaluationUsage,
   ensureTrainingUsageItems,
@@ -41,6 +44,20 @@ const TEAM_ID = '507f1f77bcf86cd799439011';
 const USAGE_ID = '507f1f77bcf86cd799439012';
 const MODEL_ID = '507f1f77bcf86cd799439013';
 
+it('keeps tool invocation inside an application distinct from debugging the tool itself', () => {
+  const appId = createEntityId();
+  const run = { appId, source: UsageSourceEnum.fastgpt, isWorkflowTool: true };
+  expect(getChatUsageOrigin(run)).toMatchObject({
+    usageCategory: 'appRun',
+    usageSubcategory: 'online',
+    appId
+  });
+  expect(getChatUsageOrigin({ ...run, debug: true })).toMatchObject({
+    usageCategory: 'debug',
+    usageSubcategory: 'appTool',
+    appId
+  });
+});
 describe('buildUsageItemIncrementInput', () => {
   it('enables upsertName and modelId for training items with a modelId', () => {
     const input = buildUsageItemIncrementInput({
@@ -71,7 +88,7 @@ describe('buildUsageItemIncrementInput', () => {
     });
   });
 
-  it('omits upsertName and modelId for legacy training calls without modelId or evaluation itemType', () => {
+  it('omits upsertName and modelId for legacy training calls without modelId and upserts by evaluation model', () => {
     const legacyTraining = buildUsageItemIncrementInput({
       teamId: TEAM_ID,
       usageId: USAGE_ID,
@@ -102,7 +119,9 @@ describe('buildUsageItemIncrementInput', () => {
       teamId: TEAM_ID,
       usageId: USAGE_ID,
       itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
-      amountDelta: 2
+      amountDelta: 2,
+      modelId: MODEL_ID,
+      upsertName: 'account_usage:answer_accuracy'
     });
   });
 });
@@ -258,78 +277,73 @@ describe('ensureTrainingUsageItems', () => {
 });
 
 describe('createEvaluationUsage', () => {
-  it('creates evaluation bill and both usage items inside one Mongo transaction', async () => {
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const modelId = createEntityId().toUpperCase();
-
-    const { usageId } = await createEvaluationUsage({
-      teamId,
+  it('links the app and evaluation without pre-creating model rows', async () => {
+    const teamId = createEntityId(),
+      tmbId = createEntityId(),
+      appId = createEntityId(),
+      evaluationId = createEntityId();
+    const { usageId } = await runInTransaction(
+      (tx) =>
+        createEvaluationUsage({ teamId, tmbId, appId, evaluationId, tx, appName: 'Eval App' }),
+      { repos: [UsageRepoToken] }
+    );
+    expect(await injectRepo(UsageRepoToken).findTeamUsage({ teamId, usageId })).toMatchObject({
+      appId,
+      evaluationId,
       tmbId,
-      appName: 'Eval App',
-      modelId
-    });
-
-    const bill = await connectionMongo.connection.db
-      ?.collection('usages')
-      .findOne({ _id: new Types.ObjectId(usageId) });
-    expect(bill).toMatchObject({
-      appName: 'Eval App',
       source: UsageSourceEnum.evaluation,
+      usageCategory: 'evaluation',
       totalPoints: 0
     });
-    expect(String(bill?.teamId)).toBe(teamId);
-    expect(String(bill?.tmbId)).toBe(tmbId);
-
-    const items = await injectRepo(UsageItemRepoToken).listByUsageIds({
-      teamId,
-      usageIds: [usageId]
-    });
-    expect(items).toHaveLength(2);
-    expect(items).toEqual([
-      expect.objectContaining({
-        teamId,
-        usageId,
-        itemType: UsageItemTypeEnum.evaluation_generateAnswer,
-        name: 'account_usage:generate_answer',
-        amount: 0,
-        count: 0
-      }),
-      expect.objectContaining({
-        teamId,
-        usageId,
-        itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
-        name: 'account_usage:answer_accuracy',
-        amount: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        modelId: modelId.toLowerCase()
-      })
-    ]);
+    expect(
+      await injectRepo(UsageItemRepoToken).listByUsageIds({ teamId, usageIds: [usageId] })
+    ).toEqual([]);
   });
-
-  it('rolls back parent usage bill when UsageItemRepository.createMany fails', async () => {
+  it('rolls back the bill when evaluation creation fails', async () => {
     const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const modelId = createEntityId();
-
-    usageItemRepoOverrides.createMany = vi
-      .fn<UsageItemRepository['createMany']>()
-      .mockRejectedValueOnce(new Error('Injected evaluation item write failure'));
-
     await expect(
-      createEvaluationUsage({
-        teamId,
-        tmbId,
-        appName: 'Rollback Eval App',
-        modelId
-      })
-    ).rejects.toThrow('Injected evaluation item write failure');
-
+      runInTransaction(
+        async (tx) => {
+          await createEvaluationUsage({
+            teamId,
+            tmbId: createEntityId(),
+            appId: createEntityId(),
+            evaluationId: createEntityId(),
+            tx,
+            appName: 'Eval App'
+          });
+          throw new Error('Injected evaluation failure');
+        },
+        { repos: [UsageRepoToken] }
+      )
+    ).rejects.toThrow('Injected evaluation failure');
     expect(
       await connectionMongo.connection.db
         ?.collection('usages')
         .countDocuments({ teamId: new Types.ObjectId(teamId) })
     ).toBe(0);
+  });
+});
+
+describe('recordChatTitleUsage', () => {
+  it('keeps zero distinct from missing usage and writes no team identifiers', async () => {
+    const appId = createEntityId(),
+      modelId = createEntityId();
+    const bills = connectionMongo.connection.db!.collection('usages');
+    const filter = { appId: new Types.ObjectId(appId) };
+    await recordChatTitleUsage({ appId, modelId, usage: {} });
+    expect(await bills.countDocuments(filter)).toBe(0);
+    await recordChatTitleUsage({ appId, modelId, usage: { inputTokens: 0 } });
+    const bill = await bills.findOne(filter);
+    expect(bill).toMatchObject({ usageCategory: 'platform', totalTokens: 0, totalPoints: 0 });
+    for (const key of ['teamId', 'source', 'tmbId']) expect(bill).not.toHaveProperty(key);
+    const row = await connectionMongo.connection
+      .db!.collection('usage_items')
+      .findOne({ usageId: bill?._id });
+    expect(row).toMatchObject({ itemType: UsageItemTypeEnum.chatTitle, inputTokens: 0, amount: 0 });
+    expect(row).not.toHaveProperty('teamId');
+    expect(
+      await injectRepo(UsageRepoToken).listOwnersByIds({ usageIds: [String(bill?._id)] })
+    ).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { useRouter } from 'next/router';
 import Markdown from '@/components/Markdown';
 import AIModelSelector from '@/components/Select/AIModelSelector';
 import { onOptimizeCode } from '@/web/common/api/fetch';
@@ -39,6 +40,7 @@ import { useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 
 export type OnOptimizeCodeProps = {
+  appId?: string;
   optimizerInput: string;
   modelId: string;
   conversationHistory?: Array<ChatCompletionMessageParam>;
@@ -58,6 +60,7 @@ const NodeCopilot = ({
   trigger: React.ReactNode;
 }) => {
   const { t } = useTranslation();
+  const { query, pathname } = useRouter();
   const { toast } = useToast();
   // 变量列表只读本节点与其上游来源闭包：窄订阅让无关字段的提交不重算也不重渲染。
   const { workflow, getNodeById, graph } = useNodeWorkflowDocument({ nodeId });
@@ -236,6 +239,8 @@ const NodeCopilot = ({
     let fullResponse = '';
 
     await onOptimizeCode({
+      appId:
+        pathname === '/app/detail' && typeof query.appId === 'string' ? query.appId : undefined,
       optimizerInput: processedInput,
       modelId: selectedModel,
       conversationHistory,

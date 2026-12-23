@@ -3,8 +3,12 @@ import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { Flex, Box, Button, useDisclosure } from '@chakra-ui/react';
-import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  teamUsageCategories,
+  usageSubcategories,
+  usageLabels
+} from '@fastgpt/global/support/wallet/usage/constants';
+import type { UsageFilterParams } from '@/pageComponents/account/usage/type';
 import DateRangePicker, {
   type DateRangeType
 } from '@fastgpt/web/components/common/DateRangePicker';
@@ -16,7 +20,7 @@ import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import {
   MultiSelectFilter,
   createMultiSelectFilter,
-  type MultiSelectFilterValue,
+  SingleSelectFilter,
   useCommonFilterLabels
 } from '@fastgpt/web/components/common/TagFilter';
 import { useRouter } from 'next/router';
@@ -55,23 +59,25 @@ const UsageTable = () => {
   const [dateRange, setDateRange] = useState<DateRangeType>(() =>
     getLocalDateRange(addDays(new Date(), -7), new Date())
   );
+  const [usageCategory, setUsageCategory] = useState<UsageFilterParams['usageCategory']>();
   const [sourceFilter, setSourceFilter] =
-    useState<MultiSelectFilterValue<UsageSourceEnum>>(createMultiSelectFilter());
-
+    useState<UsageFilterParams['sourceFilter']>(createMultiSelectFilter());
   const sourceOptions = useMemo(
     () =>
-      Object.entries(UsageSourceMap).map(([key, value]) => ({
-        label: t(value.label),
-        value: key as UsageSourceEnum
-      })),
-    [t]
+      usageCategory
+        ? usageSubcategories[usageCategory].map((value) => ({
+            value,
+            label: t(usageLabels[value])
+          }))
+        : [],
+    [t, usageCategory]
   );
 
   const [projectName, setProjectName] = useState<string>('');
   const [inputValue] = useState('');
   const filterParams = useMemo(
-    () => ({ dateRange, sourceFilter, projectName, unit }),
-    [dateRange, projectName, sourceFilter, unit]
+    () => ({ dateRange, usageCategory, sourceFilter, projectName, unit }),
+    [dateRange, projectName, usageCategory, sourceFilter, unit]
   );
   const controller = useUsageFilterController({
     teamId: userInfo?.team.teamId,
@@ -81,7 +87,7 @@ const UsageTable = () => {
 
   const hasActiveSubjectFilter =
     controller.canManageMembers && controller.subjectFilter.ids.length > 0;
-  const hasActiveSourceFilter = Boolean(controller.requestParams.sources?.length);
+  const hasActiveSourceFilter = Boolean(usageCategory);
   const hasActiveFilters = hasActiveSubjectFilter || hasActiveSourceFilter;
 
   // 仅清空主体与来源筛选项，保留用户当前选择的时间范围。
@@ -90,6 +96,7 @@ const UsageTable = () => {
       controller.clear();
     }
     if (hasActiveSourceFilter) {
+      setUsageCategory(undefined);
       setSourceFilter(createMultiSelectFilter());
     }
   });
@@ -123,6 +130,7 @@ const UsageTable = () => {
       <Flex
         flexDir={['column', 'row']}
         alignItems={['stretch', 'flex-start']}
+        flexWrap="wrap"
         justifyContent={['flex-start', 'flex-end']}
         gap={3}
       >
@@ -135,16 +143,30 @@ const UsageTable = () => {
           onSuccess={setDateRange}
         />
         <UsageSubjectFilter controller={controller} />
-        <MultiSelectFilter
+        <SingleSelectFilter<UsageFilterParams['usageCategory']>
           title={t('account_usage:source')}
-          value={sourceFilter}
-          onChange={setSourceFilter}
-          options={sourceOptions}
-          labels={labels}
+          value={usageCategory}
+          options={[
+            { value: undefined, label: t('common:All') },
+            ...teamUsageCategories.map((value) => ({ value, label: t(usageLabels[value]) }))
+          ]}
+          onChange={(value) => {
+            setUsageCategory(value);
+            setSourceFilter(createMultiSelectFilter());
+          }}
         />
+        {sourceOptions.length > 0 && (
+          <MultiSelectFilter
+            title={t('account_usage:subcategory')}
+            value={sourceFilter}
+            onChange={setSourceFilter}
+            options={sourceOptions}
+            labels={labels}
+          />
+        )}
       </Flex>
     ),
-    [t, dateRange, controller, sourceFilter, sourceOptions, labels]
+    [t, dateRange, controller, usageCategory, sourceFilter, sourceOptions, labels]
   );
 
   useEffect(() => {

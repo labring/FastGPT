@@ -1,7 +1,10 @@
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { createChatUsageRecord, createUsageSink } from '../../../support/wallet/usage/controller';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  UsageItemTypeEnum,
+  type UsageSourceEnum
+} from '@fastgpt/global/support/wallet/usage/constants';
 
 type CreateAuxiliaryGenerationUsageParams = {
   teamId: string;
@@ -9,7 +12,7 @@ type CreateAuxiliaryGenerationUsageParams = {
   appName: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
-  usageSource: UsageSourceEnum;
+  usageSource: UsageSourceEnum.fastgpt | UsageSourceEnum.assist_generate_skill;
 };
 
 /**
@@ -27,24 +30,16 @@ export const createAuxiliaryGenerationUsage = async ({
 }: CreateAuxiliaryGenerationUsageParams) => {
   await checkTeamAIPoints(teamId);
 
-  const usageAppId = (() => {
-    if ([ChatSourceTypeEnum.app, ChatSourceTypeEnum.chatAgentHelper].includes(sourceType)) {
-      return sourceId;
-    }
-  })();
-  const usageSkillId = (() => {
-    if (sourceType === ChatSourceTypeEnum.skillEdit) return sourceId;
-  })();
-
   const usageId = await createChatUsageRecord({
     appName,
-    appId: usageAppId,
-    skillId: usageSkillId,
     teamId,
     tmbId,
+    usageCategory: 'buildAssist',
+    ...(sourceType === ChatSourceTypeEnum.skillEdit
+      ? { usageSubcategory: 'skill', skillId: sourceId }
+      : { usageSubcategory: 'agentV2', appId: sourceId }),
     source: usageSource
   });
-
-  const sink = createUsageSink(teamId, usageId);
+  const sink = createUsageSink(teamId, { usageId, assistant: UsageItemTypeEnum.agentHelper });
   return { usageId, pushUsage: sink.push, flush: sink.flush };
 };

@@ -18,6 +18,10 @@ import {
   UsageFilterScopeReadSchema,
   type UsageFilterContext
 } from '@fastgpt/global/support/wallet/usage/filter';
+import {
+  UsageCategoryReadSchema,
+  UsageSubcategoryReadSchema
+} from '@fastgpt/global/support/wallet/usage/origin';
 import { UsageSourceReadSchema } from '@fastgpt/global/support/wallet/usage/type';
 
 const normalizeUsageFilterContext = (context: UsageFilterContext): UsageFilterContext => {
@@ -44,7 +48,11 @@ export const getUserUsages = (data: GetUsageBodyType) =>
     const normalized = normalizeListResponse(res, (item) => ({
       ...item,
       source: UsageSourceReadSchema.parse(item.source),
-      sourceMember: normalizeSourceMember(item.sourceMember, 'usage sourceMember')
+      usageCategory: UsageCategoryReadSchema.parse(item.usageCategory),
+      usageSubcategory: UsageSubcategoryReadSchema.parse(item.usageSubcategory),
+      sourceMember: item.sourceMember
+        ? normalizeSourceMember(item.sourceMember, 'usage sourceMember')
+        : undefined
     }));
     return {
       ...normalized,

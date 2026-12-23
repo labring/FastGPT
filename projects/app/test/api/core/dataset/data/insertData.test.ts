@@ -158,6 +158,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
     );
     expect(mocks.createDatasetData.mock.calls[0][0]).not.toHaveProperty('tx');
     expect(mocks.createVectorUsageRecorder).toHaveBeenCalledWith({
+      datasetId,
       teamId: 'team-id',
       tmbId: 'tmb-id',
       includeZero: true,

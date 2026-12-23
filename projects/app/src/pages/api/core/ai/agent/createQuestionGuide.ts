@@ -1,3 +1,5 @@
+import { getChatUsageOrigin } from '@fastgpt/service/support/wallet/usage/controller';
+import { authType2UsageSource } from '@/service/support/wallet/usage/utils';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import type { NextApiResponse } from 'next';
 
@@ -25,7 +27,7 @@ async function handler(
 ): Promise<CreateQuestionGuideResponseType> {
   const { messages } = parseApiInput({ req, bodySchema: CreateQuestionGuideBodySchema }).body;
 
-  const { tmbId, teamId, authType, isRoot } = await authChatCert({
+  const { tmbId, teamId, authType, isRoot, appId } = await authChatCert({
     req,
     authToken: true,
     authApiKey: true
@@ -48,6 +50,9 @@ async function handler(
     });
 
   await pushQuestionGuideUsage({
+    origin: appId
+      ? getChatUsageOrigin({ appId, source: authType2UsageSource({ authType }) })
+      : undefined,
     model: qgModel,
     inputTokens,
     outputTokens,
@@ -78,6 +83,7 @@ async function authChatCert(props: AuthModeType): Promise<{
   canWrite: boolean;
   isRoot?: boolean;
   outLinkUid?: string;
+  appId?: string;
 }> {
   const { shareId, outLinkUid } =
     ((props.req as ApiRequestProps).body as { outLinkAuthData?: OutLinkChatAuthProps })
@@ -87,6 +93,7 @@ async function authChatCert(props: AuthModeType): Promise<{
     const { outLinkConfig, uid } = await authOutLink({ shareId, outLinkUid, req: props.req });
 
     return {
+      appId: String(outLinkConfig.appId),
       teamId: String(outLinkConfig.teamId),
       tmbId: String(outLinkConfig.tmbId),
       authType: AuthUserTypeEnum.outLink,

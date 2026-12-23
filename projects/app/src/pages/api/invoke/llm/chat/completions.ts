@@ -34,7 +34,7 @@ import {
   type InvokeChatCompletionsBodyType,
   type InvokeOpenAIErrorResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
@@ -247,6 +247,9 @@ export const settleInvokeModelUsage = async (
     const moduleName = await context.processor.resolveToolName({ lang: context.lang });
 
     // 4. 优先写入当前对话/工作流 usageId；无 usageId 且非调试来源时创建独立插件账单。
+    const tool = context.session.toolId
+      ? { toolId: context.session.toolId, itemType: UsageItemTypeEnum.toolModel as const }
+      : {};
     const usageId = context.session.usageId?.trim() ?? '';
     if (usageId !== '') {
       await pushChatItemUsage({
@@ -254,6 +257,7 @@ export const settleInvokeModelUsage = async (
         usageId,
         nodeUsages: [
           {
+            ...tool,
             moduleName,
             modelId,
             inputTokens,
@@ -279,6 +283,7 @@ export const settleInvokeModelUsage = async (
       source: UsageSourceEnum.plugin,
       list: [
         {
+          ...tool,
           moduleName,
           amount: totalPoints,
           modelId,

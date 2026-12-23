@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -89,6 +90,7 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     cacheCreationTokens
   });
   const usage = {
+    itemType: UsageItemTypeEnum.classifyQuestion,
     moduleName: name,
     totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
     modelId: cqModel.modelId,
