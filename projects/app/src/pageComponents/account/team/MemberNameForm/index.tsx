@@ -1,4 +1,5 @@
 import { Box, Button, FormControl, FormErrorMessage, Input } from '@chakra-ui/react';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type { UserType } from '@fastgpt/global/support/user/type';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -13,10 +14,22 @@ export type MemberNameFormModalProps = {
   defaultName: string;
   /** 是否允许取消关闭；强制补齐场景必须为 false，避免用户跳过待补齐状态。 */
   dismissible?: boolean;
+  /**
+   * 收到 `memberNameEditDisabled`（403）时是否主动回读最新用户状态并在确认已无需补名后解锁；
+   * 仅强制补名入口开启，个人页修改入口不得启用以免被拒后误走成功/关闭回调。
+   */
+  recoverOnEditDisabled?: boolean;
   placeholder?: string;
   /** 提交并刷新用户信息后回调，参数是刷新后的用户信息；不回调即可保留弹窗等待重试。 */
   onSubmitted: (userInfo: UserType | null) => void;
   onClose?: () => void;
+};
+
+const getErrorStatusText = (error: unknown): string | undefined => {
+  if (typeof error === 'object' && error !== null && 'statusText' in error) {
+    return typeof error.statusText === 'string' ? error.statusText : undefined;
+  }
+  return undefined;
 };
 
 /**
@@ -27,6 +40,7 @@ export type MemberNameFormModalProps = {
 const MemberNameFormModal = ({
   defaultName,
   dismissible = true,
+  recoverOnEditDisabled = false,
   placeholder,
   onSubmitted,
   onClose
@@ -43,7 +57,21 @@ const MemberNameFormModal = ({
     },
     {
       manual: true,
-      onSuccess: (userInfo) => onSubmitted(userInfo)
+      onSuccess: (userInfo) => onSubmitted(userInfo),
+      onError: (error) => {
+        if (!recoverOnEditDisabled) return;
+        if (getErrorStatusText(error) !== TeamErrEnum.memberNameEditDisabled) return;
+
+        // 强制补名期间若并发标签页或管理员已先设名，后端返回 memberNameEditDisabled；
+        // 仅当回读到非空最新用户信息且确认已无需补名时才放行解锁，回读返回 null 时绝不推进。
+        void initUserInfo()
+          .then((userInfo) => {
+            if (userInfo && userInfo.team?.isSetMemberName !== false) {
+              onSubmitted(userInfo);
+            }
+          })
+          .catch(() => undefined);
+      }
     }
   );
 

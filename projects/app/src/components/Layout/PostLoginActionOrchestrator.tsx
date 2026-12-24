@@ -1,12 +1,5 @@
 import dynamic from 'next/dynamic';
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode
-} from 'react';
+import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useRouter } from 'next/router';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -22,8 +15,9 @@ import {
   isMandatoryPostLoginActionRoute,
   isPostLoginActionAdmitted,
   isPostLoginActionRoute,
+  reconcilePostLoginActionState,
   shouldPromptAccountActivation,
-  startPostLoginAction,
+  shouldPromptForceMemberName,
   type OneTimePostLoginAction,
   type PostLoginAction,
   type PostLoginActionState
@@ -236,16 +230,18 @@ const PostLoginActionOrchestrator = ({
   const currentAction = runState.key === runKey ? runState.currentAction : undefined;
   const completed =
     runState.key === runKey ? runState.completed : new Set<OneTimePostLoginAction>();
-  // 邀请链接只认加锁瞬间的快照。用户跳到其他页面再回来、或接受邀请后路由被 replace 清理，
-  // 都不会让已锁定的邀请动作失去渲染依据。
-  const lockedInviteLinkId = runState.key === runKey ? (runState.currentLinkId ?? '') : '';
+  const hasPendingMemberName = shouldPromptForceMemberName({
+    isSetMemberName: userInfo?.team?.isSetMemberName,
+    isPlus,
+    teamMode: feConfigs?.teamMode
+  });
   const nextAction = getNextPostLoginAction({
     canStartMandatory,
     canStartOptional,
     currentAction,
     completed,
     inviteLinkId,
-    hasPendingMemberName: userInfo?.team?.isSetMemberName === false,
+    hasPendingMemberName,
     shouldShowContact,
     contactHandled,
     isPlus,
@@ -253,27 +249,33 @@ const PostLoginActionOrchestrator = ({
     needsAccountActivation
   });
 
-  useEffect(() => {
-    if (!runKey || !nextAction || currentAction === nextAction) return;
+  // 在渲染期按派生输入同步对账编排锁（释放失效 memberName 锁 / 提交 nextAction 锁），避免 effect 内二次 setState。
+  const reconciledState = reconcilePostLoginActionState({
+    state: runState,
+    key: runKey,
+    nextAction,
+    inviteLinkId,
+    hasPendingMemberName
+  });
+  if (reconciledState !== runState) {
+    setRunState(reconciledState);
+  }
 
-    // 编排锁只能在路由、用户信息和未读通知这些异步输入全部就绪后提交。
-    // nextAction 与当前锁不同时，只可能是强制动作抢占当前路由不准入的可选动作。
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 动作锁依赖异步就绪状态，无法在渲染期派生
-    setRunState((state) =>
-      startPostLoginAction({
-        state,
-        key: runKey,
-        action: nextAction,
-        // 只有邀请动作依赖额外上下文，加锁时快照链接，其余动作不写入
-        linkId: nextAction === 'invitation' ? inviteLinkId : undefined
-      })
-    );
-  }, [currentAction, inviteLinkId, nextAction, runKey]);
+  const effectiveCurrentAction =
+    reconciledState.key === runKey ? reconciledState.currentAction : undefined;
+  // 邀请链接只认加锁瞬间的快照。用户跳到其他页面再回来、或接受邀请后路由被 replace 清理，
+  // 都不会让已锁定的邀请动作失去渲染依据。
+  const lockedInviteLinkId =
+    reconciledState.key === runKey ? (reconciledState.currentLinkId ?? '') : '';
 
   const activeAction =
-    currentAction &&
-    isPostLoginActionAdmitted({ action: currentAction, canStartMandatory, canStartOptional })
-      ? currentAction
+    effectiveCurrentAction &&
+    isPostLoginActionAdmitted({
+      action: effectiveCurrentAction,
+      canStartMandatory,
+      canStartOptional
+    })
+      ? effectiveCurrentAction
       : undefined;
 
   const finishContact = useCallback(() => {

@@ -7,7 +7,7 @@ import { Box, Button, Flex, HStack, Input, useDisclosure } from '@chakra-ui/reac
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import { postCreateTeam, putUpdateTeam } from '@/web/support/user/team/api';
-import { type CreateTeamProps } from '@fastgpt/global/support/user/team/controller';
+import type { CreateTeamBodyType } from '@fastgpt/global/openapi/support/user/team/api';
 import { DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 import Icon from '@fastgpt/web/components/common/Icon';
 import dynamic from 'next/dynamic';
@@ -15,9 +15,8 @@ import { useUploadAvatar } from '@fastgpt/web/common/file/hooks/useUploadAvatar'
 import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
 const UpdateContact = dynamic(() => import('@/components/support/user/inform/UpdateContactModal'));
 
-export type EditTeamFormDataType = CreateTeamProps & {
+export type EditTeamFormDataType = CreateTeamBodyType & {
   id?: string;
-  notificationAccount?: string;
 };
 
 export const defaultForm = {
@@ -36,15 +35,21 @@ function EditModal({
 }) {
   const { t } = useSafeTranslation();
 
-  const { register, setValue, handleSubmit, watch } = useForm<CreateTeamProps>({
+  const { register, setValue, handleSubmit, watch } = useForm<EditTeamFormDataType>({
     defaultValues: defaultData
   });
   const avatar = watch('avatar');
   const notificationAccount = watch('notificationAccount');
 
   const { runAsync: onclickCreate, loading: creating } = useRequest(
-    async (data: CreateTeamProps) => {
-      return postCreateTeam(data);
+    async (data: EditTeamFormDataType) => {
+      return postCreateTeam({
+        name: data.name,
+        ...(data.avatar !== undefined ? { avatar: data.avatar } : {}),
+        ...(data.notificationAccount !== undefined
+          ? { notificationAccount: data.notificationAccount }
+          : {})
+      });
     },
     {
       onSuccess() {

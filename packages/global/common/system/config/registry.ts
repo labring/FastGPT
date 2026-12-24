@@ -130,7 +130,7 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
   // 开源版账号与登录策略固定使用 Schema 默认值，配置入口仅限商业版。
   ...createEntries({
     section: 'auth',
-    keys: ['passwordExpiredMonth'],
+    keys: ['passwordExpiredMonth', 'allowMemberEditName'],
     options: { edition: 'pro', secret: false, applyMode: 'live' }
   }),
   ...createEntries({

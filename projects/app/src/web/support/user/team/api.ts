@@ -11,7 +11,6 @@ import type {
   UpdateClbPermissionProps
 } from '@fastgpt/global/support/permission/collaborator';
 import type {
-  CreateTeamProps,
   UpdateInviteProps,
   UpdateTeamProps
 } from '@fastgpt/global/support/user/team/controller';
@@ -28,6 +27,8 @@ import {
   type TeamSubSchemaType
 } from '@fastgpt/global/support/wallet/sub/type';
 import type {
+  CreateTeamBodyType,
+  CreateTeamResponseType,
   GetTeamPlanStatusResponse,
   GetTeamPlansResponseType,
   GetTeamPlanEntitlementsResponse,
@@ -36,6 +37,7 @@ import type {
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
 import { InvitationUsedTimesLimitReadSchema } from '@fastgpt/global/support/user/team/invitationLink/type';
 import type {
+  AcceptInvitationWithMemberNameBodyType,
   CreateInvitationLinkBodyType,
   GetInvitationLinkInfoResponseType,
   GetInvitationLinkListResponseType
@@ -77,8 +79,8 @@ export const getTeamList = async (
   });
   return normalizeArrayResponse(response, (item) => normalizeTeamTmbRead(item, 'team'));
 };
-export const postCreateTeam = (data: CreateTeamProps) =>
-  POST<string>({ url: `/proApi/support/user/team/create`, data });
+export const postCreateTeam = (data: CreateTeamBodyType) =>
+  POST<CreateTeamResponseType>({ url: `/proApi/support/user/team/create`, data });
 export const putUpdateTeam = (data: UpdateTeamProps) =>
   PUT({ url: `/support/user/team/update`, data });
 export const putSwitchTeam = (teamId: string) =>
@@ -180,7 +182,7 @@ export const getInvitationLinkList = async (): Promise<GetInvitationLinkListResp
   }));
 };
 
-export const postAcceptInvitationWithMemberName = (data: { linkId: string; memberName: string }) =>
+export const postAcceptInvitationWithMemberName = (data: AcceptInvitationWithMemberNameBodyType) =>
   POST<{ teamId: string; tmbId: string }>({
     url: `/proApi/support/user/team/invitationLink/acceptWithMemberName`,
     data

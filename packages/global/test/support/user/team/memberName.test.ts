@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   getValidTeamMemberName,
+  normalizeExternalTeamMemberName,
   normalizeTeamMemberName,
   TeamMemberNameSchema
 } from '@fastgpt/global/support/user/team/memberName';
@@ -33,5 +34,13 @@ describe('TeamMemberNameSchema', () => {
   it('infers the member name type from the schema', () => {
     const name: TeamMemberName = TeamMemberNameSchema.parse('Alice');
     expect(name).toBe('Alice');
+  });
+
+  it('trims and surrogate-safely truncates external member names to 20 UTF-16 code units', () => {
+    expect(normalizeExternalTeamMemberName('  Alice  ')).toBe('Alice');
+    expect(normalizeExternalTeamMemberName(`  ${'a'.repeat(25)}  `)).toBe('a'.repeat(20));
+    expect(normalizeExternalTeamMemberName(`${'a'.repeat(19)}😀b`)).toBe('a'.repeat(19));
+    expect(normalizeExternalTeamMemberName('   ')).toBeUndefined();
+    expect(normalizeExternalTeamMemberName(undefined)).toBeUndefined();
   });
 });

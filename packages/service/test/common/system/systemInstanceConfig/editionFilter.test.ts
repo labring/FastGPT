@@ -26,7 +26,12 @@ describe('service edition gating for Admin config APIs', () => {
       domain: 'auth',
       schemaVersion: 1,
       revision: 1,
-      overrides: { teamMode: 'multi', passwordExpiredMonth: 6, openApiKeyMaxCount: 200 },
+      overrides: {
+        teamMode: 'multi',
+        passwordExpiredMonth: 6,
+        allowMemberEditName: false,
+        openApiKeyMaxCount: 200
+      },
       updatedBy: { actor: 'system' }
     });
 
@@ -35,6 +40,8 @@ describe('service edition gating for Admin config APIs', () => {
     expect(community.overrides.teamMode).toBeUndefined();
     expect(community.effectiveConfig.passwordExpiredMonth).toBeUndefined();
     expect(community.overrides.passwordExpiredMonth).toBeUndefined();
+    expect(community.effectiveConfig.allowMemberEditName).toBeUndefined();
+    expect(community.overrides.allowMemberEditName).toBeUndefined();
     expect(community.effectiveConfig.openApiKeyMaxCount).toBe(200);
     expect(community).not.toHaveProperty('secretKeys');
 
@@ -43,6 +50,8 @@ describe('service edition gating for Admin config APIs', () => {
     expect(pro.overrides.teamMode).toBeUndefined();
     expect(pro.effectiveConfig.passwordExpiredMonth).toBe(6);
     expect(pro.overrides.passwordExpiredMonth).toBe(6);
+    expect(pro.effectiveConfig.allowMemberEditName).toBe(false);
+    expect(pro.overrides.allowMemberEditName).toBe(false);
   });
 
   it('returns inline secret markers only for the current edition', async () => {
@@ -90,11 +99,16 @@ describe('service edition gating for Admin config APIs', () => {
   it('lists pro-only keys as offenders for community submissions', () => {
     const offenders = findOverridesNotAllowedByEdition({
       domain: 'auth',
-      submittedOverrides: { teamMode: 'multi', passwordExpiredMonth: 6, openApiKeyMaxCount: 100 },
+      submittedOverrides: {
+        teamMode: 'multi',
+        passwordExpiredMonth: 6,
+        allowMemberEditName: false,
+        openApiKeyMaxCount: 100
+      },
       edition: 'community'
     });
 
-    expect(offenders).toEqual(['teamMode', 'passwordExpiredMonth']);
+    expect(offenders).toEqual(['teamMode', 'passwordExpiredMonth', 'allowMemberEditName']);
 
     const proOffenders = findOverridesNotAllowedByEdition({
       domain: 'auth',

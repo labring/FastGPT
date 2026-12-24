@@ -1,11 +1,14 @@
 import type { ReactElement, ReactNode } from 'react';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   updateName: vi.fn(),
+  initUserInfo: vi.fn(),
   markInteracted: vi.fn(),
   loading: false,
-  nameError: ''
+  nameError: '',
+  requestOptions: undefined as undefined | { onError?: (error: unknown) => void }
 }));
 
 vi.mock('@chakra-ui/react', () => ({
@@ -20,10 +23,13 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: (key: string) => key })
 }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: () => ({ runAsync: mocks.updateName, loading: mocks.loading })
+  useRequest: (_service: unknown, options?: { onError?: (error: unknown) => void }) => {
+    mocks.requestOptions = options;
+    return { runAsync: mocks.updateName, loading: mocks.loading };
+  }
 }));
 vi.mock('@/web/support/user/useUserStore', () => ({
-  useUserStore: () => ({ initUserInfo: vi.fn() })
+  useUserStore: () => ({ initUserInfo: mocks.initUserInfo })
 }));
 vi.mock('@/web/support/user/team/api', () => ({ putUpdateMemberName: vi.fn() }));
 vi.mock('@/pageComponents/account/team/MemberNameForm/useMemberNameForm', () => ({
@@ -39,6 +45,8 @@ vi.mock('@/pageComponents/account/team/MemberNameForm/useMemberNameForm', () => 
 
 vi.stubGlobal('React', await import('react'));
 const MemberNameForm = (await import('@/pageComponents/account/team/MemberNameForm')).default;
+const ForceMemberNameModal = (await import('@/components/Layout/ForceMemberNameModal')).default;
+const MemberNameModal = (await import('@/pageComponents/account/info/MemberNameModal')).default;
 
 const findInput = (node: ReactNode): ReactElement => {
   const element = node as ReactElement<{ children?: ReactNode }>;
@@ -116,5 +124,60 @@ describe.each([true, false])('MemberNameForm dismissible=%s Enter submission', (
       preventDefault: vi.fn()
     });
     expect(mocks.updateName).not.toHaveBeenCalled();
+  });
+});
+
+describe('MemberNameForm 403 recovery via real modal entrypoints', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.loading = false;
+    mocks.nameError = '';
+    mocks.requestOptions = undefined;
+  });
+
+  it('recovers ForceMemberNameModal on 403 only when refreshed isSetMemberName is true, and never recovers MemberNameModal', async () => {
+    const onSuccess = vi.fn();
+    const forceEl = ForceMemberNameModal({ onSuccess }) as ReactElement<
+      Parameters<typeof MemberNameForm>[0]
+    >;
+    const onSubmitted = vi.fn(forceEl.props.onSubmitted);
+    MemberNameForm({ ...forceEl.props, onSubmitted });
+
+    // 1. 回读确认 isSetMemberName === true：解锁并回调 onSuccess
+    mocks.initUserInfo.mockResolvedValueOnce({ team: { isSetMemberName: true } });
+    mocks.requestOptions?.onError?.({ statusText: TeamErrEnum.memberNameEditDisabled });
+    await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+
+    // 2. 回读仍为 false、返回 null 或抛错：均不得调用 onSubmitted / onSuccess
+    for (const next of [
+      () => mocks.initUserInfo.mockResolvedValueOnce({ team: { isSetMemberName: false } }),
+      () => mocks.initUserInfo.mockResolvedValueOnce(null),
+      () => mocks.initUserInfo.mockRejectedValueOnce(new Error('network'))
+    ]) {
+      onSuccess.mockClear();
+      onSubmitted.mockClear();
+      const prevCalls = mocks.initUserInfo.mock.calls.length;
+      next();
+      mocks.requestOptions?.onError?.({ statusText: TeamErrEnum.memberNameEditDisabled });
+      await vi.waitFor(() => expect(mocks.initUserInfo).toHaveBeenCalledTimes(prevCalls + 1));
+      await Promise.resolve();
+      expect(onSubmitted).not.toHaveBeenCalled();
+      expect(onSuccess).not.toHaveBeenCalled();
+    }
+
+    // 3. 个人页 MemberNameModal 遇到 403：不触发回读，不误调 onClose / onSuccess
+    mocks.initUserInfo.mockClear();
+    const onClose = vi.fn();
+    const onProfileSuccess = vi.fn();
+    const profileEl = MemberNameModal({
+      memberName: '张三',
+      onClose,
+      onSuccess: onProfileSuccess
+    }) as ReactElement<Parameters<typeof MemberNameForm>[0]>;
+    MemberNameForm(profileEl.props);
+    mocks.requestOptions?.onError?.({ statusText: TeamErrEnum.memberNameEditDisabled });
+    expect(mocks.initUserInfo).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onProfileSuccess).not.toHaveBeenCalled();
   });
 });

@@ -11,6 +11,7 @@ import type { SystemInstanceConfigDomainKey } from '@fastgpt/global/common/syste
 
 const mocks = vi.hoisted(() => ({
   isPro: false,
+  teamMode: 'multi' as 'single' | 'multi' | 'sync',
   enableSaasAdminConfig: false,
   login2faEnabled: false,
   enableSangforAdminConfig: false,
@@ -32,6 +33,7 @@ vi.mock('@/web/common/system/useSystemStore', () => ({
   useSystemStore: () => ({
     feConfigs: {
       isProService: mocks.isPro,
+      teamMode: mocks.teamMode,
       enableSaasAdminConfig: mocks.enableSaasAdminConfig,
       login2faEnabled: mocks.login2faEnabled,
       enableSangforAdminConfig: mocks.enableSangforAdminConfig
@@ -150,6 +152,7 @@ import FeatureSettings from '@/pageComponents/admin/settings/feature';
 describe('configuration form edition boundary', () => {
   beforeEach(() => {
     mocks.isPro = false;
+    mocks.teamMode = 'multi';
     mocks.enableSaasAdminConfig = false;
     mocks.login2faEnabled = false;
     mocks.enableSangforAdminConfig = false;
@@ -253,7 +256,7 @@ describe('configuration form edition boundary', () => {
       mocks.isPro = true;
       mocks.authOverrides = { accountCancellation: { enabled } };
       const html = renderToStaticMarkup(React.createElement(AuthSettings));
-      expect(html.includes('id="accountCancellation"')).toBe(true);
+      expect(html.includes('id="accountSettings"')).toBe(true);
       expect(mocks.formLabels.includes('admin:cancellation_request_chinese_template')).toBe(
         enabled
       );
@@ -289,7 +292,7 @@ describe('configuration form edition boundary', () => {
     expect(sections.slice(0, 3)).toEqual([
       'passwordSecurity',
       'loginProtection',
-      'accountCancellation'
+      'accountSettings'
     ]);
     const tocValue = html.match(/data-toc="([^"]+)"/)?.[1].replaceAll('&quot;', '"');
     expect(tocValue).toBeDefined();
@@ -779,6 +782,37 @@ describe('configuration form edition boundary', () => {
         expect(() =>
           parseDomainOverrides({ domain: 'providers', overrides: providersItem.overrides })
         ).not.toThrow();
+      }
+    }
+  );
+
+  it.each([
+    ['single' as const, true],
+    ['multi' as const, true],
+    ['sync' as const, false]
+  ])(
+    'shows and submits allowMemberEditName under accountSettings for teamMode=%s -> visible=%s',
+    async (teamMode, visible) => {
+      mocks.isPro = true;
+      mocks.teamMode = teamMode;
+      const html = renderToStaticMarkup(React.createElement(AuthSettings));
+
+      expect(html.includes('id="accountSettings"')).toBe(true);
+      expect(mocks.switchRows.has('admin:allow_member_edit_name')).toBe(visible);
+
+      const config = resolveSystemInstanceConfig({ auth: { allowMemberEditName: false } });
+      await mocks.save!({
+        ...config.auth,
+        passwordLoginMinuteLimitCount: 10,
+        maxLoginSession: 10
+      });
+      const authItem = mocks.update.mock.calls[0][0].items.find(
+        (item: { domain: string }) => item.domain === 'auth'
+      );
+      if (visible) {
+        expect(authItem.overrides.allowMemberEditName).toBe(false);
+      } else {
+        expect(authItem.overrides).not.toHaveProperty('allowMemberEditName');
       }
     }
   );

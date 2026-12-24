@@ -327,6 +327,73 @@ export const GetTeamListResponseSchema = z.array(TeamListItemSchema).meta({
 export type GetTeamListResponseType = z.infer<typeof GetTeamListResponseSchema>;
 
 /* ============================================================================
+ * API: 创建团队
+ * Route: POST /api/proApi/support/user/team/create
+ * Method: POST
+ * Description: 为当前登录用户创建一个新团队，按服务端规则复用或回落成员名并返回新建团队摘要。
+ * Tags: ['团队管理', 'Write']
+ * ============================================================================ */
+
+export const CreateTeamBodySchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).meta({
+      example: 'FastGPT 团队',
+      description: '团队名称（1–100 字符）'
+    }),
+    avatar: z.string().optional().meta({
+      example: 'https://fastgpt.example.com/team-avatar.png',
+      description: '团队头像地址'
+    }),
+    notificationAccount: z.string().optional().meta({
+      example: 'team@example.com',
+      description: '团队通知账号'
+    })
+  })
+  .meta({
+    example: {
+      name: 'FastGPT 团队',
+      avatar: 'https://fastgpt.example.com/team-avatar.png',
+      notificationAccount: 'team@example.com'
+    }
+  });
+export type CreateTeamBodyType = z.infer<typeof CreateTeamBodySchema>;
+
+export const CreateTeamResponseSchema = TeamListItemSchema.pick({
+  userId: true,
+  teamId: true,
+  teamName: true,
+  memberName: true,
+  avatar: true,
+  balance: true,
+  tmbId: true,
+  role: true,
+  status: true
+})
+  .extend({
+    isSetMemberName: z.boolean().meta({
+      example: true,
+      description: '成员名是否已显式设置'
+    }),
+    permission: PermissionSchema.meta({
+      description: '创建人在新建团队中的权限',
+      example: {
+        role: 4294967295,
+        isOwner: true,
+        hasManagePer: true,
+        hasWritePer: true,
+        hasReadPer: true,
+        hasManageRole: true,
+        hasWriteRole: true,
+        hasReadRole: true
+      }
+    })
+  })
+  .meta({
+    description: '新建团队摘要信息'
+  });
+export type CreateTeamResponseType = z.infer<typeof CreateTeamResponseSchema>;
+
+/* ============================================================================
  * API: 切换当前团队
  * Route: PUT /api/proApi/support/user/team/switch
  * Method: PUT

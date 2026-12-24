@@ -1,3 +1,4 @@
+import type { FastGPTFeConfigsType } from '@fastgpt/global/common/system/types';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import type { UserStatusReadType } from '@fastgpt/global/support/user/type';
 
@@ -11,6 +12,24 @@ export const shouldPromptAccountActivation = ({
   status?: UserStatusReadType;
   passwordAvailable?: boolean;
 }) => status === UserStatusEnum.inactive && passwordAvailable !== false;
+
+/**
+ * 同步模式（teamMode === 'sync'）下后端禁止成员改名，不得弹出不可关闭的强制补名弹窗导致死锁。
+ * 商业版（isPlus）匿名初始化快照不含 teamMode，必须等待登录态确认 teamMode 为 single 或 multi 后再触发；
+ * 社区版沿用原语义，不依赖 teamMode 字段。
+ */
+export const shouldPromptForceMemberName = ({
+  isSetMemberName,
+  isPlus,
+  teamMode
+}: {
+  isSetMemberName?: boolean;
+  isPlus?: boolean;
+  teamMode?: FastGPTFeConfigsType['teamMode'];
+}) => {
+  if (isSetMemberName !== false) return false;
+  return isPlus ? teamMode === 'single' || teamMode === 'multi' : teamMode !== 'sync';
+};
 
 export type PostLoginAction =
   | 'invitation'
@@ -143,14 +162,22 @@ export const getNextPostLoginAction = ({
   needsAccountActivation?: boolean;
 }) => {
   if (!canStartMandatory && !canStartOptional) return undefined;
+  const effectiveCurrentAction =
+    currentAction === 'memberName' && !hasPendingMemberName ? undefined : currentAction;
   if (
-    currentAction &&
-    isPostLoginActionAdmitted({ action: currentAction, canStartMandatory, canStartOptional })
+    effectiveCurrentAction &&
+    isPostLoginActionAdmitted({
+      action: effectiveCurrentAction,
+      canStartMandatory,
+      canStartOptional
+    })
   ) {
-    return currentAction;
+    return effectiveCurrentAction;
   }
   // 不准入的强制动作仍保持锁定；只有隐藏的可选动作可以被强制动作临时抢占。
-  if (currentAction && isMandatoryPostLoginAction(currentAction)) return undefined;
+  if (effectiveCurrentAction && isMandatoryPostLoginAction(effectiveCurrentAction)) {
+    return undefined;
+  }
 
   const candidates: Array<PostLoginAction | undefined> = [
     needsAccountActivation ? 'accountActivation' : undefined,
@@ -255,4 +282,49 @@ export const finishPostLoginAction = ({
     pausedOptionalAction: undefined,
     currentLinkId: undefined
   };
+};
+
+/**
+ * 纯函数对账登录后引导编排状态：
+ * 1. 登录态刷新确认不再需要补名时立即释放失效的 `memberName` 锁并恢复被暂停的可选动作（不写入 completed）；
+ * 2. 若当前应执行的 `nextAction` 尚未加锁或需抢占不准入的可选动作，则推进状态。
+ * 状态无变化时返回原引用，便于在渲染期安全收敛而无需依赖 effect 内 setState。
+ */
+export const reconcilePostLoginActionState = ({
+  state,
+  key,
+  nextAction,
+  inviteLinkId,
+  hasPendingMemberName
+}: {
+  state: PostLoginActionState;
+  key: string;
+  nextAction?: PostLoginAction;
+  inviteLinkId: string;
+  hasPendingMemberName: boolean;
+}): PostLoginActionState => {
+  if (!key) return state;
+
+  let nextState = state;
+  if (nextState.key === key && nextState.currentAction === 'memberName' && !hasPendingMemberName) {
+    nextState = {
+      ...nextState,
+      currentAction: nextState.pausedOptionalAction,
+      pausedOptionalAction: undefined,
+      currentLinkId: undefined
+    };
+  }
+
+  const activeCurrentAction = nextState.key === key ? nextState.currentAction : undefined;
+  if (!nextAction || (nextState.key === key && activeCurrentAction === nextAction)) {
+    return nextState;
+  }
+
+  return startPostLoginAction({
+    state: nextState,
+    key,
+    action: nextAction,
+    // 只有邀请动作依赖额外上下文，加锁时快照链接，其余动作不写入
+    linkId: nextAction === 'invitation' ? inviteLinkId : undefined
+  });
 };

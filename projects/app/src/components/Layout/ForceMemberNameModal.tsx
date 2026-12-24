@@ -12,6 +12,7 @@ const ForceMemberNameModal = ({ onSuccess }: { onSuccess: () => void }) => {
     <MemberNameFormModal
       defaultName=""
       dismissible={false}
+      recoverOnEditDisabled
       placeholder={t('account_team:invite_member_name_placeholder')}
       onSubmitted={(latestUserInfo) => {
         // 刷新后仍待补齐说明提交没有生效，保留弹窗让用户重试。
