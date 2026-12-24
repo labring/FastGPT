@@ -1,7 +1,10 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { DatasetDataSystemPageRangeSchema } from '@fastgpt/global/core/dataset/pageRange';
+import {
+  DatasetDataSystemPageRangeSchema,
+  TolerantSystemPageRangeReadSchema
+} from '@fastgpt/global/core/dataset/pageRange';
 import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
@@ -28,7 +31,7 @@ export const DatasetQaTrainingDomainReadSchema = z
     q: nullishToDefault(z.string(), () => ''),
     chunkIndex: nullishToDefault(z.number(), () => 0),
     dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
-    systemPageRange: optionalNullToUndefined(DatasetDataSystemPageRangeSchema),
+    systemPageRange: TolerantSystemPageRangeReadSchema,
     status: nullishToDefault(DatasetQaTrainingStatusReadSchema, 'active'),
     errorMsg: optionalNullToUndefined(z.string()),
     createTime: optionalNullToUndefined(PersistedDateSchema),
@@ -185,6 +188,8 @@ export type DatasetQaTrainingRepository = {
     taskId?: string;
     includeActive?: boolean;
     edit?: { q?: string; chunkIndex?: number };
+    /** 仅当 q 确实变化时为 true（原样确认/只改序号必须保留页码定位）。 */
+    clearPageRange?: boolean;
     tx?: DbSession;
   }) => Promise<number>;
   deleteOne: (params: {

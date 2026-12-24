@@ -3,7 +3,8 @@ import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import('pdfjs-dist/legacy/build/pdf.worker.min.mjs');
 import { getWorkerLogger } from '../../../../utils/logger';
 import { type ParsedPage, type ReadFileResponse, type ReadRawTextByBuffer } from '../../../type';
-import { postprocessPdfPages } from '../pdfTextPostprocess';
+import { postprocessPdfPagesWithPageStarts } from '../pdfTextPostprocess';
+import { buildPageBoundariesFromPageStarts } from '../../pageBoundaries';
 
 const logger = getWorkerLogger();
 
@@ -136,8 +137,11 @@ export const readPdfByPdfJs = async ({
     const pageArr = Array.from({ length: doc.numPages }, (_, i) => i + 1);
     const pages = await Promise.all(pageArr.map(async (pageNo) => await readPDFPage(doc, pageNo)));
 
+    const { text: rawText, pageStarts } = postprocessPdfPagesWithPageStarts(pages);
+    const pageBoundaries = buildPageBoundariesFromPageStarts(pageStarts);
     return {
-      rawText: postprocessPdfPages(pages)
+      rawText,
+      ...(pageBoundaries ? { pageBoundaries } : {})
     };
   } finally {
     await loadingTask.destroy();

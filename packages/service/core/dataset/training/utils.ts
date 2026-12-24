@@ -12,8 +12,10 @@ export type DatasetTrainingChunk = PushDataChunkType & {
   systemPageRange?: DatasetDataSystemPageRange;
 };
 
-/** 原文切分阶段的分块，索引仍是待归一化的字符串列表。 */
-export type DatasetRawTextChunk = Omit<DatasetTrainingChunk, 'indexes'> & {
+/** 原文切分阶段的分块：正文齐备（q/a 必填）、索引仍是待归一化的字符串列表。 */
+export type DatasetRawTextChunk = Omit<DatasetTrainingChunk, 'indexes' | 'q' | 'a'> & {
+  q: string;
+  a: string;
   indexes?: string[];
 };
 

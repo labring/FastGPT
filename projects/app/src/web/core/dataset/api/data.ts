@@ -35,9 +35,14 @@ export const getDatasetDataList = async (
 export const getDatasetCollectionMediaTimeline = (data: GetDatasetDataMediaTimelineBody) =>
   POST<GetDatasetDataMediaTimelineResponse>({ url: `/core/dataset/data/mediaTimeline`, data });
 
-export const getDatasetDataItemById = async (id: string): Promise<DatasetDataItemType> =>
+export type DatasetDataDetailType = DatasetDataItemType & {
+  pageStart?: number | null;
+  pageEnd?: number | null;
+};
+
+export const getDatasetDataItemById = async (id: string): Promise<DatasetDataDetailType> =>
   normalizeDatasetDataItem(
-    await GET<DatasetDataItemType>({ url: `/core/dataset/data/detail`, params: { id } })
+    await GET<DatasetDataDetailType>({ url: `/core/dataset/data/detail`, params: { id } })
   );
 
 /**

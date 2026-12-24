@@ -24,3 +24,15 @@ export const DatasetDataSystemPageRangeSchema = z.object({
   pageEnd: z.number().int().positive().optional()
 });
 export type DatasetDataSystemPageRange = z.infer<typeof DatasetDataSystemPageRangeSchema>;
+
+/**
+ * 读模型容错：历史脏数据里的系统定位（如 pageStart=0）降级为 undefined，不连坐整行。
+ * 写校验仍用严格的 DatasetDataSystemPageRangeSchema。
+ */
+export const TolerantSystemPageRangeReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => {
+    const parsed = DatasetDataSystemPageRangeSchema.safeParse(val);
+    return parsed.success ? parsed.data : undefined;
+  });

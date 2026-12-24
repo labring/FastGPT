@@ -676,6 +676,37 @@ const DataCard = () => {
                   )}
                 </Flex>
 
+                {/* 原始文件页码：与字符数 chip 同款样式；无值不渲染 */}
+                {item.pageStart !== null &&
+                  item.pageStart !== undefined &&
+                  item.pageEnd !== null &&
+                  item.pageEnd !== undefined && (
+                    <Flex
+                      alignItems={'center'}
+                      bg={'white'}
+                      color={'myGray.600'}
+                      borderRadius={'sm'}
+                      border={'1px'}
+                      borderColor={'myGray.200'}
+                      h={'24px'}
+                      px={2}
+                      fontSize={'mini'}
+                      boxShadow={'1'}
+                      py={1}
+                      mr={2}
+                    >
+                      {item.pageStart === item.pageEnd
+                        ? t('dataset:chunk_page', {
+                            pageStart: item.pageStart,
+                            pageEnd: item.pageEnd
+                          })
+                        : t('dataset:chunk_page_range', {
+                            pageStart: item.pageStart,
+                            pageEnd: item.pageEnd
+                          })}
+                    </Flex>
+                  )}
+
                 {canDeleteChunk && (
                   <PopoverConfirm
                     Trigger={

@@ -47,7 +47,11 @@ import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { datasetQaTrainingService } from './qaService';
 import { scheduleParseRawTextDeletion } from './mongo/progress';
 import { registerRebuild } from './rebuild';
-import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './utils';
+import {
+  filterTrainingDataList,
+  prepareDatasetIndexTrainingChunks,
+  type DatasetTrainingChunk
+} from './utils';
 
 const hasPendingDatasetDataS3Ttl = (data: ReadonlyArray<{ imageId?: string }>) =>
   data.some((item) => Boolean(item.imageId) && isS3ObjectKey(item.imageId, 'dataset'));
@@ -56,7 +60,7 @@ const hasPendingDatasetDataS3Ttl = (data: ReadonlyArray<{ imageId?: string }>) =
 export const createPendingDatasetData = async (
   input: {
     scope: { teamId: string; tmbId: string; datasetId: string; collectionId: string };
-    data: (PushDataChunkType & {
+    data: (DatasetTrainingChunk & {
       _id?: string;
       indexStatus?: DatasetDataDocumentTrainingStatus;
       synonymVersion?: number;
@@ -87,6 +91,7 @@ export const createPendingDatasetData = async (
       a: item.a,
       imageId: item.imageId,
       metadata: item.metadata,
+      systemPageRange: item.systemPageRange,
       chunkIndex: item.chunkIndex ?? 0,
       draftIndexes: item.indexes?.filter(({ text }) => text !== ''),
       indexStatus: item.indexStatus ?? indexStatus,
@@ -113,13 +118,13 @@ export const createQaTrainingData = async (
     sourceChunks
   }: {
     scope: { teamId: string; tmbId: string; datasetId: string; collectionId: string };
-    sourceChunks: (PushDataChunkType & { _id?: string })[];
+    sourceChunks: (DatasetTrainingChunk & { _id?: string })[];
   },
   tx?: DbSession
 ): Promise<number> => {
   if (sourceChunks.length === 0) return 0;
   const inserted = await datasetQaTrainingService.createMany({
-    items: sourceChunks.map(({ _id, q, chunkIndex, metadata }) => ({
+    items: sourceChunks.map(({ _id, q, chunkIndex, metadata, systemPageRange }) => ({
       ...(_id ? { _id: String(_id) } : {}),
       teamId: String(scope.teamId),
       tmbId: String(scope.tmbId),
@@ -128,6 +133,7 @@ export const createQaTrainingData = async (
       q: q ?? '',
       chunkIndex: chunkIndex ?? 0,
       dataMetadata: metadata,
+      systemPageRange,
       status: 'active' as const
     })),
     tx

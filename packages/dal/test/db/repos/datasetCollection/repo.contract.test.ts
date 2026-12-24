@@ -422,6 +422,148 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     ).toBe(true);
   });
 
+
+  it('persists systemPageInfo through parse staging and completion (default keep / object replace / null clear)', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const usageId = createEntityId();
+    const [doc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'Page Info Doc',
+          nameSortKey: '0:p:1:page info doc',
+          training: { status: 'active', usageId, revision: 1, parse: { status: 'active' } }
+        }
+      ]
+    });
+    const collectionId = doc._id;
+    const oldInfo = { boundaries: [0, 10, 25], status: 'done' as const };
+    const newInfo = { boundaries: [0, 5, 30, 60], status: 'done' as const };
+    const readPageInfo = async () =>
+      (await repo.findById({ id: collectionId, teamId }))?.systemPageInfo;
+
+    // 第一轮：预置旧顶层页界 [0,10,25]，从恢复状态取值完成解析并读回
+    await repo.claimTrainingRun({ collectionId, runId: 'page-info-run-1' });
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId,
+        runId: 'page-info-run-1',
+        parseRunId: 'page-info-parse-1',
+        stagedCount: 3,
+        update: { systemPageInfo: oldInfo }
+      })
+    ).toBe(true);
+    const state1 = await repo.findActiveTrainingParseState({
+      collectionId,
+      runId: 'page-info-run-1'
+    });
+    expect(state1?.pendingSystemPageInfo).toEqual(oldInfo);
+    expect(
+      await repo.completeTrainingParse({
+        collectionId,
+        runId: 'page-info-run-1',
+        expectedParseRunId: 'page-info-parse-1',
+        update: { systemPageInfo: state1?.pendingSystemPageInfo }
+      })
+    ).toBe(true);
+    expect(await readPageInfo()).toEqual(oldInfo);
+
+    // 第二轮：暂存缺省 → 完成时不带 → 旧值保留
+    await repo.bumpOrInitializeTraining({
+      teamId,
+      datasetId,
+      collectionId,
+      mode: { kind: 'bump', activateParse: true }
+    });
+    await repo.claimTrainingRun({ collectionId, runId: 'page-info-run-2' });
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId,
+        runId: 'page-info-run-2',
+        parseRunId: 'page-info-parse-2',
+        stagedCount: 3,
+        update: { hashRawText: 'hash-2' }
+      })
+    ).toBe(true);
+    const state2 = await repo.findActiveTrainingParseState({
+      collectionId,
+      runId: 'page-info-run-2'
+    });
+    expect(state2?.pendingSystemPageInfo).toBeUndefined();
+    expect(
+      await repo.completeTrainingParse({
+        collectionId,
+        runId: 'page-info-run-2',
+        expectedParseRunId: 'page-info-parse-2'
+      })
+    ).toBe(true);
+    expect(await readPageInfo()).toEqual(oldInfo);
+
+    // 第三轮：对象替换
+    await repo.bumpOrInitializeTraining({
+      teamId,
+      datasetId,
+      collectionId,
+      mode: { kind: 'bump', activateParse: true }
+    });
+    await repo.claimTrainingRun({ collectionId, runId: 'page-info-run-3' });
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId,
+        runId: 'page-info-run-3',
+        parseRunId: 'page-info-parse-3',
+        stagedCount: 4,
+        update: { systemPageInfo: newInfo }
+      })
+    ).toBe(true);
+    expect(
+      await repo.completeTrainingParse({
+        collectionId,
+        runId: 'page-info-run-3',
+        expectedParseRunId: 'page-info-parse-3',
+        update: { systemPageInfo: newInfo }
+      })
+    ).toBe(true);
+    expect(await readPageInfo()).toEqual(newInfo);
+
+    // 第四轮：暂存显式 null → 从恢复状态取值完成 → 顶层旧值被清
+    await repo.bumpOrInitializeTraining({
+      teamId,
+      datasetId,
+      collectionId,
+      mode: { kind: 'bump', activateParse: true }
+    });
+    await repo.claimTrainingRun({ collectionId, runId: 'page-info-run-4' });
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId,
+        runId: 'page-info-run-4',
+        parseRunId: 'page-info-parse-4',
+        stagedCount: 1,
+        update: { systemPageInfo: null }
+      })
+    ).toBe(true);
+    const state4 = await repo.findActiveTrainingParseState({
+      collectionId,
+      runId: 'page-info-run-4'
+    });
+    expect(state4?.pendingSystemPageInfo).toBeNull();
+    expect(
+      await repo.completeTrainingParse({
+        collectionId,
+        runId: 'page-info-run-4',
+        expectedParseRunId: 'page-info-parse-4',
+        update: { systemPageInfo: state4?.pendingSystemPageInfo }
+      })
+    ).toBe(true);
+    expect(await readPageInfo()).toBeUndefined();
+  });
+
   it('supports training lifecycle state machine, runningItems Map normalization, pause/resume CAS, and archive cursor streaming', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();

@@ -2924,6 +2924,81 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     expect(nullIndexesRow?.indexes).toEqual([]);
   });
 
+  it('keeps systemPageRange on unchanged retry, clears it on content change, and degrades corrupted stored ranges on read', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const base = {
+      teamId,
+      tmbId,
+      datasetId,
+      collectionId,
+      a: '',
+      chunkIndex: 1,
+      indexStatus: DatasetDataIndexStageEnum.index,
+      indexError: true,
+      indexErrorMsg: 'failed',
+      systemPageRange: { pageStart: 2, pageEnd: 2 },
+      metadata: { pageStart: 42 }
+    };
+
+    const [sameDoc, changedDoc] = await repo.createMany({
+      items: [
+        { ...base, q: '同文确认' },
+        { ...base, q: '待改文' }
+      ]
+    });
+    expect(sameDoc.systemPageRange).toEqual({ pageStart: 2, pageEnd: 2 });
+
+    // 原样确认（同文、clearPageRange=false）：保留系统页码与用户 metadata
+    await repo.retryEditableDocumentTrainingItems({
+      teamId,
+      datasetId,
+      collectionId,
+      taskId: sameDoc._id,
+      onlyWithError: true,
+      edit: { q: '同文确认' },
+      clearPageRange: false
+    });
+    let detail = await repo.findById({ id: sameDoc._id });
+    expect(detail?.systemPageRange).toEqual({ pageStart: 2, pageEnd: 2 });
+    expect(detail?.metadata).toEqual({ pageStart: 42 });
+
+    // 改文（clearPageRange=true）：清系统页码，用户同名 metadata 保留
+    await repo.retryEditableDocumentTrainingItems({
+      teamId,
+      datasetId,
+      collectionId,
+      taskId: changedDoc._id,
+      onlyWithError: true,
+      edit: { q: '改过的正文' },
+      clearPageRange: true
+    });
+    detail = await repo.findById({ id: changedDoc._id });
+    expect(detail?.q).toBe('改过的正文');
+    expect(detail?.systemPageRange).toBeUndefined();
+    expect(detail?.metadata).toEqual({ pageStart: 42 });
+
+    // 坏定位（pageStart=0）不连坐整行：正文可读，systemPageRange 降级为 undefined
+    const badId = await seedRawDoc({
+      _id: createEntityId(),
+      teamId,
+      tmbId,
+      datasetId,
+      collectionId,
+      q: '坏定位正文',
+      chunkIndex: 2,
+      indexStatus: DatasetDataIndexStageEnum.index,
+      systemPageRange: { pageStart: 0, pageEnd: 0 },
+      createTime: new Date(),
+      updateTime: new Date()
+    });
+    const bad = await repo.findById({ id: badId });
+    expect(bad?.q).toBe('坏定位正文');
+    expect(bad?.systemPageRange).toBeUndefined();
+  });
+
   it('covers advanceImageParseWithEdit, retryEditableDocumentTrainingItems, markCancelledInitialTrainingError, readbacks, and tx rollback', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
