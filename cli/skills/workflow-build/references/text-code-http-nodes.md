@@ -12,7 +12,7 @@ Always use the runtime descriptor for current keys, modes, types, defaults, and 
 
 ## Text editor
 
-- The text input is literal textarea content.
+- The text input is a literal text field.
 - Use `{{$nodeId.outputKey$}}` for every inline reference, matching the canvas `/` picker.
 - Global variables use `{{$VARIABLE_NODE_ID.variableKey$}}`, including `{{$VARIABLE_NODE_ID.FEISHU_HOOK_URL$}}` for a webhook URL. Never generate bare `{{name}}` placeholders.
 - Do not use `input.ref` unless the current descriptor explicitly exposes reference mode.

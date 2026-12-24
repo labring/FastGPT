@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import { snapTextInputValueType } from '@/components/core/app/VariableEditModal/utils';
+import {
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
+import {
+  getDisplayedVariableInputType,
+  getVariableDefaultValueType,
+  normalizeVariableForEdit,
+  snapTextInputValueType
+} from '@/components/core/app/VariableEditModal/utils';
 
 describe('snapTextInputValueType', () => {
   it('undefined → string，不清空 defaultValue（legacy 隐式 string）', () => {
@@ -35,6 +43,48 @@ describe('snapTextInputValueType', () => {
     expect(snapTextInputValueType(valueType)).toEqual({
       valueType: WorkflowIOValueTypeEnum.string,
       resetDefault: true
+    });
+  });
+});
+
+describe('legacy textarea helpers', () => {
+  it('maps legacy textarea to input only for display selection', () => {
+    expect(getDisplayedVariableInputType(VariableInputEnum.textarea)).toBe(VariableInputEnum.input);
+    expect(getDisplayedVariableInputType(VariableInputEnum.input)).toBe(VariableInputEnum.input);
+    expect(getDisplayedVariableInputType(VariableInputEnum.password)).toBe(
+      VariableInputEnum.password
+    );
+  });
+
+  it('resolves defaultValueType for legacy textarea as string', () => {
+    expect(getVariableDefaultValueType(VariableInputEnum.textarea)).toBe(
+      WorkflowIOValueTypeEnum.string
+    );
+    expect(getVariableDefaultValueType(VariableInputEnum.numberInput)).toBe(
+      WorkflowIOValueTypeEnum.number
+    );
+  });
+
+  it('fills missing valueType for legacy textarea while preserving type and other fields', () => {
+    const legacy = {
+      key: 'legacyKey',
+      label: '历史变量',
+      description: 'desc',
+      type: VariableInputEnum.textarea,
+      required: false,
+      defaultValue: 'line1\nline2',
+      maxLength: 500
+    };
+
+    expect(normalizeVariableForEdit(legacy)).toEqual({
+      ...legacy,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(
+      normalizeVariableForEdit({ ...legacy, valueType: WorkflowIOValueTypeEnum.string })
+    ).toEqual({
+      ...legacy,
+      valueType: WorkflowIOValueTypeEnum.string
     });
   });
 });

@@ -58,7 +58,7 @@ Node output embedded in text:
 }
 ```
 
-`{{$validateCode.topic$}}` is the canonical inline node-output syntax, also used for a complete text-field value. Use it when a textarea, HTTP URL, header, request body, or other literal text field includes a variable. WorkflowDocument uses output keys; compilation converts them to output IDs for the canvas and runtime.
+`{{$validateCode.topic$}}` is the canonical inline node-output syntax, also used for a complete text-field value. Use it when a text field, HTTP URL, header, request body, or other literal text input includes a variable. WorkflowDocument uses output keys; compilation converts them to output IDs for the canvas and runtime.
 
 Standalone reference input:
 

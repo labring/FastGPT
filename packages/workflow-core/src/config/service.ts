@@ -4,7 +4,7 @@ import {
   VariableItemTypeSchema,
   type VariableItemType
 } from '@fastgpt/global/core/app/variable/type';
-import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { NodeOutputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeTypeEnum,
   workflowSystemVariables
@@ -174,6 +174,10 @@ const generateUniqueVariableKey = (variables: VariableItemType[]): string => {
   return candidate;
 };
 
+/** 新建或显式设置全局变量控件类型时，将历史 textarea 统一收敛为 input。 */
+const normalizeWritableVariableInputType = (type: VariableInputEnum): VariableInputEnum =>
+  type === VariableInputEnum.textarea ? VariableInputEnum.input : type;
+
 export const addGlobalVariable = ({
   document,
   variable
@@ -195,10 +199,11 @@ export const addGlobalVariable = ({
   }
   const parsedVariable = VariableItemTypeSchema.parse({
     ...variable,
-    key: resolvedKey
+    key: resolvedKey,
+    type: normalizeWritableVariableInputType(variable.type)
   });
   document.chatConfig.variables = [...variables, parsedVariable];
-  return parsedVariable.key;
+  return parsedVariable;
 };
 
 export const updateGlobalVariable = ({
@@ -239,14 +244,22 @@ export const updateGlobalVariable = ({
       }
     ]);
   }
+  const normalizedPatch = structuredClone(patch);
+  if (normalizedPatch.type !== undefined) {
+    normalizedPatch.type = normalizeWritableVariableInputType(normalizedPatch.type);
+  } else {
+    // 未显式修改类型时移除 undefined 占位，保留历史变量的原控件类型（如 textarea）。
+    delete normalizedPatch.type;
+  }
   const next = [...variables];
   // 全局变量 key 创建后不可变，仅允许修改 label / valueType / 配置项等属性。
   next[index] = VariableItemTypeSchema.parse({
     ...variables[index],
-    ...structuredClone(patch),
+    ...normalizedPatch,
     key: variables[index].key
   });
   document.chatConfig.variables = next;
+  return normalizedPatch;
 };
 
 export const removeGlobalVariable = ({

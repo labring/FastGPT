@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
-import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  NodeInputKeyEnum,
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import type { CanonicalWorkflowData } from '@fastgpt/global/core/workflow/migration/schema';
 import {
@@ -536,5 +540,157 @@ describe('WorkflowLocalService', () => {
     const res = await service.templateList({ locale: 'en' });
     expect((res.data as { total: number }).total).toBeGreaterThan(1);
     expect(loadBundleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('normalizes textarea to input for CLI variable commands and ChangeSets while preserving legacy textarea on metadata updates', async () => {
+    const dir = await makeDir();
+    const service = createLocalService(dir);
+    await service.init({ dir, locale: 'zh-CN', name: 'Variable Test' });
+    await service.nodeAdd({
+      dir,
+      locale: 'zh-CN',
+      nodeId: 'reply1',
+      template: 'builtin:assigned-answer',
+      after: 'start@next'
+    });
+    await service.inputSet({
+      dir,
+      locale: 'zh-CN',
+      nodeId: 'reply1',
+      key: 'text',
+      valueInput: { value: 'OK' }
+    });
+
+    // 1. CLI 直接新增 --type textarea -> 自动转为 input
+    await service.variableAdd({
+      dir,
+      locale: 'zh-CN',
+      key: 'cliAdded',
+      label: 'CLI 新增多行',
+      type: VariableInputEnum.textarea,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+
+    // 2. CLI 直接显式修改类型为 textarea -> 自动转为 input
+    await service.variableAdd({
+      dir,
+      locale: 'zh-CN',
+      key: 'cliUpdated',
+      label: 'CLI 显式改类型',
+      type: VariableInputEnum.select,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    await service.variableUpdate({
+      dir,
+      locale: 'zh-CN',
+      key: 'cliUpdated',
+      type: VariableInputEnum.textarea
+    });
+
+    // 3. 在 workflow.json 中写入历史 textarea 变量，验证仅改名称/描述时保留 textarea
+    const workflowPath = join(dir, WORKFLOW_FILE_NAME);
+    const rawDoc = JSON.parse(await readFile(workflowPath, 'utf8'));
+    rawDoc.chatConfig.variables.push({
+      key: 'legacyMemo',
+      label: '历史备注',
+      description: '旧描述',
+      type: VariableInputEnum.textarea,
+      valueType: WorkflowIOValueTypeEnum.string,
+      required: false,
+      defaultValue: '默认备注',
+      maxLength: 500
+    });
+    await writeFile(workflowPath, `${JSON.stringify(rawDoc, null, 2)}\n`);
+
+    await service.variableUpdate({
+      dir,
+      locale: 'zh-CN',
+      key: 'legacyMemo',
+      label: '历史备注-新',
+      description: '新描述'
+    });
+
+    // 4. ChangeSet 新增与显式修改为 textarea -> plan 与实际落盘均为 input
+    const inspected = await service.inspect({ dir });
+    const baseChecksum = (inspected.data as { checksum: string }).checksum;
+    const changeSetPath = join(dir, 'textarea-changeset.json');
+    const planPath = join(dir, 'textarea-plan.json');
+    await writeFile(
+      changeSetPath,
+      JSON.stringify({
+        schemaVersion: 'fastgpt-workflow-changeset/v1',
+        baseChecksum,
+        commands: [
+          {
+            type: 'variable.add',
+            variable: {
+              key: 'csAdded',
+              label: '测试变量',
+              description: '',
+              type: VariableInputEnum.textarea,
+              valueType: WorkflowIOValueTypeEnum.string,
+              required: false
+            }
+          },
+          {
+            type: 'variable.update',
+            key: 'legacyMemo',
+            patch: { description: 'ChangeSet 仅改描述' }
+          },
+          {
+            type: 'variable.update',
+            key: 'cliAdded',
+            patch: { type: VariableInputEnum.textarea }
+          }
+        ]
+      })
+    );
+
+    await service.changesetPlan({
+      dir,
+      locale: 'zh-CN',
+      inputSource: changeSetPath,
+      output: planPath
+    });
+    const plan = WorkflowPlanSchema.parse(JSON.parse(await readFile(planPath, 'utf8')));
+    expect(plan.changeSet.commands[0]).toMatchObject({
+      type: 'variable.add',
+      variable: { key: 'csAdded', type: VariableInputEnum.input }
+    });
+    expect(plan.changeSet.commands[2]).toMatchObject({
+      type: 'variable.update',
+      key: 'cliAdded',
+      patch: { type: VariableInputEnum.input }
+    });
+
+    await service.changesetApply({
+      dir,
+      locale: 'zh-CN',
+      planSource: planPath,
+      confirm: plan.targetChecksum
+    });
+
+    const variables = (await service.variableList({ dir })).data as Array<Record<string, unknown>>;
+    expect(variables.find((v) => v.key === 'cliAdded')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(variables.find((v) => v.key === 'cliUpdated')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(variables.find((v) => v.key === 'csAdded')).toMatchObject({
+      label: '测试变量',
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(variables.find((v) => v.key === 'legacyMemo')).toMatchObject({
+      label: '历史备注-新',
+      description: 'ChangeSet 仅改描述',
+      type: VariableInputEnum.textarea,
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: '默认备注',
+      maxLength: 500
+    });
   });
 });

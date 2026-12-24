@@ -334,6 +334,109 @@ describe('global variable references', () => {
     ).rejects.toThrow();
   });
 
+  it('normalizes textarea to input on add and explicit type update while preserving legacy textarea on metadata edits', async () => {
+    const document = await createDocument();
+
+    const added = await apply(document, {
+      type: 'variable.add',
+      variable: {
+        key: 'newMultiline',
+        label: '测试变量',
+        description: '多行文本',
+        type: VariableInputEnum.textarea,
+        valueType: WorkflowIOValueTypeEnum.string,
+        required: false
+      }
+    });
+    expect(added.document.chatConfig.variables?.[0]).toMatchObject({
+      key: 'newMultiline',
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(added.command).toMatchObject({
+      type: 'variable.add',
+      variable: {
+        key: 'newMultiline',
+        type: VariableInputEnum.input
+      }
+    });
+
+    const docWithLegacy = structuredClone(added.document);
+    docWithLegacy.chatConfig.variables = [
+      ...(docWithLegacy.chatConfig.variables ?? []),
+      {
+        key: 'legacyWithValueType',
+        label: '历史多行',
+        description: '旧描述',
+        type: VariableInputEnum.textarea,
+        valueType: WorkflowIOValueTypeEnum.string,
+        required: false,
+        defaultValue: '第一行\n第二行',
+        maxLength: 500
+      },
+      {
+        key: 'legacyMissingValueType',
+        label: '历史缺失类型',
+        description: '',
+        type: VariableInputEnum.textarea,
+        required: true,
+        defaultValue: '默认值',
+        maxLength: 200
+      }
+    ];
+
+    const renamedWithVt = await apply(docWithLegacy, {
+      type: 'variable.update',
+      key: 'legacyWithValueType',
+      patch: { label: '历史多行-改名', description: '新描述' }
+    });
+    expect(
+      renamedWithVt.document.chatConfig.variables?.find((v) => v.key === 'legacyWithValueType')
+    ).toMatchObject({
+      key: 'legacyWithValueType',
+      label: '历史多行-改名',
+      description: '新描述',
+      type: VariableInputEnum.textarea,
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: '第一行\n第二行',
+      maxLength: 500
+    });
+
+    const renamedMissingVt = await apply(renamedWithVt.document, {
+      type: 'variable.update',
+      key: 'legacyMissingValueType',
+      patch: { label: '历史缺失类型-改名' }
+    });
+    expect(
+      renamedMissingVt.document.chatConfig.variables?.find(
+        (v) => v.key === 'legacyMissingValueType'
+      )
+    ).toMatchObject({
+      key: 'legacyMissingValueType',
+      label: '历史缺失类型-改名',
+      type: VariableInputEnum.textarea,
+      defaultValue: '默认值',
+      maxLength: 200
+    });
+
+    const explicitlyUpdated = await apply(renamedMissingVt.document, {
+      type: 'variable.update',
+      key: 'legacyWithValueType',
+      patch: { type: VariableInputEnum.textarea }
+    });
+    expect(
+      explicitlyUpdated.document.chatConfig.variables?.find((v) => v.key === 'legacyWithValueType')
+    ).toMatchObject({
+      key: 'legacyWithValueType',
+      type: VariableInputEnum.input
+    });
+    expect(explicitlyUpdated.command).toMatchObject({
+      type: 'variable.update',
+      key: 'legacyWithValueType',
+      patch: { type: VariableInputEnum.input }
+    });
+  });
+
   it('blocks removing variables referenced inside reference arrays', async () => {
     const document = await createDocumentWithVariableReferenceArray();
     const before = structuredClone(document);

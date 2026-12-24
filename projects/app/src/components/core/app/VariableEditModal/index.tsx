@@ -14,7 +14,12 @@ import InputTypeSelector from '@fastgpt/web/components/common/InputTypeSelector'
 import { getVariableInputTypeList } from '@fastgpt/web/components/common/InputTypeSelector/configs';
 import { addVariable } from '../VariableEdit';
 import { useValidateFieldName, useSubmitErrorHandler } from '../utils/formValidation';
-import { snapTextInputValueType } from './utils';
+import {
+  getDisplayedVariableInputType,
+  getVariableDefaultValueType,
+  normalizeVariableForEdit,
+  snapTextInputValueType
+} from './utils';
 
 const VariableEditModal = ({
   onClose,
@@ -32,34 +37,34 @@ const VariableEditModal = ({
   const validateFieldName = useValidateFieldName();
   const onSubmitError = useSubmitErrorHandler();
 
+  const initialVariable = useMemo(() => normalizeVariableForEdit(variable), [variable]);
+
   const form = useForm<VariableItemType>({
-    defaultValues: variable
+    defaultValues: initialVariable
   });
   const { setValue, reset, watch, getValues } = form;
   const type = watch('type');
   useEffect(() => {
-    reset(variable);
-    if (variable?.type === VariableInputEnum.input) {
-      const snap = snapTextInputValueType(variable.valueType);
+    reset(initialVariable);
+    if (initialVariable?.type === VariableInputEnum.input) {
+      const snap = snapTextInputValueType(initialVariable.valueType);
       if (snap.resetDefault) {
         setValue('valueType', snap.valueType);
         setValue('defaultValue', '');
       }
     }
-  }, [variable, reset, setValue]);
+  }, [initialVariable, reset, setValue]);
 
   const inputTypeList = useMemo(() => getVariableInputTypeList(), []);
-
-  const defaultValueType = useMemo(() => {
-    const item = inputTypeList.flat().find((item) => item.value === type);
-    return item?.defaultValueType;
-  }, [inputTypeList, type]);
+  const selectedType = getDisplayedVariableInputType(type);
+  const defaultValueType = getVariableDefaultValueType(type);
 
   const handleTypeChange = useCallback(
     (newType: string) => {
       const typeEnum = newType as VariableInputEnum;
       const value = getValues();
-      if (typeEnum === value.type) return;
+      // 点击当前已回显高亮的类型（含历史 textarea 回显为「文本输入框」）不视为切换类型，保留原 type。
+      if (typeEnum === getDisplayedVariableInputType(value.type)) return;
       const defaultValIsNumber =
         typeof value.defaultValue !== 'object' && !isNaN(Number(value.defaultValue));
 
@@ -125,9 +130,7 @@ const VariableEditModal = ({
           data.type
         )
       ) {
-        data.valueType = inputTypeList
-          .flat()
-          .find((item) => item.value === data.type)?.defaultValueType;
+        data.valueType = getVariableDefaultValueType(data.type);
       } else if (data.type === VariableInputEnum.input) {
         data.valueType = snapTextInputValueType(data.valueType).valueType;
       }
@@ -169,7 +172,7 @@ const VariableEditModal = ({
         });
       }
     },
-    [variables, inputTypeList, onChange, reset, onClose, validateFieldName, toast, t]
+    [variables, onChange, reset, onClose, validateFieldName, toast, t]
   );
 
   return (
@@ -196,7 +199,7 @@ const VariableEditModal = ({
           </FormLabel>
           <InputTypeSelector
             inputTypeList={inputTypeList}
-            selectedType={type}
+            selectedType={selectedType}
             onTypeChange={handleTypeChange}
           />
         </Stack>

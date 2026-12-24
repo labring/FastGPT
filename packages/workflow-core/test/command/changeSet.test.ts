@@ -351,4 +351,98 @@ describe('WorkflowChangeSet', () => {
     });
     expect(JSON.stringify(recomputed.plan)).toBe(JSON.stringify(plan));
   });
+
+  it('normalizes textarea to input in planned ChangeSet commands and preserves legacy textarea on metadata-only updates', async () => {
+    const document = WorkflowDocumentSchema.parse(staticWorkflowFixture);
+    document.chatConfig.variables = [
+      {
+        key: 'legacyKeep',
+        label: '历史保留',
+        description: '',
+        type: VariableInputEnum.textarea,
+        valueType: WorkflowIOValueTypeEnum.string,
+        required: false,
+        defaultValue: 'keep-me',
+        maxLength: 300
+      },
+      {
+        key: 'legacyConvert',
+        label: '历史显式改类型',
+        description: '',
+        type: VariableInputEnum.textarea,
+        valueType: WorkflowIOValueTypeEnum.string,
+        required: false
+      }
+    ];
+    const changeSet = await createChangeSet(
+      [
+        {
+          type: 'variable.add',
+          variable: {
+            label: '测试变量',
+            description: '',
+            type: VariableInputEnum.textarea,
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: false
+          }
+        },
+        {
+          type: 'variable.update',
+          key: 'legacyKeep',
+          patch: { label: '历史保留-新名称', description: '仅改描述' }
+        },
+        {
+          type: 'variable.update',
+          key: 'legacyConvert',
+          patch: { type: VariableInputEnum.textarea }
+        }
+      ],
+      document
+    );
+
+    const { plan, document: plannedDoc } = await planWorkflowChangeSet({
+      document,
+      changeSet,
+      dependencies
+    });
+
+    expect(plan.changeSet.commands[0]).toMatchObject({
+      type: 'variable.add',
+      variable: {
+        label: '测试变量',
+        type: VariableInputEnum.input
+      }
+    });
+    expect(plan.changeSet.commands[1]).toEqual({
+      type: 'variable.update',
+      key: 'legacyKeep',
+      patch: { label: '历史保留-新名称', description: '仅改描述' }
+    });
+    expect(plan.changeSet.commands[2]).toEqual({
+      type: 'variable.update',
+      key: 'legacyConvert',
+      patch: { type: VariableInputEnum.input }
+    });
+
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.label === '测试变量')?.type).toBe(
+      VariableInputEnum.input
+    );
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'legacyKeep')).toMatchObject({
+      label: '历史保留-新名称',
+      description: '仅改描述',
+      type: VariableInputEnum.textarea,
+      defaultValue: 'keep-me',
+      maxLength: 300
+    });
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'legacyConvert')?.type).toBe(
+      VariableInputEnum.input
+    );
+
+    const recomputed = await planWorkflowChangeSet({
+      document,
+      changeSet: plan.changeSet,
+      dependencies
+    });
+    expect(JSON.stringify(recomputed.plan)).toBe(JSON.stringify(plan));
+  });
 });
