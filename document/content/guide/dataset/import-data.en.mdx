@@ -35,12 +35,20 @@ Standard file upload size limits follow the system `uploadFileMaxSize` setting (
 Under **Processing Mode**, select the option that fits your retrieval scenario:
 
 ### 1. Chunk Storage (Direct Chunking)
-- **Mechanism**: Splits source text into individual chunks based on paragraphs and token limits, generating vector and full-text indexes directly.
+- **Mechanism**: The chunking condition determines whether to split the text. The processing parameters determine how to split it. FastGPT builds vector and full-text indexes for the resulting chunks.
 - **Use Cases**: Policies, legal codes, academic papers, white papers, and long-form specifications.
 - **Recommended Parameters**:
   - **Chunk Size**: Start with the current default and inspect complete clauses and table rows in the preview before adjusting.
   - **Chunk Boundaries**: Check cross-paragraph references and duplicated text; available controls depend on the selected split mode.
   - **Custom Delimiters**: Use `\n\n` or custom header markers to prioritize natural chapter breaks.
+
+#### How does “Source text length exceeds 4000” differ from “Force chunking”?
+
+In v4.18.0 through v4.18.4, the threshold for ordinary text in **Chunk** mode is measured in UTF-16 code units after trimming leading and trailing whitespace. It is independent of the token count. Text shorter than 4,000 units stays in one chunk. At exactly 4,000 units, FastGPT already applies the splitting rules.
+
+**Force chunking** skips the length check. A short document may still produce a single chunk.
+
+The initial threshold for a new import is 1,000. **Default** processing splits by paragraph and also targets a chunk size of 1,000. These settings are independent. Choose **Custom** to adjust the chunk size. The preview shows at most the first 10 chunks, so check the imported chunks before concluding that content is missing.
 
 ### 2. QA Extraction
 - **Mechanism**: Calls a language model in the background to read text segments and generate structured "Question-Answer" pairs, generating embeddings on the extracted questions.
