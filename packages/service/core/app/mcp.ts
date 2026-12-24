@@ -916,6 +916,16 @@ export class MCPClient {
   // 内部方法：关闭连接
   async closeConnection() {
     this.connectionPromise = null;
+    // SDK 主动关闭时会中止 SSE 读取。错误可能在重连后才到达，只过滤被关闭的 transport。
+    const transport = this.client.transport;
+    if (transport instanceof StreamableHTTPClientTransport) {
+      const onError = transport.onerror;
+      transport.onerror = (error) => {
+        if (error.message.startsWith('SSE stream disconnected: AbortError:')) return;
+        onError?.(error);
+      };
+    }
+
     try {
       await retryFn(() => this.client.close(), 3);
       await this.closeSafeFetch();
