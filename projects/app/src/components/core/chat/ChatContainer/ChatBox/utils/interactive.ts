@@ -4,9 +4,8 @@ import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/te
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { ChatInputSubmission } from '@/web/core/chat/inputDraft/useChatInputDraft';
 import { resolveFormInputFileValues } from '../../../components/FormInputResult';
-import type { ChatBoxInputType, ChatSiteItemType, SendPromptFnType } from '../type';
+import type { ChatSiteItemType } from '../type';
 import { isPendingInteractiveCard, parseClientInteractiveCard } from './interactiveCard';
 
 /** 按服务端签发的 interruptId 从历史记录中精确查找对应的交互卡片。 */
@@ -328,68 +327,4 @@ export const expirePendingInterruptsInHistories = (
 
   if (!changed) return histories;
   return [...histories.slice(0, lastIndex), { ...lastRecord, value: nextValues }];
-};
-
-/**
- * Web 端普通输入框发送前的交互收口：
- * - 无未决 `userInput`/`userSelect` 时直接透传（不影响 `paymentPause`/`agentAsk` 及外部 API 契约）；
- * - 存在未决 `userInput`/`userSelect` 且处于冷暂停态时，先校验非空并提前固定输入快照，再静默取消未决交互；
- *   取消失败则中止发送并保留输入，取消成功后剥离交互字段并以最新历史开启全新一轮对话。
- */
-export const sendChatInputWithAutoCancel = async ({
-  input,
-  hasPendingInterrupts,
-  isChatting,
-  captureSubmittedInput,
-  cancelPendingInterrupts,
-  sendPrompt,
-  onEmptyInput,
-  onBusy
-}: {
-  input: ChatBoxInputType;
-  hasPendingInterrupts: boolean;
-  isChatting: boolean;
-  captureSubmittedInput?: (input: ChatBoxInputType) => ChatInputSubmission;
-  cancelPendingInterrupts: () => Promise<ChatSiteItemType[] | undefined>;
-  sendPrompt: SendPromptFnType;
-  onEmptyInput: () => void;
-  onBusy: () => void;
-}): Promise<boolean> => {
-  if (!hasPendingInterrupts) {
-    sendPrompt(input);
-    return true;
-  }
-
-  if (isChatting) {
-    if (!input.hideInUI) onBusy();
-    return false;
-  }
-
-  const hasSendableContent = Boolean(
-    input.text?.trim() ||
-    (input.files && input.files.length > 0) ||
-    input.select ||
-    (input.interruptAnswers && input.interruptAnswers.length > 0)
-  );
-  if (!hasSendableContent) {
-    onEmptyInput();
-    return false;
-  }
-
-  // 在异步取消网络往返前先固定草稿快照，防止等待期间用户继续编辑/加附件被延后捕获并误清。
-  const submittedInput =
-    input.clearInput && captureSubmittedInput ? captureSubmittedInput(input) : undefined;
-
-  const nextHistory = await cancelPendingInterrupts();
-  if (!nextHistory) return false;
-
-  sendPrompt({
-    ...input,
-    history: nextHistory,
-    submittedInput,
-    interactive: undefined,
-    interruptId: undefined,
-    interruptAnswers: undefined
-  });
-  return true;
 };

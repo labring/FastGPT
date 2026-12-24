@@ -140,32 +140,35 @@ version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
 
 ---
 
-## 五、前端 UI 动静分离（极简 `PendingInterruptDock` + 纯 `chatRecords` 派生）
+## 五、前端 UI 动静分离（`PendingInterruptDock` + 气泡统一轻量折叠行）
 
 ### 5.1 活跃待办区：`PendingInterruptDock`
 
 组件位于 `projects/app/src/components/core/chat/ChatContainer/ChatBox/Input/PendingInterruptDock/`：
 
-1. **纯服务端记录派生（零本地黑名单、零伪造回执）**：
-   - `ChatBox` 直接由 `findAllActivePendingInteractives(chatRecords)` 过滤掉 `paymentPause` 后派生 `dockInterruptCards`，不维护 `locallyClosedInterruptIds` 或 `/init` 差集猜测；
+1. **纯服务端记录派生与严格 3 级优先级（零本地黑名单、零伪造回执、绝不嵌套分页器）**：
+   - `ChatBox` 直接由 `getActivePendingInteractiveState(chatRecords)` 按严格 3 级优先级派生待办队列：
+     - **Priority 0**：`paymentPause`（欠费暂停优先接管，期间仍保留 Priority 1 在 `mountedDockCards` 以保活未提交表单草稿）；
+     - **Priority 1**：`userInput` / `userSelect`（优先处理完全部工作流交互节点，绝不与 `agentAsk` 混装分页器）；
+     - **Priority 2**：`agentAsk` / `workflowBuilderPreview`（仅在 Priority 1 清空后暴露队首单张，直接透传原生独立 Composer，零外层 Dock 包裹）；
    - **热提交（`streamMode === 'existing'`）**：仅将该卡加入 `submittingInterruptIds` 锁定按钮防重复提交；Worker 热唤醒后通过 SSE 实时推送 `status: 'submitted'` 卡片更新 `chatRecords`，卡片自动移出交互区并渲染服务端回执；流收尾时执行一次 `refreshChatRecords()` 对齐 DB 最终态；
    - **冷提交（`streamMode === 'attach'`）**：保持表单挂载与草稿（仅锁提交态）并挂接 `/api/core/chat/resume`：
      - 若 `/resume` 返回权威 `completedRecords`，直接合并进 `chatRecords` 并解锁按钮；
      - 若实流 `[DONE]` 或流错误收尾（`finalStatus !== generating` 且无 `completedRecords`），调用 `ChatRecordContext.refreshChatRecords()` 回刷权威 DB 记录（期间不清空 `chatRecords`、不卸载 Dock，保留未提交兄弟卡或失败重试卡的表单草稿）；
      - 若中途网络断流（`finalStatus === generating`），不关闭、不伪造、不拉黑任何卡片，仅解锁等待后续自动重连；
-   - **放弃交互与收起后发新消息**：
-     - 点击 Dock 右上角轻量 `×` 图标按钮经 `useConfirm` 二次确认调用 `POST /api/core/chat/interrupt/cancel`，成功后刷新记录对齐 DB 的 `expired` 状态；
-     - 点击 Dock 右上角 `v` 收起按钮直接隐藏 Dock（不保留多余折叠提醒条，组件仍通过 `display: none` 挂载保活未提交表单草稿），底部自然露出普通 `ChatInput`；若用户在冷暂停态（`!isChatting`）直接从 `ChatInput` 发送新消息，前端静默调用 `POST /api/core/chat/interrupt/cancel`（不弹确认框）将未决待办置为 `expired` 并删除断点，再以最新记录开启全新一轮对话（若取消失败则报错中止发送且保留输入；外部 `/v1` 与 `/v2` API 单卡文本恢复契约不受影响）。
-2. **极简视觉对齐 `AgentAskComposer` 与类型职责清晰分离**：
-   - **`userInput` / `userSelect`**：承接于底部单列 `PendingInterruptDock`（白底、`myGray.250` 细边框、`20px` 圆角、柔和阴影、`maxH="45vh"` 内部滚动）；单行极简顶栏仅展示左侧节点标题 + 右侧轻量 `< 1 / N >` 翻页器（仅 `N > 1` 显示）、`v` 收起图标按钮与 `×` 放弃按钮；前端回归纯粹逐卡单卡提交（后端 `POST /api/core/chat/interrupt/submit` 继续保留 `answers: [...]` 数组契约兼容 API 调用方），提交后自动切至下一张待办卡，跨页与收起/展开均保留未提交表单草稿；
-   - **`agentAsk` / `workflowBuilderPreview`**：单卡时直接渲染原生独立 `AgentAskComposer` / `WorkflowBuilderPreviewComposer`，不加外层包裹或额外取消按钮；
+   - **终止对话**：点击 Dock 右上角「终止对话」图文胶囊按钮（`core/chat/sidebar/logout` + `终止对话`，hover 红字红图标）无二次确认弹窗直接调用 `POST /api/core/chat/interrupt/cancel`（带 in-flight loading/disabled 防连点重入），成功后刷新记录对齐 DB 的 `expired` 状态并恢复普通 `ChatInput`。
+2. **视觉布局对齐 Figma `948:28582`**：
+   - **`userInput` / `userSelect`**：采用固定 Header（左侧双行标题 + 可滚 Markdown `description`，右侧仅在 `N > 1` 时展示 `< 1 / N >` 分页器 + 「终止对话」按钮，390px 窄屏自适应换行）、中间可滚 Body（`maxH="45vh"`，`hideDescription` 避免重复渲染说明）与吸底固定 Footer（`size="md"` `36px` 提交按钮，经 `form={formId}` 触发表单校验与提交）；提交当前卡后按 `resolveNextActiveInterruptId` 顺延切至下一张且总数减 1，跨页保留未提交表单草稿；
+   - **`agentAsk` / `workflowBuilderPreview`**：独立渲染原生 `AgentAskComposer` / `WorkflowBuilderPreviewComposer`，不加外层包裹或额外按钮；
    - **`paymentPause`**：不进入 `PendingInterruptDock`、不隐藏底部普通 `ChatInput`，维持气泡内原版「灰字提示 + `继续运行` 按钮」交互。
 
-### 5.2 对话气泡区：`AIResponseBox` 极简占位与只读回执（`paymentPause` 除外）
+### 5.2 对话气泡区：`AIResponseBox` 统一轻量行（`BubbleInteractiveNode`）
 
-- **`userSelect` / `userInput` 的 `status === 'pending'`**：渲染克制的中性灰占位胶囊（`InteractivePendingPill`，圆点 + 节点名 + 「待交互 · 点击展开」/非活跃态「待交互」），既避免纯工作流先弹交互时 AI 气泡出现空白，也作为收起 Dock 后点击直接展开并定位到 `< k / N >` 对应卡片的唯一自然入口；
-- **`userSelect` / `userInput` 的 `status === 'submitted'` / `'expired'`**：原地只读展示结果回执或「交互已结束」状态（完整兼容存量历史消息）；
-- **`agentAsk` / `workflowBuilderPreview` / `paymentPause`**：保持原生外观不变（`agentAsk` 气泡内不渲染占位胶囊，`workflowBuilderPreview` 渲染原生预览卡，`paymentPause` 沿用原版 `RenderPaymentPauseInteractive` 在气泡内直接操作）。
+- **`userSelect` / `userInput`** 统一收敛为 32px 高、无边框、全圆角轻量行（连续工作流交互节点以 `gap: 8px` 紧凑排列）：
+  - **`status === 'submitted'`（已回复）**：灰对勾 + 标题 + `已回复` + 右/下箭头，默认折叠，点击展开下方 `8px` 只读 `<InteractiveCard>`；
+  - **`status === 'pending'`（待回复）**：蓝点 + 标题 + 蓝字 `待回复` + 恒定右箭头 `>`，点击直接聚焦底部面板对应卡片（不在气泡内展开表单）；
+  - **`status === 'expired'`（已跳过）**：灰点 + 灰标题 + `已跳过`，纯静态不可点击行（无箭头、不可展开）；
+- **`agentAsk` / `workflowBuilderPreview` / `paymentPause`**：保持原生外观不变（`agentAsk` 气泡内不渲染占位行，`workflowBuilderPreview` 渲染原生预览卡，`paymentPause` 沿用原版 `RenderPaymentPauseInteractive` 在气泡内直接操作）。
 
 ### 5.3 i18n 全语言补齐
 
@@ -175,9 +178,9 @@ version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
 
 ## 六、可观测验收场景
 
-1. **双线/多卡冷态并发恢复**：节点 A 分出多个并发交互分支汇合到节点 D；多张卡同时出现在底部 `PendingInterruptDock` 的 `< 1 / N >` 翻页器中，用户逐卡提交后全部表单草稿跨页保留，所有分支恢复汇合触发 D；实流 `[DONE]` 结束后自动 `refreshChatRecords()` 对齐 DB 终态回执且 `chat_checkpoints` 已物理删除。
-2. **分支 1 早推卡 + 分支 2 慢执行热态并行**：分支 1 在 100ms 内早推卡片到底部 Dock（气泡内展示克制中性灰占位胶囊），用户在分支 2 仍在运行时提交分支 1，`POST /api/core/chat/interrupt/submit` 经 DB 单文档 CAS 写入 `activeRun.queuedAnswers` 并返回 `streamMode: 'existing'`，分支 1 原地热唤醒并发推进直至 D 汇合（即使 Redis Pub/Sub 不可用也由 1000ms 本地定时器从 DB Durable Inbox 可靠拉起）。
+1. **多分支混合并发与 3 级优先级防嵌套**：4 分支并发挂起（3 张 `userInput`/`userSelect` + 1 张 `agentAsk`）时，底部 Dock 仅显示 `< 1 / 3 >`（不混入 `agentAsk`），提交中间卡后顺延切至下一张且总数减 1，最后 1 张隐藏分页器，全部提交后自动切换原生独立 `<AgentAskComposer>`；实流 `[DONE]` 结束后自动 `refreshChatRecords()` 对齐 DB 终态回执且 `chat_checkpoints` 已物理删除。
+2. **分支 1 早推卡 + 分支 2 慢执行热态并行**：分支 1 在 100ms 内早推卡片到底部 Dock（气泡内展示蓝点 `待回复 >` 轻量行），用户在分支 2 仍在运行时提交分支 1，`POST /api/core/chat/interrupt/submit` 经 DB 单文档 CAS 写入 `activeRun.queuedAnswers` 并返回 `streamMode: 'existing'`，分支 1 原地热唤醒并发推进直至汇合（即使 Redis Pub/Sub 不可用也由 1000ms 本地定时器从 DB Durable Inbox 可靠拉起）。
 3. **热冷撞车线性化边界**：Worker 在分支 2 结束执行 `trySealActiveRun` 的同一时刻收到 API `enqueueActiveRunAnswers`——双方在 `chat_checkpoints` 同一 `version` 锁上严格线性化：API 先胜则 Worker 读回 `has_pending_answers` 原地续跑；Worker 先胜则 API 获 `not_running` 并短等释租后无缝转冷唤醒，零丢唤醒、零双执行。
 4. **中途断流与刷新追平**：热态刷新页面由 `/resume` 从帧 0 回放早推卡；冷附着中途断流（`finalStatus === generating`）不误关卡片不丢草稿；同 `interruptId` 并发提交 2 次仅生效 1 次。
-5. **版本漂移保护、放弃交互与收起后发新消息**：暂停期间应用重新发布新版本，再次提交旧断点抛出明确版本变更提示；点击 Dock 右上角 `×` 经二次确认放弃后 `chat_checkpoints` 物理清理、卡片置为 `expired`（气泡展示「交互已结束」），用户可立即开启新对话；点击 `v` 收起 Dock 直接露出普通 `ChatInput`（点气泡占位胶囊可重新展开定位对应卡且草稿不丢；若直接从 `ChatInput` 发送新消息则静默自动取消未决交互并开启新轮次）。
-6. **长表单滚动与流式不失焦**：上方分支 2 持续流式追加文本并自动滚底时，用户在底部 Dock 的表单中输入文字不失焦、不重置、不抖动；长表单在 `45vh` 内滚动且可一键收起查看上文。
+5. **版本漂移保护与直点「终止对话」**：暂停期间应用重新发布新版本，再次提交旧断点抛出明确版本变更提示；点击 Dock 右上角「终止对话」无弹窗直接终止（带 loading/disabled 防连点），`chat_checkpoints` 物理清理、未决卡片置为 `expired`（气泡展示静态无箭头 `已跳过`），立即恢复普通 `ChatInput`。
+6. **长表单吸底提交与流式不失焦**：上方分支持续流式追加文本并自动滚底时，用户在底部 Dock 的表单中输入文字不失焦、不重置、不抖动；长表单在 `45vh` 内滚动且 Footer「提交」按钮始终吸底固定；390px 窄屏 Header 自适应换行无挤压。

@@ -1,6 +1,6 @@
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -128,7 +128,8 @@ vi.mock('@/components/core/app/formRender', () => ({
       onFileErrorChange: props.onFileErrorChange
     });
 
-    return React.createElement('input', {
+    return React.createElement(props.inputType === 'textarea' ? 'textarea' : 'input', {
+      ...(props.inputType === 'textarea' ? {} : { type: 'text' }),
       'data-field': fieldKey,
       'data-value': JSON.stringify(props.value ?? null),
       'data-disabled': String(Boolean(props.isDisabled)),
@@ -142,10 +143,11 @@ describe('FormInputComponent special-character field keys', () => {
   let root: Root;
   let container: HTMLDivElement;
 
-  beforeEach(() => {
-    const dom = new JSDOM();
+  beforeEach(async () => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>');
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     testState.runtimeFileUploading = false;
@@ -153,6 +155,7 @@ describe('FormInputComponent special-character field keys', () => {
     testState.controls.clear();
     testState.submitState = undefined;
 
+    const { createRoot } = await import('react-dom/client');
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -756,5 +759,110 @@ describe('FormInputComponent special-character field keys', () => {
     });
     expect(onValid).not.toHaveBeenCalled();
     expect(testState.controls.get('second')?.isInvalid).toBe(true);
+  });
+
+  it('blocks implicit Enter submission on inputs while preserving IME/textarea Enter and guarding disabled/uploading/fileError submits on external formId', async () => {
+    const onSubmitForm = vi.fn();
+    const inputForm: UserInputFormItemType[] = [
+      {
+        type: FlowNodeInputTypeEnum.input,
+        key: 'title',
+        label: 'title',
+        required: false,
+        defaultValue: 'ok'
+      },
+      {
+        type: FlowNodeInputTypeEnum.textarea,
+        key: 'notes',
+        label: 'notes',
+        required: false,
+        defaultValue: ''
+      },
+      {
+        type: FlowNodeInputTypeEnum.fileSelect,
+        key: 'files',
+        label: 'files',
+        required: false,
+        defaultValue: []
+      }
+    ];
+
+    const renderExternalForm = async (isDisabled = false, includeHandler = true) => {
+      await act(async () => {
+        root.render(
+          React.createElement(FormInputComponent, {
+            interactiveParams: { description: '', inputForm },
+            defaultValues: { title: 'ok', notes: '', files: [] },
+            formId: 'dock-form-guard',
+            ...(includeHandler ? { onSubmitForm } : {}),
+            isDisabled
+          })
+        );
+      });
+    };
+    const pressEnter = async (el: HTMLElement | null, init?: KeyboardEventInit) => {
+      el?.focus();
+      const evt = new window.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        ...init
+      });
+      await act(async () => {
+        el?.dispatchEvent(evt);
+      });
+      return evt;
+    };
+    const submitForm = async () => {
+      const form = container.querySelector<HTMLFormElement>('form#dock-form-guard');
+      expect(form).not.toBeNull();
+      const evt = new window.Event('submit', { bubbles: true, cancelable: true });
+      await act(async () => {
+        form?.dispatchEvent(evt);
+      });
+      return evt;
+    };
+
+    await renderExternalForm(false);
+    const textInput = container.querySelector<HTMLInputElement>('input[data-field="title"]');
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[data-field="notes"]');
+    // 单行 input 按 Enter 必须 preventDefault 拦截原生隐式提交；IME 组合键与 textarea 换行放行
+    expect((await pressEnter(textInput)).defaultPrevented).toBe(true);
+    expect((await pressEnter(textInput, { isComposing: true })).defaultPrevented).toBe(false);
+    expect((await pressEnter(textarea)).defaultPrevented).toBe(false);
+
+    // 独立验证缺 onSubmitForm / isDisabled / isFileUploading / hasFileError 四项提交守卫
+    await renderExternalForm(false, false);
+    expect((await submitForm()).defaultPrevented).toBe(true);
+
+    await renderExternalForm(true);
+    expect((await submitForm()).defaultPrevented).toBe(true);
+    expect(onSubmitForm).not.toHaveBeenCalled();
+
+    await renderExternalForm(false);
+    await act(async () => {
+      testState.controls.get('files')?.onChange?.([{ name: 'uploading.pdf' }]);
+    });
+    expect((await submitForm()).defaultPrevented).toBe(true);
+    expect(onSubmitForm).not.toHaveBeenCalled();
+
+    await act(async () => {
+      testState.controls.get('files')?.onChange?.([]);
+      testState.controls.get('files')?.onFileErrorChange?.(true);
+    });
+    expect((await submitForm()).defaultPrevented).toBe(true);
+    expect(onSubmitForm).not.toHaveBeenCalled();
+
+    // 守卫解除后表单提交正常放行
+    await act(async () => {
+      testState.controls.get('files')?.onFileErrorChange?.(false);
+    });
+    await submitForm();
+    expect(onSubmitForm).toHaveBeenCalledTimes(1);
+    expect(onSubmitForm.mock.calls[0]?.[0]).toEqual({
+      title: 'ok',
+      notes: '',
+      files: []
+    });
   });
 });

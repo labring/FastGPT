@@ -45,17 +45,19 @@ const DescriptionBox = React.memo(function DescriptionBox({
 export const SelectOptionsComponent = React.memo(function SelectOptionsComponent({
   interactiveParams,
   isDisabled = false,
+  hideDescription = false,
   onSelect
 }: {
   interactiveParams: UserSelectInteractive['params'];
   isDisabled?: boolean;
+  hideDescription?: boolean;
   onSelect: (value: string) => void;
 }) {
   const { description, userSelectOptions, userSelectedVal } = interactiveParams;
 
   return (
     <Box maxW={'100%'}>
-      <DescriptionBox description={description} />
+      {!hideDescription && <DescriptionBox description={description} />}
       <Box w={'250px'}>
         <LeftRadio<string>
           py={3.5}
@@ -85,12 +87,20 @@ const EMPTY_DEFAULT_VALUES: Record<string, any> = {};
 export const FormInputComponent = React.memo(function FormInputComponent({
   interactiveParams: { description, inputForm },
   isDisabled = false,
+  hideDescription = false,
+  formId,
   defaultValues = EMPTY_DEFAULT_VALUES,
+  onSubmitForm,
+  onFileStateChange,
   SubmitButton
 }: {
   interactiveParams: UserInputInteractive['params'];
   isDisabled?: boolean;
+  hideDescription?: boolean;
+  formId?: string;
   defaultValues?: Record<string, any>;
+  onSubmitForm?: (data: Record<string, any>) => void;
+  onFileStateChange?: (state: { isFileUploading: boolean; hasFileError: boolean }) => void;
   SubmitButton?: (e: {
     onSubmit: UseFormHandleSubmit<Record<string, any>>;
     isFileUploading: boolean;
@@ -227,9 +237,46 @@ export const FormInputComponent = React.memo(function FormInputComponent({
     [fieldEntries, handleSubmit]
   );
 
-  return (
-    <Box>
-      <DescriptionBox description={description} />
+  const hasFileError = fileErrorKeys.size > 0;
+  React.useEffect(() => {
+    onFileStateChange?.({ isFileUploading, hasFileError });
+  }, [hasFileError, isFileUploading, onFileStateChange]);
+
+  const handleFormSubmit = React.useCallback<React.FormEventHandler<HTMLFormElement>>(
+    (event) => {
+      if (!formId || !onSubmitForm || isDisabled || isFileUploading || hasFileError) {
+        event.preventDefault();
+        return;
+      }
+      void wrappedHandleSubmit(onSubmitForm)(event);
+    },
+    [formId, hasFileError, isDisabled, isFileUploading, onSubmitForm, wrappedHandleSubmit]
+  );
+
+  // 拦截单行 input 回车隐式提交，避免绕过 FileSelector/TimeInput/SecretValueInput 的 onBlur 同步；保留 textarea 换行与吸底提交按钮。
+  const handleFormKeyDown = React.useCallback<React.KeyboardEventHandler<HTMLFormElement>>(
+    (event) => {
+      if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+      const target = event.target;
+      if (
+        target &&
+        typeof target === 'object' &&
+        'tagName' in target &&
+        target.tagName === 'INPUT' &&
+        'type' in target &&
+        target.type !== 'submit' &&
+        target.type !== 'button' &&
+        target.type !== 'reset'
+      ) {
+        event.preventDefault();
+      }
+    },
+    []
+  );
+
+  const content = (
+    <>
+      {!hideDescription && <DescriptionBox description={description} />}
       <Flex flexDirection={'column'} gap={3}>
         {fieldEntries.map(({ input, fieldName }, index) => {
           const inputType = nodeInputTypeToInputType([input.type]);
@@ -304,10 +351,20 @@ export const FormInputComponent = React.memo(function FormInputComponent({
           <SubmitButton
             onSubmit={wrappedHandleSubmit}
             isFileUploading={isFileUploading}
-            hasFileError={fileErrorKeys.size > 0}
+            hasFileError={hasFileError}
           />
         </Flex>
       )}
-    </Box>
+    </>
   );
+
+  if (formId) {
+    return (
+      <form id={formId} noValidate onSubmit={handleFormSubmit} onKeyDown={handleFormKeyDown}>
+        {content}
+      </form>
+    );
+  }
+
+  return <Box>{content}</Box>;
 });

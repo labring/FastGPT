@@ -10,7 +10,7 @@ import {
   ChatItemContext,
   type OnOpenCiteModalProps
 } from '@/web/core/chat/context/chatItemContext';
-import InteractivePendingPill from './InteractivePendingPill';
+import BubbleInteractiveNode from './BubbleInteractiveNode';
 import RenderPaymentPauseInteractive from './RenderPaymentPauseInteractive';
 import RenderPlan from './RenderPlan';
 import RenderChatAgentBuilderVersion from './RenderChatAgentBuilderVersion';
@@ -21,8 +21,6 @@ import RenderSkill from './RenderSkill';
 import RenderText from './RenderText';
 import RenderTool from './RenderTool';
 import type { RenderSubAgentValuesFn } from './SubAgentTracePanel';
-import RenderUserFormInteractive from './RenderUserFormInteractive';
-import RenderUserSelectInteractive from './RenderUserSelectInteractive';
 import RenderWorkflowBuilderVersion from './WorkflowBuilder/RenderWorkflowBuilderVersion';
 import RenderWorkflowBuilderPreview from './WorkflowBuilder/RenderWorkflowBuilderPreview';
 import { useChatInstanceActions } from '../../ChatContainer/context/chatInstanceActionsContext';
@@ -31,8 +29,8 @@ import { useMemoizedFn } from 'ahooks';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import {
   findAllActivePendingInteractives,
-  isBubbleInteractivePillCard,
   isPendingInteractiveCard,
+  isWorkflowInteractiveCard,
   parseClientInteractiveCard
 } from '../../ChatContainer/ChatBox/utils/interactiveCard';
 import { getVisibleChatValueTools } from '../../ChatContainer/ChatBox/components/AIChatBubble/utils';
@@ -248,28 +246,17 @@ const AIResponseBox = ({
   }
 
   if (interactive && pendingInterruptVisibility !== 'superseded') {
-    if (isPendingInteractiveCard(interactive) && isBubbleInteractivePillCard(interactive)) {
+    if (isWorkflowInteractiveCard(interactive)) {
       responseBlocks.push(
-        <InteractivePendingPill
-          key="interactive"
-          interactive={interactive}
-          onFocus={
-            isActivePendingInterrupt && focusInterrupt
-              ? () => focusInterrupt(interactive.interruptId)
-              : undefined
-          }
-        />
-      );
-    } else if (interactive.type === 'userSelect') {
-      responseBlocks.push(
-        <RenderUserSelectInteractive key="interactive" interactive={interactive} />
-      );
-    } else if (interactive.type === 'userInput') {
-      responseBlocks.push(
-        <RenderUserFormInteractive
+        <BubbleInteractiveNode
           key="interactive"
           interactive={interactive}
           responseData={responseData}
+          onFocusPending={
+            isPendingInteractiveCard(interactive) && isActivePendingInterrupt && focusInterrupt
+              ? () => focusInterrupt(interactive.interruptId)
+              : undefined
+          }
         />
       );
     } else if (interactive.type === 'paymentPause') {

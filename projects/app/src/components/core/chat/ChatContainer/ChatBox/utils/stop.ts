@@ -1,6 +1,150 @@
+import { getErrText } from '@fastgpt/global/common/error/utils';
+import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { safeAbortController } from './generate';
 
 export const STOP_STREAM_SETTLE_TIMEOUT_MS = 4000;
+
+export type InterruptSessionState<TDraftInput = unknown> = {
+  epoch: number;
+  isCancelling: boolean;
+  pendingAttach: boolean;
+  pendingDraftSubmit: TDraftInput | undefined;
+};
+
+export const createInterruptSessionState = <
+  TDraftInput = unknown
+>(): InterruptSessionState<TDraftInput> => ({
+  epoch: 0,
+  isCancelling: false,
+  pendingAttach: false,
+  pendingDraftSubmit: undefined
+});
+
+export const isInterruptSessionStale = <TDraftInput>({
+  session,
+  epoch,
+  isActive = true
+}: {
+  session: InterruptSessionState<TDraftInput>;
+  epoch: number;
+  isActive?: boolean;
+}): boolean => session.epoch !== epoch || session.isCancelling || !isActive;
+
+/**
+ * 停流、终止对话、卸载或切换会话时统一使历史在途提交失效，并清空延迟流挂接与草稿重发缓存，
+ * 防止已放弃的交互提交在响应晚到后复活流或重发表单。
+ */
+export const invalidateInterruptSession = <TDraftInput>(
+  session: InterruptSessionState<TDraftInput>,
+  opts?: { resetCancelling?: boolean }
+): number => {
+  session.epoch += 1;
+  session.pendingAttach = false;
+  session.pendingDraftSubmit = undefined;
+  if (opts?.resetCancelling) {
+    session.isCancelling = false;
+  }
+  return session.epoch;
+};
+
+/**
+ * 停流与终止对话共用的互斥取消包装器：
+ * 串行化并发停止/取消，防止后发起者递增 epoch 导致前者 finally 跳过复位造成死锁，
+ * 同时在等待窗口内保持 `session.isCancelling = true` 原子拦截并发交互提交。
+ */
+export const runExclusiveInterruptCancel = async <TDraftInput>({
+  session,
+  isSessionActive,
+  onCancellingChange,
+  run
+}: {
+  session: InterruptSessionState<TDraftInput>;
+  isSessionActive: () => boolean;
+  onCancellingChange: (cancelling: boolean) => void;
+  run: (isStale: () => boolean) => Promise<void>;
+}): Promise<boolean> => {
+  if (session.isCancelling) return false;
+  const epoch = invalidateInterruptSession(session);
+  session.isCancelling = true;
+  onCancellingChange(true);
+  const isStale = () => session.epoch !== epoch || !isSessionActive();
+  try {
+    await run(isStale);
+    return true;
+  } finally {
+    if (session.epoch === epoch) {
+      session.isCancelling = false;
+      if (isSessionActive()) {
+        onCancellingChange(false);
+      }
+    }
+  }
+};
+
+type InterruptSubmitRes = {
+  streamMode: 'existing' | 'attach';
+  acceptedInterruptIds: string[];
+};
+
+/** 在关键异步边界校验会话 epoch 与取消态；一旦期间停流/终止/卸载/切会话即丢弃晚到结果与草稿回退。 */
+export const executeInterruptSubmit = async <TDraftInput, TRes extends InterruptSubmitRes>(args: {
+  session: InterruptSessionState<TDraftInput>;
+  isSessionActive: () => boolean;
+  answerId: string;
+  submit: () => Promise<TRes>;
+  isStreamActive: () => boolean;
+  isRoundPending: () => boolean;
+  isChatTest: boolean;
+  draftPromptInput: TDraftInput;
+  onAccepted: (res: TRes) => void;
+  onRefreshRecords: () => Promise<unknown>;
+  onAttachStream: () => boolean;
+  onSendPrompt: (input: TDraftInput) => void;
+  onError: (error: unknown) => void;
+  onClearSubmitting: () => void;
+}): Promise<void> => {
+  const { session, isSessionActive, answerId } = args;
+  const submitEpoch = session.epoch;
+  const isStale = () =>
+    isInterruptSessionStale({ session, epoch: submitEpoch, isActive: isSessionActive() });
+  let keepSubmitting = false;
+
+  try {
+    if (isStale()) return;
+    const res = await args.submit();
+    if (isStale()) return;
+
+    if (
+      res.acceptedInterruptIds.length > 0 &&
+      (res.streamMode !== 'existing' || args.isStreamActive())
+    ) {
+      keepSubmitting = res.acceptedInterruptIds.includes(answerId);
+      args.onAccepted(res);
+    } else if (!args.isStreamActive()) {
+      await args.onRefreshRecords().catch(() => undefined);
+    }
+
+    if (isStale()) return;
+    if (res.streamMode === 'attach' && !args.onAttachStream()) {
+      session.pendingAttach = true;
+    }
+  } catch (error) {
+    if (isStale()) return;
+    if (args.isChatTest && getErrText(error, '').includes(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR)) {
+      if (!args.isRoundPending()) {
+        args.onSendPrompt(args.draftPromptInput);
+      } else {
+        session.pendingDraftSubmit = args.draftPromptInput;
+      }
+      return;
+    }
+    args.onError(error);
+  } finally {
+    if (!keepSubmitting && isSessionActive()) {
+      args.onClearSubmitting();
+    }
+  }
+};
 
 type StopTargetSnapshot = {
   controllers: Array<AbortController | undefined>;

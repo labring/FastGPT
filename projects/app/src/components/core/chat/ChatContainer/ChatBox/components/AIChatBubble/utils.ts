@@ -52,8 +52,18 @@ export const hasAiProcessingContent = (
 ) =>
   hasAiFoldableProcessingContent(item, options) || hasAiStandaloneProcessingContent(item, options);
 
+export const isWorkflowInteractiveOnlyValue = (
+  item: AIChatItemValueItemType,
+  options?: AiContentVisibilityOptions
+) =>
+  !item.hideInUI &&
+  (item.interactive?.type === 'userInput' || item.interactive?.type === 'userSelect') &&
+  !hasAiAnswerContent(item) &&
+  !hasAiProcessingContent(item, options);
+
 /**
  * 按正文与交互边界将一条 AI 记录分成气泡，连续的思考与工具调用跟随后续正文展示。
+ * 连续的纯工作流交互节点（`userInput` / `userSelect`）合并为同一组以便以紧凑间距排列；
  * 返回值始终至少包含一个组，当前交互恢复生成时保留空响应占位。
  */
 export const groupAIChatResponseValues = ({
@@ -85,7 +95,17 @@ export const groupAIChatResponseValues = ({
         currentGroup = [];
       }
 
-      groupedValues.push([value]);
+      const prevGroup = groupedValues[groupedValues.length - 1];
+      if (
+        isWorkflowInteractiveOnlyValue(value, visibility) &&
+        prevGroup &&
+        prevGroup.length > 0 &&
+        prevGroup.every((item) => isWorkflowInteractiveOnlyValue(item, visibility))
+      ) {
+        prevGroup.push(value);
+      } else {
+        groupedValues.push([value]);
+      }
       return;
     }
 

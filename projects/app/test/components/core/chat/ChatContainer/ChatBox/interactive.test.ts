@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type {
@@ -11,14 +11,13 @@ import {
   findInteractiveByInterruptId,
   refreshSubmittedFormInteractiveValues,
   resolveInteractiveResponseChatItemId,
-  rewriteHistoriesByInteractiveResponse,
-  sendChatInputWithAutoCancel
+  rewriteHistoriesByInteractiveResponse
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 import {
-  canCollapseInterruptDock,
   findAllActivePendingInteractives,
   getActivePendingInteractiveState,
-  isInterruptDockCollapsed
+  reconcileActiveInterruptSelection,
+  resolveNextActiveInterruptId
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
 
 const createAiRecord = (
@@ -443,73 +442,68 @@ describe('parallel multi-interrupt card collection and batch rewrite', () => {
     ).toEqual(['int-a']);
   });
 
-  it('lets pending paymentPause take priority over early-pushed sibling cards without expiring them, and restores siblings once paymentPause resolves', async () => {
+  it('enforces strict 3-tier priority (paymentPause > workflow interactive > head query card) and preserves drafts across paymentPause takeover', () => {
     const selectA = createUserSelectInteractive({ interruptId: 'int-a' });
+    const formB = createUserInputInteractive({ interruptId: 'int-b' });
+    const ask1 = createAgentAskInteractive({ interruptId: 'int-ask-1' });
+    const ask2 = createAgentAskInteractive({ interruptId: 'int-ask-2' });
+    const previewCard = createPreviewInteractive({ interruptId: 'int-preview' });
     const payCard = createPaymentPauseInteractive({ interruptId: 'int-pay' });
-    const aiRecord = createAiRecord(undefined, {
-      value: [{ interactive: selectA }, { interactive: payCard }]
-    });
 
-    // 与服务端 priority=0 规则对齐：欠费卡优先接管，但业务待办仍保留在 mountedDockCards 以保活未提交表单草稿；
-    // 且 operableDockCards 为空、hasPendingFormOrSelectInterrupt 为 false，避免欠费期间 ChatInput 误触发自动取消业务断点。
-    const stateDuringPay = getActivePendingInteractiveState([aiRecord]);
+    // Priority 0（paymentPause）压制 Priority 1/2，同时保留 Priority 1 在 mountedDockCards 保活草稿。
+    const duringPayRecord = createAiRecord(undefined, {
+      value: [{ interactive: selectA }, { interactive: ask1 }, { interactive: payCard }]
+    });
+    const stateDuringPay = getActivePendingInteractiveState([duringPayRecord]);
     expect(stateDuringPay.hasPendingPaymentPause).toBe(true);
     expect(stateDuringPay.operablePending.map((item) => item.card.interruptId)).toEqual([
       'int-pay'
     ]);
     expect(stateDuringPay.operableDockCards).toEqual([]);
     expect(stateDuringPay.mountedDockCards.map((card) => card.interruptId)).toEqual(['int-a']);
-    expect(canCollapseInterruptDock(stateDuringPay.operableDockCards)).toBe(false);
-
-    const duringPay = findAllActivePendingInteractives([aiRecord]);
-    expect(duringPay.map((item) => item.card.interruptId)).toEqual(['int-pay']);
-    expect(duringPay.filter((item) => item.card.type !== 'paymentPause')).toEqual([]);
-    const refreshedRecord = createAiRecord(undefined, { value: [{ interactive: payCard }] });
-    expect(findAllActivePendingInteractives([refreshedRecord]).map((i) => i.card)).toEqual(
-      duringPay.map((i) => i.card)
-    );
-    // 原业务卡在 chatRecords 中仍保留 pending 状态，不被误标为 expired
-    expect(aiRecord.obj).toBe(ChatRoleEnum.AI);
-    if (aiRecord.obj === ChatRoleEnum.AI) {
-      expect(aiRecord.value[0]?.interactive?.status).toBe('pending');
+    expect(findAllActivePendingInteractives([duringPayRecord]).map((i) => i.card)).toEqual([
+      payCard
+    ]);
+    expect(duringPayRecord.obj).toBe(ChatRoleEnum.AI);
+    if (duringPayRecord.obj === ChatRoleEnum.AI) {
+      expect(duringPayRecord.value[0]?.interactive?.status).toBe('pending');
     }
 
-    // 欠费接管期间通过 ChatInput 发送消息（使用 operableDockCards 派生 hasPendingInterrupts=false）不误删有效业务断点
-    const sendPromptDuringPay = vi.fn();
-    const cancelDuringPay = vi.fn();
-    await sendChatInputWithAutoCancel({
-      input: { text: 'Continue', interactive: payCard, interruptId: 'int-pay' },
-      hasPendingInterrupts: canCollapseInterruptDock(stateDuringPay.operableDockCards),
-      isChatting: false,
-      captureSubmittedInput: vi.fn(),
-      cancelPendingInterrupts: cancelDuringPay,
-      sendPrompt: sendPromptDuringPay,
-      onEmptyInput: vi.fn(),
-      onBusy: vi.fn()
+    // Priority 0 解除后：Priority 1（userSelect/userInput）严格优先于 Priority 2（agentAsk），绝不混入分页器。
+    const mixedRecord = createAiRecord(undefined, {
+      value: [
+        { interactive: selectA },
+        { interactive: formB },
+        { interactive: ask1 },
+        { interactive: { ...payCard, status: 'submitted' } }
+      ]
     });
-    expect(cancelDuringPay).not.toHaveBeenCalled();
-    expect(sendPromptDuringPay).toHaveBeenCalledWith(
-      expect.objectContaining({ interruptId: 'int-pay', interactive: payCard })
-    );
+    const mixedState = getActivePendingInteractiveState([mixedRecord]);
+    expect(mixedState.hasPendingPaymentPause).toBe(false);
+    expect(mixedState.mountedDockCards.map((c) => c.interruptId)).toEqual(['int-a', 'int-b']);
+    expect(mixedState.operableDockCards.map((c) => c.interruptId)).toEqual(['int-a', 'int-b']);
+    expect(mixedState.operablePending.map((i) => i.card.interruptId)).toEqual(['int-a', 'int-b']);
 
-    // 充值点击继续运行使 paymentPause 转为 submitted 或清除后，原业务待办自动恢复可见
-    const afterPaySubmitted = createAiRecord(undefined, {
-      value: [{ interactive: selectA }, { interactive: { ...payCard, status: 'submitted' } }]
+    // Priority 1 全部消费或过期后，仅暴露 Priority 2 队首单张（多张 agentAsk/preview 并发也不混装分页器）。
+    const priority2OnlyRecord = createAiRecord(undefined, {
+      value: [
+        {
+          interactive: {
+            ...selectA,
+            status: 'submitted',
+            params: { ...selectA.params, userSelectedVal: 'A' }
+          }
+        },
+        { interactive: { ...formB, status: 'expired' } },
+        { interactive: ask1 },
+        { interactive: ask2 },
+        { interactive: previewCard }
+      ]
     });
-    const stateAfterSubmitted = getActivePendingInteractiveState([afterPaySubmitted]);
-    expect(stateAfterSubmitted.hasPendingPaymentPause).toBe(false);
-    expect(stateAfterSubmitted.operableDockCards.map((card) => card.interruptId)).toEqual([
-      'int-a'
-    ]);
-    expect(
-      findAllActivePendingInteractives([afterPaySubmitted]).map((item) => item.card.interruptId)
-    ).toEqual(['int-a']);
-    const afterPayCleared = createAiRecord(undefined, {
-      value: [{ interactive: selectA }]
-    });
-    expect(
-      findAllActivePendingInteractives([afterPayCleared]).map((item) => item.card.interruptId)
-    ).toEqual(['int-a']);
+    const priority2State = getActivePendingInteractiveState([priority2OnlyRecord]);
+    expect(priority2State.mountedDockCards.map((c) => c.interruptId)).toEqual(['int-ask-1']);
+    expect(priority2State.operableDockCards.map((c) => c.interruptId)).toEqual(['int-ask-1']);
+    expect(priority2State.operablePending.map((i) => i.card.interruptId)).toEqual(['int-ask-1']);
   });
 
   it('batch-rewrites multiple submitted cards via interruptAnswers on cold chatTest resume', () => {
@@ -554,55 +548,80 @@ describe('parallel multi-interrupt card collection and batch rewrite', () => {
   });
 });
 
-describe('sendChatInputWithAutoCancel, isInterruptDockCollapsed & expirePendingInterruptsInHistories', () => {
-  it('hides dock to expose ChatInput when all current form/select cards are collapsed, auto-reopens on new card, and never hides standalone ask/preview', () => {
+describe('resolveNextActiveInterruptId & expirePendingInterruptsInHistories', () => {
+  it('advances to the next card on middle submit, clamps on last submit, returns undefined when empty, and resets on disjoint transition', () => {
     const formA = createUserInputInteractive({ interruptId: 'int-a' });
-    const selectB = createUserSelectInteractive({ interruptId: 'int-b' });
+    const formB = createUserInputInteractive({ interruptId: 'int-b' });
     const formC = createUserInputInteractive({ interruptId: 'int-c' });
     const askCard = createAgentAskInteractive({ interruptId: 'int-ask' });
-    const previewCard = createPreviewInteractive({ interruptId: 'int-preview' });
 
-    const collapsed = new Set(['int-a', 'int-b']);
+    // [A, B, C] 提交中间卡 B（index 1）后顺延切至 C（不跳回 A）
     expect(
-      isInterruptDockCollapsed({ cards: [formA, selectB], collapsedInterruptIds: collapsed })
-    ).toBe(true);
-    // 新待办抵达时自动重新展开 Dock，无需 effect 重置状态
-    expect(
-      isInterruptDockCollapsed({
-        cards: [formA, selectB, formC],
-        collapsedInterruptIds: collapsed
+      resolveNextActiveInterruptId({
+        prevCards: [formA, formB, formC],
+        nextCards: [formA, formC],
+        activeInterruptId: 'int-b'
       })
-    ).toBe(false);
-    // 点气泡胶囊清空收起集合后立即重新展开
-    expect(
-      isInterruptDockCollapsed({ cards: [formA, selectB], collapsedInterruptIds: new Set() })
-    ).toBe(false);
-    // 单张或多张纯追问/方案确认组合（无气泡重开胶囊）均不可收起隐藏
-    const askCardB = createAgentAskInteractive({ interruptId: 'int-ask-b' });
-    for (const uncollapsible of [
-      [askCard],
-      [previewCard],
-      [askCard, askCardB],
-      [askCard, previewCard]
-    ]) {
-      expect(canCollapseInterruptDock(uncollapsible)).toBe(false);
-      expect(
-        isInterruptDockCollapsed({
-          cards: uncollapsible,
-          collapsedInterruptIds: new Set(uncollapsible.map((c) => c.interruptId))
-        })
-      ).toBe(false);
-    }
+    ).toBe('int-c');
 
-    // 混合组（表单 + 追问）允许收起；当最后一张表单提交移除仅剩追问时自动恢复面板可见
-    expect(canCollapseInterruptDock([formA, askCard])).toBe(true);
-    const mixedCollapsed = new Set(['int-a', 'int-ask']);
+    // [A, B, C] 提交末卡 C（index 2）后回退至 B（index 1）
     expect(
-      isInterruptDockCollapsed({ cards: [formA, askCard], collapsedInterruptIds: mixedCollapsed })
-    ).toBe(true);
+      resolveNextActiveInterruptId({
+        prevCards: [formA, formB, formC],
+        nextCards: [formA, formB],
+        activeInterruptId: 'int-c'
+      })
+    ).toBe('int-b');
+
+    // 提交唯一卡 [A] 后返回 undefined
     expect(
-      isInterruptDockCollapsed({ cards: [askCard], collapsedInterruptIds: mixedCollapsed })
-    ).toBe(false);
+      resolveNextActiveInterruptId({
+        prevCards: [formA],
+        nextCards: [],
+        activeInterruptId: 'int-a'
+      })
+    ).toBeUndefined();
+
+    // 仍在队列中的激活卡保持不变；跨优先级/新轮次无交集时回到队首
+    expect(
+      resolveNextActiveInterruptId({
+        prevCards: [formA, formB],
+        nextCards: [formA, formB, formC],
+        activeInterruptId: 'int-b'
+      })
+    ).toBe('int-b');
+    expect(
+      resolveNextActiveInterruptId({
+        prevCards: [formA, formB, formC],
+        nextCards: [askCard],
+        activeInterruptId: 'int-c'
+      })
+    ).toBe('int-ask');
+
+    // 提交 B 后落定至 A，随后热流新增并行卡 C 不得复用旧锚点 B 跳走抢焦点
+    const selectedB = { interruptId: 'int-b', cardIds: ['int-a', 'int-b'] };
+    const afterSubmitB = reconcileActiveInterruptSelection({
+      selection: selectedB,
+      nextCards: [formA]
+    });
+    expect(afterSubmitB).toEqual({ interruptId: 'int-a', cardIds: ['int-a'] });
+    expect(reconcileActiveInterruptSelection({ selection: afterSubmitB, nextCards: [formA] })).toBe(
+      afterSubmitB
+    );
+
+    const afterHotPushC = reconcileActiveInterruptSelection({
+      selection: afterSubmitB,
+      nextCards: [formA, formC]
+    });
+    expect(afterHotPushC).toEqual({ interruptId: 'int-a', cardIds: ['int-a', 'int-c'] });
+
+    // 队列清空后归零
+    const cleared = reconcileActiveInterruptSelection({
+      selection: afterHotPushC,
+      nextCards: []
+    });
+    expect(cleared).toEqual({ interruptId: '', cardIds: [] });
+    expect(reconcileActiveInterruptSelection({ selection: cleared, nextCards: [] })).toBe(cleared);
   });
 
   it('marks only pending cards on the tail AI message as expired and keeps submitted cards intact', () => {
@@ -628,138 +647,5 @@ describe('sendChatInputWithAutoCancel, isInterruptDockCollapsed & expirePendingI
     expect(ai.value[1]?.interactive?.status).toBe('expired');
     // 无待处理卡片时返回原引用，避免多余重渲染
     expect(expirePendingInterruptsInHistories(expired)).toBe(expired);
-  });
-
-  it('captures submitted input snapshot before async cancel and starts a clean round on collapsed ChatInput send', async () => {
-    const formCard = createUserInputInteractive({ interruptId: 'int-form' });
-    const expiredHistory = expirePendingInterruptsInHistories([createAiRecord(formCard)]);
-    const callOrder: string[] = [];
-    const snapshot = {
-      formKey: 'chat-1',
-      revision: 'rev-before-cancel',
-      epoch: 'epoch-1',
-      text: '换个话题',
-      files: []
-    };
-    const captureSubmittedInput = vi.fn(() => {
-      callOrder.push('capture');
-      return snapshot;
-    });
-    const cancelPendingInterrupts = vi.fn(async () => {
-      callOrder.push('cancel');
-      return expiredHistory;
-    });
-    const sendPrompt = vi.fn(() => {
-      callOrder.push('send');
-    });
-    const onEmptyInput = vi.fn();
-    const onBusy = vi.fn();
-
-    const sent = await sendChatInputWithAutoCancel({
-      input: {
-        text: '换个话题',
-        interactive: formCard,
-        interruptId: 'int-form',
-        clearInput: true
-      },
-      hasPendingInterrupts: true,
-      isChatting: false,
-      captureSubmittedInput,
-      cancelPendingInterrupts,
-      sendPrompt,
-      onEmptyInput,
-      onBusy
-    });
-
-    expect(sent).toBe(true);
-    expect(callOrder).toEqual(['capture', 'cancel', 'send']);
-    expect(captureSubmittedInput).toHaveBeenCalledTimes(1);
-    expect(cancelPendingInterrupts).toHaveBeenCalledTimes(1);
-    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith({
-      text: '换个话题',
-      history: expiredHistory,
-      submittedInput: snapshot,
-      interactive: undefined,
-      interruptId: undefined,
-      interruptAnswers: undefined,
-      clearInput: true
-    });
-    expect(onEmptyInput).not.toHaveBeenCalled();
-    expect(onBusy).not.toHaveBeenCalled();
-  });
-
-  it('aborts sending without polluting pending forms when auto-cancel fails, input is empty, or workflow is still running', async () => {
-    const sendPrompt = vi.fn();
-    const onEmptyInput = vi.fn();
-    const onBusy = vi.fn();
-
-    // 取消接口失败：不调用 sendPrompt
-    const cancelFailed = vi.fn().mockResolvedValue(undefined);
-    expect(
-      await sendChatInputWithAutoCancel({
-        input: { text: '新消息' },
-        hasPendingInterrupts: true,
-        isChatting: false,
-        cancelPendingInterrupts: cancelFailed,
-        sendPrompt,
-        onEmptyInput,
-        onBusy
-      })
-    ).toBe(false);
-    expect(cancelFailed).toHaveBeenCalledTimes(1);
-    expect(sendPrompt).not.toHaveBeenCalled();
-
-    // 空输入：不触发取消接口也不发送
-    const cancelEmpty = vi.fn();
-    expect(
-      await sendChatInputWithAutoCancel({
-        input: { text: '   ' },
-        hasPendingInterrupts: true,
-        isChatting: false,
-        cancelPendingInterrupts: cancelEmpty,
-        sendPrompt,
-        onEmptyInput,
-        onBusy
-      })
-    ).toBe(false);
-    expect(cancelEmpty).not.toHaveBeenCalled();
-    expect(onEmptyInput).toHaveBeenCalledTimes(1);
-
-    // 慢分支仍在运行（热态）：不取消也不发送
-    const cancelBusy = vi.fn();
-    expect(
-      await sendChatInputWithAutoCancel({
-        input: { text: '新消息' },
-        hasPendingInterrupts: true,
-        isChatting: true,
-        cancelPendingInterrupts: cancelBusy,
-        sendPrompt,
-        onEmptyInput,
-        onBusy
-      })
-    ).toBe(false);
-    expect(cancelBusy).not.toHaveBeenCalled();
-    expect(onBusy).toHaveBeenCalledTimes(1);
-
-    // 无未决 userInput/userSelect（如普通会话或仅 paymentPause）：不走取消直接透传
-    const cancelBypass = vi.fn();
-    const payCard = createPaymentPauseInteractive({ interruptId: 'int-pay' });
-    expect(
-      await sendChatInputWithAutoCancel({
-        input: { text: '继续问', interactive: payCard, interruptId: 'int-pay' },
-        hasPendingInterrupts: false,
-        isChatting: false,
-        cancelPendingInterrupts: cancelBypass,
-        sendPrompt,
-        onEmptyInput,
-        onBusy
-      })
-    ).toBe(true);
-    expect(cancelBypass).not.toHaveBeenCalled();
-    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith({
-      text: '继续问',
-      interactive: payCard,
-      interruptId: 'int-pay'
-    });
   });
 });
