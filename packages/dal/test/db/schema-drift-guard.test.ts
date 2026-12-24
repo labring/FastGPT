@@ -30,13 +30,8 @@ const CQRS_READ_VIEW_REPOS = new Set([
 /** 跳过 OceanBase 建表的历史 Mongo-only 遗留表白名单（业务路径须经 `hasLegacyMongoSource()` 旁路）。 */
 const LEGACY_MONGO_ONLY_REPOS = new Set(['datasetCollectionTag']);
 
-/**
- * Phase 1B 待补齐 OceanBase 实现的存量仓储白名单（仅允许逐域移除实现后的仓储）：
- * - 涵盖存量待适配的开源业务表与 3 个开源 CQRS 只读视图；
- * - 过渡期放宽非 DAL 业务 PR 新增物理表/只读视图（由 `inspectOceanBaseCoverage` 默认 `requireNewReposOceanBase = false` 控制），
- *   新增纯 Mongo-only 仓储无需同步补 OceanBase 实现，也无需修改本白名单，待全量 OceanBase 改造收口后切回 `true` 统一补齐。
- */
-const PENDING_OCEANBASE_REPOS = new Set(['datasetParseChunk']);
+/** 存量仓储已适配完成。新增仓储沿用独立 OceanBase 适配流程。 */
+const PENDING_OCEANBASE_REPOS = new Set<string>();
 
 describe('CI schema & registry guardrails (Main OSS)', () => {
   afterEach(async () => {

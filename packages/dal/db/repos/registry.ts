@@ -89,6 +89,7 @@ import {
   DATASET_DATA_OCEANBASE_DDL
 } from './datasetData/oceanbase/table';
 import { datasetParseChunkMongoCollection } from './datasetParseChunk/mongo/schema';
+import { DATASET_PARSE_CHUNK_OCEANBASE_DDL } from './datasetParseChunk/oceanbase/table';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { DATASET_QA_TRAINING_OCEANBASE_DDL } from './datasetQaTraining/oceanbase/table';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
@@ -359,6 +360,7 @@ export const coreOceanBaseDdls: readonly string[] = [
   DATASET_TRAINING_PAUSE_OCEANBASE_DDL,
   DATASET_DATA_OCEANBASE_DDL,
   DATASET_DATA_INDEX_OCEANBASE_DDL,
+  DATASET_PARSE_CHUNK_OCEANBASE_DDL,
   DATASET_QA_TRAINING_OCEANBASE_DDL,
   VECTOR_TASK_OCEANBASE_DDL
 ];

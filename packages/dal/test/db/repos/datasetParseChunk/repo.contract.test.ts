@@ -1,142 +1,63 @@
+import { sql } from 'kysely';
 import type { Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
-  assertPhase1APureOceanBaseFailClosed,
+  DbRecordCorruptedError,
+  DbConfigurationError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertOceanBaseExplainEntries,
+  createOceanBaseExplainCapture,
   createContractBackends,
-  runPhase1AHybridVerification,
+  withOceanBaseNoBackslashEscapesInTx,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import {
   datasetParseChunkMongoCollection,
   type DatasetParseChunkMongoDoc
 } from '../../../../db/repos/datasetParseChunk/mongo/schema';
+import {
+  DATASET_PARSE_CHUNK_OCEANBASE_DDL,
+  DatasetParseChunkTableName,
+  type DatasetParseChunkDatabase
+} from '../../../../db/repos/datasetParseChunk/oceanbase/table';
+import { datasetQaTrainingMongoCollection } from '../../../../db/repos/datasetQaTraining/mongo/schema';
+import {
+  DATASET_QA_TRAINING_OCEANBASE_DDL,
+  DatasetQaTrainingTableName
+} from '../../../../db/repos/datasetQaTraining/oceanbase/table';
 
-describe('DatasetParseChunkRepository Phase 1A OceanBase fail-closed guardrail', () => {
-  afterEach(async () => {
-    await closeDbRuntime();
-  });
-
-  it('throws DbConfigurationError when pure OceanBase runtime has no fallbackMongo', async () => {
-    const repo = injectRepo(DatasetParseChunkRepoToken);
-    const id = createEntityId();
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.createMany({ items: [] }),
-        () =>
-          repo.listBatchForPromotion({
-            teamId: id,
-            datasetId: id,
-            collectionId: id,
-            parseRunId: 'run-1',
-            limit: 10
-          }),
-        () =>
-          repo.deleteByIds({
-            teamId: id,
-            datasetId: id,
-            collectionId: id,
-            parseRunId: 'run-1',
-            ids: [id]
-          }),
-        () =>
-          repo.deleteBatchByParseRun({
-            teamId: id,
-            datasetId: id,
-            collectionId: id,
-            parseRunId: 'run-1'
-          }),
-        () => repo.deleteBatchByScope({ scope: { teamId: id, collectionId: id } }),
-        () => repo.findExpiredBatchScope({ before: new Date() })
-      ],
-      expectedMessagePattern: /DatasetParseChunkRepository/
-    });
-  });
-
-  it('declares ordered promotion index and non-TTL createdAt index with fg_ naming', () => {
-    expect(datasetParseChunkMongoCollection.indexes).toEqual([
-      {
-        key: { teamId: 1, datasetId: 1, collectionId: 1, parseRunId: 1, seq: 1 },
-        options: { name: 'fg_dpc_scope_run_seq', background: true }
-      },
-      {
-        key: { createdAt: 1, _id: 1 },
-        options: { name: 'fg_dpc_created_at' }
-      }
-    ]);
-  });
-
-  it('routes to fallbackMongo in hybrid OceanBase mode and rejects OceanBase tx even on empty/invalid inputs', async () => {
-    await runPhase1AHybridVerification({
-      collections: [datasetParseChunkMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(DatasetParseChunkRepoToken);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
-        const datasetId = createEntityId();
-        const collectionId = createEntityId();
-        const createdAt = new Date();
-
-        const inserted = await runInTransaction(
-          async (mongoTx) =>
-            repo.createMany({
-              items: [
-                {
-                  teamId,
-                  tmbId,
-                  datasetId,
-                  collectionId,
-                  parseRunId: 'hybrid-run',
-                  seq: 0,
-                  q: 'hybrid-chunk',
-                  indexStatus: DatasetDataIndexStageEnum.index,
-                  createdAt
-                }
-              ],
-              tx: mongoTx
-            }),
-          { repos: [DatasetParseChunkRepoToken] }
-        );
-        expect(inserted).toBe(1);
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await assertRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByIds({
-            teamId: 'invalid',
-            datasetId,
-            collectionId,
-            parseRunId: 'hybrid-run',
-            ids: [],
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteBatchByParseRun({
-            teamId: 'invalid',
-            datasetId,
-            collectionId,
-            parseRunId: 'hybrid-run',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteBatchByScope({ scope: {}, tx: obTx }));
-      }
-    });
-  });
+it('declares ordered promotion index and non-TTL createdAt index with fg_ naming', () => {
+  expect(datasetParseChunkMongoCollection.indexes).toEqual([
+    {
+      key: { teamId: 1, datasetId: 1, collectionId: 1, parseRunId: 1, seq: 1 },
+      options: { name: 'fg_dpc_scope_run_seq', background: true }
+    },
+    {
+      key: { createdAt: 1, _id: 1 },
+      options: { name: 'fg_dpc_created_at' }
+    }
+  ]);
 });
 
 const backends = createContractBackends({
-  mongoCollections: [datasetParseChunkMongoCollection]
+  mongoCollections: [datasetParseChunkMongoCollection, datasetQaTrainingMongoCollection],
+  oceanBaseTables: [DatasetParseChunkTableName, DatasetQaTrainingTableName],
+  oceanBaseDdls: [DATASET_PARSE_CHUNK_OCEANBASE_DDL, DATASET_QA_TRAINING_OCEANBASE_DDL]
 });
 
 describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend) => {
@@ -539,14 +460,22 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
     ).toBeNull();
 
     // 破坏暂存行枚举状态后，listBatchForPromotion 必须逐行严格报错，禁止 Warn & Skip 静默丢弃
-    const model = getDbRuntime('mongo').bindMongoModel<
-      DatasetParseChunkMongoDoc,
-      Model<DatasetParseChunkMongoDoc>
-    >(datasetParseChunkMongoCollection);
-    await model.collection.updateOne(
-      { parseRunId: 'run-fresh' },
-      { $set: { indexStatus: 'corrupted_status' } }
-    );
+    if (ctx.dialect === 'oceanbase') {
+      await getOceanBaseExecutor<DatasetParseChunkDatabase>({ datasource: 'main' })
+        .updateTable(DatasetParseChunkTableName)
+        .set({ index_status: 'corrupted_status' })
+        .where('_id', '=', corruptedId)
+        .execute();
+    } else {
+      const model = getDbRuntime('mongo').bindMongoModel<
+        DatasetParseChunkMongoDoc,
+        Model<DatasetParseChunkMongoDoc>
+      >(datasetParseChunkMongoCollection);
+      await model.collection.updateOne(
+        { parseRunId: 'run-fresh' },
+        { $set: { indexStatus: 'corrupted_status' } }
+      );
+    }
     await expect(
       repo.listBatchForPromotion({
         teamId,
@@ -555,7 +484,7 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
         parseRunId: 'run-fresh',
         limit: 10
       })
-    ).rejects.toThrow();
+    ).rejects.toThrow(DbRecordCorruptedError);
   });
 
   it('supports target=qa without indexStatus, enforces indexStatus for target=data, preserves trainingRunId, and honors maxBytes pagination', async () => {
@@ -700,7 +629,7 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
     expect(page3.hasMore).toBe(false);
   });
 
-  it('bounds Mongo wire reads with a small-batch cursor when maxBytes cuts off large QA chunks early', async () => {
+  it.runIf(backend.name === 'mongo')('bounds Mongo wire reads under maxBytes', async () => {
     const repo = injectRepo(DatasetParseChunkRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -783,4 +712,262 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
       findSpy.mockRestore();
     }
   });
+  it('rejects a foreign session before short-circuiting invalid scopes and empty inputs', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const managed = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const invalid = { teamId: '', datasetId: '', collectionId: '', parseRunId: '' };
+    const tx = managed.session;
+    try {
+      for (const run of [
+        () => repo.createMany({ items: [], tx }),
+        () => repo.listBatchForPromotion({ ...invalid, limit: 1, tx }),
+        () => repo.countByParseRun({ ...invalid, tx }),
+        () => repo.deleteByIds({ ...invalid, ids: [], tx }),
+        () => repo.deleteBatchByParseRun({ ...invalid, tx }),
+        () => repo.deleteBatchByScope({ scope: {}, tx }),
+        () =>
+          repo.findExpiredBatchScope({
+            before: new Date(),
+            after: { createdAt: new Date(), id: '' },
+            tx
+          })
+      ])
+        await expect(run()).rejects.toThrow(DbConfigurationError);
+    } finally {
+      managed.dispose();
+    }
+    expect(await repo.createMany({ items: [] })).toBe(0);
+    expect(await repo.countByParseRun(invalid)).toBe(0);
+    expect(await repo.listBatchForPromotion({ ...invalid, limit: 1 })).toEqual({
+      items: [],
+      hasMore: false
+    });
+    expect(await repo.deleteBatchByParseRun(invalid)).toBe(0);
+    expect(await repo.deleteByIds({ ...invalid, ids: [] })).toBe(0);
+    expect(
+      await repo.findExpiredBatchScope({
+        before: new Date(),
+        after: { createdAt: new Date(), id: 'bad' }
+      })
+    ).toBeNull();
+  });
+
+  it('isolates exact run keys and rolls back promotion with the target repositories', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const scope = {
+      teamId: createEntityId(),
+      datasetId: createEntityId(),
+      collectionId: createEntityId(),
+      parseRunId: "批次\\'😀"
+    };
+    const createdAt = new Date('2026-01-01T00:00:00.123Z');
+    const item = {
+      ...scope,
+      tmbId: createEntityId(),
+      target: 'qa' as const,
+      seq: 0,
+      createdAt,
+      q: "问\\答'😀",
+      metadata: { path: 'a\\b' },
+      draftIndexes: [{ text: 'i\\1' }]
+    };
+    const id = createEntityId();
+    const qa = injectRepo(DatasetQaTrainingRepoToken);
+    await repo.createMany({ items: [{ ...item, _id: id }] });
+    const run = async (tx: DbSession) => {
+      await repo.createMany({
+        items: [{ ...item, parseRunId: scope.parseRunId + ' ' }],
+        tx
+      });
+      const page = await repo.listBatchForPromotion({
+        ...scope,
+        teamId: scope.teamId.toUpperCase(),
+        limit: 2,
+        maxBytes: 1,
+        tx
+      });
+      expect(page.items).toHaveLength(1);
+      expect(page.items[0]).toMatchObject({
+        ...item,
+        _id: id,
+        draftIndexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'i\\1' }]
+      });
+      expect(page.hasMore).toBe(false);
+      expect(
+        await repo.findExpiredBatchScope({
+          before: new Date(createdAt.getTime() + 1),
+          excludeParseRunIds: [scope.parseRunId],
+          tx
+        })
+      ).toMatchObject({ parseRunId: scope.parseRunId + ' ' });
+      await qa.createMany({ items: [page.items[0]], tx });
+      expect(await qa.count({ ...scope, tx })).toBe(1);
+      expect(await repo.deleteByIds({ ...scope, ids: [id, id.toUpperCase(), 'bad'], tx })).toBe(1);
+      expect(await repo.countByParseRun({ ...scope, tx })).toBe(0);
+      throw new Error('rollback promotion');
+    };
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          if (ctx.dialect === 'oceanbase') {
+            return withOceanBaseNoBackslashEscapesInTx({ tx, run: () => run(tx) });
+          }
+          return run(tx);
+        },
+        {
+          repos: [
+            DatasetCollectionRepoToken,
+            DatasetParseChunkRepoToken,
+            DatasetQaTrainingRepoToken
+          ]
+        }
+      )
+    ).rejects.toThrow('rollback promotion');
+    expect(await qa.count(scope)).toBe(0);
+    expect(await repo.countByParseRun(scope)).toBe(1);
+    expect(await repo.countByParseRun({ ...scope, parseRunId: scope.parseRunId + ' ' })).toBe(0);
+  });
+
+  it('keeps the ordered insert prefix and bounds deletes across scope and ID partitions', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const scope = {
+      teamId: createEntityId(),
+      datasetId: createEntityId(),
+      collectionId: createEntityId(),
+      parseRunId: 'prefix'
+    };
+    const item = {
+      ...scope,
+      tmbId: createEntityId(),
+      seq: 0,
+      createdAt: new Date(),
+      target: 'qa' as const
+    };
+    const id = createEntityId();
+    await expect(
+      repo.createMany({ items: [{ ...item, _id: id }, { ...item, _id: id }, item] })
+    ).rejects.toThrow(DbUniqueConflictError);
+    expect(await repo.countByParseRun(scope)).toBe(1);
+    const noise = Array.from({ length: 750 }, () => createEntityId());
+    expect(await repo.deleteBatchByScope({ scope: { ...scope, datasetIds: noise } })).toBe(0);
+    expect(await repo.deleteBatchByScope({ scope: { collectionIds: [] } })).toBe(0);
+    expect(await repo.deleteByIds({ ...scope, ids: [...noise, id] })).toBe(1);
+    await repo.createMany({
+      items: [item, { ...item, datasetId: noise[0], collectionId: noise[0] }]
+    });
+    const multi = {
+      teamId: scope.teamId,
+      datasetIds: [...noise, scope.datasetId],
+      collectionIds: [...noise, scope.collectionId]
+    };
+    expect(await repo.deleteBatchByScope({ scope: multi, limit: 1 })).toBe(1);
+    expect(await repo.deleteBatchByScope({ scope: multi, limit: 1 })).toBe(1);
+  });
+
+  it.runIf(backend.name === 'oceanbase')(
+    'uses indexed promotion, count, orphan scans and bounded deletes (EXPLAIN)',
+    async () => {
+      const repo = injectRepo(DatasetParseChunkRepoToken);
+      const db = getOceanBaseExecutor<DatasetParseChunkDatabase>({ datasource: 'main' });
+      const scope = {
+        teamId: createEntityId(),
+        datasetId: createEntityId(),
+        collectionId: createEntityId(),
+        parseRunId: 'target'
+      };
+      const item = {
+        ...scope,
+        tmbId: createEntityId(),
+        target: 'qa' as const,
+        createdAt: new Date('2025-02-01T00:00:00.123Z')
+      };
+      const target = Array.from({ length: 35 }, (_, seq) => ({
+        ...item,
+        _id: createEntityId(),
+        seq
+      }));
+      await repo.createMany({
+        items: [
+          ...target,
+          ...Array.from({ length: 800 }, (_, seq) => ({
+            ...item,
+            seq,
+            teamId: seq % 2 ? scope.teamId : createEntityId(),
+            datasetId: createEntityId(),
+            collectionId: createEntityId(),
+            parseRunId: 'noise-' + seq,
+            createdAt: new Date(item.createdAt.getTime() + 1000 * (seq + 1))
+          }))
+        ]
+      });
+      // 排除键跨过单条 SQL 的绑定预算，且同一排除批次占满首个扫描页。
+      expect(
+        await repo.findExpiredBatchScope({
+          before: new Date(item.createdAt.getTime() + 2000),
+          excludeParseRunIds: [
+            ...Array.from({ length: 1500 }, (_, i) => String(i)),
+            scope.parseRunId
+          ]
+        })
+      ).toMatchObject({ parseRunId: 'noise-0' });
+      await sql`ANALYZE TABLE dataset_parse_chunks`.execute(db);
+      const { captureNonTx, explainQueries } = createOceanBaseExplainCapture({
+        executor: db,
+        repoToken: DatasetParseChunkRepoToken
+      });
+      const captured = await captureNonTx(async () => {
+        const page = await repo.listBatchForPromotion({ ...scope, maxBytes: 1_000_000, limit: 34 });
+        expect(page.items.map((row) => row.seq)).toEqual(target.slice(0, 34).map((row) => row.seq));
+        expect(page.hasMore).toBe(true);
+        expect(await repo.countByParseRun(scope)).toBe(35);
+        const before = new Date(item.createdAt.getTime() + 1);
+        const first = await repo.findExpiredBatchScope({ before });
+        expect(first?.parseRunId).toBe(scope.parseRunId);
+        const next = await repo.findExpiredBatchScope({
+          before,
+          after: first?.cursor,
+          excludeParseRunIds: ['target ']
+        });
+        expect(next?.parseRunId).toBe(scope.parseRunId);
+        expect(next?.cursor.id).not.toBe(first?.cursor.id);
+        expect(await repo.deleteByIds({ ...scope, ids: [target[0]._id] })).toBe(1);
+        expect(await repo.deleteBatchByParseRun({ ...scope, limit: 2 })).toBe(2);
+        expect(
+          await repo.deleteBatchByScope({ scope: { datasetId: scope.datasetId }, limit: 2 })
+        ).toBe(2);
+        expect(
+          await repo.deleteBatchByScope({ scope: { collectionId: scope.collectionId }, limit: 2 })
+        ).toBe(2);
+      });
+      const scan = (label: string, index: string) => ({
+        sqlPrefix: 'select' as const,
+        label,
+        scans: [{ table: DatasetParseChunkTableName, index }]
+      });
+      const remove = (label: string, index: string) => ({
+        ...scan(label, index),
+        sqlPrefix: 'delete' as const
+      });
+      await assertOceanBaseExplainEntries({
+        captured,
+        explainQueries,
+        label: 'datasetParseChunk',
+        rules: [
+          scan('promotion', 'fg_dpc_scope_run_seq'),
+          scan('promotion continuation', 'fg_dpc_scope_run_seq'),
+          scan('count', 'fg_dpc_scope_run_seq'),
+          scan('expired', 'fg_dpc_created_at'),
+          scan('expired continuation', 'fg_dpc_created_at'),
+          remove('delete selected IDs', 'PRIMARY'),
+          remove('cleanup run', 'fg_dpc_scope_run_seq'),
+          remove('cleanup dataset', 'fg_dpc_dataset_collection'),
+          remove('cleanup collection', 'fg_dpc_collection')
+        ]
+      });
+    }
+  );
 });

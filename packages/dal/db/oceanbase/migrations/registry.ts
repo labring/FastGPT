@@ -1907,5 +1907,39 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_dataset_training_pause_team\` (\`status\`, \`team_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261224_0001_dataset_parse_chunks',
+    datasource: 'main',
+    description: 'Create dataset_parse_chunks table',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`dataset_parse_chunks\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`tmb_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`collection_id\` VARCHAR(24) NOT NULL,
+  \`parse_run_id\` MEDIUMTEXT NOT NULL,
+  \`parse_run_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`parse_run_id\`, 256)) STORED NOT NULL,
+  \`training_run_id\` MEDIUMTEXT NULL,
+  \`target\` VARCHAR(16) NOT NULL,
+  \`seq\` DOUBLE NOT NULL,
+  \`q\` MEDIUMTEXT NOT NULL,
+  \`a\` MEDIUMTEXT NULL,
+  \`image_id\` MEDIUMTEXT NULL,
+  \`metadata\` JSON NULL,
+  \`chunk_index\` DOUBLE NOT NULL,
+  \`draft_indexes\` JSON NULL,
+  \`index_status\` VARCHAR(64) NULL,
+  \`synonym_version\` DOUBLE NULL,
+  \`training_index_size\` DOUBLE NULL,
+  \`created_at\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_dpc_scope_run_seq\` (\`team_id\`, \`dataset_id\`, \`collection_id\`, \`parse_run_hash\`, \`seq\`, \`_id\`),
+  KEY \`fg_dpc_created_at\` (\`created_at\`, \`_id\`),
+  KEY \`fg_dpc_dataset_collection\` (\`dataset_id\`, \`collection_id\`, \`_id\`),
+  KEY \`fg_dpc_collection\` (\`collection_id\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];
