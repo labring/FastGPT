@@ -243,7 +243,7 @@ describe('request utils', () => {
     }
   });
 
-  it('forwards a list controller to the transport and aborts that request', async () => {
+  it.each(['collections', 'histories'])('aborts %s at the transport', async (list) => {
     const controller = new AbortController();
     const spy = vi
       .spyOn(instance, 'request')
@@ -251,8 +251,11 @@ describe('request utils', () => {
     try {
       const { withRequestAbortController } = await import('@fastgpt/web/hooks/usePaginatedRequest');
       const { getDatasetCollections } = await import('@/web/core/dataset/api/collection');
-      await withRequestAbortController(controller, () =>
-        getDatasetCollections({ datasetId: 'd1', offset: 0, pageSize: 20 })
+      const { getChatHistories } = await import('@/web/core/chat/history/api');
+      await withRequestAbortController(controller, async () =>
+        list === 'histories'
+          ? getChatHistories({ appId: 'app-1', offset: 0, pageSize: 20 })
+          : getDatasetCollections({ datasetId: 'd1', offset: 0, pageSize: 20 })
       );
       const signal = spy.mock.lastCall?.[0].signal;
       expect(signal).toBe(controller.signal);

@@ -116,8 +116,7 @@ describe('ChatContextProvider real pagination with pending optimistic histories'
     });
 
     expect(mocks.getHistories).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ offset: 20, pageSize: 20 }),
-      expect.any(AbortController)
+      expect.objectContaining({ offset: 20, pageSize: 20 })
     );
     expect(getCtx().histories.map((item) => item.chatId)).toContain('server-21');
     expect(getCtx().histories).toHaveLength(26);
@@ -149,8 +148,7 @@ describe('ChatContextProvider real pagination with pending optimistic histories'
     });
 
     expect(mocks.getHistories).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ offset: 20, pageSize: 20 }),
-      expect.any(AbortController)
+      expect.objectContaining({ offset: 20, pageSize: 20 })
     );
     expect(getCtx().histories.map((item) => item.chatId)).toEqual([
       'pending-a',

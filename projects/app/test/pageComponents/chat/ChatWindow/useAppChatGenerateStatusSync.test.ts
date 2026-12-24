@@ -157,8 +157,7 @@ describe('useAppChatGenerateStatusSync + ChatContextProvider', () => {
     });
 
     expect(mocks.getHistories).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ offset: 0, pageSize: 20, appId: 'app-1' }),
-      expect.any(AbortController)
+      expect.objectContaining({ offset: 0, pageSize: 20, appId: 'app-1' })
     );
     expect(ctx.histories[0]).toMatchObject({
       chatId: 'chat-1',
@@ -183,8 +182,7 @@ describe('useAppChatGenerateStatusSync + ChatContextProvider', () => {
     });
 
     expect(mocks.getHistories).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ offset: 0, pageSize: 20, appId: 'app-1' }),
-      expect.any(AbortController)
+      expect.objectContaining({ offset: 0, pageSize: 20, appId: 'app-1' })
     );
   });
 
