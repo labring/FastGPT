@@ -1,0 +1,10 @@
+---
+title: V4.18.5
+description: FastGPT V4.18.5 fixes an issue that could interrupt tool calls after a Workflow reconnected to an MCP server.
+upgradeTags:
+  - In dev
+---
+
+## 🐛 Bug fixes
+
+1. **[Workflows & Agents]** After a Workflow reconnects to an MCP server, delayed errors or repeated attempts to close the previous connection no longer interrupt tool calls on the new connection. Previously, these calls could fail with `Connection closed`.
