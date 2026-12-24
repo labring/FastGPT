@@ -6,6 +6,10 @@ import {
   type ClientInteractiveCard
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
+export type WorkflowInteractiveCard = Extract<
+  ClientInteractiveCard,
+  { type: 'userInput' | 'userSelect' }
+>;
 export type DockInteractiveCard = Exclude<ClientInteractiveCard, { type: 'paymentPause' }>;
 
 export type ActivePendingInteractive = {
@@ -15,13 +19,11 @@ export type ActivePendingInteractive = {
 };
 
 export type ActivePendingInteractiveState = {
-  /** 当前末尾 AI 消息中所有仍处于 `pending` 态的原始待办项（按出现顺序去重）。 */
-  allPending: ActivePendingInteractive[];
-  /** 遵循服务端 `priority=0` 规则派生出的当前可操作待办项（存在 pending `paymentPause` 时仅暴露欠费卡）。 */
+  /** 遵循严格 3 级优先级（paymentPause > userInput/userSelect > agentAsk/workflowBuilderPreview）派生出的当前可操作待办项。 */
   operablePending: ActivePendingInteractive[];
   /** 是否存在 pending 态 `paymentPause` 正在优先接管当前轮次。 */
   hasPendingPaymentPause: boolean;
-  /** 仍在等待需保持挂载的底部业务待办卡（剔除 `paymentPause`，在欠费接管期间保持挂载以保活未提交表单草稿）。 */
+  /** 仍在等待需保持挂载的底部业务待办卡（剔除 `paymentPause` 并分层隔离 Priority 1 与 Priority 2，欠费期间保活未提交表单草稿）。 */
   mountedDockCards: DockInteractiveCard[];
   /** 当前允许可见/可操作的底部业务待办卡（欠费接管期间为空）。 */
   operableDockCards: DockInteractiveCard[];
@@ -35,29 +37,20 @@ export const parseClientInteractiveCard = (
   return result.success ? result.data : undefined;
 };
 
-/** 交互卡片缺省展示标题对应的 i18n 键（单点静态注册，供 PendingInterruptDock 使用）。 */
-export const getInteractiveFallbackLabelKey = (type: DockInteractiveCard['type']) => {
+/** 工作流交互节点（`userInput` / `userSelect`）缺省展示标题对应的 i18n 键。 */
+export const getInteractiveFallbackLabelKey = (type: WorkflowInteractiveCard['type']) => {
   switch (type) {
     case 'userInput':
       return i18nT('chat:interactive.dock.fallback_form');
     case 'userSelect':
       return i18nT('chat:interactive.dock.fallback_select');
-    case 'agentAsk':
-      return i18nT('chat:interactive.dock.fallback_ask');
-    case 'workflowBuilderPreview':
-      return i18nT('chat:interactive.dock.fallback_preview');
   }
 };
 
-/** 判断卡片是否在气泡内渲染可点击重开胶囊（仅 pending 态 userInput / userSelect）。 */
-export const isBubbleInteractivePillCard = (
+/** 判断卡片是否属于气泡内统一轻量折叠行承接的工作流交互节点（`userInput` / `userSelect`）。 */
+export const isWorkflowInteractiveCard = (
   card: ClientInteractiveCard
-): card is Extract<ClientInteractiveCard, { type: 'userInput' | 'userSelect' }> =>
-  card.type === 'userInput' || card.type === 'userSelect';
-
-/** 判断当前底部待办组是否允许收起：仅当组内存在至少一张可在气泡点击重开的胶囊卡时允许收起。 */
-export const canCollapseInterruptDock = (cards: readonly DockInteractiveCard[]): boolean =>
-  cards.some(isBubbleInteractivePillCard);
+): card is WorkflowInteractiveCard => card.type === 'userInput' || card.type === 'userSelect';
 
 /** 判断扁平交互卡片是否处于待用户响应状态（过滤已提交与已过期卡片）。 */
 export const isPendingInteractiveCard = (card: ClientInteractiveCard): boolean => {
@@ -81,9 +74,10 @@ export const findActivePendingInteractive = (
 };
 
 /**
- * 单次解析当前会话末尾 AI 消息中的全部 pending 交互卡片，并分离：
- * - `mountedDockCards`（仍在等待需保持挂载的底部业务待办，防欠费暂停期间卸载丢失表单草稿）；
- * - `operablePending` / `operableDockCards`（遵循服务端 `priority=0` 规则的当前可操作待办）。
+ * 单次解析当前会话末尾 AI 消息中的全部 pending 交互卡片，并按严格 3 级优先级分离：
+ * - Priority 0：`paymentPause`（欠费暂停优先接管，但保留 Priority 1 在 `mountedDockCards` 以保活草稿）；
+ * - Priority 1：`userInput` / `userSelect`（优先处理完所有工作流交互节点，绝不混入 `agentAsk` 造成分页器嵌套）；
+ * - Priority 2：`agentAsk` / `workflowBuilderPreview`（仅在 Priority 1 清空后暴露队首单张独立透传）。
  */
 export const getActivePendingInteractiveState = (
   histories: readonly (ChatItemObjItemType & { dataId?: string })[]
@@ -91,7 +85,6 @@ export const getActivePendingInteractiveState = (
   const lastRecord = histories[histories.length - 1];
   if (!lastRecord || lastRecord.obj !== ChatRoleEnum.AI) {
     return {
-      allPending: [],
       operablePending: [],
       hasPendingPaymentPause: false,
       mountedDockCards: [],
@@ -99,9 +92,9 @@ export const getActivePendingInteractiveState = (
     };
   }
 
-  const allPending: ActivePendingInteractive[] = [];
   const paymentPauseItems: ActivePendingInteractive[] = [];
-  const mountedDockCards: DockInteractiveCard[] = [];
+  const workflowItems: Array<ActivePendingInteractive & { card: WorkflowInteractiveCard }> = [];
+  const queryItems: Array<ActivePendingInteractive & { card: DockInteractiveCard }> = [];
   const seenIds = new Set<string>();
 
   for (let i = 0; i < lastRecord.value.length; i += 1) {
@@ -112,23 +105,38 @@ export const getActivePendingInteractiveState = (
     if (!card || !isPendingInteractiveCard(card) || seenIds.has(card.interruptId)) continue;
 
     seenIds.add(card.interruptId);
-    const entry: ActivePendingInteractive = {
+    const entry = {
       card,
       chatItemDataId: lastRecord.dataId,
       valueIndex: i
     };
-    allPending.push(entry);
     if (card.type === 'paymentPause') {
       paymentPauseItems.push(entry);
+    } else if (isWorkflowInteractiveCard(card)) {
+      workflowItems.push({ ...entry, card });
     } else {
-      mountedDockCards.push(card);
+      queryItems.push({ ...entry, card });
     }
   }
 
   const hasPendingPaymentPause = paymentPauseItems.length > 0;
+  // 优先处理完 Priority 1（工作流交互），全部清空后再逐张暴露 Priority 2 队首单张，彻底避免分页器嵌套。
+  const mountedDockCards: DockInteractiveCard[] =
+    workflowItems.length > 0
+      ? workflowItems.map((item) => item.card)
+      : queryItems.length > 0
+        ? [queryItems[0].card]
+        : [];
+  const operablePending: ActivePendingInteractive[] = hasPendingPaymentPause
+    ? paymentPauseItems
+    : workflowItems.length > 0
+      ? workflowItems
+      : queryItems.length > 0
+        ? [queryItems[0]]
+        : [];
+
   return {
-    allPending,
-    operablePending: hasPendingPaymentPause ? paymentPauseItems : allPending,
+    operablePending,
     hasPendingPaymentPause,
     mountedDockCards,
     operableDockCards: hasPendingPaymentPause ? [] : mountedDockCards
@@ -136,27 +144,84 @@ export const getActivePendingInteractiveState = (
 };
 
 /**
- * 收集当前会话末尾 AI 消息中所有遵循服务端 `priority=0` 规则处于可操作态的交互卡片：
+ * 收集当前会话末尾 AI 消息中所有遵循严格 3 级优先级处于可操作态的交互卡片：
  * - 仅扫描最后一条消息且必须为 AI 消息，跳过 displayOnly 与已结束卡片；
- * - 存在 pending 态 `paymentPause` 时仅对外暴露欠费卡而不篡改记录中其余业务卡的 `pending` 状态。
+ * - Priority 0（`paymentPause`）> Priority 1（`userInput`/`userSelect`）> Priority 2（队首单张 `agentAsk`/`workflowBuilderPreview`）。
  */
 export const findAllActivePendingInteractives = (
   histories: readonly (ChatItemObjItemType & { dataId?: string })[]
 ): ActivePendingInteractive[] => getActivePendingInteractiveState(histories).operablePending;
 
+export type ActiveInterruptSelection = {
+  interruptId: string;
+  cardIds: readonly string[];
+};
+
+const EMPTY_CARD_IDS: readonly string[] = [];
+
 /**
- * 判断底部交互区当前是否处于用户手动收起态（收起后直接隐藏 Dock 并露出普通 `ChatInput`）：
- * - 仅当待办组内存在可点击气泡重开胶囊（`userInput` / `userSelect`）时允许收起；
- *   纯追问/方案确认组合（单卡或多卡）或剩余纯追问卡时强制保持面板可见；
- * - 仅当当前全部待办卡均已记录在 `collapsedInterruptIds` 中时返回 `true`，新待办抵达时自动重新展开。
+ * 计算待办卡片列表变化后的下一张激活卡片 ID：
+ * - 若当前激活卡仍在 `nextCards` 中则保持不动；
+ * - 若当前激活卡已被提交/移除且与 `prevCards` 同属一组（存在交集），则顺延切至 `Math.min(prevIndex, nextCards.length - 1)`；
+ * - 列表清空时返回 `undefined`，新轮次或跨优先级切换（无交集）时回落队首。
  */
-export const isInterruptDockCollapsed = ({
-  cards,
-  collapsedInterruptIds
+export const resolveNextActiveInterruptId = ({
+  prevCards,
+  nextCards,
+  activeInterruptId
 }: {
-  cards: readonly DockInteractiveCard[];
-  collapsedInterruptIds: ReadonlySet<string>;
-}): boolean => {
-  if (cards.length === 0 || !canCollapseInterruptDock(cards)) return false;
-  return cards.every((card) => collapsedInterruptIds.has(card.interruptId));
+  prevCards: readonly (Pick<DockInteractiveCard, 'interruptId'> | string)[];
+  nextCards: readonly DockInteractiveCard[];
+  activeInterruptId?: string;
+}): string | undefined => {
+  if (nextCards.length === 0) return undefined;
+
+  if (activeInterruptId && nextCards.some((card) => card.interruptId === activeInterruptId)) {
+    return activeInterruptId;
+  }
+
+  if (activeInterruptId && prevCards.length > 0) {
+    const prevIds = prevCards.map((item) => (typeof item === 'string' ? item : item.interruptId));
+    const nextIdSet = new Set(nextCards.map((card) => card.interruptId));
+    if (prevIds.some((id) => nextIdSet.has(id))) {
+      const prevIndex = prevIds.indexOf(activeInterruptId);
+      if (prevIndex >= 0) {
+        return nextCards[Math.min(prevIndex, nextCards.length - 1)]?.interruptId;
+      }
+    }
+  }
+
+  return nextCards[0]?.interruptId;
+};
+
+/**
+ * 依据当前 `nextCards` 收敛激活态锚点：
+ * 队列增删或激活卡落定后立即刷新 `{ interruptId, cardIds }`，避免已移除卡继续充当后续新卡到达时的旧锚点抢焦点；
+ * 仅当激活 ID 或 ID 列表发生真实变化时返回新对象，保持引用稳定。
+ */
+export const reconcileActiveInterruptSelection = ({
+  selection,
+  nextCards
+}: {
+  selection: ActiveInterruptSelection;
+  nextCards: readonly DockInteractiveCard[];
+}): ActiveInterruptSelection => {
+  const nextId =
+    resolveNextActiveInterruptId({
+      prevCards: selection.cardIds,
+      nextCards,
+      activeInterruptId: selection.interruptId
+    }) ?? '';
+  const isSameCardIds =
+    selection.cardIds.length === nextCards.length &&
+    selection.cardIds.every((id, index) => id === nextCards[index]?.interruptId);
+
+  if (selection.interruptId === nextId && isSameCardIds) {
+    return selection;
+  }
+
+  return {
+    interruptId: nextId,
+    cardIds: nextCards.length > 0 ? nextCards.map((card) => card.interruptId) : EMPTY_CARD_IDS
+  };
 };

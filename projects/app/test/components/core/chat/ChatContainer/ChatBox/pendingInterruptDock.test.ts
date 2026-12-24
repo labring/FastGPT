@@ -18,28 +18,8 @@ type FormControlCapture = {
 };
 
 const testState = vi.hoisted(() => ({
-  controls: new Map<string, FormControlCapture>(),
-  pendingConfirmCallback: undefined as (() => void) | undefined
+  controls: new Map<string, FormControlCapture>()
 }));
-
-vi.mock('@fastgpt/web/hooks/useConfirm', async () => {
-  const { createElement } = await import('react');
-  return {
-    useConfirm: () => ({
-      openConfirm:
-        ({ onConfirm }: { onConfirm?: () => void }) =>
-        () => {
-          testState.pendingConfirmCallback = onConfirm;
-        },
-      ConfirmModal: () =>
-        createElement('button', {
-          type: 'button',
-          'data-testid': 'confirm-cancel-modal-ok',
-          onClick: () => testState.pendingConfirmCallback?.()
-        })
-    })
-  };
-});
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
@@ -55,27 +35,70 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 
 vi.mock('@chakra-ui/react', async () => {
   const { createElement } = await import('react');
-  const Div = ({ children, display }: { children?: React.ReactNode; display?: string }) =>
-    createElement('div', { 'data-display': display }, children);
+  const Box = ({
+    as,
+    id,
+    noValidate,
+    onSubmit,
+    children,
+    display,
+    maxH,
+    overflowY
+  }: {
+    as?: 'form' | 'div' | 'span';
+    id?: string;
+    noValidate?: boolean;
+    onSubmit?: React.FormEventHandler;
+    children?: React.ReactNode;
+    display?: string;
+    maxH?: string;
+    overflowY?: string;
+  }) => {
+    const tag = as === 'form' ? 'form' : as === 'span' ? 'span' : 'div';
+    return createElement(
+      tag,
+      {
+        id,
+        noValidate,
+        onSubmit,
+        'data-display': display,
+        'data-max-h': maxH,
+        'data-overflow-y': overflowY
+      },
+      children
+    );
+  };
 
   return {
-    Box: Div,
-    Flex: Div,
+    Box,
+    Flex: Box,
     useColorMode: () => ({ colorMode: 'light' }),
     Button: ({
       children,
       onClick,
       isDisabled,
+      isLoading,
+      type = 'button',
+      form,
       'aria-label': ariaLabel
     }: {
       children?: React.ReactNode;
       onClick?: () => void;
       isDisabled?: boolean;
+      isLoading?: boolean;
+      type?: 'button' | 'submit' | 'reset';
+      form?: string;
       'aria-label'?: string;
     }) =>
       createElement(
         'button',
-        { type: 'button', onClick, disabled: isDisabled, 'aria-label': ariaLabel },
+        {
+          type,
+          form,
+          onClick,
+          disabled: Boolean(isDisabled || isLoading),
+          'aria-label': ariaLabel
+        },
         children
       ),
     FormControl: ({ children, isInvalid }: { children?: React.ReactNode; isInvalid?: boolean }) =>
@@ -86,7 +109,8 @@ vi.mock('@chakra-ui/react', async () => {
 });
 
 vi.mock('@/components/Markdown', () => ({
-  default: ({ source }: { source: string }) => React.createElement('div', null, source)
+  default: ({ source }: { source: string }) =>
+    React.createElement('div', { 'data-markdown': 'true' }, source)
 }));
 
 vi.mock('@fastgpt/web/components/common/Icon', () => ({
@@ -190,14 +214,15 @@ const createFormCard = (
   interruptId: string,
   nodeName: string,
   fieldKey: string,
-  required = true
+  required = true,
+  description = ''
 ): Extract<DockInteractiveCard, { type: 'userInput' }> => ({
   type: 'userInput',
   interruptId,
   nodeName,
   status: 'pending',
   params: {
-    description: '',
+    description,
     inputForm: [
       {
         type: FlowNodeInputTypeEnum.input,
@@ -242,7 +267,6 @@ describe('PendingInterruptDock', () => {
         React.createElement(PendingInterruptDock, {
           activeInterruptId: props.cards[0]?.interruptId ?? '',
           onSelectInterruptId: vi.fn(),
-          onCollapse: vi.fn(),
           submittingIds: new Set<string>(),
           isCancelling: false,
           onSubmitCard: vi.fn(),
@@ -253,24 +277,28 @@ describe('PendingInterruptDock', () => {
     });
   };
 
-  it('pages across multi-card forms while preserving drafts, submits single card, and requires confirm on cancel', async () => {
-    const formA = createFormCard('int-a', '分支 A 表单', 'fieldA', true);
-    const formB = createFormCard('int-b', '分支 B 表单', 'fieldB', true);
+  it('pages across multi-card forms, renders header description once, validates/submits via external formId footer, and terminates directly without confirm or re-entry', async () => {
+    const formA = createFormCard('int-a', '分支 A 表单', 'fieldA', true, '请填写分支 A 说明');
+    const formB = createFormCard('int-b', '分支 B 表单', 'fieldB', true, '');
     const onSubmitCard = vi.fn();
     const onSelectInterruptId = vi.fn();
-    const onCollapse = vi.fn();
-    const onCancelAll = vi.fn();
+    let resolveCancel: (() => void) | undefined;
+    const onCancelAll = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCancel = resolve;
+        })
+    );
     const baseProps = {
       cards: [formA, formB],
       onSelectInterruptId,
-      onCollapse,
       onSubmitCard,
       onCancelAll
     };
 
     await renderDock({ ...baseProps, activeInterruptId: 'int-a' });
 
-    // 多卡仅展示 < 1 / 2 > 翻页器，不展示节点 Tab 栏或批量提交按钮
+    // 多卡展示 < 1 / 2 > 分页器；DOM 不存在 v 收起按钮与裸 × 图标按钮
     const prevBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="chat:Previous"]'
     );
@@ -279,14 +307,32 @@ describe('PendingInterruptDock', () => {
     expect(nextBtn?.disabled).toBe(false);
     expect(container.textContent).toContain('分支 A 表单');
     expect(container.textContent).toContain('1/2');
+    expect(container.querySelector('[data-icon="core/chat/chevronDown"]')).toBeNull();
+    expect(container.querySelector('[data-icon="common/closeLight"]')).toBeNull();
 
-    // 在分支 A 填值
+    // 整块 Dock 外框限高 min(420px, 45vh)；说明位于唯一滚动 Body 顶部（与表单同容器且 DOM 仅出现 1 次）
+    expect(container.querySelector('[data-max-h="min(420px, 45vh)"]')).not.toBeNull();
+    const scrollBodies = container.querySelectorAll('[data-overflow-y="auto"]');
+    expect(scrollBodies).toHaveLength(1);
+    const descMatches = container.querySelectorAll('[data-markdown="true"]');
+    expect(descMatches).toHaveLength(1);
+    expect(descMatches[0]?.textContent).toBe('请填写分支 A 说明');
+    expect(scrollBodies[0]?.contains(descMatches[0] ?? null)).toBe(true);
+    expect(scrollBodies[0]?.querySelector('form')).not.toBeNull();
+
+    // 外置固定 Footer 提交按钮通过 form={formId} 触发必填校验拦截
+    const footerSubmitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(footerSubmitBtn?.getAttribute('form')).toBeTruthy();
+    await act(async () => {
+      footerSubmitBtn?.click();
+    });
+    expect(onSubmitCard).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-invalid="true"]')).not.toBeNull();
+
+    // 在分支 A 填值，克隆引用刷新后草稿保留
     await act(async () => {
       testState.controls.get('fieldA')?.onChange?.('alpha');
     });
-    expect(testState.controls.get('fieldA')?.value).toBe('alpha');
-
-    // 模拟并行流式输出重新 safeParse 构造全新 card/inputForm 引用，已输入草稿不被清空
     await renderDock({
       ...baseProps,
       cards: [structuredClone(formA), structuredClone(formB)],
@@ -294,61 +340,53 @@ describe('PendingInterruptDock', () => {
     });
     expect(testState.controls.get('fieldA')?.value).toBe('alpha');
 
-    // 点击下一页翻页到分支 B，再翻回分支 A，草稿保留
+    // 切到 description 为空的分支 B 时不渲染多余 Markdown 占位，再切回分支 A 草稿仍在
     await act(async () => {
       nextBtn?.click();
     });
     expect(onSelectInterruptId).toHaveBeenCalledWith('int-b');
-
     await renderDock({ ...baseProps, activeInterruptId: 'int-b' });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="chat:Previous"]')?.click();
-    });
-    expect(onSelectInterruptId).toHaveBeenLastCalledWith('int-a');
+    expect(container.querySelectorAll('[data-markdown="true"]')).toHaveLength(0);
 
     await renderDock({ ...baseProps, activeInterruptId: 'int-a' });
     expect(testState.controls.get('fieldA')?.value).toBe('alpha');
 
-    // 点击收起图标直接通知父级隐藏 Dock（不再存在折叠态单行提醒条），表单草稿仍保持挂载
+    // 外置 Footer 提交有效表单
     await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label="chat:interactive.dock.collapse"]')
-        ?.click();
-    });
-    expect(onCollapse).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[data-icon="core/chat/chevronUp"]')).toBeNull();
-    expect(testState.controls.get('fieldA')?.value).toBe('alpha');
-
-    // 单卡提交当前激活表单（分支 A）
-    const activeSubmitBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'common:Submit' && btn.closest('[data-display="block"]') !== null
-    );
-    await act(async () => {
-      activeSubmitBtn?.click();
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
     });
     expect(onSubmitCard).toHaveBeenCalledExactlyOnceWith({
       interruptId: 'int-a',
       payload: { fieldA: 'alpha' }
     });
 
-    // 点击右上角 × 必须先经过 useConfirm 二次确认，未确认前不立即调用 onCancelAll
-    testState.pendingConfirmCallback = undefined;
+    // 点击「终止对话」直接调用 onCancelAll（无二次确认弹窗），父级 isCancelling=true 期间按钮禁用且不重入
+    const terminateBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('chat:interactive.dock.terminate')
+    );
+    expect(terminateBtn).toBeTruthy();
+    expect(terminateBtn?.querySelector('[data-icon="core/chat/sidebar/logout"]')).not.toBeNull();
     await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label="chat:interactive.dock.cancel"]')
-        ?.click();
-    });
-    expect(onCancelAll).not.toHaveBeenCalled();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="confirm-cancel-modal-ok"]')
-        ?.click();
+      terminateBtn?.click();
     });
     expect(onCancelAll).toHaveBeenCalledTimes(1);
+
+    await renderDock({ ...baseProps, activeInterruptId: 'int-a', isCancelling: true });
+    const cancellingBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('chat:interactive.dock.terminate')
+    );
+    expect(cancellingBtn?.disabled).toBe(true);
+    await act(async () => {
+      cancellingBtn?.click();
+    });
+    expect(onCancelAll).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveCancel?.();
+    });
   });
 
-  it('hides pager for single userSelect card and submits selected option immediately', async () => {
+  it('hides pager for single userSelect card, renders header description once, and submits selected option immediately', async () => {
     const selectCard: Extract<DockInteractiveCard, { type: 'userSelect' }> = {
       type: 'userSelect',
       interruptId: 'int-select',
@@ -361,12 +399,13 @@ describe('PendingInterruptDock', () => {
     };
     const onSubmitCard = vi.fn();
 
-    await renderDock({ cards: [selectCard], onSubmitCard });
+    await renderDock({ cards: [selectCard], onSubmitCard, onCancelAll: vi.fn() });
 
-    // 单卡不渲染翻页器
     expect(container.querySelector('button[aria-label="chat:Previous"]')).toBeNull();
     expect(container.querySelector('button[aria-label="chat:Next"]')).toBeNull();
     expect(container.textContent).toContain('人工确认');
+    expect(container.querySelectorAll('[data-markdown="true"]')).toHaveLength(1);
+    expect(container.querySelector('button[type="submit"]')).toBeNull();
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-option="Approve"]')?.click();
@@ -377,7 +416,7 @@ describe('PendingInterruptDock', () => {
     });
   });
 
-  it('renders standalone AgentAskComposer and WorkflowBuilderPreviewComposer with zero extra chrome or cancel button', async () => {
+  it('renders standalone Priority 2 Composers without outer dock chrome or nested pagers even with multiple query cards', async () => {
     const askCard: Extract<DockInteractiveCard, { type: 'agentAsk' }> = {
       type: 'agentAsk',
       interruptId: 'int-ask',
@@ -399,15 +438,10 @@ describe('PendingInterruptDock', () => {
         })
       }
     };
-
-    await renderDock({ cards: [askCard], onCancelAll: vi.fn() });
-
-    expect(container.querySelector('[data-agent-ask="Which environment?"]')).not.toBeNull();
-    expect(container.querySelector('button[aria-label="chat:interactive.dock.cancel"]')).toBeNull();
-    expect(
-      container.querySelector('button[aria-label="chat:interactive.dock.collapse"]')
-    ).toBeNull();
-
+    const askCard2: Extract<DockInteractiveCard, { type: 'agentAsk' }> = {
+      ...askCard,
+      interruptId: 'int-ask-2'
+    };
     const previewCard: Extract<DockInteractiveCard, { type: 'workflowBuilderPreview' }> = {
       type: 'workflowBuilderPreview',
       interruptId: 'int-preview',
@@ -422,33 +456,16 @@ describe('PendingInterruptDock', () => {
       }
     };
 
+    for (const cards of [[askCard], [askCard, askCard2], [askCard, previewCard]]) {
+      await renderDock({ cards, onCancelAll: vi.fn() });
+      expect(container.querySelector('[data-agent-ask="Which environment?"]')).not.toBeNull();
+      expect(container.querySelector('button[aria-label="chat:Previous"]')).toBeNull();
+      expect(container.textContent).not.toContain('chat:interactive.dock.terminate');
+    }
+
     await renderDock({ cards: [previewCard], onCancelAll: vi.fn() });
-
     expect(container.querySelector('[data-builder-preview="1"]')).not.toBeNull();
-    expect(container.querySelector('button[aria-label="chat:interactive.dock.cancel"]')).toBeNull();
-
-    // 多张纯追问组合（双 agentAsk、agentAsk + workflowBuilderPreview）不展示收起按钮，避免收起后无气泡胶囊重开
-    const askCard2: Extract<DockInteractiveCard, { type: 'agentAsk' }> = {
-      ...askCard,
-      interruptId: 'int-ask-2'
-    };
-    await renderDock({ cards: [askCard, askCard2], onCancelAll: vi.fn() });
-    expect(
-      container.querySelector('button[aria-label="chat:interactive.dock.collapse"]')
-    ).toBeNull();
-    expect(container.textContent).toContain('1/2');
-
-    await renderDock({ cards: [askCard, previewCard], onCancelAll: vi.fn() });
-    expect(
-      container.querySelector('button[aria-label="chat:interactive.dock.collapse"]')
-    ).toBeNull();
-
-    // 混合组含表单胶囊卡时展示收起按钮
-    const formCard = createFormCard('int-mix-form', '表单节点', 'fieldMix', true);
-    await renderDock({ cards: [formCard, askCard], onCancelAll: vi.fn() });
-    expect(
-      container.querySelector('button[aria-label="chat:interactive.dock.collapse"]')
-    ).not.toBeNull();
+    expect(container.textContent).not.toContain('chat:interactive.dock.terminate');
   });
 
   it('normalizes optional fileSelect defaults from empty string to empty array on submit', async () => {
@@ -483,11 +500,8 @@ describe('PendingInterruptDock', () => {
 
     await renderDock({ cards: [fileFormCard], onSubmitCard });
 
-    const submitBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'common:Submit'
-    );
     await act(async () => {
-      submitBtn?.click();
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
     });
 
     expect(onSubmitCard).toHaveBeenCalledExactlyOnceWith({
@@ -536,7 +550,6 @@ describe('PendingInterruptDock', () => {
                     cards: state.mountedDockCards,
                     activeInterruptId: state.mountedDockCards[0]?.interruptId ?? '',
                     onSelectInterruptId: vi.fn(),
-                    onCollapse: vi.fn(),
                     submittingIds: new Set<string>(),
                     isCancelling: false,
                     isSuspended: state.hasPendingPaymentPause,
@@ -569,71 +582,45 @@ describe('PendingInterruptDock', () => {
     expect(
       (container.querySelector('input[data-field="fieldKeep"]') as HTMLInputElement)?.value
     ).toBe('keep-9090');
-    expect(
-      container.querySelector('[data-testid="dock-wrapper"]')?.getAttribute('data-display')
-    ).toBe('visible');
 
-    // 2. 同轮追加 paymentPause(pending)：Dock 隐藏且禁止提交、ChatInput 可见、原业务卡仍为 pending 且草稿保活
-    const recordsDuringPay = [makeAi([formCard, payCard])];
-    const payState = await renderWithRecords(recordsDuringPay);
+    // 2. 同轮追加 paymentPause(pending)：Dock 隐藏且禁止提交、原草稿保活
+    const payState = await renderWithRecords([makeAi([formCard, payCard])]);
     expect(payState.hasPendingPaymentPause).toBe(true);
-    expect(payState.operablePending.map((item) => item.card.interruptId)).toEqual(['int-pay-keep']);
     expect(payState.operableDockCards).toEqual([]);
     expect(
       container.querySelector('[data-testid="dock-wrapper"]')?.getAttribute('data-display')
     ).toBe('none');
-    expect(
-      container.querySelector('[data-testid="chat-input-slot"]')?.getAttribute('data-display')
-    ).toBe('visible');
     const suspendedInput = container.querySelector(
       'input[data-field="fieldKeep"]'
     ) as HTMLInputElement | null;
     expect(suspendedInput?.disabled).toBe(true);
     expect(suspendedInput?.value).toBe('keep-9090');
-    const submitBtnDuringPay = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'common:Submit'
-    );
-    expect(submitBtnDuringPay).toBeUndefined();
-    expect(onSubmitCard).not.toHaveBeenCalled();
+    expect(container.querySelector('button[type="submit"]')).toBeNull();
 
-    // 3. 点击继续运行后 paymentPause 变为 submitted（并模拟 SSE carryover 重推同 interruptId 新对象）：
-    //    Dock 重新可见，未卸载表单的 DOM 值依然为 'keep-9090' 且可直接提交
+    // 3. 欠费解除后 Dock 恢复可见且草稿完整保留，可直接提交
     const freshFormClone = createFormCard('int-form-keep', '填报节点', 'fieldKeep', true);
     const resumedState = await renderWithRecords([
       makeAi([freshFormClone, { ...payCard, status: 'submitted' }])
     ]);
     expect(resumedState.hasPendingPaymentPause).toBe(false);
     expect(
-      container.querySelector('[data-testid="dock-wrapper"]')?.getAttribute('data-display')
-    ).toBe('visible');
-    expect(
       (container.querySelector('input[data-field="fieldKeep"]') as HTMLInputElement)?.value
     ).toBe('keep-9090');
-    const activeSubmitBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'common:Submit'
-    );
-    expect(activeSubmitBtn?.disabled).toBe(false);
     await act(async () => {
-      activeSubmitBtn?.click();
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
     });
     expect(onSubmitCard).toHaveBeenCalledExactlyOnceWith({
       interruptId: 'int-form-keep',
       payload: { fieldKeep: 'keep-9090' }
     });
 
-    // 4. 卡片提交/过期或切换会话时正常卸载释放
+    // 4. 卡片终态或切换会话后正常卸载
     await renderWithRecords([makeAi([{ ...freshFormClone, status: 'submitted' }])]);
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
-    expect(container.querySelector('input[data-field="fieldKeep"]')).toBeNull();
-
-    // 再次挂载后验证 expired 与切会话（空记录）均卸载
     await renderWithRecords([makeAi([freshFormClone], 'ai-2')]);
-    expect(container.querySelector('input[data-field="fieldKeep"]')).not.toBeNull();
     await renderWithRecords([makeAi([{ ...freshFormClone, status: 'expired' }], 'ai-2')]);
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
-
     await renderWithRecords([makeAi([freshFormClone], 'ai-3')]);
-    expect(container.querySelector('input[data-field="fieldKeep"]')).not.toBeNull();
     await renderWithRecords([]);
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
   });

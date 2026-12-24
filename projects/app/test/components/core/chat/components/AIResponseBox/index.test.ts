@@ -1,4 +1,6 @@
-import React from 'react';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
@@ -45,14 +47,20 @@ vi.mock('@chakra-ui/react', () => ({
   Button: ({
     children,
     onClick,
-    isDisabled
+    isDisabled,
+    'aria-expanded': ariaExpanded
   }: {
     children?: React.ReactNode;
     onClick?: () => void;
     isDisabled?: boolean;
+    'aria-expanded'?: boolean;
   }) => {
     mockContext.lastButtonOnClick = onClick;
-    return React.createElement('button', { onClick, disabled: isDisabled }, children);
+    return React.createElement(
+      'button',
+      { type: 'button', onClick, disabled: isDisabled, 'aria-expanded': ariaExpanded },
+      children
+    );
   },
   useMergeRefs: () => undefined
 }));
@@ -320,7 +328,7 @@ describe('AIResponseBox interactive history compatibility', () => {
     }
   });
 
-  it('renders neutral focusable pills for active pending userSelect/userInput, omits pills for agentAsk, and keeps native paymentPause/workflowBuilderPreview', () => {
+  it('renders unified 3-state bubble rows for userSelect/userInput (pending focus, submitted collapse/expand, static expired), omits agentAsk, and keeps paymentPause/workflowBuilderPreview', async () => {
     const pendingSelect: ClientInteractiveCard = {
       type: 'userSelect',
       interruptId: 'int-select-1',
@@ -347,31 +355,100 @@ describe('AIResponseBox interactive history compatibility', () => {
       mockContext.lastButtonOnClick?.();
     };
 
+    // pending（待回复）：恒定右箭头 >，点击直接聚焦底部面板，不在气泡内展开卡片
     const selectHtml = render(pendingSelect);
     expect(selectHtml).toContain('审批分支');
     expect(selectHtml).toContain('data-tooltip-label="审批分支"');
     expect(selectHtml).toContain('data-tooltip-overflow="true"');
-    expect(selectHtml).toContain('chat:interactive.pill.pending_action');
+    expect(selectHtml).toContain('chat:interactive.pill.pending');
+    expect(selectHtml).toContain('data-icon="core/chat/chevronRight"');
+    expect(selectHtml).not.toContain('data-card="interactive"');
     expect(selectHtml).toContain('<button');
     clickLastButton();
     expect(mockContext.focusInterrupt).toHaveBeenCalledWith('int-select-1');
 
     const inputHtml = render(pendingInput);
     expect(inputHtml).toContain('财务填报');
-    expect(inputHtml).toContain('chat:interactive.pill.pending_action');
+    expect(inputHtml).toContain('chat:interactive.pill.pending');
+    expect(inputHtml).toContain('data-icon="core/chat/chevronRight"');
     clickLastButton();
     expect(mockContext.focusInterrupt).toHaveBeenCalledWith('int-input-1');
 
-    // 日志回看/非活跃态无 focusInterrupt 时退化为只读占位胶囊，不渲染按钮
+    // 日志回看/非活跃态无 focusInterrupt 时退化为静态行，不渲染按钮与误导性右箭头
     mockContext.focusInterrupt = undefined;
     mockContext.lastButtonOnClick = undefined;
-    const readOnlyPillHtml = render(pendingInput);
-    expect(readOnlyPillHtml).toContain('财务填报');
-    expect(readOnlyPillHtml).toContain('chat:interactive.pill.pending');
-    expect(readOnlyPillHtml).not.toContain('chat:interactive.pill.pending_action');
-    expect(readOnlyPillHtml).not.toContain('<button');
+    const readOnlyPendingHtml = render(pendingInput);
+    expect(readOnlyPendingHtml).toContain('财务填报');
+    expect(readOnlyPendingHtml).toContain('chat:interactive.pill.pending');
+    expect(readOnlyPendingHtml).not.toContain('<button');
+    expect(readOnlyPendingHtml).not.toContain('data-icon="core/chat/chevronRight"');
 
-    // agentAsk 气泡内不渲染占位胶囊
+    // expired（已跳过）：纯静态不可点击行，无按钮、无箭头、不可展开
+    const expiredSelectHtml = render({ ...pendingSelect, status: 'expired' });
+    expect(expiredSelectHtml).toContain('审批分支');
+    expect(expiredSelectHtml).toContain('chat:interactive.pill.skipped');
+    expect(expiredSelectHtml).not.toContain('<button');
+    expect(expiredSelectHtml).not.toContain('data-icon="core/chat/chevronRight"');
+    expect(expiredSelectHtml).not.toContain('data-card="interactive"');
+
+    // submitted（已回复）：默认折叠，点击展开只读 InteractiveCard，再次点击收起（覆盖 userSelect 与 userInput）
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const rootEl = dom.window.document.getElementById('root');
+    if (!rootEl) throw new Error('Expected root container');
+    const root = createRoot(rootEl);
+    try {
+      for (const submittedCard of [
+        {
+          ...pendingSelect,
+          status: 'submitted' as const,
+          params: { ...pendingSelect.params, userSelectedVal: 'A' }
+        },
+        {
+          ...pendingInput,
+          status: 'submitted' as const
+        }
+      ]) {
+        await act(async () => {
+          root.render(
+            React.createElement(AIResponseBox, {
+              chatItemDataId: 'ai-1',
+              value: { interactive: submittedCard },
+              isLastResponseValue: true,
+              isLastChild: true,
+              isChatting: false
+            })
+          );
+        });
+        const toggleBtn = rootEl.querySelector<HTMLButtonElement>('button');
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(rootEl.querySelector('[data-icon="check"]')).not.toBeNull();
+        expect(rootEl.textContent).toContain('chat:interactive.pill.replied');
+        expect(rootEl.querySelector('[data-card="interactive"]')).toBeNull();
+
+        await act(async () => {
+          toggleBtn?.click();
+        });
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('true');
+        expect(rootEl.querySelector('[data-card="interactive"]')).not.toBeNull();
+
+        await act(async () => {
+          toggleBtn?.click();
+        });
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(rootEl.querySelector('[data-card="interactive"]')).toBeNull();
+      }
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      vi.unstubAllGlobals();
+    }
+
+    // agentAsk 气泡内不渲染占位行
     const pendingAsk: ClientInteractiveCard = {
       type: 'agentAsk',
       interruptId: 'int-ask-1',
@@ -417,8 +494,8 @@ describe('AIResponseBox interactive history compatibility', () => {
     };
     expect(render(pendingPreview)).toContain('data-pending=');
 
-    // 早推 userSelect(pending) 后同消息追加 paymentPause(pending) 时，欠费卡优先接管并隐藏业务胶囊，
-    // 且不篡改业务卡 pending 状态；待 paymentPause 转为 submitted 后原业务胶囊自动恢复可点击
+    // 早推 userSelect(pending) 后同消息追加 paymentPause(pending) 时，欠费卡优先接管并隐藏业务行，
+    // 待 paymentPause 转为 submitted 后原业务行自动恢复可点击
     mockContext.focusInterrupt = vi.fn();
     mockContext.chatRecords = [
       {
@@ -445,7 +522,7 @@ describe('AIResponseBox interactive history compatibility', () => {
     ];
     const restoredSelectHtml = render(pendingSelect);
     expect(restoredSelectHtml).toContain('审批分支');
-    expect(restoredSelectHtml).toContain('chat:interactive.pill.pending_action');
+    expect(restoredSelectHtml).toContain('chat:interactive.pill.pending');
     clickLastButton();
     expect(mockContext.focusInterrupt).toHaveBeenCalledWith('int-select-1');
   });

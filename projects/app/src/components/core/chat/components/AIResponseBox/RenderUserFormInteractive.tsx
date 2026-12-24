@@ -4,7 +4,6 @@ import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getFlatAppResponses } from '@fastgpt/global/core/chat/utils';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { useTranslation } from 'next-i18next';
 import React, { useMemo } from 'react';
 import { buildUserInputFormDefaultValues } from '../FormInputResult';
 import { FormInputComponent } from '../Interactive/InteractiveComponents';
@@ -45,8 +44,6 @@ const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive(
   interactive,
   responseData
 }: RenderUserFormInteractiveProps) {
-  const { t } = useTranslation();
-
   const defaultValues = useMemo(
     () =>
       buildUserInputFormDefaultValues({
@@ -60,21 +57,21 @@ const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive(
   return (
     <InteractiveCard>
       <Flex flexDirection={'column'} gap={2}>
-        {(interactive.nodeName || interactive.status === 'expired') && (
-          <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
-            {interactive.nodeName && (
-              <MyTooltip label={interactive.nodeName} showOnlyWhenOverflow>
-                <Box fontSize={'xs'} fontWeight={'medium'} color={'myGray.600'} noOfLines={1}>
-                  {interactive.nodeName}
-                </Box>
-              </MyTooltip>
-            )}
-            {interactive.status === 'expired' && (
-              <Box fontSize={'xs'} color={'myGray.500'} flexShrink={0}>
-                {t('chat:interactive.pill.expired')}
-              </Box>
-            )}
-          </Flex>
+        {interactive.nodeName && (
+          <MyTooltip label={interactive.nodeName} showOnlyWhenOverflow>
+            <Box
+              fontSize={'md'}
+              fontWeight={500}
+              lineHeight={'24px'}
+              color={'myGray.600'}
+              minW={0}
+              overflow={'hidden'}
+              textOverflow={'ellipsis'}
+              whiteSpace={'nowrap'}
+            >
+              {interactive.nodeName}
+            </Box>
+          </MyTooltip>
         )}
         <FormInputComponent
           key={interactive.interruptId}

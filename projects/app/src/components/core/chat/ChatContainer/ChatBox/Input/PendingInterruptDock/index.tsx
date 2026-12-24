@@ -1,17 +1,18 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useId, useMemo, useState } from 'react';
 import { Box, Button, Flex, useColorMode } from '@chakra-ui/react';
-import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { parseAgentAskArguments } from '@fastgpt/global/core/ai/agent/utils';
 import type { AgentAskQuestion } from '@fastgpt/global/core/ai/agent/type';
 import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import Markdown from '@/components/Markdown';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import {
-  canCollapseInterruptDock,
   getInteractiveFallbackLabelKey,
-  type DockInteractiveCard
+  isWorkflowInteractiveCard,
+  type DockInteractiveCard,
+  type WorkflowInteractiveCard
 } from '../../utils/interactiveCard';
 import {
   FormInputComponent,
@@ -25,10 +26,9 @@ type PendingInterruptDockProps = {
   cards: readonly DockInteractiveCard[];
   activeInterruptId: string;
   onSelectInterruptId: (interruptId: string) => void;
-  onCollapse: () => void;
   submittingIds: ReadonlySet<string>;
   isCancelling: boolean;
-  /** 被高优先级欠费暂停（priority=0）接管时置为 true：保持挂载保活草稿，但禁止提交或取消操作。 */
+  /** 被高优先级欠费暂停（priority=0）接管时置为 true：保持挂载保活草稿，但禁止提交或终止操作。 */
   isSuspended?: boolean;
   hideAgentAskOptionDescription?: boolean;
   onSubmitCard: (answer: WorkflowInterruptAnswerItem) => Promise<void> | void;
@@ -40,67 +40,73 @@ type PendingInterruptDockProps = {
   onCancelAll?: () => Promise<void> | void;
 };
 
-const DockIconButton = ({
-  label,
+type FormFileState = { isFileUploading: boolean; hasFileError: boolean };
+const DEFAULT_FORM_FILE_STATE: FormFileState = { isFileUploading: false, hasFileError: false };
+
+const PagerNavButton = ({
   iconName,
-  color,
-  isDisabled = false,
+  label,
+  isDisabled,
+  darkMode,
   onClick
 }: {
+  iconName: 'common/leftArrowLight' | 'common/rightArrow';
   label: string;
-  iconName: 'core/chat/chevronDown' | 'common/closeLight';
-  color?: string;
-  isDisabled?: boolean;
+  isDisabled: boolean;
+  darkMode: boolean;
   onClick: () => void;
 }) => (
-  <MyTooltip label={label}>
-    <Button
-      type={'button'}
-      variant={'unstyled'}
-      display={'flex'}
-      alignItems={'center'}
-      justifyContent={'center'}
-      w={6}
-      h={6}
-      minW={6}
-      maxW={6}
-      minH={6}
-      maxH={6}
-      p={0}
-      borderRadius={'full'}
-      color={color}
-      isDisabled={isDisabled}
-      _hover={isDisabled ? undefined : { bg: 'myGray.50' }}
-      _focusVisible={{ bg: 'myGray.50', boxShadow: 'none', outline: 'none' }}
-      _active={{ transform: 'none' }}
-      aria-label={label}
-      onClick={onClick}
-    >
-      <MyIcon name={iconName} w={'14px'} h={'14px'} />
-    </Button>
-  </MyTooltip>
+  <Button
+    type={'button'}
+    variant={'unstyled'}
+    display={'inline-flex'}
+    alignItems={'center'}
+    justifyContent={'center'}
+    w={6}
+    h={6}
+    minW={6}
+    maxW={6}
+    minH={6}
+    maxH={6}
+    borderRadius={'full'}
+    p={0}
+    bg={'myGray.150'}
+    _hover={{ bg: 'myGray.150' }}
+    _disabled={{ opacity: 0.5, bg: 'myGray.150' }}
+    isDisabled={isDisabled}
+    onClick={onClick}
+    aria-label={label}
+  >
+    <MyIcon name={iconName} w={'6px'} color={darkMode ? undefined : 'myGray.800'} />
+  </Button>
 );
 
 const DockFormCard = React.memo(function DockFormCard({
   card,
+  formId,
   isActive,
-  isSubmitting,
-  isCancelling,
-  isSuspended,
-  onSubmitSingle
+  isDisabled,
+  onSubmitSingle,
+  onFileStateChange
 }: {
-  card: Extract<DockInteractiveCard, { type: 'userInput' }>;
+  card: Extract<WorkflowInteractiveCard, { type: 'userInput' }>;
+  formId: string;
   isActive: boolean;
-  isSubmitting: boolean;
-  isCancelling: boolean;
-  isSuspended: boolean;
+  isDisabled: boolean;
   onSubmitSingle: (interruptId: string, payload: Record<string, unknown>) => void;
+  onFileStateChange: (interruptId: string, state: FormFileState) => void;
 }) {
-  const { t } = useSafeTranslation();
-
   const defaultValues = useMemo(
     () => buildUserInputFormDefaultValues({ inputForm: card.params.inputForm }),
     [card.params.inputForm]
+  );
+  const handleSubmitForm = useCallback(
+    (data: Record<string, unknown>) => onSubmitSingle(card.interruptId, data),
+    [card.interruptId, onSubmitSingle]
+  );
+  const handleFileStateChange = useCallback(
+    (state: FormFileState) => onFileStateChange(card.interruptId, state),
+    [card.interruptId, onFileStateChange]
   );
 
   return (
@@ -108,23 +114,11 @@ const DockFormCard = React.memo(function DockFormCard({
       <FormInputComponent
         interactiveParams={card.params}
         defaultValues={defaultValues}
-        isDisabled={isSubmitting || isCancelling || isSuspended}
-        SubmitButton={({ onSubmit, isFileUploading, hasFileError }) => (
-          <Button
-            type={'button'}
-            size={'sm'}
-            isLoading={isSubmitting}
-            isDisabled={
-              isSubmitting || isCancelling || isSuspended || isFileUploading || hasFileError
-            }
-            onClick={onSubmit((data) => {
-              if (isSuspended) return;
-              onSubmitSingle(card.interruptId, data);
-            })}
-          >
-            {t('common:Submit')}
-          </Button>
-        )}
+        isDisabled={isDisabled}
+        hideDescription
+        formId={formId}
+        onSubmitForm={handleSubmitForm}
+        onFileStateChange={handleFileStateChange}
       />
     </Box>
   );
@@ -132,15 +126,13 @@ const DockFormCard = React.memo(function DockFormCard({
 
 /**
  * 底部待处理交互区（PendingInterruptDock）：
- * - 对齐 AgentAskComposer 极简视觉语言，承接 `userInput` / `userSelect` 等需逐卡响应的待办；
- * - 单张 `agentAsk` / `workflowBuilderPreview` 保持其原生独立外观，零额外包裹；
- * - 多卡并行时提供轻量 `< 1 / N >` 翻页与一键收起（由父级隐藏显隐以保活未提交草稿）。
+ * - Priority 2（`agentAsk` / `workflowBuilderPreview`）直接独立透传原生 Composer，零外层包裹、绝不嵌套分页器；
+ * - Priority 1（`userInput` / `userSelect`）采用固定 Header（标题 + 说明 + 分页器 + 终止对话）、可滚 Body 与吸底提交 Footer 三段式布局。
  */
 const PendingInterruptDock = React.memo(function PendingInterruptDock({
   cards,
   activeInterruptId,
   onSelectInterruptId,
-  onCollapse,
   submittingIds,
   isCancelling,
   isSuspended = false,
@@ -151,245 +143,258 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
 }: PendingInterruptDockProps) {
   const { t } = useSafeTranslation();
   const darkMode = useColorMode().colorMode === 'dark';
-  const { openConfirm: openCancelConfirm, ConfirmModal: CancelConfirmModal } = useConfirm({
-    type: 'delete',
-    title: t('chat:interactive.dock.cancel_confirm_title'),
-    content: t('chat:interactive.dock.cancel_confirm_content')
-  });
+  const formIdPrefix = useId();
+  const [formFileStates, setFormFileStates] = useState<Record<string, FormFileState>>({});
 
   const handleRequestCancelAll = useCallback(() => {
     if (!onCancelAll || isCancelling || isSuspended) return;
-    openCancelConfirm({ onConfirm: () => onCancelAll() })();
-  }, [isCancelling, isSuspended, onCancelAll, openCancelConfirm]);
+    void onCancelAll();
+  }, [isCancelling, isSuspended, onCancelAll]);
 
   const handleSubmitSingleForm = useCallback(
     (interruptId: string, payload: Record<string, unknown>) => {
-      if (isSuspended) return;
-      void onSubmitCard({ interruptId, payload });
+      if (!isSuspended) void onSubmitCard({ interruptId, payload });
     },
     [isSuspended, onSubmitCard]
   );
 
+  const handleFormFileStateChange = useCallback((interruptId: string, state: FormFileState) => {
+    setFormFileStates((prev) => {
+      const current = prev[interruptId];
+      if (
+        current?.isFileUploading === state.isFileUploading &&
+        current?.hasFileError === state.hasFileError
+      ) {
+        return prev;
+      }
+      return { ...prev, [interruptId]: state };
+    });
+  }, []);
+
+  const workflowCards = useMemo(() => cards.filter(isWorkflowInteractiveCard), [cards]);
   const activeIndex = useMemo(() => {
-    const idx = cards.findIndex((card) => card.interruptId === activeInterruptId);
+    const idx = workflowCards.findIndex((card) => card.interruptId === activeInterruptId);
     return idx >= 0 ? idx : 0;
-  }, [activeInterruptId, cards]);
-
-  const activeCard = cards[activeIndex];
-
+  }, [activeInterruptId, workflowCards]);
   const formCards = useMemo(
     () =>
-      cards.filter(
-        (card): card is Extract<DockInteractiveCard, { type: 'userInput' }> =>
+      workflowCards.filter(
+        (card): card is Extract<WorkflowInteractiveCard, { type: 'userInput' }> =>
           card.type === 'userInput'
       ),
-    [cards]
+    [workflowCards]
   );
 
+  const firstCard = cards[0];
+  if (!firstCard) return null;
+
+  // Priority 2（query 模式）直接还原原生独立外观，零 Dock 外框且绝不出现分页器嵌套。
+  if (workflowCards.length === 0) {
+    if (firstCard.type === 'agentAsk') {
+      const parsedAsk = parseAgentAskArguments(firstCard.params.arguments);
+      if (!parsedAsk) return null;
+      return (
+        <AgentAskComposer
+          key={firstCard.interruptId}
+          questions={parsedAsk.questions}
+          showOptionValue={!hideAgentAskOptionDescription}
+          onSubmit={(answers) => {
+            if (!isSuspended) onSubmitAgentAsk(firstCard, parsedAsk.questions, answers);
+          }}
+        />
+      );
+    }
+    if (firstCard.type === 'workflowBuilderPreview') {
+      return <WorkflowBuilderPreviewComposer key={firstCard.interruptId} interactive={firstCard} />;
+    }
+    return null;
+  }
+
+  const activeCard = workflowCards[activeIndex];
   if (!activeCard) return null;
-
-  // 单张 query 模式交互卡直接还原原生独立外观，不套 Dock 外框也不额外增加外部取消按钮。
-  if (cards.length === 1 && activeCard.type === 'agentAsk') {
-    const parsedAsk = parseAgentAskArguments(activeCard.params.arguments);
-    if (!parsedAsk) return null;
-    return (
-      <AgentAskComposer
-        key={activeCard.interruptId}
-        questions={parsedAsk.questions}
-        showOptionValue={!hideAgentAskOptionDescription}
-        onSubmit={(answers) => {
-          if (isSuspended) return;
-          onSubmitAgentAsk(activeCard, parsedAsk.questions, answers);
-        }}
-      />
-    );
-  }
-
-  if (cards.length === 1 && activeCard.type === 'workflowBuilderPreview') {
-    return <WorkflowBuilderPreviewComposer key={activeCard.interruptId} interactive={activeCard} />;
-  }
 
   const activeCardLabel =
     activeCard.nodeName?.trim() || t(getInteractiveFallbackLabelKey(activeCard.type));
+  const activeDescription = activeCard.params.description?.trim() || '';
   const isActiveSubmitting = submittingIds.has(activeCard.interruptId);
-  const hasMultipleCards = cards.length > 1;
-  const canCollapse = canCollapseInterruptDock(cards);
+  const activeFormFileState = formFileStates[activeCard.interruptId] ?? DEFAULT_FORM_FILE_STATE;
 
   return (
-    <>
+    <Flex
+      w={'100%'}
+      maxH={'min(420px, 45vh)'}
+      border={'1px solid'}
+      borderColor={'myGray.250'}
+      borderRadius={'20px'}
+      bg={'white'}
+      boxShadow={'0px 5px 10px rgba(19, 51, 107, 0.13)'}
+      direction={'column'}
+      minH={0}
+      p={4}
+      overflow={'hidden'}
+    >
       <Flex
-        w={'100%'}
-        border={'1px solid'}
-        borderColor={'myGray.250'}
-        borderRadius={'20px'}
-        bg={'white'}
-        boxShadow={'0px 5px 10px rgba(19, 51, 107, 0.13)'}
-        direction={'column'}
-        minH={0}
-        overflow={'hidden'}
+        alignItems={'center'}
+        justifyContent={'space-between'}
+        flexWrap={'wrap'}
+        columnGap={3}
+        rowGap={2}
+        px={1}
+        flexShrink={0}
       >
-        <Flex
-          alignItems={'center'}
-          justifyContent={'space-between'}
-          gap={3}
-          px={4}
-          pt={4}
-          pb={2.5}
-          flexShrink={0}
-        >
-          <MyTooltip label={activeCardLabel} showOnlyWhenOverflow>
-            <Box
-              minW={0}
-              flex={1}
-              color={'myGray.900'}
-              fontSize={'md'}
-              fontWeight={500}
-              lineHeight={6}
-              noOfLines={1}
-            >
-              {activeCardLabel}
-            </Box>
-          </MyTooltip>
+        <MyTooltip label={activeCardLabel} showOnlyWhenOverflow>
+          <Box
+            flex={'1 1 160px'}
+            minW={0}
+            color={'myGray.900'}
+            fontSize={'md'}
+            fontWeight={500}
+            lineHeight={'24px'}
+            overflow={'hidden'}
+            textOverflow={'ellipsis'}
+            whiteSpace={'nowrap'}
+          >
+            {activeCardLabel}
+          </Box>
+        </MyTooltip>
 
-          <Flex alignItems={'center'} gap={2} flexShrink={0}>
-            {hasMultipleCards && (
-              <Flex alignItems={'center'} gap={2} mr={1}>
-                <Button
-                  type={'button'}
-                  variant={'pagination'}
-                  style={{ minWidth: '24px' }}
-                  w={6}
-                  h={6}
-                  minW={6}
-                  maxW={6}
-                  minH={6}
-                  maxH={6}
-                  borderRadius={'full'}
-                  p={0}
-                  bg={'myGray.150'}
-                  _hover={{ bg: 'myGray.150' }}
-                  _disabled={{ opacity: 0.5, bg: 'myGray.150' }}
-                  isDisabled={activeIndex <= 0}
-                  onClick={() => {
-                    const prevCard = cards[activeIndex - 1];
-                    if (prevCard) onSelectInterruptId(prevCard.interruptId);
-                  }}
-                  aria-label={t('chat:Previous')}
-                >
-                  <MyIcon
-                    name={'common/leftArrowLight'}
-                    w={'6px'}
-                    color={darkMode ? undefined : '#262A32'}
-                  />
-                </Button>
-                <Box color={'myGray.500'} fontSize={'sm'} fontWeight={500} whiteSpace={'nowrap'}>
-                  {activeIndex + 1}
-                  <Box as={'span'} mx={1}>
-                    /
-                  </Box>
-                  <Box as={'span'} color={'myGray.900'}>
-                    {cards.length}
-                  </Box>
+        <Flex alignItems={'center'} gap={2} flexShrink={0} ml={'auto'} minH={'24px'}>
+          {workflowCards.length > 1 && (
+            <Flex alignItems={'center'} gap={2}>
+              <PagerNavButton
+                iconName={'common/leftArrowLight'}
+                label={t('chat:Previous')}
+                isDisabled={activeIndex <= 0}
+                darkMode={darkMode}
+                onClick={() => {
+                  const prevCard = workflowCards[activeIndex - 1];
+                  if (prevCard) onSelectInterruptId(prevCard.interruptId);
+                }}
+              />
+              <Box color={'myGray.500'} fontSize={'sm'} fontWeight={500} whiteSpace={'nowrap'}>
+                {activeIndex + 1}
+                <Box as={'span'} mx={1}>
+                  /
                 </Box>
-                <Button
-                  type={'button'}
-                  variant={'pagination'}
-                  style={{ minWidth: '24px' }}
-                  w={6}
-                  h={6}
-                  minW={6}
-                  maxW={6}
-                  minH={6}
-                  maxH={6}
-                  borderRadius={'full'}
-                  p={0}
-                  bg={'myGray.150'}
-                  _hover={{ bg: 'myGray.150' }}
-                  _disabled={{ opacity: 0.5, bg: 'myGray.150' }}
-                  isDisabled={activeIndex >= cards.length - 1}
-                  onClick={() => {
-                    const nextCard = cards[activeIndex + 1];
-                    if (nextCard) onSelectInterruptId(nextCard.interruptId);
-                  }}
-                  aria-label={t('chat:Next')}
-                >
-                  <MyIcon
-                    name={'common/rightArrow'}
-                    w={'6px'}
-                    color={darkMode ? undefined : '#262A32'}
-                  />
-                </Button>
-              </Flex>
-            )}
-
-            {canCollapse && (
-              <DockIconButton
-                label={t('chat:interactive.dock.collapse')}
-                iconName={'core/chat/chevronDown'}
-                color={'myGray.600'}
-                onClick={onCollapse}
+                <Box as={'span'} color={'myGray.900'}>
+                  {workflowCards.length}
+                </Box>
+              </Box>
+              <PagerNavButton
+                iconName={'common/rightArrow'}
+                label={t('chat:Next')}
+                isDisabled={activeIndex >= workflowCards.length - 1}
+                darkMode={darkMode}
+                onClick={() => {
+                  const nextCard = workflowCards[activeIndex + 1];
+                  if (nextCard) onSelectInterruptId(nextCard.interruptId);
+                }}
               />
-            )}
-            {onCancelAll && (
-              <DockIconButton
-                label={t('chat:interactive.dock.cancel')}
-                iconName={'common/closeLight'}
-                isDisabled={isCancelling || isSuspended}
-                onClick={handleRequestCancelAll}
-              />
-            )}
-          </Flex>
-        </Flex>
+            </Flex>
+          )}
 
-        <Box px={4} pt={1.5} pb={4} minH={0} maxH={'45vh'} overflowY={'auto'} overflowX={'hidden'}>
-          {formCards.map((card) => (
-            <DockFormCard
-              key={card.interruptId}
-              card={card}
-              isActive={activeCard.interruptId === card.interruptId}
-              isSubmitting={submittingIds.has(card.interruptId)}
-              isCancelling={isCancelling}
-              isSuspended={isSuspended}
-              onSubmitSingle={handleSubmitSingleForm}
-            />
-          ))}
-
-          {activeCard.type === 'userSelect' && (
-            <SelectOptionsComponent
-              key={activeCard.interruptId}
-              interactiveParams={activeCard.params}
-              isDisabled={isActiveSubmitting || isCancelling || isSuspended}
-              onSelect={(value) => {
-                if (isSuspended) return;
-                void onSubmitCard({ interruptId: activeCard.interruptId, payload: value });
+          {onCancelAll && (
+            <Button
+              type={'button'}
+              variant={'unstyled'}
+              display={'inline-flex'}
+              alignItems={'center'}
+              justifyContent={'center'}
+              gap={1.5}
+              h={'32px'}
+              minH={'32px'}
+              minW={'auto'}
+              p={2}
+              borderRadius={'full'}
+              bg={'transparent'}
+              color={'myGray.600'}
+              fontSize={'xs'}
+              fontWeight={500}
+              lineHeight={'16px'}
+              letterSpacing={'0.5px'}
+              whiteSpace={'nowrap'}
+              isLoading={isCancelling}
+              isDisabled={isCancelling || isSuspended}
+              _hover={
+                isCancelling || isSuspended ? undefined : { bg: 'myGray.05', color: 'red.500' }
+              }
+              _focusVisible={{
+                bg: 'myGray.05',
+                color: 'red.500',
+                boxShadow: 'none',
+                outline: 'none'
               }}
-            />
+              _active={{ transform: 'none' }}
+              onClick={handleRequestCancelAll}
+            >
+              <MyIcon name={'core/chat/sidebar/logout'} w={'16px'} h={'16px'} flexShrink={0} />
+              <Box as={'span'}>{t('chat:interactive.dock.terminate')}</Box>
+            </Button>
           )}
-
-          {activeCard.type === 'agentAsk' &&
-            (() => {
-              const parsedAsk = parseAgentAskArguments(activeCard.params.arguments);
-              if (!parsedAsk) return null;
-              return (
-                <AgentAskComposer
-                  key={activeCard.interruptId}
-                  questions={parsedAsk.questions}
-                  showOptionValue={!hideAgentAskOptionDescription}
-                  onSubmit={(answers) => {
-                    if (isSuspended) return;
-                    onSubmitAgentAsk(activeCard, parsedAsk.questions, answers);
-                  }}
-                />
-              );
-            })()}
-
-          {activeCard.type === 'workflowBuilderPreview' && (
-            <WorkflowBuilderPreviewComposer key={activeCard.interruptId} interactive={activeCard} />
-          )}
-        </Box>
+        </Flex>
       </Flex>
-      <CancelConfirmModal />
-    </>
+
+      <Box
+        flex={1}
+        minH={0}
+        px={1}
+        pt={activeDescription ? 2 : 4}
+        overflowY={'auto'}
+        overflowX={'hidden'}
+      >
+        {activeDescription && (
+          <Box mb={3} fontSize={'sm'} lineHeight={'20px'} color={'myGray.500'}>
+            <Markdown source={activeDescription} />
+          </Box>
+        )}
+
+        {formCards.map((card) => (
+          <DockFormCard
+            key={card.interruptId}
+            card={card}
+            formId={`${formIdPrefix}-${card.interruptId}`}
+            isActive={activeCard.interruptId === card.interruptId}
+            isDisabled={submittingIds.has(card.interruptId) || isCancelling || isSuspended}
+            onSubmitSingle={handleSubmitSingleForm}
+            onFileStateChange={handleFormFileStateChange}
+          />
+        ))}
+
+        {activeCard.type === 'userSelect' && (
+          <SelectOptionsComponent
+            key={activeCard.interruptId}
+            interactiveParams={activeCard.params}
+            hideDescription
+            isDisabled={isActiveSubmitting || isCancelling || isSuspended}
+            onSelect={(value) => {
+              if (!isSuspended) {
+                void onSubmitCard({ interruptId: activeCard.interruptId, payload: value });
+              }
+            }}
+          />
+        )}
+      </Box>
+
+      {activeCard.type === 'userInput' && !isSuspended && (
+        <Flex justifyContent={'flex-end'} pt={4} px={1} flexShrink={0}>
+          <Button
+            type={'submit'}
+            form={`${formIdPrefix}-${activeCard.interruptId}`}
+            size={'md'}
+            px={5}
+            isLoading={isActiveSubmitting}
+            isDisabled={
+              isActiveSubmitting ||
+              isCancelling ||
+              activeFormFileState.isFileUploading ||
+              activeFormFileState.hasFileError
+            }
+          >
+            {t('common:Submit')}
+          </Button>
+        </Flex>
+      )}
+    </Flex>
   );
 });
 

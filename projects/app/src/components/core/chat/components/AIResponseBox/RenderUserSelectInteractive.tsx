@@ -1,7 +1,6 @@
-import { Box, Flex } from '@chakra-ui/react';
+import { Box } from '@chakra-ui/react';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { useTranslation } from 'next-i18next';
 import React from 'react';
 import { SelectOptionsComponent } from '../Interactive/InteractiveComponents';
 import {
@@ -21,28 +20,29 @@ const RenderUserSelectInteractive = React.memo(function RenderUserSelectInteract
 }: {
   interactive: Extract<ClientInteractiveCard, { type: 'userSelect' }>;
 }) {
-  const { t } = useTranslation();
   const effectiveAnswer = interactive.params.userSelectedVal || '';
   const { isOptionsExpanded, selectedAnswerPlacement, shouldShowOptions, toggleOptionsExpanded } =
     useInteractiveChoiceCollapse(effectiveAnswer);
 
   return (
     <InteractiveCard>
-      {(interactive.nodeName || interactive.status === 'expired') && (
-        <Flex alignItems={'center'} justifyContent={'space-between'} gap={2} mb={2}>
-          {interactive.nodeName && (
-            <MyTooltip label={interactive.nodeName} showOnlyWhenOverflow>
-              <Box fontSize={'xs'} fontWeight={'medium'} color={'myGray.600'} noOfLines={1}>
-                {interactive.nodeName}
-              </Box>
-            </MyTooltip>
-          )}
-          {interactive.status === 'expired' && (
-            <Box fontSize={'xs'} color={'myGray.500'} flexShrink={0}>
-              {t('chat:interactive.pill.expired')}
+      {interactive.nodeName && (
+        <Box mb={2}>
+          <MyTooltip label={interactive.nodeName} showOnlyWhenOverflow>
+            <Box
+              fontSize={'md'}
+              fontWeight={500}
+              lineHeight={'24px'}
+              color={'myGray.600'}
+              minW={0}
+              overflow={'hidden'}
+              textOverflow={'ellipsis'}
+              whiteSpace={'nowrap'}
+            >
+              {interactive.nodeName}
             </Box>
-          )}
-        </Flex>
+          </MyTooltip>
+        </Box>
       )}
       {selectedAnswerPlacement === 'above' && (
         <Box mb={3}>

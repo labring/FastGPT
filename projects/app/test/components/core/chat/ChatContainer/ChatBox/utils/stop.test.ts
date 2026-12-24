@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   createCapturedStopHandlers,
-  requestStopAndAbortClient
+  createInterruptSessionState,
+  executeInterruptSubmit,
+  invalidateInterruptSession,
+  isInterruptSessionStale,
+  requestStopAndAbortClient,
+  runExclusiveInterruptCancel
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/stop';
 
 describe('requestStopAndAbortClient', () => {
@@ -104,5 +110,133 @@ describe('requestStopAndAbortClient', () => {
 
     expect(controllerA.signal.aborted).toBe(true);
     expect(controllerB.signal.aborted).toBe(false);
+  });
+});
+
+describe('executeInterruptSubmit & invalidateInterruptSession', () => {
+  it('discards late attach/draft fallback on terminate or unmount, checks stopEpoch staleness, and clears deferred refs', async () => {
+    const session = createInterruptSessionState<{ text: string }>();
+    type SubmitRes = { streamMode: 'existing' | 'attach'; acceptedInterruptIds: string[] };
+    const makeSubmitArgs = (
+      overrides: Partial<
+        Parameters<typeof executeInterruptSubmit<{ text: string }, SubmitRes>>[0]
+      > = {}
+    ) => ({
+      session,
+      isSessionActive: () => true,
+      answerId: 'int-1',
+      submit: vi.fn(async () => ({ streamMode: 'existing' as const, acceptedInterruptIds: [] })),
+      isStreamActive: () => false,
+      isRoundPending: () => false,
+      isChatTest: false,
+      draftPromptInput: { text: 'draft' },
+      onAccepted: vi.fn(),
+      onRefreshRecords: vi.fn(async () => undefined),
+      onAttachStream: vi.fn(() => false),
+      onSendPrompt: vi.fn(),
+      onError: vi.fn(),
+      onClearSubmitting: vi.fn(),
+      ...overrides
+    });
+
+    // 1. 正在取消态入口直接拦截；卸载 resetCancelling 同步递增 epoch 并清空取消锁
+    session.isCancelling = true;
+    const blocked = makeSubmitArgs();
+    await executeInterruptSubmit(blocked);
+    expect(blocked.submit).not.toHaveBeenCalled();
+    expect(blocked.onClearSubmitting).toHaveBeenCalledOnce();
+    const afterUnmountEpoch = invalidateInterruptSession(session, { resetCancelling: true });
+    expect(session.isCancelling).toBe(false);
+    expect(isInterruptSessionStale({ session, epoch: afterUnmountEpoch })).toBe(false);
+
+    // 2. 飞行中普通提交返回 streamMode=attach 前被终止/卸载：绝不挂接流、不写 pendingAttach、不记入 accepted
+    const attachDeferred = Promise.withResolvers<{
+      streamMode: 'attach';
+      acceptedInterruptIds: string[];
+    }>();
+    const attachArgs = makeSubmitArgs({
+      answerId: 'int-attach',
+      submit: () => attachDeferred.promise
+    });
+    const inFlightAttach = executeInterruptSubmit(attachArgs);
+    const stopEpoch = invalidateInterruptSession(session);
+    expect(isInterruptSessionStale({ session, epoch: afterUnmountEpoch })).toBe(true);
+    expect(isInterruptSessionStale({ session, epoch: stopEpoch })).toBe(false);
+    attachDeferred.resolve({ streamMode: 'attach', acceptedInterruptIds: ['int-attach'] });
+    await inFlightAttach;
+    expect(attachArgs.onAccepted).not.toHaveBeenCalled();
+    expect(attachArgs.onAttachStream).not.toHaveBeenCalled();
+    expect(session.pendingAttach).toBe(false);
+    expect(attachArgs.onClearSubmitting).toHaveBeenCalledOnce();
+
+    // 3. 飞行中 chatTest 热提交触发草稿回退前被终止：绝不重发 sendPrompt、不写入 pendingDraftSubmit
+    const draftDeferred = Promise.withResolvers<{
+      streamMode: 'existing';
+      acceptedInterruptIds: string[];
+    }>();
+    const draftArgs = makeSubmitArgs({
+      answerId: 'int-draft',
+      isStreamActive: () => true,
+      isChatTest: true,
+      submit: () => draftDeferred.promise
+    });
+    const inFlightDraft = executeInterruptSubmit(draftArgs);
+    invalidateInterruptSession(session);
+    expect(isInterruptSessionStale({ session, epoch: stopEpoch })).toBe(true);
+    draftDeferred.reject(new Error(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR));
+    await inFlightDraft;
+    expect(draftArgs.onSendPrompt).not.toHaveBeenCalled();
+    expect(draftArgs.onError).not.toHaveBeenCalled();
+    expect(session.pendingDraftSubmit).toBeUndefined();
+
+    // 4. 停流/终止统一清空已排队的延迟挂接与草稿重发缓存
+    session.pendingAttach = true;
+    session.pendingDraftSubmit = { text: 'queued-draft' };
+    const prevEpoch = session.epoch;
+    expect(invalidateInterruptSession(session)).toBe(prevEpoch + 1);
+    expect(session.pendingAttach).toBe(false);
+    expect(session.pendingDraftSubmit).toBeUndefined();
+
+    // 5. 并发 stop + cancel 共享 isCancelling 互斥锁不死锁，且等待窗口内提交被原子拦截
+    const stopDeferred = Promise.withResolvers<void>();
+    const cancellingChanges: boolean[] = [];
+    const firstStop = runExclusiveInterruptCancel({
+      session,
+      isSessionActive: () => true,
+      onCancellingChange: (val) => cancellingChanges.push(val),
+      run: async () => {
+        await stopDeferred.promise;
+      }
+    });
+    const epochDuringStop = session.epoch;
+    const secondCancelRun = vi.fn(async () => undefined);
+    expect(
+      await runExclusiveInterruptCancel({
+        session,
+        isSessionActive: () => true,
+        onCancellingChange: (val) => cancellingChanges.push(val),
+        run: secondCancelRun
+      })
+    ).toBe(false);
+    expect(secondCancelRun).not.toHaveBeenCalled();
+    expect(session.epoch).toBe(epochDuringStop);
+
+    // 停流等待窗口内点击 Dock 提交被原子拦截，绝不触发 submit 或写入延迟 ref
+    const windowSubmit = makeSubmitArgs({
+      answerId: 'int-window',
+      submit: vi.fn(async () => ({
+        streamMode: 'attach' as const,
+        acceptedInterruptIds: ['int-window']
+      }))
+    });
+    await executeInterruptSubmit(windowSubmit);
+    expect(windowSubmit.submit).not.toHaveBeenCalled();
+    expect(session.pendingAttach).toBe(false);
+    expect(session.pendingDraftSubmit).toBeUndefined();
+
+    stopDeferred.resolve();
+    expect(await firstStop).toBe(true);
+    expect(session.isCancelling).toBe(false);
+    expect(cancellingChanges).toEqual([true, false]);
   });
 });
