@@ -24,6 +24,7 @@ import {
 import { createCompleteResponse } from './response/complete';
 import {
   normalizeLLMCacheUsage,
+  resolveCallTokens,
   isTerminatedFinishReason,
   normalizeCompletionFinishReason,
   reconcileFinalToolCalls,
@@ -99,12 +100,13 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
   // 单次分项完整且与计价量一致时沿用原返回形状。总量冲突、明确零及续写逐次保留。
   const usageCalls = (inputTokens: number, outputTokens: number) => {
     const [call] = calls;
-    return calls.length > 1 ||
-      (call?.totalTokens !== undefined &&
-        (call.inputTokens !== inputTokens ||
-          call.outputTokens !== outputTokens ||
-          call.totalTokens !== inputTokens + outputTokens))
-      ? { calls }
+    if (!call) return {};
+    if (calls.length > 1) return { calls };
+    const meter = resolveCallTokens(call, { inputTokens, outputTokens });
+    return meter.inputTokens !== inputTokens ||
+      meter.outputTokens !== outputTokens ||
+      (meter.totalTokens !== undefined && meter.totalTokens !== inputTokens + outputTokens)
+      ? { calls: [meter] }
       : {};
   };
   const accumulator = useLLMResponseAccumulator({ supportReason: model.config.reasoning });

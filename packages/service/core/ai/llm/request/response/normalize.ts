@@ -5,6 +5,7 @@ import type {
   StreamResponseType,
   UnStreamResponseType
 } from '@fastgpt/global/core/ai/llm/type';
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import type { BlockedToolCallReason } from '../types';
 
 /** 兼容供应商添加的字面量 functions. 前缀，不改变 functions_search 等合法名称。 */
@@ -207,3 +208,16 @@ export const reconcileFinalToolCalls = ({
 
   return { toolCalls: reconciledCalls, blockedToolCalls };
 };
+
+/** 显式 0 优先。已有总量时缺失分项保持缺省，否则沿用模型层已有估算，不改变计价。 */
+export const resolveCallTokens = (
+  call: ModelCallUsage,
+  fallback: { inputTokens: number; outputTokens: number }
+) =>
+  call.totalTokens !== undefined
+    ? call
+    : {
+        ...call,
+        inputTokens: call.inputTokens ?? fallback.inputTokens,
+        outputTokens: call.outputTokens ?? fallback.outputTokens
+      };

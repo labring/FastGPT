@@ -1,3 +1,4 @@
+import { sumUsageTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { SubmitUsageSchema } from '@fastgpt/global/support/wallet/usage/task';
 import * as submission from '@fastgpt/service/support/wallet/usage/submit';
 import { IncomingMessage, ServerResponse } from 'node:http';
@@ -149,6 +150,16 @@ describe('audio transcription API', () => {
       usage: { type: 'duration', seconds: 0, total_tokens: 0 },
       duration: 0
     },
+    {
+      label: 'gateway reports one token per second',
+      usage: { type: 'duration', seconds: 5, total_tokens: 5 },
+      duration: 5
+    },
+    {
+      label: 'gateway explicitly reports zero tokens',
+      usage: { type: 'duration', seconds: 5, total_tokens: 0 },
+      duration: 5
+    },
     { label: 'duration only', usage: { type: 'duration', seconds: 5 }, duration: 5 },
     { label: 'zero seconds', usage: { seconds: 0, total_tokens: 77 }, duration: 0 },
     { label: 'subsecond audio', usage: { seconds: 0.2, total_tokens: 77 }, duration: 0.2 }
@@ -181,6 +192,7 @@ describe('audio transcription API', () => {
       expect(bill.list?.[0]).toMatchObject({ inputTokens: 60, outputTokens: 17 });
       expect(bill.list?.[0]?.totalTokens).toBe(999);
     } else expect(bill.list?.[0]?.totalTokens).toBe(usage?.total_tokens);
+    expect(sumUsageTokens(bill.list ?? [])).toBe(usage?.total_tokens);
     expect(bill.list?.[0]).not.toHaveProperty('sttBilling');
     expect(result).toMatchObject({ status: 200, body: { code: 200, data: '测试文本' } });
     expect(mocks.clearDiskTempFiles).toHaveBeenCalledWith([temporaryFile]);

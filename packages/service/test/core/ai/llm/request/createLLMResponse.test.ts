@@ -1,3 +1,4 @@
+import { modelCallCharges, sumUsageTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import type {
   ChatCompletionMessageParam,
@@ -536,6 +537,35 @@ describe('createLLMResponse', () => {
       }
     );
 
+    it.each([
+      [{ prompt_tokens: 7, completion_tokens: 0 }, 7, 0],
+      [{ prompt_tokens: 7 }, 7, 100],
+      [{ prompt_tokens: 0, completion_tokens: 2 }, 0, 2],
+      [{ completion_tokens: 0 }, 100, 0]
+    ] as const)(
+      'preserves zero and uses existing fallback only for absent directions %j',
+      async (usage, inputTokens, outputTokens) => {
+        const create = vi.fn().mockResolvedValue({
+          choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage
+        });
+        mockGetAIApi.mockReturnValue(createMockAIApiResult({ chat: { completions: { create } } }));
+        const result = await createLLMResponse({
+          body: {
+            model: createMockModelData(),
+            messages: [{ role: 'user', content: 'Hi' }],
+            stream: false
+          }
+        });
+        expect(result.usage).toMatchObject({
+          inputTokens: inputTokens || 100,
+          outputTokens: outputTokens || 100
+        });
+        const rows = modelCallCharges(result.usage, 3);
+        expect(rows).toMatchObject([{ inputTokens, outputTokens, totalPoints: 3 }]);
+        expect(sumUsageTokens(rows)).toBe(inputTokens + outputTokens);
+      }
+    );
     it.each([
       { total_tokens: 37 },
       { total_tokens: 0 },

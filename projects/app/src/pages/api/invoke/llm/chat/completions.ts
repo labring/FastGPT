@@ -46,7 +46,10 @@ import {
 import { isModelRequestError } from '@fastgpt/service/core/ai/error';
 import { createChatCompletion } from '@fastgpt/service/core/ai/llm/request/createChatCompletion';
 import { llmCompletionsBodyFormat } from '@fastgpt/service/core/ai/llm/request/requestBody';
-import { normalizeLLMCacheUsage } from '@fastgpt/service/core/ai/llm/request/response/normalize';
+import {
+  normalizeLLMCacheUsage,
+  resolveCallTokens
+} from '@fastgpt/service/core/ai/llm/request/response/normalize';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   extractBearerToken,
@@ -243,16 +246,16 @@ export const settleInvokeModelUsage = async (
     });
     const totalPoints = context.usedUserOpenAIKey ? 0 : calculatedPoints;
 
-    // 计价继续用原有兜底值，统计优先采用同一次请求的完整总量。
-    const meter = {
-      inputTokens:
-        context.usage?.total_tokens !== undefined ? context.usage.prompt_tokens : inputTokens,
-      outputTokens:
-        context.usage?.total_tokens !== undefined ? context.usage.completion_tokens : outputTokens,
-      totalTokens: context.usage?.total_tokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    };
+    const meter = resolveCallTokens(
+      {
+        inputTokens: context.usage?.prompt_tokens,
+        outputTokens: context.usage?.completion_tokens,
+        totalTokens: context.usage?.total_tokens,
+        cacheReadTokens,
+        cacheCreationTokens
+      },
+      { inputTokens, outputTokens }
+    );
     // 3. 解析工具展示名作为账单模块名。
     const moduleName = await context.processor.resolveToolName({ lang: context.lang });
 

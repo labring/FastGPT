@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -97,10 +98,10 @@ describe('optimizePrompt SSE error handling', () => {
           ]
         }
       });
-      await handler(
-        { body: { ...target, optimizerInput: 'test', modelId: '68ad85a7463006c963799a05' } } as any,
-        { setHeader: vi.fn(), write: vi.fn(), end: vi.fn() } as any
-      );
+      const { req, res } = createNextHttpContext({
+        body: { ...target, optimizerInput: 'test', modelId: '68ad85a7463006c963799a05' }
+      });
+      await handler(req, res);
       expect(mocks.submit).toHaveBeenCalledWith(
         expect.objectContaining({
           ...target,

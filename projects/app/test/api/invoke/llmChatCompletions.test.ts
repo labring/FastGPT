@@ -939,6 +939,41 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       }
     );
 
+    it.each([
+      [{ prompt_tokens: 7, completion_tokens: 0 }, 7, 0],
+      [{ prompt_tokens: 7 }, 7, 100],
+      [{ prompt_tokens: 0, completion_tokens: 2 }, 0, 2]
+    ] as const)(
+      'meters invoked models without a total independently of pricing %j',
+      async (usage, inputTokens, outputTokens) => {
+        const token = createInvokeToken({ evaluation });
+        mocks.countGptMessagesTokens.mockResolvedValue(100);
+        mocks.createChatCompletion.mockResolvedValueOnce({
+          response: {
+            id: 'chatcmpl-zero',
+            object: 'chat.completion',
+            created: 1700000101,
+            model: 'gpt-4o-2024-11-20',
+            choices: [
+              { index: 0, message: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }
+            ],
+            usage
+          },
+          isStreamResponse: false,
+          requestMeta: { usedUserOpenAIKey: false }
+        });
+        const { req, res } = createNextHttpContext({
+          headers: { authorization: `Bearer ${token}` },
+          body: { model: ACTIVE_SYSTEM_LLM_ID, messages: [{ role: 'user', content: 'Ask' }] }
+        });
+        await completionsRoute(req, res);
+        expect(mocks.pushChatItemUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            nodeUsages: [expect.objectContaining({ inputTokens, outputTokens })]
+          })
+        );
+      }
+    );
     it('routes an evaluation tool call using the signed lease and skips the standalone plugin order', async () => {
       const token = createInvokeToken({ usageId: '', evaluation });
       mocks.createChatCompletion.mockResolvedValueOnce({
