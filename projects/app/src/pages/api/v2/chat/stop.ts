@@ -1,7 +1,11 @@
 import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import {
+  assertTestChatWriteAccess,
+  authChatTargetCrud,
+  isTestChatRecord
+} from '@fastgpt/service/core/chat/auth';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import {
   StopV2ChatSchema,
@@ -26,6 +30,12 @@ async function handler(req: NextApiRequest, _res: NextApiResponse): Promise<Stop
     sourceId,
     chatId,
     outLinkAuthData
+  });
+  assertTestChatWriteAccess({
+    isTestChat: isTestChatRecord(authRes.chat),
+    authType: authRes.authType,
+    isProxy: authRes.isProxy,
+    canWrite: authRes.canWrite
   });
   const resolvedSourceId = authRes.sourceId;
 

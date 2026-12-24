@@ -254,12 +254,40 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         remainingQueuedPausedTools: [] as AgentQueuedPausedTool[]
       };
     }
-    const queued = restoredState.queuedPausedTools ?? [];
     const answeringEntries = checkpointContext
       ? Array.from(checkpointContext.answeringInterrupts.values())
           .filter((item) => !item.consumed)
           .map((item) => item.entry)
       : [];
+    // 若上游欠费暂停重签了子中断 interruptId（未重进 Agent 节点），按权威 initialPendingInterrupts 同步最新 ID，
+    // 防止残余工具继续携带旧 ID 回传导致后续热答卷匹配失败或冷态复活旧卡。
+    const authoritativeInterrupts = checkpointContext?.initialPendingInterrupts ?? [];
+    const matchesToolScope = (
+      entry: PendingInterruptEntry,
+      toolCallId: string,
+      toolScope: string
+    ) =>
+      entry.parentToolCallId === toolCallId ||
+      entry.scopePath === toolScope ||
+      entry.scopePath.startsWith(`${toolScope}/`);
+    const queued = (restoredState.queuedPausedTools ?? []).flatMap((item) => {
+      if (!checkpointContext || authoritativeInterrupts.length === 0) return [item];
+      const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
+      const synced = authoritativeInterrupts.filter((entry) =>
+        matchesToolScope(entry, item.toolCallId, toolScope)
+      );
+      if (synced.length === 0) {
+        return answeringEntries.some((entry) => matchesToolScope(entry, item.toolCallId, toolScope))
+          ? [item]
+          : [];
+      }
+      return [
+        {
+          ...item,
+          interrupts: synced.map((entry) => ({ ...entry, parentToolCallId: item.toolCallId }))
+        }
+      ];
+    });
     const matched =
       answeringEntries.length > 0
         ? queued.filter((item) =>
@@ -269,9 +297,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
               }
               if (!checkpointContext) return false;
               const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
-              return (
-                answering.scopePath === toolScope || answering.scopePath.startsWith(`${toolScope}/`)
-              );
+              return matchesToolScope(answering, item.toolCallId, toolScope);
             })
           )
         : [];
@@ -607,6 +633,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     let directAskFromBatch: ReturnType<typeof AgentAskInteractiveSchema.safeParse> | undefined;
 
     for (let stepIndex = 0; stepIndex < toolTargetsToRun.length; stepIndex += 1) {
+      const stepStartIdx = assistantResponses.length;
       const targetTool = toolTargetsToRun[stepIndex];
       const hasRemainingAfterThis =
         stepIndex < toolTargetsToRun.length - 1 ||
@@ -684,7 +711,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         }
       }
 
-      // 将本步已更新的工具回执合入 currentRequestMessages 末尾 AI 消息，供同批次下一个工具及后续 LLM 消费。
+      // 将本步新增的工具回执增量合入 currentRequestMessages 末尾 AI 消息，供同批次下一个工具及后续 LLM 消费。
       if (stepIndex < toolTargetsToRun.length - 1) {
         const lastAiIdx = currentRequestMessages.findLastIndex(
           (item) => item.obj === ChatRoleEnum.AI
@@ -698,7 +725,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
                 ...lastAi,
                 value: mergeResumedAssistantValues({
                   existing: lastAi.value,
-                  incoming: outputSummary.assistantResponses
+                  incoming: assistantResponses.slice(stepStartIdx)
                 })
               },
               ...currentRequestMessages.slice(lastAiIdx + 1)
@@ -742,7 +769,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       (hasInteractivePause || hasCarryoverPausedTools)
     ) {
       const nextTranscript: ChatItemMiniType[] = [
-        ...currentRequestMessages,
+        ...requestMessages,
         {
           dataId: responseChatItemId,
           obj: ChatRoleEnum.AI,

@@ -19,6 +19,7 @@ import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publis
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { isTestChatRecord } from '@fastgpt/service/core/chat/auth';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
@@ -50,6 +51,8 @@ export const authChatCompletionHeaderRequest = async ({
     app: AppEntityType;
     isRoot?: boolean;
     apiKeyType?: ApiKeyTypeEnum;
+    isTestChat: boolean;
+    canWrite: boolean;
   }
 > => {
   const {
@@ -166,7 +169,9 @@ export const authChatCompletionHeaderRequest = async ({
     showSkillReferences,
     hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app,
     isRoot,
-    apiKeyType
+    apiKeyType,
+    isTestChat: isTestChatRecord(chat),
+    canWrite: permission.hasWritePer
   };
 };
 
@@ -189,6 +194,8 @@ export const authShareChatRequest = async ({
     app: AppEntityType;
     isRoot?: boolean;
     apiKeyType?: ApiKeyTypeEnum;
+    isTestChat: boolean;
+    canWrite: boolean;
   }
 > => {
   const {
@@ -246,6 +253,8 @@ export const authShareChatRequest = async ({
     isRoot,
     isAnonymousVisitor: !hasVerifiedMember,
     showRunningStatus,
-    showSkillReferences
+    showSkillReferences,
+    isTestChat: isTestChatRecord(chat),
+    canWrite: false
   };
 };

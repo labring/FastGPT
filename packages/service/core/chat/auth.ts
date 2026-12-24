@@ -63,6 +63,36 @@ type AuthChatTargetCrudResult = {
   isProxy?: boolean;
 } & (typeof chatSourceResponseOptions)[ChatSourceTypeEnum];
 
+/** 判断会话是否属于编辑器未发布调试（chatTest）会话（兼容 publishSource 与旧 source 字段）。 */
+export const isTestChatRecord = (
+  chat?: { publishSource?: { type?: string }; source?: string } | null
+): boolean =>
+  Boolean(
+    chat &&
+    (chat.publishSource?.type === ChatSourceEnum.test || chat.source === ChatSourceEnum.test)
+  );
+
+/**
+ * 校验未发布调试会话（chatTest）的写操作权限：
+ * 与 `/api/core/chat/chatTest` 保持一致，仅允许直接登录态（非 API Key / 非 authProxy）且具备应用写权限的成员。
+ */
+export const assertTestChatWriteAccess = ({
+  isTestChat,
+  authType,
+  isProxy,
+  canWrite
+}: {
+  isTestChat: boolean;
+  authType?: string;
+  isProxy?: boolean;
+  canWrite: boolean;
+}): void => {
+  if (!isTestChat) return;
+  if (authType !== AuthUserTypeEnum.token || isProxy || !canWrite) {
+    throw ChatErrEnum.unAuthChat;
+  }
+};
+
 /** 校验实际记录的归属；先查记录再检查，避免把无权访问的 chatId 当成新会话。 */
 export const assertChatAccess = ({
   chat,

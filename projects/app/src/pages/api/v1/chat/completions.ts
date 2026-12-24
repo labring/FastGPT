@@ -56,6 +56,8 @@ import {
   authChatCompletionHeaderRequest,
   authShareChatRequest
 } from '@/service/support/permission/auth/chatCompletion';
+import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { assertTestChatWriteAccess } from '@fastgpt/service/core/chat/auth';
 import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import {
   getCompletionStartHookText,
@@ -128,7 +130,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       outLinkUserId = customUid,
       hasVerifiedMember,
       isAnonymousVisitor,
-      showRunningStatus
+      showRunningStatus,
+      isTestChat,
+      canWrite
     } = await (async () => {
       // share chat
       if (shareId && outLinkUid) {
@@ -160,6 +164,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         showSkillReferences: true
       });
     })();
+
+    // 未发布调试会话（chatTest）禁止借线上已发布 completions 执行或被覆写 publishSource。
+    assertTestChatWriteAccess({
+      isTestChat: Boolean(isTestChat),
+      authType,
+      isProxy: Boolean(authProxy),
+      canWrite: Boolean(canWrite)
+    });
+    if (isTestChat) {
+      throw new UserError(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
+    }
 
     if (
       !(await teamFrequencyLimit({

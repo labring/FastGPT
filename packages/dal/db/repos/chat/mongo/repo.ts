@@ -115,7 +115,8 @@ const CHAT_AUTH_CHECK_PROJECTION: ProjectionType<ChatMongoDoc> = {
   teamId: 1,
   tmbId: 1,
   outLinkUid: 1,
-  publishSource: 1
+  publishSource: 1,
+  source: 1
 };
 
 const CHAT_PUBLISH_SOURCE_GUARD_PROJECTION: ProjectionType<ChatMongoDoc> = {

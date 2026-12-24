@@ -195,7 +195,7 @@ export class WorkflowQueue {
   private consumedDebugResumeNodes = new Set<string>();
   private suspendedPausedNodes = new Map<string, PausedNodeCursor>();
   private suspendedInterrupts: PendingInterruptEntry[] = [];
-  private preExecutePaymentNodeIds: string[] = [];
+  private preExecutePaymentNodeIds = new Set<string>();
   private preExecutePaymentInterruptId?: string;
   // 热冷双模运行期状态（仅根工作流启用）
   private hotInterruptController?: WorkflowHotInterruptController;
@@ -230,6 +230,7 @@ export class WorkflowQueue {
   private maxConcurrency: number;
   private leafStopGraceMs: number;
   private stopSignal?: AbortSignal;
+  private readonly rootWorkflowStreamResponse?: WorkflowResponseType;
   private closed = false; // 队列收尾后封锁迟到副作用标记
 
   private readonly edgeIndex: ReturnType<typeof WorkflowQueue.buildEdgeIndex>;
@@ -261,6 +262,7 @@ export class WorkflowQueue {
   }) {
     this.data = data;
     const workflowContext = getWorkflowContext();
+    this.rootWorkflowStreamResponse = workflowContext.workflowStreamResponse;
     this.runtimeControl = workflowContext.runtimeControl;
     this.isRootRuntime = isRootWorkflow(this.runtimeControl);
     this.checkpointContext = checkpointContext;
@@ -612,28 +614,14 @@ export class WorkflowQueue {
       (entry) => rootNodeIdsToWake.has(entry.rootEntryNodeId) && !matchedIds.has(entry.interruptId)
     );
 
-    this.checkpointContext.registerHotResumeAnswers(matchedAnswers, siblingPendingInterrupts);
-    this.hotAnsweredInterrupts.push(...matchedAnswers);
+    this.checkpointContext.registerHotResumeAnswers(
+      matchedAnswers,
+      siblingPendingInterrupts,
+      (consumedItem) => this.recordConsumedHotAnswer(consumedItem)
+    );
 
-    const streamResponse = getWorkflowContext().workflowStreamResponse;
-
-    for (const { entry, payload } of matchedAnswers) {
-      this.hotActiveInterruptIds.delete(entry.interruptId);
-
-      // 将卡片更新为 submitted 回执并立即通知前端更新只读气泡状态，确保全程无冷挂起时仍落盘完整回执。
-      const basePersistedCard = buildPersistedInteractiveCardFromInterrupt({
-        entry,
-        status: 'pending'
-      });
-      const submittedPersistedCard = applyInteractiveAnswerToPersistedCard({
-        card: basePersistedCard,
-        payload
-      });
-      attachClientInteractiveCard(this.chatAssistantResponse, submittedPersistedCard);
-      const submittedClientCard = toClientInteractiveCard(submittedPersistedCard);
-      if (submittedClientCard && !isInsideToolCall(this.runtimeControl)) {
-        streamResponse?.(workflowSseEvent.interactive(submittedClientCard));
-      }
+    for (const item of matchedAnswers) {
+      this.hotActiveInterruptIds.delete(item.entry.interruptId);
     }
 
     // 清理即将被唤醒的根入口节点上的全部旧中断记录（容器内未决子中断将由子作用域 DagCursor 自动续存回传，防止重复）。
@@ -650,6 +638,7 @@ export class WorkflowQueue {
         this.carryoverPausedNodes.get(rootEntryNodeId);
       this.suspendedPausedNodes.delete(rootEntryNodeId);
       this.carryoverPausedNodes.delete(rootEntryNodeId);
+      this.preExecutePaymentNodeIds.delete(rootEntryNodeId);
       if (cursor) {
         this.dispatchedPausedNodes.set(rootEntryNodeId, cursor);
       }
@@ -681,9 +670,34 @@ export class WorkflowQueue {
     return this.applyHotInterruptAnswers(readyAnswers).length > 0;
   }
 
-  /** 对单个新挂起的可原地提交交互项执行热通道登记与即时推卡（不阻塞其他分支继续运行）。 */
+  /** 叶子节点经 consumeLeafInterrupt 真实消费热答卷后，统一落盘 submitted 回执并经根流推送前端（任意嵌套深度欠费均不提前发 SSE）。 */
+  private recordConsumedHotAnswer(item: AnsweringInterruptInput) {
+    if (this.closed) return;
+    this.hotAnsweredInterrupts.push(item);
+    const basePersistedCard = buildPersistedInteractiveCardFromInterrupt({
+      entry: item.entry,
+      status: 'pending'
+    });
+    const submittedPersistedCard = applyInteractiveAnswerToPersistedCard({
+      card: basePersistedCard,
+      payload: item.payload
+    });
+    attachClientInteractiveCard(this.chatAssistantResponse, submittedPersistedCard);
+    const submittedClientCard = toClientInteractiveCard(submittedPersistedCard);
+    if (submittedClientCard && !isInsideToolCall(this.runtimeControl)) {
+      this.rootWorkflowStreamResponse?.(workflowSseEvent.interactive(submittedClientCard));
+    }
+  }
+
+  /** 对单个新挂起的可原地提交交互项执行热通道登记与即时推卡（不阻塞其他分支继续运行）；含 priority=0 欠费暂停时严禁早推。 */
   private async maybeEarlyPushHotInterrupts(nodeInterrupts: readonly PendingInterruptEntry[]) {
-    if (!this.canUseHotInterruptChannel() || !this.hotInterruptController) return;
+    if (
+      !this.canUseHotInterruptChannel() ||
+      !this.hotInterruptController ||
+      nodeInterrupts.some((entry) => entry.priority === 0)
+    ) {
+      return;
+    }
     const streamResponse = getWorkflowContext().workflowStreamResponse;
 
     for (const entry of nodeInterrupts) {
@@ -859,9 +873,8 @@ export class WorkflowQueue {
           this.flushBufferedHotAnswers();
         }
         if (this.canUseHotInterruptChannel() && this.hotActiveInterruptIds.size > 0) {
-          const drained = await this.hotInterruptController!.drainPendingAnswers().catch(
-            recordHotFatalError
-          );
+          const drained =
+            await this.hotInterruptController!.drainPendingAnswers().catch(recordHotFatalError);
           if (drained.length > 0) {
             const ackIds = this.applyHotInterruptAnswers(drained);
             if (ackIds.length > 0) {
@@ -1900,6 +1913,9 @@ export class WorkflowQueue {
     const checked = await raceWithAbortSignal(this.checkTeamBlance(), this.stopSignal);
     if (checked.aborted || this.closed || this.isStopping()) return;
     const balance = checked.value;
+    if (!balance) {
+      this.preExecutePaymentNodeIds.delete(node.nodeId);
+    }
     const nodeRunResult = balance
       ? { node, runStatus: 'pause' as const, result: balance }
       : await this.nodeRunWithActive(node, { allowResumeScope, task });
@@ -1943,21 +1959,44 @@ export class WorkflowQueue {
             : {})
         });
         const nodeScope = `${this.checkpointContext.scopePath}/${encodeScopeSegment(node.nodeId)}`;
-        const subtreeInterrupts = allowResumeScope
-          ? this.checkpointContext.initialPendingInterrupts.filter(
-              (entry) =>
-                entry.scopePath === nodeScope || entry.scopePath.startsWith(`${nodeScope}/`)
-            )
-          : [];
-        const hasSubtreePaymentPause = subtreeInterrupts.some((entry) => entry.priority === 0);
+        const matchesNodeScope = (scopePath: string) =>
+          scopePath === nodeScope || scopePath.startsWith(`${nodeScope}/`);
+        const subtreeInterrupts: PendingInterruptEntry[] = [];
+        const seenSubtreeIds = new Set<string>();
+        if (allowResumeScope) {
+          for (const entry of this.checkpointContext.initialPendingInterrupts) {
+            if (matchesNodeScope(entry.scopePath) && !seenSubtreeIds.has(entry.interruptId)) {
+              seenSubtreeIds.add(entry.interruptId);
+              subtreeInterrupts.push(entry);
+            }
+          }
+          // 热唤醒节点在首轮运行或跨波次时，原待办位于 answeringInterrupts（consumed=false）而不在 initialPendingInterrupts，
+          // 欠费拦截未进入节点执行时必须同步并入并重签 interruptId，避免充值续跑后分支静默丢失。
+          for (const item of this.checkpointContext.answeringInterrupts.values()) {
+            if (
+              !item.consumed &&
+              matchesNodeScope(item.entry.scopePath) &&
+              !seenSubtreeIds.has(item.entry.interruptId)
+            ) {
+              seenSubtreeIds.add(item.entry.interruptId);
+              subtreeInterrupts.push(item.entry);
+              this.appliedHotInterruptIds.delete(item.entry.interruptId);
+            }
+          }
+        }
+        const answeringIds = new Set(this.checkpointContext.answeringInterrupts.keys());
+        const resignedSubtreeInterrupts = subtreeInterrupts.map((entry) =>
+          answeringIds.has(entry.interruptId) ? { ...entry, interruptId: getNanoid() } : entry
+        );
+        const hasSubtreePaymentPause = resignedSubtreeInterrupts.some(
+          (entry) => entry.priority === 0
+        );
 
         if (hasSubtreePaymentPause) {
-          this.suspendedInterrupts.push(...subtreeInterrupts);
-          nodeInterrupts = subtreeInterrupts;
+          this.suspendedInterrupts.push(...resignedSubtreeInterrupts);
+          nodeInterrupts = resignedSubtreeInterrupts;
         } else {
-          if (!this.preExecutePaymentNodeIds.includes(node.nodeId)) {
-            this.preExecutePaymentNodeIds.push(node.nodeId);
-          }
+          this.preExecutePaymentNodeIds.add(node.nodeId);
           const paymentInterrupt: PendingInterruptEntry = {
             interruptId: this.getPreExecutePaymentInterruptId(),
             scopePath: this.checkpointContext.scopePath,
@@ -1967,12 +2006,7 @@ export class WorkflowQueue {
             nodeName: node.name,
             prompt: interactiveResponse
           };
-          const answeringIds = new Set(this.checkpointContext.answeringInterrupts.keys());
-          for (const entry of subtreeInterrupts) {
-            this.suspendedInterrupts.push(
-              answeringIds.has(entry.interruptId) ? { ...entry, interruptId: getNanoid() } : entry
-            );
-          }
+          this.suspendedInterrupts.push(...resignedSubtreeInterrupts);
           nodeInterrupts = [paymentInterrupt];
         }
       } else if (interactiveResponse.type === 'suspended') {
@@ -2076,8 +2110,9 @@ export class WorkflowQueue {
       .filter(([, cursor]) => cursor.entryMode === 'pre_execute')
       .map(([nodeId]) => nodeId);
 
-    if (preExecutePausedNodeIds.length > 0 || this.preExecutePaymentNodeIds.length > 0) {
-      const primaryNodeId = this.preExecutePaymentNodeIds[0] ?? preExecutePausedNodeIds[0];
+    if (preExecutePausedNodeIds.length > 0 || this.preExecutePaymentNodeIds.size > 0) {
+      const primaryNodeId =
+        this.preExecutePaymentNodeIds.values().next().value ?? preExecutePausedNodeIds[0];
       const primaryNodeName = this.runtimeNodesMap.get(primaryNodeId)?.name;
       combinedInterrupts.push(
         existingSelfPaymentCarryover ?? {

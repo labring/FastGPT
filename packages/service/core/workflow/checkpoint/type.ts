@@ -79,11 +79,12 @@ export type WorkflowCheckpointContext = {
   /**
    * 运行中热唤醒注入：将指定中断对应的 `draftScopes` 分支子树局部迁移至 `resumeReadableScopes`
    * 并写入 `answeringInterrupts`，同时将同根容器内尚未作答的兄弟中断并入 `initialPendingInterrupts`
-   * 以便容器内层队列正确保留 carryover。
+   * 以便容器内层队列正确保留 carryover；可选 `onHotLeafConsumed` 在叶子实际消费该热答卷时触发回执提交。
    */
   registerHotResumeAnswers: (
     items: readonly AnsweringInterruptInput[],
-    siblingPendingInterrupts?: readonly PendingInterruptEntry[]
+    siblingPendingInterrupts?: readonly PendingInterruptEntry[],
+    onHotLeafConsumed?: (item: AnsweringInterruptInput) => void
   ) => void;
 
   /** 节点正常完成（返回 0 中断）后清理当前作用域及 `${scopePath}/` 后代，不影响兄弟作用域。 */

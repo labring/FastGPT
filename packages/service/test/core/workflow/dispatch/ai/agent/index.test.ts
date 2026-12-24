@@ -1994,6 +1994,129 @@ describe('dispatchRunAgent user context', () => {
     });
   });
 
+  it('slices per-step deltas, preserves base requestMessages in nextTranscript, and syncs re-signed interruptIds on batch sub-tool resume', async () => {
+    const makeSubInterrupt = (id: string, toolCallId: string) => ({
+      interruptId: id,
+      scopePath: `root/${toolCallId}/sub`,
+      rootEntryNodeId: 'agent_node',
+      sourceNodeId: `node_${toolCallId}`,
+      parentToolCallId: toolCallId,
+      priority: 1 as const,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: id, userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+      }
+    });
+    const int1 = makeSubInterrupt('int_tool_1', 'call_tool_1');
+    const int2 = makeSubInterrupt('int_tool_2', 'call_tool_2');
+    const int3 = makeSubInterrupt('int_tool_3', 'call_tool_3');
+    const int4Old = makeSubInterrupt('int_tool_4_old', 'call_tool_4');
+    const int4Resigned = makeSubInterrupt('int_tool_4_resigned', 'call_tool_4');
+    const repausedInt3 = makeSubInterrupt('int_tool_3_next', 'call_tool_3');
+
+    const checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {
+          root: {
+            nodeState: {
+              pauseReason: 'tool',
+              transcript: [
+                {
+                  dataId: 'u_1',
+                  obj: ChatRoleEnum.Human,
+                  value: [{ text: { content: 'run tools' } }]
+                },
+                {
+                  dataId: 'a_1',
+                  obj: ChatRoleEnum.AI,
+                  value: [{ text: { content: 'prior-text' } }]
+                }
+              ],
+              // call_tool_4 在 nodeState 仍残留欠费前的旧 ID，而权威 pendingInterrupts 已重签为 int_tool_4_resigned
+              queuedPausedTools: [
+                { toolCallId: 'call_tool_1', interrupts: [int1] },
+                { toolCallId: 'call_tool_2', interrupts: [int2] },
+                { toolCallId: 'call_tool_3', interrupts: [int3] },
+                { toolCallId: 'call_tool_4', interrupts: [int4Old] }
+              ]
+            }
+          }
+        },
+        pendingInterrupts: [int1, int2, int3, int4Resigned]
+      },
+      answeringInterrupts: [
+        { entry: int1, payload: 'Yes' },
+        { entry: int2, payload: 'Yes' },
+        { entry: int3, payload: 'Yes' }
+      ]
+    });
+
+    const props = createProps();
+    props.checkpointContext = checkpointContext;
+    const seenStepInputs: string[][] = [];
+    const makeStepImpl =
+      (
+        text: string,
+        pause?: { toolCallId: string; interactive: ReturnType<typeof makeSubInterrupt>[] }
+      ) =>
+      async ({
+        runtime,
+        input
+      }: {
+        runtime: { emitEvent: (evt: AgentLoopEvent) => void };
+        input: { messages: ChatCompletionMessageParam[] };
+      }) => {
+        seenStepInputs.push(input.messages.map((m) => getMessageTextForTest(m.content)));
+        runtime.emitEvent({ type: 'answer_delta', text });
+        return {
+          status: pause ? ('paused' as const) : ('done' as const),
+          ...(pause ? { pause } : {}),
+          completeMessages: [],
+          assistantMessages: [{ role: 'assistant' as const, content: text }],
+          requestIds: []
+        };
+      };
+
+    runAgentLoopMock
+      .mockImplementationOnce(makeStepImpl('step-0-text'))
+      .mockImplementationOnce(makeStepImpl('step-1-text'))
+      .mockImplementationOnce(
+        makeStepImpl('step-2-text', { toolCallId: 'call_tool_3', interactive: [repausedInt3] })
+      );
+
+    const res = await runWithContext({ mcpClientMemory: {} }, () => dispatchRunAgent(props));
+
+    // step 2 看到的累计输入中 step-0-text 只能出现 1 次；nextTranscript 中每步正文仅出现 1 次
+    const step2Joined = seenStepInputs[2]?.join('\n') ?? '';
+    expect(step2Joined.match(/step-0-text/g) ?? []).toHaveLength(1);
+    expect(step2Joined.match(/step-1-text/g) ?? []).toHaveLength(1);
+
+    const savedState = checkpointContext.snapshotScopes().root?.nodeState as {
+      transcript: Array<{ obj: string; value: Array<{ text?: { content?: string } }> }>;
+      queuedPausedTools: Array<{ toolCallId: string; interrupts: Array<{ interruptId: string }> }>;
+    };
+    const savedJoined = savedState.transcript
+      .flatMap((msg) => msg.value.map((v) => v.text?.content ?? ''))
+      .join('\n');
+    expect(savedJoined.match(/step-0-text/g) ?? []).toHaveLength(1);
+    expect(savedJoined.match(/step-1-text/g) ?? []).toHaveLength(1);
+    expect(savedJoined.match(/step-2-text/g) ?? []).toHaveLength(1);
+
+    // 残余暂停工具 call_tool_4 的回传与落盘 ID 均已对齐权威重签后的 int_tool_4_resigned，绝不复活旧 ID
+    const returnedInteractive = res[DispatchNodeResponseKeyEnum.interactive] as {
+      type: string;
+      pendingInterrupts: Array<{ interruptId: string }>;
+    };
+    expect(returnedInteractive.pendingInterrupts.map((e) => e.interruptId)).toEqual([
+      'int_tool_3_next',
+      'int_tool_4_resigned'
+    ]);
+    expect(
+      savedState.queuedPausedTools.find((t) => t.toolCallId === 'call_tool_4')?.interrupts[0]
+        ?.interruptId
+    ).toBe('int_tool_4_resigned');
+  });
+
   it('keeps reasoning with hideReason when reasoning display is disabled', async () => {
     const props = createProps();
     props.params.aiChatReasoning = false;

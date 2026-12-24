@@ -67,16 +67,14 @@ export const cancelChatActiveInterrupts = async ({
     item?: { obj?: ChatRoleEnum; value?: readonly unknown[] } | null
   ): {
     expiredIds: Set<string>;
-    hasAnyCard: boolean;
     hasValueEntries: boolean;
   } => {
     const expiredIds = new Set<string>();
     const submittedIds = new Set<string>();
-    let hasAnyCard = false;
     const hasValueEntries =
       item?.obj === ChatRoleEnum.AI && Array.isArray(item.value) && item.value.length > 0;
     if (!hasValueEntries || !Array.isArray(item.value)) {
-      return { expiredIds, hasAnyCard, hasValueEntries };
+      return { expiredIds, hasValueEntries };
     }
     for (const entry of item.value) {
       if (!isPlainRecord(entry) || entry.displayOnly) continue;
@@ -89,7 +87,6 @@ export const cancelChatActiveInterrupts = async ({
       ) {
         continue;
       }
-      hasAnyCard = true;
       if (card.status === 'submitted') {
         submittedIds.add(card.interruptId);
       } else if (card.status === 'expired') {
@@ -99,7 +96,7 @@ export const cancelChatActiveInterrupts = async ({
     for (const id of submittedIds) {
       expiredIds.delete(id);
     }
-    return { expiredIds, hasAnyCard, hasValueEntries };
+    return { expiredIds, hasValueEntries };
   };
 
   let triggeredStop = false;
@@ -258,7 +255,6 @@ export const cancelChatActiveInterrupts = async ({
     // 极端兜底：在途 Worker 未落盘任何消息内容/卡片即异常退出时，回退停止前未消费的活跃热中断（已剔除已消费/已入队答卷）。
     if (
       !postStopInspect.hasValueEntries &&
-      !postStopInspect.hasAnyCard &&
       preStopSnapshot &&
       preStopSnapshot.unconsumedActiveRunInterruptIds.length > 0
     ) {

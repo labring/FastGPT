@@ -7,6 +7,9 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import {
   chatCheckpointService,
@@ -382,4 +385,81 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
     expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
     expect(staleJson.message).toBe(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
   });
+
+  it.each(versions)(
+    '$version blocks unauthorized callers and published draft execution for chatTest sessions',
+    async ({ url, getHandler }) => {
+      const baseAuth = {
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        app: { _id: appId, type: AppTypeEnum.workflow, teamId: testUser.teamId },
+        responseDetail: true,
+        showCite: true,
+        isTestChat: true,
+        canWrite: true,
+        authType: AuthUserTypeEnum.token,
+        sourceName: 'Draft Test',
+        publishSource: { type: ChatSourceEnum.test },
+        apikey: '',
+        responseAllData: false,
+        canReadModerationRecords: false,
+        hasVerifiedMember: false,
+        isAnonymousVisitor: false,
+        showRunningStatus: true
+      };
+
+      for (const badCase of [
+        { auth: { authType: AuthUserTypeEnum.apikey }, body: {} },
+        { auth: { canWrite: false }, body: {} },
+        { auth: {}, body: { authProxy: { tmbId: testUser.tmbId } } }
+      ]) {
+        workflowMocks.dispatchWorkFlow.mockClear();
+        authMocks.authChatCompletionHeaderRequest.mockResolvedValueOnce({
+          ...baseAuth,
+          ...badCase.auth
+        });
+        const res = await callJsonRoute(getHandler(), url, {
+          chatId: 'chat-test-blocked',
+          stream: false,
+          messages: [{ role: 'user', content: 'hi' }],
+          ...badCase.body
+        });
+        expect(res.statusText).toBe(ChatErrEnum.unAuthChat);
+        expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      }
+
+      // 合法编辑者亦禁止借线上已发布 completions 续跑 chatTest（含 stream: true，必须经 catch 走 sseErrRes 而非返回空 200）
+      workflowMocks.dispatchWorkFlow.mockClear();
+      authMocks.authChatCompletionHeaderRequest.mockResolvedValueOnce(baseAuth);
+      const editorRes = await callJsonRoute(getHandler(), url, {
+        chatId: 'chat-test-blocked',
+        stream: false,
+        messages: [{ role: 'user', content: 'hi' }]
+      });
+      expect(editorRes.message).toBe(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
+      expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+      authMocks.authChatCompletionHeaderRequest.mockResolvedValueOnce(baseAuth);
+      const streamReq = Object.assign(new IncomingMessage(new Socket()), {
+        method: 'POST',
+        url,
+        query: {},
+        headers: {},
+        body: {
+          chatId: 'chat-test-blocked',
+          stream: true,
+          messages: [{ role: 'user', content: 'hi' }]
+        }
+      });
+      const streamRes = new ServerResponse(streamReq);
+      let sseOutput = '';
+      streamRes.write = ((chunk: string | Uint8Array) => {
+        sseOutput += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+        return true;
+      }) as typeof streamRes.write;
+      await getHandler()(streamReq, streamRes);
+      expect(sseOutput).toContain(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
+      expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    }
+  );
 });

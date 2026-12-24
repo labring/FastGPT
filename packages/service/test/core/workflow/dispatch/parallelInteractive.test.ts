@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -25,7 +27,10 @@ import type {
   WorkflowInterruptAnswerItem
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
-import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  getWorkflowContext,
+  runWithContext
+} from '@fastgpt/service/core/workflow/dispatch/context';
 import type { DispatchNodeResultType } from '@fastgpt/service/core/workflow/types/runtime';
 import {
   createWorkflowHotInterruptController,
@@ -363,7 +368,7 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
         return res;
       });
 
-    const sseEvents: Array<{ event: SseResponseEventEnum; data: any }> = [];
+    const sseEvents: Array<{ event: SseResponseEventEnum; data: unknown }> = [];
     try {
       const runPromise = runGraph({
         nodes: slowBranchNodes,
@@ -391,7 +396,9 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
         (evt) => evt.event === SseResponseEventEnum.interactive
       );
       expect(earlyInteractive).toHaveLength(1);
-      expect(earlyInteractive[0].data.interactive.status).toBe('pending');
+      expect(
+        (earlyInteractive[0].data as { interactive?: { status?: string } })?.interactive?.status
+      ).toBe('pending');
 
       // Submit Form A hot answer while Slow Branch B is STILL running
       const submitRes = hot.submitAnswers([
@@ -427,7 +434,7 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       const submittedSse = sseEvents.filter(
         (evt) =>
           evt.event === SseResponseEventEnum.interactive &&
-          evt.data?.interactive?.status === 'submitted'
+          (evt.data as { interactive?: { status?: string } })?.interactive?.status === 'submitted'
       );
       expect(submittedSse).toHaveLength(1);
       expect(hot.isSealed()).toBe(true);
@@ -886,5 +893,433 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       }
     });
     expect(values[0].interactive?.status).toBe('submitted');
+  });
+
+  it('preserves hot-resumed root and nested-container branches on paymentPause without premature submitted SSE or priority=0 early push, and clears preExecutePaymentNodeIds on recovery', async () => {
+    const { nodes } = makeDiamondInteractiveGraph();
+    const slowBranchNodes: RuntimeNodeItemType[] = [
+      nodes[0],
+      nodes[1],
+      graphNode({
+        id: 'slowB',
+        name: 'Slow LLM Branch',
+        type: FlowNodeTypeEnum.toolParams,
+        params: { summary: 'branch-b-done' },
+        outputs: ['summary']
+      }),
+      graphNode({
+        id: 'joinD',
+        name: 'Join Node',
+        type: FlowNodeTypeEnum.toolParams,
+        inputs: [
+          graphReference({ key: 'cityOut', from: ['formA', 'city'] }),
+          graphReference({ key: 'summaryOut', from: ['slowB', 'summary'] })
+        ],
+        outputs: ['cityOut', 'summaryOut']
+      })
+    ];
+    const slowBranchEdges: RuntimeEdgeItemType[] = [
+      graphEdge({ source: 'start', target: 'formA' }),
+      graphEdge({ source: 'start', target: 'slowB' }),
+      graphEdge({ source: 'formA', target: 'joinD' }),
+      graphEdge({ source: 'slowB', target: 'joinD' })
+    ];
+    const resumeRun = (
+      prev: Awaited<ReturnType<typeof runGraph>>,
+      answeringInterrupts: AnsweringInterruptInput[]
+    ) => {
+      const suspend = prev.result.workflowSuspendResult!;
+      const nextGraph = cloneFreshGraph(slowBranchNodes, slowBranchEdges);
+      return runGraph({
+        ...nextGraph,
+        overrides: {
+          variableContext: prev.variableState,
+          checkpointContext: createWorkflowCheckpointContext({
+            checkpoint: {
+              scopes: JSON.parse(JSON.stringify(suspend.scopes)),
+              pendingInterrupts: JSON.parse(JSON.stringify(suspend.pendingInterrupts))
+            },
+            answeringInterrupts
+          })
+        }
+      }).then((res) => ({ ...res, nextGraph }));
+    };
+    const isSubmittedInteractiveEvent = (evt: { event: SseResponseEventEnum; data: unknown }) =>
+      evt.event === SseResponseEventEnum.interactive &&
+      typeof evt.data === 'object' &&
+      evt.data !== null &&
+      'interactive' in evt.data &&
+      (evt.data as { interactive?: { status?: string } }).interactive?.status === 'submitted';
+
+    const hot = await createInMemoryHotInterruptController();
+    const earlyPushReady = Promise.withResolvers<void>();
+    const slowBranchStarted = Promise.withResolvers<void>();
+    const slowBranchRelease = Promise.withResolvers<void>();
+    let failNextBalanceCheck = false;
+    const balanceHit = Promise.withResolvers<void>();
+
+    const origToolParams = callbackMap[FlowNodeTypeEnum.toolParams];
+    const toolParamsSpy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.toolParams)
+      .mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowB') {
+          slowBranchStarted.resolve();
+          await slowBranchRelease.promise;
+        }
+        return origToolParams(props);
+      });
+    const pointsSpy = vi.spyOn(teamLimit, 'checkTeamAIPoints').mockImplementation(async () => {
+      if (failNextBalanceCheck) {
+        failNextBalanceCheck = false;
+        balanceHit.resolve();
+        throw TeamErrEnum.aiPointsNotEnough;
+      }
+    });
+
+    const sseEvents: Array<{ event: SseResponseEventEnum; data: unknown }> = [];
+    try {
+      // 1. 根层热唤醒命中 checkTeamBlance 欠费暂停：0 虚假 submitted，充值续跑后完成 joinD
+      const run1Promise = runGraph({
+        nodes: structuredClone(slowBranchNodes),
+        edges: structuredClone(slowBranchEdges),
+        overrides: {
+          hotInterruptController: hot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            sseEvents.push(payload);
+            if (payload.event === SseResponseEventEnum.interactive) earlyPushReady.resolve();
+          })
+        }
+      });
+
+      await Promise.all([slowBranchStarted.promise, earlyPushReady.promise]);
+      const earlyFormEntry = hot.listActive()[0];
+      expect(earlyFormEntry.sourceNodeId).toBe('formA');
+
+      failNextBalanceCheck = true;
+      hot.submitAnswers([
+        { interruptId: earlyFormEntry.interruptId, payload: { city: 'Hangzhou' } }
+      ]);
+      await balanceHit.promise;
+      slowBranchRelease.resolve();
+      const run1 = await run1Promise;
+
+      expect(run1.result.hotAnsweredInterrupts ?? []).toHaveLength(0);
+      expect(
+        run1.result.assistantResponses.some((item) => item.interactive?.status === 'submitted')
+      ).toBe(false);
+      expect(sseEvents.some(isSubmittedInteractiveEvent)).toBe(false);
+
+      const suspend1 = run1.result.workflowSuspendResult!;
+      const paymentEntry = suspend1.pendingInterrupts.find((e) => e.prompt.type === 'paymentPause');
+      const resignedFormEntry = suspend1.pendingInterrupts.find(
+        (e) => e.sourceNodeId === 'formA' && e.prompt.type === 'userInput'
+      );
+      expect(paymentEntry?.priority).toBe(0);
+      expect(resignedFormEntry?.interruptId).not.toBe(earlyFormEntry.interruptId);
+
+      const run2 = await resumeRun(run1, [{ entry: paymentEntry!, payload: '' }]);
+      expect(
+        run2.result.workflowSuspendResult?.pendingInterrupts.map((e) => e.interruptId)
+      ).toEqual([resignedFormEntry!.interruptId]);
+
+      const run3 = await resumeRun(run2, [
+        {
+          entry: run2.result.workflowSuspendResult!.pendingInterrupts[0],
+          payload: { city: 'Hangzhou' }
+        }
+      ]);
+      expect(run3.result.workflowSuspendResult).toBeUndefined();
+      expect(graphValues(run3.nextGraph.nodes.find((n) => n.nodeId === 'joinD')!)).toEqual({
+        cityOut: 'Hangzhou',
+        summaryOut: 'branch-b-done'
+      });
+
+      // 2. 嵌套容器场景：根层 checkTeamBlance 通过但容器内部命中欠费 -> 绝不提前发 submitted SSE，且 priority=0 阻止早推子卡；
+      //    同时验证同节点曾命中根欠费后在同 run 被热唤醒完成时，preExecutePaymentNodeIds 被清理不合成幽灵 paymentPause。
+      const nestedHot = await createInMemoryHotInterruptController();
+      const nestedSse: Array<{ event: SseResponseEventEnum; data: unknown }> = [];
+      const nestedEarlyReady = Promise.withResolvers<void>();
+      const siblingGate = Promise.withResolvers<void>();
+      const siblingStarted = Promise.withResolvers<void>();
+      let containerPhase = 0;
+
+      const nestedNodes: RuntimeNodeItemType[] = [
+        graphNode({
+          id: 'start',
+          name: 'Start',
+          type: FlowNodeTypeEnum.workflowStart,
+          isEntry: true,
+          outputs: [NodeOutputKeyEnum.userChatInput]
+        }),
+        graphNode({
+          id: 'containerA',
+          name: 'Nested Container',
+          type: FlowNodeTypeEnum.toolParams,
+          outputs: []
+        }),
+        graphNode({
+          id: 'slowSibling',
+          name: 'Slow Sibling',
+          type: FlowNodeTypeEnum.toolParams,
+          outputs: []
+        })
+      ];
+      const nestedEdges: RuntimeEdgeItemType[] = [
+        graphEdge({ source: 'start', target: 'containerA' }),
+        graphEdge({ source: 'start', target: 'slowSibling' })
+      ];
+
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowSibling') {
+          siblingStarted.resolve();
+          await siblingGate.promise;
+          return origToolParams(props);
+        }
+        if (props.node.nodeId === 'containerA') {
+          containerPhase += 1;
+          if (containerPhase === 1) {
+            return {
+              [DispatchNodeResponseKeyEnum.interactive]: {
+                type: 'suspended',
+                pendingInterrupts: [
+                  {
+                    interruptId: 'nested-child-1',
+                    scopePath: 'root/containerA/childForm',
+                    priority: 1,
+                    rootEntryNodeId: 'containerA',
+                    sourceNodeId: 'childForm',
+                    prompt: { type: 'userInput', params: { description: 'Nested', inputForm: [] } }
+                  }
+                ]
+              }
+            };
+          }
+          // 第 2 次进入（热唤醒）：根层 checkTeamBlance 已通过，但容器内部命中欠费未调用 consumeLeafInterrupt
+          return {
+            [DispatchNodeResponseKeyEnum.interactive]: {
+              type: 'suspended',
+              pendingInterrupts: [
+                {
+                  interruptId: 'nested-pay-0',
+                  scopePath: 'root/containerA',
+                  priority: 0,
+                  rootEntryNodeId: 'containerA',
+                  sourceNodeId: 'childForm',
+                  prompt: { type: 'paymentPause', params: { description: 'no points' } }
+                },
+                {
+                  interruptId: 'nested-child-1-resigned',
+                  scopePath: 'root/containerA/childForm',
+                  priority: 1,
+                  rootEntryNodeId: 'containerA',
+                  sourceNodeId: 'childForm',
+                  prompt: { type: 'userInput', params: { description: 'Nested', inputForm: [] } }
+                }
+              ]
+            }
+          };
+        }
+        return origToolParams(props);
+      });
+
+      const nestedRunPromise = runGraph({
+        nodes: structuredClone(nestedNodes),
+        edges: structuredClone(nestedEdges),
+        overrides: {
+          hotInterruptController: nestedHot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            nestedSse.push(payload);
+            if (payload.event === SseResponseEventEnum.interactive) nestedEarlyReady.resolve();
+          })
+        }
+      });
+
+      await Promise.all([siblingStarted.promise, nestedEarlyReady.promise]);
+      nestedHot.submitAnswers([{ interruptId: 'nested-child-1', payload: { city: 'Suzhou' } }]);
+      await vi.waitFor(() => expect(containerPhase).toBe(2));
+      siblingGate.resolve();
+      const nestedRun = await nestedRunPromise;
+
+      // 嵌套容器未消费热答卷：0 条 submitted SSE、0 条 hotAnsweredInterrupts，且 priority=0 阻止早推子卡 nested-child-1-resigned
+      expect(nestedRun.result.hotAnsweredInterrupts ?? []).toHaveLength(0);
+      expect(nestedSse.some(isSubmittedInteractiveEvent)).toBe(false);
+      expect(
+        nestedSse.some((evt) => JSON.stringify(evt.data).includes('nested-child-1-resigned'))
+      ).toBe(false);
+      expect(nestedHot.listActive().some((e) => e.interruptId === 'nested-child-1-resigned')).toBe(
+        false
+      );
+      expect(
+        nestedRun.result.workflowSuspendResult?.pendingInterrupts.map((e) => e.interruptId)
+      ).toEqual(['nested-pay-0', 'nested-child-1-resigned']);
+
+      // 3. preExecutePaymentNodeIds 清理：容器首条热卡触发根欠费暂停后，同 run 内余额恢复并由另一条在途热卡唤醒完成时，不合成幽灵 paymentPause
+      const cleanHot = await createInMemoryHotInterruptController();
+      const cleanEarlyReady = Promise.withResolvers<void>();
+      const cleanGate = Promise.withResolvers<void>();
+      const cleanStarted = Promise.withResolvers<void>();
+      const cleanBalanceHit = Promise.withResolvers<void>();
+      let cleanPhase = 0;
+      let cleanEarlyCount = 0;
+
+      pointsSpy.mockImplementation(async () => {
+        if (failNextBalanceCheck) {
+          failNextBalanceCheck = false;
+          cleanBalanceHit.resolve();
+          throw TeamErrEnum.aiPointsNotEnough;
+        }
+      });
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowSibling') {
+          cleanStarted.resolve();
+          await cleanGate.promise;
+          return origToolParams(props);
+        }
+        if (props.node.nodeId === 'containerA') {
+          cleanPhase += 1;
+          if (cleanPhase === 1) {
+            return {
+              [DispatchNodeResponseKeyEnum.interactive]: {
+                type: 'suspended',
+                pendingInterrupts: [
+                  {
+                    interruptId: 'clean-c1',
+                    scopePath: 'root/containerA/c1',
+                    priority: 1,
+                    rootEntryNodeId: 'containerA',
+                    sourceNodeId: 'c1',
+                    prompt: { type: 'userInput', params: { description: 'C1', inputForm: [] } }
+                  },
+                  {
+                    interruptId: 'clean-c2',
+                    scopePath: 'root/containerA/c2',
+                    priority: 1,
+                    rootEntryNodeId: 'containerA',
+                    sourceNodeId: 'c2',
+                    prompt: { type: 'userInput', params: { description: 'C2', inputForm: [] } }
+                  }
+                ]
+              }
+            };
+          }
+          return origToolParams(props);
+        }
+        return origToolParams(props);
+      });
+
+      const cleanRunPromise = runGraph({
+        nodes: structuredClone(nestedNodes),
+        edges: structuredClone(nestedEdges),
+        overrides: {
+          hotInterruptController: cleanHot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            if (payload.event === SseResponseEventEnum.interactive) {
+              cleanEarlyCount += 1;
+              if (cleanEarlyCount >= 2) cleanEarlyReady.resolve();
+            }
+          })
+        }
+      });
+
+      await Promise.all([cleanStarted.promise, cleanEarlyReady.promise]);
+      failNextBalanceCheck = true;
+      cleanHot.submitAnswers([{ interruptId: 'clean-c1', payload: { a: '1' } }]);
+      await cleanBalanceHit.promise;
+      // 充值恢复后同 run 内提交另一张兄弟卡 clean-c2 唤醒 containerA 完成
+      cleanHot.submitAnswers([{ interruptId: 'clean-c2', payload: { b: '2' } }]);
+      await vi.waitFor(() => expect(cleanPhase).toBe(2));
+      cleanGate.resolve();
+      const cleanRun = await cleanRunPromise;
+      expect(cleanRun.result.workflowSuspendResult).toBeUndefined();
+
+      // 4. 嵌套禁流子上下文消费热答卷仍经根流发射 submitted SSE，且队列 closed 后迟到消费静默不发 SSE
+      const subStreamHot = await createInMemoryHotInterruptController();
+      const subStreamSse: Array<{ event: SseResponseEventEnum; data: unknown }> = [];
+      const subEarlyReady = Promise.withResolvers<void>();
+      const subStarted = Promise.withResolvers<void>();
+      const subGate = Promise.withResolvers<void>();
+      let subPhase = 0;
+      let capturedCheckpointCtx: ReturnType<typeof getWorkflowContext>['checkpointContext'];
+
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowSibling') {
+          subStarted.resolve();
+          await subGate.promise;
+          return origToolParams(props);
+        }
+        if (props.node.nodeId === 'containerA') {
+          subPhase += 1;
+          const wfCtx = getWorkflowContext();
+          if (subPhase === 1) {
+            return {
+              [DispatchNodeResponseKeyEnum.interactive]: {
+                type: 'suspended',
+                pendingInterrupts: [
+                  {
+                    interruptId: 'sub-muted-1',
+                    scopePath: 'root/containerA/leaf1',
+                    priority: 1,
+                    rootEntryNodeId: 'containerA',
+                    sourceNodeId: 'leaf1',
+                    prompt: { type: 'userInput', params: { description: 'Muted', inputForm: [] } }
+                  },
+                  {
+                    interruptId: 'sub-late-2',
+                    scopePath: 'root/containerA/leaf2',
+                    priority: 1,
+                    rootEntryNodeId: 'containerA',
+                    sourceNodeId: 'leaf2',
+                    prompt: { type: 'userInput', params: { description: 'Late', inputForm: [] } }
+                  }
+                ]
+              }
+            };
+          }
+          capturedCheckpointCtx = wfCtx.checkpointContext;
+          // 模拟子 Agent/禁流子流程覆写内层 ALS workflowStreamResponse = undefined 后消费 leaf1
+          runWithContext({ ...wfCtx, workflowStreamResponse: undefined }, () => {
+            wfCtx.checkpointContext?.forkScope('leaf1').consumeLeafInterrupt('userInput', 'leaf1');
+          });
+          return origToolParams(props);
+        }
+        return origToolParams(props);
+      });
+
+      let subEarlyCount = 0;
+      const subRunPromise = runGraph({
+        nodes: structuredClone(nestedNodes),
+        edges: structuredClone(nestedEdges),
+        overrides: {
+          hotInterruptController: subStreamHot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            subStreamSse.push(payload);
+            if (payload.event === SseResponseEventEnum.interactive) {
+              subEarlyCount += 1;
+              if (subEarlyCount >= 2) subEarlyReady.resolve();
+            }
+          })
+        }
+      });
+
+      await Promise.all([subStarted.promise, subEarlyReady.promise]);
+      subStreamHot.submitAnswers([
+        { interruptId: 'sub-muted-1', payload: { k: 'v1' } },
+        { interruptId: 'sub-late-2', payload: { k: 'v2' } }
+      ]);
+      await vi.waitFor(() => expect(subPhase).toBe(2));
+      subGate.resolve();
+      const subRun = await subRunPromise;
+
+      expect(subStreamSse.filter(isSubmittedInteractiveEvent)).toHaveLength(1);
+      expect(subRun.result.hotAnsweredInterrupts).toHaveLength(1);
+
+      // 队列已 closed 后迟到调用 consumeLeafInterrupt 必须静默拦截，不再补发 SSE 或污染 hotAnsweredInterrupts
+      capturedCheckpointCtx?.forkScope('leaf2').consumeLeafInterrupt('userInput', 'leaf2');
+      expect(subStreamSse.filter(isSubmittedInteractiveEvent)).toHaveLength(1);
+      expect(subRun.result.hotAnsweredInterrupts).toHaveLength(1);
+    } finally {
+      toolParamsSpy.mockRestore();
+      pointsSpy.mockRestore();
+    }
   });
 });
