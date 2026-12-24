@@ -515,6 +515,7 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
     ).rejects.toThrow(/indexStatus/);
 
     // target=qa 无需 indexStatus，并保留 trainingRunId 供孤儿巡检识别在途批次
+    const oversizedText = 'C'.repeat(80 * 1024);
     const qaInserted = await repo.createMany({
       items: [
         {
@@ -552,7 +553,7 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
           trainingRunId: 'worker-run-42',
           target: 'qa',
           seq: 2,
-          q: 'C'.repeat(6000),
+          q: oversizedText,
           chunkIndex: 2,
           createdAt: oldDate
         }
@@ -597,7 +598,7 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
       ids: [page1.items[0]._id]
     });
 
-    // maxBytes=5000：第 2 条约 2256B，第 3 条约 6256B 会超预算 -> 先出第 2 条 (hasMore=true)，再出超单页预算的第 3 条（至少出 1 条，hasMore=false）
+    // maxBytes=5000：第 2 条约 2256B，第 3 条为 80 KiB 会超预算 -> 先出第 2 条 (hasMore=true)，再出超单页预算的第 3 条（至少出 1 条，hasMore=false）
     const page2 = await repo.listBatchForPromotion({
       teamId,
       datasetId,
@@ -626,6 +627,7 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
       maxBytes: 5000
     });
     expect(page3.items.map((item) => item.seq)).toEqual([2]);
+    expect(page3.items[0].q).toBe(oversizedText);
     expect(page3.hasMore).toBe(false);
   });
 
@@ -890,9 +892,17 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
         _id: createEntityId(),
         seq
       }));
+      const otherDatasetId = createEntityId();
       await repo.createMany({
         items: [
           ...target,
+          {
+            ...item,
+            datasetId: otherDatasetId,
+            collectionId: createEntityId(),
+            seq: 0,
+            createdAt: new Date(item.createdAt.getTime() + 3000)
+          },
           ...Array.from({ length: 800 }, (_, seq) => ({
             ...item,
             seq,
@@ -942,6 +952,22 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
         expect(
           await repo.deleteBatchByScope({ scope: { collectionId: scope.collectionId }, limit: 2 })
         ).toBe(2);
+        expect(
+          await repo.deleteBatchByScope({
+            scope: {
+              teamId: scope.teamId,
+              datasetIds: [scope.datasetId],
+              collectionIds: [scope.collectionId, createEntityId()]
+            },
+            limit: 500
+          })
+        ).toBe(28);
+        expect(
+          await repo.deleteBatchByScope({
+            scope: { teamId: scope.teamId, datasetIds: [otherDatasetId] },
+            limit: 1000
+          })
+        ).toBe(1);
       });
       const scan = (label: string, index: string) => ({
         sqlPrefix: 'select' as const,
@@ -965,7 +991,9 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
           remove('delete selected IDs', 'PRIMARY'),
           remove('cleanup run', 'fg_dpc_scope_run_seq'),
           remove('cleanup dataset', 'fg_dpc_dataset_collection'),
-          remove('cleanup collection', 'fg_dpc_collection')
+          remove('cleanup collection', 'fg_dpc_collection'),
+          remove('cleanup team collections', 'fg_dpc_scope_run_seq'),
+          remove('cleanup team dataset', 'fg_dpc_scope_run_seq')
         ]
       });
     }
