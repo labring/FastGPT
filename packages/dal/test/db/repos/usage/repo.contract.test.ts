@@ -1661,7 +1661,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(await lookup(tmbId, createEntityId())).toBeNull();
     await expect(
       repo.create({ data: { ...data, relatedObjectId: createEntityId() } })
-    ).rejects.toThrow();
+    ).rejects.toThrow('Mismatched usage target');
   });
   it.runIf(backend.name === 'mongo')(
     'increments only reported token deltas for each order in a batch',
