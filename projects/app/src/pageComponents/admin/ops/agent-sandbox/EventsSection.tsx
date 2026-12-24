@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   Box,

@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useRef, useState } from 'react';
 import { Button, Table, Thead, Tbody, Tr, Th, Td, Flex, Box } from '@chakra-ui/react';
@@ -82,9 +82,7 @@ const BillTable = () => {
   const {
     data: bills,
     isLoading,
-    paginationProps,
-    total,
-    pageSize
+    paginationProps
   } = usePagination(getPays, {
     pageSizeCacheKey: 'users-pays-list',
     params: {

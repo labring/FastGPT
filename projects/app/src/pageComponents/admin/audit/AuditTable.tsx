@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
@@ -80,8 +80,7 @@ const AuditTable = () => {
     data: auditLogs = [],
     isLoading,
     paginationProps,
-    total,
-    pageSize
+    total
   } = usePagination(getOperationLogs, {
     pageSizeOptions: [20, 50, 100, 200],
     pageSizeCacheKey: 'audit-operation-logs',

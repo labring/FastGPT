@@ -1,4 +1,4 @@
-import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tooltip, Tr } from '@chakra-ui/react';
+import { Box, Button, Flex, Table, Td, Th, Thead, Tooltip, Tr } from '@chakra-ui/react';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import type {

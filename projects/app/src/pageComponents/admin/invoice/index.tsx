@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
 import {
@@ -65,8 +65,6 @@ const InvoiceManageTable = () => {
     data: invoices,
     isLoading,
     paginationProps,
-    total,
-    pageSize,
     getData
   } = usePagination(getInvoiceList, {
     pageSizeCacheKey: 'users-invoice-list',

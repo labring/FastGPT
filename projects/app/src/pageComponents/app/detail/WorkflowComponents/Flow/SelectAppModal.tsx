@@ -1,6 +1,6 @@
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useState } from 'react';
-import { Avatar, Box, Button, Flex, ModalBody, ModalFooter, VStack } from '@chakra-ui/react';
+import { Avatar, Box, Button, Flex, ModalBody, ModalFooter } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import type { SelectAppItemType } from '@fastgpt/global/core/workflow/template/system/abandoned/runApp/type';
 import { useTranslation } from 'next-i18next';

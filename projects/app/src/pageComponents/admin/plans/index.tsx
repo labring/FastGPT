@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { getStandardPlanLabel } from '@fastgpt/global/support/wallet/sub/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -66,8 +66,6 @@ const PlanTable = () => {
     data: plans,
     isLoading,
     paginationProps,
-    total,
-    pageSize,
     getData
   } = usePagination(getPlans, {
     pageSizeCacheKey: 'users-plans-list',

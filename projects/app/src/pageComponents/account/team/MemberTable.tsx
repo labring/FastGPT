@@ -21,7 +21,6 @@ import {
   delLeaveTeam,
   delRemoveMember,
   getTeamMembers,
-  type TeamMemberReadItemType,
   postForbidMember,
   postRestoreMember,
   putUpdateMemberNameByManager

@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -216,8 +216,6 @@ export default function AgentSandboxOpsPage(): JSX.Element {
     data: instances,
     isLoading: listLoading,
     paginationProps,
-    total,
-    pageSize,
     pageNum,
     getData: refreshList
   } = usePagination(getAgentSandboxOpsList, {

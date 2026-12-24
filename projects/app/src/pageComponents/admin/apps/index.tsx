@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import React, { useMemo, useRef, useState } from 'react';
 import { Button, Table, Thead, Tbody, Tr, Th, Td, Flex, Box, HStack } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -59,9 +59,7 @@ const AppTable = () => {
   const {
     data: apps,
     isLoading,
-    paginationProps,
-    total,
-    pageSize
+    paginationProps
   } = usePagination(getApps, {
     pageSizeCacheKey: 'admin-apps-list',
     params: searchParams,

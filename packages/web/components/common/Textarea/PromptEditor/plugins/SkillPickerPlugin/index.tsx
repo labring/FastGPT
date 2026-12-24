@@ -28,7 +28,6 @@ import MyIcon from '../../../../Icon';
 import MyBox from '../../../../MyBox';
 import { useRequest } from '../../../../../../hooks/useRequest';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { useTranslation } from 'next-i18next';
 import type { SkillLabelItemType } from '../SkillLabelPlugin';
 import { formatPromptRefToken } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 
@@ -98,7 +97,6 @@ export default function SkillPickerPlugin({
   isFocus: boolean;
   pendingSkillsRef: React.MutableRefObject<Map<string, SkillLabelItemType>>;
 }) {
-  const { t } = useTranslation();
   const [skillOptions, setSkillOptions] = useState<PickerColumn[]>([skillOption]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isMenuPositioned, setIsMenuPositioned] = useState(false);

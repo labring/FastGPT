@@ -26,9 +26,8 @@ vi.mock('@/web/support/user/team/api', () => ({ getTeamMembers: mocks.getTeamMem
 vi.mock('@/web/support/user/useUserStore', () => ({ useUserStore: () => ({}) }));
 vi.mock('@/web/admin/system/audit/api', () => ({ getOperationLogs: vi.fn() }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
-vi.mock('@fastgpt/web/components/common/Pagination', () => ({
-  default: () => null,
-  PaginationFooter: () => null
+vi.mock('@fastgpt/web/components/common/Pagination/Footer', () => ({
+  default: () => null
 }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_api: unknown, options: { params: typeof mocks.auditParams }) => {

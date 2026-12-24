@@ -1,5 +1,5 @@
 'use client';
-import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import React, { useMemo, useRef, useState } from 'react';
 import { Table, Thead, Tbody, Tr, Th, Td, Flex, Box, HStack, Button } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -61,9 +61,7 @@ const DatasetTable = () => {
   const {
     data: datasets,
     isLoading,
-    paginationProps,
-    total,
-    pageSize
+    paginationProps
   } = usePagination(getDatasets, {
     pageSizeCacheKey: 'admin-datasets-list',
     params: searchParams,

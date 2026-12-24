@@ -10,7 +10,7 @@ import {
 import { syncSelectedFilterValuesForRequest } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
+import { getTeamMembers } from '@/web/support/user/team/api';
 import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import { useUserStore } from '@/web/support/user/useUserStore';
 

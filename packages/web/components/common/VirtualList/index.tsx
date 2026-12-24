@@ -41,5 +41,3 @@ export default function VirtualList<T>({
     </Box>
   );
 }
-
-export { default as VirtualTableBody } from './VirtualTableBody';
