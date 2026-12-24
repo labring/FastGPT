@@ -1,5 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import {
   DatasetRepoToken,
   DatasetTrainingCommitLockRepoToken
@@ -501,7 +501,9 @@ export const pauseTeamDatasetTrainingRuns = async (
       version: decision.version
     });
   } catch (error) {
-    if (isDbTransactionOutcomeUnknownError(error)) throw error;
+    // 写事务的未知提交已由 runInTransaction 封装为 DbTransactionOutcomeUnknownError；
+    // 非事务只读 SELECT 的原始 4012 超时不应阻断已提交暂停的返回或中断后续团队恢复。
+    if (error instanceof DbTransactionOutcomeUnknownError) throw error;
     // 决定已提交，保留团队决定供周期恢复任务从剩余活跃集合继续，避免阻塞当前 Worker。
     logger.error('Failed to drain team dataset training pause after decision commit', {
       teamId: normalizedTeamId,
@@ -536,7 +538,7 @@ export const recoverDatasetTrainingPauses = async (
       });
     } catch (error) {
       assertValid();
-      if (isDbTransactionOutcomeUnknownError(error)) throw error;
+      if (error instanceof DbTransactionOutcomeUnknownError) throw error;
       logger.error('Failed to recover interrupted dataset training pause', { teamId, error });
     }
   }

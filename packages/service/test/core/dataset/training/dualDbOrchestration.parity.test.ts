@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DatasetCollectionRepoToken,
@@ -44,6 +45,7 @@ import {
 } from '../../../../core/dataset/delete/mongo/mark';
 import {
   pauseTeamDatasetTrainingRuns,
+  recoverDatasetTrainingPauses,
   resumeUnpaidDatasetTraining
 } from '../../../../core/dataset/training/runtime';
 import { datasetQaTrainingService } from '../../../../core/dataset/training/qaService';
@@ -366,5 +368,154 @@ describe.each(backends)('Dataset training dual-DB Service parity ($name)', (back
       training: { status: 'paused_unpaid', revision: 2 }
     });
     expect(mocks.enqueueBatch).not.toHaveBeenCalled();
+  });
+
+  it('continues past raw read-only 4012 timeouts while still stopping on DbTransactionOutcomeUnknownError', async () => {
+    const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+    if (!bounded) return;
+
+    const [teamA, teamB] = [createEntityId(), createEntityId()].sort() as [string, string];
+    const tmbId = createEntityId();
+    const usageId = createEntityId();
+    const pausedAt = new Date('2026-12-22T08:00:00.123Z');
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+    const dsA = await datasetRepo.create({
+      data: {
+        teamId: teamA,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 't4012-a',
+        intro: ''
+      }
+    });
+    const dsB = await datasetRepo.create({
+      data: {
+        teamId: teamB,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 't4012-b',
+        intro: ''
+      }
+    });
+    const [colA, colB] = await collectionRepo.createMany({
+      items: [
+        {
+          teamId: teamA,
+          datasetId: dsA._id,
+          tmbId,
+          name: 'col-a',
+          nameSortKey: 'col-a',
+          type: DatasetCollectionTypeEnum.file,
+          training: { status: 'active', usageId, revision: 1, runId: 'run-a' }
+        },
+        {
+          teamId: teamB,
+          datasetId: dsB._id,
+          tmbId,
+          name: 'col-b',
+          nameSortKey: 'col-b',
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'active',
+            usageId,
+            revision: 1,
+            parse: { status: 'active' }
+          }
+        }
+      ]
+    });
+
+    const rawReadTimeout = Object.assign(new Error('Timeout'), { errno: 4012 });
+
+    // 1. 首次暂停决定已提交后，drain 分页只读 4012 不得向 Worker 抛错，保留决定供恢复任务接管。
+    const origListPage = bounded.listActiveTeamTrainingPageForOrchestration.bind(bounded);
+    const listPageSpy = vi
+      .spyOn(bounded, 'listActiveTeamTrainingPageForOrchestration')
+      .mockRejectedValueOnce(rawReadTimeout);
+    try {
+      expect(
+        await pauseTeamDatasetTrainingRuns({
+          teamId: teamA,
+          run: { collectionId: colA._id, runId: 'run-a' },
+          status: 'paused_unpaid'
+        })
+      ).toBe(true);
+    } finally {
+      listPageSpy.mockRestore();
+    }
+    expect(await bounded.findTeamTrainingPause({ teamId: teamA })).toBeDefined();
+
+    // 2. 双团队定时恢复：A 的非事务点读或分页遇到原始 4012 时，必须继续完成 B 的暂停并清除 B 的决定。
+    await bounded.setTeamTrainingPause({ teamId: teamB, status: 'paused_unpaid', pausedAt });
+    const origFindPause = bounded.findTeamTrainingPause.bind(bounded);
+    let injectedFindA = false;
+    const findPauseSpy = vi
+      .spyOn(bounded, 'findTeamTrainingPause')
+      .mockImplementation(async (params) => {
+        if (params.teamId === teamA && !injectedFindA) {
+          injectedFindA = true;
+          throw rawReadTimeout;
+        }
+        return origFindPause(params);
+      });
+    try {
+      await recoverDatasetTrainingPauses();
+    } finally {
+      findPauseSpy.mockRestore();
+    }
+    expect(injectedFindA).toBe(true);
+    expect(await bounded.findTeamTrainingPause({ teamId: teamA })).toBeDefined();
+    expect(await bounded.findTeamTrainingPause({ teamId: teamB })).toBeUndefined();
+    expect((await collectionRepo.findById({ id: colB._id, teamId: teamB }))?.training?.status).toBe(
+      'paused_unpaid'
+    );
+
+    // 3. 对照组：分页只读 4012 同样继续处理后续团队 B，而明确的 DbTransactionOutcomeUnknownError 必须立即上抛中止。
+    await bounded.setTeamTrainingPause({ teamId: teamB, status: 'paused_unpaid', pausedAt });
+    let injectedPageA = false;
+    const pageSpy2 = vi
+      .spyOn(bounded, 'listActiveTeamTrainingPageForOrchestration')
+      .mockImplementation(async (params) => {
+        if (params.teamId === teamA && !injectedPageA) {
+          injectedPageA = true;
+          throw rawReadTimeout;
+        }
+        return origListPage(params);
+      });
+    try {
+      await recoverDatasetTrainingPauses();
+    } finally {
+      pageSpy2.mockRestore();
+    }
+    expect(injectedPageA).toBe(true);
+    expect(await bounded.findTeamTrainingPause({ teamId: teamA })).toBeDefined();
+    expect(await bounded.findTeamTrainingPause({ teamId: teamB })).toBeUndefined();
+
+    await bounded.setTeamTrainingPause({ teamId: teamB, status: 'paused_unpaid', pausedAt });
+    const unknownCommitError = new DbTransactionOutcomeUnknownError(
+      Object.assign(new Error('Commit outcome unknown'), { errno: 6225 }),
+      'dataset_training_pauses commit outcome unknown'
+    );
+    const origClear = bounded.clearTrainingPause.bind(bounded);
+    let clearCalls = 0;
+    const clearSpy = vi.spyOn(bounded, 'clearTrainingPause').mockImplementation(async (params) => {
+      clearCalls += 1;
+      if (clearCalls === 1) {
+        throw unknownCommitError;
+      }
+      return origClear(params);
+    });
+    try {
+      await expect(recoverDatasetTrainingPauses()).rejects.toBe(unknownCommitError);
+    } finally {
+      clearSpy.mockRestore();
+    }
+    expect(clearCalls).toBe(1);
+    expect(await bounded.findTeamTrainingPause({ teamId: teamA })).toBeDefined();
+    expect(await bounded.findTeamTrainingPause({ teamId: teamB })).toBeDefined();
   });
 });
