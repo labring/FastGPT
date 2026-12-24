@@ -28,8 +28,6 @@ async function handler(req: ApiRequestProps): Promise<GetRecordResponse | undefi
   await assertMemberRateLimit({
     policy: MemberRateLimitPolicy.GetLlmRequestRecord,
     memberId: String(tmbId)
-  }).catch(() => {
-    return Promise.reject('Frequency limit exceeded');
   });
 
   const { requestId } = parseApiInput({
