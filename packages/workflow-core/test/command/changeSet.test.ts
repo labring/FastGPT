@@ -352,7 +352,7 @@ describe('WorkflowChangeSet', () => {
     expect(JSON.stringify(recomputed.plan)).toBe(JSON.stringify(plan));
   });
 
-  it('normalizes textarea to input in planned ChangeSet commands and preserves legacy textarea on metadata-only updates', async () => {
+  it('normalizes textarea to input/string in planned ChangeSet commands, rejects conflicting valueTypes, and replays identically', async () => {
     const document = WorkflowDocumentSchema.parse(staticWorkflowFixture);
     document.chatConfig.variables = [
       {
@@ -372,8 +372,63 @@ describe('WorkflowChangeSet', () => {
         type: VariableInputEnum.textarea,
         valueType: WorkflowIOValueTypeEnum.string,
         required: false
+      },
+      {
+        key: 'legacyNoVt',
+        label: '历史缺失值类型',
+        description: '',
+        type: VariableInputEnum.textarea,
+        required: false
+      },
+      {
+        key: 'countNum',
+        label: '数字变量',
+        description: '',
+        type: VariableInputEnum.numberInput,
+        valueType: WorkflowIOValueTypeEnum.number,
+        required: false
+      },
+      {
+        key: 'jsonObj',
+        label: '对象变量',
+        description: '',
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.object,
+        required: false
       }
     ];
+
+    // 冲突组合（未显式切换为 string）在 ChangeSet 计划阶段即被拒绝
+    for (const key of ['countNum', 'jsonObj']) {
+      await expect(
+        planWorkflowChangeSet({
+          document,
+          changeSet: await createChangeSet(
+            [
+              {
+                type: 'variable.update',
+                key,
+                patch: { type: VariableInputEnum.textarea }
+              }
+            ],
+            document
+          ),
+          dependencies
+        })
+      ).rejects.toMatchObject({
+        diagnostics: [
+          expect.objectContaining({
+            code: WorkflowDiagnosticCodeEnum.variableTypeChangeIncompatible,
+            params: expect.objectContaining({
+              key,
+              type: VariableInputEnum.textarea,
+              expectedValueType: WorkflowIOValueTypeEnum.string
+            })
+          })
+        ]
+      });
+    }
+
     const changeSet = await createChangeSet(
       [
         {
@@ -382,7 +437,6 @@ describe('WorkflowChangeSet', () => {
             label: '测试变量',
             description: '',
             type: VariableInputEnum.textarea,
-            valueType: WorkflowIOValueTypeEnum.string,
             required: false
           }
         },
@@ -395,6 +449,16 @@ describe('WorkflowChangeSet', () => {
           type: 'variable.update',
           key: 'legacyConvert',
           patch: { type: VariableInputEnum.textarea }
+        },
+        {
+          type: 'variable.update',
+          key: 'legacyNoVt',
+          patch: { type: VariableInputEnum.textarea }
+        },
+        {
+          type: 'variable.update',
+          key: 'countNum',
+          patch: { type: VariableInputEnum.textarea, valueType: WorkflowIOValueTypeEnum.string }
         }
       ],
       document
@@ -410,7 +474,8 @@ describe('WorkflowChangeSet', () => {
       type: 'variable.add',
       variable: {
         label: '测试变量',
-        type: VariableInputEnum.input
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string
       }
     });
     expect(plan.changeSet.commands[1]).toEqual({
@@ -423,10 +488,21 @@ describe('WorkflowChangeSet', () => {
       key: 'legacyConvert',
       patch: { type: VariableInputEnum.input }
     });
+    expect(plan.changeSet.commands[3]).toEqual({
+      type: 'variable.update',
+      key: 'legacyNoVt',
+      patch: { type: VariableInputEnum.input, valueType: WorkflowIOValueTypeEnum.string }
+    });
+    expect(plan.changeSet.commands[4]).toEqual({
+      type: 'variable.update',
+      key: 'countNum',
+      patch: { type: VariableInputEnum.input, valueType: WorkflowIOValueTypeEnum.string }
+    });
 
-    expect(plannedDoc.chatConfig.variables?.find((v) => v.label === '测试变量')?.type).toBe(
-      VariableInputEnum.input
-    );
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.label === '测试变量')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
     expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'legacyKeep')).toMatchObject({
       label: '历史保留-新名称',
       description: '仅改描述',
@@ -434,9 +510,22 @@ describe('WorkflowChangeSet', () => {
       defaultValue: 'keep-me',
       maxLength: 300
     });
-    expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'legacyConvert')?.type).toBe(
-      VariableInputEnum.input
-    );
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'legacyConvert')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'legacyNoVt')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'countNum')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(plannedDoc.chatConfig.variables?.find((v) => v.key === 'jsonObj')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.object
+    });
 
     const recomputed = await planWorkflowChangeSet({
       document,

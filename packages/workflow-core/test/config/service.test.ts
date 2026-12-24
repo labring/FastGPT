@@ -334,36 +334,85 @@ describe('global variable references', () => {
     ).rejects.toThrow();
   });
 
-  it('normalizes textarea to input on add and explicit type update while preserving legacy textarea on metadata edits', async () => {
+  it('normalizes textarea to input/string on add and explicit type update, rejects conflicting valueTypes, and preserves legacy textarea and non-string input types', async () => {
     const document = await createDocument();
 
-    const added = await apply(document, {
+    // 1. 新增 textarea 且省略 valueType -> 补齐 string 并同步到 normalizedCommand
+    const addedWithoutVt = await apply(document, {
       type: 'variable.add',
       variable: {
         key: 'newMultiline',
         label: '测试变量',
         description: '多行文本',
         type: VariableInputEnum.textarea,
-        valueType: WorkflowIOValueTypeEnum.string,
         required: false
       }
     });
-    expect(added.document.chatConfig.variables?.[0]).toMatchObject({
+    expect(addedWithoutVt.document.chatConfig.variables?.[0]).toMatchObject({
       key: 'newMultiline',
       type: VariableInputEnum.input,
       valueType: WorkflowIOValueTypeEnum.string
     });
-    expect(added.command).toMatchObject({
+    expect(addedWithoutVt.command).toMatchObject({
       type: 'variable.add',
       variable: {
         key: 'newMultiline',
-        type: VariableInputEnum.input
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string
       }
     });
 
-    const docWithLegacy = structuredClone(added.document);
-    docWithLegacy.chatConfig.variables = [
-      ...(docWithLegacy.chatConfig.variables ?? []),
+    // 2. 新增 textarea 搭配非 string valueType -> 拒绝并提示显式指定 string
+    await expect(
+      apply(addedWithoutVt.document, {
+        type: 'variable.add',
+        variable: {
+          key: 'invalidTextareaNumber',
+          label: '非法多行数字',
+          description: '',
+          type: VariableInputEnum.textarea,
+          valueType: WorkflowIOValueTypeEnum.number,
+          required: false
+        }
+      })
+    ).rejects.toMatchObject({
+      diagnostics: [
+        expect.objectContaining({
+          code: WorkflowDiagnosticCodeEnum.variableTypeChangeIncompatible,
+          params: expect.objectContaining({
+            key: 'invalidTextareaNumber',
+            type: VariableInputEnum.textarea,
+            valueType: WorkflowIOValueTypeEnum.number,
+            expectedValueType: WorkflowIOValueTypeEnum.string,
+            remediation: expect.stringContaining('"string"')
+          })
+        })
+      ]
+    });
+
+    // 3. 普通 input 保留 object 等合法非 string 值类型
+    const addedObjectInput = await apply(addedWithoutVt.document, {
+      type: 'variable.add',
+      variable: {
+        key: 'jsonPayload',
+        label: 'JSON 对象',
+        description: '',
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.object,
+        required: false
+      }
+    });
+    expect(
+      addedObjectInput.document.chatConfig.variables?.find((v) => v.key === 'jsonPayload')
+    ).toMatchObject({
+      key: 'jsonPayload',
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.object
+    });
+
+    const docWithVariables = structuredClone(addedObjectInput.document);
+    docWithVariables.chatConfig.variables = [
+      ...(docWithVariables.chatConfig.variables ?? []),
       {
         key: 'legacyWithValueType',
         label: '历史多行',
@@ -382,10 +431,19 @@ describe('global variable references', () => {
         required: true,
         defaultValue: '默认值',
         maxLength: 200
+      },
+      {
+        key: 'countNum',
+        label: '数量',
+        description: '',
+        type: VariableInputEnum.numberInput,
+        valueType: WorkflowIOValueTypeEnum.number,
+        required: false
       }
     ];
 
-    const renamedWithVt = await apply(docWithLegacy, {
+    // 4. 仅修改名称/描述保留历史 textarea 及原有值类型（含缺失 valueType 的历史变量）
+    const renamedWithVt = await apply(docWithVariables, {
       type: 'variable.update',
       key: 'legacyWithValueType',
       patch: { label: '历史多行-改名', description: '新描述' }
@@ -407,33 +465,144 @@ describe('global variable references', () => {
       key: 'legacyMissingValueType',
       patch: { label: '历史缺失类型-改名' }
     });
-    expect(
-      renamedMissingVt.document.chatConfig.variables?.find(
-        (v) => v.key === 'legacyMissingValueType'
-      )
-    ).toMatchObject({
+    const legacyMissingAfterRename = renamedMissingVt.document.chatConfig.variables?.find(
+      (v) => v.key === 'legacyMissingValueType'
+    );
+    expect(legacyMissingAfterRename).toMatchObject({
       key: 'legacyMissingValueType',
       label: '历史缺失类型-改名',
       type: VariableInputEnum.textarea,
       defaultValue: '默认值',
       maxLength: 200
     });
+    expect(legacyMissingAfterRename?.valueType).toBeUndefined();
 
-    const explicitlyUpdated = await apply(renamedMissingVt.document, {
+    // 5. 对 numberInput/number 与 input/object 仅传 patch: { type: 'textarea' } 拒绝且不改原文档
+    const beforeConflict = structuredClone(renamedMissingVt.document);
+    for (const [key, expectedCurrentVt] of [
+      ['countNum', WorkflowIOValueTypeEnum.number],
+      ['jsonPayload', WorkflowIOValueTypeEnum.object]
+    ] as const) {
+      await expect(
+        apply(renamedMissingVt.document, {
+          type: 'variable.update',
+          key,
+          patch: { type: VariableInputEnum.textarea }
+        })
+      ).rejects.toMatchObject({
+        diagnostics: [
+          expect.objectContaining({
+            code: WorkflowDiagnosticCodeEnum.variableTypeChangeIncompatible,
+            params: expect.objectContaining({
+              key,
+              type: VariableInputEnum.textarea,
+              valueType: expectedCurrentVt,
+              expectedValueType: WorkflowIOValueTypeEnum.string,
+              remediation: expect.stringContaining('"string"')
+            })
+          })
+        ]
+      });
+    }
+    expect(renamedMissingVt.document).toEqual(beforeConflict);
+
+    // 6. 显式传入 patch: { type: 'textarea', valueType: 'number' } 同样拒绝
+    await expect(
+      apply(renamedMissingVt.document, {
+        type: 'variable.update',
+        key: 'legacyWithValueType',
+        patch: { type: VariableInputEnum.textarea, valueType: WorkflowIOValueTypeEnum.number }
+      })
+    ).rejects.toMatchObject({
+      diagnostics: [
+        expect.objectContaining({
+          code: WorkflowDiagnosticCodeEnum.variableTypeChangeIncompatible,
+          params: expect.objectContaining({
+            key: 'legacyWithValueType',
+            type: VariableInputEnum.textarea,
+            valueType: WorkflowIOValueTypeEnum.number,
+            expectedValueType: WorkflowIOValueTypeEnum.string
+          })
+        })
+      ]
+    });
+
+    // 7. 显式将 numberInput/number 切为 textarea 且同时指定 valueType: 'string' -> 成功转为 input/string
+    const switchedNumToText = await apply(renamedMissingVt.document, {
       type: 'variable.update',
-      key: 'legacyWithValueType',
+      key: 'countNum',
+      patch: { type: VariableInputEnum.textarea, valueType: WorkflowIOValueTypeEnum.string }
+    });
+    expect(
+      switchedNumToText.document.chatConfig.variables?.find((v) => v.key === 'countNum')
+    ).toMatchObject({
+      key: 'countNum',
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(switchedNumToText.command).toMatchObject({
+      type: 'variable.update',
+      key: 'countNum',
+      patch: { type: VariableInputEnum.input, valueType: WorkflowIOValueTypeEnum.string }
+    });
+
+    // 8. 历史缺失 valueType 的 textarea 显式改 type: 'textarea' -> 补齐 valueType: 'string' 并同步到 command
+    const upgradedMissingVt = await apply(switchedNumToText.document, {
+      type: 'variable.update',
+      key: 'legacyMissingValueType',
       patch: { type: VariableInputEnum.textarea }
     });
     expect(
-      explicitlyUpdated.document.chatConfig.variables?.find((v) => v.key === 'legacyWithValueType')
+      upgradedMissingVt.document.chatConfig.variables?.find(
+        (v) => v.key === 'legacyMissingValueType'
+      )
     ).toMatchObject({
-      key: 'legacyWithValueType',
-      type: VariableInputEnum.input
+      key: 'legacyMissingValueType',
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
     });
-    expect(explicitlyUpdated.command).toMatchObject({
+    expect(upgradedMissingVt.command).toMatchObject({
       type: 'variable.update',
-      key: 'legacyWithValueType',
-      patch: { type: VariableInputEnum.input }
+      key: 'legacyMissingValueType',
+      patch: { type: VariableInputEnum.input, valueType: WorkflowIOValueTypeEnum.string }
+    });
+
+    // 9. 引用校验使用解析后的最终 valueType（补齐为 string 时若被期望 number 的节点引用应被拦截）
+    const docWithNumericRef = structuredClone(renamedMissingVt.document);
+    docWithNumericRef.nodes.push({
+      nodeId: 'numericConsumer',
+      name: 'Numeric Consumer',
+      flowNodeType: docWithNumericRef.nodes[0].flowNodeType,
+      position: { x: 200, y: 0 },
+      inputs: [
+        {
+          key: 'numInput',
+          label: 'Number Input',
+          renderTypeList: [FlowNodeInputTypeEnum.reference],
+          valueType: WorkflowIOValueTypeEnum.number,
+          value: [VARIABLE_NODE_ID, 'legacyMissingValueType']
+        }
+      ],
+      outputs: []
+    });
+    await expect(
+      apply(docWithNumericRef, {
+        type: 'variable.update',
+        key: 'legacyMissingValueType',
+        patch: { type: VariableInputEnum.textarea }
+      })
+    ).rejects.toMatchObject({
+      diagnostics: [
+        expect.objectContaining({
+          code: WorkflowDiagnosticCodeEnum.variableTypeChangeIncompatible,
+          nodeId: 'numericConsumer',
+          inputKey: 'numInput',
+          params: expect.objectContaining({
+            key: 'legacyMissingValueType',
+            valueType: WorkflowIOValueTypeEnum.string
+          })
+        })
+      ]
     });
   });
 

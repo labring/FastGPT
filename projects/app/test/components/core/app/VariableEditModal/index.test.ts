@@ -27,57 +27,67 @@ vi.mock('@fastgpt/web/hooks/useToast', () => ({
 }));
 
 vi.mock('@chakra-ui/react', () => {
+  type MockBoxProps = React.PropsWithChildren<
+    Pick<React.ComponentPropsWithoutRef<'div'>, 'onClick'> & { as?: string }
+  >;
   const createBox = (roleName: string) =>
-    React.forwardRef<HTMLElement, React.PropsWithChildren<Record<string, unknown>>>(
-      function MockChakra({ children, as, onClick }, ref) {
-        const tag = typeof as === 'string' ? as : 'div';
-        return React.createElement(tag, { ref, onClick, 'data-chakra': roleName }, children);
-      }
-    );
+    React.forwardRef<HTMLElement, MockBoxProps>(function MockChakra(
+      { children, as, onClick },
+      ref
+    ) {
+      const tag = typeof as === 'string' ? as : 'div';
+      return React.createElement(tag, { ref, onClick, 'data-chakra': roleName }, children);
+    });
 
-  const Button = React.forwardRef<
-    HTMLButtonElement,
-    React.PropsWithChildren<Record<string, unknown>>
-  >(function MockButton({ children, onClick }, ref) {
+  type MockButtonProps = React.PropsWithChildren<
+    Pick<React.ComponentPropsWithoutRef<'button'>, 'onClick'>
+  >;
+  const Button = React.forwardRef<HTMLButtonElement, MockButtonProps>(function MockButton(
+    { children, onClick },
+    ref
+  ) {
     return React.createElement('button', { ref, type: 'button', onClick }, children);
   });
 
-  const Input = React.forwardRef<HTMLInputElement, Record<string, unknown>>(
-    function MockInput(props, ref) {
-      return React.createElement('input', {
-        ref,
-        name: props.name as string | undefined,
-        placeholder: props.placeholder as string | undefined,
-        onChange: props.onChange as React.ChangeEventHandler<HTMLInputElement> | undefined,
-        onBlur: props.onBlur as React.FocusEventHandler<HTMLInputElement> | undefined
-      });
-    }
-  );
+  type MockInputProps = Pick<
+    React.ComponentPropsWithoutRef<'input'>,
+    'name' | 'placeholder' | 'onChange' | 'onBlur'
+  >;
+  const Input = React.forwardRef<HTMLInputElement, MockInputProps>(function MockInput(
+    { name, placeholder, onChange, onBlur },
+    ref
+  ) {
+    return React.createElement('input', { ref, name, placeholder, onChange, onBlur });
+  });
 
-  const Textarea = React.forwardRef<HTMLTextAreaElement, Record<string, unknown>>(
-    function MockTextarea(props, ref) {
-      return React.createElement('textarea', {
-        ref,
-        name: props.name as string | undefined,
-        placeholder: props.placeholder as string | undefined,
-        onChange: props.onChange as React.ChangeEventHandler<HTMLTextAreaElement> | undefined,
-        onBlur: props.onBlur as React.FocusEventHandler<HTMLTextAreaElement> | undefined
-      });
-    }
-  );
+  type MockTextareaProps = Pick<
+    React.ComponentPropsWithoutRef<'textarea'>,
+    'name' | 'placeholder' | 'onChange' | 'onBlur'
+  >;
+  const Textarea = React.forwardRef<HTMLTextAreaElement, MockTextareaProps>(function MockTextarea(
+    { name, placeholder, onChange, onBlur },
+    ref
+  ) {
+    return React.createElement('textarea', { ref, name, placeholder, onChange, onBlur });
+  });
 
-  const Switch = React.forwardRef<HTMLInputElement, Record<string, unknown>>(
-    function MockSwitch(props, ref) {
-      return React.createElement('input', {
-        ref,
-        type: 'checkbox',
-        name: props.name as string | undefined,
-        defaultChecked: Boolean(props.isChecked),
-        onChange: props.onChange as React.ChangeEventHandler<HTMLInputElement> | undefined,
-        onBlur: props.onBlur as React.FocusEventHandler<HTMLInputElement> | undefined
-      });
-    }
-  );
+  type MockSwitchProps = Pick<
+    React.ComponentPropsWithoutRef<'input'>,
+    'name' | 'onChange' | 'onBlur'
+  > & { isChecked?: boolean };
+  const Switch = React.forwardRef<HTMLInputElement, MockSwitchProps>(function MockSwitch(
+    { name, isChecked, onChange, onBlur },
+    ref
+  ) {
+    return React.createElement('input', {
+      ref,
+      type: 'checkbox',
+      name,
+      defaultChecked: Boolean(isChecked),
+      onChange,
+      onBlur
+    });
+  });
 
   return {
     Box: createBox('Box'),
@@ -258,6 +268,30 @@ describe('VariableEditModal legacy textarea compatibility', () => {
     return button;
   };
 
+  const queryRequiredInput = (selector: string): HTMLInputElement => {
+    const el = host.querySelector(selector);
+    if (!(el instanceof HTMLInputElement)) {
+      throw new Error(`Expected HTMLInputElement for selector: ${selector}`);
+    }
+    return el;
+  };
+
+  const queryRequiredTextarea = (selector: string): HTMLTextAreaElement => {
+    const el = host.querySelector(selector);
+    if (!(el instanceof HTMLTextAreaElement)) {
+      throw new Error(`Expected HTMLTextAreaElement for selector: ${selector}`);
+    }
+    return el;
+  };
+
+  const queryRequiredButton = (selector: string): HTMLButtonElement => {
+    const el = host.querySelector(selector);
+    if (!(el instanceof HTMLButtonElement)) {
+      throw new Error(`Expected HTMLButtonElement for selector: ${selector}`);
+    }
+    return el;
+  };
+
   it.each([
     {
       name: 'with valueType string',
@@ -287,7 +321,7 @@ describe('VariableEditModal legacy textarea compatibility', () => {
   ])(
     'displays textInput + String for legacy textarea ($name) and preserves textarea, defaultValue, and maxLength across confirm, rename, and reopen',
     async ({ variable }) => {
-      const onChange = vi.fn();
+      const onChange = vi.fn<(variables: VariableItemType[]) => void>();
       const onClose = vi.fn();
 
       // 1. 打开弹窗验证回显
@@ -310,17 +344,17 @@ describe('VariableEditModal legacy textarea compatibility', () => {
           ?.getAttribute('aria-pressed')
       ).toBe('true');
       expect(host.textContent).toContain('String');
-      expect(
-        (host.querySelector('[data-testid="max-length-input"]') as HTMLInputElement).value
-      ).toBe(String(variable.maxLength));
-      expect(
-        (host.querySelector('[data-testid="default-value-input"]') as HTMLTextAreaElement).value
-      ).toBe(variable.defaultValue);
+      expect(queryRequiredInput('[data-testid="max-length-input"]').value).toBe(
+        String(variable.maxLength)
+      );
+      expect(queryRequiredTextarea('[data-testid="default-value-input"]').value).toBe(
+        variable.defaultValue
+      );
 
       // 2. 点击已高亮的「文本输入框」不改变历史 textarea 类型，直接确认保留全部未编辑配置
-      const textInputOption = host.querySelector(
+      const textInputOption = queryRequiredButton(
         `[data-type-option="${VariableInputEnum.input}"]`
-      ) as HTMLButtonElement;
+      );
       await act(async () => {
         textInputOption.click();
       });
@@ -329,7 +363,7 @@ describe('VariableEditModal legacy textarea compatibility', () => {
       });
 
       expect(onChange).toHaveBeenCalledTimes(1);
-      const savedAfterConfirm = onChange.mock.calls[0][0][0] as VariableItemType;
+      const savedAfterConfirm = onChange.mock.calls[0][0][0];
       expect(savedAfterConfirm).toMatchObject({
         key: variable.key,
         label: variable.label,
@@ -356,7 +390,7 @@ describe('VariableEditModal legacy textarea compatibility', () => {
         );
       });
 
-      const labelInput = host.querySelector('input[name="label"]') as HTMLInputElement;
+      const labelInput = queryRequiredInput('input[name="label"]');
       await act(async () => {
         setInputValue(labelInput, `${variable.label}-改名`);
       });
@@ -365,7 +399,7 @@ describe('VariableEditModal legacy textarea compatibility', () => {
       });
 
       expect(onChange).toHaveBeenCalledTimes(1);
-      const savedAfterRename = onChange.mock.calls[0][0][0] as VariableItemType;
+      const savedAfterRename = onChange.mock.calls[0][0][0];
       expect(savedAfterRename).toMatchObject({
         key: variable.key,
         label: `${variable.label}-改名`,
@@ -396,15 +430,13 @@ describe('VariableEditModal legacy textarea compatibility', () => {
           ?.getAttribute('data-selected-type')
       ).toBe(VariableInputEnum.input);
       expect(host.textContent).toContain('String');
-      expect((host.querySelector('input[name="label"]') as HTMLInputElement).value).toBe(
-        `${variable.label}-改名`
+      expect(queryRequiredInput('input[name="label"]').value).toBe(`${variable.label}-改名`);
+      expect(queryRequiredInput('[data-testid="max-length-input"]').value).toBe(
+        String(variable.maxLength)
       );
-      expect(
-        (host.querySelector('[data-testid="max-length-input"]') as HTMLInputElement).value
-      ).toBe(String(variable.maxLength));
-      expect(
-        (host.querySelector('[data-testid="default-value-input"]') as HTMLTextAreaElement).value
-      ).toBe(variable.defaultValue);
+      expect(queryRequiredTextarea('[data-testid="default-value-input"]').value).toBe(
+        variable.defaultValue
+      );
     }
   );
 
@@ -419,7 +451,7 @@ describe('VariableEditModal legacy textarea compatibility', () => {
       defaultValue: 'hello',
       maxLength: 100
     };
-    const onChange = vi.fn();
+    const onChange = vi.fn<(variables: VariableItemType[]) => void>();
 
     await act(async () => {
       root.render(
@@ -434,23 +466,17 @@ describe('VariableEditModal legacy textarea compatibility', () => {
 
     // 先切换到密码，再切回「文本输入框」时，应保存为新类型 input
     await act(async () => {
-      (
-        host.querySelector(
-          `[data-type-option="${VariableInputEnum.password}"]`
-        ) as HTMLButtonElement
-      ).click();
+      queryRequiredButton(`[data-type-option="${VariableInputEnum.password}"]`).click();
     });
     await act(async () => {
-      (
-        host.querySelector(`[data-type-option="${VariableInputEnum.input}"]`) as HTMLButtonElement
-      ).click();
+      queryRequiredButton(`[data-type-option="${VariableInputEnum.input}"]`).click();
     });
     await act(async () => {
       findConfirmButton().click();
     });
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    const saved = onChange.mock.calls[0][0][0] as VariableItemType;
+    const saved = onChange.mock.calls[0][0][0];
     expect(saved.type).toBe(VariableInputEnum.input);
     expect(saved.valueType).toBe(WorkflowIOValueTypeEnum.string);
     expect(variableInputTypeToInputType(saved.type, saved.valueType)).toBe(InputTypeEnum.input);

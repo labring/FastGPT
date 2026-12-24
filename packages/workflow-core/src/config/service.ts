@@ -4,7 +4,11 @@ import {
   VariableItemTypeSchema,
   type VariableItemType
 } from '@fastgpt/global/core/app/variable/type';
-import { NodeOutputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  NodeOutputKeyEnum,
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeTypeEnum,
   workflowSystemVariables
@@ -174,9 +178,57 @@ const generateUniqueVariableKey = (variables: VariableItemType[]): string => {
   return candidate;
 };
 
-/** 新建或显式设置全局变量控件类型时，将历史 textarea 统一收敛为 input。 */
-const normalizeWritableVariableInputType = (type: VariableInputEnum): VariableInputEnum =>
-  type === VariableInputEnum.textarea ? VariableInputEnum.input : type;
+/**
+ * 解析写入路径中的原始 textarea 控件请求：
+ * - 非 textarea 请求保持原控件与值类型（保留普通 input 的 object / array* 等合法值类型）。
+ * - 原始 textarea 请求收敛为 input：缺失值类型时补齐 string；已存在或显式传入非 string 值类型时拒绝并提示显式指定 string。
+ */
+const resolveWritableVariableType = ({
+  key,
+  requestedType,
+  requestedValueType,
+  currentValueType
+}: {
+  key: string;
+  requestedType: VariableInputEnum;
+  requestedValueType?: WorkflowIOValueTypeEnum;
+  currentValueType?: WorkflowIOValueTypeEnum;
+}): {
+  type: VariableInputEnum;
+  valueType?: WorkflowIOValueTypeEnum;
+} => {
+  if (requestedType !== VariableInputEnum.textarea) {
+    return {
+      type: requestedType,
+      valueType: requestedValueType
+    };
+  }
+
+  const effectiveValueType = requestedValueType ?? currentValueType;
+  if (effectiveValueType !== undefined && effectiveValueType !== WorkflowIOValueTypeEnum.string) {
+    throw new WorkflowCommandError([
+      {
+        code: WorkflowDiagnosticCodeEnum.variableTypeChangeIncompatible,
+        severity: 'error',
+        params: {
+          key,
+          type: VariableInputEnum.textarea,
+          valueType: effectiveValueType,
+          expectedValueType: WorkflowIOValueTypeEnum.string,
+          remediation:
+            'Variable type "textarea" normalizes to "input" with valueType "string". Explicitly set valueType to "string" when switching to textarea, or use type "input" for other supported text input value types.'
+        }
+      }
+    ]);
+  }
+
+  return {
+    type: VariableInputEnum.input,
+    valueType:
+      requestedValueType ??
+      (currentValueType === undefined ? WorkflowIOValueTypeEnum.string : undefined)
+  };
+};
 
 export const addGlobalVariable = ({
   document,
@@ -197,10 +249,16 @@ export const addGlobalVariable = ({
       }
     ]);
   }
+  const resolvedType = resolveWritableVariableType({
+    key: resolvedKey,
+    requestedType: variable.type,
+    requestedValueType: variable.valueType
+  });
   const parsedVariable = VariableItemTypeSchema.parse({
     ...variable,
     key: resolvedKey,
-    type: normalizeWritableVariableInputType(variable.type)
+    type: resolvedType.type,
+    ...(resolvedType.valueType !== undefined ? { valueType: resolvedType.valueType } : {})
   });
   document.chatConfig.variables = [...variables, parsedVariable];
   return parsedVariable;
@@ -222,7 +280,28 @@ export const updateGlobalVariable = ({
       { code: WorkflowDiagnosticCodeEnum.variableNotFound, severity: 'error', params: { key } }
     ]);
   }
-  const nextValueType = patch.valueType ?? variables[index].valueType;
+  const currentVariable = variables[index];
+  const normalizedPatch = structuredClone(patch);
+  if (normalizedPatch.valueType === undefined) {
+    delete normalizedPatch.valueType;
+  }
+  if (normalizedPatch.type !== undefined) {
+    const resolvedType = resolveWritableVariableType({
+      key,
+      requestedType: normalizedPatch.type,
+      requestedValueType: normalizedPatch.valueType,
+      currentValueType: currentVariable.valueType
+    });
+    normalizedPatch.type = resolvedType.type;
+    if (resolvedType.valueType !== undefined) {
+      normalizedPatch.valueType = resolvedType.valueType;
+    }
+  } else {
+    // 未显式修改类型时移除 undefined 占位，保留历史变量的原控件类型（如 textarea）。
+    delete normalizedPatch.type;
+  }
+
+  const nextValueType = normalizedPatch.valueType ?? currentVariable.valueType;
   const references = getGlobalVariableReferences({ document, key });
   const incompatibleReference = references.find(({ matches }) =>
     matches.some(
@@ -244,19 +323,13 @@ export const updateGlobalVariable = ({
       }
     ]);
   }
-  const normalizedPatch = structuredClone(patch);
-  if (normalizedPatch.type !== undefined) {
-    normalizedPatch.type = normalizeWritableVariableInputType(normalizedPatch.type);
-  } else {
-    // 未显式修改类型时移除 undefined 占位，保留历史变量的原控件类型（如 textarea）。
-    delete normalizedPatch.type;
-  }
+
   const next = [...variables];
   // 全局变量 key 创建后不可变，仅允许修改 label / valueType / 配置项等属性。
   next[index] = VariableItemTypeSchema.parse({
-    ...variables[index],
+    ...currentVariable,
     ...normalizedPatch,
-    key: variables[index].key
+    key: currentVariable.key
   });
   document.chatConfig.variables = next;
   return normalizedPatch;

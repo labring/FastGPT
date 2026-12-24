@@ -3,7 +3,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import z from 'zod';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
+import { VariableItemTypeSchema } from '@fastgpt/global/core/app/variable/type';
+import { WorkflowDocumentSchema } from '@fastgpt/global/core/workflow/type/document';
 import {
   NodeInputKeyEnum,
   VariableInputEnum,
@@ -589,17 +592,36 @@ describe('WorkflowLocalService', () => {
 
     // 3. 在 workflow.json 中写入历史 textarea 变量，验证仅改名称/描述时保留 textarea
     const workflowPath = join(dir, WORKFLOW_FILE_NAME);
-    const rawDoc = JSON.parse(await readFile(workflowPath, 'utf8'));
-    rawDoc.chatConfig.variables.push({
-      key: 'legacyMemo',
-      label: '历史备注',
-      description: '旧描述',
-      type: VariableInputEnum.textarea,
-      valueType: WorkflowIOValueTypeEnum.string,
-      required: false,
-      defaultValue: '默认备注',
-      maxLength: 500
-    });
+    const rawDoc = WorkflowDocumentSchema.parse(JSON.parse(await readFile(workflowPath, 'utf8')));
+    rawDoc.chatConfig.variables = [
+      ...(rawDoc.chatConfig.variables ?? []),
+      {
+        key: 'legacyMemo',
+        label: '历史备注',
+        description: '旧描述',
+        type: VariableInputEnum.textarea,
+        valueType: WorkflowIOValueTypeEnum.string,
+        required: false,
+        defaultValue: '默认备注',
+        maxLength: 500
+      },
+      {
+        key: 'numCount',
+        label: '数量',
+        description: '',
+        type: VariableInputEnum.numberInput,
+        valueType: WorkflowIOValueTypeEnum.number,
+        required: false
+      },
+      {
+        key: 'objInput',
+        label: '对象输入',
+        description: '',
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.object,
+        required: false
+      }
+    ];
     await writeFile(workflowPath, `${JSON.stringify(rawDoc, null, 2)}\n`);
 
     await service.variableUpdate({
@@ -610,9 +632,45 @@ describe('WorkflowLocalService', () => {
       description: '新描述'
     });
 
-    // 4. ChangeSet 新增与显式修改为 textarea -> plan 与实际落盘均为 input
+    // 4. 对 numberInput/number 与 input/object 仅切换 type 为 textarea：直接 CLI 与 ChangeSet 均拒绝
+    const InspectChecksumSchema = z.object({ checksum: z.string().min(1) });
     const inspected = await service.inspect({ dir });
-    const baseChecksum = (inspected.data as { checksum: string }).checksum;
+    const { checksum: baseChecksum } = InspectChecksumSchema.parse(inspected.data);
+    for (const key of ['numCount', 'objInput']) {
+      await expect(
+        service.variableUpdate({
+          dir,
+          locale: 'zh-CN',
+          key,
+          type: VariableInputEnum.textarea
+        })
+      ).rejects.toThrow(CliArgumentError);
+
+      const conflictChangeSetPath = join(dir, `conflict-${key}-changeset.json`);
+      await writeFile(
+        conflictChangeSetPath,
+        JSON.stringify({
+          schemaVersion: 'fastgpt-workflow-changeset/v1',
+          baseChecksum,
+          commands: [
+            {
+              type: 'variable.update',
+              key,
+              patch: { type: VariableInputEnum.textarea }
+            }
+          ]
+        })
+      );
+      await expect(
+        service.changesetPlan({
+          dir,
+          locale: 'zh-CN',
+          inputSource: conflictChangeSetPath
+        })
+      ).rejects.toThrow(CliArgumentError);
+    }
+
+    // 5. ChangeSet 新增（省略 valueType）与显式修改为 textarea -> plan 与实际落盘均为 input/string
     const changeSetPath = join(dir, 'textarea-changeset.json');
     const planPath = join(dir, 'textarea-plan.json');
     await writeFile(
@@ -628,7 +686,6 @@ describe('WorkflowLocalService', () => {
               label: '测试变量',
               description: '',
               type: VariableInputEnum.textarea,
-              valueType: WorkflowIOValueTypeEnum.string,
               required: false
             }
           },
@@ -641,6 +698,14 @@ describe('WorkflowLocalService', () => {
             type: 'variable.update',
             key: 'cliAdded',
             patch: { type: VariableInputEnum.textarea }
+          },
+          {
+            type: 'variable.update',
+            key: 'numCount',
+            patch: {
+              type: VariableInputEnum.textarea,
+              valueType: WorkflowIOValueTypeEnum.string
+            }
           }
         ]
       })
@@ -655,12 +720,24 @@ describe('WorkflowLocalService', () => {
     const plan = WorkflowPlanSchema.parse(JSON.parse(await readFile(planPath, 'utf8')));
     expect(plan.changeSet.commands[0]).toMatchObject({
       type: 'variable.add',
-      variable: { key: 'csAdded', type: VariableInputEnum.input }
+      variable: {
+        key: 'csAdded',
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string
+      }
     });
     expect(plan.changeSet.commands[2]).toMatchObject({
       type: 'variable.update',
       key: 'cliAdded',
       patch: { type: VariableInputEnum.input }
+    });
+    expect(plan.changeSet.commands[3]).toMatchObject({
+      type: 'variable.update',
+      key: 'numCount',
+      patch: {
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string
+      }
     });
 
     await service.changesetApply({
@@ -670,7 +747,9 @@ describe('WorkflowLocalService', () => {
       confirm: plan.targetChecksum
     });
 
-    const variables = (await service.variableList({ dir })).data as Array<Record<string, unknown>>;
+    const variables = VariableItemTypeSchema.array().parse(
+      (await service.variableList({ dir })).data
+    );
     expect(variables.find((v) => v.key === 'cliAdded')).toMatchObject({
       type: VariableInputEnum.input,
       valueType: WorkflowIOValueTypeEnum.string
@@ -683,6 +762,14 @@ describe('WorkflowLocalService', () => {
       label: '测试变量',
       type: VariableInputEnum.input,
       valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(variables.find((v) => v.key === 'numCount')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    expect(variables.find((v) => v.key === 'objInput')).toMatchObject({
+      type: VariableInputEnum.input,
+      valueType: WorkflowIOValueTypeEnum.object
     });
     expect(variables.find((v) => v.key === 'legacyMemo')).toMatchObject({
       label: '历史备注-新',

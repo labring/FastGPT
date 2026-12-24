@@ -447,17 +447,19 @@ export const applyWorkflowCommand = async ({
       document: nextDocument,
       variable: command.variable
     });
-    // 规范化实际落盘的变量 key 与控件类型（如 textarea -> input），确保计划与重放结果一致。
+    // 规范化实际落盘的变量 key、控件类型与值类型（如 textarea -> input/string），确保计划与重放结果一致。
     if (
       command.variable.key !== addedVariable.key ||
-      command.variable.type !== addedVariable.type
+      command.variable.type !== addedVariable.type ||
+      command.variable.valueType !== addedVariable.valueType
     ) {
       normalizedCommand = {
         ...command,
         variable: {
           ...command.variable,
           key: addedVariable.key,
-          type: addedVariable.type
+          type: addedVariable.type,
+          ...(addedVariable.valueType !== undefined ? { valueType: addedVariable.valueType } : {})
         }
       };
     }
@@ -479,7 +481,10 @@ export const applyWorkflowCommand = async ({
       key: command.key,
       patch: command.patch
     });
-    if (command.patch.type !== normalizedPatch.type) {
+    if (
+      command.patch.type !== normalizedPatch.type ||
+      command.patch.valueType !== normalizedPatch.valueType
+    ) {
       normalizedCommand = {
         ...command,
         patch: normalizedPatch
