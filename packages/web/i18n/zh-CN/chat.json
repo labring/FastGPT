@@ -23,6 +23,7 @@
   "citation_card_prefix": "共 ",
   "citation_card_suffix": " 条引用",
   "citation_card_title": "共 {{num}} 条引用",
+  "restart_reupload_files": "新会话已清除上次上传的附件，如需使用请重新上传。",
   "clear_input_value": "清空输入",
   "click_to_add_url": "输入文件链接",
   "completion_finish_abnormal_close": "异常断开",

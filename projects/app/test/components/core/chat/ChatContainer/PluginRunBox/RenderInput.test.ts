@@ -11,7 +11,8 @@ import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants
 import {
   ChatFileTypeEnum,
   ChatRoleEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  ChatStatusEnum
 } from '@fastgpt/global/core/chat/constants';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type {
@@ -32,6 +33,7 @@ import RenderInput, {
   resolvePluginInitialValue
 } from '@/components/core/chat/ChatContainer/PluginRunBox/components/RenderInput';
 
+const toast = vi.hoisted(() => vi.fn());
 const getPresignedChatFileGetUrlMock = vi.hoisted(() => vi.fn());
 
 vi.mock('next-i18next', () => ({
@@ -53,7 +55,7 @@ vi.mock('@/web/common/file/hooks/useFileUploadLimits', () => ({
 }));
 
 vi.mock('@fastgpt/web/hooks/useToast', () => ({
-  useToast: () => ({ toast: vi.fn() })
+  useToast: () => ({ toast })
 }));
 
 vi.mock('@/web/common/file/hooks/useSelectFile', () => ({
@@ -197,6 +199,19 @@ vi.mock('@/components/core/app/formRender', () => ({
   }
 }));
 
+// Provider 要求 children 出现在 props 中。
+const renderProvider = <P extends object>(
+  Provider: React.ComponentType<P & { children: React.ReactNode }>,
+  props: P,
+  ...children: React.ReactNode[]
+) => {
+  const providerProps = {
+    ...props,
+    children: React.createElement(React.Fragment, null, ...children)
+  };
+  return React.createElement(Provider, providerProps);
+};
+
 const createPromptInput = (defaultValue?: string): FlowNodeInputItemType => ({
   key: 'prompt',
   label: '绘图提示词',
@@ -209,6 +224,7 @@ const createPromptInput = (defaultValue?: string): FlowNodeInputItemType => ({
 const createHistoryRecord = (input: FlowNodeInputItemType, value: unknown): ChatSiteItemType => ({
   dataId: 'human-1',
   obj: ChatRoleEnum.Human,
+  status: ChatStatusEnum.finish,
   value: [
     {
       text: {
@@ -252,7 +268,7 @@ describe('PluginRunBox RenderInput clear input', () => {
       const [chatRecords, setChatRecords] = useState<ChatSiteItemType[]>([]);
       const [mounted, setMounted] = useState(true);
 
-      return React.createElement(
+      return renderProvider(
         ChatItemContext.Provider,
         {
           value: {
@@ -268,7 +284,7 @@ describe('PluginRunBox RenderInput clear input', () => {
             variablesForm
           } as any
         },
-        React.createElement(
+        renderProvider(
           ChatRecordContext.Provider,
           {
             value: {
@@ -276,7 +292,7 @@ describe('PluginRunBox RenderInput clear input', () => {
               setChatRecords
             } as any
           },
-          React.createElement(
+          renderProvider(
             WorkflowRuntimeContext.Provider,
             {
               value: {
@@ -284,7 +300,7 @@ describe('PluginRunBox RenderInput clear input', () => {
                 fileUploading: false
               } as any
             },
-            React.createElement(
+            renderProvider(
               PluginRunContext.Provider,
               {
                 value: {
@@ -393,7 +409,7 @@ describe('PluginRunBox RenderInput clear input', () => {
         createHistoryRecord(promptInput, 'SS')
       ]);
 
-      return React.createElement(
+      return renderProvider(
         ChatItemContext.Provider,
         {
           value: {
@@ -409,7 +425,7 @@ describe('PluginRunBox RenderInput clear input', () => {
             variablesForm
           } as any
         },
-        React.createElement(
+        renderProvider(
           ChatRecordContext.Provider,
           {
             value: {
@@ -417,7 +433,7 @@ describe('PluginRunBox RenderInput clear input', () => {
               setChatRecords
             } as any
           },
-          React.createElement(
+          renderProvider(
             WorkflowRuntimeContext.Provider,
             {
               value: {
@@ -425,7 +441,7 @@ describe('PluginRunBox RenderInput clear input', () => {
                 fileUploading: false
               } as any
             },
-            React.createElement(
+            renderProvider(
               PluginRunContext.Provider,
               {
                 value: {
@@ -476,7 +492,7 @@ describe('PluginRunBox RenderInput clear input', () => {
     ).toBe('preset');
   });
 
-  it('does not remount FileSelector or re-fetch preview URL when AI output streams', async () => {
+  it('keeps the preview during streaming and only carries external files into a new chat', async () => {
     getPresignedChatFileGetUrlMock.mockReset();
     getPresignedChatFileGetUrlMock.mockImplementation(
       async ({ key }: { key: string }) => `https://signed.example/${key}`
@@ -492,12 +508,18 @@ describe('PluginRunBox RenderInput clear input', () => {
     const optionalPromptInput = createPromptInput(undefined);
     optionalPromptInput.required = false;
 
+    const link = {
+      url: 'https://example.com/shared.pdf',
+      type: ChatFileTypeEnum.document,
+      name: 'shared.pdf'
+    };
     const attachmentValue = [
       {
         key: 'chat/img-1.png',
         name: 'img-1.png',
         type: ChatFileTypeEnum.image
-      }
+      },
+      link
     ];
     const onSubmitSpy = vi.fn();
 
@@ -507,6 +529,7 @@ describe('PluginRunBox RenderInput clear input', () => {
         {
           dataId: 'human-1',
           obj: ChatRoleEnum.Human,
+          status: ChatStatusEnum.finish,
           value: [
             {
               text: {
@@ -521,11 +544,12 @@ describe('PluginRunBox RenderInput clear input', () => {
         {
           dataId: 'ai-1',
           obj: ChatRoleEnum.AI,
+          status: ChatStatusEnum.finish,
           value: [{ text: { content: '' } }]
         }
       ]);
 
-      return React.createElement(
+      return renderProvider(
         ChatItemContext.Provider,
         {
           value: {
@@ -541,7 +565,7 @@ describe('PluginRunBox RenderInput clear input', () => {
             variablesForm
           } as any
         },
-        React.createElement(
+        renderProvider(
           ChatRecordContext.Provider,
           {
             value: {
@@ -549,19 +573,19 @@ describe('PluginRunBox RenderInput clear input', () => {
               setChatRecords
             } as any
           },
-          React.createElement(
+          renderProvider(
             WorkflowRuntimeContext.Provider,
             {
               value: {
                 sourceTarget: { sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1' },
-                chatId: 'chat-1',
+                chatId: chatRecords.length ? 'chat-1' : 'chat-2',
                 outLinkAuthData: undefined,
                 fileUploadMode: 'runtime',
                 fileUploading: false,
                 setFileUploadingCount: vi.fn()
               } as any
             },
-            React.createElement(
+            renderProvider(
               PluginRunContext.Provider,
               {
                 value: {
@@ -633,7 +657,7 @@ describe('PluginRunBox RenderInput clear input', () => {
       'https://signed.example/chat/img-1.png'
     );
 
-    // 点击重新运行（保留附件）后仍不重复请求签名，点击清空输入则正常清空附件
+    // 新会话不应复用私有附件或再次为旧 key 请求签名，外链继续可用。
     const restartBtn = Array.from(container.querySelectorAll('button')).find(
       (btn) => btn.textContent === 'common:Restart'
     )!;
@@ -645,6 +669,22 @@ describe('PluginRunBox RenderInput clear input', () => {
     });
     expect(getPresignedChatFileGetUrlMock).toHaveBeenCalledTimes(1);
 
+    expect(container.textContent).not.toContain('img-1.png');
+    expect(container.textContent).toContain('shared.pdf');
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'chat:restart_reupload_files' })
+    );
+    const runBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Run'
+    )!;
+    await act(async () => {
+      Simulate.click(runBtn);
+    });
+    expect(onSubmitSpy).toHaveBeenCalledWith({
+      variables: { files: [link], prompt: undefined }
+    });
+    onSubmitSpy.mockClear();
+
     const confirmClearBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="confirm-clear"]'
     )!;
@@ -653,9 +693,6 @@ describe('PluginRunBox RenderInput clear input', () => {
     });
     expect(container.querySelector('[data-testid="file-preview"]')).toBeNull();
 
-    const runBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'common:Run'
-    )!;
     await act(async () => {
       Simulate.click(runBtn);
     });
@@ -683,7 +720,7 @@ describe('PluginRunBox RenderInput clear input', () => {
         });
       };
 
-      return React.createElement(
+      return renderProvider(
         ChatItemContext.Provider,
         {
           value: {
@@ -702,7 +739,7 @@ describe('PluginRunBox RenderInput clear input', () => {
             setPluginRunTab
           } as any
         },
-        React.createElement(
+        renderProvider(
           ChatRecordContext.Provider,
           {
             value: {
@@ -710,7 +747,7 @@ describe('PluginRunBox RenderInput clear input', () => {
               setChatRecords
             } as any
           },
-          React.createElement(
+          renderProvider(
             PluginRunContextProvider,
             {
               appId: 'app-1',
@@ -871,7 +908,7 @@ describe('PluginRunBox RenderInput clear input', () => {
       const variablesForm = useForm<ChatBoxInputFormType>();
       const [chatRecords, setChatRecords] = useState<ChatSiteItemType[]>([]);
 
-      return React.createElement(
+      return renderProvider<{ value: typeof defaultChatItemContext }>(
         ChatItemContext.Provider,
         {
           value: {
@@ -903,7 +940,7 @@ describe('PluginRunBox RenderInput clear input', () => {
             setPluginRunTab
           }
         },
-        React.createElement(
+        renderProvider(
           ChatRecordContext.Provider,
           {
             value: {
@@ -912,7 +949,7 @@ describe('PluginRunBox RenderInput clear input', () => {
               setChatRecords
             }
           },
-          React.createElement(
+          renderProvider(
             PluginRunContextProvider,
             {
               appId: 'app-share-plugin',
