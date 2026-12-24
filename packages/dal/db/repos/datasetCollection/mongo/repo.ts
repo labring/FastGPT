@@ -49,6 +49,7 @@ import {
   DatasetCollectionIdTypeReadSchema,
   DatasetCollectionListItemReadSchema,
   DatasetCollectionMoveSourceStateReadSchema,
+  DatasetCollectionMetadataPatchSchema,
   DatasetCollectionNameReadSchema,
   DatasetCollectionParentLinkReadSchema,
   DatasetCollectionParseRawTextKeyReadSchema,
@@ -72,7 +73,6 @@ import {
   DatasetCollectionTrainingStatusReadSchema,
   DatasetCollectionTrainingAdmissionReadSchema,
   DatasetCollectionTreeNodeReadSchema,
-  type ApiFileUpdateTimeStateRepo,
   type BulkRenameDatasetCollectionRepoItem,
   type BulkUpdateDatasetCollectionParentItem,
   type CreateDatasetCollectionWriteInput,
@@ -1747,6 +1747,7 @@ export class MongoDatasetCollectionRepository
 
   async updateMetadataById({
     id,
+    metadata,
     name,
     nameSortKey,
     updateTime,
@@ -1757,10 +1758,14 @@ export class MongoDatasetCollectionRepository
     tx
   }: UpdateDatasetCollectionMetadataInput & DbWriteOptions): Promise<void> {
     const txOpts = this.txOpts(tx);
+    const parsedMetadata =
+      metadata === undefined ? undefined : DatasetCollectionMetadataPatchSchema.parse(metadata);
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return;
     }
+
+    const filter: FilterQuery<DatasetCollectionMongoDoc> = { _id: idOid, deleteTime: null };
 
     const setFields: Record<string, unknown> = {};
     if (name !== undefined) {
@@ -1783,56 +1788,72 @@ export class MongoDatasetCollectionRepository
       setFields.createTime = PersistedDateSchema.parse(createTime);
     }
 
-    if (Object.keys(setFields).length === 0) {
+    const metadataSet: Record<string, unknown> = {};
+    const metadataUnset: string[] = [];
+    for (const [key, value] of Object.entries(parsedMetadata ?? {})) {
+      if (value === undefined) {
+        metadataUnset.push(key);
+      } else {
+        Object.defineProperty(metadataSet, key, {
+          value,
+          enumerable: true,
+          configurable: true,
+          writable: true
+        });
+      }
+    }
+    const hasMetadataMutation = metadataUnset.length > 0 || Object.keys(metadataSet).length > 0;
+    if (Object.keys(setFields).length === 0 && !hasMetadataMutation) {
       return;
     }
 
-    await this.model.updateOne({ _id: idOid }, { $set: setFields }, txOpts);
-  }
-
-  async updateApiFileSyncStateById(params: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-    apiFileUpdateTime?: ApiFileUpdateTimeStateRepo;
-    clearApiFileUpdateTime?: boolean;
-  } & ({ name?: undefined; nameSortKey?: undefined } | { name: string; nameSortKey: string }) &
-    DbWriteOptions): Promise<void> {
-    const txOpts = this.txOpts(params.tx);
-    const teamOid = this.tryOid(params.teamId);
-    const datasetOid = this.tryOid(params.datasetId);
-    const collectionOid = this.tryOid(params.collectionId);
-    if (teamOid === null || datasetOid === null || collectionOid === null) {
+    if (!hasMetadataMutation) {
+      await this.model.updateOne(filter, { $set: setFields }, txOpts);
       return;
     }
 
-    const setFields: Record<string, unknown> = {};
-    const unsetFields: Record<string, string> = {};
-    if (params.name !== undefined) {
-      setFields.name = params.name;
-      setFields.nameSortKey = params.nameSortKey;
-    }
-    if (params.clearApiFileUpdateTime) {
-      // 成对移除旧标记：时间与来源缺一即不可信，不能留下半对键
-      unsetFields['metadata.apiFileUpdateTime'] = '';
-      unsetFields['metadata.apiFileUpdateTimeSource'] = '';
-    } else if (params.apiFileUpdateTime !== undefined) {
-      // 派生标记与 `metadata.apiFileSourceId` 同型：键名在仓储内固化，时间与来源必须成对写入。
-      setFields['metadata.apiFileUpdateTime'] = params.apiFileUpdateTime.updateTime;
-      setFields['metadata.apiFileUpdateTimeSource'] = params.apiFileUpdateTime.sourceKey;
-    }
-    if (Object.keys(setFields).length === 0 && Object.keys(unsetFields).length === 0) {
-      return;
-    }
+    // 聚合管道一次原子完成：缺失 metadata 保持缺失，null/数组等非对象归一为空对象，顶层删除与合并同批生效。
+    const baseMetadata = {
+      $cond: [
+        { $eq: [{ $type: '$metadata' }, 'object'] },
+        '$metadata',
+        { $literal: {} }
+      ]
+    };
+    const filteredMetadata =
+      metadataUnset.length > 0
+        ? {
+            $arrayToObject: {
+              $filter: {
+                input: { $objectToArray: baseMetadata },
+                as: 'entry',
+                cond: { $not: [{ $in: ['$$entry.k', { $literal: metadataUnset }] }] }
+              }
+            }
+          }
+        : baseMetadata;
+    const mergedMetadata =
+      Object.keys(metadataSet).length > 0
+        ? { $mergeObjects: [filteredMetadata, { $literal: metadataSet }] }
+        : filteredMetadata;
+    const metadataExpression =
+      Object.keys(metadataSet).length > 0
+        ? mergedMetadata
+        : {
+            $switch: {
+              branches: [
+                { case: { $eq: [{ $type: '$metadata' }, 'missing'] }, then: '$$REMOVE' },
+                { case: { $eq: [{ $type: '$metadata' }, 'object'] }, then: mergedMetadata }
+              ],
+              default: { $literal: {} }
+            }
+          };
 
-    await this.model.updateOne(
-      { _id: collectionOid, teamId: teamOid, datasetId: datasetOid },
-      {
-        ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
-        ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
-      },
-      txOpts
-    );
+    const pipelineSet: Record<string, unknown> = { metadata: metadataExpression };
+    for (const [key, value] of Object.entries(setFields)) {
+      pipelineSet[key] = { $literal: value };
+    }
+    await this.model.updateOne(filter, [{ $set: pipelineSet }], txOpts);
   }
 
   async bulkRename({
