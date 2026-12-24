@@ -1,6 +1,6 @@
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
-import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import type { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { StandardSubLevelWriteSchema } from '@fastgpt/global/support/wallet/sub/type';
 import {
   asRedisLogicalKey,
   redisCacheAdapter,
@@ -18,15 +18,12 @@ const TeamQpmCacheValueSchema = z
   .regex(/^[1-9]\d*$/)
   .transform(Number)
   .pipe(PositiveSafeIntegerSchema);
-const TeamModelPlanLevelSchema = strictEnum(StandardSubLevelEnum, {
-  reason: '团队模型套餐缓存仅接受已知标准套餐等级，未知或旧格式值按 miss 回源'
-});
 const TeamModelPlanCachePayloadSchema = z.object({
-  level: TeamModelPlanLevelSchema,
+  level: StandardSubLevelWriteSchema,
   override: NonNegativeSafeIntegerSchema.nullable()
 });
 
-export type CachedTeamModelPlan = z.infer<typeof TeamModelPlanCachePayloadSchema>;
+type CachedTeamModelPlan = z.infer<typeof TeamModelPlanCachePayloadSchema>;
 
 export type TeamQpmCacheOptions = {
   redis?: RedisCacheAdapter;

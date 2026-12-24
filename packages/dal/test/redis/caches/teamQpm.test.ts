@@ -128,11 +128,7 @@ describe('TeamQpmCache', () => {
     { level: StandardSubLevelEnum.basic, override: '60' }
   ])('rejects invalid team model plan cache payload %j before writing', async (payload) => {
     await expect(
-      cache.setCachedTeamModelPlan({
-        teamId: 'team-1',
-        level: payload.level as any,
-        override: payload.override as any
-      })
+      Reflect.apply(cache.setCachedTeamModelPlan, cache, [{ teamId: 'team-1', ...payload }])
     ).rejects.toMatchObject({
       code: 'REDIS_INVALID_ARGUMENT',
       operation: 'teamModelQpm.set'

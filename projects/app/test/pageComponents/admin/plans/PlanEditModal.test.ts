@@ -227,7 +227,17 @@ describe('PlanEditModal boolean overrides', () => {
     }
   });
 
-  it('omits teamModelRequestsPerMinute when enable_team_model is off, uses follow_plan placeholder, and submits 0 or explicit null when enabled', async () => {
+  it('omits teamModelRequestsPerMinute unless changed when enabled, uses follow_plan placeholder, and submits 0 or explicit null on edits', async () => {
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(
+        el,
+        value
+      );
+      el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      el.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    };
+
+    // 1. 开关关闭时隐藏且省略字段
     mocks.enableTeamModel = false;
     await act(async () =>
       root.render(
@@ -245,12 +255,32 @@ describe('PlanEditModal boolean overrides', () => {
     expect(mocks.update).toHaveBeenCalledTimes(1);
     expect(Object.hasOwn(mocks.update.mock.calls[0]![0], 'teamModelRequestsPerMinute')).toBe(false);
 
+    // 2. 开关开启、旧列表缺少该字段且仅修改成员数时，必须省略 teamModelRequestsPerMinute（不得提交 null）
     mocks.update.mockClear();
     mocks.enableTeamModel = true;
     await act(async () =>
       root.render(
         React.createElement(PlanEditModal, {
-          data: { ...data, teamModelRequestsPerMinute: 120 },
+          data: { ...data, maxTeamMember: 10 },
+          subType: SubTypeEnum.standard,
+          getData: vi.fn()
+        })
+      )
+    );
+    await act(async () => container.querySelector('button')!.click());
+    const oldListMemberInput = container.querySelector('#maxTeamMember') as HTMLInputElement;
+    await act(async () => setInputValue(oldListMemberInput, '25'));
+    const oldListButtons = container.querySelectorAll('button');
+    await act(async () => oldListButtons[oldListButtons.length - 1].click());
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ maxTeamMember: 25 }));
+    expect(Object.hasOwn(mocks.update.mock.calls[0]![0], 'teamModelRequestsPerMinute')).toBe(false);
+
+    // 3. 开关开启、已有覆盖值 120 但仅修改成员数时，同样省略 teamModelRequestsPerMinute（不覆写并发变更）
+    mocks.update.mockClear();
+    await act(async () =>
+      root.render(
+        React.createElement(PlanEditModal, {
+          data: { ...data, maxTeamMember: 10, teamModelRequestsPerMinute: 120 },
           subType: SubTypeEnum.standard,
           getData: vi.fn()
         })
@@ -261,18 +291,21 @@ describe('PlanEditModal boolean overrides', () => {
     expect(input).not.toBeNull();
     expect(input?.value).toBe('120');
     expect(input?.placeholder).toBe('admin:follow_plan');
+    const unchangedMemberInput = container.querySelector('#maxTeamMember') as HTMLInputElement;
+    await act(async () => setInputValue(unchangedMemberInput, '30'));
+    const unchangedButtons = container.querySelectorAll('button');
+    await act(async () => unchangedButtons[unchangedButtons.length - 1].click());
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ maxTeamMember: 30 }));
+    expect(Object.hasOwn(mocks.update.mock.calls[0]![0], 'teamModelRequestsPerMinute')).toBe(false);
 
-    const setInputValue = (el: HTMLInputElement, value: string) => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(
-        el,
-        value
-      );
-      el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-      el.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-    };
-
+    // 4. 明确修改为 0 时提交 0
+    mocks.update.mockClear();
+    await act(async () => container.querySelector('button')!.click());
+    const editZeroInput = container.querySelector(
+      '#teamModelRequestsPerMinute'
+    ) as HTMLInputElement;
     await act(async () => {
-      setInputValue(input!, '0');
+      setInputValue(editZeroInput, '0');
     });
     const visibleButtons = container.querySelectorAll('button');
     await act(async () => visibleButtons[visibleButtons.length - 1].click());
@@ -280,6 +313,7 @@ describe('PlanEditModal boolean overrides', () => {
       expect.objectContaining({ teamModelRequestsPerMinute: 0 })
     );
 
+    // 5. 已有 120 时主动清空，提交显式 null
     mocks.update.mockClear();
     await act(async () => container.querySelector('button')!.click());
     const clearedInput = container.querySelector('#teamModelRequestsPerMinute') as HTMLInputElement;

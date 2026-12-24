@@ -386,8 +386,8 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
 /**
  * 团队模型套餐配额单一判定入口（供管理端、前端 entitlements 与推理链路保持同一口径）：
  * - 未开启商业套餐（`standardPlans` 缺失）：返回 `undefined`（放行且不做套餐级限流）；
- * - 商业套餐已开启：按生效标准订阅与实时模板解析；无标准订阅或免费版已过期时等效回退免费版模板；
- *   已知等级模板被移除时 `resolvedStandard` 为 `undefined`，返回 `0`（禁止）。
+ * - 商业套餐已开启：仅无任何标准订阅记录时等效回退免费版模板；已有免费订阅（含到期等待续期）
+ *   会由 `initTeamFreePlan` 保留其团队覆盖，故直接复用与模板合并后的结果；已知等级模板被移除时返回 `0`。
  */
 export const resolveTeamModelQPMLimitFromPlans = ({
   plans,
@@ -400,19 +400,13 @@ export const resolveTeamModelQPMLimitFromPlans = ({
 }): number | undefined => {
   if (!standardPlans) return undefined;
 
-  const { teamStandardPlans, standardPlan, resolvedStandard } = resolveTeamStandardPlan({
+  const { teamStandardPlans, resolvedStandard } = resolveTeamStandardPlan({
     plans,
     standardPlans,
     now
   });
 
-  if (
-    teamStandardPlans.length === 0 ||
-    (standardPlan &&
-      standardPlan.expiredTime &&
-      standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
-      dayjs(standardPlan.expiredTime).isBefore(new Date(now)))
-  ) {
+  if (teamStandardPlans.length === 0) {
     return normalizeTeamModelQPMLimit(
       standardPlans[StandardSubLevelEnum.free]?.teamModelRequestsPerMinute
     );

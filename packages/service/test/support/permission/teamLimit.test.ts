@@ -21,7 +21,11 @@ import {
   SubModeEnum,
   SubTypeEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
-import type { TeamPlanStandardType } from '@fastgpt/global/support/wallet/sub/type';
+import type {
+  TeamPlanStandardType,
+  TeamPlanStatusType,
+  TeamStandardSubPlanItemType
+} from '@fastgpt/global/support/wallet/sub/type';
 
 const {
   appRepoOverrides,
@@ -1134,6 +1138,39 @@ describe('checkTeamSandboxPermission', () => {
 });
 
 describe('checkTeamModelPlanPermission', () => {
+  const basePlanTemplate: TeamStandardSubPlanItemType = {
+    price: 0,
+    totalPoints: 100,
+    maxTeamMember: 5,
+    maxAppAmount: 10,
+    maxDatasetAmount: 10,
+    maxDatasetSize: 100,
+    chatHistoryStoreDuration: 30
+  };
+  const makeTeamPlanStatus = (teamModelRequestsPerMinute?: number): TeamPlanStatusType => ({
+    standard: {
+      _id: '507f1f77bcf86cd799439015',
+      teamId: mockTeamId,
+      type: SubTypeEnum.standard,
+      currentMode: SubModeEnum.month,
+      nextMode: SubModeEnum.month,
+      currentSubLevel: StandardSubLevelEnum.basic,
+      nextSubLevel: StandardSubLevelEnum.basic,
+      totalPoints: 100,
+      surplusPoints: 100,
+      currentExtraDatasetSize: 0,
+      maxTeamMember: 5,
+      maxAppAmount: 10,
+      maxDatasetAmount: 10,
+      maxDatasetSize: 100,
+      chatHistoryStoreDuration: 30,
+      ...(teamModelRequestsPerMinute !== undefined ? { teamModelRequestsPerMinute } : {})
+    },
+    totalPoints: 100,
+    usedPoints: 0,
+    datasetMaxSize: 100
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     getTestInstanceConfig().commercial.subPlans = undefined;
@@ -1149,14 +1186,12 @@ describe('checkTeamModelPlanPermission', () => {
   it.each([undefined, 0])(
     '当 teamModelRequestsPerMinute 为 %s 时拒绝并抛出 teamModelNotSupport',
     async (limit) => {
-      (getTestInstanceConfig().commercial as any).subPlans = {
+      getTestInstanceConfig().commercial.subPlans = {
         standard: {
-          [StandardSubLevelEnum.basic]: {}
+          [StandardSubLevelEnum.basic]: basePlanTemplate
         }
       };
-      vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue({
-        standard: limit === undefined ? {} : { teamModelRequestsPerMinute: limit }
-      } as any);
+      vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue(makeTeamPlanStatus(limit));
 
       await expect(checkTeamModelPlanPermission(mockTeamId)).rejects.toBe(
         ModelErrEnum.teamModelNotSupport
@@ -1165,16 +1200,12 @@ describe('checkTeamModelPlanPermission', () => {
   );
 
   it('当 teamModelRequestsPerMinute 为正整数时正常通过', async () => {
-    (getTestInstanceConfig().commercial as any).subPlans = {
+    getTestInstanceConfig().commercial.subPlans = {
       standard: {
-        [StandardSubLevelEnum.basic]: {}
+        [StandardSubLevelEnum.basic]: basePlanTemplate
       }
     };
-    vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue({
-      standard: {
-        teamModelRequestsPerMinute: 60
-      }
-    } as any);
+    vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue(makeTeamPlanStatus(60));
 
     await expect(checkTeamModelPlanPermission(mockTeamId)).resolves.toBeUndefined();
   });

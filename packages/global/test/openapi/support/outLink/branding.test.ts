@@ -23,6 +23,15 @@ describe('outlink branding OpenAPI', () => {
         canHideShareBrand: true
       })
     ).toEqual({ scope: 'entitlements', canHideShareBrand: true });
+    for (const canUseTeamModel of [true, false]) {
+      expect(
+        GetTeamPlanStatusApiResponseSchema.parse({
+          scope: 'entitlements',
+          canHideShareBrand: false,
+          canUseTeamModel
+        })
+      ).toEqual({ scope: 'entitlements', canHideShareBrand: false, canUseTeamModel });
+    }
     expect(GetTeamPlanStatusQuerySchema.safeParse({ scope: 'invalid' }).success).toBe(false);
   });
 

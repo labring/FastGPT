@@ -23,7 +23,6 @@ import {
   type DatasetTrainingJobData
 } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
-import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   getModelErrorRetryDelayMs,
@@ -69,7 +68,6 @@ import {
 } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import type { GetVectorsRateLimitWaiter } from '@fastgpt/service/core/ai/embedding';
-import { isModelRequestError } from '@fastgpt/service/core/ai/error';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
@@ -1568,6 +1566,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     const status = item.indexStatus;
     const diffSynonym = isDatasetDataSynonymRebuild(status);
     const rebuildModel = isDatasetDataModelRebuild(status);
+    let localRateLimitExhausted = false;
     await runItem(context, {
       stage: diffSynonym
         ? TrainingModeEnum.rebuildSynonym
@@ -1575,7 +1574,9 @@ async function processIndexes(context: DocumentTrainingContext) {
           ? TrainingModeEnum.rebuildIndex
           : TrainingModeEnum.index,
       itemId: String(item._id),
+      shouldStopRetry: () => localRateLimitExhausted,
       run: async () => {
+        localRateLimitExhausted = false;
         const modelHandle = await getTeamModelHandle({ teamId });
         const model = modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding'
@@ -1615,7 +1616,9 @@ async function processIndexes(context: DocumentTrainingContext) {
           });
           if (!committed) throw new DocumentTrainingRunLostError();
         };
-        const waitForRateLimit = createChunkRateLimitWaiter(ownership);
+        const waitForRateLimit = createChunkRateLimitWaiter(ownership, () => {
+          localRateLimitExhausted = true;
+        });
         if (rebuildModel || diffSynonym) {
           return rebuildDatasetDataIndexes({
             recordUsage,
@@ -1722,12 +1725,14 @@ async function runItem<T>(
     stage,
     itemId,
     run,
+    shouldStopRetry,
     markFailed,
     skipOnFailure
   }: {
     stage: TrainingModeEnum;
     itemId: string;
     run: () => Promise<T>;
+    shouldStopRetry?: () => boolean;
   } & (
     | {
         markFailed: (errorMsg: string, tx: DbSession) => Promise<boolean>;
@@ -1780,19 +1785,11 @@ async function runItem<T>(
         ) {
           return;
         }
-        const isIndexStage =
-          stage === TrainingModeEnum.index ||
-          stage === TrainingModeEnum.rebuildIndex ||
-          stage === TrainingModeEnum.rebuildSynonym;
-        // 索引向量化已在 getVectors 内按未完成批次等待续跑，此处不再整项重跑避免重复计费已完成批次。
-        const isChunkRateLimitExhausted =
-          isIndexStage &&
-          isModelRequestError(error) &&
-          error.errorCode === ModelErrEnum.rateLimited;
         const retryDelayMs = getModelErrorRetryDelayMs(error);
         if (
           attempt < 2 &&
-          !isChunkRateLimitExhausted &&
+          // 仅当本次调用的本地 QPM 分批等待器确实耗尽时才停止重放，保留上游 429 的退避重试语义。
+          !shouldStopRetry?.() &&
           // 物理行可能已写入。保留 writing 并标记分块失败，等待恢复，不能再次调用模型和插入。
           !(error instanceof VectorInsertOutcomeUnknownError) &&
           !getDatasetParseQuotaErrorCode(error) &&
@@ -1917,9 +1914,12 @@ async function waitForRateLimitWindow({
 }
 
 const createChunkRateLimitWaiter =
-  (ownership: DatasetTrainingRun): GetVectorsRateLimitWaiter =>
+  (ownership: DatasetTrainingRun, onExhausted: () => void): GetVectorsRateLimitWaiter =>
   async ({ retryAfterMs, attempt }) => {
-    if (attempt >= MAX_TRAINING_RATE_LIMIT_RETRIES_PER_CHUNK) return false;
+    if (attempt >= MAX_TRAINING_RATE_LIMIT_RETRIES_PER_CHUNK) {
+      onExhausted();
+      return false;
+    }
     return waitForRateLimitWindow({ ownership, retryAfterMs });
   };
 

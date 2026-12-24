@@ -112,6 +112,9 @@ export default function PlanEditModal(props: {
         throw new Error('剩余积分不能大于总积分');
       }
 
+      const initialTeamModelQpm = formatOptionalNumber(data.teamModelRequestsPerMinute);
+      const nextTeamModelQpm = formatOptionalNumber(formData.teamModelRequestsPerMinute);
+
       await updatePlan({
         id: data.id,
         type: formData.type,
@@ -128,11 +131,10 @@ export default function PlanEditModal(props: {
         maxDataset: formatOptionalNumber(formData.maxDataset),
         maxDatasetSize: formatOptionalNumber(formData.maxDatasetSize),
         requestsPerMinute: formatOptionalNumber(formData.requestsPerMinute),
-        // 关闭团队模型开关时省略字段保留库内覆盖；开启开关且留空时显式传 null 以清空覆盖并跟随模板。
-        ...(enableTeamModel
+        // 仅在团队模型开关开启且该字段归一化前后值确实变化时才提交，避免未编辑或旧列表误清空/覆写库内覆盖值。
+        ...(enableTeamModel && nextTeamModelQpm !== initialTeamModelQpm
           ? {
-              teamModelRequestsPerMinute:
-                formatOptionalNumber(formData.teamModelRequestsPerMinute) ?? null
+              teamModelRequestsPerMinute: nextTeamModelQpm ?? null
             }
           : {}),
         websiteSyncPerDataset: formatOptionalNumber(formData.websiteSyncPerDataset),
