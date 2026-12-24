@@ -18,6 +18,7 @@
 <!-- fastgpt-codex-verdict:pass -->
 ```
 
+- 自动审核一审通过后，按宿主要求在结论标记下分别输出 `fastgpt-qa-wait` 与 `fastgpt-cross-review` 的独立决定。QA 关注业务影响，交叉审核关注正确性判断的复杂程度。例如多步交互可需要 QA，但逻辑清晰时无需二审。跨仓并发写入与恢复相互制约时可请求交叉审核。不得按改动行数、作者、标签或 QA 决定推导二审。二审记录附在原报告，最终结论标记保持唯一，审核通过不授予合入权限。
 - 结论标记与宿主标签映射：宿主流水线维护五个互斥 GitHub 标签（`review: queued`、`review: running`、`review: need-fix`、`review: needs-human`、`review: pass`），审查进程只负责输出精确的 `fastgpt-codex-verdict` 标记，不直接修改标签或发送飞书消息。其中 `pass` 映射 `review: pass`、`needs_human`（需求不确定、方案不确定或存在待确认疑问）映射 `review: needs-human`（二者均会触发飞书 Webhook 通知），`needs_changes` / `blocked` / `rejected` 映射 `review: need-fix`。
 
 - 行级评论仅添加到 GitHub diff 可定位行（新版本行号 + `side: RIGHT`），优先仅针对 `必须修复` 与需就地定位的 `讨论项`，避免刷屏。`pro` 内部问题写入总报告并注明固定 `pro` SHA、文件与行号，不伪造主仓定位、不跨仓评论 `pro` PR。

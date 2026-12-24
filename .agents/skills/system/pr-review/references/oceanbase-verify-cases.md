@@ -11,7 +11,7 @@
 | 编号 | 用例名称 | 触发信号（Diff 扫描） | 历史漏审根因 | 审核 / 实测做法与通过红线 |
 | --- | --- | --- | --- | --- |
 | **T0-1** | 平行 `helpers.ts`、跨 PR 原语重复与 `base.ts` 准入红线 | 新增 `**/oceanbase/**` 中除 `table.ts`、`repo.ts`、`migrations/*`、`ttl/*` 外的源码文件；或在单域/`pro/` 局部定义等价 helper；或修改 `packages/dal/db/oceanbase/base.ts` | ① 商业版在 `pro/.../oceanbase/helpers.ts` 复制平行助手并覆盖 `constraint`；② 多 PR 落后 `upstream/main` 重复拷贝 300+ 行 `sqlCaseInsensitiveContains` / `readOceanBaseUtcServerTime` / 旧 `this.runWithTx`；③ 往 `base.ts` 新加原语时漏校 `batchSize`/`Number.isSafeInteger`、把 `undefined` 强转 `null`，或新增 `resolveConstraint` 钩子抹除驱动索引证据 | 必须以**最新 `upstream/main`（非旧 `MERGE_BASE`）**的 `packages/dal/db/oceanbase/base.ts` 做 `rg` 对照：① 拦截任何单域/`pro/` 平行 helper 与重复原语；② 核验 PR 未调用已被 `main` 删除的基类 API（如 `this.runWithTx`）；③ 凡改动 `base.ts` 须逐项检查数值边界 fail-closed（`Number.isInteger` / `Number.isSafeInteger`）、`undefined`/`null` 透传一致，且严禁新增抹除驱动物理索引证据的钩子（如 `resolveConstraint`）。违反任一项判 `FAIL`。 |
-| **T0-2** | 改动范围与架构收敛 | 所有 OB PR 常驻必查 | 迁移夹带业务改造，按路径误判 MongoDB 改动，或留下新旧两套查询与事务实现 | 核对当前标签与主仓、Pro 全量净差异，按统一规范 §0、§1 给出范围、最终结果和架构结论。复审引用同一份增量及累计收敛证据。 |
+| **T0-2** | 改动范围与架构收敛 | 所有 OB PR 常驻必查 | 迁移夹带业务改造，按路径误判 MongoDB 改动，或留下新旧两套查询与事务实现 | 核对 PR 目标与主仓、Pro 全量净差异，按统一规范 §0、§1 给出范围、最终结果和架构结论。复审引用同一份增量及累计收敛证据。 |
 
 ---
 
