@@ -9,10 +9,9 @@
 
 ## 0. MongoDB 改动范围与双引擎契约
 
-1. **先核对 PR 范围，再按标签核对 MongoDB 改动**
-   - 按 [DAL 过渡期边界](./dal.md#phase-1b-过渡期边界) 核对 PR 目标及主仓、Pro 的实际差异。普通 PR 混入 OceanBase 适配时，要求将适配拆到独立 PR。检查范围包括共享文件中的 OceanBase 专用逻辑。
-   - 仅当前标签含 `refactor-dal` 时要求 MongoDB 零改动。创建前按任务指定的标签自查，一审、复审和二审读取 GitHub 最新标签，缺失时先补查。`oceanbase` 标签、标题、路径或命中 §5.2 均不能代替 `refactor-dal`。
-   - **带 `refactor-dal`** 的 PR 禁止新增、修改或删除 MongoDB 集合、Schema、字段、索引、仓储及底层实现。OceanBase 的事务、批量、索引或 SQL 限制通过 OceanBase 实现、统一接口协议（`repo.type.ts`）或上层编排解决。确需改 MongoDB 的独立需求或修复另开不带该标签的 PR。跨引擎契约冲突无法在本次迁移内解决时转 `needs_human`。
+1. **按 PR 目标和实际差异核对范围**
+   - 按 [DAL 提交边界](./dal.md#pr-分工) 核对 PR 目标及主仓、Pro 的实际差异。普通 PR 混入 OceanBase 适配时，要求将适配拆到独立 PR。检查范围包括共享文件中的 OceanBase 专用逻辑。
+   - **OceanBase 流水线 PR** 不得新增、修改或删除 MongoDB 集合、Schema、字段、索引、仓储及底层实现。双库契约冲突无法在适配范围内解决时转 `needs_human`，确需调整 MongoDB 的部分另开普通 PR。
 
 2. **两端遵守同一 `repo.type.ts`，以对外可观测的最终结果验收**
    - 相同业务输入下，核对返回 DTO（字段集合、`null` / `undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、持久化结果、筛选、计数、分页及错误契约（含非法 ID、空结果与唯一冲突）。上层 Service / API 不感知方言。
@@ -23,7 +22,7 @@
 
 ## 1. 目录与架构整洁铁律（防发散红线）
 
-Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个人风格**。每个 OceanBase PR 必须遵守以下 5 条硬约束：
+每个 OceanBase PR 必须遵守以下 5 条约束：
 
 1. **标准双文件目录，严禁新建平行 `helpers.ts` / `utils.ts`**
    - 每个物理表仓储域的 `oceanbase/` 目录**只允许包含 `table.ts` 与 `repo.ts`**（CQRS 只读视图只允许包含 `repo.ts`）：
@@ -38,7 +37,7 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
    - 严禁在单个 PR 内自研通用「Mongo Filter → SQL 翻译器」、动态字段映射 DSL、装饰器或额外的中间抽象基类。
    - 优先平铺直白的 Kysely 查询，显式维护 `SELECT_COLUMNS` 常量与私有 `mapRow` 映射；新建仓储前先对照已合入标杆 `packages/dal/db/repos/openApi/oceanbase/` 与 `openApiTag/oceanbase/` 保持结构、命名与错误处理风格统一。
 3. **单 PR 改动面严格收敛**
-   - 带 `refactor-dal` 标签的 OceanBase 适配 PR 仅涉及目标域 `oceanbase/{table.ts,repo.ts}`、必要的 `repo.type.ts` 契约及编排调整、`repo.ts` 双引擎挂载、`registry.ts` 与版本化 `migrations/registry.ts` 登记、目标域 `repo.contract.test.ts` 启用 SeekDB 后端、从 `PENDING_OCEANBASE_REPOS` 移除该域，以及同事务全量适配后的 `{ dialect: 'mongo' }` / 静态 `*_TX_REPOS` 方言收尾。
+   - 限于目标域的 OceanBase 实现、表与索引、Token 挂载、DDL 与版本迁移登记、双库测试及必要的方言收尾。核对同一事务的全部仓储后再清理临时方言指定。
    - 所有 PR 均不得夹带无关业务改造或改动无关契约。MongoDB 变更范围见 §0.1。
 4. **方法与契约对齐，零预测性方法**
    - 契约纯净度及类型按 [DAL §2](./dal.md#2-仓储契约repotypets) 核对，不得泄露 `Kysely`、`mysql2`、SQL 或物理列名。
@@ -213,16 +212,13 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 
 ### 5.2 审查触发条件、一审输出与二审分工
 
-- **触发条件**。命中任一项先按 §0.1 核对范围（排除历史向量库 `packages/service/common/vectorDB/oceanbase/**`）。
-  - 显式带 `oceanbase` 标签。
-  - 新增或修改 `packages/dal/**/oceanbase/**`、`pro/admin/src/dal/**/oceanbase/**` 或 `scripts/db/*oceanbase*`。
-  - 修改已有 `oceanbase/repo.ts` 的仓储域（包括只改共享契约 `repo.type.ts` 或 Mongo 实现），或修改 `packages/dal/**`、`pro/admin/src/dal/**` 中涉及 OceanBase / SeekDB / Kysely 的代码，包括注册、运行时、事务、迁移、双引擎测试和临时方言收尾。纯 Phase 1A 注释与 fail-closed 守卫单测除外。
+- **适用范围**。按 §0.1 核对主仓及 Pro 的实际差异，包括共享文件中的 OceanBase 专用逻辑、SQL、DDL、注册、迁移、事务、运行时与专项测试。排除独立向量库 `packages/service/common/vectorDB/oceanbase/**`。
 
-- **普通 PR** 按 [DAL §7](./dal.md#7-测试要求) 验证本次改动。仅因标签、已适配仓储或共享契约命中上述条件时，一审、复审和二审均将 OceanBase 专项验证记为不适用并说明依据。不得据此要求前置适配 PR、同步修改 OceanBase 或提供 §5.1 双库实测。实际编译失败或已有行为回归仍按原规则定级。
-- **独立 OceanBase PR** 执行 §5.1 及下列专项审查，首次接入和已有实现的增量适配均适用。
-- **一审**完成静态审查，按 [PR 审查报告模板](../skills/system/pr-review/SKILL.md#6-输出与结论) 输出专项结论。自动流程缺库且尚无 CI 实测时，静态无阻塞可标明「SeekDB 实库待二审/CI 验证」。人工离线审核缺同提交实库证据则 `blocked`。
-- **二审**在隔离 SeekDB 和 MongoDB 上独立验证。固定套件仅按 [DAL §7](./dal.md#审查时复用验证证据) 复用，逐项记录证据。复审轮次与增量范围按 [PR 审查 §5](../skills/system/pr-review/SKILL.md#5-复审与收敛) 执行。审查通过不授予合入权限。
-  - T0 核对架构、标签及范围。T1–T3 核验静态门禁、双库契约、结构守卫与 DDL 幂等，用 `SHOW CREATE TABLE` 和 `information_schema` 对照声明、迁移与实际结构。
+- **普通 PR** 按 [DAL §7](./dal.md#7-测试要求) 验证本次改动。只改 MongoDB 或共享契约，即使该仓储已有双库实现，也不要求 OceanBase 专项验证或前置适配 PR。实际编译失败、已有行为回归或混入 OceanBase 适配仍须指出。
+- **OceanBase 流水线 PR** 执行 §5.1 及下列专项审查。首次接入与增量适配均适用。
+- **一审**完成静态审查，按 [PR 审查报告模板](../skills/system/pr-review/SKILL.md#6-输出与结论) 输出专项结论。必须核对同一提交的双库实测证据。缺少必要证据时判 `blocked`，不得假设一定有二审。
+- **触发交叉审核时**，在隔离 SeekDB 和 MongoDB 上独立验证。固定套件仅按 [DAL §7](./dal.md#审查时复用验证证据) 复用，逐项记录证据。复审轮次与增量范围按 [PR 审查 §5](../skills/system/pr-review/SKILL.md#5-复审与收敛) 执行。审查通过不授予合入权限。
+  - T0 核对架构及改动范围。T1–T3 核验静态门禁、双库契约、结构守卫与 DDL 幂等，用 `SHOW CREATE TABLE` 和 `information_schema` 对照声明、迁移与实际结构。
   - T4 用独立输入逐个对拍目标仓储公开方法，按 §0.2 比较最终结果，覆盖非法 ID、空结果、冲突归因、事务提交与回滚、`afterCommit`。T4b 逐项核对用例库并实测适用边界与高风险并发。
   - T5 按 §5.1 对目标域全部 `SELECT` / `UPDATE` / `DELETE` 的实际 SQL 核验执行计划，列出各域已测数/总数，须全覆盖。包含子查询谓词下推，公网或业务 key 点查无小表豁免。
   - T6 按改动实测连接池路由、事务重试、未知结果不重放及迁移账本幂等。T7 触及 Mongo、共享契约或 Service 时核验 Mongo 契约及关联业务回归。
