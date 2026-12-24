@@ -356,5 +356,7 @@
   "confirm_import_audios": "Confirm Import ({{num}} Audio Files)",
   "confirm_import_videos": "Confirm Import ({{num}} Video Files)",
   "media_timeline_truncated_tip": "{{total}} segments in total. The timeline shows the first {{limit}} segments; use pagination or search below to view the rest.",
-  "media_inline_base64_size_limit_tip": "Inline Base64 parsing is active: uploads are limited to {{limit}} MB per file. Configure a public file URL and disable Base64 mode to upload larger files."
+  "media_inline_base64_size_limit_tip": "Inline Base64 parsing is active: uploads are limited to {{limit}} MB per file. Configure a public file URL and disable Base64 mode to upload larger files.",
+  "chunk_page": "Page {{pageStart}}",
+  "chunk_page_range": "Pages {{pageStart}}-{{pageEnd}}"
 }

@@ -91,10 +91,14 @@ const DEFAULT_OPTIONS = {
  * 避免把紧贴页边的正文误判成页眉页脚。它不做 OCR、不提取图片，也不把页面
  * 截图插入文本，避免改变普通 PDF 解析的成本模型和返回契约。
  */
-export const postprocessPdfPages = (
+/**
+ * PDF 文本后处理的唯一入口：返回结果文本 + 「每一页正文在结果文本中的起始字符偏移」。
+ * 页来源来自后处理前的逐页行模型（line.pageIndex），不是事后猜的；空页/整页被裁掉的页为 undefined。
+ */
+export const postprocessPdfPagesWithPageStarts = (
   pages: Pick<ParsedPage, 'height' | 'textItems'>[],
   options: PdfTextPostprocessOptions = {}
-) => {
+): { text: string; pageStarts: Array<number | undefined> } => {
   const opts = { ...DEFAULT_OPTIONS, ...options };
   const pageLines = pages.map((page, pageIndex) =>
     extractPositionedPageLines(page, opts, pageIndex)
@@ -105,10 +109,17 @@ export const postprocessPdfPages = (
       : new Set<PositionedLine>();
   const lines = pageLines.flat().filter((line) => !repeatedEdgeLines.has(line));
 
-  return mergeLines(
+  const { text, offsets } = mergeLinesWithOffsets(
     lines.map((line) => line.text),
     opts
   );
+  const pageStarts: Array<number | undefined> = new Array(pages.length).fill(undefined);
+  lines.forEach((line, idx) => {
+    const offset = offsets[idx];
+    if (offset === undefined) return;
+    if (pageStarts[line.pageIndex] === undefined) pageStarts[line.pageIndex] = offset;
+  });
+  return { text, pageStarts };
 };
 
 /**
@@ -242,12 +253,18 @@ const hasWideColumnGap = (
   });
 };
 
-const mergeLines = (lines: string[], opts: Required<PdfTextPostprocessOptions>) => {
+const mergeLinesWithOffsets = (
+  lines: string[],
+  opts: Required<PdfTextPostprocessOptions>
+): { text: string; offsets: Array<number | undefined> } => {
   const parts: string[] = [];
+  const offsets: Array<number | undefined> = new Array(lines.length).fill(undefined);
+  let total = 0;
   let previous = '';
   let previousStandalone = false;
 
-  for (const rawLine of lines) {
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const rawLine = lines[idx];
     const line = cleanupInlineNoise(normalizeText(rawLine, opts).trim(), opts);
     if (!line) continue;
     if (opts.dropPurePageNumber && PAGE_NO_RE.test(line)) continue;
@@ -255,25 +272,33 @@ const mergeLines = (lines: string[], opts: Required<PdfTextPostprocessOptions>) 
     // 句末和空格规则只看边界字符。保留上一条有效行即可，避免对增长中的段落反复做正则匹配。
     const standalone = isStandaloneLine(line);
     if (previous) {
+      let separator = '';
       if (
         !opts.mergeVisualLines ||
         previousStandalone ||
         standalone ||
         SENTENCE_END_RE.test(previous)
       ) {
-        parts.push('\n\n');
+        separator = '\n\n';
       } else if (needsSpace(previous, line)) {
-        parts.push(' ');
+        separator = ' ';
+      }
+      if (separator) {
+        parts.push(separator);
+        total += separator.length;
       }
     }
+    offsets[idx] = total;
     parts.push(line);
+    total += line.length;
     previous = line;
     previousStandalone = standalone;
   }
 
   if (parts.length) parts.push('\n');
-  return parts.join('');
+  return { text: parts.join(''), offsets };
 };
+
 
 const isStandaloneLine = (line: string) => {
   if (PAGE_NO_RE.test(line)) return true;

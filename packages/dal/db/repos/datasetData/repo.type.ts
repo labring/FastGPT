@@ -17,7 +17,10 @@ import {
   DatasetDataIndexTypeDefaultReadSchema,
   DatasetDataStoredIndexStatusReadSchema
 } from '@fastgpt/global/core/dataset/type';
-import { DatasetDataSystemPageRangeSchema } from '@fastgpt/global/core/dataset/pageRange';
+import {
+  DatasetDataSystemPageRangeSchema,
+  TolerantSystemPageRangeReadSchema
+} from '@fastgpt/global/core/dataset/pageRange';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
@@ -160,7 +163,7 @@ const DatasetDataBaseReadSchema = z.object({
   imageId: optionalNullToUndefined(z.string()),
   imageDescMap: TolerantImageDescMapReadSchema,
   metadata: TolerantMetadataReadSchema,
-  systemPageRange: optionalNullToUndefined(DatasetDataSystemPageRangeSchema),
+  systemPageRange: TolerantSystemPageRangeReadSchema,
   history: TolerantHistoryReadSchema,
   indexes: TolerantIndexesReadSchema,
   draftIndexes: TolerantDraftIndexesReadSchema,
@@ -1184,6 +1187,8 @@ export type DatasetDataRepository = {
       taskId?: string;
       onlyWithError: boolean;
       edit: { q?: string; a?: string; chunkIndex?: number };
+      /** 仅当正文/答案确实变化时为 true（原样确认/只改序号必须保留页码定位）。 */
+      clearPageRange?: boolean;
       nextStatus: DatasetDataIndexStageEnum.auto | DatasetDataIndexStageEnum.index;
     } & DbWriteOptions
   ) => Promise<number>;
@@ -1196,6 +1201,8 @@ export type DatasetDataRepository = {
       taskId?: string;
       onlyWithError: boolean;
       edit: { q?: string; a?: string; chunkIndex?: number };
+      /** 仅当正文/答案确实变化时为 true（原样确认/只改序号必须保留页码定位）。 */
+      clearPageRange?: boolean;
     } & DbWriteOptions
   ) => Promise<number>;
 

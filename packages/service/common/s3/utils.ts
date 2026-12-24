@@ -411,11 +411,14 @@ export const getFileS3Key = {
   rawText: ({
     hash,
     customPdfParse,
-    sangforFileParseConfig
+    sangforFileParseConfig,
+    pageBoundaries
   }: {
     hash: string;
     customPdfParse?: boolean;
     sangforFileParseConfig?: Record<string, unknown>;
+    /** 带页码边界的 V2 缓存使用独立 key：旧版本读端会把信封 JSON 当正文，必须隔离。 */
+    pageBoundaries?: boolean;
   }) => {
     // 解析配置纳入缓存 key,避免同文件不同开关共享缓存;未传配置保持旧 key 格式
     const configSuffix = sangforFileParseConfig
@@ -430,7 +433,10 @@ export const getFileS3Key = {
           .digest('hex')}`
       : '';
     return encodeS3ObjectKey(
-      [S3Sources.rawText, `${hash}${customPdfParse ? '-true' : ''}${configSuffix}`].join('/')
+      [
+        S3Sources.rawText,
+        `${hash}${customPdfParse ? '-true' : ''}${configSuffix}${pageBoundaries ? '-pb' : ''}`
+      ].join('/')
     );
   }
 };

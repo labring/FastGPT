@@ -35,6 +35,8 @@
   "chunk_error.failed": "Akıllı parçalama hizmeti çağrısı başarısız oldu",
   "chunk_error.invalid_response": "Akıllı parçalama hizmetinin yanıt biçimi hatalı",
   "chunk_error.not_configured": "Akıllı parçalama hizmeti yapılandırılmamış. SANGFOR_CHUNK_URL yapılandırmasını kontrol et",
+  "chunk_page": "Sayfa {{pageStart}}",
+  "chunk_page_range": "Sayfalar {{pageStart}}-{{pageEnd}}",
   "collection.Create update time": "Oluşturulma/güncellenme zamanı",
   "collection.export_all_chunks": "Parçaları dışa aktar",
   "collection.select_all_filtered": "Filtrelenenlerin tümünü seç",

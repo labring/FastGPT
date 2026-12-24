@@ -27,6 +27,19 @@ const ndjsonBody = (frames: unknown[]) =>
 const createStream = (pieces: (string | Buffer)[]) =>
   Readable.from(pieces.map((piece) => (Buffer.isBuffer(piece) ? piece : Buffer.from(piece))));
 
+const axiosResponseError = (status: number) =>
+  Object.assign(new Error(`Request failed with status code ${status}`), {
+    isAxiosError: true,
+    status,
+    response: { status }
+  });
+
+const readRequestBody = async (body: unknown): Promise<unknown> => {
+  const pieces: Buffer[] = [];
+  for await (const piece of body as Readable) pieces.push(Buffer.from(piece));
+  return JSON.parse(Buffer.concat(pieces).toString('utf8'));
+};
+
 const mockStreamResponse = (body: string | (string | Buffer)[], contentType?: string) => {
   const stream = createStream(Array.isArray(body) ? body : [body]);
   mockPost.mockResolvedValue({
@@ -47,6 +60,7 @@ describe('chunkByIultmzh', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPost.mockReset();
     mockStreamResponse(ndjsonBody(successFrames), 'application/x-ndjson');
   });
 
@@ -66,8 +80,20 @@ describe('chunkByIultmzh', () => {
     });
 
     expect(result).toEqual([
-      { q: 'chunk one', a: '', indexes: [], imageIdList },
-      { q: 'chunk two', a: '', indexes: [], imageIdList }
+      {
+        q: 'chunk one',
+        a: '',
+        indexes: [],
+        imageIdList,
+        systemPageRange: { startLine: 1, endLine: 2 }
+      },
+      {
+        q: 'chunk two',
+        a: '',
+        indexes: [],
+        imageIdList,
+        systemPageRange: { startLine: 3, endLine: 4 }
+      }
     ]);
 
     const [reqUrl, reqBody, reqConfig] = mockPost.mock.calls[0];
@@ -125,6 +151,27 @@ describe('chunkByIultmzh', () => {
       { q: 'chunk one', a: '', indexes: [] },
       { q: 'chunk two', a: '', indexes: [] }
     ]);
+  });
+
+  it('空串/非法坐标不打断整批：旧 JSON 与 NDJSON 同一容错口径，只保留正文', async () => {
+    mockStreamResponse(
+      JSON.stringify({ chunks: [{ text: 'second', start_char: '', end_char: '' }], count: 1 }),
+      'application/json'
+    );
+    const legacy = await chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs });
+    expect(legacy.map((item) => item.q)).toEqual(['second']);
+    expect(legacy[0].systemPageRange).toBeUndefined();
+
+    mockStreamResponse(
+      ndjsonBody([
+        { event: 'chunk', text: 'second', start_char: '', end_char: '' },
+        { event: 'done', count: 1 }
+      ]),
+      'application/x-ndjson'
+    );
+    const ndjson = await chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs });
+    expect(ndjson.map((item) => item.q)).toEqual(['second']);
+    expect(ndjson[0].systemPageRange).toBeUndefined();
   });
 
   it('reassembles ndjson frames split across byte chunks and multibyte characters', async () => {
@@ -257,6 +304,100 @@ describe('chunkByIultmzh', () => {
     await expect(chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs })).rejects.toBe(
       DatasetErrEnum.externalChunkInvalidResponse
     );
+  });
+
+  it('keeps both char and line units in metadata when the service returns them', async () => {
+    mockStreamResponse(
+      JSON.stringify({
+        chunks: [
+          { index: 0, text: 'chunk one', start_line: 1, end_line: 3, start_char: 0, end_char: 120 },
+          { index: 1, text: 'chunk two', start_line: 4, end_line: 6 }
+        ],
+        count: 2
+      }),
+      'application/json'
+    );
+
+    const result = await chunkByIultmzh({ text: 'content', chunkSize, timeoutMs, url });
+    expect(result[0].systemPageRange).toEqual({
+      startChar: 0,
+      endChar: 120,
+      startLine: 1,
+      endLine: 3
+    });
+    expect(result[1].systemPageRange).toEqual({ startLine: 4, endLine: 6 });
+  });
+
+  it('passes page_boundaries through and reads page_start/page_end into metadata', async () => {
+    mockStreamResponse(
+      JSON.stringify({
+        chunks: [
+          { index: 0, text: 'chunk one', start_line: 1, end_line: 3, page_start: 1, page_end: 2 }
+        ],
+        count: 1
+      }),
+      'application/json'
+    );
+
+    const result = await chunkByIultmzh({
+      text: 'content',
+      url,
+      chunkSize,
+      timeoutMs,
+      pageBoundaries: [1, 4]
+    });
+
+    const [reqUrl, reqBody] = mockPost.mock.calls[0];
+    expect(reqUrl).toBe(url);
+    expect(await readRequestBody(reqBody)).toEqual({
+      markdown: 'content',
+      chunk_sizes: { text: chunkSize },
+      page_boundaries: [1, 4]
+    });
+    expect(result[0].systemPageRange).toMatchObject({
+      startLine: 1,
+      endLine: 3,
+      pageStart: 1,
+      pageEnd: 2
+    });
+  });
+
+  it('retries without page_boundaries when the service rejects the field with 422', async () => {
+    mockPost.mockRejectedValueOnce(axiosResponseError(422)).mockResolvedValueOnce({
+      data: JSON.stringify({
+        chunks: [{ index: 0, text: 'chunk one', start_line: 1, end_line: 2 }],
+        count: 1
+      }),
+      headers: { 'content-type': 'application/json' }
+    });
+
+    const result = await chunkByIultmzh({
+      text: 'content',
+      url,
+      chunkSize,
+      timeoutMs,
+      pageBoundaries: [1, 3]
+    });
+
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(await readRequestBody(mockPost.mock.calls[0][1])).toMatchObject({
+      page_boundaries: [1, 3]
+    });
+    expect(await readRequestBody(mockPost.mock.calls[1][1])).toEqual({
+      markdown: 'content',
+      chunk_sizes: { text: chunkSize }
+    });
+    // 降级重试用的是 trim 后文本，坐标基准与 page_boundaries 不同：位置字段需整体丢弃，
+    // 不能拿旧 boundaries 反算页码。
+    expect(result[0].systemPageRange).toBeUndefined();
+  });
+
+  it('does not retry when the failure is not a 422 validation error', async () => {
+    mockPost.mockRejectedValueOnce(axiosResponseError(500));
+    await expect(
+      chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs, pageBoundaries: [1, 3] })
+    ).rejects.toBe(DatasetErrEnum.externalChunkFailed);
+    expect(mockPost).toHaveBeenCalledTimes(1);
   });
 
   it('rejects with externalChunkNotConfigured when no url is configured', async () => {

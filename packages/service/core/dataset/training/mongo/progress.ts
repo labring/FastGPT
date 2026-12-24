@@ -21,7 +21,6 @@ import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/dat
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import { estimateDatasetChunkPayloadBytes } from '@fastgpt/global/core/dataset/utils';
-import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type {
   DatasetCollectionParsePayload,
   DatasetCollectionSchemaType,
@@ -33,7 +32,11 @@ import { isAuthorizedDatasetFileS3Key } from '../../../../common/s3/sources/data
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { serviceEnv } from '../../../../env';
 import { parseChunkImageKey } from '../../data/inlineImages/utils';
-import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from '../utils';
+import {
+  filterTrainingDataList,
+  prepareDatasetIndexTrainingChunks,
+  type DatasetTrainingChunk
+} from '../utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
 /** 解析结果分页暂存与搬运转正的单页条数上限。 */
@@ -112,6 +115,7 @@ export function* iterateDatasetParsePages<
     imageId?: string;
     indexes?: ReadonlyArray<{ text: string }>;
     metadata?: Record<string, unknown>;
+    systemPageRange?: DatasetTrainingChunk['systemPageRange'];
   }
 >(
   items: readonly T[],
@@ -149,14 +153,14 @@ export const prepareDatasetParseStageBatch = ({
   vlmModelConfigured,
   supportImageEmbedding
 }: {
-  data: PushDataChunkType[];
+  data: DatasetTrainingChunk[];
   isQa: boolean;
   indexStatus?: DatasetDataDocumentTrainingStatus;
   agentModel?: LLMModelDataType;
   vlmModel?: LLMModelDataType;
   vlmModelConfigured?: boolean;
   supportImageEmbedding?: boolean;
-}): (PushDataChunkType & { indexStatus?: DatasetDataDocumentTrainingStatus })[] => {
+}): (DatasetTrainingChunk & { indexStatus?: DatasetDataDocumentTrainingStatus })[] => {
   if (isQa) {
     return filterTrainingDataList({
       data,
@@ -200,7 +204,7 @@ export const stageDatasetParseChunkBatch = async ({
   indexStatus?: DatasetDataDocumentTrainingStatus;
   synonymVersion?: number;
   trainingIndexSize?: number;
-  data: readonly (PushDataChunkType & { indexStatus?: DatasetDataDocumentTrainingStatus })[];
+  data: readonly (DatasetTrainingChunk & { indexStatus?: DatasetDataDocumentTrainingStatus })[];
 }): Promise<number> => {
   if (data.length === 0) return 0;
   if (!isQa && !indexStatus) {
@@ -223,6 +227,7 @@ export const stageDatasetParseChunkBatch = async ({
           seq: seq++,
           q: item.q ?? '',
           ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+          ...(item.systemPageRange !== undefined ? { systemPageRange: item.systemPageRange } : {}),
           chunkIndex: item.chunkIndex ?? 0,
           createdAt: stagedAt
         };
@@ -242,6 +247,7 @@ export const stageDatasetParseChunkBatch = async ({
         ...(item.a !== undefined ? { a: item.a } : {}),
         ...(item.imageId !== undefined ? { imageId: item.imageId } : {}),
         ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+        ...(item.systemPageRange !== undefined ? { systemPageRange: item.systemPageRange } : {}),
         chunkIndex: item.chunkIndex ?? 0,
         ...(draftIndexes && draftIndexes.length > 0 ? { draftIndexes } : {}),
         indexStatus: item.indexStatus ?? indexStatus!,

@@ -7,6 +7,7 @@ import {
 import { addMinutes } from 'date-fns';
 import { getFileS3Key } from '../../utils';
 import { decodeS3Filename } from '../../filename';
+import { parseRawTextCache, serializeRawTextCache } from './envelope';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
@@ -57,15 +58,25 @@ export class S3RawTextSource extends S3PrivateBucket {
   }
 
   async addRawTextBuffer(params: AddRawTextBufferParams) {
-    const { sourceId, sourceName, text, customPdfParse, sangforFileParseConfig } =
+    const { sourceId, sourceName, text, customPdfParse, sangforFileParseConfig, pageBoundaries } =
       AddRawTextBufferParamsSchema.parse(params);
 
     // 因为 Key 唯一对应一个 Object 所以不需要根据文件内容计算 Hash 直接用 Key 计算 Hash 就行了
     const hash = createHash('md5').update(sourceId).digest('hex');
-    const key = getFileS3Key.rawText({ hash, customPdfParse, sangforFileParseConfig });
+    const hasPageBoundaries = Boolean(pageBoundaries?.length);
+    // 带页码边界的信封走独立 V2 key：旧版本读端（直接读纯文本）不会命中它，避免把信封当正文。
+    const key = getFileS3Key.rawText({
+      hash,
+      customPdfParse,
+      sangforFileParseConfig,
+      ...(hasPageBoundaries ? { pageBoundaries: true } : {})
+    });
+    // page_boundaries 与正文一起放对象体（带 framing 的信封 JSON），不能写对象头：S3 用户元数据
+    // 上限 2KB，长文档（数百页）的边界数组会超限导致整个缓存写入失败。无边界时保持纯文本。
+    const payload = hasPageBoundaries ? serializeRawTextCache(text, pageBoundaries!) : text;
     await this.uploadStreamWithMultipart({
       key,
-      body: createTextReadable(text),
+      body: createTextReadable(payload),
       contentType: 'text/plain',
       filename: sourceName,
       expiredTime: addMinutes(new Date(), 20)
@@ -78,9 +89,18 @@ export class S3RawTextSource extends S3PrivateBucket {
     const { customPdfParse, sangforFileParseConfig, sourceId } = params;
 
     const hash = createHash('md5').update(sourceId).digest('hex');
-    const key = getFileS3Key.rawText({ hash, customPdfParse, sangforFileParseConfig });
+    const baseKey = getFileS3Key.rawText({ hash, customPdfParse, sangforFileParseConfig });
+    const pageKey = getFileS3Key.rawText({
+      hash,
+      customPdfParse,
+      sangforFileParseConfig,
+      pageBoundaries: true
+    });
 
-    if (!(await this.isObjectExists(key))) return null;
+    // 先读带页码的 V2 key（信封），没有再回退旧纯文本 key（兼容旧版本写入）。
+    const hasPageKey = await this.isObjectExists(pageKey);
+    const key = hasPageKey ? pageKey : baseKey;
+    if (!hasPageKey && !(await this.isObjectExists(baseKey))) return null;
 
     const [downloadResponse, fileMetadata] = await Promise.all([
       this.client.downloadObject({ key }),
@@ -102,11 +122,25 @@ export class S3RawTextSource extends S3PrivateBucket {
     const tail = decoder.end();
     if (tail) textChunks.push(tail);
 
-    let text = '';
-    for (const chunk of textChunks) text += chunk;
+    let raw = '';
+    for (const chunk of textChunks) raw += chunk;
     textChunks.length = 0;
+
+    // V2 key 是信封 JSON（正文 + pageBoundaries）；旧 key 是纯文本，原样兼容。
+    // 前缀命中但信封损坏（undefined）不能把信封串当正文，按缓存 miss 返回 null 触发重解析。
+    const parsedCache = parseRawTextCache(raw);
+    if (parsedCache === undefined) return null;
+    if (parsedCache) {
+      return {
+        ...parsedCache,
+        filename: fileMetadata?.filename || ''
+      };
+    }
+    // V2 key 里读到的不是信封 = 缓存损坏，按 miss 处理（不能当正文）。
+    if (hasPageKey) return null;
+
     return {
-      text,
+      text: raw,
       filename: fileMetadata?.filename || ''
     };
   }

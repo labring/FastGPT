@@ -64,7 +64,7 @@ async function handler(
   });
 
   const previewChunks = chunks.slice(0, 10);
-  const previewTexts = previewChunks.flatMap(({ q, a }) => [q, a]);
+  const previewTexts = previewChunks.flatMap(({ q, a }): string[] => [q ?? '', a ?? '']);
   const previewTextsWithUrls = await replaceS3KeysToPreviewUrls({
     documentQuoteTexts: previewTexts,
     expiry: { ttlMs: 24 * 60 * 60 * 1000 },

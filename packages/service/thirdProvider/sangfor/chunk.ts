@@ -8,18 +8,71 @@ import { getServiceAxiosMaxContentLength } from '../../common/system/constants';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { getAxiosContentType } from '@fastgpt/global/common/axios/utils';
+import type { DatasetRawTextChunk } from '../../core/dataset/training/utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.FILE_PARSE);
 
+const isNonNegInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+const isPositiveInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0;
+
 const legacyChunkResponseSchema = z.object({
-  chunks: z.array(z.object({ text: z.string() })),
+  chunks: z.array(
+    z.object({
+      text: z.string(),
+      // 可选定位字段：正文/结构/计数保持严格，坐标一律走同一套容错归一（见 normalizeChunkItem），
+      // 坏坐标（null/空串/字符串/负数）只降级为缺省，不能让整批正文失败。
+      start_line: z.unknown().optional(),
+      end_line: z.unknown().optional(),
+      start_char: z.unknown().optional(),
+      end_char: z.unknown().optional(),
+      page_start: z.unknown().optional(),
+      page_end: z.unknown().optional()
+    })
+  ),
   count: z.number().optional()
+});
+
+/** 归一 camelCase 后的分块条目：位置/页码字段可能缺省（服务版本/请求参数决定）。 */
+type ChunkItem = {
+  text: string;
+  startLine?: number;
+  endLine?: number;
+  startChar?: number;
+  endChar?: number;
+  pageStart?: number;
+  pageEnd?: number;
+};
+
+/** 两个协议（NDJSON / 旧整包 JSON）共用同一套坐标容错：非合法整数一律当缺省。 */
+const normalizeChunkItem = (item: {
+  text: string;
+  start_line?: unknown;
+  end_line?: unknown;
+  start_char?: unknown;
+  end_char?: unknown;
+  page_start?: unknown;
+  page_end?: unknown;
+}): ChunkItem => ({
+  text: item.text,
+  ...(isNonNegInt(item.start_char) && isNonNegInt(item.end_char)
+    ? { startChar: item.start_char, endChar: item.end_char }
+    : {}),
+  ...(isPositiveInt(item.start_line) && isPositiveInt(item.end_line)
+    ? { startLine: item.start_line, endLine: item.end_line }
+    : {}),
+  ...(isPositiveInt(item.page_start) &&
+  isPositiveInt(item.page_end) &&
+  item.page_end >= item.page_start
+    ? { pageStart: item.page_start, pageEnd: item.page_end }
+    : {})
 });
 
 type ChunkResponseMode = 'ndjson' | 'json';
 type ChunkResponseResult = {
   mode: ChunkResponseMode;
-  texts: string[];
+  items: ChunkItem[];
   serviceCount?: number;
   firstFrameMs?: number;
 };
@@ -39,7 +92,11 @@ const isChunkServiceError = (err: unknown) =>
  * 把 markdown 编码成 JSON 请求体分片。切片不切断代理对，保证每片可独立 JSON 转义；
  * 分片形式让请求走 chunked 上传，服务端可以边收边解析。
  */
-function* createJsonBodySlices(markdown: string, chunkSize: number): Generator<Buffer> {
+function* createJsonBodySlices(
+  markdown: string,
+  chunkSize: number,
+  pageBoundaries?: number[]
+): Generator<Buffer> {
   yield Buffer.from('{"markdown":"');
   let start = 0;
   while (start < markdown.length) {
@@ -51,7 +108,11 @@ function* createJsonBodySlices(markdown: string, chunkSize: number): Generator<B
     yield Buffer.from(JSON.stringify(markdown.slice(start, end)).slice(1, -1));
     start = end;
   }
-  yield Buffer.from(`","chunk_sizes":${JSON.stringify({ text: chunkSize })}}`);
+  // page_boundaries 是纯数字数组，JSON.stringify 一次成段（无转义分片问题）。
+  const tail = pageBoundaries?.length
+    ? `","chunk_sizes":${JSON.stringify({ text: chunkSize })},"page_boundaries":${JSON.stringify(pageBoundaries)}}`
+    : `","chunk_sizes":${JSON.stringify({ text: chunkSize })}}`;
+  yield Buffer.from(tail);
 }
 
 const toReadable = (data: unknown): Readable => {
@@ -97,7 +158,7 @@ const parseJsonObject = (raw: string): Record<string, unknown> | undefined => {
  * - `{"event":"error","detail":"..."}` 流中途失败(HTTP 已是 200)。
  */
 class NdjsonChunkParser {
-  private readonly texts: string[] = [];
+  private readonly items: ChunkItem[] = [];
   private doneCount: number | undefined;
   private finished = false;
   private firstFrameAt: number | undefined;
@@ -115,12 +176,22 @@ class NdjsonChunkParser {
       if (typeof record.text !== 'string' || !record.text.trim()) {
         throw DatasetErrEnum.externalChunkInvalidResponse;
       }
-      this.texts.push(record.text);
+      this.items.push(
+        normalizeChunkItem({
+          text: record.text,
+          start_line: record.start_line,
+          end_line: record.end_line,
+          start_char: record.start_char,
+          end_char: record.end_char,
+          page_start: record.page_start,
+          page_end: record.page_end
+        })
+      );
       return false;
     }
 
     if (record.event === 'done') {
-      if (this.finished || typeof record.count !== 'number' || record.count !== this.texts.length) {
+      if (this.finished || typeof record.count !== 'number' || record.count !== this.items.length) {
         throw DatasetErrEnum.externalChunkInvalidResponse;
       }
       this.finished = true;
@@ -146,7 +217,7 @@ class NdjsonChunkParser {
 
   get result() {
     return {
-      texts: this.texts,
+      items: this.items,
       serviceCount: this.doneCount,
       firstFrameAt: this.firstFrameAt
     };
@@ -177,9 +248,9 @@ const parseNdjsonResponse = async ({
   // 没有 done 就结束(EOF 截断)按协议违规处理,不能把半截结果当成功。
   if (!finished) throw DatasetErrEnum.externalChunkInvalidResponse;
 
-  const { texts, serviceCount, firstFrameAt } = parser.result;
+  const { items, serviceCount, firstFrameAt } = parser.result;
   return {
-    texts,
+    items,
     serviceCount,
     firstFrameMs: firstFrameAt !== undefined ? firstFrameAt - startedAt : undefined
   };
@@ -196,14 +267,14 @@ const parseLegacyResponse = (raw: string): Omit<ChunkResponseResult, 'mode'> => 
   if (!parsed.success) {
     throw DatasetErrEnum.externalChunkInvalidResponse;
   }
-  const texts: string[] = [];
+  const items: ChunkItem[] = [];
   for (const item of parsed.data.chunks) {
     if (!item.text.trim()) {
       throw DatasetErrEnum.externalChunkInvalidResponse;
     }
-    texts.push(item.text);
+    items.push(normalizeChunkItem(item));
   }
-  return { texts, serviceCount: parsed.data.count };
+  return { items, serviceCount: parsed.data.count };
 };
 
 const collectPieces = async (pieces: AsyncIterable<string>): Promise<string> => {
@@ -309,12 +380,16 @@ const getErrorStream = (err: unknown): Readable | undefined => {
 };
 
 /**
- * 调用 sangfor 智能分块服务完成「文本→chunk」。服务契约:
- * POST JSON { markdown, chunk_sizes? }，响应按 Content-Type 分流:
+ * 调用智能分块服务完成「文本→chunk」。服务契约:
+ * POST JSON { markdown, chunk_sizes?, page_boundaries? }，响应按 Content-Type 分流:
  * - `application/x-ndjson`：逐行 `{event:"chunk",text}` / `{event:"done",count}` / `{event:"error"}`；
  * - `application/json`（旧服务）：整包 `{ chunks: [{ text, ... }], count }`。
- * 鉴权为可选的 `Authorization: Bearer <key>`。平台只消费每个 chunk 的 text。
+ * 鉴权为可选的 `Authorization: Bearer <key>`。平台消费每个 chunk 的 text，并把服务返回的
+ * `start_line`/`end_line`、`start_char`/`end_char` 与 `page_start`/`page_end`（由请求里的
+ * page_boundaries 换算）归一后落到分块系统字段 systemPageRange。
  *
+ * 携带 page_boundaries 被旧版服务以 422 拒绝时，自动不带该字段重试一次（页码整体退回 null），
+ * 保证部署顺序无关。
  * 未配置地址时不静默回退本地分块,直接抛错,避免用户在不知情的情况下拿到低质量分块。
  */
 export const chunkByIultmzh = async ({
@@ -323,7 +398,8 @@ export const chunkByIultmzh = async ({
   url,
   key,
   chunkSize,
-  timeoutMs
+  timeoutMs,
+  pageBoundaries
 }: {
   text: string;
   imageIdList?: string[];
@@ -331,20 +407,19 @@ export const chunkByIultmzh = async ({
   key?: string;
   chunkSize: number;
   timeoutMs: number;
-}): Promise<
-  {
-    q: string;
-    a: string;
-    indexes: string[];
-    imageIdList?: string[];
-  }[]
-> => {
+  /** `/v1/pdfparse` 的 page_boundaries（0-based 字符偏移或 1-based 行号）；带上后服务返回 page_start/page_end */
+  pageBoundaries?: number[];
+}): Promise<DatasetRawTextChunk[]> => {
   if (!url) {
     throw DatasetErrEnum.externalChunkNotConfigured;
   }
 
-  const markdown = (text || '').trim();
-  if (!markdown) {
+  // 带 page_boundaries 时不能 trim：边界坐标是按传入文本算的，trim 会让偏移整体错位。
+  // 不带边界时用 trim 后的文本，与升级前行为一致（422 降级重试也用同一份 trim 文本，结果不漂移）。
+  const rawText = text || '';
+  const trimmedText = rawText.trim();
+  const markdown = pageBoundaries?.length ? rawText : trimmedText;
+  if (!trimmedText) {
     return [];
   }
 
@@ -376,31 +451,66 @@ export const chunkByIultmzh = async ({
   }, timeoutMs);
   let parsed: ChunkResponseResult;
 
+  // 每次尝试都要新建请求体流（Readable 不可复用）。
+  const attemptChunk = async (withPageBoundaries: boolean): Promise<ChunkResponseResult> => {
+    const outbound =
+      withPageBoundaries && pageBoundaries?.length ? rawText : trimmedText;
+    const response = await axiosWithoutSSRF.post<Readable>(
+      url,
+      Readable.from(
+        createJsonBodySlices(outbound, chunkSize, withPageBoundaries ? pageBoundaries : undefined),
+        { objectMode: false }
+      ),
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/x-ndjson, application/json',
+          ...(key ? { Authorization: `Bearer ${key}` } : {})
+        },
+        // 两种响应都先拿流,再按 Content-Type 解析。
+        responseType: 'stream',
+        timeout: timeoutMs,
+        signal: abortController.signal
+      }
+    );
+    responseStream = toReadable(response.data);
+    return readChunkResponse({
+      stream: responseStream,
+      contentType: getAxiosContentType(response.headers?.['content-type']),
+      startedAt,
+      jsonLimit,
+      ndjsonLimit
+    });
+  };
+
   try {
     try {
-      const response = await axiosWithoutSSRF.post<Readable>(
-        url,
-        Readable.from(createJsonBodySlices(markdown, chunkSize), { objectMode: false }),
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/x-ndjson, application/json',
-            ...(key ? { Authorization: `Bearer ${key}` } : {})
-          },
-          // 两种响应都先拿流,再按 Content-Type 解析。
-          responseType: 'stream',
-          timeout: timeoutMs,
-          signal: abortController.signal
+      try {
+        parsed = await attemptChunk(true);
+      } catch (err) {
+        // 部署顺序兼容：旧版 chunk 服务（请求 schema extra="forbid"）不认
+        // page_boundaries → 422 校验失败。降级重试一次不带该字段（页码整体退回 null），
+        // 不让「FastGPT 先于 chunk 服务升级」把整次智能分块 / 入库打挂。
+        if (pageBoundaries?.length && getHttpStatus(err) === 422) {
+          logger.warn('Iultmzh chunking rejected page_boundaries (422), retry without it', {
+            url,
+            textLength: markdown.length,
+            chunkSize,
+            durationMs: Date.now() - startedAt
+          });
+          // 先释放首次 422 的响应流，再重试。
+          getErrorStream(err)?.destroy();
+          const retried = await attemptChunk(false);
+          // 降级重试的输入经过 trim，与传入 page_boundaries 的坐标基准不同：返回的行号/字符偏移
+          // 不能再拿去和原 boundaries 换算（会算错页），只保留正文（pageStart/pageEnd 也不可信）。
+          parsed = {
+            ...retried,
+            items: retried.items.map((item) => ({ text: item.text }))
+          };
+        } else {
+          throw err;
         }
-      );
-      responseStream = toReadable(response.data);
-      parsed = await readChunkResponse({
-        stream: responseStream,
-        contentType: getAxiosContentType(response.headers?.['content-type']),
-        startedAt,
-        jsonLimit,
-        ndjsonLimit
-      });
+      }
     } catch (err) {
       if (isChunkServiceError(err)) {
         logger.error('Iultmzh chunking response invalid', {
@@ -432,7 +542,7 @@ export const chunkByIultmzh = async ({
   }
 
   // 平台只在文本足够长时才调用服务,返回 0 个分块视为异常,不静默产出空结果。
-  if (parsed.texts.length === 0) {
+  if (parsed.items.length === 0) {
     logger.error('Iultmzh chunking response empty', {
       url,
       textLength: markdown.length,
@@ -451,15 +561,34 @@ export const chunkByIultmzh = async ({
     chunkSize,
     durationMs: Date.now() - startedAt,
     responseMode: parsed.mode,
-    responseChunkCount: parsed.texts.length,
+    responseChunkCount: parsed.items.length,
     serviceCount: parsed.serviceCount,
     firstFrameMs: parsed.firstFrameMs
   });
 
-  return parsed.texts.map((item) => ({
-    q: item,
-    a: '',
-    indexes: [],
-    imageIdList
-  }));
+  return parsed.items.map((item) => {
+    // 位置/页码写入独立系统字段，不能混入用户自定义 metadata。
+    // 同时落两套单位：字符偏移（0-based）与行号（1-based）——边界可能是字符偏移
+    // （office aligned / 内置 pdfjs）或行号（MinerU native），由消费方按边界单位选用。
+    const pageRange: Record<string, number> = {};
+    if (isNonNegInt(item.startChar) && isNonNegInt(item.endChar)) {
+      pageRange.startChar = item.startChar;
+      pageRange.endChar = item.endChar;
+    }
+    if (isPositiveInt(item.startLine) && isPositiveInt(item.endLine)) {
+      pageRange.startLine = item.startLine;
+      pageRange.endLine = item.endLine;
+    }
+    if (isPositiveInt(item.pageStart) && isPositiveInt(item.pageEnd)) {
+      pageRange.pageStart = item.pageStart;
+      pageRange.pageEnd = item.pageEnd;
+    }
+    return {
+      q: item.text,
+      a: '',
+      indexes: [],
+      ...(Object.keys(pageRange).length ? { systemPageRange: pageRange } : {}),
+      imageIdList
+    };
+  });
 };

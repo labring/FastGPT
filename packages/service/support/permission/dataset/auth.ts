@@ -33,6 +33,7 @@ import {
 } from '../../../core/dataset/training/orchestration';
 import { type AuthModeType, type AuthResponseType } from '../type';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { parseHeaderCert } from '../auth/common';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
@@ -394,7 +395,7 @@ export async function authDatasetData({
     });
   }
 
-  const data: DatasetDataItemType = {
+  const data: DatasetDataItemType & { systemPageRange?: DatasetDataSystemPageRange } = {
     id: String(datasetData._id),
     teamId: String(datasetData.teamId),
     updateTime: datasetData.updateTime ?? new Date(0),
@@ -427,6 +428,7 @@ export async function authDatasetData({
     metadata: datasetData.metadata,
     sourceName: result.collection.name || '',
     sourceId: result.collection?.fileId || result.collection?.rawLink,
+    systemPageRange: datasetData.systemPageRange,
     isOwner: String(datasetData.tmbId) === String(result.tmbId)
     // permission: result.permission
   };
