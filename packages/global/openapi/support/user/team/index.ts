@@ -1,6 +1,8 @@
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import {
+  CreateTeamBodySchema,
+  CreateTeamResponseSchema,
   GetTeamPlanStatusQuerySchema,
   GetTeamPlanStatusApiResponseSchema,
   GetTeamPlansResponseSchema,
@@ -94,6 +96,30 @@ export const TeamPath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: GetTeamListResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/proApi/support/user/team/create': {
+    post: {
+      summary: '创建团队',
+      description: '为当前登录用户创建新团队，服务端按规则复用或回落成员名并返回新建团队摘要',
+      tags: [DevApiTagsMap.teamManage],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: CreateTeamBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '创建团队成功',
+          content: {
+            'application/json': {
+              schema: CreateTeamResponseSchema
             }
           }
         }

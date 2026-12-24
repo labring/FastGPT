@@ -1,14 +1,16 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import {
+  DatasetCollectionRepoToken,
+  getOceanBaseDatasetCollectionTrainingOrchestration
+} from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import {
   canRunOceanBaseDatasetTrainingOrchestrationRecovery,
-  isOceanBaseDatasetTrainingOrchestrationActive,
-  requireOceanBaseDatasetCollectionRepoMethod
-} from '../../../../common/db/datasetTrainingPause';
+  isOceanBaseDatasetTrainingOrchestrationActive
+} from '../../training/mongo/progress';
 
 /** 删除后撤销活跃训练的单页集合上限，保证单笔事务写入行数有界。 */
 const REVOKE_PAGE_SIZE = 500;
@@ -29,16 +31,11 @@ export const drainDatasetTrainingRevocation = async ({
   if (!canRunOceanBaseDatasetTrainingOrchestrationRecovery()) {
     return;
   }
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (!collectionOrchestration) {
+    return;
+  }
   const normalizedTeamId = String(teamId);
-  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
-  const listActivePage = requireOceanBaseDatasetCollectionRepoMethod(
-    collectionRepo,
-    'listActiveTeamTrainingPageForOrchestration'
-  );
-  const revokeCollections = requireOceanBaseDatasetCollectionRepoMethod(
-    collectionRepo,
-    'revokeActiveTrainingCollections'
-  );
   const datasetChunks: Array<string[] | undefined> =
     datasetIds === undefined
       ? [undefined]
@@ -54,17 +51,18 @@ export const drainDatasetTrainingRevocation = async ({
   for (const datasetChunk of datasetChunks) {
     let afterId: string | undefined;
     for (;;) {
-      const { items, nextCursor } = await listActivePage({
-        teamId: normalizedTeamId,
-        ...(datasetChunk !== undefined ? { datasetIds: datasetChunk } : {}),
-        ...(afterId !== undefined ? { afterId } : {}),
-        limit: REVOKE_PAGE_SIZE,
-        includeParsing: true
-      });
+      const { items, nextCursor } =
+        await collectionOrchestration.listActiveTeamTrainingPageForOrchestration({
+          teamId: normalizedTeamId,
+          ...(datasetChunk !== undefined ? { datasetIds: datasetChunk } : {}),
+          ...(afterId !== undefined ? { afterId } : {}),
+          limit: REVOKE_PAGE_SIZE,
+          includeParsing: true
+        });
       if (items.length > 0) {
         await runInTransaction(
           (tx) =>
-            revokeCollections({
+            collectionOrchestration.revokeActiveTrainingCollections({
               teamId: normalizedTeamId,
               collectionIds: items.map((item) => item.collectionId),
               tx

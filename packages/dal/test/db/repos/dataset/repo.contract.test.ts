@@ -13,8 +13,14 @@ import {
 } from '@fastgpt/dal/db/oceanbase/base';
 import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetRepository } from '../../../../db/repos/dataset/oceanbase/repo';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import {
+  DatasetRepoToken,
+  getOceanBaseDatasetTrainingGate
+} from '@fastgpt/dal/db/repos/dataset/repo';
+import type {
+  DatasetRepository,
+  DatasetTrainingGateOperations
+} from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -3647,5 +3653,160 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
     expect(mockOb.queries.some((q) => q.sql.includes('parent_id') && /\blike\b/i.test(q.sql))).toBe(
       true
     );
+  });
+});
+
+describe.each(obBackends)('DatasetTrainingGateOperations contract ($name)', (backend) => {
+  let ctx!: ContractBackendContext;
+  let gateOps!: DatasetTrainingGateOperations;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+    const ops = getOceanBaseDatasetTrainingGate();
+    if (!ops) throw new Error('Expected OceanBase dataset training gate operations');
+    gateOps = ops;
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  it('enforces deleteTime gate regardless of rebuildTask, rejects foreign-dialect tx, and uses PRIMARY index', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const tmbId = createEntityId();
+    const activeId = createEntityId();
+    const rebuildingId = createEntityId();
+    const deletedId = createEntityId();
+    const now = new Date('2026-12-22T00:00:00.000Z');
+    const executor = getOceanBaseExecutor<DatasetDatabase>({
+      datasource: 'main',
+      useReadReplica: false
+    });
+
+    const insertRow = (id: string, extra: Partial<DatasetDatabase[typeof DatasetTableName]>) =>
+      executor
+        .insertInto(DatasetTableName)
+        .values({
+          _id: id,
+          parent_id: null,
+          ancestor_ids_json: JSON.stringify([]),
+          user_id: null,
+          team_id: teamId,
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          avatar: '',
+          name: id,
+          intro: '',
+          create_time: now,
+          update_time: now,
+          vector_model: null,
+          vector_model_id: null,
+          agent_model: null,
+          agent_model_id: null,
+          vlm_model: null,
+          vlm_model_id: null,
+          model_issues_json: null,
+          website_config_json: null,
+          website_rebuild_pending: null,
+          chunk_settings_json: null,
+          sangfor_file_parse_config_json: null,
+          inherit_permission: 1,
+          collection_permission_enabled: 0,
+          collection_permission_task_enable: null,
+          collection_permission_task_run_id: null,
+          collection_permission_task_step: null,
+          collection_permission_task_json: null,
+          collection_permission_task_updated_at: null,
+          collection_permission_version: 0,
+          rebuild_task_json: null,
+          rebuild_task_run_id: null,
+          rebuild_task_step: null,
+          rebuild_task_updated_at: null,
+          sync_scope_version: 0,
+          vector_data_json: null,
+          api_dataset_server_json: null,
+          delete_time: null,
+          auto_sync: null,
+          next_sync_at: null,
+          sync_all: 0,
+          external_read_url: null,
+          default_permission: null,
+          api_server_json: null,
+          feishu_server_json: null,
+          yuque_server_json: null,
+          dingtalk_server_json: null,
+          ...extra
+        })
+        .execute();
+
+    await insertRow(activeId, {});
+    await insertRow(rebuildingId, {
+      rebuild_task_run_id: createEntityId(),
+      rebuild_task_json: JSON.stringify({ kind: 'embedding' })
+    });
+    await insertRow(deletedId, { delete_time: now });
+
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: activeId })).toEqual({
+      active: true
+    });
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: rebuildingId })).toEqual({
+      active: true
+    });
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: deletedId })).toEqual({
+      active: false
+    });
+    expect(await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: activeId })).toBeNull();
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: createEntityId() })).toBeNull();
+    expect(await gateOps.findTrainingGate({ teamId: 'bad', datasetId: activeId })).toBeNull();
+
+    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: activeId })).toBe(true);
+    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: rebuildingId })).toBe(true);
+    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: deletedId })).toBe(false);
+    expect(await gateOps.lockForTrainingCommit({ teamId: otherTeamId, datasetId: activeId })).toBe(
+      false
+    );
+    expect(await gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: activeId })).toBe(false);
+
+    const wrongTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        gateOps.findTrainingGate({ teamId: 'bad', datasetId: activeId, tx: wrongTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: activeId, tx: wrongTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      wrongTx.dispose('aborted');
+    }
+
+    const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+      executor,
+      repoToken: DatasetRepoToken
+    });
+    const readPlans = await explainQueries(
+      await captureNonTx(() => gateOps.findTrainingGate({ teamId, datasetId: activeId }))
+    );
+    expect(readPlans.length).toBeGreaterThan(0);
+    for (const entry of readPlans) {
+      expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+    }
+    const lockPlans = await explainQueries(
+      await captureRolledBackTx((tx) =>
+        gateOps.lockForTrainingCommit({ teamId, datasetId: activeId, tx })
+      )
+    );
+    expect(lockPlans.length).toBeGreaterThan(0);
+    for (const entry of lockPlans) {
+      expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+    }
   });
 });

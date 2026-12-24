@@ -48,8 +48,6 @@
     "./db/mongo/session": "./db/mongo/session.ts",
     "./db/oceanbase/base": "./db/oceanbase/base.ts",
     "./db/oceanbase/runtime": "./db/oceanbase/runtime.ts",
-    "./db/oceanbase/datasetTrainingPause/table": "./db/oceanbase/datasetTrainingPause/table.ts",
-    "./db/oceanbase/datasetTrainingPause/repo": "./db/oceanbase/datasetTrainingPause/repo.ts",
     "./db/oceanbase/migrations/types": "./db/oceanbase/migrations/types.ts",
     "./db/oceanbase/migrations/inspect": "./db/oceanbase/migrations/inspect.ts",
     "./db/oceanbase/migrations/runner": "./db/oceanbase/migrations/runner.ts",

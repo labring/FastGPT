@@ -58,7 +58,6 @@ import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openap
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
-import { isOceanBaseDatasetTrainingOrchestrationActive } from '@fastgpt/service/common/db/datasetTrainingPause';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import {
   getSystemInstanceConfig,
@@ -81,6 +80,7 @@ import {
 import {
   claimDatasetTrainingRun,
   findDatasetTrainingGate,
+  isOceanBaseDatasetTrainingOrchestrationActive,
   isPreparingDocument,
   cleanupDatasetParseChunksByRun,
   clearDatasetTrainingProgress,

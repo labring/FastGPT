@@ -21,12 +21,17 @@ import {
   type TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
+  DatasetCollectionTrainingPausedStatusSchema,
   type ChunkSettingsSchema,
   DatasetRetrainSettingsSchema,
   type DatasetCollectionParsePayload,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
-import { DbRecordCorruptedError } from '../../../errors';
+import {
+  DbRecordCorruptedError,
+  DbTransactionConflictError,
+  isDbUniqueConflictError
+} from '../../../errors';
 import {
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
@@ -93,6 +98,10 @@ import {
   DatasetCollectionTrainingPausedStatusWriteSchema,
   DatasetCollectionTrainingStatusReadSchema,
   DatasetCollectionTreeNodeReadSchema,
+  DatasetTrainingPauseSchema,
+  DatasetTrainingPauseStateSchema,
+  DatasetTrainingPauseTeamRowSchema,
+  DatasetTrainingPauseVersionSchema,
   type BulkRenameDatasetCollectionRepoItem,
   type BulkUpdateDatasetCollectionParentItem,
   type CreateDatasetCollectionWriteInput,
@@ -135,17 +144,23 @@ import {
   type DatasetCollectionTagPrefilterClause,
   type DatasetCollectionTagSnapshotDTO,
   type DatasetCollectionTrainingAdmissionDTO,
+  type DatasetCollectionTrainingOrchestrationOperations,
+  type DatasetCollectionTrainingPageDTO,
   type DatasetCollectionTrainingStatusDTO,
   type DatasetCollectionTreeNodeDTO,
+  type DatasetTrainingPause,
+  type DatasetTrainingPauseState,
   type LegacyApiFileFolderMigrationRepoItem,
   type UpdateDatasetCollectionMetadataInput
 } from '../repo.type';
 import {
   DatasetCollectionTableName,
   DatasetCollectionTagValueTableName,
+  DatasetTrainingPauseTableName,
   type DatasetCollectionDatabase,
   type DatasetCollectionOceanBaseRow,
-  type DatasetCollectionSelectableRow
+  type DatasetCollectionSelectableRow,
+  type DatasetTrainingPauseOceanBaseRow
 } from './table';
 
 const DEFAULT_ARCHIVE_BATCH_SIZE = 500;
@@ -154,6 +169,20 @@ const MAX_LIST_LIMIT = 10_000;
 const DELETION_DATASET_BATCH_SIZE = 100;
 const PENDING_DELETION_LIMIT = 100;
 const ACTIVE_TRAINING_BATCH_SIZE = 500;
+const PAUSE_SELECT_COLUMNS = [
+  '_id',
+  'team_id',
+  'status',
+  'paused_at',
+  'version',
+  'gate_version'
+] as const;
+const PAUSE_TEAM_SCAN_BATCH_SIZE = 100;
+
+type DatasetTrainingPauseSelectedRow = Pick<
+  DatasetTrainingPauseOceanBaseRow,
+  (typeof PAUSE_SELECT_COLUMNS)[number]
+>;
 // 单条 SQL 展开的相关 EXISTS 子查询硬上限，防止百级 AND 组合筛选在 SeekDB 触发 11049 查询内存超限。
 const MAX_TAG_PREFILTER_SQL_EXISTS = 16;
 
@@ -858,7 +887,7 @@ const buildTagLeafExistsSql = ({
         AND tv.value_hash IN (${sql.join(hashes)})
         AND CAST(tv.str_value AS BINARY) IN (${sql.join(sqlValues.map(sqlOceanBaseBinary))})
       GROUP BY tv.entry_seq
-      HAVING COUNT(DISTINCT BINARY tv.str_value) = ${sqlValues.length}
+      HAVING COUNT(DISTINCT CAST(tv.str_value AS BINARY)) = ${sqlValues.length}
     )`;
   }
 
@@ -1011,7 +1040,7 @@ export class OceanBaseDatasetCollectionRepository
     typeof DatasetCollectionTableName,
     typeof DatasetCollectionReadSchema
   >
-  implements DatasetCollectionRepository
+  implements DatasetCollectionRepository, DatasetCollectionTrainingOrchestrationOperations
 {
   constructor(runtime?: DbRuntime) {
     super({
@@ -7949,5 +7978,666 @@ export class OceanBaseDatasetCollectionRepository
         .executeTakeFirst();
       return true;
     });
+  }
+
+  private mapActivePauseDecision(row: DatasetTrainingPauseSelectedRow): DatasetTrainingPause {
+    return this.parseRow(
+      {
+        status: row.status,
+        pausedAt: row.paused_at,
+        version: parseOceanBaseIntegerColumn(row.version)
+      },
+      DatasetTrainingPauseSchema
+    );
+  }
+
+  private mapPauseState(row: DatasetTrainingPauseSelectedRow): DatasetTrainingPauseState {
+    return this.parseRow(
+      {
+        status: row.status,
+        pausedAt: row.paused_at,
+        version: parseOceanBaseIntegerColumn(row.version),
+        gateVersion: parseOceanBaseIntegerColumn(row.gate_version)
+      },
+      DatasetTrainingPauseStateSchema
+    );
+  }
+
+  async bumpOrInitializeTrainingWithPauseGuard({
+    teamId,
+    datasetId,
+    collectionId,
+    mode,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['bumpOrInitializeTrainingWithPauseGuard']
+  >[0]): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedDatasetId = this.tryNormalizeId(datasetId);
+    const normalizedColId = this.tryNormalizeId(collectionId);
+    if (normalizedTeamId === null || normalizedDatasetId === null || normalizedColId === null) {
+      return false;
+    }
+
+    if (mode.kind === 'bump') {
+      return writeTx.run(async (activeExecutor, activeTx) => {
+        const [existing] = await this.selectForUpdate({
+          tx: activeTx,
+          skipLocked: false,
+          limit: 1,
+          buildQuery: (db) => {
+            let query = db
+              .selectFrom(DatasetCollectionTableName)
+              .select(TRAINING_COLUMNS)
+              .where('_id', '=', normalizedColId)
+              .where('team_id', '=', normalizedTeamId)
+              .where('dataset_id', '=', normalizedDatasetId)
+              .where('delete_time', 'is', null);
+            if (mode.activateParse) {
+              query = query.where(
+                sql<SqlBool>`(training_parse_run_id IS NULL OR training_parse_status = 'error')`
+              );
+            } else {
+              query = query.where(
+                sql<SqlBool>`(training_parse_clear_before_promote IS NULL OR training_parse_clear_before_promote != 1)`
+              );
+            }
+            return query;
+          }
+        });
+        if (!existing) {
+          return false;
+        }
+
+        const training = buildTrainingObject(existing) ?? {};
+        if (mode.resume && mode.resumeFrom) {
+          const currentPausedAtMs =
+            training.pausedAt instanceof Date ? training.pausedAt.getTime() : null;
+          const expectedPausedAtMs = mode.resumeFrom.pausedAt?.getTime() ?? null;
+          if (
+            training.status !== mode.resumeFrom.status ||
+            currentPausedAtMs !== expectedPausedAtMs
+          ) {
+            return false;
+          }
+        }
+
+        training.revision =
+          Number(parseOceanBaseIntegerColumn(existing.training_revision) ?? 0) + 1;
+        if (mode.resume) {
+          training.status = 'active';
+          delete training.pausedAt;
+          delete training.runId;
+          delete training.runningItems;
+        }
+        if (mode.activateParse) {
+          training.parse = buildActiveParseObject(mode.parsePayload);
+          delete training.runId;
+          delete training.runningItems;
+        }
+        await activeExecutor
+          .updateTable(DatasetCollectionTableName)
+          .set(serializeTrainingColumns(training))
+          .where('_id', '=', normalizedColId)
+          .limit(1)
+          .executeTakeFirst();
+        return true;
+      });
+    }
+
+    const validUsageId = this.normalizeId(EntityIdStringSchema.parse(mode.usageId));
+    const parseState = mode.activateParse ? buildActiveParseObject(mode.parsePayload) : undefined;
+    const serialized = serializeTrainingColumns({
+      status: 'active',
+      usageId: validUsageId,
+      revision: 1,
+      ...(parseState ? { parse: parseState } : {})
+    });
+    const res = await writeTx.executor
+      .updateTable(DatasetCollectionTableName)
+      .set(serialized)
+      .where('_id', '=', normalizedColId)
+      .where('team_id', '=', normalizedTeamId)
+      .where('dataset_id', '=', normalizedDatasetId)
+      .where('delete_time', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+    return (res.numUpdatedRows ?? 0n) > 0n;
+  }
+
+  async revokeActiveTrainingCollections({
+    teamId,
+    collectionIds,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['revokeActiveTrainingCollections']
+  >[0]): Promise<number> {
+    const executor = this.db(tx);
+    if (collectionIds.length > ACTIVE_TRAINING_BATCH_SIZE) {
+      throw new RangeError(
+        `revokeActiveTrainingCollections exceeds max batch size ${ACTIVE_TRAINING_BATCH_SIZE}, got ${collectionIds.length}`
+      );
+    }
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const validIds = toUniqueEntityIds(collectionIds);
+    if (normalizedTeamId === null || validIds.length === 0) {
+      return 0;
+    }
+
+    const res = await executor
+      .updateTable(DatasetCollectionTableName)
+      .set({
+        training_run_id: null,
+        training_json: sql<
+          string | null
+        >`IF(training_json IS NULL OR JSON_TYPE(training_json) != 'OBJECT', NULL, JSON_REMOVE(JSON_SET(training_json, '$.revision', COALESCE(training_revision, 0) + 1), '$.runId', '$.runningItems'))`,
+        training_revision: sql`COALESCE(training_revision, 0) + 1`
+      })
+      .where('team_id', '=', normalizedTeamId)
+      .where('_id', 'in', validIds)
+      .where('delete_time', 'is', null)
+      .where('training_status', '=', 'active')
+      .where(
+        sql<SqlBool>`(training_run_id IS NOT NULL OR JSON_CONTAINS_PATH(training_json, 'one', '$.runningItems'))`
+      )
+      .executeTakeFirst();
+    return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
+  }
+
+  async pauseOwnedTrainingRunWithDatasetId({
+    teamId,
+    collectionId,
+    runId,
+    status,
+    pausedAt,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['pauseOwnedTrainingRunWithDatasetId']
+  >[0]): Promise<string | null> {
+    const writeTx = this.prepareWriteTx(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedColId = this.tryNormalizeId(collectionId);
+    if (normalizedTeamId === null || normalizedColId === null || !runId) {
+      return null;
+    }
+
+    const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
+    const validPausedAt = PersistedDateSchema.parse(pausedAt);
+
+    return writeTx.run(async (activeExecutor, activeTx) => {
+      const [existing] = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        limit: 1,
+        buildQuery: (db) =>
+          db
+            .selectFrom(DatasetCollectionTableName)
+            .select(['dataset_id', ...TRAINING_COLUMNS])
+            .where('_id', '=', normalizedColId)
+            .where('team_id', '=', normalizedTeamId)
+            .where('delete_time', 'is', null)
+            .where('training_status', '=', 'active')
+            .where(
+              sql<SqlBool>`CAST(${sql.ref('training_run_id')} AS BINARY) = ${sqlOceanBaseBinary(runId)}`
+            )
+      });
+      if (!existing) {
+        return null;
+      }
+      const training = buildTrainingObject(existing) ?? {};
+      training.status = validStatus;
+      training.pausedAt = validPausedAt;
+      training.revision = Number(parseOceanBaseIntegerColumn(existing.training_revision) ?? 0) + 1;
+      delete training.runId;
+      delete training.runningItems;
+      await activeExecutor
+        .updateTable(DatasetCollectionTableName)
+        .set(serializeTrainingColumns(training))
+        .where('_id', '=', normalizedColId)
+        .limit(1)
+        .executeTakeFirst();
+      return normalizeEntityId(existing.dataset_id);
+    });
+  }
+
+  async listActiveTeamTrainingPageForOrchestration({
+    teamId,
+    afterId,
+    limit,
+    datasetIds,
+    includeParsing = false,
+    tx,
+    useReadReplica
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['listActiveTeamTrainingPageForOrchestration']
+  >[0]): Promise<{
+    items: DatasetCollectionTrainingPageDTO[];
+    nextCursor?: string;
+  }> {
+    const executor = this.readDb({ tx, useReadReplica });
+    if (datasetIds !== undefined && datasetIds.length > ACTIVE_TRAINING_BATCH_SIZE) {
+      throw new RangeError(
+        `listActiveTeamTrainingPageForOrchestration datasetIds exceeds max batch size ${ACTIVE_TRAINING_BATCH_SIZE}, got ${datasetIds.length}`
+      );
+    }
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedAfterId = afterId !== undefined ? this.tryNormalizeId(afterId) : undefined;
+    if (normalizedTeamId === null || normalizedAfterId === null) {
+      return { items: [] };
+    }
+
+    const validDatasetIds = datasetIds !== undefined ? toUniqueEntityIds(datasetIds) : undefined;
+    if (validDatasetIds !== undefined && validDatasetIds.length === 0) {
+      return { items: [] };
+    }
+
+    const safeLimit = clampQueryLimit(limit, { defaultLimit: 500, maxLimit: 5000 });
+    let query = executor
+      .selectFrom(DatasetCollectionTableName)
+      .select(['_id', 'dataset_id', 'training_parse_status', 'training_parse_run_id'])
+      .where('team_id', '=', normalizedTeamId)
+      .where('delete_time', 'is', null)
+      .where('training_status', '=', 'active')
+      .orderBy('_id', 'asc')
+      .limit(safeLimit + 1);
+    if (!includeParsing) {
+      query = query.where('training_parse_run_id', 'is', null);
+    }
+    if (validDatasetIds !== undefined) {
+      query = query.where('dataset_id', 'in', validDatasetIds);
+    }
+    if (normalizedAfterId !== undefined) {
+      query = query.where('_id', '>', normalizedAfterId);
+    }
+    const rows = await query.execute();
+    const hasMore = rows.length > safeLimit;
+    const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+    const nextCursor = hasMore ? pageRows[pageRows.length - 1]?._id : undefined;
+    const parseActiveById = new Map<string, boolean>();
+    for (const row of pageRows) {
+      parseActiveById.set(
+        row._id,
+        row.training_parse_run_id === null && row.training_parse_status === 'active'
+      );
+    }
+    const items = this.parseList(
+      pageRows.map((r) => ({ _id: r._id, datasetId: r.dataset_id })),
+      DatasetCollectionIdDatasetReadSchema
+    ).map((row) => ({
+      collectionId: row._id,
+      datasetId: row.datasetId,
+      parseActive: parseActiveById.get(row._id) ?? false
+    }));
+    return {
+      items,
+      ...(nextCursor !== undefined ? { nextCursor } : {})
+    };
+  }
+
+  async pauseTeamTrainingCollectionsForOrchestration({
+    teamId,
+    collectionIds,
+    status,
+    pausedAt,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['pauseTeamTrainingCollectionsForOrchestration']
+  >[0]): Promise<number> {
+    const writeTx = this.prepareWriteTx(tx);
+    if (collectionIds.length > ACTIVE_TRAINING_BATCH_SIZE) {
+      throw new RangeError(
+        `pauseTeamTrainingCollectionsForOrchestration exceeds max batch size ${ACTIVE_TRAINING_BATCH_SIZE}, got ${collectionIds.length}`
+      );
+    }
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const validIds = toUniqueEntityIds(collectionIds);
+    if (normalizedTeamId === null || validIds.length === 0) {
+      return 0;
+    }
+
+    const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
+    const validPausedAt = PersistedDateSchema.parse(pausedAt);
+
+    return writeTx.run(async (activeExecutor, activeTx) => {
+      const rows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db
+            .selectFrom(DatasetCollectionTableName)
+            .select(['_id', ...TRAINING_COLUMNS])
+            .where('team_id', '=', normalizedTeamId)
+            .where('_id', 'in', validIds)
+            .where('delete_time', 'is', null)
+            .where('training_status', '=', 'active')
+            .where('training_parse_run_id', 'is', null)
+      });
+      let modified = 0;
+      for (const row of rows) {
+        const training = buildTrainingObject(row) ?? {};
+        training.status = validStatus;
+        training.pausedAt = validPausedAt;
+        training.revision = Number(parseOceanBaseIntegerColumn(row.training_revision) ?? 0) + 1;
+        delete training.runId;
+        delete training.runningItems;
+        await activeExecutor
+          .updateTable(DatasetCollectionTableName)
+          .set(serializeTrainingColumns(training))
+          .where('_id', '=', row._id)
+          .limit(1)
+          .executeTakeFirst();
+        modified += 1;
+      }
+      return modified;
+    });
+  }
+
+  async setTeamTrainingPause({
+    teamId,
+    status,
+    pausedAt,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['setTeamTrainingPause']
+  >[0]): Promise<DatasetTrainingPause | null> {
+    const writeTx = this.prepareWriteTx(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return null;
+    }
+    const validStatus = DatasetCollectionTrainingPausedStatusSchema.parse(status);
+    const validPausedAt = PersistedDateSchema.parse(pausedAt);
+
+    return writeTx.run(async (exec) => {
+      try {
+        await this.withUniqueConflict(
+          () =>
+            exec
+              .insertInto(DatasetTrainingPauseTableName)
+              .values({
+                _id: normalizedTeamId,
+                team_id: normalizedTeamId,
+                status: validStatus,
+                paused_at: validPausedAt,
+                version: 1,
+                gate_version: 0
+              })
+              .onDuplicateKeyUpdate({
+                status: validStatus,
+                paused_at: validPausedAt,
+                version: sql`\`version\` + 1`
+              })
+              .executeTakeFirst(),
+          { table: DatasetTrainingPauseTableName }
+        );
+      } catch (error) {
+        if (isDbUniqueConflictError(error)) {
+          throw new DbTransactionConflictError(
+            error,
+            `${DatasetTrainingPauseTableName} concurrent training pause upsert conflict`
+          );
+        }
+        throw error;
+      }
+
+      const row = await exec
+        .selectFrom(DatasetTrainingPauseTableName)
+        .select(PAUSE_SELECT_COLUMNS)
+        .where('_id', '=', normalizedTeamId)
+        .executeTakeFirst();
+      if (row === undefined) {
+        throw new Error('Failed to read dataset training pause decision after upsert');
+      }
+      return this.mapActivePauseDecision(row);
+    });
+  }
+
+  async clearTrainingPause({
+    teamId,
+    status,
+    pausedAt,
+    version,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['clearTrainingPause']
+  >[0]): Promise<boolean> {
+    const executor = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return false;
+    }
+    const validStatus = DatasetCollectionTrainingPausedStatusSchema.parse(status);
+    const validPausedAt = PersistedDateSchema.parse(pausedAt);
+    const validVersion = DatasetTrainingPauseVersionSchema.parse(version);
+
+    const res = await executor
+      .updateTable(DatasetTrainingPauseTableName)
+      .set({ status: null, paused_at: null })
+      .where('_id', '=', normalizedTeamId)
+      .where('status', '=', validStatus)
+      .where('paused_at', '=', validPausedAt)
+      .where('version', '=', validVersion)
+      .executeTakeFirst();
+    return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n) === 1;
+  }
+
+  async touchTeamTrainingPause({
+    teamId,
+    status,
+    pausedAt,
+    version,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['touchTeamTrainingPause']
+  >[0]): Promise<boolean> {
+    const executor = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return false;
+    }
+    const validStatus = DatasetCollectionTrainingPausedStatusSchema.parse(status);
+    const validPausedAt = PersistedDateSchema.parse(pausedAt);
+    const validVersion = DatasetTrainingPauseVersionSchema.parse(version);
+
+    const res = await executor
+      .updateTable(DatasetTrainingPauseTableName)
+      .set({ gate_version: sql`\`gate_version\` + 1` })
+      .where('_id', '=', normalizedTeamId)
+      .where('status', '=', validStatus)
+      .where('paused_at', '=', validPausedAt)
+      .where('version', '=', validVersion)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows ?? 0n) === 1;
+  }
+
+  async touchTeamTrainingPauseVersion({
+    teamId,
+    version,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['touchTeamTrainingPauseVersion']
+  >[0]): Promise<boolean> {
+    const executor = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return false;
+    }
+    const validVersion = DatasetTrainingPauseVersionSchema.parse(version);
+
+    const res = await executor
+      .updateTable(DatasetTrainingPauseTableName)
+      .set({ gate_version: sql`\`gate_version\` + 1` })
+      .where('_id', '=', normalizedTeamId)
+      .where('version', '=', validVersion)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows ?? 0n) === 1;
+  }
+
+  async findTeamTrainingPause({
+    teamId,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['findTeamTrainingPause']
+  >[0]): Promise<DatasetTrainingPause | undefined> {
+    const executor = this.readDb({ tx });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return undefined;
+    }
+    const row = await executor
+      .selectFrom(DatasetTrainingPauseTableName)
+      .select(PAUSE_SELECT_COLUMNS)
+      .where('_id', '=', normalizedTeamId)
+      .where('status', 'in', DatasetCollectionTrainingPausedStatusSchema.options)
+      .executeTakeFirst();
+    return row !== undefined ? this.mapActivePauseDecision(row) : undefined;
+  }
+
+  async findTeamTrainingPauseState({
+    teamId,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['findTeamTrainingPauseState']
+  >[0]): Promise<DatasetTrainingPauseState | undefined> {
+    const executor = this.readDb({ tx });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return undefined;
+    }
+    const row = await executor
+      .selectFrom(DatasetTrainingPauseTableName)
+      .select(PAUSE_SELECT_COLUMNS)
+      .where('_id', '=', normalizedTeamId)
+      .executeTakeFirst();
+    return row !== undefined ? this.mapPauseState(row) : undefined;
+  }
+
+  async *iterateTrainingPauseTeamIds(options?: Pick<DbReadOptions, 'tx'>): AsyncGenerator<string> {
+    const executor = this.readDb(options);
+    let cursor: { status: string; teamId: string } | undefined;
+    const pausedStatuses = [...DatasetCollectionTrainingPausedStatusSchema.options];
+
+    for (;;) {
+      let query = executor
+        .selectFrom(DatasetTrainingPauseTableName)
+        .select(['status', 'team_id'])
+        .where('status', 'in', pausedStatuses);
+      if (cursor !== undefined) {
+        const current = cursor;
+        const statusParam = sqlOceanBaseUtf8Bin(current.status);
+        const teamIdParam = sqlOceanBaseUtf8Bin(current.teamId);
+        query = query.where((eb) =>
+          eb.or([
+            eb('status', '>', statusParam),
+            eb.and([eb('status', '=', statusParam), eb('team_id', '>', teamIdParam)])
+          ])
+        );
+      }
+      const rows = await query
+        .orderBy('status', 'asc')
+        .orderBy('team_id', 'asc')
+        .limit(PAUSE_TEAM_SCAN_BATCH_SIZE)
+        .execute();
+      if (rows.length === 0) {
+        break;
+      }
+      const validRows = this.parseList(
+        rows.map((row) => ({ _id: row.team_id, teamId: row.team_id })),
+        DatasetTrainingPauseTeamRowSchema
+      );
+      for (const row of validRows) {
+        yield row.teamId;
+      }
+      // 游标始终基于原始末行推进，避免异常行被 parseList 跳过后造成跨页死循环或漏扫。
+      const tail = rows[rows.length - 1];
+      if (rows.length < PAUSE_TEAM_SCAN_BATCH_SIZE || tail === undefined || tail.status === null) {
+        break;
+      }
+      cursor = { status: tail.status, teamId: tail.team_id };
+    }
+  }
+
+  async lockTrainingGate({
+    teamId,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['lockTrainingGate']
+  >[0]): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return false;
+    }
+
+    return writeTx.run(async (exec, activeTx) => {
+      const [existing] = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        limit: 1,
+        buildQuery: (db) =>
+          db
+            .selectFrom(DatasetTrainingPauseTableName)
+            .select(['_id', 'status'])
+            .where('_id', '=', normalizedTeamId)
+      });
+      if (existing !== undefined) {
+        if (existing.status !== null) {
+          return false;
+        }
+        const res = await exec
+          .updateTable(DatasetTrainingPauseTableName)
+          .set({ gate_version: sql`\`gate_version\` + 1` })
+          .where('_id', '=', normalizedTeamId)
+          .where('status', 'is', null)
+          .executeTakeFirst();
+        return Number(res.numUpdatedRows ?? 0n) === 1;
+      }
+
+      try {
+        await this.withUniqueConflict(
+          () =>
+            exec
+              .insertInto(DatasetTrainingPauseTableName)
+              .values({
+                _id: normalizedTeamId,
+                team_id: normalizedTeamId,
+                status: null,
+                paused_at: null,
+                version: 0,
+                gate_version: 1
+              })
+              .executeTakeFirst(),
+          { table: DatasetTrainingPauseTableName }
+        );
+        return true;
+      } catch (error) {
+        if (isDbUniqueConflictError(error)) {
+          throw new DbTransactionConflictError(
+            error,
+            `${DatasetTrainingPauseTableName} concurrent training gate upsert conflict`
+          );
+        }
+        throw error;
+      }
+    });
+  }
+
+  async deleteTrainingPauseByTeam({
+    teamId,
+    tx
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['deleteTrainingPauseByTeam']
+  >[0]): Promise<number> {
+    const executor = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return 0;
+    }
+    const res = await executor
+      .deleteFrom(DatasetTrainingPauseTableName)
+      .where('_id', '=', normalizedTeamId)
+      .executeTakeFirst();
+    return Number(res.numDeletedRows ?? 0n);
   }
 }

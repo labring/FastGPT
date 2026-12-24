@@ -1,7 +1,14 @@
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  DatasetRepoToken,
+  getOceanBaseDatasetTrainingGate
+} from '@fastgpt/dal/db/repos/dataset/repo';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import {
+  DatasetCollectionRepoToken,
+  getOceanBaseDatasetCollectionTrainingOrchestration
+} from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetTrainingPause } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetDataTrainingWorkItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
@@ -9,13 +16,6 @@ import type {
   DatasetParseChunkDeleteScope,
   DatasetParseChunkScanCursor
 } from '@fastgpt/dal/db/repos/datasetParseChunk/repo.type';
-import {
-  getOceanBaseDatasetTrainingPauseRepo,
-  isOceanBaseDatasetTrainingOrchestrationActive,
-  requireOceanBaseDatasetCollectionRepoMethod,
-  requireOceanBaseDatasetRepoMethod,
-  type DatasetTrainingPause
-} from '../../../../common/db/datasetTrainingPause';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -442,6 +442,17 @@ export async function isPreparingDocument(
   return !!task?.dataId && task.collectionId === normalizeEntityId(String(collectionId));
 }
 
+/** 判断知识库/集合训练编排在当前事务上下文下是否启用 OceanBase 有界编排路径。 */
+export const isOceanBaseDatasetTrainingOrchestrationActive = (): boolean =>
+  resolveTransactionDialect([DatasetRepoToken, DatasetCollectionRepoToken]) === 'oceanbase' &&
+  getOceanBaseDatasetTrainingGate() !== undefined &&
+  getOceanBaseDatasetCollectionTrainingOrchestration() !== undefined;
+
+/** 用于后台恢复/团队删除收尾等非关键路径的无异常判定：主方言为 OceanBase 且两域编排能力可用时返回 true。 */
+export const canRunOceanBaseDatasetTrainingOrchestrationRecovery = (): boolean =>
+  getOceanBaseDatasetTrainingGate() !== undefined &&
+  getOceanBaseDatasetCollectionTrainingOrchestration() !== undefined;
+
 /** 训练门禁视图：合并知识库删除状态与团队暂停决定，供领取/对账/开工/提交共用。 */
 export type DatasetTrainingGate = {
   active: boolean;
@@ -458,9 +469,14 @@ export const findDatasetTrainingGate = async ({
   datasetId: string;
   tx?: DbSession;
 }): Promise<DatasetTrainingGate | null> => {
-  const datasetRepo = injectRepo(DatasetRepoToken);
-  if (!isOceanBaseDatasetTrainingOrchestrationActive()) {
-    const active = await datasetRepo.existsActive({
+  const datasetGateOps = getOceanBaseDatasetTrainingGate();
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (
+    resolveTransactionDialect([DatasetRepoToken, DatasetCollectionRepoToken]) !== 'oceanbase' ||
+    !datasetGateOps ||
+    !collectionOrchestration
+  ) {
+    const active = await injectRepo(DatasetRepoToken).existsActive({
       id: datasetId,
       teamId,
       useReadReplica: false,
@@ -468,15 +484,14 @@ export const findDatasetTrainingGate = async ({
     });
     return { active };
   }
-  const findTrainingGate = requireOceanBaseDatasetRepoMethod(datasetRepo, 'findTrainingGate');
-  const datasetGate = await findTrainingGate({
+  const datasetGate = await datasetGateOps.findTrainingGate({
     teamId,
     datasetId,
     tx
   });
   if (!datasetGate) return null;
   if (!datasetGate.active) return { active: false };
-  const trainingPause = await getOceanBaseDatasetTrainingPauseRepo().findTeamTrainingPause({
+  const trainingPause = await collectionOrchestration.findTeamTrainingPause({
     teamId,
     tx
   });
@@ -501,16 +516,18 @@ export const lockDatasetTrainingCommit = async ({
   allowPaused?: boolean;
   tx?: DbSession;
 }): Promise<boolean> => {
-  if (!isOceanBaseDatasetTrainingOrchestrationActive()) {
+  const datasetGateOps = getOceanBaseDatasetTrainingGate();
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (
+    resolveTransactionDialect([DatasetRepoToken, DatasetCollectionRepoToken]) !== 'oceanbase' ||
+    !datasetGateOps ||
+    !collectionOrchestration
+  ) {
     return true;
   }
-  const lockForTrainingCommit = requireOceanBaseDatasetRepoMethod(
-    injectRepo(DatasetRepoToken),
-    'lockForTrainingCommit'
-  );
   const lock = async (activeTx: DbSession) => {
     if (
-      !(await lockForTrainingCommit({
+      !(await datasetGateOps.lockForTrainingCommit({
         teamId,
         datasetId,
         tx: activeTx
@@ -519,7 +536,7 @@ export const lockDatasetTrainingCommit = async ({
       return false;
     }
     if (allowPaused) return true;
-    return getOceanBaseDatasetTrainingPauseRepo().lockTrainingGate({
+    return collectionOrchestration.lockTrainingGate({
       teamId,
       tx: activeTx
     });
@@ -661,11 +678,11 @@ export const pauseOwnedDatasetTrainingRunWithDatasetId = async (
   },
   tx?: DbSession
 ): Promise<string | null> => {
-  const pauseOwned = requireOceanBaseDatasetCollectionRepoMethod(
-    injectRepo(DatasetCollectionRepoToken),
-    'pauseOwnedTrainingRunWithDatasetId'
-  );
-  return pauseOwned({
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (!collectionOrchestration) {
+    return null;
+  }
+  return collectionOrchestration.pauseOwnedTrainingRunWithDatasetId({
     teamId: String(teamId),
     collectionId: String(run.collectionId),
     runId: run.runId,

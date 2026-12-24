@@ -23,6 +23,7 @@ import {
   TeamMemberStatusEnum,
   effectiveTeamMemberStatuses
 } from '@fastgpt/global/support/user/team/constant';
+import { normalizeExternalTeamMemberName } from '@fastgpt/global/support/user/team/memberName';
 import { type TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -189,15 +190,15 @@ export async function createUserLoginTeam({
     },
     tx
   });
-  const resolvedName = memberName ?? username;
+  const validMemberName = normalizeExternalTeamMemberName(memberName);
+  const resolvedName = validMemberName ?? normalizeExternalTeamMemberName(username) ?? 'Member';
   const tmb = await injectRepo(TeamMemberRepoToken).create({
     data: {
       teamId: String(team._id),
       userId: String(userId),
       name: resolvedName,
       nameSortKey: buildTeamMemberNameSortKey(resolvedName),
-      // 登录兜底建队创建的是 owner，owner 不强制补齐成员名，回落写也记为已设置
-      isSetMemberName: true,
+      isSetMemberName: Boolean(validMemberName),
       role: TeamMemberRoleEnum.owner,
       status: TeamMemberStatusEnum.active,
       avatar: memberAvatar ?? LOGO_ICON

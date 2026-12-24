@@ -80,6 +80,9 @@ export const buildSystemFrontendConfig = (
     accountCancellation: {
       enabled: instanceConfig?.auth?.accountCancellation?.enabled
     },
+    allowMemberEditName: commercialService
+      ? (instanceConfig?.auth?.allowMemberEditName ?? true)
+      : true,
 
     hideChatCopyrightSetting: feature.hideChatCopyrightSetting,
     enable_team_plugin_upload: feature.enableTeamPluginUpload,

@@ -1,19 +1,18 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import {
+  DatasetRepoToken,
+  getOceanBaseDatasetTrainingGate
+} from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetCollectionRepoToken,
+  getOceanBaseDatasetCollectionTrainingOrchestration
+} from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import type { DatasetCollectionPausedTrainingItemDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import {
-  canRunOceanBaseDatasetTrainingOrchestrationRecovery,
-  getOceanBaseDatasetTrainingPauseRepo,
-  isOceanBaseDatasetTrainingOrchestrationActive,
-  requireOceanBaseDatasetCollectionRepoMethod,
-  requireOceanBaseDatasetRepoMethod
-} from '../../../common/db/datasetTrainingPause';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import {
@@ -23,7 +22,9 @@ import {
 import { checkDatasetIndexLimit, checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { datasetQaTrainingService } from './qaService';
 import {
+  canRunOceanBaseDatasetTrainingOrchestrationRecovery,
   isPreparingDocument,
+  isOceanBaseDatasetTrainingOrchestrationActive,
   findCollectionIdsWithRunnableDatasetIndex,
   pauseOwnedDatasetTrainingRun,
   pauseOwnedDatasetTrainingRunWithDatasetId,
@@ -158,15 +159,14 @@ const pauseTeamTrainingPage = async ({
   pausedAt: Date;
   version: number;
 }): Promise<boolean> => {
-  const pauseRepo = getOceanBaseDatasetTrainingPauseRepo();
-  const pauseTeamCollections = requireOceanBaseDatasetCollectionRepoMethod(
-    injectRepo(DatasetCollectionRepoToken),
-    'pauseTeamTrainingCollectionsForOrchestration'
-  );
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (!collectionOrchestration) {
+    return false;
+  }
   try {
     return await runInTransaction(
       async (tx) => {
-        const current = await pauseRepo.findTeamTrainingPause({ teamId, tx });
+        const current = await collectionOrchestration.findTeamTrainingPause({ teamId, tx });
         if (
           !current ||
           current.status !== status ||
@@ -176,7 +176,7 @@ const pauseTeamTrainingPage = async ({
           return false;
         }
         if (collectionIds.length > 0) {
-          await pauseTeamCollections({
+          await collectionOrchestration.pauseTeamTrainingCollectionsForOrchestration({
             teamId,
             collectionIds,
             status,
@@ -185,7 +185,7 @@ const pauseTeamTrainingPage = async ({
           });
         }
         // 条件写同一决定记录；若恢复已清除或新暂停已替换本轮决定，抛错回滚本页集合写入。
-        const stillCurrent = await pauseRepo.touchTeamTrainingPause({
+        const stillCurrent = await collectionOrchestration.touchTeamTrainingPause({
           teamId,
           status,
           pausedAt,
@@ -229,20 +229,20 @@ export const drainTeamTrainingPause = async ({
     return true;
   }
   const normalizedTeamId = String(teamId);
-  const pauseRepo = getOceanBaseDatasetTrainingPauseRepo();
-  const listActivePage = requireOceanBaseDatasetCollectionRepoMethod(
-    injectRepo(DatasetCollectionRepoToken),
-    'listActiveTeamTrainingPageForOrchestration'
-  );
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (!collectionOrchestration) {
+    return true;
+  }
 
   let afterId: string | undefined;
   for (;;) {
     assertValid?.();
-    const { items, nextCursor } = await listActivePage({
-      teamId: normalizedTeamId,
-      ...(afterId !== undefined ? { afterId } : {}),
-      limit: pauseTeamPageSize
-    });
+    const { items, nextCursor } =
+      await collectionOrchestration.listActiveTeamTrainingPageForOrchestration({
+        teamId: normalizedTeamId,
+        ...(afterId !== undefined ? { afterId } : {}),
+        limit: pauseTeamPageSize
+      });
     if (items.length > 0) {
       const pausableIds: string[] = [];
       const byDataset = new Map<string, string[]>();
@@ -305,7 +305,7 @@ export const drainTeamTrainingPause = async ({
 
   await runInTransaction(
     async (tx) => {
-      await pauseRepo.clearTrainingPause({
+      await collectionOrchestration.clearTrainingPause({
         teamId: normalizedTeamId,
         status,
         pausedAt,
@@ -439,12 +439,14 @@ export const pauseTeamDatasetTrainingRuns = async (
   }
   const normalizedTeamId = String(teamId);
   const pausedAt = new Date();
-  const lockForTrainingCommit = requireOceanBaseDatasetRepoMethod(
-    injectRepo(DatasetRepoToken),
-    'lockForTrainingCommit'
-  );
-  const pauseRepo = getOceanBaseDatasetTrainingPauseRepo();
-  let decision: Awaited<ReturnType<typeof pauseRepo.setTeamTrainingPause>>;
+  const datasetGateOps = getOceanBaseDatasetTrainingGate();
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (!datasetGateOps || !collectionOrchestration) {
+    throw new DbConfigurationError(
+      'OceanBase dataset training bounded orchestration repositories are unavailable'
+    );
+  }
+  let decision: Awaited<ReturnType<typeof collectionOrchestration.setTeamTrainingPause>>;
   try {
     decision = await runInTransaction(
       async (activeTx) => {
@@ -459,7 +461,7 @@ export const pauseTeamDatasetTrainingRuns = async (
         }
         // 源库已提交删除时禁止借旧 Worker 暂停团队内其他活跃知识库。
         if (
-          !(await lockForTrainingCommit({
+          !(await datasetGateOps.lockForTrainingCommit({
             teamId: normalizedTeamId,
             datasetId,
             tx: activeTx
@@ -467,7 +469,7 @@ export const pauseTeamDatasetTrainingRuns = async (
         ) {
           throw new PauseOwnershipLostError();
         }
-        const next = await pauseRepo.setTeamTrainingPause({
+        const next = await collectionOrchestration.setTeamTrainingPause({
           teamId: normalizedTeamId,
           status,
           pausedAt,
@@ -511,11 +513,14 @@ export const recoverDatasetTrainingPauses = async (
   if (!canRunOceanBaseDatasetTrainingOrchestrationRecovery()) {
     return;
   }
-  const pauseRepo = getOceanBaseDatasetTrainingPauseRepo();
-  for await (const teamId of pauseRepo.iterateTrainingPauseTeamIds()) {
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (!collectionOrchestration) {
+    return;
+  }
+  for await (const teamId of collectionOrchestration.iterateTrainingPauseTeamIds()) {
     assertValid();
     try {
-      const pause = await pauseRepo.findTeamTrainingPause({ teamId });
+      const pause = await collectionOrchestration.findTeamTrainingPause({ teamId });
       if (!pause) continue;
       await drainTeamTrainingPause({
         teamId,
@@ -530,6 +535,58 @@ export const recoverDatasetTrainingPauses = async (
       logger.error('Failed to recover interrupted dataset training pause', { teamId, error });
     }
   }
+};
+
+/** 共享核额逻辑：判定待恢复暂停状态集合中哪些可立即恢复、哪些仍被额度/容量阻塞。 */
+const resolveResumablePausedStatuses = async ({
+  teamId,
+  statuses,
+  refreshBalance
+}: {
+  teamId: string;
+  statuses: readonly DatasetCollectionTrainingPausedStatus[];
+  refreshBalance: boolean;
+}): Promise<{
+  resumableStatuses: DatasetCollectionTrainingPausedStatus[];
+  blockedStatuses: DatasetCollectionTrainingPausedStatus[];
+}> => {
+  const hasUnpaid = statuses.includes('paused_unpaid');
+  const hasCapacity = statuses.includes('paused_capacity');
+  const resumableStatuses: DatasetCollectionTrainingPausedStatus[] = [];
+  const blockedStatuses: DatasetCollectionTrainingPausedStatus[] = [];
+
+  const checkUnpaid = async () => {
+    try {
+      await checkTeamAIPoints(teamId, { refreshBalance });
+      resumableStatuses.push('paused_unpaid');
+    } catch (error) {
+      if (error === TeamErrEnum.aiPointsNotEnough) {
+        blockedStatuses.push('paused_unpaid');
+      } else {
+        throw error;
+      }
+    }
+  };
+
+  if (hasCapacity) {
+    try {
+      await checkDatasetIndexLimit({ teamId, insertLen: 1 });
+      resumableStatuses.push(...statuses);
+    } catch (error) {
+      if (error === TeamErrEnum.aiPointsNotEnough) {
+        blockedStatuses.push(...statuses);
+      } else if (error === TeamErrEnum.datasetSizeNotEnough) {
+        blockedStatuses.push('paused_capacity');
+        if (hasUnpaid) await checkUnpaid();
+      } else {
+        throw error;
+      }
+    }
+  } else if (hasUnpaid) {
+    await checkUnpaid();
+  }
+
+  return { resumableStatuses, blockedStatuses };
 };
 
 /** 额度恢复后唤醒本团队暂停的工作；若仍有状态被额度阻塞，返回对应暂停状态列表。保持导出名与返回契约以兼容 Pro 支付回调。 */
@@ -570,41 +627,11 @@ export const resumeUnpaidDatasetTraining = async ({
     // 支付提交后清理旧的欠费缓存，Worker 领取时使用最新余额。
     if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
 
-    const hasUnpaid = existingStatuses.includes('paused_unpaid');
-    const hasCapacity = existingStatuses.includes('paused_capacity');
-    const resumableStatuses: DatasetCollectionTrainingPausedStatus[] = [];
-    const blockedStatuses: DatasetCollectionTrainingPausedStatus[] = [];
-
-    const checkUnpaid = async () => {
-      try {
-        await checkTeamAIPoints(teamId, { refreshBalance });
-        resumableStatuses.push('paused_unpaid');
-      } catch (error) {
-        if (error === TeamErrEnum.aiPointsNotEnough) {
-          blockedStatuses.push('paused_unpaid');
-        } else {
-          throw error;
-        }
-      }
-    };
-
-    if (hasCapacity) {
-      try {
-        await checkDatasetIndexLimit({ teamId, insertLen: 1 });
-        resumableStatuses.push(...existingStatuses);
-      } catch (error) {
-        if (error === TeamErrEnum.aiPointsNotEnough) {
-          blockedStatuses.push(...existingStatuses);
-        } else if (error === TeamErrEnum.datasetSizeNotEnough) {
-          blockedStatuses.push('paused_capacity');
-          if (hasUnpaid) await checkUnpaid();
-        } else {
-          throw error;
-        }
-      }
-    } else if (hasUnpaid) {
-      await checkUnpaid();
-    }
+    const { resumableStatuses, blockedStatuses } = await resolveResumablePausedStatuses({
+      teamId,
+      statuses: existingStatuses,
+      refreshBalance
+    });
 
     if (resumableStatuses.length === 0) return blockedStatuses;
 
@@ -659,13 +686,18 @@ export const resumeUnpaidDatasetTraining = async ({
     return;
   }
 
-  const pauseRepo = getOceanBaseDatasetTrainingPauseRepo();
+  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  if (!collectionOrchestration) {
+    throw new DbConfigurationError(
+      'OceanBase dataset training bounded orchestration repository is unavailable'
+    );
+  }
   const [existingStatuses, initialPauseState] = await Promise.all([
     datasetCollectionRepo.distinctPausedTrainingStatuses({
       ...baseScope,
       statuses: pausedStatuses
     }),
-    pauseRepo.findTeamTrainingPauseState({ teamId: normalizedTeamId })
+    collectionOrchestration.findTeamTrainingPauseState({ teamId: normalizedTeamId })
   ]);
   const teamPause =
     initialPauseState?.status && initialPauseState.pausedAt
@@ -689,41 +721,11 @@ export const resumeUnpaidDatasetTraining = async ({
   const checkStatuses = [
     ...new Set([...existingStatuses, ...(teamPause ? [teamPause.status] : [])])
   ];
-  const hasUnpaid = checkStatuses.includes('paused_unpaid');
-  const hasCapacity = checkStatuses.includes('paused_capacity');
-  const resumableStatuses: DatasetCollectionTrainingPausedStatus[] = [];
-  const blockedStatuses: DatasetCollectionTrainingPausedStatus[] = [];
-
-  const checkUnpaid = async () => {
-    try {
-      await checkTeamAIPoints(teamId, { refreshBalance });
-      resumableStatuses.push('paused_unpaid');
-    } catch (error) {
-      if (error === TeamErrEnum.aiPointsNotEnough) {
-        blockedStatuses.push('paused_unpaid');
-      } else {
-        throw error;
-      }
-    }
-  };
-
-  if (hasCapacity) {
-    try {
-      await checkDatasetIndexLimit({ teamId, insertLen: 1 });
-      resumableStatuses.push(...checkStatuses);
-    } catch (error) {
-      if (error === TeamErrEnum.aiPointsNotEnough) {
-        blockedStatuses.push(...checkStatuses);
-      } else if (error === TeamErrEnum.datasetSizeNotEnough) {
-        blockedStatuses.push('paused_capacity');
-        if (hasUnpaid) await checkUnpaid();
-      } else {
-        throw error;
-      }
-    }
-  } else if (hasUnpaid) {
-    await checkUnpaid();
-  }
+  const { resumableStatuses, blockedStatuses } = await resolveResumablePausedStatuses({
+    teamId,
+    statuses: checkStatuses,
+    refreshBalance
+  });
 
   if (resumableStatuses.length === 0) return blockedStatuses;
 
@@ -732,7 +734,7 @@ export const resumeUnpaidDatasetTraining = async ({
   if (teamPause && resumableStatuses.includes(teamPause.status)) {
     await runInTransaction(
       (tx) =>
-        pauseRepo.clearTrainingPause({
+        collectionOrchestration.clearTrainingPause({
           teamId: normalizedTeamId,
           status: teamPause.status,
           pausedAt: teamPause.pausedAt,
@@ -743,7 +745,7 @@ export const resumeUnpaidDatasetTraining = async ({
     );
     // 清除可能由并发 drain/恢复先完成（同版本保留 status 已清空）；若版本已变化或仍有活跃决定则中止，
     // 避免把新暂停下的集合恢复为 active。
-    const stateAfterClear = await pauseRepo.findTeamTrainingPauseState({
+    const stateAfterClear = await collectionOrchestration.findTeamTrainingPauseState({
       teamId: normalizedTeamId
     });
     if (
@@ -772,10 +774,12 @@ export const resumeUnpaidDatasetTraining = async ({
           let createdGate = false;
           if (expectedRowNeedsCreate) {
             // 首个实际恢复事务内条件物化门禁行（version=0）；存在活跃暂停或不同版本时整体回滚中止。
-            if (!(await pauseRepo.lockTrainingGate({ teamId: normalizedTeamId, tx }))) {
+            if (
+              !(await collectionOrchestration.lockTrainingGate({ teamId: normalizedTeamId, tx }))
+            ) {
               return false;
             }
-            const gateState = await pauseRepo.findTeamTrainingPauseState({
+            const gateState = await collectionOrchestration.findTeamTrainingPauseState({
               teamId: normalizedTeamId,
               tx
             });
@@ -784,7 +788,7 @@ export const resumeUnpaidDatasetTraining = async ({
             }
             createdGate = true;
           } else if (
-            !(await pauseRepo.touchTeamTrainingPauseVersion({
+            !(await collectionOrchestration.touchTeamTrainingPauseVersion({
               teamId: normalizedTeamId,
               version: expectedVersion,
               tx

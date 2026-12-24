@@ -80,6 +80,51 @@ describe('tokenLogin API', () => {
     expect(res.data.team.tmbId).toBe(String(testTmb._id));
   });
 
+  it('triggers team keepalive dedupe on valid tokenLogin when free plan is configured', async () => {
+    const { redisCacheAdapter } = await import('@fastgpt/dal/redis/adapter');
+    const setIfAbsentSpy = vi.spyOn(redisCacheAdapter, 'setIfAbsent').mockResolvedValue(false);
+    const prevSubPlans = getSystemInstanceConfig().commercial.subPlans;
+    getSystemInstanceConfig().commercial.subPlans = {
+      standard: {
+        free: {
+          price: 0,
+          totalPoints: 100,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
+    try {
+      const res = await Call(tokenLoginApi.default, {
+        auth: {
+          userId: String(testUser._id),
+          teamId: String(testTeam._id),
+          tmbId: String(testTmb._id),
+          appId: '',
+          authType: AuthUserTypeEnum.token,
+          sourceName: undefined,
+          apikey: '',
+          isRoot: false,
+          sessionId: 'session123'
+        }
+      });
+      expect(res.code).toBe(200);
+      await vi.waitFor(() => {
+        expect(setIfAbsentSpy).toHaveBeenCalledWith({
+          key: `cache:teamKeepAlive:user:${String(testUser._id).toLowerCase()}`,
+          value: '1',
+          ttlSeconds: 86400
+        });
+      });
+    } finally {
+      setIfAbsentSpy.mockRestore();
+      getSystemInstanceConfig().commercial.subPlans = prevSubPlans;
+    }
+  });
+
   it('reports password availability from Pro rather than the legacy URL', async () => {
     const oldFeConfigs = global.feConfigs;
     const oldSystemEnv = getSystemInstanceConfig().proEnv.ssoUrl;

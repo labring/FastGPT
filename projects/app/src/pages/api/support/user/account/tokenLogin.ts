@@ -1,5 +1,6 @@
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getUserDetail } from '@fastgpt/service/support/user/controller';
+import { activateUserRelatedTeams } from '@fastgpt/service/support/user/session';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -19,6 +20,7 @@ async function handler(req: ApiRequestProps): Promise<OpenAPIUserType> {
   pushTrack.dailyUserActive({
     uid: userId
   });
+  void activateUserRelatedTeams(userId);
 
   // Remove sensitive information
   if (user.team.openaiAccount) {

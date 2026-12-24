@@ -431,4 +431,42 @@ describe('user session service', () => {
       contextVersion: 3
     });
   });
+
+  it('triggers team keepalive dedupe on createUserSession when free plan is configured', async () => {
+    const { redisCacheAdapter } = await import('@fastgpt/dal/redis/adapter');
+    const setIfAbsentSpy = vi.spyOn(redisCacheAdapter, 'setIfAbsent').mockResolvedValue(false);
+    const config = getTestInstanceConfig();
+    const prevSubPlans = config.commercial.subPlans;
+    config.commercial.subPlans = {
+      standard: {
+        free: {
+          price: 0,
+          totalPoints: 100,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
+    try {
+      await createUserSession({
+        userId: 'user-keepalive',
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        isRoot: false
+      });
+      await vi.waitFor(() => {
+        expect(setIfAbsentSpy).toHaveBeenCalledWith({
+          key: 'cache:teamKeepAlive:user:user-keepalive',
+          value: '1',
+          ttlSeconds: 86400
+        });
+      });
+    } finally {
+      setIfAbsentSpy.mockRestore();
+      config.commercial.subPlans = prevSubPlans;
+    }
+  });
 });

@@ -150,6 +150,10 @@ export const FastGPTFeConfigsSchema = z.looseObject({
     })
     .optional()
     .meta({ description: '账号注销配置' }),
+  allowMemberEditName: z.boolean().optional().meta({
+    example: true,
+    description: '是否开放成员自行修改成员名（仅非同步模式生效，默认 true）'
+  }),
   /** 仅暴露注销验证的布尔能力，不包含任何 Provider 密钥。 */
   accountVerification: z
     .object({

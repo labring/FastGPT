@@ -235,12 +235,47 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     expect(missing.response.status).toBe(401);
     expect(missing.body.statusText).toBe(SessionErrEnum.accessMissing);
     expect(missing.response.headers.getSetCookie()).toEqual([]);
-    const renewed = await request('/refresh', {
-      method: 'POST',
-      body: '{}',
-      headers: { cookie: cookie(pair, false) }
-    });
-    expect(renewed.response.status).toBe(200);
+
+    // 排除 createUserSession 的首次触发，单独验证 /refresh 成功续期也会触发当前用户的保活去重
+    const { redisCacheAdapter } = await import('@fastgpt/dal/redis/adapter');
+    const instanceConfig = global.systemInstanceConfig;
+    if (!instanceConfig) {
+      throw new Error('Expected global.systemInstanceConfig to be initialized');
+    }
+    const prevSubPlans = instanceConfig.commercial.subPlans;
+    instanceConfig.commercial.subPlans = {
+      standard: {
+        free: {
+          price: 0,
+          totalPoints: 100,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
+    const keepAliveSpy = vi.spyOn(redisCacheAdapter, 'setIfAbsent').mockResolvedValue(false);
+    let renewed: Awaited<ReturnType<typeof request>>;
+    try {
+      renewed = await request('/refresh', {
+        method: 'POST',
+        body: '{}',
+        headers: { cookie: cookie(pair, false) }
+      });
+      expect(renewed.response.status).toBe(200);
+      await vi.waitFor(() => {
+        expect(keepAliveSpy).toHaveBeenCalledWith({
+          key: `cache:teamKeepAlive:user:${userId.toLowerCase()}`,
+          value: '1',
+          ttlSeconds: 86400
+        });
+      });
+    } finally {
+      keepAliveSpy.mockRestore();
+      instanceConfig.commercial.subPlans = prevSubPlans;
+    }
     expect(renewed.body.data.status).toBe('rotated');
     expect(renewed.body.data).not.toHaveProperty('token');
     expect(renewed.body.data).not.toHaveProperty('refreshToken');

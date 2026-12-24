@@ -117,6 +117,8 @@ import {
   type DatasetPermissionSyncTargetDTO,
   type DatasetPermissionUpdateLockDTO,
   type DatasetRepository,
+  type DatasetTrainingGateDTO,
+  type DatasetTrainingGateOperations,
   type DatasetSearchTargetDTO,
   type DatasetSubtreeNodeView,
   type DatasetSubtreeNodeViewMap,
@@ -499,7 +501,7 @@ export class OceanBaseDatasetRepository
     typeof DatasetTableName,
     typeof DatasetReadSchema
   >
-  implements DatasetRepository
+  implements DatasetRepository, DatasetTrainingGateOperations
 {
   constructor(runtime?: DbRuntime) {
     super({
@@ -3574,6 +3576,58 @@ export class OceanBaseDatasetRepository
           );
     }
     const res = await query.limit(1).executeTakeFirst();
+    return (res.numUpdatedRows ?? 0n) > 0n;
+  }
+
+  async findTrainingGate({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<
+    DatasetTrainingGateOperations['findTrainingGate']
+  >[0]): Promise<DatasetTrainingGateDTO | null> {
+    const executor = this.readDb({ tx, useReadReplica: false });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedDatasetId = this.tryNormalizeId(datasetId);
+    if (normalizedTeamId === null || normalizedDatasetId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(DatasetTableName)
+      .select(['_id', 'delete_time'])
+      .where('_id', '=', normalizedDatasetId)
+      .where('team_id', '=', normalizedTeamId)
+      .limit(1)
+      .executeTakeFirst();
+    if (row === undefined) {
+      return null;
+    }
+    return { active: row.delete_time === null };
+  }
+
+  async lockForTrainingCommit({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<DatasetTrainingGateOperations['lockForTrainingCommit']>[0]): Promise<boolean> {
+    const executor = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedDatasetId = this.tryNormalizeId(datasetId);
+    if (normalizedTeamId === null || normalizedDatasetId === null) {
+      return false;
+    }
+
+    const res = await executor
+      .updateTable(DatasetTableName)
+      .set({
+        collection_permission_version: sql`${sql.ref('collection_permission_version')} + 1`
+      })
+      .where('_id', '=', normalizedDatasetId)
+      .where('team_id', '=', normalizedTeamId)
+      .where('delete_time', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
     return (res.numUpdatedRows ?? 0n) > 0n;
   }
 

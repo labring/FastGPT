@@ -1235,6 +1235,53 @@ export class MongoTeamMemberRepository
     return this.parseList(docs, TeamMemberTeamIdReadSchema);
   }
 
+  async listActiveTeamIdsByUserPage({
+    userId,
+    cursorTeamId,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    userId: string;
+    cursorTeamId?: string;
+    limit: number;
+  } & DbReadOptions): Promise<{
+    items: TeamMemberTeamIdDTO[];
+    nextCursorTeamId?: string;
+  }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const userOid = this.tryOid(userId);
+    if (userOid === null) return { items: [] };
+    const cursorTeamOid = cursorTeamId !== undefined ? this.tryOid(cursorTeamId) : null;
+    if (cursorTeamId !== undefined && cursorTeamOid === null) return { items: [] };
+    const safeLimit = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 500 });
+
+    const docs = await this.model
+      .find(
+        {
+          userId: userOid,
+          status: TeamMemberStatusEnum.active,
+          teamId: cursorTeamOid !== null ? { $gt: cursorTeamOid } : { $type: 'objectId' }
+        },
+        TEAM_MEMBER_TEAM_ID_PROJECTION,
+        {
+          ...readOpts,
+          sort: { teamId: 1 },
+          limit: safeLimit
+        }
+      )
+      .lean();
+    const lastRaw = docs.length === safeLimit ? docs[docs.length - 1] : undefined;
+    const nextCursorTeamId =
+      lastRaw?.teamId !== undefined && lastRaw.teamId !== null
+        ? this.tryOid(String(lastRaw.teamId))?.toHexString()
+        : undefined;
+    return {
+      items: this.parseList(docs, TeamMemberTeamIdReadSchema),
+      ...(nextCursorTeamId ? { nextCursorTeamId } : {})
+    };
+  }
+
   async listMembershipsByUser({
     userId,
     tx,

@@ -7,7 +7,7 @@ import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import type { DatasetTrainingPauseRepository } from '@fastgpt/service/common/db/datasetTrainingPause';
+import type { DatasetCollectionTrainingOrchestrationOperations } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -49,8 +49,10 @@ const mocks = vi.hoisted(() => ({
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
   hasPending: vi.fn<() => Promise<boolean>>(),
   deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
-  deleteTrainingPauseByTeam: vi.fn<DatasetTrainingPauseRepository['deleteByTeam']>(),
-  findTrainingPauseState: vi.fn<DatasetTrainingPauseRepository['findTeamTrainingPauseState']>(),
+  deleteTrainingPauseByTeam:
+    vi.fn<DatasetCollectionTrainingOrchestrationOperations['deleteTrainingPauseByTeam']>(),
+  findTrainingPauseState:
+    vi.fn<DatasetCollectionTrainingOrchestrationOperations['findTeamTrainingPauseState']>(),
   canRunOceanBasePauseRecovery: false,
   finalTxDialect: 'mongo' as 'mongo' | 'oceanbase',
   countApps: vi.fn<AppRepository['count']>(),
@@ -164,16 +166,18 @@ vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/common/db/datasetTrainingPause', async (importOriginal) => {
+vi.mock('@fastgpt/dal/db/repos/datasetCollection/repo', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@fastgpt/service/common/db/datasetTrainingPause')>();
+    await importOriginal<typeof import('@fastgpt/dal/db/repos/datasetCollection/repo')>();
   return {
     ...actual,
-    canRunOceanBaseDatasetTrainingOrchestrationRecovery: () => mocks.canRunOceanBasePauseRecovery,
-    getOceanBaseDatasetTrainingPauseRepo: () => ({
-      deleteByTeam: mocks.deleteTrainingPauseByTeam,
-      findTeamTrainingPauseState: mocks.findTrainingPauseState
-    })
+    getOceanBaseDatasetCollectionTrainingOrchestration: () =>
+      mocks.canRunOceanBasePauseRecovery
+        ? {
+            deleteTrainingPauseByTeam: mocks.deleteTrainingPauseByTeam,
+            findTeamTrainingPauseState: mocks.findTrainingPauseState
+          }
+        : undefined
   };
 });
 

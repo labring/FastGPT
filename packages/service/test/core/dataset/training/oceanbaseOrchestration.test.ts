@@ -2,18 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
-import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import type {
+  DatasetRepository,
+  DatasetTrainingGateOperations
+} from '@fastgpt/dal/db/repos/dataset/repo.type';
+import type {
+  DatasetCollectionRepository,
+  DatasetCollectionTrainingOrchestrationOperations
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { DatasetTrainingPauseRepository } from '../../../../common/db/datasetTrainingPause';
 
 const state = vi.hoisted(() => ({
   obActive: true,
-  canRecover: true,
   datasetRepo: {} as Partial<DatasetRepository>,
+  datasetGateOps: {} as Partial<DatasetTrainingGateOperations>,
   collectionRepo: {} as Partial<DatasetCollectionRepository>,
+  collectionOrch: {} as Partial<DatasetCollectionTrainingOrchestrationOperations>,
   datasetDataRepo: {} as Record<string, unknown>,
-  pauseRepo: {} as Partial<DatasetTrainingPauseRepository>,
   usageRepo: {
     bulkIncrementPoints: vi.fn().mockResolvedValue(1)
   } as Record<string, unknown>,
@@ -46,10 +51,29 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   };
 });
 
+vi.mock('@fastgpt/dal/db/repos/dataset/repo', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/repos/dataset/repo')>();
+  return {
+    ...actual,
+    getOceanBaseDatasetTrainingGate: () => (state.obActive ? state.datasetGateOps : undefined)
+  };
+});
+
+vi.mock('@fastgpt/dal/db/repos/datasetCollection/repo', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/dal/db/repos/datasetCollection/repo')>();
+  return {
+    ...actual,
+    getOceanBaseDatasetCollectionTrainingOrchestration: () =>
+      state.obActive ? state.collectionOrch : undefined
+  };
+});
+
 vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
   return {
     ...actual,
+    resolveTransactionDialect: () => (state.obActive ? 'oceanbase' : 'mongo'),
     runInTransaction: async (fn: (tx: DbSession) => Promise<unknown>) => {
       state.txCalls += 1;
       const managed = actual.createManagedDbSession({
@@ -68,30 +92,6 @@ vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
     }
   };
 });
-
-vi.mock('../../../../common/db/datasetTrainingPause', () => ({
-  isOceanBaseDatasetTrainingOrchestrationActive: () => state.obActive,
-  canRunOceanBaseDatasetTrainingOrchestrationRecovery: () => state.canRecover,
-  getOceanBaseDatasetTrainingPauseRepo: () => state.pauseRepo,
-  requireOceanBaseDatasetRepoMethod: (repo: Record<string, unknown>, method: string) => {
-    const fn = repo[method];
-    if (typeof fn !== 'function') {
-      throw new DbConfigurationError(
-        `OceanBase DatasetRepository is missing required bounded-orchestration method "${method}"`
-      );
-    }
-    return fn.bind(repo);
-  },
-  requireOceanBaseDatasetCollectionRepoMethod: (repo: Record<string, unknown>, method: string) => {
-    const fn = repo[method];
-    if (typeof fn !== 'function') {
-      throw new DbConfigurationError(
-        `OceanBase DatasetCollectionRepository is missing required bounded-orchestration method "${method}"`
-      );
-    }
-    return fn.bind(repo);
-  }
-}));
 
 vi.mock('../../../../core/dataset/training/qaService', () => ({
   datasetQaTrainingService: {
@@ -143,16 +143,16 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     state.obActive = true;
-    state.canRecover = true;
     state.afterCommitCallbacks = [];
     state.txCalls = 0;
     state.datasetRepo = {};
+    state.datasetGateOps = {};
     state.collectionRepo = {};
+    state.collectionOrch = {};
     state.datasetDataRepo = {
       findCollectionIdsWithRunnableIndex: vi.fn().mockResolvedValue([]),
       existsTrainingWork: vi.fn().mockResolvedValue(false)
     };
-    state.pauseRepo = {};
     state.qaCountByCollections.mockResolvedValue([]);
     state.qaExists.mockResolvedValue(false);
     state.checkTeamAIPoints.mockResolvedValue(undefined);
@@ -161,12 +161,12 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     state.enqueueBatch.mockResolvedValue(undefined);
   });
 
-  it('keeps MongoDB path untouched and skips OB coordinator calls when dialect is mongo', async () => {
+  it('keeps MongoDB path untouched while sharing identical observedTrainingPause admission rule', async () => {
     state.obActive = false;
-    state.canRecover = false;
     const teamId = createEntityId();
     const datasetId = createEntityId();
     const collectionId = createEntityId();
+    const pausedAt = new Date('2026-12-22T03:00:00.123Z');
     const markDeleted = vi.fn().mockResolvedValue(undefined);
     const revokeLegacy = vi.fn().mockResolvedValue(undefined);
     const existsActive = vi.fn().mockResolvedValue(true);
@@ -174,7 +174,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
       _id: collectionId,
       teamId,
       datasetId,
-      training: { status: 'paused_unpaid', pausedAt: new Date(), usageId: createEntityId() }
+      training: { status: 'paused_unpaid', pausedAt, usageId: createEntityId() }
     });
     const bumpOrInitializeTraining = vi.fn().mockResolvedValue(true);
     const lockForIndexWrite = vi.fn().mockResolvedValue(true);
@@ -195,23 +195,50 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     await recoverDatasetTrainingPauses();
     expect(await lockDatasetTrainingCommit({ teamId, datasetId })).toBe(true);
     expect(await findDatasetTrainingGate({ teamId, datasetId })).toEqual({ active: true });
-    expect(
-      await assertDatasetCollectionWritableDuringSync({ teamId, datasetId, collectionId })
-    ).toBeUndefined();
-    expect(findTrainingAdmissionById).toHaveBeenCalledTimes(1);
-    expect(
-      await ensureDatasetCollectionTraining({
-        teamId,
-        tmbId: createEntityId(),
-        datasetId,
-        collectionId,
-        vectorModelId: 'vec',
-        agentModelId: 'llm',
-        teamPoints: { totalPoints: 10, usedPoints: 0 },
-        hasWork: true
+
+    // 预读返回真实暂停身份（与 OceanBase 一致）；未传 observedTrainingPause（模拟核额前为 active、写入前刚暂停）不得恢复。
+    const observed = await assertDatasetCollectionWritableDuringSync({
+      teamId,
+      datasetId,
+      collectionId
+    });
+    expect(observed).toEqual({ status: 'paused_unpaid', pausedAt });
+
+    await ensureDatasetCollectionTraining({
+      teamId,
+      tmbId: createEntityId(),
+      datasetId,
+      collectionId,
+      vectorModelId: 'vec',
+      agentModelId: 'llm',
+      teamPoints: { totalPoints: 10, usedPoints: 0 },
+      hasWork: true
+    });
+    expect(bumpOrInitializeTraining).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mode: expect.objectContaining({ kind: 'bump', resume: false })
       })
-    ).toBeUndefined();
-    expect(bumpOrInitializeTraining).toHaveBeenCalledTimes(1);
+    );
+    expect(state.clearTeamPointsCache).not.toHaveBeenCalled();
+
+    // 观察到同一暂停身份且额度充足时正常恢复并清缓存。
+    await ensureDatasetCollectionTraining({
+      teamId,
+      tmbId: createEntityId(),
+      datasetId,
+      collectionId,
+      vectorModelId: 'vec',
+      agentModelId: 'llm',
+      teamPoints: { totalPoints: 10, usedPoints: 0 },
+      observedTrainingPause: observed,
+      hasWork: true
+    });
+    expect(bumpOrInitializeTraining).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mode: expect.objectContaining({ kind: 'bump', resume: true })
+      })
+    );
+    expect(state.clearTeamPointsCache).toHaveBeenCalledTimes(1);
   });
 
   it('commits OceanBase markDeleted in short tx then drains revocations in bounded chunks and pages', async () => {
@@ -236,7 +263,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
       });
     const revokeCollections = vi.fn().mockResolvedValue(1);
     state.datasetRepo = { markDeleted };
-    state.collectionRepo = {
+    state.collectionOrch = {
       listActiveTeamTrainingPageForOrchestration: listPage,
       revokeActiveTrainingCollections: revokeCollections
     };
@@ -253,26 +280,6 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     expect(revokeCollections.mock.calls[1]?.[0].collectionIds).toEqual([col2]);
     // 1 笔删除决定事务 + 2 笔单页撤销短事务。
     expect(state.txCalls).toBe(3);
-  });
-
-  it('fails closed when OceanBase repos omit required bounded-orchestration methods', async () => {
-    const teamId = createEntityId();
-    const datasetId = createEntityId();
-    state.datasetRepo = {};
-    state.collectionRepo = {};
-
-    await expect(
-      drainDatasetTrainingRevocation({ teamId, datasetIds: [datasetId] })
-    ).rejects.toThrow(DbConfigurationError);
-    await expect(
-      pauseTeamDatasetTrainingRuns({
-        teamId,
-        run: { collectionId: createEntityId(), runId: 'run-1' }
-      })
-    ).rejects.toThrow(DbConfigurationError);
-    await expect(findDatasetTrainingGate({ teamId, datasetId })).rejects.toThrow(
-      DbConfigurationError
-    );
   });
 
   it('rejects outer tx for OceanBase pauseTeamDatasetTrainingRuns and blocks pausing when source dataset is deleted', async () => {
@@ -299,9 +306,11 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     const pauseOwnedWithDataset = vi.fn().mockResolvedValue(datasetId);
     const lockForTrainingCommit = vi.fn().mockResolvedValue(false);
     const setTeamTrainingPause = vi.fn();
-    state.datasetRepo = { lockForTrainingCommit };
-    state.collectionRepo = { pauseOwnedTrainingRunWithDatasetId: pauseOwnedWithDataset };
-    state.pauseRepo = { setTeamTrainingPause };
+    state.datasetGateOps = { lockForTrainingCommit };
+    state.collectionOrch = {
+      pauseOwnedTrainingRunWithDatasetId: pauseOwnedWithDataset,
+      setTeamTrainingPause
+    };
 
     const paused = await pauseTeamDatasetTrainingRuns({
       teamId,
@@ -331,16 +340,14 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     const touchTeamTrainingPause = vi.fn().mockResolvedValue(false);
     const clearTrainingPause = vi.fn().mockResolvedValue(true);
     const pauseTeamCollections = vi.fn().mockResolvedValue(1);
-    state.datasetRepo = { lockForTrainingCommit: vi.fn().mockResolvedValue(true) };
-    state.collectionRepo = {
+    state.datasetGateOps = { lockForTrainingCommit: vi.fn().mockResolvedValue(true) };
+    state.collectionOrch = {
       pauseOwnedTrainingRunWithDatasetId: vi.fn().mockResolvedValue(datasetId),
       listActiveTeamTrainingPageForOrchestration: vi.fn().mockResolvedValue({
         items: [{ collectionId: colOther, datasetId, parseActive: true }],
         nextCursor: undefined
       }),
-      pauseTeamTrainingCollectionsForOrchestration: pauseTeamCollections
-    };
-    state.pauseRepo = {
+      pauseTeamTrainingCollectionsForOrchestration: pauseTeamCollections,
       setTeamTrainingPause,
       findTeamTrainingPause,
       touchTeamTrainingPause,
@@ -368,11 +375,6 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     const clearTrainingPause = vi.fn().mockResolvedValue(true);
     const touchTeamTrainingPause = vi.fn().mockResolvedValue(true);
     state.collectionRepo = {
-      listActiveTeamTrainingPageForOrchestration: vi.fn().mockResolvedValue({
-        items: [{ collectionId: colId, datasetId, parseActive: true }],
-        nextCursor: undefined
-      }),
-      pauseTeamTrainingCollectionsForOrchestration: vi.fn().mockResolvedValue(1),
       distinctPausedTrainingStatuses: vi.fn().mockResolvedValue(['paused_unpaid']),
       iteratePausedTrainingForResume: async function* () {
         yield {
@@ -386,7 +388,12 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     state.datasetRepo = {
       findRebuildTask: vi.fn().mockResolvedValue(null)
     };
-    state.pauseRepo = {
+    state.collectionOrch = {
+      listActiveTeamTrainingPageForOrchestration: vi.fn().mockResolvedValue({
+        items: [{ collectionId: colId, datasetId, parseActive: true }],
+        nextCursor: undefined
+      }),
+      pauseTeamTrainingCollectionsForOrchestration: vi.fn().mockResolvedValue(1),
       iterateTrainingPauseTeamIds: async function* () {
         yield teamId;
       },
@@ -426,10 +433,10 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
         teamId,
         datasetId,
         training: { status: 'paused_unpaid', pausedAt, usageId: createEntityId() }
-      }),
-      bumpOrInitializeTrainingWithPauseGuard: bumpWithGuard
+      })
     };
-    state.pauseRepo = {
+    state.collectionOrch = {
+      bumpOrInitializeTrainingWithPauseGuard: bumpWithGuard,
       findTeamTrainingPause: vi.fn().mockResolvedValue({
         status: 'paused_unpaid',
         pausedAt,

@@ -205,6 +205,17 @@ describe('AgentSkillsVersionRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(page.total).toBe(2);
     expect(page.list.map((row) => row._id)).toEqual([id]);
 
+    const beforeOverflow = queries.length;
+    const overflowPage = await repo.findPageBySkillId({
+      skillId,
+      offset: Number.MAX_SAFE_INTEGER - 5,
+      limit: 10
+    });
+    expect(overflowPage).toEqual({ total: 2, list: [] });
+    expect(queries.slice(beforeOverflow).map((query) => query.sql)).toEqual([
+      expect.stringContaining('count(*)')
+    ]);
+
     expect(await repo.findStorageByIds({ ids: [id, corruptedId] })).toHaveLength(2);
     expect(
       await repo.updateVersionNameByIdAndSkillId({ id, skillId, versionName: 'renamed' })
@@ -641,20 +652,13 @@ describe('AgentSkillsVersionRepository live contract (MongoDB & OceanBase)', () 
         });
         expect(nonCurrentInvalidIdPage.total).toBe(3);
 
-        // 超出 Number.MAX_SAFE_INTEGER 的 offset 仅返回精确总数与空列表，避免 SeekDB INT64 溢出
-        const hugeOffsetPage = await repo.findPageBySkillId({
-          skillId: skillId1,
-          offset: Number.MAX_SAFE_INTEGER + 1000,
-          limit: 10
-        });
-        expect(hugeOffsetPage).toEqual({ total: 3, list: [] });
-        expect(
-          await repo.findPageBySkillId({
-            skillId: skillId1,
-            offset: 1e20,
-            limit: 10
-          })
-        ).toEqual({ total: 3, list: [] });
+        // 偏移量或分页上界越界时，保留过滤后的总数。
+        for (const offset of [Number.MAX_SAFE_INTEGER - 5, Number.MAX_SAFE_INTEGER + 1000, 1e20]) {
+          expect(await repo.findPageBySkillId({ skillId: skillId1, offset, limit: 10 })).toEqual({
+            total: 3,
+            list: []
+          });
+        }
 
         // 5. 更新版本名称（含相同值幂等更新返回 true 与空串，跨 skill 拦截返回 false）
         expect(

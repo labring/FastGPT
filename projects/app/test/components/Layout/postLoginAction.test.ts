@@ -7,7 +7,9 @@ import {
   isMandatoryPostLoginAction,
   isMandatoryPostLoginActionRoute,
   isPostLoginActionRoute,
+  reconcilePostLoginActionState,
   shouldPromptAccountActivation,
+  shouldPromptForceMemberName,
   startPostLoginAction,
   type OneTimePostLoginAction,
   type PostLoginAction,
@@ -655,5 +657,44 @@ describe('post login action state', () => {
         passwordAvailable: true
       })
     ).toBe(true);
+  });
+
+  it.each([
+    { isSetMemberName: false, isPlus: true, teamMode: 'sync' as const, expected: false },
+    { isSetMemberName: false, isPlus: true, teamMode: undefined, expected: false },
+    { isSetMemberName: false, isPlus: true, teamMode: 'single' as const, expected: true },
+    { isSetMemberName: false, isPlus: true, teamMode: 'multi' as const, expected: true },
+    { isSetMemberName: true, isPlus: true, teamMode: 'multi' as const, expected: false },
+    { isSetMemberName: false, isPlus: false, teamMode: undefined, expected: true },
+    { isSetMemberName: false, isPlus: false, teamMode: 'sync' as const, expected: false }
+  ])(
+    'evaluates shouldPromptForceMemberName for isPlus=$isPlus teamMode=$teamMode isSet=$isSetMemberName',
+    ({ expected, ...input }) => {
+      expect(shouldPromptForceMemberName(input)).toBe(expected);
+    }
+  );
+
+  it('releases a stale memberName lock and restores paused optional action without marking completed', () => {
+    const emptyState: PostLoginActionState = { key: 'user-1:team-1', completed: new Set() };
+    const locked = startPostLoginAction({
+      state: startPostLoginAction({
+        state: emptyState,
+        key: 'user-1:team-1',
+        action: 'activityAd'
+      }),
+      key: 'user-1:team-1',
+      action: 'memberName'
+    });
+    const reconciled = reconcilePostLoginActionState({
+      state: locked,
+      key: 'user-1:team-1',
+      nextAction: undefined,
+      inviteLinkId: '',
+      hasPendingMemberName: false
+    });
+
+    expect(reconciled.currentAction).toBe('activityAd');
+    expect(reconciled.pausedOptionalAction).toBeUndefined();
+    expect(reconciled.completed.has('memberName')).toBe(false);
   });
 });

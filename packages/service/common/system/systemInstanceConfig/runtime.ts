@@ -140,7 +140,11 @@ export const publishSystemInstanceConfigSnapshot = ({
         ...snapshot,
         feature: resolveFeatureConfigForEdition({ config: snapshot.feature, commercialService }),
         // 开源版没有账号策略配置入口，生效值固定采用 Schema 默认值，不继承商业版旧值。
-        auth: { ...snapshot.auth, passwordExpiredMonth: defaultAuthConfig.passwordExpiredMonth },
+        auth: {
+          ...snapshot.auth,
+          passwordExpiredMonth: defaultAuthConfig.passwordExpiredMonth,
+          allowMemberEditName: defaultAuthConfig.allowMemberEditName
+        },
         security: {
           ...snapshot.security,
           passwordLoginMinuteLimitCount: defaultSecurityConfig.passwordLoginMinuteLimitCount,

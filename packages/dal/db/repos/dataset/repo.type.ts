@@ -726,13 +726,24 @@ export const DatasetRebuildRowSchema = z.object({
 });
 type RebuildScope = { teamId: string; datasetId: string };
 
-/** 训练提交前守卫的知识库删除标记窄读模型（与团队暂停决定分表存储）。 */
-export const DatasetTrainingGateReadSchema = z.object({
-  deleteTime: optionalNullToUndefined(PersistedDateSchema)
-});
 export type DatasetTrainingGateDTO = {
   /** 知识库存在且未软删除。 */
   active: boolean;
+};
+
+/** OceanBase 有界训练编排的知识库门禁能力（编译期由 `OceanBaseDatasetRepository` 实现）。 */
+export type DatasetTrainingGateOperations = {
+  /** 训练提交前守卫窄读，按团队与知识库校验未删除状态；非法 ID 或未命中返回 null。 */
+  findTrainingGate: (
+    params: { teamId: string; datasetId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingGateDTO | null>;
+  /**
+   * 训练提交/暂停决定前的知识库删除互斥写锁，仅当知识库未删除时递增 `collectionPermissionVersion` 并返回 true。
+   * 不限制 `rebuildTask`；非法 ID 或 `deleteTime` 非空返回 false。
+   */
+  lockForTrainingCommit: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
+  ) => Promise<boolean>;
 };
 
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
@@ -755,21 +766,6 @@ export type DatasetRepository = {
   /** 与索引写入同事务。非法作用域 ID 抛错，已软删、重建中或向量模型已变返回 false。 */
   lockForIndexWrite: (
     params: RebuildScope & { vectorModelId?: string } & DbWriteOptions
-  ) => Promise<boolean>;
-  /**
-   * OceanBase 有界编排专用：训练提交前守卫窄读，按团队与知识库校验未删除状态；非法 ID 或未命中返回 null。
-   * MongoDB 沿用既有单事务基线，无需实现该可选方法；OceanBase 实现必须提供。
-   */
-  findTrainingGate?: (
-    params: { teamId: string; datasetId: string } & Pick<DbReadOptions, 'tx'>
-  ) => Promise<DatasetTrainingGateDTO | null>;
-  /**
-   * OceanBase 有界编排专用：训练提交/暂停决定前的知识库删除互斥写锁，仅当知识库未删除时递增 `collectionPermissionVersion` 并返回 true。
-   * 非法 ID 或 `deleteTime` 非空返回 false；团队暂停决定门禁由 OceanBase `dataset_training_pauses` 协调表在同一事务内协作。
-   * MongoDB 沿用既有单事务基线，无需实现该可选方法；OceanBase 实现必须提供。
-   */
-  lockForTrainingCommit?: (
-    params: { teamId: string; datasetId: string } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 只扫描长期没有推进的任务，事务提交时仍需校验任务编号和步数。 */

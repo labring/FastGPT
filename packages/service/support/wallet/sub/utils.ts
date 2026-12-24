@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import type {
   TeamSubscriptionDTO,
@@ -177,10 +178,16 @@ export const getPlansCanHideShareBrand = ({
 export const initTeamFreePlan = async ({
   teamId,
   isWecomTeam = false,
+  expectedExpiredTime,
+  createOnlyIfMissing = false,
   tx
 }: {
   teamId: string;
   isWecomTeam?: boolean;
+  /** 仅用于懒重置并发防重：传入观察到的旧 `expiredTime`，仅首个匹配更新会在数据库端原子结转负余额并重置周期。 */
+  expectedExpiredTime?: Date;
+  /** 仅用于缺失套餐时的懒初始化：若已被并发创建，直接返回现有记录而不覆盖积分。 */
+  createOnlyIfMissing?: boolean;
   tx?: DbSession;
 }) => {
   const normalizedTeamId = String(teamId);
@@ -225,12 +232,12 @@ export const initTeamFreePlan = async ({
 
   // Reset one month free plan
   if (freePlan) {
+    if (createOnlyIfMissing) {
+      return freePlan;
+    }
+
     const now = new Date();
-    const nextSurplusPoints =
-      freePlan.surplusPoints && freePlan.surplusPoints < 0
-        ? freePlan.surplusPoints + freePoints
-        : freePoints;
-    const resetPatch = {
+    const baseResetPatch = {
       currentMode: SubModeEnum.month,
       nextMode: SubModeEnum.month,
       startTime: now,
@@ -240,12 +247,40 @@ export const initTeamFreePlan = async ({
       nextSubLevel: StandardSubLevelEnum.free,
 
       totalPoints: freePoints,
-      surplusPoints: nextSurplusPoints,
 
       // Apply basic plan config for wecom, but with limited points and dataset size
       ...(specialConfig ?? {})
     };
 
+    if (expectedExpiredTime !== undefined && teamSubRepo.resetExpiredFreePlanById) {
+      const updated = await teamSubRepo.resetExpiredFreePlanById({
+        id: freePlan._id,
+        expectedExpiredTime,
+        grantPoints: freePoints,
+        data: baseResetPatch,
+        tx
+      });
+      if (!updated) {
+        return freePlan;
+      }
+      return {
+        ...freePlan,
+        ...baseResetPatch,
+        surplusPoints:
+          freePlan.surplusPoints && freePlan.surplusPoints < 0
+            ? freePlan.surplusPoints + freePoints
+            : freePoints
+      };
+    }
+
+    const nextSurplusPoints =
+      freePlan.surplusPoints && freePlan.surplusPoints < 0
+        ? freePlan.surplusPoints + freePoints
+        : freePoints;
+    const resetPatch = {
+      ...baseResetPatch,
+      surplusPoints: nextSurplusPoints
+    };
     await teamSubRepo.updateById({
       id: freePlan._id,
       data: resetPatch,
@@ -258,24 +293,32 @@ export const initTeamFreePlan = async ({
   }
 
   const now = new Date();
-  const created = await teamSubRepo.create({
-    data: {
-      teamId: normalizedTeamId,
-      type: SubTypeEnum.standard,
-      currentMode: SubModeEnum.month,
-      nextMode: SubModeEnum.month,
-      startTime: now,
-      expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
+  let created;
+  try {
+    created = await teamSubRepo.create({
+      data: {
+        teamId: normalizedTeamId,
+        type: SubTypeEnum.standard,
+        currentMode: SubModeEnum.month,
+        nextMode: SubModeEnum.month,
+        startTime: now,
+        expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
 
-      currentSubLevel: StandardSubLevelEnum.free,
-      nextSubLevel: StandardSubLevelEnum.free,
+        currentSubLevel: StandardSubLevelEnum.free,
+        nextSubLevel: StandardSubLevelEnum.free,
 
-      totalPoints: freePoints,
-      surplusPoints: freePoints,
-      ...(specialConfig ?? {})
-    },
-    tx
-  });
+        totalPoints: freePoints,
+        surplusPoints: freePoints,
+        ...(specialConfig ?? {})
+      },
+      tx
+    });
+  } catch (error) {
+    if (createOnlyIfMissing && isDbUniqueConflictError(error)) {
+      return [];
+    }
+    throw error;
+  }
   return [created];
 };
 
@@ -358,9 +401,11 @@ export const getTeamStandPlan = async ({
 
 /** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
 const readTeamPlanSnapshot = async ({
-  teamId
+  teamId,
+  hasRetriedFreePlanInit = false
 }: {
   teamId: string;
+  hasRetriedFreePlanInit?: boolean;
 }): Promise<{ status: TeamPlanStatusType; cacheable: boolean }> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
@@ -380,16 +425,29 @@ const readTeamPlanSnapshot = async ({
   const extraPoints = plans.filter((plan) => plan.type === SubTypeEnum.extraPoints);
 
   // Free user, first login after expiration. The free subscription plan will be reset
-  if (
-    (standardPlan &&
-      standardPlan.expiredTime &&
-      standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
-      dayjs(standardPlan.expiredTime).isBefore(new Date())) ||
-    teamStandardPlans.length === 0
-  ) {
+  if (teamStandardPlans.length === 0) {
+    if (hasRetriedFreePlanInit) {
+      throw new Error(`Failed to initialize free standard plan for team ${teamId}`);
+    }
     logger.info('Initializing free standard plan', { teamId });
-    await initTeamFreePlan({ teamId });
-    return readTeamPlanSnapshot({ teamId });
+    await initTeamFreePlan({ teamId, createOnlyIfMissing: true });
+    return readTeamPlanSnapshot({ teamId, hasRetriedFreePlanInit: true });
+  }
+  if (
+    standardPlan &&
+    standardPlan.expiredTime &&
+    standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
+    dayjs(standardPlan.expiredTime).isBefore(new Date())
+  ) {
+    if (hasRetriedFreePlanInit) {
+      throw new Error(`Failed to reset expired free standard plan for team ${teamId}`);
+    }
+    logger.info('Initializing free standard plan', { teamId });
+    await initTeamFreePlan({
+      teamId,
+      expectedExpiredTime: standardPlan.expiredTime
+    });
+    return readTeamPlanSnapshot({ teamId, hasRetriedFreePlanInit: true });
   }
 
   const totalPoints = standardPlans
