@@ -1,4 +1,6 @@
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import {
   asRedisLogicalKey,
   redisCacheAdapter,
@@ -16,11 +18,15 @@ const TeamQpmCacheValueSchema = z
   .regex(/^[1-9]\d*$/)
   .transform(Number)
   .pipe(PositiveSafeIntegerSchema);
-const TeamModelQpmCacheValueSchema = z
-  .string()
-  .regex(/^(0|[1-9]\d*)$/)
-  .transform(Number)
-  .pipe(NonNegativeSafeIntegerSchema);
+const TeamModelPlanLevelSchema = strictEnum(StandardSubLevelEnum, {
+  reason: '团队模型套餐缓存仅接受已知标准套餐等级，未知或旧格式值按 miss 回源'
+});
+const TeamModelPlanCachePayloadSchema = z.object({
+  level: TeamModelPlanLevelSchema,
+  override: NonNegativeSafeIntegerSchema.nullable()
+});
+
+export type CachedTeamModelPlan = z.infer<typeof TeamModelPlanCachePayloadSchema>;
 
 export type TeamQpmCacheOptions = {
   redis?: RedisCacheAdapter;
@@ -31,7 +37,8 @@ export type TeamQpmCacheOptions = {
  *
  * 只拥有 Redis cache key、字符串 codec、TTL 和清理语义；套餐回源与默认值由 wallet service
  * 决定。损坏缓存按 miss 处理，避免把 NaN 当成“不限流”。
- * 团队模型 QPM 允许缓存 `0`（表示当前套餐不支持使用团队模型），与缓存未命中（`null`）区分。
+ * 团队模型缓存仅持久化团队订阅侧事实（`level` + `override`），读时结合实时模板解析，
+ * 既避免全局模板变更产生滞留脏值，又兼容滚动升级前遗留的纯数字缓存（按 miss 自动回源覆盖）。
  */
 export class TeamQpmCache {
   private readonly redis: RedisCacheAdapter;
@@ -74,26 +81,39 @@ export class TeamQpmCache {
     await this.redis.delete(this.getKey(teamId));
   }
 
-  async getCachedTeamModelLimit(teamId: string): Promise<number | null> {
+  async getCachedTeamModelPlan(teamId: string): Promise<CachedTeamModelPlan | null> {
     const cached = await this.redis.get(this.getTeamModelKey(teamId));
     if (cached === null) return null;
 
-    const parsed = TeamModelQpmCacheValueSchema.safeParse(cached);
-    return parsed.success ? parsed.data : null;
+    try {
+      const parsed = TeamModelPlanCachePayloadSchema.safeParse(JSON.parse(cached));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
   }
 
-  async setCachedTeamModelLimit({ teamId, limit }: { teamId: string; limit: number }) {
-    const parsedLimit = NonNegativeSafeIntegerSchema.safeParse(limit);
-    if (!parsedLimit.success) {
+  async setCachedTeamModelPlan({
+    teamId,
+    level,
+    override
+  }: {
+    teamId: string;
+    level: StandardSubLevelEnum;
+    override: number | null;
+  }) {
+    const parsed = TeamModelPlanCachePayloadSchema.safeParse({ level, override });
+    if (!parsed.success) {
       throw new RedisInvalidArgumentError({
         operation: 'teamModelQpm.set',
-        message: 'limit must be a non-negative safe integer'
+        message:
+          'level must be a valid standard plan and override must be null or a non-negative safe integer'
       });
     }
 
     await this.redis.set({
       key: this.getTeamModelKey(teamId),
-      value: String(parsedLimit.data),
+      value: JSON.stringify(parsed.data),
       ttlMs: TEAM_QPM_CACHE_TTL_MS
     });
   }

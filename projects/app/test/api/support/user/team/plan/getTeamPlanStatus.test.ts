@@ -163,8 +163,39 @@ describe('getTeamPlanStatus', () => {
         GetTeamPlanEntitlementsResponse
       >(getTeamPlanStatusHandler, { auth: owner, query: { scope: 'entitlements' } });
       expect(result.code).toBe(200);
-      expect(result.data).toEqual({ scope: 'entitlements', canHideShareBrand: true });
+      expect(result.data).toEqual({
+        scope: 'entitlements',
+        canHideShareBrand: true,
+        canUseTeamModel: true
+      });
       expect(count).not.toHaveBeenCalled();
+
+      // 商业套餐仅保留 free（配额 60）而团队持有已缺失模板的 custom 订阅时，必须返回 canUseTeamModel: false。
+      getSystemInstanceConfig().commercial.subPlans = {
+        standard: {
+          free: {
+            price: 0,
+            totalPoints: 100,
+            maxTeamMember: 5,
+            maxAppAmount: 10,
+            maxDatasetAmount: 10,
+            maxDatasetSize: 100,
+            chatHistoryStoreDuration: 30,
+            teamModelRequestsPerMinute: 60
+          }
+        }
+      };
+      const missingTemplateRes = await Call<
+        Record<string, never>,
+        { scope: 'entitlements' },
+        GetTeamPlanEntitlementsResponse
+      >(getTeamPlanStatusHandler, { auth: owner, query: { scope: 'entitlements' } });
+      expect(missingTemplateRes.code).toBe(200);
+      expect(missingTemplateRes.data).toEqual({
+        scope: 'entitlements',
+        canHideShareBrand: true,
+        canUseTeamModel: false
+      });
     } finally {
       getSystemInstanceConfig().commercial.subPlans = originalPlans;
     }

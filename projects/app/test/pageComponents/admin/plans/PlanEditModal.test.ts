@@ -33,10 +33,10 @@ vi.mock('@chakra-ui/react', () => ({
   FormLabel: ({ children, htmlFor }: any) => React.createElement('label', { htmlFor }, children),
   Button: ({ children, onClick }: any) => React.createElement('button', { onClick }, children),
   Input: forwardRef<HTMLInputElement, any>(function MockInput(
-    { id, type, onChange, onBlur, name },
+    { id, type, placeholder, onChange, onBlur, name },
     ref
   ) {
-    return React.createElement('input', { id, type, onChange, onBlur, name, ref });
+    return React.createElement('input', { id, type, placeholder, onChange, onBlur, name, ref });
   }),
   Select: ({ id, value, onChange, children }: any) =>
     React.createElement('select', { id, value, onChange }, children),
@@ -227,7 +227,7 @@ describe('PlanEditModal boolean overrides', () => {
     }
   });
 
-  it('hides teamModelRequestsPerMinute when enable_team_model is off while preserving stored overrides, and edits it when enabled', async () => {
+  it('omits teamModelRequestsPerMinute when enable_team_model is off, uses follow_plan placeholder, and submits 0 or explicit null when enabled', async () => {
     mocks.enableTeamModel = false;
     await act(async () =>
       root.render(
@@ -242,9 +242,8 @@ describe('PlanEditModal boolean overrides', () => {
     expect(container.querySelector('#teamModelRequestsPerMinute')).toBeNull();
     const hiddenButtons = container.querySelectorAll('button');
     await act(async () => hiddenButtons[hiddenButtons.length - 1].click());
-    expect(mocks.update).toHaveBeenCalledWith(
-      expect.objectContaining({ teamModelRequestsPerMinute: 120 })
-    );
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(Object.hasOwn(mocks.update.mock.calls[0]![0], 'teamModelRequestsPerMinute')).toBe(false);
 
     mocks.update.mockClear();
     mocks.enableTeamModel = true;
@@ -261,6 +260,7 @@ describe('PlanEditModal boolean overrides', () => {
     const input = container.querySelector('#teamModelRequestsPerMinute') as HTMLInputElement | null;
     expect(input).not.toBeNull();
     expect(input?.value).toBe('120');
+    expect(input?.placeholder).toBe('admin:follow_plan');
 
     const setInputValue = (el: HTMLInputElement, value: string) => {
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(
@@ -289,7 +289,7 @@ describe('PlanEditModal boolean overrides', () => {
     const clearButtons = container.querySelectorAll('button');
     await act(async () => clearButtons[clearButtons.length - 1].click());
     expect(mocks.update).toHaveBeenCalledWith(
-      expect.objectContaining({ teamModelRequestsPerMinute: undefined })
+      expect.objectContaining({ teamModelRequestsPerMinute: null })
     );
   });
 });

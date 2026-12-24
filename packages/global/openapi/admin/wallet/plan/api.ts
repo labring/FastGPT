@@ -28,7 +28,8 @@ export const PlanItemSchema = z.object({
   maxDatasetSize: z.number().nullish().meta({ description: '最大知识库容量' }),
   requestsPerMinute: z.number().nullish().meta({ description: '每分钟请求数' }),
   teamModelRequestsPerMinute: z.number().nullish().meta({
-    description: '团队模型每分钟请求数（0 或未配置表示不支持使用团队模型）'
+    description: '团队模型每分钟请求数覆盖值（null 或未设置表示跟随套餐模板；0 表示显式禁止）',
+    example: 60
   }),
   websiteSyncPerDataset: z.number().nullish().meta({ description: '每知识库站点同步数' }),
   chatHistoryStoreDuration: z.number().nullish().meta({ description: '聊天记录保存天数' }),
@@ -116,9 +117,15 @@ export const UpdatePlanBodySchema = z.discriminatedUnion('type', [
     maxDataset: optionalEmptyToUndefined(NumSchema).meta({ description: '最大知识库数' }),
     maxDatasetSize: optionalEmptyToUndefined(NumSchema).meta({ description: '最大知识库容量' }),
     requestsPerMinute: optionalEmptyToUndefined(NumSchema).meta({ description: '每分钟请求数' }),
-    teamModelRequestsPerMinute: optionalEmptyToUndefined(IntSchema.min(0)).meta({
-      description: '团队模型每分钟请求数（0 或未配置表示不支持使用团队模型）'
-    }),
+    // 严格区分三态：省略保留原值（兼容老页面与关闭开关），null 或空串显式清空并跟随套餐模板，0 显式禁止。
+    teamModelRequestsPerMinute: z
+      .preprocess((value) => (value === '' ? null : value), IntSchema.nullable().optional())
+      .optional()
+      .meta({
+        description:
+          '团队模型每分钟请求数覆盖值（省略表示保持原值；传 null 表示清空并跟随套餐模板；0 表示显式禁止）',
+        example: 60
+      }),
     websiteSyncPerDataset: optionalEmptyToUndefined(NumSchema).meta({
       description: '每知识库站点同步数'
     }),

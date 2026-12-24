@@ -128,7 +128,13 @@ export default function PlanEditModal(props: {
         maxDataset: formatOptionalNumber(formData.maxDataset),
         maxDatasetSize: formatOptionalNumber(formData.maxDatasetSize),
         requestsPerMinute: formatOptionalNumber(formData.requestsPerMinute),
-        teamModelRequestsPerMinute: formatOptionalNumber(formData.teamModelRequestsPerMinute),
+        // 关闭团队模型开关时省略字段保留库内覆盖；开启开关且留空时显式传 null 以清空覆盖并跟随模板。
+        ...(enableTeamModel
+          ? {
+              teamModelRequestsPerMinute:
+                formatOptionalNumber(formData.teamModelRequestsPerMinute) ?? null
+            }
+          : {}),
         websiteSyncPerDataset: formatOptionalNumber(formData.websiteSyncPerDataset),
         chatHistoryStoreDuration: formatOptionalNumber(formData.chatHistoryStoreDuration),
         appRegistrationCount: formatOptionalNumber(formData.appRegistrationCount),
@@ -388,7 +394,7 @@ export default function PlanEditModal(props: {
                   {...register('teamModelRequestsPerMinute')}
                   id="teamModelRequestsPerMinute"
                   variant="outline"
-                  placeholder="跟随套餐"
+                  placeholder={t('admin:follow_plan')}
                   min={0}
                   type="number"
                 />

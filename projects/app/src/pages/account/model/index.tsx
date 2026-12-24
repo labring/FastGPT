@@ -16,12 +16,13 @@ import ReplaceModelsModal, {
   loadModelReferenceStatus
 } from '@/pageComponents/model/ReplaceModelsModal';
 import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
+import { getTeamPlanEntitlements } from '@/web/support/user/team/api';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 
 const ModelProvider = () => {
   const { t } = useSafeTranslation();
-  const { feConfigs, initd, subPlans } = useSystemStore();
-  const { userInfo, teamPlanStatus, initTeamPlanStatus } = useUserStore();
+  const { feConfigs, initd } = useSystemStore();
+  const { userInfo } = useUserStore();
   const { toast } = useToast();
   const router = useRouter();
 
@@ -34,46 +35,57 @@ const ModelProvider = () => {
   );
   const teamId = userInfo?.team?.teamId;
   const tmbId = userInfo?.team?.tmbId;
-  const hasCommercialStandardPlans = Boolean(subPlans?.standard);
-  const [settledPlanTeamId, setSettledPlanTeamId] = useState<string>();
+  const [teamModelEntitlement, setTeamModelEntitlement] = useState<{
+    teamId: string;
+    canUseTeamModel?: boolean;
+  }>();
   const [replaceSession, setReplaceSession] = useState<{ teamId: string; tmbId?: string }>();
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
 
-  // 开启团队模型时刷新当前团队套餐，避免切换团队、开关商业套餐或管理员改配额后沿用旧缓存状态。
+  // 开启团队模型时向服务端读取当前团队权威准入权益，避免前端从缺失字段推断许可或沿用旧团队状态。
   useEffect(() => {
-    if (!initd || !feConfigs.isPlus || !feConfigs.enable_team_model) return;
-    if (!teamId || !initTeamPlanStatus) return;
+    if (!initd || !feConfigs.isPlus || !feConfigs.enable_team_model || !teamId) return;
 
     let active = true;
-    void initTeamPlanStatus()
-      .catch(() => undefined)
-      .finally(() => {
+    void getTeamPlanEntitlements()
+      .then((result) => {
+        if (!active) return;
+        const canUseTeamModel =
+          result && result.scope === 'entitlements' && typeof result.canUseTeamModel === 'boolean'
+            ? result.canUseTeamModel
+            : undefined;
+        setTeamModelEntitlement({ teamId, canUseTeamModel });
+      })
+      .catch(() => {
         if (active) {
-          setSettledPlanTeamId(teamId);
+          setTeamModelEntitlement({ teamId, canUseTeamModel: undefined });
         }
       });
 
     return () => {
       active = false;
     };
-  }, [feConfigs.enable_team_model, feConfigs.isPlus, initTeamPlanStatus, initd, teamId]);
+  }, [feConfigs.enable_team_model, feConfigs.isPlus, initd, teamId]);
 
-  const isTeamPlanForCurrentTeam = Boolean(
-    teamPlanStatus &&
-    (!teamPlanStatus.standard?.teamId || !teamId || teamPlanStatus.standard.teamId === teamId)
+  const isEntitlementSettled = Boolean(teamId && teamModelEntitlement?.teamId === teamId);
+  const isWaitingTeamModelEntitlement = Boolean(
+    initd && feConfigs.isPlus && feConfigs.enable_team_model && (!teamId || !isEntitlementSettled)
   );
-  const isWaitingTeamPlan = Boolean(
+  // 商业套餐下以服务端有效权益为准，查询失败时按 fail-closed 隐藏管理页签。
+  const showTeamModelManagement = Boolean(
+    initd &&
+    feConfigs.isPlus &&
     feConfigs.enable_team_model &&
-    hasCommercialStandardPlans &&
-    teamId &&
-    !isTeamPlanForCurrentTeam &&
-    settledPlanTeamId !== teamId
+    isEntitlementSettled &&
+    teamModelEntitlement?.canUseTeamModel === true
   );
-  // 商业套餐启用时，teamModelRequestsPerMinute 未配置或为 0 表示禁止使用团队模型，直接隐藏管理入口。
-  const isTeamModelPlanSupported = isTeamPlanForCurrentTeam
-    ? !teamPlanStatus?.standard || (teamPlanStatus.standard.teamModelRequestsPerMinute ?? 0) > 0
-    : !hasCommercialStandardPlans;
-  const showTeamModelManagement = Boolean(feConfigs.enable_team_model && isTeamModelPlanSupported);
+  // 仅在系统初始化及当前团队权益明确判定禁用时清理 URL，冷启动等待或查询失败不破坏原始链接。
+  const isTeamModelExplicitlyDisabled = Boolean(
+    initd &&
+    feConfigs.isPlus &&
+    (!feConfigs.enable_team_model ||
+      (isEntitlementSettled && teamModelEntitlement?.canUseTeamModel === false))
+  );
   const referenceStatusQuery = useModelQuery({
     enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
     // 有意不监听目录变更，避免手工启停/编辑模型时高频触发全团队 exists 扫描；仅在页面进入与替换提交后刷新。
@@ -134,7 +146,7 @@ const ModelProvider = () => {
   }, [feConfigs.isPlus, initd, router]);
 
   useEffect(() => {
-    if (!router.isReady || isWaitingTeamPlan || showTeamModelManagement) return;
+    if (!router.isReady || !isTeamModelExplicitlyDisabled) return;
     if (router.query?.modelTab === undefined) return;
 
     const { modelTab: _removedTab, ...restQuery } = router.query;
@@ -146,13 +158,13 @@ const ModelProvider = () => {
       undefined,
       { shallow: true }
     );
-  }, [isWaitingTeamPlan, router, showTeamModelManagement]);
+  }, [isTeamModelExplicitlyDisabled, router]);
 
   if (replaceSession && (replaceSession.teamId !== teamId || replaceSession.tmbId !== tmbId)) {
     setReplaceSession(undefined);
   }
 
-  if (!initd || !feConfigs.isPlus || isWaitingTeamPlan) {
+  if (!initd || !feConfigs.isPlus || isWaitingTeamModelEntitlement) {
     return <AccountContainer isLoading>{null}</AccountContainer>;
   }
 

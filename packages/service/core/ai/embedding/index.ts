@@ -22,6 +22,11 @@ import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
 const MAX_EMBEDDING_RETRY_WAIT_MS = 10_000;
 
+export type GetVectorsRateLimitWaiter = (params: {
+  retryAfterMs: number;
+  attempt: number;
+}) => Promise<boolean>;
+
 type GetVectorsBaseProps = {
   model: EmbeddingModelDataType;
   type?: `${EmbeddingTypeEnm}`;
@@ -29,6 +34,8 @@ type GetVectorsBaseProps = {
   timeoutMs?: number;
   signal?: AbortSignal;
   onRequestStart?: () => void;
+  /** 仅后台训练链路按需传入：团队模型 QPM 限流时等待窗口恢复；返回 false 表示任务中止或达到等待上限。 */
+  waitForRateLimit?: GetVectorsRateLimitWaiter;
 };
 
 const InputItemSchema = z.object({
@@ -88,7 +95,8 @@ async function executeGetVectors({
   headers,
   timeoutMs,
   signal,
-  onRequestStart
+  onRequestStart,
+  waitForRateLimit
 }: GetVectorsProps) {
   const validatedInputs = z
     .array(InputItemSchema)
@@ -150,9 +158,29 @@ async function executeGetVectors({
   const allVectors: number[][] = [];
 
   try {
-    // 串行处理批次，保持返回向量与输入顺序一致，各批次共用退避预算。
+    // 串行处理批次，保持返回向量与输入顺序一致，各批次共用上游退避预算。
     processChunks: for (const chunk of chunks) {
-      await assertTeamModelRuntimeLimit({ model });
+      // 训练链路允许按剩余窗口等待并从未完成批次续跑，避免多批输入在低 QPM 下丢弃已完成向量并重复计费。
+      for (let rateLimitAttempt = 0; ; rateLimitAttempt++) {
+        try {
+          await assertTeamModelRuntimeLimit({ model });
+          break;
+        } catch (error) {
+          if (
+            waitForRateLimit &&
+            isModelRequestError(error) &&
+            error.errorCode === ModelErrEnum.rateLimited
+          ) {
+            const shouldContinue = await waitForRateLimit({
+              retryAfterMs: error.retryAfterMs ?? 1000,
+              attempt: rateLimitAttempt
+            });
+            if (shouldContinue) continue;
+          }
+          throw error;
+        }
+      }
+
       const requestInput = chunk.map(getRequestInput);
       const inputTypes = Array.from(new Set(chunk.map((item) => item.type)));
       onRequestStart?.();
@@ -256,11 +284,12 @@ async function executeGetVectors({
       }
     }
   } catch (error) {
-    // 本地团队模型套餐禁用或 QPM 限流已记录业务日志，直接透传避免触发误报 error 告警。
+    // 本地团队模型套餐禁用、QPM 限流或权威套餐读取失败已记录业务日志，直接透传避免触发误报上游 error 告警。
     if (
       isModelRequestError(error) &&
       (error.errorCode === ModelErrEnum.teamModelNotSupport ||
-        error.errorCode === ModelErrEnum.rateLimited)
+        error.errorCode === ModelErrEnum.rateLimited ||
+        error.errorCode === ModelErrEnum.serviceUnavailable)
     ) {
       throw error;
     }

@@ -247,6 +247,28 @@ describe('model management API member-level rate limits', () => {
     });
     expect(enableBlocked.error).toBe(ModelErrEnum.teamModelNotSupport);
 
+    // 团队模型草稿探活与已安装模型探活在 0 配额时必须被拒绝，且不得执行探活。
+    const teamDraftTestBody = {
+      channelType: 'team',
+      channelId: 1,
+      modelData: {
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        model: 'gpt-4o-mini',
+        name: 'Team GPT-4o Mini',
+        scope: ModelScopeEnum.team,
+        isActive: true,
+        config: { maxContext: 16000, maxResponse: 4000, quoteMaxToken: 8000 }
+      }
+    };
+    const testBlocked = await Call(testModelApi, {
+      auth: owner,
+      method: 'POST',
+      body: teamDraftTestBody
+    });
+    expect(testBlocked.error).toBe(ModelErrEnum.teamModelNotSupport);
+    expect(mocks.testModelConnection).not.toHaveBeenCalled();
+
     // 降级后仍允许停用渠道与查看日志，便于清理旧资源。
     const disableAllowed = await Call(updateChannelStatusApi, {
       auth: owner,
@@ -262,7 +284,7 @@ describe('model management API member-level rate limits', () => {
     });
     expect(logsAllowed.code).toBe(200);
 
-    // 套餐开启 teamModelRequestsPerMinute 后立即放行创建与启用。
+    // 套餐开启 teamModelRequestsPerMinute 后立即放行创建与模型探活。
     getTestInstanceConfig().commercial.subPlans = {
       standard: {
         free: { ...basePlan, teamModelRequestsPerMinute: 60 }
@@ -281,5 +303,13 @@ describe('model management API member-level rate limits', () => {
     });
     expect(createAllowed.code).toBe(200);
     expect(mocks.createChannel).toHaveBeenCalledTimes(1);
+
+    const testAllowed = await Call(testModelApi, {
+      auth: owner,
+      method: 'POST',
+      body: teamDraftTestBody
+    });
+    expect(testAllowed.code).toBe(200);
+    expect(mocks.testModelConnection).toHaveBeenCalledTimes(1);
   });
 });

@@ -32,6 +32,7 @@ import {
   findActiveTeamStandardPlans,
   getTeamCanHideShareBrand,
   getTeamFileUploadLimits,
+  getTeamPlanEntitlements,
   hasPaidTeamSubscription
 } from '@fastgpt/service/support/wallet/sub/service';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
@@ -433,5 +434,64 @@ describe('getTeamFileUploadLimits', () => {
       totalPoints: 110,
       usedPoints: 0
     });
+  });
+});
+
+describe('getTeamPlanEntitlements', () => {
+  it('resolves canUseTeamModel across disabled plans, missing level templates, overrides, and DB errors', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const future = new Date('2099-01-01T00:00:00.000Z');
+
+    // 1. 商业套餐未开启时允许团队模型（且不强制依赖套餐模板）
+    getTestInstanceConfig().commercial.subPlans = undefined;
+    expect(await getTeamPlanEntitlements(teamId)).toEqual({
+      canHideShareBrand: false,
+      canUseTeamModel: true
+    });
+
+    // 2. 商业套餐开启且仅保留 free（配额 60），团队仍持有已移除模板的 basic 订阅时必须禁止团队模型
+    getTestInstanceConfig().commercial.subPlans = {
+      standard: {
+        free: { ...planConfig, teamModelRequestsPerMinute: 60 }
+      }
+    };
+    const basicPlan = await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: future
+      }
+    });
+    expect(await getTeamPlanEntitlements(teamId)).toEqual({
+      canHideShareBrand: false,
+      canUseTeamModel: false
+    });
+
+    // 3. 恢复 basic 模板（配额 120）后允许；团队显式覆盖 0 后立即禁止
+    getTestInstanceConfig().commercial.subPlans!.standard!.basic = {
+      ...planConfig,
+      canHideShareBrand: true,
+      teamModelRequestsPerMinute: 120
+    };
+    expect(await getTeamPlanEntitlements(teamId)).toEqual({
+      canHideShareBrand: true,
+      canUseTeamModel: true
+    });
+
+    await repo.updateById({
+      id: basicPlan._id,
+      data: { teamModelRequestsPerMinute: 0 }
+    });
+    expect(await getTeamPlanEntitlements(teamId)).toEqual({
+      canHideShareBrand: true,
+      canUseTeamModel: false
+    });
+
+    // 4. 数据库读取失败时原样抛错
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockRejectedValueOnce(new Error('primary unavailable'));
+    await expect(getTeamPlanEntitlements(teamId)).rejects.toThrow('primary unavailable');
   });
 });

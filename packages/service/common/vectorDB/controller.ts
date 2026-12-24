@@ -7,7 +7,7 @@ import { PgVectorCtrl } from './pg';
 import { ObVectorCtrl } from './oceanbase';
 import { SeekVectorCtrl } from './seekdb';
 import { OpenGaussVectorCtrl } from './opengauss';
-import { getVectors } from '../../core/ai/embedding';
+import { getVectors, type GetVectorsRateLimitWaiter } from '../../core/ai/embedding';
 import type { GetVectorsProps } from '../../core/ai/embedding';
 import type {
   VectorControllerType,
@@ -176,11 +176,13 @@ export const insertDatasetDataVector = async ({
   model,
   beforeInsert,
   inputs,
+  waitForRateLimit,
   ...props
 }: Omit<InsertVectorControllerPropsType, 'vectors'> & {
   inputs: DatasetVectorInput[];
   beforeInsert: () => Promise<void>;
   model: EmbeddingModelDataType;
+  waitForRateLimit?: GetVectorsRateLimitWaiter;
 }) => {
   if (inputs.length === 0) {
     return {
@@ -200,7 +202,8 @@ export const insertDatasetDataVector = async ({
   const { vectors, tokens } = await getVectors({
     model,
     inputs: embeddingInputs,
-    type: 'db'
+    type: 'db',
+    waitForRateLimit
   });
   if (vectors.length !== inputs.length) throw new Error('Embedding count mismatch');
   // 适配器先校验、分词和准备写入。只有完成登记后的错误才可能涉及已落盘的向量。

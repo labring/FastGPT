@@ -182,35 +182,76 @@ describe('chat maxQpm runtime fallback and actual limiter consumption', () => {
     ).toBeNull();
   });
 
-  it('resolves team model QPM as undefined without plans, 0 when unset/zero, and caches until invalidation', async () => {
+  it('resolves team model QPM dynamically against live template switches without scanning team caches', async () => {
     const snapshot = global.systemInstanceConfig!;
     const teamId = newTeam();
+    const basePlan = {
+      price: 0,
+      totalPoints: 100,
+      maxTeamMember: 1,
+      maxAppAmount: 1,
+      maxDatasetAmount: 1,
+      maxDatasetSize: 1,
+      chatHistoryStoreDuration: 1
+    };
 
     snapshot.commercial.subPlans = undefined;
     expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBeUndefined();
-    expect(await teamQpmCache.getCachedTeamModelLimit(teamId)).toBeNull();
+    expect(await teamQpmCache.getCachedTeamModelPlan(teamId)).toBeNull();
 
+    // 预热缓存（模板为 2）：Redis 仅缓存团队订阅侧 { level: 'free', override: null }。
     snapshot.commercial.subPlans = {
       standard: {
-        free: {
-          price: 0,
-          totalPoints: 100,
-          maxTeamMember: 1,
-          maxAppAmount: 1,
-          maxDatasetAmount: 1,
-          maxDatasetSize: 1,
-          chatHistoryStoreDuration: 1
-        }
+        free: { ...basePlan, teamModelRequestsPerMinute: 2 }
       }
     };
-    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(0);
-    expect(await teamQpmCache.getCachedTeamModelLimit(teamId)).toBe(0);
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(2);
+    expect(await teamQpmCache.getCachedTeamModelPlan(teamId)).toEqual({
+      level: 'free',
+      override: null
+    });
+    const readsAfterWarmup = fixture.reads.mock.calls.length;
 
+    // 模板由 2 改为 0 后无需清缓存，推理侧立即读到 0 且不回源数据库。
+    snapshot.commercial.subPlans.standard!.free!.teamModelRequestsPerMinute = 0;
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(0);
+    expect(fixture.reads).toHaveBeenCalledTimes(readsAfterWarmup);
+
+    // 模板反向由 0 改为 120 后同样立即生效且不回源数据库。
     snapshot.commercial.subPlans.standard!.free!.teamModelRequestsPerMinute = 120;
-    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(0);
-
-    await teamQPM.clearTeamQPMLimitCache(teamId);
     expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(120);
-    expect(await teamQpmCache.getCachedTeamModelLimit(teamId)).toBe(120);
+    expect(fixture.reads).toHaveBeenCalledTimes(readsAfterWarmup);
+
+    // 模板移除当前等级后立即降级为 0（与 getTeamPlanStatus 保持一致）。
+    delete snapshot.commercial.subPlans.standard!.free;
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(0);
+    expect(fixture.reads).toHaveBeenCalledTimes(readsAfterWarmup);
+
+    // 恢复模板并写入旧版纯数字缓存值，必须按 miss 回源并覆盖为新结构。
+    snapshot.commercial.subPlans.standard!.free = { ...basePlan, teamModelRequestsPerMinute: 15 };
+    await redisCacheAdapter.set({
+      key: asRedisLogicalKey(`cache:team_model_qpm_limit:${teamId}`),
+      value: '99',
+      ttlMs: 60_000
+    });
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(15);
+    expect(fixture.reads.mock.calls.length).toBeGreaterThan(readsAfterWarmup);
+    expect(await teamQpmCache.getCachedTeamModelPlan(teamId)).toEqual({
+      level: 'free',
+      override: null
+    });
+
+    // 团队覆盖 0 优先于正数模板；单团队清缓存后立即读到新的团队覆盖。
+    const currentPlans = fixture.plans.get(teamId) ?? [];
+    fixture.plans.set(
+      teamId,
+      currentPlans.map((plan) => ({ ...plan, teamModelRequestsPerMinute: 0 }))
+    );
+    await teamQPM.clearTeamQPMLimitCache(teamId);
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(0);
+    expect(await teamQpmCache.getCachedTeamModelPlan(teamId)).toEqual({
+      level: 'free',
+      override: 0
+    });
   });
 });

@@ -29,7 +29,7 @@ export type AdminPlanType = {
   maxDataset?: number;
   maxDatasetSize?: number;
   requestsPerMinute?: number;
-  teamModelRequestsPerMinute?: number;
+  teamModelRequestsPerMinute?: number | null;
   websiteSyncPerDataset?: number;
   chatHistoryStoreDuration?: number;
   appRegistrationCount?: number;

@@ -50,6 +50,12 @@ type TeamSubPlanRecord = Omit<
 const normalizeUnlimitedValue = (value?: number | null): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
 
+const normalizeTeamModelQPMLimit = (value?: number | null): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
+const normalizeTeamModelOverride = (value?: number | null): number | null =>
+  value === null || value === undefined ? null : normalizeTeamModelQPMLimit(value);
+
 export const getStandardPlansConfig = () => {
   return getSystemInstanceConfig().commercial.subPlans?.standard;
 };
@@ -378,6 +384,44 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
 };
 
 /**
+ * 团队模型套餐配额单一判定入口（供管理端、前端 entitlements 与推理链路保持同一口径）：
+ * - 未开启商业套餐（`standardPlans` 缺失）：返回 `undefined`（放行且不做套餐级限流）；
+ * - 商业套餐已开启：按生效标准订阅与实时模板解析；无标准订阅或免费版已过期时等效回退免费版模板；
+ *   已知等级模板被移除时 `resolvedStandard` 为 `undefined`，返回 `0`（禁止）。
+ */
+export const resolveTeamModelQPMLimitFromPlans = ({
+  plans,
+  standardPlans = getStandardPlansConfig(),
+  now = Date.now()
+}: {
+  plans: TeamSubPlanRecord[];
+  standardPlans?: StandSubPlanLevelMapType;
+  now?: number;
+}): number | undefined => {
+  if (!standardPlans) return undefined;
+
+  const { teamStandardPlans, standardPlan, resolvedStandard } = resolveTeamStandardPlan({
+    plans,
+    standardPlans,
+    now
+  });
+
+  if (
+    teamStandardPlans.length === 0 ||
+    (standardPlan &&
+      standardPlan.expiredTime &&
+      standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
+      dayjs(standardPlan.expiredTime).isBefore(new Date(now)))
+  ) {
+    return normalizeTeamModelQPMLimit(
+      standardPlans[StandardSubLevelEnum.free]?.teamModelRequestsPerMinute
+    );
+  }
+
+  return normalizeTeamModelQPMLimit(resolvedStandard?.teamModelRequestsPerMinute);
+};
+
+/**
  * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式传入 `readPreference`（如主库读）或 `tx`。
  */
 export const getTeamStandPlan = async ({
@@ -409,7 +453,11 @@ const readTeamPlanSnapshot = async ({
 }: {
   teamId: string;
   hasRetriedFreePlanInit?: boolean;
-}): Promise<{ status: TeamPlanStatusType; cacheable: boolean }> => {
+}): Promise<{
+  status: TeamPlanStatusType;
+  standardPlan?: TeamSubscriptionDTO;
+  cacheable: boolean;
+}> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 
@@ -499,6 +547,7 @@ const readTeamPlanSnapshot = async ({
 
   return {
     cacheable,
+    standardPlan,
     status: {
       [SubTypeEnum.standard]: resolvedStandard,
       totalPoints,
@@ -586,18 +635,27 @@ export const teamQPM = {
   /**
    * 获取团队模型 QPM 上限：
    * - 未开启商业套餐（`subPlans.standard` 缺失）：返回 `undefined`（放行且不做套餐级限流）。
-   * - 已开启商业套餐但有效套餐未配置或为 0：返回 `0`（表示当前套餐不支持使用团队模型）。
+   * - 已开启商业套餐但有效套餐未配置、模板缺失或为 0：返回 `0`（表示当前套餐不支持使用团队模型）。
    * - 已开启商业套餐且配置正整数：返回每分钟限流上限。
+   * 缓存仅保存团队订阅侧的 `{ level, override }`，读时实时叠加当前全局模板，确保模板双向切换立即生效。
    */
   getTeamModelQPMLimit: async (teamId: string): Promise<number | undefined> => {
-    if (!getSystemInstanceConfig().commercial.subPlans?.standard) {
+    const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
+    if (!standardPlans) {
       return undefined;
     }
 
     try {
-      const cached = await teamQpmCache.getCachedTeamModelLimit(teamId);
+      const cached = await teamQpmCache.getCachedTeamModelPlan(teamId);
       if (cached !== null) {
-        return cached;
+        const standardConstants = getRuntimeStandardPlanConfig({
+          plans: standardPlans,
+          level: cached.level
+        });
+        if (!standardConstants) return 0;
+        return normalizeTeamModelQPMLimit(
+          cached.override ?? standardConstants.teamModelRequestsPerMinute
+        );
       }
     } catch (error) {
       // Redis 读取故障时回源数据库，避免因缓存异常跳过套餐开关校验。
@@ -607,23 +665,34 @@ export const teamQPM = {
       });
     }
 
-    const { status: teamPlanStatus, cacheable } = await readTeamPlanSnapshot({ teamId });
-    const rawLimit = teamPlanStatus[SubTypeEnum.standard]?.teamModelRequestsPerMinute;
-    const limit =
-      typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
-        ? Math.floor(rawLimit)
-        : 0;
+    const {
+      status: teamPlanStatus,
+      standardPlan,
+      cacheable
+    } = await readTeamPlanSnapshot({
+      teamId
+    });
+    const limit = normalizeTeamModelQPMLimit(
+      teamPlanStatus[SubTypeEnum.standard]?.teamModelRequestsPerMinute
+    );
 
-    if (cacheable) {
-      await teamQpmCache.setCachedTeamModelLimit({ teamId, limit }).catch((error) => {
-        logger.warn('Failed to write team model QPM cache', { teamId, limit, error });
-      });
+    if (
+      cacheable &&
+      standardPlan?.currentSubLevel &&
+      standardPlan.currentSubLevel !== UNKNOWN_ENUM_VALUE
+    ) {
+      await teamQpmCache
+        .setCachedTeamModelPlan({
+          teamId,
+          level: standardPlan.currentSubLevel,
+          override: normalizeTeamModelOverride(standardPlan.teamModelRequestsPerMinute)
+        })
+        .catch((error) => {
+          logger.warn('Failed to write team model QPM cache', { teamId, limit, error });
+        });
     }
 
     return limit;
-  },
-  setCachedTeamModelQPMLimit: async (teamId: string, limit: number): Promise<void> => {
-    await teamQpmCache.setCachedTeamModelLimit({ teamId, limit });
   },
   clearTeamQPMLimitCache: async (teamId: string): Promise<void> => {
     await Promise.all([

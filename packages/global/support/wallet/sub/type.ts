@@ -95,10 +95,6 @@ const OptionalConfigDateInputSchema = z.preprocess(
 const emptyValueToUndefined = (value: unknown) =>
   value === '' || value === null ? undefined : value;
 const configOptionalIntegerInputSchema = z.preprocess(emptyValueToUndefined, IntSchema.optional());
-const configOptionalNonNegativeIntegerInputSchema = z.preprocess(
-  emptyValueToUndefined,
-  IntSchema.min(0).optional()
-);
 const configOptionalNumberInputSchema = z.preprocess(emptyValueToUndefined, NumSchema.optional());
 
 const TeamStandardSubPlanItemInputSchema = TeamStandardSubPlanItemSchema.extend({
@@ -109,7 +105,7 @@ const TeamStandardSubPlanItemInputSchema = TeamStandardSubPlanItemSchema.extend(
   maxDatasetAmount: IntSchema,
   maxDatasetSize: IntSchema,
   requestsPerMinute: configOptionalIntegerInputSchema,
-  teamModelRequestsPerMinute: configOptionalNonNegativeIntegerInputSchema,
+  teamModelRequestsPerMinute: configOptionalIntegerInputSchema,
   appRegistrationCount: configOptionalIntegerInputSchema,
   chatHistoryStoreDuration: IntSchema,
   websiteSyncPerDataset: configOptionalIntegerInputSchema,

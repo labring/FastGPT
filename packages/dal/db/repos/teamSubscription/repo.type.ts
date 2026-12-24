@@ -272,7 +272,7 @@ const TeamSubscriptionMutableFieldsWriteSchema = z.object({
   maxDataset: FiniteWriteNumberSchema.nullable().optional(),
 
   requestsPerMinute: FiniteWriteNumberSchema.nullable().optional(),
-  teamModelRequestsPerMinute: FiniteWriteNumberSchema.nullable().optional(),
+  teamModelRequestsPerMinute: z.int().nonnegative().nullable().optional(),
   chatHistoryStoreDuration: FiniteWriteNumberSchema.nullable().optional(),
   maxDatasetSize: FiniteWriteNumberSchema.nullable().optional(),
   websiteSyncPerDataset: FiniteWriteNumberSchema.nullable().optional(),

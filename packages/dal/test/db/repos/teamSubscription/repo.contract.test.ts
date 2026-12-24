@@ -21,7 +21,10 @@ import {
   type TeamSubscriptionDatabase
 } from '../../../../db/repos/teamSubscription/oceanbase/table';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
-import { CreateTeamSubscriptionWriteSchema } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
+import {
+  CreateTeamSubscriptionWriteSchema,
+  UpdateTeamSubscriptionWriteSchema
+} from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -2891,6 +2894,89 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       expect(replicaMock.queries).toHaveLength(1);
     } finally {
       obManaged.dispose('committed');
+    }
+  });
+
+  it('validates teamModelRequestsPerMinute write bounds and preserves undefined, 0, positive, and explicit null on Mongo', async () => {
+    for (const invalidValue of [-1, 0.5, Number.POSITIVE_INFINITY, Number.NaN]) {
+      const createRes = CreateTeamSubscriptionWriteSchema.safeParse({
+        teamId: createEntityId(),
+        type: SubTypeEnum.standard,
+        expiredTime: new Date('2099-01-01T00:00:00.000Z'),
+        teamModelRequestsPerMinute: invalidValue
+      });
+      expect(createRes.success).toBe(false);
+      if (!createRes.success) {
+        expect(createRes.error.issues[0]?.path).toEqual(['teamModelRequestsPerMinute']);
+      }
+
+      const updateRes = UpdateTeamSubscriptionWriteSchema.safeParse({
+        teamModelRequestsPerMinute: invalidValue
+      });
+      expect(updateRes.success).toBe(false);
+      if (!updateRes.success) {
+        expect(updateRes.error.issues[0]?.path).toEqual(['teamModelRequestsPerMinute']);
+      }
+    }
+
+    const harness = await createMongoTestHarness({
+      collections: [teamSubscriptionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(TeamSubscriptionRepoToken);
+      const teamId = createEntityId();
+      const expiredTime = new Date('2099-01-01T00:00:00.000Z');
+
+      const createdDefault = await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          expiredTime
+        }
+      });
+      expect(createdDefault.teamModelRequestsPerMinute).toBeUndefined();
+      expect(Object.hasOwn(createdDefault, 'teamModelRequestsPerMinute')).toBe(false);
+
+      expect(
+        await repo.updateById({
+          id: createdDefault._id,
+          data: { teamModelRequestsPerMinute: 0 }
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: createdDefault._id }))?.teamModelRequestsPerMinute).toBe(0);
+
+      expect(
+        await repo.updateById({
+          id: createdDefault._id,
+          data: { maxApp: 50 }
+        })
+      ).toBe(true);
+      const afterOtherUpdate = await repo.findById({ id: createdDefault._id });
+      expect(afterOtherUpdate?.maxApp).toBe(50);
+      expect(afterOtherUpdate?.teamModelRequestsPerMinute).toBe(0);
+
+      expect(
+        await repo.updateById({
+          id: createdDefault._id,
+          data: { teamModelRequestsPerMinute: 120 }
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: createdDefault._id }))?.teamModelRequestsPerMinute).toBe(
+        120
+      );
+
+      expect(
+        await repo.updateById({
+          id: createdDefault._id,
+          data: { teamModelRequestsPerMinute: null }
+        })
+      ).toBe(true);
+      const afterNull = await repo.findById({ id: createdDefault._id });
+      expect(afterNull?.teamModelRequestsPerMinute).toBeNull();
+      expect(Object.hasOwn(afterNull!, 'teamModelRequestsPerMinute')).toBe(true);
+    } finally {
+      await harness.close();
     }
   });
 });

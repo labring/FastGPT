@@ -1,23 +1,30 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { ChakraProvider } from '@chakra-ui/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 
 const state = vi.hoisted(() => ({
+  initd: true,
+  isPlus: true,
+  enableTeamModel: false,
   username: 'member',
   role: '',
   isOwner: false,
-  enableTeamModel: false,
-  subPlans: undefined as Record<string, unknown> | undefined,
-  teamPlanStatus: null as {
-    standard?: { teamId?: string; teamModelRequestsPerMinute?: number };
-  } | null,
-  initTeamPlanStatus: vi.fn().mockResolvedValue(undefined)
+  teamId: 'current-team' as string | undefined,
+  routerIsReady: true,
+  routerQuery: {} as Record<string, string>,
+  routerReplace: vi.fn(),
+  getTeamPlanEntitlements: vi.fn()
 }));
+
 vi.stubGlobal('React', React);
 vi.mock('next/router', () => ({
-  useRouter: () => ({ replace: vi.fn(), isReady: true, query: {} })
+  useRouter: () => ({
+    pathname: '/account/model',
+    replace: state.routerReplace,
+    isReady: state.routerIsReady,
+    query: state.routerQuery
+  })
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: (key: string) => key })
@@ -25,20 +32,30 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
   useSystemStore: () => ({
-    initd: true,
-    feConfigs: { isPlus: true, enable_team_model: state.enableTeamModel },
-    subPlans: state.subPlans
+    initd: state.initd,
+    feConfigs: { isPlus: state.isPlus, enable_team_model: state.enableTeamModel }
   })
 }));
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({
-    userInfo: {
-      username: state.username,
-      team: { teamId: 'current-team', role: state.role, permission: { isOwner: state.isOwner } }
-    },
-    teamPlanStatus: state.teamPlanStatus,
-    initTeamPlanStatus: state.initTeamPlanStatus
+    userInfo: state.teamId
+      ? {
+          username: state.username,
+          team: { teamId: state.teamId, role: state.role, permission: { isOwner: state.isOwner } }
+        }
+      : null
   })
+}));
+vi.mock('@/web/support/user/team/api', () => ({
+  getTeamPlanEntitlements: state.getTeamPlanEntitlements
+}));
+vi.mock('@chakra-ui/react', () => ({
+  Box: ({ children }: any) => React.createElement('div', null, children),
+  Flex: ({ children }: any) => React.createElement('div', null, children),
+  Button: ({ children, onClick }: any) => React.createElement('button', { onClick }, children)
+}));
+vi.mock('@/components/Badge', () => ({
+  default: ({ children }: any) => React.createElement('span', null, children)
 }));
 vi.mock('@/pageComponents/account/AccountContainer', () => ({
   default: ({ children, isLoading }: { children: React.ReactNode; isLoading?: boolean }) =>
@@ -58,96 +75,182 @@ vi.mock('@/pageComponents/model/ReplaceModelsModal', () => ({
   loadModelReferenceStatus: vi.fn()
 }));
 
-import ModelProvider from '@/pages/account/model';
+let dom: JSDOM;
+let container: HTMLDivElement;
+let root: import('react-dom/client').Root;
+let createRoot: typeof import('react-dom/client').createRoot;
+let ModelProvider: typeof import('@/pages/account/model').default;
 
-describe('model account replacement entry', () => {
-  beforeEach(() => {
-    state.username = 'member';
-    state.role = '';
-    state.isOwner = false;
-    state.enableTeamModel = false;
-    state.subPlans = undefined;
-    state.teamPlanStatus = null;
+beforeAll(async () => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
+  for (const key of [
+    'window',
+    'document',
+    'Element',
+    'Node',
+    'HTMLElement',
+    'Event',
+    'MouseEvent'
+  ] as const) {
+    vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key]);
+  }
+  vi.stubGlobal('navigator', dom.window.navigator);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  ({ createRoot } = await import('react-dom/client'));
+  ({ default: ModelProvider } = await import('@/pages/account/model'));
+});
+
+beforeEach(() => {
+  state.initd = true;
+  state.isPlus = true;
+  state.enableTeamModel = false;
+  state.username = 'member';
+  state.role = '';
+  state.isOwner = false;
+  state.teamId = 'current-team';
+  state.routerIsReady = true;
+  state.routerQuery = {};
+  state.routerReplace.mockReset();
+  state.getTeamPlanEntitlements.mockReset().mockResolvedValue({
+    scope: 'entitlements',
+    canHideShareBrand: false,
+    canUseTeamModel: true
   });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
 
-  const render = () =>
-    renderToStaticMarkup(
-      React.createElement(ChakraProvider, null, React.createElement(ModelProvider))
-    );
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+});
 
-  it('shows the replacement entry to the actual team owner', () => {
+afterAll(() => {
+  dom.window.close();
+  vi.unstubAllGlobals();
+});
+
+const renderPage = async () => {
+  await act(async () => {
+    root.render(React.createElement(ModelProvider));
+  });
+};
+
+describe('account model page replacement entry, entitlements, and URL cleanup', () => {
+  it('shows the replacement entry to the actual team owner and root, and hides it from other members', async () => {
     state.username = 'member';
     state.role = TeamMemberRoleEnum.owner;
     state.isOwner = true;
-    expect(render()).toContain('config_model:replace_entry');
-  });
+    await renderPage();
+    expect(container.innerHTML).toContain('config_model:replace_entry');
 
-  it('shows the replacement entry to root in a managed foreign team where role is empty', () => {
     state.username = 'root';
     state.role = '';
     state.isOwner = true;
-    expect(render()).toContain('config_model:replace_entry');
-  });
+    await renderPage();
+    expect(container.innerHTML).toContain('config_model:replace_entry');
 
-  it('hides the replacement entry from other members', () => {
     state.username = 'member';
     state.role = '';
     state.isOwner = false;
-    state.enableTeamModel = false;
-    expect(render()).not.toContain('config_model:replace_entry');
+    await renderPage();
+    expect(container.innerHTML).not.toContain('config_model:replace_entry');
   });
 
-  it('keeps the page title when team model is disabled and hides it when enabled without commercial plans', () => {
-    state.username = 'member';
-    state.role = '';
-    state.isOwner = false;
-
+  it('does not strip valid modelTab=channel during cold start before initd and team entitlements resolve', async () => {
+    const entitlementDeferred = Promise.withResolvers<{
+      scope: 'entitlements';
+      canHideShareBrand: boolean;
+      canUseTeamModel: boolean;
+    }>();
+    state.getTeamPlanEntitlements.mockReturnValueOnce(entitlementDeferred.promise);
+    state.initd = false;
     state.enableTeamModel = false;
-    expect(render()).toContain('common:model.provider_title');
-    expect(render()).not.toContain('team-model-tabs');
+    state.teamId = undefined;
+    state.routerQuery = { modelTab: 'channel', foo: 'bar' };
 
+    // 冷启动阶段（initd=false）：只渲染加载态，绝不提前清理 URL。
+    await renderPage();
+    expect(container.innerHTML).toContain('data-loading="true"');
+    expect(state.routerReplace).not.toHaveBeenCalled();
+
+    // 初始化完成、开关开启且团队就绪，但权益接口仍在途：保持加载态，仍不清理 URL。
+    state.initd = true;
     state.enableTeamModel = true;
-    expect(render()).not.toContain('common:model.provider_title');
-    expect(render()).toContain('team-model-tabs');
+    state.teamId = 'team-allowed';
+    await renderPage();
+    expect(container.innerHTML).toContain('data-loading="true"');
+    expect(state.routerReplace).not.toHaveBeenCalled();
+    expect(state.getTeamPlanEntitlements).toHaveBeenCalledTimes(1);
+
+    // 权益确认允许后直接展示管理页签，并完整保留原始 modelTab=channel。
+    await act(async () => {
+      entitlementDeferred.resolve({
+        scope: 'entitlements',
+        canHideShareBrand: false,
+        canUseTeamModel: true
+      });
+      await entitlementDeferred.promise;
+    });
+    expect(container.innerHTML).toContain('team-model-tabs');
+    expect(container.innerHTML).not.toContain('common:model.provider_title');
+    expect(state.routerReplace).not.toHaveBeenCalled();
   });
 
-  it('hides team model management tabs when commercial plan leaves teamModelRequestsPerMinute unset or 0, and shows them when positive', () => {
+  it('hides tabs and strips only modelTab when entitlements explicitly deny team models, including across team switches', async () => {
     state.enableTeamModel = true;
-    state.subPlans = { standard: { free: {} } };
+    state.teamId = 'team-a';
+    state.routerQuery = { modelTab: 'channel', foo: 'bar' };
+    state.getTeamPlanEntitlements.mockResolvedValueOnce({
+      scope: 'entitlements',
+      canHideShareBrand: false,
+      canUseTeamModel: true
+    });
 
-    // Waiting for team plan status on initial load avoids flashing team model tabs.
-    state.teamPlanStatus = null;
-    expect(render()).toContain('data-loading="true"');
-    expect(render()).not.toContain('team-model-tabs');
+    await renderPage();
+    expect(container.innerHTML).toContain('team-model-tabs');
+    expect(state.routerReplace).not.toHaveBeenCalled();
 
-    // Unset quota -> prohibited, hide management tabs and render plain title/table.
-    state.teamPlanStatus = { standard: { teamId: 'current-team' } };
-    expect(render()).toContain('common:model.provider_title');
-    expect(render()).not.toContain('team-model-tabs');
+    // 切换到受限团队 B：等待期间保持加载且不清理 URL，响应返回 canUseTeamModel=false 后隐藏页签并清理一次 modelTab。
+    const teamBDeferred = Promise.withResolvers<{
+      scope: 'entitlements';
+      canHideShareBrand: boolean;
+      canUseTeamModel: boolean;
+    }>();
+    state.getTeamPlanEntitlements.mockReturnValueOnce(teamBDeferred.promise);
+    state.teamId = 'team-b';
+    await renderPage();
+    expect(container.innerHTML).toContain('data-loading="true"');
+    expect(container.innerHTML).not.toContain('team-model-tabs');
+    expect(state.routerReplace).not.toHaveBeenCalled();
 
-    // Explicit 0 override -> prohibited, hide management tabs.
-    state.teamPlanStatus = { standard: { teamId: 'current-team', teamModelRequestsPerMinute: 0 } };
-    expect(render()).toContain('common:model.provider_title');
-    expect(render()).not.toContain('team-model-tabs');
+    await act(async () => {
+      teamBDeferred.resolve({
+        scope: 'entitlements',
+        canHideShareBrand: false,
+        canUseTeamModel: false
+      });
+      await teamBDeferred.promise;
+    });
+    expect(container.innerHTML).toContain('common:model.provider_title');
+    expect(container.innerHTML).not.toContain('team-model-tabs');
+    expect(state.routerReplace).toHaveBeenCalledTimes(1);
+    expect(state.routerReplace).toHaveBeenCalledWith(
+      { pathname: '/account/model', query: { foo: 'bar' } },
+      undefined,
+      { shallow: true }
+    );
+  });
 
-    // Stale plan from a different team -> keep loading until current team plan loads.
-    state.teamPlanStatus = { standard: { teamId: 'other-team', teamModelRequestsPerMinute: 60 } };
-    expect(render()).toContain('data-loading="true"');
-    expect(render()).not.toContain('team-model-tabs');
+  it('fails closed on entitlements request failure without stripping the URL query', async () => {
+    state.enableTeamModel = true;
+    state.routerQuery = { modelTab: 'channel', foo: 'bar' };
+    state.getTeamPlanEntitlements.mockRejectedValueOnce(new Error('network error'));
 
-    // Positive quota for current team -> show team model management tabs.
-    state.teamPlanStatus = { standard: { teamId: 'current-team', teamModelRequestsPerMinute: 60 } };
-    expect(render()).toContain('team-model-tabs');
-    expect(render()).not.toContain('common:model.provider_title');
-
-    // Commercial plans turned off while subPlans cache is stale -> teamPlanStatus.standard is absent, allow tabs.
-    state.teamPlanStatus = { standard: undefined };
-    expect(render()).toContain('team-model-tabs');
-
-    // Commercial plans active while subPlans is not yet hydrated -> teamPlanStatus.standard=0 still hides tabs.
-    state.subPlans = undefined;
-    state.teamPlanStatus = { standard: { teamId: 'current-team', teamModelRequestsPerMinute: 0 } };
-    expect(render()).toContain('common:model.provider_title');
-    expect(render()).not.toContain('team-model-tabs');
+    await renderPage();
+    expect(container.innerHTML).toContain('common:model.provider_title');
+    expect(container.innerHTML).not.toContain('team-model-tabs');
+    expect(state.routerReplace).not.toHaveBeenCalled();
   });
 });
