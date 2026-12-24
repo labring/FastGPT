@@ -21,9 +21,11 @@ import {
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   sqlCaseInsensitiveContains,
+  sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
@@ -1292,6 +1294,42 @@ export class OceanBaseUserRepository
     }
 
     return Array.from(unionMap.values());
+  }
+
+  async listSyncCandidatesByIdsAndPrefix({
+    ids,
+    prefix,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[]; prefix: string } & DbReadOptions): Promise<UserIdentityStatusDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const prefixPattern = `${escapeOceanBaseLikePattern(prefix)}%`;
+    const results: UserIdentityStatusDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueIds)) {
+      const rows = await executor
+        .selectFrom(UserTableName)
+        .select(['_id', 'username', 'status', 'status_is_null'])
+        .where('_id', 'in', chunk)
+        .where(() => sqlLikeWithEscape('username', prefixPattern))
+        .execute();
+      results.push(
+        ...this.parseList(
+          rows.map((row) => ({
+            _id: row._id,
+            username: row.username,
+            status: this.mapStatusValue(row)
+          })),
+          UserIdentityStatusReadSchema
+        )
+      );
+    }
+
+    return results;
   }
 
   async findAdminPage({
