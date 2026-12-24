@@ -292,11 +292,13 @@ export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string)
       }
     }
 
-    // 仅检查 SQL 关键字，忽略注释、字符串与带引号的标识符。
     if (ts.isTaggedTemplateExpression(node)) {
       const skeleton = getSqlTaggedTemplateSkeleton(node);
       if (skeleton !== undefined) {
-        const sqlKeywordsOnly = skeleton.replace(SQL_COMMENT_OR_QUOTED_RE, ' ');
+        // 注释等价于空白，带引号的操作数需占位，避免将 COALESCE(x, BINARY `y`) 误认成类型转换。
+        const sqlKeywordsOnly = skeleton.replace(SQL_COMMENT_OR_QUOTED_RE, (segment) =>
+          segment.startsWith("'") || segment.startsWith('`') ? '?' : ' '
+        );
         if (/\bI?LIKE\b/i.test(sqlKeywordsOnly)) {
           violations.push(
             `Repo "${domain}" oceanbase/repo.ts hand-writes SQL LIKE/ILIKE in sql\`...\`; use sqlLikeWithEscape + escapeOceanBaseLikePattern from @fastgpt/dal/db/oceanbase/base`

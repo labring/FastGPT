@@ -1079,10 +1079,16 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
       }
       expect(
         writeTempRepo(
-          "const q = sql`CAST(t.binary AS BINARY) = CONVERT(y, BINARY(16)) AND name = 'BINARY' /* BINARY */`;"
+          "const q = sql`CAST(t.binary AS BINARY) = CONVERT(y, BINARY(16)) AND CONVERT(z, BINARY /* BINARY */) = 'BINARY'`;"
         )
       ).toEqual([]);
-      for (const expr of ['COUNT(DISTINCT BINARY t.name)', 'binary (name)', 'BINARY ${value}']) {
+      for (const expr of [
+        'COUNT(DISTINCT BINARY t.name)',
+        'binary (name)',
+        'BINARY ${value}',
+        'COALESCE(publish_source_type, BINARY \\`source\\`)',
+        "COALESCE(name, BINARY 'fallback')"
+      ]) {
         expect(writeTempRepo(`const q = sql\`${expr}\`;`)).toEqual([
           expect.stringContaining('deprecated unary BINARY')
         ]);
