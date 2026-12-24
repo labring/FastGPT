@@ -100,10 +100,10 @@ public final class DatasetsDataListRes {
     private Boolean updated;
 
     @JsonProperty("pageStart")
-    private Double pageStart;
+    private Long pageStart;
 
     @JsonProperty("pageEnd")
-    private Double pageEnd;
+    private Long pageEnd;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -218,7 +218,7 @@ public final class DatasetsDataListRes {
      * 原始文件起始页码，无值为 null
      */
     @JsonProperty("pageStart")
-    public Double pageStart() {
+    public Long pageStart() {
       return pageStart;
     }
 
@@ -226,7 +226,7 @@ public final class DatasetsDataListRes {
      * 原始文件结束页码，无值为 null
      */
     @JsonProperty("pageEnd")
-    public Double pageEnd() {
+    public Long pageEnd() {
       return pageEnd;
     }
 

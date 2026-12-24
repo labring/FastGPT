@@ -352,5 +352,7 @@
   "confirm_import_audios": "確認匯入（{{num}} 個音訊）",
   "confirm_import_videos": "確認匯入（{{num}} 個影片）",
   "media_timeline_truncated_tip": "共 {{total}} 個片段，時間軸僅顯示前 {{limit}} 段，其餘分塊可透過下方分頁或搜尋檢視",
-  "media_inline_base64_size_limit_tip": "目前為 Base64 內嵌解析模式，單檔上傳上限為 {{limit}} MB；如需上傳更大檔案，請設定公網存取位址並關閉「多模態轉 Base64」"
+  "media_inline_base64_size_limit_tip": "目前為 Base64 內嵌解析模式，單檔上傳上限為 {{limit}} MB；如需上傳更大檔案，請設定公網存取位址並關閉「多模態轉 Base64」",
+  "chunk_page": "原檔案 {{pageStart}} 頁",
+  "chunk_page_range": "原檔案 {{pageStart}}-{{pageEnd}} 頁"
 }

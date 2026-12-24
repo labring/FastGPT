@@ -9,6 +9,7 @@ import type {
   DatasetDataIndexTypeEnum,
   DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
 import {
   connectionMongo,
   Types,
@@ -80,6 +81,7 @@ export type DatasetDataRawDocInput = {
   fullTextToken?: string | null;
   initFullText?: boolean | null;
   initJieba?: boolean | null;
+  systemPageRange?: DatasetDataSystemPageRange | null;
 };
 
 export type DatasetDataStoredDoc = {
@@ -108,6 +110,7 @@ export type DatasetDataStoredDoc = {
   fullTextToken?: string;
   initFullText?: boolean;
   initJieba?: boolean;
+  systemPageRange?: DatasetDataSystemPageRange | null;
 };
 
 const OID_FILTER_KEYS = new Set(['_id', 'teamId', 'tmbId', 'datasetId', 'collectionId']);
@@ -192,7 +195,8 @@ const toStoredDoc = (doc: DatasetDataRawDocInput): DatasetDataStoredDoc =>
       : {}),
     ...(doc.fullTextToken !== undefined ? { fullTextToken: doc.fullTextToken } : {}),
     ...(doc.initFullText !== undefined ? { initFullText: doc.initFullText } : {}),
-    ...(doc.initJieba !== undefined ? { initJieba: doc.initJieba } : {})
+    ...(doc.initJieba !== undefined ? { initJieba: doc.initJieba } : {}),
+    ...(doc.systemPageRange !== undefined ? { systemPageRange: doc.systemPageRange } : {})
   }) as DatasetDataStoredDoc;
 
 /** 清空或按条件删除 `dataset_datas` 测试集合文档（支持透传事务 session）。 */

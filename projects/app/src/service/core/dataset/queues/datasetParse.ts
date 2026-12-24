@@ -26,6 +26,8 @@ import type {
   DatasetCollectionSchemaType,
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
+import type { DatasetCollectionSystemPageInfo } from '@fastgpt/global/core/dataset/pageRange';
+import { parseRawTextCache } from '@fastgpt/service/common/s3/sources/rawText/envelope';
 import { isMediaCollectionType, predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -231,22 +233,33 @@ export const prepareDatasetCollectionParse = async ({
     collection.trainingType === DatasetCollectionDataProcessModeEnum.backup ||
     collection.trainingType === DatasetCollectionDataProcessModeEnum.template;
 
-  // 1. Parse rawtext（同步/爬虫已将预拉取正文存入临时 S3 时直接读取，避免二次抓取远端源站）
   const sourceResult = await (async (): Promise<{
     title?: string;
     rawText: string;
     importedTable?: Awaited<ReturnType<typeof readDatasetSourceRawText>>['importedTable'];
+    pageBoundaries?: number[];
   } | null> => {
     if (rawTextS3Key) {
       const cachedRawText = await getS3DatasetSource().getDatasetRawTextObject({
         key: rawTextS3Key,
         datasetId: String(dataset._id)
       });
-      return {
-        title: pendingName,
-        rawText: cachedRawText,
-        importedTable: undefined
-      };
+      // 新版本同步临时对象是带页界的信封；旧对象是纯文本，原样兼容。
+      // 信封损坏（undefined）按缓存 miss 处理：不把信封串当正文，回退到下面的来源重新读取
+      // （否则重试仍读到同一坏对象，永远自愈不了）。
+      const parsedCache = parseRawTextCache(cachedRawText);
+      if (parsedCache !== undefined) {
+        return {
+          title: pendingName,
+          rawText: parsedCache ? parsedCache.text : cachedRawText,
+          importedTable: undefined,
+          ...(parsedCache?.pageBoundaries ? { pageBoundaries: parsedCache.pageBoundaries } : {})
+        };
+      }
+      logger.warn('Dataset parse temp rawText cache corrupted, fallback to source re-read', {
+        collectionId: String(collection._id),
+        rawTextS3Key
+      });
     }
 
     const sourceReadType = await (async () => {
@@ -304,7 +317,7 @@ export const prepareDatasetCollectionParse = async ({
   })();
 
   if (!sourceResult) return null;
-  const { title, rawText, importedTable } = sourceResult;
+  const { title, rawText, importedTable, pageBoundaries: rawPageBoundaries } = sourceResult;
 
   // 同步、重训会清空旧分块，普通文档与流式 CSV 都只校验净增向量数。
   const existingCollectionVectorCount = clearBeforePromote
@@ -323,7 +336,9 @@ export const prepareDatasetCollectionParse = async ({
         ...(title && { name: title }),
         rawTextLength: rawText.length,
         hashRawText: hashStr(rawText),
-        ...(clearBeforePromote ? { updateTime: new Date() } : {})
+        ...(clearBeforePromote ? { updateTime: new Date() } : {}),
+        // 结构化 CSV 不产出页界：显式 skipped（$set 整个子文档，同时清掉旧 boundaries）
+        systemPageInfo: { status: 'skipped' } satisfies DatasetCollectionSystemPageInfo
       },
       trainingMode,
       existingCollectionVectorCount,
@@ -336,7 +351,6 @@ export const prepareDatasetCollectionParse = async ({
       paragraphUsage: undefined
     };
   }
-
   // 3. LLM Pargraph
   const { resultText, totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
     await requestLLMPargraph({
@@ -367,6 +381,11 @@ export const prepareDatasetCollectionParse = async ({
     };
   }
 
+  // 文本被 LLM 段落改写后行号与内容不再对应，此时不写边界。
+  // 只按「结果文本是否与原文相同」判断：LLM 调用成功但原样返回（totalInputTokens>0 但文本未变）仍可沿用边界。
+  const textRewritten = resultText !== rawText;
+  const pageBoundaries = textRewritten ? undefined : rawPageBoundaries;
+
   // 4. Chunk split
   const chunks =
     importedTable?.chunks ??
@@ -383,7 +402,8 @@ export const prepareDatasetCollectionParse = async ({
       customReg: collection.chunkSplitter ? [collection.chunkSplitter] : [],
       chunkSettingMode: collection.chunkSettingMode,
       trainingType: collection.trainingType,
-      backupParse: structured
+      backupParse: structured,
+      pageBoundaries
     }));
 
   // 结构化表格导入按精确块数校验，非结构化文档维持 70% 预估。
@@ -393,6 +413,14 @@ export const prepareDatasetCollectionParse = async ({
     teamId,
     insertLen: estimatedNewLen - existingCollectionVectorCount
   });
+  // 'done'：边界可用；'stale'：解析侧有边界但文本被改写后行区间失效；'skipped'：解析未产出边界。
+  // 消费方只判非 'done'，取值名不进对外契约。
+  let pagingStatus: 'done' | 'stale' | 'skipped' = 'skipped';
+  if (pageBoundaries) {
+    pagingStatus = 'done';
+  } else if (rawPageBoundaries) {
+    pagingStatus = 'stale';
+  }
 
   const trainingData = chunks.map((item, index) => ({
     ...item,
@@ -409,7 +437,12 @@ export const prepareDatasetCollectionParse = async ({
       rawTextLength: importedTable?.rawTextLength ?? resultText.length,
       // 始终按源正文 rawText 计算哈希，确保 AI 分段加标题后 syncCollection 对比同一源文返回 sameRaw 而非重复重建。
       ...(importedTable ? {} : { hashRawText: hashStr(rawText) }),
-      ...(clearBeforePromote ? { updateTime: new Date() } : {})
+      ...(clearBeforePromote ? { updateTime: new Date() } : {}),
+      // 重新解析时只更新系统页码字段，用户 metadata 始终保持原样。
+      systemPageInfo: {
+        ...(pageBoundaries ? { boundaries: pageBoundaries } : {}),
+        status: pagingStatus
+      } satisfies DatasetCollectionSystemPageInfo
     },
     trainingMode,
     existingCollectionVectorCount,

@@ -5,10 +5,28 @@ import type { IultmzhFileParseConfigType } from '@fastgpt/global/core/dataset/ty
 import { axiosWithoutSSRF } from '../../api/axios';
 import { appendIultmzhFileParseFields } from '../../../thirdProvider/sangfor/parseConfig';
 
-export const CustomPdfParseResponseSchema = z.object({
-  pages: z.number().int().nonnegative(),
-  markdown: z.string()
-});
+/**
+ * `page_boundaries` 是可选页码信息：任何形状非法的值都整体降级为 undefined，
+ * 不能因为一个坏元素（如 [1, null]）触发 ZodError 把整次解析打挂。
+ * 元素合法性（整数、严格递增、首元素 0/1）仍由 normalizePageBoundaries 判定。
+ */
+const OptionPageBoundariesSchema = z.preprocess(
+  (value) =>
+    Array.isArray(value) && value.every((item) => typeof item === 'number') ? value : undefined,
+  z.array(z.number()).optional()
+);
+
+export const CustomPdfParseResponseSchema = z
+  .object({
+    pages: z.number().int().nonnegative(),
+    markdown: z.string(),
+    page_boundaries: OptionPageBoundariesSchema
+  })
+  .transform((response) =>
+    response.page_boundaries && response.page_boundaries.length !== response.pages
+      ? { ...response, page_boundaries: undefined }
+      : response
+  );
 
 export type CustomPdfParseResponse = z.infer<typeof CustomPdfParseResponseSchema>;
 

@@ -6985,9 +6985,9 @@ type DatasetsDataDetailRes struct {
 	// 自定义元数据
 	Metadata map[string]any `json:"metadata,omitempty"`
 	// 原始文件起始页码，无值为 null
-	PageStart *float64 `json:"pageStart,omitempty"`
+	PageStart *int `json:"pageStart,omitempty"`
 	// 原始文件结束页码，无值为 null
-	PageEnd *float64 `json:"pageEnd,omitempty"`
+	PageEnd *int `json:"pageEnd,omitempty"`
 }
 
 // DatasetsDataListParams holds parameters for datasets.data.list (POST /core/dataset/data/v2/list).
@@ -7033,9 +7033,9 @@ type DatasetsDataListResListItem struct {
 	// 是否已更新
 	Updated *bool `json:"updated,omitempty"`
 	// 原始文件起始页码，无值为 null
-	PageStart *float64 `json:"pageStart,omitempty"`
+	PageStart *int `json:"pageStart,omitempty"`
 	// 原始文件结束页码，无值为 null
-	PageEnd *float64 `json:"pageEnd,omitempty"`
+	PageEnd *int `json:"pageEnd,omitempty"`
 }
 
 // DatasetsDataListRes represents the response payload for datasets.data.list (POST /core/dataset/data/v2/list).

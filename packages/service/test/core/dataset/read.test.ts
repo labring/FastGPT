@@ -166,6 +166,24 @@ describe('readDatasetSourceRawText', () => {
       })
     );
   });
+
+  it('keeps pageBoundaries from API dataset file content', async () => {
+    mocks.getApiFileContent.mockResolvedValue({
+      title: 'api.pdf',
+      rawText: '页一\n\n页二',
+      pageBoundaries: [0, 4]
+    });
+    await expect(
+      readDatasetSourceRawText({
+        teamId: 'team-a',
+        tmbId: 'tmb-a',
+        type: DatasetSourceReadTypeEnum.apiFile,
+        sourceId: 'api-file-a',
+        apiDatasetServer: {} as any,
+        datasetId: 'dataset-a'
+      })
+    ).resolves.toEqual({ title: 'api.pdf', rawText: '页一\n\n页二', pageBoundaries: [0, 4] });
+  });
 });
 
 describe('readFileRawTextByUrl', () => {

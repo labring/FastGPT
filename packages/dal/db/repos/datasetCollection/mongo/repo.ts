@@ -437,10 +437,6 @@ const SUBTREE_VIEW_CONFIG: {
 };
 
 /**
- * dataset_collections 集合的 MongoDB 完整领域仓储实现。
- * 统一封装底层驱动访问、ObjectId 转换、事务与读写分离（含 `readConcern: local` 副本读）及 Zod 读归一化。
- */
-/**
  * 解析完成时对 collection 的更新载荷（暂存提交 `commitTrainingParseStaging` 与直接完成
  * `completeTrainingParse` 共用同一套 set/unset 规则）。
  */
@@ -455,6 +451,10 @@ type ParseCollectionUpdate = (
   systemPageInfo?: DatasetCollectionSystemPageInfo | null;
 };
 
+/**
+ * dataset_collections 集合的 MongoDB 完整领域仓储实现。
+ * 统一封装底层驱动访问、ObjectId 转换、事务与读写分离（含 `readConcern: local` 副本读）及 Zod 读归一化。
+ */
 export class MongoDatasetCollectionRepository
   extends MongoRepositoryBase<DatasetCollectionMongoDoc, typeof DatasetCollectionReadSchema>
   implements DatasetCollectionRepository
@@ -3894,8 +3894,8 @@ export class MongoDatasetCollectionRepository
       systemPageInfo: pendingSystemPageInfo,
       ...nonHashUpdate
     } = update ?? {};
-    const { setFields: parseSetFields, unsetFields: parseUnsetFields } =
-      this.buildParseCollectionUpdateFields(nonHashUpdate);
+    // 暂存路径不会立即 unset 顶层 systemPageInfo：null 先写入 pendingSystemPageInfo，等转正时发布
+    const { setFields: parseSetFields } = this.buildParseCollectionUpdateFields(nonHashUpdate);
     const setFields: Record<string, unknown> = {
       ...settings,
       ...parseSetFields,
@@ -3926,8 +3926,7 @@ export class MongoDatasetCollectionRepository
           ...unsetSettings,
           'training.parse.retrainSettings': '',
           'training.parse.rawTextS3Key': '',
-          'training.parse.pendingName': '',
-          ...parseUnsetFields
+          'training.parse.pendingName': ''
         },
         $inc: { 'training.revision': 1 }
       },

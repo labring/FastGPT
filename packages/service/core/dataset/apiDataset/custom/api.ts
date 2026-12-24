@@ -207,7 +207,7 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     if (previewUrl) {
       const fallbackTitle = title || (await getFallbackTitle({ apiFileId, previewUrl }));
 
-      // Get from buffer
+      // Get from buffer（缓存 key 已含 customPdfParse/sangforFileParseConfig 后缀，缺省会与文件解析路径错开 key、重复解析）
       const rawTextBuffer = await getS3RawTextSource().getRawTextBuffer({
         sourceId: previewUrl,
         customPdfParse,
@@ -216,11 +216,13 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       if (rawTextBuffer) {
         return {
           title: title || rawTextBuffer.filename || fallbackTitle,
-          rawText: rawTextBuffer.text
+          rawText: rawTextBuffer.text,
+          // 命中缓存时边界同样要透传（旧纯文本缓存无边界则保持省略）
+          ...(rawTextBuffer.pageBoundaries ? { pageBoundaries: rawTextBuffer.pageBoundaries } : {})
         };
       }
 
-      const { rawText } = await readFileRawTextByUrl({
+      const { rawText, pageBoundaries } = await readFileRawTextByUrl({
         teamId,
         tmbId,
         url: previewUrl,
@@ -234,17 +236,24 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
 
       const sourceName = fallbackTitle;
 
-      getS3RawTextSource().addRawTextBuffer({
-        sourceId: previewUrl,
-        sourceName,
-        text: rawText,
-        customPdfParse,
-        sangforFileParseConfig
-      });
+      await getS3RawTextSource()
+        .addRawTextBuffer({
+          sourceId: previewUrl,
+          sourceName,
+          text: rawText,
+          customPdfParse,
+          sangforFileParseConfig,
+          ...(pageBoundaries ? { pageBoundaries } : {})
+        })
+        .catch((error) => {
+          // 缓存写入失败不影响本次解析（下次未命中再解析）
+          logger.warn('Add api dataset raw text cache failed', { apiFileId, error });
+        });
 
       return {
         title: fallbackTitle,
-        rawText
+        rawText,
+        ...(pageBoundaries ? { pageBoundaries } : {})
       };
     }
     return Promise.reject('Invalid content type: content or previewUrl is required');

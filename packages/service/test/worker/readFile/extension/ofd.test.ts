@@ -173,6 +173,15 @@ describe('readOfdFile', () => {
     );
   });
 
+  it('空页保持页序与页界：全空页文档仍给出各页起点', async () => {
+    const buffer = await createPaddedPagesOfd(2048, 3);
+    const result = await readOfdFile({ buffer, encoding: '', extension: 'ofd' });
+
+    // 3 个空页 → 3 段空串用 '\n\n' 连接；边界按页序累加（空页也占位，保证与页号对齐）
+    expect(result.rawText).toBe('\n\n\n\n');
+    expect(result.pageBoundaries).toEqual([0, 2, 4]);
+  });
+
   it('DeltaX 子元素不混入正文文本', async () => {
     const buffer = await createOfdFixture();
     const result = await readOfdFile({ buffer, encoding: '', extension: 'ofd' });

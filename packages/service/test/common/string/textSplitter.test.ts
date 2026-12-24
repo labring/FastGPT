@@ -1833,3 +1833,131 @@ it('Test splitText2Chunks - custom separator keeps each segment tail in its own 
     }
   }
 });
+
+// 自定义分隔符切分（IPD 1154869 评审回归）：原文区间切分须保持段内有界查找与超限早停
+const buildSegmentedText = (segments: number, segLen = 301) =>
+  Array.from({ length: segments }, (_, i) => `第${i}段${'文'.repeat(segLen)}`).join('\n\n');
+
+it('Test splitText2Chunks - custom separator order does not change chunks or ranges', () => {
+  const paragraphs = Array.from(
+    { length: 12 },
+    (_, i) => `## 第${i + 1}章\n\n正文${i + 1}。${'详细内容。'.repeat(20)}`
+  );
+  const text = paragraphs.join('\n\n');
+
+  const newlineFirst = splitText2Chunks({
+    text,
+    chunkSize: 512,
+    customReg: ['\\n\\n|###|---'],
+    withRanges: true
+  });
+  const newlineLast = splitText2Chunks({
+    text,
+    chunkSize: 512,
+    customReg: ['###|---|\\n\\n'],
+    withRanges: true
+  });
+
+  expect(newlineFirst.chunks.length).toBeGreaterThan(1);
+  expect(newlineLast.chunks).toEqual(newlineFirst.chunks);
+  expect(newlineLast.ranges).toEqual(newlineFirst.ranges);
+});
+
+it('Test splitText2Chunks - custom separator search stays within segment bounds', () => {
+  const text = buildSegmentedText(300);
+  const searchedSizes: number[] = [];
+  const originalIndexOf = String.prototype.indexOf;
+  const spy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (
+    this: string,
+    search: string,
+    position?: number
+  ) {
+    // 只统计缺失分隔符（'###' / '---'）的查找：它们只出现在自定义分隔符步的循环里
+    if (search === '###' || search === '---') searchedSizes.push(this.length);
+    return originalIndexOf.call(this, search, position);
+  });
+
+  try {
+    const result = splitText2Chunks({
+      text,
+      chunkSize: 512,
+      customReg: ['\\n\\n|###|---'],
+      withRanges: true
+    });
+    expect(result.chunks.length).toBeGreaterThan(250);
+  } finally {
+    spy.mockRestore();
+  }
+
+  // 每次对缺失分隔符的查找都发生在段内（远小于全文长度），不得整篇扫描（O(N × K) 退化）
+  expect(searchedSizes.length).toBeGreaterThan(0);
+  expect(Math.max(...searchedSizes)).toBeLessThan(text.length / 10);
+});
+
+it('Test splitText2Chunks - custom separator rejects overflow at the earliest exceeding match', () => {
+  const text = buildSegmentedText(200);
+  let sepSearchCalls = 0;
+  const originalIndexOf = String.prototype.indexOf;
+  const spy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (
+    this: string,
+    search: string,
+    position?: number
+  ) {
+    if (search === '\n\n') sepSearchCalls++;
+    return originalIndexOf.call(this, search, position);
+  });
+
+  try {
+    expect(() =>
+      splitText2Chunks({
+        text,
+        chunkSize: 512,
+        customReg: ['\\n\\n'],
+        maxChunks: 3
+      })
+    ).toThrow('Text split exceeds the maximum chunk count of 3');
+  } finally {
+    spy.mockRestore();
+  }
+
+  // 第 3 次命中即拒绝，不再为剩余段继续查找（退化实现会把全部段扫完才报同一个错）
+  expect(sepSearchCalls).toBeLessThanOrEqual(5);
+});
+
+// 正则分隔符步（单换行 / 中文句号）：超限必须在整段 replace 之前拒绝，
+// 否则会把整篇文本展开成带 marker 的中间串（评审必须修复 1 的回归）
+it('Test splitText2Chunks - regex separator rejects overflow before the global replace', () => {
+  const newlineText = Array.from({ length: 500 }, (_, i) => `第${i}段正文`).join('\n');
+  const periodText = Array.from({ length: 500 }, (_, i) => `第${i}段正文`).join('。');
+  const replacedPatterns: string[] = [];
+  const originalReplace = String.prototype.replace;
+  const boom = vi.spyOn(String.prototype, 'replace').mockImplementation(function (
+    this: string,
+    pattern: any,
+    replacement: any
+  ) {
+    replacedPatterns.push(pattern instanceof RegExp ? pattern.source : String(pattern));
+    return originalReplace.call(this, pattern, replacement);
+  });
+
+  let newlinePatterns: string[] = [];
+  let periodPatterns: string[] = [];
+  try {
+    expect(() => splitText2Chunks({ text: newlineText, chunkSize: 512, maxChunks: 5 })).toThrow(
+      'Text split exceeds the maximum chunk count of 5'
+    );
+    newlinePatterns = [...replacedPatterns];
+    replacedPatterns.length = 0;
+
+    expect(() => splitText2Chunks({ text: periodText, chunkSize: 512, maxChunks: 5 })).toThrow(
+      'Text split exceeds the maximum chunk count of 5'
+    );
+    periodPatterns = [...replacedPatterns];
+  } finally {
+    boom.mockRestore();
+  }
+
+  // 超限时该 step 的整段 replace 不该执行（早停发生在替换之前）
+  expect(newlinePatterns).not.toContain('([\\n])');
+  expect(periodPatterns).not.toContain('([。]|([a-zA-Z])\\.\\s)');
+});
