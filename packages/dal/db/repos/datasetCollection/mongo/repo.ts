@@ -1746,6 +1746,9 @@ export class MongoDatasetCollectionRepository
 
   async updateMetadataById({
     id,
+    teamId,
+    datasetId,
+    metadata,
     name,
     nameSortKey,
     updateTime,
@@ -1759,6 +1762,17 @@ export class MongoDatasetCollectionRepository
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return;
+    }
+
+    const filter: FilterQuery<DatasetCollectionMongoDoc> = { _id: idOid, deleteTime: null };
+    if (teamId !== undefined && datasetId !== undefined) {
+      const teamOid = this.tryOid(teamId);
+      const datasetOid = this.tryOid(datasetId);
+      if (teamOid === null || datasetOid === null) {
+        return;
+      }
+      filter.teamId = teamOid;
+      filter.datasetId = datasetOid;
     }
 
     const setFields: Record<string, unknown> = {};
@@ -1782,11 +1796,67 @@ export class MongoDatasetCollectionRepository
       setFields.createTime = PersistedDateSchema.parse(createTime);
     }
 
-    if (Object.keys(setFields).length === 0) {
+    const metadataSet: Record<string, unknown> = {};
+    const metadataUnset: string[] = [];
+    for (const [key, value] of Object.entries(metadata ?? {})) {
+      if (value === undefined) {
+        metadataUnset.push(key);
+      } else {
+        metadataSet[key] = value;
+      }
+    }
+    const hasMetadataMutation = metadataUnset.length > 0 || Object.keys(metadataSet).length > 0;
+    if (Object.keys(setFields).length === 0 && !hasMetadataMutation) {
       return;
     }
 
-    await this.model.updateOne({ _id: idOid }, { $set: setFields }, txOpts);
+    if (!hasMetadataMutation) {
+      await this.model.updateOne(filter, { $set: setFields }, txOpts);
+      return;
+    }
+
+    // 聚合管道一次原子完成：缺失/null metadata 变空对象，顶层删除与合并同批生效，保留其他键和原始类型。
+    const baseMetadata = {
+      $cond: [
+        { $eq: [{ $type: '$metadata' }, 'object'] },
+        '$metadata',
+        { $literal: {} }
+      ]
+    };
+    const filteredMetadata =
+      metadataUnset.length > 0
+        ? {
+            $arrayToObject: {
+              $filter: {
+                input: { $objectToArray: baseMetadata },
+                as: 'entry',
+                cond: { $not: [{ $in: ['$$entry.k', { $literal: metadataUnset }] }] }
+              }
+            }
+          }
+        : baseMetadata;
+    const mergedMetadata =
+      Object.keys(metadataSet).length > 0
+        ? { $mergeObjects: [filteredMetadata, { $literal: metadataSet }] }
+        : filteredMetadata;
+    const metadataExpression =
+      Object.keys(metadataSet).length > 0
+        ? mergedMetadata
+        : {
+            $switch: {
+              branches: [
+                { case: { $eq: [{ $type: '$metadata' }, 'missing'] }, then: '$$REMOVE' },
+                { case: { $eq: [{ $type: '$metadata' }, 'object'] }, then: mergedMetadata }
+              ],
+              default: '$metadata'
+            }
+          };
+
+    const pipelineSet: Record<string, unknown> = { metadata: metadataExpression };
+    for (const [key, value] of Object.entries(setFields)) {
+      pipelineSet[key] = { $literal: value };
+    }
+    await this.model.updateOne(filter, [{ $set: pipelineSet }], txOpts);
   }
 
   async bulkRename({

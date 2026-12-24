@@ -725,15 +725,27 @@ export const CreateDatasetCollectionWriteSchema = z.object({
 });
 export type CreateDatasetCollectionWriteInput = z.input<typeof CreateDatasetCollectionWriteSchema>;
 
-/** 集合元数据局部更新参数（改名时强制同步传入 `nameSortKey`）。 */
+/** metadata JSON 顶层补丁：有定义的值写入/覆盖（含 null），undefined 删除对应键。 */
+export type DatasetCollectionMetadataPatch = Record<string, unknown | undefined>;
+
+/**
+ * 集合元数据局部更新参数（改名时强制同步传入 `nameSortKey`）。
+ * `metadata` 按顶层浅合并，缺失或 null metadata 视为空对象；传入 `teamId/datasetId` 时额外限定作用域；
+ * 所有更新只作用于未软删记录，同批字段与 metadata 补丁原子生效。
+ */
 export type UpdateDatasetCollectionMetadataInput = {
   id: string;
+  metadata?: DatasetCollectionMetadataPatch;
   updateTime?: Date;
   tags?: DatasetCollectionStoredTag[];
   forbid?: boolean;
   syncChildren?: boolean;
   createTime?: Date;
-} & ({ name?: undefined; nameSortKey?: undefined } | { name: string; nameSortKey: string });
+} & ({ name?: undefined; nameSortKey?: undefined } | { name: string; nameSortKey: string }) &
+  (
+    | { teamId?: undefined; datasetId?: undefined }
+    | { teamId: string; datasetId: string }
+  );
 
 /** 批量改名项（强制携带 `nameSortKey`）。 */
 export type BulkRenameDatasetCollectionRepoItem = {
@@ -1014,6 +1026,7 @@ export type DatasetCollectionRepository = {
   ) => Promise<void>;
 
   /* ---- 元数据更新、改名、层级与图片前缀 ---- */
+  /** 局部更新集合字段及 metadata JSON；只匹配未软删记录，传 teamId/datasetId 时限定作用域。 */
   updateMetadataById: (
     params: UpdateDatasetCollectionMetadataInput & DbWriteOptions
   ) => Promise<void>;

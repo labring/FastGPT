@@ -3181,6 +3181,9 @@ export class OceanBaseDatasetCollectionRepository
 
   async updateMetadataById({
     id,
+    teamId,
+    datasetId,
+    metadata,
     name,
     nameSortKey,
     updateTime,
@@ -3192,7 +3195,10 @@ export class OceanBaseDatasetCollectionRepository
   }: UpdateDatasetCollectionMetadataInput & DbWriteOptions): Promise<void> {
     const writeTx = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
-    if (normalizedId === null) {
+    const normalizedTeamId = teamId !== undefined ? this.tryNormalizeId(teamId) : undefined;
+    const normalizedDatasetId =
+      datasetId !== undefined ? this.tryNormalizeId(datasetId) : undefined;
+    if (normalizedId === null || normalizedTeamId === null || normalizedDatasetId === null) {
       return;
     }
 
@@ -3217,40 +3223,90 @@ export class OceanBaseDatasetCollectionRepository
       updateSet.create_time = PersistedDateSchema.parse(createTime);
     }
 
+    const metadataSet: [string, unknown][] = [];
+    const metadataUnset: string[] = [];
+    for (const [key, value] of Object.entries(metadata ?? {})) {
+      if (value === undefined) {
+        metadataUnset.push(key);
+      } else {
+        metadataSet.push([key, value]);
+      }
+    }
+    if (metadataSet.length > 0 || metadataUnset.length > 0) {
+      const metadataColumn = sql.ref('metadata_json');
+      const jsonPath = (key: string) =>
+        `$."${key.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+      const removeKeys = (base: RawBuilder<string>) =>
+        metadataUnset.length === 0
+          ? base
+          : sql<string>`JSON_REMOVE(${base}, ${sql.join(
+              metadataUnset.map((key) => sql`${jsonPath(key)}`),
+              sql`, `
+            )})`;
+      if (metadataSet.length > 0) {
+        const base = sql<string>`CASE
+          WHEN ${metadataColumn} IS NULL OR JSON_TYPE(${metadataColumn}) != 'OBJECT'
+            THEN JSON_OBJECT()
+          ELSE ${metadataColumn}
+        END`;
+        const args = metadataSet.flatMap(([key, value]) => [
+          sql`${jsonPath(key)}`,
+          sqlOceanBaseJson(value)
+        ]);
+        updateSet.metadata_json = sql<string>`JSON_SET(${removeKeys(base)}, ${sql.join(
+          args,
+          sql`, `
+        )})`;
+      } else {
+        updateSet.metadata_json = sql<string>`CASE
+          WHEN ${metadataColumn} IS NULL OR JSON_TYPE(${metadataColumn}) != 'OBJECT'
+            THEN ${metadataColumn}
+          ELSE ${removeKeys(sql<string>`${metadataColumn}`)}
+        END`;
+      }
+    }
+
     if (Object.keys(updateSet).length === 0) {
       return;
     }
 
     if (tags === undefined) {
-      await writeTx.executor
+      let query = writeTx.executor
         .updateTable(DatasetCollectionTableName)
         .set(updateSet)
         .where('_id', '=', normalizedId)
-        .where('delete_time', 'is', null)
-        .limit(1)
-        .executeTakeFirst();
+        .where('delete_time', 'is', null);
+      if (normalizedTeamId !== undefined) query = query.where('team_id', '=', normalizedTeamId);
+      if (normalizedDatasetId !== undefined)
+        query = query.where('dataset_id', '=', normalizedDatasetId);
+      await query.limit(1).executeTakeFirst();
       return;
     }
 
     await writeTx.run(async (activeExecutor, activeTx) => {
-      const existing = await activeExecutor
+      let existingQuery = activeExecutor
         .selectFrom(DatasetCollectionTableName)
         .select(['_id', 'team_id', 'dataset_id'])
         .where('_id', '=', normalizedId)
-        .where('delete_time', 'is', null)
-        .forUpdate()
-        .limit(1)
-        .executeTakeFirst();
+        .where('delete_time', 'is', null);
+      if (normalizedTeamId !== undefined)
+        existingQuery = existingQuery.where('team_id', '=', normalizedTeamId);
+      if (normalizedDatasetId !== undefined)
+        existingQuery = existingQuery.where('dataset_id', '=', normalizedDatasetId);
+      const existing = await existingQuery.forUpdate().limit(1).executeTakeFirst();
       if (!existing) {
         return;
       }
-      await activeExecutor
+      let updateQuery = activeExecutor
         .updateTable(DatasetCollectionTableName)
         .set(updateSet)
         .where('_id', '=', normalizedId)
-        .where('delete_time', 'is', null)
-        .limit(1)
-        .executeTakeFirst();
+        .where('delete_time', 'is', null);
+      if (normalizedTeamId !== undefined)
+        updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
+      if (normalizedDatasetId !== undefined)
+        updateQuery = updateQuery.where('dataset_id', '=', normalizedDatasetId);
+      await updateQuery.limit(1).executeTakeFirst();
       await this.replaceTagValuesForCollection({
         executor: activeExecutor,
         tx: activeTx,
