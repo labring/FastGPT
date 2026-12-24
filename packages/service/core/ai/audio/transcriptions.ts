@@ -1,5 +1,6 @@
 import type { Readable } from 'node:stream';
 import { getModelAxiosConfig, getModelRequestClient } from '../config';
+import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import FormData from 'form-data';
 import { type STTModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -39,6 +40,7 @@ export const aiTranscriptions = async ({
       ...headers
     } as Record<string, string>
   });
+  await assertTeamModelRuntimeLimit({ model: modelData });
   onRequestStart?.();
 
   try {

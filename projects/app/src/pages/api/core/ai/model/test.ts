@@ -36,7 +36,8 @@ async function handleDraftTest(
   const actor = await authModelScope({
     req,
     channelType,
-    rateLimitPolicy: MemberRateLimitPolicy.ModelTest
+    rateLimitPolicy: MemberRateLimitPolicy.ModelTest,
+    requirePlanSupport: true
   });
   // 草稿测试契约要求显式指定渠道；在 FastGPT 侧校验归属，避免旧版 AI Proxy 忽略分组隔离头导致跨作用域路由。
   await resolveChannelForOperation({ id: channelId, channelType, tmbId: actor.tmbId });
@@ -72,7 +73,8 @@ async function handleInstalledTest(
     req,
     modelIds: [modelId],
     channelType,
-    rateLimitPolicy: MemberRateLimitPolicy.ModelTest
+    rateLimitPolicy: MemberRateLimitPolicy.ModelTest,
+    requirePlanSupport: true
   });
 
   if (channelId !== undefined) {

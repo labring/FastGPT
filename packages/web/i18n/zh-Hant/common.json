@@ -1514,5 +1514,8 @@
   "permission.collection_background": "進度已儲存，中斷後將自動繼續。",
   "permission.collection_enabled": "已開啟文件權限",
   "permission.collection_disabled": "已關閉文件權限",
-  "permission.collection_unchanged": "文件權限未切換，請重試"
+  "permission.collection_unchanged": "文件權限未切換，請重試",
+  "code_error.model_error.team_model_not_support": "目前團隊方案不支援使用團隊模型",
+  "n_team_model_qpm": "團隊模型 {{amount}} QPM",
+  "team_model_qpm_desc": "團隊自建模型每分鐘最大呼叫次數（含對話、向量、重排與語音），未設定或為 0 表示目前方案不支援使用團隊模型"
 }

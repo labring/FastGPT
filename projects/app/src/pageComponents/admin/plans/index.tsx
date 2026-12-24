@@ -42,6 +42,7 @@ export type PlanType = {
 
   maxDatasetSize?: number;
   requestsPerMinute?: number;
+  teamModelRequestsPerMinute?: number;
   websiteSyncPerDataset?: number;
   chatHistoryStoreDuration?: number;
   appRegistrationCount?: number;

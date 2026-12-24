@@ -117,6 +117,7 @@ const TeamSubscriptionBaseReadSchema = z.object({
   maxDataset: QuotaValueReadSchema.nullish(),
 
   requestsPerMinute: QuotaValueReadSchema.nullish(),
+  teamModelRequestsPerMinute: QuotaValueReadSchema.nullish(),
   chatHistoryStoreDuration: QuotaValueReadSchema.nullish(),
   maxDatasetSize: QuotaValueReadSchema.nullish(),
   websiteSyncPerDataset: QuotaValueReadSchema.nullish(),
@@ -145,6 +146,7 @@ export const TEAM_SUBSCRIPTION_NUMERIC_FIELDS = [
   'maxApp',
   'maxDataset',
   'requestsPerMinute',
+  'teamModelRequestsPerMinute',
   'chatHistoryStoreDuration',
   'maxDatasetSize',
   'websiteSyncPerDataset',
@@ -270,6 +272,7 @@ const TeamSubscriptionMutableFieldsWriteSchema = z.object({
   maxDataset: FiniteWriteNumberSchema.nullable().optional(),
 
   requestsPerMinute: FiniteWriteNumberSchema.nullable().optional(),
+  teamModelRequestsPerMinute: z.int().nonnegative().nullable().optional(),
   chatHistoryStoreDuration: FiniteWriteNumberSchema.nullable().optional(),
   maxDatasetSize: FiniteWriteNumberSchema.nullable().optional(),
   websiteSyncPerDataset: FiniteWriteNumberSchema.nullable().optional(),

@@ -40,5 +40,6 @@
   "yes": "예",
   "no": "아니오",
   "yuan": "¥{{amount}}",
-  "bill.not_need_invoice": "잔액 결제이므로 세금계산서를 발행할 수 없습니다"
+  "bill.not_need_invoice": "잔액 결제이므로 세금계산서를 발행할 수 없습니다",
+  "team_model_requests_per_minute": "팀 모델 QPM"
 }

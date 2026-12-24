@@ -1630,5 +1630,7 @@
   "password_unavailable_sso_tip": "'SSO 사용자 비밀번호 사용 금지'가 활성화되어 있어 이 SSO 계정은 플랫폼 비밀번호를 설정하거나 변경할 수 없습니다. 복구하려면 '사용자 설정 - 사용자 정의 사용자 시스템 설정'에서 해당 스위치를 끄세요.",
   "invoice_post_notify_email_failed": "청구서가 저장되었으나 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 이메일 발송 채널을 확인해 주세요.",
   "invoice_post_notify_wecom_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화에 실패했습니다(주문: {{orderIds}}). 중복 제출하지 말고 WeCom 채널을 확인해 주세요.",
-  "invoice_post_notify_both_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화(주문: {{orderIds}}) 및 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 두 채널을 모두 확인해 주세요."
+  "invoice_post_notify_both_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화(주문: {{orderIds}}) 및 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 두 채널을 모두 확인해 주세요.",
+  "team_model_requests_per_minute": "팀 모델 QPM",
+  "team_model_qpm_placeholder": "비우거나 0이면 미지원"
 }

@@ -8,6 +8,7 @@ import { countPromptTokens, countPromptTokensBatch } from '../../../common/strin
 import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import { text2Chunks } from '../../../worker/function';
 import { getModelAxiosConfig, getModelRequestClient } from '../config';
+import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 import { getSystemModelHandle } from '../model/catalog/service';
 
 const logger = getLogger(LogCategories.MODULE.AI.RERANK);
@@ -152,6 +153,7 @@ export async function reRankRecall({
   };
 
   throwIfAborted(signal);
+  await assertTeamModelRuntimeLimit({ model });
   onRequestStart?.();
   const apiResult = await getModelRequestClient(model)
     .post<PostReRankResponse>(axiosConfig.url, requestBody, {

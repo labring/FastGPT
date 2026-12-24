@@ -40,5 +40,6 @@
   "yes": "Evet",
   "no": "Hayır",
   "yuan": "¥{{amount}}",
-  "bill.not_need_invoice": "Bakiye ile yapılan ödemeler için fatura kesilemez"
+  "bill.not_need_invoice": "Bakiye ile yapılan ödemeler için fatura kesilemez",
+  "team_model_requests_per_minute": "Ekip Modeli QPM"
 }

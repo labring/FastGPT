@@ -13,7 +13,11 @@ async function handler(req: ApiRequestProps<UpdateChannelBody>): Promise<void> {
   const body = parseApiInput({ req, bodySchema: UpdateChannelBodySchema }).body;
   const { id, channelType, ...patch } = body;
 
-  const { userId, teamId, tmbId } = await authModelScope({ req, channelType });
+  const { userId, teamId, tmbId } = await authModelScope({
+    req,
+    channelType,
+    requirePlanSupport: true
+  });
   await updateChannel({
     id,
     channelType,

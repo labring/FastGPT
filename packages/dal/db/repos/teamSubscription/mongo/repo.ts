@@ -65,6 +65,7 @@ const TEAM_SUBSCRIPTION_FULL_PROJECTION: ProjectionType<TeamSubscriptionMongoDoc
   maxApp: 1,
   maxDataset: 1,
   requestsPerMinute: 1,
+  teamModelRequestsPerMinute: 1,
   chatHistoryStoreDuration: 1,
   maxDatasetSize: 1,
   websiteSyncPerDataset: 1,

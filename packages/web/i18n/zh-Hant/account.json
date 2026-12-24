@@ -40,5 +40,6 @@
   "yes": "是",
   "no": "否",
   "yuan": "{{amount}}元",
-  "bill.not_need_invoice": "餘額支付無法開立發票"
+  "bill.not_need_invoice": "餘額支付無法開立發票",
+  "team_model_requests_per_minute": "團隊模型 QPM"
 }

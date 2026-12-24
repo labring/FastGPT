@@ -1635,5 +1635,7 @@
   "password_unavailable_sso_tip": "'SSO kullanıcıları için parolayı devre dışı bırak' etkin olduğundan bu SSO hesabı platform parolası ayarlayamaz veya değiştiremez. Geri açmak için 'Kullanıcı Ayarları - Özel Kullanıcı Sistemi' altından bu ayarı kapatın.",
   "invoice_post_notify_email_failed": "Fatura kaydedildi ancak e-posta bildirimi gönderilemedi. Lütfen yeniden göndermeyin ve e-posta kanalını kontrol edin.",
   "invoice_post_notify_wecom_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}). Lütfen yeniden göndermeyin ve WeCom kanalını kontrol edin.",
-  "invoice_post_notify_both_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}) ve e-posta bildirimi gönderilemedi. Lütfen yeniden göndermeyin ve her iki kanalı da kontrol edin."
+  "invoice_post_notify_both_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}) ve e-posta bildirimi gönderilemedi. Lütfen yeniden göndermeyin ve her iki kanalı da kontrol edin.",
+  "team_model_requests_per_minute": "Ekip Modeli QPM",
+  "team_model_qpm_placeholder": "Boş veya 0 devre dışı bırakır"
 }

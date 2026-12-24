@@ -1514,5 +1514,8 @@
   "permission.collection_background": " تم حفظ التقدم. سيُستأنف العمل تلقائيًا عند انقطاعه.",
   "permission.collection_enabled": "تم تفعيل أذونات المستندات",
   "permission.collection_disabled": "تم إيقاف أذونات المستندات",
-  "permission.collection_unchanged": "لم تتغير أذونات المستندات. حاول مرة أخرى."
+  "permission.collection_unchanged": "لم تتغير أذونات المستندات. حاول مرة أخرى.",
+  "code_error.model_error.team_model_not_support": "خطة الفريق الحالية لا تدعم استخدام نماذج الفريق",
+  "n_team_model_qpm": "نماذج الفريق {{amount}} QPM",
+  "team_model_qpm_desc": "الحد الأقصى للطلبات في الدقيقة لنماذج الفريق المثبّتة (بما في ذلك الدردشة والتضمين وإعادة الترتيب والصوت). تركه فارغًا أو 0 يعني أن الخطة لا تدعم نماذج الفريق."
 }
