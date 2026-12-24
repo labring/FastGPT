@@ -50,7 +50,7 @@ const MemberNameFormModal = ({
   const { memberName, nameError, showNameError, markInteracted, onNameChange, parseMemberName } =
     useMemberNameForm({ defaultName });
 
-  const { runAsync: updateName, loading } = useRequest(
+  const { run: updateName, loading } = useRequest(
     async () => {
       await putUpdateMemberName(parseMemberName());
       return initUserInfo();
@@ -77,7 +77,7 @@ const MemberNameFormModal = ({
 
   const submit = () => {
     markInteracted();
-    if (!nameError) void updateName();
+    if (!nameError) updateName();
   };
 
   return (

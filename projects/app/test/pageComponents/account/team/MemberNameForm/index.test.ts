@@ -25,7 +25,7 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
   useRequest: (_service: unknown, options?: { onError?: (error: unknown) => void }) => {
     mocks.requestOptions = options;
-    return { runAsync: mocks.updateName, loading: mocks.loading };
+    return { run: mocks.updateName, loading: mocks.loading };
   }
 }));
 vi.mock('@/web/support/user/useUserStore', () => ({
@@ -167,6 +167,7 @@ describe('MemberNameForm 403 recovery via real modal entrypoints', () => {
 
     // 3. 个人页 MemberNameModal 遇到 403：不触发回读，不误调 onClose / onSuccess
     mocks.initUserInfo.mockClear();
+    mocks.initUserInfo.mockResolvedValueOnce({ team: { isSetMemberName: true } });
     const onClose = vi.fn();
     const onProfileSuccess = vi.fn();
     const profileEl = MemberNameModal({
@@ -174,6 +175,8 @@ describe('MemberNameForm 403 recovery via real modal entrypoints', () => {
       onClose,
       onSuccess: onProfileSuccess
     }) as ReactElement<Parameters<typeof MemberNameForm>[0]>;
+    expect(profileEl.type).toBe(MemberNameForm);
+    expect(forceEl.type).toBe(MemberNameForm);
     MemberNameForm(profileEl.props);
     mocks.requestOptions?.onError?.({ statusText: TeamErrEnum.memberNameEditDisabled });
     expect(mocks.initUserInfo).not.toHaveBeenCalled();
