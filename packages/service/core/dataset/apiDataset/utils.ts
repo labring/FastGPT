@@ -2,7 +2,9 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import { toApiFileDirId, type ApiFileRecord } from './tree';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { normalizeApiFileUpdateTime } from '@fastgpt/global/core/dataset/apiDataset/utils';
-import type { ApiFileUpdateTimeStateRepo } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+
+/** 已确认正文内容对应的远端 updateTime 与来源指纹，两者必须成对落库。 */
+export type ApiFileUpdateTimeState = { updateTime: string; sourceKey: string };
 
 /** 本地 collection 的身份与父级快照；兼容 lean 字符串和 Mongoose ObjectId。 */
 export type ApiFileLocalCollection = {
@@ -125,7 +127,7 @@ export const getApiFileUpdateTimeSourceKey = (apiDatasetServer?: ApiDatasetServe
 export const buildApiFileUpdateTimeMetadata = (
   apiDatasetServer: ApiDatasetServerType | undefined,
   remoteUpdateTime: unknown
-): ApiFileUpdateTimeStateRepo | undefined => {
+): ApiFileUpdateTimeState | undefined => {
   const updateTime = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
   if (updateTime === undefined) return undefined;
   return { updateTime, sourceKey: getApiFileUpdateTimeSourceKey(apiDatasetServer) };
@@ -163,7 +165,7 @@ export const resolveApiFileUpdateTimeMetadata = (
 
 /**
  * updateTime 预筛：仅当自定义 API、正文已成功索引过，且远端时间与来源指纹都与落库标记相等时跳过正文拉取。
- * 来源不符（地址/目录起点变化，或旧任务写出的无来源标记）一律退回正文 + MD5 校验。
+ * 来源不符（地址/目录起点变化，或旧任务写出的无来源标记）一律退回正文哈希校验。
  */
 export const canSkipApiFileContentSync = ({
   collection,

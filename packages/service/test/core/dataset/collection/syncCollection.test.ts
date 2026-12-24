@@ -7,7 +7,7 @@ import {
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { CollectionWithDatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionTrainingDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
@@ -172,7 +172,7 @@ describe('syncCollection updateTime 预筛', () => {
     expect(mocks.read).not.toHaveBeenCalled();
   });
 
-  it('时间变化时强制绕过缓存拉正文，MD5 相同只回填时间', async () => {
+  it('时间变化时强制绕过缓存拉正文，正文哈希相同只回填时间', async () => {
     await seedCollection();
 
     await expect(syncCollection(makeCollection(), { apiFileUpdateTime: remoteTime })).resolves.toBe(
@@ -457,18 +457,24 @@ describe('syncCollection 预筛命中前校验重训状态', () => {
     expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
   });
 
-  it('调用方传入 retrainPending=true 时预筛直接返回 409，不额外回查', async () => {
+  it('重训状态只读取一次最新快照，409 时不拉正文也不写入', async () => {
     const metadata = pairedMetadata();
-    await seedCollection({ metadata });
+    await seedCollection({ metadata, training: pendingTraining });
+    const findByIdSpy = vi.spyOn(resolveRepoInstance(DatasetCollectionRepoToken), 'findById');
 
-    await expect(
-      syncCollection(makeCollection({ metadata }), {
-        apiFileUpdateTime: remoteTime,
-        retrainPending: true
-      })
-    ).rejects.toMatchObject({ statusCode: 409 });
+    try {
+      await expect(
+        syncCollection(makeCollection({ metadata }), { apiFileUpdateTime: remoteTime })
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(findByIdSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      findByIdSpy.mockRestore();
+    }
 
     expect(mocks.read).not.toHaveBeenCalled();
-    expect((await readStored())?.metadata).toEqual(metadata);
+    const stored = await readStored();
+    expect(stored?.name).toBe('Doc');
+    expect(stored?.metadata).toEqual(metadata);
+    expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
   });
 });

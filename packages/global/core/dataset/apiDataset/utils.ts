@@ -136,7 +136,7 @@ export const isPermissionSyncDataset = (
 
 /**
  * 远端 updateTime 判等用的轻量规范化：只取原始字符串或有限数字的字符串形式，不做时间解析。
- * 其他值视为未提供，下游退回正文 MD5 校验。
+ * 其他值视为未提供，下游退回正文哈希校验。
  */
 export const normalizeApiFileUpdateTime = (value: unknown): string | undefined => {
   if (typeof value === 'string') return value.length > 0 ? value : undefined;
