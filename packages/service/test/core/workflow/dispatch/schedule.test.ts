@@ -674,6 +674,34 @@ it('旧工作流可保留无关孤立节点，损坏的端点和循环父链在�
   ).rejects.toThrow('Circular workflow parent');
 });
 
+it('单步调试从分支中段开始时，跳过依赖不全的汇合并返回当前节点结果', async () => {
+  const { result, responses } = await runGraph({
+    nodes: ['start', 'left', 'right', 'join', 'end'].map((id) => ({
+      ...plain(id),
+      isEntry: id === 'left'
+    })),
+    edges: [
+      { ...link('start', 'left'), status: 'active' },
+      link('start', 'right'),
+      link('left', 'join'),
+      link('right', 'join'),
+      link('join', 'end')
+    ],
+    overrides: { mode: 'debug' }
+  });
+
+  const { debugResponse } = result;
+  expect(debugResponse.scheduleError).toBeUndefined();
+  expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+  expect(responses.map((r) => r.nodeId)).toEqual(['left']);
+  expect(debugResponse.nodeResponses.left.type).toBe('run');
+  expect(graphValues(debugResponse.memoryNodes.find((n) => n.nodeId === 'left')!).value).toBe(
+    'left'
+  );
+  expect(debugResponse.entryNodeIds).toEqual([]);
+  expect(debugResponse.schedule).toBeUndefined();
+});
+
 it('单步调试没有选中入口时，不派发孤立节点或生成游标', async () => {
   const { result, responses } = await runGraph({
     nodes: [plain('orphan')],
