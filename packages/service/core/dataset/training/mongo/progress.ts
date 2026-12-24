@@ -1,12 +1,9 @@
-import {
-  DatasetRepoToken,
-  getOceanBaseDatasetTrainingGate
-} from '@fastgpt/dal/db/repos/dataset/repo';
-import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DatasetCollectionRepoToken,
-  getOceanBaseDatasetCollectionTrainingOrchestration
+  DatasetCollectionTrainingOrchestrationRepoToken
 } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetTrainingPause } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -442,24 +439,13 @@ export async function isPreparingDocument(
   return !!task?.dataId && task.collectionId === normalizeEntityId(String(collectionId));
 }
 
-/** 判断知识库/集合训练编排在当前事务上下文下是否启用 OceanBase 有界编排路径。 */
-export const isOceanBaseDatasetTrainingOrchestrationActive = (): boolean =>
-  resolveTransactionDialect([DatasetRepoToken, DatasetCollectionRepoToken]) === 'oceanbase' &&
-  getOceanBaseDatasetTrainingGate() !== undefined &&
-  getOceanBaseDatasetCollectionTrainingOrchestration() !== undefined;
-
-/** 用于后台恢复/团队删除收尾等非关键路径的无异常判定：主方言为 OceanBase 且两域编排能力可用时返回 true。 */
-export const canRunOceanBaseDatasetTrainingOrchestrationRecovery = (): boolean =>
-  getOceanBaseDatasetTrainingGate() !== undefined &&
-  getOceanBaseDatasetCollectionTrainingOrchestration() !== undefined;
-
 /** 训练门禁视图：合并知识库删除状态与团队暂停决定，供领取/对账/开工/提交共用。 */
 export type DatasetTrainingGate = {
   active: boolean;
   trainingPause?: DatasetTrainingPause;
 };
 
-/** 读取训练门禁：MongoDB 沿用 `existsActive`；OceanBase 合并知识库删除状态与团队暂停决定。 */
+/** 读取训练门禁：通过容器托管的门禁与编排能力合并知识库删除状态及团队暂停决定。 */
 export const findDatasetTrainingGate = async ({
   teamId,
   datasetId,
@@ -469,32 +455,15 @@ export const findDatasetTrainingGate = async ({
   datasetId: string;
   tx?: DbSession;
 }): Promise<DatasetTrainingGate | null> => {
-  const datasetGateOps = getOceanBaseDatasetTrainingGate();
-  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
-  if (
-    resolveTransactionDialect([DatasetRepoToken, DatasetCollectionRepoToken]) !== 'oceanbase' ||
-    !datasetGateOps ||
-    !collectionOrchestration
-  ) {
-    const active = await injectRepo(DatasetRepoToken).existsActive({
-      id: datasetId,
-      teamId,
-      useReadReplica: false,
-      tx
-    });
-    return { active };
-  }
-  const datasetGate = await datasetGateOps.findTrainingGate({
+  const datasetGate = await injectRepo(DatasetTrainingGateRepoToken).findTrainingGate({
     teamId,
     datasetId,
     tx
   });
   if (!datasetGate) return null;
   if (!datasetGate.active) return { active: false };
-  const trainingPause = await collectionOrchestration.findTeamTrainingPause({
-    teamId,
-    tx
-  });
+  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  const trainingPause = bounded ? await bounded.findTeamTrainingPause({ teamId, tx }) : undefined;
   return {
     active: true,
     ...(trainingPause !== undefined ? { trainingPause } : {})
@@ -502,8 +471,8 @@ export const findDatasetTrainingGate = async ({
 };
 
 /**
- * OceanBase 训练提交前门禁锁：先与知识库删除决定互斥占锁，再在同一事务内争用 `dataset_training_pauses`。
- * MongoDB 沿用既有 `lockDatasetTrainingRun` 写锁，此处直接返回 `true`。
+ * 训练提交前门禁锁：先与知识库删除决定互斥占锁，再在同一事务内争用 `dataset_training_pauses`。
+ * MongoDB 下门禁返回 `true` 且无暂停表（直接返回 `true` 避免无谓事务）。
  */
 export const lockDatasetTrainingCommit = async ({
   teamId,
@@ -516,18 +485,13 @@ export const lockDatasetTrainingCommit = async ({
   allowPaused?: boolean;
   tx?: DbSession;
 }): Promise<boolean> => {
-  const datasetGateOps = getOceanBaseDatasetTrainingGate();
-  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
-  if (
-    resolveTransactionDialect([DatasetRepoToken, DatasetCollectionRepoToken]) !== 'oceanbase' ||
-    !datasetGateOps ||
-    !collectionOrchestration
-  ) {
+  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  if (!bounded) {
     return true;
   }
   const lock = async (activeTx: DbSession) => {
     if (
-      !(await datasetGateOps.lockForTrainingCommit({
+      !(await injectRepo(DatasetTrainingGateRepoToken).lockForTrainingCommit({
         teamId,
         datasetId,
         tx: activeTx
@@ -536,7 +500,7 @@ export const lockDatasetTrainingCommit = async ({
       return false;
     }
     if (allowPaused) return true;
-    return collectionOrchestration.lockTrainingGate({
+    return bounded.lockTrainingGate({
       teamId,
       tx: activeTx
     });
@@ -559,7 +523,7 @@ export const claimDatasetTrainingRun = async (
   const docs = injectRepo(DatasetCollectionRepoToken);
   const doc = await docs.findActiveTrainingForReconcile({ collectionId, tx });
   if (!doc) return null;
-  if (isOceanBaseDatasetTrainingOrchestrationActive()) {
+  if (injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded) {
     // OceanBase 下与删除/团队暂停共用知识库与暂停协调表守卫：决定已提交时拒绝领取，避免旧 Worker 继续提交。
     const gate = await findDatasetTrainingGate({
       teamId: String(doc.teamId),
@@ -678,11 +642,11 @@ export const pauseOwnedDatasetTrainingRunWithDatasetId = async (
   },
   tx?: DbSession
 ): Promise<string | null> => {
-  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
-  if (!collectionOrchestration) {
+  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  if (!bounded) {
     return null;
   }
-  return collectionOrchestration.pauseOwnedTrainingRunWithDatasetId({
+  return bounded.pauseOwnedTrainingRunWithDatasetId({
     teamId: String(teamId),
     collectionId: String(run.collectionId),
     runId: run.runId,

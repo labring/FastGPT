@@ -731,6 +731,17 @@ export type DatasetTrainingGateDTO = {
   active: boolean;
 };
 
+/** 训练提交/对账门禁窄读 Schema：损坏的非空 `deleteTime` 触发 `DbRecordCorruptedError`。 */
+export const DatasetTrainingGateReadSchema = z
+  .object({
+    deleteTime: PersistedDateSchema.nullable()
+  })
+  .transform(
+    ({ deleteTime }): DatasetTrainingGateDTO => ({
+      active: deleteTime === null
+    })
+  );
+
 /** OceanBase 有界训练编排的知识库门禁能力（编译期由 `OceanBaseDatasetRepository` 实现）。 */
 export type DatasetTrainingGateOperations = {
   /** 训练提交前守卫窄读，按团队与知识库校验未删除状态；非法 ID 或未命中返回 null。 */

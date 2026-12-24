@@ -42,30 +42,34 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     ...actual,
     injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
       if (token.name === 'DatasetRepository') return state.datasetRepo;
+      if (token.name === 'DatasetTrainingGateRepository') {
+        return state.obActive
+          ? state.datasetGateOps
+          : {
+              findTrainingGate: async (params: {
+                teamId: string;
+                datasetId: string;
+                tx?: DbSession;
+              }) => ({
+                active: await state.datasetRepo.existsActive!({
+                  id: params.datasetId,
+                  teamId: params.teamId,
+                  useReadReplica: false,
+                  tx: params.tx
+                })
+              }),
+              lockForTrainingCommit: async () => true
+            };
+      }
       if (token.name === 'DatasetCollectionRepository') return state.collectionRepo;
+      if (token.name === 'DatasetCollectionTrainingOrchestrationRepository') {
+        return { bounded: state.obActive ? state.collectionOrch : undefined };
+      }
       if (token.name === 'DatasetDataRepository') return state.datasetDataRepo;
       if (token.name === 'UsageRepository') return state.usageRepo;
       if (token.name === 'UsageItemRepository') return state.usageItemRepo;
       return actual.injectRepo(token);
     }
-  };
-});
-
-vi.mock('@fastgpt/dal/db/repos/dataset/repo', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/dal/db/repos/dataset/repo')>();
-  return {
-    ...actual,
-    getOceanBaseDatasetTrainingGate: () => (state.obActive ? state.datasetGateOps : undefined)
-  };
-});
-
-vi.mock('@fastgpt/dal/db/repos/datasetCollection/repo', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@fastgpt/dal/db/repos/datasetCollection/repo')>();
-  return {
-    ...actual,
-    getOceanBaseDatasetCollectionTrainingOrchestration: () =>
-      state.obActive ? state.collectionOrch : undefined
   };
 });
 
@@ -303,9 +307,21 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
       outerTx.dispose('aborted');
     }
 
-    const pauseOwnedWithDataset = vi.fn().mockResolvedValue(datasetId);
-    const lockForTrainingCommit = vi.fn().mockResolvedValue(false);
-    const setTeamTrainingPause = vi.fn();
+    const callOrder: string[] = [];
+    const findDatasetIdById = vi.fn().mockResolvedValue(datasetId);
+    const pauseOwnedWithDataset = vi.fn().mockImplementation(async () => {
+      callOrder.push('collection');
+      return datasetId;
+    });
+    const lockForTrainingCommit = vi.fn().mockImplementation(async () => {
+      callOrder.push('dataset');
+      return false;
+    });
+    const setTeamTrainingPause = vi.fn().mockImplementation(async () => {
+      callOrder.push('decision');
+      return undefined;
+    });
+    state.collectionRepo = { findDatasetIdById };
     state.datasetGateOps = { lockForTrainingCommit };
     state.collectionOrch = {
       pauseOwnedTrainingRunWithDatasetId: pauseOwnedWithDataset,
@@ -318,6 +334,13 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
       status: 'paused_unpaid'
     });
     expect(paused).toBe(false);
+    expect(findDatasetIdById).toHaveBeenCalledWith({
+      teamId,
+      collectionId,
+      useReadReplica: false
+    });
+    expect(callOrder).toEqual(['dataset']);
+    expect(pauseOwnedWithDataset).not.toHaveBeenCalled();
     expect(setTeamTrainingPause).not.toHaveBeenCalled();
   });
 
@@ -327,10 +350,14 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     const colTrigger = createEntityId();
     const colOther = createEntityId();
     const pausedAt = new Date('2026-12-22T01:02:03.456Z');
-    const setTeamTrainingPause = vi.fn().mockResolvedValue({
-      status: 'paused_unpaid',
-      pausedAt,
-      version: 3
+    const lockOrder: string[] = [];
+    const setTeamTrainingPause = vi.fn().mockImplementation(async () => {
+      lockOrder.push('decision');
+      return {
+        status: 'paused_unpaid',
+        pausedAt,
+        version: 3
+      };
     });
     const findTeamTrainingPause = vi.fn().mockResolvedValue({
       status: 'paused_unpaid',
@@ -340,9 +367,18 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     const touchTeamTrainingPause = vi.fn().mockResolvedValue(false);
     const clearTrainingPause = vi.fn().mockResolvedValue(true);
     const pauseTeamCollections = vi.fn().mockResolvedValue(1);
-    state.datasetGateOps = { lockForTrainingCommit: vi.fn().mockResolvedValue(true) };
+    state.collectionRepo = { findDatasetIdById: vi.fn().mockResolvedValue(datasetId) };
+    state.datasetGateOps = {
+      lockForTrainingCommit: vi.fn().mockImplementation(async () => {
+        lockOrder.push('dataset');
+        return true;
+      })
+    };
     state.collectionOrch = {
-      pauseOwnedTrainingRunWithDatasetId: vi.fn().mockResolvedValue(datasetId),
+      pauseOwnedTrainingRunWithDatasetId: vi.fn().mockImplementation(async () => {
+        lockOrder.push('collection');
+        return datasetId;
+      }),
       listActiveTeamTrainingPageForOrchestration: vi.fn().mockResolvedValue({
         items: [{ collectionId: colOther, datasetId, parseActive: true }],
         nextCursor: undefined
@@ -360,6 +396,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
       status: 'paused_unpaid'
     });
     expect(paused).toBe(true);
+    expect(lockOrder).toEqual(['dataset', 'collection', 'decision']);
     expect(setTeamTrainingPause).toHaveBeenCalledTimes(1);
     expect(touchTeamTrainingPause).toHaveBeenCalledTimes(1);
     // 决定已被替换/清除：不得继续执行 clearTrainingPause。
@@ -436,7 +473,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
       })
     };
     state.collectionOrch = {
-      bumpOrInitializeTrainingWithPauseGuard: bumpWithGuard,
+      bumpTrainingWithPauseGuard: bumpWithGuard,
       findTeamTrainingPause: vi.fn().mockResolvedValue({
         status: 'paused_unpaid',
         pausedAt,
@@ -464,10 +501,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     });
     expect(bumpWithGuard).toHaveBeenCalledWith(
       expect.objectContaining({
-        mode: expect.objectContaining({
-          kind: 'bump',
-          resume: false
-        })
+        resume: false
       })
     );
   });

@@ -107,6 +107,7 @@ import {
   type DatasetListSort,
   type DatasetModelIssueCandidateDTO,
   type DatasetModelIssueScanRowDTO,
+  DatasetTrainingGateReadSchema,
   type DatasetModelReferenceSlotRowDTO,
   type DatasetModelReplacementRowDTO,
   type DatasetModelSlotExpectedState,
@@ -3603,7 +3604,7 @@ export class OceanBaseDatasetRepository
     if (row === undefined) {
       return null;
     }
-    return { active: row.delete_time === null };
+    return this.parseRow({ deleteTime: row.delete_time }, DatasetTrainingGateReadSchema);
   }
 
   async lockForTrainingCommit({

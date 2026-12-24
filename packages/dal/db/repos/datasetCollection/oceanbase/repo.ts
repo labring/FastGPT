@@ -7034,13 +7034,18 @@ export class OceanBaseDatasetCollectionRepository
     }
   }
 
-  async bumpOrInitializeTraining({
+  private async bumpTrainingRow({
     teamId,
     datasetId,
     collectionId,
-    mode,
+    resume,
+    resumeFrom,
+    activateParse,
+    parsePayload,
     tx
-  }: Parameters<DatasetCollectionRepository['bumpOrInitializeTraining']>[0]): Promise<boolean> {
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['bumpTrainingWithPauseGuard']
+  >[0]): Promise<boolean> {
     const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedDatasetId = this.tryNormalizeId(datasetId);
@@ -7049,51 +7054,92 @@ export class OceanBaseDatasetCollectionRepository
       return false;
     }
 
-    if (mode.kind === 'bump') {
-      return writeTx.run(async (activeExecutor) => {
-        let query = activeExecutor
-          .selectFrom(DatasetCollectionTableName)
-          .select(TRAINING_COLUMNS)
-          .where('_id', '=', normalizedColId)
-          .where('team_id', '=', normalizedTeamId)
-          .where('dataset_id', '=', normalizedDatasetId)
-          .where('delete_time', 'is', null);
-        if (mode.activateParse) {
-          query = query.where(
-            sql<SqlBool>`(training_parse_run_id IS NULL OR training_parse_status = 'error')`
-          );
-        } else {
-          query = query.where(
-            sql<SqlBool>`(training_parse_clear_before_promote IS NULL OR training_parse_clear_before_promote != 1)`
-          );
+    return writeTx.run(async (activeExecutor, activeTx) => {
+      const [existing] = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        limit: 1,
+        buildQuery: (db) => {
+          let query = db
+            .selectFrom(DatasetCollectionTableName)
+            .select(TRAINING_COLUMNS)
+            .where('_id', '=', normalizedColId)
+            .where('team_id', '=', normalizedTeamId)
+            .where('dataset_id', '=', normalizedDatasetId)
+            .where('delete_time', 'is', null);
+          if (activateParse) {
+            query = query.where(
+              sql<SqlBool>`(training_parse_run_id IS NULL OR training_parse_status = 'error')`
+            );
+          } else {
+            query = query.where(
+              sql<SqlBool>`(training_parse_clear_before_promote IS NULL OR training_parse_clear_before_promote != 1)`
+            );
+          }
+          return query;
         }
-        const existing = await query.forUpdate().limit(1).executeTakeFirst();
-        if (!existing) {
+      });
+      if (!existing) {
+        return false;
+      }
+
+      const training = buildTrainingObject(existing) ?? {};
+      if (resume && resumeFrom) {
+        const currentPausedAtMs =
+          training.pausedAt instanceof Date ? training.pausedAt.getTime() : null;
+        const expectedPausedAtMs = resumeFrom.pausedAt?.getTime() ?? null;
+        if (training.status !== resumeFrom.status || currentPausedAtMs !== expectedPausedAtMs) {
           return false;
         }
+      }
 
-        const training = buildTrainingObject(existing) ?? {};
-        training.revision =
-          Number(parseOceanBaseIntegerColumn(existing.training_revision) ?? 0) + 1;
-        if (mode.resume) {
-          training.status = 'active';
-          delete training.pausedAt;
-          delete training.runId;
-          delete training.runningItems;
-        }
-        if (mode.activateParse) {
-          training.parse = buildActiveParseObject(mode.parsePayload);
-          delete training.runId;
-          delete training.runningItems;
-        }
-        await activeExecutor
-          .updateTable(DatasetCollectionTableName)
-          .set(serializeTrainingColumns(training))
-          .where('_id', '=', normalizedColId)
-          .limit(1)
-          .executeTakeFirst();
-        return true;
+      training.revision = Number(parseOceanBaseIntegerColumn(existing.training_revision) ?? 0) + 1;
+      if (resume) {
+        training.status = 'active';
+        delete training.pausedAt;
+        delete training.runId;
+        delete training.runningItems;
+      }
+      if (activateParse) {
+        training.parse = buildActiveParseObject(parsePayload);
+        delete training.runId;
+        delete training.runningItems;
+      }
+      await activeExecutor
+        .updateTable(DatasetCollectionTableName)
+        .set(serializeTrainingColumns(training))
+        .where('_id', '=', normalizedColId)
+        .limit(1)
+        .executeTakeFirst();
+      return true;
+    });
+  }
+
+  async bumpOrInitializeTraining({
+    teamId,
+    datasetId,
+    collectionId,
+    mode,
+    tx
+  }: Parameters<DatasetCollectionRepository['bumpOrInitializeTraining']>[0]): Promise<boolean> {
+    if (mode.kind === 'bump') {
+      return this.bumpTrainingRow({
+        teamId,
+        datasetId,
+        collectionId,
+        resume: mode.resume,
+        activateParse: mode.activateParse,
+        parsePayload: mode.parsePayload,
+        tx
       });
+    }
+
+    const writeTx = this.prepareWriteTx(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedDatasetId = this.tryNormalizeId(datasetId);
+    const normalizedColId = this.tryNormalizeId(collectionId);
+    if (normalizedTeamId === null || normalizedDatasetId === null || normalizedColId === null) {
+      return false;
     }
 
     const validUsageId = this.normalizeId(EntityIdStringSchema.parse(mode.usageId));
@@ -7362,47 +7408,51 @@ export class OceanBaseDatasetCollectionRepository
     });
   }
 
-  async pauseOwnedTrainingRun({
+  private async pauseOwnedTrainingRow({
     teamId,
     collectionId,
     runId,
     status,
     pausedAt,
     tx
-  }: {
-    teamId: string;
-    collectionId: string;
-    runId: string;
-    status: DatasetCollectionTrainingPausedStatus;
-    pausedAt: Date;
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<
+    DatasetCollectionTrainingOrchestrationOperations['pauseOwnedTrainingRunWithDatasetId']
+  >[0]): Promise<string | null> {
     const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedColId = this.tryNormalizeId(collectionId);
     if (normalizedTeamId === null || normalizedColId === null || !runId) {
-      return false;
+      return null;
     }
 
     const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
 
-    return writeTx.run(async (activeExecutor) => {
-      const existing = await activeExecutor
-        .selectFrom(DatasetCollectionTableName)
-        .select(TRAINING_COLUMNS)
-        .where('_id', '=', normalizedColId)
-        .where('team_id', '=', normalizedTeamId)
-        .where('delete_time', 'is', null)
-        .where('training_status', '=', 'active')
-        .where(
-          sql<SqlBool>`CAST(${sql.ref('training_run_id')} AS BINARY) = ${sqlOceanBaseBinary(runId)}`
-        )
-        .forUpdate()
-        .limit(1)
-        .executeTakeFirst();
+    return writeTx.run(async (activeExecutor, activeTx) => {
+      const [existing] = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        limit: 1,
+        buildQuery: (db) =>
+          db
+            .selectFrom(DatasetCollectionTableName)
+            .select(['dataset_id', ...TRAINING_COLUMNS])
+            .where('_id', '=', normalizedColId)
+            .where('team_id', '=', normalizedTeamId)
+            .where('delete_time', 'is', null)
+            .where('training_status', '=', 'active')
+            .where(
+              sql<SqlBool>`CAST(${sql.ref('training_run_id')} AS BINARY) = ${sqlOceanBaseBinary(runId)}`
+            )
+      });
       if (!existing) {
-        return false;
+        return null;
       }
+      // 通过窄读 Schema 校验所属 dataset_id，避免损坏或缺失主键静默透传。
+      const { datasetId } = this.parseRow(
+        { datasetId: existing.dataset_id },
+        DatasetCollectionDatasetIdReadSchema.required()
+      );
       const training = buildTrainingObject(existing) ?? {};
       training.status = validStatus;
       training.pausedAt = validPausedAt;
@@ -7415,8 +7465,20 @@ export class OceanBaseDatasetCollectionRepository
         .where('_id', '=', normalizedColId)
         .limit(1)
         .executeTakeFirst();
-      return true;
+      return datasetId;
     });
+  }
+
+  async pauseOwnedTrainingRun(
+    params: {
+      teamId: string;
+      collectionId: string;
+      runId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ): Promise<boolean> {
+    return (await this.pauseOwnedTrainingRow(params)) !== null;
   }
 
   async pauseTeamActiveParseTrainingRuns({
@@ -7538,6 +7600,53 @@ export class OceanBaseDatasetCollectionRepository
     };
   }
 
+  private async pauseTeamTrainingCollectionChunk({
+    activeExecutor,
+    activeTx,
+    teamId,
+    collectionIds,
+    status,
+    pausedAt
+  }: {
+    activeExecutor: Kysely<DatasetCollectionDatabase>;
+    activeTx: DbSession;
+    teamId: string;
+    collectionIds: readonly string[];
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  }): Promise<number> {
+    const rows = await this.selectForUpdate({
+      tx: activeTx,
+      skipLocked: false,
+      buildQuery: (db) =>
+        db
+          .selectFrom(DatasetCollectionTableName)
+          .select(['_id', ...TRAINING_COLUMNS])
+          .where('team_id', '=', teamId)
+          .where('_id', 'in', collectionIds)
+          .where('delete_time', 'is', null)
+          .where('training_status', '=', 'active')
+          .where('training_parse_run_id', 'is', null)
+    });
+    let modified = 0;
+    for (const row of rows) {
+      const training = buildTrainingObject(row) ?? {};
+      training.status = status;
+      training.pausedAt = pausedAt;
+      training.revision = Number(parseOceanBaseIntegerColumn(row.training_revision) ?? 0) + 1;
+      delete training.runId;
+      delete training.runningItems;
+      await activeExecutor
+        .updateTable(DatasetCollectionTableName)
+        .set(serializeTrainingColumns(training))
+        .where('_id', '=', row._id)
+        .limit(1)
+        .executeTakeFirst();
+      modified += 1;
+    }
+    return modified;
+  }
+
   async pauseTeamTrainingCollections({
     teamId,
     collectionIds,
@@ -7560,34 +7669,17 @@ export class OceanBaseDatasetCollectionRepository
     const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
 
-    return writeTx.run(async (activeExecutor) => {
+    return writeTx.run(async (activeExecutor, activeTx) => {
       let modified = 0;
       for (const chunk of this.chunkBatch(validIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
-        const rows = await activeExecutor
-          .selectFrom(DatasetCollectionTableName)
-          .select(['_id', ...TRAINING_COLUMNS])
-          .where('team_id', '=', normalizedTeamId)
-          .where('_id', 'in', chunk)
-          .where('delete_time', 'is', null)
-          .where('training_status', '=', 'active')
-          .where('training_parse_run_id', 'is', null)
-          .forUpdate()
-          .execute();
-        for (const row of rows) {
-          const training = buildTrainingObject(row) ?? {};
-          training.status = validStatus;
-          training.pausedAt = validPausedAt;
-          training.revision = Number(parseOceanBaseIntegerColumn(row.training_revision) ?? 0) + 1;
-          delete training.runId;
-          delete training.runningItems;
-          await activeExecutor
-            .updateTable(DatasetCollectionTableName)
-            .set(serializeTrainingColumns(training))
-            .where('_id', '=', row._id)
-            .limit(1)
-            .executeTakeFirst();
-          modified += 1;
-        }
+        modified += await this.pauseTeamTrainingCollectionChunk({
+          activeExecutor,
+          activeTx,
+          teamId: normalizedTeamId,
+          collectionIds: chunk,
+          status: validStatus,
+          pausedAt: validPausedAt
+        });
       }
       return modified;
     });
@@ -8003,107 +8095,12 @@ export class OceanBaseDatasetCollectionRepository
     );
   }
 
-  async bumpOrInitializeTrainingWithPauseGuard({
-    teamId,
-    datasetId,
-    collectionId,
-    mode,
-    tx
-  }: Parameters<
-    DatasetCollectionTrainingOrchestrationOperations['bumpOrInitializeTrainingWithPauseGuard']
-  >[0]): Promise<boolean> {
-    const writeTx = this.prepareWriteTx(tx);
-    const normalizedTeamId = this.tryNormalizeId(teamId);
-    const normalizedDatasetId = this.tryNormalizeId(datasetId);
-    const normalizedColId = this.tryNormalizeId(collectionId);
-    if (normalizedTeamId === null || normalizedDatasetId === null || normalizedColId === null) {
-      return false;
-    }
-
-    if (mode.kind === 'bump') {
-      return writeTx.run(async (activeExecutor, activeTx) => {
-        const [existing] = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          limit: 1,
-          buildQuery: (db) => {
-            let query = db
-              .selectFrom(DatasetCollectionTableName)
-              .select(TRAINING_COLUMNS)
-              .where('_id', '=', normalizedColId)
-              .where('team_id', '=', normalizedTeamId)
-              .where('dataset_id', '=', normalizedDatasetId)
-              .where('delete_time', 'is', null);
-            if (mode.activateParse) {
-              query = query.where(
-                sql<SqlBool>`(training_parse_run_id IS NULL OR training_parse_status = 'error')`
-              );
-            } else {
-              query = query.where(
-                sql<SqlBool>`(training_parse_clear_before_promote IS NULL OR training_parse_clear_before_promote != 1)`
-              );
-            }
-            return query;
-          }
-        });
-        if (!existing) {
-          return false;
-        }
-
-        const training = buildTrainingObject(existing) ?? {};
-        if (mode.resume && mode.resumeFrom) {
-          const currentPausedAtMs =
-            training.pausedAt instanceof Date ? training.pausedAt.getTime() : null;
-          const expectedPausedAtMs = mode.resumeFrom.pausedAt?.getTime() ?? null;
-          if (
-            training.status !== mode.resumeFrom.status ||
-            currentPausedAtMs !== expectedPausedAtMs
-          ) {
-            return false;
-          }
-        }
-
-        training.revision =
-          Number(parseOceanBaseIntegerColumn(existing.training_revision) ?? 0) + 1;
-        if (mode.resume) {
-          training.status = 'active';
-          delete training.pausedAt;
-          delete training.runId;
-          delete training.runningItems;
-        }
-        if (mode.activateParse) {
-          training.parse = buildActiveParseObject(mode.parsePayload);
-          delete training.runId;
-          delete training.runningItems;
-        }
-        await activeExecutor
-          .updateTable(DatasetCollectionTableName)
-          .set(serializeTrainingColumns(training))
-          .where('_id', '=', normalizedColId)
-          .limit(1)
-          .executeTakeFirst();
-        return true;
-      });
-    }
-
-    const validUsageId = this.normalizeId(EntityIdStringSchema.parse(mode.usageId));
-    const parseState = mode.activateParse ? buildActiveParseObject(mode.parsePayload) : undefined;
-    const serialized = serializeTrainingColumns({
-      status: 'active',
-      usageId: validUsageId,
-      revision: 1,
-      ...(parseState ? { parse: parseState } : {})
-    });
-    const res = await writeTx.executor
-      .updateTable(DatasetCollectionTableName)
-      .set(serialized)
-      .where('_id', '=', normalizedColId)
-      .where('team_id', '=', normalizedTeamId)
-      .where('dataset_id', '=', normalizedDatasetId)
-      .where('delete_time', 'is', null)
-      .limit(1)
-      .executeTakeFirst();
-    return (res.numUpdatedRows ?? 0n) > 0n;
+  async bumpTrainingWithPauseGuard(
+    params: Parameters<
+      DatasetCollectionTrainingOrchestrationOperations['bumpTrainingWithPauseGuard']
+    >[0]
+  ): Promise<boolean> {
+    return this.bumpTrainingRow(params);
   }
 
   async revokeActiveTrainingCollections({
@@ -8145,60 +8142,12 @@ export class OceanBaseDatasetCollectionRepository
     return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
   }
 
-  async pauseOwnedTrainingRunWithDatasetId({
-    teamId,
-    collectionId,
-    runId,
-    status,
-    pausedAt,
-    tx
-  }: Parameters<
-    DatasetCollectionTrainingOrchestrationOperations['pauseOwnedTrainingRunWithDatasetId']
-  >[0]): Promise<string | null> {
-    const writeTx = this.prepareWriteTx(tx);
-    const normalizedTeamId = this.tryNormalizeId(teamId);
-    const normalizedColId = this.tryNormalizeId(collectionId);
-    if (normalizedTeamId === null || normalizedColId === null || !runId) {
-      return null;
-    }
-
-    const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
-    const validPausedAt = PersistedDateSchema.parse(pausedAt);
-
-    return writeTx.run(async (activeExecutor, activeTx) => {
-      const [existing] = await this.selectForUpdate({
-        tx: activeTx,
-        skipLocked: false,
-        limit: 1,
-        buildQuery: (db) =>
-          db
-            .selectFrom(DatasetCollectionTableName)
-            .select(['dataset_id', ...TRAINING_COLUMNS])
-            .where('_id', '=', normalizedColId)
-            .where('team_id', '=', normalizedTeamId)
-            .where('delete_time', 'is', null)
-            .where('training_status', '=', 'active')
-            .where(
-              sql<SqlBool>`CAST(${sql.ref('training_run_id')} AS BINARY) = ${sqlOceanBaseBinary(runId)}`
-            )
-      });
-      if (!existing) {
-        return null;
-      }
-      const training = buildTrainingObject(existing) ?? {};
-      training.status = validStatus;
-      training.pausedAt = validPausedAt;
-      training.revision = Number(parseOceanBaseIntegerColumn(existing.training_revision) ?? 0) + 1;
-      delete training.runId;
-      delete training.runningItems;
-      await activeExecutor
-        .updateTable(DatasetCollectionTableName)
-        .set(serializeTrainingColumns(training))
-        .where('_id', '=', normalizedColId)
-        .limit(1)
-        .executeTakeFirst();
-      return normalizeEntityId(existing.dataset_id);
-    });
+  async pauseOwnedTrainingRunWithDatasetId(
+    params: Parameters<
+      DatasetCollectionTrainingOrchestrationOperations['pauseOwnedTrainingRunWithDatasetId']
+    >[0]
+  ): Promise<string | null> {
+    return this.pauseOwnedTrainingRow(params);
   }
 
   async listActiveTeamTrainingPageForOrchestration({
@@ -8299,38 +8248,16 @@ export class OceanBaseDatasetCollectionRepository
     const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
 
-    return writeTx.run(async (activeExecutor, activeTx) => {
-      const rows = await this.selectForUpdate({
-        tx: activeTx,
-        skipLocked: false,
-        buildQuery: (db) =>
-          db
-            .selectFrom(DatasetCollectionTableName)
-            .select(['_id', ...TRAINING_COLUMNS])
-            .where('team_id', '=', normalizedTeamId)
-            .where('_id', 'in', validIds)
-            .where('delete_time', 'is', null)
-            .where('training_status', '=', 'active')
-            .where('training_parse_run_id', 'is', null)
-      });
-      let modified = 0;
-      for (const row of rows) {
-        const training = buildTrainingObject(row) ?? {};
-        training.status = validStatus;
-        training.pausedAt = validPausedAt;
-        training.revision = Number(parseOceanBaseIntegerColumn(row.training_revision) ?? 0) + 1;
-        delete training.runId;
-        delete training.runningItems;
-        await activeExecutor
-          .updateTable(DatasetCollectionTableName)
-          .set(serializeTrainingColumns(training))
-          .where('_id', '=', row._id)
-          .limit(1)
-          .executeTakeFirst();
-        modified += 1;
-      }
-      return modified;
-    });
+    return writeTx.run((activeExecutor, activeTx) =>
+      this.pauseTeamTrainingCollectionChunk({
+        activeExecutor,
+        activeTx,
+        teamId: normalizedTeamId,
+        collectionIds: validIds,
+        status: validStatus,
+        pausedAt: validPausedAt
+      })
+    );
   }
 
   async setTeamTrainingPause({

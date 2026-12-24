@@ -3,7 +3,7 @@ import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChunkSettingModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import {
@@ -13,10 +13,7 @@ import {
 } from '@fastgpt/dal/db/oceanbase/base';
 import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetRepository } from '../../../../db/repos/dataset/oceanbase/repo';
-import {
-  DatasetRepoToken,
-  getOceanBaseDatasetTrainingGate
-} from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type {
   DatasetRepository,
   DatasetTrainingGateOperations
@@ -25,6 +22,7 @@ import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
+  assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMockOceanBaseKysely,
@@ -3656,15 +3654,13 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
   });
 });
 
-describe.each(obBackends)('DatasetTrainingGateOperations contract ($name)', (backend) => {
+describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backend) => {
   let ctx!: ContractBackendContext;
   let gateOps!: DatasetTrainingGateOperations;
 
   beforeAll(async () => {
     ctx = await backend.setup();
-    const ops = getOceanBaseDatasetTrainingGate();
-    if (!ops) throw new Error('Expected OceanBase dataset training gate operations');
-    gateOps = ops;
+    gateOps = injectRepo(DatasetTrainingGateRepoToken);
   }, 60_000);
 
   afterAll(async () => {
@@ -3675,105 +3671,100 @@ describe.each(obBackends)('DatasetTrainingGateOperations contract ($name)', (bac
     await ctx.clearAll();
   });
 
-  it('enforces deleteTime gate regardless of rebuildTask, rejects foreign-dialect tx, and uses PRIMARY index', async () => {
+  it('enforces deleteTime gate regardless of rebuildTask, shares container singleton, rejects corrupted deleteTime, and uses PRIMARY index', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
     const tmbId = createEntityId();
-    const activeId = createEntityId();
-    const rebuildingId = createEntityId();
-    const deletedId = createEntityId();
     const now = new Date('2026-12-22T00:00:00.000Z');
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const active = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 'active-gate',
+        intro: ''
+      }
+    });
+    const rebuilding = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 'rebuilding-gate',
+        intro: ''
+      }
+    });
+    const deleted = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 'deleted-gate',
+        intro: ''
+      }
+    });
+    await datasetRepo.markDeleted({ teamId, datasetIds: [deleted._id] });
+
+    if (backend.dialect === 'mongo') {
+      expect(await gateOps.findTrainingGate({ teamId, datasetId: active._id })).toEqual({
+        active: true
+      });
+      expect(await gateOps.findTrainingGate({ teamId, datasetId: deleted._id })).toEqual({
+        active: false
+      });
+      expect(
+        await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: active._id })
+      ).toEqual({ active: false });
+      expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: deleted._id })).toBe(true);
+      return;
+    }
+
+    // 验证容器复用了 DatasetRepoToken 的同一个 OceanBaseDatasetRepository 实例（无额外 WeakMap）。
+    expect(resolveRepoInstance(DatasetTrainingGateRepoToken)).toBe(
+      resolveRepoInstance(DatasetRepoToken)
+    );
+
     const executor = getOceanBaseExecutor<DatasetDatabase>({
       datasource: 'main',
       useReadReplica: false
     });
+    await executor
+      .updateTable(DatasetTableName)
+      .set({
+        rebuild_task_run_id: Buffer.from(createEntityId(), 'utf8'),
+        rebuild_task_json: JSON.stringify({ kind: 'embedding' })
+      })
+      .where('_id', '=', rebuilding._id)
+      .execute();
 
-    const insertRow = (
-      id: string,
-      extra: Partial<Insertable<DatasetDatabase[typeof DatasetTableName]>>
-    ) =>
-      executor
-        .insertInto(DatasetTableName)
-        .values({
-          _id: id,
-          parent_id: null,
-          ancestor_ids_json: JSON.stringify([]),
-          user_id: null,
-          team_id: teamId,
-          tmb_id: tmbId,
-          type: DatasetTypeEnum.dataset,
-          avatar: '',
-          name: id,
-          intro: '',
-          create_time: now,
-          update_time: now,
-          vector_model: null,
-          vector_model_id: null,
-          agent_model: null,
-          agent_model_id: null,
-          vlm_model: null,
-          vlm_model_id: null,
-          model_issues_json: null,
-          website_config_json: null,
-          website_rebuild_pending: null,
-          chunk_settings_json: null,
-          sangfor_file_parse_config_json: null,
-          inherit_permission: 1,
-          collection_permission_enabled: 0,
-          collection_permission_task_enable: null,
-          collection_permission_task_run_id: null,
-          collection_permission_task_step: null,
-          collection_permission_task_json: null,
-          collection_permission_task_updated_at: null,
-          collection_permission_version: 0,
-          rebuild_task_json: null,
-          rebuild_task_run_id: null,
-          rebuild_task_step: null,
-          rebuild_task_updated_at: null,
-          sync_scope_version: 0,
-          vector_data_json: null,
-          api_dataset_server_json: null,
-          delete_time: null,
-          auto_sync: null,
-          next_sync_at: null,
-          sync_all: 0,
-          external_read_url: null,
-          default_permission: null,
-          api_server_json: null,
-          feishu_server_json: null,
-          yuque_server_json: null,
-          dingtalk_server_json: null,
-          ...extra
-        })
-        .execute();
-
-    await insertRow(activeId, {});
-    await insertRow(rebuildingId, {
-      rebuild_task_run_id: Buffer.from(createEntityId(), 'utf8'),
-      rebuild_task_json: JSON.stringify({ kind: 'embedding' })
-    });
-    await insertRow(deletedId, { delete_time: now });
-
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: activeId })).toEqual({
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: active._id })).toEqual({
       active: true
     });
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: rebuildingId })).toEqual({
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: rebuilding._id })).toEqual({
       active: true
     });
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: deletedId })).toEqual({
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: deleted._id })).toEqual({
       active: false
     });
-    expect(await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: activeId })).toBeNull();
+    expect(
+      await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: active._id })
+    ).toBeNull();
     expect(await gateOps.findTrainingGate({ teamId, datasetId: createEntityId() })).toBeNull();
-    expect(await gateOps.findTrainingGate({ teamId: 'bad', datasetId: activeId })).toBeNull();
+    expect(await gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id })).toBeNull();
 
-    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: activeId })).toBe(true);
-    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: rebuildingId })).toBe(true);
-    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: deletedId })).toBe(false);
-    expect(await gateOps.lockForTrainingCommit({ teamId: otherTeamId, datasetId: activeId })).toBe(
+    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: active._id })).toBe(true);
+    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: rebuilding._id })).toBe(true);
+    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: deleted._id })).toBe(false);
+    expect(
+      await gateOps.lockForTrainingCommit({ teamId: otherTeamId, datasetId: active._id })
+    ).toBe(false);
+    expect(await gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: active._id })).toBe(
       false
     );
-    expect(await gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: activeId })).toBe(false);
 
     const wrongTx = createManagedDbSession({
       dialect: 'mongo',
@@ -3782,32 +3773,129 @@ describe.each(obBackends)('DatasetTrainingGateOperations contract ($name)', (bac
     });
     try {
       await expect(
-        gateOps.findTrainingGate({ teamId: 'bad', datasetId: activeId, tx: wrongTx.session })
+        gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id, tx: wrongTx.session })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
-        gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: activeId, tx: wrongTx.session })
+        gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: active._id, tx: wrongTx.session })
       ).rejects.toThrow(DbConfigurationError);
     } finally {
       wrongTx.dispose('aborted');
     }
 
+    // 窄读 Schema Fail-Fast：损坏的非空 delete_time 抛 DbRecordCorruptedError。
+    const mockDb = createMockOceanBaseKysely(async () => ({
+      rows: [{ _id: active._id, delete_time: 'not-a-date' }]
+    }));
+    const mockRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mockDb.db,
+      transactionRunner: async ({ execute }) => execute(mockDb.db)
+    });
+    const mockGateRepo = new OceanBaseDatasetRepository(mockRuntime);
+    await expect(mockGateRepo.findTrainingGate({ teamId, datasetId: active._id })).rejects.toThrow(
+      DbRecordCorruptedError
+    );
+
+    // 铺同租户非命中 + 多租户噪声并 ANALYZE TABLE，校验两条 SQL 均精确命中 PRIMARY 且无全扫。
+    const noiseRows: Array<Insertable<DatasetDatabase[typeof DatasetTableName]>> = [];
+    for (let i = 0; i < 450; i += 1) {
+      const id = createEntityId();
+      const rowTeamId = i < 150 ? teamId : createEntityId();
+      noiseRows.push({
+        _id: id,
+        parent_id: null,
+        ancestor_ids_json: JSON.stringify([]),
+        user_id: null,
+        team_id: rowTeamId,
+        tmb_id: tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: `noise-${i}`,
+        intro: '',
+        create_time: now,
+        update_time: now,
+        vector_model: null,
+        vector_model_id: null,
+        agent_model: null,
+        agent_model_id: null,
+        vlm_model: null,
+        vlm_model_id: null,
+        model_issues_json: null,
+        website_config_json: null,
+        website_rebuild_pending: null,
+        chunk_settings_json: null,
+        sangfor_file_parse_config_json: null,
+        inherit_permission: 1,
+        collection_permission_enabled: 0,
+        collection_permission_task_enable: null,
+        collection_permission_task_run_id: null,
+        collection_permission_task_step: null,
+        collection_permission_task_json: null,
+        collection_permission_task_updated_at: null,
+        collection_permission_version: 0,
+        rebuild_task_json: null,
+        rebuild_task_run_id: null,
+        rebuild_task_step: null,
+        rebuild_task_updated_at: null,
+        sync_scope_version: 0,
+        vector_data_json: null,
+        api_dataset_server_json: null,
+        delete_time: i % 5 === 0 ? now : null,
+        auto_sync: null,
+        next_sync_at: null,
+        sync_all: 0,
+        external_read_url: null,
+        default_permission: null,
+        api_server_json: null,
+        feishu_server_json: null,
+        yuque_server_json: null,
+        dingtalk_server_json: null
+      });
+    }
+    for (let offset = 0; offset < noiseRows.length; offset += 150) {
+      await executor
+        .insertInto(DatasetTableName)
+        .values(noiseRows.slice(offset, offset + 150))
+        .execute();
+    }
+    await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
+
     const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
       executor,
       repoToken: DatasetRepoToken
     });
-    const readPlans = await explainQueries(
-      await captureNonTx(() => gateOps.findTrainingGate({ teamId, datasetId: activeId }))
-    );
-    expect(readPlans.length).toBeGreaterThan(0);
+    const readPlans = await assertOceanBaseExplainEntries({
+      captured: await captureNonTx(() =>
+        gateOps.findTrainingGate({ teamId, datasetId: active._id })
+      ),
+      explainQueries,
+      rules: [
+        {
+          sqlPrefix: 'select',
+          scans: [{ table: DatasetTableName, index: 'PRIMARY' }],
+          label: 'findTrainingGate'
+        }
+      ],
+      label: 'findTrainingGate'
+    });
     for (const entry of readPlans) {
       expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
     }
-    const lockPlans = await explainQueries(
-      await captureRolledBackTx((tx) =>
-        gateOps.lockForTrainingCommit({ teamId, datasetId: activeId, tx })
-      )
-    );
-    expect(lockPlans.length).toBeGreaterThan(0);
+    const lockPlans = await assertOceanBaseExplainEntries({
+      captured: await captureRolledBackTx((tx) =>
+        gateOps.lockForTrainingCommit({ teamId, datasetId: active._id, tx })
+      ),
+      explainQueries,
+      rules: [
+        {
+          sqlPrefix: 'update',
+          scans: [{ table: DatasetTableName, index: 'PRIMARY' }],
+          label: 'lockForTrainingCommit'
+        }
+      ],
+      label: 'lockForTrainingCommit'
+    });
     for (const entry of lockPlans) {
       expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
     }

@@ -147,6 +147,16 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
         return { deleteByTeam: mocks.deleteTeamDiscountCouponByTeam };
       }
       if (token.name === 'UsageTaskRepository') return { hasPending: mocks.hasPending };
+      if (token.name === 'DatasetCollectionTrainingOrchestrationRepository') {
+        return {
+          bounded: mocks.canRunOceanBasePauseRecovery
+            ? {
+                deleteTrainingPauseByTeam: mocks.deleteTrainingPauseByTeam,
+                findTeamTrainingPauseState: mocks.findTrainingPauseState
+              }
+            : undefined
+        };
+      }
       if (token.name === 'TeamSubscriptionRepository') {
         return { deleteByTeam: mocks.deleteTeamSubscriptionByTeam };
       }
@@ -163,21 +173,6 @@ vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
       mocks.finalTxDialect === 'oceanbase' && repos.length > 0
         ? 'oceanbase'
         : actual.resolveTransactionDialect(repos)
-  };
-});
-
-vi.mock('@fastgpt/dal/db/repos/datasetCollection/repo', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@fastgpt/dal/db/repos/datasetCollection/repo')>();
-  return {
-    ...actual,
-    getOceanBaseDatasetCollectionTrainingOrchestration: () =>
-      mocks.canRunOceanBasePauseRecovery
-        ? {
-            deleteTrainingPauseByTeam: mocks.deleteTrainingPauseByTeam,
-            findTeamTrainingPauseState: mocks.findTrainingPauseState
-          }
-        : undefined
   };
 });
 

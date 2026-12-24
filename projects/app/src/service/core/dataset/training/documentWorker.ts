@@ -7,8 +7,11 @@ import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetCollectionRepoToken,
+  DatasetCollectionTrainingOrchestrationRepoToken
+} from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
@@ -80,7 +83,6 @@ import {
 import {
   claimDatasetTrainingRun,
   findDatasetTrainingGate,
-  isOceanBaseDatasetTrainingOrchestrationActive,
   isPreparingDocument,
   cleanupDatasetParseChunksByRun,
   clearDatasetTrainingProgress,
@@ -90,7 +92,6 @@ import {
   getActiveDatasetTrainingParseState,
   getDeletableParseRawTextS3Key,
   iterateDatasetParsePages,
-  lockDatasetTrainingCommit,
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
   markDatasetTrainingRebuildBatchRunning,
@@ -220,7 +221,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
         tx
       });
       if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
-      if (isOceanBaseDatasetTrainingOrchestrationActive()) {
+      if (injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded) {
         const gate = await findDatasetTrainingGate({
           teamId: String(scope.teamId),
           datasetId: String(scope.datasetId),
@@ -1859,7 +1860,7 @@ async function canStartWork(
   { checkDatasetCapacity = false }: { checkDatasetCapacity?: boolean } = {}
 ) {
   if (!(await stillOwnsRun(ownership))) return false;
-  if (isOceanBaseDatasetTrainingOrchestrationActive()) {
+  if (injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded) {
     // OceanBase 模式下知识库被标记删除或处于团队暂停窗口时，不再开始新工作（已提交暂存转正仍由提交守卫豁免）。
     const datasetGate = await findDatasetTrainingGate({
       teamId: String(teamId),
@@ -1903,37 +1904,35 @@ function writeWhileOwned<T>(
   repos: readonly DialectAwareRepoToken[],
   { allowPausedByCommittedParse = false }: { allowPausedByCommittedParse?: boolean } = {}
 ) {
-  class TrainingCommitGuardError extends Error {
-    constructor() {
-      super('Dataset training commit rejected by deletion or team pause decision');
-      this.name = 'TrainingCommitGuardError';
-    }
-  }
-  const useOceanBaseOrchestration = isOceanBaseDatasetTrainingOrchestrationActive();
-  const txRepos = useOceanBaseOrchestration ? [...new Set([DatasetRepoToken, ...repos])] : repos;
+  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  const txRepos = bounded ? [...new Set([DatasetRepoToken, ...repos])] : repos;
   return runInTransaction(async (tx) => {
+    // 全局统一锁序：dataset -> datasetCollection -> dataset_training_pauses，避免与追加/暂停反向加锁触发 1213。
+    if (
+      bounded &&
+      !(await injectRepo(DatasetTrainingGateRepoToken).lockForTrainingCommit({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        tx
+      }))
+    ) {
+      return false;
+    }
     // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
     if (!(await lockDatasetTrainingRun(ownership, tx))) return false;
-    const result = await write(tx);
-    if (useOceanBaseOrchestration) {
-      // OceanBase 路径在业务写入完成后锁知识库文档及暂停协调表复验删除/暂停决定：
-      // 与暂停决定事务保持 collection -> dataset 同序加锁；仅已提交暂存批次转正传入 allowPausedByCommittedParse。
-      if (
-        !(await lockDatasetTrainingCommit({
-          teamId: String(scope.teamId),
-          datasetId: String(scope.datasetId),
-          allowPaused: allowPausedByCommittedParse,
-          tx
-        }))
-      ) {
-        throw new TrainingCommitGuardError();
-      }
+    // 仅已提交暂存批次转正传入 allowPausedByCommittedParse 跳过团队暂停门禁。
+    if (
+      bounded &&
+      !allowPausedByCommittedParse &&
+      !(await bounded.lockTrainingGate({
+        teamId: String(scope.teamId),
+        tx
+      }))
+    ) {
+      return false;
     }
-    return result;
-  }, withMongoCommitTimeout(txRepos)).catch((error) => {
-    if (error instanceof TrainingCommitGuardError) return false as T | false;
-    throw error;
-  });
+    return write(tx);
+  }, withMongoCommitTimeout(txRepos));
 }
 
 async function getSynonymVersion({ teamId, scope }: DocumentTrainingContext) {

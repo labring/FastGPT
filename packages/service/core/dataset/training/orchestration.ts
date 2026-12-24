@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DatasetCollectionRepoToken,
-  getOceanBaseDatasetCollectionTrainingOrchestration
+  DatasetCollectionTrainingOrchestrationRepoToken
 } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetCollectionTrainingPauseIdentity } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
@@ -45,10 +45,7 @@ import { getChunkImageReferences } from '../data/inlineImages/utils';
 import { getDatasetModelReference } from '../model';
 import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { datasetQaTrainingService } from './qaService';
-import {
-  isOceanBaseDatasetTrainingOrchestrationActive,
-  scheduleParseRawTextDeletion
-} from './mongo/progress';
+import { scheduleParseRawTextDeletion } from './mongo/progress';
 import { registerRebuild } from './rebuild';
 import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './utils';
 
@@ -455,13 +452,10 @@ export const ensureDatasetCollectionTraining = async (
       hasTeamAIPoints(teamPoints)
     );
     let canResumePaused = Boolean(forceResume || quotaConfirmedResume);
-    const isOceanBase = isOceanBaseDatasetTrainingOrchestrationActive();
-    const collectionOrchestration = isOceanBase
-      ? getOceanBaseDatasetCollectionTrainingOrchestration()
-      : undefined;
-    if (quotaConfirmedResume && collectionOrchestration) {
+    const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+    if (quotaConfirmedResume && bounded) {
       // 团队暂停决定只由团队级恢复入口按持久版本解除；单文档准入不得凭入口外读余额解除决定或恢复暂停集合。
-      const activeTeamPause = await collectionOrchestration.findTeamTrainingPause({
+      const activeTeamPause = await bounded.findTeamTrainingPause({
         teamId: normalizedTeamId,
         tx
       });
@@ -469,20 +463,15 @@ export const ensureDatasetCollectionTraining = async (
         canResumePaused = false;
       }
     }
-    const updated = collectionOrchestration
-      ? await collectionOrchestration.bumpOrInitializeTrainingWithPauseGuard({
+    const updated = bounded
+      ? await bounded.bumpTrainingWithPauseGuard({
           teamId: normalizedTeamId,
           datasetId: normalizedDatasetId,
           collectionId: normalizedCollectionId,
-          mode: {
-            kind: 'bump',
-            resume: canResumePaused,
-            ...(!forceResume && canResumePaused && currentPause
-              ? { resumeFrom: currentPause }
-              : {}),
-            activateParse: parse,
-            ...(parse && parsePayload ? { parsePayload } : {})
-          },
+          resume: canResumePaused,
+          ...(!forceResume && canResumePaused && currentPause ? { resumeFrom: currentPause } : {}),
+          activateParse: parse,
+          ...(parse && parsePayload ? { parsePayload } : {}),
           tx
         })
       : await datasetCollectionRepo.bumpOrInitializeTraining({

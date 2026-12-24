@@ -2,15 +2,11 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DatasetCollectionRepoToken,
-  getOceanBaseDatasetCollectionTrainingOrchestration
+  DatasetCollectionTrainingOrchestrationRepoToken
 } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import {
-  canRunOceanBaseDatasetTrainingOrchestrationRecovery,
-  isOceanBaseDatasetTrainingOrchestrationActive
-} from '../../training/mongo/progress';
 
 /** 删除后撤销活跃训练的单页集合上限，保证单笔事务写入行数有界。 */
 const REVOKE_PAGE_SIZE = 500;
@@ -28,10 +24,9 @@ export const drainDatasetTrainingRevocation = async ({
   teamId: string;
   datasetIds?: readonly string[];
 }): Promise<void> => {
-  if (!canRunOceanBaseDatasetTrainingOrchestrationRecovery()) {
-    return;
-  }
-  const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+  const collectionOrchestration = injectRepo(
+    DatasetCollectionTrainingOrchestrationRepoToken
+  ).bounded;
   if (!collectionOrchestration) {
     return;
   }
@@ -89,7 +84,7 @@ export const markDatasetsForDeletion = async (
   const normalizedTeamId = String(teamId);
   const normalizedDatasetIds = datasetIds?.map(String);
 
-  if (!isOceanBaseDatasetTrainingOrchestrationActive()) {
+  if (!injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded) {
     if (!tx) {
       return runInTransaction((sessionTx) => markDatasetsForDeletion(input, sessionTx), {
         repos: [DatasetRepoToken, DatasetCollectionRepoToken]

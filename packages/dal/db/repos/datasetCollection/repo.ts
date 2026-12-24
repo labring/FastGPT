@@ -1,5 +1,4 @@
-import { defineRepoToken } from '../../container';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../runtime';
+import { defineRepoToken, resolveRepoInstance } from '../../container';
 import type {
   DatasetCollectionRepository,
   DatasetCollectionTrainingOrchestrationOperations
@@ -7,19 +6,9 @@ import type {
 import { MongoDatasetCollectionRepository } from './mongo/repo';
 import { OceanBaseDatasetCollectionRepository } from './oceanbase/repo';
 
-const oceanBaseDatasetCollectionRepoCache = new WeakMap<
-  DbRuntime,
-  OceanBaseDatasetCollectionRepository
->();
-const getOceanBaseDatasetCollectionRepo = (
-  runtime: DbRuntime
-): OceanBaseDatasetCollectionRepository => {
-  let instance = oceanBaseDatasetCollectionRepoCache.get(runtime);
-  if (instance === undefined) {
-    instance = new OceanBaseDatasetCollectionRepository(runtime);
-    oceanBaseDatasetCollectionRepoCache.set(runtime, instance);
-  }
-  return instance;
+/** 容器托管的集合训练有界编排能力：MongoDB 无暂停协调表（`bounded: undefined`），OceanBase 绑定仓储单例。 */
+export type DatasetCollectionTrainingOrchestration = {
+  readonly bounded: DatasetCollectionTrainingOrchestrationOperations | undefined;
 };
 
 /** DatasetCollection 领域仓储 DI Token。 */
@@ -27,20 +16,27 @@ export const DatasetCollectionRepoToken = defineRepoToken<DatasetCollectionRepos
   'DatasetCollectionRepository',
   {
     mongo: (runtime) => new MongoDatasetCollectionRepository(runtime),
-    oceanbase: getOceanBaseDatasetCollectionRepo
+    oceanbase: (runtime) => new OceanBaseDatasetCollectionRepository(runtime)
   }
 );
 
 /**
- * 获取 OceanBase 有界训练编排与团队暂停协调操作（编译期校验 `OceanBaseDatasetCollectionRepository` 实现）。
- * 仅当主运行时方言为 `oceanbase` 时返回与 `DatasetCollectionRepoToken` 相同的单例；MongoDB 维持既有单事务基线。
+ * 集合有界训练编排与团队暂停协调 DI Token：复用容器对 `DatasetCollectionRepoToken` 的生命周期级实例缓存，
+ * 避免业务层自行维护 WeakMap 或探测运行期方言。
  */
-export const getOceanBaseDatasetCollectionTrainingOrchestration = ():
-  | DatasetCollectionTrainingOrchestrationOperations
-  | undefined => {
-  const runtime = getConfiguredDbRuntime();
-  if (runtime?.dialect !== 'oceanbase') {
-    return undefined;
-  }
-  return getOceanBaseDatasetCollectionRepo(runtime);
-};
+export const DatasetCollectionTrainingOrchestrationRepoToken =
+  defineRepoToken<DatasetCollectionTrainingOrchestration>(
+    'DatasetCollectionTrainingOrchestrationRepository',
+    {
+      mongo: () => ({ bounded: undefined }),
+      oceanbase: (runtime) => {
+        const repo = resolveRepoInstance(DatasetCollectionRepoToken, runtime);
+        if (!(repo instanceof OceanBaseDatasetCollectionRepository)) {
+          throw new Error(
+            'Expected OceanBaseDatasetCollectionRepository for DatasetCollectionTrainingOrchestrationRepoToken'
+          );
+        }
+        return { bounded: repo };
+      }
+    }
+  );

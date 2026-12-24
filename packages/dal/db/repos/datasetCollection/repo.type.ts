@@ -281,26 +281,16 @@ export type DatasetTrainingPauseIdentity = {
 
 /** OceanBase 有界编排与团队暂停协调契约（编译期由 `OceanBaseDatasetCollectionRepository` 完整实现）。 */
 export type DatasetCollectionTrainingOrchestrationOperations = {
-  /** 按集合暂停身份守卫更新训练状态；`mode.resume && mode.resumeFrom` 时仅身份一致才恢复。 */
-  bumpOrInitializeTrainingWithPauseGuard: (
+  /** 按集合暂停身份守卫更新训练状态；`resume && resumeFrom` 时仅身份一致才恢复。 */
+  bumpTrainingWithPauseGuard: (
     params: {
       teamId: string;
       datasetId: string;
       collectionId: string;
-      mode:
-        | {
-            kind: 'bump';
-            resume?: boolean;
-            resumeFrom?: DatasetCollectionTrainingPauseIdentity;
-            activateParse?: boolean;
-            parsePayload?: DatasetCollectionParsePayload;
-          }
-        | {
-            kind: 'initialize';
-            usageId: string;
-            activateParse?: boolean;
-            parsePayload?: DatasetCollectionParsePayload;
-          };
+      resume?: boolean;
+      resumeFrom?: DatasetCollectionTrainingPauseIdentity;
+      activateParse?: boolean;
+      parsePayload?: DatasetCollectionParsePayload;
     } & DbWriteOptions
   ) => Promise<boolean>;
   /**

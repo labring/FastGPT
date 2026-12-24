@@ -1,33 +1,41 @@
-import { defineRepoToken } from '../../container';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../runtime';
+import { defineRepoToken, resolveRepoInstance } from '../../container';
 import type { DatasetRepository, DatasetTrainingGateOperations } from './repo.type';
 import { MongoDatasetRepository } from './mongo/repo';
 import { OceanBaseDatasetRepository } from './oceanbase/repo';
 
-const oceanBaseDatasetRepoCache = new WeakMap<DbRuntime, OceanBaseDatasetRepository>();
-const getOceanBaseDatasetRepo = (runtime: DbRuntime): OceanBaseDatasetRepository => {
-  let instance = oceanBaseDatasetRepoCache.get(runtime);
-  if (instance === undefined) {
-    instance = new OceanBaseDatasetRepository(runtime);
-    oceanBaseDatasetRepoCache.set(runtime, instance);
-  }
-  return instance;
-};
-
 /** 知识库领域仓储 DI Token。 */
 export const DatasetRepoToken = defineRepoToken<DatasetRepository>('DatasetRepository', {
   mongo: (runtime) => new MongoDatasetRepository(runtime),
-  oceanbase: getOceanBaseDatasetRepo
+  oceanbase: (runtime) => new OceanBaseDatasetRepository(runtime)
 });
 
 /**
- * 获取 OceanBase 训练提交与对账门禁操作（编译期校验 `OceanBaseDatasetRepository` 实现）。
- * 仅当主运行时方言为 `oceanbase` 时返回与 `DatasetRepoToken` 相同的单例；MongoDB 维持既有单事务基线。
+ * 知识库训练提交与对账门禁 DI Token：复用容器对 `DatasetRepoToken` 的生命周期级实例缓存，
+ * MongoDB 沿用既有 `existsActive` / 无锁基线，OceanBase 复用同一 `OceanBaseDatasetRepository` 实例。
  */
-export const getOceanBaseDatasetTrainingGate = (): DatasetTrainingGateOperations | undefined => {
-  const runtime = getConfiguredDbRuntime();
-  if (runtime?.dialect !== 'oceanbase') {
-    return undefined;
+export const DatasetTrainingGateRepoToken = defineRepoToken<DatasetTrainingGateOperations>(
+  'DatasetTrainingGateRepository',
+  {
+    mongo: (runtime) => {
+      const repo = resolveRepoInstance(DatasetRepoToken, runtime);
+      return {
+        findTrainingGate: async ({ teamId, datasetId, tx }) => ({
+          active: await repo.existsActive({
+            id: datasetId,
+            teamId,
+            useReadReplica: false,
+            tx
+          })
+        }),
+        lockForTrainingCommit: async () => true
+      };
+    },
+    oceanbase: (runtime) => {
+      const repo = resolveRepoInstance(DatasetRepoToken, runtime);
+      if (!(repo instanceof OceanBaseDatasetRepository)) {
+        throw new Error('Expected OceanBaseDatasetRepository for DatasetTrainingGateRepoToken');
+      }
+      return repo;
+    }
   }
-  return getOceanBaseDatasetRepo(runtime);
-};
+);

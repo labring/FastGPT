@@ -6,9 +6,9 @@ import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DatasetCollectionRepoToken,
-  getOceanBaseDatasetCollectionTrainingOrchestration
+  DatasetCollectionTrainingOrchestrationRepoToken
 } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -145,16 +145,15 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await teamRepo.clearSensitiveFieldsById({ id: teamId });
 
       // 以最终删除事务的快照为截止点。之前登记的先结清，之后晚到的由 Worker 按团队是否仍存在隔离。
-      const collectionOrchestration = getOceanBaseDatasetCollectionTrainingOrchestration();
+      const collectionOrchestration = injectRepo(
+        DatasetCollectionTrainingOrchestrationRepoToken
+      ).bounded;
       const baseFinalTxRepos = [
         UsageTaskRepoToken,
         TeamSubscriptionRepoToken,
         TeamRepoToken
       ] as const;
-      const shouldCleanPauseState =
-        collectionOrchestration !== undefined &&
-        resolveTransactionDialect([...baseFinalTxRepos, DatasetCollectionRepoToken]) ===
-          'oceanbase';
+      const shouldCleanPauseState = collectionOrchestration !== undefined;
       const finalTxRepos = shouldCleanPauseState
         ? ([...baseFinalTxRepos, DatasetCollectionRepoToken] as const)
         : baseFinalTxRepos;
