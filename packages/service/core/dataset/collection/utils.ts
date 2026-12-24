@@ -13,7 +13,6 @@ import {
 } from '@fastgpt/dal/db/errors';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type {
-  ApiFileUpdateTimeStateRepo,
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
   DatasetCollectionDTO,
@@ -65,7 +64,8 @@ import {
   API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
   buildApiFileUpdateTimeMetadata,
   canSkipApiFileContentSync,
-  canSyncApiFileByUpdateTime
+  canSyncApiFileByUpdateTime,
+  type ApiFileUpdateTimeState
 } from '../apiDataset/utils';
 import { getApiDatasetRequest } from '../apiDataset/index';
 
@@ -459,8 +459,6 @@ export const syncCollection = async (
     apiFileUpdateTime?: string;
     /** 每日同步逐文件关闭详情请求；手动单集合同步默认允许 best-effort 补查 */
     useRemoteDetail?: boolean;
-    /** 调用方已从最新快照批量读取重训状态时传入，避免预筛命中后逐文件回查；未传则回查最新记录 */
-    retrainPending?: boolean;
   }
 ) => {
   const dataset = collection.dataset;
@@ -473,19 +471,6 @@ export const syncCollection = async (
   const datasetId = String(collection.datasetId);
   const collectionId = String(collection._id);
   const collectionRepo = injectRepo(DatasetCollectionRepoToken);
-
-  // 预筛命中会跳过正文和后续 readSyncTarget；先确认最新记录不存在待执行重训策略
-  const assertApiFilePrefilterCanWrite = async () => {
-    if (options?.retrainPending === true) {
-      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
-    }
-    if (options?.retrainPending === false) return;
-    const latest = await collectionRepo.findById({ id: collectionId, teamId });
-    if (!latest) throw DatasetErrEnum.unExistCollection;
-    if (latest.training?.parse?.retrainSettings) {
-      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
-    }
-  };
 
   // 预筛只适用于自定义 API 文件库；详情查询是尽力而为，失败退回正文哈希
   const apiFileDetail = await (async (): Promise<
@@ -514,6 +499,17 @@ export const syncCollection = async (
   })();
   const apiFileUpdateTime = apiFileDetail?.updateTime;
 
+  // 预筛前读取最新快照：命中与未命中路径共用同一份，事务内仍会复核重训状态。
+  const readSyncTarget = async (tx?: DbSession) => {
+    const doc = await collectionRepo.findById({ id: collectionId, teamId, tx });
+    if (!doc) throw DatasetErrEnum.unExistCollection;
+    if (doc.training?.parse?.retrainSettings) {
+      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
+    }
+    return doc;
+  };
+  const currentSnapshot = await readSyncTarget();
+
   if (
     canSkipApiFileContentSync({
       collection,
@@ -521,7 +517,6 @@ export const syncCollection = async (
       remoteUpdateTime: apiFileUpdateTime
     })
   ) {
-    await assertApiFilePrefilterCanWrite();
     // 详情已拿到远端名称：命中跳过时也要完成改名，仍然不读正文
     const renameTo =
       apiFileDetail?.name && collection.name !== apiFileDetail.name
@@ -530,8 +525,6 @@ export const syncCollection = async (
     if (renameTo !== undefined) {
       await updateApiFileCollectionSyncMetadata({
         collectionId: String(collection._id),
-        teamId: String(collection.teamId),
-        datasetId: String(collection.datasetId),
         name: renameTo
       });
       return DatasetCollectionSyncResultEnum.success;
@@ -604,7 +597,7 @@ export const syncCollection = async (
   const updateTitleIfChanged = async (
     latest: DatasetCollectionDTO,
     tx?: DbSession,
-    apiFileUpdateTime?: ApiFileUpdateTimeStateRepo
+    apiFileUpdateTime?: ApiFileUpdateTimeState
   ): Promise<DatasetCollectionSyncResultEnum> => {
     const renameTo = title && latest.name !== title ? title : undefined;
     if (renameTo === undefined && apiFileUpdateTime === undefined) {
@@ -612,8 +605,6 @@ export const syncCollection = async (
     }
     await updateApiFileCollectionSyncMetadata({
       collectionId,
-      teamId,
-      datasetId,
       name: renameTo,
       apiFileUpdateTime,
       tx
@@ -692,16 +683,6 @@ export const syncCollection = async (
   };
 
   // 预取正文期间也可能启动手动重训。事务内再读时同样不能按正文哈希撤销新的分块策略。
-  const readSyncTarget = async (tx?: DbSession) => {
-    const doc = await collectionRepo.findById({ id: collectionId, teamId, tx });
-    if (!doc) throw DatasetErrEnum.unExistCollection;
-    if (doc.training?.parse?.retrainSettings) {
-      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
-    }
-    return doc;
-  };
-  const currentSnapshot = await readSyncTarget();
-
   // 0) 首次异步导入已被 Worker 领取（有 training.runId 且未提交）：直接按 sameRaw 收敛（仅处理改名），不上传新原文也不撤销执行权。
   if (isClaimedInitialParseInProgress(currentSnapshot)) {
     return updateTitleIfChanged(currentSnapshot);
@@ -790,8 +771,6 @@ export const syncCollection = async (
         ) {
           await updateApiFileCollectionSyncMetadata({
             collectionId,
-            teamId,
-            datasetId,
             clearApiFileUpdateTime: true,
             tx
           });

@@ -1,7 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { ApiFileUpdateTimeStateRepo } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
+  type ApiFileUpdateTimeState
+} from '../apiDataset/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { buildDatasetCollectionNameSortKey } from './sortKey';
 
@@ -67,47 +71,53 @@ export const hasCollectionChunkImagePrefix = async ({
   });
 /**
  * 同步收敛时更新单个 collection 的名称与已确认的远端标记。
- * 走专用仓储方法（同 metadata.apiFileSourceId 的写入通道），条件固定 `_id + teamId + datasetId`，
- * 防止跨团队/跨库误写；两者都没有可写值时不发空更新。
+ * 只更新未软删记录；名称与 metadata 补丁同批原子提交，两者都没有可写值时不发空更新。
  */
 export const updateApiFileCollectionSyncMetadata = async ({
   collectionId,
-  teamId,
-  datasetId,
   name,
   apiFileUpdateTime,
   clearApiFileUpdateTime,
   tx
 }: {
   collectionId: string;
-  teamId: string;
-  datasetId: string;
   name?: string;
   /** 远端时间与来源指纹成对写入：只有时间没有来源的标记不可信，不允许出现中间态。 */
-  apiFileUpdateTime?: ApiFileUpdateTimeStateRepo;
-  /** 成对移除已确认的远端时间标记（正文变化待重解析时用）。 */
+  apiFileUpdateTime?: ApiFileUpdateTimeState;
+  /** 成对移除已确认的远端时间标记（正文变化待重解析时用），优先于写入。 */
   clearApiFileUpdateTime?: boolean;
   /** 调用方事务：需要和名称/时间同批提交时传入；独立写调用可省略。 */
   tx?: DbSession;
 }) => {
-  if (
-    name === undefined &&
-    apiFileUpdateTime === undefined &&
-    !clearApiFileUpdateTime
-  )
+  if (name === undefined && apiFileUpdateTime === undefined && !clearApiFileUpdateTime) {
     return;
+  }
 
-  const state = {
-    teamId: String(teamId),
-    datasetId: String(datasetId),
-    collectionId: String(collectionId),
-    apiFileUpdateTime,
-    clearApiFileUpdateTime,
+  const metadata = clearApiFileUpdateTime
+    ? {
+        [API_FILE_UPDATE_TIME_METADATA_KEY]: undefined,
+        [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: undefined
+      }
+    : apiFileUpdateTime
+      ? {
+          [API_FILE_UPDATE_TIME_METADATA_KEY]: apiFileUpdateTime.updateTime,
+          [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: apiFileUpdateTime.sourceKey
+        }
+      : undefined;
+
+  const repo = injectRepo(DatasetCollectionRepoToken);
+  const base = {
+    id: String(collectionId),
+    ...(metadata ? { metadata } : {}),
     tx
   };
-  await injectRepo(DatasetCollectionRepoToken).updateApiFileSyncStateById(
-    name !== undefined
-      ? { ...state, name, nameSortKey: buildDatasetCollectionNameSortKey(name) }
-      : state
-  );
+  if (name === undefined) {
+    await repo.updateMetadataById(base);
+    return;
+  }
+  await repo.updateMetadataById({
+    ...base,
+    name,
+    nameSortKey: buildDatasetCollectionNameSortKey(name)
+  });
 };

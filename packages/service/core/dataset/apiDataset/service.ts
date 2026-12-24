@@ -334,7 +334,7 @@ export const createApiDatasetCollection = async ({
     const usesUpdateTimePrefilter = canSyncApiFileByUpdateTime(dataset.apiDatasetServer);
 
     // 根级选中节点的时间以服务端根列表为准：客户端时间可伪造，而它是跳过正文校验的依据。
-    // 根列表失败时剥离客户端时间，退回正文 MD5。
+    // 根列表失败时剥离客户端时间，退回正文哈希校验。
     const rootItemsByServer = new Map<string, APIFileItemType>();
     if (usesUpdateTimePrefilter) {
       try {
@@ -346,7 +346,7 @@ export const createApiDatasetCollection = async ({
       }
     }
     // V1 单文件导入的嵌套文件不在根列表里，服务端补查一次详情取时间；按 id 缓存，
-    // 失败视作无时间（仍不使用客户端时间），退回正文 MD5。
+    // 失败视作无时间（仍不使用客户端时间），退回正文哈希校验。
     const detailUpdateTimeCache = new Map<string, Promise<string | undefined>>();
     const getTrustedDetailUpdateTime = (apiFileId: string) => {
       let pending = detailUpdateTimeCache.get(apiFileId);

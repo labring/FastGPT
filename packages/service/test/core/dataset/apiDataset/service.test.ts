@@ -192,7 +192,7 @@ beforeEach(() => {
   mockListFiles.mockResolvedValue([]);
   mockListApiCollectionsForImport.mockResolvedValue([]);
   mockFindExistingIdsByApiFileIds.mockResolvedValue([]);
-  // 默认详情不可用：只有显式设置的用例才补时间，其余退回正文 MD5
+  // 默认详情不可用：只有显式设置的用例才补时间，其余退回正文哈希
   mockGetFileDetail.mockResolvedValue({ success: false });
   mockBulkInsertFolderCollections.mockImplementation(async ({ docs }: any) => ({
     successApiFileIds: docs.map((d: any) => d.apiFileId),
@@ -404,7 +404,7 @@ describe('createApiDatasetCollection', () => {
     expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'nested' });
   });
 
-  it('根列表取时间失败时剥离客户端时间，退回正文 MD5', async () => {
+  it('根列表取时间失败时剥离客户端时间，退回正文哈希', async () => {
     mockListFiles.mockRejectedValue(new Error('root list failed'));
 
     await call({
