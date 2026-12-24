@@ -23,6 +23,7 @@
   "citation_card_prefix": "",
   "citation_card_suffix": " Citations",
   "citation_card_title": "{{num}} Citations",
+  "restart_reupload_files": "Uploaded files were removed from the new chat. Upload them again if needed.",
   "clear_input_value": "Clear input",
   "click_to_add_url": "Enter file link",
   "completion_finish_abnormal_close": "Abnormal disconnection",

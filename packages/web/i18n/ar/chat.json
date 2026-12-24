@@ -23,6 +23,7 @@
   "citation_card_prefix": "",
   "citation_card_suffix": " استشهادات",
   "citation_card_title": "الاستشهادات ({{num}})",
+  "restart_reupload_files": "أُزيلت المرفقات السابقة من المحادثة الجديدة. أعد رفعها إذا احتجت إليها.",
   "clear_input_value": "مسح الإدخال",
   "click_to_add_url": "أدخل رابط الملف",
   "completion_finish_abnormal_close": "انقطاع غير طبيعي",

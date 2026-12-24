@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { Controller, type DefaultValues, useForm } from 'react-hook-form';
 import { Box, Button, Flex, FormControl, FormErrorMessage } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useContextSelector } from 'use-context-selector';
 import { PluginRunContext } from '../context';
 import Markdown from '@/components/Markdown';
@@ -168,6 +169,7 @@ export const resolvePluginInitialValue = (input: FlowNodeInputItemType, preset: 
 
 const RenderInput = () => {
   const { t } = useTranslation();
+  const { toast } = useToast();
 
   const pluginInputs = useContextSelector(ChatItemContext, (v) => v.chatBoxData?.app?.pluginInputs);
 
@@ -214,10 +216,30 @@ const RenderInput = () => {
   const [fieldResetKeys, setFieldResetKeys] = useState<Record<string, number>>({});
   const onClickNewChat = useCallback(
     (e: ChatBoxInputFormType) => {
-      setRestartData(e);
+      // 上传文件的 key 绑定原会话，即使带有预览 URL 也不能跨会话复用。
+      const variables = { ...e.variables };
+      let removedFiles = false;
+      for (const input of formatPluginInputs) {
+        const files = variables[input.key];
+        if (
+          !input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) ||
+          !Array.isArray(files)
+        ) {
+          continue;
+        }
+        const reusable = files.filter((file) => !file?.key);
+        if (reusable.length !== files.length) {
+          variables[input.key] = reusable;
+          removedFiles = true;
+        }
+      }
+      setRestartData({ ...e, variables });
       onNewChat?.();
+      if (removedFiles) {
+        toast({ status: 'info', title: t('chat:restart_reupload_files') });
+      }
     },
-    [onNewChat]
+    [formatPluginInputs, onNewChat, t, toast]
   );
 
   const resetFormVariables = useCallback(

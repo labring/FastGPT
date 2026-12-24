@@ -23,6 +23,7 @@
   "citation_card_prefix": "",
   "citation_card_suffix": " 개 인용",
   "citation_card_title": "인용 {{num}}개",
+  "restart_reupload_files": "새 대화에서 이전에 업로드한 첨부 파일을 삭제했습니다. 필요한 경우 다시 업로드해 주세요.",
   "clear_input_value": "입력 지우기",
   "click_to_add_url": "파일 링크 입력",
   "completion_finish_abnormal_close": "비정상 연결 종료",
