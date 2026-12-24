@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DatasetCollectionRepoToken,
@@ -274,5 +274,97 @@ describe.each(backends)('Dataset training dual-DB Service parity ($name)', (back
         })
       ).toBe(false);
     }
+  });
+
+  it('rolls back the entire resumed page and emits zero enqueues when OceanBase pause version mismatches mid-page', async () => {
+    const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+    if (!bounded) return;
+
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const usageId = createEntityId();
+    const pausedAt = new Date('2026-12-22T07:00:00.123Z');
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+    const ds = await datasetRepo.create({
+      data: { teamId, tmbId, type: DatasetTypeEnum.dataset, avatar: '', name: 'rb-ds', intro: '' }
+    });
+    const [colA, colB] = await collectionRepo.createMany({
+      items: [
+        {
+          teamId,
+          datasetId: ds._id,
+          tmbId,
+          name: 'rb-a',
+          nameSortKey: 'rb-a',
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'paused_unpaid',
+            pausedAt,
+            usageId,
+            revision: 2,
+            parse: { status: 'active' }
+          }
+        },
+        {
+          teamId,
+          datasetId: ds._id,
+          tmbId,
+          name: 'rb-b',
+          nameSortKey: 'rb-b',
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'paused_unpaid',
+            pausedAt,
+            usageId,
+            revision: 2,
+            parse: { status: 'active' }
+          }
+        }
+      ]
+    });
+    await bounded.setTeamTrainingPause({ teamId, status: 'paused_unpaid', pausedAt });
+
+    const realCollectionRepo = resolveRepoInstance(DatasetCollectionRepoToken);
+    const origResumeCas = realCollectionRepo.resumePausedTrainingCas.bind(realCollectionRepo);
+    let updatedInsideTx = 0;
+    const resumeSpy = vi
+      .spyOn(realCollectionRepo, 'resumePausedTrainingCas')
+      .mockImplementation(async (params) => {
+        const res = await origResumeCas(params);
+        if (res) updatedInsideTx += 1;
+        return res;
+      });
+    const origTouchVersion = bounded.touchTeamTrainingPauseVersion.bind(bounded);
+    let touchCalls = 0;
+    let touchResult: boolean | undefined;
+    const touchSpy = vi
+      .spyOn(bounded, 'touchTeamTrainingPauseVersion')
+      .mockImplementation(async (params) => {
+        touchCalls += 1;
+        const result = await origTouchVersion({ ...params, version: params.version + 99 });
+        touchResult = result;
+        return result;
+      });
+
+    try {
+      await resumeUnpaidDatasetTraining({ teamId });
+    } finally {
+      resumeSpy.mockRestore();
+      touchSpy.mockRestore();
+    }
+
+    // 确认事务内两条集合条件更新均已命中，随后版本失配触发真实生产回滚。
+    expect(updatedInsideTx).toBe(2);
+    expect(touchCalls).toBe(1);
+    expect(touchResult).toBe(false);
+    expect(await collectionRepo.findById({ id: colA._id, teamId })).toMatchObject({
+      training: { status: 'paused_unpaid', revision: 2 }
+    });
+    expect(await collectionRepo.findById({ id: colB._id, teamId })).toMatchObject({
+      training: { status: 'paused_unpaid', revision: 2 }
+    });
+    expect(mocks.enqueueBatch).not.toHaveBeenCalled();
   });
 });

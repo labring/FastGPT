@@ -4707,7 +4707,7 @@ describe.each(deadlockBackends)(
         gateVersion: 1
       });
 
-      // 团队暂停门禁拒绝提交时业务回调 0 次执行（允许前序库/集合锁版本已更新但无业务写入）。
+      // 团队暂停门禁拒绝提交时业务回调 0 次执行（生产回滚由 dualDbOrchestration.parity 与 writeWhileOwned 直接回归）。
       const pauseState = await orch.setTeamTrainingPause({
         teamId,
         status: 'paused_unpaid',
@@ -4715,24 +4715,6 @@ describe.each(deadlockBackends)(
       });
       if (!pauseState) throw new Error('Expected pause decision');
       const businessWrite = vi.fn();
-      const [col2] = await collectionRepo.createMany({
-        items: [
-          {
-            teamId,
-            datasetId: dataset._id,
-            tmbId,
-            name: 'lock-order-paused-col',
-            nameSortKey: 'lock-order-paused-col',
-            type: DatasetCollectionTypeEnum.file,
-            training: {
-              status: 'paused_unpaid',
-              pausedAt,
-              usageId,
-              revision: 1
-            }
-          }
-        ]
-      });
       const gatePassed = await runInTransaction(
         async (tx) => {
           if (
@@ -4753,34 +4735,6 @@ describe.each(deadlockBackends)(
       );
       expect(gatePassed).toBe(false);
       expect(businessWrite).not.toHaveBeenCalled();
-
-      // 同集合并发暂停批次 vs 恢复批次（collection -> decision 同序）：版本失配必须抛错回滚整页，不得误提交 active。
-      class SimulatedResumeRollbackError extends Error {}
-      await expect(
-        runInTransaction(
-          async (tx) => {
-            await collectionRepo.resumePausedTrainingCas({
-              teamId,
-              id: col2._id,
-              expectedStatus: 'paused_unpaid',
-              expectedPausedAt: pausedAt,
-              tx
-            });
-            const touched = await orch.touchTeamTrainingPauseVersion({
-              teamId,
-              version: pauseState.version + 99,
-              tx
-            });
-            if (!touched) {
-              throw new SimulatedResumeRollbackError('stale pause version');
-            }
-          },
-          { repos: [DatasetCollectionRepoToken] }
-        )
-      ).rejects.toThrow(SimulatedResumeRollbackError);
-      expect((await collectionRepo.findById({ id: col2._id, teamId }))?.training?.status).toBe(
-        'paused_unpaid'
-      );
 
       let pauseBatchAttempts = 0;
       let resumeBatchAttempts = 0;

@@ -1900,13 +1900,19 @@ function stillOwnsRun(ownership: DatasetTrainingRun) {
   });
 }
 
-function writeWhileOwned<T>(
-  scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>,
-  ownership: DatasetTrainingRun,
-  write: (tx: DbSession) => Promise<T>,
-  repos: readonly DialectAwareRepoToken[],
-  { allowPausedByCommittedParse = false }: { allowPausedByCommittedParse?: boolean } = {}
-) {
+export function runDatasetTrainingCommitTx<T>({
+  scope,
+  ownership,
+  write,
+  repos,
+  allowPausedByCommittedParse = false
+}: {
+  scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>;
+  ownership: DatasetTrainingRun;
+  write: (tx: DbSession) => Promise<T>;
+  repos: readonly DialectAwareRepoToken[];
+  allowPausedByCommittedParse?: boolean;
+}) {
   const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
   const commitLock = injectRepo(DatasetTrainingCommitLockRepoToken).lock;
   const txRepos = bounded ? [...new Set([DatasetRepoToken, ...repos])] : repos;
@@ -1938,6 +1944,22 @@ function writeWhileOwned<T>(
     }
     return write(tx);
   }, withMongoCommitTimeout(txRepos));
+}
+
+function writeWhileOwned<T>(
+  scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>,
+  ownership: DatasetTrainingRun,
+  write: (tx: DbSession) => Promise<T>,
+  repos: readonly DialectAwareRepoToken[],
+  { allowPausedByCommittedParse = false }: { allowPausedByCommittedParse?: boolean } = {}
+) {
+  return runDatasetTrainingCommitTx({
+    scope,
+    ownership,
+    write,
+    repos,
+    allowPausedByCommittedParse
+  });
 }
 
 async function getSynonymVersion({ teamId, scope }: DocumentTrainingContext) {

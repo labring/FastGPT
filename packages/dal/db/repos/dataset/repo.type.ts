@@ -726,30 +726,6 @@ export const DatasetRebuildRowSchema = z.object({
 });
 type RebuildScope = { teamId: string; datasetId: string };
 
-export type DatasetTrainingGateDTO = {
-  /** 知识库存在且未软删除。 */
-  active: boolean;
-};
-
-/** 训练提交/对账门禁窄读 Schema：损坏的非空 `deleteTime` 触发 `DbRecordCorruptedError`。 */
-export const DatasetTrainingGateReadSchema = z
-  .object({
-    deleteTime: PersistedDateSchema.nullable()
-  })
-  .transform(
-    ({ deleteTime }): DatasetTrainingGateDTO => ({
-      active: deleteTime === null
-    })
-  );
-
-/** 知识库训练门禁只读能力（双引擎统一语义：未命中、跨团队、已删除或非法 ID 均返回 `{ active: false }`）。 */
-export type DatasetTrainingGateOperations = {
-  /** 训练提交与对账前窄读：校验知识库存在且未软删除；损坏的非空 `deleteTime` 抛 `DbRecordCorruptedError`。 */
-  findTrainingGate: (
-    params: { teamId: string; datasetId: string } & Pick<DbReadOptions, 'tx'>
-  ) => Promise<DatasetTrainingGateDTO>;
-};
-
 /** OceanBase 有界训练编排的知识库删除互斥写锁能力（仅 OceanBase 绑定实例，MongoDB 为 `undefined`）。 */
 export type DatasetTrainingCommitLockOperations = {
   /**

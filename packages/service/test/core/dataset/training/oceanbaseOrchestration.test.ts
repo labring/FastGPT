@@ -4,8 +4,7 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type {
   DatasetRepository,
-  DatasetTrainingCommitLockOperations,
-  DatasetTrainingGateOperations
+  DatasetTrainingCommitLockOperations
 } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import type {
   DatasetCollectionRepository,
@@ -16,7 +15,6 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 const state = vi.hoisted(() => ({
   obActive: true,
   datasetRepo: {} as Partial<DatasetRepository>,
-  datasetGateOps: {} as Partial<DatasetTrainingGateOperations>,
   datasetCommitLock: {} as Partial<DatasetTrainingCommitLockOperations>,
   collectionRepo: {} as Partial<DatasetCollectionRepository>,
   collectionOrch: {} as Partial<DatasetCollectionTrainingOrchestrationOperations>,
@@ -44,24 +42,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     ...actual,
     injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
       if (token.name === 'DatasetRepository') return state.datasetRepo;
-      if (token.name === 'DatasetTrainingGateRepository') {
-        return state.obActive
-          ? state.datasetGateOps
-          : {
-              findTrainingGate: async (params: {
-                teamId: string;
-                datasetId: string;
-                tx?: DbSession;
-              }) => ({
-                active: await state.datasetRepo.existsActive!({
-                  id: params.datasetId,
-                  teamId: params.teamId,
-                  useReadReplica: false,
-                  tx: params.tx
-                })
-              })
-            };
-      }
       if (token.name === 'DatasetTrainingCommitLockRepository') {
         return { lock: state.obActive ? state.datasetCommitLock : undefined };
       }
@@ -151,7 +131,6 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     state.afterCommitCallbacks = [];
     state.txCalls = 0;
     state.datasetRepo = {};
-    state.datasetGateOps = {};
     state.datasetCommitLock = {};
     state.collectionRepo = {};
     state.collectionOrch = {};

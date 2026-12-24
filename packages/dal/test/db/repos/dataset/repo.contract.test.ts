@@ -15,13 +15,9 @@ import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetRepository } from '../../../../db/repos/dataset/oceanbase/repo';
 import {
   DatasetRepoToken,
-  DatasetTrainingCommitLockRepoToken,
-  DatasetTrainingGateRepoToken
+  DatasetTrainingCommitLockRepoToken
 } from '@fastgpt/dal/db/repos/dataset/repo';
-import type {
-  DatasetRepository,
-  DatasetTrainingGateOperations
-} from '@fastgpt/dal/db/repos/dataset/repo.type';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -3658,13 +3654,11 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
   });
 });
 
-describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backend) => {
+describe.each(backends)('DatasetTrainingCommitLockRepoToken contract ($name)', (backend) => {
   let ctx!: ContractBackendContext;
-  let gateOps!: DatasetTrainingGateOperations;
 
   beforeAll(async () => {
     ctx = await backend.setup();
-    gateOps = injectRepo(DatasetTrainingGateRepoToken);
   }, 60_000);
 
   afterAll(async () => {
@@ -3675,7 +3669,7 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     await ctx.clearAll();
   });
 
-  it('enforces deleteTime gate regardless of rebuildTask, shares container singleton, rejects corrupted deleteTime, and uses PRIMARY index', async () => {
+  it('reuses existsActive identically across engines, binds OceanBase-only commit lock, and uses PRIMARY index', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
     const tmbId = createEntityId();
@@ -3713,25 +3707,25 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     });
     await datasetRepo.markDeleted({ teamId, datasetIds: [deleted._id] });
 
-    // 双引擎完全一致的只读门禁契约：未命中、跨团队、已删除或非法 ID 均返回 { active: false }，外方言 tx 抛错。
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: active._id })).toEqual({
-      active: true
-    });
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: rebuilding._id })).toEqual({
-      active: true
-    });
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: deleted._id })).toEqual({
-      active: false
-    });
-    expect(await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: active._id })).toEqual({
-      active: false
-    });
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: createEntityId() })).toEqual({
-      active: false
-    });
-    expect(await gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id })).toEqual({
-      active: false
-    });
+    // 双引擎共用 existsActive 主库判断：未命中、跨团队、已删除或非法 ID 均返回 false，外方言 tx 抛错。
+    expect(await datasetRepo.existsActive({ id: active._id, teamId, useReadReplica: false })).toBe(
+      true
+    );
+    expect(
+      await datasetRepo.existsActive({ id: rebuilding._id, teamId, useReadReplica: false })
+    ).toBe(true);
+    expect(await datasetRepo.existsActive({ id: deleted._id, teamId, useReadReplica: false })).toBe(
+      false
+    );
+    expect(
+      await datasetRepo.existsActive({ id: active._id, teamId: otherTeamId, useReadReplica: false })
+    ).toBe(false);
+    expect(
+      await datasetRepo.existsActive({ id: createEntityId(), teamId, useReadReplica: false })
+    ).toBe(false);
+    expect(
+      await datasetRepo.existsActive({ id: active._id, teamId: 'bad', useReadReplica: false })
+    ).toBe(false);
 
     const foreignTx = createManagedDbSession({
       dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
@@ -3740,7 +3734,12 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     });
     try {
       await expect(
-        gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id, tx: foreignTx.session })
+        datasetRepo.existsActive({
+          id: active._id,
+          teamId: 'bad',
+          useReadReplica: false,
+          tx: foreignTx.session
+        })
       ).rejects.toThrow(DbConfigurationError);
     } finally {
       foreignTx.dispose('aborted');
@@ -3752,10 +3751,6 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
       return;
     }
 
-    // 验证容器复用了 DatasetRepoToken 的同一个 OceanBaseDatasetRepository 实例（无额外 WeakMap）。
-    expect(resolveRepoInstance(DatasetTrainingGateRepoToken)).toBe(
-      resolveRepoInstance(DatasetRepoToken)
-    );
     const commitLock = commitLockBinding.lock;
     expect(commitLock).toBe(resolveRepoInstance(DatasetRepoToken));
     if (!commitLock) throw new Error('Expected OceanBase dataset commit lock');
@@ -3801,21 +3796,6 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     } finally {
       wrongTx.dispose('aborted');
     }
-
-    // 窄读 Schema Fail-Fast：损坏的非空 delete_time 抛 DbRecordCorruptedError。
-    const mockDb = createMockOceanBaseKysely(async () => ({
-      rows: [{ _id: active._id, delete_time: 'not-a-date' }]
-    }));
-    const mockRuntime = new DbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => mockDb.db,
-      transactionRunner: async ({ execute }) => execute(mockDb.db)
-    });
-    const mockGateRepo = new OceanBaseDatasetRepository(mockRuntime);
-    await expect(mockGateRepo.findTrainingGate({ teamId, datasetId: active._id })).rejects.toThrow(
-      DbRecordCorruptedError
-    );
 
     // 铺同租户非命中 + 多租户噪声并 ANALYZE TABLE，校验两条 SQL 均精确命中 PRIMARY 且无全扫。
     const noiseRows: Array<Insertable<DatasetDatabase[typeof DatasetTableName]>> = [];
@@ -3887,17 +3867,17 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     });
     const readPlans = await assertOceanBaseExplainEntries({
       captured: await captureNonTx(() =>
-        gateOps.findTrainingGate({ teamId, datasetId: active._id })
+        datasetRepo.existsActive({ id: active._id, teamId, useReadReplica: false })
       ),
       explainQueries,
       rules: [
         {
           sqlPrefix: 'select',
           scans: [{ table: DatasetTableName, index: 'PRIMARY' }],
-          label: 'findTrainingGate'
+          label: 'existsActive'
         }
       ],
-      label: 'findTrainingGate'
+      label: 'existsActive'
     });
     for (const entry of readPlans) {
       expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);

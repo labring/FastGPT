@@ -107,7 +107,6 @@ import {
   type DatasetListSort,
   type DatasetModelIssueCandidateDTO,
   type DatasetModelIssueScanRowDTO,
-  DatasetTrainingGateReadSchema,
   type DatasetModelReferenceSlotRowDTO,
   type DatasetModelReplacementRowDTO,
   type DatasetModelSlotExpectedState,
@@ -119,8 +118,6 @@ import {
   type DatasetPermissionUpdateLockDTO,
   type DatasetRepository,
   type DatasetTrainingCommitLockOperations,
-  type DatasetTrainingGateDTO,
-  type DatasetTrainingGateOperations,
   type DatasetSearchTargetDTO,
   type DatasetSubtreeNodeView,
   type DatasetSubtreeNodeViewMap,
@@ -503,7 +500,7 @@ export class OceanBaseDatasetRepository
     typeof DatasetTableName,
     typeof DatasetReadSchema
   >
-  implements DatasetRepository, DatasetTrainingGateOperations, DatasetTrainingCommitLockOperations
+  implements DatasetRepository, DatasetTrainingCommitLockOperations
 {
   constructor(runtime?: DbRuntime) {
     super({
@@ -3579,33 +3576,6 @@ export class OceanBaseDatasetRepository
     }
     const res = await query.limit(1).executeTakeFirst();
     return (res.numUpdatedRows ?? 0n) > 0n;
-  }
-
-  async findTrainingGate({
-    teamId,
-    datasetId,
-    tx
-  }: Parameters<
-    DatasetTrainingGateOperations['findTrainingGate']
-  >[0]): Promise<DatasetTrainingGateDTO> {
-    const executor = this.readDb({ tx, useReadReplica: false });
-    const normalizedTeamId = this.tryNormalizeId(teamId);
-    const normalizedDatasetId = this.tryNormalizeId(datasetId);
-    if (normalizedTeamId === null || normalizedDatasetId === null) {
-      return { active: false };
-    }
-
-    const row = await executor
-      .selectFrom(DatasetTableName)
-      .select(['_id', 'delete_time'])
-      .where('_id', '=', normalizedDatasetId)
-      .where('team_id', '=', normalizedTeamId)
-      .limit(1)
-      .executeTakeFirst();
-    if (row === undefined) {
-      return { active: false };
-    }
-    return this.parseRow({ deleteTime: row.delete_time }, DatasetTrainingGateReadSchema);
   }
 
   async lockForTrainingCommit({

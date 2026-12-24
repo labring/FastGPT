@@ -1,4 +1,4 @@
-import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -445,7 +445,7 @@ export type DatasetTrainingGate = {
   trainingPause?: DatasetTrainingPause;
 };
 
-/** 读取训练门禁：通过容器托管的门禁与编排能力合并知识库删除状态及团队暂停决定。 */
+/** 读取训练门禁：复用双库统一的 `existsActive` 主库判断，OceanBase 侧额外合并团队暂停决定。 */
 export const findDatasetTrainingGate = async ({
   teamId,
   datasetId,
@@ -455,12 +455,13 @@ export const findDatasetTrainingGate = async ({
   datasetId: string;
   tx?: DbSession;
 }): Promise<DatasetTrainingGate> => {
-  const datasetGate = await injectRepo(DatasetTrainingGateRepoToken).findTrainingGate({
+  const active = await injectRepo(DatasetRepoToken).existsActive({
+    id: datasetId,
     teamId,
-    datasetId,
+    useReadReplica: false,
     tx
   });
-  if (!datasetGate.active) return { active: false };
+  if (!active) return { active: false };
   const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
   const trainingPause = bounded ? await bounded.findTeamTrainingPause({ teamId, tx }) : undefined;
   return {

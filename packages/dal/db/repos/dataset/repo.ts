@@ -1,9 +1,5 @@
 import { defineRepoToken, resolveRepoInstance } from '../../container';
-import type {
-  DatasetRepository,
-  DatasetTrainingCommitLockOperations,
-  DatasetTrainingGateOperations
-} from './repo.type';
+import type { DatasetRepository, DatasetTrainingCommitLockOperations } from './repo.type';
 import { MongoDatasetRepository } from './mongo/repo';
 import { OceanBaseDatasetRepository } from './oceanbase/repo';
 
@@ -17,36 +13,6 @@ export const DatasetRepoToken = defineRepoToken<DatasetRepository>('DatasetRepos
   mongo: (runtime) => new MongoDatasetRepository(runtime),
   oceanbase: (runtime) => new OceanBaseDatasetRepository(runtime)
 });
-
-/**
- * 知识库训练门禁只读 DI Token：双引擎对外语义完全一致（未命中、跨团队、已删或非法 ID 均返回 `{ active: false }`，
- * 外方言 `tx` 均抛 `DbConfigurationError`）。
- */
-export const DatasetTrainingGateRepoToken = defineRepoToken<DatasetTrainingGateOperations>(
-  'DatasetTrainingGateRepository',
-  {
-    mongo: (runtime) => {
-      const repo = resolveRepoInstance(DatasetRepoToken, runtime);
-      return {
-        findTrainingGate: async ({ teamId, datasetId, tx }) => ({
-          active: await repo.existsActive({
-            id: datasetId,
-            teamId,
-            useReadReplica: false,
-            tx
-          })
-        })
-      };
-    },
-    oceanbase: (runtime) => {
-      const repo = resolveRepoInstance(DatasetRepoToken, runtime);
-      if (!(repo instanceof OceanBaseDatasetRepository)) {
-        throw new Error('Expected OceanBaseDatasetRepository for DatasetTrainingGateRepoToken');
-      }
-      return repo;
-    }
-  }
-);
 
 /**
  * OceanBase 有界训练编排的知识库互斥写锁 DI Token：复用容器对 `DatasetRepoToken` 的生命周期级实例缓存；
