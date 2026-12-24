@@ -544,15 +544,13 @@ function List() {
               postChangeOwner({
                 datasetId: editPerDataset._id,
                 ownerId: tmbId
-              }).then(() => loadMyDatasets({ silent: true, resourceId: editPerDataset._id }))
+              }).then(() => loadMyDatasets({ silent: true }))
             }
             hasParent={!!parentId}
-            refetchResource={() => loadMyDatasets({ silent: true, resourceId: editPerDataset._id })}
+            refetchResource={() => loadMyDatasets({ silent: true })}
             isInheritPermission={editPerDataset.inheritPermission}
             resumeInheritPermission={() =>
-              resumeInheritPer(editPerDataset._id).then(() =>
-                loadMyDatasets({ silent: true, resourceId: editPerDataset._id })
-              )
+              resumeInheritPer(editPerDataset._id).then(() => loadMyDatasets({ silent: true }))
             }
             avatar={editPerDataset.avatar}
             name={editPerDataset.name}

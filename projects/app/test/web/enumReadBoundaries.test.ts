@@ -1965,7 +1965,9 @@ describe('frontend HTTP read boundary enum normalization', () => {
       nodes: createMixedNodes(),
       edges: []
     });
-    const detailRes = await getAppDetailById('68ad85a7463006c963799a05');
+    const cancelToken = new AbortController();
+    const detailRes = await getAppDetailById('68ad85a7463006c963799a05', { cancelToken });
+    expect(mocks.get.mock.lastCall?.[0].config.cancelToken).toBe(cancelToken);
     assertNormalizedNodes(detailRes.nodes);
 
     mocks.get.mockResolvedValueOnce({

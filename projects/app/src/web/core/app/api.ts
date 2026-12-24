@@ -89,11 +89,18 @@ export const delAppById = (id: DeleteAppQueryType['appId']) =>
  */
 export const getAppDetailById = async (
   appId: GetAppDetailQueryType['appId'],
-  version?: GetAppDetailQueryType['version']
+  {
+    version,
+    cancelToken
+  }: { version?: GetAppDetailQueryType['version']; cancelToken?: AbortController } = {}
 ): Promise<GetAppDetailResponseType> =>
   normalizeAppDetail(
     normalizeAppNodesResponse(
-      await GET<GetAppDetailResponseType>({ url: '/core/app/detail', params: { appId, version } }),
+      await GET<GetAppDetailResponseType>({
+        url: '/core/app/detail',
+        params: { appId, version },
+        config: { cancelToken }
+      }),
       'app detail'
     )
   );

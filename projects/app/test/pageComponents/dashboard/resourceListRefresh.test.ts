@@ -12,6 +12,7 @@ import DatasetContextProvider, { DatasetsContext } from '@/pageComponents/datase
 const mocks = vi.hoisted(() => ({
   pathname: '/dashboard/agent',
   parentId: '68ad85a7463006c963799a05',
+  sort: 'createTimeAsc',
   creatorId: '68ad85a7463006c963799a06',
   pagination: vi.fn(),
   refreshList: vi.fn(),
@@ -47,7 +48,7 @@ vi.mock('@fastgpt/web/hooks/usePersistedFilters', () => ({
         key,
         {
           ...value,
-          sort: AppListSortEnum.createTimeAsc,
+          sort: mocks.sort,
           creator: { mode: 'selected', tmbIds: [mocks.creatorId] }
         }
       ])
@@ -85,6 +86,7 @@ vi.mock('@/web/core/skill/api', () => ({
 
 describe('resource list permission refresh integration', () => {
   beforeEach(() => {
+    mocks.sort = AppListSortEnum.createTimeAsc;
     vi.clearAllMocks();
     mocks.refreshList.mockResolvedValue(undefined);
     mocks.refreshItems.mockResolvedValue(undefined);
@@ -132,7 +134,7 @@ describe('resource list permission refresh integration', () => {
       idField: 'skillIds'
     }
   ])(
-    'updates folder cards by ID and resets only on list reload for $name',
+    'refreshes stable edits in place and rebuilds after permissions or ordering change for $name',
     async ({ pathname, Provider, useRefresh, api, idField }) => {
       mocks.pathname = pathname;
       const item = {
@@ -152,11 +154,12 @@ describe('resource list permission refresh integration', () => {
       await refresh!({ silent: true, resourceId: item._id });
       expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: true, ids: [item._id] });
       await refresh!({ silent: true });
-      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: true, ids: undefined });
+      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: true, keepPages: true });
       await refresh!();
-      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: false, ids: undefined });
+      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: false, keepPages: false });
 
       const [loadPage, options] = mocks.pagination.mock.lastCall!;
+      expect(options.refreshDeps).toContain('team');
       const list = await options.refreshByIds.api([item._id]);
       const [body] = api.mock.lastCall!;
       expect(body).toMatchObject({
@@ -197,6 +200,11 @@ describe('resource list permission refresh integration', () => {
       if (idField === 'datasetIds') {
         expect(api.mock.lastCall?.[0].withFileCount).toBe(true);
       }
+
+      mocks.sort = AppListSortEnum.updateTimeDesc;
+      renderToStaticMarkup(React.createElement(Provider, null, React.createElement(Probe)));
+      await refresh!({ silent: true, resourceId: item._id });
+      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: true, keepPages: true });
     }
   );
 });

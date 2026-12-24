@@ -71,6 +71,8 @@ type HarnessProps = {
   isOperating?: boolean;
   memoConsumer?: boolean;
   disabled?: boolean;
+  debounceWait?: number;
+  initialPage?: ListResponse;
   scrollLoadType?: 'top' | 'bottom';
 };
 
@@ -102,6 +104,8 @@ const Harness = ({
   isOperating = false,
   memoConsumer = false,
   disabled = false,
+  debounceWait,
+  initialPage,
   scrollLoadType = 'bottom',
   scrollDataProps: extraScrollListProps
 }: HarnessProps) => {
@@ -113,6 +117,9 @@ const Harness = ({
     showPaginationTip,
     showNoMoreTip,
     disabled,
+    debounceWait,
+    initialPage,
+    manual: !!initialPage,
     scrollLoadType,
     refreshByIds: refreshApi ? { getId: (item) => item.split(':')[0], api: refreshApi } : undefined
   });
@@ -178,6 +185,74 @@ const renderHarness = async (root: Root, props: HarnessProps) => {
 };
 
 describe('useScrollPagination', () => {
+  it('keeps a manual initial page only for its original query', async () => {
+    const root = createRoot(document.createElement('div'));
+    const { api, requests } = createDeferredApi();
+    const onState = vi.fn<HarnessProps['onState']>();
+    const state = () => onState.mock.lastCall![0];
+    const props = { api, onState, initialPage: { list: ['old'], total: 1 } };
+    try {
+      await renderHarness(root, { ...props, query: 'old' });
+      expect(state().data).toEqual(['old']);
+      await renderHarness(root, { ...props, query: 'new' });
+      expect(state()).toMatchObject({ data: [], total: 0 });
+      expect(api).not.toHaveBeenCalled();
+      await act(async () => {
+        void state().refreshList();
+      });
+      expect(requests[0].params).toMatchObject({ query: 'new', offset: 0 });
+      await act(async () => requests[0].resolve({ list: ['new'], total: 1 }));
+      expect(state().data).toEqual(['new']);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it.each([false, true])(
+    'clears stale rows and queued IDs before debounce or disable (disabled=%s)',
+    async (disabled) => {
+      vi.useFakeTimers();
+      const root = createRoot(document.createElement('div'));
+      const { api, requests } = createDeferredApi();
+      const { refreshApi, requests: edits } = createDeferredRefreshApi();
+      const onState = vi.fn<HarnessProps['onState']>();
+      const state = () => onState.mock.lastCall![0];
+      const props = { api, refreshApi, onState, debounceWait: 100 };
+      try {
+        await renderHarness(root, { ...props, query: 'old' });
+        await act(async () => vi.advanceTimersByTimeAsync(100));
+        await act(async () => requests[0].resolve({ list: ['a', 'b'], total: 3 }));
+        await renderHarness(root, { ...props, query: 'old' });
+        await act(async () => {
+          void state().refreshList({ ids: ['a'] });
+          void state().refreshList({ ids: ['b'] });
+        });
+        await renderHarness(root, { ...props, query: disabled ? 'old' : 'new', disabled });
+        expect(edits[0].controller?.signal.aborted).toBe(true);
+        expect(state()).toMatchObject({ data: [], response: undefined, total: 0, hasMore: false });
+        await act(async () => {
+          edits[0].resolve(['a:stale']);
+          if (disabled) void state().refreshList({ ids: ['a'] });
+          await vi.advanceTimersByTimeAsync(99);
+        });
+        expect(refreshApi).toHaveBeenCalledOnce();
+        expect(api).toHaveBeenCalledOnce();
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        if (disabled) {
+          expect(api).toHaveBeenCalledOnce();
+          await renderHarness(root, { ...props, query: 'new' });
+          await act(async () => vi.advanceTimersByTimeAsync(100));
+        }
+        expect(requests[1].params).toMatchObject({ query: 'new', offset: 0 });
+        await act(async () => requests[1].resolve({ list: ['new'], total: 1 }));
+        expect(state().data).toEqual(['new']);
+      } finally {
+        await act(async () => root.unmount());
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('keeps the server offset after display deduplication and adjusts it after a confirmed deletion', async () => {
     const { api, requests } = createDeferredApi();
     const root = createRoot(document.createElement('div'));
@@ -1008,6 +1083,72 @@ describe('useScrollPagination.refreshItems', () => {
     await act(async () => root.unmount());
   });
 
+  it('rebuilds the loaded range from zero after deleting the first row', async () => {
+    const { api, requests } = createDeferredApi();
+    const onState = vi.fn<HarnessProps['onState']>();
+    const state = () => onState.mock.lastCall![0];
+    const root = createRoot(document.createElement('div'));
+    await renderHarness(root, { api, onState, query: 'list', pageSize: 2 });
+    await act(async () => requests[0].resolve({ list: ['a', 'b'], total: 6 }));
+    await act(async () => {
+      void state().loadMore();
+    });
+    await act(async () => requests[1].resolve({ list: ['c', 'd'], total: 6 }));
+    await act(async () => {
+      void state().refreshList({ keepPages: true });
+    });
+    await act(async () => requests[2].resolve({ list: ['b', 'c'], total: 5 }));
+    expect(state().data).toEqual(['a', 'b', 'c', 'd']);
+    await act(async () => requests[3].reject(new Error('second page failed')));
+    expect(state()).toMatchObject({ data: ['a', 'b', 'c', 'd'], total: 6 });
+    await act(async () => {
+      void state().scrollProps.retry();
+    });
+    await act(async () => requests[4].resolve({ list: ['b', 'c'], total: 5 }));
+    await act(async () => requests[5].resolve({ list: ['d', 'e'], total: 5 }));
+    expect(state().data).toEqual(['b', 'c', 'd', 'e']);
+    await act(async () => {
+      void state().loadMore();
+    });
+    expect(requests.map((r) => r.params.offset)).toEqual([0, 2, 0, 2, 0, 2, 4]);
+    await act(async () => requests[6].resolve({ list: ['f'], total: 5 }));
+    expect(state()).toMatchObject({ data: ['b', 'c', 'd', 'e', 'f'], total: 5, hasMore: false });
+    await act(async () => root.unmount());
+  });
+
+  it.each(['edit', 'page'])(
+    'preserves the saved row and the next page with %s first',
+    async (first) => {
+      const root = createRoot(document.createElement('div'));
+      const { api, requests } = createDeferredApi();
+      const { refreshApi, requests: edits } = createDeferredRefreshApi();
+      const onState = vi.fn<HarnessProps['onState']>();
+      const state = () => onState.mock.lastCall![0];
+      await renderHarness(root, { api, refreshApi, onState, query: 'list', pageSize: 1 });
+      await act(async () => requests[0].resolve({ list: ['a'], total: 2 }));
+      const edit = () => state().refreshList({ ids: ['a'] });
+      const more = () => state().loadMore();
+      await act(async () => {
+        if (first === 'edit') {
+          void edit();
+          void more();
+        } else {
+          void more();
+          void edit();
+        }
+      });
+      expect(requests.length).toBe(first === 'edit' ? 1 : 2);
+      expect(edits.length).toBe(first === 'edit' ? 1 : 0);
+      const save = () => edits[0].resolve(['a:saved']);
+      const append = () => requests[1].resolve({ list: ['b'], total: 2 });
+      await act(async () => (first === 'edit' ? save() : append()));
+      await act(async () => (first === 'edit' ? append() : save()));
+      expect(requests[1].params.offset).toBe(1);
+      expect(state()).toMatchObject({ data: ['a:saved', 'b'], total: 2, hasMore: false });
+      await act(async () => root.unmount());
+    }
+  );
+
   it('batches all cached IDs at the API limit and commits only after every batch succeeds', async () => {
     const { api, requests } = createDeferredApi();
     const { refreshApi, requests: refreshRequests } = createDeferredRefreshApi();
@@ -1023,7 +1164,7 @@ describe('useScrollPagination.refreshItems', () => {
     });
     await act(async () => requests[1].resolve({ list: ['500', '501'], total: 600 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].refreshItems();
+      void onState.mock.lastCall?.[0].refreshList({ ids: cache });
     });
     expect(refreshRequests[0].ids).toEqual(firstPage);
     await act(async () => refreshRequests[0].resolve(firstPage.map((id) => `${id}:updated`)));
@@ -1033,12 +1174,16 @@ describe('useScrollPagination.refreshItems', () => {
     expect(onState.mock.lastCall?.[0].data).toEqual(cache);
 
     await act(async () => {
-      void onState.mock.lastCall?.[0].refreshItems();
+      void onState.mock.lastCall?.[0].refreshList({ ids: cache });
     });
     await act(async () => refreshRequests[2].resolve(firstPage.map((id) => `${id}:updated`)));
-    await act(async () => refreshRequests[3].resolve(['500:updated', '501:updated']));
+    await act(async () => refreshRequests[3].resolve(['501:updated', '500:updated']));
     expect(onState.mock.lastCall?.[0].data).toEqual(cache.map((id) => `${id}:updated`));
     expect(onState.mock.lastCall?.[0].total).toBe(600);
+    await act(async () => {
+      void onState.mock.lastCall?.[0].loadMore();
+    });
+    expect(requests[2].params.offset).toBe(502);
     await act(async () => root.unmount());
   });
 });

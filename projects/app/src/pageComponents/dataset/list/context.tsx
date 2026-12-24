@@ -35,6 +35,7 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { buildFilterStorageKey } from '@/web/common/filter/storageKey';
 import {
   AppListFiltersStoreSchema,
+  getResourceRefreshOptions,
   defaultAppListFiltersStore,
   toListTmbIds,
   type DatasetListFilterType
@@ -162,12 +163,13 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
   const { columnCount, pageSize } = useResponsiveGridPageSize(
     parentId ? { base: 1, sm: 2, md: 2, lg: 3 } : { base: 1, sm: 2, md: 3, lg: 3, xl: 4 }
   );
+  const sort = applyToolbarFilters ? listFilters.sort : undefined;
   const listParams = {
     searchKey,
     withAppCount: true,
     withFileCount: true,
     ...(listType ? { type: listType } : {}),
-    ...(applyToolbarFilters ? { sort: listFilters.sort } : {}),
+    ...(sort ? { sort } : {}),
     ...(tmbIds !== undefined ? { tmbIds } : {})
   };
 
@@ -185,10 +187,11 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
         api: (datasetIds) => getDatasetsV2({ ...listParams, datasetIds }).then(({ list }) => list)
       },
       refreshDeps: [
+        userInfo?.team.teamId,
         parentId,
         searchKey,
         listType?.join(',') ?? 'all',
-        applyToolbarFilters ? listFilters.sort : '',
+        sort,
         tmbIds === undefined ? 'none' : tmbIds.join(','),
         feConfigs.isPlus,
         isPc
@@ -198,11 +201,12 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
       showPaginationTip: false
     }
   );
-  /** 列表卡片（含文件夹）按 ID 同步；侧栏权限变更等未指定 ID 的刷新从首屏重新分页。 */
   const loadMyDatasets = useCallback(
     ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) =>
-      refreshList({ silent, ids: resourceId ? [resourceId] : undefined }).then(() => undefined),
-    [refreshList]
+      refreshList(getResourceRefreshOptions({ silent, resourceId, searchKey, sort })).then(
+        () => undefined
+      ),
+    [refreshList, searchKey, sort]
   );
 
   const { data: paths = [], runAsync: refetchPaths } = useRequest(
@@ -242,7 +246,12 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
   })();
 
   const { runAsync: onUpdateDataset } = useRequest(putDatasetById, {
-    onSuccess: () => Promise.all([refetchFolderDetail(), refetchPaths(), loadMyDatasets()])
+    onSuccess: (_, [{ id }]) =>
+      Promise.all([
+        refetchFolderDetail(),
+        refetchPaths(),
+        loadMyDatasets({ silent: true, resourceId: id })
+      ])
   });
 
   const onMoveDataset = useCallback(

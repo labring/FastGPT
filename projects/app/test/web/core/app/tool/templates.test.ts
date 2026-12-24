@@ -1,3 +1,7 @@
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { JSDOM } from 'jsdom';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -9,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   getMyAppsV2: vi.fn(),
   post: vi.fn()
 }));
+
+vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 vi.mock('@/web/common/api/request', () => ({
   GET: mocks.GET,
@@ -302,6 +309,48 @@ describe('getTeamAppTemplates', () => {
       ]
     });
   });
+
+  it.each([AppTypeEnum.folder, AppTypeEnum.mcpToolSet])(
+    'stops a stale %s lookup before the second request',
+    async (type) => {
+      const dom = new JSDOM('<div id="root"></div>');
+      vi.stubGlobal('window', dom.window);
+      vi.stubGlobal('document', dom.window.document);
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      const root = createRoot(document.getElementById('root')!);
+      const detail = Promise.withResolvers<{ type: AppTypeEnum }>();
+      const row = { _id: 'new', type: AppTypeEnum.workflowTool, name: 'New tool' };
+      const current = Promise.withResolvers<{ list: (typeof row)[]; total: number }>();
+      mocks.getAppDetailById.mockReturnValueOnce(detail.promise);
+      mocks.getMyAppsV2.mockReturnValueOnce(current.promise);
+      function Folder({ parentId }: { parentId?: string }) {
+        const { isLoading, data } = useScrollPagination(getTeamAppTemplatesV2, {
+          params: { parentId }
+        });
+        return React.createElement(
+          'span',
+          null,
+          isLoading ? 'loading' : data.map((item) => item.id).join(',')
+        );
+      }
+      try {
+        await act(async () => root.render(React.createElement(Folder, { parentId: 'old' })));
+        const controller = mocks.getAppDetailById.mock.lastCall?.[1]?.cancelToken;
+        await act(async () => root.render(React.createElement(Folder, {})));
+        await act(async () => detail.resolve({ type }));
+        expect(mocks.post).not.toHaveBeenCalled();
+        expect(mocks.getMyAppsV2).toHaveBeenCalledOnce();
+        expect(controller?.signal.aborted).toBe(true);
+        expect(document.body.textContent).toBe('loading');
+        await act(async () => current.resolve({ list: [row], total: 1 }));
+        expect(document.body.textContent).toBe(row._id);
+      } finally {
+        await act(async () => root.unmount());
+        dom.window.close();
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 
   it('loads paginated tools from an MCP or HTTP toolset', async () => {
     mocks.getAppDetailById.mockResolvedValueOnce({

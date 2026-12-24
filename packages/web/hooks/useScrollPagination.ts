@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode, type SetStateAction } from 'react';
-import { useCreation, useMemoizedFn, useThrottleFn, useDebounceFn } from 'ahooks';
+import {
+  useCreation,
+  useMemoizedFn,
+  useThrottleFn,
+  useDebounceFn,
+  useIsomorphicLayoutEffect
+} from 'ahooks';
 import {
   PaginationDefaultPageSize,
   PaginationPageSizeLimit,
@@ -143,6 +149,15 @@ function useScrollPaginationImpl<P, T, C, R>(
     []
   );
 
+  const clearPage = useMemoizedFn(() => {
+    setLoaded(false);
+    setData([]);
+    setResponse(undefined);
+    consumedOffsetRef.current = 0;
+    nextCursorRef.current = undefined;
+    setTotal(0);
+  });
+
   const fetchPage = useMemoizedFn(
     async ({
       init = false,
@@ -154,13 +169,7 @@ function useScrollPaginationImpl<P, T, C, R>(
       if (init) {
         reset();
         retryInit.current = { silent, keepPages };
-        if (!silent) {
-          setLoaded(false);
-          setData([]);
-          consumedOffsetRef.current = 0;
-          nextCursorRef.current = undefined;
-          setTotal(0);
-        }
+        if (!silent && !keepPages) clearPage();
       } else {
         const version = generation.current;
         while (localRequest.current) {
@@ -236,7 +245,7 @@ function useScrollPaginationImpl<P, T, C, R>(
 
   /** 保存期间合并 ID，等在途列表提交后分批读取，整批成功才原位更新。 */
   const refreshItems = useMemoizedFn(async (ids?: string[]) => {
-    if (!refreshByIds) return;
+    if (disabled || !refreshByIds) return;
     const { api: refreshApi, getId } = refreshByIds;
     (ids ?? getData().map(getId)).forEach((id) => pendingIds.current.add(id));
     const version = generation.current;
@@ -305,20 +314,24 @@ function useScrollPaginationImpl<P, T, C, R>(
   const query = useCreation(() => ({}), [stableParams, ...refreshDeps]);
   const throttled = useThrottleFn(() => void refreshList(), { wait: throttleWait });
   const debounced = useDebounceFn(() => void refreshList(), { wait: debounceWait });
+  const firstQuery = useRef(query);
   const reload = useMemoizedFn(() => {
-    if (manual && !disabled) return;
-    reset();
-    if (disabled) {
+    // 手动分页保留挂载时传入的首批数据。换查询或禁用时先清理，再等待触发。
+    const auto = !manual && !disabled;
+    if (auto && !debounceWait && !throttleWait) return void refreshList();
+    if (!auto) {
       throttled.cancel();
       debounced.cancel();
-      return;
+      if (!disabled && firstQuery.current === query) return;
     }
-    setHasMore(false);
+    reset();
+    clearPage();
+    retryInit.current = undefined;
+    if (!auto) return;
     if (debounceWait) debounced.run();
-    else if (throttleWait) throttled.run();
-    else void refreshList();
+    else throttled.run();
   });
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     reload();
   }, [reload, query, disabled, manual]);
 

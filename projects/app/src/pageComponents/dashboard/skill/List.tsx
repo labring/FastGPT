@@ -177,8 +177,8 @@ const List = ({
         description: data.intro
       }),
     {
-      onSuccess() {
-        refreshSkills();
+      onSuccess(_, [id]) {
+        refreshSkills({ silent: true, resourceId: id });
         setEditedSkill(undefined);
       },
       successToast: t('skill:edit_success'),
@@ -603,15 +603,13 @@ const List = ({
               postChangeSkillOwner({
                 skillId: selectedSkill._id,
                 ownerId: tmbId
-              }).then(() => refreshSkills({ silent: true, resourceId: selectedSkill._id }))
+              }).then(() => refreshSkills({ silent: true }))
             }
             hasParent={!!selectedSkill.parentId}
-            refetchResource={() => refreshSkills({ silent: true, resourceId: selectedSkill._id })}
+            refetchResource={() => refreshSkills({ silent: true })}
             isInheritPermission={selectedSkill.inheritPermission}
             resumeInheritPermission={() =>
-              resumeInheritPer(selectedSkill._id).then(() =>
-                refreshSkills({ silent: true, resourceId: selectedSkill._id })
-              )
+              resumeInheritPer(selectedSkill._id).then(() => refreshSkills({ silent: true }))
             }
             avatar={selectedSkill.avatar}
             name={selectedSkill.name}

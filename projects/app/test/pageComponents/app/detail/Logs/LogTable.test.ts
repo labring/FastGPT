@@ -489,6 +489,38 @@ describe('LogTable identity columns UI', () => {
       expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
     }
   );
+
+  it('keeps a confirmed read out of a pending unread-only page', async () => {
+    const first = getLogRows()[0];
+    const page = Promise.withResolvers<Awaited<ReturnType<typeof searchAppChatLogs>>>();
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find((item) => item.textContent === label);
+    vi.mocked(searchAppChatLogs).mockResolvedValue({
+      list: [first],
+      nextCursor: { timestamp: 1767312000000, id: 'page-2' }
+    });
+    vi.mocked(getFeedbackRecordIds).mockResolvedValue({ dataIds: ['a'], total: 1 });
+    await render();
+    await click(button('app:logs_keys_feedback'));
+    await click(button('app:logs_has_bad_feedback'));
+    await click(button('app:logs_unread_only'));
+    vi.mocked(searchAppChatLogs).mockReturnValueOnce(page.promise);
+    await click(button('common:request_more'));
+    await click(container.querySelector('tbody tr'));
+    savedFeedback.mockReturnValue([
+      { type: 'read', record: { dataId: 'a', userBadFeedback: 'bad' }, isRead: true }
+    ]);
+    await click(button('close-detail'));
+    expect(container.querySelector('tbody')?.textContent).not.toContain(first.title);
+    await act(async () =>
+      page.resolve({
+        list: [first, { ...first, _id: 'other', chatId: 'other', title: 'Still unread' }]
+      })
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain('Still unread');
+    expect(container.querySelector('tbody')?.textContent).not.toContain(first.title);
+  });
+
   it('keeps a deleted conversation out of an in-flight search page', async () => {
     const deletion = Promise.withResolvers<void>();
     const page = Promise.withResolvers<Awaited<ReturnType<typeof searchAppChatLogs>>>();

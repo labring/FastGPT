@@ -29,6 +29,7 @@ import { buildFilterStorageKey } from '@/web/common/filter/storageKey';
 import { getDashboardAppListScene, resolveDashboardAppListTypes } from './utils/appListTypes';
 import {
   AppListFiltersStoreSchema,
+  getResourceRefreshOptions,
   buildAppListRequest,
   defaultAppListFilters,
   defaultAppListFiltersStore,
@@ -231,6 +232,7 @@ const AppListContextProvider = ({
         api: (appIds) => getMyAppsV2({ ...listParams, appIds }).then(({ list }) => list)
       },
       refreshDeps: [
+        teamId,
         searchKey,
         parentId,
         appType,
@@ -246,11 +248,12 @@ const AppListContextProvider = ({
       showPaginationTip
     }
   );
-  /** 列表卡片（含文件夹）按 ID 同步；侧栏权限变更等未指定 ID 的刷新从首屏重新分页。 */
   const loadMyApps = useCallback(
     ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) =>
-      refreshList({ silent, ids: resourceId ? [resourceId] : undefined }).then(() => undefined),
-    [refreshList]
+      refreshList(getResourceRefreshOptions({ silent, resourceId, searchKey, sort })).then(
+        () => undefined
+      ),
+    [refreshList, searchKey, sort]
   );
 
   const { data: paths = [], runAsync: refetchPaths } = useRequest(
@@ -300,7 +303,11 @@ const AppListContextProvider = ({
       const refreshFolderDetail = canReadCurrentFolder
         ? refetchFolderDetail()
         : Promise.resolve(null);
-      await Promise.all([refreshFolderDetail, refetchPaths(), loadMyApps()]);
+      await Promise.all([
+        refreshFolderDetail,
+        refetchPaths(),
+        loadMyApps({ silent: true, resourceId: id })
+      ]);
       return res;
     })
   );

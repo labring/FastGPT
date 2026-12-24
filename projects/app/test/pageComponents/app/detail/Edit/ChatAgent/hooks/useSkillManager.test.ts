@@ -459,6 +459,29 @@ describe('useSkillManager sandbox & skill visibility', () => {
     expect(onAddAgentSkill).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['myTools', 'agentSkill'])(
+    'drops a cancelled %s folder response before caching it',
+    async (id) => {
+      mocks.feConfigs = { show_agent_sandbox: true };
+      mocks.teamPlanStatus = { standard: { enableSandbox: true } };
+      const manager = useSkillManager({
+        selectedTools: [],
+        selectedAgentSkills: [],
+        onUpdateOrAddTool: vi.fn(),
+        onAddAgentSkill: vi.fn(() => true),
+        onEnableSandbox: vi.fn(),
+        canUploadFile: true,
+        hasSelectedDataset: true,
+        useAgentSandbox: true
+      });
+      const menu = await manager.skillOption.onSelect?.(id);
+      const token = new AbortController();
+      const pending = menu?.onFolderLoad?.('old', undefined, { offset: 0, pageSize: 20 }, token);
+      token.abort();
+      await expect(pending).rejects.toBe(token.signal.reason);
+    }
+  );
+
   it('disables clicking and adding team apps/tools with unknown appType while preserving pagination total', async () => {
     mocks.getTeamAppTemplatesV2.mockResolvedValueOnce({
       total: 2,

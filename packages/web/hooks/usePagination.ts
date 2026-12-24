@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { useCreation, useMemoizedFn } from 'ahooks';
+import { useCreation, useMemoizedFn, useIsomorphicLayoutEffect } from 'ahooks';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import {
@@ -133,10 +133,9 @@ export function usePagination<
   const [data, setData] = useState<T[]>([]);
   const [response, setResponse] = useState<R>();
   const [total, setTotal] = useState(0);
-  const [pageNum, setPageNum] = useState(() => {
-    const page = Number(router.query.page);
-    return Number.isSafeInteger(page) && page > 0 ? page : 1;
-  });
+  const rawPage = Number(router.query.page);
+  const queryPage = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const [pageNum, setPageNum] = useState(queryPage);
   const validSize = (size: number) => Number.isInteger(size) && size > 0 && size <= maxPageSize;
   if (!validSize(defaultPageSize) || !pageSizeOptions.every(validSize))
     throw new RangeError('Invalid pagination page size');
@@ -195,7 +194,7 @@ export function usePagination<
             setData(result.list);
             setTotal(result.total);
             setPageNum(num);
-            if (storeToQuery && num !== pageNum)
+            if (storeToQuery && num !== queryPage)
               void router.replace({
                 pathname: router.pathname,
                 query: { ...router.query, page: num }
@@ -252,9 +251,23 @@ export function usePagination<
   const stableParams = useStablePaginationParams(params);
   const query = useCreation(() => ({}), autoRefresh ? [stableParams, ...refreshDeps] : refreshDeps);
   const firstQuery = useRef(query);
-  const reload = useMemoizedFn(() => (firstQuery.current === query ? getData() : onPageChange(1)));
-  useEffect(() => {
+  const reload = useMemoizedFn(() => {
+    if (firstQuery.current === query) return getData();
+    initial.current = true;
+    setData([]);
+    setResponse(undefined);
+    setTotal(0);
+    setPageNum(1);
+    return onPageChange(1);
+  });
+  useIsomorphicLayoutEffect(() => {
     void reload();
+    // 排队刷新只属于发起它的查询，切换身份和卸载时都要结束等待。
+    return () => {
+      queued.current?.resolve();
+      queued.current = undefined;
+      if (frame.current !== undefined) window.cancelAnimationFrame(frame.current);
+    };
   }, [query, reload]);
 
   // 等 React 提交成功页或回退后的筛选条件，再合并执行写操作的刷新。
@@ -268,14 +281,6 @@ export function usePagination<
       pending.resolve(getData(pending.firstPage ? 1 : pageNum));
     });
   }, [active, getData, isLoading, pageNum, error]);
-  useEffect(
-    () => () => {
-      queued.current?.resolve();
-      queued.current = undefined;
-      if (frame.current !== undefined) window.cancelAnimationFrame(frame.current);
-    },
-    []
-  );
   useEffect(() => {
     if (!pollingInterval) return;
     const timer = setInterval(() => {

@@ -154,6 +154,114 @@ describe('usePagination', () => {
     expect(requests[0].params).toEqual({ offset: 0, pageSize: 20 });
   });
 
+  it.each(['team', 'filter'])(
+    'clears rows and queued writes when the %s changes',
+    async (change) => {
+      const { api, requests } = createDeferredApi();
+      const done = vi.fn();
+      let state!: Parameters<HarnessProps['onState']>[0];
+      function Table({ team, filter }: { team: string; filter: string }) {
+        const page = usePagination<{ filter: string }, string>(api, {
+          params: { filter },
+          refreshDeps: [team]
+        });
+        useEffect(() => {
+          state = page;
+        });
+        return null;
+      }
+      const render = (team: string, filter: string) =>
+        act(async () => root.render(React.createElement(Table, { team, filter })));
+
+      mocks.router.query = { page: '3' };
+      await render('a', 'all');
+      await act(async () => requests[0].resolve({ list: ['private'], total: 65 }));
+      await render('a', 'all');
+      expect(api).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        void state.getData(2);
+      });
+      void state.refresh({ queueIfLoading: true }).then(done);
+
+      await render(change === 'team' ? 'b' : 'a', change === 'team' ? 'all' : 'mine');
+      expect(state).toMatchObject({
+        data: [],
+        total: 0,
+        response: undefined,
+        isInitialLoading: true
+      });
+      expect(done).toHaveBeenCalledOnce();
+      expect(requests.map(({ params }) => params.offset)).toEqual([40, 20, 0]);
+      await act(async () => requests[1].resolve({ list: ['stale'], total: 65 }));
+      expect(state.isLoading).toBe(true);
+      await act(async () => requests[2].reject(new Error('unavailable')));
+      expect(state).toMatchObject({ data: [], total: 0, response: undefined, isLoading: false });
+      expect(api).toHaveBeenCalledTimes(3);
+    }
+  );
+
+  it.each([21, 0])(
+    'commits only the final page when page eight shrinks to %i rows',
+    async (total) => {
+      const { api, requests } = createDeferredApi();
+      const onSuccess = vi.fn();
+      mocks.router.query = { page: '8' };
+      function Table() {
+        usePagination(api, { storeToQuery: true, onSuccess, defaultPageSize: 20 });
+        return null;
+      }
+      await act(async () => root.render(React.createElement(Table)));
+      await act(async () => requests[0].resolve({ list: [], total }));
+      const list = total ? ['last'] : [];
+      const pageNum = total ? 2 : 1;
+      if (total) {
+        expect(onSuccess).not.toHaveBeenCalled();
+        expect(mocks.router.replace).not.toHaveBeenCalled();
+        await act(async () => requests[1].resolve({ list, total }));
+      }
+      expect(requests.map(({ params }) => params.offset)).toEqual(total ? [140, 20] : [140]);
+      expect(onSuccess).toHaveBeenCalledExactlyOnceWith({ list, total }, { pageNum, pageSize: 20 });
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+        pathname: '/test',
+        query: { page: pageNum }
+      });
+    }
+  );
+
+  it.each(['success', 'retry'])(
+    'syncs the URL only after page one is accepted on a query change (%s)',
+    async (scenario) => {
+      const { api, requests } = createDeferredApi();
+      const onState = vi.fn<HarnessProps['onState']>();
+      mocks.router.query = { page: '3', tab: 'bills' };
+      await renderHarness(root, { api, onState, query: 'old' });
+      await act(async () => requests[0].resolve({ list: ['third'], total: 3 }));
+      await renderHarness(root, { api, onState, query: 'new' });
+      if (scenario === 'retry') {
+        await act(async () => requests[1].reject(new Error('unavailable')));
+        await act(async () => {
+          void onState.mock.lastCall![0].refresh();
+        });
+      }
+      expect(mocks.router.replace).not.toHaveBeenCalled();
+      const firstPage = requests.at(-1)!;
+      expect(firstPage.params.offset).toBe(0);
+      await act(async () => firstPage.resolve({ list: ['first'], total: 3 }));
+      expect(onState.mock.lastCall![0].pageNum).toBe(1);
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+        pathname: '/test',
+        query: { page: 1, tab: 'bills' }
+      });
+    }
+  );
+
+  it('leaves an omitted page out of the URL on initial load', async () => {
+    const { api, requests } = createDeferredApi();
+    await renderHarness(root, { api, onState: vi.fn() });
+    await act(async () => requests[0].resolve({ list: ['first'], total: 3 }));
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+  });
+
   it('resets a pending URL page on filter change and coalesces writes ahead of polling', async () => {
     const { api, requests } = createDeferredApi();
     mocks.router.query = { page: '3' };

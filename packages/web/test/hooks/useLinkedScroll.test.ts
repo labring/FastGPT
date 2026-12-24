@@ -442,6 +442,42 @@ describe('useLinkedScroll', () => {
     );
   });
 
+  it.each(['prev', 'next'] as const)(
+    'commits only the %s cursor when both pages are pending',
+    async (first) => {
+      await render('thread');
+      await act(async () =>
+        requests[0].resolve({ list: [{ id: 'b' }], prevCursor: 'before', nextCursor: 'after' })
+      );
+      await act(async () => {
+        void state.scrollProps.linked.prev.load();
+        void state.scrollProps.linked.next.load();
+      });
+      const prev = () =>
+        requests[1].resolve({ list: [{ id: 'a' }], prevCursor: 'older', nextCursor: null });
+      const next = () =>
+        requests[2].resolve({ list: [{ id: 'c' }], prevCursor: null, nextCursor: 'newer' });
+      await act(async () => (first === 'prev' ? prev() : next()));
+      expect(state).toMatchObject({ hasMorePrev: true, hasMoreNext: true, isLoadingMore: true });
+      await act(async () => (first === 'prev' ? next() : prev()));
+      expect(state.dataList.map((row) => row.id)).toEqual(['a', 'b', 'c']);
+      await act(async () => {
+        void state.scrollProps.linked.prev.load();
+        void state.scrollProps.linked.next.load();
+      });
+      expect(requests.slice(1).map((r) => r.params.cursor)).toEqual([
+        'before',
+        'after',
+        'older',
+        'newer'
+      ]);
+      await resolve(3, 'first');
+      expect(state).toMatchObject({ hasMorePrev: false, hasMoreNext: true });
+      await resolve(4, 'last');
+      expect(state).toMatchObject({ hasMorePrev: false, hasMoreNext: false });
+    }
+  );
+
   it('向前插入引用时保持原分块位置，不把加载提示或并发追加计入补偿', async () => {
     vi.useFakeTimers();
     const scrollRef = React.createRef<HTMLDivElement>();

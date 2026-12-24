@@ -1,13 +1,32 @@
 import {
   APP_LIST_SORT_VALUES,
   AppListSortEnum,
-  AppTypeEnum
+  AppTypeEnum,
+  getAppListSortSpec
 } from '@fastgpt/global/core/app/constants';
 import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { ListAppV2BodyType } from '@fastgpt/global/openapi/core/app/common/api';
 import { toMultiSelectFilterQuery } from '@fastgpt/web/components/common/TagFilter';
 import z from 'zod';
+
+/** 搜索命中和更新时间排序可能因编辑改变。静默重查保留已浏览范围，权限变更不按 ID 合并。 */
+export const getResourceRefreshOptions = ({
+  searchKey,
+  sort,
+  silent = false,
+  resourceId
+}: {
+  searchKey: string;
+  sort?: AppListSortEnum;
+  silent?: boolean;
+  resourceId?: string;
+}) => {
+  if (resourceId && !searchKey && getAppListSortSpec(sort)[0] === 'createTime') {
+    return { silent, ids: [resourceId] };
+  }
+  return { silent, keepPages: silent };
+};
 
 const AppListSortFilterSchema = fallbackEnum(
   APP_LIST_SORT_VALUES,

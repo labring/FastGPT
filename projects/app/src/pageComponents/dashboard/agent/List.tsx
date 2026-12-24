@@ -184,8 +184,7 @@ const List = () => {
   const { runAsync: onResumeInheritPermission } = useRequest(
     async (appId: string) => {
       await resumeInheritPer(appId);
-      // 保存期间可能切换目录或关闭弹窗，始终按发起操作时的 ID 同步。
-      await loadMyApps({ silent: true, resourceId: appId });
+      await loadMyApps({ silent: true });
     },
     {
       manual: true,
@@ -554,9 +553,9 @@ const List = () => {
                 changeOwner({
                   appId: editPerApp._id,
                   ownerId: tmbId
-                }).then(() => loadMyApps({ silent: true, resourceId: editPerApp._id }))
+                }).then(() => loadMyApps({ silent: true }))
             })}
-            refetchResource={() => loadMyApps({ silent: true, resourceId: editPerApp._id })}
+            refetchResource={() => loadMyApps({ silent: true })}
             hasParent={Boolean(parentId)}
             resumeInheritPermission={() => onResumeInheritPermission(editPerApp._id)}
             isInheritPermission={editPerApp.inheritPermission}

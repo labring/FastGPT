@@ -31,6 +31,7 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { buildFilterStorageKey } from '@/web/common/filter/storageKey';
 import {
   AppListFiltersStoreSchema,
+  getResourceRefreshOptions,
   defaultAppListFiltersStore,
   toListTmbIds,
   type ResourceListFilterType
@@ -160,11 +161,12 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
   const { columnCount, pageSize } = useResponsiveGridPageSize(
     parentId ? { base: 1, sm: 2, md: 2, lg: 3 } : { base: 1, sm: 2, md: 2, lg: 3, xl: 4 }
   );
+  const sort = applyToolbarFilters ? listFilters.sort : undefined;
   const listParams = {
     source: 'mine' as const,
     withAppCount: true,
     searchKey,
-    ...(applyToolbarFilters ? { sort: listFilters.sort } : {}),
+    ...(sort ? { sort } : {}),
     ...(tmbIds !== undefined ? { tmbIds } : {})
   };
   /** 分页和 ID 查询复用相同的时间转换，避免局部同步后卡片收到字符串。 */
@@ -201,9 +203,10 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
         api: (skillIds) => fetchSkills({ ...listParams, skillIds }).then(({ list }) => list)
       },
       refreshDeps: [
+        userInfo?.team.teamId,
         searchKey,
         parentId,
-        applyToolbarFilters ? listFilters.sort : '',
+        sort,
         tmbIds === undefined ? 'none' : tmbIds.join(','),
         feConfigs.isPlus,
         isPc
@@ -213,11 +216,12 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
       throttleWait: 500
     }
   );
-  /** 列表卡片（含文件夹）按 ID 同步；未指定 ID 的刷新从首屏重新分页。 */
   const refreshSkills = useCallback(
     ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) =>
-      refreshList({ silent, ids: resourceId ? [resourceId] : undefined }).then(() => undefined),
-    [refreshList]
+      refreshList(getResourceRefreshOptions({ silent, resourceId, searchKey, sort })).then(
+        () => undefined
+      ),
+    [refreshList, searchKey, sort]
   );
 
   // 加载面包屑路径（仅在文件夹内时请求）

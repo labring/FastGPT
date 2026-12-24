@@ -179,6 +179,7 @@ describe('editing an app from a navigation-only folder', () => {
     );
     expect(confirmButton?.getAttribute('data-loading')).toBe('false');
     expect(mocks.onClose).toHaveBeenCalledOnce();
+    expect(mocks.refreshList).toHaveBeenCalledExactlyOnceWith({ silent: true, keepPages: true });
     expect(mocks.getAppDetailById).not.toHaveBeenCalled();
   });
 });
