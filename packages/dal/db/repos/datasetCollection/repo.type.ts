@@ -667,6 +667,50 @@ export type DatasetCollectionPausedTrainingItemDTO = z.infer<
 
 /* ============ DB-Agnostic Write Schemas & Query Filter Types ============ */
 
+export type DatasetCollectionMetadataValue =
+  | string
+  | number
+  | boolean
+  | null
+  | DatasetCollectionMetadataValue[]
+  | { [key: string]: DatasetCollectionMetadataValue };
+
+const FORBIDDEN_METADATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const METADATA_OBJECT_MESSAGE =
+  'metadata 必须为仅含 JSON 值的普通对象，且不能包含 __proto__ / constructor / prototype 键';
+
+/** 显式扫描自有键：Zod v4 的 z.record 可能静默忽略 JSON 解析产生的自有 __proto__ 属性。 */
+const isSafeMetadataObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return Object.getOwnPropertyNames(value).every((key) => !FORBIDDEN_METADATA_KEYS.has(key));
+};
+
+const DatasetCollectionMetadataValueSchema: z.ZodType<DatasetCollectionMetadataValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number().finite(),
+    z.boolean(),
+    z.null(),
+    z.array(DatasetCollectionMetadataValueSchema),
+    DatasetCollectionMetadataObjectSchema
+  ])
+);
+
+const DatasetCollectionMetadataObjectSchema: z.ZodType<
+  Record<string, DatasetCollectionMetadataValue>,
+  unknown
+> = z
+  .custom<Record<string, unknown>>(isSafeMetadataObject, { message: METADATA_OBJECT_MESSAGE })
+  .pipe(z.record(z.string(), DatasetCollectionMetadataValueSchema));
+
+/** metadata 顶层补丁：有定义的值写入/覆盖（含 null），顶层 undefined 删除对应键；嵌套值不允许 undefined。 */
+export const DatasetCollectionMetadataPatchSchema = z
+  .custom<Record<string, unknown>>(isSafeMetadataObject, { message: METADATA_OBJECT_MESSAGE })
+  .pipe(z.record(z.string(), DatasetCollectionMetadataValueSchema.optional()));
+export type DatasetCollectionMetadataPatch = z.infer<typeof DatasetCollectionMetadataPatchSchema>;
+
 /** 新建集合写契约（强制携带 `nameSortKey`，确保写入期排序索引零漂移）。 */
 export const CreateDatasetCollectionWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
@@ -725,9 +769,14 @@ export const CreateDatasetCollectionWriteSchema = z.object({
 });
 export type CreateDatasetCollectionWriteInput = z.input<typeof CreateDatasetCollectionWriteSchema>;
 
-/** 集合元数据局部更新参数（改名时强制同步传入 `nameSortKey`）。 */
+/**
+ * 集合元数据局部更新参数（改名时强制同步传入 `nameSortKey`）。
+ * 按 `id` 局部更新未软删记录；`metadata` 按顶层浅合并，缺失或 null metadata 视为空对象。
+ * 非法 `id` 为 no-op；metadata 补丁不合法抛 Zod 错误且不写；同批字段与 metadata 补丁原子生效。
+ */
 export type UpdateDatasetCollectionMetadataInput = {
   id: string;
+  metadata?: DatasetCollectionMetadataPatch;
   updateTime?: Date;
   tags?: DatasetCollectionStoredTag[];
   forbid?: boolean;
@@ -1014,6 +1063,7 @@ export type DatasetCollectionRepository = {
   ) => Promise<void>;
 
   /* ---- 元数据更新、改名、层级与图片前缀 ---- */
+  /** 局部更新集合字段及 metadata JSON；按 id 只匹配未软删记录，非法 id 为 no-op，非法 metadata 补丁抛 Zod 错误且不写。 */
   updateMetadataById: (
     params: UpdateDatasetCollectionMetadataInput & DbWriteOptions
   ) => Promise<void>;

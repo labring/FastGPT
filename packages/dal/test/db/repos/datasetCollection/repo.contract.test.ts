@@ -1,5 +1,6 @@
 import { sql } from 'kysely';
 import { Types } from 'mongoose';
+import { ZodError } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -25,6 +26,7 @@ import { OceanBaseDatasetCollectionRepository } from '../../../../db/repos/datas
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
   DatasetCollectionTrainingWriteSchema,
+  type DatasetCollectionMetadataPatch,
   type DatasetCollectionRepository
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
@@ -387,6 +389,293 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(true);
   });
+
+  it.runIf(backend.dialect === 'mongo')(
+    'shallow merges sanitized metadata patch across legacy shapes and active rows',
+    async () => {
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+
+      const insertRaw = async (
+        mode: 'object' | 'null' | 'missing' | 'array',
+        metadata: Record<string, unknown> | unknown[] = {}
+      ) => {
+        const id = createEntityId();
+        await ctx.insertRawRow({
+          table: DatasetColCollectionName,
+          row: {
+            _id: new Types.ObjectId(id),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            datasetId: new Types.ObjectId(datasetId),
+            type: DatasetCollectionTypeEnum.apiFile,
+            name: 'Doc',
+            nameSortKey: '0:d:1:doc',
+            ...(mode === 'object'
+              ? { metadata }
+              : mode === 'null'
+                ? { metadata: null }
+                : mode === 'array'
+                  ? { metadata }
+                  : {})
+          }
+        });
+        return id;
+      };
+
+      const objectId = await insertRaw('object', {
+        keep: '原始-$1',
+        nested: { a: 1 },
+        drop: 'x'
+      });
+      const nullId = await insertRaw('null');
+      const missingId = await insertRaw('missing');
+      const nullRemoveId = await insertRaw('null');
+      const arrayRemoveId = await insertRaw('array', ['dirty']);
+
+      // 名称与 metadata 补丁同批更新；顶层合并保留其他键及原始值、删除 undefined 键、显式 null 保留
+      await repo.updateMetadataById({
+        id: objectId,
+        name: 'Renamed',
+        nameSortKey: '0:r:1:renamed',
+        metadata: {
+          added: 'raw-$literal',
+          nullKey: null,
+          drop: undefined
+        }
+      });
+      const objectRow = await repo.findById({ id: objectId, teamId, datasetId });
+      expect(objectRow?.name).toBe('Renamed');
+      expect(objectRow?.metadata).toEqual({
+        keep: '原始-$1',
+        nested: { a: 1 },
+        added: 'raw-$literal',
+        nullKey: null
+      });
+
+      // metadata: null 视为空对象后合并
+      await repo.updateMetadataById({
+        id: nullId,
+        metadata: { first: '1', second: 2 }
+      });
+      expect((await repo.findById({ id: nullId, teamId, datasetId }))?.metadata).toEqual({
+        first: '1',
+        second: 2
+      });
+      await repo.updateMetadataById({
+        id: nullId,
+        metadata: { first: undefined }
+      });
+      expect((await repo.findById({ id: nullId, teamId, datasetId }))?.metadata).toEqual({
+        second: 2
+      });
+
+      // metadata 缺失时写入变对象；纯删除缺失键保持缺失；已有对象删除最后一个键后为空对象
+      await repo.updateMetadataById({
+        id: missingId,
+        metadata: { x: '1' }
+      });
+      expect((await repo.findById({ id: missingId, teamId, datasetId }))?.metadata).toEqual({
+        x: '1'
+      });
+      await repo.updateMetadataById({
+        id: missingId,
+        metadata: { x: undefined }
+      });
+      expect((await repo.findById({ id: missingId, teamId, datasetId }))?.metadata).toEqual({});
+      // 纯删除：缺失保持缺失，null/数组归一为空对象
+      const untouchedMissingId = await insertRaw('missing');
+      await repo.updateMetadataById({
+        id: untouchedMissingId,
+        metadata: { absent: undefined }
+      });
+      expect(
+        (await repo.findById({ id: untouchedMissingId, teamId, datasetId }))?.metadata
+      ).toBeUndefined();
+      await repo.updateMetadataById({ id: nullRemoveId, metadata: { absent: undefined } });
+      expect((await repo.findById({ id: nullRemoveId, teamId, datasetId }))?.metadata).toEqual({});
+      await repo.updateMetadataById({ id: arrayRemoveId, metadata: { absent: undefined } });
+      expect((await repo.findById({ id: arrayRemoveId, teamId, datasetId }))?.metadata).toEqual(
+        {}
+      );
+
+      // 空补丁与非法 ID 均不写入
+      await repo.updateMetadataById({ id: objectId, metadata: {} });
+      await repo.updateMetadataById({
+        id: 'invalid-id',
+        metadata: { escaped: true }
+      });
+      expect((await repo.findById({ id: objectId, teamId, datasetId }))?.metadata).toEqual({
+        keep: '原始-$1',
+        nested: { a: 1 },
+        added: 'raw-$literal',
+        nullKey: null
+      });
+
+      // 事务内补丁可回滚
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.updateMetadataById({
+              id: objectId,
+              metadata: { rolledBack: '1', keep: undefined },
+              tx
+            });
+            throw new Error('rollback metadata patch');
+          },
+          { repos: [DatasetCollectionRepoToken] }
+        )
+      ).rejects.toThrow('rollback metadata patch');
+      expect((await repo.findById({ id: objectId, teamId, datasetId }))?.metadata).toEqual({
+        keep: '原始-$1',
+        nested: { a: 1 },
+        added: 'raw-$literal',
+        nullKey: null
+      });
+
+      // 软删记录保持原 metadata 不被更新
+      const [deleted] = await repo.createMany({
+        items: [
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            type: DatasetCollectionTypeEnum.apiFile,
+            name: 'Deleted',
+            nameSortKey: '0:d:1:deleted',
+            metadata: { keep: 'soft' }
+          }
+        ]
+      });
+      await repo.markForDeletion({ teamId, datasetId, collectionIds: [deleted._id] });
+      await repo.updateMetadataById({
+        id: deleted._id,
+        metadata: { keep: undefined, hacked: '1' }
+      });
+      const pending = await repo.listPendingDeletion({
+        teamId,
+        datasetId,
+        excludedCollectionIds: []
+      });
+      const deletedRow = pending.find(
+        (item): item is Extract<(typeof pending)[number], { metadata?: unknown }> =>
+          '_id' in item && item._id === deleted._id
+      );
+      expect(deletedRow?.metadata).toEqual({ keep: 'soft' });
+    }
+  );
+
+  it.runIf(backend.dialect === 'mongo')(
+    'rejects non-JSON metadata writes and foreign-dialect transactions before writing',
+    async () => {
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const [created] = await repo.createMany({
+        items: [
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            type: DatasetCollectionTypeEnum.file,
+            name: 'Doc',
+            nameSortKey: '0:d:1:doc',
+            metadata: { keep: 'yes' }
+          }
+        ]
+      });
+      const updateRaw = (metadata: unknown, id = created._id) =>
+        repo.updateMetadataById({
+          id,
+          metadata: metadata as DatasetCollectionMetadataPatch
+        });
+      const expectRejected = async ({
+        metadata,
+        expectedPath,
+        messageIncludes
+      }: {
+        metadata: unknown;
+        expectedPath: (string | number)[];
+        messageIncludes?: string;
+      }) => {
+        let error: unknown;
+        try {
+          await updateRaw(metadata);
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error).toBeInstanceOf(ZodError);
+        const issues = (error as ZodError).issues;
+        expect(
+          issues.some(
+            (issue) =>
+              expectedPath.every((segment, index) => issue.path[index] === segment) &&
+              (messageIncludes === undefined || issue.message.includes(messageIncludes))
+          )
+        ).toBe(true);
+      };
+
+      await expectRejected({ metadata: { when: new Date() }, expectedPath: ['when'] });
+      await expectRejected({ metadata: { nan: Number.NaN }, expectedPath: ['nan'] });
+      await expectRejected({ metadata: { inf: Number.POSITIVE_INFINITY }, expectedPath: ['inf'] });
+      await expectRejected({
+        metadata: { nested: { bad: undefined } },
+        expectedPath: ['nested']
+      });
+      await expectRejected({
+        metadata: { buf: Buffer.from('x') },
+        expectedPath: ['buf']
+      });
+      await expectRejected({ metadata: { fn: () => 1 }, expectedPath: ['fn'] });
+      await expectRejected({ metadata: { big: 1n }, expectedPath: ['big'] });
+      const protoPatch = JSON.parse('{"__proto__":"ref"}');
+      expect(Object.hasOwn(protoPatch, '__proto__')).toBe(true);
+      await expectRejected({
+        metadata: protoPatch,
+        expectedPath: [],
+        messageIncludes: 'metadata 必须为仅含 JSON 值'
+      });
+      await expectRejected({
+        metadata: { nested: JSON.parse('{"__proto__":"ref"}') },
+        expectedPath: ['nested']
+      });
+      await expectRejected({
+        metadata: { constructor: 'x' },
+        expectedPath: [],
+        messageIncludes: 'metadata 必须为仅含 JSON 值'
+      });
+
+      expect((await repo.findById({ id: created._id, teamId, datasetId }))?.metadata).toEqual({
+        keep: 'yes'
+      });
+
+      const foreignSession = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      const invalidDateMetadata: unknown = { when: new Date() };
+      try {
+        await expect(
+          repo.updateMetadataById({
+            id: 'invalid-id',
+            metadata: { escaped: true },
+            tx: foreignSession.session
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.updateMetadataById({
+            id: created._id,
+            metadata: invalidDateMetadata as DatasetCollectionMetadataPatch,
+            tx: foreignSession.session
+          })
+        ).rejects.toThrow(DbConfigurationError);
+      } finally {
+        await foreignSession.dispose('aborted');
+      }
+    }
+  );
 
   it('supports training lifecycle state machine, runningItems Map normalization, pause/resume CAS, and archive cursor streaming', async () => {
     const teamId = createEntityId();
@@ -2114,6 +2403,56 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
     await expect(
       repo.listSyncPlanSnapshotsByDataset({ teamId, datasetId: corruptedNameDatasetId })
     ).rejects.toThrow(DbRecordCorruptedError);
+  });
+
+  it('uses the _id_ index for updateMetadataById with and without metadata patches', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [datasetCollectionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(DatasetCollectionRepoToken);
+      const model = harness.client.model(DatasetColCollectionName);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const [item] = await repo.createMany({
+        items: [
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            type: DatasetCollectionTypeEnum.file,
+            name: 'Explain',
+            nameSortKey: '0:e:1:explain',
+            metadata: { keep: 'raw', drop: 'x' }
+          }
+        ]
+      });
+
+      const setPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () => repo.updateMetadataById({ id: item._id, forbid: true })
+      });
+      expect(setPlan.filter).toMatchObject({ deleteTime: null });
+      expect(setPlan.explain.hasCollscan).toBe(false);
+      expect(setPlan.explain.usesIndex('_id_')).toBe(true);
+
+      const patchPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          repo.updateMetadataById({
+            id: item._id,
+            metadata: { keep: undefined, added: 'raw' }
+          })
+      });
+      expect(patchPlan.filter).toMatchObject({ deleteTime: null });
+      expect(patchPlan.explain.hasCollscan).toBe(false);
+      expect(patchPlan.explain.usesIndex('_id_')).toBe(true);
+    } finally {
+      await harness.close();
+    }
   });
 
   it('registers in coreMongoCollections, upgrades legacy indexes in place with zero drift, and hits IXSCAN on hot queries', async () => {
