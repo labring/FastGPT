@@ -1,4 +1,4 @@
 interface:
   display_name: 'FastGPT PR 回补'
-  short_description: '回补 PR 并同步 Pro，直接推维护分支，另向 main 提交版本文档 PR'
-  default_prompt: '使用 $fastgpt-backport-pr 将 PR #12345、#12346 pick 到 upstream/v4.17.x，同步 Pro 并验证后直接推送；再将回补内容补充到对应进行中版本的中英文文档，单独向 upstream/main 提交文档 PR；逻辑冲突先询问我。'
+  short_description: '回补 PR 并同步 Pro，验证后推送维护分支，单独提交版本文档 PR 并立即合入 main'
+  default_prompt: '使用 $fastgpt-backport-pr 将 #12345、#12346 回补到 upstream/v4.17.x，同步 Pro 并验证后推送，再校验中英文版本说明，向 upstream/main 单独提交文档 PR 后立即合入，无需等待 CI 或审核。遇到逻辑冲突先询问我。'
