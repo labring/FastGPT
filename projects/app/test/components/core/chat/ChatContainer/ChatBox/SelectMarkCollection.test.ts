@@ -58,8 +58,8 @@ vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
   default: ({ children }: { children?: React.ReactNode }) =>
     React.createElement(React.Fragment, null, children)
 }));
-vi.mock('@fastgpt/web/hooks/useVirtualGridList', () => ({
-  useVirtualGridList: ({ list }: { list: any[] }) => ({
+vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
+  useVirtualGridView: ({ list }: { list: any[] }) => ({
     gridRef: { current: null },
     renderVirtualGridItems: (fn: (item: any) => React.ReactNode) => list.map(fn)
   })

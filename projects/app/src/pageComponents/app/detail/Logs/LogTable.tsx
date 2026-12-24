@@ -38,7 +38,7 @@ import SyncLogKeysPopover from './SyncLogKeysPopover';
 import LogKeysConfigPopover from './LogKeysConfigPopover';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import { downloadFetch } from '@/web/common/system/utils';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
 import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {
@@ -317,7 +317,7 @@ const LogTable = ({
   React.useEffect(() => {
     if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
   }, [params]);
-  const { virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } = useStaticVirtualList({
+  const { virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } = useVirtualListView({
     data: logs,
     itemHeight: logRowHeight,
     overscan: 8,

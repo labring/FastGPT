@@ -34,7 +34,7 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import SideTag from './SideTag';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import {
   getResourceListDisplayTime,
@@ -100,7 +100,7 @@ function List() {
   });
   const isInitialLoading = !isEmpty && formatDatasets.length === 0 && isFetchingDatasets;
 
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: formatDatasets,
     listKey: `${router.pathname}-${parentId || ''}-${searchKey}-${listFilters.type}-${listFilters.creator.mode}-${listFilters.creator.tmbIds.join(',')}-${listFilters.sort}-${columnCount}-${pageSize}-${isInitialLoading}-${isBatchMode}`,
     scrollContainerRef,

@@ -1,5 +1,5 @@
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
-import { VirtualListContent, useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import VirtualList from '@fastgpt/web/components/common/VirtualList';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { Box, Button, Checkbox, Flex } from '@chakra-ui/react';
 import React, { useCallback, useRef } from 'react';
@@ -281,12 +281,6 @@ const LexiconConfigModal = ({ appId, onClose }: { appId: string; onClose: () => 
     selectedRows,
     setSearchKey
   } = useInputGuideLexicon({ appId });
-  const { virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } = useStaticVirtualList({
-    data: dataList,
-    itemHeight: 48,
-    overscan: 20,
-    containerRef: scrollContainerRef
-  });
 
   const hasSelectedRows = selectedRows.length > 0;
 
@@ -342,11 +336,8 @@ const LexiconConfigModal = ({ appId, onClose }: { appId: string; onClose: () => 
         flex={'1 0 0'}
         fontSize={'sm'}
       >
-        <VirtualListContent
-          topPlaceholderHeight={topPlaceholderHeight}
-          bottomPlaceholderHeight={bottomPlaceholderHeight}
-        >
-          {virtualDataList.map(({ data: item }) => (
+        <VirtualList data={dataList} itemHeight={48} overscan={20}>
+          {(item) => (
             <LexiconRow
               key={item._id}
               hasSelectedRows={hasSelectedRows}
@@ -359,8 +350,8 @@ const LexiconConfigModal = ({ appId, onClose }: { appId: string; onClose: () => 
               onSelect={onSelectRow}
               onUpdate={onUpdateData}
             />
-          ))}
-        </VirtualListContent>
+          )}
+        </VirtualList>
       </ScrollList>
 
       <SelectFile onSelect={onSelectFile} />

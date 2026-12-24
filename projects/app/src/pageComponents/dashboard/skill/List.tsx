@@ -47,7 +47,7 @@ import ListCreateCard from '@/pageComponents/dashboard/ListCreateCard';
 import ResourceListCard from '@/pageComponents/dashboard/ResourceListCard';
 import SkillDashboardEmptyHero from '@/pageComponents/dashboard/skill/SkillDashboardEmptyHero';
 import { useFolderDrag } from '@/components/common/folder/useFolderDrag';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { getGridPageSize } from '@fastgpt/web/hooks/useResponsiveGridPageSize';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -122,7 +122,7 @@ const List = ({
     applyToolbarFilters: isPc
   });
   const isInitialLoading = !isEmpty && skills.length === 0 && isFetchingSkills;
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: skills,
     listKey: `${router.pathname}-${parentId || ''}-${searchKey}-${listFilters.creator.mode}-${listFilters.creator.tmbIds.join(',')}-${listFilters.sort}-${columnCount}-${pageSize}-${isInitialLoading}-${isBatchMode}`,
     scrollContainerRef,

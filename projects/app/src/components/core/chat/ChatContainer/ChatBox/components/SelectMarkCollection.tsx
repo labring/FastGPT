@@ -12,7 +12,7 @@ import SelectCollections from '@/web/core/dataset/components/SelectCollections';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/common/MyModal';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getDatasetDataItemById } from '@/web/core/dataset/api/data';
@@ -44,7 +44,7 @@ const SelectMarkCollection = ({
   const theme = useTheme();
   const { paths, setParentId, datasets, isFetching, scrollProps, parentId } = useDatasetSelect();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: datasets,
     listKey: `mark-dataset-select-${parentId}`,
     scrollContainerRef,

@@ -52,7 +52,7 @@ import DebugToolTag from '@fastgpt/web/components/core/plugin/tool/DebugToolTag'
 import SystemToolTag from '@fastgpt/web/components/core/plugin/tool/SystemToolTag';
 import { inheritToolInputConfig } from './utils';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 
 type Props = {
   generatedSelectedTools?: SelectedToolItemType[];
@@ -142,7 +142,7 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
   const rawTemplates = isTeamTemplate ? teamTemplates : systemTemplates;
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: teamTemplates,
     listKey: `${templateType}:${parentId ?? ''}:${searchKey}`,
     scrollContainerRef,

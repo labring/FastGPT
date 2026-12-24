@@ -1,4 +1,6 @@
 import React, {
+  createContext,
+  useContext,
   useEffect,
   useRef,
   useImperativeHandle,
@@ -8,6 +10,11 @@ import React, {
 import { Box, type BoxProps } from '@chakra-ui/react';
 import { useEventListener, useMemoizedFn, useDebounceFn, useThrottleFn } from 'ahooks';
 import { useTranslation } from 'next-i18next';
+
+const ScrollContainerContext = createContext<RefObject<HTMLDivElement> | null>(null);
+
+/** 读取外层 ScrollList 提供的滚动容器引用（仅传递 DOM ref，不包含分页状态）。 */
+export const useScrollContainerRef = () => useContext(ScrollContainerContext);
 
 type Direction = { hasMore: boolean; loading: boolean; error: Error | null; load: () => void };
 export type ScrollProps = {
@@ -142,7 +149,7 @@ export default function ScrollList({
     >
       {linked ? hint(linked.prev, linked.showPrevLoading) : scrollLoadType === 'top' && footer}
       {linked && error && retry && hint({ loading: false, error, load: retry, hasMore: true })}
-      {children}
+      <ScrollContainerContext.Provider value={ref}>{children}</ScrollContainerContext.Provider>
       {linked ? hint(linked.next) : scrollLoadType === 'bottom' && footer}
       {isEmpty && EmptyTip}
     </Box>

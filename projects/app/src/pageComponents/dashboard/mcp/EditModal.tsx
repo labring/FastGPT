@@ -41,7 +41,7 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
-import { VirtualListContent, useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import VirtualList from '@fastgpt/web/components/common/VirtualList';
 
 export type EditMcForm = {
   id?: string;
@@ -105,12 +105,6 @@ const SelectAppModal = ({
     params: { searchKey, parentId },
     EmptyTip: <EmptyTip text={t('common:folder.empty')} />
   });
-  const {
-    virtualDataList: scrollDataList,
-    containerRef: scrollContainerRef,
-    topPlaceholderHeight,
-    bottomPlaceholderHeight
-  } = useStaticVirtualList({ data: totalData, itemHeight: 40 });
   const { data: paths = [] } = useRequest(
     () => getAppFolderPath({ sourceId: parentId, type: 'current' }),
     {
@@ -168,20 +162,9 @@ const SelectAppModal = ({
               </Box>
             )}
 
-            <ScrollList
-              {...scrollProps}
-              scrollContainerRef={scrollContainerRef}
-              mt="3"
-              flex={'1 0 0'}
-              minH={0}
-              minW={0}
-              w={'100%'}
-            >
-              <VirtualListContent
-                topPlaceholderHeight={topPlaceholderHeight}
-                bottomPlaceholderHeight={bottomPlaceholderHeight}
-              >
-                {scrollDataList.map(({ data: item }) => {
+            <ScrollList {...scrollProps} mt="3" flex={'1 0 0'} minH={0} minW={0} w={'100%'}>
+              <VirtualList data={totalData} itemHeight={40}>
+                {(item) => {
                   const selected = selectedList.some((app) => app.appId === item._id);
                   const isKnownType = isKnownAppType(item.type);
                   const isFolder = isAppFolderType(item.type);
@@ -247,8 +230,8 @@ const SelectAppModal = ({
                       </Box>
                     </HStack>
                   );
-                })}
-              </VirtualListContent>
+                }}
+              </VirtualList>
             </ScrollList>
           </Flex>
 

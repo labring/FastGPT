@@ -25,7 +25,7 @@ import CopyBox from '@fastgpt/web/components/common/String/CopyBox';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
 import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -119,7 +119,7 @@ const ModelTable = ({
     topPlaceholderHeight,
     bottomPlaceholderHeight,
     scrollToTop
-  } = useStaticVirtualList({ data: modelList, itemHeight: modelRowHeight, overscan: 10 });
+  } = useVirtualListView({ data: modelList, itemHeight: modelRowHeight, overscan: 10 });
   useEffect(() => {
     scrollToTop();
   }, [modelType, provider, search, scrollToTop]);

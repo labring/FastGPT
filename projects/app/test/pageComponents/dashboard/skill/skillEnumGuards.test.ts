@@ -77,8 +77,8 @@ vi.mock('@fastgpt/web/hooks/useRequest', async () => {
     }
   };
 });
-vi.mock('@fastgpt/web/hooks/useVirtualGridList', () => ({
-  useVirtualGridList: <T>({ list }: { list: T[] }) => ({
+vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
+  useVirtualGridView: <T>({ list }: { list: T[] }) => ({
     gridRef: { current: null },
     renderVirtualGridItems: (renderItem: (item: T) => React.ReactNode) =>
       list.map((item) => renderItem(item))

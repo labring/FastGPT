@@ -45,7 +45,7 @@ import { getResourceListDisplayTime, hasAppListActiveFilter } from './filters/ut
 import { useUserStore } from '@/web/support/user/useUserStore';
 import ListCreateCard from '@/pageComponents/dashboard/ListCreateCard';
 import ResourceListCard from '@/pageComponents/dashboard/ResourceListCard';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { getGridPageSize } from '@fastgpt/web/hooks/useResponsiveGridPageSize';
 import ResourceCardSkeleton from '@/pageComponents/dashboard/ResourceCardSkeleton';
@@ -111,7 +111,7 @@ const List = () => {
   const [editPerAppId, setEditPerAppId] = useState<string>();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isInitialLoading = !isEmpty && myApps.length === 0 && isFetchingApps;
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: myApps,
     listKey: `${router.pathname}-${appType}-${parentId || ''}-${searchKey}-${listFilters.type}-${listFilters.creator.mode}-${listFilters.creator.tmbIds.join(',')}-${listFilters.sort}-${columnCount}-${pageSize}-${isInitialLoading}-${isBatchMode}`,
     scrollContainerRef,

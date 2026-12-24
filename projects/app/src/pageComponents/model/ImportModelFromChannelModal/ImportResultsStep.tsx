@@ -8,7 +8,7 @@ import type {
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
 import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { enableMapSet, produce, type Draft } from 'immer';
 import { useRef, useState } from 'react';
@@ -35,7 +35,7 @@ const ImportResultsTable = ({
   t: ReturnType<typeof useSafeTranslation>['t'];
 }) => {
   const { containerRef, virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } =
-    useStaticVirtualList({ data: rows, itemHeight: 56, overscan: 8 });
+    useVirtualListView({ data: rows, itemHeight: 56, overscan: 8 });
   const getResultLabel = (status?: RowResult['status']) => {
     switch (status) {
       case 'success':

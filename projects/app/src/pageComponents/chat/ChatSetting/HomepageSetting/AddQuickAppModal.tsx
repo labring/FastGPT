@@ -22,7 +22,7 @@ import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { MAX_QUICK_APP_COUNT } from './constants';
 import { useQuickAppInfo } from './useQuickAppInfo';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
-import { VirtualListContent, useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import VirtualList from '@fastgpt/web/components/common/VirtualList';
 
 type Props = {
   selectedIds: string[];
@@ -58,12 +58,6 @@ const AddQuickAppModal = ({ selectedIds, onClose, onConfirm }: Props) => {
     },
     throttleWait: 500
   });
-  const {
-    virtualDataList: scrollDataList,
-    containerRef: scrollContainerRef,
-    topPlaceholderHeight,
-    bottomPlaceholderHeight
-  } = useStaticVirtualList({ data: totalData, itemHeight: 40 });
   const isFetching = loadingApps && totalData.length === 0;
   const { data: paths = [] } = useRequest(
     () =>
@@ -209,21 +203,12 @@ const AddQuickAppModal = ({ selectedIds, onClose, onConfirm }: Props) => {
                   )}
                 </Box>
 
-                <ScrollList
-                  {...scrollProps}
-                  scrollContainerRef={scrollContainerRef}
-                  flex={1}
-                  px={4}
-                  minH={0}
-                >
+                <ScrollList {...scrollProps} flex={1} px={4} minH={0}>
                   {totalData.length === 0 && !isFetching && (
                     <EmptyTip text={t('common:folder.empty')} />
                   )}
-                  <VirtualListContent
-                    topPlaceholderHeight={topPlaceholderHeight}
-                    bottomPlaceholderHeight={bottomPlaceholderHeight}
-                  >
-                    {scrollDataList.map(({ data: item }: { data: App }) => {
+                  <VirtualList data={totalData} itemHeight={40}>
+                    {(item: App) => {
                       const isKnownType = isKnownAppType(item.type);
                       return (
                         <Box key={item._id} userSelect={'none'}>
@@ -296,8 +281,8 @@ const AddQuickAppModal = ({ selectedIds, onClose, onConfirm }: Props) => {
                           </Flex>
                         </Box>
                       );
-                    })}
-                  </VirtualListContent>
+                    }}
+                  </VirtualList>
                 </ScrollList>
               </Flex>
             </GridItem>

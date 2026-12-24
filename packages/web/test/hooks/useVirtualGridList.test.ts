@@ -3,7 +3,7 @@
 import React, { useLayoutEffect, useRef, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useVirtualGridList } from '../../hooks/useVirtualGridList';
+import { useVirtualGridView } from '../../hooks/useVirtualView';
 
 const reactGlobals = globalThis as typeof globalThis & {
   IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -67,7 +67,7 @@ type DelayedScrollContainerHarnessProps = {
 
 const Harness = ({ list, itemHeight = 40, selectedId }: HarnessProps) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list,
     listKey: 'test-list',
     scrollContainerRef,
@@ -149,7 +149,7 @@ const DelayedScrollContainerHarness = ({
   scrollContainerKey
 }: DelayedScrollContainerHarnessProps) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list,
     listKey: 'delayed-list',
     scrollContainerRef,
@@ -197,7 +197,7 @@ const createTestRoot = () => {
   return { host, root: createRoot(host) };
 };
 
-describe('useVirtualGridList', () => {
+describe('useVirtualGridView', () => {
   beforeEach(() => {
     MockIntersectionObserver.instances = [];
     animationFrameCallbacks.clear();

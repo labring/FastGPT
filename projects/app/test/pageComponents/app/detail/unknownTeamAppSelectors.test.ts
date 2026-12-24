@@ -41,8 +41,8 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
     scrollProps: {}
   })
 }));
-vi.mock('@fastgpt/web/hooks/useVirtualGridList', () => ({
-  useVirtualGridList: ({ list }: { list: unknown[] }) => ({
+vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
+  useVirtualGridView: ({ list }: { list: unknown[] }) => ({
     gridRef: { current: null },
     renderVirtualGridItems: (renderItem: (item: unknown) => React.ReactNode) =>
       list.map((item) => renderItem(item))

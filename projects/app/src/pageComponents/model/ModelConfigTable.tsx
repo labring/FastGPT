@@ -51,7 +51,7 @@ import { useLockFn, useSet } from 'ahooks';
 import ModelChannelCount from './ModelChannelCount';
 import ModelChannelModal from './ModelChannelModal';
 import ModelEditModal from './ModelEditModal';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
 import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelect';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
@@ -233,7 +233,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
     topPlaceholderHeight,
     bottomPlaceholderHeight,
     scrollToTop: scrollModelListToTop
-  } = useStaticVirtualList({
+  } = useVirtualListView({
     data: modelList,
     itemHeight: modelRowHeight,
     overscan: 10
@@ -402,7 +402,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
     virtualDataList: virtualSortModels,
     topPlaceholderHeight: sortTopPlaceholderHeight,
     bottomPlaceholderHeight: sortBottomPlaceholderHeight
-  } = useStaticVirtualList({
+  } = useVirtualListView({
     data: displaySortModels,
     itemHeight: sortModelRowHeight,
     overscan: 10

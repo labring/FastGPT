@@ -88,8 +88,8 @@ vi.mock('@fastgpt/web/hooks/useTableMultipleSelect', () => ({
     FloatingActionBar: () => null
   })
 }));
-vi.mock('@fastgpt/web/hooks/useVirtualList', () => ({
-  useStaticVirtualList: ({ data }: { data: ModelConfigListItem[] }) => ({
+vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
+  useVirtualListView: ({ data }: { data: ModelConfigListItem[] }) => ({
     containerRef: React.useRef(null),
     virtualDataList: data.map((data, index) => ({ data, index })),
     topPlaceholderHeight: 0,

@@ -41,7 +41,7 @@ import Avatar from '@fastgpt/web/components/common/Avatar';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
 import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useLockFn } from 'ahooks';
@@ -576,7 +576,7 @@ const TemplateCreateModal = ({
     topPlaceholderHeight: templateTopPlaceholderHeight,
     bottomPlaceholderHeight: templateBottomPlaceholderHeight,
     scrollToTop: scrollTemplateListToTop
-  } = useStaticVirtualList({
+  } = useVirtualListView({
     data: templates,
     itemHeight: 80,
     overscan: 6

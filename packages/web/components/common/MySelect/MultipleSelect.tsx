@@ -24,7 +24,7 @@ import MyLoading from '../MyLoading';
 import { selectSizeStyleMap, type MySelectSize } from './styles';
 import EmptyTip from '../EmptyTip';
 import FilterSearchInput, { filterSelectOptionsBySearch } from '../TagFilter/FilterSearchInput';
-import { useStaticVirtualList } from '../../../hooks/useVirtualList';
+import { useVirtualListView } from '../../../hooks/useVirtualView';
 import MyIconButton from '../Icon/button';
 import { useMenuListPresence } from './useMenuListPresence';
 import { CanvasMenuList, useCanvasMenuModifiers } from './CanvasMenuList';
@@ -64,7 +64,7 @@ const VirtualizedMenuOptions = ({
     topPlaceholderHeight,
     bottomPlaceholderHeight,
     scrollToTop
-  } = useStaticVirtualList({ data: list, itemHeight: 40, overscan: 6 });
+  } = useVirtualListView({ data: list, itemHeight: 40, overscan: 6 });
 
   useEffect(() => {
     scrollToTop();

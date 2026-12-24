@@ -44,7 +44,7 @@ import type { ListItemType } from '@fastgpt/web/components/common/MySelect/type'
 import { SingleSelectFilter } from '@fastgpt/web/components/common/TagFilter';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
 import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { enableMapSet, produce, type Draft } from 'immer';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -768,7 +768,7 @@ const ModelPreviewStep = ({
     topPlaceholderHeight,
     bottomPlaceholderHeight,
     scrollToTop
-  } = useStaticVirtualList({
+  } = useVirtualListView({
     data: filteredPreviewItems,
     itemHeight: 64.5,
     overscan: 8

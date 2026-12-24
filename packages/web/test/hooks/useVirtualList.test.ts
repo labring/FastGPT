@@ -3,7 +3,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
-import { useStaticVirtualList } from '../../hooks/useVirtualList';
+import { useVirtualListView } from '../../hooks/useVirtualView';
 
 vi.mock('ahooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ahooks')>()),
@@ -24,7 +24,7 @@ vi.mock('@chakra-ui/react', () => ({
 
 const StaticHarness = ({ data, visible = true }: { data: number[]; visible?: boolean }) => {
   const { containerRef, virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } =
-    useStaticVirtualList({ data, itemHeight: 20, overscan: 2 });
+    useVirtualListView({ data, itemHeight: 20, overscan: 2 });
 
   if (!visible) return null;
 
@@ -51,7 +51,7 @@ const createTestRoot = () => {
   return { host, root: createRoot(host) };
 };
 
-describe('useStaticVirtualList', () => {
+describe('useVirtualListView', () => {
   it('keeps virtual indices and spacers in sync while scrolling', async () => {
     const { host, root } = createTestRoot();
     const originalClientHeight = Object.getOwnPropertyDescriptor(
