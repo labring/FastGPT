@@ -53,9 +53,7 @@ const TeamTable = () => {
   const {
     data: teams,
     isLoading,
-    paginationProps,
-    total,
-    pageSize
+    paginationProps
   } = usePagination(getTeams, {
     pageSizeCacheKey: 'users-teams-list',
     params: searchParams,

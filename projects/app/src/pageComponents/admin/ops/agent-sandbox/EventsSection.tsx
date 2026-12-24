@@ -1,6 +1,6 @@
 'use client';
 import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   Box,
   Button,
@@ -146,8 +146,6 @@ export default function EventsSection({
     isLoading: eventsLoading,
     error: eventsError,
     paginationProps,
-    total,
-    pageSize,
     pageNum,
     getData: refreshEvents
   } = usePagination(getAgentSandboxOpsEvents, {
@@ -156,7 +154,7 @@ export default function EventsSection({
     scrollContainerRef,
     onChange: onUpdated
   });
-  const summaryByCategory = eventsResponse?.summaryByCategory ?? [];
+  const summaryByCategory = eventsResponse?.summaryByCategory;
 
   useEffect(() => {
     pageNumRef.current = pageNum;
@@ -206,7 +204,7 @@ export default function EventsSection({
   );
 
   const categoryOptions = useMemo<Array<SingleSelectFilterOption<CategoryFilterValue>>>(() => {
-    const ordered = orderSandboxErrorCategoriesByCount(summaryByCategory);
+    const ordered = orderSandboxErrorCategoriesByCount(summaryByCategory ?? []);
     return [
       { label: t('common:All'), value: 'all' },
       ...ordered.map(({ category, count }) => {
