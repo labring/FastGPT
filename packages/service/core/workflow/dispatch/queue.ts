@@ -336,12 +336,13 @@ export class WorkflowQueue {
           .finally(() => running.delete(job));
         running.add(job);
       }
+      // 单步调试可从任意分支开始，未参与本轮的上游不阻止返回已执行节点的结果。
       if (
+        !this.isDebugMode &&
         !this.halted &&
         !budget.exhausted &&
         !this.isStopping() &&
-        !hasPending() &&
-        !this.debugNextStepCandidates.size
+        !hasPending()
       ) {
         const blocked = schedule.blocked();
         if (blocked.length) {
