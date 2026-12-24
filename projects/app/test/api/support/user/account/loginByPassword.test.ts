@@ -11,6 +11,7 @@ import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCance
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
@@ -408,7 +409,7 @@ describe('loginByPassword API', () => {
     });
 
     expect(res.code).toBe(200);
-    expect(res.data.user.team.teamName).toBe('orphan-use Team');
+    expect(res.data.user.team.teamName).toBe('multi-orph Team');
     expect(res.data.user.team.role).toBe('owner');
     await expect(
       connectionMongo.connection
@@ -828,6 +829,14 @@ describe('loginByPassword API', () => {
           status: UserStatusEnum.active
         }
       });
+      await injectRepo(UserAccountRepoToken).bind({
+        data: {
+          userId: String(ssoUser._id),
+          type: 'sso',
+          externalId: 'tenant-user',
+          rawUsername: 'tenant-user'
+        }
+      });
 
       await saveLoginCode('tenant-user');
 
@@ -851,6 +860,7 @@ describe('loginByPassword API', () => {
       // 不应签发会话
       expect(setCookie).not.toHaveBeenCalled();
 
+      await injectRepo(UserAccountRepoToken).deleteByUserId({ userId: String(ssoUser._id) });
       await connectionMongo.connection
         .collection('users')
         .deleteOne({ _id: new Types.ObjectId(ssoUser._id) });
@@ -866,6 +876,14 @@ describe('loginByPassword API', () => {
           username: 'tenant-user',
           password: 'testpassword',
           status: UserStatusEnum.active
+        }
+      });
+      await injectRepo(UserAccountRepoToken).bind({
+        data: {
+          userId: String(ssoUser._id),
+          type: 'sso',
+          externalId: 'tenant-user',
+          rawUsername: 'tenant-user'
         }
       });
 
@@ -889,6 +907,7 @@ describe('loginByPassword API', () => {
       );
       expect(setCookie).not.toHaveBeenCalled();
 
+      await injectRepo(UserAccountRepoToken).deleteByUserId({ userId: String(ssoUser._id) });
       await connectionMongo.connection
         .collection('users')
         .deleteOne({ _id: new Types.ObjectId(ssoUser._id) });
@@ -902,6 +921,14 @@ describe('loginByPassword API', () => {
           username: 'tenant-user',
           password: 'testpassword',
           status: UserStatusEnum.active
+        }
+      });
+      await injectRepo(UserAccountRepoToken).bind({
+        data: {
+          userId: String(ssoUser._id),
+          type: 'sso',
+          externalId: 'tenant-user',
+          rawUsername: 'tenant-user'
         }
       });
 
@@ -923,6 +950,7 @@ describe('loginByPassword API', () => {
       );
       expect(setCookie).not.toHaveBeenCalled();
 
+      await injectRepo(UserAccountRepoToken).deleteByUserId({ userId: String(ssoUser._id) });
       await connectionMongo.connection
         .collection('users')
         .deleteOne({ _id: new Types.ObjectId(ssoUser._id) });
@@ -933,8 +961,16 @@ describe('loginByPassword API', () => {
       global.getSsoConfiguredHandler = () => {
         throw new Error('synthetic-private-token');
       };
-      await injectRepo(UserRepoToken).create({
+      const ssoUser = await injectRepo(UserRepoToken).create({
         data: { username: 'tenant-user', password: 'testpassword' }
+      });
+      await injectRepo(UserAccountRepoToken).bind({
+        data: {
+          userId: String(ssoUser._id),
+          type: 'sso',
+          externalId: 'tenant-user',
+          rawUsername: 'tenant-user'
+        }
       });
       await saveLoginCode('tenant-user');
 
@@ -956,6 +992,36 @@ describe('loginByPassword API', () => {
       );
       expect(JSON.stringify(res.error)).not.toContain('synthetic-private-token');
       expect(setCookie).not.toHaveBeenCalled();
+
+      await injectRepo(UserAccountRepoToken).deleteByUserId({ userId: String(ssoUser._id) });
+      await connectionMongo.connection
+        .collection('users')
+        .deleteOne({ _id: new Types.ObjectId(ssoUser._id) });
+    });
+
+    it('should still allow an unbound hyphenated user to login when the policy is enabled', async () => {
+      enableSsoPasswordPolicy();
+
+      await injectRepo(UserRepoToken).updateProfileById({
+        id: testUser._id,
+        data: { username: 'tenant-user' }
+      });
+      await saveLoginCode('tenant-user');
+
+      const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(
+        loginApi.default,
+        {
+          body: {
+            username: 'tenant-user',
+            password: 'testpassword',
+            code: '123456',
+            language: 'zh-CN'
+          }
+        }
+      );
+
+      expect(res.code).toBe(200);
+      expect(res.data.token).toBeDefined();
     });
 
     it('should still allow a non-SSO user to login when the policy is enabled', async () => {

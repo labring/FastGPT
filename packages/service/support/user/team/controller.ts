@@ -45,11 +45,7 @@ import { buildTeamMemberNameSortKey } from './sortKey';
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
 
 /** 根据登录用户名生成与多团队默认团队一致的团队名称。 */
-export const getUserDefaultTeamName = (username: string) => {
-  const splitUsername = username.split('-');
-  const formatUsername = splitUsername.length > 1 ? splitUsername.slice(1).join('-') : username;
-  return `${formatUsername.slice(0, 10)} Team`;
-};
+export const getUserDefaultTeamName = (username: string) => `${username.slice(0, 10)} Team`;
 
 async function buildTeamTmbItem(
   tmb: TeamMemberSessionInfoDTO | null,

@@ -22,7 +22,7 @@
 - 引入独立绑定表 `user_external_accounts`，严格按 `@fastgpt/dal/db/repos/` 多库领域仓储规范建模（Phase 1A 先落 MongoDB 实现，物理模型原生兼容 Phase 1B OceanBase）。
 - 将所有外部认证（GitHub、Google、Microsoft、WeChat、WeCom、SSO）的登录查找、组织成员同步、密码可用性判定与改密/注销二次核验，从解析 `username` 前缀迁移为查询绑定表。
 - 通过「双轨读 + Lazy Backfill + 幂等系统迁移任务」完成存量用户平滑过渡，零停机且不产生重复账号。
-- 以单一可扩展字符串字段 `type` 标识外部认证源（本期内置 `'sso'` / `'wecom'` / `'wechat'` / `'github'` / `'google'` / `'microsoft'`），不额外拆 `sourceId`；后续多源 SSO / Plugin 接入以及将 GitHub、Google、Microsoft 统一收口到 SSO 体系时，直接分配新 `type` 即可零破坏扩展。
+- 以单一可扩展字符串字段 `type` 标识外部认证源：内置非 SSO 保留类型为 `'wechat'` / `'github'` / `'google'` / `'microsoft'` / `'wecom-saas'`（SaaS 企业微信）；私有化 `sso-service` 在 `/login/oauth/getUserInfo` 与 `/user/list` 返回动态 `type`（优先 `SSO_EXTERNAL_ACCOUNT_TYPE` > `SSO_PROVIDER` > `SSO_SYNC_PROVIDER` > `'sso'`，如 `'wecom'` / `'feishu'` / `'dingtalk'` / `'ldap'` / `'oauth2'`），无需拆 `sourceId`。
 
 ### 1.3 明确非目标（本期不做）
 
@@ -59,7 +59,7 @@ packages/dal/db/repos/userAccount/
 | --- | --- | --- | --- |
 | `_id` | `EntityId`（24-hex） | 是 | 绑定记录主键 |
 | `userId` | `EntityId`（24-hex） | 是 | 关联 `users._id` |
-| `type` | `string`（本期内置常量） | 是 | 外部认证来源标识：本期为 `'sso'` \| `'wecom'` \| `'wechat'` \| `'github'` \| `'google'` \| `'microsoft'`；后续多 SSO 实例或 Plugin 化后直接扩展新 `type` 值，无需再拆 `sourceId` |
+| `type` | `string`（1..64 字符） | 是 | 外部认证来源标识：内置非 SSO 保留值为 `'wecom-saas'` \| `'wechat'` \| `'github'` \| `'google'` \| `'microsoft'`；SSO 体系由 `sso-service` 或自定义 SSO 显式返回非空 `type`（支持 `'wecom'` / `'feishu'` / `'dingtalk'` / `'ldap'` / `'sso'` 等，FastGPT 侧不再对缺失 `type` 静默回退） |
 | `externalId` | `string` | 是 | 外部源内的原始用户唯一 ID（不含平台前缀；如 GitHub `login`、Google `sub`、WeChat `openid`、WeCom `open_userid`、SSO 原始标识） |
 | `rawUsername` | `string` | 否 | 兼容记录历史带前缀 `username`（如 `git-xxx` / SSO 原返回值），用于审计、展示与过渡期核对 |
 | `boundAt` | `Date` | 是 | 绑定创建时间 |
@@ -108,11 +108,11 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 | GitHub | `admin/src/service/support/user/account/verification/oauth/providers/github.ts` | `github` | `data.login` | `git-${data.login}` |
 | Google | `admin/src/service/support/user/account/verification/oauth/providers/google.ts` | `google` | `sub` | `google-${sub}` |
 | Microsoft | `admin/src/service/support/user/account/verification/oauth/providers/microsoft.ts` | `microsoft` | `userData.id` | `microsoft-${userData.id}` |
-| WeCom OAuth | `admin/src/service/support/user/account/verification/oauth/providers/wecom.ts` | `wecom` | `data.open_userid` | `wecom-${data.open_userid}` |
+| WeCom OAuth (SaaS) | `admin/src/service/support/user/account/verification/oauth/providers/wecom.ts` | `wecom-saas` | `data.open_userid` | `wecom-${data.open_userid}` |
 | WeChat | `admin/src/service/support/user/account/verification/wechat/service.ts` | `wechat` | `userInfo.openid` | `wechat-${userInfo.openid}` |
-| SSO | `admin/src/service/support/user/account/verification/oauth/providers/sso.ts` | `sso` | `data.username`（原样保存，不再强行拆分前缀，避免不同 SSO 插件前缀规则不一致） | `data.username` |
+| SSO | `admin/src/service/support/user/account/verification/oauth/providers/sso.ts` | `resolveSsoExternalAccountType(data.type)`（必填非空，缺失直接拒绝） | `data.username`（按 `ExternalAccountIdSchema` 归一化，不再依赖或拆分前缀） | `data.username` |
 
-> 说明：SSO 场景直接以 `externalId = data.username` 存入 `type: 'sso'`，既避免猜测 `fastgpt-sso` 内部是否带前缀或含多个 `-`，也与 `syncUser` 的 `user.username` 天然 100% 对齐；未来 SSO 迁入 Plugin 或将 GitHub / Google / Microsoft 统一收口到 SSO 时，直接按 `type` 演进即可。
+> 说明：SSO 场景直接以 `externalId = data.username` 配合 `sso-service` 显式返回的 `type` 落库，FastGPT 侧不再对缺失 `type` 静默回退为 `'sso'`（避免先升级 FastGPT 后升级 `sso-service` 导致绑定键漂移），也完全不依赖 `username` 是否带前缀；SaaS 企业微信固定使用 `type: 'wecom-saas'`，与私有化 `sso-service` 的 `type: 'wecom'` 彻底隔离。
 
 ### 3.2 登录主流程（`usernameLoginCore`）
 
@@ -127,25 +127,25 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 
 改造 `fastgpt-pro/admin/src/service/support/user/controller.ts`（`syncUser`）与 `sync.ts`（`syncUserAndOrg`）：
 
-- **移除正则前缀圈人并防跨源接管**：删除 `username: { $regex: new RegExp('^' + prefix) }`，改为调用 `userAccountRepo.listByUserIds({ userIds: teamUserIds })` 一次拉取当前团队成员的全部外部绑定：
-  - 已绑定 `type: 'sso'` 的成员直接纳入同步管理集合；
-  - 已绑定非 SSO 外部源（如 `github` / `wecom` / `wechat`）的成员直接排除，防止跨源误接管；
-  - 尚无任何绑定记录的未迁移存量成员，在过渡期内仅按「当次 `latestUserList` 精确命中，或命中明确非空 `legacyPrefix` 前缀」纳入同步圈人并在命中时 Lazy Backfill 为 `type: 'sso'`（禁止使用过宽的 `resolveAccountKindByUsername(..., ssoConfigured: true) === 'sso'`，避免误伤含连字符的本地成员）。
-- **新建同步成员同时写绑定表**：`syncUser` 批量创建新 `User` 时，在事务内同步写入 `user_external_accounts`（`type: 'sso', externalId: item.username, rawUsername: item.username`）。
-- **组织成员映射**：`syncUserAndOrg` 关联用户与部门时，优先通过绑定表 `(type: 'sso', externalId)` 映射 `userId`（过渡期对未迁移记录保留 `username` 兜底）。
+- **彻底移除前缀圈人、前置整批校验并按 `(type, externalId)` 精确匹配**：删除 `legacyPrefix` 与正则前缀圈人，在计算差集和任何写库前一次性校验 `/user/list` 响应顶层必填 `res.type`（不支持缺省回退与单条 `user.type` 混源同步）及全部成员的 `username`（按 `ExternalAccountIdSchema` 归一化；非法清单整批拒绝，零成员状态/绑定/会话副作用），并通过 `userAccountRepo.listByUserIds({ userIds: teamUserIds })` 拉取当前团队成员绑定：
+  - 已绑定且 `binding.type === syncType` 的成员直接纳入同步管理集合；
+  - 已绑定其他外部源（如 `wecom-saas` / `github` / `wechat` 或其他 SSO 源）的成员直接排除，防止跨源误接管；
+  - 尚无任何外部绑定的存量成员，仅当 `user.username` **精确命中**本轮上游清单且对应 `(syncType, externalId)` 未被他人占用时，纳入管理并自动 `bulkBind` 补绑（完全不依赖 `username` 前缀或连字符）。
+- **新建同步成员同时写绑定表**：`syncUser` 批量创建新 `User` 时，在事务内同步写入 `user_external_accounts`（`type: syncType, externalId: item.username, rawUsername: item.username`）。
+- **组织成员映射**：`syncUserAndOrg` 关联用户与部门时，纯依据绑定表 `(type, externalId)` 映射 `userId`，不再回退 `users.username`。
 
 ### 3.4 安全策略、前端入口与二次核验去前缀化
 
 | 位置 | 现状前缀逻辑 | 改造后逻辑 |
 | --- | --- | --- |
-| `packages/service/support/user/account/login/service.ts` (`assertPasswordLoginUser`) | `user.username.startsWith('wecom-')` | 查询 `userAccountRepo.listByUserId({ userId })`：若存在 `type === 'wecom'`（兜底兼容未迁移的 `wecom-` 前缀）则拒绝密码登录 |
-| `packages/service/support/user/account/password/service.ts` (`getUserPasswordAvailability` / `assertUserPasswordAvailable` / `isSsoUserByUsername`) | 仅按 `username` 调 `isSsoUsername`，未在 `passwordAvailable` 侧统一拦截 SaaS 企微 | 统一作为平台密码可用性的唯一后端权威：存在 `type === 'wecom'` 绑定（或未迁移 `wecom-` 前缀）时无条件返回不可用；否则按 `type === 'sso'` 绑定（或未迁移 `isSsoUsername` 兜底）执行 `disablePasswordForSsoUsers` 策略，自建 `wecom-` SSO 用户不再被误判为 SaaS 企微 |
+| `packages/service/support/user/account/login/service.ts` (`assertPasswordLoginUser`) | `user.username.startsWith('wecom-')` | 仅查询 `userAccountRepo.listByUserId({ userId })`：存在 `type === 'wecom-saas'` 时拒绝密码登录，不再回退 `username` 前缀 |
+| `packages/service/support/user/account/password/service.ts` (`resolveUserPasswordAvailability` / `getUserPasswordAvailability` / `assertUserPasswordAvailable` / `getUsersPasswordPolicyMap`) | 仅按 `username` 调 `isSsoUsername`，未在 `passwordAvailable` 侧统一拦截 SaaS 企微 | 统一作为平台密码可用性的唯一后端权威（移除 `isSsoUserByUsername` 与 `username` 参数，仅按 `userId` / 绑定记录判定）：存在 `type === 'wecom-saas'` 绑定时无条件返回 `'wecom'`；存在任意 SSO `type`（含 `'sso'`、私有化 `'wecom'`、`'feishu'` 等）绑定时执行 `disablePasswordForSsoUsers` 策略；无绑定或非 SSO/企微绑定返回 `'available'` |
 | `projects/app/src/pageComponents/account/info/password.ts` (`canManagePasswordFromAccountInfo`) | 硬编码 `!username.startsWith('wecom-')` | 移除 `wecom-` 前缀硬编码，统一以后端下发的 `passwordAvailable !== false` 与 `!!username` 判定 |
-| `projects/app/src/pageComponents/admin/users/components/UserEditModal.tsx` & `UserAddModal.tsx` | 仅按 `username` 调 `isPasswordAvailableForUsername` | `getUsers` 批量返回 `isSsoUser` 与可选 `passwordAvailability`（`'available' \| 'sso' \| 'wecom'`），编辑弹窗优先消费后端权威判定并区分 `sso`/`wecom` 文案（兼容旧版 Pro 滚动窗口），新增/改名时复用同口径预判 |
-| `packages/global/support/user/account/verification/utils.ts` | `resolveAccountKindByUsername` 靠字符串前缀猜 `AccountKind`（`wecom-` 存在 `oauth/sso` 与 `oauth/wecom` 歧义） | 新增基于 `externalAccounts[]` 的纯函数 `resolveAccountVerificationByBindings`：`type: 'sso'` 明确走 `oauth/sso`，`type: 'wecom'` 明确走 `oauth/wecom`；仅在无绑定记录时回退到邮箱/手机号/本地账号判定 |
+| `projects/app/src/pageComponents/admin/users/components/UserEditModal.tsx` & `UserAddModal.tsx` | 仅按 `username` 调 `isPasswordAvailableForUsername` | `getUsers` 批量返回 `isSsoUser` 与 `passwordAvailability`（`'available' \| 'sso' \| 'wecom'`），编辑弹窗直接消费后端权威判定，新增/改名不再按 `username` 前缀预判 |
+| `packages/global/support/user/account/verification/utils.ts` | `resolveAccountKindByUsername` 靠字符串前缀猜 `AccountKind`（`wecom-` 存在 `oauth/sso` 与 `oauth/wecom` 歧义） | `resolveAccountKindByUsername` 收窄为仅识别邮箱/手机号/本地账号；`resolveAccountVerificationByBindings` 严格按绑定表映射：`wecom-saas` 走 `oauth/wecom`，私有化 `wecom` 及所有动态 SSO `type` 走 `oauth/sso` |
 | `fastgpt-pro/admin/src/service/support/user/account/password/verification/service.ts` | 解析靠 `user.username`，回调校验 `identity.username === user.username` | 改用单次 `userAccountRepo.listByUserId` 解析密码可用性与核验方式；回调校验返回的 `(type, externalId)` 在绑定表中归属当前 `userId` |
 | `fastgpt-pro/admin/src/service/support/user/account/cancellation/eligibility.ts` 及核验回调 | 同上 | 同上，基于绑定表解析与校验归属 |
-| `fastgpt-pro/admin/src/service/support/wecom/controllers/license.ts` & `wecom/handler/auth.ts` | 直接按 `wecom-${userid}` 查 `MongoUser` 或比对 `username` | 复用 `user_external_accounts`（`type: 'wecom'`）优先查找，无绑定记录时仅对未迁移存量用户回退旧 `username`（防止误命中已绑定 `type: 'sso'` 的 `wecom-*` 用户） |
+| `fastgpt-pro/admin/src/service/support/wecom/controllers/license.ts` & `wecom/handler/auth.ts` | 直接按 `wecom-${userid}` 查 `MongoUser` 或比对 `username` | 复用 `user_external_accounts`（`type: 'wecom-saas'`）优先查找，移除 `transferUsername.startsWith('wecom-')` 反向截前缀逻辑 |
 
 ---
 
@@ -155,7 +155,7 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 
 ### 4.1 滚动升级与双轨过渡
 
-1. **先建表建索引 + 双轨读**：发版后 Mongo 异步只增创建 `user_external_accounts` 与 `fg_*` 索引；所有读写入口先查绑定表、未命中时回退旧 `username` 规则，登录路径顺带 Lazy Backfill，确保迁移任务运行前及滚动升级窗口内零故障。
+1. **升级顺序与分路径兼容**：发版后 Mongo 异步只增创建 `user_external_accounts` 与 `fg_*` 索引。**必须先升级 `fastgpt-sso`（或改造自建 SSO 适配器在 `/login/oauth/getUserInfo` 与 `/user/list` 返回 `type`），再升级 FastGPT**；FastGPT 侧对缺失或空白 `type` 直接 fail-fast 拒绝（不静默回退 `'sso'`），防止新旧版本交替写入漂移绑定键。同一部署在后续升级与回滚期间须保持 `SSO_EXTERNAL_ACCOUNT_TYPE`（或推导出的来源键）固定不变；若切换来源需显式迁移绑定表，跨源冲突保护继续拒绝静默合并。密码策略、登录校验、二次核验与组织同步已彻底剥离 `username` 前缀解析并仅依据绑定表判定；登录入口（`usernameLoginCore`）、身份归属核验及 SaaS 企微读路径对尚无任何外部绑定的存量用户保留精确 `username` 兜底与 Lazy Backfill（`syncUser` 亦仅按精确 `username` 自动补绑未绑定存量成员），确保迁移任务完成前及升级窗口内零故障。
 2. **Pro 与主仓兼容**：`UserAccountRepository` 定义在主仓 `@fastgpt/dal/db/repos/userAccount/`，供主仓与 `fastgpt-pro` 共同消费，无跨服务新增接口或 `.strict()` 破坏风险。
 
 ### 4.2 系统自动迁移回填任务
@@ -168,15 +168,14 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 | `git-<id>` | `github` | `<id>` | `rawUsername` 保留原值 |
 | `google-<id>` | `google` | `<id>` | `rawUsername` 保留原值 |
 | `microsoft-<id>` | `microsoft` | `<id>` | `rawUsername` 保留原值 |
-| `wecom-<id>` | 见下方说明 | 见下方说明 | 需区分 SaaS 企微 OAuth 与自建企微 SSO |
-| 其他含 `-` 且非邮箱/手机号的存量 SSO 用户（当环境开启 SSO 时） | `sso` | 原 `username` | `rawUsername` 保留原值 |
+| `wecom-<id>`（含 `tags: ['wecom']` 或 `!hasSso && hasSaasWecom`） | `wecom-saas` | `<id>` | `rawUsername` 保留原值；其余无权威标签 `wecom-` 跳过待登录/同步自动补绑 |
+| 其他含 `-` 且非邮箱/手机号的用户名（含存量通用 SSO 与带连字符本地账号） | 不回填（跳过） | — | 避免误标带连字符本地账号；存量 SSO 由登录或 `syncUser` 精确同名命中时自动补绑 |
 | 邮箱、手机号、`root`、无前缀本地账号 | 不回填 | — | 继续走平台本地认证 |
 
-> **关键边界：`wecom-<id>` 存量归属与范围说明**
+> **关键边界：`wecom-<id>` 与存量 SSO 归属说明**
 > - SSO 启用状态判定优先读取 `proEnv.ssoUrl`，为空时回退调用 `getSsoConfigured()`（与运行期一致），并在首次初始化迁移 checkpoint 时冻结 `{ hasSso, hasSaasWecom }` 分类口径；
-> - 若当前实例开启了 SSO（`hasSso === true`）且未配置 SaaS 企微（`auth.loginProviders.wecom.suiteId` 为空），则存量 `wecom-<id>` 归属 `type: 'sso'`（`externalId: 'wecom-<id>'`）；
-> - 若配置了 SaaS 企微且未开启 SSO，则归属 `type: 'wecom'`（`externalId: '<id>'`）；
-> - 若两者同时配置（极少见）或均未配置，迁移脚本先跳过自动归类，交由用户下次登录时通过实际触发的 Provider 走 Lazy Backfill 精确落库，避免误判；
+> - 历史 SaaS 企业微信建号路径均写入 `tags: ['wecom']`；迁移任务对带有 `tags: ['wecom']` 或单边配置 SaaS 企微（`!hasSso && hasSaasWecom`）的 `wecom-<id>` 确定性回填为 `type: 'wecom-saas'`（`externalId: '<id>'`）；
+> - 其余无权威标签的 `wecom-<id>` 及通用带连字符用户名均不在离线迁移阶段猜测归类，交由后续登录或 `syncUser` 精确命中 `users.username` 时按真实 `type` 自动补绑，避免误伤本地账号或错配 `externalId` 格式；
 > - 历史 `fastLogin` 已停止维护，不纳入本次外部身份绑定表改造与回填范围。
 
 ---
@@ -190,11 +189,11 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
   - 定义 `fg_user_acct_identity_uq`、`fg_user_acct_user_type_idx`、`fg_user_acct_type_user_idx` 索引，补齐 Mongo 契约测试与并发冲突单测。
 - [x] **密码策略、登录校验与核验解析去前缀化（主仓）**
   - 在 `packages/global/support/user/account/verification/utils.ts` 新增基于绑定记录的 `resolveAccountVerificationByBindings`（保留旧函数兼容）。
-  - 改造 `assertPasswordLoginUser`（去除 `wecom-` 硬编码）与 `packages/service/support/user/account/password/service.ts`（`getUserPasswordAvailability` 等优先查绑定表并兜底兼容旧 `username`）。
+  - 改造 `assertPasswordLoginUser`（去除 `wecom-` 硬编码）与 `packages/service/support/user/account/password/service.ts`（彻底移除 `username` 前缀回退，仅依据 `user_external_accounts` 判定）。
 - [x] **Pro 认证、组织同步与二次核验接入绑定表（`fastgpt-pro`）**
-  - GitHub / Google / Microsoft / WeCom / WeChat / SSO Provider 输出结构化 `externalAccount`。
+  - GitHub / Google / Microsoft / WeCom / WeChat / SSO Provider 输出结构化 `externalAccount`（SaaS 企微固定 `type: 'wecom-saas'`，SSO 支持动态 `type`）。
   - `usernameLoginCore` 接入绑定表优先查找 + Lazy Backfill + 建号同事务写绑定。
-  - `syncUser` / `syncUserAndOrg` 移除 `split('-')[0]` 与正则前缀圈人，切换为 `UserAccountRepository` 按 `type: 'sso'` 圈人与写入。
+  - `syncUser` / `syncUserAndOrg` 移除 `split('-')[0]` 与正则前缀圈人，前置校验顶层必填 `res.type` 与全部成员 `externalId`，切换为 `UserAccountRepository` 按 `(syncType, externalId)` 圈人与写入（未绑定存量成员仅按精确 `username` 自动补绑）。
   - `resolvePasswordChangeVerification` 与 `getAccountCancellationEligibility` 及回调校验切换为基于绑定表验证归属。
 - [x] **存量回填系统迁移任务与验证（主仓 + `fastgpt-pro`）**
   - 在 `projects/app/src/migration/tasks/` 实现幂等分批回填任务（含 `wecom-` 归属判定与跳过兜底策略）及回归测试。

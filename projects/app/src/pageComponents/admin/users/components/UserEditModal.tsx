@@ -11,7 +11,7 @@ import {
   useDisclosure
 } from '@chakra-ui/react';
 import React from 'react';
-import { useForm, useWatch } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 import { deleteUser, updateUser } from '@/web/admin/user/api';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { useToast } from '@fastgpt/web/hooks/useToast';
@@ -39,20 +39,15 @@ export default function UserEditModal(props: { data: any; getData: any }) {
   const { data, getData } = props;
   const { toast } = useToast();
 
-  const { register, handleSubmit, reset, control } = useForm<TFormData>({
+  const { register, handleSubmit, reset } = useForm<TFormData>({
     defaultValues: {
       ...data,
       status: normalizeAdminUserEditStatus(data?.status) ?? '',
       password: ''
     }
   });
-  // 优先消费服务端基于绑定表计算的 passwordAvailability / isSsoUser，改名时同步预检目标用户名，
-  // 避免前端可填但服务端 updateUser 拒绝的错位。
-  // 用 useWatch 而非 watch()，避开 react-hooks/incompatible-library 的缓存告警。
-  const watchedUsername = useWatch({ control, name: 'username' });
+  // 消费服务端基于 user_external_accounts 权威计算的 passwordAvailability / isSsoUser。
   const passwordAvailability = useAdminEditPasswordAvailability({
-    existingUsername: data.username,
-    watchedUsername,
     isSsoUser: data.isSsoUser,
     passwordAvailability: data.passwordAvailability
   });

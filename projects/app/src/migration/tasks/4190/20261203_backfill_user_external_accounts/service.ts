@@ -5,8 +5,12 @@ import type {
   BindUserAccountWriteInput,
   BuiltInExternalAccountType
 } from '@fastgpt/dal/db/repos/userAccount/repo.type';
+import { WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE } from '@fastgpt/global/support/user/account/externalAccount';
 import { isAccountCancellationAnonymizedUsername } from '@fastgpt/global/support/user/account/cancellation/utils';
-import { resolveAccountKindByUsername } from '@fastgpt/global/support/user/account/verification/utils';
+import {
+  AccountEmailUsernameSchema,
+  AccountPhoneUsernameSchema
+} from '@fastgpt/global/support/user/account/verification/type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSsoConfigured } from '@fastgpt/service/common/system/sso';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
@@ -45,10 +49,31 @@ export const resolveBackfillEnvironmentFlags = async (): Promise<BackfillEnviron
 };
 
 /**
+ * 历史版本存量用户名分类规则（仅限 4190 离线回填迁移内部使用，避免运行时继续耦合 username 前缀解析）。
+ */
+const resolveLegacyAccountKindByUsername = (normalizedUsername: string) => {
+  if (AccountEmailUsernameSchema.safeParse(normalizedUsername).success) return 'email';
+  if (AccountPhoneUsernameSchema.safeParse(normalizedUsername).success) return 'phone';
+
+  const firstSeparatorIndex = normalizedUsername.indexOf('-');
+  const prefix =
+    firstSeparatorIndex > 0 && firstSeparatorIndex < normalizedUsername.length - 1
+      ? normalizedUsername.slice(0, firstSeparatorIndex)
+      : undefined;
+
+  if (prefix === 'wechat') return 'wechat';
+  if (prefix === 'git') return 'github';
+  if (prefix === 'google') return 'google';
+  if (prefix === 'microsoft') return 'microsoft';
+  if (prefix === 'wecom') return 'wecom';
+  return 'local';
+};
+
+/**
  * 根据历史 `users.username` 前缀与当前实例配置判定外部身份归属。
  * - 注销匿名账号、`root`、邮箱、手机号和无前缀本地账号均跳过；
- * - `wecom-` 仅在单边配置（仅 SSO 或仅 SaaS 企微）时归类，双边同时配置或均未配置时跳过，
- *   交由下次登录时由实际触发的 Provider 通过 Lazy Backfill 精确落库。
+ * - 通用带连字符用户名无法可靠区分本地账号与历史 SSO 账号，一律跳过；
+ * - `wecom-` 仅在具有 `wecom` 标签或单边 SaaS 企微配置时归类，其余跳过交由登录或同步处理。
  */
 export const classifyLegacyUsernameForBackfill = ({
   username,
@@ -74,10 +99,7 @@ export const classifyLegacyUsernameForBackfill = ({
   }
 
   const hasWecomTag = Array.isArray(tags) && tags.includes('wecom');
-  const accountKind = resolveAccountKindByUsername({
-    username: normalized,
-    ssoConfigured: hasSso
-  });
+  const accountKind = resolveLegacyAccountKindByUsername(normalized);
 
   switch (accountKind) {
     case 'wechat': {
@@ -106,22 +128,24 @@ export const classifyLegacyUsernameForBackfill = ({
     }
     case 'wecom': {
       const externalId = normalized.slice('wecom-'.length).trim();
-      // 历史 Pro 企微建号会写入 tags: ['wecom']，属于权威来源信号，不受当前是否开启 SSO 影响。
+      // 历史 Pro SaaS 企微建号会写入 tags: ['wecom']，属于权威来源信号，不受当前是否开启 SSO 影响，统一归类为 wecom-saas。
       if (hasWecomTag || (!hasSso && hasSaasWecom)) {
         return externalId
-          ? { kind: 'bind', type: 'wecom', externalId, rawUsername: normalized }
+          ? {
+              kind: 'bind',
+              type: WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE,
+              externalId,
+              rawUsername: normalized
+            }
           : { kind: 'skip' };
       }
-      // 仅凭 wecom- 前缀且无权威标签时无法区分自建企微 SSO 与历史 SaaS 企微，保留兼容读取待登录确认。
+      // 仅凭 wecom- 前缀且无权威标签时无法区分自建企微 SSO 与历史 SaaS 企微，交由后续登录或同步自动补绑确认。
       return { kind: 'skip_ambiguous_wecom' };
     }
-    // 通用带连字符用户名无法可靠区分本地账号（如 other-local-member）与历史 SSO 账号，
-    // 严禁盲写永久 sso 绑定以免同步误停本地成员；保留兼容读取，由实际 SSO 登录或同步 Lazy Backfill 确认。
-    case 'sso':
+    // 通用带连字符用户名无法可靠区分本地账号（如 other-local-member）与历史 SSO 账号，一律跳过。
     case 'email':
     case 'phone':
     case 'local':
-    case 'invalid':
       return { kind: 'skip' };
   }
 };
