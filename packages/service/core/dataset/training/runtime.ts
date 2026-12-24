@@ -1,6 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetRepoToken,
+  DatasetTrainingCommitLockRepoToken
+} from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DatasetCollectionRepoToken,
   DatasetCollectionTrainingOrchestrationRepoToken
@@ -444,14 +447,19 @@ export const pauseTeamDatasetTrainingRuns = async (
   if (!targetDatasetId) {
     return false;
   }
-  const datasetGateRepo = injectRepo(DatasetTrainingGateRepoToken);
+  const commitLock = injectRepo(DatasetTrainingCommitLockRepoToken).lock;
+  if (!commitLock) {
+    throw new DbConfigurationError(
+      'OceanBase dataset commit lock is unavailable for bounded pause orchestration'
+    );
+  }
   let decision: Awaited<ReturnType<typeof collectionOrchestration.setTeamTrainingPause>>;
   try {
     decision = await runInTransaction(
       async (activeTx) => {
         // 全局统一锁序：dataset -> datasetCollection -> dataset_training_pauses，避免与追加/提交反向加锁触发 1213。
         if (
-          !(await datasetGateRepo.lockForTrainingCommit({
+          !(await commitLock.lockForTrainingCommit({
             teamId: normalizedTeamId,
             datasetId: targetDatasetId,
             tx: activeTx

@@ -23,7 +23,10 @@ import {
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetCollectionRepository } from '../../../../db/repos/datasetCollection/oceanbase/repo';
-import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetRepoToken,
+  DatasetTrainingCommitLockRepoToken
+} from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DATASET_ANCESTOR_OCEANBASE_DDL,
   DATASET_OCEANBASE_DDL,
@@ -4593,10 +4596,12 @@ describe.each(deadlockBackends)(
       const runId = 'run-lock-order';
       const pausedAt = new Date('2026-12-22T06:00:00.123Z');
       const datasetRepo = injectRepo(DatasetRepoToken);
-      const datasetGate = injectRepo(DatasetTrainingGateRepoToken);
+      const datasetCommitLock = injectRepo(DatasetTrainingCommitLockRepoToken).lock;
       const collectionRepo = injectRepo(DatasetCollectionRepoToken);
       const orch = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
-      if (!orch) throw new Error('Expected OceanBase bounded orchestration');
+      if (!orch || !datasetCommitLock) {
+        throw new Error('Expected OceanBase bounded orchestration and commit lock');
+      }
 
       const dataset = await datasetRepo.create({
         data: {
@@ -4635,7 +4640,7 @@ describe.each(deadlockBackends)(
         return { promise, release };
       };
       const appendLockedDs = createBarrier();
-      const workerCanStart = createBarrier();
+      const workerEnteredTx = createBarrier();
       let appendAttempts = 0;
       let workerAttempts = 0;
 
@@ -4650,7 +4655,9 @@ describe.each(deadlockBackends)(
             })
           ).toBe(true);
           appendLockedDs.release();
-          await workerCanStart.promise;
+          // 等待 Worker 进入事务并留出窗口：正确锁序下 Worker 阻塞在 datasets；若回退为逆序，Worker 会先抢到 collection 并触发稳定 1213。
+          await workerEnteredTx.promise;
+          await new Promise((resolve) => setTimeout(resolve, 200));
           expect(
             await orch.bumpTrainingWithPauseGuard({
               teamId,
@@ -4666,12 +4673,12 @@ describe.each(deadlockBackends)(
 
       const workerTask = (async () => {
         await appendLockedDs.promise;
-        workerCanStart.release();
         return runInTransaction(
           async (tx) => {
             workerAttempts += 1;
+            workerEnteredTx.release();
             expect(
-              await datasetGate.lockForTrainingCommit({
+              await datasetCommitLock.lockForTrainingCommit({
                 teamId,
                 datasetId: dataset._id,
                 tx
@@ -4700,13 +4707,14 @@ describe.each(deadlockBackends)(
         gateVersion: 1
       });
 
-      // 并发暂停批次 vs 恢复批次保持 collection -> decision 同序，零死锁重试。
+      // 团队暂停门禁拒绝提交时业务回调 0 次执行（允许前序库/集合锁版本已更新但无业务写入）。
       const pauseState = await orch.setTeamTrainingPause({
         teamId,
         status: 'paused_unpaid',
         pausedAt
       });
       if (!pauseState) throw new Error('Expected pause decision');
+      const businessWrite = vi.fn();
       const [col2] = await collectionRepo.createMany({
         items: [
           {
@@ -4725,6 +4733,55 @@ describe.each(deadlockBackends)(
           }
         ]
       });
+      const gatePassed = await runInTransaction(
+        async (tx) => {
+          if (
+            !(await datasetCommitLock.lockForTrainingCommit({ teamId, datasetId: dataset._id, tx }))
+          ) {
+            return false;
+          }
+          if (!(await collectionRepo.lockTrainingRun({ collectionId: col._id, runId, tx }))) {
+            return false;
+          }
+          if (!(await orch.lockTrainingGate({ teamId, tx }))) {
+            return false;
+          }
+          businessWrite();
+          return true;
+        },
+        { repos: [DatasetRepoToken, DatasetCollectionRepoToken] }
+      );
+      expect(gatePassed).toBe(false);
+      expect(businessWrite).not.toHaveBeenCalled();
+
+      // 同集合并发暂停批次 vs 恢复批次（collection -> decision 同序）：版本失配必须抛错回滚整页，不得误提交 active。
+      class SimulatedResumeRollbackError extends Error {}
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await collectionRepo.resumePausedTrainingCas({
+              teamId,
+              id: col2._id,
+              expectedStatus: 'paused_unpaid',
+              expectedPausedAt: pausedAt,
+              tx
+            });
+            const touched = await orch.touchTeamTrainingPauseVersion({
+              teamId,
+              version: pauseState.version + 99,
+              tx
+            });
+            if (!touched) {
+              throw new SimulatedResumeRollbackError('stale pause version');
+            }
+          },
+          { repos: [DatasetCollectionRepoToken] }
+        )
+      ).rejects.toThrow(SimulatedResumeRollbackError);
+      expect((await collectionRepo.findById({ id: col2._id, teamId }))?.training?.status).toBe(
+        'paused_unpaid'
+      );
+
       let pauseBatchAttempts = 0;
       let resumeBatchAttempts = 0;
       await Promise.all([
@@ -4738,13 +4795,15 @@ describe.each(deadlockBackends)(
               pausedAt,
               tx
             });
-            await orch.touchTeamTrainingPause({
-              teamId,
-              status: pauseState.status,
-              pausedAt: pauseState.pausedAt,
-              version: pauseState.version,
-              tx
-            });
+            expect(
+              await orch.touchTeamTrainingPause({
+                teamId,
+                status: pauseState.status,
+                pausedAt: pauseState.pausedAt,
+                version: pauseState.version,
+                tx
+              })
+            ).toBe(true);
           },
           { repos: [DatasetCollectionRepoToken] }
         ),
@@ -4753,16 +4812,18 @@ describe.each(deadlockBackends)(
             resumeBatchAttempts += 1;
             await collectionRepo.resumePausedTrainingCas({
               teamId,
-              id: col2._id,
+              id: col._id,
               expectedStatus: 'paused_unpaid',
               expectedPausedAt: pausedAt,
               tx
             });
-            await orch.touchTeamTrainingPauseVersion({
-              teamId,
-              version: pauseState.version,
-              tx
-            });
+            expect(
+              await orch.touchTeamTrainingPauseVersion({
+                teamId,
+                version: pauseState.version,
+                tx
+              })
+            ).toBe(true);
           },
           { repos: [DatasetCollectionRepoToken] }
         )
@@ -5190,17 +5251,43 @@ describe.each(obBackends)(
           label: 'listActiveTeamTrainingPage(default)'
         })
       );
+      let firstPage!: Awaited<ReturnType<typeof orch.listActiveTeamTrainingPageForOrchestration>>;
       assertNoFullScan(
         await assertOceanBaseExplainEntries({
-          captured: await captureNonTx(() =>
-            orch.listActiveTeamTrainingPageForOrchestration({
+          captured: await captureNonTx(async () => {
+            firstPage = await orch.listActiveTeamTrainingPageForOrchestration({
               teamId,
               datasetIds: [datasetId],
               includeParsing: true,
-              afterId: explainColId,
               limit: 10
-            })
-          ),
+            });
+          }),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: DatasetCollectionTableName, index: 'fg_dc_team_ds_train' }],
+              label: 'listActiveTeamTrainingPage(datasetIds+page1)'
+            }
+          ],
+          label: 'listActiveTeamTrainingPage(datasetIds+page1)'
+        })
+      );
+      expect(firstPage.items.length).toBe(10);
+      expect(firstPage.nextCursor).toBeDefined();
+
+      let secondPage!: Awaited<ReturnType<typeof orch.listActiveTeamTrainingPageForOrchestration>>;
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureNonTx(async () => {
+            secondPage = await orch.listActiveTeamTrainingPageForOrchestration({
+              teamId,
+              datasetIds: [datasetId],
+              includeParsing: true,
+              afterId: firstPage.nextCursor,
+              limit: 10
+            });
+          }),
           explainQueries,
           rules: [
             {
@@ -5212,6 +5299,9 @@ describe.each(obBackends)(
           label: 'listActiveTeamTrainingPage(datasetIds+afterId)'
         })
       );
+      expect(secondPage.items.length).toBe(10);
+      const firstPageIds = new Set(firstPage.items.map((item) => item.collectionId));
+      expect(secondPage.items.every((item) => !firstPageIds.has(item.collectionId))).toBe(true);
       assertNoFullScan(
         await assertOceanBaseExplainEntries({
           captured: await captureRolledBackTx((tx) =>

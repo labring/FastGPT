@@ -7,7 +7,10 @@ import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetRepoToken,
+  DatasetTrainingCommitLockRepoToken
+} from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   DatasetCollectionRepoToken,
   DatasetCollectionTrainingOrchestrationRepoToken
@@ -1905,12 +1908,14 @@ function writeWhileOwned<T>(
   { allowPausedByCommittedParse = false }: { allowPausedByCommittedParse?: boolean } = {}
 ) {
   const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  const commitLock = injectRepo(DatasetTrainingCommitLockRepoToken).lock;
   const txRepos = bounded ? [...new Set([DatasetRepoToken, ...repos])] : repos;
   return runInTransaction(async (tx) => {
     // 全局统一锁序：dataset -> datasetCollection -> dataset_training_pauses，避免与追加/暂停反向加锁触发 1213。
     if (
       bounded &&
-      !(await injectRepo(DatasetTrainingGateRepoToken).lockForTrainingCommit({
+      commitLock &&
+      !(await commitLock.lockForTrainingCommit({
         teamId: String(scope.teamId),
         datasetId: String(scope.datasetId),
         tx

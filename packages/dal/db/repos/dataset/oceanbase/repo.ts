@@ -118,6 +118,7 @@ import {
   type DatasetPermissionSyncTargetDTO,
   type DatasetPermissionUpdateLockDTO,
   type DatasetRepository,
+  type DatasetTrainingCommitLockOperations,
   type DatasetTrainingGateDTO,
   type DatasetTrainingGateOperations,
   type DatasetSearchTargetDTO,
@@ -502,7 +503,7 @@ export class OceanBaseDatasetRepository
     typeof DatasetTableName,
     typeof DatasetReadSchema
   >
-  implements DatasetRepository, DatasetTrainingGateOperations
+  implements DatasetRepository, DatasetTrainingGateOperations, DatasetTrainingCommitLockOperations
 {
   constructor(runtime?: DbRuntime) {
     super({
@@ -3586,12 +3587,12 @@ export class OceanBaseDatasetRepository
     tx
   }: Parameters<
     DatasetTrainingGateOperations['findTrainingGate']
-  >[0]): Promise<DatasetTrainingGateDTO | null> {
+  >[0]): Promise<DatasetTrainingGateDTO> {
     const executor = this.readDb({ tx, useReadReplica: false });
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedDatasetId = this.tryNormalizeId(datasetId);
     if (normalizedTeamId === null || normalizedDatasetId === null) {
-      return null;
+      return { active: false };
     }
 
     const row = await executor
@@ -3602,7 +3603,7 @@ export class OceanBaseDatasetRepository
       .limit(1)
       .executeTakeFirst();
     if (row === undefined) {
-      return null;
+      return { active: false };
     }
     return this.parseRow({ deleteTime: row.delete_time }, DatasetTrainingGateReadSchema);
   }
@@ -3611,7 +3612,9 @@ export class OceanBaseDatasetRepository
     teamId,
     datasetId,
     tx
-  }: Parameters<DatasetTrainingGateOperations['lockForTrainingCommit']>[0]): Promise<boolean> {
+  }: Parameters<
+    DatasetTrainingCommitLockOperations['lockForTrainingCommit']
+  >[0]): Promise<boolean> {
     const executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedDatasetId = this.tryNormalizeId(datasetId);

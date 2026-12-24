@@ -13,7 +13,11 @@ import {
 } from '@fastgpt/dal/db/oceanbase/base';
 import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetRepository } from '../../../../db/repos/dataset/oceanbase/repo';
-import { DatasetRepoToken, DatasetTrainingGateRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetRepoToken,
+  DatasetTrainingCommitLockRepoToken,
+  DatasetTrainingGateRepoToken
+} from '@fastgpt/dal/db/repos/dataset/repo';
 import type {
   DatasetRepository,
   DatasetTrainingGateOperations
@@ -3709,17 +3713,42 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     });
     await datasetRepo.markDeleted({ teamId, datasetIds: [deleted._id] });
 
+    // 双引擎完全一致的只读门禁契约：未命中、跨团队、已删除或非法 ID 均返回 { active: false }，外方言 tx 抛错。
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: active._id })).toEqual({
+      active: true
+    });
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: rebuilding._id })).toEqual({
+      active: true
+    });
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: deleted._id })).toEqual({
+      active: false
+    });
+    expect(await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: active._id })).toEqual({
+      active: false
+    });
+    expect(await gateOps.findTrainingGate({ teamId, datasetId: createEntityId() })).toEqual({
+      active: false
+    });
+    expect(await gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id })).toEqual({
+      active: false
+    });
+
+    const foreignTx = createManagedDbSession({
+      dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id, tx: foreignTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignTx.dispose('aborted');
+    }
+
+    const commitLockBinding = resolveRepoInstance(DatasetTrainingCommitLockRepoToken);
     if (backend.dialect === 'mongo') {
-      expect(await gateOps.findTrainingGate({ teamId, datasetId: active._id })).toEqual({
-        active: true
-      });
-      expect(await gateOps.findTrainingGate({ teamId, datasetId: deleted._id })).toEqual({
-        active: false
-      });
-      expect(
-        await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: active._id })
-      ).toEqual({ active: false });
-      expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: deleted._id })).toBe(true);
+      expect(commitLockBinding.lock).toBeUndefined();
       return;
     }
 
@@ -3727,6 +3756,9 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     expect(resolveRepoInstance(DatasetTrainingGateRepoToken)).toBe(
       resolveRepoInstance(DatasetRepoToken)
     );
+    const commitLock = commitLockBinding.lock;
+    expect(commitLock).toBe(resolveRepoInstance(DatasetRepoToken));
+    if (!commitLock) throw new Error('Expected OceanBase dataset commit lock');
 
     const executor = getOceanBaseExecutor<DatasetDatabase>({
       datasource: 'main',
@@ -3741,28 +3773,15 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
       .where('_id', '=', rebuilding._id)
       .execute();
 
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: active._id })).toEqual({
-      active: true
-    });
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: rebuilding._id })).toEqual({
-      active: true
-    });
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: deleted._id })).toEqual({
-      active: false
-    });
+    expect(await commitLock.lockForTrainingCommit({ teamId, datasetId: active._id })).toBe(true);
+    expect(await commitLock.lockForTrainingCommit({ teamId, datasetId: rebuilding._id })).toBe(
+      true
+    );
+    expect(await commitLock.lockForTrainingCommit({ teamId, datasetId: deleted._id })).toBe(false);
     expect(
-      await gateOps.findTrainingGate({ teamId: otherTeamId, datasetId: active._id })
-    ).toBeNull();
-    expect(await gateOps.findTrainingGate({ teamId, datasetId: createEntityId() })).toBeNull();
-    expect(await gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id })).toBeNull();
-
-    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: active._id })).toBe(true);
-    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: rebuilding._id })).toBe(true);
-    expect(await gateOps.lockForTrainingCommit({ teamId, datasetId: deleted._id })).toBe(false);
-    expect(
-      await gateOps.lockForTrainingCommit({ teamId: otherTeamId, datasetId: active._id })
+      await commitLock.lockForTrainingCommit({ teamId: otherTeamId, datasetId: active._id })
     ).toBe(false);
-    expect(await gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: active._id })).toBe(
+    expect(await commitLock.lockForTrainingCommit({ teamId: 'bad', datasetId: active._id })).toBe(
       false
     );
 
@@ -3773,10 +3792,11 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     });
     try {
       await expect(
-        gateOps.findTrainingGate({ teamId: 'bad', datasetId: active._id, tx: wrongTx.session })
-      ).rejects.toThrow(DbConfigurationError);
-      await expect(
-        gateOps.lockForTrainingCommit({ teamId: 'bad', datasetId: active._id, tx: wrongTx.session })
+        commitLock.lockForTrainingCommit({
+          teamId: 'bad',
+          datasetId: active._id,
+          tx: wrongTx.session
+        })
       ).rejects.toThrow(DbConfigurationError);
     } finally {
       wrongTx.dispose('aborted');
@@ -3884,7 +3904,7 @@ describe.each(backends)('DatasetTrainingGateOperations contract ($name)', (backe
     }
     const lockPlans = await assertOceanBaseExplainEntries({
       captured: await captureRolledBackTx((tx) =>
-        gateOps.lockForTrainingCommit({ teamId, datasetId: active._id, tx })
+        commitLock.lockForTrainingCommit({ teamId, datasetId: active._id, tx })
       ),
       explainQueries,
       rules: [

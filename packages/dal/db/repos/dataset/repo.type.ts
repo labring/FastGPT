@@ -742,12 +742,16 @@ export const DatasetTrainingGateReadSchema = z
     })
   );
 
-/** OceanBase 有界训练编排的知识库门禁能力（编译期由 `OceanBaseDatasetRepository` 实现）。 */
+/** 知识库训练门禁只读能力（双引擎统一语义：未命中、跨团队、已删除或非法 ID 均返回 `{ active: false }`）。 */
 export type DatasetTrainingGateOperations = {
-  /** 训练提交前守卫窄读，按团队与知识库校验未删除状态；非法 ID 或未命中返回 null。 */
+  /** 训练提交与对账前窄读：校验知识库存在且未软删除；损坏的非空 `deleteTime` 抛 `DbRecordCorruptedError`。 */
   findTrainingGate: (
     params: { teamId: string; datasetId: string } & Pick<DbReadOptions, 'tx'>
-  ) => Promise<DatasetTrainingGateDTO | null>;
+  ) => Promise<DatasetTrainingGateDTO>;
+};
+
+/** OceanBase 有界训练编排的知识库删除互斥写锁能力（仅 OceanBase 绑定实例，MongoDB 为 `undefined`）。 */
+export type DatasetTrainingCommitLockOperations = {
   /**
    * 训练提交/暂停决定前的知识库删除互斥写锁，仅当知识库未删除时递增 `collectionPermissionVersion` 并返回 true。
    * 不限制 `rebuildTask`；非法 ID 或 `deleteTime` 非空返回 false。

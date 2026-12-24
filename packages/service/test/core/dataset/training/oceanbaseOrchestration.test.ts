@@ -4,6 +4,7 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type {
   DatasetRepository,
+  DatasetTrainingCommitLockOperations,
   DatasetTrainingGateOperations
 } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import type {
@@ -16,6 +17,7 @@ const state = vi.hoisted(() => ({
   obActive: true,
   datasetRepo: {} as Partial<DatasetRepository>,
   datasetGateOps: {} as Partial<DatasetTrainingGateOperations>,
+  datasetCommitLock: {} as Partial<DatasetTrainingCommitLockOperations>,
   collectionRepo: {} as Partial<DatasetCollectionRepository>,
   collectionOrch: {} as Partial<DatasetCollectionTrainingOrchestrationOperations>,
   datasetDataRepo: {} as Record<string, unknown>,
@@ -57,9 +59,11 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
                   useReadReplica: false,
                   tx: params.tx
                 })
-              }),
-              lockForTrainingCommit: async () => true
+              })
             };
+      }
+      if (token.name === 'DatasetTrainingCommitLockRepository') {
+        return { lock: state.obActive ? state.datasetCommitLock : undefined };
       }
       if (token.name === 'DatasetCollectionRepository') return state.collectionRepo;
       if (token.name === 'DatasetCollectionTrainingOrchestrationRepository') {
@@ -129,10 +133,7 @@ import {
   drainDatasetTrainingRevocation,
   markDatasetsForDeletion
 } from '../../../../core/dataset/delete/mongo/mark';
-import {
-  findDatasetTrainingGate,
-  lockDatasetTrainingCommit
-} from '../../../../core/dataset/training/mongo/progress';
+import { findDatasetTrainingGate } from '../../../../core/dataset/training/mongo/progress';
 import {
   pauseTeamDatasetTrainingRuns,
   recoverDatasetTrainingPauses,
@@ -151,6 +152,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     state.txCalls = 0;
     state.datasetRepo = {};
     state.datasetGateOps = {};
+    state.datasetCommitLock = {};
     state.collectionRepo = {};
     state.collectionOrch = {};
     state.datasetDataRepo = {
@@ -197,7 +199,6 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
 
     await drainDatasetTrainingRevocation({ teamId, datasetIds: [datasetId] });
     await recoverDatasetTrainingPauses();
-    expect(await lockDatasetTrainingCommit({ teamId, datasetId })).toBe(true);
     expect(await findDatasetTrainingGate({ teamId, datasetId })).toEqual({ active: true });
 
     // 预读返回真实暂停身份（与 OceanBase 一致）；未传 observedTrainingPause（模拟核额前为 active、写入前刚暂停）不得恢复。
@@ -322,7 +323,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
       return undefined;
     });
     state.collectionRepo = { findDatasetIdById };
-    state.datasetGateOps = { lockForTrainingCommit };
+    state.datasetCommitLock = { lockForTrainingCommit };
     state.collectionOrch = {
       pauseOwnedTrainingRunWithDatasetId: pauseOwnedWithDataset,
       setTeamTrainingPause
@@ -368,7 +369,7 @@ describe('OceanBase-only dataset training bounded orchestration', () => {
     const clearTrainingPause = vi.fn().mockResolvedValue(true);
     const pauseTeamCollections = vi.fn().mockResolvedValue(1);
     state.collectionRepo = { findDatasetIdById: vi.fn().mockResolvedValue(datasetId) };
-    state.datasetGateOps = {
+    state.datasetCommitLock = {
       lockForTrainingCommit: vi.fn().mockImplementation(async () => {
         lockOrder.push('dataset');
         return true;

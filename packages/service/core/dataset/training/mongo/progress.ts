@@ -454,13 +454,12 @@ export const findDatasetTrainingGate = async ({
   teamId: string;
   datasetId: string;
   tx?: DbSession;
-}): Promise<DatasetTrainingGate | null> => {
+}): Promise<DatasetTrainingGate> => {
   const datasetGate = await injectRepo(DatasetTrainingGateRepoToken).findTrainingGate({
     teamId,
     datasetId,
     tx
   });
-  if (!datasetGate) return null;
   if (!datasetGate.active) return { active: false };
   const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
   const trainingPause = bounded ? await bounded.findTeamTrainingPause({ teamId, tx }) : undefined;
@@ -468,47 +467,6 @@ export const findDatasetTrainingGate = async ({
     active: true,
     ...(trainingPause !== undefined ? { trainingPause } : {})
   };
-};
-
-/**
- * 训练提交前门禁锁：先与知识库删除决定互斥占锁，再在同一事务内争用 `dataset_training_pauses`。
- * MongoDB 下门禁返回 `true` 且无暂停表（直接返回 `true` 避免无谓事务）。
- */
-export const lockDatasetTrainingCommit = async ({
-  teamId,
-  datasetId,
-  allowPaused = false,
-  tx
-}: {
-  teamId: string;
-  datasetId: string;
-  allowPaused?: boolean;
-  tx?: DbSession;
-}): Promise<boolean> => {
-  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
-  if (!bounded) {
-    return true;
-  }
-  const lock = async (activeTx: DbSession) => {
-    if (
-      !(await injectRepo(DatasetTrainingGateRepoToken).lockForTrainingCommit({
-        teamId,
-        datasetId,
-        tx: activeTx
-      }))
-    ) {
-      return false;
-    }
-    if (allowPaused) return true;
-    return bounded.lockTrainingGate({
-      teamId,
-      tx: activeTx
-    });
-  };
-  if (tx) return lock(tx);
-  return runInTransaction(lock, {
-    repos: [DatasetRepoToken, DatasetCollectionRepoToken]
-  });
 };
 
 /** 旧消息可能在标记中途到达。检查断点和领取执行权与标记批次写同一文档。 */
