@@ -77,7 +77,7 @@ const buildToolSkillLabelItem = ({
     ...tool,
     id: writeKey,
     name: tool.name,
-    configStatus: status === 'offline' ? 'invalid' : status,
+    configStatus: status === 'offline' || status === 'incompatible' ? 'invalid' : status,
     ...(configTarget ? { configTarget } : {})
   };
 };

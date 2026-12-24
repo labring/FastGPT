@@ -667,5 +667,14 @@
   "chat_agent_config_ready": "配置已生成",
   "chat_agent_config_apply": "套用配置",
   "chat_agent_config_applied": "配置套用成功",
-  "chat_agent_config_expired": "配置已過期"
+  "chat_agent_config_expired": "配置已過期",
+  "toolkit_incompatible_badge": "需升級服務",
+  "toolkit_incompatible_version_tip": "需要升級外掛服務至 {{version}}",
+  "toolkit_plugin_server_requirement": "外掛服務要求",
+  "toolkit_newer_version_requires_upgrade": "最新版本 v{{version}} 需要升級外掛服務",
+  "toolkit_switch_version": "切換至此版本",
+  "toolkit_no_available_version": "無可用版本",
+  "toolkit_plugin_version_too_low": "插件版本過低請升級",
+  "toolkit_go_to_marketplace": "前往插件市場",
+  "toolkit_contact_admin_upgrade": "目前插件版本不相容，請聯絡系統管理員升級插件服務"
 }

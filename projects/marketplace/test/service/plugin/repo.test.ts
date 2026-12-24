@@ -229,6 +229,7 @@ describe('PluginRepo', () => {
     loggerMocks.warning.mockReset();
     loggerMocks.error.mockReset();
     Reflect.deleteProperty(globalThis, 'marketplacePluginManifestCache');
+    Reflect.deleteProperty(globalThis, 'marketplacePluginIndexCache');
     if (globalThis.marketplaceSupersededRevisionCleanupSweeper) {
       clearInterval(globalThis.marketplaceSupersededRevisionCleanupSweeper);
       Reflect.deleteProperty(globalThis, 'marketplaceSupersededRevisionCleanupSweeper');
@@ -243,51 +244,52 @@ describe('PluginRepo', () => {
     expect(compareVersions('1.0.0-alpha', '1.0.0')).toBeGreaterThan(0);
   });
 
-  it('returns only latest version per tool when no toolId filter is provided', async () => {
-    modelMocks.find.mockReturnValue(
-      mockLean([
-        createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'a1' }),
-        createIndex({ pluginId: 'tool-a', version: '2.0.0', etag: 'a2' }),
-        createIndex({ pluginId: 'tool-b', version: '1.5.0', etag: 'b1' })
-      ])
-    );
+  it('queries tool indexes by type, single toolId, or chunked toolIds and caches full index lists', async () => {
+    const indexes = [
+      createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'a1' }),
+      createIndex({ pluginId: 'tool-a', version: '2.0.0', etag: 'a2' }),
+      createIndex({ pluginId: 'tool-b', version: '1.5.0', etag: 'b1' })
+    ];
+    modelMocks.find.mockReturnValue(mockLean(indexes));
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
-    const result = await new PluginRepo().listToolVersionIndexes();
+    const repo = new PluginRepo();
 
-    expect(result.map(({ pluginId, version }) => `${pluginId}@${version}`)).toEqual([
-      'tool-a@2.0.0',
-      'tool-b@1.5.0'
-    ]);
+    await expect(repo.listCachedToolIndexes('tool')).resolves.toHaveLength(3);
+    await expect(repo.listCachedToolIndexes('tool')).resolves.toHaveLength(3);
+    expect(modelMocks.find).toHaveBeenCalledTimes(1);
     expect(modelMocks.find).toHaveBeenCalledWith({ type: 'tool' });
-  });
 
-  it('returns all versions for a specific tool', async () => {
-    modelMocks.find.mockReturnValue(
-      mockLean([
-        createIndex({ pluginId: 'tool-a', version: '1.0.0' }),
-        createIndex({ pluginId: 'tool-a', version: '2.0.0' })
-      ])
-    );
+    repo.invalidateToolCache();
+    await repo.listCachedToolIndexes('tool');
+    expect(modelMocks.find).toHaveBeenCalledTimes(2);
 
-    const { PluginRepo } = await import('../../../src/service/plugin/repo');
-    const result = await new PluginRepo().listToolVersionIndexes('tool-a');
-
-    expect(result).toHaveLength(2);
+    modelMocks.find.mockClear();
+    modelMocks.find.mockReturnValue(mockLean([indexes[0], indexes[1]]));
+    const singleResult = await repo.listToolIndexes({ toolId: 'tool-a' });
+    expect(singleResult).toHaveLength(2);
     expect(modelMocks.find).toHaveBeenCalledWith({ type: 'tool', pluginId: 'tool-a' });
+
+    modelMocks.find.mockClear();
+    modelMocks.find.mockReturnValue(mockLean([indexes[0], indexes[2]]));
+    const batchResult = await repo.listToolIndexes({ toolIds: ['tool-a', 'tool-b', 'tool-a'] });
+    expect(batchResult).toHaveLength(2);
+    expect(modelMocks.find).toHaveBeenCalledWith({
+      type: 'tool',
+      pluginId: { $in: ['tool-a', 'tool-b'] }
+    });
   });
 
   it('loads manifest JSON from storage and caches it by etag', async () => {
     const index = createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'etag-1' });
     const manifest = createManifest(index);
-    modelMocks.find.mockReturnValue(mockLean([index]));
     s3Mocks.downloadBufferFromS3.mockResolvedValue(Buffer.from(JSON.stringify(manifest)));
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
     const repo = new PluginRepo();
 
-    await expect(repo.listToolManifests()).resolves.toEqual([manifest]);
-    await expect(repo.listToolManifests()).resolves.toEqual([manifest]);
+    await expect(repo.getToolManifest(index)).resolves.toEqual(manifest);
+    await expect(repo.getToolManifest(index)).resolves.toEqual(manifest);
 
     expect(s3Mocks.downloadBufferFromS3).toHaveBeenCalledTimes(1);
     expect(s3Mocks.downloadBufferFromS3).toHaveBeenCalledWith(
@@ -297,7 +299,6 @@ describe('PluginRepo', () => {
 
   it('falls back to parsing pkg when manifest etag is stale', async () => {
     const index = createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'etag-new' });
-    modelMocks.find.mockReturnValue(mockLean([index]));
     s3Mocks.downloadBufferFromS3
       .mockResolvedValueOnce(Buffer.from(JSON.stringify(createManifest({ ...index, etag: 'old' }))))
       .mockResolvedValueOnce(Buffer.from('pkg-buffer'));
@@ -315,7 +316,7 @@ describe('PluginRepo', () => {
     ]);
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
-    const [manifest] = await new PluginRepo().listToolManifests();
+    const manifest = await new PluginRepo().getToolManifest(index);
 
     expect(manifest).toMatchObject({
       pluginId: 'tool-a',
@@ -550,5 +551,36 @@ describe('PluginRepo', () => {
       'tool:tool-a',
       'moderation:mod-a'
     ]);
+  });
+
+  it('does not write stale inflight index results back to cache after concurrent invalidateToolCache', async () => {
+    let resolveFirst!: (rows: unknown[]) => void;
+    const firstPromise = new Promise<unknown[]>((resolve) => {
+      resolveFirst = resolve;
+    });
+
+    modelMocks.find
+      .mockReturnValueOnce({ lean: vi.fn(() => firstPromise) })
+      .mockReturnValueOnce(
+        mockLean([createIndex({ type: 'tool', pluginId: 'tool-fresh', version: '2.0.0' })])
+      );
+
+    const { PluginRepo } = await import('../../../src/service/plugin/repo');
+    const repo = new PluginRepo();
+    repo.invalidateToolCache();
+
+    const staleCall = repo.listCachedToolIndexes('tool');
+    repo.invalidateToolCache();
+
+    const freshCall = repo.listCachedToolIndexes('tool');
+    const freshResult = await freshCall;
+    expect(freshResult.map((item) => item.pluginId)).toEqual(['tool-fresh']);
+
+    resolveFirst([createIndex({ type: 'tool', pluginId: 'tool-stale', version: '1.0.0' })]);
+    await staleCall;
+
+    const cachedAfterStale = await repo.listCachedToolIndexes('tool');
+    expect(cachedAfterStale.map((item) => item.pluginId)).toEqual(['tool-fresh']);
+    expect(modelMocks.find).toHaveBeenCalledTimes(2);
   });
 });

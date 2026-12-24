@@ -348,14 +348,16 @@ export const buildMarketplaceDisplayTools = ({
           (item) => item.id === toolId && item.type === tool.type
         ) ?? systemInstalledPlugins?.map.get(toolId);
       const isInstalled = !!installedTool;
-      const update = installedTool
-        ? hasMarketplaceToolUpdate({
-            installedVersion: installedTool.version,
-            installedEtag: installedTool.etag,
-            marketplaceVersion: tool.version,
-            marketplaceEtag: tool.etag
-          })
-        : false;
+      const isIncompatible = tool.compatible === false;
+      const update =
+        installedTool && !isIncompatible
+          ? hasMarketplaceToolUpdate({
+              installedVersion: installedTool.version,
+              installedEtag: installedTool.etag,
+              marketplaceVersion: tool.version,
+              marketplaceEtag: tool.etag
+            })
+          : false;
 
       return [
         {
@@ -369,10 +371,14 @@ export const buildMarketplaceDisplayTools = ({
             return parseI18nString(currentTag?.tagName || '', language) || '';
           }),
           installed: isInstalled,
+          installedVersion: installedTool?.version,
           update,
           version: tool.version,
           etag: tool.etag,
           source: tool.source,
+          engines: tool.engines,
+          compatible: tool.compatible,
+          latestVersion: tool.latestVersion,
           associatedPluginId: installedTool?.systemToolId,
           downloadCount: tool.downloadCount,
           type: tool.type

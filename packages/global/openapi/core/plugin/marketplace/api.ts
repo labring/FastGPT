@@ -9,10 +9,21 @@ import {
   MarketplacePluginTypeStrictSchema
 } from '../../../../core/plugin/marketplace/type';
 import { I18nStringSchema } from '../../../../common/i18n/type';
-import { PluginPermissionListSchema } from '../../../../sdk/fastgpt-plugin';
+import { PluginEnginesSchema, PluginPermissionListSchema } from '../../../../sdk/fastgpt-plugin';
 
 export const MarketplaceOfficialSource = 'official';
 export const MarketplaceCommunitySource = 'community';
+export const MARKETPLACE_PLUGIN_VERSION_HEADER = 'x-fastgpt-plugin-version';
+export const MarketplacePluginVersionHeaderSchema = z.object({
+  [MARKETPLACE_PLUGIN_VERSION_HEADER]: z
+    .string()
+    .optional()
+    .meta({
+      example: '1.4.0',
+      description:
+        'fastgpt-plugin 服务端版本：合法 SemVer 按版本兼容筛选；* 返回全量最新版本（官网浏览）；缺省或非法时按历史基线过滤'
+    })
+});
 export const MarketplacePkgSourceSchema = z.string().trim().min(1);
 export const MarketplaceSourceFilterSchema = optionalFallbackEnum([
   MarketplaceOfficialSource,
@@ -123,6 +134,22 @@ export const MarketplaceToolBaseSchema = z.object({
   children: z.array(MarketplaceToolChildSchema).optional().meta({
     example: [],
     description: '工具集子工具列表'
+  }),
+  engines: PluginEnginesSchema.optional().meta({
+    example: { pluginServer: '>=1.4.0' },
+    description: '插件对宿主运行环境的版本兼容约束'
+  }),
+  compatible: z.boolean().optional().meta({
+    example: true,
+    description: '是否兼容当前 fastgpt-plugin 服务版本；缺省视为 true'
+  }),
+  isLatestVersion: z.boolean().optional().meta({
+    example: true,
+    description: '是否为该插件在市场中的全局最新版本'
+  }),
+  latestVersion: z.string().optional().meta({
+    example: '2.0.0',
+    description: '该插件在市场中的全局最新版本'
   })
 });
 export type MarketplaceToolBaseType = z.infer<typeof MarketplaceToolBaseSchema>;
@@ -421,6 +448,14 @@ export const MarketplaceToolVersionSchema = z.object({
   etag: z.string().optional().meta({
     example: 'sha256:abc123',
     description: '插件包内容标识'
+  }),
+  engines: PluginEnginesSchema.optional().meta({
+    example: { pluginServer: '>=1.4.0' },
+    description: '该版本对宿主运行环境的版本兼容约束'
+  }),
+  compatible: z.boolean().optional().meta({
+    example: true,
+    description: '该版本是否兼容当前 fastgpt-plugin 服务版本；缺省视为 true'
   })
 });
 export type MarketplaceToolVersionType = z.infer<typeof MarketplaceToolVersionSchema>;

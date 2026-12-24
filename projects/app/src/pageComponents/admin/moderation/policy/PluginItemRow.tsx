@@ -33,6 +33,10 @@ const PluginItemRow: React.FC<PluginItemRowProps> = ({
   const { t } = useSafeTranslation();
 
   const isConfigured = !!plugin.hasConfiguredSecrets;
+  const isIncompatible = plugin.compatible === false;
+  const incompatibleTip = plugin.engines?.pluginServer
+    ? `${t('app:toolkit_plugin_version_too_low')} (${plugin.engines.pluginServer})`
+    : t('app:toolkit_plugin_version_too_low');
   const shouldBypassConfirm =
     isDisabled ||
     isLastPlugin ||
@@ -43,10 +47,11 @@ const PluginItemRow: React.FC<PluginItemRowProps> = ({
     <Flex
       alignItems={'center'}
       minH={'56px'}
+      bg={isIncompatible ? 'orange.50' : undefined}
       borderBottom={'1px solid'}
       borderColor={'myGray.100'}
       _last={{ borderBottom: 'none' }}
-      _hover={{ bg: 'myGray.50' }}
+      _hover={{ bg: isIncompatible ? 'orange.100' : 'myGray.50' }}
       transition={'background 0.2s'}
     >
       {/* Plugin name column (180px). */}
@@ -79,22 +84,55 @@ const PluginItemRow: React.FC<PluginItemRowProps> = ({
       </Box>
 
       {/* Status column (100px), before the actions as in the header. */}
-      <Flex w={'100px'} px={6} alignItems={'center'} flexShrink={0}>
-        <Text
-          fontSize={'sm'}
-          fontWeight={'medium'}
-          color={isConfigured ? 'primary.600' : 'red.600'}
-        >
-          {isConfigured
-            ? t('admin:moderation.status_configured')
-            : t('admin:moderation.status_unconfigured')}
-        </Text>
+      <Flex w={'116px'} px={6} alignItems={'center'} flexShrink={0}>
+        {isIncompatible ? (
+          <MyTooltip label={incompatibleTip}>
+            <Box
+              as={'span'}
+              px={2}
+              py={0.5}
+              borderRadius={'6px'}
+              bg={'orange.100'}
+              color={'orange.700'}
+              border={'1px solid'}
+              borderColor={'orange.300'}
+              fontSize={'11px'}
+              fontWeight={'medium'}
+              whiteSpace={'nowrap'}
+            >
+              {t('app:toolkit_no_available_version')}
+            </Box>
+          </MyTooltip>
+        ) : (
+          <Text
+            fontSize={'sm'}
+            fontWeight={'medium'}
+            color={isConfigured ? 'primary.600' : 'red.600'}
+          >
+            {isConfigured
+              ? t('admin:moderation.status_configured')
+              : t('admin:moderation.status_unconfigured')}
+          </Text>
+        )}
       </Flex>
       {/* Actions column (180px). */}
       <Flex w={'180px'} px={6} justifyContent={'flex-end'} alignItems={'center'} flexShrink={0}>
         <HStack spacing={2}>
-          {/* 启用 / 使用中按钮：已启用插件不可直接取消启用，只能关闭内容审核服务或切换其他插件 */}
-          {isActive ? (
+          {/* 启用 / 使用中按钮：已启用插件不可直接取消启用，只能关闭内容审核服务或切换其他插件；不兼容时禁用启用 */}
+          {isIncompatible ? (
+            <MyTooltip label={incompatibleTip} placement="bottom" shouldWrapChildren>
+              <Button
+                variant={'whiteBase'}
+                size={'sm'}
+                h={'32px'}
+                px={3}
+                fontSize={'xs'}
+                isDisabled
+              >
+                {isActive ? t('admin:moderation.in_use') : t('admin:moderation.enable')}
+              </Button>
+            </MyTooltip>
+          ) : isActive ? (
             <Button variant={'whiteBase'} size={'sm'} h={'32px'} px={3} fontSize={'xs'} isDisabled>
               {t('admin:moderation.in_use')}
             </Button>

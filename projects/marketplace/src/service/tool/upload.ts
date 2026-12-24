@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import {
+  isValidPluginServerVersionRange,
   parsePkg,
-  type ParsedPkgFile,
-  type ToolDetailType
+  type ParsedPkgFile
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
   MarketplaceOfficialSource,
   MarketplacePkgSourceSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import { MarketplaceHttpError } from '../middleware/entry';
 import { MarketplaceToolManifestZodSchema } from '../mongo/models/tool';
 import { pluginRepo } from '../plugin/repo';
 import {
@@ -63,15 +64,107 @@ const uploadParsedFile = async ({
   });
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const extractI18nReason = (
+  value: unknown
+): { en: string; 'zh-CN'?: string; 'zh-Hant'?: string } | undefined => {
+  if (!isRecord(value) || typeof value.en !== 'string') {
+    return undefined;
+  }
+  return {
+    en: value.en,
+    ...(typeof value['zh-CN'] === 'string' ? { 'zh-CN': value['zh-CN'] } : {}),
+    ...(typeof value['zh-Hant'] === 'string' ? { 'zh-Hant': value['zh-Hant'] } : {})
+  };
+};
+
+const collectPkgParseReasons = (
+  error: unknown
+): Array<{ en?: string; text: string }> => {
+  const reasons: Array<{ en?: string; text: string }> = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+
+  for (let depth = 0; depth <= 5 && current !== undefined && current !== null; depth++) {
+    if (typeof current !== 'object' || seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+
+    if (isRecord(current) && 'reason' in current) {
+      const reason = current.reason;
+      if (typeof reason === 'string' && reason.trim()) {
+        reasons.push({ en: reason, text: reason });
+      } else {
+        const i18nReason = extractI18nReason(reason);
+        if (i18nReason) {
+          reasons.push({
+            en: i18nReason.en,
+            text: parseI18nString(i18nReason, 'zh-CN') || i18nReason.en
+          });
+        }
+      }
+    }
+
+    if (isRecord(current) && 'error' in current && current.error !== undefined) {
+      current = current.error;
+      continue;
+    }
+    if (isRecord(current) && 'cause' in current && current.cause !== undefined) {
+      current = current.cause;
+      continue;
+    }
+    break;
+  }
+
+  return reasons;
+};
+
 const formatPkgParseError = (error: unknown) => {
-  const reason = (error as { reason?: unknown })?.reason;
-  if (reason) {
-    return typeof reason === 'string'
-      ? reason
-      : parseI18nString(reason as { en: string; 'zh-CN'?: string; 'zh-Hant'?: string }, 'zh-CN') ||
-          JSON.stringify(reason);
+  const reasons = collectPkgParseReasons(error);
+  const uniqueTexts = Array.from(new Set(reasons.map((item) => item.text).filter(Boolean)));
+  if (uniqueTexts.length > 0) {
+    return uniqueTexts.join(': ');
   }
   return error instanceof Error ? error.message : String(error);
+};
+
+/**
+ * 依据结构化错误码与 httpStatus 判断 `parsePkg` 返回的失败是否显式标记为服务端 5xx 异常；
+ * 仅遍历错误与 cause 链，不依赖自然语言文案推断。
+ */
+const isServerSideParseError = (error: unknown): boolean => {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+
+  for (let depth = 0; depth <= 5 && current !== undefined && current !== null; depth++) {
+    if (typeof current !== 'object' || seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+
+    if (isRecord(current)) {
+      if (typeof current.httpStatus === 'number' && current.httpStatus >= 500) {
+        return true;
+      }
+      if (current.code === 'http.internal_server_error') {
+        return true;
+      }
+      if ('error' in current && current.error !== undefined) {
+        current = current.error;
+        continue;
+      }
+      if ('cause' in current && current.cause !== undefined) {
+        current = current.cause;
+        continue;
+      }
+    }
+    break;
+  }
+
+  return false;
 };
 
 export const uploadMarketplacePkg = async ({
@@ -85,31 +178,53 @@ export const uploadMarketplacePkg = async ({
   // 为每次上传分配独立 publishId，使本次在途 S3 写入与已提交或已删除的对象键完全隔离。
   const publishId = randomUUID();
 
+  let accessUrlError: unknown;
   const [parsedPkg, parseError] = await parsePkg({
     input: buffer,
     getAccessURL: async ({ pluginId, version, etag, filePath }) => {
-      const objectKey = getPluginAssetObjectKey({
-        source,
-        pluginId,
-        version,
-        etag,
-        publishId,
-        filePath
-      });
-      return [getPublicURLByKey(objectKey), null];
+      try {
+        const objectKey = getPluginAssetObjectKey({
+          source,
+          pluginId,
+          version,
+          etag,
+          publishId,
+          filePath
+        });
+        return [getPublicURLByKey(objectKey), null];
+      } catch (error) {
+        accessUrlError = error;
+        throw error;
+      }
     }
   });
 
+  if (accessUrlError !== undefined) {
+    throw accessUrlError;
+  }
+
   if (parseError || !parsedPkg) {
-    throw new Error(formatPkgParseError(parseError || 'Parse pkg failed'));
+    const message = formatPkgParseError(parseError || 'Parse pkg failed');
+    if (isServerSideParseError(parseError)) {
+      throw new Error(message);
+    }
+    throw new MarketplaceHttpError(400, message);
   }
 
-  const pluginType = (parsedPkg.info as { type?: string }).type;
+  const tool = parsedPkg.info;
+  const pluginType: string = tool.type;
   if (pluginType !== 'tool' && pluginType !== 'moderation') {
-    throw new Error(`Unsupported plugin type: ${pluginType}`);
+    throw new MarketplaceHttpError(400, `Unsupported plugin type: ${pluginType}`);
   }
+  const pluginServerRange = tool.engines?.pluginServer;
+  if (pluginServerRange && !isValidPluginServerVersionRange(pluginServerRange)) {
+    throw new MarketplaceHttpError(
+      400,
+      `Invalid engines.pluginServer semver range: ${pluginServerRange}`
+    );
+  }
+  const normalizedEngines = pluginServerRange ? { pluginServer: pluginServerRange } : undefined;
 
-  const tool = parsedPkg.info as ToolDetailType;
   const pkgFilename = getPkgFilename({
     pluginId: tool.pluginId,
     version: tool.version,
@@ -131,6 +246,7 @@ export const uploadMarketplacePkg = async ({
     etag: tool.etag,
     source,
     publishId,
+    ...(normalizedEngines ? { engines: normalizedEngines } : {}),
     tool,
     downloadObjectKey: pkgObjectKey,
     downloadUrl,

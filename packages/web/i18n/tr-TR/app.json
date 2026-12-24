@@ -667,5 +667,14 @@
   "chat_agent_config_ready": "Yapılandırma üretildi",
   "chat_agent_config_apply": "Yapılandırmayı uygula",
   "chat_agent_config_applied": "Yapılandırma uygulandı",
-  "chat_agent_config_expired": "Yapılandırmanın süresi doldu"
+  "chat_agent_config_expired": "Yapılandırmanın süresi doldu",
+  "toolkit_incompatible_badge": "Güncelleme Gerekli",
+  "toolkit_incompatible_version_tip": "Eklenti sunucusu {{version}} gereklidir",
+  "toolkit_plugin_server_requirement": "Eklenti Sunucusu",
+  "toolkit_newer_version_requires_upgrade": "En son v{{version}} sürümü eklenti sunucusu güncellemesi gerektirir",
+  "toolkit_switch_version": "Bu sürüme geç",
+  "toolkit_no_available_version": "Kullanılabilir sürüm yok",
+  "toolkit_plugin_version_too_low": "Eklenti sunucusu sürümü çok düşük, lütfen yükseltin",
+  "toolkit_go_to_marketplace": "Pazara Git",
+  "toolkit_contact_admin_upgrade": "Bu eklenti mevcut eklenti sunucusuyla uyumlu değil. Lütfen yükseltme için sistem yöneticinizle iletişime geçin."
 }

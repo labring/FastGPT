@@ -220,6 +220,34 @@ export class OceanBaseTeamInstalledPluginRepository
     return this.parseList(rows.map(mapTeamInstalledPluginRow));
   }
 
+  async listAllInstalled({
+    tx,
+    useReadReplica
+  }: {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  } = {}): Promise<TeamInstalledPluginDomainDTO[]> {
+    const db = this.readDb({ tx, useReadReplica });
+
+    const rows = await db
+      .selectFrom(TeamInstalledPluginTableName)
+      .select(TEAM_INSTALLED_PLUGIN_COLUMNS)
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', sqlOceanBaseUtf8Bin(TeamPluginPolicyStatusEnum.installed)),
+          eb.and([
+            eb('status', 'is', null),
+            eb.or([eb('installed', 'is', null), eb('installed', '!=', 0)])
+          ])
+        ])
+      )
+      .orderBy('team_id', 'asc')
+      .orderBy('plugin_id_key', 'asc')
+      .execute();
+
+    return this.parseList(rows.map(mapTeamInstalledPluginRow));
+  }
+
   async upsertInstalled({
     data,
     tx

@@ -41,6 +41,14 @@ export class TeamInstalledPluginService {
     });
   }
 
+  /** 汇总全站处于安装态的团队插件记录，供系统管理员版本升级检查统计。 */
+  async listAllInstalled(options?: {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<TeamInstalledPluginDomainDTO[]> {
+    return this.teamInstalledPluginRepo.listAllInstalled(options);
+  }
+
   /** 按团队查询插件策略并构建 `pluginId -> policy` 映射表。 */
   async getPolicyMap({
     teamId,

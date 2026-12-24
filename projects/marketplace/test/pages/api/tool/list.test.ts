@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const toolDataMocks = vi.hoisted(() => ({
@@ -40,6 +41,9 @@ const createTool = (override: Record<string, unknown> = {}) => ({
   pluginId: 'tool-a',
   toolId: 'tool-a',
   id: 'tool-a',
+  version: '1.0.0',
+  etag: 'etag-1',
+  isToolset: false,
   name: { en: 'Tool A' },
   description: { en: 'Tool A description' },
   icon: 'icon.svg',
@@ -66,7 +70,7 @@ describe('/api/tool/list', () => {
       createTool({ toolId: 'matched', id: 'matched', pluginId: 'matched', tags: ['search'] })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
     const res = createResponse();
     await handler(
       {
@@ -108,7 +112,7 @@ describe('/api/tool/list', () => {
       })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
     const res = createResponse();
     await handler(
       {
@@ -144,7 +148,7 @@ describe('/api/tool/list', () => {
       createTool({ toolId: 'community', id: 'community', pluginId: 'community', source: 'community' })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
     const officialRes = createResponse();
     await handler(
       {
@@ -191,5 +195,62 @@ describe('/api/tool/list', () => {
         list: [{ toolId: 'community', downloadUrl: 'https://cdn.example.com/community.pkg' }]
       }
     });
+  });
+
+  it('preserves isLatestVersion, latestVersion, compatible, and engines in final list JSON while tolerating omitted isLatestVersion', async () => {
+    toolDataMocks.getToolList.mockResolvedValue([
+      createTool({
+        toolId: 'compat-older',
+        id: 'compat-older',
+        pluginId: 'compat-older',
+        version: '1.1.0',
+        latestVersion: '2.0.0',
+        isLatestVersion: false,
+        compatible: true,
+        engines: { pluginServer: '>=1.3.0' }
+      }),
+      createTool({
+        toolId: 'legacy-no-flag',
+        id: 'legacy-no-flag',
+        pluginId: 'legacy-no-flag',
+        version: '1.0.0'
+      })
+    ]);
+
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/tool/list',
+      headers: { 'x-fastgpt-plugin-version': '1.3.2' },
+      query: {},
+      body: {
+        pageNum: 1,
+        pageSize: 10
+      }
+    });
+    await handler(req, res);
+
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 200,
+        data: {
+          total: 2,
+          list: [
+            expect.objectContaining({
+              toolId: 'compat-older',
+              version: '1.1.0',
+              latestVersion: '2.0.0',
+              isLatestVersion: false,
+              compatible: true,
+              engines: { pluginServer: '>=1.3.0' }
+            }),
+            expect.objectContaining({
+              toolId: 'legacy-no-flag',
+              version: '1.0.0'
+            })
+          ]
+        }
+      })
+    );
   });
 });

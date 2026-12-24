@@ -726,6 +726,22 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
           { pluginId: 'legacy-enabled', status: undefined, installed: true }
         ]);
 
+        // listAllInstalled 仅返回处于安装态的跨团队记录（含历史 installed: true 且无 status 的记录），排除已删与 installed: false 记录
+        const allInstalled = await repo.listAllInstalled();
+        expect(allInstalled.map((item) => `${item.teamId}:${item.pluginId}`)).toEqual(
+          expect.arrayContaining([
+            `${teamId}:alpha`,
+            `${teamId}:zeta`,
+            `${legacyTeamId}:legacy-enabled`
+          ])
+        );
+        expect(allInstalled.map((item) => `${item.teamId}:${item.pluginId}`)).not.toContain(
+          `${teamId}:deleted-one`
+        );
+        expect(allInstalled.map((item) => `${item.teamId}:${item.pluginId}`)).not.toContain(
+          `${legacyTeamId}:legacy-disabled`
+        );
+
         // 事务成功提交：读己之写 + markDeleted + afterCommit 触发一次
         const commitEvents: string[] = [];
         const txTeamId = createEntityId();

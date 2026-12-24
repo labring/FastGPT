@@ -7,6 +7,7 @@ import {
   SystemToolSystemSecretStatusReadSchema
 } from './base';
 import { PluginStatusSchema, PluginTextSchema } from '../../../../plugin/type';
+import { PluginEnginesSchema } from '../../../../../sdk/fastgpt-plugin';
 
 export const AdminSystemToolListItemSchema = z.object({
   ...SystemToolBaseSchema.shape,
@@ -26,6 +27,12 @@ export const AdminSystemToolListItemSchema = z.object({
   hasTokenFee: z.boolean().meta({ description: '是否有系统密钥费用' }),
   systemSecretStatus: SystemToolSystemSecretStatusReadSchema.meta({
     description: '系统密钥配置状态'
+  }),
+  engines: PluginEnginesSchema.optional().meta({
+    description: '插件声明的运行环境版本要求'
+  }),
+  compatible: z.boolean().optional().meta({
+    description: '当前插件版本是否兼容当前 fastgpt-plugin 服务版本'
   })
 });
 

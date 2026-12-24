@@ -28,15 +28,19 @@ const ToolRow = ({
   const { t, i18n } = useSafeTranslation();
   const { draggableItemProps, dragHandleProps } = getDraggableItemProps(provided, snapshot);
   const secretStatusDisplay = getSystemToolSecretStatusDisplay(tool.systemSecretStatus);
+  const isIncompatible = tool.compatible === false;
+  const incompatibleTip = tool.engines?.pluginServer
+    ? `${t('app:toolkit_plugin_version_too_low')} (${tool.engines.pluginServer})`
+    : t('app:toolkit_plugin_version_too_low');
 
   return (
     <Tr
       {...draggableItemProps}
       cursor={'pointer'}
-      bg={'white'}
+      bg={isIncompatible ? 'orange.50' : 'white'}
       h={12}
       fontSize={'mini'}
-      _hover={{ bg: 'primary.50' }}
+      _hover={{ bg: isIncompatible ? 'orange.100' : 'primary.50' }}
       onClick={() => setEditingToolId(tool.id)}
       sx={{
         '& > td': {
@@ -109,26 +113,46 @@ const ToolRow = ({
         </MyTooltip>
       </Td>
       <Td px={0} pl={6}>
-        <Box
-          as={'span'}
-          color={
-            tool.status === PluginStatusEnum.Offline
-              ? 'red.600'
+        {isIncompatible ? (
+          <MyTooltip label={incompatibleTip}>
+            <Box
+              as={'span'}
+              display={'inline-block'}
+              px={2}
+              py={0.5}
+              borderRadius={'6px'}
+              bg={'orange.100'}
+              color={'orange.700'}
+              border={'1px solid'}
+              borderColor={'orange.300'}
+              fontSize={'11px'}
+              fontWeight={'medium'}
+            >
+              {t('app:toolkit_no_available_version')}
+            </Box>
+          </MyTooltip>
+        ) : (
+          <Box
+            as={'span'}
+            color={
+              tool.status === PluginStatusEnum.Offline
+                ? 'red.600'
+                : tool.status === PluginStatusEnum.SoonOffline
+                  ? 'yellow.500'
+                  : tool.status === PluginStatusEnum.Hidden
+                    ? 'myGray.500'
+                    : 'myGray.600'
+            }
+          >
+            {tool.status === PluginStatusEnum.Offline
+              ? t('common:error.tool_not_exist')
               : tool.status === PluginStatusEnum.SoonOffline
-                ? 'yellow.500'
+                ? t('app:toolkit_status_soon_offline')
                 : tool.status === PluginStatusEnum.Hidden
-                  ? 'myGray.500'
-                  : 'myGray.600'
-          }
-        >
-          {tool.status === PluginStatusEnum.Offline
-            ? t('common:error.tool_not_exist')
-            : tool.status === PluginStatusEnum.SoonOffline
-              ? t('app:toolkit_status_soon_offline')
-              : tool.status === PluginStatusEnum.Hidden
-                ? t('app:toolkit_status_hidden')
-                : t('app:toolkit_status_normal')}
-        </Box>
+                  ? t('app:toolkit_status_hidden')
+                  : t('app:toolkit_status_normal')}
+          </Box>
+        )}
       </Td>
       <Td px={0}>
         {secretStatusDisplay.labelKey ? (

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import {
+  buildMarketplaceDisplayTools,
   comparePluginVersion,
   getBatchUpdateFailures,
   getInstallErrorReason,
@@ -12,6 +13,7 @@ import {
   summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
+import { resolveToolDetailActionState } from '@fastgpt/web/components/core/plugin/tool/ToolDetail/compatibility';
 import { isToolVersionInstalled } from '@fastgpt/web/components/core/plugin/tool/utils';
 
 const createInstalledPlugins = () => {
@@ -134,7 +136,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'url-1', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'ja'
       })
@@ -147,7 +149,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'other-url', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'other-url', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'en'
       })
@@ -311,7 +313,7 @@ describe('marketplace install failure helpers', () => {
     expect(
       getInstallFailureMessage({
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: '   ' } }]
+          failed: [{ url: 'url-1', reason: { en: '   ', 'zh-CN': '   ' } }]
         },
         language: 'en',
         fallback: 'Error'
@@ -375,6 +377,182 @@ describe('marketplace install failure helpers', () => {
       successCount: 0,
       failedCount: 2,
       firstReason: '下载超时'
+    });
+  });
+
+  it('forwards engines/compatible/latestVersion and suppresses update flag when incompatible', () => {
+    const cards = buildMarketplaceDisplayTools({
+      tools: [
+        {
+          type: 'tool',
+          id: 'tool-new',
+          toolId: 'tool-new',
+          pluginId: 'tool-new',
+          version: '2.0.0',
+          etag: 'e2',
+          isToolset: false,
+          hasSecret: false,
+          name: { en: 'New Tool', 'zh-CN': '新工具' },
+          description: { en: 'Desc', 'zh-CN': '简介' },
+          icon: 'icon.svg',
+          downloadCount: 10,
+          downloadUrl: 'https://cdn.example.com/tool-new.pkg',
+          engines: { pluginServer: '>=1.5.0' },
+          compatible: false,
+          latestVersion: '2.0.0'
+        }
+      ],
+      allTags: [],
+      language: 'zh-CN',
+      systemInstalledPlugins: {
+        ids: new Set(['tool-new']),
+        map: new Map([
+          [
+            'tool-new',
+            {
+              id: 'tool-new',
+              systemToolId: 'systemTool-tool-new',
+              type: 'tool',
+              status: PluginStatusEnum.Normal,
+              version: '1.0.0',
+              etag: 'e1'
+            }
+          ]
+        ]),
+        allMap: new Map(),
+        list: [
+          {
+            id: 'tool-new',
+            systemToolId: 'systemTool-tool-new',
+            type: 'tool',
+            status: PluginStatusEnum.Normal,
+            version: '1.0.0',
+            etag: 'e1'
+          }
+        ]
+      }
+    });
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: 'tool-new',
+      installedVersion: '1.0.0',
+      compatible: false,
+      engines: { pluginServer: '>=1.5.0' },
+      latestVersion: '2.0.0',
+      update: false
+    });
+  });
+
+  it('computes ToolDetailDrawer action buttons across incompatible, upgrade, and compatible rollback cases', () => {
+    // 场景 #7/#8：已安装且当前查看版本不兼容 -> 不误显禁用「更新」，仅保留「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: true,
+        isCurrentVersionIncompatible: true,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        installedVersion: '2.0.0',
+        currentVersion: '2.0.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: false,
+      updateButtonKind: 'update',
+      showUninstallButton: true
+    });
+
+    // 场景 #9：服务降级后已装 2.0.0，当前查看兼容旧版 1.1.0 -> 允许「切换至此版本」+「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        installedVersion: '2.0.0',
+        currentVersion: '1.1.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      updateButtonKind: 'switch',
+      showUninstallButton: true
+    });
+
+    // 场景 #5：已装 1.0.0，当前查看兼容新版 1.1.0 -> 显示「更新」+「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: true,
+        installedVersion: '1.0.0',
+        currentVersion: '1.1.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      updateButtonKind: 'update',
+      showUninstallButton: true
+    });
+
+    // 同版本 ETag 覆盖更新：installedVersion === currentVersion 且 hasAvailableUpdate 为 true -> 显示「更新」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: true,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: true,
+        installedVersion: '1.1.0',
+        currentVersion: '1.1.0',
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      updateButtonKind: 'update',
+      showUninstallButton: true
+    });
+
+    // 场景 #3：未安装且当前版本不兼容 -> 保留「安装」（由组件置灰禁用），不显示「更新」或「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: false,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: true,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        installedVersion: undefined,
+        currentVersion: '2.0.0',
+        showActionButton: true,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: true,
+      showUpdateButton: false,
+      updateButtonKind: 'update',
+      showUninstallButton: false
     });
   });
 });

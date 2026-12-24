@@ -103,5 +103,20 @@
   "migrations.20261203_backfill_user_external_accounts.description": "시작 후 백그라운드에서 독립적으로 기존 외부 인증 사용자(WeChat, GitHub, Google, Microsoft, WeCom, SSO)를 배치 스캔하여 기존 username 접두사와 현재 인스턴스 설정에 따라 user_external_accounts 바인딩을 보충합니다. 기존 username은 변경하지 않으며, 모호한 wecom- 접두사 계정은 다음 로그인 시 자동 보충되도록 건너뛴 뒤 전체 바인딩 무결성을 검증합니다.",
   "migrations.20261203_backfill_user_external_accounts.users": "외부 ID 바인딩 백필",
   "migrations.20261203_backfill_user_external_accounts.validation": "외부 ID 바인딩 무결성 검증",
-  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다."
+  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다.",
+  "plugin_availability_title": "플러그인 사용 가능 여부 확인",
+  "plugin_marketplace_online": "마켓플레이스 연결됨",
+  "plugin_marketplace_offline": "오프라인 상태",
+  "plugin_offline_handle_tip": "현재 오프라인 상태이며 호환되지 않는 플러그인이 있습니다. 해당 플러그인 관리 페이지에서 직접 처리해 주세요.",
+  "plugin_category_system_tools": "시스템 도구",
+  "plugin_category_team_tools": "팀 도구",
+  "plugin_category_moderation": "콘텐츠 검토",
+  "plugin_incompatible_count": "{{count}}개 사용 불가",
+  "plugin_all_available": "모두 사용 가능 ({{available}} / {{total}})",
+  "plugin_metric_available": "사용 가능",
+  "plugin_metric_incompatible": "사용 불가",
+  "plugin_metric_updatable": "업데이트 가능",
+  "plugin_go_update": "업데이트로 이동",
+  "plugin_manage_entry": "관리 보기",
+  "plugin_go_handle_offline": "관리 페이지에서 처리"
 }

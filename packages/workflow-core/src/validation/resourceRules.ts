@@ -113,12 +113,17 @@ export const isWorkflowToolSetUnconfigured = (toolConfig: unknown): boolean => {
   );
 };
 
-/** 返回无效、离线或缺少必要配置的工具，供画布和发布映射各自的问题契约。 */
+/** 返回无效、不兼容、离线或缺少必要配置的工具，供画布和发布映射各自的问题契约。 */
 export const getAbnormalWorkflowAgentTools = (
   tools: readonly SelectedToolItemType[] = []
 ): SelectedToolItemType[] =>
   tools.filter((tool) => {
     if (!tool || typeof tool !== 'object') return false;
     const status = getAgentToolRuntimeStatus(tool, { allowOptionalUnconfiguredSecret: true });
-    return status === 'invalid' || status === 'offline' || status === 'waitingForConfig';
+    return (
+      status === 'invalid' ||
+      status === 'incompatible' ||
+      status === 'offline' ||
+      status === 'waitingForConfig'
+    );
   });

@@ -338,6 +338,7 @@ describe('getWorkflowIssueUIStatus', () => {
     expect(getWorkflowIssueUIStatus(WorkflowIssueCode.resourceMissing)).toBe('pending_handle');
     expect(getWorkflowIssueUIStatus(WorkflowIssueCode.resourceNoPermission)).toBe('pending_handle');
     expect(getWorkflowIssueUIStatus(WorkflowIssueCode.toolOffline)).toBe('pending_handle');
+    expect(getWorkflowIssueUIStatus(WorkflowIssueCode.toolIncompatible)).toBe('pending_handle');
     expect(getWorkflowIssueUIStatus(WorkflowDiagnosticCodeEnum.referenceTypeMismatch)).toBe(
       'pending_handle'
     );

@@ -20,6 +20,7 @@ import {
 } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyTag from '@fastgpt/web/components/common/Tag';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import DebugToolTag from '@fastgpt/web/components/core/plugin/tool/DebugToolTag';
 import { AppContext } from '@/pageComponents/app/detail/context';
@@ -90,19 +91,25 @@ const SelectedToolCardList = React.memo(function SelectedToolCardList({
       {selectedTools.map((item) => {
         const identityKey = getAgentToolIdentityKey(item);
         const status = item.status ?? item.pluginData?.status;
+        const isIncompatible =
+          item.compatible === false || item.pluginData?.compatible === false;
         const runtimeStatus = getAgentToolRuntimeStatus(item);
         const toolError = getToolErrorMessage({
           status,
+          compatible: isIncompatible ? false : undefined,
           error: item.pluginData?.error,
           t
         });
-        const hasToolError = runtimeStatus === 'invalid' || runtimeStatus === 'offline';
+        const hasToolError =
+          runtimeStatus === 'invalid' ||
+          runtimeStatus === 'incompatible' ||
+          runtimeStatus === 'offline';
         const isUnconfigured =
           runtimeStatus === 'waitingForConfig' || Boolean(invalidTeamSecretMap[identityKey]);
         const toolSource = getAgentToolSource(item);
         const isDebugTool = isDebugToolSource(toolSource);
         const isSoonOffline = status === PluginStatusEnum.SoonOffline;
-        const hasStatusTag = isSoonOffline || isUnconfigured || isDebugTool;
+        const hasStatusTag = isIncompatible || isSoonOffline || isUnconfigured || isDebugTool;
 
         return (
           <FormResourceCard
@@ -120,16 +127,23 @@ const SelectedToolCardList = React.memo(function SelectedToolCardList({
             nameFontWeight={'medium'}
             isUnavailable={hasToolError}
             tooltipLabel={toolError || item.intro}
-            errorText={toolError}
+            errorText={isIncompatible ? undefined : toolError}
             statusContent={
               hasStatusTag ? (
                 <>
-                  {isSoonOffline && (
+                  {isIncompatible && (
+                    <MyTooltip label={t('app:toolkit_plugin_version_too_low')}>
+                      <MyTag colorSchema="yellow" type="borderFill">
+                        {t('app:toolkit_no_available_version')}
+                      </MyTag>
+                    </MyTooltip>
+                  )}
+                  {!isIncompatible && isSoonOffline && (
                     <MyTag colorSchema={PluginStatusMap[status].tagColor} type="borderFill">
                       {statusLabelMap[status]}
                     </MyTag>
                   )}
-                  {isUnconfigured && (
+                  {!isIncompatible && isUnconfigured && (
                     <MyTag colorSchema="blue" type="fill">
                       {t('app:wait_for_config')}
                     </MyTag>

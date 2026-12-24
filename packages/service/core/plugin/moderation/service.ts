@@ -44,6 +44,11 @@ import {
   getModerationPluginDetail,
   listModerationPlugins
 } from '../../../thirdProvider/fastgptPlugin/moderation';
+import {
+  getPluginServerVersion,
+  isInstalledPluginCompatible
+} from '../../../thirdProvider/fastgptPlugin/version';
+import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 
 const getModerationRepo = () => injectRepo(SystemModerationPluginRepoToken);
 const getInstanceConfigRepo = () => injectRepo(SystemInstanceConfigRepoToken);
@@ -101,13 +106,19 @@ export type ModerationUninstallAuditSnapshot = {
 const buildAdminItem = ({
   detail,
   config,
-  lang
+  lang,
+  serverVersion
 }: {
   detail: Awaited<ReturnType<typeof getModerationPluginDetail>>;
   config?: Partial<SystemModerationPluginDomainDTO> & { pluginId: string };
   lang?: `${LangEnum}`;
+  serverVersion?: string;
 }): AdminModerationPluginItemType => {
   const secretKeys = getModerationSecretKeys(detail.secretSchema);
+  const compatible = isInstalledPluginCompatible({
+    engines: detail.engines,
+    serverVersion
+  });
 
   return {
     pluginId: detail.pluginId,
@@ -130,7 +141,9 @@ const buildAdminItem = ({
     }),
     enabled: config?.enabled ?? false,
     deleted: config?.deleted ?? false,
-    available: true
+    available: compatible,
+    ...(detail.engines !== undefined ? { engines: detail.engines } : {}),
+    compatible
   };
 };
 
@@ -148,9 +161,10 @@ export const getAdminModerationPluginList = async ({
   lang?: `${LangEnum}`;
   includeDeleted?: boolean;
 } = {}): Promise<AdminModerationPluginItemType[]> => {
-  const [plugins, allConfigs] = await Promise.all([
+  const [plugins, allConfigs, serverVersion] = await Promise.all([
     listModerationPlugins({ lang, ...(includeDeleted ? { includeDisabled: true } : {}) }),
-    getModerationRepo().listAll()
+    getModerationRepo().listAll(),
+    getPluginServerVersion()
   ]);
 
   // Records arrive newest first; prioritize active enabled aliases so list, edit, and runtime stay consistent.
@@ -178,9 +192,14 @@ export const getAdminModerationPluginList = async ({
         return buildAdminItem({
           detail,
           config: { ...config, pluginId: plugin.pluginId, deleted: Boolean(deleted) },
-          lang
+          lang,
+          serverVersion
         });
       } catch {
+        const compatible = isInstalledPluginCompatible({
+          engines: plugin.engines,
+          serverVersion
+        });
         // 插件在 registry 中存在但读不到详情（版本损坏 / 服务不可用）：保底展示基本信息
         return {
           pluginId: plugin.pluginId,
@@ -195,7 +214,9 @@ export const getAdminModerationPluginList = async ({
           provider: 'unknown',
           enabled: config?.enabled ?? false,
           deleted: Boolean(deleted),
-          available: false
+          available: false,
+          ...(plugin.engines !== undefined ? { engines: plugin.engines } : {}),
+          compatible
         } satisfies AdminModerationPluginItemType;
       }
     })
@@ -343,15 +364,25 @@ export const saveModerationConfig = async ({
     version === undefined && secretsVal === undefined
       ? await moderationRepo.findByPluginAndSource({ pluginId, source })
       : undefined;
-  const detail = await getModerationPluginDetail({
-    pluginId,
-    source,
-    version: version ?? preloadedConfig?.version,
-    lang
-  });
+  const [detail, serverVersion] = await Promise.all([
+    getModerationPluginDetail({
+      pluginId,
+      source,
+      version: version ?? preloadedConfig?.version,
+      lang
+    }),
+    getPluginServerVersion()
+  ]);
 
   if (detail.type !== 'moderation') {
     return Promise.reject(`Plugin ${pluginId} is not a moderation plugin`);
+  }
+
+  if (
+    enabled !== false &&
+    !isInstalledPluginCompatible({ engines: detail.engines, serverVersion })
+  ) {
+    return Promise.reject(PluginErrEnum.incompatibleVersion);
   }
 
   const secretKeys = getModerationSecretKeys(detail.secretSchema);
@@ -452,7 +483,11 @@ export const saveModerationConfig = async ({
 
   if (enabled === true || autoEnabled) await refreshModerationPolicySnapshot();
 
-  return { item: buildAdminItem({ detail, config: saved, lang }), auditSnapshot, autoEnabled };
+  return {
+    item: buildAdminItem({ detail, config: saved, lang, serverVersion }),
+    auditSnapshot,
+    autoEnabled
+  };
 };
 
 /**

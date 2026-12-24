@@ -206,3 +206,26 @@ export const StartSystemMigrationBodySchema = z.object({
   migrationId: SystemMigrationIdSchema
 });
 export type StartSystemMigrationBody = z.infer<typeof StartSystemMigrationBodySchema>;
+
+/** 版本升级页单个插件分类（系统工具 / 团队工具 / 内容审查）的可用性汇总。 */
+export const SystemMigrationPluginCategorySummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  available: z.number().int().nonnegative(),
+  incompatible: z.number().int().nonnegative(),
+  updatable: z.number().int().nonnegative()
+});
+export type SystemMigrationPluginCategorySummary = z.infer<
+  typeof SystemMigrationPluginCategorySummarySchema
+>;
+
+/** 版本升级页插件可用性检查汇总响应。 */
+export const SystemMigrationPluginAvailabilityResponseSchema = z.object({
+  serverVersion: z.string().optional(),
+  marketplaceConnected: z.boolean(),
+  systemTools: SystemMigrationPluginCategorySummarySchema,
+  teamTools: SystemMigrationPluginCategorySummarySchema,
+  moderation: SystemMigrationPluginCategorySummarySchema
+});
+export type SystemMigrationPluginAvailabilityResponse = z.infer<
+  typeof SystemMigrationPluginAvailabilityResponseSchema
+>;

@@ -415,8 +415,15 @@ const NodeCard = (props: Props) => {
   }, [nodeId, nodeTemplate, patchViewData]);
 
   const toolStatus = nodeTemplate?.status ?? node?.pluginData?.status;
+  const toolCompatible =
+    nodeTemplate?.compatible === false || node?.pluginData?.compatible === false ? false : undefined;
   const showVersion = useMemo(() => {
-    if (toolStatus === PluginStatusEnum.Offline || node?.pluginData?.error) return false;
+    if (
+      toolCompatible === false ||
+      toolStatus === PluginStatusEnum.Offline ||
+      node?.pluginData?.error
+    )
+      return false;
 
     const source = node?.pluginId ? splitCombineToolId(node.pluginId).source : undefined;
     if (isDebugToolSource(node?.source)) return false;
@@ -438,7 +445,7 @@ const NodeCard = (props: Props) => {
     if (isAppNode && node?.toolConfig?.systemTool) return true;
 
     return false;
-  }, [isAppNode, node, toolStatus]);
+  }, [isAppNode, node, toolCompatible, toolStatus]);
 
   /* Node header - 重构后的版本,依赖项大幅减少 */
   const showHeader = node?.flowNodeType !== FlowNodeTypeEnum.comment;
@@ -541,7 +548,11 @@ const NodeCard = (props: Props) => {
                       rtDoms={rtDoms}
                     />
 
-                    <NodeStatusBadge status={toolStatus} error={node?.pluginData?.error} />
+                    <NodeStatusBadge
+                      status={toolStatus}
+                      compatible={toolCompatible}
+                      error={node?.pluginData?.error}
+                    />
                   </Flex>
 
                   {showIntro && (
@@ -1248,10 +1259,22 @@ const NodeActionButtons = React.memo<{
 NodeActionButtons.displayName = 'NodeActionButtons';
 
 // 节点错误徽章组件
-const NodeStatusBadge = React.memo<{ status?: PluginStatusType; error?: string | null }>(
-  ({ status, error }) => {
-    const { t } = useSafeTranslation();
-    const errorText = getToolErrorMessage({ status, error, t });
+const NodeStatusBadge = React.memo<{
+  status?: PluginStatusType;
+  compatible?: boolean;
+  error?: string | null;
+}>(({ status, compatible, error }) => {
+  const { t } = useSafeTranslation();
+  if (compatible === false) {
+    return (
+      <MyTooltip label={t('app:toolkit_plugin_version_too_low')}>
+        <MyTag mr={2} colorSchema="yellow" type="borderFill">
+          {t('app:toolkit_no_available_version')}
+        </MyTag>
+      </MyTooltip>
+    );
+  }
+  const errorText = getToolErrorMessage({ status, compatible, error, t });
 
     if (errorText) {
       return (

@@ -49,8 +49,8 @@ catalogs:
       specifier: ^11
       version: 11.11.0
     '@fastgpt-plugin/sdk-client':
-      specifier: 1.2.0-beta.4
-      version: 1.2.0-beta.4
+      specifier: 1.3.0-alpha.2
+      version: 1.3.0-alpha.2
     '@fastgpt-sdk/anydoc':
       specifier: 0.2.5
       version: 0.2.5
@@ -618,7 +618,7 @@ importers:
         version: 1.2.8
       '@fastgpt-plugin/sdk-client':
         specifier: 'catalog:'
-        version: 1.2.0-beta.4(zod@4.6.7)
+        version: 1.3.0-alpha.2(zod@4.6.7)
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
@@ -3833,10 +3833,10 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
-  '@fastgpt-plugin/sdk-client@1.2.0-beta.4':
-    resolution: {integrity: sha512-flIc3kxPzBkH7KGd8VWOWKd2RXBN4jqp6Hw5gfd3SWSupCOOltryHbIYY3UWI6NjU51PRqLIn9nhfCW2uSCm8w==}
+  '@fastgpt-plugin/sdk-client@1.3.0-alpha.2':
+    resolution: {integrity: sha512-h713CTT5mqr7KuCFLnOw+SKokYqXYKkw8hxBzE7L8Dc3S0iw879HCisKHtUpY+e+IQ3F8Sxg9cFzURVM9eNqfA==}
     peerDependencies:
-      zod: ^4
+      zod: ^4.6.7
 
   '@fastgpt-sdk/anydoc-darwin-arm64@0.2.5':
     resolution: {integrity: sha512-WuIpwzpGJp+Iz9qHzOTjz2uKTuVteRaf0iJA/GvdRoOoCkI0MUFGRZ0Bt/sl4UWiKxfSknTKwLLyRvOo6LxQ4A==}
@@ -16427,7 +16427,7 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@fastgpt-plugin/sdk-client@1.2.0-beta.4(zod@4.6.7)':
+  '@fastgpt-plugin/sdk-client@1.3.0-alpha.2(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 

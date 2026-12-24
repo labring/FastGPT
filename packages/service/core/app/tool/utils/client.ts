@@ -217,6 +217,8 @@ export async function getClientSystemToolPreviewNode({
     hasSystemSecret: toolDetail.hasSystemSecret,
     isFolder: !isWorkflowTool && toolDetail.isToolSet,
     status: displayStatus,
+    ...(toolDetail.engines !== undefined ? { engines: toolDetail.engines } : {}),
+    ...(toolDetail.compatible !== undefined ? { compatible: toolDetail.compatible } : {}),
     // 工具预览是首次加入工作流/Agent，使用 schema 声明的默认输入方式。
     // 与普通工作流工具保持一致的 userChatInput 处理，避免该入参被固化为手动输入而误显示引用数组。
     inputs: initToolInputsTypeByDefaultMode(inputs, {

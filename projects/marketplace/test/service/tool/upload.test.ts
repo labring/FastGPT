@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { crc32 } from 'node:zlib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sdkMocks = vi.hoisted(() => ({
@@ -347,5 +348,196 @@ describe('uploadMarketplacePkg', () => {
       'Unsupported plugin type: app'
     );
     expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
+  });
+
+  it('rejects pkg with invalid engines.pluginServer semver range', async () => {
+    sdkMocks.parsePkg.mockResolvedValue([
+      {
+        info: {
+          ...createToolInfo(),
+          engines: { pluginServer: 'not-a-valid-range' }
+        },
+        files: {}
+      },
+      null
+    ]);
+
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    await expect(uploadMarketplacePkg({ buffer: Buffer.from('pkg') })).rejects.toMatchObject({
+      name: MarketplaceHttpError.name,
+      statusCode: 400
+    });
+    expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
+    expect(repoMocks.publishToolVersion).not.toHaveBeenCalled();
+  });
+
+  it('validates real pkg archives with locked SDK parsePkg: 200 for valid/omitted engines, 400 for invalid range/whitespace/number, and 500 for system errors', async () => {
+    const actualSdk = await vi.importActual<typeof import('@fastgpt/global/sdk/fastgpt-plugin')>(
+      '@fastgpt/global/sdk/fastgpt-plugin'
+    );
+    sdkMocks.parsePkg.mockImplementation((params) => actualSdk.parsePkg(params));
+
+    const buildZipBuffer = (files: Array<{ name: string; content: Buffer | string }>) => {
+      const localParts: Buffer[] = [];
+      const centralParts: Buffer[] = [];
+      let offset = 0;
+
+      for (const file of files) {
+        const nameBuf = Buffer.from(file.name, 'utf-8');
+        const dataBuf = Buffer.isBuffer(file.content)
+          ? file.content
+          : Buffer.from(file.content, 'utf-8');
+        const checksum = crc32(dataBuf);
+
+        const localHeader = Buffer.alloc(30);
+        localHeader.writeUInt32LE(0x04034b50, 0);
+        localHeader.writeUInt16LE(20, 4);
+        localHeader.writeUInt16LE(0, 6);
+        localHeader.writeUInt16LE(0, 8);
+        localHeader.writeUInt16LE(0, 10);
+        localHeader.writeUInt16LE(0, 12);
+        localHeader.writeUInt32LE(checksum, 14);
+        localHeader.writeUInt32LE(dataBuf.length, 18);
+        localHeader.writeUInt32LE(dataBuf.length, 22);
+        localHeader.writeUInt16LE(nameBuf.length, 26);
+        localHeader.writeUInt16LE(0, 28);
+
+        localParts.push(localHeader, nameBuf, dataBuf);
+
+        const centralHeader = Buffer.alloc(46);
+        centralHeader.writeUInt32LE(0x02014b50, 0);
+        centralHeader.writeUInt16LE(20, 4);
+        centralHeader.writeUInt16LE(20, 6);
+        centralHeader.writeUInt16LE(0, 8);
+        centralHeader.writeUInt16LE(0, 10);
+        centralHeader.writeUInt16LE(0, 12);
+        centralHeader.writeUInt16LE(0, 14);
+        centralHeader.writeUInt32LE(checksum, 16);
+        centralHeader.writeUInt32LE(dataBuf.length, 20);
+        centralHeader.writeUInt32LE(dataBuf.length, 24);
+        centralHeader.writeUInt16LE(nameBuf.length, 28);
+        centralHeader.writeUInt16LE(0, 30);
+        centralHeader.writeUInt16LE(0, 32);
+        centralHeader.writeUInt16LE(0, 34);
+        centralHeader.writeUInt16LE(0, 36);
+        centralHeader.writeUInt32LE(0, 38);
+        centralHeader.writeUInt32LE(offset, 42);
+
+        centralParts.push(centralHeader, nameBuf);
+        offset += localHeader.length + nameBuf.length + dataBuf.length;
+      }
+
+      const centralDir = Buffer.concat(centralParts);
+      const endRecord = Buffer.alloc(22);
+      endRecord.writeUInt32LE(0x06054b50, 0);
+      endRecord.writeUInt16LE(0, 4);
+      endRecord.writeUInt16LE(0, 6);
+      endRecord.writeUInt16LE(files.length, 8);
+      endRecord.writeUInt16LE(files.length, 10);
+      endRecord.writeUInt32LE(centralDir.length, 12);
+      endRecord.writeUInt32LE(offset, 16);
+      endRecord.writeUInt16LE(0, 20);
+
+      return Buffer.concat([...localParts, centralDir, endRecord]);
+    };
+
+    const makePkg = (engines?: unknown) =>
+      buildZipBuffer([
+        { name: 'index.js', content: 'export default {};\n' },
+        { name: 'logo.svg', content: '<svg></svg>' },
+        {
+          name: 'manifest.json',
+          content: JSON.stringify({
+            type: 'tool',
+            pluginId: 'real-pkg-tool',
+            version: '1.0.0',
+            name: { en: 'Real Pkg Tool', 'zh-CN': '真实包工具' },
+            description: { en: 'Real pkg test', 'zh-CN': '真实包测试' },
+            icon: 'logo.svg',
+            tags: ['tools'],
+            inputSchema: { type: 'object', properties: {} },
+            outputSchema: { type: 'object', properties: {} },
+            secretSchema: { type: 'object', properties: {} },
+            ...(engines !== undefined ? { engines } : {})
+          })
+        }
+      ]);
+
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    // 1. 合法 engines.pluginServer -> 成功持久化
+    const validRes = await uploadMarketplacePkg({ buffer: makePkg({ pluginServer: '>=1.4.0' }) });
+    expect(validRes.pluginId).toBe('real-pkg-tool');
+    expect(repoMocks.publishToolVersion).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        record: expect.objectContaining({
+          engines: { pluginServer: '>=1.4.0' }
+        })
+      })
+    );
+
+    // 2. 缺省 engines -> 成功
+    const omittedRes = await uploadMarketplacePkg({ buffer: makePkg(undefined) });
+    expect(omittedRes.pluginId).toBe('real-pkg-tool');
+
+    // 3. 非法范围字符串、纯空格、数字 -> 全部映射为 400 MarketplaceHttpError
+    for (const invalidEngines of [
+      { pluginServer: 'not-a-valid-range' },
+      { pluginServer: '   ' },
+      { pluginServer: 123 }
+    ]) {
+      await expect(
+        uploadMarketplacePkg({ buffer: makePkg(invalidEngines) })
+      ).rejects.toMatchObject({
+        name: MarketplaceHttpError.name,
+        statusCode: 400
+      });
+    }
+
+    // 4. S3 URL 解析抛出的系统异常保留 500 分类（不包装为 400 MarketplaceHttpError）
+    s3Mocks.getPublicURLByKey.mockImplementationOnce(() => {
+      throw new Error('S3 public endpoint not configured');
+    });
+    const sysErr = await uploadMarketplacePkg({ buffer: makePkg({ pluginServer: '>=1.4.0' }) }).catch(
+      (err: unknown) => err
+    );
+    expect(sysErr).toBeInstanceOf(Error);
+    expect(sysErr).not.toBeInstanceOf(MarketplaceHttpError);
+    if (sysErr instanceof Error) {
+      expect(sysErr.message).toBe('S3 public endpoint not configured');
+    }
+  });
+
+  it('preserves 500 for explicit structured server errors and maps structured client validation errors to 400', async () => {
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    sdkMocks.parsePkg.mockResolvedValueOnce([
+      null,
+      {
+        code: 'http.internal_server_error',
+        reason: { en: 'Upstream storage fault', 'zh-CN': '上游存储异常' }
+      }
+    ]);
+    const serverErr = await uploadMarketplacePkg({ buffer: Buffer.from('pkg') }).catch(
+      (err: unknown) => err
+    );
+    expect(serverErr).toBeInstanceOf(Error);
+    expect(serverErr).not.toBeInstanceOf(MarketplaceHttpError);
+
+    sdkMocks.parsePkg.mockResolvedValueOnce([
+      null,
+      {
+        code: 'http.validation_failed',
+        reason: { en: 'Invalid manifest schema', 'zh-CN': '清单格式非法' }
+      }
+    ]);
+    await expect(uploadMarketplacePkg({ buffer: Buffer.from('pkg') })).rejects.toMatchObject({
+      name: MarketplaceHttpError.name,
+      statusCode: 400
+    });
   });
 });

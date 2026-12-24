@@ -1,5 +1,6 @@
 'use client';
 import { useMemo, useState } from 'react';
+import { useRouter } from 'next/router';
 import {
   Badge,
   Box,
@@ -15,6 +16,8 @@ import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   SystemMigrationListItem,
+  SystemMigrationPluginAvailabilityResponse,
+  SystemMigrationPluginCategorySummary,
   SystemMigrationProgressListItem
 } from '@fastgpt/global/migration/schema';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
@@ -31,6 +34,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
   getSystemMigrationFailedRecords,
   getSystemMigrationList,
+  getSystemMigrationPluginAvailability,
   retrySystemMigration,
   startSystemMigration
 } from '@/web/common/system/migrations/api';
@@ -480,6 +484,272 @@ const FailedRecordsModal = ({
   );
 };
 
+/**
+ * 版本升级页插件可用性检查区块：
+ * 按系统工具、团队工具、内容审查分别展示可用/不可用/可更新数量；
+ * 联网连接 Marketplace 时直达更新入口，离线时提示前往对应管理页处理。
+ */
+const PluginAvailabilitySection = ({
+  availability,
+  isLoading
+}: {
+  availability?: SystemMigrationPluginAvailabilityResponse;
+  isLoading: boolean;
+}) => {
+  const { t } = useSafeTranslation();
+  const router = useRouter();
+
+  if (isLoading && !availability) {
+    return (
+      <Box
+        mb={6}
+        p={4}
+        bg={'white'}
+        border={'1px solid'}
+        borderColor={'myGray.200'}
+        borderRadius={'xl'}
+      >
+        <Skeleton h={'18px'} w={'180px'} mb={3} />
+        <SimpleGrid columns={[1, 3]} spacing={3}>
+          {[0, 1, 2].map((idx) => (
+            <Skeleton key={idx} h={'116px'} borderRadius={'lg'} />
+          ))}
+        </SimpleGrid>
+      </Box>
+    );
+  }
+
+  if (!availability) return null;
+
+  const categories: Array<{
+    key: 'systemTools' | 'teamTools' | 'moderation';
+    title: string;
+    summary: SystemMigrationPluginCategorySummary;
+    onlineHref: string;
+    offlineHref: string;
+  }> = [
+    {
+      key: 'systemTools',
+      title: t('system_migration:plugin_category_system_tools'),
+      summary: availability.systemTools,
+      onlineHref: '/config/tool/marketplace',
+      offlineHref: '/admin/resources/tool'
+    },
+    {
+      key: 'teamTools',
+      title: t('system_migration:plugin_category_team_tools'),
+      summary: availability.teamTools,
+      onlineHref: '/dashboard/tool/marketplace',
+      offlineHref: '/dashboard/systemTool'
+    },
+    {
+      key: 'moderation',
+      title: t('system_migration:plugin_category_moderation'),
+      summary: availability.moderation,
+      onlineHref: '/config/tool/marketplace?type=moderation',
+      offlineHref: '/admin/moderation/policy'
+    }
+  ];
+
+  const hasAnyIncompatible = categories.some((item) => item.summary.incompatible > 0);
+
+  return (
+    <Box
+      mb={6}
+      p={[4, 5]}
+      bg={'white'}
+      border={'1px solid'}
+      borderColor={hasAnyIncompatible ? 'orange.200' : 'myGray.200'}
+      borderRadius={'xl'}
+      boxShadow={'1'}
+    >
+      <Flex
+        alignItems={['flex-start', 'center']}
+        justifyContent={'space-between'}
+        flexDirection={['column', 'row']}
+        gap={2}
+        mb={3}
+      >
+        <Flex alignItems={'center'} gap={2} flexWrap={'wrap'}>
+          <Box fontWeight={'semibold'} fontSize={'md'} color={'myGray.900'}>
+            {t('system_migration:plugin_availability_title')}
+          </Box>
+          {availability.serverVersion && (
+            <Badge
+              px={2}
+              py={0.5}
+              borderRadius={'md'}
+              bg={'myGray.100'}
+              color={'myGray.700'}
+              border={'1px solid'}
+              borderColor={'myGray.200'}
+              fontFamily={'mono'}
+              textTransform={'none'}
+            >
+              fastgpt-plugin v{availability.serverVersion}
+            </Badge>
+          )}
+          <Badge
+            px={2}
+            py={0.5}
+            borderRadius={'md'}
+            bg={availability.marketplaceConnected ? 'green.50' : 'orange.50'}
+            color={availability.marketplaceConnected ? 'green.700' : 'orange.700'}
+            border={'1px solid'}
+            borderColor={availability.marketplaceConnected ? 'green.200' : 'orange.200'}
+            textTransform={'none'}
+          >
+            {availability.marketplaceConnected
+              ? t('system_migration:plugin_marketplace_online')
+              : t('system_migration:plugin_marketplace_offline')}
+          </Badge>
+        </Flex>
+      </Flex>
+
+      {!availability.marketplaceConnected && hasAnyIncompatible && (
+        <Box
+          mb={3}
+          px={3}
+          py={2.5}
+          bg={'orange.50'}
+          border={'1px solid'}
+          borderColor={'orange.200'}
+          borderRadius={'md'}
+          fontSize={'xs'}
+          color={'orange.700'}
+        >
+          {t('system_migration:plugin_offline_handle_tip')}
+        </Box>
+      )}
+
+      <SimpleGrid columns={[1, 3]} spacing={3}>
+        {categories.map(({ key, title, summary, onlineHref, offlineHref }) => {
+          const hasIncompatible = summary.incompatible > 0;
+          const hasUpdatable = availability.marketplaceConnected && summary.updatable > 0;
+          const showOnlineUpdate =
+            availability.marketplaceConnected && (hasIncompatible || hasUpdatable);
+
+          return (
+            <Flex
+              key={key}
+              direction={'column'}
+              p={3.5}
+              borderRadius={'lg'}
+              border={'1px solid'}
+              borderColor={hasIncompatible ? 'orange.200' : 'myGray.200'}
+              bg={hasIncompatible ? 'orange.50' : 'myGray.25'}
+              gap={2.5}
+            >
+              <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
+                <Box fontWeight={'semibold'} fontSize={'sm'} color={'myGray.900'}>
+                  {title}
+                </Box>
+                {hasIncompatible ? (
+                  <Badge
+                    px={2}
+                    py={0.5}
+                    borderRadius={'md'}
+                    bg={'orange.100'}
+                    color={'orange.700'}
+                    border={'1px solid'}
+                    borderColor={'orange.300'}
+                    textTransform={'none'}
+                  >
+                    {t('system_migration:plugin_incompatible_count', {
+                      count: summary.incompatible
+                    })}
+                  </Badge>
+                ) : (
+                  <Badge
+                    px={2}
+                    py={0.5}
+                    borderRadius={'md'}
+                    bg={'green.50'}
+                    color={'green.700'}
+                    border={'1px solid'}
+                    borderColor={'green.200'}
+                    textTransform={'none'}
+                  >
+                    {t('system_migration:plugin_all_available', {
+                      available: summary.available,
+                      total: summary.total
+                    })}
+                  </Badge>
+                )}
+              </Flex>
+
+              <SimpleGrid columns={availability.marketplaceConnected ? 3 : 2} spacing={2}>
+                <Box bg={'white'} p={2} borderRadius={'md'} border={'1px solid'} borderColor={'myGray.150'}>
+                  <Box fontSize={'xs'} color={'myGray.500'}>
+                    {t('system_migration:plugin_metric_available')}
+                  </Box>
+                  <Box fontSize={'md'} fontWeight={'semibold'} color={'green.700'}>
+                    {summary.available} / {summary.total}
+                  </Box>
+                </Box>
+                <Box bg={'white'} p={2} borderRadius={'md'} border={'1px solid'} borderColor={'myGray.150'}>
+                  <Box fontSize={'xs'} color={'myGray.500'}>
+                    {t('system_migration:plugin_metric_incompatible')}
+                  </Box>
+                  <Box
+                    fontSize={'md'}
+                    fontWeight={'semibold'}
+                    color={hasIncompatible ? 'orange.700' : 'myGray.700'}
+                  >
+                    {summary.incompatible}
+                  </Box>
+                </Box>
+                {availability.marketplaceConnected && (
+                  <Box
+                    bg={'white'}
+                    p={2}
+                    borderRadius={'md'}
+                    border={'1px solid'}
+                    borderColor={'myGray.150'}
+                  >
+                    <Box fontSize={'xs'} color={'myGray.500'}>
+                      {t('system_migration:plugin_metric_updatable')}
+                    </Box>
+                    <Box
+                      fontSize={'md'}
+                      fontWeight={'semibold'}
+                      color={hasUpdatable ? 'primary.600' : 'myGray.700'}
+                    >
+                      {summary.updatable}
+                    </Box>
+                  </Box>
+                )}
+              </SimpleGrid>
+
+              <Flex justifyContent={'flex-end'} mt={'auto'}>
+                {showOnlineUpdate ? (
+                  <Button
+                    size={'xs'}
+                    variant={'primary'}
+                    onClick={() => void router.push(onlineHref)}
+                  >
+                    {t('system_migration:plugin_go_update')}
+                  </Button>
+                ) : (
+                  <Button
+                    size={'xs'}
+                    variant={'whiteBase'}
+                    onClick={() => void router.push(offlineHref)}
+                  >
+                    {availability.marketplaceConnected
+                      ? t('system_migration:plugin_manage_entry')
+                      : t('system_migration:plugin_go_handle_offline')}
+                  </Button>
+                )}
+              </Flex>
+            </Flex>
+          );
+        })}
+      </SimpleGrid>
+    </Box>
+  );
+};
+
 /** Root 管理员的升级状态页：轮询轻量摘要，所有执行动作仍通过服务端 lease runner 完成。 */
 const SystemMigrationsPage = () => {
   const { t } = useSafeTranslation();
@@ -502,6 +772,11 @@ const SystemMigrationsPage = () => {
           : 10_000
     }
   );
+  const {
+    data: pluginAvailability,
+    isLoading: isLoadingPluginAvailability,
+    refetch: refetchPluginAvailability
+  } = useQuery(['systemMigrationPluginAvailability'], getSystemMigrationPluginAvailability);
   const { runAsync: retryMigration, loading: isRetrying } = useRequest(
     (migrationId: string) => retrySystemMigration({ migrationId }),
     {
@@ -597,7 +872,10 @@ const SystemMigrationsPage = () => {
               leftIcon={<MyIcon name={'common/refresh'} w={4} />}
               isLoading={isFetching}
               loadingText={t('system_migration:refresh')}
-              onClick={() => void refetch()}
+              onClick={() => {
+                void refetch();
+                void refetchPluginAvailability();
+              }}
             >
               {t('system_migration:refresh')}
             </Button>
@@ -621,6 +899,10 @@ const SystemMigrationsPage = () => {
         >
           {data ? (
             <Box maxW={'1040px'} mx={'auto'}>
+              <PluginAvailabilitySection
+                availability={pluginAvailability}
+                isLoading={isLoadingPluginAvailability}
+              />
               <SimpleGrid columns={[2, 4]} spacing={3} mb={6}>
                 {[
                   [t('system_migration:total_tasks'), data.migrations.length, 'myGray.900'],

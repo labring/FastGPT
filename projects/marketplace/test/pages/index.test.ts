@@ -77,8 +77,17 @@ vi.mock('@chakra-ui/react', () => {
     Grid: createEl('div'),
     Input: createEl('input'),
     InputGroup: createEl('div'),
+    Popover: createEl('div'),
+    PopoverBody: createEl('div'),
+    PopoverContent: () => null,
+    PopoverTrigger: createEl('div'),
     Text: createEl('span'),
-    VStack: createEl('div')
+    VStack: createEl('div'),
+    useDisclosure: () => ({
+      isOpen: false,
+      onOpen: () => {},
+      onClose: () => {}
+    })
   };
 });
 
