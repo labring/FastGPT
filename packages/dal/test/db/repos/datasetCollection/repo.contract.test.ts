@@ -1,14 +1,15 @@
 import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   ChunkSettingModeEnum,
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
+  DatasetTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
@@ -22,20 +23,41 @@ import {
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetCollectionRepository } from '../../../../db/repos/datasetCollection/oceanbase/repo';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import {
+  DatasetRepoToken,
+  DatasetTrainingCommitLockRepoToken
+} from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DATASET_ANCESTOR_OCEANBASE_DDL,
+  DATASET_OCEANBASE_DDL,
+  DatasetAncestorTableName,
+  DatasetTableName
+} from '../../../../db/repos/dataset/oceanbase/table';
+import {
+  DatasetCollectionRepoToken,
+  DatasetCollectionTrainingOrchestrationRepoToken
+} from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
   DatasetCollectionTrainingWriteSchema,
-  type DatasetCollectionRepository
+  type DatasetCollectionRepository,
+  type DatasetCollectionTrainingOrchestrationOperations
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
-import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
-import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/registry';
+import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import {
+  createManagedDbSession,
+  runInTransaction,
+  unwrapNativeDbSession
+} from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
+  assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseExplainCapture,
+  withOceanBaseNoBackslashEscapesInTx,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
@@ -46,15 +68,27 @@ import {
   DATASET_COLLECTION_EXT_FILE_UNIQUE_KEY,
   DATASET_COLLECTION_OCEANBASE_DDL,
   DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL,
+  DATASET_TRAINING_PAUSE_OCEANBASE_DDL,
+  DATASET_TRAINING_PAUSE_TEAM_KEY,
   DatasetCollectionTableName,
   DatasetCollectionTagValueTableName,
+  DatasetTrainingPauseTableName,
   type DatasetCollectionDatabase
 } from '../../../../db/repos/datasetCollection/oceanbase/table';
+import { inspectOceanBaseDdlCompliance } from '../../../../testing/oceanbaseGuard';
 
 const backends = createContractBackends({
   mongoCollections: [datasetCollectionMongoCollection],
-  oceanBaseTables: [DatasetCollectionTableName, DatasetCollectionTagValueTableName],
-  oceanBaseDdls: [DATASET_COLLECTION_OCEANBASE_DDL, DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL]
+  oceanBaseTables: [
+    DatasetCollectionTableName,
+    DatasetCollectionTagValueTableName,
+    DatasetTrainingPauseTableName
+  ],
+  oceanBaseDdls: [
+    DATASET_COLLECTION_OCEANBASE_DDL,
+    DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL,
+    DATASET_TRAINING_PAUSE_OCEANBASE_DDL
+  ]
 });
 
 const obBackends = backends.filter((b) => b.dialect === 'oceanbase');
@@ -4479,3 +4513,1268 @@ describe('OceanBaseDatasetCollectionRepository unit regressions (replay safety, 
     ).toBe(true);
   });
 });
+
+describe('dataset_training_pauses DDL & coreOceanBaseDdls parity', () => {
+  it('registers byte-identical DDL in both coreOceanBaseDdls and coreOceanBaseDdlMigrations', () => {
+    expect(coreOceanBaseDdls).toContain(DATASET_TRAINING_PAUSE_OCEANBASE_DDL);
+    const migration = coreOceanBaseDdlMigrations.find(
+      (item) => item.id === '20261222_0001_dataset_training_pause'
+    );
+    expect(migration).toBeDefined();
+    expect(migration?.datasource).toBe('main');
+    expect(migration?.up[0]).toBe(DATASET_TRAINING_PAUSE_OCEANBASE_DDL);
+    expect(
+      inspectOceanBaseDdlCompliance(
+        DATASET_TRAINING_PAUSE_OCEANBASE_DDL,
+        DatasetTrainingPauseTableName
+      )
+    ).toEqual([]);
+  });
+});
+
+describe.each(backends)(
+  'DatasetCollectionTrainingOrchestrationRepoToken container contract ($name)',
+  (backend) => {
+    beforeAll(async () => {
+      await backend.setup();
+    }, 60_000);
+
+    afterAll(async () => {
+      await backend.teardown();
+    });
+
+    it('binds orchestration capability through container without extra WeakMap cache', () => {
+      const orch = resolveRepoInstance(DatasetCollectionTrainingOrchestrationRepoToken);
+      if (backend.dialect === 'mongo') {
+        expect(orch.bounded).toBeUndefined();
+      } else {
+        expect(orch.bounded).toBe(resolveRepoInstance(DatasetCollectionRepoToken));
+      }
+    });
+  }
+);
+
+const deadlockBackends = createContractBackends({
+  mongoCollections: [],
+  oceanBaseTables: [
+    DatasetTableName,
+    DatasetAncestorTableName,
+    DatasetCollectionTableName,
+    DatasetCollectionTagValueTableName,
+    DatasetTrainingPauseTableName
+  ],
+  oceanBaseDdls: [
+    DATASET_OCEANBASE_DDL,
+    DATASET_ANCESTOR_OCEANBASE_DDL,
+    DATASET_COLLECTION_OCEANBASE_DDL,
+    DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL,
+    DATASET_TRAINING_PAUSE_OCEANBASE_DDL
+  ]
+}).filter((b) => b.dialect === 'oceanbase');
+
+describe.each(deadlockBackends)(
+  'Dataset/Collection/Pause lock ordering regression ($name)',
+  (backend) => {
+    let ctx!: ContractBackendContext;
+
+    beforeAll(async () => {
+      ctx = await backend.setup();
+    }, 60_000);
+
+    afterAll(async () => {
+      await backend.teardown();
+    });
+
+    beforeEach(async () => {
+      await ctx.clearAll();
+    });
+
+    it('completes concurrent append vs worker commit and pause vs resume with zero 1213 retries under dataset -> collection -> decision order', async () => {
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const usageId = createEntityId();
+      const runId = 'run-lock-order';
+      const pausedAt = new Date('2026-12-22T06:00:00.123Z');
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const datasetCommitLock = injectRepo(DatasetTrainingCommitLockRepoToken).lock;
+      const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+      const orch = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+      if (!orch || !datasetCommitLock) {
+        throw new Error('Expected OceanBase bounded orchestration and commit lock');
+      }
+
+      const dataset = await datasetRepo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.dataset,
+          avatar: '',
+          name: 'lock-order-ds',
+          intro: ''
+        }
+      });
+      const [col] = await collectionRepo.createMany({
+        items: [
+          {
+            teamId,
+            datasetId: dataset._id,
+            tmbId,
+            name: 'lock-order-col',
+            nameSortKey: 'lock-order-col',
+            type: DatasetCollectionTypeEnum.file,
+            training: {
+              status: 'active',
+              usageId,
+              revision: 1,
+              runId
+            }
+          }
+        ]
+      });
+
+      const createBarrier = () => {
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { promise, release };
+      };
+      const appendLockedDs = createBarrier();
+      const workerEnteredTx = createBarrier();
+      let appendAttempts = 0;
+      let workerAttempts = 0;
+
+      const appendTask = runInTransaction(
+        async (tx) => {
+          appendAttempts += 1;
+          expect(
+            await datasetRepo.lockForIndexWrite({
+              teamId,
+              datasetId: dataset._id,
+              tx
+            })
+          ).toBe(true);
+          appendLockedDs.release();
+          // 等待 Worker 进入事务并留出窗口：正确锁序下 Worker 阻塞在 datasets；若回退为逆序，Worker 会先抢到 collection 并触发稳定 1213。
+          await workerEnteredTx.promise;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          expect(
+            await orch.bumpTrainingWithPauseGuard({
+              teamId,
+              datasetId: dataset._id,
+              collectionId: col._id,
+              resume: false,
+              tx
+            })
+          ).toBe(true);
+        },
+        { repos: [DatasetRepoToken, DatasetCollectionRepoToken] }
+      );
+
+      const workerTask = (async () => {
+        await appendLockedDs.promise;
+        return runInTransaction(
+          async (tx) => {
+            workerAttempts += 1;
+            workerEnteredTx.release();
+            expect(
+              await datasetCommitLock.lockForTrainingCommit({
+                teamId,
+                datasetId: dataset._id,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await collectionRepo.lockTrainingRun({
+                collectionId: col._id,
+                runId,
+                tx
+              })
+            ).toBe(true);
+            expect(await orch.lockTrainingGate({ teamId, tx })).toBe(true);
+          },
+          { repos: [DatasetRepoToken, DatasetCollectionRepoToken] }
+        );
+      })();
+
+      await Promise.all([appendTask, workerTask]);
+      expect(appendAttempts).toBe(1);
+      expect(workerAttempts).toBe(1);
+      // lockTrainingRun（1->2）与 bumpTrainingWithPauseGuard（2->3）各执行一次，无 1213 重试。
+      expect((await collectionRepo.findById({ id: col._id, teamId }))?.training?.revision).toBe(3);
+      expect(await orch.findTeamTrainingPauseState({ teamId })).toStrictEqual({
+        version: 0,
+        gateVersion: 1
+      });
+
+      // 团队暂停门禁拒绝提交时业务回调 0 次执行（生产回滚由 dualDbOrchestration.parity 与 writeWhileOwned 直接回归）。
+      const pauseState = await orch.setTeamTrainingPause({
+        teamId,
+        status: 'paused_unpaid',
+        pausedAt
+      });
+      if (!pauseState) throw new Error('Expected pause decision');
+      const businessWrite = vi.fn();
+      const gatePassed = await runInTransaction(
+        async (tx) => {
+          if (
+            !(await datasetCommitLock.lockForTrainingCommit({ teamId, datasetId: dataset._id, tx }))
+          ) {
+            return false;
+          }
+          if (!(await collectionRepo.lockTrainingRun({ collectionId: col._id, runId, tx }))) {
+            return false;
+          }
+          if (!(await orch.lockTrainingGate({ teamId, tx }))) {
+            return false;
+          }
+          businessWrite();
+          return true;
+        },
+        { repos: [DatasetRepoToken, DatasetCollectionRepoToken] }
+      );
+      expect(gatePassed).toBe(false);
+      expect(businessWrite).not.toHaveBeenCalled();
+
+      let pauseBatchAttempts = 0;
+      let resumeBatchAttempts = 0;
+      await Promise.all([
+        runInTransaction(
+          async (tx) => {
+            pauseBatchAttempts += 1;
+            await orch.pauseTeamTrainingCollectionsForOrchestration({
+              teamId,
+              collectionIds: [col._id],
+              status: 'paused_unpaid',
+              pausedAt,
+              tx
+            });
+            expect(
+              await orch.touchTeamTrainingPause({
+                teamId,
+                status: pauseState.status,
+                pausedAt: pauseState.pausedAt,
+                version: pauseState.version,
+                tx
+              })
+            ).toBe(true);
+          },
+          { repos: [DatasetCollectionRepoToken] }
+        ),
+        runInTransaction(
+          async (tx) => {
+            resumeBatchAttempts += 1;
+            await collectionRepo.resumePausedTrainingCas({
+              teamId,
+              id: col._id,
+              expectedStatus: 'paused_unpaid',
+              expectedPausedAt: pausedAt,
+              tx
+            });
+            expect(
+              await orch.touchTeamTrainingPauseVersion({
+                teamId,
+                version: pauseState.version,
+                tx
+              })
+            ).toBe(true);
+          },
+          { repos: [DatasetCollectionRepoToken] }
+        )
+      ]);
+      expect(pauseBatchAttempts).toBe(1);
+      expect(resumeBatchAttempts).toBe(1);
+    });
+  }
+);
+
+describe.each(obBackends)(
+  'DatasetCollectionTrainingOrchestrationOperations contract ($name)',
+  (backend) => {
+    let ctx!: ContractBackendContext;
+    let collectionRepo!: DatasetCollectionRepository;
+    let orch!: DatasetCollectionTrainingOrchestrationOperations;
+
+    beforeAll(async () => {
+      ctx = await backend.setup();
+      collectionRepo = injectRepo(DatasetCollectionRepoToken);
+      const ops = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+      if (!ops) throw new Error('Expected OceanBase collection training orchestration ops');
+      orch = ops;
+    }, 60_000);
+
+    afterAll(async () => {
+      await backend.teardown();
+    });
+
+    beforeEach(async () => {
+      await ctx.clearAll();
+    });
+
+    const insertRawPauseRow = async ({
+      teamId,
+      status,
+      pausedAt,
+      version,
+      gateVersion
+    }: {
+      teamId: string;
+      status: 'paused_unpaid' | 'paused_capacity' | null;
+      pausedAt: Date | null;
+      version: number;
+      gateVersion: number;
+    }) => {
+      const executor = getOceanBaseExecutor<DatasetCollectionDatabase>({
+        datasource: 'main',
+        useReadReplica: false
+      });
+      const rowId = isValidEntityId(teamId) ? teamId.toLowerCase() : createEntityId();
+      await executor
+        .insertInto(DatasetTrainingPauseTableName)
+        .values({
+          _id: rowId,
+          team_id: teamId,
+          status,
+          paused_at: pausedAt,
+          version,
+          gate_version: gateVersion
+        })
+        .execute();
+    };
+
+    const seedTrainingCollection = async ({
+      teamId,
+      datasetId,
+      tmbId,
+      name,
+      training
+    }: {
+      teamId: string;
+      datasetId: string;
+      tmbId: string;
+      name: string;
+      training: Record<string, unknown>;
+    }) => {
+      const [created] = await collectionRepo.createMany({
+        items: [
+          {
+            teamId,
+            datasetId,
+            tmbId,
+            name,
+            nameSortKey: name,
+            type: DatasetCollectionTypeEnum.file
+          }
+        ]
+      });
+      const executor = getOceanBaseExecutor<DatasetCollectionDatabase>({
+        datasource: 'main',
+        useReadReplica: false
+      });
+      const parse =
+        typeof training.parse === 'object' && training.parse !== null
+          ? (training.parse as Record<string, unknown>)
+          : undefined;
+      await executor
+        .updateTable(DatasetCollectionTableName)
+        .set({
+          training_status: typeof training.status === 'string' ? training.status : null,
+          training_paused_at: training.pausedAt instanceof Date ? training.pausedAt : null,
+          training_revision: typeof training.revision === 'number' ? training.revision : 1,
+          training_run_id: typeof training.runId === 'string' ? training.runId : null,
+          training_usage_id: typeof training.usageId === 'string' ? training.usageId : null,
+          training_parse_status: typeof parse?.status === 'string' ? parse.status : null,
+          training_parse_run_id: typeof parse?.parseRunId === 'string' ? parse.parseRunId : null,
+          training_json: JSON.stringify(training)
+        })
+        .where('_id', '=', created._id)
+        .execute();
+      return created._id;
+    };
+
+    it('implements bounded revoke, pauseOwnedWithDatasetId, listPage, pauseCollections, and resumeFrom guard', async () => {
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const otherDatasetId = createEntityId();
+      const tmbId = createEntityId();
+      const usageId = createEntityId();
+      const runId = 'run-active-1';
+      const pausedAt1 = new Date('2026-12-22T01:00:00.123Z');
+      const pausedAt2 = new Date('2026-12-22T02:00:00.456Z');
+
+      const parseCol = await seedTrainingCollection({
+        teamId,
+        datasetId,
+        tmbId,
+        name: 'parse-active',
+        training: {
+          status: 'active',
+          usageId,
+          revision: 1,
+          runId,
+          parse: { status: 'active' }
+        }
+      });
+      const promotingCol = await seedTrainingCollection({
+        teamId,
+        datasetId,
+        tmbId,
+        name: 'promoting',
+        training: {
+          status: 'active',
+          usageId,
+          revision: 1,
+          runId: 'run-promote',
+          parse: { status: 'active', parseRunId: 'pr-1' }
+        }
+      });
+      const runningItemsOnlyCol = await seedTrainingCollection({
+        teamId,
+        datasetId: otherDatasetId,
+        tmbId,
+        name: 'running-items',
+        training: {
+          status: 'active',
+          usageId,
+          revision: 2,
+          runningItems: ['item-1']
+        }
+      });
+      const pausedCol = await seedTrainingCollection({
+        teamId,
+        datasetId,
+        tmbId,
+        name: 'paused',
+        training: {
+          status: 'paused_unpaid',
+          pausedAt: pausedAt1,
+          usageId,
+          revision: 3
+        }
+      });
+
+      const pageNoParsing = await orch.listActiveTeamTrainingPageForOrchestration({
+        teamId,
+        limit: 10
+      });
+      expect(pageNoParsing.items.map((i) => i.collectionId)).not.toContain(promotingCol);
+      expect(pageNoParsing.items.find((i) => i.collectionId === parseCol)?.parseActive).toBe(true);
+      expect(
+        pageNoParsing.items.find((i) => i.collectionId === runningItemsOnlyCol)?.parseActive
+      ).toBe(false);
+
+      const pageWithParsing = await orch.listActiveTeamTrainingPageForOrchestration({
+        teamId,
+        datasetIds: [datasetId],
+        includeParsing: true,
+        limit: 10
+      });
+      expect(pageWithParsing.items.map((i) => i.collectionId).sort()).toEqual(
+        [parseCol, promotingCol].sort()
+      );
+      expect(pageWithParsing.items.find((i) => i.collectionId === promotingCol)?.parseActive).toBe(
+        false
+      );
+
+      // 超出 500 批量上限抛 RangeError。
+      const overLimitIds = Array.from({ length: 501 }, () => createEntityId());
+      await expect(
+        orch.listActiveTeamTrainingPageForOrchestration({
+          teamId,
+          datasetIds: overLimitIds,
+          limit: 10
+        })
+      ).rejects.toThrow(RangeError);
+      await expect(
+        orch.revokeActiveTrainingCollections({ teamId, collectionIds: overLimitIds })
+      ).rejects.toThrow(RangeError);
+      await expect(
+        orch.pauseTeamTrainingCollectionsForOrchestration({
+          teamId,
+          collectionIds: overLimitIds,
+          status: 'paused_unpaid',
+          pausedAt: pausedAt1
+        })
+      ).rejects.toThrow(RangeError);
+
+      // 撤权具备幂等性：首轮清空 runId/runningItems 并递增 revision，重放不再更新。
+      expect(
+        await orch.revokeActiveTrainingCollections({
+          teamId,
+          collectionIds: [parseCol, runningItemsOnlyCol, promotingCol]
+        })
+      ).toBe(3);
+      expect(
+        await orch.revokeActiveTrainingCollections({
+          teamId,
+          collectionIds: [parseCol, runningItemsOnlyCol, promotingCol]
+        })
+      ).toBe(0);
+      const afterRevoke = await collectionRepo.findById({ id: runningItemsOnlyCol, teamId });
+      expect(afterRevoke?.training?.revision).toBe(3);
+      expect(afterRevoke?.training?.runId).toBeUndefined();
+      expect(afterRevoke?.training?.runningItems).toBeUndefined();
+
+      // 重新授予 runId 后测试 pauseOwnedTrainingRunWithDatasetId。
+      const ownedCol = await seedTrainingCollection({
+        teamId,
+        datasetId,
+        tmbId,
+        name: 'owned-col',
+        training: { status: 'active', usageId, revision: 1, runId: 'run-own' }
+      });
+      expect(
+        await orch.pauseOwnedTrainingRunWithDatasetId({
+          teamId,
+          collectionId: ownedCol,
+          runId: 'wrong-run',
+          status: 'paused_unpaid',
+          pausedAt: pausedAt1
+        })
+      ).toBeNull();
+      expect(
+        await orch.pauseOwnedTrainingRunWithDatasetId({
+          teamId,
+          collectionId: ownedCol,
+          runId: 'run-own',
+          status: 'paused_unpaid',
+          pausedAt: pausedAt1
+        })
+      ).toBe(datasetId);
+
+      // pauseTeamTrainingCollectionsForOrchestration 跳过已提交暂存转正集合。
+      expect(
+        await orch.pauseTeamTrainingCollectionsForOrchestration({
+          teamId,
+          collectionIds: [parseCol, promotingCol],
+          status: 'paused_capacity',
+          pausedAt: pausedAt2
+        })
+      ).toBe(1);
+      expect((await collectionRepo.findById({ id: promotingCol, teamId }))?.training?.status).toBe(
+        'active'
+      );
+      expect((await collectionRepo.findById({ id: parseCol, teamId }))?.training?.status).toBe(
+        'paused_capacity'
+      );
+
+      // bumpTrainingWithPauseGuard 仅在暂停身份匹配时恢复。
+      expect(
+        await orch.bumpTrainingWithPauseGuard({
+          teamId,
+          datasetId,
+          collectionId: pausedCol,
+          resume: true,
+          resumeFrom: { status: 'paused_unpaid', pausedAt: pausedAt2 }
+        })
+      ).toBe(false);
+      expect(
+        await orch.bumpTrainingWithPauseGuard({
+          teamId,
+          datasetId,
+          collectionId: pausedCol,
+          resume: true,
+          resumeFrom: { status: 'paused_unpaid', pausedAt: pausedAt1 }
+        })
+      ).toBe(true);
+      const resumedCol = await collectionRepo.findById({ id: pausedCol, teamId });
+      expect(resumedCol?.training?.status).toBe('active');
+      expect(resumedCol?.training?.pausedAt).toBeUndefined();
+
+      // 窄读 Schema Fail-Fast：pauseOwnedTrainingRunWithDatasetId 遇到损坏的 dataset_id 抛 DbRecordCorruptedError。
+      const mockDb = createMockOceanBaseKysely(async () => ({
+        rows: [
+          {
+            dataset_id: 'not-an-entity-id',
+            training_status: 'active',
+            training_paused_at: null,
+            training_revision: 1,
+            training_run_id: 'run-corrupt',
+            training_usage_id: usageId,
+            training_parse_status: null,
+            training_parse_run_id: null,
+            training_json: JSON.stringify({
+              status: 'active',
+              usageId,
+              revision: 1,
+              runId: 'run-corrupt'
+            })
+          }
+        ]
+      }));
+      const mockRuntime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockDb.db,
+        transactionRunner: async ({ execute }) => execute(mockDb.db)
+      });
+      const mockColRepo = new OceanBaseDatasetCollectionRepository(mockRuntime);
+      const mockTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: mockDb.db
+      });
+      try {
+        await expect(
+          mockColRepo.pauseOwnedTrainingRunWithDatasetId({
+            teamId,
+            collectionId: ownedCol,
+            runId: 'run-corrupt',
+            status: 'paused_unpaid',
+            pausedAt: pausedAt1,
+            tx: mockTx.session
+          })
+        ).rejects.toThrow(DbRecordCorruptedError);
+      } finally {
+        mockTx.dispose('aborted');
+      }
+
+      // 铺多租户噪声集合并 ANALYZE TABLE，校验全部 5 个集合编排操作精确命中索引且无全扫。
+      const executor = getOceanBaseExecutor<DatasetCollectionDatabase>({
+        datasource: 'main',
+        useReadReplica: false
+      });
+      const noiseItems: Array<{
+        teamId: string;
+        datasetId: string;
+        tmbId: string;
+        name: string;
+        nameSortKey: string;
+        type: DatasetCollectionTypeEnum;
+        training?: {
+          status: 'active';
+          usageId: string;
+          revision: number;
+          runId?: string;
+        };
+      }> = [];
+      for (let i = 0; i < 320; i += 1) {
+        const isSameTeam = i < 80;
+        const rowTeam = isSameTeam ? teamId : createEntityId();
+        const rowDs = isSameTeam && i < 40 ? datasetId : createEntityId();
+        noiseItems.push({
+          teamId: rowTeam,
+          datasetId: rowDs,
+          tmbId,
+          name: `orch-noise-${i}`,
+          nameSortKey: `orch-noise-${i}`,
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'active',
+            usageId,
+            revision: 1,
+            ...(i % 2 === 0 ? { runId: `noise-run-${i}` } : {})
+          }
+        });
+      }
+      for (let offset = 0; offset < noiseItems.length; offset += 80) {
+        await collectionRepo.createMany({ items: noiseItems.slice(offset, offset + 80) });
+      }
+      const explainColId = await seedTrainingCollection({
+        teamId,
+        datasetId,
+        tmbId,
+        name: 'explain-target',
+        training: { status: 'active', usageId, revision: 1, runId: 'run-explain' }
+      });
+      await sql.raw(`ANALYZE TABLE \`${DatasetCollectionTableName}\``).execute(executor);
+      const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+        executor,
+        repoToken: DatasetCollectionRepoToken
+      });
+
+      const assertNoFullScan = (entries: ReadonlyArray<{ plan: string }>) => {
+        for (const entry of entries) {
+          expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+        }
+      };
+
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureNonTx(() =>
+            orch.listActiveTeamTrainingPageForOrchestration({ teamId, limit: 10 })
+          ),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: DatasetCollectionTableName, index: 'fg_dc_team_train_id' }],
+              label: 'listActiveTeamTrainingPage(default)'
+            }
+          ],
+          label: 'listActiveTeamTrainingPage(default)'
+        })
+      );
+      let firstPage!: Awaited<ReturnType<typeof orch.listActiveTeamTrainingPageForOrchestration>>;
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureNonTx(async () => {
+            firstPage = await orch.listActiveTeamTrainingPageForOrchestration({
+              teamId,
+              datasetIds: [datasetId],
+              includeParsing: true,
+              limit: 10
+            });
+          }),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: DatasetCollectionTableName, index: 'fg_dc_team_ds_train' }],
+              label: 'listActiveTeamTrainingPage(datasetIds+page1)'
+            }
+          ],
+          label: 'listActiveTeamTrainingPage(datasetIds+page1)'
+        })
+      );
+      expect(firstPage.items.length).toBe(10);
+      expect(firstPage.nextCursor).toBeDefined();
+
+      let secondPage!: Awaited<ReturnType<typeof orch.listActiveTeamTrainingPageForOrchestration>>;
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureNonTx(async () => {
+            secondPage = await orch.listActiveTeamTrainingPageForOrchestration({
+              teamId,
+              datasetIds: [datasetId],
+              includeParsing: true,
+              afterId: firstPage.nextCursor,
+              limit: 10
+            });
+          }),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: DatasetCollectionTableName, index: 'fg_dc_team_ds_train' }],
+              label: 'listActiveTeamTrainingPage(datasetIds+afterId)'
+            }
+          ],
+          label: 'listActiveTeamTrainingPage(datasetIds+afterId)'
+        })
+      );
+      expect(secondPage.items.length).toBe(10);
+      const firstPageIds = new Set(firstPage.items.map((item) => item.collectionId));
+      expect(secondPage.items.every((item) => !firstPageIds.has(item.collectionId))).toBe(true);
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureRolledBackTx((tx) =>
+            orch.bumpTrainingWithPauseGuard({
+              teamId,
+              datasetId,
+              collectionId: explainColId,
+              resume: false,
+              tx
+            })
+          ),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: DatasetCollectionTableName, index: 'PRIMARY' }],
+              label: 'bumpTrainingWithPauseGuard(select)'
+            },
+            {
+              sqlPrefix: 'update',
+              scans: [{ table: DatasetCollectionTableName, index: 'PRIMARY' }],
+              label: 'bumpTrainingWithPauseGuard(update)'
+            }
+          ],
+          label: 'bumpTrainingWithPauseGuard'
+        })
+      );
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureRolledBackTx((tx) =>
+            orch.revokeActiveTrainingCollections({
+              teamId,
+              collectionIds: [explainColId],
+              tx
+            })
+          ),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'update',
+              scans: [{ table: DatasetCollectionTableName, index: 'PRIMARY' }],
+              label: 'revokeActiveTrainingCollections'
+            }
+          ],
+          label: 'revokeActiveTrainingCollections'
+        })
+      );
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureRolledBackTx((tx) =>
+            orch.pauseOwnedTrainingRunWithDatasetId({
+              teamId,
+              collectionId: explainColId,
+              runId: 'run-explain',
+              status: 'paused_unpaid',
+              pausedAt: pausedAt1,
+              tx
+            })
+          ),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: DatasetCollectionTableName, index: 'PRIMARY' }],
+              label: 'pauseOwnedTrainingRunWithDatasetId(select)'
+            },
+            {
+              sqlPrefix: 'update',
+              scans: [{ table: DatasetCollectionTableName, index: 'PRIMARY' }],
+              label: 'pauseOwnedTrainingRunWithDatasetId(update)'
+            }
+          ],
+          label: 'pauseOwnedTrainingRunWithDatasetId'
+        })
+      );
+      assertNoFullScan(
+        await assertOceanBaseExplainEntries({
+          captured: await captureRolledBackTx((tx) =>
+            orch.pauseTeamTrainingCollectionsForOrchestration({
+              teamId,
+              collectionIds: [explainColId],
+              status: 'paused_capacity',
+              pausedAt: pausedAt2,
+              tx
+            })
+          ),
+          explainQueries,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: DatasetCollectionTableName, index: 'PRIMARY' }],
+              label: 'pauseTeamTrainingCollectionsForOrchestration(select)'
+            },
+            {
+              sqlPrefix: 'update',
+              scans: [{ table: DatasetCollectionTableName, index: 'PRIMARY' }],
+              label: 'pauseTeamTrainingCollectionsForOrchestration(update)'
+            }
+          ],
+          label: 'pauseTeamTrainingCollectionsForOrchestration'
+        })
+      );
+    });
+
+    it('records, touches, clears versioned pause decisions, handles backslash cursor under NO_BACKSLASH_ESCAPES, and checks EXPLAIN', async () => {
+      const teamId = createEntityId();
+      const upperTeamId = teamId.toUpperCase();
+      const otherTeamId = createEntityId();
+      const pausedAt = new Date('2026-12-22T00:00:00.123Z');
+
+      expect(await orch.findTeamTrainingPause({ teamId })).toBeUndefined();
+      expect(await orch.findTeamTrainingPauseState({ teamId })).toBeUndefined();
+      expect(await orch.lockTrainingGate({ teamId: upperTeamId })).toBe(true);
+      expect(await orch.findTeamTrainingPauseState({ teamId })).toStrictEqual({
+        version: 0,
+        gateVersion: 1
+      });
+
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await orch.setTeamTrainingPause({ teamId, status: 'paused_unpaid', pausedAt, tx });
+            throw new Error('rollback pause');
+          },
+          { repos: [DatasetCollectionRepoToken] }
+        )
+      ).rejects.toThrow('rollback pause');
+      expect(await orch.findTeamTrainingPause({ teamId })).toBeUndefined();
+
+      const d1 = await orch.setTeamTrainingPause({
+        teamId: upperTeamId,
+        status: 'paused_unpaid',
+        pausedAt
+      });
+      expect(d1).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+      const d2 = await orch.setTeamTrainingPause({ teamId, status: 'paused_unpaid', pausedAt });
+      expect(d2).toEqual({ status: 'paused_unpaid', pausedAt, version: 2 });
+      if (!d2) throw new Error('Expected team pause decision');
+
+      const identity = { teamId, ...d2 };
+      expect(await orch.lockTrainingGate({ teamId })).toBe(false);
+      expect(
+        await orch.touchTeamTrainingPause({
+          ...identity,
+          pausedAt: new Date(pausedAt.getTime() + 1)
+        })
+      ).toBe(false);
+      expect(await orch.touchTeamTrainingPause(identity)).toBe(true);
+      expect(await orch.touchTeamTrainingPauseVersion({ teamId, version: d2.version })).toBe(true);
+      expect(await orch.touchTeamTrainingPauseVersion({ teamId, version: d2.version - 1 })).toBe(
+        false
+      );
+      expect(await orch.clearTrainingPause(identity)).toBe(true);
+      const clearedState = await orch.findTeamTrainingPauseState({ teamId });
+      expect(clearedState).toStrictEqual({ version: d2.version, gateVersion: 3 });
+      expect(Object.prototype.hasOwnProperty.call(clearedState, 'status')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(clearedState, 'pausedAt')).toBe(false);
+
+      // 并发登记与门禁初始化序列化到单行。
+      const racePauseTeam = createEntityId();
+      const raceGateTeam = createEntityId();
+      const pauseRace = await Promise.all([
+        orch.setTeamTrainingPause({ teamId: racePauseTeam, status: 'paused_unpaid', pausedAt }),
+        orch.setTeamTrainingPause({ teamId: racePauseTeam, status: 'paused_unpaid', pausedAt })
+      ]);
+      expect(pauseRace.map((r) => r?.version).sort()).toEqual([1, 2]);
+      expect(
+        await Promise.all([
+          orch.lockTrainingGate({ teamId: raceGateTeam }),
+          orch.lockTrainingGate({ teamId: raceGateTeam })
+        ])
+      ).toEqual([true, true]);
+      expect(await orch.findTeamTrainingPauseState({ teamId: raceGateTeam })).toStrictEqual({
+        version: 0,
+        gateVersion: 2
+      });
+
+      // 跨 int32 边界 BIGINT 递增 + 删除租户隔离。
+      const boundaryTeam = createEntityId();
+      await insertRawPauseRow({
+        teamId: boundaryTeam,
+        status: null,
+        pausedAt: null,
+        version: 2_147_483_647,
+        gateVersion: 2_147_483_647
+      });
+      expect(await orch.lockTrainingGate({ teamId: boundaryTeam })).toBe(true);
+      expect(await orch.findTeamTrainingPauseState({ teamId: boundaryTeam })).toStrictEqual({
+        version: 2_147_483_647,
+        gateVersion: 2_147_483_648
+      });
+      await orch.setTeamTrainingPause({ teamId: otherTeamId, status: 'paused_unpaid', pausedAt });
+      expect(await orch.deleteTrainingPauseByTeam({ teamId })).toBe(1);
+      expect(await orch.findTeamTrainingPauseState({ teamId })).toBeUndefined();
+      expect(await orch.findTeamTrainingPause({ teamId: otherTeamId })).toEqual({
+        status: 'paused_unpaid',
+        pausedAt,
+        version: 1
+      });
+
+      // 错方言 / 错数据源事务首行拒绝（含非法 ID）。
+      const wrongDialectTx = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      const wrongDsTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'log',
+        nativeTx: {}
+      });
+      try {
+        for (const tx of [wrongDialectTx.session, wrongDsTx.session]) {
+          for (const id of [teamId, 'invalid']) {
+            await expect(orch.findTeamTrainingPause({ teamId: id, tx })).rejects.toThrow(
+              DbConfigurationError
+            );
+            await expect(orch.deleteTrainingPauseByTeam({ teamId: id, tx })).rejects.toThrow(
+              DbConfigurationError
+            );
+            await expect(
+              orch.revokeActiveTrainingCollections({ teamId: id, collectionIds: [teamId], tx })
+            ).rejects.toThrow(DbConfigurationError);
+          }
+        }
+      } finally {
+        wrongDialectTx.dispose('aborted');
+        wrongDsTx.dispose('aborted');
+      }
+
+      // NO_BACKSLASH_ESCAPES 下含反斜杠损坏尾行不得导致跨页重复扫描。
+      await ctx.clearAll();
+      const executor = getOceanBaseExecutor<DatasetCollectionDatabase>({
+        datasource: 'main',
+        useReadReplica: false
+      });
+      const validIds = Array.from({ length: 99 }, () => createEntityId()).sort();
+      const backslashTailId = 'zzzzzzzzzzzzzzzzzzzzz\\zz';
+      const afterBackslashId = createEntityId();
+      await executor
+        .insertInto(DatasetTrainingPauseTableName)
+        .values([
+          ...validIds.map((id) => ({
+            _id: id,
+            team_id: id,
+            status: 'paused_capacity' as const,
+            paused_at: pausedAt,
+            version: 1,
+            gate_version: 0
+          })),
+          {
+            _id: createEntityId(),
+            team_id: backslashTailId,
+            status: 'paused_capacity' as const,
+            paused_at: pausedAt,
+            version: 1,
+            gate_version: 0
+          },
+          {
+            _id: afterBackslashId,
+            team_id: afterBackslashId,
+            status: 'paused_unpaid' as const,
+            paused_at: pausedAt,
+            version: 1,
+            gate_version: 0
+          }
+        ])
+        .execute();
+      const pageCounts: number[] = [];
+      const physicalTeamIds: string[] = [];
+      const scanned = await runInTransaction(
+        async (tx) =>
+          withOceanBaseNoBackslashEscapesInTx({
+            tx,
+            run: async () => {
+              const txDb = unwrapNativeDbSession<typeof executor>(tx, {
+                dialect: 'oceanbase',
+                datasource: 'main'
+              });
+              if (!txDb) throw new Error('Expected OceanBase tx');
+              const txExecutor = txDb.getExecutor();
+              const origTxQuery = txExecutor.executeQuery.bind(txExecutor);
+              const spy = vi
+                .spyOn(txExecutor, 'executeQuery')
+                .mockImplementation(async (compiledQuery, queryId) => {
+                  const res = await origTxQuery(compiledQuery, queryId);
+                  if (
+                    'sql' in compiledQuery &&
+                    compiledQuery.sql.toLowerCase().includes(DatasetTrainingPauseTableName) &&
+                    compiledQuery.sql.trimStart().toLowerCase().startsWith('select')
+                  ) {
+                    pageCounts.push(res.rows.length);
+                    for (const row of res.rows) {
+                      if (row && typeof row === 'object' && 'team_id' in row) {
+                        physicalTeamIds.push(String(row.team_id));
+                      }
+                    }
+                  }
+                  return res;
+                });
+              try {
+                return await Array.fromAsync(orch.iterateTrainingPauseTeamIds({ tx }));
+              } finally {
+                spy.mockRestore();
+              }
+            }
+          }),
+        { repos: [DatasetCollectionRepoToken] }
+      );
+      expect(new Set(scanned).size).toBe(scanned.length);
+      expect(scanned).toContain(afterBackslashId);
+      expect(scanned).not.toContain(backslashTailId);
+      expect(scanned.length).toBe(100);
+      // 断言物理读取精确为两页 [100, 1] 共 101 行且零重复 team_id（撤回 sqlOceanBaseUtf8Bin 会回读尾行变 102）。
+      expect(pageCounts).toEqual([100, 1]);
+      expect(new Set(physicalTeamIds).size).toBe(101);
+      expect(physicalTeamIds.length).toBe(101);
+
+      // ANALYZE TABLE + EXPLAIN 验证全部暂停表查询走预期索引、无 TABLE FULL SCAN。
+      const clearedNoise: DatasetCollectionDatabase[typeof DatasetTrainingPauseTableName][] = [];
+      for (let i = 0; i < 900; i += 1) {
+        const nid = createEntityId();
+        clearedNoise.push({
+          _id: nid,
+          team_id: nid,
+          status: null,
+          paused_at: null,
+          version: i % 3,
+          gate_version: i % 5
+        });
+      }
+      for (let offset = 0; offset < clearedNoise.length; offset += 200) {
+        await executor
+          .insertInto(DatasetTrainingPauseTableName)
+          .values(clearedNoise.slice(offset, offset + 200))
+          .execute();
+      }
+      await sql.raw(`ANALYZE TABLE \`${DatasetTrainingPauseTableName}\``).execute(executor);
+      const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+        executor,
+        repoToken: DatasetCollectionRepoToken
+      });
+      const scanCaptured = await captureNonTx(async () => {
+        const ids = await Array.fromAsync(orch.iterateTrainingPauseTeamIds());
+        expect(ids.length).toBe(100);
+      });
+      expect(scanCaptured.length).toBe(2);
+      const scanPlans = await assertOceanBaseExplainEntries({
+        captured: scanCaptured,
+        explainQueries,
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: DatasetTrainingPauseTableName, index: DATASET_TRAINING_PAUSE_TEAM_KEY }
+            ],
+            label: 'iterateTrainingPauseTeamIds(page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: DatasetTrainingPauseTableName, index: DATASET_TRAINING_PAUSE_TEAM_KEY }
+            ],
+            label: 'iterateTrainingPauseTeamIds(page2)'
+          }
+        ],
+        label: 'iterateTrainingPauseTeamIds'
+      });
+      for (const entry of scanPlans) {
+        expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+      }
+      const lockPlans = await assertOceanBaseExplainEntries({
+        captured: await captureRolledBackTx((tx) =>
+          orch.lockTrainingGate({ teamId: clearedNoise[0]!._id, tx })
+        ),
+        explainQueries,
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+            label: 'lockTrainingGate(select)'
+          },
+          {
+            sqlPrefix: 'update',
+            scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+            label: 'lockTrainingGate(update)'
+          }
+        ],
+        label: 'lockTrainingGate'
+      });
+      for (const entry of lockPlans) {
+        expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+      }
+
+      const activeTarget = afterBackslashId;
+      for (const { label, captured, rules } of [
+        {
+          label: 'findTeamTrainingPause',
+          captured: await captureNonTx(() => orch.findTeamTrainingPause({ teamId: activeTarget })),
+          rules: [
+            {
+              sqlPrefix: 'select' as const,
+              scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+              label: 'findTeamTrainingPause'
+            }
+          ]
+        },
+        {
+          label: 'findTeamTrainingPauseState',
+          captured: await captureNonTx(() =>
+            orch.findTeamTrainingPauseState({ teamId: activeTarget })
+          ),
+          rules: [
+            {
+              sqlPrefix: 'select' as const,
+              scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+              label: 'findTeamTrainingPauseState'
+            }
+          ]
+        },
+        {
+          label: 'touchTeamTrainingPause',
+          captured: await captureRolledBackTx((tx) =>
+            orch.touchTeamTrainingPause({
+              teamId: activeTarget,
+              status: 'paused_unpaid',
+              pausedAt,
+              version: 1,
+              tx
+            })
+          ),
+          rules: [
+            {
+              sqlPrefix: 'update' as const,
+              scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+              label: 'touchTeamTrainingPause'
+            }
+          ]
+        },
+        {
+          label: 'touchTeamTrainingPauseVersion',
+          captured: await captureRolledBackTx((tx) =>
+            orch.touchTeamTrainingPauseVersion({
+              teamId: activeTarget,
+              version: 1,
+              tx
+            })
+          ),
+          rules: [
+            {
+              sqlPrefix: 'update' as const,
+              scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+              label: 'touchTeamTrainingPauseVersion'
+            }
+          ]
+        },
+        {
+          label: 'clearTrainingPause',
+          captured: await captureRolledBackTx((tx) =>
+            orch.clearTrainingPause({
+              teamId: activeTarget,
+              status: 'paused_unpaid',
+              pausedAt,
+              version: 1,
+              tx
+            })
+          ),
+          rules: [
+            {
+              sqlPrefix: 'update' as const,
+              scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+              label: 'clearTrainingPause'
+            }
+          ]
+        },
+        {
+          label: 'deleteTrainingPauseByTeam',
+          captured: await captureRolledBackTx((tx) =>
+            orch.deleteTrainingPauseByTeam({ teamId: activeTarget, tx })
+          ),
+          rules: [
+            {
+              sqlPrefix: 'delete' as const,
+              scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+              label: 'deleteTrainingPauseByTeam'
+            }
+          ]
+        },
+        {
+          label: 'setTeamTrainingPause(readback)',
+          captured: (
+            await captureRolledBackTx((tx) =>
+              orch.setTeamTrainingPause({
+                teamId: activeTarget,
+                status: 'paused_unpaid',
+                pausedAt,
+                tx
+              })
+            )
+          ).filter((entry) => entry.sql.trimStart().toLowerCase().startsWith('select')),
+          rules: [
+            {
+              sqlPrefix: 'select' as const,
+              scans: [{ table: DatasetTrainingPauseTableName, index: 'PRIMARY' }],
+              label: 'setTeamTrainingPause(readback)'
+            }
+          ]
+        }
+      ]) {
+        const plans = await assertOceanBaseExplainEntries({
+          captured,
+          explainQueries,
+          rules,
+          label
+        });
+        for (const entry of plans) {
+          expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+        }
+      }
+    });
+  }
+);

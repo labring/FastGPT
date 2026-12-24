@@ -19,7 +19,7 @@ import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { datasetCollectionTagService } from '../tag/service';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
-import { markDatasetsForDeletion } from './mongo/mark';
+import { drainDatasetTrainingRevocation, markDatasetsForDeletion } from './mongo/mark';
 import { removeImageByPath } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -116,6 +116,9 @@ const deleteDatasets = async ({
   datasets: { _id: string; avatar?: string; teamId: string }[];
 }) => {
   const datasetIds = datasets.map((d) => d._id);
+
+  // 决策提交后的分批撤销可能中断；删除前重放剩余活跃训练撤销，保证旧 Worker 不能继续提交。
+  await drainDatasetTrainingRevocation({ teamId, datasetIds });
 
   // DDL 可能等待在途建图或旧事务，必须放在 Mongo 事务和其他清理之前。
   await removeDatasetVectorIndexes({ teamId, datasetIds });

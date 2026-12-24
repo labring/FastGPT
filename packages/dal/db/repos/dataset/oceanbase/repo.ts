@@ -117,6 +117,7 @@ import {
   type DatasetPermissionSyncTargetDTO,
   type DatasetPermissionUpdateLockDTO,
   type DatasetRepository,
+  type DatasetTrainingCommitLockOperations,
   type DatasetSearchTargetDTO,
   type DatasetSubtreeNodeView,
   type DatasetSubtreeNodeViewMap,
@@ -499,7 +500,7 @@ export class OceanBaseDatasetRepository
     typeof DatasetTableName,
     typeof DatasetReadSchema
   >
-  implements DatasetRepository
+  implements DatasetRepository, DatasetTrainingCommitLockOperations
 {
   constructor(runtime?: DbRuntime) {
     super({
@@ -3574,6 +3575,33 @@ export class OceanBaseDatasetRepository
           );
     }
     const res = await query.limit(1).executeTakeFirst();
+    return (res.numUpdatedRows ?? 0n) > 0n;
+  }
+
+  async lockForTrainingCommit({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<
+    DatasetTrainingCommitLockOperations['lockForTrainingCommit']
+  >[0]): Promise<boolean> {
+    const executor = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedDatasetId = this.tryNormalizeId(datasetId);
+    if (normalizedTeamId === null || normalizedDatasetId === null) {
+      return false;
+    }
+
+    const res = await executor
+      .updateTable(DatasetTableName)
+      .set({
+        collection_permission_version: sql`${sql.ref('collection_permission_version')} + 1`
+      })
+      .where('_id', '=', normalizedDatasetId)
+      .where('team_id', '=', normalizedTeamId)
+      .where('delete_time', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
     return (res.numUpdatedRows ?? 0n) > 0n;
   }
 

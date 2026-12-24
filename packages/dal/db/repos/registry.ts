@@ -74,7 +74,8 @@ import { DATASET_ANCESTOR_OCEANBASE_DDL, DATASET_OCEANBASE_DDL } from './dataset
 import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
 import {
   DATASET_COLLECTION_OCEANBASE_DDL,
-  DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL
+  DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL,
+  DATASET_TRAINING_PAUSE_OCEANBASE_DDL
 } from './datasetCollection/oceanbase/table';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
@@ -355,6 +356,7 @@ export const coreOceanBaseDdls: readonly string[] = [
   DATASET_ANCESTOR_OCEANBASE_DDL,
   DATASET_COLLECTION_OCEANBASE_DDL,
   DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL,
+  DATASET_TRAINING_PAUSE_OCEANBASE_DDL,
   DATASET_DATA_OCEANBASE_DDL,
   DATASET_DATA_INDEX_OCEANBASE_DDL,
   DATASET_QA_TRAINING_OCEANBASE_DDL,

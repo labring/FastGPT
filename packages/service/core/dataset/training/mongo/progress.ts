@@ -1,7 +1,11 @@
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import {
+  DatasetCollectionRepoToken,
+  DatasetCollectionTrainingOrchestrationRepoToken
+} from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetTrainingPause } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetDataTrainingWorkItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
@@ -435,6 +439,37 @@ export async function isPreparingDocument(
   return !!task?.dataId && task.collectionId === normalizeEntityId(String(collectionId));
 }
 
+/** 训练门禁视图：合并知识库删除状态与团队暂停决定，供领取/对账/开工/提交共用。 */
+export type DatasetTrainingGate = {
+  active: boolean;
+  trainingPause?: DatasetTrainingPause;
+};
+
+/** 读取训练门禁：复用双库统一的 `existsActive` 主库判断，OceanBase 侧额外合并团队暂停决定。 */
+export const findDatasetTrainingGate = async ({
+  teamId,
+  datasetId,
+  tx
+}: {
+  teamId: string;
+  datasetId: string;
+  tx?: DbSession;
+}): Promise<DatasetTrainingGate> => {
+  const active = await injectRepo(DatasetRepoToken).existsActive({
+    id: datasetId,
+    teamId,
+    useReadReplica: false,
+    tx
+  });
+  if (!active) return { active: false };
+  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  const trainingPause = bounded ? await bounded.findTeamTrainingPause({ teamId, tx }) : undefined;
+  return {
+    active: true,
+    ...(trainingPause !== undefined ? { trainingPause } : {})
+  };
+};
+
 /** 旧消息可能在标记中途到达。检查断点和领取执行权与标记批次写同一文档。 */
 export const claimDatasetTrainingRun = async (
   { collectionId, runId }: DatasetTrainingRun,
@@ -446,12 +481,22 @@ export const claimDatasetTrainingRun = async (
     });
   const docs = injectRepo(DatasetCollectionRepoToken);
   const doc = await docs.findActiveTrainingForReconcile({ collectionId, tx });
+  if (!doc) return null;
+  if (injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded) {
+    // OceanBase 下与删除/团队暂停共用知识库与暂停协调表守卫：决定已提交时拒绝领取，避免旧 Worker 继续提交。
+    const gate = await findDatasetTrainingGate({
+      teamId: String(doc.teamId),
+      datasetId: String(doc.datasetId),
+      tx
+    });
+    if (!gate?.active) return null;
+    if (gate.trainingPause && !doc.training?.parse?.parseRunId) return null;
+  }
   if (
-    !doc ||
-    (await isPreparingDocument(
+    await isPreparingDocument(
       { teamId: doc.teamId, datasetId: doc.datasetId, collectionId: doc._id },
       tx
-    ))
+    )
   )
     return null;
   return docs.claimTrainingRun({ collectionId: doc._id, runId, tx });
@@ -517,7 +562,7 @@ export const clearDatasetTrainingProgress = async (
     tx
   });
 
-/** 校验当前执行权并原子暂停触发集合，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次。 */
+/** MongoDB 路径：校验当前执行权并原子暂停触发集合，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次。 */
 export const pauseOwnedDatasetTrainingRun = async (
   {
     teamId,
@@ -541,7 +586,36 @@ export const pauseOwnedDatasetTrainingRun = async (
     tx
   });
 
-/** 按条件直接原地暂停团队内全部待解析集合，避免将大批量积压集合读入 Worker 内存。 */
+/** OceanBase 路径：校验当前执行权并原子暂停触发集合，返回所属知识库 ID；失权或刚恢复返回 null。 */
+export const pauseOwnedDatasetTrainingRunWithDatasetId = async (
+  {
+    teamId,
+    run,
+    status,
+    pausedAt
+  }: {
+    teamId: string;
+    run: DatasetTrainingRun;
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  },
+  tx?: DbSession
+): Promise<string | null> => {
+  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  if (!bounded) {
+    return null;
+  }
+  return bounded.pauseOwnedTrainingRunWithDatasetId({
+    teamId: String(teamId),
+    collectionId: String(run.collectionId),
+    runId: run.runId,
+    status,
+    pausedAt,
+    tx
+  });
+};
+
+/** MongoDB 路径：按条件直接原地暂停团队内全部待解析集合，避免将大批量积压集合读入 Worker 内存。 */
 export const pauseTeamActiveParseTrainingRuns = async (
   {
     teamId,
@@ -582,7 +656,7 @@ export const findCollectionIdsWithRunnableDatasetIndex = async (
     tx
   });
 
-/** 在当前事务内按集合 ID 批量暂停团队活跃轮次。 */
+/** MongoDB 路径：在当前事务内按集合 ID 批量暂停团队活跃轮次。 */
 export const pauseTeamDatasetTrainingCollections = async (
   {
     teamId,
