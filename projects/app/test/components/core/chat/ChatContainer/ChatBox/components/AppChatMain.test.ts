@@ -49,7 +49,8 @@ vi.mock('@/components/core/chat/ChatContainer/ChatBox/components/VariableInputFo
   default: () => React.createElement('input', { defaultValue: 'draft' })
 }));
 vi.mock('@/components/core/chat/ChatContainer/ChatBox/components/ChatRecordsList', () => ({
-  default: () => React.createElement('div', null, 'record')
+  default: ({ records }: React.ComponentProps<typeof AppChatMain>['recordsListProps']) =>
+    React.createElement('div', null, records.map((item) => item.dataId).join(' '))
 }));
 vi.mock('@/components/core/chat/QuickQuestionButton', () => ({ default: () => null }));
 
@@ -225,6 +226,32 @@ describe('AppChatMain pagination through memo and chat context', () => {
       expect(viewport.scrollTop).toBe(direction === 'prev' ? 0 : 800);
     }
   );
+
+  it('聊天滚到顶部后等 Context 提交前一页，保持阅读位置且不连续请求', async () => {
+    const viewport = await render(true, false);
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 400 },
+      scrollHeight: {
+        get: () => (viewport.textContent?.includes('previous-record') ? 1600 : 800)
+      }
+    });
+
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(requests[1].params.prevId).toBe('record');
+    await act(async () => {
+      requests[1].resolve({
+        list: [createRecord('previous-record')],
+        total: 3,
+        prevCursor: 'previous-record',
+        nextCursor: null,
+        hasMorePrev: true,
+        hasMoreNext: false
+      });
+    });
+    expect(viewport.scrollTop).toBe(800);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(requests).toHaveLength(2);
+  });
 
   it('updates each direction while the other page is still pending', async () => {
     const viewport = await render(true, true);

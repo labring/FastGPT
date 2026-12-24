@@ -27,7 +27,7 @@ import { isChatScrollAtBottom, shouldShowChatScrollToBottomButton } from '../uti
  * - 带 `data-chat-scroll-anchor` 的内容优先从顶部阅读；标记值变化代表新方案，自动滚动
  *   和尺寸补偿都遵循该约定，用户主动回到底部仍然有效。
  */
-export const useChatScroll = () => {
+export const useChatScroll = ({ hasMoreNext = false } = {}) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
   const shouldFollowGeneratingRef = useRef(true);
@@ -74,15 +74,13 @@ export const useChatScroll = () => {
       };
       const nextIsScrollAtBottom = isChatScrollAtBottom(scrollState);
 
-      if (
-        fromScroll &&
-        container.scrollTop < lastScrollTopRef.current - 1 &&
-        !nextIsScrollAtBottom
-      ) {
+      // 历史窗口底部还有下一页，追加记录时保留阅读位置。只有对话末尾才恢复跟随。
+      if (hasMoreNext) {
         shouldFollowGeneratingRef.current = false;
-      }
-      if (nextIsScrollAtBottom) {
+      } else if (nextIsScrollAtBottom) {
         shouldFollowGeneratingRef.current = true;
+      } else if (fromScroll && container.scrollTop < lastScrollTopRef.current - 1) {
+        shouldFollowGeneratingRef.current = false;
       }
       lastScrollTopRef.current = container.scrollTop;
 

@@ -2,6 +2,7 @@ import React, {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useImperativeHandle,
   type RefObject,
@@ -34,6 +35,7 @@ export type ScrollProps = {
     prev: Direction;
     next: Direction;
     showPrevLoading: boolean;
+    restoreAnchor: () => void;
     containerRef: React.MutableRefObject<HTMLDivElement | null>;
   };
 };
@@ -61,6 +63,11 @@ export default function ScrollList({
   const inner = useRef<HTMLDivElement>(null);
   const ref = scrollContainerRef ?? inner;
   useImperativeHandle(linked?.containerRef, () => ref.current!, [ref]);
+  // Context 消费者可能晚于分页 Hook 提交。必须等列表子节点更新、顶部提示移除后再补偿。
+  useLayoutEffect(() => {
+    if (linked && !linked.prev.loading) linked.restoreAnchor();
+  }, [linked, children]);
+
   const check = useMemoizedFn((auto = false) => {
     const node = ref.current;
     if (!node || disabled || isInitialLoading || (linked && error)) return;

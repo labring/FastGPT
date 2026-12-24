@@ -155,6 +155,7 @@ describe('useLinkedScroll', () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    container.remove();
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -439,6 +440,40 @@ describe('useLinkedScroll', () => {
         expect(requests).toHaveLength(2);
       }
     );
+  });
+
+  it('向前插入引用时保持原分块位置，不把加载提示或并发追加计入补偿', async () => {
+    vi.useFakeTimers();
+    const scrollRef = React.createRef<HTMLDivElement>();
+    await render('quotes', { scrollRef });
+    await act(async () =>
+      requests[0].resolve({ list: [{ id: 'quote' }], prevCursor: 'prev', nextCursor: 'next' })
+    );
+
+    const viewport = scrollRef.current!;
+    const quote = state.itemRefs.current.get('quote')!;
+    // jsdom 不排版，按实际挂载的分块与顶部提示模拟首项位置。
+    document.body.append(container);
+    Object.defineProperty(quote, 'getClientRects', {
+      value: () => [quote.getBoundingClientRect()]
+    });
+    Object.defineProperty(viewport, 'scrollHeight', {
+      get: () => (state.itemRefs.current.get('newer') ? 900 : 0)
+    });
+    vi.spyOn(quote, 'getBoundingClientRect').mockImplementation(() => {
+      const hint = viewport.firstElementChild?.textContent === 'common:is_requesting' ? 27 : 0;
+      const inserted = state.itemRefs.current.get('older') ? 500 : 0;
+      return new DOMRect(0, hint + inserted - viewport.scrollTop, 320, 100);
+    });
+
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(requests[1].params.direction).toBe('next');
+    expect(requests[2].params.direction).toBe('prev');
+    await resolve(1, 'newer');
+    expect(quote.getBoundingClientRect().top).toBe(27);
+    await resolve(2, 'older');
+    expect(quote.getBoundingClientRect().top).toBe(0);
+    expect(viewport.scrollTop).toBe(500);
   });
 
   it('keeps local replacement and new anchors when an older pagination request finishes', async () => {

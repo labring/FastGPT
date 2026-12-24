@@ -297,6 +297,7 @@ function request({
     }
   }
 
+  // 显式 cancelToken 优先；未显式传入时读取同步分页作用域注入的 AbortController。
   const effectiveCancelToken = cancelToken ?? getCurrentRequestAbortController();
   const effectiveMaxQuantity = effectiveCancelToken ? undefined : maxQuantity;
   const { id: signId, abortSignal } = checkMaxQuantity({

@@ -18,9 +18,31 @@ export const useSyncState = <T>(initial: T) => {
   return [state, setState, getState] as const;
 };
 
+/**
+ * 浏览器端同步请求取消栈（模块级单例）。
+ *
+ * 使用栈而非单变量以支持嵌套作用域，并在 `finally` 中保证异常时也能恢复外层上下文。
+ */
 const requestAbortControllerStack: AbortController[] = [];
 
-/** 在同步发起 HTTP 请求的作用域内自动关联 AbortController，避免逐层透传 cancelToken。 */
+/**
+ * 在同步发起 HTTP 请求的作用域内隐式关联 `AbortController`，避免业务 API wrapper 逐层透传 `cancelToken`。
+ *
+ * 底层请求层（如 `request.ts`、`marketplace/src/web/api.ts`）会在同步构造请求阶段调用
+ * {@link getCurrentRequestAbortController} 读取栈顶控制器并绑定 `signal`；`fn` 返回或抛错后立即出栈，
+ * 已发出的异步请求各自持有已绑定的 `signal`，互不干扰。
+ *
+ * @remarks
+ * 使用约束：
+ * 1. **仅限客户端**：依赖模块级状态，禁止在 SSR / 服务端并发请求路径中使用。
+ * 2. **仅覆盖同步发起的请求**：`fn` 内部须同步调用 `GET`/`POST`/`fetch`。若在发起请求前先 `await`
+ *    其他异步操作，栈已弹出，请求不会在网络层 abort（仅靠 `usePaginatedRequest` 的序号丢弃过期响应）；
+ *    多步异步封装请显式透传 `cancelToken`。
+ * 3. **避免同步附带无关请求**：作用域内同步发出的所有未显式指定 `cancelToken` 的请求都会共享该
+ *    `controller` 并在取消时一并中止；无关副作用请求请移出作用域或显式传入独立 `cancelToken`。
+ * 4. **显式传参优先**：底层请求显式传入 `cancelToken` 时优先级高于栈顶隐式值。
+ * 5. **单模块实例前提**：分页 Hook 与底层请求层必须解析到同一份模块实例。
+ */
 export const withRequestAbortController = <T>(controller: AbortController, fn: () => T): T => {
   requestAbortControllerStack.push(controller);
   try {
@@ -30,7 +52,13 @@ export const withRequestAbortController = <T>(controller: AbortController, fn: (
   }
 };
 
-/** 读取当前同步调用栈中关联的 AbortController（若存在）。 */
+/**
+ * 读取当前同步调用栈顶关联的 `AbortController`（由 {@link withRequestAbortController} 注入）。
+ *
+ * @remarks
+ * 仅供底层 HTTP 请求入口在同步发起请求阶段调用，且应遵循 `explicitCancelToken ?? getCurrentRequestAbortController()`，
+ * 保证调用方显式传入的 `cancelToken` 始终优先。
+ */
 export const getCurrentRequestAbortController = (): AbortController | undefined =>
   requestAbortControllerStack.at(-1);
 
