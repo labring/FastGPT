@@ -103,6 +103,7 @@ export const adminConfigPageFieldsMap: Record<string, readonly string[]> = {
     'auth.loginProviders.microsoft.clientId',
     'auth.loginProviders.microsoft.tenantId',
     'auth.accountCancellation.enabled',
+    'auth.allowMemberEditName',
     'auth.accountCancellation.cancellationSm.zh',
     'auth.accountCancellation.reminderSm.zh',
     'auth.accountCancellation.todaySm.zh',

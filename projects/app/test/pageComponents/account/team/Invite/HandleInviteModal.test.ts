@@ -26,8 +26,10 @@ const mocks = vi.hoisted(() => ({
         teamName?: string;
         creatorUsername?: string;
         creatorMemberName?: string;
+        reusedMemberName?: string;
       }
     | undefined,
+  manualService: undefined as undefined | (() => Promise<unknown>),
   manualRequestOptions: undefined as
     | {
         errorToast?: string;
@@ -85,6 +87,7 @@ vi.mock('@/pageComponents/account/team/MemberNameForm/styles', () => ({
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
   useRequest: <TData>(service: () => Promise<TData>, options: Record<string, any>) => {
     if (options.manual) {
+      mocks.manualService = service;
       mocks.manualRequestOptions = options;
     } else {
       mocks.effects.push(() => {
@@ -106,6 +109,9 @@ vi.mock('@chakra-ui/react', async () => {
   return { Box: Element, Button: Element, FormControl: Element, Input: Element, Flex: Element };
 });
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children }: { children?: React.ReactNode }) => children
+}));
 vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
   default: ({ children }: { children?: React.ReactNode }) => children
 }));
@@ -354,5 +360,24 @@ describe('HandleInviteModal', () => {
     expect(mocks.initUserInfo).not.toHaveBeenCalled();
     expect(onFinish).not.toHaveBeenCalled();
     expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('renders read-only reusedMemberName and submits it directly when editing is disabled', async () => {
+    mocks.invitationInfo = {
+      alreadyJoined: false,
+      teamId: 'team-2',
+      teamName: 'Team B',
+      reusedMemberName: '已有成员名'
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(HandleInviteModal, { inviteLinkId: 'invite-1', onFinish: vi.fn() })
+    );
+
+    expect(html).toContain('已有成员名');
+    await mocks.manualService?.();
+    expect(mocks.acceptInvitation).toHaveBeenCalledExactlyOnceWith({
+      linkId: 'invite-1',
+      memberName: '已有成员名'
+    });
   });
 });

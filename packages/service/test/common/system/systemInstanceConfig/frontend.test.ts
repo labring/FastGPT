@@ -208,4 +208,18 @@ describe('buildSystemFrontendConfig', () => {
     });
     expect(buildSystemFrontendConfig(enabled).show_agent_sandbox).toBe(true);
   });
+
+  it('projects allowMemberEditName only for Pro and pins it to true in Community', () => {
+    const disabled = resolveSystemInstanceConfig({ auth: { allowMemberEditName: false } });
+    expect(
+      buildSystemFrontendConfig(disabled, { commercialService: true }).allowMemberEditName
+    ).toBe(false);
+    expect(
+      buildSystemFrontendConfig(disabled, { commercialService: false }).allowMemberEditName
+    ).toBe(true);
+    expect(
+      buildSystemFrontendConfig(resolveSystemInstanceConfig({}), { commercialService: true })
+        .allowMemberEditName
+    ).toBe(true);
+  });
 });

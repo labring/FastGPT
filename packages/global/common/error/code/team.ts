@@ -42,7 +42,8 @@ export enum TeamErrEnum {
   teamOwnerOverSize = 'teamOwnerOverSize',
   onlyMultiTeam = 'onlyMultiTeam',
   ownerTransferConflict = 'ownerTransferConflict',
-  memberStatusChanged = 'memberStatusChanged'
+  memberStatusChanged = 'memberStatusChanged',
+  memberNameEditDisabled = 'memberNameEditDisabled'
 }
 
 const teamErr: Array<{
@@ -304,6 +305,11 @@ const teamErr: Array<{
     statusText: TeamErrEnum.memberStatusChanged,
     message: i18nT('common:code_error.team_error.member_status_changed'),
     httpStatus: 409
+  },
+  {
+    statusText: TeamErrEnum.memberNameEditDisabled,
+    message: i18nT('common:code_error.team_error.member_name_edit_disabled'),
+    httpStatus: 403
   }
 ];
 

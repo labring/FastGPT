@@ -264,6 +264,7 @@
   "code_error.team_error.only_multi_team": "وضع الفرق المتعددة فقط يدعم نقل الملكية",
   "code_error.team_error.owner_transfer_conflict": "تغيّر مالك الفريق. يرجى المحاولة مرة أخرى",
   "code_error.team_error.member_status_changed": "تغيّرت حالة العضو. يرجى التحديث والمحاولة مرة أخرى",
+  "code_error.team_error.member_name_edit_disabled": "تعديل اسم العضو غير مسموح به حاليًا",
   "code_error.team_error.operation_in_progress": "عملية أخرى على أعضاء الفريق قيد التنفيذ. يرجى المحاولة لاحقًا",
   "code_error.team_error.plugin_amount_not_enough": "تم بلوغ حد الملحقات",
   "code_error.team_error.team_plugin_install_disabled": "تثبيت ملحقات الفريق معطّل",

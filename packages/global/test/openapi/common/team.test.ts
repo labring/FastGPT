@@ -255,4 +255,33 @@ describe('common and team OpenAPI contracts', () => {
       total: 1
     });
   });
+
+  it('includes OpenAPI 200 response examples for getInitData allowMemberEditName and team create permission', () => {
+    const getSchema = (route: string, method: 'get' | 'post') => {
+      const resp = openAPIDocument.paths?.[route]?.[method]?.responses?.['200'];
+      if (!resp || !('content' in resp)) return undefined;
+      const schema = resp.content?.['application/json']?.schema;
+      return schema && 'properties' in schema ? schema.properties : undefined;
+    };
+
+    const feConfigsProp = getSchema('/common/system/getInitData', 'get')?.feConfigs;
+    const allowEditProp =
+      feConfigsProp && 'properties' in feConfigsProp
+        ? feConfigsProp.properties?.allowMemberEditName
+        : undefined;
+    expect(allowEditProp && 'example' in allowEditProp ? allowEditProp.example : undefined).toBe(
+      true
+    );
+
+    const createPermProp = getSchema('/proApi/support/user/team/create', 'post')?.permission;
+    expect(
+      createPermProp && 'example' in createPermProp ? createPermProp.example : undefined
+    ).toMatchObject({
+      role: 4294967295,
+      isOwner: true,
+      hasManagePer: true,
+      hasWritePer: true,
+      hasReadPer: true
+    });
+  });
 });

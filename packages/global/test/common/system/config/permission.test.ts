@@ -43,6 +43,7 @@ describe('Field permissions by edition', () => {
     expect(countPageVisibleFields(page, { edition: 'pro' })).toBeGreaterThan(0);
     for (const key of [
       'auth.passwordExpiredMonth',
+      'auth.allowMemberEditName',
       'security.passwordLoginMinuteLimitCount',
       'security.maxLoginSession'
     ]) {
@@ -51,6 +52,7 @@ describe('Field permissions by edition', () => {
     }
     const defaults = resolveSystemInstanceConfig({});
     expect(defaults.auth.passwordExpiredMonth).toBeNull();
+    expect(defaults.auth.allowMemberEditName).toBe(true);
     expect(defaults.security).toMatchObject({
       passwordLoginMinuteLimitCount: 10,
       maxLoginSession: 10

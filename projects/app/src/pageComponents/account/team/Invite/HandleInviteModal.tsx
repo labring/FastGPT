@@ -2,6 +2,7 @@ import { Box, Button, FormControl, Input, Flex } from '@chakra-ui/react';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { getErrText, ToastHandledError } from '@fastgpt/global/common/error/utils';
 import Avatar from '@fastgpt/web/components/common/Avatar';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -120,9 +121,17 @@ const HandleInviteModal = ({
   const creatorUsername = invitationInfo?.creatorUsername?.trim();
   const inviterName =
     creatorMemberName || creatorUsername || t('account_team:invitation_creator_fallback');
+  const reusedMemberName = invitationInfo?.reusedMemberName?.trim() || undefined;
+  const shouldReuseMemberName = Boolean(reusedMemberName);
 
   const { runAsync: acceptInvitation, loading: accepting } = useRequest(
     async () => {
+      if (reusedMemberName) {
+        return postAcceptInvitationWithMemberName({
+          linkId: inviteLinkId,
+          memberName: reusedMemberName
+        });
+      }
       const normalizedMemberName = parseMemberName();
       return postAcceptInvitationWithMemberName({
         linkId: inviteLinkId,
@@ -186,8 +195,12 @@ const HandleInviteModal = ({
             variant="primary"
             {...memberNameButtonStyles}
             isLoading={accepting}
-            isDisabled={!!nameError}
+            isDisabled={!shouldReuseMemberName && !!nameError}
             onClick={() => {
+              if (shouldReuseMemberName) {
+                void acceptInvitation();
+                return;
+              }
               markInteracted();
               if (!nameError) void acceptInvitation();
             }}
@@ -225,41 +238,78 @@ const HandleInviteModal = ({
             </Box>
           </Flex>
         )}
-        <FormControl isInvalid={showNameError}>
-          <Box display="flex" alignItems="center" justifyContent="space-between" w="full" mb="8px">
-            <Box {...memberNameLabelStyles}>{t('account_team:member_name_label')}</Box>
-            {showNameError && (
-              <Box
-                color="#D92D20"
-                fontSize="mini"
-                fontWeight={500}
-                lineHeight="14px"
-                letterSpacing="0.2px"
-              >
-                {nameError}
-              </Box>
-            )}
+        {shouldReuseMemberName ? (
+          <Box>
+            <Box {...memberNameLabelStyles} mb="8px">
+              {t('account_team:member_name_label')}
+            </Box>
+            <Flex
+              alignItems="center"
+              h="36px"
+              px="12px"
+              borderRadius="sm"
+              bg="myGray.50"
+              border="1px solid"
+              borderColor="myGray.200"
+              color="myGray.700"
+              fontSize="sm"
+            >
+              <MyTooltip label={reusedMemberName} showOnlyWhenOverflow>
+                <Box
+                  flex={1}
+                  minW={0}
+                  overflow="hidden"
+                  textOverflow="ellipsis"
+                  whiteSpace="nowrap"
+                >
+                  {reusedMemberName}
+                </Box>
+              </MyTooltip>
+            </Flex>
           </Box>
-          <Input
-            value={memberName}
-            {...memberNameInputStyles}
-            placeholder={
-              isMultiTeamMode
-                ? t('account_team:invite_member_name_placeholder')
-                : t('account_team:member_name_placeholder')
-            }
-            _placeholder={{ color: '#667085', fontSize: 'sm' }}
-            _invalid={{ borderColor: '#E8EBF0', boxShadow: 'none' }}
-            onChange={onNameChange}
-            onBlur={markInteracted}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !nameError && !accepting) {
-                event.preventDefault();
-                void acceptInvitation();
+        ) : (
+          <FormControl isInvalid={showNameError}>
+            <Box
+              display="flex"
+              alignItems="center"
+              justifyContent="space-between"
+              w="full"
+              mb="8px"
+            >
+              <Box {...memberNameLabelStyles}>{t('account_team:member_name_label')}</Box>
+              {showNameError && (
+                <Box
+                  color="#D92D20"
+                  fontSize="mini"
+                  fontWeight={500}
+                  lineHeight="14px"
+                  letterSpacing="0.2px"
+                >
+                  {nameError}
+                </Box>
+              )}
+            </Box>
+            <Input
+              value={memberName}
+              {...memberNameInputStyles}
+              placeholder={
+                isMultiTeamMode
+                  ? t('account_team:invite_member_name_placeholder')
+                  : t('account_team:member_name_placeholder')
               }
-            }}
-          />
-        </FormControl>
+              _placeholder={{ color: '#667085', fontSize: 'sm' }}
+              _invalid={{ borderColor: '#E8EBF0', boxShadow: 'none' }}
+              onChange={onNameChange}
+              onBlur={markInteracted}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !nameError && !accepting) {
+                  event.preventDefault();
+                  void acceptInvitation();
+                }
+              }}
+            />
+          </FormControl>
+        )}
       </Box>
     </MyModal>
   );

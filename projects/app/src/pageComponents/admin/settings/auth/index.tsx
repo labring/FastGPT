@@ -28,6 +28,7 @@ import AdminSecretInput from '@/pageComponents/admin/settings/AdminSecretInput';
 import AdminSwitchRow from '@/pageComponents/admin/settings/AdminSwitchRow';
 import ImageInput from '@/pageComponents/admin/settings/ImageInput';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
+import { getIsMemberSyncMode } from '@/web/common/system/utils';
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
 
@@ -94,6 +95,9 @@ const AuthSettingComponent = () => {
   const showGoogle = isFieldVisible('auth.loginProviders.google.clientId');
   const showMicrosoft = isFieldVisible('auth.loginProviders.microsoft.clientId');
   const showCancellation = isFieldVisible('auth.accountCancellation.enabled');
+  const isSyncMode = getIsMemberSyncMode(feConfigs);
+  const showAllowMemberEditName = isFieldVisible('auth.allowMemberEditName') && !isSyncMode;
+  const showAccountSettings = showCancellation || showAllowMemberEditName;
   const showWecomProviderSecret = isFieldVisible('auth.loginProviders.wecom.providerSecret');
   const showWecomSaaS = isFieldVisible('auth.loginProviders.wecom.buyerUserId');
   const showFastLoginPermission = isFieldVisible('auth.fastLogin');
@@ -134,8 +138,8 @@ const AuthSettingComponent = () => {
       ...(showLoginProtection
         ? [{ id: 'loginProtection', label: t('admin:auth_section_protection') }]
         : []),
-      ...(showCancellation
-        ? [{ id: 'accountCancellation', label: t('admin:account_cancellation') }]
+      ...(showAccountSettings
+        ? [{ id: 'accountSettings', label: t('admin:account_settings') }]
         : []),
       ...(showEmail ? [{ id: 'emailLogin', label: t('admin:email_registration') }] : []),
       ...(showSms ? [{ id: 'smsLogin', label: t('admin:sms_verification_code') }] : []),
@@ -162,7 +166,7 @@ const AuthSettingComponent = () => {
       showMicrosoft,
       showSso,
       showFastLogin,
-      showCancellation
+      showAccountSettings
     ]
   );
 
@@ -245,6 +249,7 @@ const AuthSettingComponent = () => {
               : null,
           loginProviders: rest.loginProviders,
           accountCancellation: rest.accountCancellation,
+          ...(showAllowMemberEditName ? { allowMemberEditName: rest.allowMemberEditName } : {}),
           ...(showSso ? { sso: rest.sso } : {}),
           ...(showFastLogin ? { fastLogin } : {})
         })
@@ -394,75 +399,106 @@ const AuthSettingComponent = () => {
         </AdminSettingSection>
       )}
 
-      {/* 账号注销 */}
-      {showCancellation && (
-        <AdminSettingSection
-          id="accountCancellation"
-          title={t('admin:account_cancellation')}
-          showDivider
-        >
-          <SimpleGrid columns={[1, 2]} spacingX={16} spacingY={4} mb={cancellationEnabled ? 6 : 0}>
-            <Controller
-              name="accountCancellation.enabled"
-              control={control}
-              render={({ field }) => (
-                <AdminSwitchRow
-                  name={field.name}
-                  label={t('admin:enable_account_cancellation')}
-                  tooltip={t('admin:allow_users_to_self_submit_account_cancellation_requests')}
-                  isChecked={field.value}
-                  onChange={field.onChange}
-                />
-              )}
-            />
-          </SimpleGrid>
-
-          {cancellationEnabled && (
+      {/* 账号设置 */}
+      {showAccountSettings && (
+        <AdminSettingSection id="accountSettings" title={t('admin:account_settings')} showDivider>
+          {showCancellation && (
             <>
-              <Text fontSize={'xs'} color={'myGray.500'} mb={3}>
-                {t('admin:sms_templates_for_the_cancellation_flow_apply_for_template_i')}
-              </Text>
-
-              <SimpleGrid columns={[1, 2]} spacing={5}>
-                <AdminFormItem
-                  label={t('admin:cancellation_request_chinese_template')}
-                  labelRight={<SmsTemplateExampleButton templateKey="cancellationCode" />}
-                >
-                  <Input
-                    isInvalid={Boolean(
-                      form.getFieldState('accountCancellation.cancellationSm.zh', form.formState)
-                        .error
-                    )}
-                    {...register('accountCancellation.cancellationSm.zh')}
-                    placeholder="SMS_xxx"
-                  />
-                </AdminFormItem>
-                <AdminFormItem
-                  label={t('admin:cancellation_reminder_chinese_template')}
-                  labelRight={<SmsTemplateExampleButton templateKey="cancellationReminder" />}
-                >
-                  <Input
-                    isInvalid={Boolean(
-                      form.getFieldState('accountCancellation.reminderSm.zh', form.formState).error
-                    )}
-                    {...register('accountCancellation.reminderSm.zh')}
-                    placeholder="SMS_xxx"
-                  />
-                </AdminFormItem>
-                <AdminFormItem
-                  label={t('admin:same_day_cancellation_chinese_template')}
-                  labelRight={<SmsTemplateExampleButton templateKey="cancellationToday" />}
-                >
-                  <Input
-                    isInvalid={Boolean(
-                      form.getFieldState('accountCancellation.todaySm.zh', form.formState).error
-                    )}
-                    {...register('accountCancellation.todaySm.zh')}
-                    placeholder="SMS_xxx"
-                  />
-                </AdminFormItem>
+              <SimpleGrid
+                columns={[1, 2]}
+                spacingX={16}
+                spacingY={4}
+                mb={cancellationEnabled ? 6 : 0}
+              >
+                <Controller
+                  name="accountCancellation.enabled"
+                  control={control}
+                  render={({ field }) => (
+                    <AdminSwitchRow
+                      name={field.name}
+                      label={t('admin:enable_account_cancellation')}
+                      tooltip={t('admin:allow_users_to_self_submit_account_cancellation_requests')}
+                      isChecked={field.value}
+                      onChange={field.onChange}
+                    />
+                  )}
+                />
               </SimpleGrid>
+
+              {cancellationEnabled && (
+                <>
+                  <Text fontSize={'xs'} color={'myGray.500'} mb={3}>
+                    {t('admin:sms_templates_for_the_cancellation_flow_apply_for_template_i')}
+                  </Text>
+
+                  <SimpleGrid columns={[1, 2]} spacing={5}>
+                    <AdminFormItem
+                      label={t('admin:cancellation_request_chinese_template')}
+                      labelRight={<SmsTemplateExampleButton templateKey="cancellationCode" />}
+                    >
+                      <Input
+                        isInvalid={Boolean(
+                          form.getFieldState(
+                            'accountCancellation.cancellationSm.zh',
+                            form.formState
+                          ).error
+                        )}
+                        {...register('accountCancellation.cancellationSm.zh')}
+                        placeholder="SMS_xxx"
+                      />
+                    </AdminFormItem>
+                    <AdminFormItem
+                      label={t('admin:cancellation_reminder_chinese_template')}
+                      labelRight={<SmsTemplateExampleButton templateKey="cancellationReminder" />}
+                    >
+                      <Input
+                        isInvalid={Boolean(
+                          form.getFieldState('accountCancellation.reminderSm.zh', form.formState)
+                            .error
+                        )}
+                        {...register('accountCancellation.reminderSm.zh')}
+                        placeholder="SMS_xxx"
+                      />
+                    </AdminFormItem>
+                    <AdminFormItem
+                      label={t('admin:same_day_cancellation_chinese_template')}
+                      labelRight={<SmsTemplateExampleButton templateKey="cancellationToday" />}
+                    >
+                      <Input
+                        isInvalid={Boolean(
+                          form.getFieldState('accountCancellation.todaySm.zh', form.formState).error
+                        )}
+                        {...register('accountCancellation.todaySm.zh')}
+                        placeholder="SMS_xxx"
+                      />
+                    </AdminFormItem>
+                  </SimpleGrid>
+                </>
+              )}
             </>
+          )}
+
+          {showAllowMemberEditName && (
+            <SimpleGrid
+              columns={[1, 2]}
+              spacingX={16}
+              spacingY={4}
+              mt={showCancellation ? (cancellationEnabled ? 6 : 4) : 0}
+            >
+              <Controller
+                name="allowMemberEditName"
+                control={control}
+                render={({ field }) => (
+                  <AdminSwitchRow
+                    name={field.name}
+                    label={t('admin:allow_member_edit_name')}
+                    tooltip={t('admin:allow_member_edit_name_tip')}
+                    isChecked={field.value}
+                    onChange={field.onChange}
+                  />
+                )}
+              />
+            </SimpleGrid>
           )}
         </AdminSettingSection>
       )}
