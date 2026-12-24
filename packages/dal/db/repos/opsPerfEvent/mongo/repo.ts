@@ -103,7 +103,9 @@ export class MongoOpsPerfEventRepository
     indexScale,
     resourceId,
     pageNum = 1,
-    pageSize = DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
+    pageSize,
+    offset,
+    limit,
     tx,
     useReadReplica
   }: FindOpsPerfEventsPageParams<D>): Promise<{
@@ -114,11 +116,10 @@ export class MongoOpsPerfEventRepository
     const validDomain = OpsPerfDomainWriteSchema.parse(domain);
     const validStartTime = PersistedDateSchema.parse(startTime);
     const safePageNum = Number.isFinite(pageNum) && pageNum >= 1 ? Math.trunc(pageNum) : 1;
-    const safeLimit = clampQueryLimit(pageSize, {
+    const safeLimit = clampQueryLimit(limit ?? pageSize, {
       defaultLimit: DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
       maxLimit: MAX_OPS_PERF_EVENT_PAGE_LIMIT
     });
-    const offset = (safePageNum - 1) * safeLimit;
 
     const filter: FilterQuery<OpsPerfEventMongoDoc> = {
       domain: validDomain,
@@ -144,7 +145,7 @@ export class MongoOpsPerfEventRepository
       // 与 fg_ops_perf_evt_dom_ct_id / fg_ops_perf_evt_dom_rsn_ct_id / fg_ops_perf_evt_dom_res_ct_id
       // 复合索引顺序严格对齐，消除同毫秒翻页顺序漂移与阻塞内存 SORT。
       sort: { createTime: -1, _id: -1 },
-      offset,
+      offset: offset ?? (safePageNum - 1) * safeLimit,
       limit: safeLimit,
       defaultLimit: DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
       maxLimit: MAX_OPS_PERF_EVENT_PAGE_LIMIT,

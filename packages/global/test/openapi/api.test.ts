@@ -26,6 +26,7 @@ import {
 } from '../../openapi/core/ai/skill/api';
 import { ListAppV2BodySchema } from '../../openapi/core/app/common/api';
 import { GetDatasetListV2BodySchema } from '../../openapi/core/dataset/api';
+import { GetDatasetSearchPerfEventsQuerySchema } from '../../openapi/admin/ops/performance';
 import { InvoiceListBodySchema } from '../../openapi/admin/wallet/bill/invoice/api';
 import { SearchDatasetSynonymMappingsBodySchema } from '../../openapi/core/dataset/synonym/api';
 import { GetDatasetTrainingErrorBodySchema } from '../../openapi/core/dataset/training/api';
@@ -198,6 +199,21 @@ describe('standard pagination contracts', () => {
     const response = OffsetPaginationResponseSchema(z.string());
     expect(response.safeParse({ list: [] }).success).toBe(false);
     expect(response.parse({ list: [], total: 10 }).total).toBe(10);
+  });
+
+  it('limits search performance events to whole pages while shared offsets stay unrestricted', () => {
+    const partial = { offset: '15', pageSize: '20' };
+    expect(OffsetPaginationParamsSchema.parse(partial)).toEqual({ offset: 15, pageSize: 20 });
+    expect(GetDatasetSearchPerfEventsQuerySchema.safeParse(partial)).toMatchObject({
+      success: false,
+      error: { issues: [{ path: ['offset'] }] }
+    });
+    expect(
+      GetDatasetSearchPerfEventsQuerySchema.parse({ offset: '15', pageSize: '5' })
+    ).toMatchObject({
+      offset: 15,
+      pageSize: 5
+    });
   });
 
   it('round-trips a composite cursor and ends only when the cursor is absent', () => {

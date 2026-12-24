@@ -203,6 +203,9 @@ export const GetDatasetSearchPerfEventsQuerySchema = OffsetPaginationParamsSchem
   searchMode: DatasetSearchModeWriteSchema.optional().meta({ description: '按检索模式筛选' }),
   indexScale: DatasetIndexScaleWriteSchema.optional().meta({ description: '按索引规模分桶筛选' }),
   datasetId: z.string().trim().optional().meta({ description: '按知识库 ID 精确筛选' })
+}).refine(({ offset, pageSize }) => offset % pageSize === 0, {
+  path: ['offset'],
+  message: 'offset must be a multiple of pageSize'
 });
 export type GetDatasetSearchPerfEventsQuery = z.infer<typeof GetDatasetSearchPerfEventsQuerySchema>;
 

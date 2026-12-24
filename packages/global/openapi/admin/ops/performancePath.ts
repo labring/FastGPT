@@ -32,6 +32,7 @@ export const AdminOpsPerformancePath: OpenAPIPath = {
   '/proApi/admin/ops/performance/datasetSearch/events': {
     get: {
       summary: '分页查询知识库搜索单点性能排查明细',
+      description: 'offset 必须为 pageSize 的整数倍，否则返回 400。',
       tags: [DevApiTagsMap.adminOpsPerformance],
       requestParams: {
         query: GetDatasetSearchPerfEventsQuerySchema
