@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { sql, type Insertable } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -3688,7 +3688,10 @@ describe.each(obBackends)('DatasetTrainingGateOperations contract ($name)', (bac
       useReadReplica: false
     });
 
-    const insertRow = (id: string, extra: Partial<DatasetDatabase[typeof DatasetTableName]>) =>
+    const insertRow = (
+      id: string,
+      extra: Partial<Insertable<DatasetDatabase[typeof DatasetTableName]>>
+    ) =>
       executor
         .insertInto(DatasetTableName)
         .values({
@@ -3746,7 +3749,7 @@ describe.each(obBackends)('DatasetTrainingGateOperations contract ($name)', (bac
 
     await insertRow(activeId, {});
     await insertRow(rebuildingId, {
-      rebuild_task_run_id: createEntityId(),
+      rebuild_task_run_id: Buffer.from(createEntityId(), 'utf8'),
       rebuild_task_json: JSON.stringify({ kind: 'embedding' })
     });
     await insertRow(deletedId, { delete_time: now });
