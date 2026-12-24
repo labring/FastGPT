@@ -1,11 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
@@ -577,7 +577,7 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     ).resolves.toEqual([]);
   });
 
-  it('markCollectionsForDeletion and cleanupDeletedCollections fail closed in hybrid mode and clean up in pure Mongo mode', async () => {
+  it('markCollectionsForDeletion and cleanupDeletedCollections use OceanBase in hybrid mode and clean up in pure Mongo mode', async () => {
     const { teamId, tmbId, datasetId } = await createTestDataset();
     const ownFileKey = `dataset/${datasetId}/cleanup-file.pdf`;
     const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
@@ -628,15 +628,16 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
       const resolved = spyOnWithMongoCommitTimeout();
       try {
         const cleanupStart = txCalls.length;
-        const cleanupResolveStart = resolved.calls.length;
-        await expect(cleanupDeletedCollections({ teamId, datasetId })).rejects.toThrow(
-          DbConfigurationError
+        await cleanupDeletedCollections({ teamId, datasetId });
+        expect(resolved.calls).toHaveLength(1);
+        expect(resolved.calls[0].error).toBeUndefined();
+        const cleanupTxs = txCalls.slice(cleanupStart);
+        expect(cleanupTxs).toHaveLength(1);
+        expect(cleanupTxs[0].callbackRan).toBe(true);
+        expect(cleanupTxs[0].repos).toEqual(
+          expect.arrayContaining([DatasetParseChunkRepoToken, S3TtlRepoToken])
         );
-        const cleanupResolve = resolved.calls
-          .slice(cleanupResolveStart)
-          .find((call) => call.repos.includes(S3TtlRepoToken));
-        expect(cleanupResolve?.error).toBeInstanceOf(DbConfigurationError);
-        expect(txCalls.slice(cleanupStart)).toHaveLength(0);
+        expect(cleanupTxs[0].options).not.toHaveProperty('timeoutScope');
         expect(await countDatasetDataDocs({ collectionId })).toBe(1);
       } finally {
         resolved.restore();
