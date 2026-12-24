@@ -3,7 +3,7 @@ import { UsageMongoRepository } from './mongo/repo';
 import { OceanBaseUsageRepository } from './oceanbase/repo';
 import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { MAX_USAGE_PAGE_LIMIT, type UsageRepository, type UsageQueryScope } from './repo.type';
-import type { DbSession } from '../../types';
+import type { DbReadOptions } from '../../types';
 
 export const UsageRepoToken = defineRepoToken<UsageRepository>('UsageRepository', {
   mongo: (runtime) => new UsageMongoRepository({ runtime }),
@@ -16,18 +16,18 @@ export function supportsUsageDetails(repo: UsageRepository): repo is Required<Us
 }
 
 /** 旧仓储的归属投影缺少成员和应用。先用降序排他游标定位订单当前的毫秒时间，
- * 再在同一快照内只读该毫秒的记录。结算会更新 time，不能用 ID 生成时间代替。 */
+ * 再按调用方的读选项查询该毫秒的记录。结算会更新 time，不能用 ID 生成时间代替。 */
 export async function findLegacyTeamUsage(
   repo: UsageRepository,
   {
     teamId,
     usageId,
     scope,
-    tx
-  }: { teamId: string; usageId: string; scope: UsageQueryScope; tx: DbSession }
+    ...readOptions
+  }: { teamId: string; usageId: string; scope: UsageQueryScope } & DbReadOptions
 ) {
   const id = EntityIdStringSchema.parse(usageId);
-  const filter = { teamId, scope, tx };
+  const filter = { teamId, scope, ...readOptions };
   const next = (BigInt('0x' + id) + BigInt(1)).toString(16).padStart(24, '0');
   const {
     items: [order]

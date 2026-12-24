@@ -1,4 +1,4 @@
-import { useRouter } from 'next/router';
+import { useEditorTarget } from '@/web/common/hooks/useRequiredQueryParam';
 import Markdown from '@/components/Markdown';
 import AIModelSelector from '@/components/Select/AIModelSelector';
 import { onOptimizeCode } from '@/web/common/api/fetch';
@@ -60,7 +60,7 @@ const NodeCopilot = ({
   trigger: React.ReactNode;
 }) => {
   const { t } = useTranslation();
-  const { query, pathname } = useRouter();
+  const { appId } = useEditorTarget();
   const { toast } = useToast();
   // 变量列表只读本节点与其上游来源闭包：窄订阅让无关字段的提交不重算也不重渲染。
   const { workflow, getNodeById, graph } = useNodeWorkflowDocument({ nodeId });
@@ -239,8 +239,7 @@ const NodeCopilot = ({
     let fullResponse = '';
 
     await onOptimizeCode({
-      appId:
-        pathname === '/app/detail' && typeof query.appId === 'string' ? query.appId : undefined,
+      appId,
       optimizerInput: processedInput,
       modelId: selectedModel,
       conversationHistory,

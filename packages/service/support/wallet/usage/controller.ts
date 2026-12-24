@@ -1,3 +1,5 @@
+import { successMarkerCache } from '@fastgpt/dal/redis/caches';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { InvokeSessionType } from '../../invoke/type';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
@@ -271,6 +273,19 @@ const getChargeTarget = (item: ChatNodeUsageType) => {
   return {};
 };
 
+/** 反向调用和评测执行器可能跨进程。按本次认领隔离标记，重试接管不继承成功数。 */
+export const getEvaluationModelMarker = (
+  teamId: string,
+  {
+    usageId,
+    id,
+    claimToken
+  }: Pick<NonNullable<InvokeSessionType['evaluation']>, 'usageId' | 'id' | 'claimToken'>
+) => ({
+  scope: 'evaluation-reverse-model',
+  segments: [teamId, usageId, id, hashStr(claimToken)]
+});
+
 export const pushChatItemUsage = async (
   {
     teamId,
@@ -297,18 +312,20 @@ export const pushChatItemUsage = async (
     if (!first) return;
     return runInTransaction(
       async (tx) => {
-        if (
-          !(await injectRepo(EvalItemRepoToken).renewItemLease({
-            ...lease,
-            claimModelId: first.modelId,
-            tx
-          }))
-        )
-          return;
+        if (!(await injectRepo(EvalItemRepoToken).renewItemLease({ ...lease, tx }))) return;
         await submitUsage(
           { ...event, teamId, usageId, detailMode: 'aggregate', items: [first, ...rest] },
           { tx }
         );
+        // 只提示本次认领有模型用量，不参与扣费。覆盖工作流续租期间，回滚时不写标记。
+        if (nodeUsages.some((row) => row.modelId)) {
+          tx.afterCommit(() =>
+            successMarkerCache.mark({
+              params: getEvaluationModelMarker(teamId, evaluation),
+              ttlMs: 24 * 60 * 60 * 1000
+            })
+          );
+        }
       },
       { repos: [EvalItemRepoToken, UsageTaskRepoToken] }
     );

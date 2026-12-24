@@ -708,13 +708,6 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
         expect(recoveredLegacy.item._id).toBe(legacyCrashId);
         expect((await repo.claimNextRunnableItem({ evalId })).status).toBe('leased');
 
-        if (backend.name === 'mongo') {
-          const lease = { id: recoveredLegacy.item._id, claimToken: recoveredLegacy.claimToken };
-          expect(await repo.renewItemLease({ ...lease, claimModelId: '$first' })).toBe(true);
-          expect(await repo.renewItemLease({ ...lease, claimModelId: 'second' })).toBe(true);
-          await repo.renewItemLease(lease);
-          expect((await repo.findById({ id: lease.id }))?.claimModelId).toBe('$first');
-        }
         // 3. saveItemResponse、recordItemRetryError（防 $ 注入与 retry 非负钳制）、completeItem（$unset 清理）
         const responseTime = new Date('2026-05-10T01:00:00.000Z');
         expect(
@@ -736,7 +729,6 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
         const afterError = await repo.findById({ id: recoveredLegacy.item._id });
         expect(afterError?.retry).toBe(1);
         expect(afterError?.errorMessage).toBe(injectionMessage);
-        expect(afterError?.claimModelId).toBeUndefined();
 
         // 本轮租约立即到期且移除 claimToken，旧 token 失效，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt/claimToken
         expect(

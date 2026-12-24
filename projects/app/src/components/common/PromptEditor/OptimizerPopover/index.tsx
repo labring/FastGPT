@@ -1,4 +1,4 @@
-import { useRouter } from 'next/router';
+import { useEditorTarget } from '@/web/common/hooks/useRequiredQueryParam';
 import React, { useMemo, useRef, useState } from 'react';
 import { onOptimizePrompt } from '@/web/common/api/fetch';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
@@ -37,7 +37,7 @@ const OptimizerPopover = ({
   iconButtonStyle?: FlexProps;
 }) => {
   const { t } = useTranslation();
-  const { query, pathname } = useRouter();
+  const target = useEditorTarget();
 
   const InputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -68,12 +68,7 @@ const OptimizerPopover = ({
     setAbortController(controller);
 
     await onOptimizePrompt({
-      appId:
-        pathname === '/app/detail' && typeof query.appId === 'string' ? query.appId : undefined,
-      skillId:
-        pathname === '/skill/detail' && typeof query.skillId === 'string'
-          ? query.skillId
-          : undefined,
+      ...target,
       originalPrompt: defaultPrompt,
       input: optimizerInput,
       modelId: selectedModel,

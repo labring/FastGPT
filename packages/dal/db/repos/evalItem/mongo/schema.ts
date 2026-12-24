@@ -28,7 +28,6 @@ export type EvalItemMongoDoc = {
   errorMessage?: string | null;
   claimExpiredAt?: Date | null;
   claimToken?: string | null;
-  claimModelId?: string | null;
 };
 
 const EvalItemMongoSchema = new Schema(
@@ -70,7 +69,6 @@ const EvalItemMongoSchema = new Schema(
     errorMessage: String,
     // 原子抢占租约过期时间与持有凭据：防止并发 Worker 重抢与过期接管后旧 Worker 迟到写回，缺失时按可抢占/可恢复处理。
     claimExpiredAt: Date,
-    claimModelId: String,
     claimToken: String
   },
   {
