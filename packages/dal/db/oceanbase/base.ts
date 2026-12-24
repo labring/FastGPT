@@ -24,7 +24,13 @@ import {
   isDbUniqueConflictError,
   withUniqueConflict as wrapUniqueConflict
 } from '../errors';
-import { assertValidTtlMs } from '../parse';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
+import {
+  assertValidTtlMs,
+  clampQueryLimit,
+  clampQueryOffset,
+  isQueryOffsetOutOfRange
+} from '../parse';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../runtime';
 import {
   buildDbTimezoneChunks,
@@ -1518,6 +1524,72 @@ export abstract class OceanBaseRepositoryBase<
   /** 安全规范化合法 24-hex 实体 ID，非法输入返回 `null`。 */
   protected tryNormalizeId(id: string): string | null {
     return isValidEntityId(id) ? normalizeEntityId(id) : null;
+  }
+
+  /**
+   * 解析可选 24-hex 实体 ID：`undefined` 视为未传（`{ valid: true }`），
+   * 其余非合法值（含空串）返回 `{ valid: false }` 供调用方短路空结果。
+   */
+  protected parseOptionalEntityId(value?: string): { valid: true; id?: string } | { valid: false } {
+    if (value === undefined) {
+      return { valid: true };
+    }
+    const normalized = this.tryNormalizeId(value);
+    if (normalized === null) {
+      return { valid: false };
+    }
+    return { valid: true, id: normalized };
+  }
+
+  /**
+   * 先执行 `COUNT(*)` 并在空集、越界或 `OFFSET+LIMIT` 超出安全整数上界时短路，
+   * 规避 SeekDB INT64 溢出及多余联表扫描；调用方须先在首行调用 `this.readDb({ tx, useReadReplica })`。
+   */
+  protected async runPagedCountAndSelect<TRow>({
+    countQuery,
+    buildPageQuery,
+    offset,
+    limit,
+    defaultLimit = 20,
+    maxLimit = PaginationPageSizeLimit
+  }: {
+    countQuery: () => Promise<{ count: string | number | bigint } | undefined>;
+    buildPageQuery: (params: { offset: number; limit: number }) => Promise<TRow[]>;
+    offset: number;
+    limit: number;
+    defaultLimit?: number;
+    maxLimit?: number;
+  }): Promise<{ rows: TRow[]; total: number }> {
+    if (
+      !Number.isInteger(defaultLimit) ||
+      defaultLimit < 1 ||
+      !Number.isInteger(maxLimit) ||
+      maxLimit < 1 ||
+      defaultLimit > maxLimit
+    ) {
+      throw new RangeError(
+        `runPagedCountAndSelect requires positive integers with defaultLimit <= maxLimit, got defaultLimit=${defaultLimit}, maxLimit=${maxLimit}`
+      );
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
+    const countRow = await countQuery();
+    const rawCount = countRow?.count ?? 0;
+    const parsedCount =
+      typeof rawCount === 'bigint' ? Number(rawCount) : parseOceanBaseIntegerColumn(rawCount);
+    if (typeof parsedCount !== 'number' || !Number.isSafeInteger(parsedCount) || parsedCount < 0) {
+      throw new RangeError(
+        `runPagedCountAndSelect expected non-negative safe integer count, got ${String(rawCount)}`
+      );
+    }
+    const total = parsedCount;
+    if (total === 0 || safeOffset >= total || isQueryOffsetOutOfRange(safeOffset, safeLimit)) {
+      return { rows: [], total };
+    }
+
+    const rows = await buildPageQuery({ offset: safeOffset, limit: safeLimit });
+    return { rows, total };
   }
 
   /**
