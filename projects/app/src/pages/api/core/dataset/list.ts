@@ -6,9 +6,12 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
+import { resolveExternalDatasetPluginDisplayMap } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
@@ -117,9 +120,24 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
     ...(searchKey ? { searchKey } : {}),
     sort: datasetSort
   });
-  const modelHandle = await getTeamModelHandle({ teamId });
+  const lang = req.headers ? getLocale(req) : undefined;
+  const externalPluginIds = myDatasets
+    .filter((dataset) => dataset.type === DatasetTypeEnum.externalDataset)
+    .map((dataset) => dataset.externalDatasetConfig?.pluginId)
+    .filter((id): id is string => Boolean(id));
+  const [modelHandle, externalPluginDisplayMap] = await Promise.all([
+    getTeamModelHandle({ teamId }),
+    resolveExternalDatasetPluginDisplayMap({ pluginIds: externalPluginIds, lang })
+  ]);
   const formatDatasets = myDatasets
     .map((dataset) => {
+      const externalPluginId =
+        dataset.type === DatasetTypeEnum.externalDataset
+          ? dataset.externalDatasetConfig?.pluginId
+          : undefined;
+      const externalPluginDisplay = externalPluginId
+        ? externalPluginDisplayMap.get(externalPluginId)
+        : undefined;
       const vectorModel = modelHandle.findModelData(
         getDatasetModelReference(dataset, 'embedding'),
         { type: 'embedding' }
@@ -161,7 +179,15 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
         createTime: dataset.createTime ?? getEntityIdTimestamp(String(dataset._id)),
         updateTime: dataset.updateTime,
         permission: Per,
-        private: privateDataset
+        private: privateDataset,
+        ...(externalPluginId
+          ? {
+              externalDatasetPluginName: externalPluginDisplay?.name || externalPluginId,
+              ...(externalPluginDisplay?.avatar
+                ? { externalDatasetPluginAvatar: externalPluginDisplay.avatar }
+                : {})
+            }
+          : {})
       };
     })
     .filter((app) => app.permission.hasReadPer);

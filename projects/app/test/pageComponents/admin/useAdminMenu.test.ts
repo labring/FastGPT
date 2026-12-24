@@ -70,11 +70,12 @@ describe('getAdminMenuList', () => {
     expect(overviewMenu?.value).toBe('/admin/license');
     expect(overviewMenu?.children).toBeUndefined();
 
-    // 系统资源子菜单：仅系统模型、系统工具（应用模板为商业版特性不可见）
+    // 系统资源子菜单：系统模型、系统工具、外部知识库（应用模板为商业版特性不可见）
     const resourceMenu = menus.find((item) => item.label === '系统资源');
     expect(resourceMenu?.children?.map((c) => c.value)).toEqual([
       '/admin/resources/model',
-      '/admin/resources/tool'
+      '/admin/resources/tool',
+      '/admin/resources/external_dataset'
     ]);
 
     // 空变量列表不展示外部提供商；支付配置 pay 页面全为商业字段，自动隐藏。

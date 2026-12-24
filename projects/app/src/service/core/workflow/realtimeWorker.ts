@@ -25,7 +25,9 @@ import {
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import type { AIChatItemType, HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
 import {
+  filterNodeResponseTreeData,
   removeEmptyUserInput,
+  sanitizeNodeResponseQuotes,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
@@ -302,7 +304,12 @@ export const executeAppChatRealtimeRun = async ({
         retainDatasetCite: input.workflowRetainDatasetCite,
         workflowStreamResponse: prepared.workflowResponseWrite,
         ...(input.apiVersion === 'v2'
-          ? { responseAllData: input.responseAllData, responseDetail: input.showCite }
+          ? {
+              responseAllData: input.responseAllData,
+              responseDetail: input.showCite,
+              ...(input.showFullText !== undefined ? { showFullText: input.showFullText } : {}),
+              isPublicShare: Boolean(input.shareId)
+            }
           : {}),
         nodeResponseWriteConfig: {
           persistToDb: input.shouldPersistChatRound,
@@ -421,10 +428,50 @@ export const executeAppChatRealtimeRun = async ({
         (sum, item) => sum + (item.totalPoints || 0),
         0
       );
+      const isPublicShare = Boolean(input.shareId);
+      // v2 受限分享（showCite=true 且 showFullText!==true）在实时帧阶段未提前下发 quoteList；
+      // 终态 AI 正文就绪后按实际引用 ID 补发白名单预览补丁帧（省略累计型数值字段避免前端合并重复累加）。
+      const citedQuotePatchFrames =
+        input.stream &&
+        input.apiVersion === 'v2' &&
+        isPublicShare &&
+        input.showCite &&
+        input.showFullText !== true &&
+        !scheduleFailure
+          ? (input.responseAllData
+              ? sanitizeNodeResponseQuotes({
+                  nodeResponses: dispatchRes.flatNodeResponses ?? [],
+                  isPublicShare: true,
+                  showCite: true,
+                  showFullText: false,
+                  aiResponseValue: dispatchRes.assistantResponses
+                })
+              : filterNodeResponseTreeData({
+                  nodeResponses: dispatchRes.flatNodeResponses ?? [],
+                  responseDetail: true,
+                  showFullText: false,
+                  aiResponseValue: dispatchRes.assistantResponses
+                })
+            )
+              .filter((node) => Array.isArray(node.quoteList) && node.quoteList.length > 0)
+              .map((node) => ({
+                id: node.id,
+                ...(node.parentId !== undefined ? { parentId: node.parentId } : {}),
+                nodeId: node.nodeId,
+                moduleName: node.moduleName,
+                moduleType: node.moduleType,
+                quoteList: node.quoteList
+              }))
+          : [];
       return {
         writeBeforeTerminal:
           input.stream && !scheduleFailure
-            ? () => prepared.controlResponseWrite(workflowSseEvent.answerStop())
+            ? () => {
+                for (const patchFrame of citedQuotePatchFrames) {
+                  prepared.controlResponseWrite(workflowSseEvent.flowNodeResponse(patchFrame));
+                }
+                prepared.controlResponseWrite(workflowSseEvent.answerStop());
+              }
             : undefined,
         terminalPayload: scheduleFailure ?? {
           status: dispatchRes.stopped ? 'stopped' : 'completed',
@@ -440,7 +487,13 @@ export const executeAppChatRealtimeRun = async ({
               outLinkUid: input.outLinkUid,
               shareId: input.shareId,
               appName: app.name,
-              flowResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
+              flowResponses: sanitizeNodeResponseQuotes({
+                nodeResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
+                isPublicShare: true,
+                showCite: input.showCite,
+                showFullText: input.showFullText,
+                aiResponseValue: dispatchRes.assistantResponses
+              }),
               chatId: input.chatId
             });
             void Promise.resolve(addOutLinkUsage({ shareId: input.shareId, totalPoints })).catch(
@@ -610,7 +663,9 @@ export const executeAppTestRealtimeRun = async ({
       const scheduleFailure = getScheduleFailure(dispatchRes, input.responseChatItemId);
       if (scheduleFailure) return { terminalPayload: scheduleFailure };
       return {
-        writeBeforeTerminal: () => prepared.controlResponseWrite(workflowSseEvent.answerStop()),
+        writeBeforeTerminal: () => {
+          prepared.controlResponseWrite(workflowSseEvent.answerStop());
+        },
         terminalPayload: {
           status: dispatchRes.stopped ? 'stopped' : 'completed',
           doneEvent: SseResponseEventEnum.answer,

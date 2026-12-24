@@ -2,6 +2,7 @@ import type { ToolListBody, ToolListResponse } from '@/pages/api/tool/list';
 import type { ToolDetailResponse } from '@/pages/api/tool/detail';
 import type { ToolListResponse as ToolVersionListResponse } from '@/pages/api/tool/versions';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 
 export const getMarketplaceTools = async (body: ToolListBody) => {
   const res = await fetch('api/tool/list', {
@@ -19,7 +20,7 @@ export const getMarketplaceToolDetail = async ({
 }: {
   toolId: string;
   version?: string;
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
 }) => {
   const params = new URLSearchParams({ toolId });
   if (version) {
@@ -35,10 +36,7 @@ export const getMarketplaceToolDetail = async ({
   return res.data as ToolDetailResponse;
 };
 
-export const getMarketplaceToolVersions = async (
-  toolId?: string,
-  type?: 'tool' | 'moderation'
-) => {
+export const getMarketplaceToolVersions = async (toolId?: string, type?: MarketplacePluginType) => {
   const params = new URLSearchParams();
   if (toolId) {
     params.set('toolId', toolId);
@@ -65,7 +63,7 @@ export const getDownloadURL = async ({
 }: {
   toolId: string;
   version?: string;
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
 }) => {
   const params = new URLSearchParams({ toolId });
   if (version) {

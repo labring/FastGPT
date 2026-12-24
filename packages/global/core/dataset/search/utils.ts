@@ -3,7 +3,7 @@ import { ModelErrEnum } from '../../../common/error/code/model';
 import { UserConfigError, UserError } from '../../../common/error/utils';
 import { i18nT } from '../../../common/i18n/utils';
 import { optionalFallbackEnum } from '../../../common/zod/enum';
-import { SearchScoreTypeEnum } from '../constants';
+import { DatasetSearchModeEnum, DatasetTypeEnum, SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
 
 /** 跨 Embedding 联合检索时系统默认重排模型的可用状态读契约（目录响应与业务状态单一来源，兼容旧目录缺字段与未知值）。 */
@@ -80,23 +80,69 @@ export const normalizeRerankCandidateNum = (value?: number | null) => {
 };
 
 /**
- * 判断已选有效知识库是否包含 2 个及以上不同的 Embedding 模型。
- * 忽略已失效/异常（error）条目；`modelId` 缺失时回退兼容历史 `vectorModel.model`；前后端共用同一口径。
+ * 判断当前所选知识库集合是否仅包含单个第三方只读外部知识库。
+ * 单外部库时检索参数由上游控制，SimpleApp / ChatAgent / 工作流共用此单一事实源隐藏参数按钮、摘要与弹窗；
+ * 原生库、多外部库或原生+外部混选时均允许编辑共享检索参数。
+ */
+export const isSingleExternalDatasetOnly = (
+  datasets?: ReadonlyArray<{ type?: string } | null | undefined>
+): boolean =>
+  Boolean(
+    datasets && datasets.length === 1 && datasets[0]?.type === DatasetTypeEnum.externalDataset
+  );
+
+/**
+ * 判断已选有效知识库是否包含 2 个及以上不同的召回源：
+ * - 同种 Embedding 模型的原生知识库合并为 1 个召回源；
+ * - 每个外部知识库（`externalDataset`）独立作为 1 个召回源（跨外部库或原生 + 外部库均需重排统一打分）；
+ * - 忽略已失效/异常（error）条目；`modelId` 缺失时回退兼容历史 `vectorModel.model`；前后端共用同一口径。
  */
 export const hasMultipleDatasetEmbeddingModels = (
-  datasets?: ReadonlyArray<{ error?: unknown; vectorModel?: { modelId?: string; model?: string } }>
+  datasets?: ReadonlyArray<{
+    datasetId?: string;
+    _id?: string;
+    type?: string;
+    error?: unknown;
+    vectorModel?: { modelId?: string; model?: string };
+  }>
 ): boolean => {
   if (!datasets || datasets.length < 2) return false;
-  const modelKeys = new Set<string>();
+  const sourceKeys = new Set<string>();
+  let externalIndex = 0;
   for (const dataset of datasets) {
     if (dataset.error) continue;
-    const modelKey = dataset.vectorModel?.modelId?.trim() || dataset.vectorModel?.model?.trim();
-    if (!modelKey) continue;
-    modelKeys.add(modelKey);
-    if (modelKeys.size >= 2) return true;
+    if (dataset.type === DatasetTypeEnum.externalDataset) {
+      const externalId = dataset.datasetId?.trim() || dataset._id?.trim() || `${externalIndex++}`;
+      sourceKeys.add(`external:${externalId}`);
+    } else {
+      const modelKey = dataset.vectorModel?.modelId?.trim() || dataset.vectorModel?.model?.trim();
+      if (!modelKey) continue;
+      sourceKeys.add(`embedding:${modelKey}`);
+    }
+    if (sourceKeys.size >= 2) return true;
   }
   return false;
 };
+
+/**
+ * 判断知识库检索是否会触发自动重排（未手动开启重排且存在多个异构召回源）：
+ * - 纯原生知识库在 `fullTextRecall`（全文检索）下不走向量空间对齐，不触发自动重排；
+ * - 包含外部知识库时，即使选择了全文检索，外部库仍按独立召回源返回异构分值，需自动重排统一打分。
+ */
+export const isAutoDatasetReRank = ({
+  usingReRank = false,
+  hasMultiEmbeddingModels = false,
+  hasExternalDataset = false,
+  searchMode
+}: {
+  usingReRank?: boolean;
+  hasMultiEmbeddingModels?: boolean;
+  hasExternalDataset?: boolean;
+  searchMode?: `${DatasetSearchModeEnum}`;
+}): boolean =>
+  !usingReRank &&
+  hasMultiEmbeddingModels &&
+  (hasExternalDataset || searchMode !== DatasetSearchModeEnum.fullTextRecall);
 
 /* dataset search result concat */
 export const datasetSearchResultConcat = (
@@ -167,4 +213,24 @@ export const datasetSearchResultConcat = (
     const { rrfScore: _, ...result } = item;
     return result;
   });
+};
+
+/** 剥离仅限服务端使用的外部目标身份指纹字段，避免经出站响应或客户端 DTO 泄露。 */
+export const stripExternalTargetFingerprint = <T extends Record<string, unknown>>(
+  item: T
+): Omit<T, 'externalTargetFingerprint'> => {
+  if (!('externalTargetFingerprint' in item)) {
+    return item;
+  }
+  const { externalTargetFingerprint: _fingerprint, ...rest } = item;
+  return rest;
+};
+
+/** 从服务端持久化引用记录中读取内部外部目标指纹，仅用于后端鉴权校验。 */
+export const getExternalTargetFingerprint = (item: unknown): string | undefined => {
+  if (!item || typeof item !== 'object') {
+    return undefined;
+  }
+  const value = Reflect.get(item, 'externalTargetFingerprint');
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 };

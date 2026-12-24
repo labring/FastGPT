@@ -196,5 +196,8 @@
   "toolkit_marketplace_submit_request": "أرسل طلبًا",
   "toolkit_marketplace_title": "استكشف المزيد من الملحقات",
   "toolkit_uninstalled_only": "عرض غير المثبّت فقط",
-  "toolkit_updatable": "تحديثات متاحة"
+  "toolkit_updatable": "تحديثات متاحة",
+  "admin_type_external_dataset_full": "قاعدة معرفة خارجية (externalDataset)",
+  "confirm_disable_external_dataset_with_refs": "تستخدم {{count}} قاعدة معرفة نشطة هذه الإضافة حالياً. لن يؤدي تعطيلها إلى حذفها، ولكن سيتوقف البحث فيها مؤقتاً. هل تريد المتابعة؟",
+  "tab_external_dataset": "قاعدة معرفة خارجية"
 }

@@ -45,6 +45,7 @@ export const parseSelectedDatasetSnapshots = (value: unknown): SelectedDatasetSn
       datasetId,
       ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
       ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
+      ...(parsed.data.type !== undefined ? { type: parsed.data.type } : {}),
       ...(parsed.data.vectorModel?.modelId !== undefined ||
       parsed.data.vectorModel?.model !== undefined
         ? {
@@ -72,6 +73,7 @@ export const normalizeSelectedDatasets = (value: unknown): SelectedDatasetType[]
     datasetId: snapshot.datasetId,
     name: snapshot.name ?? snapshot.datasetId,
     avatar: snapshot.avatar ?? '',
+    ...(snapshot.type !== undefined ? { type: snapshot.type } : {}),
     vectorModel: {
       ...(snapshot.vectorModel?.modelId !== undefined
         ? { modelId: snapshot.vectorModel.modelId }

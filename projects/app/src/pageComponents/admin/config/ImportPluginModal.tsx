@@ -40,8 +40,17 @@ type UploadedPluginFile = SelectFileItemType & {
   toolTags?: string[];
 };
 
-const isPluginDuplicated = (tools: GetAdminSystemToolsResponseType, pluginId: string) =>
-  tools.some((tool) => tool.id === `${AppToolSourceEnum.systemTool}-${pluginId}`);
+const isPluginDuplicated = ({
+  tools,
+  existingPluginIds,
+  pluginId
+}: {
+  tools?: GetAdminSystemToolsResponseType;
+  existingPluginIds?: string[];
+  pluginId: string;
+}) =>
+  Boolean(existingPluginIds?.includes(pluginId)) ||
+  Boolean(tools?.some((tool) => tool.id === `${AppToolSourceEnum.systemTool}-${pluginId}`));
 
 const isZipFileName = (name: string) => name.toLowerCase().endsWith('.zip');
 
@@ -89,11 +98,13 @@ const ImportPluginModal = ({
   onClose,
   onSuccess,
   tools,
+  existingPluginIds,
   mode = 'admin'
 }: {
   onClose: () => void;
   onSuccess?: () => void;
-  tools: GetAdminSystemToolsResponseType;
+  tools?: GetAdminSystemToolsResponseType;
+  existingPluginIds?: string[];
   mode?: 'admin' | 'team';
 }) => {
   const { t, i18n } = useSafeTranslation();
@@ -113,7 +124,11 @@ const ImportPluginModal = ({
       parseResult: UploadPkgPluginItemType,
       nameSuffix?: string
     ): UploadedPluginFile => {
-      const isDuplicated = isPluginDuplicated(tools, parseResult.pluginId);
+      const isDuplicated = isPluginDuplicated({
+        tools,
+        existingPluginIds,
+        pluginId: parseResult.pluginId
+      });
       const toolId = `${AppToolSourceEnum.systemTool}-${parseResult.pluginId}`;
       const sourceName = getSourceName(file);
 
@@ -137,7 +152,7 @@ const ImportPluginModal = ({
         permission: parseResult.permission
       };
     },
-    [allTags, i18n.language, tools]
+    [allTags, existingPluginIds, i18n.language, tools]
   );
 
   const parseUploadFailureMessage = useCallback(
@@ -257,7 +272,13 @@ const ImportPluginModal = ({
                 icon: parseResult.icon || files[0].icon,
                 name: selectPluginText(parseResult.name, i18n.language) || parseResult.pluginId,
                 size: files[0].size,
-                status: isPluginDuplicated(tools, parseResult.pluginId) ? 'duplicate' : 'success',
+                status: isPluginDuplicated({
+                  tools,
+                  existingPluginIds,
+                  pluginId: parseResult.pluginId
+                })
+                  ? 'duplicate'
+                  : 'success',
                 toolId: `${AppToolSourceEnum.systemTool}-${parseResult.pluginId}`,
                 toolName: selectPluginText(parseResult.name, i18n.language),
                 toolIntro: selectPluginText(parseResult.description, i18n.language),
@@ -299,6 +320,7 @@ const ImportPluginModal = ({
       allTags,
       buildUploadFailureFile,
       buildUploadedPluginFile,
+      existingPluginIds,
       i18n.language,
       parseUploadErrorMessage,
       t,

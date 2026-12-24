@@ -2,6 +2,7 @@ import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
   filterNodeResponseTreeData,
   findFailedResponseNode,
+  sanitizeNodeResponseQuotes,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import { getChildrenResponses } from '@fastgpt/global/core/chat/utils/mergeNode';
@@ -86,19 +87,37 @@ export const filterWorkflowFinalResponseData = ({
   responseData,
   responseAllData,
   responseDetail,
-  canReadModerationRecords = false
+  canReadModerationRecords = false,
+  isPublicShare = false,
+  showFullText,
+  aiResponseValue
 }: {
   responseData: ChatHistoryItemResType[];
   responseAllData?: boolean;
   responseDetail?: boolean;
   canReadModerationRecords?: boolean;
+  isPublicShare?: boolean;
+  showFullText?: boolean;
+  aiResponseValue?: readonly unknown[];
 }) => {
   if (responseAllData) {
-    return canReadModerationRecords
+    const moderationSanitized = canReadModerationRecords
       ? responseData
       : stripModerationRecordsFromNodeResponses(responseData);
+    return sanitizeNodeResponseQuotes({
+      nodeResponses: moderationSanitized,
+      isPublicShare,
+      showCite: Boolean(responseDetail),
+      showFullText,
+      aiResponseValue
+    });
   }
-  return filterNodeResponseTreeData({ nodeResponses: responseData, responseDetail });
+  return filterNodeResponseTreeData({
+    nodeResponses: responseData,
+    responseDetail,
+    showFullText,
+    aiResponseValue
+  });
 };
 
 /**

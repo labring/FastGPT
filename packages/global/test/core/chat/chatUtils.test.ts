@@ -11,6 +11,7 @@ import type {
   ChatHistoryItemResType,
   AIChatItemValueItemType
 } from '@fastgpt/global/core/chat/type';
+import type { InternalSearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { SANDBOX_SHELL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import {
   concatHistories,
@@ -247,42 +248,44 @@ describe('filterPublicNodeResponseData', () => {
 
   it('should recursively filter childrenResponses', () => {
     const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: 'agent',
-        nodeId: 'agent-node',
-        moduleName: 'Agent',
-        moduleType: FlowNodeTypeEnum.agent,
-        childTotalPoints: 2,
-        childResponseCount: 1,
-        childrenResponses: [
-          {
-            id: 'dataset',
-            parentId: 'agent',
-            nodeId: 'dataset-node',
-            moduleName: 'Dataset Search',
-            moduleType: FlowNodeTypeEnum.datasetSearchNode,
-            quoteList: [
-              {
-                id: 'quote-1',
-                q: 'private question',
-                a: 'private answer',
-                datasetId: 'dataset-1',
-                collectionId: 'collection-1',
-                sourceName: 'source',
-                chunkIndex: 0,
-                score: []
-              }
-            ]
-          },
-          {
-            id: 'hidden',
-            nodeId: 'hidden-node',
-            moduleName: 'Hidden',
-            moduleType: FlowNodeTypeEnum.chatNode,
-            textOutput: 'hidden'
-          }
-        ]
-      }
+      Object.assign(
+        {
+          id: 'agent',
+          nodeId: 'agent-node',
+          moduleName: 'Agent',
+          moduleType: FlowNodeTypeEnum.agent,
+          childResponseCount: 1,
+          childrenResponses: [
+            {
+              id: 'dataset',
+              parentId: 'agent',
+              nodeId: 'dataset-node',
+              moduleName: 'Dataset Search',
+              moduleType: FlowNodeTypeEnum.datasetSearchNode,
+              quoteList: [
+                {
+                  id: 'quote-1',
+                  q: 'private question',
+                  a: 'private answer',
+                  datasetId: 'dataset-1',
+                  collectionId: 'collection-1',
+                  sourceName: 'source',
+                  chunkIndex: 0,
+                  score: []
+                }
+              ]
+            },
+            {
+              id: 'hidden',
+              nodeId: 'hidden-node',
+              moduleName: 'Hidden',
+              moduleType: FlowNodeTypeEnum.chatNode,
+              textOutput: 'hidden'
+            }
+          ]
+        },
+        { childTotalPoints: 2 }
+      )
     ];
 
     const result = filterPublicNodeResponseData({
@@ -312,6 +315,152 @@ describe('filterPublicNodeResponseData', () => {
       moduleType: FlowNodeTypeEnum.agent,
       childrenResponses: result[0].childrenResponses
     });
+  });
+
+  it('prunes uncited quotes, retrievalResults, arbitrary metadata and full-text fields when showFullText is false', () => {
+    const citedExtId = 'ext-chunk-cited';
+    const uncitedExtId = 'ext-chunk-uncited';
+    const citedNativeId = '507f1f77bcf86cd799439011';
+    const citedExtQuote: InternalSearchDataResponseItemType = {
+      id: citedExtId,
+      datasetId: 'ds-ext',
+      collectionId: 'external:ds-ext:doc-1',
+      sourceName: 'Remote Spec.md',
+      q: 'Cited external snippet',
+      a: '',
+      chunkIndex: 1,
+      score: [],
+      updateTime: new Date(),
+      isExternalDataset: true,
+      externalDatasetPluginName: 'Dify',
+      sourceUrl: 'https://internal.example.com/secret-doc',
+      remoteDocumentId: 'remote-doc-1',
+      canReadExternalSource: true,
+      externalTargetFingerprint: 'v1:deadbeef',
+      retrievalRank: 1,
+      metadata: {
+        remoteChunkId: 'rc-1',
+        internalSecret: 'should-be-stripped'
+      }
+    };
+    const nodeResponses: ChatHistoryItemResType[] = [
+      {
+        id: 'search-1',
+        nodeId: 'search-node',
+        moduleName: 'Dataset Search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        runningTime: 0.4,
+        quoteList: [
+          citedExtQuote,
+          {
+            id: uncitedExtId,
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-2',
+            sourceName: 'Uncited Secret.md',
+            q: 'Uncited secret body',
+            a: '',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true,
+            sourceUrl: 'https://internal.example.com/uncited',
+            metadata: { internalSecret: 'leak' }
+          },
+          {
+            id: citedNativeId,
+            datasetId: 'ds-native',
+            collectionId: 'col-native',
+            sourceName: 'Native Doc.md',
+            q: 'Native full text should be hidden',
+            a: 'Native answer should be hidden',
+            chunkIndex: 2,
+            score: []
+          }
+        ],
+        retrievalResults: [
+          {
+            id: 'candidate-only',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-3',
+            sourceName: 'Candidate.md',
+            q: 'Rerank candidate body should never leak',
+            a: '',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true
+          }
+        ]
+      }
+    ];
+
+    const aiResponseValue: AIChatItemValueItemType[] = [
+      {
+        text: {
+          content: `Answered from [${citedExtId}](CITE) and [${citedNativeId}](QUOTE).`
+        }
+      }
+    ];
+
+    // showCite=false: 不返回任何 quoteList 或 retrievalResults
+    const hiddenRes = filterPublicNodeResponseData({
+      nodeRespones: nodeResponses,
+      responseDetail: false,
+      showFullText: false,
+      aiResponseValue
+    });
+    expect(hiddenRes[0].quoteList).toBeUndefined();
+    expect(hiddenRes[0].retrievalResults).toBeUndefined();
+
+    // showCite=true & showFullText=false: 仅保留 AI 正文实际引用的项，且按预览白名单裁剪
+    const restrictedRes = filterPublicNodeResponseData({
+      nodeRespones: nodeResponses,
+      responseDetail: true,
+      showFullText: false,
+      aiResponseValue
+    });
+    expect(restrictedRes[0].retrievalResults).toBeUndefined();
+    expect(restrictedRes[0].quoteList).toEqual([
+      {
+        id: citedExtId,
+        datasetId: 'ds-ext',
+        collectionId: 'external:ds-ext:doc-1',
+        sourceName: 'Remote Spec.md',
+        chunkIndex: 1,
+        score: [],
+        q: 'Cited external snippet',
+        isExternalDataset: true,
+        externalDatasetPluginName: 'Dify'
+      },
+      {
+        id: citedNativeId,
+        datasetId: 'ds-native',
+        collectionId: 'col-native',
+        sourceName: 'Native Doc.md',
+        chunkIndex: 2,
+        score: []
+      }
+    ]);
+
+    // showCite=true & showFullText=false 但缺少 AI 正文时 fail-closed 返回空引用列表
+    const failClosedRes = filterPublicNodeResponseData({
+      nodeRespones: nodeResponses,
+      responseDetail: true,
+      showFullText: false
+    });
+    expect(failClosedRes[0].quoteList).toEqual([]);
+    expect(failClosedRes[0].retrievalResults).toBeUndefined();
+
+    // showCite=true & showFullText=true: 仍必须剥离 internal target fingerprint 与任意外部 metadata（仅保留 remoteChunkId）
+    const fullTextRes = filterPublicNodeResponseData({
+      nodeRespones: nodeResponses,
+      responseDetail: true,
+      showFullText: true,
+      aiResponseValue
+    });
+    expect(fullTextRes[0].quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(fullTextRes[0].quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-1' });
+    expect(fullTextRes[0].quoteList?.[0]?.sourceUrl).toBe(
+      'https://internal.example.com/secret-doc'
+    );
   });
 });
 
@@ -885,6 +1034,7 @@ describe('findFailedResponseNode', () => {
       findFailedResponseNode([
         {
           id: 'sandbox-tool',
+          nodeId: 'sandbox-tool',
           moduleName: '虚拟机/列出目录',
           moduleType: FlowNodeTypeEnum.tool,
           errorText: 'File not found'
@@ -898,6 +1048,7 @@ describe('findFailedResponseNode', () => {
       findFailedResponseNode([
         {
           id: 'catch-node',
+          nodeId: 'catch-node',
           moduleName: 'HTTP 请求',
           moduleType: FlowNodeTypeEnum.httpRequest468,
           errorText: 'Network timeout',
@@ -910,6 +1061,7 @@ describe('findFailedResponseNode', () => {
   it('returns root node error when present', () => {
     const rootNode: ChatHistoryItemResType = {
       id: 'root-llm',
+      nodeId: 'root-llm',
       moduleName: '主模型',
       moduleType: FlowNodeTypeEnum.chatNode,
       errorText: 'Quota exhausted'
@@ -921,6 +1073,7 @@ describe('findFailedResponseNode', () => {
   it('returns root toolCall node error when toolCall failed', () => {
     const toolCallNode: ChatHistoryItemResType = {
       id: 'root-tool-call',
+      nodeId: 'root-tool-call',
       moduleName: '工具调用',
       moduleType: FlowNodeTypeEnum.toolCall,
       errorText: 'Sandbox capacity exceeded'
@@ -932,12 +1085,14 @@ describe('findFailedResponseNode', () => {
   it('prefers root node error over child node error', () => {
     const rootNode: ChatHistoryItemResType = {
       id: 'loop-run',
+      nodeId: 'loop-run',
       moduleName: '循环节点',
       moduleType: FlowNodeTypeEnum.loopRun,
       errorText: 'Loop failed'
     };
     const childNode: ChatHistoryItemResType = {
       id: 'child-step',
+      nodeId: 'child-step',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'loop-run',
@@ -950,6 +1105,7 @@ describe('findFailedResponseNode', () => {
   it('falls back to orphan child node error when parent container crashed before writing nodeResponse', () => {
     const orphanChild: ChatHistoryItemResType = {
       id: 'orphan-code',
+      nodeId: 'orphan-code',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'crashed-container',
@@ -962,6 +1118,7 @@ describe('findFailedResponseNode', () => {
   it('returns standalone canvas pluginModule error', () => {
     const pluginNode: ChatHistoryItemResType = {
       id: 'canvas-plugin',
+      nodeId: 'canvas-plugin',
       moduleName: '工作流插件',
       moduleType: FlowNodeTypeEnum.pluginModule,
       toolInput: { text: 'test' },
@@ -974,11 +1131,13 @@ describe('findFailedResponseNode', () => {
   it('does not promote child node error when parent container is present and succeeded', () => {
     const parentNode: ChatHistoryItemResType = {
       id: 'parent-container',
+      nodeId: 'parent-container',
       moduleName: '循环容器',
       moduleType: FlowNodeTypeEnum.loopRun
     };
     const childNode: ChatHistoryItemResType = {
       id: 'child-step',
+      nodeId: 'child-step',
       parentId: 'parent-container',
       moduleName: '子节点',
       moduleType: FlowNodeTypeEnum.code,

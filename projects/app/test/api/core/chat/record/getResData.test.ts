@@ -1,6 +1,10 @@
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
-import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatRoleEnum,
+  ChatSourceTypeEnum,
+  GetChatTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -255,5 +259,212 @@ describe('getResData handler', () => {
     const res = await callHandler();
     expect(res[0].error).toBe('内容包含敏感信息，已拦截');
     expect(res[0].moderationRecords).toBeUndefined();
+  });
+
+  it('prunes uncited quotes, retrievalResults and arbitrary metadata for public share when showFullText is false', async () => {
+    const findByDataId = vi.fn().mockResolvedValue({
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 'Answer cites [ext-cited](CITE)' } }]
+    });
+    chatItemRepoOverrides.findByDataId = findByDataId;
+
+    mockChatItem({ obj: ChatRoleEnum.AI });
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      authType: GetChatTypeEnum.outLink,
+      showCite: true,
+      showFullText: false,
+      canWrite: false
+    });
+    mocks.getChatItemResponseData.mockResolvedValue([
+      {
+        id: 'ds-node',
+        nodeId: 'ds-node-id',
+        moduleName: '知识库搜索',
+        moduleType: 'datasetSearchNode',
+        runningTime: 0.3,
+        quoteList: [
+          {
+            id: 'ext-cited',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-1',
+            sourceName: 'PublicDoc.md',
+            q: 'Cited snippet',
+            a: '',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true,
+            externalDatasetPluginName: 'Dify',
+            sourceUrl: 'https://example.com/doc-1',
+            remoteDocumentId: 'doc-1',
+            canReadExternalSource: true,
+            externalTargetFingerprint: 'v1:abc',
+            metadata: { remoteChunkId: 'rc-1', secretKey: 'secret-value' }
+          },
+          {
+            id: 'ext-uncited',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-2',
+            sourceName: 'HiddenDoc.md',
+            q: 'Must not leak',
+            a: '',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true
+          }
+        ],
+        retrievalResults: [
+          {
+            id: 'rerank-candidate',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-3',
+            sourceName: 'Candidate.md',
+            q: 'Candidate must not leak',
+            a: '',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true
+          }
+        ]
+      }
+    ]);
+
+    const res = await handler({
+      query: {
+        appId,
+        chatId,
+        dataId,
+        shareId: 'share-1',
+        outLinkUid: 'visitor-1'
+      }
+    } as ApiRequestProps);
+
+    expect(findByDataId).toHaveBeenCalledTimes(1);
+    expect(res).toEqual([
+      {
+        moduleType: 'datasetSearchNode',
+        runningTime: 0.3,
+        quoteList: [
+          {
+            id: 'ext-cited',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-1',
+            sourceName: 'PublicDoc.md',
+            q: 'Cited snippet',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true,
+            externalDatasetPluginName: 'Dify'
+          }
+        ]
+      }
+    ]);
+  });
+
+  it('omits all quotes and retrievalResults for public share when showCite is false', async () => {
+    mockChatItem({ obj: ChatRoleEnum.AI });
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      authType: GetChatTypeEnum.outLink,
+      showCite: false,
+      showFullText: false,
+      canWrite: false
+    });
+    mocks.getChatItemResponseData.mockResolvedValue([
+      {
+        id: 'ds-node',
+        nodeId: 'ds-node-id',
+        moduleName: '知识库搜索',
+        moduleType: 'datasetSearchNode',
+        runningTime: 0.2,
+        quoteList: [
+          {
+            id: 'ext-cited',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-1',
+            sourceName: 'PublicDoc.md',
+            q: 'Hidden',
+            a: '',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true
+          }
+        ]
+      }
+    ]);
+
+    const res = await handler({
+      query: {
+        appId,
+        chatId,
+        dataId,
+        shareId: 'share-1',
+        outLinkUid: 'visitor-1'
+      }
+    } as ApiRequestProps);
+
+    expect(res).toEqual([
+      {
+        moduleType: 'datasetSearchNode',
+        runningTime: 0.2
+      }
+    ]);
+  });
+
+  it('strips internal externalTargetFingerprint even in authenticated full getResData responses', async () => {
+    mockChatItem({ obj: ChatRoleEnum.AI });
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      showCite: true,
+      showFullText: true,
+      canWrite: true
+    });
+    mocks.getChatItemResponseData.mockResolvedValue([
+      {
+        id: 'ds-node-full',
+        nodeId: 'ds-node-id',
+        moduleName: '知识库搜索',
+        moduleType: 'datasetSearchNode',
+        runningTime: 0.3,
+        quoteList: [
+          {
+            id: 'ext-1',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-1',
+            sourceName: 'PublicDoc.md',
+            q: 'External text',
+            a: '',
+            chunkIndex: 0,
+            score: [],
+            isExternalDataset: true,
+            externalTargetFingerprint: 'v1:internal-secret-fp'
+          }
+        ],
+        retrievalResults: [
+          {
+            id: 'ext-cand',
+            datasetId: 'ds-ext',
+            collectionId: 'external:ds-ext:doc-2',
+            sourceName: 'Cand.md',
+            chunkIndex: 1,
+            score: [],
+            isExternalDataset: true,
+            externalTargetFingerprint: 'v1:internal-secret-fp'
+          }
+        ]
+      }
+    ]);
+
+    const res = await callHandler();
+    expect(res[0].quoteList?.[0]).toMatchObject({
+      id: 'ext-1',
+      q: 'External text',
+      isExternalDataset: true
+    });
+    expect(res[0].quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(res[0].retrievalResults?.[0]).not.toHaveProperty('externalTargetFingerprint');
   });
 });

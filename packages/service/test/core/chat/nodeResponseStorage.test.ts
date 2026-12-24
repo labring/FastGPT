@@ -63,13 +63,15 @@ const dbBase = {
 };
 
 const makeResponse = (
-  overrides: Partial<ChatHistoryItemResType> & Pick<ChatHistoryItemResType, 'id'>
-): ChatHistoryItemResType => ({
-  nodeId: overrides.id,
-  moduleName: overrides.id,
-  moduleType: FlowNodeTypeEnum.agent,
-  ...overrides
-});
+  overrides: Partial<ChatHistoryItemResType> &
+    Pick<ChatHistoryItemResType, 'id'> & { childTotalPoints?: number }
+): ChatHistoryItemResType =>
+  ({
+    nodeId: overrides.id,
+    moduleName: overrides.id,
+    moduleType: FlowNodeTypeEnum.agent,
+    ...overrides
+  }) as ChatHistoryItemResType;
 
 describe('createChatItemResponseRows', () => {
   it('strips synonymMappings alongside q/a in slim quotes and retrieval candidates', async () => {
@@ -101,6 +103,62 @@ describe('createChatItemResponseRows', () => {
     expect(response.quoteList?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.retrievalResults?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.quoteList?.[0]).not.toHaveProperty('q');
+  });
+
+  it('preserves read-only snippet fields and target fingerprint on quoteList while stripping body/metadata from retrievalResults', async () => {
+    const externalQuote = {
+      id: 'ext-chunk-1',
+      datasetId: 'ext-dataset-id',
+      collectionId: 'external:ext-dataset-id:Handbook',
+      sourceName: 'Handbook',
+      sourceUrl: 'https://docs.example.com/handbook',
+      chunkIndex: 0,
+      score: [],
+      q: 'External readonly quote content',
+      isExternalDataset: true,
+      remoteDocumentId: 'doc-ext-1',
+      canReadExternalSource: true,
+      externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
+      metadata: { author: 'ops', remoteChunkId: 'seg-1' }
+    };
+    const createMany = vi.fn().mockResolvedValue(1);
+    const writer = new WorkflowNodeResponseWriter({
+      ...base,
+      batchSize: 1,
+      repo: { createMany }
+    });
+    await writer.record([
+      makeResponse({
+        id: 'ext-search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [externalQuote],
+        retrievalResults: [externalQuote]
+      })
+    ]);
+    const savedQuote = createMany.mock.calls[0][0].items[0].data.quoteList?.[0];
+    expect(savedQuote).toMatchObject({
+      id: 'ext-chunk-1',
+      isExternalDataset: true,
+      remoteDocumentId: 'doc-ext-1',
+      canReadExternalSource: true,
+      externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
+      q: 'External readonly quote content',
+      sourceUrl: 'https://docs.example.com/handbook',
+      metadata: { author: 'ops', remoteChunkId: 'seg-1' }
+    });
+
+    const savedCandidate = createMany.mock.calls[0][0].items[0].data.retrievalResults?.[0];
+    expect(savedCandidate).toMatchObject({
+      id: 'ext-chunk-1',
+      isExternalDataset: true,
+      sourceName: 'Handbook'
+    });
+    expect(savedCandidate).not.toHaveProperty('q');
+    expect(savedCandidate).not.toHaveProperty('metadata');
+    expect(savedCandidate).not.toHaveProperty('sourceUrl');
+    expect(savedCandidate).not.toHaveProperty('remoteDocumentId');
+    expect(savedCandidate).not.toHaveProperty('canReadExternalSource');
+    expect(savedCandidate).not.toHaveProperty('externalTargetFingerprint');
   });
 
   it('creates one row per input response and keeps childrenResponses inline', () => {
@@ -192,10 +250,12 @@ describe('createChatItemResponseRows', () => {
       ]
     });
 
-    expect(rows[0].data.childTotalPoints).toBeUndefined();
-    expect(rows[0].data.childrenResponses?.[0].childTotalPoints).toBeUndefined();
+    expect((rows[0].data as Record<string, unknown>).childTotalPoints).toBeUndefined();
+    expect(
+      (rows[0].data.childrenResponses?.[0] as Record<string, unknown> | undefined)?.childTotalPoints
+    ).toBeUndefined();
     expect(rows[0].data.childResponseCount).toBe(1);
-    expect(rows[1].data.childTotalPoints).toBeUndefined();
+    expect((rows[1].data as Record<string, unknown>).childTotalPoints).toBeUndefined();
     expect(rows[1].data.childResponseCount).toBe(1);
   });
 
@@ -224,20 +284,24 @@ describe('createChatItemResponseRows', () => {
           id: 'dataset-root',
           moduleType: FlowNodeTypeEnum.datasetSearchNode,
           quoteList: [
-            {
-              id: 'quote-1',
-              q: 'full question should not be stored',
-              a: 'full answer should not be stored',
-              indexes: [
-                { type: 'qa', dataId: 'data-1', text: 'full question should not be stored' }
-              ],
-              datasetId: 'dataset-1',
-              collectionId: 'collection-1',
-              sourceId: 'source-1',
-              sourceName: 'source',
-              chunkIndex: 0,
-              score: []
-            }
+            Object.assign(
+              {
+                id: 'quote-1',
+                q: 'full question should not be stored',
+                a: 'full answer should not be stored',
+                datasetId: 'dataset-1',
+                collectionId: 'collection-1',
+                sourceId: 'source-1',
+                sourceName: 'source',
+                chunkIndex: 0,
+                score: []
+              },
+              {
+                indexes: [
+                  { type: 'qa', dataId: 'data-1', text: 'full question should not be stored' }
+                ]
+              }
+            )
           ]
         })
       ]
@@ -666,7 +730,7 @@ describe('getChatItemResponseData', () => {
     // 1. DAL 原始读回保留稀疏持久化形状与历史数值评分，绝不提前填充展示默认值。
     const rows = await getChatItemResponseRows(base);
     expect(rows).toHaveLength(3);
-    expect(rows[0].data?.quoteList?.[0].score).toBe(0.9);
+    expect((rows[0].data?.quoteList?.[0] as { score?: unknown } | undefined)?.score).toBe(0.9);
     expect(rows[1].data).toEqual({
       id: 'dataset-search-1',
       runningTime: 0.5,
@@ -870,7 +934,7 @@ describe('WorkflowNodeResponseWriter', () => {
       childResponseCount: 1,
       childrenResponses: [expect.objectContaining({ id: 'child' })]
     });
-    expect(streamedRoot[0].childTotalPoints).toBeUndefined();
+    expect((streamedRoot[0] as Record<string, unknown>).childTotalPoints).toBeUndefined();
 
     await writer.record([makeResponse({ id: 'second' })]);
     expect(createMany).not.toHaveBeenCalled();

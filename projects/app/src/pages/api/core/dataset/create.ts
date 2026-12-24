@@ -3,6 +3,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { NextAPI } from '@/service/middleware/entry';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   CreateDatasetBodySchema,
@@ -19,6 +20,7 @@ import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transa
 import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
+import { prepareExternalDatasetConfigForSave } from '@fastgpt/service/core/dataset/externalDataset/service';
 
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -52,6 +54,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     vlmModelId,
     vlmModel,
     apiDatasetServer,
+    externalDatasetConfig: incomingExternalDatasetConfig,
     sangforFileParseConfig,
     inheritPermission
   } = parseApiInput({ req, bodySchema: CreateDatasetBodySchema }).body;
@@ -81,38 +84,61 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     isFolderType: (parentType) => parentType === DatasetTypeEnum.folder
   });
 
-  // check model valid & permission
-  const modelHandle = await getTeamModelHandle({ teamId });
-  const authorizedIds = await getAuthorizedModelIds({
-    actor: { teamId, tmbId, isRoot },
-    handle: modelHandle
-  });
-  const vectorModelStore =
-    modelHandle.getModelData(
-      { modelId: vectorModelId, model: vectorModel },
-      { type: 'embedding', optional: true, authorizedIds }
-    ) ?? modelHandle.getDefaultModelData('embedding', { authorizedIds });
-  const agentModelStore =
-    modelHandle.getModelData(
-      { modelId: agentModelId, model: agentModel },
-      { type: 'llm', optional: true, authorizedIds }
-    ) ?? modelHandle.getDefaultModelData('llm', { authorizedIds });
-  // 显式空值表示“不设置”，不能再补系统默认或按旧名称恢复；仅未传引用时沿用默认（无权限默认 VLM 自动降级为 undefined）。
-  const vlmModelStore = (() => {
-    if (vlmModelId !== undefined)
-      return modelHandle.getModelData(
-        { modelId: vlmModelId },
-        { type: 'llm', vision: true, optional: true, authorizedIds }
-      );
-    if (vlmModel !== undefined)
-      return modelHandle.getModelData(
-        { model: vlmModel },
-        { type: 'llm', vision: true, optional: true, authorizedIds }
-      );
-    return modelHandle.getDefaultModelData('datasetImageLLM', { authorizedIds });
-  })();
+  const isExternalDataset = type === DatasetTypeEnum.externalDataset;
+  if (
+    isExternalDataset &&
+    (!incomingExternalDatasetConfig || apiDatasetServer || sangforFileParseConfig)
+  ) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
+  const preparedExternalDataset = isExternalDataset
+    ? await prepareExternalDatasetConfigForSave({
+        incoming: incomingExternalDatasetConfig!
+      })
+    : undefined;
 
   const isFolder = type === DatasetTypeEnum.folder;
+  // check model valid & permission (第三方只读知识库不依赖本地向量/文本/视觉模型)
+  const datasetModelFields = isExternalDataset
+    ? {}
+    : await (async () => {
+        const modelHandle = await getTeamModelHandle({ teamId });
+        const authorizedIds = await getAuthorizedModelIds({
+          actor: { teamId, tmbId, isRoot },
+          handle: modelHandle
+        });
+        const vectorModelStore =
+          modelHandle.getModelData(
+            { modelId: vectorModelId, model: vectorModel },
+            { type: 'embedding', optional: true, authorizedIds }
+          ) ?? modelHandle.getDefaultModelData('embedding', { authorizedIds });
+        const agentModelStore =
+          modelHandle.getModelData(
+            { modelId: agentModelId, model: agentModel },
+            { type: 'llm', optional: true, authorizedIds }
+          ) ?? modelHandle.getDefaultModelData('llm', { authorizedIds });
+        // 显式空值表示“不设置”，不能再补系统默认或按旧名称恢复；仅未传引用时沿用默认（无权限默认 VLM 自动降级为 undefined）。
+        const vlmModelStore = (() => {
+          if (vlmModelId !== undefined)
+            return modelHandle.getModelData(
+              { modelId: vlmModelId },
+              { type: 'llm', vision: true, optional: true, authorizedIds }
+            );
+          if (vlmModel !== undefined)
+            return modelHandle.getModelData(
+              { model: vlmModel },
+              { type: 'llm', vision: true, optional: true, authorizedIds }
+            );
+          return modelHandle.getDefaultModelData('datasetImageLLM', { authorizedIds });
+        })();
+
+        return buildDatasetModelFields({
+          agent: agentModelStore,
+          embedding: vectorModelStore,
+          vlm: vlmModelStore,
+          isFolder
+        });
+      })();
   const datasetId = await withTeamResourceQuotaLock(
     { teamId, resource: isFolder ? 'datasetFolder' : 'dataset' },
     async (lease) => {
@@ -150,20 +176,19 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
             intro,
             teamId: String(teamId),
             tmbId: String(tmbId),
-            ...buildDatasetModelFields({
-              agent: agentModelStore,
-              embedding: vectorModelStore,
-              vlm: vlmModelStore,
-              isFolder
-            }),
-            avatar,
+            ...datasetModelFields,
+            avatar: avatar ?? preparedExternalDataset?.pluginDetail.icon,
             type,
-            apiDatasetServer,
+            ...(!isExternalDataset && apiDatasetServer ? { apiDatasetServer } : {}),
+            ...(preparedExternalDataset && {
+              externalDatasetConfig: preparedExternalDataset.config
+            }),
             // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
-            // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
-            ...(apiDatasetServer?.permissionSync === true &&
+            // folder 与 externalDataset 不开启 collection 权限。
+            ...(!isExternalDataset &&
+              apiDatasetServer?.permissionSync === true &&
               !isFolder && { collectionPermissionEnabled: true }),
-            ...(sangforFileParseConfig && { sangforFileParseConfig }),
+            ...(!isExternalDataset && sangforFileParseConfig && { sangforFileParseConfig }),
             // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
             inheritPermission
           },

@@ -1,13 +1,16 @@
-import { Box, Flex } from '@chakra-ui/react';
+import { Box, Flex, Link } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import Markdown from '@/components/Markdown';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
+import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 
 const QuoteItem = ({
   icon,
   sourceName,
+  sourceUrl,
+  onViewSource,
   onClick,
   alwaysShowCopy = false,
   q,
@@ -15,6 +18,8 @@ const QuoteItem = ({
 }: {
   icon: string;
   sourceName: string;
+  sourceUrl?: string;
+  onViewSource?: () => void;
   onClick?: () => void;
   alwaysShowCopy?: boolean;
   q: string;
@@ -65,6 +70,40 @@ const QuoteItem = ({
             </MyTooltip>
           </Flex>
         </Box>
+        {onViewSource ? (
+          <Box
+            as={'button'}
+            type={'button'}
+            fontSize={'10px'}
+            color={'primary.600'}
+            flexShrink={0}
+            ml={'auto'}
+            cursor={'pointer'}
+            _hover={{ textDecoration: 'underline' }}
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              onViewSource();
+            }}
+          >
+            {t('chat:external_source_view')}
+          </Box>
+        ) : (
+          sourceUrl &&
+          isValidHttpUrl(sourceUrl) && (
+            <Link
+              href={sourceUrl.trim()}
+              isExternal
+              rel={'noopener noreferrer'}
+              fontSize={'10px'}
+              color={'primary.600'}
+              flexShrink={0}
+              ml={'auto'}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {t('chat:external_source_view')}
+            </Link>
+          )
+        )}
       </Flex>
       {!isDeleted ? (
         <>

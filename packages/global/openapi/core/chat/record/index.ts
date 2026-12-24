@@ -9,6 +9,8 @@ import {
   GetQuoteResponseSchema,
   GetCollectionQuoteBodyRawSchema,
   GetCollectionQuoteResSchema,
+  GetExternalQuoteSourceBodyRawSchema,
+  GetExternalQuoteSourceResponseSchema,
   GetPaginationRecordsBodyRawSchema,
   GetPaginationRecordsResponseSchema,
   GetRecordsV2BodyRawSchema,
@@ -151,6 +153,31 @@ export const ChatRecordPath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: GetCollectionQuoteResSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/chat/record/getExternalQuoteSource': {
+    post: {
+      summary: '按需获取外部知识库引用原文',
+      description:
+        '校验对话权限、全文展示开关及消息实际引用白名单后，由服务端解密凭证并调用外部知识库插件 getDocument 返回原文分块、纯文本或安全外链',
+      tags: [DevApiTagsMap.chatRecord],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: GetExternalQuoteSourceBodyRawSchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '成功返回外部知识库原文内容',
+          content: {
+            'application/json': {
+              schema: GetExternalQuoteSourceResponseSchema
             }
           }
         }

@@ -328,5 +328,14 @@
   "view_citations": "查看引用",
   "sandbox_connection_closed": "沙箱连接已断开",
   "sandbox_invalid_file_name": "文件名不合法",
-  "processing_parallel_tools": "并行执行 {{count}} 个工具"
+  "processing_parallel_tools": "并行执行 {{count}} 个工具",
+  "external_dataset_no_full_text_tip": "外部知识库不支持查看原文",
+  "external_source_load_failed": "原文加载失败",
+  "external_source_hit_chunk": "命中分块",
+  "external_source_open_link": "在新窗口打开原文",
+  "external_source_prev_page": "上一页",
+  "external_source_next_page": "下一页",
+  "external_source_page_info": "第 {{page}} 页（共 {{total}} 段）",
+  "external_source_fallback_snapshot": "已保留本次命中的引用快照：",
+  "external_source_view": "查看原文"
 }

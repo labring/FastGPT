@@ -12,6 +12,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dynamic from 'next/dynamic';
 import MyBox from '@fastgpt/web/components/common/MyBox';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { SearchScoreTypeEnum, SearchScoreTypeMap } from '@fastgpt/global/core/dataset/constants';
 import type { ReadCollectionSourceBodyType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import Markdown from '@/components/Markdown';
@@ -87,6 +88,7 @@ const QuoteItem = ({
   canDownloadSource,
   canEditData,
   canEditDataset,
+  externalDatasetLabel,
   appId,
   skillId,
   sourceType,
@@ -101,9 +103,18 @@ const QuoteItem = ({
   canDownloadSource?: boolean;
   canEditData?: boolean;
   canEditDataset?: boolean;
+  externalDatasetLabel?: string;
 } & Omit<ReadCollectionSourceBodyType, 'collectionId' | 'customUid' | 'authProxy'>) => {
-  const { t } = useSafeTranslation();
+  const { t, i18n } = useSafeTranslation();
   const [editInputData, setEditInputData] = useState<{ dataId: string; collectionId: string }>();
+
+  const resolvedExternalLabel = quoteItem.isExternalDataset
+    ? externalDatasetLabel ||
+      (quoteItem.externalDatasetPluginName
+        ? parseI18nString(quoteItem.externalDatasetPluginName, i18n?.language || 'zh-CN')
+        : undefined) ||
+      t('dataset:external_dataset')
+    : undefined;
 
   const score = useMemo(() => {
     return formatScore(quoteItem.score);
@@ -122,75 +133,103 @@ const QuoteItem = ({
         display={'flex'}
         flexDirection={'column'}
       >
-        <Flex alignItems={'center'} mb={3} flexWrap={'wrap'} gap={3}>
-          {score?.primaryScore && (
-            <MyTooltip label={t(SearchScoreTypeMap[score.primaryScore.type]?.desc)}>
-              <Flex
-                px={'12px'}
-                py={'5px'}
-                borderRadius={'md'}
-                color={'primary.700'}
-                bg={'primary.50'}
-                borderWidth={'1px'}
-                borderColor={'primary.200'}
-                alignItems={'center'}
-                fontSize={'sm'}
+        {(score?.primaryScore || score.secondaryScore.length > 0) && (
+          <Flex alignItems={'center'} mb={3} flexWrap={'wrap'} gap={3}>
+            {score?.primaryScore && (
+              <MyTooltip
+                label={
+                  resolvedExternalLabel && score.primaryScore.type !== SearchScoreTypeEnum.reRank
+                    ? resolvedExternalLabel
+                    : t(SearchScoreTypeMap[score.primaryScore.type]?.desc)
+                }
               >
-                <Box>#{score.primaryScore.index + 1}</Box>
-                <Box borderRightColor={'primary.700'} borderRightWidth={'1px'} h={'14px'} mx={2} />
-                <Box>
-                  {t(SearchScoreTypeMap[score.primaryScore.type]?.label)}
-                  {SearchScoreTypeMap[score.primaryScore.type]?.showScore
-                    ? ` ${score.primaryScore.value?.toFixed(4)}`
-                    : ''}
-                </Box>
-              </Flex>
-            </MyTooltip>
-          )}
-          {score.secondaryScore.map((item, i) => {
-            const theme = scoreTheme[i];
-
-            return (
-              <MyTooltip key={item.type} label={t(SearchScoreTypeMap[item.type]?.desc)}>
-                <Box fontSize={'xs'}>
-                  <Flex alignItems={'flex-start'} lineHeight={1.2} mb={1}>
-                    <Box
-                      px={'5px'}
-                      borderWidth={'1px'}
-                      borderRadius={'sm'}
-                      mr={'2px'}
-                      {...(theme && {
-                        color: theme.color,
-                        bg: theme.bg,
-                        borderColor: theme.borderColor
-                      })}
-                    >
-                      <Box transform={'scale(0.9)'}>#{item.index + 1}</Box>
-                    </Box>
-                    <Box transform={'scale(0.9)'}>
-                      {t(SearchScoreTypeMap[item.type]?.label)}: {item.value.toFixed(4)}
-                    </Box>
-                  </Flex>
-                  <Box h={'4px'}>
-                    {SearchScoreTypeMap[item.type]?.showScore && (
-                      <Progress
-                        value={item.value * 100}
-                        h={'4px'}
-                        w={'100%'}
-                        size="sm"
-                        borderRadius={'20px'}
-                        {...(theme && {
-                          colorScheme: theme.colorScheme
-                        })}
-                        bg="#E8EBF0"
-                      />
-                    )}
+                <Flex
+                  px={'12px'}
+                  py={'5px'}
+                  borderRadius={'md'}
+                  color={'primary.700'}
+                  bg={'primary.50'}
+                  borderWidth={'1px'}
+                  borderColor={'primary.200'}
+                  alignItems={'center'}
+                  fontSize={'sm'}
+                >
+                  <Box>#{score.primaryScore.index + 1}</Box>
+                  <Box
+                    borderRightColor={'primary.700'}
+                    borderRightWidth={'1px'}
+                    h={'14px'}
+                    mx={2}
+                  />
+                  <Box>
+                    {resolvedExternalLabel && score.primaryScore.type !== SearchScoreTypeEnum.reRank
+                      ? resolvedExternalLabel
+                      : t(SearchScoreTypeMap[score.primaryScore.type]?.label)}
+                    {quoteItem.isExternalDataset ||
+                    SearchScoreTypeMap[score.primaryScore.type]?.showScore
+                      ? ` ${score.primaryScore.value?.toFixed(4)}`
+                      : ''}
                   </Box>
-                </Box>
+                </Flex>
               </MyTooltip>
-            );
-          })}
-        </Flex>
+            )}
+            {score.secondaryScore.map((item, i) => {
+              const theme = scoreTheme[i];
+              const isExternalSecondary =
+                Boolean(resolvedExternalLabel) && item.type !== SearchScoreTypeEnum.reRank;
+
+              return (
+                <MyTooltip
+                  key={item.type}
+                  label={
+                    isExternalSecondary
+                      ? resolvedExternalLabel
+                      : t(SearchScoreTypeMap[item.type]?.desc)
+                  }
+                >
+                  <Box fontSize={'xs'}>
+                    <Flex alignItems={'flex-start'} lineHeight={1.2} mb={1}>
+                      <Box
+                        px={'5px'}
+                        borderWidth={'1px'}
+                        borderRadius={'sm'}
+                        mr={'2px'}
+                        {...(theme && {
+                          color: theme.color,
+                          bg: theme.bg,
+                          borderColor: theme.borderColor
+                        })}
+                      >
+                        <Box transform={'scale(0.9)'}>#{item.index + 1}</Box>
+                      </Box>
+                      <Box transform={'scale(0.9)'}>
+                        {isExternalSecondary
+                          ? resolvedExternalLabel
+                          : t(SearchScoreTypeMap[item.type]?.label)}
+                        : {item.value.toFixed(4)}
+                      </Box>
+                    </Flex>
+                    <Box h={'4px'}>
+                      {SearchScoreTypeMap[item.type]?.showScore && (
+                        <Progress
+                          value={item.value * 100}
+                          h={'4px'}
+                          w={'100%'}
+                          size="sm"
+                          borderRadius={'20px'}
+                          {...(theme && {
+                            colorScheme: theme.colorScheme
+                          })}
+                          bg="#E8EBF0"
+                        />
+                      )}
+                    </Box>
+                  </Box>
+                </MyTooltip>
+              );
+            })}
+          </Flex>
+        )}
 
         <Box flex={'1 0 0'}>
           <Markdown source={quoteItem.q} />

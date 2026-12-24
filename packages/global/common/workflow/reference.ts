@@ -842,7 +842,10 @@ export const workflowReferenceValueIsSelectable = ({
 };
 
 /**
- * 收集单个工作流节点内可能触发「跨 Embedding 自动默认重排」的静态手动知识库输入（排除引用、纯全文及显式开启重排）。
+ * 收集单个工作流节点内可能触发「多召回源自动默认重排」的静态手动知识库输入（排除引用与显式开启重排）。
+ * 保留 `isFullTextRecall` 标记而不在此处仅凭静态 `type` 提前排除全文节点：
+ * - 后端发布快照阶段查库拿到全部真实 `dataset.type` 后，纯原生全文不要求重排，含外部库的全文混选仍纳入自动重排快照；
+ * - 前端静态规则校验可结合 `isFullTextRecall` 与静态 `type` 做即时提示。
  * 统一覆盖 3 种形态，供 `workflow-core` 校验与 `service` 发布快照提取共用，避免前后端扫描漂移：
  * 1. `datasetSearchNode` / `agent` 的 `datasetSelectList`（结合兄弟 `datasetSearchMode` / `datasetSearchUsingReRank`）；
  * 2. 历史 Agent `datasetParams` 聚合配置对象；
@@ -854,8 +857,8 @@ export const collectStaticAutoRerankDatasetInputs = ({
 }: {
   flowNodeType?: unknown;
   inputs: readonly FlowNodeInputItemType[];
-}): Array<{ inputKey: string; value: unknown }> => {
-  const results: Array<{ inputKey: string; value: unknown }> = [];
+}): Array<{ inputKey: string; value: unknown; isFullTextRecall?: boolean }> => {
+  const results: Array<{ inputKey: string; value: unknown; isFullTextRecall?: boolean }> = [];
   const isDatasetSearchOrAgent =
     flowNodeType === FlowNodeTypeEnum.datasetSearchNode || flowNodeType === FlowNodeTypeEnum.agent;
 
@@ -875,12 +878,12 @@ export const collectStaticAutoRerankDatasetInputs = ({
       }
     }
 
-    if (
-      datasetsInput &&
-      searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-      usingReRank !== true
-    ) {
-      results.push({ inputKey: NodeInputKeyEnum.datasetSelectList, value: datasetsInput.value });
+    if (datasetsInput && usingReRank !== true) {
+      results.push({
+        inputKey: NodeInputKeyEnum.datasetSelectList,
+        value: datasetsInput.value,
+        isFullTextRecall: searchMode === DatasetSearchModeEnum.fullTextRecall
+      });
     }
   }
 
@@ -894,11 +897,12 @@ export const collectStaticAutoRerankDatasetInputs = ({
           searchMode?: unknown;
           usingReRank?: unknown;
         };
-        if (
-          params.searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-          params.usingReRank !== true
-        ) {
-          results.push({ inputKey: NodeInputKeyEnum.datasetParams, value: params.datasets });
+        if (params.usingReRank !== true) {
+          results.push({
+            inputKey: NodeInputKeyEnum.datasetParams,
+            value: params.datasets,
+            isFullTextRecall: params.searchMode === DatasetSearchModeEnum.fullTextRecall
+          });
         }
       }
       continue;

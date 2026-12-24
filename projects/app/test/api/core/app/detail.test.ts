@@ -3,6 +3,7 @@ import handler from '@/pages/api/core/app/detail';
 import { onCreateApp } from '@/pages/api/core/app/create';
 import publishHandler from '@/pages/api/core/app/version/publish';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type {
   GetAppDetailQueryType,
   GetAppDetailResponseType
@@ -179,6 +180,7 @@ describe('get app detail api', () => {
           datasetId,
           name: 'Current dataset name',
           avatar: '/icon/current-dataset.svg',
+          type: DatasetTypeEnum.dataset,
           vectorModel: { modelId: embeddingModel.modelId, model: embeddingModel.model }
         }
       ]);

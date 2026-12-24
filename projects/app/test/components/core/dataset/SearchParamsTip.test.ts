@@ -112,10 +112,25 @@ describe('SearchParamsTip', () => {
       React.createElement(SearchParamsTip, {
         searchMode: DatasetSearchModeEnum.fullTextRecall,
         usingReRank: false,
-        hasMultiEmbeddingModels: true
+        hasMultiEmbeddingModels: true,
+        hasExternalDataset: false
       })
     );
     expect(fullTextMarkup).not.toContain('common:core.dataset.search.auto_rerank_label');
     expect(fullTextMarkup).toContain('common:core.app.whisper.Close');
+
+    // 原生 + 外部知识库混选在全文检索模式下仍显示自动重排
+    const mixedExternalFullTextMarkup = renderToStaticMarkup(
+      React.createElement(SearchParamsTip, {
+        searchMode: DatasetSearchModeEnum.fullTextRecall,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true,
+        hasExternalDataset: true,
+        usingExtensionQuery: true,
+        queryExtensionModel: 'active'
+      })
+    );
+    expect(mixedExternalFullTextMarkup).toContain('common:core.dataset.search.auto_rerank_label');
+    expect(mixedExternalFullTextMarkup).not.toContain('common:core.app.whisper.Close');
   });
 });

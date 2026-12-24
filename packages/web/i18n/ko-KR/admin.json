@@ -1628,5 +1628,14 @@
   "password_unavailable_sso_tip": "'SSO 사용자 비밀번호 사용 금지'가 활성화되어 있어 이 SSO 계정은 플랫폼 비밀번호를 설정하거나 변경할 수 없습니다. 복구하려면 '사용자 설정 - 사용자 정의 사용자 시스템 설정'에서 해당 스위치를 끄세요.",
   "invoice_post_notify_email_failed": "청구서가 저장되었으나 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 이메일 발송 채널을 확인해 주세요.",
   "invoice_post_notify_wecom_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화에 실패했습니다(주문: {{orderIds}}). 중복 제출하지 말고 WeCom 채널을 확인해 주세요.",
-  "invoice_post_notify_both_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화(주문: {{orderIds}}) 및 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 두 채널을 모두 확인해 주세요."
+  "invoice_post_notify_both_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화(주문: {{orderIds}}) 및 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 두 채널을 모두 확인해 주세요.",
+  "menu_external_datasets": "외부 지식베이스",
+  "external_dataset_search_placeholder": "외부 지식베이스 플러그인 이름 또는 ID 검색",
+  "external_dataset_install": "플러그인 설치",
+  "external_dataset_referenced_count": "연결된 지식베이스",
+  "external_dataset_status_disabled": "비활성화됨",
+  "external_dataset_confirm_disable": "비활성화하면 이 플러그인으로 외부 지식베이스를 생성하거나 검색할 수 없습니다. 계속하시겠습니까?",
+  "external_dataset_disable_success": "외부 지식베이스 플러그인이 비활성화되었습니다",
+  "external_dataset_restore_success": "외부 지식베이스 플러그인이 복원되었습니다",
+  "external_dataset_no_plugins": "설치된 외부 지식베이스 플러그인이 없습니다"
 }

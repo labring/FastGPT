@@ -12,6 +12,7 @@ import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants'
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { resolveAutoRerankModel } from '@fastgpt/service/core/dataset/search/autoRerank';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
+import { filterNativeSearchDatasets } from '@fastgpt/service/core/dataset/search/externalDataset';
 import type { DatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/type';
 import { findFirstDatasetSearchVlmModel } from '@fastgpt/service/core/dataset/search/vlm';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
@@ -171,7 +172,8 @@ export const createInvokeDatasetSearchRuntime = ({
       const modelActor = initialMemberAuth?.modelActor;
       const authorizedIds = initialMemberAuth?.authorizedIds;
 
-      const embeddings = datasets.map((dataset) => {
+      const nativeDatasets = filterNativeSearchDatasets(datasets);
+      const embeddings = nativeDatasets.map((dataset) => {
         const isSnapshotDataset = isAuthorizedDataset(String(dataset._id));
         return handle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding',
@@ -246,9 +248,11 @@ export const createInvokeDatasetSearchRuntime = ({
           return requestedDatasetIds.every((id) => groupSet.has(id));
         });
       };
-      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      const distinctNativeEmbeddingCount = new Set(embeddings.map((model) => model.modelId)).size;
+      const externalDatasetCount = datasets.length - nativeDatasets.length;
+      const hasMultipleSources = distinctNativeEmbeddingCount + externalDatasetCount >= 2;
       const autoRerankModel =
-        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+        !rerank.enabled && allowAutoRerank && hasMultipleSources
           ? await resolveAutoRerankModel({
               modelHandle: handle,
               isSnapshotAuthorized: isScopedAutoRerankAuthorized,
@@ -268,7 +272,7 @@ export const createInvokeDatasetSearchRuntime = ({
         embeddings,
         rerank: explicitRerankModel ?? autoRerankModel,
         queryExtension: extensionModel,
-        imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
+        imageCaption: findFirstDatasetSearchVlmModel(nativeDatasets, handle)
       };
     },
     images: baseRuntime.images,

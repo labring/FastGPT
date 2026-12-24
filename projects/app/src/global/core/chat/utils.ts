@@ -8,14 +8,15 @@ import type {
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
+  extractAiResponseTextFromValue,
+  extractCitationIdsFromText,
   filterNodeResponseTreeData,
   filterPublicNodeResponseData,
   findFailedResponseNode,
   getFlatAppResponses
 } from '@fastgpt/global/core/chat/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { sandboxToolMap } from '@fastgpt/global/core/ai/sandbox/tools';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 
@@ -112,8 +113,10 @@ export const getPublicChatItemErrorText = (
  */
 export const sanitizeOutLinkChatHistoryItem = <T extends HistoricalChatItemWithResponsesType>(
   item: T,
-  showCite: boolean
+  options: boolean | { showCite: boolean; showFullText?: boolean }
 ): T => {
+  const { showCite, showFullText = false } =
+    typeof options === 'boolean' ? { showCite: options, showFullText: false } : options;
   if (item.obj !== ChatRoleEnum.AI) return item;
 
   const publicErrorText = getPublicChatItemErrorText(item.responseData);
@@ -147,7 +150,9 @@ export const sanitizeOutLinkChatHistoryItem = <T extends HistoricalChatItemWithR
         : undefined),
     responseData: filterPublicNodeResponseData({
       nodeRespones: item.responseData,
-      responseDetail: showCite
+      responseDetail: showCite,
+      showFullText,
+      aiResponseValue: sanitizedValue
     })
   };
 };
@@ -165,38 +170,9 @@ export function transformPreviewHistories<T extends HistoricalChatItemWithRespon
   });
 }
 
-const extractAiResponseTextFromValue = (value?: readonly unknown[]): string => {
-  if (!Array.isArray(value)) return '';
-
-  return value
-    .map((item) => {
-      if (!isPlainRecord(item)) return '';
-      const text = item.text;
-      if (!isPlainRecord(text)) return '';
-      return typeof text.content === 'string' ? text.content : '';
-    })
-    .join('');
-};
-
-const extractCitationIdsFromText = (text: string): string[] => {
-  if (!text) return [];
-
-  // Match [24-bit hexadecimal ID](CITE|QUOTE) format. Markdown rendering supports both.
-  const citeRegex = /\[([0-9a-fA-F]{24})\]\((?:CITE|QUOTE)\)/gi;
-  const ids = new Set<string>();
-  for (const match of text.matchAll(citeRegex)) {
-    const id = match[1];
-    if (id) {
-      ids.add(normalizeEntityId(id));
-    }
-  }
-
-  return Array.from(ids);
-};
-
-/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 引文标记。 */
+/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 引文标记（用于本地分块权限回退判断）。 */
 export const hasCitationMarkersInValue = (value?: readonly unknown[]): boolean =>
-  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).length > 0;
+  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).some(isValidEntityId);
 
 const filterCitedQuotesFromFlatResponses = ({
   value,

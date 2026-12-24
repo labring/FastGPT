@@ -518,7 +518,7 @@ describe('parseLLMStreamResponse', () => {
         }
       },
       {
-        // ObjectId 不正确
+        // 非 ObjectId 的外部知识库分块引用（例如 16/20 位 ID）同样需要去除
         data: [
           { content: '知识库问答系统' },
           { content: '[67e517e747' },
@@ -527,7 +527,20 @@ describe('parseLLMStreamResponse', () => {
         ],
         correct: {
           content: '知识库问答系统[67e517e74767882d6861](CITE)',
-          responseContent: '知识库问答系统[67e517e74767882d6861](CITE)'
+          responseContent: '知识库问答系统'
+        }
+      },
+      {
+        // 非 CITE/QUOTE 且非 24 位 ObjectId 的普通链接保留
+        data: [
+          { content: '知识库问答系统' },
+          { content: '[67e517e747' },
+          { content: '67882d' },
+          { content: '6861](LINK)' }
+        ],
+        correct: {
+          content: '知识库问答系统[67e517e74767882d6861](LINK)',
+          responseContent: '知识库问答系统[67e517e74767882d6861](LINK)'
         }
       },
       {
@@ -627,19 +640,19 @@ describe('parseLLMStreamResponse', () => {
         }
       },
       {
-        // 双Cite-第一个假Cite
+        // 双Cite-第一个普通链接 + 第二个真Cite
         data: [
           { content: '知识库' },
           { content: '问答系统' },
           { content: '[67e517e747' },
-          { content: '6861](CITE)' },
+          { content: '6861](OTHER)' },
           { content: '[67e517e747' },
           { content: '67063e882d' },
           { content: '6861](CITE)' }
         ],
         correct: {
-          content: '知识库问答系统[67e517e7476861](CITE)[67e517e74767063e882d6861](CITE)',
-          responseContent: '知识库问答系统[67e517e7476861](CITE)'
+          content: '知识库问答系统[67e517e7476861](OTHER)[67e517e74767063e882d6861](CITE)',
+          responseContent: '知识库问答系统[67e517e7476861](OTHER)'
         }
       },
       {
@@ -694,6 +707,34 @@ describe('parseLLMStreamResponse', () => {
           content:
             '【资料】[docs](https://example.com)[0123456789abcdef01234567](CITE)[67e517e74767063e882d6861](CITE) end',
           responseContent: '【资料】[docs](https://example.com) end'
+        }
+      },
+      {
+        // 36-char UUID external dataset cite streamed across multiple small chunks (> 32 chars)
+        data: [
+          { content: '外部知识库' },
+          { content: '[6f9619ff-' },
+          { content: '8b86-d011-' },
+          { content: 'b42d-00cf4fc9' },
+          { content: '64ff](CITE)' },
+          { content: '正文继续' }
+        ],
+        correct: {
+          content: '外部知识库[6f9619ff-8b86-d011-b42d-00cf4fc964ff](CITE)正文继续',
+          responseContent: '外部知识库正文继续'
+        }
+      },
+      {
+        // 16-char hex RAGFlow cite + normal markdown link preserved
+        data: [
+          { content: '参考 [官网](https://example.com) 与' },
+          { content: '[a1b2c3d4e5' },
+          { content: 'f67890](QUOTE)' },
+          { content: ' 结束' }
+        ],
+        correct: {
+          content: '参考 [官网](https://example.com) 与[a1b2c3d4e5f67890](QUOTE) 结束',
+          responseContent: '参考 [官网](https://example.com) 与 结束'
         }
       }
     ];

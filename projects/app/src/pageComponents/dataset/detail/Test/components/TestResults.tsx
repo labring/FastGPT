@@ -7,7 +7,15 @@ import QuoteItem from '@/components/core/dataset/QuoteItem';
 import SearchParamsTip from '@/components/core/dataset/SearchParamsTip';
 import type { SearchTestStoreItemType } from '@/web/core/dataset/store/searchTest';
 
-const TestResults = ({ datasetTestItem }: { datasetTestItem?: SearchTestStoreItemType }) => {
+const TestResults = ({
+  datasetTestItem,
+  isExternalDataset = false,
+  externalDatasetLabel
+}: {
+  datasetTestItem?: SearchTestStoreItemType;
+  isExternalDataset?: boolean;
+  externalDatasetLabel?: string;
+}) => {
   const { t } = useTranslation();
 
   if (!datasetTestItem?.results || datasetTestItem.results.length === 0) {
@@ -18,21 +26,25 @@ const TestResults = ({ datasetTestItem }: { datasetTestItem?: SearchTestStoreIte
 
   return (
     <>
-      <Flex fontSize={'md'} color={'myGray.900'} alignItems={'center'} fontWeight={500}>
-        {t('common:core.dataset.test.Test params')}
-      </Flex>
-      <Box mt={3}>
-        <SearchParamsTip
-          searchMode={datasetTestItem.searchMode}
-          similarity={datasetTestItem.similarity}
-          limit={datasetTestItem.limit}
-          usingReRank={datasetTestItem.usingReRank}
-          usingExtensionQuery={!!datasetTestItem.queryExtensionModel}
-          queryExtensionModel={datasetTestItem.queryExtensionModel}
-        />
-      </Box>
+      {!isExternalDataset && (
+        <>
+          <Flex fontSize={'md'} color={'myGray.900'} alignItems={'center'} fontWeight={500}>
+            {t('common:core.dataset.test.Test params')}
+          </Flex>
+          <Box mt={3}>
+            <SearchParamsTip
+              searchMode={datasetTestItem.searchMode}
+              similarity={datasetTestItem.similarity}
+              limit={datasetTestItem.limit}
+              usingReRank={datasetTestItem.usingReRank}
+              usingExtensionQuery={!!datasetTestItem.queryExtensionModel}
+              queryExtensionModel={datasetTestItem.queryExtensionModel}
+            />
+          </Box>
+        </>
+      )}
 
-      <Flex mt={5} mb={3} alignItems={'center'}>
+      <Flex mt={isExternalDataset ? 0 : 5} mb={3} alignItems={'center'}>
         <Flex fontSize={'md'} color={'myGray.900'} alignItems={'center'} fontWeight={500}>
           {t('common:core.dataset.test.Test Result')}
         </Flex>
@@ -42,7 +54,12 @@ const TestResults = ({ datasetTestItem }: { datasetTestItem?: SearchTestStoreIte
       <Box mt={1} gap={4}>
         {datasetTestItem.results.map((item) => (
           <Box key={item.id} p={3} borderRadius={'lg'} bg={'myGray.100'} _notLast={{ mb: 2 }}>
-            <QuoteItem quoteItem={item} canDownloadSource canEditData />
+            <QuoteItem
+              quoteItem={item}
+              canDownloadSource={!item.isExternalDataset}
+              canEditData={!item.isExternalDataset}
+              externalDatasetLabel={externalDatasetLabel}
+            />
           </Box>
         ))}
       </Box>

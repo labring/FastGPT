@@ -18,10 +18,12 @@ import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/suppor
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getEntityIdTimestamp } from '@fastgpt/global/common/string/entityId';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
 import { countTeamAppsByPublishedResourceGroups } from '@fastgpt/service/core/app/resourceLookup';
 import { countDatasetCollectionsByDatasetIds } from '@fastgpt/service/core/dataset/collection/entity';
+import { resolveExternalDatasetPluginDisplayMap } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
@@ -258,8 +260,23 @@ async function handler(
     roleListMap.set(resourceId, list);
   });
 
-  const modelHandle = await getTeamModelHandle({ teamId });
+  const lang = req.headers ? getLocale(req) : undefined;
+  const externalPluginIds = myDatasets
+    .filter((dataset) => dataset.type === DatasetTypeEnum.externalDataset)
+    .map((dataset) => dataset.externalDatasetConfig?.pluginId)
+    .filter((id): id is string => Boolean(id));
+  const [modelHandle, externalPluginDisplayMap] = await Promise.all([
+    getTeamModelHandle({ teamId }),
+    resolveExternalDatasetPluginDisplayMap({ pluginIds: externalPluginIds, lang })
+  ]);
   const formatDatasets = myDatasets.map((dataset) => {
+    const externalPluginId =
+      dataset.type === DatasetTypeEnum.externalDataset
+        ? dataset.externalDatasetConfig?.pluginId
+        : undefined;
+    const externalPluginDisplay = externalPluginId
+      ? externalPluginDisplayMap.get(externalPluginId)
+      : undefined;
     const { Per, privateDataset } = (() => {
       const resourceClbs = roleListMap.get(String(dataset._id)) ?? [];
       const getPer = () => {
@@ -308,6 +325,14 @@ async function handler(
       private: privateDataset,
       ...(folderAccessModeMap.has(String(dataset._id))
         ? { folderAccessMode: folderAccessModeMap.get(String(dataset._id)) }
+        : {}),
+      ...(externalPluginId
+        ? {
+            externalDatasetPluginName: externalPluginDisplay?.name || externalPluginId,
+            ...(externalPluginDisplay?.avatar
+              ? { externalDatasetPluginAvatar: externalPluginDisplay.avatar }
+              : {})
+          }
         : {})
     };
   });

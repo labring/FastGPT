@@ -10,6 +10,7 @@ import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { assertAppDatasetIndexModelsAvailable, getAssertedDatasetEmbeddingModel } from '../model';
 import { resolveAutoRerankModel } from './autoRerank';
 import { defaultSearchDatasetData } from './index';
+import { filterNativeSearchDatasets } from './externalDataset';
 import { findFirstDatasetSearchVlmModel } from './vlm';
 import type { DatasetSearchActor, DatasetSearchRuntime } from './type';
 
@@ -56,14 +57,21 @@ export const createDatasetSearchRuntime = ({
         ? actor
         : { ...actor, teamPermission: (await getTmbInfo(actor)).permission };
       const authorizedIds = await getAuthorizedModelIds({ actor: modelActor, handle });
-      // 沿用索引模型校验：停用或无权使用的模型必须在召回前拒绝，且复用同一目录快照。
-      const embeddingModels = await assertAppDatasetIndexModelsAvailable({
-        resources: datasets.map((dataset) => ({ type: 'dataset', id: String(dataset._id) })),
-        teamId: actor.teamId,
-        modelHandle: handle,
-        authorizedIds
-      });
-      const embeddings = datasets.map((dataset) =>
+      const nativeDatasets = filterNativeSearchDatasets(datasets);
+      // 沿用索引模型校验：停用或无权使用的模型必须在召回前拒绝，且复用同一目录快照；第三方只读库无本地向量模型。
+      const embeddingModels =
+        nativeDatasets.length > 0
+          ? await assertAppDatasetIndexModelsAvailable({
+              resources: nativeDatasets.map((dataset) => ({
+                type: 'dataset',
+                id: String(dataset._id)
+              })),
+              teamId: actor.teamId,
+              modelHandle: handle,
+              authorizedIds
+            })
+          : new Map();
+      const embeddings = nativeDatasets.map((dataset) =>
         getAssertedDatasetEmbeddingModel(embeddingModels, String(dataset._id))
       );
       const explicitRerankModel = rerank.enabled
@@ -87,10 +95,12 @@ export const createDatasetSearchRuntime = ({
         action: 'use'
       });
 
-      // 跨 Embedding 模型且未显式开启重排时，严格解析全局系统默认 Rerank；未配置或无权使用直接报错。
-      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      // 多召回源（多 Embedding 模型 / 多外部库 / 原生 + 外部）且未显式开启重排时，严格解析全局系统默认 Rerank；未配置或无权使用直接报错。
+      const distinctNativeEmbeddingCount = new Set(embeddings.map((model) => model.modelId)).size;
+      const externalDatasetCount = datasets.length - nativeDatasets.length;
+      const hasMultipleSources = distinctNativeEmbeddingCount + externalDatasetCount >= 2;
       const autoRerankModel =
-        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+        !rerank.enabled && allowAutoRerank && hasMultipleSources
           ? await resolveAutoRerankModel({
               modelHandle: handle,
               loadMemberAuth: () => ({
@@ -104,7 +114,7 @@ export const createDatasetSearchRuntime = ({
         embeddings,
         rerank: explicitRerankModel ?? autoRerankModel,
         queryExtension: extensionModel,
-        imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
+        imageCaption: findFirstDatasetSearchVlmModel(nativeDatasets, handle)
       };
     },
     images: {

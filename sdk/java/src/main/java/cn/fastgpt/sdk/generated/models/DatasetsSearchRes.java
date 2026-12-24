@@ -173,6 +173,21 @@ public final class DatasetsSearchRes {
     @JsonProperty("synonymMappings")
     private Map<String, String> synonymMappings;
 
+    @JsonProperty("sourceUrl")
+    private String sourceUrl;
+
+    @JsonProperty("isExternalDataset")
+    private Boolean isExternalDataset;
+
+    @JsonProperty("remoteDocumentId")
+    private String remoteDocumentId;
+
+    @JsonProperty("canReadExternalSource")
+    private Boolean canReadExternalSource;
+
+    @JsonProperty("externalDatasetPluginName")
+    private Object externalDatasetPluginName;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private DatasetsSearchResListItem() {}
@@ -202,7 +217,7 @@ public final class DatasetsSearchRes {
     }
 
     /**
-     * 数据 ID
+     * 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
      */
     @JsonProperty("id")
     public String id() {
@@ -218,7 +233,7 @@ public final class DatasetsSearchRes {
     }
 
     /**
-     * 集合 ID
+     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
      */
     @JsonProperty("collectionId")
     public String collectionId() {
@@ -320,6 +335,46 @@ public final class DatasetsSearchRes {
     @JsonProperty("synonymMappings")
     public Map<String, String> synonymMappings() {
       return synonymMappings;
+    }
+
+    /**
+     * 外部知识库原文链接（安全 http/https）
+     */
+    @JsonProperty("sourceUrl")
+    public String sourceUrl() {
+      return sourceUrl;
+    }
+
+    /**
+     * 是否来自第三方只读知识库（本地无分块记录）
+     */
+    @JsonProperty("isExternalDataset")
+    public Boolean isExternalDataset() {
+      return isExternalDataset;
+    }
+
+    /**
+     * 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
+     */
+    @JsonProperty("remoteDocumentId")
+    public String remoteDocumentId() {
+      return remoteDocumentId;
+    }
+
+    /**
+     * 外部知识库引用是否支持服务端按需拉取原文
+     */
+    @JsonProperty("canReadExternalSource")
+    public Boolean canReadExternalSource() {
+      return canReadExternalSource;
+    }
+
+    /**
+     * 外部知识库所属插件多语言名称（仅展示）
+     */
+    @JsonProperty("externalDatasetPluginName")
+    public Object externalDatasetPluginName() {
+      return externalDatasetPluginName;
     }
 
     @JsonAnySetter

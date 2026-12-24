@@ -114,6 +114,11 @@ export const adminAuditLogMap = {
     typeLabel: i18nT('account_team:admin_update_moderation_policy')
   },
 
+  // External Dataset
+  [AdminAuditEventEnum.ADMIN_UPDATE_EXTERNAL_DATASET_ORDER]: {
+    typeLabel: i18nT('account_team:admin_update_external_dataset_order')
+  },
+
   // Model & Channel
   [AdminAuditEventEnum.ADMIN_CREATE_MODEL]: {
     typeLabel: i18nT('account_team:admin_create_model')

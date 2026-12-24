@@ -102,12 +102,20 @@ const DeleteVersionModal = ({
                 </Text>
                 <Flex alignItems={'center'} gap={1.5}>
                   <MyTag
-                    colorSchema={target.type === 'moderation' ? 'purple' : 'blue'}
+                    colorSchema={
+                      target.type === 'moderation'
+                        ? 'purple'
+                        : target.type === 'externalDataset'
+                          ? 'green'
+                          : 'blue'
+                    }
                     type={'borderFill'}
                   >
                     {target.type === 'moderation'
                       ? t('marketplace:admin_type_moderation_full')
-                      : t('marketplace:admin_type_tool_full')}
+                      : target.type === 'externalDataset'
+                        ? t('marketplace:admin_type_external_dataset_full')
+                        : t('marketplace:admin_type_tool_full')}
                   </MyTag>
                   <MyTag
                     colorSchema={target.source === MarketplaceCommunitySource ? 'green' : 'gray'}

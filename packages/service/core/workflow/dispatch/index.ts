@@ -92,6 +92,8 @@ type Props = Pick<
   apiVersion?: RunWorkflowProps['apiVersion'];
   responseAllData?: boolean;
   responseDetail?: boolean;
+  showFullText?: boolean;
+  isPublicShare?: boolean;
   variables: Record<string, any>;
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
@@ -155,6 +157,8 @@ export async function dispatchWorkFlow({
   apiVersion,
   responseAllData,
   responseDetail,
+  showFullText,
+  isPublicShare,
   workflowStreamResponse,
   checkpointContext,
   debugResumeNodeIds,
@@ -368,7 +372,9 @@ export async function dispatchWorkFlow({
         nodeResponseWriteConfig,
         apiVersion: apiVersion,
         responseAllData: responseAllData,
-        responseDetail: responseDetail
+        responseDetail: responseDetail,
+        showFullText,
+        isPublicShare
       })
     );
 

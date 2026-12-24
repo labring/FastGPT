@@ -126,6 +126,7 @@ const DETAIL_REF_PROJECTION = {
   _id: 1,
   avatar: 1,
   name: 1,
+  type: 1,
   vectorModelId: 1,
   vectorModel: 1
 } as const;
@@ -178,7 +179,8 @@ const LIST_ITEM_PROJECTION = {
   inheritPermission: 1,
   createTime: 1,
   updateTime: 1,
-  apiDatasetServer: 1
+  apiDatasetServer: 1,
+  'externalDatasetConfig.pluginId': 1
 } as const;
 const ADMIN_LIST_ITEM_PROJECTION = {
   _id: 1,
@@ -233,7 +235,8 @@ const PERMISSION_UPDATE_LOCK_PROJECTION = {
   vlmModelId: 1,
   vectorModelId: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  apiDatasetServer: 1,
+  externalDatasetConfig: 1
 } as const;
 const COLLECTION_PERMISSION_STATE_PROJECTION = {
   _id: 1,
@@ -251,9 +254,10 @@ const SEARCH_TARGET_PROJECTION = {
   vectorModelId: 1,
   vectorModel: 1,
   vlmModelId: 1,
-  vlmModel: 1
+  vlmModel: 1,
+  externalDatasetConfig: 1
 } as const;
-const INDEX_MODEL_REF_PROJECTION = { _id: 1, vectorModelId: 1, vectorModel: 1 } as const;
+const INDEX_MODEL_REF_PROJECTION = { _id: 1, type: 1, vectorModelId: 1, vectorModel: 1 } as const;
 const EMBEDDING_SWITCH_PROJECTION_WITH_LEGACY = {
   _id: 1,
   name: 1,
@@ -2734,6 +2738,9 @@ export class MongoDatasetRepository
       ...(parsed.apiDatasetServer !== undefined
         ? { apiDatasetServer: parsed.apiDatasetServer }
         : {}),
+      ...(parsed.externalDatasetConfig !== undefined
+        ? { externalDatasetConfig: parsed.externalDatasetConfig }
+        : {}),
       ...(parsed.inheritPermission !== undefined
         ? { inheritPermission: parsed.inheritPermission }
         : {}),
@@ -2816,6 +2823,9 @@ export class MongoDatasetRepository
     }
     if (parsed.apiDatasetServerPatch !== undefined) {
       flattenDottedUpdatePatch(parsed.apiDatasetServerPatch, 'apiDatasetServer', setFields);
+    }
+    if (parsed.externalDatasetConfig !== undefined) {
+      setFields.externalDatasetConfig = parsed.externalDatasetConfig;
     }
 
     const modelUpdate = modelIssuesUpdate(setFields, parsed.modelIssues);
@@ -3216,5 +3226,22 @@ export class MongoDatasetRepository
         _id: idFilter
       })
     });
+  }
+
+  async countActiveByExternalPluginId({
+    pluginId,
+    tx,
+    useReadReplica
+  }: { pluginId: string } & DbReadOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    if (!pluginId) return 0;
+    return this.model.countDocuments(
+      {
+        type: DatasetTypeEnum.externalDataset,
+        'externalDatasetConfig.pluginId': pluginId,
+        deleteTime: null
+      },
+      readOpts
+    );
   }
 }

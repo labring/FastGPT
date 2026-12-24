@@ -70,6 +70,7 @@ export type RunAppChatCompletionsViaTransportParams = {
   stream: boolean;
   detail: boolean;
   showCite: boolean;
+  showFullText?: boolean;
   showRunningStatus: boolean;
   responseAllData: boolean;
   canReadModerationRecords: boolean;
@@ -134,6 +135,7 @@ export const runAppChatCompletionsViaTransport = async (
     stream,
     detail,
     showCite,
+    showFullText,
     showRunningStatus,
     responseAllData,
     canReadModerationRecords,
@@ -250,6 +252,7 @@ export const runAppChatCompletionsViaTransport = async (
     ...(versionId ? { appVersionId: String(versionId) } : {}),
     detail,
     showCite: Boolean(showCite),
+    ...(showFullText !== undefined ? { showFullText } : {}),
     showRunningStatus: showRunningStatus ?? true,
     responseAllData: Boolean(responseAllData),
     workflowRetainDatasetCite,
@@ -313,8 +316,11 @@ export const runAppChatCompletionsViaTransport = async (
     const feResponseData = filterWorkflowFinalResponseData({
       responseData: rawFlowResponses,
       canReadModerationRecords,
+      isPublicShare: Boolean(shareId),
       responseAllData,
-      responseDetail: showCite
+      responseDetail: showCite,
+      showFullText,
+      aiResponseValue: assistantResponses
     });
     const formattdResponse = formatCompletionResponseContent({
       responseContent: removeAIResponseCite(assistantResponses, jsonRetainDatasetCite),
@@ -409,8 +415,30 @@ export const runAppChatCompletionsViaTransport = async (
         if (apiVersion === 'v1' && detail) {
           // `flowResponses` 不塞入 Redis Stream：持久化轮次由 HTTP 回查 DB，无持久化 `/v1` 回查 `wf:result:{runId}`。
           let rawFlowResponses: ChatHistoryItemResType[];
+          let aiResponseValue: AIChatItemValueItemType[] | undefined;
+          const isPublicShare = Boolean(shareId);
+          const needCitedAiValue =
+            (!responseAllData || isPublicShare) && showCite && showFullText === false;
           if (preparedRound.shouldPersistChatRound) {
-            rawFlowResponses = await loadFlowResponses();
+            if (needCitedAiValue) {
+              const [loadedFlowResponses, aiItem] = await Promise.all([
+                loadFlowResponses(),
+                injectRepo(ChatItemRepoToken).findByDataId({
+                  ...chatSource,
+                  chatId: saveChatId,
+                  dataId: finalResponseChatItemId,
+                  obj: ChatRoleEnum.AI,
+                  fields: ['obj', 'value']
+                })
+              ]);
+              rawFlowResponses = loadedFlowResponses;
+              aiResponseValue =
+                aiItem?.obj === ChatRoleEnum.AI && Array.isArray(aiItem.value)
+                  ? (aiItem.value as AIChatItemValueItemType[])
+                  : [];
+            } else {
+              rawFlowResponses = await loadFlowResponses();
+            }
           } else {
             if (!result) {
               ctx?.writeStreamError(
@@ -419,13 +447,19 @@ export const runAppChatCompletionsViaTransport = async (
               return;
             }
             rawFlowResponses = (result.flowResponses ?? []) as ChatHistoryItemResType[];
+            aiResponseValue = needCitedAiValue
+              ? ((result.assistantResponses ?? []) as AIChatItemValueItemType[])
+              : undefined;
           }
 
           const feResponseData = filterWorkflowFinalResponseData({
             responseData: rawFlowResponses,
             canReadModerationRecords,
+            isPublicShare,
             responseAllData,
-            responseDetail: showCite
+            responseDetail: showCite,
+            showFullText,
+            aiResponseValue
           });
           ctx?.responseWrite(
             workflowSseEvent.raw({

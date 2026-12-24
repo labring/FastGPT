@@ -1633,5 +1633,14 @@
   "password_unavailable_sso_tip": "'SSO kullanıcıları için parolayı devre dışı bırak' etkin olduğundan bu SSO hesabı platform parolası ayarlayamaz veya değiştiremez. Geri açmak için 'Kullanıcı Ayarları - Özel Kullanıcı Sistemi' altından bu ayarı kapatın.",
   "invoice_post_notify_email_failed": "Fatura kaydedildi ancak e-posta bildirimi gönderilemedi. Lütfen yeniden göndermeyin ve e-posta kanalını kontrol edin.",
   "invoice_post_notify_wecom_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}). Lütfen yeniden göndermeyin ve WeCom kanalını kontrol edin.",
-  "invoice_post_notify_both_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}) ve e-posta bildirimi gönderilemedi. Lütfen yeniden göndermeyin ve her iki kanalı da kontrol edin."
+  "invoice_post_notify_both_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}) ve e-posta bildirimi gönderilemedi. Lütfen yeniden göndermeyin ve her iki kanalı da kontrol edin.",
+  "menu_external_datasets": "Harici Bilgi Tabanları",
+  "external_dataset_search_placeholder": "Harici bilgi tabanı eklenti adı veya ID ara",
+  "external_dataset_install": "Eklenti Kur",
+  "external_dataset_referenced_count": "Bağlı Bilgi Tabanları",
+  "external_dataset_status_disabled": "Devre Dışı",
+  "external_dataset_confirm_disable": "Devre dışı bırakıldığında bu eklenti harici bilgi tabanları oluşturmak veya aramak için kullanılamaz. Devam edilsin mi?",
+  "external_dataset_disable_success": "Harici bilgi tabanı eklentisi devre dışı bırakıldı",
+  "external_dataset_restore_success": "Harici bilgi tabanı eklentisi geri yüklendi",
+  "external_dataset_no_plugins": "Yüklü harici bilgi tabanı eklentisi yok"
 }

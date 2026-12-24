@@ -1,4 +1,5 @@
 import Markdown from '@/components/Markdown';
+import type { ExternalCiteQuoteData } from '@/components/Markdown/components/A';
 import type { MarkdownActionProps } from '@/components/Markdown/type';
 import {
   ChatItemContext,
@@ -18,6 +19,7 @@ const RenderText = React.memo(function RenderText({
   chatItemDataId,
   onOpenCiteModal,
   allowedCitationIds,
+  externalQuoteMap,
   isDisabled,
   autoPreviewHtmlCodeBlock = true,
   onSendQuestion,
@@ -29,6 +31,7 @@ const RenderText = React.memo(function RenderText({
   chatItemDataId: string;
   onOpenCiteModal?: (e?: OnOpenCiteModalProps) => void;
   allowedCitationIds?: Set<string>;
+  externalQuoteMap?: Map<string, ExternalCiteQuoteData>;
   isDisabled?: boolean;
   autoPreviewHtmlCodeBlock?: boolean;
 } & MarkdownActionProps) {
@@ -62,6 +65,7 @@ const RenderText = React.memo(function RenderText({
       showAnimation={showAnimation}
       chatAuthData={chatAuthData}
       allowedCitationIds={allowedCitationIds}
+      externalQuoteMap={externalQuoteMap}
       onOpenCiteModal={onOpenCiteModal}
       isDisabled={isDisabled}
       autoPreviewHtmlCodeBlock={autoPreviewHtmlCodeBlock}

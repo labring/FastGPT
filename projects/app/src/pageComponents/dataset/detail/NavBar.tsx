@@ -2,6 +2,7 @@ import React, { useCallback } from 'react';
 import { useTranslation } from 'next-i18next';
 import { Box, Flex, IconButton, useTheme } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { useRouter } from 'next/router';
 import { useContextSelector } from 'use-context-selector';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
@@ -26,16 +27,24 @@ const NavBar = ({ currentTab }: { currentTab: TabEnum }) => {
   const { isPc } = useSystem();
   const { datasetDetail, paths } = useContextSelector(DatasetPageContext, (v) => v);
 
-  const tabList = [
-    {
-      label: t('common:core.dataset.Collection'),
-      value: TabEnum.collectionCard
-    },
-    { label: t('common:core.dataset.test.Search Test'), value: TabEnum.test },
-    ...(datasetDetail.permission.hasManagePer && !isPc
-      ? [{ label: t('common:Config'), value: TabEnum.info }]
-      : [])
-  ];
+  const isDetailLoaded = Boolean(datasetDetail._id && datasetDetail._id === query.datasetId);
+  const isExternalDataset = datasetDetail.type === DatasetTypeEnum.externalDataset;
+  const tabList = !isDetailLoaded
+    ? []
+    : [
+        ...(!isExternalDataset
+          ? [
+              {
+                label: t('common:core.dataset.Collection'),
+                value: TabEnum.collectionCard
+              }
+            ]
+          : []),
+        { label: t('common:core.dataset.test.Search Test'), value: TabEnum.test },
+        ...(datasetDetail.permission.hasManagePer && !isPc
+          ? [{ label: t('common:Config'), value: TabEnum.info }]
+          : [])
+      ];
 
   const setCurrentTab = useCallback(
     (tab: TabEnum) => {

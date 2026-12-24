@@ -177,6 +177,7 @@
   "admin_toolset_badge": "Toolset · {{count}} sub-tools",
   "admin_type_and_source": "Type / Source",
   "admin_type_col": "Type",
+  "admin_type_external_dataset_full": "External Knowledge Base (externalDataset)",
   "admin_type_moderation_full": "Content Moderation (moderation)",
   "admin_type_tool_full": "System Tool (tool)",
   "admin_updated_col": "Last Updated",
@@ -190,11 +191,13 @@
   "plugin_development": "Plugin development tutorial",
   "plugin_offline_tips": "Your system cannot access Marketplace data directly.\nCopy the URL and open it manually to find more plugins.",
   "plugin_offline_url": "URL",
+  "tab_external_dataset": "External Knowledge Base",
   "tab_moderation": "Content Moderation",
   "tab_system_tool": "System Tools",
   "toolkit_marketplace_search_placeholder": "Search Plugins",
   "toolkit_marketplace_submit_request": "Submit Request",
   "toolkit_marketplace_title": "Explore more plugins",
   "toolkit_uninstalled_only": "Only show uninstalled",
-  "toolkit_updatable": "Updates Available"
+  "toolkit_updatable": "Updates Available",
+  "confirm_disable_external_dataset_with_refs": "{{count}} active knowledge base(s) currently use this plugin. Disabling it will not delete them, but their retrieval will be temporarily unavailable. Continue?"
 }

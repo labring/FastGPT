@@ -24,11 +24,18 @@ export const isActionableAdminPluginType = (
 export const getAdminPluginTypeTagMeta = (
   type: MarketplacePluginTypeRead
 ): {
-  colorSchema: 'purple' | 'blue' | 'gray';
-  labelKey: 'marketplace:tab_moderation' | 'marketplace:tab_system_tool' | 'common:UnKnow';
+  colorSchema: 'purple' | 'blue' | 'green' | 'gray';
+  labelKey:
+    | 'marketplace:tab_moderation'
+    | 'marketplace:tab_system_tool'
+    | 'marketplace:tab_external_dataset'
+    | 'common:UnKnow';
 } => {
   if (type === 'moderation') {
     return { colorSchema: 'purple', labelKey: 'marketplace:tab_moderation' };
+  }
+  if (type === 'externalDataset') {
+    return { colorSchema: 'green', labelKey: 'marketplace:tab_external_dataset' };
   }
   if (type === 'tool') {
     return { colorSchema: 'blue', labelKey: 'marketplace:tab_system_tool' };

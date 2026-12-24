@@ -79,6 +79,11 @@ describe('removeDatasetCiteText', () => {
       const text = '[507f1f77bcf86cd799439011] and 【607f1f77bcf86cd799439012】';
       expect(removeDatasetCiteText(text, false)).toBe(' and ');
     });
+
+    it('should remove non-ObjectId external dataset [uuid](CITE) markers', () => {
+      const text = '阀门腐蚀图号 EF-05[01a27cd5-c157-751c-b919-3023ce6c2825](CITE)。';
+      expect(removeDatasetCiteText(text, false)).toBe('阀门腐蚀图号 EF-05。');
+    });
   });
 
   describe('edge cases', () => {

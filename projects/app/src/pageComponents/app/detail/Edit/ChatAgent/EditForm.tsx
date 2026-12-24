@@ -10,6 +10,7 @@ import {
   type BoxProps
 } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
 import { useTranslation } from 'next-i18next';
@@ -28,7 +29,10 @@ import { useAgentSandboxCapability } from '../../hooks/useAgentSandboxCapability
 import { SmallAddIcon } from '@chakra-ui/icons';
 import { SANDBOX_ICON } from '@fastgpt/global/core/ai/sandbox/tools';
 import { hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
-import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import {
+  hasMultipleDatasetEmbeddingModels,
+  isSingleExternalDatasetOnly
+} from '@fastgpt/global/core/dataset/search/utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -408,16 +412,18 @@ const EditForm = ({
                 />
               </Flex>
             )}
-            <Button
-              variant={'transparentBase'}
-              leftIcon={<MyIcon name={'edit'} w={'14px'} />}
-              iconSpacing={1}
-              size={'sm'}
-              fontSize={'sm'}
-              onClick={onOpenDatasetParams}
-            >
-              {t('common:Params')}
-            </Button>
+            {!isSingleExternalDatasetOnly(selectDatasets) && (
+              <Button
+                variant={'transparentBase'}
+                leftIcon={<MyIcon name={'edit'} w={'14px'} />}
+                iconSpacing={1}
+                size={'sm'}
+                fontSize={'sm'}
+                onClick={onOpenDatasetParams}
+              >
+                {t('common:Params')}
+              </Button>
+            )}
             <Button
               mr={'-5px'}
               variant={'transparentBase'}
@@ -430,7 +436,7 @@ const EditForm = ({
               {t('common:Choose')}
             </Button>
           </Flex>
-          {appForm.dataset.datasets?.length > 0 && (
+          {selectDatasets.length > 0 && !isSingleExternalDatasetOnly(selectDatasets) && (
             <Box my={3}>
               <SearchParamsTip
                 searchMode={appForm.dataset.searchMode}
@@ -438,6 +444,9 @@ const EditForm = ({
                 limit={appForm.dataset.limit}
                 usingReRank={appForm.dataset.usingReRank}
                 hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
+                hasExternalDataset={selectDatasets.some(
+                  (d) => d.type === DatasetTypeEnum.externalDataset
+                )}
                 usingExtensionQuery={appForm.dataset.datasetSearchUsingExtensionQuery}
                 queryExtensionModel={
                   appForm.dataset.datasetSearchExtensionModelId ||
@@ -595,6 +604,7 @@ const EditForm = ({
             datasetId: item.datasetId,
             name: item.name,
             avatar: item.avatar,
+            type: item.type,
             vectorModel: item.vectorModel,
             error: item.error
           }))}
@@ -612,7 +622,7 @@ const EditForm = ({
           }}
         />
       )}
-      {isOpenDatasetParams && (
+      {isOpenDatasetParams && !isSingleExternalDatasetOnly(selectDatasets) && (
         <DatasetParamsModal
           {...appForm.dataset}
           appId={appId || undefined}
@@ -620,6 +630,9 @@ const EditForm = ({
           showTagFilter={!!feConfigs?.isPlus}
           datasetIds={datasetIds}
           hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
+          hasExternalDataset={selectDatasets.some(
+            (d) => d.type === DatasetTypeEnum.externalDataset
+          )}
           tagFilterReferenceList={tagFilterReferenceList}
           onClose={onCloseDatasetParams}
           onSuccess={(e) => {

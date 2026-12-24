@@ -47,6 +47,11 @@ import {
   postAdminRestoreModerationPlugin
 } from '@/web/core/plugin/admin/moderation/api';
 import {
+  getAdminExternalDatasetPluginList,
+  postAdminDisableExternalDatasetPlugin,
+  postAdminRestoreExternalDatasetPlugin
+} from '@/web/core/plugin/admin/externalDataset/api';
+import {
   MarketplaceOfficialSource,
   MarketplaceCommunitySource,
   type MarketplaceSourceFilterType
@@ -77,7 +82,7 @@ import { ToastHandledError } from '@fastgpt/global/common/error/utils';
 
 type QueryValue = string | string[] | undefined;
 type QueryRecord = Record<string, QueryValue>;
-export type MarketplaceTab = 'tool' | 'moderation';
+export type MarketplaceTab = 'tool' | 'moderation' | 'externalDataset';
 const TOOL_GRID_TEMPLATE_COLUMNS =
   'repeat(auto-fill, minmax(min(max(300px, calc((100% - 6.25rem) / 6)), 100%), 1fr))';
 
@@ -98,7 +103,11 @@ const useSearchParams = () => {
   const { search, tags, source, type, tab } = router.query;
 
   const activeTab: MarketplaceTab =
-    type === 'moderation' || tab === 'moderation' ? 'moderation' : 'tool';
+    type === 'moderation' || tab === 'moderation'
+      ? 'moderation'
+      : type === 'externalDataset' || tab === 'externalDataset'
+        ? 'externalDataset'
+        : 'tool';
   const searchText = typeof search === 'string' ? search : '';
   const tagIds = useMemoEnhance(() => {
     return typeof tags === 'string' ? tags.split(',').filter(Boolean) : [];
@@ -120,8 +129,8 @@ const useSearchParams = () => {
       const nextQuery = { ...router.query };
 
       if (newTab !== undefined) {
-        if (newTab === 'moderation') {
-          nextQuery.type = 'moderation';
+        if (newTab === 'moderation' || newTab === 'externalDataset') {
+          nextQuery.type = newTab;
           delete nextQuery.tags;
         } else {
           delete nextQuery.type;
@@ -297,10 +306,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           return [
             {
               id,
-              type: 'tool' as 'tool' | 'moderation',
+              type: 'tool' as MarketplaceTab,
               systemToolId: tool.id,
               source: tool.source,
               enabled: false,
+              referencedDatasetCount: 0,
               status: tool.status,
               version: teamTool.installedVersion ?? tool.version,
               etag: teamTool.installedEtag ?? tool.etag,
@@ -325,9 +335,10 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       }
 
       // mode === 'admin'
-      const [tools, moderationList] = await Promise.all([
+      const [tools, moderationList, externalDatasetList] = await Promise.all([
         getAdminSystemTools({}),
-        getAdminModerationPluginList({ includeDeleted: true }).catch(() => [])
+        getAdminModerationPluginList({ includeDeleted: true }).catch(() => []),
+        getAdminExternalDatasetPluginList().catch(() => [])
       ]);
 
       const allSystemPluginTools = tools.flatMap((tool) => {
@@ -337,10 +348,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         return [
           {
             id,
-            type: 'tool' as 'tool' | 'moderation',
+            type: 'tool' as MarketplaceTab,
             systemToolId: tool.id,
             source: undefined as string | undefined,
             enabled: false,
+            referencedDatasetCount: 0,
             status: tool.status,
             version: tool.version,
             etag: tool.etag,
@@ -355,10 +367,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
 
       const moderationInstalledTools = moderationList.map((item) => ({
         id: item.pluginId,
-        type: 'moderation' as 'tool' | 'moderation',
+        type: 'moderation' as MarketplaceTab,
         systemToolId: item.pluginId,
         source: item.source,
         enabled: Boolean(item.enabled),
+        referencedDatasetCount: 0,
         status: item.deleted ? PluginStatusEnum.Offline : PluginStatusEnum.Normal,
         version: item.version || '',
         etag: item.etag || '',
@@ -369,7 +382,27 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         tags: []
       }));
 
-      allSystemPluginTools.push(...moderationInstalledTools);
+      const externalDatasetInstalledTools = externalDatasetList.map((item) => ({
+        id: item.pluginId,
+        type: 'externalDataset' as MarketplaceTab,
+        systemToolId: item.pluginId,
+        source: undefined as string | undefined,
+        enabled: item.installationStatus !== 'disabled',
+        referencedDatasetCount: item.referencedDatasetCount ?? 0,
+        status:
+          item.installationStatus === 'disabled'
+            ? PluginStatusEnum.Offline
+            : PluginStatusEnum.Normal,
+        version: item.version || '',
+        etag: '',
+        name: item.name,
+        description: item.description ?? '',
+        icon: item.avatar || '',
+        author: '',
+        tags: []
+      }));
+
+      allSystemPluginTools.push(...moderationInstalledTools, ...externalDatasetInstalledTools);
       const list = allSystemPluginTools.filter((tool) => tool.status !== PluginStatusEnum.Offline);
 
       return {
@@ -525,6 +558,27 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                 fallbackError: t('common:Error')
               });
             }
+          } else if (activeTab === 'externalDataset' && shouldReinstallOfflineTool) {
+            try {
+              await postAdminRestoreExternalDatasetPlugin({ pluginId: tool.id });
+            } catch (err) {
+              if (err instanceof ToastHandledError) {
+                throw err;
+              }
+              const downloadUrl = await getMarketplaceDownloadURL({
+                toolId: tool.id,
+                version,
+                type: tool.type || 'externalDataset'
+              });
+              if (!downloadUrl) throw err;
+
+              await installPluginByDownloadUrl({
+                tool,
+                downloadUrl,
+                version,
+                fallbackError: t('common:Error')
+              });
+            }
           } else if (shouldReinstallOfflineTool && offlineTool) {
             await updateSystemToolStatus(offlineTool.systemToolId, PluginStatusEnum.Normal);
           } else {
@@ -550,7 +604,12 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           } else if (selectedTool?.id === tool.id) {
             setSelectedTool((prev) => (prev ? { ...prev, installed: true, update: false } : null));
           }
-          if (mode === 'team' || activeTab === 'moderation' || !shouldReinstallOfflineTool) {
+          if (
+            mode === 'team' ||
+            activeTab === 'moderation' ||
+            activeTab === 'externalDataset' ||
+            !shouldReinstallOfflineTool
+          ) {
             await refreshInstalledPlugins();
           }
           toast({
@@ -651,6 +710,10 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               pluginId: tool.id,
               ...(installedTool?.source ? { source: installedTool.source } : {})
             });
+          } else if (activeTab === 'externalDataset') {
+            await postAdminDisableExternalDatasetPlugin({
+              pluginId: tool.id
+            });
           } else if (mode === 'team') {
             await deleteTeamPlugin({
               pluginId: systemToolId
@@ -672,7 +735,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           if (selectedTool?.id === tool.id) {
             setSelectedTool((prev) => (prev ? { ...prev, installed: false, update: false } : null));
           }
-          if (mode === 'team' || activeTab === 'moderation') {
+          if (mode === 'team' || activeTab === 'moderation' || activeTab === 'externalDataset') {
             await refreshInstalledPlugins();
           }
         } finally {
@@ -710,6 +773,8 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         return;
       }
 
+      const referencedDatasetCount = installedTool?.referencedDatasetCount ?? 0;
+
       openUninstallConfirm({
         title:
           activeTab === 'moderation' && isLastModerationPlugin
@@ -720,7 +785,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             ? isLastModerationPlugin
               ? t('admin:moderation.confirm_uninstall_last_plugin')
               : t('app:confirm_uninstall_moderation')
-            : t('app:confirm_uninstall_tool'),
+            : activeTab === 'externalDataset' && referencedDatasetCount > 0
+              ? t('marketplace:confirm_disable_external_dataset_with_refs', {
+                  count: referencedDatasetCount
+                })
+              : t('app:confirm_uninstall_tool'),
         confirmText: t('app:toolkit_uninstall'),
         confirmButtonVariant: 'dangerOutline',
         inputConfirmText: toolName,
@@ -767,10 +836,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         tools,
         allTags,
         language: i18n.language,
+        activeTab,
         installedFilter,
         systemInstalledPlugins
       }),
-    [tools, i18n.language, allTags, installedFilter, systemInstalledPlugins]
+    [tools, i18n.language, allTags, activeTab, installedFilter, systemInstalledPlugins]
   );
 
   // Calculate updatable tools based on full version data from marketplace
@@ -1060,6 +1130,21 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                     >
                       {t('marketplace:tab_moderation')}
                     </Button>
+                    <Button
+                      size={'xs'}
+                      h={'26px'}
+                      px={3}
+                      borderRadius={'4px'}
+                      fontSize={'12px'}
+                      fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
+                      bg={activeTab === 'externalDataset' ? 'white' : 'transparent'}
+                      color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}
+                      boxShadow={activeTab === 'externalDataset' ? 'sm' : 'none'}
+                      _hover={{ color: 'myGray.900' }}
+                      onClick={() => updateParams({ newTab: 'externalDataset' })}
+                    >
+                      {t('marketplace:tab_external_dataset')}
+                    </Button>
                   </Flex>
                 )}
                 <Flex
@@ -1247,6 +1332,21 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   onClick={() => updateParams({ newTab: 'moderation' })}
                 >
                   {t('marketplace:tab_moderation')}
+                </Button>
+                <Button
+                  size={'sm'}
+                  h={'28px'}
+                  px={4}
+                  borderRadius={'6px'}
+                  fontSize={'13px'}
+                  fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
+                  bg={activeTab === 'externalDataset' ? 'white' : 'transparent'}
+                  color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}
+                  boxShadow={activeTab === 'externalDataset' ? 'sm' : 'none'}
+                  _hover={{ color: 'myGray.900' }}
+                  onClick={() => updateParams({ newTab: 'externalDataset' })}
+                >
+                  {t('marketplace:tab_external_dataset')}
                 </Button>
               </Flex>
             )}

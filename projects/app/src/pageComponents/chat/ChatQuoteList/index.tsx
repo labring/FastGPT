@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { type SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import {
   type GetCollectionQuoteDataProps,
+  type GetExternalQuoteSourceDataProps,
   type GetQuoteProps
 } from '@/web/core/chat/context/chatItemContext';
 import CollectionQuoteReader from './CollectionQuoteReader';
+import ExternalQuoteSourceReader from './ExternalQuoteSourceReader';
 import QuoteReader from './QuoteReader';
 
 type Props = {
@@ -26,7 +28,23 @@ const ChatQuoteListContent = ({
   const [activeMetadata, setActiveMetadata] = useState<GetQuoteProps>(metadata);
   const [canBackToQuoteList, setCanBackToQuoteList] = useState(false);
 
-  if ('collectionId' in activeMetadata) {
+  if ('remoteDocumentId' in activeMetadata) {
+    return (
+      <ExternalQuoteSourceReader
+        rawSearch={rawSearch}
+        metadata={activeMetadata}
+        onClose={onClose}
+        onBack={
+          canBackToQuoteList
+            ? () => {
+                setActiveMetadata(metadata);
+                setCanBackToQuoteList(false);
+              }
+            : undefined
+        }
+      />
+    );
+  } else if ('collectionId' in activeMetadata) {
     return (
       <CollectionQuoteReader
         rawSearch={rawSearch}
@@ -51,6 +69,10 @@ const ChatQuoteListContent = ({
         singleQuote={singleQuote}
         onClose={onClose}
         onOpenCollectionQuote={(nextMetadata: GetCollectionQuoteDataProps) => {
+          setActiveMetadata(nextMetadata);
+          setCanBackToQuoteList(true);
+        }}
+        onOpenExternalSource={(nextMetadata: GetExternalQuoteSourceDataProps) => {
           setActiveMetadata(nextMetadata);
           setCanBackToQuoteList(true);
         }}

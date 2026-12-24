@@ -234,7 +234,8 @@ function List() {
             router.push({
               pathname: '/dataset/detail',
               query: {
-                datasetId: dataset._id
+                datasetId: dataset._id,
+                ...(dataset.type === DatasetTypeEnum.externalDataset ? { currentTab: 'test' } : {})
               }
             });
           }
@@ -269,6 +270,16 @@ function List() {
               <Box flexShrink={0} mr={-5}>
                 <SideTag
                   type={dataset.type}
+                  label={
+                    dataset.type === DatasetTypeEnum.externalDataset
+                      ? dataset.externalDatasetPluginName
+                      : undefined
+                  }
+                  iconSrc={
+                    dataset.type === DatasetTypeEnum.externalDataset
+                      ? dataset.externalDatasetPluginAvatar
+                      : undefined
+                  }
                   py={0.5}
                   px={2}
                   borderLeftRadius={'sm'}
@@ -415,7 +426,8 @@ function List() {
                             : [])
                         ]
                       },
-                      ...(dataset.type !== DatasetTypeEnum.folder
+                      ...(dataset.type !== DatasetTypeEnum.folder &&
+                      dataset.type !== DatasetTypeEnum.externalDataset
                         ? [
                             {
                               children: [

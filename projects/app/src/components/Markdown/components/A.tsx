@@ -31,11 +31,23 @@ type MarkdownChatAuthData = ResolvedChatAuthTargetInput & {
   chatItemDataId: string;
 };
 
+export type ExternalCiteQuoteData = {
+  id: string;
+  q: string;
+  a?: string;
+  sourceName?: string;
+  sourceId?: string;
+  datasetId?: string;
+  collectionId?: string;
+};
+
 export type AProps = {
   /** 快捷问题点击由渲染方处理；未提供时空链接只展示文本。 */
   onSendQuestion?: (text: string) => void;
   chatAuthData?: MarkdownChatAuthData;
   allowedCitationIds?: Set<string>;
+  /** 第三方只读知识库分块快照（按 chunk id 索引），悬浮预览直接读取内存快照，绝不请求本地 getQuoteData。 */
+  externalQuoteMap?: Map<string, ExternalCiteQuoteData>;
   onOpenCiteModal?: (e?: {
     collectionId?: string;
     sourceId?: string;
@@ -82,11 +94,13 @@ const getLinkTextContent = (children: React.ReactNode): string => {
 const CiteLink = React.memo(function CiteLink({
   id,
   chatAuthData,
+  externalQuoteMap,
   onOpenCiteModal,
   showAnimation
 }: { id: string; showAnimation?: boolean } & AProps) {
   const { t } = useTranslation();
   const { isPc } = useSystem();
+  const externalQuote = externalQuoteMap?.get(id);
 
   const { isOpen, onOpen, onClose } = useDisclosure();
   const {
@@ -97,8 +111,14 @@ const CiteLink = React.memo(function CiteLink({
     manual: true
   });
   const sourceData = useMemo(
-    () => getCollectionSourceData(datasetCiteData?.collection),
-    [datasetCiteData?.collection]
+    () =>
+      externalQuote
+        ? {
+            sourceId: externalQuote.sourceId ?? '',
+            sourceName: externalQuote.sourceName ?? ''
+          }
+        : getCollectionSourceData(datasetCiteData?.collection),
+    [datasetCiteData?.collection, externalQuote]
   );
   const icon = useMemo(
     () => getSourceNameIcon({ sourceId: sourceData.sourceId, sourceName: sourceData.sourceName }),
@@ -112,7 +132,7 @@ const CiteLink = React.memo(function CiteLink({
     });
   };
 
-  if (!isObjectId(id)) {
+  if (!externalQuote && !isObjectId(id)) {
     return <></>;
   }
 
@@ -162,7 +182,7 @@ const CiteLink = React.memo(function CiteLink({
       onClose={onClose}
       onOpen={() => {
         onOpen();
-        if (showAnimation) return;
+        if (showAnimation || externalQuote) return;
         getQuoteDataById(id);
       }}
       trigger={'hover'}
@@ -170,7 +190,7 @@ const CiteLink = React.memo(function CiteLink({
     >
       <PopoverTrigger>{citeButton}</PopoverTrigger>
       <PopoverContent boxShadow={'lg'} w={'500px'} maxW={'90vw'} py={4}>
-        <MyBox isLoading={loading || showAnimation}>
+        <MyBox isLoading={(!externalQuote && loading) || showAnimation}>
           <PopoverArrow />
           <PopoverBody py={0} px={0} fontSize={'sm'}>
             <Flex px={4} pb={1} justifyContent={'space-between'}>
@@ -207,8 +227,8 @@ const CiteLink = React.memo(function CiteLink({
                     quoteId: id,
                     sourceId: sourceData.sourceId,
                     sourceName: sourceData.sourceName,
-                    datasetId: datasetCiteData?.collection.datasetId,
-                    collectionId: datasetCiteData?.collection._id
+                    datasetId: externalQuote?.datasetId ?? datasetCiteData?.collection.datasetId,
+                    collectionId: externalQuote?.collectionId ?? datasetCiteData?.collection._id
                   });
                 }}
               >
@@ -216,8 +236,10 @@ const CiteLink = React.memo(function CiteLink({
               </Button>
             </Flex>
             <Box h={'300px'} overflow={'auto'} px={4}>
-              <Markdown source={datasetCiteData?.q} />
-              {datasetCiteData?.a && <Markdown source={datasetCiteData?.a} />}
+              <Markdown source={externalQuote?.q ?? datasetCiteData?.q} />
+              {(externalQuote?.a ?? datasetCiteData?.a) && (
+                <Markdown source={externalQuote?.a ?? datasetCiteData?.a} />
+              )}
             </Box>
           </PopoverBody>
         </MyBox>
@@ -230,6 +252,7 @@ const A = ({
   children,
   chatAuthData,
   allowedCitationIds,
+  externalQuoteMap,
   onOpenCiteModal,
   onSendQuestion,
   showAnimation,
@@ -264,6 +287,7 @@ const A = ({
       <CiteLink
         id={normalizedId}
         chatAuthData={chatAuthData}
+        externalQuoteMap={externalQuoteMap}
         onOpenCiteModal={onOpenCiteModal}
         showAnimation={showAnimation}
       />

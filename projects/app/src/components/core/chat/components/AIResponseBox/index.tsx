@@ -9,6 +9,7 @@ import {
   ChatItemContext,
   type OnOpenCiteModalProps
 } from '@/web/core/chat/context/chatItemContext';
+import type { ExternalCiteQuoteData } from '@/components/Markdown/components/A';
 import RenderPaymentPauseInteractive from './RenderPaymentPauseInteractive';
 import RenderPlan from './RenderPlan';
 import RenderChatAgentBuilderVersion from './RenderChatAgentBuilderVersion';
@@ -45,6 +46,7 @@ const AIResponseBox = ({
   isChatting,
   onOpenCiteModal,
   allowedCitationIds,
+  externalQuoteMap,
   wrapProcessing = true,
   showProcessing = true,
   showFoldableProcessing: showFoldableProcessingProp = true,
@@ -65,6 +67,7 @@ const AIResponseBox = ({
   isChatting: boolean;
   onOpenCiteModal?: (e?: OnOpenCiteModalProps) => void;
   allowedCitationIds?: Set<string>;
+  externalQuoteMap?: Map<string, ExternalCiteQuoteData>;
   wrapProcessing?: boolean;
   showProcessing?: boolean;
   showFoldableProcessing?: boolean;
@@ -220,6 +223,7 @@ const AIResponseBox = ({
         text={textContent}
         onOpenCiteModal={nested ? undefined : onOpenCiteModal}
         allowedCitationIds={nested ? EMPTY_CITATION_IDS : allowedCitationIds}
+        externalQuoteMap={nested ? undefined : externalQuoteMap}
         isDisabled={disableStreamingInteraction}
         autoPreviewHtmlCodeBlock={!nested}
       />

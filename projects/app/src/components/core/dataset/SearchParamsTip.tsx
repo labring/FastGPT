@@ -5,6 +5,7 @@ import { Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { isAutoDatasetReRank } from '@fastgpt/global/core/dataset/search/utils';
 import type { AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import { useTranslation } from 'next-i18next';
 import React from 'react';
@@ -20,6 +21,7 @@ const SearchParamsTip = ({
   responseEmptyText,
   usingReRank = false,
   hasMultiEmbeddingModels = false,
+  hasExternalDataset = false,
   usingExtensionQuery,
   queryExtensionModel,
   showTagFilter = false,
@@ -31,6 +33,7 @@ const SearchParamsTip = ({
   responseEmptyText?: string;
   usingReRank?: boolean;
   hasMultiEmbeddingModels?: boolean;
+  hasExternalDataset?: boolean;
   usingExtensionQuery?: boolean;
   queryExtensionModel?: string;
   showTagFilter?: boolean;
@@ -43,8 +46,12 @@ const SearchParamsTip = ({
 
   const hasReRankModel = true;
   const hasEmptyResponseMode = responseEmptyText !== undefined;
-  const isAutoReRank =
-    !usingReRank && hasMultiEmbeddingModels && searchMode !== DatasetSearchModeEnum.fullTextRecall;
+  const isAutoReRank = isAutoDatasetReRank({
+    usingReRank,
+    hasMultiEmbeddingModels,
+    hasExternalDataset,
+    searchMode
+  });
   const hasSimilarityMode =
     usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);
   const isTagFilterEnabled = isDatasetTagFilterOpen(collectionFilterMatch);
@@ -130,9 +137,19 @@ const SearchParamsTip = ({
             </Td>
             {showTagFilter && (
               <Td pt={0} pb={2}>
-                {isTagFilterEnabled
-                  ? t('common:core.app.whisper.Open')
-                  : t('common:core.app.whisper.Close')}
+                {isTagFilterEnabled ? (
+                  <Flex alignItems={'center'}>
+                    {t('common:core.app.whisper.Open')}
+                    {hasExternalDataset && (
+                      <QuestionTip
+                        ml={1}
+                        label={t('dataset:external_dataset_tag_filter_native_only_tip')}
+                      />
+                    )}
+                  </Flex>
+                ) : (
+                  t('common:core.app.whisper.Close')
+                )}
               </Td>
             )}
             {hasEmptyResponseMode && (

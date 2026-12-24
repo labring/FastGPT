@@ -586,6 +586,19 @@ export const formatAdminAuditSummary = ({
       return t('account_team:audit_detail_config_domains', { domains: labels.join(', ') });
     }
 
+    case AdminAuditEventEnum.ADMIN_UPDATE_EXTERNAL_DATASET_ORDER: {
+      const pluginIds = Array.isArray(data.pluginIds)
+        ? data.pluginIds
+            .map((item) => asNonEmptyString(item))
+            .filter((item): item is string => Boolean(item))
+        : [];
+      return pluginIds.length > 0
+        ? t('account_team:audit_detail_external_dataset_order', {
+            plugins: pluginIds.join(', ')
+          })
+        : '-';
+    }
+
     case AdminAuditEventEnum.ADMIN_DELETE_APP_TEMPLATE: {
       const templateId = asNonEmptyString(data.templateId);
       return templateId ? t('account_team:audit_detail_template_id', { id: templateId }) : '-';

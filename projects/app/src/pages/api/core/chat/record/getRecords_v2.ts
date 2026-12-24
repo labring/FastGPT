@@ -17,6 +17,8 @@ import {
   GetChatTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import {
+  sanitizeNodeResponseQuotes,
+  stripInternalQuoteFieldsFromNodeResponses,
   stripModerationRecordsFromNodeResponses,
   removeAIResponseCite
 } from '@fastgpt/global/core/chat/utils';
@@ -119,7 +121,10 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
     result.histories = result.histories.map((rawItem) => {
       if (rawItem.obj !== ChatRoleEnum.AI) return rawItem;
 
-      const item = sanitizeOutLinkChatHistoryItem(rawItem, authRes.showCite);
+      const item = sanitizeOutLinkChatHistoryItem(rawItem, {
+        showCite: authRes.showCite,
+        showFullText: authRes.showFullText
+      });
       if (authRes.showRunningStatus === false) {
         item.value = item.value.filter(
           (v) =>
@@ -135,10 +140,24 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
       }
       return item;
     });
-  } else if (authRes.canWrite === false) {
+  } else if (isOutLink && appType === AppTypeEnum.workflowTool) {
     result.histories.forEach((item) => {
       if (item.obj === ChatRoleEnum.AI && item.responseData) {
-        item.responseData = stripModerationRecordsFromNodeResponses(item.responseData);
+        item.responseData = sanitizeNodeResponseQuotes({
+          nodeResponses: stripModerationRecordsFromNodeResponses(item.responseData),
+          isPublicShare: true,
+          showCite: authRes.showCite,
+          showFullText: authRes.showFullText,
+          aiResponseValue: item.value
+        });
+      }
+    });
+  } else {
+    result.histories.forEach((item) => {
+      if (item.obj === ChatRoleEnum.AI && item.responseData) {
+        const stripped = stripInternalQuoteFieldsFromNodeResponses(item.responseData);
+        item.responseData =
+          authRes.canWrite === false ? stripModerationRecordsFromNodeResponses(stripped) : stripped;
       }
     });
   }

@@ -1830,6 +1830,105 @@ describe('ChatItemResponseRepository contract suite', () => {
           chatItemDataIds: ['ai-1']
         });
         expect(builderRows).toEqual([]);
+
+        // 外部知识库引用在 full / preview / quoteAuth 三种投影下保持字段隔离（Mongo 验证；OceanBase 独立 PR 适配）：
+        // - full 保留完整字段（含 externalTargetFingerprint）
+        // - preview 剥离 externalTargetFingerprint 及任意非 remoteChunkId 的 metadata
+        // - quoteAuth 仅返回外部引用鉴权所需最小字段（含 externalTargetFingerprint 与 remoteChunkId）
+        if (backend.dialect === 'mongo') {
+          await repo.createMany({
+            items: [
+              {
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: sharedSourceId,
+                chatId: 'chat-1',
+                chatItemDataId: 'ai-external',
+                data: makeNodeResponse({
+                  id: 'ext-search',
+                  moduleType: FlowNodeTypeEnum.datasetSearchNode,
+                  quoteList: [
+                    {
+                      id: 'ext-q1',
+                      datasetId: 'ds-ext-1',
+                      collectionId: 'external:ds-ext-1:doc-1',
+                      sourceName: 'Remote Doc.md',
+                      q: 'External snippet body',
+                      a: '',
+                      chunkIndex: 2,
+                      score: [],
+                      isExternalDataset: true,
+                      externalDatasetPluginName: 'Dify',
+                      remoteDocumentId: 'doc-1',
+                      canReadExternalSource: true,
+                      externalTargetFingerprint: 'v1:0123456789abcdef',
+                      sourceUrl: 'https://kb.example.com/doc-1',
+                      metadata: {
+                        remoteChunkId: 'rc-1',
+                        internalTenantSecret: 'must-not-appear-in-preview-or-quoteAuth'
+                      }
+                    }
+                  ]
+                })
+              }
+            ]
+          });
+
+          const [extFull, extPreview, extQuoteAuth] = await Promise.all([
+            repo.listByChatItemDataIds({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataIds: ['ai-external'],
+              mode: 'full'
+            }),
+            repo.listByChatItemDataIds({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataIds: ['ai-external'],
+              mode: 'preview'
+            }),
+            repo.listByChatItemDataIds({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataIds: ['ai-external'],
+              mode: 'quoteAuth'
+            })
+          ]);
+
+          expect(extFull[0]?.data?.quoteList?.[0]).toMatchObject({
+            id: 'ext-q1',
+            externalTargetFingerprint: 'v1:0123456789abcdef',
+            remoteDocumentId: 'doc-1'
+          });
+
+          expect(extPreview[0]?.data?.quoteList?.[0]).toMatchObject({
+            id: 'ext-q1',
+            q: 'External snippet body',
+            isExternalDataset: true,
+            metadata: { remoteChunkId: 'rc-1' }
+          });
+          expect(extPreview[0]?.data?.quoteList?.[0]).not.toHaveProperty(
+            'externalTargetFingerprint'
+          );
+          expect(extPreview[0]?.data?.quoteList?.[0]?.metadata).not.toHaveProperty(
+            'internalTenantSecret'
+          );
+
+          expect(extQuoteAuth[0]?.data?.quoteList?.[0]).toEqual({
+            id: 'ext-q1',
+            datasetId: 'ds-ext-1',
+            collectionId: 'external:ds-ext-1:doc-1',
+            sourceName: 'Remote Doc.md',
+            chunkIndex: 2,
+            isExternalDataset: true,
+            remoteDocumentId: 'doc-1',
+            externalTargetFingerprint: 'v1:0123456789abcdef',
+            metadata: { remoteChunkId: 'rc-1' }
+          });
+        }
       });
 
       it('aggregates Signal 4 points across valid, legacy, BSON numeric, missing, null, string, NaN, and Infinity rows', async () => {

@@ -50,6 +50,9 @@ export enum AdminAuditEventEnum {
   ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG = 'ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG',
   ADMIN_UPDATE_MODERATION_POLICY = 'ADMIN_UPDATE_MODERATION_POLICY',
 
+  // External Dataset
+  ADMIN_UPDATE_EXTERNAL_DATASET_ORDER = 'ADMIN_UPDATE_EXTERNAL_DATASET_ORDER',
+
   // Model & Channel
   ADMIN_CREATE_MODEL = 'ADMIN_CREATE_MODEL',
   ADMIN_UPDATE_MODEL = 'ADMIN_UPDATE_MODEL',
@@ -729,6 +732,10 @@ export type AdminAuditEventParamsType = {
     pluginName: string;
   };
   [AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_POLICY]: { name?: string };
+  [AdminAuditEventEnum.ADMIN_UPDATE_EXTERNAL_DATASET_ORDER]: {
+    name?: string;
+    pluginIds: string[];
+  };
   [AdminAuditEventEnum.ADMIN_CREATE_MODEL]: ModelCreateAuditParams;
   [AdminAuditEventEnum.ADMIN_UPDATE_MODEL]: ModelUpdateAuditParams;
   [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS]: ModelStatusAuditParams;

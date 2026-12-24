@@ -1,3 +1,4 @@
+import { DatasetTypeEnum } from '../../dataset/constants';
 import {
   WorkflowIOValueTypeEnum,
   WorkflowTimeGranularityValues,
@@ -8,7 +9,7 @@ import { FlowNodeInputTypeEnum, FlowNodeOutputTypeEnum } from '../node/constant'
 import { SecretValueTypeSchema } from '../../../common/secret/type';
 import z from 'zod';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../../common/zod';
-import { strictEnum } from '../../../common/zod/enum';
+import { optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { JsonValueOpenApiMeta } from '../../../common/zod/openapi';
 
 /** 工作流 IO 数据类型写契约（历史非法值由上游 migration/legacy/structure 归一化为 any 后进入）。 */
@@ -32,6 +33,9 @@ export const SelectedDatasetSchema = z.object({
   name: z.string().meta({
     description: '可选知识库名称'
   }),
+  type: optionalFallbackEnum(DatasetTypeEnum).meta({
+    description: '可选知识库类型快照'
+  }),
   vectorModel: z.object({
     modelId: z.string().optional().meta({
       description: '知识库绑定的向量模型 ID'
@@ -54,6 +58,9 @@ export const StoredSelectedDatasetSchema = z.object({
   }),
   name: z.string().optional().meta({
     description: '知识库名称快照'
+  }),
+  type: optionalFallbackEnum(DatasetTypeEnum).meta({
+    description: '知识库类型快照'
   }),
   vectorModel: z
     .object({

@@ -25,6 +25,7 @@ export type MenuItemData = {
     isActive?: boolean;
     type?: MenuItemType;
     icon?: IconNameType | string;
+    iconStyle?: AvatarProps;
     label: string | React.ReactNode;
     description?: string;
     onClick?: () => any;
@@ -207,6 +208,7 @@ const MenuItem = ({
     <Box
       px={3}
       py={2}
+      color={'myGray.900'}
       cursor={item.disabled ? 'not-allowed' : 'pointer'}
       opacity={item.disabled ? 0.6 : 1}
       borderRadius="md"
@@ -234,6 +236,7 @@ const MenuItem = ({
             src={item.icon as any}
             mr={2}
             {...sizeMapStyle[size].iconStyle}
+            {...item.iconStyle}
             color={item.isActive ? 'inherit' : typeMapStyle[item.type || 'primary'].iconColor}
           />
         )}
@@ -291,6 +294,7 @@ const MultipleMenu = (props: Props) => {
         return (
           <Box
             bg="white"
+            w={width === 'auto' ? undefined : '100%'}
             maxW="300px"
             p="6px"
             border={'1px solid #fff'}
