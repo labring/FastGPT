@@ -33,6 +33,7 @@ import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
+import { assertTestChatWriteAccess, isTestChatRecord } from '@fastgpt/service/core/chat/auth';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import {
   createGenerationLeaseReleaser,
@@ -140,7 +141,9 @@ async function handler(
       outLinkUserId = customUid,
       hasVerifiedMember,
       isAnonymousVisitor,
-      showRunningStatus
+      showRunningStatus,
+      isTestChat,
+      canWrite
     } = await (async () => {
       if (shareId && outLinkUid) {
         if (authProxy) {
@@ -164,6 +167,14 @@ async function handler(
         authProxy
       });
     })();
+
+    // 副作用前 Fail-Fast：未发布调试会话（chatTest）必须与 chatTest.ts 对齐，仅允许登录态且具备写权限的成员操作。
+    assertTestChatWriteAccess({
+      isTestChat: Boolean(isTestChat),
+      authType,
+      isProxy: Boolean(authProxy),
+      canWrite: Boolean(canWrite)
+    });
 
     if (
       !(await teamFrequencyLimit({
@@ -355,10 +366,7 @@ async function handler(
     ]);
 
     // 编辑器草稿调试会话（chatTest）的未保存画布仅存于前端，热通道闭合后严禁用线上已发布版冷恢复。
-    if (
-      chatDetail?.publishSource?.type === ChatSourceEnum.test ||
-      chatDetail?.source === ChatSourceEnum.test
-    ) {
+    if (isTestChat || isTestChatRecord(chatDetail)) {
       throw new UserError(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
     }
 

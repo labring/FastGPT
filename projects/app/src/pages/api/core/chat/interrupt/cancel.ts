@@ -5,7 +5,11 @@ import {
   type CancelChatInterruptResponse
 } from '@fastgpt/global/openapi/core/chat/interrupt/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import {
+  assertTestChatWriteAccess,
+  authChatTargetCrud,
+  isTestChatRecord
+} from '@fastgpt/service/core/chat/auth';
 import { cancelChatActiveInterrupts } from '@fastgpt/service/core/chat/interrupt/service';
 import { NextAPI } from '@/service/middleware/entry';
 
@@ -34,6 +38,14 @@ async function handler(req: NextApiRequest): Promise<CancelChatInterruptResponse
       expiredInterruptIds: []
     });
   }
+
+  // 与 chatTest.ts 和 interrupt/submit.ts 对齐：未发布调试会话仅允许登录态且具备写权限的成员终止。
+  assertTestChatWriteAccess({
+    isTestChat: isTestChatRecord(auth.chat),
+    authType: auth.authType,
+    isProxy: auth.isProxy,
+    canWrite: auth.canWrite
+  });
 
   const { cancelled, expiredInterruptIds } = await cancelChatActiveInterrupts({
     sourceType,

@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   shouldFallbackToLocal: vi.fn(),
   getChatGenerationLeaseState: vi.fn(),
+  getChatGenerationStatuses: vi.fn(),
   tryStartChatGenerationLease: vi.fn(),
   setAgentRuntimeStop: vi.fn(),
   checkEntryModeration: vi.fn(),
@@ -54,7 +55,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: (fn: (req: NextApiRequest, res: NextApiResponse) => unknown) => fn
 }));
-vi.mock('@fastgpt/service/core/chat/auth', () => ({
+vi.mock('@fastgpt/service/core/chat/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/auth')>()),
   authChatTargetCrud: mocks.authChatTargetCrud
 }));
 vi.mock('@fastgpt/service/core/chat/interrupt/service', async (importOriginal) => {
@@ -134,6 +136,7 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 vi.mock('@fastgpt/service/core/chat/generationLease', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/chat/generationLease')>()),
   getChatGenerationLeaseState: mocks.getChatGenerationLeaseState,
+  getChatGenerationStatuses: mocks.getChatGenerationStatuses,
   tryStartChatGenerationLease: mocks.tryStartChatGenerationLease
 }));
 vi.mock('@fastgpt/service/core/plugin/moderation/entry', () => ({
@@ -156,6 +159,7 @@ vi.mock('@/service/core/workflow/realtimeWorker', () => ({
 
 import cancelHandler from '@/pages/api/core/chat/interrupt/cancel';
 import submitHandler from '@/pages/api/core/chat/interrupt/submit';
+import stopHandler from '@/pages/api/v2/chat/stop';
 
 const createReq = (body: Record<string, unknown>): NextApiRequest => {
   const req = new IncomingMessage(new Socket());
@@ -230,6 +234,8 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       app: { _id: appId, type: AppTypeEnum.workflow },
       showCite: true,
       authType: AuthUserTypeEnum.token,
+      isTestChat: false,
+      canWrite: true,
       sourceName: 'Test App',
       publishSource: { type: ChatSourceEnum.online },
       responseAllData: true,
@@ -261,6 +267,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     mocks.getChatGenerationLeaseState.mockResolvedValue({
       status: ChatGenerateStatusEnum.done
     });
+    mocks.getChatGenerationStatuses.mockResolvedValue(new Map());
     mocks.findActiveRunByChat.mockResolvedValue(null);
     mocks.checkEntryModeration.mockResolvedValue(undefined);
     mocks.enqueueActiveRunAnswers.mockResolvedValue({ status: 'not_running' });
@@ -752,5 +759,141 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
         createRes()
       )
     ).rejects.toThrow();
+  });
+
+  it('enforces token + write permission fail-fast on chatTest sessions for both hot submit and cancel', async () => {
+    const mockTestHeaderAuth = (overrides: Record<string, unknown> = {}) =>
+      mocks.authChatCompletionHeaderRequest.mockResolvedValueOnce({
+        teamId,
+        tmbId,
+        app: { _id: appId, type: AppTypeEnum.workflow },
+        showCite: true,
+        authType: AuthUserTypeEnum.token,
+        isTestChat: true,
+        canWrite: true,
+        sourceName: 'Draft Test',
+        publishSource: { type: ChatSourceEnum.test },
+        responseAllData: true,
+        canReadModerationRecords: true,
+        hasVerifiedMember: true,
+        showRunningStatus: true,
+        ...overrides
+      });
+    const mockTestCrudAuth = (overrides: Record<string, unknown>) =>
+      mocks.authChatTargetCrud.mockResolvedValueOnce({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        teamId,
+        tmbId,
+        authType: AuthUserTypeEnum.token,
+        isProxy: false,
+        canWrite: true,
+        ...overrides
+      });
+
+    for (const item of [
+      { bodyExtra: {}, auth: { canWrite: false } },
+      { bodyExtra: {}, auth: { authType: AuthUserTypeEnum.apikey } },
+      { bodyExtra: { authProxy: { tmbId } }, auth: {} }
+    ]) {
+      vi.clearAllMocks();
+      mockTestHeaderAuth(item.auth);
+      await expect(
+        submitHandler(
+          createReq({
+            appId,
+            chatId: 'chat-test-guarded',
+            answers: [{ interruptId: 'int-hot-1', payload: 'Yes' }],
+            ...item.bodyExtra
+          }),
+          createRes()
+        )
+      ).rejects.toBe(ChatErrEnum.unAuthChat);
+      expect(mocks.getChatGenerationLeaseState).not.toHaveBeenCalled();
+      expect(mocks.enqueueActiveRunAnswers).not.toHaveBeenCalled();
+    }
+
+    // 合法编辑者（token + !authProxy + canWrite）允许走 chatTest 热通道提交
+    vi.clearAllMocks();
+    mockTestHeaderAuth();
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-test-hot',
+      epoch: 1
+    });
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-test-hot',
+      activeInterrupts: [makeSelectEntry('int-test-hot')],
+      consumedInterruptIds: [],
+      queuedAnswers: []
+    });
+    mocks.enqueueActiveRunAnswers.mockResolvedValueOnce({
+      status: 'accepted',
+      acceptedInterruptIds: ['int-test-hot'],
+      runId: 'run-test-hot'
+    });
+    expect(
+      await submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-test-guarded',
+          answers: [{ interruptId: 'int-test-hot', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).toEqual({
+      runId: 'run-test-hot',
+      epoch: 1,
+      streamMode: 'existing',
+      acceptedInterruptIds: ['int-test-hot']
+    });
+
+    // 对称入口 cancel & v2/chat/stop：覆盖 publishSource.type='test' 与历史 source='test'，拒绝只读/API Key/authProxy，放行合法编辑者
+    for (const badCancel of [
+      {
+        chat: { chatId: 'chat-test-1', publishSource: { type: ChatSourceEnum.test } },
+        canWrite: false
+      },
+      {
+        chat: { chatId: 'chat-test-2', source: ChatSourceEnum.test },
+        authType: AuthUserTypeEnum.apikey
+      },
+      {
+        chat: { chatId: 'chat-test-3', publishSource: { type: ChatSourceEnum.test } },
+        isProxy: true
+      }
+    ]) {
+      mocks.cancelChatActiveInterrupts.mockClear();
+      mocks.setAgentRuntimeStop.mockClear();
+      mockTestCrudAuth(badCancel);
+      await expect(
+        cancelHandler(createReq({ appId, chatId: badCancel.chat.chatId }), createRes())
+      ).rejects.toBe(ChatErrEnum.unAuthChat);
+      expect(mocks.cancelChatActiveInterrupts).not.toHaveBeenCalled();
+
+      mockTestCrudAuth(badCancel);
+      await expect(
+        stopHandler(createReq({ appId, chatId: badCancel.chat.chatId }), createRes())
+      ).rejects.toBe(ChatErrEnum.unAuthChat);
+      expect(mocks.setAgentRuntimeStop).not.toHaveBeenCalled();
+    }
+
+    mockTestCrudAuth({ chat: { chatId: 'chat-test-ok', source: ChatSourceEnum.test } });
+    mocks.cancelChatActiveInterrupts.mockResolvedValueOnce({
+      cancelled: true,
+      expiredInterruptIds: ['int-test-1']
+    });
+    expect(await cancelHandler(createReq({ appId, chatId: 'chat-test-ok' }), createRes())).toEqual({
+      cancelled: true,
+      expiredInterruptIds: ['int-test-1']
+    });
+
+    mockTestCrudAuth({ chat: { chatId: 'chat-test-ok', source: ChatSourceEnum.test } });
+    expect(await stopHandler(createReq({ appId, chatId: 'chat-test-ok' }), createRes())).toEqual({
+      success: true,
+      completed: false,
+      chatGenerateStatus: ChatGenerateStatusEnum.done
+    });
+    expect(mocks.setAgentRuntimeStop).toHaveBeenCalledOnce();
   });
 });

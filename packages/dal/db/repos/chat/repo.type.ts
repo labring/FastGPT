@@ -156,14 +156,15 @@ export const ChatInitDetailReadSchema = z
   }));
 export type ChatInitDetailDTO = z.infer<typeof ChatInitDetailReadSchema>;
 
-/** 极窄鉴权校验读模型（仅投影 `_id`/`teamId`/`tmbId`/`outLinkUid`/`publishSource`）。 */
+/** 极窄鉴权校验读模型（仅投影 `_id`/`teamId`/`tmbId`/`outLinkUid`/`publishSource`/`source`）。 */
 export const ChatAuthCheckReadSchema = z
   .object({
     _id: EntityIdSchema,
     teamId: EntityIdSchema,
     tmbId: OptionalStringifiedIdSchema,
     outLinkUid: optionalNullToUndefined(z.string()),
-    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema)
+    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema),
+    source: OptionalTolerantStringSchema
   })
   .transform(({ _id, teamId, ...rest }) => ({
     _id,

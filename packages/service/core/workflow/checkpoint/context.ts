@@ -40,6 +40,7 @@ type MutableAnsweringInterruptEntry = {
   payload?: WorkflowInterruptAnswerPayload;
   isStructuredAnswer: boolean;
   consumed: boolean;
+  onConsumed?: () => void;
 };
 
 type SharedCheckpointRuntimeState = {
@@ -237,6 +238,7 @@ const createScopedContext = ({
           item.entry.prompt.type === expectedType
         ) {
           item.consumed = true;
+          item.onConsumed?.();
           return {
             interruptId: item.entry.interruptId,
             ...(item.payload !== undefined ? { answerPayload: cloneDeep(item.payload) } : {}),
@@ -247,7 +249,7 @@ const createScopedContext = ({
       return undefined;
     },
 
-    registerHotResumeAnswers(items, siblingPendingInterrupts = []) {
+    registerHotResumeAnswers(items, siblingPendingInterrupts = [], onHotLeafConsumed) {
       if (items.length === 0) return;
       state.isResuming = true;
 
@@ -277,11 +279,22 @@ const createScopedContext = ({
 
       for (const item of items) {
         const entry = cloneDeep(item.entry);
+        const clonedPayload = item.payload !== undefined ? cloneDeep(item.payload) : undefined;
         state.answeringInterrupts.set(entry.interruptId, {
           entry,
-          ...(item.payload !== undefined ? { payload: cloneDeep(item.payload) } : {}),
+          ...(clonedPayload !== undefined ? { payload: clonedPayload } : {}),
           isStructuredAnswer: true,
-          consumed: false
+          consumed: false,
+          ...(onHotLeafConsumed
+            ? {
+                onConsumed: () =>
+                  onHotLeafConsumed({
+                    entry,
+                    ...(clonedPayload !== undefined ? { payload: clonedPayload } : {}),
+                    isStructuredAnswer: true
+                  })
+              }
+            : {})
         });
         // 仅迁移本次被热唤醒分支的子树状态，绝不触碰仍在并发运行或继续挂起的兄弟分支。
         const branchScope = `${scopePath}/${encodeScopeSegment(entry.rootEntryNodeId)}`;
