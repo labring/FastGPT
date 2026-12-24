@@ -6,7 +6,6 @@ import {
   putChannel
 } from '@/web/core/ai/model/channel';
 import { ChannelStatusEnum } from '@fastgpt/global/core/ai/model/channel';
-import { toOffsetParams } from '@/web/common/api/pagination';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import type { ChannelListItem } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 
@@ -67,10 +66,13 @@ describe('channel list requests', () => {
     expect(await getChannelList({ channelType: 'system' })).toEqual([]);
     expect(get).toHaveBeenCalledTimes(1);
 
-    const params = toOffsetParams({ channelType: 'system' as const, pageNum: 3, pageSize: 2 });
+    const params = { channelType: 'system' as const, offset: 4, pageSize: 2 };
     expect(params).toEqual({ channelType: 'system', offset: 4, pageSize: 2 });
     expect(await getChannelPageList(params)).toEqual(empty);
-    expect(get).toHaveBeenLastCalledWith({ url: '/core/ai/model/channel/list', params });
+    expect(get).toHaveBeenLastCalledWith({
+      url: '/core/ai/model/channel/list',
+      params
+    });
   });
 
   it('normalizes unknown channel status and configured protocol at HTTP read boundary without fabricating omitted configs', async () => {

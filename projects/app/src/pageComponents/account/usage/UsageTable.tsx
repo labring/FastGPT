@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
@@ -35,10 +36,9 @@ const UsageTableList = ({
   const {
     data: usages,
     isLoading,
-    Pagination,
+    paginationProps,
     total
   } = usePagination(controller.fetchUsages, {
-    defaultPageSize: 20,
     pageSizeOptions: [20, 50, 100, 200],
     pageSizeCacheKey: 'account-usage-detail',
     params: controller.requestParams,
@@ -92,7 +92,7 @@ const UsageTableList = ({
         px={[3, 4]}
         footer={
           <Flex mt={3} justifyContent={'center'}>
-            <Pagination />
+            <Pagination {...paginationProps} />
           </Flex>
         }
         h={['60dvh', 0]}

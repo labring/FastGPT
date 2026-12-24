@@ -1,19 +1,12 @@
 import { type ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
-import type { LinkedPaginationProps } from '@fastgpt/global/openapi/api';
-import {
-  useLinkedScroll,
-  type LinkedScrollDataProps,
-  type LinkedScrollPaginationLoading
-} from '@fastgpt/web/hooks/useLinkedScroll';
+import { useLinkedScroll } from '@fastgpt/web/hooks/useLinkedScroll';
+import type { ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import React, { type ReactNode, useState } from 'react';
 import { createContext } from 'use-context-selector';
-import { getChatRecords } from '../record/api';
+import { getChatRecords, getRecordPosition } from '../record/api';
 import { ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
-import {
-  GetRecordsV2BodyRawSchema,
-  type GetRecordsV2ResponseType
-} from '@fastgpt/global/openapi/core/chat/record/api';
+import { GetRecordsV2BodyRawSchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { hasChatAuthTargetInput, type ChatAuthTargetInput } from '../utils';
 import { useMemoizedFn } from 'ahooks';
 
@@ -25,21 +18,19 @@ type ChatRecordProviderParams = ChatAuthTargetInput & {
 type ChatRecordContextType = {
   isLoadingRecords: boolean;
   isInitialLoadingRecords: boolean;
-  paginationLoading: LinkedScrollPaginationLoading;
   chatRecords: ChatSiteItemType[];
   setChatRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>;
   refreshChatRecords: () => Promise<ChatSiteItemType[]>;
   truncateChatRecords: (dataId: string) => Promise<ChatSiteItemType[]>;
   isChatRecordsLoaded: boolean;
   totalRecordsCount: number;
-  ScrollData: (props: LinkedScrollDataProps) => React.JSX.Element;
+  scrollProps: ScrollProps;
   itemRefs: React.MutableRefObject<Map<string, HTMLElement | null>>;
 };
 
 export const ChatRecordContext = createContext<ChatRecordContextType>({
   isLoadingRecords: false,
   isInitialLoadingRecords: false,
-  paginationLoading: { prev: false, next: false },
   chatRecords: [],
   setChatRecords: function (_value: React.SetStateAction<ChatSiteItemType[]>): void {
     throw new Error('Function not implemented.');
@@ -48,9 +39,7 @@ export const ChatRecordContext = createContext<ChatRecordContextType>({
   truncateChatRecords: async () => [],
   isChatRecordsLoaded: false,
 
-  ScrollData: function (_props: LinkedScrollDataProps): React.JSX.Element {
-    throw new Error('Function not implemented.');
-  },
+  scrollProps: {},
   totalRecordsCount: 0,
   itemRefs: { current: new Map() }
 });
@@ -62,15 +51,11 @@ const ChatRecordContextProvider = ({
   children,
   params,
   feedbackRecordId,
-  fetchFn,
   showPrevLoading = true
 }: {
   children: ReactNode;
   params: ChatRecordProviderParams;
   feedbackRecordId?: string;
-  fetchFn?: (
-    data: LinkedPaginationProps<ChatRecordProviderParams>
-  ) => Promise<GetRecordsV2ResponseType>;
   showPrevLoading?: boolean;
 }) => {
   const [isChatRecordsLoaded, setIsChatRecordsLoaded] = useState(false);
@@ -85,52 +70,37 @@ const ChatRecordContextProvider = ({
     dataList: chatRecords,
     setDataList: setChatRecords,
     replaceDataList,
+    prevCursor,
     hasMorePrev,
     hasMoreNext,
-    ScrollData,
+    scrollProps,
     isLoading,
     isInitialLoading,
-    paginationLoading,
     itemRefs,
     loadInitData
-  } = useLinkedScroll(
-    async (
-      data: LinkedPaginationProps<ChatRecordProviderParams>
-    ): Promise<{ list: ChatSiteItemType[]; hasMorePrev: boolean; hasMoreNext: boolean }> => {
-      const request = (() => {
-        if (fetchFn) return () => fetchFn(data);
-        if (hasChatAuthTargetInput(data))
-          return () => getChatRecords(GetRecordsV2BodyRawSchema.parse(data));
-        return undefined;
-      })();
-      if (!request) {
-        return {
-          list: [],
-          hasMorePrev: false,
-          hasMoreNext: false
-        };
-      }
-
-      setIsChatRecordsLoaded(false);
-
-      const res = await request().finally(() => {
-        setIsChatRecordsLoaded(true);
+  } = useLinkedScroll<ChatSiteItemType, string>(
+    async (position, controller) => {
+      if (!hasChatAuthTargetInput(params)) return { list: [], prevCursor: null, nextCursor: null };
+      const data = GetRecordsV2BodyRawSchema.parse({ ...params, ...getRecordPosition(position) });
+      if (position.direction === 'initial') setIsChatRecordsLoaded(false);
+      const res = await getChatRecords(data, controller).finally(() => {
+        if (!controller.signal.aborted && position.direction === 'initial')
+          setIsChatRecordsLoaded(true);
       });
-      setTotalRecordsCount(res.total);
-
+      if (!controller.signal.aborted) setTotalRecordsCount(res.total);
       return {
         list: res.list.map(({ id: _deprecatedId, ...item }) => ({
           ...item,
-          dataId: item.dataId,
           status: ChatStatusEnum.finish
         })),
-        hasMorePrev: res.hasMorePrev,
-        hasMoreNext: res.hasMoreNext
+        prevCursor: res.prevCursor,
+        nextCursor: res.nextCursor,
+        total: res.total
       };
     },
     {
-      pageSize: 20,
-      params,
+      queryKey: params,
+      initialCursor: feedbackRecordId,
       currentId: feedbackRecordId,
       getItemId: (item) => item.dataId,
       defaultScroll: 'bottom',
@@ -156,7 +126,7 @@ const ChatRecordContextProvider = ({
     if (hasMoreNext || (index === 0 && hasMorePrev)) return refreshChatRecords();
 
     const history = chatRecords.slice(0, index);
-    replaceDataList({ list: history, hasMorePrev, hasMoreNext: false });
+    replaceDataList({ list: history, prevCursor, nextCursor: null });
     return history;
   });
 
@@ -164,12 +134,11 @@ const ChatRecordContextProvider = ({
     return {
       isLoadingRecords: isLoading,
       isInitialLoadingRecords: isInitialLoading,
-      paginationLoading,
       chatRecords,
       setChatRecords,
       refreshChatRecords,
       truncateChatRecords,
-      ScrollData,
+      scrollProps,
       isChatRecordsLoaded,
       totalRecordsCount,
       itemRefs
@@ -177,13 +146,12 @@ const ChatRecordContextProvider = ({
   }, [
     isLoading,
     isInitialLoading,
-    paginationLoading,
     chatRecords,
     setChatRecords,
     refreshChatRecords,
     truncateChatRecords,
     totalRecordsCount,
-    ScrollData,
+    scrollProps,
     isChatRecordsLoaded
   ]);
   return <ChatRecordContext.Provider value={contextValue}>{children}</ChatRecordContext.Provider>;

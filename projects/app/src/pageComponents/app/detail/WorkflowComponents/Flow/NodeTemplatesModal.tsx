@@ -37,7 +37,7 @@ const NodeTemplatesModal = ({ isOpen, onClose }: ModuleTemplateListProps) => {
     setSearchKey,
     templatesIsLoading,
     templates,
-    TeamScrollData,
+    teamScrollProps,
     onUpdateTemplateType,
     onUpdateParentId,
     selectedTagIds,
@@ -107,7 +107,7 @@ const NodeTemplatesModal = ({ isOpen, onClose }: ModuleTemplateListProps) => {
           templates={templates}
           templateType={templateType}
           onUpdateParentId={onUpdateParentId}
-          ScrollData={TeamScrollData}
+          scrollProps={teamScrollProps}
         />
       )}
     </AppDetailPanelModal>

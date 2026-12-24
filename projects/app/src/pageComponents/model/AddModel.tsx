@@ -13,7 +13,6 @@ import {
   HStack,
   Radio,
   Table,
-  Tbody,
   Td,
   Th,
   Thead,
@@ -43,6 +42,7 @@ import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useLockFn } from 'ahooks';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -765,17 +765,11 @@ const TemplateCreateModal = ({
                   renderBody={() => (
                     <Table w="100%" sx={{ tableLayout: 'fixed' }}>
                       <TemplateTableColumns />
-                      <Tbody>
-                        {templateTopPlaceholderHeight > 0 && (
-                          <Tr h={`${templateTopPlaceholderHeight}px`} aria-hidden>
-                            <Td
-                              colSpan={3}
-                              h={`${templateTopPlaceholderHeight}px`}
-                              p={0}
-                              border={0}
-                            />
-                          </Tr>
-                        )}
+                      <VirtualTableBody
+                        colSpan={3}
+                        topPlaceholderHeight={templateTopPlaceholderHeight}
+                        bottomPlaceholderHeight={templateBottomPlaceholderHeight}
+                      >
                         {virtualTemplates.map(({ data: model }) => {
                           const key = `${model.type}:${model.model}`;
                           const typeLabel = modelTypeList.find(
@@ -841,16 +835,6 @@ const TemplateCreateModal = ({
                             </Tr>
                           );
                         })}
-                        {templateBottomPlaceholderHeight > 0 && (
-                          <Tr h={`${templateBottomPlaceholderHeight}px`} aria-hidden>
-                            <Td
-                              colSpan={3}
-                              h={`${templateBottomPlaceholderHeight}px`}
-                              p={0}
-                              border={0}
-                            />
-                          </Tr>
-                        )}
                         {!loading && templates.length === 0 && (
                           <Tr>
                             <Td colSpan={3} border={0}>
@@ -858,7 +842,7 @@ const TemplateCreateModal = ({
                             </Td>
                           </Tr>
                         )}
-                      </Tbody>
+                      </VirtualTableBody>
                     </Table>
                   )}
                 />

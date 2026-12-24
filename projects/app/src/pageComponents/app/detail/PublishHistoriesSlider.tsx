@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useState } from 'react';
 import {
   getAppVersionDetail,
@@ -206,16 +207,14 @@ const TeamCloud = ({
   const { appDetail } = useContextSelector(AppContext, (v) => v);
 
   const {
-    ScrollData,
+    scrollProps,
     data: scrollDataList,
     isInitialLoading,
     setData
   } = useScrollPagination(getAppVersionList, {
-    pageSize: 20,
     params: {
       appId: appDetail._id
-    },
-    refreshDeps: [appDetail._id]
+    }
   });
   const [editIndex, setEditIndex] = useState<number | undefined>(undefined);
   const [hoveredIndex, setHoveredIndex] = useState<number | undefined>(undefined);
@@ -265,7 +264,7 @@ const TeamCloud = ({
       flex={'1 0 0'}
       minH={0}
     >
-      <ScrollData px={6} pb={6}>
+      <ScrollList {...scrollProps} px={6} pb={6}>
         {scrollDataList.map((item, index) => {
           const firstPublishedIndex = scrollDataList.findIndex((data) => data.isPublish);
 
@@ -339,8 +338,7 @@ const TeamCloud = ({
                     onBlur={(e) => onUpdateVersion(item, e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
-                        // @ts-ignore
-                        onUpdateVersion(item, e.target.value);
+                        onUpdateVersion(item, e.currentTarget.value);
                       }
                     }}
                   />
@@ -349,7 +347,7 @@ const TeamCloud = ({
             </Flex>
           );
         })}
-      </ScrollData>
+      </ScrollList>
     </MyBox>
   );
 };

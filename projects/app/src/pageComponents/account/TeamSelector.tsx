@@ -51,7 +51,7 @@ const TeamSelector = ({
 
   const {
     data: adminTeams,
-    ScrollData: AdminScrollData,
+    scrollProps: adminScrollProps,
     isInitialLoading: isAdminInitialLoading
   } = useScrollPagination(getAdminTeamSelectorList, {
     pageSize: 30,
@@ -228,7 +228,7 @@ const TeamSelector = ({
         {...props}
         isSearch
         onSearchChange={isRoot ? handleSearchChange : undefined}
-        ScrollData={isRoot ? AdminScrollData : undefined}
+        scrollProps={isRoot ? adminScrollProps : undefined}
         isListLoading={isRoot ? isAdminInitialLoading : false}
         value={userInfo?.team?.teamId}
         valueLabel={currentValueLabel}

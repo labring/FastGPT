@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useCallback, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -110,7 +111,7 @@ const SkillSelectModal = ({
     paths,
     parentId,
     refreshSkillList,
-    ScrollData,
+    scrollProps,
     onEnterFolder,
     onUpdateParentId
   } = useSkillSelectData();
@@ -271,7 +272,12 @@ const SkillSelectModal = ({
               w={'full'}
               minH={0}
             >
-              <ScrollData ScrollContainerRef={scrollContainerRef} flex={1} minH={0}>
+              <ScrollList
+                {...scrollProps}
+                scrollContainerRef={scrollContainerRef}
+                flex={1}
+                minH={0}
+              >
                 <Grid
                   ref={gridRef}
                   gridTemplateColumns={['minmax(0, 1fr)', 'repeat(2, minmax(0, 1fr))']}
@@ -308,7 +314,7 @@ const SkillSelectModal = ({
                     }
                   />
                 )}
-              </ScrollData>
+              </ScrollList>
             </MyBox>
           </>
         )}

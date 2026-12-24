@@ -7,6 +7,7 @@ import z from 'zod';
 export const XlsxDownloadResponseSchema = z.string().meta({ format: 'binary' });
 export type XlsxDownloadResponseType = z.infer<typeof XlsxDownloadResponseSchema>;
 
+export const PaginationDefaultPageSize = 20;
 export const PaginationPageSizeLimit = 500;
 
 const paginationPresentation = {
@@ -17,11 +18,11 @@ const paginationPresentation = {
 export const PaginationPageSizeSchema = IntSchema.positive()
   .overwrite((value) => Math.min(value, PaginationPageSizeLimit))
   .max(PaginationPageSizeLimit)
-  .default(20)
+  .default(PaginationDefaultPageSize)
   .meta({
     ...paginationPresentation,
-    example: 20,
-    description: `每页条数，默认 20，最大 ${PaginationPageSizeLimit}，超出自动按 ${PaginationPageSizeLimit} 处理`
+    example: PaginationDefaultPageSize,
+    description: `每页条数，默认 ${PaginationDefaultPageSize}，最大 ${PaginationPageSizeLimit}，超出自动按 ${PaginationPageSizeLimit} 处理`
   });
 
 /** 缺省按第一页查询；保留可选类型，允许客户端省略该字段。 */

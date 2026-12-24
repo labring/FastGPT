@@ -40,7 +40,7 @@ const NodeTemplatesPopover = () => {
     setSearchKey,
     templatesIsLoading,
     templates,
-    TeamScrollData,
+    teamScrollProps,
     onUpdateTemplateType,
     onUpdateParentId,
     toolTags,
@@ -141,7 +141,7 @@ const NodeTemplatesPopover = () => {
               templates={templates}
               templateType={templateType}
               onUpdateParentId={onUpdateParentId}
-              ScrollData={TeamScrollData}
+              scrollProps={teamScrollProps}
             />
           </MyBox>
         </PopoverBody>

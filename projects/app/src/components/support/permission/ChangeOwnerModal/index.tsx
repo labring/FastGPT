@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { getSearchMembersOrgsGroups } from '@/web/support/user/api';
 import { getTeamMembers } from '@/web/support/user/team/api';
 import { Box, Flex, HStack, Input, Button, useDisclosure } from '@chakra-ui/react';
@@ -26,9 +27,7 @@ export function ChangeOwnerModal({
   const { t } = useSafeTranslation();
   const [inputValue, setInputValue] = React.useState('');
 
-  const { data: teamMembers, ScrollData } = useScrollPagination(getTeamMembers, {
-    pageSize: 20
-  });
+  const { data: teamMembers, scrollProps } = useScrollPagination(getTeamMembers, {});
 
   const { data: searchedData } = useRequest(
     async () => {
@@ -130,7 +129,7 @@ export function ChangeOwnerModal({
             maxH={'300px'}
             overflow={'auto'}
           >
-            <ScrollData>
+            <ScrollList {...scrollProps}>
               {memberList.map((item) => (
                 <Box
                   key={item.tmbId}
@@ -151,7 +150,7 @@ export function ChangeOwnerModal({
                   </Flex>
                 </Box>
               ))}
-            </ScrollData>
+            </ScrollList>
           </Flex>
         )}
 

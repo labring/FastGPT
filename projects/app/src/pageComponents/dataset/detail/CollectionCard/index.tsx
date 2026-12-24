@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import {
@@ -138,7 +139,7 @@ const CollectionCard = () => {
 
   const {
     collections,
-    Pagination,
+    paginationProps,
     total,
     refreshCollections,
     pollCollections,
@@ -491,7 +492,7 @@ const CollectionCard = () => {
               >
                 {total > pageSize && (
                   <Flex justifyContent={'center'}>
-                    <Pagination />
+                    <Pagination {...paginationProps} />
                   </Flex>
                 )}
               </FloatingActionBar>

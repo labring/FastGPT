@@ -4,7 +4,6 @@ import {
   Grid,
   HStack,
   Table,
-  Tbody,
   Td,
   Th,
   Thead,
@@ -53,6 +52,7 @@ import ModelChannelCount from './ModelChannelCount';
 import ModelChannelModal from './ModelChannelModal';
 import ModelEditModal from './ModelEditModal';
 import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelect';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
@@ -642,17 +642,13 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                         };
 
                         return (
-                          <Tbody {...provided.droppableProps} ref={setDroppableRef}>
-                            {sortTopPlaceholderHeight > 0 && (
-                              <Tr h={`${sortTopPlaceholderHeight}px`} aria-hidden>
-                                <Td
-                                  colSpan={1}
-                                  h={`${sortTopPlaceholderHeight}px`}
-                                  p={0}
-                                  border={0}
-                                />
-                              </Tr>
-                            )}
+                          <VirtualTableBody
+                            {...provided.droppableProps}
+                            ref={setDroppableRef}
+                            colSpan={1}
+                            topPlaceholderHeight={sortTopPlaceholderHeight}
+                            bottomPlaceholderHeight={sortBottomPlaceholderHeight}
+                          >
                             {virtualSortModels.map(({ data: item, index }) => (
                               <React.Fragment key={item.modelId}>
                                 <Draggable
@@ -685,17 +681,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                                 )}
                               </React.Fragment>
                             ))}
-                            {sortBottomPlaceholderHeight > 0 && (
-                              <Tr h={`${sortBottomPlaceholderHeight}px`} aria-hidden>
-                                <Td
-                                  colSpan={1}
-                                  h={`${sortBottomPlaceholderHeight}px`}
-                                  p={0}
-                                  border={0}
-                                />
-                              </Tr>
-                            )}
-                          </Tbody>
+                          </VirtualTableBody>
                         );
                       }}
                     </DndDrag>
@@ -803,7 +789,11 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                         <col style={{ width: modelTableColumnWidth.active }} />
                         <col style={{ width: modelTableColumnWidth.actions }} />
                       </colgroup>
-                      <Tbody>
+                      <VirtualTableBody
+                        colSpan={tableColumnCount}
+                        topPlaceholderHeight={topPlaceholderHeight}
+                        bottomPlaceholderHeight={bottomPlaceholderHeight}
+                      >
                         {!isInitialLoading && modelList.length === 0 && (
                           <Tr>
                             <Td colSpan={tableColumnCount}>
@@ -814,16 +804,6 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                                 }
                               />
                             </Td>
-                          </Tr>
-                        )}
-                        {topPlaceholderHeight > 0 && (
-                          <Tr h={`${topPlaceholderHeight}px`} aria-hidden>
-                            <Td
-                              colSpan={tableColumnCount}
-                              h={`${topPlaceholderHeight}px`}
-                              p={0}
-                              border={0}
-                            />
                           </Tr>
                         )}
                         {virtualModelList.map(({ data: item }) => (
@@ -962,17 +942,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                             </Td>
                           </Tr>
                         ))}
-                        {bottomPlaceholderHeight > 0 && (
-                          <Tr h={`${bottomPlaceholderHeight}px`} aria-hidden>
-                            <Td
-                              colSpan={tableColumnCount}
-                              h={`${bottomPlaceholderHeight}px`}
-                              p={0}
-                              border={0}
-                            />
-                          </Tr>
-                        )}
-                      </Tbody>
+                      </VirtualTableBody>
                     </Table>
                   )}
                   footer={

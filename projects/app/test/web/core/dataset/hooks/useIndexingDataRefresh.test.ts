@@ -16,6 +16,7 @@ const makeItem = (id: string): DataList[number] => ({
   datasetId: 'dataset',
   collectionId: 'collection',
   q: 'pending',
+  createTime: new Date(),
   chunkIndex: 0,
   indexStatus: DatasetDataIndexStatusEnum.indexing
 });
@@ -78,12 +79,15 @@ describe('useIndexingDataRefresh', () => {
     }));
     await tick();
     expect(getDatasetDataList).toHaveBeenCalledTimes(2);
-    expect(getDatasetDataList).toHaveBeenLastCalledWith({
-      collectionId: 'collection',
-      searchText: '',
-      offset: 30,
-      pageSize: 15
-    });
+    expect(getDatasetDataList).toHaveBeenLastCalledWith(
+      {
+        collectionId: 'collection',
+        searchText: '',
+        offset: 30,
+        pageSize: 15
+      },
+      expect.any(AbortController)
+    );
     expect(data).toHaveLength(45);
     expect(total).toBe(60);
     expect(data.map((item) => item._id)).toEqual(initial.map((item) => item._id));
@@ -206,6 +210,7 @@ describe('useIndexingDataRefresh', () => {
       .mockResolvedValue({ total: 0, list: [] });
     await tick();
     await render({ searchText: 'other' });
+    expect(vi.mocked(getDatasetDataList).mock.calls[0][1]?.signal.aborted).toBe(true);
     await tick();
     expect(getDatasetDataList).toHaveBeenCalledTimes(1);
     await act(async () => resolve({ total: 999, list: initial }));
@@ -213,12 +218,15 @@ describe('useIndexingDataRefresh', () => {
     expect(total).toBe(0);
     await tick();
     expect(getDatasetDataList).toHaveBeenCalledTimes(2);
-    expect(getDatasetDataList).toHaveBeenLastCalledWith({
-      collectionId: 'collection',
-      searchText: 'other',
-      offset: 0,
-      pageSize: 1
-    });
+    expect(getDatasetDataList).toHaveBeenLastCalledWith(
+      {
+        collectionId: 'collection',
+        searchText: 'other',
+        offset: 0,
+        pageSize: 1
+      },
+      expect.any(AbortController)
+    );
     expect(data).toEqual([]);
   });
 

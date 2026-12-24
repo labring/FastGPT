@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useState } from 'react';
 import { Avatar, Box, Button, Flex, ModalBody, ModalFooter, VStack } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
@@ -6,7 +7,8 @@ import { useTranslation } from 'next-i18next';
 import FolderPath from '@/components/common/folder/Path';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import { useVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
+import { VirtualListContent, useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getAppFolderPath } from '@/web/core/app/api/app';
 import { getMyAppsV2 } from '@/web/core/app/api';
@@ -38,16 +40,24 @@ const SelectAppModal = ({
     }
   );
 
-  const { scrollDataList, ScrollList, isLoading } = useVirtualList(getMyAppsV2, {
+  const {
+    data: virtualRows,
+    scrollProps,
+    isLoading
+  } = useScrollPagination(getMyAppsV2, {
     params: {
       parentId,
       type: [AppTypeEnum.folder, ...AppTypeList]
     },
-    pageSize: 20,
-    itemHeight: 40,
     EmptyTip: <EmptyTip text={t('common:folder.empty')} />,
     refreshDeps: [parentId, filterAppIdsKey]
   });
+  const {
+    virtualDataList: scrollDataList,
+    containerRef: scrollContainerRef,
+    topPlaceholderHeight,
+    bottomPlaceholderHeight
+  } = useStaticVirtualList({ data: virtualRows, itemHeight: 40 });
 
   return (
     <MyModal
@@ -57,7 +67,7 @@ const SelectAppModal = ({
       onClose={onClose}
       position={'relative'}
       w={'600px'}
-      isLoading={isLoading && scrollDataList.length === 0}
+      isLoading={isLoading && virtualRows.length === 0}
     >
       <ModalBody
         display={'flex'}
@@ -72,8 +82,11 @@ const SelectAppModal = ({
             <FolderPath paths={paths} onClick={setParentId} />
           </Box>
         )}
-        <ScrollList flex={1} minH={0}>
-          <VStack align={'stretch'} spacing={0}>
+        <ScrollList {...scrollProps} scrollContainerRef={scrollContainerRef} flex={1} minH={0}>
+          <VirtualListContent
+            topPlaceholderHeight={topPlaceholderHeight}
+            bottomPlaceholderHeight={bottomPlaceholderHeight}
+          >
             {scrollDataList.map(({ data: item }) => {
               if (filterAppIds.includes(item._id)) {
                 // 分页游标仍按服务端原始列表计算，过滤项保留固定行高避免虚拟窗口错位。
@@ -119,7 +132,7 @@ const SelectAppModal = ({
                 </Flex>
               );
             })}
-          </VStack>
+          </VirtualListContent>
         </ScrollList>
       </ModalBody>
       <ModalFooter>

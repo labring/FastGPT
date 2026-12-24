@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import { Box, Grid, IconButton, HStack, Flex, VStack, Checkbox } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
@@ -78,7 +79,7 @@ const List = () => {
 
   const {
     myApps,
-    ScrollData,
+    scrollProps,
     appType,
     loadMyApps,
     isFetchingApps,
@@ -488,8 +489,9 @@ const List = () => {
   };
 
   return (
-    <ScrollData
-      ScrollContainerRef={scrollContainerRef}
+    <ScrollList
+      {...scrollProps}
+      scrollContainerRef={scrollContainerRef}
       h={'full'}
       minH={0}
       pr={folderDetail ? [3, 2] : [3, 6]}
@@ -577,7 +579,7 @@ const List = () => {
         )}
         <MoveConfirmModal />
       </>
-    </ScrollData>
+    </ScrollList>
   );
 };
 

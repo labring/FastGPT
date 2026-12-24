@@ -1,4 +1,5 @@
 'use client';
+import type { ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import {
   getDatasetPaths,
   putDatasetById,
@@ -17,7 +18,7 @@ import { useRouter } from 'next/router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { createContext } from 'use-context-selector';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { useScrollPagination, type ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { type UpdateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
 import dynamic from 'next/dynamic';
 import BatchActionBar from '@/components/common/batch/BatchActionBar';
@@ -50,7 +51,7 @@ export type DatasetContextType = {
   refetchFolderDetail: () => Promise<DatasetItemType | undefined>;
   isFetchingDatasets: boolean;
   isEmpty: boolean;
-  ScrollData: ScrollListType;
+  scrollProps: ScrollProps;
   setMoveDatasetId: (id: string) => void;
   paths: ParentTreePathItemType[];
   folderDetail?: DatasetItemType;
@@ -84,7 +85,7 @@ export type DatasetContextType = {
 export const DatasetsContext = createContext<DatasetContextType>({
   isFetchingDatasets: false,
   isEmpty: false,
-  ScrollData: () => <></>,
+  scrollProps: {},
   setMoveDatasetId: () => {},
   refetchPaths: () => {},
   paths: [],
@@ -172,19 +173,16 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
 
   const {
     data: myDatasets = [],
-    fetchData,
-    refreshItems,
-    ScrollData,
+    refreshList,
+    scrollProps,
     isLoading: isFetchingDatasets,
     isEmpty
   } = useScrollPagination(
-    ({ offset = 0, pageSize = 20 }, cancelToken) =>
-      getDatasetsV2({ ...listParams, parentId, offset, pageSize }, cancelToken),
+    ({ offset = 0, pageSize = 20 }) => getDatasetsV2({ ...listParams, parentId, offset, pageSize }),
     {
       refreshByIds: {
         getId: (item) => item._id,
-        api: (datasetIds, cancelToken) =>
-          getDatasetsV2({ ...listParams, datasetIds }, cancelToken).then(({ list }) => list)
+        api: (datasetIds) => getDatasetsV2({ ...listParams, datasetIds }).then(({ list }) => list)
       },
       refreshDeps: [
         parentId,
@@ -197,17 +195,14 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
       ],
       pageSize,
       throttleWait: 300,
-      refreshOnWindowFocus: false,
       showPaginationTip: false
     }
   );
   /** 列表卡片（含文件夹）按 ID 同步；侧栏权限变更等未指定 ID 的刷新从首屏重新分页。 */
   const loadMyDatasets = useCallback(
-    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) => {
-      if (resourceId) return refreshItems([resourceId]);
-      return fetchData({ init: true, silent });
-    },
-    [fetchData, refreshItems]
+    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) =>
+      refreshList({ silent, ids: resourceId ? [resourceId] : undefined }).then(() => undefined),
+    [refreshList]
   );
 
   const { data: paths = [], runAsync: refetchPaths } = useRequest(
@@ -402,7 +397,7 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
   const contextValue = {
     isFetchingDatasets,
     isEmpty,
-    ScrollData,
+    scrollProps,
     setMoveDatasetId,
     paths,
     refetchPaths,

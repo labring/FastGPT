@@ -4,7 +4,8 @@ import React, { useEffect, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PaginationType, PaginationResponseType } from '@fastgpt/global/openapi/api';
-import { useScrollPagination, type ScrollListType } from '../../hooks/useScrollPagination';
+import { useScrollPagination } from '../../hooks/useScrollPagination';
+import ScrollList, { type ScrollProps } from '../../components/common/ScrollList';
 import MyBox from '../../components/common/MyBox';
 
 const reactGlobals = globalThis as typeof globalThis & {
@@ -47,28 +48,6 @@ vi.mock('@chakra-ui/react', () => ({
   )
 }));
 
-vi.mock('../../hooks/useRequest', async () => {
-  const { useEffect } = await vi.importActual<typeof import('react')>('react');
-
-  return {
-    useRequest: (
-      service: () => Promise<unknown>,
-      options: { manual?: boolean; refreshDeps?: unknown[] } = {}
-    ) => {
-      const refreshDepsKey = JSON.stringify(options.refreshDeps ?? []);
-
-      useEffect(() => {
-        if (options.manual === false) {
-          void service();
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- The mock intentionally models dependency refresh without service identity.
-      }, [options.manual, refreshDepsKey]);
-
-      return {};
-    }
-  };
-});
-
 type ListParams = PaginationType & { query: string };
 type ListResponse = PaginationResponseType<string>;
 type RequestRecord = {
@@ -81,13 +60,13 @@ type RequestRecord = {
 type HarnessProps = {
   query: string;
   api: (params: ListParams, controller?: AbortController) => Promise<ListResponse>;
-  onState: (state: ReturnType<typeof useScrollPagination<ListParams, ListResponse>>) => void;
+  onState: (state: ReturnType<typeof useScrollPagination<{ query: string }, string>>) => void;
   showPaginationTip?: boolean;
   showNoMoreTip?: boolean;
   scrollDataShowNoMoreTip?: boolean;
   refreshApi?: (ids: string[], controller?: AbortController) => Promise<string[]>;
   pageSize?: number;
-  scrollDataProps?: Partial<Parameters<ScrollListType>[0]>;
+  scrollDataProps?: Partial<React.ComponentProps<typeof ScrollList>>;
   renderInitialOverlay?: boolean;
   isOperating?: boolean;
   memoConsumer?: boolean;
@@ -96,15 +75,16 @@ type HarnessProps = {
 };
 
 const MemoScrollConsumer = React.memo(function MemoScrollConsumer({
-  ScrollData
+  scrollProps
 }: {
   data: string[];
   isInitialLoading: boolean;
-  ScrollData: ScrollListType;
+  scrollProps: ScrollProps;
 }) {
+  const props = { ...scrollProps, 'data-testid': 'scroll-data' };
   return React.createElement(
-    ScrollData,
-    { 'data-testid': 'scroll-data' },
+    ScrollList,
+    props,
     React.createElement('span', { 'data-testid': 'scroll-content' })
   );
 });
@@ -123,7 +103,7 @@ const Harness = ({
   memoConsumer = false,
   disabled = false,
   scrollLoadType = 'bottom',
-  scrollDataProps: extraScrollDataProps
+  scrollDataProps: extraScrollListProps
 }: HarnessProps) => {
   const state = useScrollPagination(api, {
     pageSize,
@@ -143,7 +123,7 @@ const Harness = ({
     'data-testid': 'scroll-data',
     ...(scrollDataShowNoMoreTip !== undefined ? { showNoMoreTip: scrollDataShowNoMoreTip } : {}),
     children: React.createElement('span', { 'data-testid': 'scroll-content' }),
-    ...extraScrollDataProps
+    ...extraScrollListProps
   };
   return React.createElement(
     MyBox,
@@ -157,9 +137,9 @@ const Harness = ({
       ? React.createElement(MemoScrollConsumer, {
           data: state.data,
           isInitialLoading: state.isInitialLoading,
-          ScrollData: state.ScrollData
+          scrollProps: state.scrollProps
         })
-      : React.createElement(state.ScrollData, scrollDataProps)
+      : React.createElement(ScrollList, { ...state.scrollProps, ...scrollDataProps })
   );
 };
 
@@ -198,6 +178,83 @@ const renderHarness = async (root: Root, props: HarnessProps) => {
 };
 
 describe('useScrollPagination', () => {
+  it('keeps the server offset after display deduplication and adjusts it after a confirmed deletion', async () => {
+    const { api, requests } = createDeferredApi();
+    const root = createRoot(document.createElement('div'));
+    let state!: Parameters<HarnessProps['onState']>[0];
+    await renderHarness(root, {
+      api,
+      pageSize: 30,
+      query: 'first',
+      onState: (value) => {
+        state = value;
+      }
+    });
+    const rows = Array.from({ length: 30 }, (_, i) => String(i % 28));
+    await act(async () => requests[0].resolve({ list: rows, total: 40 }));
+    await act(async () => state.setData([...new Set(rows)]));
+    expect(state.data).toHaveLength(28);
+    await act(async () => {
+      void state.loadMore();
+      void state.loadMore();
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[1].params.offset).toBe(30);
+    await act(async () => requests[1].resolve({ list: ['next'], total: 40 }));
+    await act(async () => {
+      state.setData((rows) => rows.slice(1));
+      state.removeFromPage(1);
+      void state.loadMore();
+    });
+    expect(requests[2].params.offset).toBe(30);
+    await act(async () => root.unmount());
+    expect(requests[2].controller?.signal.aborted).toBe(true);
+  });
+
+  it('omits the initial cursor and retries a failed page at the same cursor', async () => {
+    const root = createRoot(document.createElement('div'));
+    const api = vi
+      .fn()
+      .mockResolvedValueOnce({ list: ['a'], nextCursor: 'abc' })
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce({ list: ['b'] });
+    let state!: {
+      loadMore: () => Promise<unknown>;
+      error: Error | null;
+      data: string[];
+      hasMore: boolean;
+      scrollProps: { retry: () => Promise<unknown> };
+    };
+    function Logs() {
+      const current = useScrollPagination<Record<string, never>, string, string>(api, {
+        mode: 'cursor'
+      });
+      useEffect(() => {
+        state = current;
+      });
+      return null;
+    }
+    await act(async () => root.render(React.createElement(Logs)));
+    await act(async () => {
+      await state.loadMore();
+    });
+    expect(state.error?.message).toBe('failed');
+    await act(async () => {
+      await state.scrollProps.retry();
+    });
+    await act(async () => {
+      await state.loadMore();
+    });
+    expect(api.mock.calls.map(([position]) => position)).toEqual([
+      {},
+      { cursor: 'abc' },
+      { cursor: 'abc' }
+    ]);
+    expect(state.data).toEqual(['a', 'b']);
+    expect(state.hasMore).toBe(false);
+    await act(async () => root.unmount());
+  });
+
   it('初始化、点击分页、外部操作和刷新共用滚动层，保留 ref、输入与滚动位置', async () => {
     const { api, requests } = createDeferredApi();
     const onState = vi.fn();
@@ -211,7 +268,7 @@ describe('useScrollPagination', () => {
       api,
       onState,
       scrollDataProps: {
-        ScrollContainerRef: scrollRef,
+        scrollContainerRef: scrollRef,
         flex: '1 0 0',
         h: 0,
         mr: '-16px',
@@ -240,7 +297,7 @@ describe('useScrollPagination', () => {
     await act(async () => requests[0].resolve({ list: ['one'], total: 2 }));
     expect(host.querySelector('[data-loading-overlay]')).toBeNull();
     await act(async () => {
-      viewport.lastElementChild!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      viewport.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(requests).toHaveLength(2);
     expect(requests[1].params.offset).toBe(1);
@@ -262,7 +319,9 @@ describe('useScrollPagination', () => {
     expect(host.querySelector('[data-loading-overlay]')).toBeNull();
     expect(host.textContent).not.toContain('common:is_requesting');
 
-    await act(async () => onState.mock.lastCall?.[0].refreshList());
+    await act(async () => {
+      void onState.mock.lastCall?.[0].refreshList();
+    });
     expect(host.querySelector('[data-loading-overlay]')).not.toBeNull();
     await act(async () => requests[2].resolve({ list: [], total: 0 }));
     expect(host.querySelector('[data-loading-overlay]')).toBeNull();
@@ -380,7 +439,7 @@ describe('useScrollPagination', () => {
     expect(requests).toHaveLength(3);
     expect(requests[2].params.offset).toBe(2);
 
-    // 追加分页失败不触发 memo 消费方重渲染 ScrollData，后续滚动仍需暂停自动重试。
+    // 追加分页失败不触发 memo 消费方重渲染 ScrollList，后续滚动仍需暂停自动重试。
     await act(async () => requests[2].reject(new Error('page 2 failed')));
     expect(onState.mock.lastCall?.[0].error?.message).toBe('page 2 failed');
 
@@ -401,13 +460,13 @@ describe('useScrollPagination', () => {
     await renderHarness(root, { query: 'silent', api, onState });
     await act(async () => requests[0].resolve({ list: ['one', 'two'], total: 4 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     await act(async () => requests[1].resolve({ list: ['three', 'four'], total: 4 }));
     const scrollContainer = host.querySelector('[data-testid="scroll-data"]');
 
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData({ init: true, silent: true });
+      void onState.mock.lastCall?.[0].refreshList({ silent: true });
     });
     expect(requests[2].params).toEqual({ query: 'silent', offset: 0, pageSize: 10 });
     expect(onState.mock.lastCall?.[0].isLoading).toBe(false);
@@ -418,13 +477,19 @@ describe('useScrollPagination', () => {
     expect(onState.mock.lastCall?.[0].data).toEqual(['one', 'two', 'three', 'four']);
     expect(onState.mock.lastCall?.[0].total).toBe(4);
     expect(onState.mock.lastCall?.[0].error?.message).toBe('offline');
+    await act(async () => {
+      void onState.mock.lastCall?.[0].scrollProps.retry();
+    });
+    expect(requests[3].params.offset).toBe(0);
+    await act(async () => requests[3].resolve({ list: ['updated'], total: 1 }));
+    expect(onState.mock.lastCall?.[0].data).toEqual(['updated']);
     await act(async () => root.unmount());
   });
 
   it.each([
     { name: 'all footer tips', options: { showPaginationTip: false } },
     { name: 'hook no-more tip', options: { showNoMoreTip: false } },
-    { name: 'ScrollData no-more tip', options: { scrollDataShowNoMoreTip: false } }
+    { name: 'ScrollList no-more tip', options: { scrollDataShowNoMoreTip: false } }
   ])('hides $name', async ({ options }) => {
     const { api, requests } = createDeferredApi();
     const onState = vi.fn();
@@ -474,7 +539,7 @@ describe('useScrollPagination 自动补页', () => {
         onState,
         showPaginationTip: false,
         memoConsumer: !externalRef,
-        scrollDataProps: externalRef ? { ScrollContainerRef: scrollRef } : undefined
+        scrollDataProps: externalRef ? { scrollContainerRef: scrollRef } : undefined
       });
       const scroller = host.querySelector<HTMLDivElement>('[data-testid="scroll-data"]')!;
       let contentHeight = 200;
@@ -566,7 +631,9 @@ describe('useScrollPagination 自动补页', () => {
     expect(requests).toHaveLength(2);
     expect(onState.mock.lastCall?.[0].data).toEqual(['one']);
 
-    await act(async () => onState.mock.lastCall?.[0].refreshList());
+    await act(async () => {
+      void onState.mock.lastCall?.[0].refreshList();
+    });
     expect(requests[2].params.offset).toBe(0);
     await act(async () => requests[2].resolve({ list: ['new'], total: 3 }));
     expect(requests).toHaveLength(4);
@@ -584,7 +651,7 @@ describe('useScrollPagination 自动补页', () => {
       onState: vi.fn(),
       scrollLoadType: mode === 'top' ? 'top' : 'bottom',
       // 向上加载需要传入 ref，以便沿用原有的滚动锚点恢复。
-      scrollDataProps: { ScrollContainerRef: React.createRef<HTMLDivElement>() }
+      scrollDataProps: { scrollContainerRef: React.createRef<HTMLDivElement>() }
     };
     await renderHarness(root, props);
     const scroller = host.querySelector<HTMLDivElement>('[data-testid="scroll-data"]')!;
@@ -611,11 +678,11 @@ describe('useScrollPagination.refreshItems', () => {
     await renderHarness(root, { query: 'ids', api, refreshApi, onState });
     await act(async () => requests[0].resolve({ list: ['one', 'two'], total: 8 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     await act(async () => requests[1].resolve({ list: ['three', 'four'], total: 8 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     await act(async () => requests[2].resolve({ list: ['five', 'six'], total: 8 }));
     const scrollData = host.querySelector<HTMLDivElement>('[data-testid="scroll-data"]')!;
@@ -647,7 +714,7 @@ describe('useScrollPagination.refreshItems', () => {
     });
     expect(refreshRequests).toHaveLength(1);
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     expect(requests[3].params.offset).toBe(6);
     await act(async () => requests[3].resolve({ list: ['seven', 'eight'], total: 8 }));
@@ -664,7 +731,7 @@ describe('useScrollPagination.refreshItems', () => {
     await renderHarness(root, { query: 'missing', api, refreshApi, onState });
     await act(async () => requests[0].resolve({ list: ['one', 'two'], total: 5 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     await act(async () => requests[1].resolve({ list: ['three', 'four'], total: 5 }));
     await act(async () => {
@@ -680,7 +747,7 @@ describe('useScrollPagination.refreshItems', () => {
     ]);
     expect(onState.mock.lastCall?.[0].total).toBe(5);
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     expect(requests[2].params.offset).toBe(4);
     await act(async () => requests[2].resolve({ list: ['five'], total: 5 }));
@@ -710,7 +777,7 @@ describe('useScrollPagination.refreshItems', () => {
     await renderHarness(root, { query: 'failed', api, refreshApi, onState });
     await act(async () => requests[0].resolve({ list: ['one', 'two'], total: 6 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     await act(async () => {
       void onState.mock.lastCall?.[0].refreshItems(['two']);
@@ -733,7 +800,7 @@ describe('useScrollPagination.refreshItems', () => {
     expect(onState.mock.lastCall?.[0].error).toBe(null);
     expect(onState.mock.lastCall?.[0].refreshError).toBe(null);
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     expect(requests[2].params.offset).toBe(4);
     await act(async () => root.unmount());
@@ -766,7 +833,7 @@ describe('useScrollPagination.refreshItems', () => {
     expect(onState.mock.lastCall?.[0].total).toBe(3);
     expect(onState.mock.lastCall?.[0].isLoading).toBe(false);
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     expect(requests[2].params.offset).toBe(2);
     await act(async () => root.unmount());
@@ -811,7 +878,9 @@ describe('useScrollPagination.refreshItems', () => {
     expect(onState.mock.lastCall?.[0].refreshError).toBe(refreshError);
     expect(host.querySelector('[data-testid="scroll-data"]')).toBe(scroller);
 
-    await act(async () => onState.mock.lastCall?.[0].refreshList());
+    await act(async () => {
+      void onState.mock.lastCall?.[0].refreshList();
+    });
     expect(onState.mock.lastCall?.[0].refreshError).toBe(null);
     await act(async () => requests[2].resolve({ list: ['one', 'two'], total: 2 }));
     await act(async () => root.unmount());
@@ -826,7 +895,7 @@ describe('useScrollPagination.refreshItems', () => {
     await renderHarness(root, { query: 'separate-errors', api, refreshApi, onState });
     await act(async () => requests[0].resolve({ list: ['one', 'two'], total: 4 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     const paginationError = new Error('page failed');
     await act(async () => requests[1].reject(paginationError));
@@ -847,7 +916,7 @@ describe('useScrollPagination.refreshItems', () => {
     await act(async () => refreshRequests[1].resolve(['two:updated']));
     expect(onState.mock.lastCall?.[0].error).toBe(paginationError);
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     expect(onState.mock.lastCall?.[0].error).toBe(null);
     expect(requests[2].params.offset).toBe(2);
@@ -899,7 +968,7 @@ describe('useScrollPagination.refreshItems', () => {
     expect(refreshRequests[0].controller?.signal.aborted).toBe(false);
     expect(refreshRequests).toHaveLength(1);
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     expect(requests).toHaveLength(1);
     await act(async () => refreshRequests[0].resolve(['one:earlier']));
@@ -950,7 +1019,7 @@ describe('useScrollPagination.refreshItems', () => {
     await renderHarness(root, { query: 'batch', api, refreshApi, onState, pageSize: 500 });
     await act(async () => requests[0].resolve({ list: firstPage, total: 600 }));
     await act(async () => {
-      void onState.mock.lastCall?.[0].fetchData();
+      void onState.mock.lastCall?.[0].loadMore();
     });
     await act(async () => requests[1].resolve({ list: ['500', '501'], total: 600 }));
     await act(async () => {

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useCallback, useState, useMemo, useRef, useEffect } from 'react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useTranslation } from 'next-i18next';
@@ -101,7 +102,7 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
   const {
     data: teamTemplates,
     isInitialLoading: isTeamLoading,
-    ScrollData: TeamScrollData
+    scrollProps: teamScrollProps
   } = useScrollPagination(getTeamAppTemplatesV2, {
     params: {
       parentId,
@@ -110,7 +111,6 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
       parentType: parentId ? parentType : undefined,
       excludeAppId: appDetail._id
     },
-    pageSize: 20,
     disabled: !isTeamTemplate,
     refreshDeps: [isTeamTemplate, templateType, parentId, searchKey, appDetail._id]
   });
@@ -264,7 +264,12 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
       )}
       <MyBox isLoading={isLoading} mt={1} pb={3} flex={'1 0 0'} h={0} minH={0}>
         {isTeamTemplate ? (
-          <TeamScrollData ScrollContainerRef={scrollContainerRef} flex={1} minH={0}>
+          <ScrollList
+            {...teamScrollProps}
+            scrollContainerRef={scrollContainerRef}
+            flex={1}
+            minH={0}
+          >
             <RenderList
               templates={templates}
               type={templateType}
@@ -277,7 +282,7 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
               renderVirtualGridItems={renderVirtualGridItems}
               {...props}
             />
-          </TeamScrollData>
+          </ScrollList>
         ) : (
           <Box overflow={'overlay'} height={'100%'}>
             <RenderList

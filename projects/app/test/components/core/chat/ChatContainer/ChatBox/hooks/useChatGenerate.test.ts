@@ -288,12 +288,11 @@ describe('useChatGenerate.sendPrompt', () => {
     const record: React.ComponentProps<typeof ChatRecordContext.Provider>['value'] = {
       isLoadingRecords: false,
       isInitialLoadingRecords: false,
-      paginationLoading: { prev: false, next: false },
       chatRecords,
       setChatRecords,
       isChatRecordsLoaded: true,
       totalRecordsCount: chatRecords.length,
-      ScrollData: () => React.createElement('div'),
+      scrollProps: {},
       itemRefs: { current: new Map() },
       refreshChatRecords: async () => {
         const history = await mocks.refreshRecords();

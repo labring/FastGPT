@@ -3,7 +3,8 @@
 import React, { act, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LinkedPaginationProps } from '@fastgpt/global/openapi/api';
+import ScrollList from '../../components/common/ScrollList';
+import type { LinkedPaginationParams } from '@fastgpt/global/openapi/api';
 import { useLinkedScroll } from '../../hooks/useLinkedScroll';
 import MyBox from '../../components/common/MyBox';
 
@@ -40,10 +41,10 @@ vi.mock('@chakra-ui/react', () => ({
 
 type Response = {
   list: { id: string }[];
-  hasMorePrev: boolean;
-  hasMoreNext: boolean;
+  prevCursor: string | null;
+  nextCursor: string | null;
 };
-type Params = LinkedPaginationProps<{ chatId: string }>;
+type Params = LinkedPaginationParams<string> & { chatId: string };
 type HarnessProps = {
   chatId: string;
   currentData?: { id: string };
@@ -56,7 +57,7 @@ type HarnessProps = {
 
 describe('useLinkedScroll', () => {
   let root: Root;
-  let state: ReturnType<typeof useLinkedScroll<Params, Response>>;
+  let state: ReturnType<typeof useLinkedScroll<{ id: string }, string>>;
   let requests: { params: Params; resolve: (response: Response) => void }[];
   let container: HTMLDivElement;
 
@@ -73,10 +74,17 @@ describe('useLinkedScroll', () => {
     renderScrollAnchor = false
   }: HarnessProps) => {
     const params = useMemo(() => ({ chatId }), [chatId]);
-    state = useLinkedScroll(api, { params, currentData, showErrorToast: false, getScrollTarget });
+    state = useLinkedScroll<{ id: string }, string>((position) => api({ ...params, ...position }), {
+      queryKey: params,
+      currentId: currentData?.id,
+      initialCursor: currentData?.id,
+      getItemId: (item) => item.id,
+      showErrorToast: false,
+      getScrollTarget
+    });
     const scrollProps = {
       id: 'scroll-viewport',
-      ScrollContainerRef: scrollRef,
+      scrollContainerRef: scrollRef,
       onScroll,
       children: [
         'Composer',
@@ -105,7 +113,7 @@ describe('useLinkedScroll', () => {
         overflow: 'hidden',
         isLoading: renderInitialOverlay && state.isInitialLoading
       },
-      React.createElement(state.ScrollData, scrollProps)
+      React.createElement(ScrollList, { ...state.scrollProps, ...scrollProps })
     );
   };
   const render = async (chatId: string, props: Omit<HarnessProps, 'chatId'> = {}) => {
@@ -113,7 +121,7 @@ describe('useLinkedScroll', () => {
   };
   const resolve = async (index: number, id: string) => {
     await act(async () =>
-      requests[index].resolve({ list: [{ id }], hasMorePrev: false, hasMoreNext: false })
+      requests[index].resolve({ list: [{ id }], prevCursor: null, nextCursor: null })
     );
   };
 
@@ -156,20 +164,24 @@ describe('useLinkedScroll', () => {
     vi.useFakeTimers();
     type ChatResponse = {
       list: { dataId: string; role: string }[];
-      hasMorePrev: boolean;
-      hasMoreNext: boolean;
+      prevCursor: string | null;
+      nextCursor: string | null;
     };
-    let chatState!: ReturnType<typeof useLinkedScroll<Params, ChatResponse>>;
+    let chatState!: ReturnType<typeof useLinkedScroll<ChatResponse['list'][number], string>>;
     const chatRequests: { params: Params; resolve: (response: ChatResponse) => void }[] = [];
     const chatApi = (params: Params) =>
       new Promise<ChatResponse>((resolve) => chatRequests.push({ params, resolve }));
     const ChatHarness = () => {
       const params = useMemo(() => ({ chatId: 'chat' }), []);
-      chatState = useLinkedScroll(chatApi, {
-        params,
-        currentId: 'round',
-        getItemId: (item) => item.dataId
-      });
+      chatState = useLinkedScroll<ChatResponse['list'][number], string>(
+        (position) => chatApi({ ...params, ...position }),
+        {
+          queryKey: params,
+          initialCursor: 'round',
+          currentId: 'round',
+          getItemId: (item) => item.dataId
+        }
+      );
       const scrollProps = {
         children: chatState.dataList.map((item) =>
           React.createElement('div', {
@@ -180,29 +192,29 @@ describe('useLinkedScroll', () => {
           })
         )
       };
-      return React.createElement(chatState.ScrollData, scrollProps);
+      return React.createElement(ScrollList, { ...chatState.scrollProps, ...scrollProps });
     };
     await act(async () => root.render(React.createElement(ChatHarness)));
-    expect(chatRequests[0].params.initialId).toBe('round');
+    expect(chatRequests[0].params.cursor).toBe('round');
     await act(async () =>
       chatRequests[0].resolve({
         list: [
           { dataId: 'round', role: 'Human' },
           { dataId: 'round', role: 'AI' }
         ],
-        hasMorePrev: true,
-        hasMoreNext: true
+        prevCursor: 'round',
+        nextCursor: 'round'
       })
     );
     await act(async () => chatState.scrollToItem('round'));
     expect(chatState.itemRefs.current.get('round')).toBeInstanceOf(HTMLElement);
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(chatRequests[1].params).toMatchObject({ nextId: 'round' });
-    expect(chatRequests[2].params).toMatchObject({ prevId: 'round' });
+    expect(chatRequests[1].params).toMatchObject({ direction: 'next', cursor: 'round' });
+    expect(chatRequests[2].params).toMatchObject({ direction: 'prev', cursor: 'round' });
     expect(chatRequests.every(({ params }) => !Object.hasOwn(params, 'role'))).toBe(true);
     await act(async () => {
-      chatRequests[1].resolve({ list: [], hasMorePrev: true, hasMoreNext: false });
-      chatRequests[2].resolve({ list: [], hasMorePrev: false, hasMoreNext: true });
+      chatRequests[1].resolve({ list: [], prevCursor: 'round', nextCursor: null });
+      chatRequests[2].resolve({ list: [], prevCursor: null, nextCursor: 'round' });
     });
     expect(chatState.dataList).toHaveLength(2);
   });
@@ -215,12 +227,12 @@ describe('useLinkedScroll', () => {
       await act(async () =>
         requests[0].resolve({
           list: [{ id: 'old-anchor' }],
-          hasMorePrev: direction === 'prev',
-          hasMoreNext: direction === 'next'
+          prevCursor: direction === 'prev' ? 'old-anchor' : null,
+          nextCursor: direction === 'next' ? 'old-anchor' : null
         })
       );
       await act(async () => vi.advanceTimersByTimeAsync(250));
-      expect(requests[1].params[direction === 'prev' ? 'prevId' : 'nextId']).toBe('old-anchor');
+      expect(requests[1].params.cursor).toBe('old-anchor');
 
       await act(async () => {
         void state.loadInitData({ refresh: true, scrollWhenFinish: false });
@@ -229,8 +241,8 @@ describe('useLinkedScroll', () => {
       await act(async () =>
         requests[1].resolve({
           list: [{ id: 'stale-page' }],
-          hasMorePrev: true,
-          hasMoreNext: true
+          prevCursor: 'stale-page',
+          nextCursor: 'stale-page'
         })
       );
       expect(state.dataList).toEqual([{ id: 'fresh-record' }]);
@@ -254,8 +266,8 @@ describe('useLinkedScroll', () => {
     await act(async () =>
       requests[1].resolve({
         list: [{ id: 'stale-refresh' }],
-        hasMorePrev: true,
-        hasMoreNext: true
+        prevCursor: 'stale-refresh',
+        nextCursor: 'stale-refresh'
       })
     );
     expect(state.dataList).toEqual([{ id: 'fresh-record' }]);
@@ -271,12 +283,12 @@ describe('useLinkedScroll', () => {
     await act(async () =>
       requests[0].resolve({
         list: [{ id: 'first-record' }],
-        hasMorePrev: true,
-        hasMoreNext: false
+        prevCursor: 'first-record',
+        nextCursor: null
       })
     );
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(requests[1].params.prevId).toBe('first-record');
+    expect(requests[1].params.cursor).toBe('first-record');
 
     vi.mocked(scrollRef.current!.scrollTo).mockClear();
     await act(async () => {
@@ -295,7 +307,7 @@ describe('useLinkedScroll', () => {
     await resolve(0, loaded.id);
 
     await render('first', { currentData: { id: 'other-window' } });
-    expect(requests[1]?.params.initialId).toBe('other-window');
+    expect(requests[1]?.params.cursor).toBe('other-window');
     await render('first', { currentData: loaded });
     expect(requests).toHaveLength(2);
 
@@ -399,12 +411,12 @@ describe('useLinkedScroll', () => {
         await act(async () =>
           requests[0].resolve({
             list: [{ id: 'first-record' }],
-            hasMorePrev: direction === 'prev',
-            hasMoreNext: direction === 'next'
+            prevCursor: direction === 'prev' ? 'first-record' : null,
+            nextCursor: direction === 'next' ? 'first-record' : null
           })
         );
         await act(async () => vi.advanceTimersByTimeAsync(250));
-        expect(requests[1].params[direction === 'prev' ? 'prevId' : 'nextId']).toBe('first-record');
+        expect(requests[1].params.cursor).toBe('first-record');
 
         getScrollTarget.mockClear();
         await act(async () => {
@@ -435,36 +447,36 @@ describe('useLinkedScroll', () => {
     await act(async () =>
       requests[0].resolve({
         list: [{ id: 'old-anchor' }],
-        hasMorePrev: true,
-        hasMoreNext: false
+        prevCursor: 'old-anchor',
+        nextCursor: null
       })
     );
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(requests[1].params.prevId).toBe('old-anchor');
+    expect(requests[1].params.cursor).toBe('old-anchor');
 
     await act(async () =>
       state.replaceDataList({
         list: [{ id: 'retained-anchor' }],
-        hasMorePrev: true,
-        hasMoreNext: false
+        prevCursor: 'retained-anchor',
+        nextCursor: null
       })
     );
     await act(async () =>
       requests[1].resolve({
         list: [{ id: 'deleted-stale-record' }],
-        hasMorePrev: false,
-        hasMoreNext: false
+        prevCursor: null,
+        nextCursor: null
       })
     );
     expect(state.dataList).toEqual([{ id: 'retained-anchor' }]);
     expect(state.itemRefs.current.get('old-anchor')).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(requests[2].params.prevId).toBe('retained-anchor');
+    expect(requests[2].params.cursor).toBe('retained-anchor');
     await act(async () =>
       requests[2].resolve({
         list: [{ id: 'previous-record' }],
-        hasMorePrev: false,
-        hasMoreNext: false
+        prevCursor: null,
+        nextCursor: null
       })
     );
     expect(state.dataList).toEqual([{ id: 'previous-record' }, { id: 'retained-anchor' }]);
@@ -474,9 +486,7 @@ describe('useLinkedScroll', () => {
     vi.useFakeTimers();
     await render('first');
     await resolve(0, 'first-record');
-    await act(async () =>
-      state.replaceDataList({ list: [], hasMorePrev: false, hasMoreNext: false })
-    );
+    await act(async () => state.replaceDataList({ list: [], prevCursor: null, nextCursor: null }));
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(state.dataList).toEqual([]);
     expect(state.itemRefs.current.get('first-record')).toBeNull();
@@ -538,7 +548,7 @@ describe('useLinkedScroll', () => {
       scrollTargets.push(event.currentTarget);
     });
     await render('first', { scrollRef, onScroll });
-    const component = state.ScrollData;
+
     const viewport = scrollRef.current!;
     const draft = container.querySelector('input')!;
     const shell = container.querySelector('#scroll-shell');
@@ -551,7 +561,7 @@ describe('useLinkedScroll', () => {
     draft.value = 'unsaved draft';
 
     await resolve(0, 'first-record');
-    expect(state.ScrollData).toBe(component);
+
     expect(scrollRef.current).toBe(viewport);
     expect(container.querySelector('input')).toBe(draft);
     expect(draft.value).toBe('unsaved draft');
@@ -582,14 +592,14 @@ describe('useLinkedScroll', () => {
     await act(async () =>
       requests[0].resolve({
         list: [{ id: 'first-record' }],
-        hasMorePrev: false,
-        hasMoreNext: true
+        prevCursor: null,
+        nextCursor: 'first-record'
       })
     );
     const viewport = scrollRef.current!;
     viewport.scrollTop = 300;
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(requests[1].params.nextId).toBe('first-record');
+    expect(requests[1].params.cursor).toBe('first-record');
     expect(state.isLoading).toBe(true);
     expect(state.isInitialLoading).toBe(false);
     expect(state.isLoadingMore).toBe(true);
@@ -600,5 +610,47 @@ describe('useLinkedScroll', () => {
     expect(state.dataList).toEqual([{ id: 'first-record' }, { id: 'next-record' }]);
     expect(container.textContent).not.toContain('common:is_requesting');
     expect(state.isLoadingMore).toBe(false);
+  });
+});
+
+describe('useLinkedScroll concurrency', () => {
+  it('preserves the opposite cursor after prepending and aborts both directions on query change', async () => {
+    const root = createRoot(document.createElement('div'));
+    const api = vi
+      .fn()
+      .mockResolvedValueOnce({ list: ['b'], prevCursor: 'before', nextCursor: 'after' })
+      .mockResolvedValueOnce({ list: ['a'], prevCursor: 'older', nextCursor: null })
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ list: ['c'], prevCursor: null, nextCursor: null });
+    let state!: ReturnType<typeof useLinkedScroll<string, string>>;
+    function Thread({ id }: { id: string }) {
+      const current = useLinkedScroll<string, string>(api, {
+        queryKey: id,
+        getItemId: (item) => item
+      });
+      React.useEffect(() => {
+        state = current;
+      });
+      return null;
+    }
+    await act(async () => root.render(React.createElement(Thread, { id: 'one' })));
+    await act(async () => {
+      await state.scrollProps.linked.prev.load();
+    });
+    expect(state.dataList).toEqual(['a', 'b']);
+    await act(async () => {
+      void state.scrollProps.linked.next.load();
+      void state.scrollProps.linked.prev.load();
+      void state.scrollProps.linked.prev.load();
+    });
+    expect(api.mock.calls.map(([p]) => p.cursor)).toEqual([undefined, 'before', 'after', 'older']);
+    const controllers = api.mock.calls.slice(2).map(([, controller]) => controller);
+    expect(controllers[0]).not.toBe(controllers[1]);
+    expect(controllers.every((c) => !c.signal.aborted)).toBe(true);
+    await act(async () => root.render(React.createElement(Thread, { id: 'two' })));
+    expect(controllers.every((c) => c.signal.aborted)).toBe(true);
+    expect(state.dataList).toEqual(['c']);
+    await act(async () => root.unmount());
   });
 });

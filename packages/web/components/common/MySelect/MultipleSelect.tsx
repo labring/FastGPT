@@ -1,3 +1,4 @@
+import ScrollList, { type ScrollProps } from '../ScrollList';
 import type { FlexProps } from '@chakra-ui/react';
 import {
   Box,
@@ -15,7 +16,7 @@ import MyTag from '../Tag/index';
 import MyIcon from '../Icon';
 import MyAvatar from '../Avatar';
 import { useTranslation } from 'next-i18next';
-import type { useScrollPagination } from '../../../hooks/useScrollPagination';
+
 import MyDivider from '../MyDivider';
 import { shadowLight } from '../../../styles/theme';
 import { useMemoEnhance } from '../../../hooks/useMemoEnhance';
@@ -131,7 +132,7 @@ export type SelectProps<T = any> = {
   onSelect: (val: T[]) => void;
   closeable?: boolean;
   isDisabled?: boolean;
-  ScrollData?: ReturnType<typeof useScrollPagination>['ScrollData'];
+  scrollProps?: ScrollProps;
 
   formLabel?: string;
   formLabelFontSize?: string;
@@ -143,7 +144,7 @@ export type SelectProps<T = any> = {
   /** 受控搜索默认交给调用方过滤；非受控搜索默认在组件内过滤。 */
   filterLocal?: boolean;
 
-  /** 适用于已经一次性加载完成的大列表；分页列表请在外部使用 useVirtualList。 */
+  /** 适用于已经一次性加载完成的大列表；分页列表请在外部组合 ScrollList 与虚拟列表。 */
   virtualScroll?: boolean;
   virtualListHeight?: number;
   emptyText?: React.ReactNode;
@@ -195,7 +196,7 @@ type MultipleSelectMenuProps = {
   onclickItem: (val: any) => void;
   onSelectAll: () => void;
   showSelectAll: boolean;
-  ScrollData?: SelectProps<any>['ScrollData'];
+  scrollProps?: SelectProps<any>['scrollProps'];
   canSearch: boolean;
   searchValue: string;
   setSearchValue: (val: string) => void;
@@ -221,7 +222,7 @@ const MultipleSelectMenu = React.memo(function MultipleSelectMenu({
   onclickItem,
   onSelectAll,
   showSelectAll,
-  ScrollData,
+  scrollProps,
   canSearch,
   searchValue,
   setSearchValue,
@@ -249,7 +250,7 @@ const MultipleSelectMenu = React.memo(function MultipleSelectMenu({
         : list,
     [isMounted, canSearch, list, searchValue, shouldFilterLocal]
   );
-  const shouldUseVirtualList = virtualScroll && !ScrollData;
+  const shouldUseVirtualList = virtualScroll && !scrollProps;
   const menuListAnimationProps = { onAnimationComplete } as {
     onAnimationComplete: () => void;
   };
@@ -418,8 +419,10 @@ const MultipleSelectMenu = React.memo(function MultipleSelectMenu({
         </Flex>
       )}
 
-      {ScrollData ? (
-        <ScrollData minH={20}>{renderOptions()}</ScrollData>
+      {scrollProps ? (
+        <ScrollList {...scrollProps} minH={20}>
+          {renderOptions()}
+        </ScrollList>
       ) : visibleList.length === 0 && !isLoading ? (
         <EmptyTip py={8} text={emptyText} />
       ) : shouldUseVirtualList ? (
@@ -488,7 +491,7 @@ const MultipleSelect = <T = any,>({
   onSelect,
   closeable = false,
   itemWrap = false,
-  ScrollData,
+  scrollProps,
   isSelectAll,
   showSelectAll = false,
   isDisabled = false,
@@ -557,7 +560,7 @@ const MultipleSelect = <T = any,>({
   );
   const selectedTagSizeStyle = selectedTagSizeStyleMap[size];
   const tagWidth = tagStyle?.w;
-  const canInferSelectAll = !ScrollData && (isSelectAll !== undefined || showSelectAll);
+  const canInferSelectAll = !scrollProps && (isSelectAll !== undefined || showSelectAll);
   const isFullSelected = useMemo(() => {
     if (uniqueListValues.length === 0 || formatValue.length < uniqueListValues.length) return false;
 
@@ -844,7 +847,7 @@ const MultipleSelect = <T = any,>({
         onclickItem={onclickItem}
         onSelectAll={onSelectAll}
         showSelectAll={showSelectAll}
-        ScrollData={ScrollData}
+        scrollProps={scrollProps}
         canSearch={canSearch}
         searchValue={searchValue}
         setSearchValue={setSearchValue}

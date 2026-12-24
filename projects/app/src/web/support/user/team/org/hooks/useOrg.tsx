@@ -78,16 +78,15 @@ function useOrg({ withPermission = true }: { withPermission?: boolean } = {}) {
 
   const {
     data: members = [],
-    ScrollData: MemberScrollData,
+    scrollProps: memberScrollProps,
     refreshList: refetchMembers,
     isInitialLoading: isLoadingMembers
   } = useScrollPagination(getTeamMembers, {
-    pageSize: 20,
     params: {
       orgId: currentOrg._id,
       withOrgs: false,
       withPermission: true,
-      status: 'active'
+      status: 'active' as const
     },
     refreshDeps: [path]
   });
@@ -127,7 +126,7 @@ function useOrg({ withPermission = true }: { withPermission?: boolean } = {}) {
     paths,
     onClickOrg,
     members,
-    MemberScrollData,
+    memberScrollProps,
     onPathClick,
     refresh,
     updateCurrentOrg,

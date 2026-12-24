@@ -17,13 +17,14 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
 }));
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
+vi.mock('@fastgpt/web/components/common/Pagination', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: () => ({
     data: mocks.logs,
     isLoading: false,
     total: mocks.logs.length,
     pageSize: 20,
-    Pagination: () => null
+    paginationProps: {}
   })
 }));
 vi.mock('@/web/support/user/team/operantionLog/api', () => ({ getOperationLogs: vi.fn() }));

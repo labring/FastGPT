@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { Box, Flex } from '@chakra-ui/react';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import {
@@ -32,14 +33,13 @@ import { useLinkedScroll } from '@fastgpt/web/hooks/useLinkedScroll';
 import CollectionQuoteItem from './CollectionQuoteItem';
 import { type GetCollectionQuoteDataProps } from '@/web/core/chat/context/chatItemContext';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { getCollectionMediaTimeline, getCollectionQuote } from '@/web/core/chat/record/api';
+import { getCollectionMediaTimeline, getCollectionQuotePage } from '@/web/core/chat/record/api';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { getCollectionSourceAndOpen } from '@/web/core/dataset/hooks/readCollectionSource';
 import { useContextSelector } from 'use-context-selector';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { canAccessChatMediaSource, getChatAuthTargetInput } from '@/web/core/chat/utils';
-import type { LinkedPaginationProps } from '@fastgpt/global/openapi/api';
-import type { GetCollectionQuoteBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
+import type { GetCollectionQuoteResType } from '@fastgpt/global/openapi/core/chat/record/api';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 const isFocusVisible = (element: HTMLElement) => {
@@ -130,7 +130,7 @@ const CollectionReader = ({
     if (item) {
       return {
         id: normalizeEntityId(item.id),
-        anchor: item.chunkIndex,
+        anchor: item.chunkIndex ?? 0,
         score: item.score
       };
     }
@@ -164,36 +164,27 @@ const CollectionReader = ({
 
   const [loadedMediaScopeKey, setLoadedMediaScopeKey] = useState('');
   const mediaPaginationScopeKey = `${collectionId}:${metadata.chatId ?? ''}:${chatItemDataId ?? ''}`;
-  const latestMediaScopeKeyRef = useRef(mediaPaginationScopeKey);
-  useEffect(() => {
-    latestMediaScopeKeyRef.current = mediaPaginationScopeKey;
-  }, [mediaPaginationScopeKey]);
-
-  const fetchCollectionQuotePage = useCallback(
-    async (data: LinkedPaginationProps<GetCollectionQuoteBodyType, number>) => {
-      const response = await getCollectionQuote(data);
-      const scopeKey = `${data.collectionId}:${data.chatId ?? ''}:${data.chatItemDataId ?? ''}`;
-      if (scopeKey === latestMediaScopeKeyRef.current && response.list.length > 0) {
-        setLoadedMediaScopeKey(scopeKey);
-      }
-      return response;
-    },
-    []
-  );
 
   const {
     dataList: datasetDataList,
     isLoading,
     isInitialLoading,
-    ScrollData,
+    scrollProps,
     itemRefs,
     loadInitData
-  } = useLinkedScroll(fetchCollectionQuotePage, {
-    pageSize: 20,
-    params,
-    currentData: currentQuoteItem,
-    enablePagination: !singleQuote
-  });
+  } = useLinkedScroll<GetCollectionQuoteResType['list'][number], { id: string; anchor: number }>(
+    (position, controller) => getCollectionQuotePage({ params, position }, controller),
+    {
+      queryKey: params,
+      initialCursor: currentQuoteItem,
+      currentId: currentQuoteItem?.id,
+      getItemId: (item) => item.id,
+      enablePagination: !singleQuote,
+      onSuccess: ({ list }) => {
+        if (list.length) setLoadedMediaScopeKey(mediaPaginationScopeKey);
+      }
+    }
+  );
 
   const currentQuoteId = currentQuoteItem?.id;
 
@@ -713,7 +704,7 @@ const CollectionReader = ({
           overflow={'hidden'}
           isLoading={isWaitingInitialMediaLoad}
         >
-          <ScrollData ScrollContainerRef={mediaScrollRef} px={'16px'} pt={0} pb={'12px'}>
+          <ScrollList {...scrollProps} scrollContainerRef={mediaScrollRef} px={'16px'} pt={0} pb={'12px'}>
             <Flex
               flexDir={'column'}
               gap={'4px'}
@@ -830,7 +821,7 @@ const CollectionReader = ({
                 );
               })}
             </Flex>
-          </ScrollData>
+          </ScrollList>
         </MyBox>
       ) : isLoading || formatedDataList.length > 0 ? (
         <MyBox
@@ -841,7 +832,7 @@ const CollectionReader = ({
           overflow={'hidden'}
           isLoading={isInitialLoading}
         >
-          <ScrollData p={'12px'}>
+          <ScrollList {...scrollProps} p={'12px'}>
             <Flex flexDir={'column'} gap={'12px'}>
               {formatedDataList.map((item) => (
                 <CollectionQuoteItem
@@ -861,7 +852,7 @@ const CollectionReader = ({
                 />
               ))}
             </Flex>
-          </ScrollData>
+          </ScrollList>
         </MyBox>
       ) : (
         <Flex

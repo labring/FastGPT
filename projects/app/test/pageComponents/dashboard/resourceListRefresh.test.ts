@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   parentId: '68ad85a7463006c963799a05',
   creatorId: '68ad85a7463006c963799a06',
   pagination: vi.fn(),
-  fetchData: vi.fn(),
+  refreshList: vi.fn(),
   refreshItems: vi.fn(),
   appApi: vi.fn(),
   datasetApi: vi.fn(),
@@ -86,14 +86,14 @@ vi.mock('@/web/core/skill/api', () => ({
 describe('resource list permission refresh integration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.fetchData.mockResolvedValue(undefined);
+    mocks.refreshList.mockResolvedValue(undefined);
     mocks.refreshItems.mockResolvedValue(undefined);
     mocks.pagination.mockReturnValue({
       data: [],
       isLoading: false,
       isEmpty: false,
-      ScrollData: () => null,
-      fetchData: mocks.fetchData,
+      scrollProps: {},
+      refreshList: mocks.refreshList,
       refreshItems: mocks.refreshItems
     });
   });
@@ -150,19 +150,15 @@ describe('resource list permission refresh integration', () => {
       renderToStaticMarkup(React.createElement(Provider, null, React.createElement(Probe)));
 
       await refresh!({ silent: true, resourceId: item._id });
-      expect(mocks.refreshItems).toHaveBeenLastCalledWith([item._id]);
-      expect(mocks.fetchData).not.toHaveBeenCalled();
+      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: true, ids: [item._id] });
       await refresh!({ silent: true });
-      expect(mocks.fetchData).toHaveBeenLastCalledWith({ init: true, silent: true });
-      expect(mocks.refreshItems).toHaveBeenCalledTimes(1);
+      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: true, ids: undefined });
       await refresh!();
-      expect(mocks.fetchData).toHaveBeenLastCalledWith({ init: true, silent: false });
-      expect(mocks.refreshItems).toHaveBeenCalledTimes(1);
+      expect(mocks.refreshList).toHaveBeenLastCalledWith({ silent: false, ids: undefined });
 
       const [loadPage, options] = mocks.pagination.mock.lastCall!;
-      const controller = new AbortController();
-      const list = await options.refreshByIds.api([item._id], controller);
-      const [body, token] = api.mock.lastCall!;
+      const list = await options.refreshByIds.api([item._id]);
+      const [body] = api.mock.lastCall!;
       expect(body).toMatchObject({
         [idField]: [item._id],
         searchKey: '',
@@ -172,7 +168,6 @@ describe('resource list permission refresh integration', () => {
       for (const field of ['parentId', 'offset', 'pageSize', 'pageNum', 'page']) {
         expect(body).not.toHaveProperty(field);
       }
-      expect(token).toBe(controller);
       expect(options.refreshByIds.getId(item)).toBe(item._id);
       expect(list[0]._id).toBe(item._id);
       if (idField === 'skillIds') {
@@ -189,7 +184,7 @@ describe('resource list permission refresh integration', () => {
         expect(body.withFileCount).toBe(true);
       }
 
-      await loadPage({ offset: 20, pageSize: 50 }, controller);
+      await loadPage({ offset: 20, pageSize: 50 });
       expect(api.mock.lastCall?.[0]).toMatchObject({
         parentId: mocks.parentId,
         offset: 20,
@@ -202,7 +197,6 @@ describe('resource list permission refresh integration', () => {
       if (idField === 'datasetIds') {
         expect(api.mock.lastCall?.[0].withFileCount).toBe(true);
       }
-      expect(api.mock.lastCall?.[1]).toBe(controller);
     }
   );
 });

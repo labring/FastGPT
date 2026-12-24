@@ -15,7 +15,7 @@ const RelatedDatasetAppsModal = ({
 }) => {
   const { t } = useSafeTranslation();
   const [hiddenCount, setHiddenCount] = useState(0);
-  const { data, isEmpty, isInitialLoading, isLoadingMore, error, fetchData, ScrollData } =
+  const { data, isEmpty, isInitialLoading, isLoadingMore, error, scrollProps } =
     useScrollPagination(
       async (params: GetReferencedAppsQuery, cancelToken) => {
         const result = await getReferencedApps(params, cancelToken);
@@ -26,7 +26,7 @@ const RelatedDatasetAppsModal = ({
         };
       },
       {
-        params: { resourceType: 'dataset', resourceId: datasetId },
+        params: { resourceType: 'dataset' as const, resourceId: datasetId },
         showErrorToast: false
       }
     );
@@ -40,8 +40,8 @@ const RelatedDatasetAppsModal = ({
       isLoadingMore={isLoadingMore}
       isEmpty={isEmpty}
       hiddenCount={hiddenCount}
-      ScrollData={ScrollData}
-      onRetry={error ? () => fetchData({ init: !data.length }) : undefined}
+      scrollProps={scrollProps}
+      onRetry={error ? scrollProps.retry : undefined}
       onClose={onClose}
     />
   );

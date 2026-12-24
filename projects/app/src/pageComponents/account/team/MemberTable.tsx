@@ -48,7 +48,6 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { getInactiveTeamMemberStatusBadge } from '@fastgpt/web/support/user/team/status';
-import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { SingleSelectFilter } from '@fastgpt/web/components/common/TagFilter';
 import { useEditTitle } from '@/web/common/hooks/useEditTitle';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
@@ -75,7 +74,9 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   const pendingLeaveCount = usePendingLeaveCount();
   const { invalidatePendingLeaveCount } = usePendingLeaveCountActions();
 
-  const [status, setStatus] = useState<string | undefined>(TeamMemberStatusEnum.active);
+  const [status, setStatus] = useState<TeamMemberStatusEnum | undefined>(
+    TeamMemberStatusEnum.active
+  );
 
   const statusOptions = [
     { label: t('common:All'), value: undefined },
@@ -117,20 +118,14 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
     data: members = [],
     isInitialLoading: loadingMembers,
     refreshList: refetchMemberList,
-    ScrollData: MemberScrollData
-  } = useScrollPagination<
-    any,
-    PaginationResponse<TeamMemberReadItemType<{ withOrgs: true; withPermission: true }>>
-  >(getTeamMembers, {
-    pageSize: 20,
+    scrollProps: memberScrollProps
+  } = useScrollPagination(getTeamMembers, {
     params: {
       ...statusQueryParams,
       withPermission: true,
       withOrgs: true,
       searchKey
     },
-    refreshDeps: [searchKey, status],
-    throttleWait: 500,
     debounceWait: 200
   });
 
@@ -399,7 +394,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
 
       <MyBox isLoading={isLoading} flex={['0 0 auto', '1 0 0']} h={['auto', 0]} minH={0}>
         <FixedTableContainer
-          scrollContainer={MemberScrollData}
+          scrollProps={memberScrollProps}
           maxH="none"
           minH={0}
           px={4}

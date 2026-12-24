@@ -1,4 +1,5 @@
 'use client';
+import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
 import { getStandardPlanLabel } from '@fastgpt/global/support/wallet/sub/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -64,15 +65,13 @@ const PlanTable = () => {
   const {
     data: plans,
     isLoading,
-    Pagination,
+    paginationProps,
     total,
     pageSize,
     getData
   } = usePagination(getPlans, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'users-plans-list',
     params: searchParams,
-    refreshDeps: [searchParams],
     scrollContainerRef
   });
 
@@ -113,13 +112,7 @@ const PlanTable = () => {
         maxH={'none'}
         px={[4, 6]}
         py={6}
-        footer={
-          total > pageSize ? (
-            <Flex mt={3} justifyContent={'center'}>
-              <Pagination />
-            </Flex>
-          ) : undefined
-        }
+        footer={<PaginationFooter paginationProps={paginationProps} />}
       >
         <Table>
           <Thead>

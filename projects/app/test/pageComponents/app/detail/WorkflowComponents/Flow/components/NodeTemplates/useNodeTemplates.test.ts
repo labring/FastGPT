@@ -52,7 +52,7 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
     return {
       data: mocks.teamTemplates,
       isInitialLoading: false,
-      ScrollData: vi.fn()
+      scrollProps: {}
     };
   }
 }));

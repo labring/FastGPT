@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import React, { useState, useRef } from 'react';
 import { Button, Table, Thead, Tbody, Tr, Th, Td, Flex, Box } from '@chakra-ui/react';
 import { getBills, cancelBill } from '@/web/support/wallet/bill/api';
@@ -36,18 +37,16 @@ const BillTable = ({ billType }: { billType?: GetBillListQueryType['type'] }) =>
   const {
     data: bills,
     isLoading,
-    Pagination,
+    paginationProps,
     getData,
     total,
     pageSize
   } = usePagination(getBills, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'account-bill-records',
     storeToQuery: true,
     params: {
       type: billType
     },
-    refreshDeps: [billType],
     scrollContainerRef
   });
 
@@ -194,7 +193,7 @@ const BillTable = ({ billType }: { billType?: GetBillListQueryType['type'] }) =>
         footer={
           total >= pageSize ? (
             <Flex mt={3} justifyContent={'center'}>
-              <Pagination />
+              <Pagination {...paginationProps} />
             </Flex>
           ) : undefined
         }

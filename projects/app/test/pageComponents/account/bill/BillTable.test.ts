@@ -33,6 +33,7 @@ vi.mock('@fastgpt/web/hooks/useToast', () => ({
   useToast: () => ({ toast: mocks.toast })
 }));
 
+vi.mock('@fastgpt/web/components/common/Pagination', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (
     api: (params: Record<string, unknown>) => Promise<{ list: unknown[]; total: number }>
@@ -57,7 +58,7 @@ vi.mock('@fastgpt/web/hooks/usePagination', () => ({
     return {
       data,
       isLoading: false,
-      Pagination: () => null,
+      paginationProps: {},
       getData,
       total,
       pageSize: 20

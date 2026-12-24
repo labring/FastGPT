@@ -46,8 +46,8 @@ const renderLayout = async (
       React.createElement(FixedTableLayout, {
         scrollMode,
         bodyRef,
-        headerProps: { 'data-testid': 'header' },
-        bodyProps: { 'data-testid': 'body' },
+        headerProps: { id: 'header' },
+        bodyProps: { id: 'body' },
         renderHeader: () => React.createElement('div', null, 'header content'),
         renderBody: () => React.createElement('div', null, 'body content'),
         footer: React.createElement('div', { 'data-testid': 'footer' }, 'pagination')
@@ -230,7 +230,7 @@ describe('FixedTableLayout', () => {
     const bodyRef = React.createRef<HTMLDivElement>();
     await renderLayout(root, bodyRef, 'virtual');
 
-    expect(bodyRef.current).toBe(host.querySelector('[data-testid="body"]'));
+    expect(bodyRef.current).toBe(host.querySelector('#body'));
     expect(host.querySelector('[data-fixed-table-scroll-mode="virtual"]')).not.toBeNull();
 
     await act(async () => root.unmount());
@@ -241,7 +241,7 @@ describe('FixedTableLayout', () => {
     const bodyRef = React.createRef<HTMLDivElement>();
     await renderLayout(root, bodyRef, 'normal');
 
-    const body = host.querySelector('[data-testid="body"]');
+    const body = host.querySelector('#body');
     const footer = host.querySelector('[data-testid="footer"]');
     expect(body).not.toBeNull();
     expect(footer).not.toBeNull();
@@ -430,19 +430,6 @@ describe('FixedTableLayout', () => {
     const { host, root } = createTestRoot();
     const ref = React.createRef<HTMLDivElement>();
     const onScroll = vi.fn();
-    const ScrollData = ({
-      children,
-      ScrollContainerRef,
-      ...props
-    }: {
-      children: React.ReactNode;
-      ScrollContainerRef?: React.RefObject<HTMLDivElement>;
-    }) =>
-      React.createElement(
-        'div',
-        { ...props, ref: ScrollContainerRef, onScroll, 'data-testid': 'scroll-loader' },
-        children
-      );
     await act(async () => {
       root.render(
         React.createElement(
@@ -450,13 +437,14 @@ describe('FixedTableLayout', () => {
           {
             ref,
             px: 6,
-            scrollContainer: ScrollData
+            scrollProps: { hasMore: true, loadMore: onScroll }
           },
           React.createElement('table')
         )
       );
     });
-    const body = host.querySelector('[data-testid="scroll-loader"]');
+    const body = host.querySelector('[data-fixed-table-body]');
+    Object.defineProperty(body, 'clientHeight', { value: 100 });
     expect(ref.current).toBe(body);
     expect(body?.hasAttribute('px')).toBe(false);
     expect(body?.firstElementChild?.getAttribute('px')).toBe('6');

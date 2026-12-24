@@ -31,11 +31,15 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 vi.mock('@/web/admin/user/api', () => ({
   getUsers: vi.fn()
 }));
+vi.mock('@fastgpt/web/components/common/Pagination', () => ({
+  default: () => null,
+  PaginationFooter: () => null
+}));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: () => ({
     data: mocks.users,
     isLoading: false,
-    Pagination: () => null,
+    paginationProps: {},
     total: mocks.users.length,
     pageSize: 20,
     getData: vi.fn()

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import Path from '@/components/common/folder/Path';
 import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import { getGroupList } from '@/web/support/user/team/group/api';
@@ -60,7 +61,7 @@ function MemberModal({
     onClickOrg,
     members: orgMembers,
     isLoading: isLoadingOrgMembers,
-    MemberScrollData: OrgMemberScrollData,
+    memberScrollProps: orgMemberScrollProps,
     onPathClick,
     orgs,
     searchKey,
@@ -70,17 +71,15 @@ function MemberModal({
 
   const {
     data: members,
-    ScrollData: TeamMemberScrollData,
+    scrollProps: teamMemberScrollProps,
     isInitialLoading: isLoadingTeamMembers
   } = useScrollPagination(getTeamMembers, {
-    pageSize: 20,
     params: {
       withPermission: true,
       withOrgs: true,
-      status: 'active',
+      status: 'active' as const,
       searchKey: debouncedSearchKey
-    },
-    refreshDeps: [debouncedSearchKey]
+    }
   });
 
   const { data: groups = [], loading: loadingGroupsAndOrgs } = useRequest(
@@ -327,7 +326,8 @@ function MemberModal({
                   return searchKey ? (
                     <Box px={2}>{MemberList}</Box>
                   ) : (
-                    <TeamMemberScrollData
+                    <ScrollList
+                      {...teamMemberScrollProps}
                       flexDirection={'column'}
                       gap={1}
                       userSelect={'none'}
@@ -335,7 +335,7 @@ function MemberModal({
                       px={2}
                     >
                       {MemberList}
-                    </TeamMemberScrollData>
+                    </ScrollList>
                   );
                 })()}
               {(filterClass === 'org' || searchKey) &&
@@ -387,7 +387,7 @@ function MemberModal({
                   return searchKey ? (
                     <Box px={2}>{Orgs}</Box>
                   ) : (
-                    <OrgMemberScrollData px={2}>
+                    <ScrollList {...orgMemberScrollProps} px={2}>
                       {Orgs}
                       <RenderMemberList
                         members={orgMembersWithPer}
@@ -395,7 +395,7 @@ function MemberModal({
                         editCollaborators={editCollaborators}
                         defaultRole={defaultRole}
                       />
-                    </OrgMemberScrollData>
+                    </ScrollList>
                   );
                 })()}
               {(filterClass === 'group' || searchKey) && (

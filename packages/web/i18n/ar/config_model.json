@@ -280,8 +280,6 @@
   "model_deprecation.done": "تم",
   "model_deprecation.no_history": "لم يُرسل أي إشعار إيقاف بعد",
   "model_deprecation.create_success": "تم إنشاء إشعار الإيقاف",
-  "model_deprecation.previous_page": "السابق",
-  "model_deprecation.next_page": "التالي",
   "model_deprecation.actions": "الإجراءات",
   "model_deprecation.retry": "أعد المحاولة",
   "model_deprecation.recover": "استعادة",

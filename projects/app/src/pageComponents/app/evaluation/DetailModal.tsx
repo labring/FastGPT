@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ModelStatusLabel } from '@/components/Select/ModelStatusLabel';
 import { downloadFetch } from '@/web/common/system/utils';
@@ -373,12 +374,11 @@ const EvaluationDetailModal = ({
 
   const {
     data: evalItemsList,
-    Pagination,
+    paginationProps,
     pageSize,
     total,
     getData: fetchData
   } = usePagination(getEvalItemsList, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'dashboard-evaluation-detail',
     params: {
       evalId: evalDetail._id
@@ -641,7 +641,7 @@ const EvaluationDetailModal = ({
 
                 {total >= pageSize && (
                   <Flex my={3} justifyContent={'center'}>
-                    <Pagination />
+                    <Pagination {...paginationProps} />
                   </Flex>
                 )}
               </Box>

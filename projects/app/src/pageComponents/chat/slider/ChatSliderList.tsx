@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import { ChatContext } from '@/web/core/chat/context/chatContext';
@@ -21,7 +22,7 @@ const ChatSliderList = () => {
   const { chatId: activeChatId, appId } = useChatStore();
 
   const histories = useContextSelector(ChatContext, (v) => v.histories);
-  const ScrollData = useContextSelector(ChatContext, (v) => v.ScrollData);
+  const scrollProps = useContextSelector(ChatContext, (v) => v.scrollProps);
   const isInitialLoading = useContextSelector(ChatContext, (v) => v.isInitialLoading);
   const onDelHistory = useContextSelector(ChatContext, (v) => v.onDelHistory);
   const onUpdateHistory = useContextSelector(ChatContext, (v) => v.onUpdateHistory);
@@ -124,8 +125,8 @@ const ChatSliderList = () => {
         minH={0}
         mr={'-16px'}
       >
-        {/* eslint-disable-next-line react-hooks/static-components -- ScrollData is supplied by useScrollPagination. */}
-        <ScrollData
+        <ScrollList
+          {...scrollProps}
           pt={0}
           pl={0}
           pr={'16px'}
@@ -288,7 +289,7 @@ const ChatSliderList = () => {
               )}
             </Flex>
           ))}
-        </ScrollData>
+        </ScrollList>
       </MyBox>
 
       <EditTitleModal />

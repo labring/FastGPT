@@ -1,10 +1,11 @@
+import ScrollList, { type ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import { Button, Flex, Table, Tbody, Td, Text, Th, Thead, Tr } from '@chakra-ui/react';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import type { ModelImpactResourcesResponse } from '@fastgpt/global/openapi/core/ai/model/references';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import type { ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
+
 import Link from 'next/link';
 
 const actionColumnWidth = '96px';
@@ -18,7 +19,7 @@ const ModelReferenceListModal = ({
   isLoadingMore,
   isEmpty,
   hiddenCount = 0,
-  ScrollData,
+  scrollProps,
   onRetry,
   onClose
 }: {
@@ -29,7 +30,7 @@ const ModelReferenceListModal = ({
   isLoadingMore: boolean;
   isEmpty: boolean;
   hiddenCount?: number;
-  ScrollData: ScrollListType;
+  scrollProps: ScrollProps;
   onRetry?: () => void;
   onClose: () => void;
 }) => {
@@ -50,7 +51,8 @@ const ModelReferenceListModal = ({
       headerStyles={{ px: [4, 8] }}
       bodyStyles={{ px: [4, 8] }}
     >
-      <ScrollData
+      <ScrollList
+        {...scrollProps}
         h={'auto'}
         maxH={'min(360px, 48vh)'}
         overflowY={'auto'}
@@ -173,7 +175,7 @@ const ModelReferenceListModal = ({
             </Button>
           </Flex>
         )}
-      </ScrollData>
+      </ScrollList>
     </MyModal>
   );
 };

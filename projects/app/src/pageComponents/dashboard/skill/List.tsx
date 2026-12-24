@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import { Box, Grid, IconButton, HStack, Checkbox } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
@@ -80,7 +81,7 @@ const List = ({
     isEmpty,
     searchKey,
     setSearchKey,
-    ScrollData,
+    scrollProps,
     listFilters,
     columnCount,
     pageSize,
@@ -97,7 +98,7 @@ const List = ({
     isEmpty: v.isEmpty,
     searchKey: v.searchKey,
     setSearchKey: v.setSearchKey,
-    ScrollData: v.ScrollData,
+    scrollProps: v.scrollProps,
     listFilters: v.listFilters,
     columnCount: v.columnCount,
     pageSize: v.pageSize,
@@ -521,8 +522,9 @@ const List = ({
   };
 
   return (
-    <ScrollData
-      ScrollContainerRef={scrollContainerRef}
+    <ScrollList
+      {...scrollProps}
+      scrollContainerRef={scrollContainerRef}
       h={'full'}
       minH={0}
       pr={[3, 6]}
@@ -629,7 +631,7 @@ const List = ({
           />
         )}
       </>
-    </ScrollData>
+    </ScrollList>
   );
 };
 

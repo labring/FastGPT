@@ -4,7 +4,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
+import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import {
   ChatInputGuideListBodySchema,
   ChatInputGuideListResponseSchema,
@@ -16,11 +16,12 @@ async function handler(
   req: ApiRequestProps,
   _res: NextApiResponse<any>
 ): Promise<ChatInputGuideListResponseType> {
-  const { appId, searchKey } = parseApiInput({
+  const body = parseApiInput({
     req,
     bodySchema: ChatInputGuideListBodySchema
   }).body;
-  const { offset, pageSize } = parsePaginationRequest(req);
+  const { appId, searchKey } = body;
+  const { offset, pageSize } = normalizePagination(body);
 
   await authApp({ req, appId, authToken: true, per: ReadPermissionVal });
 

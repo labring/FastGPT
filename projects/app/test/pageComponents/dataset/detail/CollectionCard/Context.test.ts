@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom';
 import React, { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { useContextSelector } from 'use-context-selector';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import CollectionPageContextProvider, {
   CollectionPageContext
@@ -83,7 +84,7 @@ const capture = vi.fn<(state: ReturnType<typeof useCollectionState>) => void>();
 const Capture = () => {
   const state = useCollectionState();
   useEffect(() => capture(state), [state]);
-  return React.createElement(state.Pagination);
+  return React.createElement(Pagination, state.paginationProps);
 };
 const state = () => {
   const current = capture.mock.lastCall?.[0];
@@ -132,7 +133,7 @@ beforeEach(async () => {
       React.createElement(CollectionPageContextProvider, null, React.createElement(Capture))
     );
   });
-  expect(requests[0].params.pageNum).toBe(2);
+  expect(requests[0].params.offset).toBe(20);
   await act(async () => requests[0].resolve(previousPage));
 });
 
@@ -147,16 +148,16 @@ it('preserves the new search and loads page one with the previous sort after a s
   await act(async () => state().setSearchText('report'));
   await act(async () => vi.advanceTimersByTimeAsync(100));
   expect(requests[1].params).toMatchObject({
-    pageNum: 1,
+    offset: 0,
     searchText: 'report',
     sortBy: 'updateTime'
   });
 
   await act(async () => state().setHeaderSelection(nameAsc));
-  expect(requests[2].params).toMatchObject({ pageNum: 1, searchText: 'report', sortBy: 'name' });
+  expect(requests[2].params).toMatchObject({ offset: 0, searchText: 'report', sortBy: 'name' });
   await act(async () => requests[2].reject(new Error('sort failed')));
   expect(requests[3].params).toMatchObject({
-    pageNum: 1,
+    offset: 0,
     searchText: 'report',
     sortBy: 'updateTime',
     sortOrder: 'desc'
@@ -184,7 +185,7 @@ it('preserves the new search and loads page one with the previous sort after a s
     void state().pollCollections();
   });
   expect(requests[4].params).toMatchObject({
-    pageNum: 1,
+    offset: 0,
     searchText: 'report',
     sortBy: 'updateTime'
   });
@@ -193,7 +194,7 @@ it('preserves the new search and loads page one with the previous sort after a s
 
 it('coalesces mutation refreshes and keeps page two when only the sort fails', async () => {
   await act(async () => state().setHeaderSelection(nameAsc));
-  expect(requests[1].params).toMatchObject({ pageNum: 1, sortBy: 'name' });
+  expect(requests[1].params).toMatchObject({ offset: 0, sortBy: 'name' });
   await act(async () => {
     mocks.registerRefresh.mock.lastCall?.[0]();
     void state().refreshCollections();
@@ -209,7 +210,7 @@ it('coalesces mutation refreshes and keeps page two when only the sort fails', a
     headerSelection: undefined,
     collections: previousPage.list
   });
-  expect(requests[3].params).toMatchObject({ pageNum: 2, sortBy: 'updateTime' });
+  expect(requests[3].params).toMatchObject({ offset: 20, sortBy: 'updateTime' });
 
   const refreshed = { list: [{ _id: 'refreshed-page-two' }], total: 45 };
   await act(async () => requests[3].resolve(refreshed));
@@ -229,7 +230,7 @@ it('uses the requested search, sort and first page when changing page size quick
   if (!size) throw new Error('Missing page size option');
   await act(async () => size.click());
   expect(requests[2].params).toMatchObject({
-    pageNum: 1,
+    offset: 0,
     pageSize: 50,
     searchText: 'report',
     sortBy: 'name',
@@ -259,7 +260,7 @@ it('honors an explicit first-page refresh queued during a failed sort', async ()
   });
   expect(requests).toHaveLength(2);
   await act(async () => requests[1].reject(new Error('sort failed')));
-  expect(requests[2].params).toMatchObject({ pageNum: 1, sortBy: 'updateTime' });
+  expect(requests[2].params).toMatchObject({ offset: 0, sortBy: 'updateTime' });
   await act(async () => requests[2].resolve(previousPage));
   expect(state().pageNum).toBe(1);
 });
@@ -267,9 +268,34 @@ it('honors an explicit first-page refresh queued during a failed sort', async ()
 it('replaces a pending sort when the user selects the previously loaded sort', async () => {
   await act(async () => state().setHeaderSelection(nameAsc));
   await act(async () => state().setHeaderSelection(undefined));
-  expect(requests[2].params).toMatchObject({ pageNum: 1, sortBy: 'updateTime' });
+  expect(requests[2].params).toMatchObject({ offset: 0, sortBy: 'updateTime' });
   await act(async () => requests[1].resolve({ list: [{ _id: 'stale-sort' }], total: 45 }));
   expect(state()).toMatchObject({ pageNum: 2, collections: previousPage.list });
   await act(async () => requests[2].resolve(previousPage));
   expect(state()).toMatchObject({ pageNum: 1, headerSelection: undefined });
+});
+
+it('waits for the restored search and its queued write refresh after sort failure', async () => {
+  await act(async () => state().setSearchText('report'));
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  await act(async () => state().setHeaderSelection(nameAsc));
+  const done = vi.fn();
+  const finished = state().refreshCollections().then(done);
+  await act(async () => requests[2].reject(new Error('sort failed')));
+  expect(requests).toHaveLength(4);
+  expect(requests[3].params).toMatchObject({
+    offset: 0,
+    sortBy: 'updateTime',
+    searchText: 'report'
+  });
+  await act(async () => requests[3].resolve({ list: [{ _id: 'restored' }], total: 1 }));
+  expect(done).not.toHaveBeenCalled();
+  expect(requests).toHaveLength(5);
+  expect(requests[4].params).toEqual(requests[3].params);
+  await act(async () => {
+    requests[4].resolve({ list: [{ _id: 'updated' }], total: 1 });
+    await finished;
+  });
+  expect(done).toHaveBeenCalledOnce();
+  expect(state().collections).toEqual([{ _id: 'updated' }]);
 });

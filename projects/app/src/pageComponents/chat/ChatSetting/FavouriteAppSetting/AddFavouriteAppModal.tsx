@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { Flex, Box, Button, HStack, VStack, Grid, GridItem, Checkbox } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +18,8 @@ import { ChevronRightIcon } from '@chakra-ui/icons';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { useVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
+import { VirtualListContent, useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
 
 type Props = {
   onClose: () => void;
@@ -36,11 +38,10 @@ const AddFavouriteAppModal = ({ onClose, onRefresh }: Props) => {
 
   const [parentId, setParentId] = useState<ParentIdType>('');
   const {
-    scrollDataList,
-    totalData,
-    ScrollList,
+    data: totalData,
+    scrollProps,
     isLoading: loadingApps
-  } = useVirtualList(getMyAppsV2, {
+  } = useScrollPagination(getMyAppsV2, {
     params: {
       parentId,
       searchKey: searchAppNameValue,
@@ -52,12 +53,14 @@ const AddFavouriteAppModal = ({ onClose, onRefresh }: Props) => {
         AppTypeEnum.workflowTool
       ]
     },
-    pageSize: 20,
-    itemHeight: 40,
-    refreshDeps: [parentId, searchAppNameValue],
     throttleWait: 500
   });
-  const availableApps = scrollDataList.map(({ data }) => data);
+  const {
+    virtualDataList: scrollDataList,
+    containerRef: scrollContainerRef,
+    topPlaceholderHeight,
+    bottomPlaceholderHeight
+  } = useStaticVirtualList({ data: totalData, itemHeight: 40 });
   const isFetching = loadingApps && totalData.length === 0;
   const { data: paths = [] } = useRequest(
     () =>
@@ -194,71 +197,87 @@ const AddFavouriteAppModal = ({ onClose, onRefresh }: Props) => {
                   )}
                 </Box>
 
-                <ScrollList flex={1} px={4} minH={0}>
-                  {availableApps.length === 0 && !isFetching && (
+                <ScrollList
+                  {...scrollProps}
+                  scrollContainerRef={scrollContainerRef}
+                  flex={1}
+                  px={4}
+                  minH={0}
+                >
+                  {totalData.length === 0 && !isFetching && (
                     <EmptyTip text={t('common:folder.empty')} />
                   )}
-                  {availableApps.map((item: App) => {
-                    const isKnownType = isKnownAppType(item.type);
-                    return (
-                      <Box key={item._id} userSelect={'none'}>
-                        <Flex
-                          align="center"
-                          gap={2.5}
-                          pr={2}
-                          pl={4}
-                          py={1.5}
-                          borderRadius="md"
-                          _hover={isKnownType ? { bg: 'myGray.50' } : undefined}
-                          cursor={isKnownType ? 'pointer' : 'not-allowed'}
-                          opacity={isKnownType ? 1 : 0.5}
-                          onClick={() => {
-                            if (!isKnownType) return;
-                            if (item.type === AppTypeEnum.folder) {
-                              if (searchAppNameValue) setValue('name', '');
-                              setParentId(String(item._id));
-                            } else {
-                              handleCheck({ id: item._id, name: item.name, avatar: item.avatar });
-                            }
-                          }}
-                        >
-                          <Box w={'5'} onClick={(e) => e.stopPropagation()}>
-                            {isKnownType && item.type !== AppTypeEnum.folder && (
-                              <Checkbox
-                                isChecked={selectedApps.some((app) => app.id === item._id)}
-                                onChange={() =>
-                                  handleCheck({
-                                    id: item._id,
-                                    name: item.name,
-                                    avatar: item.avatar
-                                  })
-                                }
-                                colorScheme="blue"
-                                size="sm"
-                              />
+                  <VirtualListContent
+                    topPlaceholderHeight={topPlaceholderHeight}
+                    bottomPlaceholderHeight={bottomPlaceholderHeight}
+                  >
+                    {scrollDataList.map(({ data: item }: { data: App }) => {
+                      const isKnownType = isKnownAppType(item.type);
+                      return (
+                        <Box key={item._id} userSelect={'none'}>
+                          <Flex
+                            align="center"
+                            gap={2.5}
+                            pr={2}
+                            pl={4}
+                            py={1.5}
+                            borderRadius="md"
+                            _hover={isKnownType ? { bg: 'myGray.50' } : undefined}
+                            cursor={isKnownType ? 'pointer' : 'not-allowed'}
+                            opacity={isKnownType ? 1 : 0.5}
+                            onClick={() => {
+                              if (!isKnownType) return;
+                              if (item.type === AppTypeEnum.folder) {
+                                if (searchAppNameValue) setValue('name', '');
+                                setParentId(String(item._id));
+                              } else {
+                                handleCheck({ id: item._id, name: item.name, avatar: item.avatar });
+                              }
+                            }}
+                          >
+                            <Box w={'5'} onClick={(e) => e.stopPropagation()}>
+                              {isKnownType && item.type !== AppTypeEnum.folder && (
+                                <Checkbox
+                                  isChecked={selectedApps.some((app) => app.id === item._id)}
+                                  onChange={() =>
+                                    handleCheck({
+                                      id: item._id,
+                                      name: item.name,
+                                      avatar: item.avatar
+                                    })
+                                  }
+                                  colorScheme="blue"
+                                  size="sm"
+                                />
+                              )}
+                            </Box>
+
+                            <Avatar src={item.avatar} w={7} h={7} borderRadius="sm" />
+
+                            <Box flex={1} minW={0}>
+                              <Box fontSize="sm" color={'myGray.900'} lineHeight={1}>
+                                {item.name}
+                              </Box>
+                              <Box fontSize="xs" color="myGray.500">
+                                {item.type === AppTypeEnum.folder ? t('common:Folder') : ''}
+                              </Box>
+                            </Box>
+
+                            {item.type === AppTypeEnum.folder && (
+                              <Box pr={10}>
+                                <ChevronRightIcon
+                                  w={5}
+                                  h={5}
+                                  color="myGray.500"
+                                  strokeWidth="1px"
+                                />
+                              </Box>
                             )}
-                          </Box>
-
-                          <Avatar src={item.avatar} w={7} h={7} borderRadius="sm" />
-
-                          <Box flex={1} minW={0}>
-                            <Box fontSize="sm" color={'myGray.900'} lineHeight={1}>
-                              {item.name}
-                            </Box>
-                            <Box fontSize="xs" color="myGray.500">
-                              {item.type === AppTypeEnum.folder ? t('common:Folder') : ''}
-                            </Box>
-                          </Box>
-
-                          {item.type === AppTypeEnum.folder && (
-                            <Box pr={10}>
-                              <ChevronRightIcon w={5} h={5} color="myGray.500" strokeWidth="1px" />
-                            </Box>
-                          )}
-                        </Flex>
-                      </Box>
-                    );
-                  })}
+                          </Flex>
+                        </Box>
+                      );
+                    })}
+                  </VirtualListContent>
                 </ScrollList>
               </Flex>
             </GridItem>

@@ -12,19 +12,13 @@ import { useContextSelector } from 'use-context-selector';
 import { QuickReplyContext } from '../../context/quickReplyContext';
 import { useChatInstanceActions } from '../../context/chatInstanceActionsContext';
 import { useMemoizedFn } from 'ahooks';
-import type {
-  LinkedScrollDataProps,
-  LinkedScrollPaginationLoading
-} from '@fastgpt/web/hooks/useLinkedScroll';
+import ScrollList, { type ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 
-type ScrollDataComponent = (props: LinkedScrollDataProps) => React.JSX.Element;
-
 type AppChatMainProps = BoxProps & {
-  ScrollData: ScrollDataComponent;
+  scrollProps: ScrollProps;
   ScrollContainerRef: RefObject<HTMLDivElement>;
   isLoading?: boolean;
-  paginationLoading?: LinkedScrollPaginationLoading;
   welcomeText?: string;
   welcomeQuestions?: string[];
   chatStarted: boolean;
@@ -40,16 +34,15 @@ type AppChatMainProps = BoxProps & {
  * 渲染非 home 模式下的 ChatBox 主内容区。
  *
  * 这个组件直接承接原 `ChatBox/index.tsx` 中的 `AppChatRenderBox`：
- * - 外层仍使用 `ChatRecordContext` 提供的 `ScrollData`，保持历史分页和滚动容器行为。
+ * - 外层仍使用 `ChatRecordContext` 提供的 `scrollProps`，保持历史分页和滚动容器行为。
  * - 内容区仍按原顺序渲染 welcome、变量表单和聊天记录列表。
  * - 底部输入区、workorder、home 欢迎页和发送/停止逻辑都不进入本组件，继续由 `index.tsx`
  *   编排，避免 UI 主区域拆分时改变输入或运行时行为。
  */
 const AppChatMain = ({
-  ScrollData,
+  scrollProps,
   ScrollContainerRef,
   isLoading,
-  paginationLoading,
   welcomeText,
   welcomeQuestions = [],
   chatStarted,
@@ -81,9 +74,9 @@ const AppChatMain = ({
       w={'100%'}
     >
       {/* 内容宽度由内层控制，滚动条保留在视口右侧。 */}
-      <ScrollData
-        ScrollContainerRef={ScrollContainerRef}
-        paginationLoading={paginationLoading}
+      <ScrollList
+        {...scrollProps}
+        scrollContainerRef={ScrollContainerRef}
         overflow={'overlay'}
         overflowX={'hidden'}
         px={[4, 6]}
@@ -151,7 +144,7 @@ const AppChatMain = ({
             </Box>
           )}
         </Box>
-      </ScrollData>
+      </ScrollList>
     </MyBox>
   );
 };

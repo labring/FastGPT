@@ -10,11 +10,7 @@ import {
 } from '@fastgpt/web/components/common/TagFilter';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { getLogUsers } from '@/web/core/app/api/log';
-import type {
-  GetLogUsersBody,
-  GetLogUsersResponse,
-  LogUserType
-} from '@fastgpt/global/openapi/core/app/log/api';
+import type { LogUserType } from '@fastgpt/global/openapi/core/app/log/api';
 import type { DateRangeType } from '@fastgpt/web/components/common/DateRangePicker';
 
 export type SelectedUserType = {
@@ -59,7 +55,7 @@ const UserFilter = ({
   // 用户打开过筛选器后，才允许日期、来源和搜索词变化触发请求。
   const [menuOpened, setMenuOpened] = useState(false);
 
-  const requestParams = useMemo<Omit<GetLogUsersBody, 'offset' | 'pageSize'>>(
+  const requestParams = useMemo(
     () => ({
       appId,
       dateStart: formatToISOWithTimezone(dateRange.from),
@@ -72,9 +68,9 @@ const UserFilter = ({
 
   const {
     data: users = [],
-    ScrollData,
+    scrollProps,
     isInitialLoading
-  } = useScrollPagination<GetLogUsersBody, GetLogUsersResponse>(getLogUsers, {
+  } = useScrollPagination(getLogUsers, {
     pageSize: USER_PAGE_SIZE,
     params: requestParams,
     disabled: !menuOpened,
@@ -138,7 +134,7 @@ const UserFilter = ({
       onSearchChange={setSearchKey}
       filterLocal={false}
       onOpen={() => setMenuOpened(true)}
-      ListContainer={ScrollData}
+      scrollProps={scrollProps}
       isLoading={isInitialLoading}
     />
   );

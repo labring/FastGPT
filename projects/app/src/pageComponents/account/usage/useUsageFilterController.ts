@@ -1,3 +1,4 @@
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import dayjs from 'dayjs';
@@ -25,7 +26,7 @@ import { toMultiSelectFilterQuery } from '@fastgpt/web/components/common/TagFilt
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { getErrorMessage } from '@fastgpt/global/common/error/utils';
-import type { PaginationProps } from '@fastgpt/global/openapi/api';
+import type { PaginationProps, OffsetPaginationParams } from '@fastgpt/global/openapi/api';
 import type { UsageFilterParams } from './type';
 
 const defaultSubjectFilter = (): UsageSubjectFilter => ({ type: 'member', ids: [] });
@@ -45,24 +46,20 @@ export const useUsageFilterController = ({
   const [authState, setAuthState] = useState({ teamId, canManage, version: 0 });
   const [subjectFilter, setSubjectFilter] = useState<UsageSubjectFilter>(defaultSubjectFilter);
   const [context, setContext] = useState<UsageFilterContext>();
-  const [options, setOptions] = useState<UsageFilterOption[]>([]);
   const [directory, setDirectory] = useState<UsageFilterOptionsResponse>();
   const [search, setSearch] = useState('');
   const [directoryId, setDirectoryId] = useState('');
   const [isOpen, setIsOpen] = useState(false);
-  const [optionsLoading, setOptionsLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   if (authState.teamId !== teamId || authState.canManage !== canManage) {
     setAuthState({ teamId, canManage, version: authState.version + 1 });
     setSubjectFilter(defaultSubjectFilter());
     setContext(undefined);
-    setOptions([]);
     setDirectory(undefined);
     setSearch('');
     setDirectoryId('');
     setIsOpen(false);
-    setOptionsLoading(false);
     setExporting(false);
   }
 
@@ -113,7 +110,6 @@ export const useUsageFilterController = ({
     search: '',
     open: false
   });
-  const optionsAbort = useRef<AbortController>();
   const exportIdRef = useRef(0);
 
   const getLatest = useMemoizedFn(() => ({
@@ -121,6 +117,16 @@ export const useUsageFilterController = ({
     filtersKey,
     authVersion: authState.version
   }));
+
+  const {
+    data: options,
+    setData: setOptions,
+    isLoading: optionsLoading,
+    scrollProps,
+    refreshList,
+    loadMore,
+    reset: cancelOptions
+  } = useScrollPagination(requestOptions, { pageSize: 50, manual: true, showNoMoreTip: false });
 
   const syncAuthRef = useMemoizedFn(() => {
     if (stateRef.current.authVersion === authState.version) return;
@@ -135,8 +141,8 @@ export const useUsageFilterController = ({
       open: false
     });
     exportIdRef.current += 1;
-    optionsAbort.current?.abort();
-    optionsAbort.current = undefined;
+    cancelOptions();
+    setOptions([]);
   });
 
   /** 记录请求发起时的控制快照，防止团队、权限、筛选或主体变化后迟到响应回写。 */
@@ -169,11 +175,9 @@ export const useUsageFilterController = ({
 
   const closeOptions = useMemoizedFn(() => {
     syncAuthRef();
-    optionsAbort.current?.abort();
-    optionsAbort.current = undefined;
+    cancelOptions();
     stateRef.current.open = false;
     setIsOpen(false);
-    setOptionsLoading(false);
   });
 
   /** 应用服务端规范化后的筛选上下文与变更提示。 */
@@ -214,55 +218,34 @@ export const useUsageFilterController = ({
     }
   });
 
-  /** 读取当前主体类型的分页候选项，支持部门目录浏览与搜索。 */
-  const loadOptions = useMemoizedFn(({ append = false }: { append?: boolean } = {}) => {
-    syncAuthRef();
-    if (!stateRef.current.canManage || !stateRef.current.open) return;
-    const currentLength = options.length;
-    if (!append) setOptions([]);
-    optionsAbort.current?.abort();
-    const controller = new AbortController();
-    optionsAbort.current = controller;
+  /** 目录失效时响应已含根目录首批，直接替换列表和续页位置。 */
+  async function requestOptions(pagination: OffsetPaginationParams, controller: AbortController) {
     const isCurrent = captureSnapshot();
-    const isStale = () => !stateRef.current.canManage || !isCurrent() || controller.signal.aborted;
-    setOptionsLoading(true);
-
-    void getUsageFilterOptions(
+    const state = stateRef.current;
+    const response = await getUsageFilterOptions(
       {
         intent: 'options',
-        subjectFilter: stateRef.current.subject,
-        expectedScope: stateRef.current.scope,
-        searchKey: stateRef.current.search,
-        pagination: {
-          offset: append ? currentLength : 0,
-          pageSize: 50
-        },
-        ...(stateRef.current.subject.type === 'department'
-          ? { departmentDirectoryId: stateRef.current.directoryId }
-          : {})
+        subjectFilter: state.subject,
+        expectedScope: state.scope,
+        searchKey: state.search,
+        pagination,
+        ...(state.subject.type === 'department' ? { departmentDirectoryId: state.directoryId } : {})
       },
       controller
-    )
-      .then((response) => {
-        if (isStale()) return;
-        const resetDirectory = response.context.notices.includes('ORG_PATH_RESET');
-        applyContext(response.context);
-        if (response.context.canManageMembers) {
-          setDirectory(response);
-          setOptions((prev) =>
-            append && !resetDirectory ? [...prev, ...response.list] : response.list
-          );
-        }
-      })
-      .catch((cause) => {
-        if (!isStale()) toast({ status: 'error', title: getErrorMessage(cause) });
-      })
-      .finally(() => {
-        if (optionsAbort.current === controller) {
-          optionsAbort.current = undefined;
-          setOptionsLoading(false);
-        }
-      });
+    );
+    if (!controller.signal.aborted && isCurrent() && state.open && state.canManage) {
+      applyContext(response.context);
+      if (response.context.canManageMembers) setDirectory(response);
+    } else controller.abort();
+    return {
+      list: response.list,
+      total: response.total,
+      replace: response.context.notices.includes('ORG_PATH_RESET')
+    };
+  }
+  const loadOptions = useMemoizedFn(() => {
+    syncAuthRef();
+    if (stateRef.current.canManage && stateRef.current.open) void refreshList();
   });
 
   /** 同步更新成员、部门或群组选择，并乐观保留已知标签展示资料。 */
@@ -271,9 +254,7 @@ export const useUsageFilterController = ({
       syncAuthRef();
       stateRef.current.version += 1;
       stateRef.current.subject = next;
-      optionsAbort.current?.abort();
-      optionsAbort.current = undefined;
-      setOptionsLoading(false);
+      cancelOptions();
       setSubjectFilter(next);
       setContext((previous) => {
         if (!previous) return previous;
@@ -317,16 +298,18 @@ export const useUsageFilterController = ({
   });
 
   /** 供 UsageTable 的 usePagination 调用，并在返回时同步服务端规范化后的筛选上下文。 */
-  const fetchUsages = useMemoizedFn(async (params: PaginationProps<GetUsageBodyType>) => {
-    const isCurrent = captureSnapshot({ filters: true, subject: true });
-    const response = await getUserUsages({
-      ...params,
-      subjectFilter: stateRef.current.subject,
-      expectedScope: stateRef.current.scope
-    });
-    if (isCurrent()) syncQueryContext(response.context);
-    return { list: response.list, total: response.total };
-  });
+  const fetchUsages = useMemoizedFn(
+    async (params: PaginationProps<GetUsageBodyType>, cancelToken?: AbortController) => {
+      const isCurrent = captureSnapshot({ filters: true, subject: true });
+      const response = await getUserUsages({
+        ...params,
+        subjectFilter: stateRef.current.subject,
+        expectedScope: stateRef.current.scope
+      });
+      if (!cancelToken?.signal.aborted && isCurrent()) syncQueryContext(response.context);
+      return { list: response.list, total: response.total };
+    }
+  );
 
   /** 供 Dashboard 的 useRequest 调用，消费同一次服务端范围解析返回的趋势数据与筛选上下文。 */
   const fetchDashboard = useMemoizedFn(async () => {
@@ -407,7 +390,6 @@ export const useUsageFilterController = ({
     const state = stateRef.current;
     return () => {
       state.version += 1;
-      optionsAbort.current?.abort();
     };
   }, []);
 
@@ -472,9 +454,8 @@ export const useUsageFilterController = ({
       setSearch('');
       loadOptions();
     },
-    loadMore: () => {
-      if (directory?.hasMore && !optionsLoading) loadOptions({ append: true });
-    }
+    scrollProps,
+    loadMore
   };
 };
 export type UsageFilterController = ReturnType<typeof useUsageFilterController>;

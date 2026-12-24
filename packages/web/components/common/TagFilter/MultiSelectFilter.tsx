@@ -1,6 +1,7 @@
-import React, { useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import ScrollList, { type ScrollProps } from '../ScrollList';
+import React, { useMemo, useState, type ReactNode } from 'react';
 import { Box, Checkbox, Flex } from '@chakra-ui/react';
-import type { BoxProps, PlacementWithLogical } from '@chakra-ui/react';
+import type { PlacementWithLogical } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import MyPopover from '../MyPopover';
 import MyIcon from '../Icon';
@@ -57,7 +58,7 @@ export type MultiSelectFilterProps<T extends string = string> = {
   onSearchChange?: (next: string) => void;
   /** 受控搜索默认不在前端再滤一遍，避免和分页接口抢数据。 */
   filterLocal?: boolean;
-  ListContainer?: ComponentType<{ children: ReactNode } & BoxProps>;
+  scrollProps?: ScrollProps;
   footer?: ReactNode;
   onOpen?: () => void;
   maxW?: string | number;
@@ -85,7 +86,7 @@ function MultiSelectFilter<T extends string>({
   searchValue,
   onSearchChange,
   filterLocal,
-  ListContainer,
+  scrollProps,
   footer,
   onOpen,
   maxW = '200px',
@@ -226,8 +227,10 @@ function MultiSelectFilter<T extends string>({
               visibleOptions.length > 0 && <Box h={'1px'} bg={'myGray.200'} />
             )}
             {visibleOptions.length > 0 &&
-              (ListContainer ? (
-                <ListContainer {...listProps}>{listItems}</ListContainer>
+              (scrollProps ? (
+                <ScrollList {...scrollProps} {...listProps}>
+                  {listItems}
+                </ScrollList>
               ) : (
                 <Box {...listProps}>{listItems}</Box>
               ))}

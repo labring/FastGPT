@@ -28,8 +28,15 @@ export const CollectionPageContext = createContext<CollectionPageContextType>({
     throw new Error('Function not implemented.');
   },
   collections: [],
-  Pagination: function (): JSX.Element {
-    throw new Error('Function not implemented.');
+  paginationProps: {
+    pageNum: 1,
+    pageSize: 20,
+    total: 0,
+    pageSizeOptions: [],
+    isLoading: false,
+    onPageChange: async () => {},
+    onPageSizeChange: () => undefined,
+    paginationRef: { current: null }
   },
   total: 0,
   refreshCollections: async () => {},

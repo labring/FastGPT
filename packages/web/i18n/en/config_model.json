@@ -280,8 +280,6 @@
   "model_deprecation.done": "Done",
   "model_deprecation.no_history": "No deprecation notices have been sent",
   "model_deprecation.create_success": "Deprecation notice created",
-  "model_deprecation.previous_page": "Previous",
-  "model_deprecation.next_page": "Next",
   "model_deprecation.actions": "Actions",
   "model_deprecation.retry": "Retry",
   "model_deprecation.recover": "Recover",

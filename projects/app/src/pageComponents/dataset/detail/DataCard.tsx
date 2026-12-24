@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
 import { Box, Card, IconButton, Flex, Button, Skeleton, SkeletonText } from '@chakra-ui/react';
 import { getDatasetCollectionById } from '@/web/core/dataset/api/collection';
@@ -96,25 +97,18 @@ const DataCard = () => {
     () => <EmptyTip text={t('common:core.dataset.data.Empty Tip')} />,
     [t]
   );
-  const [isInitialLoading, setIsInitialLoading] = useState(true);
-  const loadDataList = useCallback(async (...args: Parameters<typeof getDatasetDataList>) => {
-    try {
-      return await getDatasetDataList(...args);
-    } finally {
-      setIsInitialLoading(false);
-    }
-  }, []);
   const {
     data: datasetDataList,
     isLoading,
-    ScrollData,
+    isInitialLoading,
+    removeFromPage,
+    scrollProps,
     total,
     setTotal,
-    fetchData,
+    loadMore,
     refreshList,
     setData: setDatasetDataList
-  } = useScrollPagination(loadDataList, {
-    pageSize: 20,
+  } = useScrollPagination(getDatasetDataList, {
     params: scrollParams,
     refreshDeps: [searchText, collectionId],
     EmptyTip: EmptyTipDom
@@ -124,6 +118,7 @@ const DataCard = () => {
     collectionId,
     searchText,
     data: datasetDataList,
+    isLoading,
     setData: setDatasetDataList,
     setTotal
   });
@@ -302,9 +297,9 @@ const DataCard = () => {
       if (datasetDataList.some((item) => item._id === segmentId)) return;
       if (datasetDataList.length >= total) return;
       if (!mediaSegments.some((seg) => seg.id === segmentId)) return;
-      void fetchData({ init: false });
+      void loadMore();
     },
-    [datasetDataList, fetchData, isMediaCollection, mediaSegments, searchText, total]
+    [datasetDataList, loadMore, isMediaCollection, mediaSegments, searchText, total]
   );
 
   const { resumeFollowAndScrollToTop, resumeFollowWithoutScroll } = useMediaSegmentAutoFollow({
@@ -349,9 +344,10 @@ const DataCard = () => {
   const onDeleteOneData = useMemoizedFn(async (dataId: string) => {
     try {
       await delOneDatasetDataById(dataId);
-      setDatasetDataList((prev) => {
-        return prev.filter((data) => data._id !== dataId);
-      });
+      if (datasetDataList.some((data) => data._id === dataId)) {
+        setDatasetDataList((prev) => prev.filter((data) => data._id !== dataId));
+        removeFromPage(1);
+      }
       setMediaTimelineState((prev) =>
         prev.collectionId === collectionId
           ? {
@@ -388,8 +384,9 @@ const DataCard = () => {
   );
 
   const chunkListNode = (
-    <ScrollData
-      ScrollContainerRef={chunkScrollRef}
+    <ScrollList
+      {...scrollProps}
+      scrollContainerRef={chunkScrollRef}
       flex={isVideoCollection ? undefined : '1 0 0'}
       h={isVideoCollection ? { base: 'auto', md: '100%' } : undefined}
       minH={0}
@@ -702,7 +699,7 @@ const DataCard = () => {
           );
         })}
       </Flex>
-    </ScrollData>
+    </ScrollList>
   );
 
   return (

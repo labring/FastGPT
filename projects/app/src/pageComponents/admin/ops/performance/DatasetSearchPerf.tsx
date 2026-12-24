@@ -1,4 +1,5 @@
 'use client';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -20,7 +21,6 @@ import {
 import dayjs from 'dayjs';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
-import { toOffsetParams } from '@/web/common/api/pagination';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -164,17 +164,15 @@ export default function DatasetSearchPerf(): JSX.Element {
   const {
     data: eventList,
     isLoading: eventsLoading,
-    Pagination: EventsPagination,
+    paginationProps,
     total: eventsTotal,
     pageSize: eventsPageSize,
     getData: refreshEvents
-  } = usePagination((params) => getDatasetSearchPerfEvents(toOffsetParams(params)), {
-    defaultPageSize: 20,
+  } = usePagination(getDatasetSearchPerfEvents, {
     pageSizeOptions: [20, 50, 100],
     pageSizeCacheKey: 'admin-ops-perf-dataset-search-events',
     scrollContainerRef: eventsSectionRef,
-    params: eventQueryParams,
-    refreshDeps: [eventQueryParams]
+    params: eventQueryParams
   });
 
   const handleRefreshAll = () => {
@@ -1458,7 +1456,7 @@ export default function DatasetSearchPerf(): JSX.Element {
 
             {eventsTotal > eventsPageSize && (
               <Flex mt={4} justifyContent={'center'}>
-                <EventsPagination />
+                <Pagination {...paginationProps} />
               </Flex>
             )}
           </MyBox>

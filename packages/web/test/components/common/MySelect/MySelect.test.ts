@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React, { act } from 'react';
-import { Box, ChakraProvider } from '@chakra-ui/react';
+import { ChakraProvider } from '@chakra-ui/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MySelect from '../../../../components/common/MySelect';
@@ -24,15 +24,9 @@ describe('MySelect scroll pagination and remote search behavior', () => {
     container.remove();
   });
 
-  it('delegates overflow scrolling to ScrollData and skips client filtering when onSearchChange is provided', async () => {
+  it('delegates overflow scrolling to ScrollList and skips client filtering when onSearchChange is provided', async () => {
     const onSearchChange = vi.fn();
-    let capturedScrollProps: Record<string, unknown> | undefined;
-
-    const ScrollData = ({ children, ...props }: { children: React.ReactNode }) => {
-      capturedScrollProps = props;
-      return React.createElement(Box, { 'data-testid': 'scroll-data', ...props }, children);
-    };
-
+    const loadMore = vi.fn();
     await act(async () => {
       root.render(
         React.createElement(
@@ -41,7 +35,7 @@ describe('MySelect scroll pagination and remote search behavior', () => {
           React.createElement(MySelect, {
             isSearch: true,
             onSearchChange,
-            ScrollData: ScrollData as any,
+            scrollProps: { hasMore: true, loadMore },
             value: 't-1',
             list: [
               { label: 'Alpha Team', value: 't-1' },
@@ -57,12 +51,13 @@ describe('MySelect scroll pagination and remote search behavior', () => {
       trigger.click();
     });
 
-    expect(capturedScrollProps).toMatchObject({
-      flex: '1 1 auto',
-      minH: 0,
-      h: 'auto',
-      overflowY: 'auto'
-    });
+    const more = Array.from(document.body.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('request_more')
+    );
+    expect(more).toBeDefined();
+    expect(window.getComputedStyle(more!.parentElement!.parentElement!).overflowY).toBe('auto');
+    await act(async () => more!.click());
+    expect(loadMore).toHaveBeenCalledOnce();
 
     const input = document.body.querySelector('input')!;
     await act(async () => {

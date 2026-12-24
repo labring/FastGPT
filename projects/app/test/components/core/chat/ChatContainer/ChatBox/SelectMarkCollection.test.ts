@@ -72,8 +72,7 @@ vi.mock('@/components/core/dataset/SelectModal', () => ({
     setParentId: vi.fn(),
     datasets: [],
     isFetching: false,
-    ScrollData: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement('div', null, children),
+    scrollProps: {},
     parentId: ''
   })
 }));

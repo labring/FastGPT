@@ -110,8 +110,7 @@ vi.mock(
       paths: [],
       parentId: null,
       refreshSkillList: vi.fn(),
-      ScrollData: ({ children }: { children?: React.ReactNode }) =>
-        React.createElement('div', null, children),
+      scrollProps: {},
       onEnterFolder: vi.fn(),
       onUpdateParentId: vi.fn()
     })
@@ -261,8 +260,7 @@ const createSkillListContextValue = (skills: SkillListCardEntry[]): SkillListPro
   isFetchingSkills: false,
   isEmpty: false,
   refreshSkills: vi.fn(async () => undefined),
-  ScrollData: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement('div', null, children),
+  scrollProps: {},
   searchKey: '',
   setSearchKey: vi.fn(),
   parentId: null,

@@ -1,4 +1,5 @@
 'use client';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import React, { useRef, useState } from 'react';
 import { Box, Flex, useTheme } from '@chakra-ui/react';
 import { getInforms, readInform } from '@/web/support/user/inform/api';
@@ -45,11 +46,10 @@ const InformTable = () => {
     isLoading,
     total,
     pageSize,
-    Pagination,
+    paginationProps,
     getData,
     pageNum
   } = usePagination(getInforms, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'account-inform-notifications',
     scrollContainerRef
   });
@@ -174,7 +174,7 @@ const InformTable = () => {
 
         {total > pageSize && (
           <Flex mt={4} justifyContent="center">
-            <Pagination />
+            <Pagination {...paginationProps} />
           </Flex>
         )}
         <Loading loading={isLoading && informs.length === 0} fixed={false} />

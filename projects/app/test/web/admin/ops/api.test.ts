@@ -9,7 +9,6 @@ vi.mock('@/web/admin/common/request', () => ({
 }));
 
 import { getDatasetSearchPerfEvents, getDatasetSearchPerfOverview } from '@/web/admin/ops/api';
-import { toOffsetParams } from '@/web/common/api/pagination';
 import {
   getOpsPerfEventReasonMeta,
   getOpsPerfEventStatusMeta
@@ -223,15 +222,11 @@ describe('admin ops performance api boundary', () => {
     expect(nativeOnly?.indexScaleStats[0]?.pgHnswRate).toBe(0.95);
   });
 
-  it('sends page numbers as offsets and preserves explicit positions and filters', async () => {
+  it('preserves explicit offsets, filters and cancellation', async () => {
     const filters = { rangeHours: 24, datasetId: 'dataset-a', pageSize: 20 };
-    for (const [input, offset] of [
-      [{ pageNum: 3 }, 40],
-      [{ offset: 15 }, 15],
-      [{ offset: 0 }, 0]
-    ] as const) {
+    for (const offset of [40, 15, 0]) {
       mocks.GET.mockResolvedValueOnce({ list: [], total: 0 });
-      await getDatasetSearchPerfEvents(toOffsetParams({ ...filters, ...input }));
+      await getDatasetSearchPerfEvents({ ...filters, offset });
       expect(mocks.GET).toHaveBeenLastCalledWith({
         url: '/proApi/admin/ops/performance/datasetSearch/events',
         params: { ...filters, offset }

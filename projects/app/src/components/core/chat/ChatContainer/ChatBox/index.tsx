@@ -211,11 +211,10 @@ const ChatBox = ({
     ChatRecordContext,
     (v) => v.isInitialLoadingRecords
   );
-  const paginationLoading = useContextSelector(ChatRecordContext, (v) => v.paginationLoading);
   const chatRecords = useContextSelector(ChatRecordContext, (v) => v.chatRecords);
   const setChatRecords = useContextSelector(ChatRecordContext, (v) => v.setChatRecords);
   const isChatRecordsLoaded = useContextSelector(ChatRecordContext, (v) => v.isChatRecordsLoaded);
-  const ScrollData = useContextSelector(ChatRecordContext, (v) => v.ScrollData);
+  const scrollProps = useContextSelector(ChatRecordContext, (v) => v.scrollProps);
   const itemRefs = useContextSelector(ChatRecordContext, (v) => v.itemRefs);
 
   const sourceKey = useContextSelector(WorkflowRuntimeContext, (v) => v.sourceKey);
@@ -781,8 +780,7 @@ const ChatBox = ({
             <>
               <AppChatMain
                 isLoading={showInitialLoading && isInitialLoadingRecords}
-                paginationLoading={paginationLoading}
-                ScrollData={ScrollData}
+                scrollProps={scrollProps}
                 ScrollContainerRef={ScrollContainerRef}
                 welcomeText={welcomeText}
                 welcomeQuestions={resolvedFeatures.quickReplies ? welcomeQuestions : []}

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import { postChangeOwner, resumeInheritPer } from '@/web/core/dataset/api';
 import ReferencedAppsPopover from '@/pageComponents/dashboard/ReferencedAppsPopover';
@@ -57,7 +58,7 @@ function List() {
     onDelDataset,
     onUpdateDataset,
     myDatasets,
-    ScrollData,
+    scrollProps,
     isFetchingDatasets,
     isEmpty,
     folderDetail,
@@ -467,8 +468,9 @@ function List() {
   };
 
   return (
-    <ScrollData
-      ScrollContainerRef={scrollContainerRef}
+    <ScrollList
+      {...scrollProps}
+      scrollContainerRef={scrollContainerRef}
       h={'full'}
       minH={0}
       pr={folderDetail ? [3, 2] : [3, 6]}
@@ -572,7 +574,7 @@ function List() {
         <ConfirmModal />
         <MoveConfirmModal />
       </>
-    </ScrollData>
+    </ScrollList>
   );
 }
 

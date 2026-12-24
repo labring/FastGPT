@@ -1,3 +1,4 @@
+import type { ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import React, {
   type Dispatch,
   type ReactNode,
@@ -8,7 +9,7 @@ import React, {
 } from 'react';
 import { createContext } from 'use-context-selector';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { useScrollPagination, type ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import {
   getSkillListV2,
   getSkillFolderPath,
@@ -63,7 +64,7 @@ type SkillListContextType = {
   isFetchingSkills: boolean;
   isEmpty: boolean;
   refreshSkills: (options?: { silent?: boolean; resourceId?: string }) => Promise<void>;
-  ScrollData: ScrollListType;
+  scrollProps: ScrollProps;
   searchKey: string;
   setSearchKey: Dispatch<SetStateAction<string>>;
   parentId: string | null;
@@ -100,7 +101,7 @@ export const SkillListContext = createContext<SkillListContextType>({
   refreshSkills: () => {
     throw new Error('Function not implemented.');
   },
-  ScrollData: () => <></>,
+  scrollProps: {},
   searchKey: '',
   setSearchKey: () => {
     throw new Error('Function not implemented.');
@@ -184,20 +185,20 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
     data: skills = [],
     isLoading: isFetchingSkills,
     isEmpty,
-    ScrollData,
-    fetchData,
-    refreshItems
+    scrollProps,
+    refreshList
   } = useScrollPagination(
-    ({ offset = 0, pageSize = 20 }, cancelToken) =>
-      fetchSkills(
-        { ...listParams, parentId, offset, pageSize: getGridRequestPageSize(pageSize, offset) },
-        cancelToken
-      ),
+    ({ offset = 0, pageSize = 20 }) =>
+      fetchSkills({
+        ...listParams,
+        parentId,
+        offset,
+        pageSize: getGridRequestPageSize(pageSize, offset)
+      }),
     {
       refreshByIds: {
         getId: (item) => item._id,
-        api: (skillIds, cancelToken) =>
-          fetchSkills({ ...listParams, skillIds }, cancelToken).then(({ list }) => list)
+        api: (skillIds) => fetchSkills({ ...listParams, skillIds }).then(({ list }) => list)
       },
       refreshDeps: [
         searchKey,
@@ -209,17 +210,14 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
       ],
       pageSize,
       showPaginationTip: false,
-      throttleWait: 500,
-      refreshOnWindowFocus: false
+      throttleWait: 500
     }
   );
   /** 列表卡片（含文件夹）按 ID 同步；未指定 ID 的刷新从首屏重新分页。 */
   const refreshSkills = useCallback(
-    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) => {
-      if (resourceId) return refreshItems([resourceId]);
-      return fetchData({ init: true, silent });
-    },
-    [fetchData, refreshItems]
+    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) =>
+      refreshList({ silent, ids: resourceId ? [resourceId] : undefined }).then(() => undefined),
+    [refreshList]
   );
 
   // 加载面包屑路径（仅在文件夹内时请求）
@@ -403,7 +401,7 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
     isFetchingSkills,
     isEmpty,
     refreshSkills,
-    ScrollData,
+    scrollProps,
     searchKey,
     setSearchKey,
     parentId,

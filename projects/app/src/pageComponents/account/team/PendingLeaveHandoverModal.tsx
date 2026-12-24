@@ -1,7 +1,7 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Flex, HStack, VStack } from '@chakra-ui/react';
 import { format } from 'date-fns/format';
-import type { PaginationResponse } from '@fastgpt/global/openapi/api';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
@@ -200,14 +200,10 @@ export function PendingLeaveHandoverModal({
     error,
     isInitialLoading,
     setData: setPendingMembers,
-    setTotal: setPendingTotal,
+    removeFromPage: removePending,
     refreshList: refreshPendingList,
-    ScrollData: PendingScrollData
-  } = useScrollPagination<
-    Parameters<typeof getTeamMembers>[0],
-    PaginationResponse<HandoverMemberItem>
-  >(getTeamMembers, {
-    pageSize: 20,
+    scrollProps: pendingScrollProps
+  } = useScrollPagination(getTeamMembers, {
     showNoMoreTip: false,
     params: {
       status: TeamMemberStatusEnum.pendingLeave,
@@ -244,7 +240,7 @@ export function PendingLeaveHandoverModal({
     const nextTotal = Math.max(0, total - 1);
     const remainingLoaded = rawPendingMembers.filter((item) => item.tmbId !== member.tmbId);
     setPendingMembers(remainingLoaded);
-    setPendingTotal(nextTotal);
+    removePending(1);
     setSelectedMap((prev) => {
       const next = { ...prev };
       delete next[member.tmbId];
@@ -412,7 +408,7 @@ export function PendingLeaveHandoverModal({
         </Box>
       </Flex>
 
-      <PendingScrollData flex="1 1 auto" minH={0} overflowY="auto">
+      <ScrollList {...pendingScrollProps} flex="1 1 auto" minH={0} overflowY="auto">
         <Flex flexDirection="column" gap={3}>
           {pendingMembers.map((member) => {
             const selected = selectedMap[member.tmbId] ?? null;
@@ -476,7 +472,7 @@ export function PendingLeaveHandoverModal({
             })
           )}
         </Flex>
-      </PendingScrollData>
+      </ScrollList>
     </MyModal>
   );
 }

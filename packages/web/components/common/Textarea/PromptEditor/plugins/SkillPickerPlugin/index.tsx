@@ -14,27 +14,26 @@ import {
   KEY_ENTER_COMMAND
 } from 'lexical';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import SkillColumn, {
+  type PickerColumn,
+  type ColumnNavigation,
+  PAGE_SIZE,
+  getSkillItemKey
+} from './SkillColumn';
 import ReactDOM from 'react-dom';
 import { Box, Flex } from '@chakra-ui/react';
 import { useBasicTypeaheadTriggerMatch } from '../../utils';
 import Avatar from '../../../../Avatar';
 import MyIcon from '../../../../Icon';
 import MyBox from '../../../../MyBox';
-import MyTooltip from '../../../../MyTooltip';
 import { useRequest } from '../../../../../../hooks/useRequest';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { useTranslation } from 'next-i18next';
 import type { SkillLabelItemType } from '../SkillLabelPlugin';
-import { getToolIdentityKey } from '@fastgpt/global/core/app/tool/utils';
 import { formatPromptRefToken } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 
 const MENU_WIDTH = 'min(954px, calc(100vw - 16px))';
 const MENU_HEIGHT = '337px';
-const FIRST_COLUMN_WIDTH = '200px';
-const CHILD_COLUMN_WIDTH = '280px';
-const PAGE_SIZE = 20;
-const PAGE_LOAD_THRESHOLD = 80;
-
 export type SkillOptionPageType = {
   list: SkillItemType[];
   total: number;
@@ -87,45 +86,8 @@ export type SkillItemType = {
   tools?: SkillItemType[];
 };
 
-const getSkillItemKey = (item: Pick<SkillItemType, 'id' | 'source'>) =>
-  getToolIdentityKey(item.id, item.source);
-
-const mergeSkillItems = (current: SkillItemType[], incoming: SkillItemType[]) => {
-  const keys = new Set(current.map(getSkillItemKey));
-  return current.concat(
-    incoming.filter((item) => {
-      const key = getSkillItemKey(item);
-      if (keys.has(key)) return false;
-      keys.add(key);
-      return true;
-    })
-  );
-};
-
 const isManualFolder = (item: SkillItemType, option: SkillOptionItemType) =>
   Boolean(item.isFolder && option.folderExpandMode === 'manual');
-
-type ColumnPageState = {
-  option: SkillOptionItemType;
-  offset: number;
-  total: number;
-  loading: boolean;
-  error: boolean;
-  lastRequestedOffset?: number;
-  loadedOffsets: Set<number>;
-  requestId: number;
-  controller?: AbortController;
-};
-
-type ColumnPageStateView = Pick<ColumnPageState, 'offset' | 'total' | 'loading' | 'error'>;
-
-type ColumnPageLoadResult = 'loaded' | 'failed' | 'stale';
-
-type ColumnPageRequest = {
-  option: SkillOptionItemType;
-  promise: Promise<ColumnPageLoadResult>;
-  token: symbol;
-};
 
 export default function SkillPickerPlugin({
   skillOption,
@@ -137,7 +99,7 @@ export default function SkillPickerPlugin({
   pendingSkillsRef: React.MutableRefObject<Map<string, SkillLabelItemType>>;
 }) {
   const { t } = useTranslation();
-  const [skillOptions, setSkillOptions] = useState<SkillOptionItemType[]>([skillOption]);
+  const [skillOptions, setSkillOptions] = useState<PickerColumn[]>([skillOption]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isMenuPositioned, setIsMenuPositioned] = useState(false);
   const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
@@ -169,11 +131,9 @@ export default function SkillPickerPlugin({
     Map<string, { promise: Promise<SkillOptionPageType>; controller: AbortController }>
   >(new Map());
   const [loadingFolderIds, setLoadingFolderIds] = useState<Set<string>>(new Set());
-  const columnPageStateRef = useRef<Map<number, ColumnPageState>>(new Map());
-  const columnPageRequestsRef = useRef<Map<number, ColumnPageRequest>>(new Map());
-  const columnPageNavigationRef = useRef<Map<number, symbol>>(new Map());
-  const columnElementRef = useRef<Map<number, HTMLDivElement>>(new Map());
-  const [columnPageStates, setColumnPageStates] = useState<Record<number, ColumnPageStateView>>({});
+  const columnPages = useRef(new Map<number, ColumnNavigation>());
+  const columnPageNavigationRef = useRef(new Map<number, symbol>());
+  const columnKey = useRef(0);
 
   // Refs for scroll management
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -369,228 +329,22 @@ export default function SkillPickerPlugin({
     return undefined;
   }, []);
 
-  const publishColumnPageState = useCallback((columnIndex: number, state: ColumnPageState) => {
-    setColumnPageStates((prev) => ({
-      ...prev,
-      [columnIndex]: {
-        offset: state.offset,
-        total: state.total,
-        loading: state.loading,
-        error: state.error
-      }
-    }));
+  const clearColumnPageStatesAfter = useCallback((index: number) => {
+    for (const key of columnPageNavigationRef.current.keys()) {
+      if (key >= index) columnPageNavigationRef.current.delete(key);
+    }
   }, []);
-
-  const resetColumnPageState = useCallback(
-    (columnIndex: number, option?: SkillOptionItemType) => {
-      const currentState = columnPageStateRef.current.get(columnIndex);
-      if (option && currentState?.option === option) return;
-
-      currentState?.controller?.abort();
-      columnPageRequestsRef.current.delete(columnIndex);
-      columnPageNavigationRef.current.delete(columnIndex);
-
-      if (!option) {
-        columnPageStateRef.current.delete(columnIndex);
-        setColumnPageStates((prev) => {
-          if (!(columnIndex in prev)) return prev;
-          const next = { ...prev };
-          delete next[columnIndex];
-          return next;
-        });
-        return;
-      }
-
-      const total = option.total ?? option.list.length;
-      const nextState: ColumnPageState = {
-        option,
-        offset: option.list.length,
-        total,
-        loading: false,
-        error: false,
-        loadedOffsets: new Set(option.list.length > 0 || total === 0 ? [0] : []),
-        requestId: 0
-      };
-      columnPageStateRef.current.set(columnIndex, nextState);
-      publishColumnPageState(columnIndex, nextState);
-    },
-    [publishColumnPageState]
-  );
-
-  const clearColumnPageStatesAfter = useCallback((columnIndex: number) => {
-    columnPageStateRef.current.forEach((state, index) => {
-      if (index < columnIndex) return;
-      state.controller?.abort();
-      columnPageStateRef.current.delete(index);
-      columnPageRequestsRef.current.delete(index);
-      columnPageNavigationRef.current.delete(index);
-    });
-
-    setColumnPageStates((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      Object.keys(next).forEach((key) => {
-        if (Number(key) < columnIndex) return;
-        delete next[Number(key)];
-        changed = true;
-      });
-      return changed ? next : prev;
-    });
-  }, []);
-
   const appendColumn = useCallback(
-    (columnIndex: number, option?: SkillOptionItemType) => {
-      if (option) {
-        resetColumnPageState(columnIndex + 1, option);
-      } else {
-        clearColumnPageStatesAfter(columnIndex + 1);
-      }
-
-      setSkillOptions((prev) => {
-        const next = prev.slice(0, columnIndex + 1);
-        if (option) next.push(option);
-        return next;
+    (index: number, option?: SkillOptionItemType) => {
+      clearColumnPageStatesAfter(index + 1);
+      const child = option && { ...option, columnKey: ++columnKey.current };
+      setSkillOptions((previous) => {
+        const columns = previous.slice(0, index + 1);
+        if (child) columns.push(child);
+        return columns;
       });
     },
-    [clearColumnPageStatesAfter, resetColumnPageState]
-  );
-
-  /**
-   * Loads one page for a navigation column and reuses an in-flight request for the same option.
-   * Returns `loaded` after applying the page, `failed` for an active request error, and `stale`
-   * when the request was cancelled or its column state was replaced before completion.
-   */
-  const loadColumnPage = useCallback(
-    (columnIndex: number, option: SkillOptionItemType, offset: number) => {
-      const loadPage = option.loadPage;
-      if (!loadPage) return Promise.resolve<ColumnPageLoadResult>('stale');
-
-      let state = columnPageStateRef.current.get(columnIndex);
-      if (!state || state.option !== option) {
-        resetColumnPageState(columnIndex, option);
-        state = columnPageStateRef.current.get(columnIndex);
-      }
-
-      const pendingRequest = columnPageRequestsRef.current.get(columnIndex);
-      if (state?.loading) {
-        return pendingRequest?.option === option
-          ? pendingRequest.promise
-          : Promise.resolve<ColumnPageLoadResult>('stale');
-      }
-      if (!state || state.loadedOffsets.has(offset) || offset >= state.total) {
-        return Promise.resolve<ColumnPageLoadResult>('stale');
-      }
-
-      const controller = new AbortController();
-      const requestId = state.requestId + 1;
-      state.loading = true;
-      state.error = false;
-      state.lastRequestedOffset = offset;
-      state.requestId = requestId;
-      state.controller = controller;
-      publishColumnPageState(columnIndex, state);
-
-      const requestToken = Symbol();
-      const promise = (async (): Promise<ColumnPageLoadResult> => {
-        try {
-          const page = await loadPage({ offset, pageSize: PAGE_SIZE }, controller);
-          const latestState = columnPageStateRef.current.get(columnIndex);
-          if (
-            controller.signal.aborted ||
-            !latestState ||
-            latestState.option !== option ||
-            latestState.requestId !== requestId
-          ) {
-            return 'stale';
-          }
-
-          const nextOption: SkillOptionItemType = {
-            ...option,
-            list: mergeSkillItems(option.list, page.list),
-            total: page.total
-          };
-          latestState.option = nextOption;
-          latestState.offset = Math.max(latestState.offset, offset + page.list.length);
-          latestState.total = page.total;
-          latestState.loadedOffsets.add(offset);
-          latestState.loading = false;
-          latestState.error = false;
-          latestState.controller = undefined;
-
-          setSkillOptions((prev) => {
-            if (prev[columnIndex] !== option) return prev;
-            const next = [...prev];
-            next[columnIndex] = nextOption;
-            return next;
-          });
-          publishColumnPageState(columnIndex, latestState);
-          return 'loaded';
-        } catch (error) {
-          const latestState = columnPageStateRef.current.get(columnIndex);
-          if (
-            controller.signal.aborted ||
-            !latestState ||
-            latestState.option !== option ||
-            latestState.requestId !== requestId
-          ) {
-            return 'stale';
-          }
-
-          latestState.loading = false;
-          latestState.error = true;
-          latestState.controller = undefined;
-          publishColumnPageState(columnIndex, latestState);
-          void error;
-          return 'failed';
-        } finally {
-          const currentRequest = columnPageRequestsRef.current.get(columnIndex);
-          if (currentRequest?.token === requestToken) {
-            columnPageRequestsRef.current.delete(columnIndex);
-          }
-        }
-      })();
-
-      columnPageRequestsRef.current.set(columnIndex, {
-        option,
-        promise,
-        token: requestToken
-      });
-      return promise;
-    },
-    [publishColumnPageState, resetColumnPageState]
-  );
-
-  const handleColumnScroll = useCallback(
-    (columnIndex: number) => {
-      const option = skillOptions[columnIndex];
-      const state = columnPageStateRef.current.get(columnIndex);
-      const element = columnElementRef.current.get(columnIndex);
-      if (
-        !option?.loadPage ||
-        !state ||
-        !element ||
-        state.loading ||
-        state.error ||
-        state.offset >= state.total
-      ) {
-        return;
-      }
-
-      if (element.scrollHeight - element.scrollTop - element.clientHeight <= PAGE_LOAD_THRESHOLD) {
-        void loadColumnPage(columnIndex, option, state.offset);
-      }
-    },
-    [loadColumnPage, skillOptions]
-  );
-
-  const retryColumnPage = useCallback(
-    (columnIndex: number) => {
-      const option = skillOptions[columnIndex];
-      const state = columnPageStateRef.current.get(columnIndex);
-      if (!option?.loadPage || !state || state.loading) return;
-      void loadColumnPage(columnIndex, option, state.lastRequestedOffset ?? state.offset);
-    },
-    [loadColumnPage, skillOptions]
+    [clearColumnPageStatesAfter]
   );
 
   // Resolve a root category or a folder explicitly expanded by the user.
@@ -692,21 +446,15 @@ export default function SkillPickerPlugin({
   );
 
   useEffect(() => {
-    const columnPageStates = columnPageStateRef.current;
-    const columnPageRequests = columnPageRequestsRef.current;
     const columnPageNavigation = columnPageNavigationRef.current;
     const folderRequests = folderRequestsRef.current;
     const timer = window.setTimeout(() => {
       selectionRequestIdRef.current += 1;
-      columnPageStates.forEach((state) => state.controller?.abort());
-      columnPageStates.clear();
-      columnPageRequests.clear();
       columnPageNavigation.clear();
       folderRequests.forEach(({ controller }) => controller.abort());
       folderRequests.clear();
       folderOptionsRef.current.clear();
-      setColumnPageStates({});
-      setSkillOptions([skillOption]);
+      setSkillOptions([{ ...skillOption, columnKey: ++columnKey.current }]);
       setSelectedRowIndex({ 0: 0 });
       setCurrentColumnIndex(0);
       setCurrentRowIndex(0);
@@ -725,40 +473,10 @@ export default function SkillPickerPlugin({
     return () => {
       window.clearTimeout(timer);
       selectionRequestIdRef.current += 1;
-      columnPageStates.forEach((state) => state.controller?.abort());
-      columnPageRequests.clear();
       columnPageNavigation.clear();
       folderRequests.forEach(({ controller }) => controller.abort());
     };
   }, [handleItemSelect, skillOption]);
-
-  // Fill short columns so the next page is available without requiring a scrollbar first.
-  useEffect(() => {
-    if (!isMenuOpen) return;
-
-    const frame = requestAnimationFrame(() => {
-      skillOptions.forEach((option, columnIndex) => {
-        const state = columnPageStateRef.current.get(columnIndex);
-        const element = columnElementRef.current.get(columnIndex);
-        if (
-          !option.loadPage ||
-          !state ||
-          !element ||
-          state.loading ||
-          state.error ||
-          state.offset >= state.total
-        ) {
-          return;
-        }
-
-        if (element.scrollHeight <= element.clientHeight + PAGE_LOAD_THRESHOLD) {
-          void loadColumnPage(columnIndex, option, state.offset);
-        }
-      });
-    });
-
-    return () => cancelAnimationFrame(frame);
-  }, [columnPageStates, isMenuOpen, loadColumnPage, skillOptions]);
 
   const insertSkillNodeText = useCallback(
     (skillId: string, matchingString?: string | null) => {
@@ -910,7 +628,7 @@ export default function SkillPickerPlugin({
           if (!columnItems || columnItems.length === 0) return true;
 
           const currentOption = skillOptions[currentColumnIndex];
-          const pageState = columnPageStateRef.current.get(currentColumnIndex);
+          const pageState = columnPages.current.get(currentColumnIndex);
           const isLastLoadedRow = currentRowIndex >= columnItems.length - 1;
 
           const moveToRow = ({
@@ -938,38 +656,25 @@ export default function SkillPickerPlugin({
             });
           };
 
-          if (
-            currentOption?.loadPage &&
-            isLastLoadedRow &&
-            (!pageState || pageState.offset < pageState.total)
-          ) {
+          if (currentOption?.loadPage && isLastLoadedRow && pageState?.hasMore) {
             if (columnPageNavigationRef.current.has(currentColumnIndex)) return true;
-
-            const pendingRequest = columnPageRequestsRef.current.get(currentColumnIndex);
-            if (pageState?.loading && pendingRequest?.option !== currentOption) return true;
 
             const previousItemCount = columnItems.length;
             const navigationToken = Symbol();
             columnPageNavigationRef.current.set(currentColumnIndex, navigationToken);
 
-            void loadColumnPage(
-              currentColumnIndex,
-              currentOption,
-              pageState?.offset ?? columnItems.length
-            )
+            void pageState
+              .load()
               .then((result) => {
                 if (
                   !isMenuOpenRef.current ||
-                  result !== 'loaded' ||
+                  !result ||
                   columnPageNavigationRef.current.get(currentColumnIndex) !== navigationToken
                 ) {
                   return;
                 }
 
-                const latestState = columnPageStateRef.current.get(currentColumnIndex);
-                if (!latestState || latestState.loading) return;
-
-                const latestOption = latestState.option;
+                const latestOption = result.option;
                 const latestItems = latestOption.list;
                 if (latestItems.length > previousItemCount) {
                   moveToRow({
@@ -981,7 +686,7 @@ export default function SkillPickerPlugin({
                 }
 
                 // Wrap only after the completed page confirms that no item remains.
-                if (latestState.offset < latestState.total) return;
+                if (result.hasMore) return;
                 moveToRow({ option: latestOption, items: latestItems, rowIndex: 0 });
               })
               .finally(() => {
@@ -1219,7 +924,6 @@ export default function SkillPickerPlugin({
     skillOptions,
     handleItemSelect,
     handleItemClick,
-    loadColumnPage,
     selectedRowIndex,
     scrollIntoView,
     getItemChildOption,
@@ -1359,107 +1063,30 @@ export default function SkillPickerPlugin({
     ]
   );
 
-  // Render a fixed-width navigation column.
   const renderColumn = useCallback(
     (
-      columnData: SkillOptionItemType,
-      columnIndex: number,
+      column: PickerColumn,
+      index: number,
       onSelectOption?: (item: SkillItemType, option: SkillOptionItemType) => void
-    ) => {
-      const pageState = columnPageStates[columnIndex];
-      const canLoadMore = Boolean(
-        columnData.loadPage && pageState && pageState.offset < pageState.total
-      );
-
-      return (
-        <MyBox
-          isLoading={
-            (currentColumnIndex === columnIndex && isItemClickLoading) ||
-            (pageState?.loading === true && columnData.list.length === 0)
-          }
-          ref={(element) => {
-            if (element) {
-              columnElementRef.current.set(columnIndex, element as HTMLDivElement);
-            } else {
-              columnElementRef.current.delete(columnIndex);
-            }
-          }}
-          key={columnIndex}
-          p={1.5}
-          borderRadius={'6px'}
-          w={columnIndex === 0 ? FIRST_COLUMN_WIDTH : CHILD_COLUMN_WIDTH}
-          h={'100%'}
-          boxShadow={'0 4px 10px 0 rgba(19, 51, 107, 0.10), 0 0 1px 0 rgba(19, 51, 107, 0.10)'}
-          bg={'white'}
-          flexShrink={0}
-          overflowY={'auto'}
-          overflowX={'hidden'}
-          onScroll={() => handleColumnScroll(columnIndex)}
-          sx={{
-            scrollbarColor: 'var(--chakra-colors-myGray-300) transparent',
-            scrollbarWidth: 'thin',
-            '&::-webkit-scrollbar': { width: '6px' },
-            '&::-webkit-scrollbar-thumb': {
-              background: 'var(--chakra-colors-myGray-300)',
-              borderRadius: '3px'
-            }
-          }}
-        >
-          {columnData.description && (
-            <Box color={'myGray.500'} fontSize={'xs'} lineHeight={'20px'} h={'20px'}>
-              {columnData.description}
-            </Box>
-          )}
-          {renderItemList(columnData.list, columnData, columnIndex, onSelectOption)}
-          {columnData.list.length === 0 && !pageState?.loading && !pageState?.error && (
-            <Box color={'myGray.400'} fontSize={'xs'} lineHeight={'20px'} h={'20px'}>
-              {t('app:empty_folder')}
-            </Box>
-          )}
-          {canLoadMore && pageState?.loading && columnData.list.length > 0 && (
-            <Box
-              h={6}
-              display={'flex'}
-              alignItems={'center'}
-              justifyContent={'center'}
-              fontSize={'xs'}
-              color={'myGray.400'}
-            >
-              {t('common:is_requesting')}
-            </Box>
-          )}
-          {canLoadMore && pageState?.error && (
-            <MyTooltip label={t('common:core.chat.retry')}>
-              <Box
-                h={6}
-                display={'flex'}
-                alignItems={'center'}
-                justifyContent={'center'}
-                cursor={'pointer'}
-                aria-label={t('common:core.chat.retry')}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  retryColumnPage(columnIndex);
-                }}
-              >
-                <MyIcon name={'common/retryLight'} w={4} color={'myGray.500'} />
-              </Box>
-            </MyTooltip>
-          )}
-        </MyBox>
-      );
-    },
-    [
-      columnPageStates,
-      currentColumnIndex,
-      handleColumnScroll,
-      isItemClickLoading,
-      renderItemList,
-      retryColumnPage,
-      t
-    ]
+    ) => (
+      <SkillColumn
+        key={column.columnKey ?? index}
+        option={column}
+        index={index}
+        navigation={columnPages}
+        loading={currentColumnIndex === index && isItemClickLoading}
+        onChange={(updated) =>
+          setSkillOptions((previous) =>
+            previous[index] === column
+              ? previous.map((item, i) => (i === index ? updated : item))
+              : previous
+          )
+        }
+      >
+        {renderItemList(column.list, column, index, onSelectOption)}
+      </SkillColumn>
+    ),
+    [currentColumnIndex, isItemClickLoading, renderItemList]
   );
 
   // For LexicalTypeaheadMenuPlugin compatibility

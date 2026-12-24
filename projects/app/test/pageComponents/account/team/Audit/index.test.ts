@@ -166,7 +166,19 @@ describe('audit filters and export interactions', () => {
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     mocks.total = 326;
-    mocks.getLogs.mockReset().mockImplementation(async () => ({ total: mocks.total, list: [] }));
+    mocks.getLogs.mockReset().mockImplementation(async () => ({
+      total: mocks.total,
+      list: mocks.total
+        ? [
+            {
+              _id: '1',
+              event: 'LOGIN',
+              timestamp: '2026-01-01T00:00:00.000Z',
+              sourceMember: { name: 'Owner', status: 'active' }
+            }
+          ]
+        : []
+    }));
     mocks.download.mockReset().mockResolvedValue(undefined);
     window.localStorage.setItem('fastgpt:pagination:page-size:account-team-audit', '50');
     host = document.createElement('div');
@@ -187,7 +199,8 @@ describe('audit filters and export interactions', () => {
     vi.setSystemTime(new Date(2026, 0, 3, 12, 30, 45));
     await render();
     expect(mocks.getLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ pageNum: 3, pageSize: 50 })
+      expect.objectContaining({ offset: 100, pageSize: 50 }),
+      expect.any(AbortController)
     );
     expect(mocks.member.activeOnly).toBe(false);
     expect(mocks.date.historyLimitDays).toBe(null);
@@ -200,7 +213,8 @@ describe('audit filters and export interactions', () => {
     await act(async () => mocks.member.onChange({ mode: 'selected', values: ['member-a'] }));
     await act(async () => mocks.event.onChange({ mode: 'selected', values: ['LOGIN'] }));
     expect(mocks.getLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ pageNum: 1, pageSize: 50, tmbIds: ['member-a'], events: ['LOGIN'] })
+      expect.objectContaining({ offset: 0, pageSize: 50, tmbIds: ['member-a'], events: ['LOGIN'] }),
+      expect.any(AbortController)
     );
     await act(async () => exportButton().click());
     expect(mocks.download).not.toHaveBeenCalled();
@@ -241,7 +255,8 @@ describe('audit filters and export interactions', () => {
     )!;
     await act(async () => reset.click());
     expect(mocks.getLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ tmbIds: undefined, events: undefined })
+      expect.objectContaining({ tmbIds: undefined, events: undefined }),
+      expect.any(AbortController)
     );
     expect(mocks.member.value).toEqual({ mode: 'all', values: [] });
     expect(mocks.event.value).toEqual({ mode: 'all', values: [] });

@@ -1,3 +1,4 @@
+import ScrollList, { type ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import CostTooltip from '@/components/core/app/tool/CostTooltip';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
@@ -72,7 +73,6 @@ import { useWorkflowUtils } from '../../hooks/useUtils';
 import { sliderWidth } from '../../NodeTemplatesModal';
 import { TemplateTypeEnum } from './header';
 import { normalizeFlowNodeInputType } from '@fastgpt/global/core/app/formEdit/utils';
-import type { ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
 
 export type TemplateListProps = {
   /** 返回本次添加的 dispatch 结果；被拒时由列表统一按 error.reason 出提示。 */
@@ -85,7 +85,7 @@ export type TemplateListProps = {
   templates: TeamAppTemplateListItemType[];
   templateType: TemplateTypeEnum;
   onUpdateParentId: (parentId: string, source?: string) => void;
-  ScrollData?: ScrollListType;
+  scrollProps?: ScrollProps;
 };
 
 type ToolSetTemplate = Pick<NodeTemplateListItemType, 'id' | 'flowNodeType' | 'templateType'>;
@@ -293,7 +293,7 @@ const NodeTemplateList = ({
   templates,
   templateType,
   onUpdateParentId,
-  ScrollData
+  scrollProps
 }: TemplateListProps) => {
   const { t, i18n } = useTranslation();
   const { toast } = useToast();
@@ -652,13 +652,13 @@ const NodeTemplateList = ({
     </Accordion>
   );
 
-  if (ScrollData) {
+  if (scrollProps) {
     return (
-      <ScrollData flex={1} minH={0}>
+      <ScrollList {...scrollProps} flex={1} minH={0}>
         <Box flexShrink={0} px={formatTemplatesArrayData.length > 1 ? 2 : 5}>
           {listContent}
         </Box>
-      </ScrollData>
+      </ScrollList>
     );
   }
 

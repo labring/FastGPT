@@ -17,20 +17,27 @@ export const useIndexingDataRefresh = ({
   searchText,
   data,
   setData,
+  isLoading = false,
   setTotal
 }: {
   collectionId: string;
   searchText: string;
   data: DataList;
+  isLoading?: boolean;
   setData: Dispatch<SetStateAction<DataList>>;
   setTotal: Dispatch<SetStateAction<number>>;
 }) => {
   const inFlightRef = useRef<Promise<void>>();
 
   useEffect(() => {
-    if (!collectionId || !data.some((item) => isDatasetDataProcessing(item.indexStatus))) return;
+    if (
+      isLoading ||
+      !collectionId ||
+      !data.some((item) => isDatasetDataProcessing(item.indexStatus))
+    )
+      return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const isPageVisible = () => document.visibilityState !== 'hidden';
     const refreshData = async () => {
@@ -38,14 +45,17 @@ export const useIndexingDataRefresh = ({
       let total = 0;
       // list 接口最多返回 30 条，逐页刷新整个已加载范围，不能静默退回第一页。
       for (let offset = 0; offset < data.length; offset += 30) {
-        if (cancelled || !isPageVisible()) return;
-        const result = await getDatasetDataList({
-          collectionId,
-          searchText,
-          offset,
-          pageSize: Math.min(30, data.length - offset)
-        });
-        if (cancelled || !isPageVisible()) return;
+        if (controller.signal.aborted || !isPageVisible()) return;
+        const result = await getDatasetDataList(
+          {
+            collectionId,
+            searchText,
+            offset,
+            pageSize: Math.min(30, data.length - offset)
+          },
+          controller
+        );
+        if (controller.signal.aborted || !isPageVisible()) return;
         refreshed.push(...result.list);
         total = result.total;
       }
@@ -56,12 +66,12 @@ export const useIndexingDataRefresh = ({
     };
     const scheduleRefresh = () => {
       clearTimeout(timer);
-      if (!cancelled && isPageVisible()) {
+      if (!controller.signal.aborted && isPageVisible()) {
         timer = setTimeout(refresh, DATASET_STATUS_POLLING_INTERVAL);
       }
     };
     const refresh = async () => {
-      if (cancelled || !isPageVisible()) return;
+      if (controller.signal.aborted || !isPageVisible()) return;
       // 列表变化会重建 effect，但不能与仍在执行的旧轮询重叠。
       if (inFlightRef.current) {
         await inFlightRef.current;
@@ -79,9 +89,9 @@ export const useIndexingDataRefresh = ({
     document.addEventListener('visibilitychange', scheduleRefresh);
     scheduleRefresh();
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', scheduleRefresh);
     };
-  }, [collectionId, searchText, data, setData, setTotal]);
+  }, [collectionId, searchText, data, setData, setTotal, isLoading]);
 };

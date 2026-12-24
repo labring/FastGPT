@@ -439,6 +439,36 @@ describe('useUsageFilterController', () => {
     });
   });
 
+  it('uses the new directory offset when ORG_PATH_RESET arrives during append', async () => {
+    await act(async () => controller.changeType('department'));
+    mocks.options.mockImplementation(async (body: UsageFilterOptionsBody) => ({
+      ...optionsFor(body),
+      list: [
+        { id: a, name: 'before' },
+        { id: b, name: 'after' }
+      ],
+      total: 4
+    }));
+    await act(async () => controller.open());
+    await flush();
+    mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
+      ...optionsFor(body),
+      context: {
+        ...contextFor(normalizeSubjectFilter(body.subjectFilter)),
+        notices: ['ORG_PATH_RESET'],
+        resetPagination: true
+      },
+      list: [{ id: b, name: 'root' }],
+      total: 3
+    }));
+    await act(async () => controller.loadMore());
+    await flush();
+    expect(mocks.options.mock.lastCall?.[0].pagination.offset).toBe(2);
+    expect(controller.options.map((item) => item.id)).toEqual([b]);
+    await act(async () => controller.loadMore());
+    expect(mocks.options.mock.lastCall?.[0].pagination.offset).toBe(1);
+  });
+
   it('closes options and blocks management when permission is lost', async () => {
     await act(async () => controller.open());
     await flush();

@@ -63,9 +63,10 @@ describe('ChatContextProvider real pagination with pending optimistic histories'
       total: allServerRecords.length
     }));
 
-    let ctx!: React.ContextType<typeof ChatContext>;
+    const useChat = () => useContextSelector(ChatContext, (v) => v);
+    let ctx!: ReturnType<typeof useChat>;
     const Probe = () => {
-      ctx = useContextSelector(ChatContext, (v) => v);
+      ctx = useChat();
       return null;
     };
 
@@ -103,7 +104,7 @@ describe('ChatContextProvider real pagination with pending optimistic histories'
     });
 
     await act(async () => {
-      await getCtx().loadHistories({ init: true, silent: true });
+      await getCtx().loadHistories({ silent: true });
     });
 
     expect(getCtx().histories[0]?.chatId).toBe('pending-a');
@@ -111,11 +112,12 @@ describe('ChatContextProvider real pagination with pending optimistic histories'
 
     mocks.getHistories.mockClear();
     await act(async () => {
-      await getCtx().loadHistories({ init: false });
+      await getCtx().scrollProps.loadMore?.();
     });
 
     expect(mocks.getHistories).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ offset: 20, pageSize: 20 })
+      expect.objectContaining({ offset: 20, pageSize: 20 }),
+      expect.any(AbortController)
     );
     expect(getCtx().histories.map((item) => item.chatId)).toContain('server-21');
     expect(getCtx().histories).toHaveLength(26);
@@ -136,18 +138,19 @@ describe('ChatContextProvider real pagination with pending optimistic histories'
     });
 
     await act(async () => {
-      await getCtx().loadHistories({ init: true, silent: true });
+      await getCtx().loadHistories({ silent: true });
     });
 
     expect(getCtx().histories).toHaveLength(21);
 
     mocks.getHistories.mockClear();
     await act(async () => {
-      await getCtx().loadHistories({ init: false });
+      await getCtx().scrollProps.loadMore?.();
     });
 
     expect(mocks.getHistories).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ offset: 20, pageSize: 20 })
+      expect.objectContaining({ offset: 20, pageSize: 20 }),
+      expect.any(AbortController)
     );
     expect(getCtx().histories.map((item) => item.chatId)).toEqual([
       'pending-a',

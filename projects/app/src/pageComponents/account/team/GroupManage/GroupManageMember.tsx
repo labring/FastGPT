@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { Box, ModalBody, Flex, Button, ModalFooter, Grid, HStack } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -18,7 +19,6 @@ import {
   type MemberGroupListItemType
 } from '@fastgpt/global/support/permission/memberGroup/type';
 import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
-import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import MemberItemCard from '@/components/support/permission/MemberManager/MemberItemCard';
 import TeamMemberEditLoader from '../TeamMemberEditLoader';
@@ -77,21 +77,15 @@ function GroupEditModalContent({
 
   const {
     data: allMembers = [],
-    ScrollData: MemberScrollData,
+    scrollProps: memberScrollProps,
     isInitialLoading
-  } = useScrollPagination<
-    any,
-    PaginationResponse<TeamMemberReadItemType<{ withOrgs: true; withPermission: true }>>
-  >(getTeamMembers, {
-    pageSize: 20,
+  } = useScrollPagination(getTeamMembers, {
     params: {
-      status: 'active',
+      status: 'active' as const,
       withOrgs: true,
       searchKey
     },
-    throttleWait: 500,
-    debounceWait: 200,
-    refreshDeps: [searchKey]
+    debounceWait: 200
   });
 
   const [hoveredMemberId, setHoveredMemberId] = useState<string>();
@@ -207,7 +201,7 @@ function GroupEditModalContent({
               flex={1}
               minH={0}
             >
-              <MemberScrollData>
+              <ScrollList {...memberScrollProps}>
                 {allMembers.map((member) => {
                   return (
                     <MemberItemCard
@@ -220,7 +214,7 @@ function GroupEditModalContent({
                     />
                   );
                 })}
-              </MemberScrollData>
+              </ScrollList>
             </MyBox>
           </Flex>
           <Flex borderLeft="1px" borderColor="myGray.200" flexDirection="column" p="4" h={'100%'}>

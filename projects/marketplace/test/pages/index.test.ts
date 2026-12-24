@@ -147,12 +147,11 @@ vi.mock('@fastgpt/web/components/core/plugin/tool/ToolDetailDrawer', () => ({
     )
 }));
 
-vi.mock('@fastgpt/web/hooks/usePagination', () => ({
-  usePagination: () => ({
+vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
+  useScrollPagination: () => ({
     data: mockedTools,
     isLoading: false,
-    ScrollData: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement('div', null, children)
+    scrollProps: {}
   })
 }));
 

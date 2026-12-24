@@ -38,8 +38,7 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
   useScrollPagination: () => ({
     data: mocks.teamTemplates,
     isInitialLoading: false,
-    ScrollData: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement('div', null, children)
+    scrollProps: {}
   })
 }));
 vi.mock('@fastgpt/web/hooks/useVirtualGridList', () => ({

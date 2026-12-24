@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -285,13 +286,11 @@ const UsageSubjectFilter = ({ controller }: { controller: UsageFilterController 
                   onChange={controller.searchOptions}
                 />
 
-                <Box
+                <ScrollList
+                  {...controller.scrollProps}
                   {...getFilterListBoxProps(true, 'md')}
+                  h="auto"
                   minH={options.length ? undefined : '36px'}
-                  onScroll={(e) => {
-                    const { scrollHeight, scrollTop, clientHeight } = e.currentTarget;
-                    if (scrollHeight - scrollTop - clientHeight < 24) controller.loadMore();
-                  }}
                 >
                   {options.map((item) => {
                     const label = getLabel(item);
@@ -382,7 +381,7 @@ const UsageSubjectFilter = ({ controller }: { controller: UsageFilterController 
                       {t('account_usage:no_options')}
                     </Box>
                   )}
-                </Box>
+                </ScrollList>
               </Flex>
             </MyBox>
           </PopoverContent>

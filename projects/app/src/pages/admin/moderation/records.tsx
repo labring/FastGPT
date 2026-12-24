@@ -1,4 +1,5 @@
 'use client';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 
 import React, { useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -22,7 +23,6 @@ import MySelect from '@fastgpt/web/components/common/MySelect';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
-import { toOffsetParams } from '@/web/common/api/pagination';
 import { postAdminGetModerationRecords } from '@/web/core/plugin/admin/moderation/api';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
@@ -46,22 +46,16 @@ const ModerationRecords = () => {
   const {
     data: records,
     isLoading,
-    Pagination,
+    paginationProps,
     total,
     getData
-  } = usePagination<Record<string, never>, ModerationRecordType>(
-    (params) =>
-      postAdminGetModerationRecords({
-        stage: stageFilter === 'all' ? undefined : (stageFilter as ModerationStageEnum),
-        verdict: verdictFilter === 'all' ? undefined : verdictFilter,
-        ...toOffsetParams(params)
-      }),
-    {
-      defaultPageSize: 20,
-      pageSizeOptions: [20, 50, 100],
-      refreshDeps: [stageFilter, verdictFilter]
-    }
-  );
+  } = usePagination(postAdminGetModerationRecords, {
+    params: {
+      stage: stageFilter === 'all' ? undefined : (stageFilter as ModerationStageEnum),
+      verdict: verdictFilter === 'all' ? undefined : verdictFilter
+    },
+    pageSizeOptions: [20, 50, 100]
+  });
 
   const renderUnknownBadge = () => (
     <Badge colorScheme="gray" variant="subtle" px={2} py={0.5} borderRadius={'md'} fontSize={'xs'}>
@@ -356,7 +350,7 @@ const ModerationRecords = () => {
 
           {/* 分页组件 */}
           <Box mt={4}>
-            <Pagination />
+            <Pagination {...paginationProps} />
           </Box>
         </Box>
       </Flex>

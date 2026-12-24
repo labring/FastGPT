@@ -94,7 +94,7 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
     paths,
     onClickOrg,
     members,
-    MemberScrollData,
+    memberScrollProps,
     onPathClick,
     refresh,
     updateCurrentOrg,
@@ -197,7 +197,7 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
         </Box>
         <Flex flex={['0 0 auto', '1 0 0']} h={['auto', 0]} minH={0} w={'100%'} gap={'4'}>
           <FixedTableContainer
-            scrollContainer={MemberScrollData}
+            scrollProps={memberScrollProps}
             maxH="none"
             minH={0}
             flex={['0 0 auto', '1 0 0']}

@@ -1,4 +1,5 @@
 'use client';
+import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -31,11 +32,7 @@ import type {
   SandboxErrorCategory,
   SandboxEventOperation
 } from '@fastgpt/global/core/ai/sandbox/type';
-import type {
-  AgentSandboxOpsEventCategoryCount,
-  AgentSandboxOpsEventItem,
-  GetAgentSandboxOpsEventsQueryInput
-} from '@fastgpt/global/openapi/admin/ops/agentSandbox';
+import type { AgentSandboxOpsEventItem } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
@@ -121,29 +118,15 @@ export default function EventsSection({
   const { t } = useSafeTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pageNumRef = useRef(1);
-  const summaryRequestSeqRef = useRef(0);
   const prevRefreshSignalRef = useRef(refreshSignal);
 
   const debouncedKeyword = useDebounce(keywordInput.trim(), { wait: 300 });
-  const [summaryByCategory, setSummaryByCategory] = useState<AgentSandboxOpsEventCategoryCount[]>(
-    []
-  );
 
   useEffect(() => {
     return () => {
-      summaryRequestSeqRef.current += 1;
       onLoadingChange?.(false);
     };
   }, [onLoadingChange]);
-
-  const fetchEventsPage = useCallback(async (params: GetAgentSandboxOpsEventsQueryInput) => {
-    const seq = ++summaryRequestSeqRef.current;
-    const res = await getAgentSandboxOpsEvents(params);
-    if (seq === summaryRequestSeqRef.current) {
-      setSummaryByCategory(res.summaryByCategory);
-    }
-    return res;
-  }, []);
 
   const eventsParams = useMemo(
     () => ({
@@ -159,21 +142,21 @@ export default function EventsSection({
 
   const {
     data: events,
+    response: eventsResponse,
     isLoading: eventsLoading,
     error: eventsError,
-    Pagination,
+    paginationProps,
     total,
     pageSize,
     pageNum,
     getData: refreshEvents
-  } = usePagination(fetchEventsPage, {
-    defaultPageSize: 20,
+  } = usePagination(getAgentSandboxOpsEvents, {
     pageSizeCacheKey: 'admin-ops-agent-sandbox-events',
     params: eventsParams,
-    refreshDeps: [eventsParams],
     scrollContainerRef,
     onChange: onUpdated
   });
+  const summaryByCategory = eventsResponse?.summaryByCategory ?? [];
 
   useEffect(() => {
     pageNumRef.current = pageNum;
@@ -188,11 +171,6 @@ export default function EventsSection({
     prevRefreshSignalRef.current = refreshSignal;
     void refreshEvents(pageNumRef.current);
   }, [refreshEvents, refreshSignal]);
-
-  useEffect(() => {
-    if (eventsLoading || eventsError || events.length > 0 || pageNum <= 1 || total <= 0) return;
-    void refreshEvents(Math.min(Math.max(1, Math.ceil(total / pageSize)), pageNum - 1));
-  }, [events.length, eventsError, eventsLoading, pageNum, pageSize, refreshEvents, total]);
 
   const handleResetFilters = useCallback(() => {
     onRangeChange('24h');
@@ -364,13 +342,7 @@ export default function EventsSection({
           px={[4, 6]}
           pt={0}
           pb={4}
-          footer={
-            total > pageSize || pageNum > 1 ? (
-              <Flex mt={3} justifyContent={'center'}>
-                <Pagination />
-              </Flex>
-            ) : undefined
-          }
+          footer={<PaginationFooter paginationProps={paginationProps} />}
         >
           <Table w={'100%'} minW={'760px'} sx={{ tableLayout: 'fixed' }}>
             <Thead>

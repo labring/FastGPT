@@ -1,4 +1,5 @@
 'use client';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import DashboardContainer from '../../../pageComponents/dashboard/Container';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -14,7 +15,6 @@ import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import EvaluationDetailModal from '../../../pageComponents/app/evaluation/DetailModal';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
-import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import type { evaluationType } from '@fastgpt/global/core/app/evaluation/type';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
@@ -33,20 +33,17 @@ const Evaluation = () => {
 
   const {
     data: evaluationList,
-    Pagination,
+    paginationProps,
     getData: fetchData,
     total,
     pageSize
   } = usePagination(getEvaluationList, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'dashboard-evaluation-list',
     pollingInterval,
     pollingWhenHidden: true,
     params: {
       searchKey
     },
-    EmptyTip: <EmptyTip />,
-    refreshDeps: [searchKey],
     scrollContainerRef
   });
 
@@ -191,7 +188,7 @@ const Evaluation = () => {
                 <>
                   {total >= pageSize && (
                     <Flex mt={4} justifyContent="center">
-                      <Pagination />
+                      <Pagination {...paginationProps} />
                     </Flex>
                   )}
                 </>

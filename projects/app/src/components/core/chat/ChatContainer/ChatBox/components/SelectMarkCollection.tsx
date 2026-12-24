@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useRef } from 'react';
 import { useTheme, Button, Box, Card, Flex, Grid, ModalBody, ModalFooter } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -41,7 +42,7 @@ const SelectMarkCollection = ({
 }) => {
   const { t } = useSafeTranslation();
   const theme = useTheme();
-  const { paths, setParentId, datasets, isFetching, ScrollData, parentId } = useDatasetSelect();
+  const { paths, setParentId, datasets, isFetching, scrollProps, parentId } = useDatasetSelect();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { gridRef, renderVirtualGridItems } = useVirtualGridList({
     list: datasets,
@@ -130,7 +131,7 @@ const SelectMarkCollection = ({
           tips={t('common:core.chat.Select dataset Desc')}
         >
           {datasets.length === 0 && <EmptyTip text={t('chat:empty_directory')}></EmptyTip>}
-          <ScrollData ScrollContainerRef={scrollContainerRef} flex={1} minH={0}>
+          <ScrollList {...scrollProps} scrollContainerRef={scrollContainerRef} flex={1} minH={0}>
             <Grid
               ref={gridRef}
               display={'grid'}
@@ -175,7 +176,7 @@ const SelectMarkCollection = ({
                 </Card>
               ))}
             </Grid>
-          </ScrollData>
+          </ScrollList>
         </DatasetSelectModal>
       )}
 

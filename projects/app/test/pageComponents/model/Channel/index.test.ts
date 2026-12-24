@@ -45,6 +45,7 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
     runAsync: vi.fn()
   })
 }));
+vi.mock('@fastgpt/web/components/common/Pagination', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_fn: unknown, options?: { params?: { search?: string } }) => {
     const search = options?.params?.search?.toLowerCase();

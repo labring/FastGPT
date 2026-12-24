@@ -9,6 +9,7 @@ import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { enableMapSet, produce, type Draft } from 'immer';
 import { useRef, useState } from 'react';
 import { postImportModelsFromChannel } from '@/web/core/ai/model/api';
@@ -80,12 +81,11 @@ const ImportResultsTable = ({
             <col style={{ width: '260px' }} />
             <col style={{ width: '320px' }} />
           </colgroup>
-          <Tbody>
-            {topPlaceholderHeight > 0 && (
-              <Tr h={topPlaceholderHeight + 'px'} aria-hidden>
-                <Td colSpan={2} h={topPlaceholderHeight + 'px'} p={0} border={0} />
-              </Tr>
-            )}
+          <VirtualTableBody
+            colSpan={2}
+            topPlaceholderHeight={topPlaceholderHeight}
+            bottomPlaceholderHeight={bottomPlaceholderHeight}
+          >
             {virtualDataList.map(({ data: row }) => {
               const result = rowResults.get(row.model);
               const error = result?.error ? t(getErrText(result.error)) : undefined;
@@ -111,12 +111,7 @@ const ImportResultsTable = ({
                 </Tr>
               );
             })}
-            {bottomPlaceholderHeight > 0 && (
-              <Tr h={bottomPlaceholderHeight + 'px'} aria-hidden>
-                <Td colSpan={2} h={bottomPlaceholderHeight + 'px'} p={0} border={0} />
-              </Tr>
-            )}
-          </Tbody>
+          </VirtualTableBody>
         </Table>
       )}
     />

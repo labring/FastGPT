@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebounce } from 'ahooks';
 import {
@@ -11,7 +12,6 @@ import {
   Spinner,
   useDisclosure
 } from '@chakra-ui/react';
-import type { PaginationResponse } from '@fastgpt/global/openapi/api';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
@@ -97,19 +97,14 @@ export function MemberTransfereeSelect({
   const {
     data: members = [],
     isInitialLoading,
-    ScrollData: MemberScrollData
-  } = useScrollPagination<
-    Parameters<typeof getTeamMembers>[0],
-    PaginationResponse<TeamMemberReadItemType>
-  >(getTeamMembers, {
-    pageSize: 20,
+    scrollProps: memberScrollProps
+  } = useScrollPagination(getTeamMembers, {
     disabled: !menuOpen,
     showNoMoreTip: false,
     params: {
       status: TeamMemberStatusEnum.active,
       searchKey: debouncedSearchKey
-    },
-    refreshDeps: [debouncedSearchKey, menuOpen]
+    }
   });
 
   const isSearchPending = searchKey !== debouncedSearchKey || isInitialLoading;
@@ -305,7 +300,13 @@ export function MemberTransfereeSelect({
           _focus={{ outline: 'none', boxShadow: 'lg' }}
         >
           {filteredMembers.length > 0 ? (
-            <MemberScrollData role="listbox" maxH="240px" h="auto" overflowY="auto">
+            <ScrollList
+              {...memberScrollProps}
+              role="listbox"
+              maxH="240px"
+              h="auto"
+              overflowY="auto"
+            >
               {filteredMembers.map((item, index) => {
                 const isSelected = value?.tmbId === item.tmbId;
                 const isHighlighted = highlightedIndex === index;
@@ -363,7 +364,7 @@ export function MemberTransfereeSelect({
                   </Box>
                 );
               })}
-            </MemberScrollData>
+            </ScrollList>
           ) : isSearchPending ? (
             <Flex
               py={3}

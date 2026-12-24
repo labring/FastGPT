@@ -29,6 +29,7 @@ import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE
 } from '@fastgpt/global/common/system/constants';
+import { getCurrentRequestAbortController } from '@fastgpt/web/hooks/usePaginatedRequest';
 
 type ConfigType = {
   headers?: { [key: string]: string };
@@ -296,11 +297,17 @@ function request({
     }
   }
 
-  const { id: signId, abortSignal } = checkMaxQuantity({ url, maxQuantity, cancelToken });
+  const effectiveCancelToken = cancelToken ?? getCurrentRequestAbortController();
+  const effectiveMaxQuantity = effectiveCancelToken ? undefined : maxQuantity;
+  const { id: signId, abortSignal } = checkMaxQuantity({
+    url,
+    maxQuantity: effectiveMaxQuantity,
+    cancelToken: effectiveCancelToken
+  });
   const shouldSendBody = ['POST', 'PUT'].includes(method) || dataAsBody;
   // 共享请求不接管取消语义，避免一个调用方取消所有等待者。
   const deduplicatedRequestKey =
-    deduplicate && !cancelToken && !maxQuantity
+    deduplicate && !effectiveCancelToken && !effectiveMaxQuantity
       ? getDeduplicatedRequestKey({
           method,
           url,
@@ -333,7 +340,7 @@ function request({
         method,
         data: shouldSendBody ? data : undefined,
         params: shouldSendBody ? undefined : data,
-        signal: cancelToken?.signal ?? abortSignal,
+        signal: effectiveCancelToken?.signal ?? abortSignal,
         withCredentials,
         ...requestConfig
       })
@@ -349,7 +356,7 @@ function request({
     if (!usesBrowserSession) return send();
     const snapshot = await browserSession.beforeRequest({
       initialize: /\/(?:tokenLogin|whoami)$/.test(url),
-      signal: cancelToken?.signal ?? abortSignal
+      signal: effectiveCancelToken?.signal ?? abortSignal
     });
     try {
       return await send(snapshot.context);
@@ -357,7 +364,7 @@ function request({
       if (
         await browserSession.recover(error, {
           snapshot,
-          signal: cancelToken?.signal ?? abortSignal
+          signal: effectiveCancelToken?.signal ?? abortSignal
         })
       )
         return send(snapshot.context).catch((retryError) => {

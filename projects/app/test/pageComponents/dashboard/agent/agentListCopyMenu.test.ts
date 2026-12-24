@@ -166,8 +166,7 @@ const buildContextValue = (myApps: AppListItemType[]) => ({
   loadMyApps: vi.fn(),
   isFetchingApps: false,
   isEmpty: false,
-  ScrollData: ({ children }: { children: React.ReactNode }) =>
-    React.createElement('div', null, children),
+  scrollProps: {},
   folderDetail: undefined,
   paths: [],
   onUpdateApp: vi.fn(),

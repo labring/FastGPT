@@ -1,3 +1,4 @@
+import ScrollList, { type ScrollProps } from '../ScrollList';
 import React, {
   useRef,
   forwardRef,
@@ -16,7 +17,7 @@ import MyIcon from '../Icon';
 import { useRequest } from '../../../hooks/useRequest';
 import { useCloseOnFlowNodeDragAreaPointerDown } from '../../../hooks/useCloseOnFlowNodeDragAreaPointerDown';
 import MyDivider from '../MyDivider';
-import type { useScrollPagination } from '../../../hooks/useScrollPagination';
+
 import Avatar from '../Avatar';
 import EmptyTip from '../EmptyTip';
 import MyTooltip from '../MyTooltip';
@@ -33,7 +34,7 @@ import {
  * placeholder: 占位符
  * list: 列表数据
  * isLoading: 是否加载中
- * ScrollData: 分页滚动数据控制器 [useScrollPagination] 的返回值
+ * scrollProps: 分页滚动数据控制器 [useScrollPagination] 的返回值
  * customOnOpen: 自定义打开回调
  * customOnClose: 自定义关闭回调
  * */
@@ -58,7 +59,7 @@ export type SelectProps<T = any> = Omit<ButtonProps, 'onChange' | 'value'> & {
   /** 远程分页或搜索初始化加载态；与触发器切换态 isLoading 分离，不会关闭已展开菜单。 */
   isListLoading?: boolean;
   onChange?: (val: T) => any | Promise<any>;
-  ScrollData?: ReturnType<typeof useScrollPagination>['ScrollData'];
+  scrollProps?: ScrollProps;
   customOnOpen?: () => void;
   customOnClose?: () => void;
   menuPlacement?: MenuProps['placement'];
@@ -226,7 +227,7 @@ const SelectMenu = React.memo(function SelectMenu({
   width = '100%',
   list = [],
   isLoading: _isLoading = false,
-  ScrollData,
+  scrollProps,
   menuPlacement,
   isInvalid,
   isDisabled,
@@ -352,7 +353,7 @@ const SelectMenu = React.memo(function SelectMenu({
 
   useEffect(() => {
     const scrollContainer = isSearch ? ScrollContainerRef.current : MenuListRef.current;
-    if (isOpen && !ScrollData && scrollContainer && SelectedItemRef.current) {
+    if (isOpen && !scrollProps && scrollContainer && SelectedItemRef.current) {
       const selectedItem = SelectedItemRef.current;
       scrollContainer.scrollTop = selectedItem.offsetTop - scrollContainer.offsetTop - 100;
     }
@@ -361,7 +362,7 @@ const SelectMenu = React.memo(function SelectMenu({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- 关闭搜索下拉时重置搜索关键字，保证下次打开展示全量选项
       setSearch('');
     }
-  }, [ScrollData, isOpen, isSearch]);
+  }, [scrollProps, isOpen, isSearch]);
 
   const ListRender = useMemo(() => {
     if (!isMounted) return null;
@@ -479,9 +480,9 @@ const SelectMenu = React.memo(function SelectMenu({
             zIndex={99}
             maxH="45vh"
             overflowX="hidden"
-            display={ScrollData || isSearch ? 'flex' : undefined}
-            flexDirection={ScrollData || isSearch ? 'column' : undefined}
-            overflowY={ScrollData || isSearch ? 'hidden' : 'auto'}
+            display={scrollProps || isSearch ? 'flex' : undefined}
+            flexDirection={scrollProps || isSearch ? 'column' : undefined}
+            overflowY={scrollProps || isSearch ? 'hidden' : 'auto'}
             rootProps={
               {
                 'data-preserve-width': true,
@@ -531,8 +532,9 @@ const SelectMenu = React.memo(function SelectMenu({
                 />
               </Box>
             )}
-            {ScrollData ? (
-              <ScrollData
+            {scrollProps ? (
+              <ScrollList
+                {...scrollProps}
                 flex={'1 1 auto'}
                 minH={0}
                 h={'auto'}
@@ -540,7 +542,7 @@ const SelectMenu = React.memo(function SelectMenu({
                 overflowX={'hidden'}
               >
                 {ListRender}
-              </ScrollData>
+              </ScrollList>
             ) : isSearch ? (
               <Box
                 ref={ScrollContainerRef}
@@ -575,7 +577,7 @@ const MySelect = <T = any,>(
     list = [],
     onChange,
     isLoading = false,
-    ScrollData,
+    scrollProps,
     customOnOpen,
     customOnClose,
     menuPlacement,
@@ -628,7 +630,7 @@ const MySelect = <T = any,>(
         width={width}
         list={list}
         isLoading={isLoading}
-        ScrollData={ScrollData}
+        scrollProps={scrollProps}
         menuPlacement={menuPlacement}
         isInvalid={isInvalid}
         isDisabled={isDisabled}

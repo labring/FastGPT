@@ -16,6 +16,10 @@ vi.mock('@/web/admin/wallet/bill/invoice/api', () => ({
   finishInvoice: mocks.finishInvoice,
   getInvoiceDownloadUrl: vi.fn()
 }));
+vi.mock('@fastgpt/web/components/common/Pagination', () => ({
+  default: () => null,
+  PaginationFooter: () => null
+}));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: () => ({
     data: mocks.invoices,

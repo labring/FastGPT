@@ -1,4 +1,5 @@
 'use client';
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
@@ -62,7 +63,7 @@ import {
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
 import { getAdminSystemTools, putAdminUpdateSystemTool } from '@/web/core/plugin/admin/tool/api';
-import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -256,24 +257,15 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
     data: tools,
     isLoading: loadingTools,
     error: toolsError,
-    ScrollData
-  } = usePagination(
-    ({ pageNum, pageSize }) =>
-      getMarketplaceTools({
-        pageNum,
-        pageSize,
-        type: activeTab,
-        searchKey: searchText || undefined,
-        tags: activeTab === 'tool' && tagIds.length > 0 ? tagIds : undefined,
-        source: sourceFilter
-      }),
-    {
-      type: 'scroll',
-      defaultPageSize: 20,
-      pageSizeCacheKey: `dashboard-system-tool-marketplace-${activeTab}`,
-      refreshDeps: [activeTab, searchText, tagIds, sourceFilter]
+    scrollProps
+  } = useScrollPagination(getMarketplaceTools, {
+    params: {
+      type: activeTab,
+      searchKey: searchText || undefined,
+      tags: activeTab === 'tool' && tagIds.length > 0 ? tagIds : undefined,
+      source: sourceFilter
     }
-  );
+  });
 
   const {
     data: systemInstalledPlugins,
@@ -1172,7 +1164,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           </Box>
         </Box>
 
-        <ScrollData flex={1} pb={3}>
+        <ScrollList {...scrollProps} flex={1} pb={3}>
           <VStack ref={heroSectionRef} w={'full'} gap={8} px={8} pt={4} pb={8} mt={8}>
             <Box
               position={'relative'}
@@ -1376,7 +1368,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               <EmptyTip />
             )}
           </Box>
-        </ScrollData>
+        </ScrollList>
       </MyBox>
 
       {!!selectedTool && (

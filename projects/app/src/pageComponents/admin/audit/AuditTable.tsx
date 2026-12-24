@@ -1,4 +1,5 @@
 'use client';
+import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
@@ -78,15 +79,13 @@ const AuditTable = () => {
   const {
     data: auditLogs = [],
     isLoading,
-    Pagination,
+    paginationProps,
     total,
     pageSize
   } = usePagination(getOperationLogs, {
-    defaultPageSize: 20,
     pageSizeOptions: [20, 50, 100, 200],
     pageSizeCacheKey: 'audit-operation-logs',
     params: apiParams,
-    refreshDeps: [apiParams],
     scrollContainerRef
   });
 
@@ -158,13 +157,7 @@ const AuditTable = () => {
           px={[4, 6]}
           py={6}
           fontSize={'sm'}
-          footer={
-            total > pageSize ? (
-              <Flex mt={3} justifyContent={'center'}>
-                <Pagination />
-              </Flex>
-            ) : undefined
-          }
+          footer={<PaginationFooter paginationProps={paginationProps} />}
         >
           <Table w={'100%'} minW={['900px', '100%']} sx={{ tableLayout: 'fixed' }}>
             <Thead>

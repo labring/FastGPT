@@ -25,30 +25,16 @@ export const useCollectionList = (datasetId: string, permissionEnabled = false) 
   const [loadedScope, setLoadedScope] = useState(scope);
   const [loadedSelection, setLoadedSelection] = useState<CollectionListHeaderSelection>();
   const [retryFirstPage, setRetryFirstPage] = useState(false);
-  const [isInitialLoading, setIsInitialLoading] = useState(true);
-  const [settledRefresh, notifySettled] = useState(0);
-  const requestedPageSize = useRef<number>();
   const loadedPageSize = useRef<number>();
-  const activeRequest = useRef(false);
-  const queued = useRef<PromiseWithResolvers<void> & { firstPage: boolean }>();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const firstPagePending = scope !== loadedScope || sortPending || retryFirstPage;
-  const settle = () => {
-    activeRequest.current = false;
-    setIsInitialLoading(false);
-    if (queued.current) notifySettled((count) => count + 1);
-  };
-  const loadCollections = (params: Parameters<typeof getDatasetCollections>[0]) => {
-    activeRequest.current = true;
-    requestedPageSize.current = params.pageSize;
-    return getDatasetCollections(params);
-  };
-
-  const pagination = usePagination(loadCollections, {
+  const pagination = usePagination(getDatasetCollections, {
+    maxPageSize: 100,
     pageSizeCacheKey: 'dataset-detail-collections',
     storeToQuery: true,
     scrollContainerRef,
+    autoRefresh: false,
     forceFirstPage: firstPagePending,
     params: {
       datasetId,
@@ -58,27 +44,25 @@ export const useCollectionList = (datasetId: string, permissionEnabled = false) 
       ...defaultCollectionListSort,
       ...headerSelection?.params
     },
-    onChange: () => {
-      loadedPageSize.current = requestedPageSize.current;
+    onChange: (_, size) => {
+      loadedPageSize.current = size;
       setLoadedScope(scope);
       setLoadedSelection(headerSelection);
       if (sortPending)
         setSort((current) => (current === sort ? { ...sort, pending: false } : current));
       setRetryFirstPage(false);
-      settle();
     },
-    onError: () => {
-      settle();
+    onError: (_, size) => {
       if (!sortPending) return;
       // 回退排序后，尚未加载的搜索范围或每页条数仍需完成首页请求。
       setSort((current) =>
         current === sort ? { selection: loadedSelection, pending: false } : current
       );
-      if (loadedPageSize.current !== requestedPageSize.current) setRetryFirstPage(true);
+      if (loadedPageSize.current !== size) setRetryFirstPage(true);
     }
   });
 
-  const { getData, pageNum, isLoading } = pagination;
+  const { getData, pageNum, isInitialLoading, refresh, poll: pollCollections } = pagination;
   const { run: scheduleSearch, flush: flushSearch } = useDebounceFn(setQuerySearch, { wait: 100 });
   const setSearchText = useMemoizedFn((text: string) => {
     setSearchInput(text);
@@ -93,31 +77,13 @@ export const useCollectionList = (datasetId: string, permissionEnabled = false) 
     if (firstPagePending) void getData(1);
   }, [firstPagePending, getData, headerSelection, scope]);
 
-  const refreshCollections = useMemoizedFn(({ firstPage = false } = {}) => {
-    if (!isLoading && !activeRequest.current && !queued.current) {
-      return getData(firstPage ? 1 : pageNum);
-    }
-    const pending = (queued.current ??= { ...Promise.withResolvers<void>(), firstPage });
-    pending.firstPage ||= firstPage;
-    return pending.promise;
-  });
-
-  useEffect(() => {
-    // 写操作后的刷新等当前查询提交或回退，再用当时的条件与页码执行。
-    const pending = queued.current;
-    if (!pending || isLoading || activeRequest.current) return;
-    queued.current = undefined;
-    pending.resolve(getData(pending.firstPage ? 1 : pageNum));
-  }, [getData, isLoading, pageNum, settledRefresh]);
-
-  useEffect(() => () => queued.current?.resolve(), []);
-  const pollCollections = useMemoizedFn(async () => {
-    if (!isLoading && !activeRequest.current && !queued.current) await getData(pageNum);
-  });
+  const refreshCollections = useMemoizedFn(({ firstPage = false } = {}) =>
+    refresh({ firstPage, queueIfLoading: true })
+  );
 
   return {
     collections: pagination.data,
-    Pagination: pagination.Pagination,
+    paginationProps: pagination.paginationProps,
     total: pagination.total,
     isInitialLoading,
     pageNum,

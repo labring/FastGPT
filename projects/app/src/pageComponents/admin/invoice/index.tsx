@@ -1,4 +1,5 @@
 'use client';
+import { PaginationFooter } from '@fastgpt/web/components/common/Pagination';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
 import {
@@ -29,7 +30,6 @@ import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tool
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
-import { toOffsetParams } from '@/web/common/api/pagination';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import dayjs from 'dayjs';
 import { useCallback, useRef, useState } from 'react';
@@ -64,15 +64,13 @@ const InvoiceManageTable = () => {
   const {
     data: invoices,
     isLoading,
-    Pagination,
+    paginationProps,
     total,
     pageSize,
     getData
-  } = usePagination((params) => getInvoiceList(toOffsetParams(params)), {
-    defaultPageSize: 20,
+  } = usePagination(getInvoiceList, {
     pageSizeCacheKey: 'users-invoice-list',
     params: searchParams,
-    refreshDeps: [searchParams],
     scrollContainerRef
   });
 
@@ -108,13 +106,7 @@ const InvoiceManageTable = () => {
         maxH={'none'}
         px={[4, 6]}
         py={6}
-        footer={
-          total > pageSize ? (
-            <Flex mt={3} justifyContent={'center'}>
-              <Pagination />
-            </Flex>
-          ) : undefined
-        }
+        footer={<PaginationFooter paginationProps={paginationProps} />}
       >
         <Table>
           <Thead>

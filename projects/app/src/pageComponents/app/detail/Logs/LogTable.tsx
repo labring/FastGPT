@@ -11,19 +11,7 @@ import {
   type AppLogIpDisplayType
 } from '@fastgpt/global/core/app/logs/utils';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
-import {
-  Box,
-  Button,
-  Flex,
-  HStack,
-  Table,
-  Tbody,
-  Td,
-  Th,
-  Thead,
-  Tr,
-  Checkbox
-} from '@chakra-ui/react';
+import { Box, Button, Flex, HStack, Table, Td, Th, Thead, Tr, Checkbox } from '@chakra-ui/react';
 import { ChatSourceMap, type ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import DateRangePicker from '@fastgpt/web/components/common/DateRangePicker';
 import {
@@ -36,7 +24,7 @@ import {
 import SingleSelectFilter from '@fastgpt/web/components/common/TagFilter/SingleSelectFilter';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useDebounce, useEventListener, useLatest, useLocalStorageState } from 'ahooks';
+import { useDebounce, useLatest, useLocalStorageState } from 'ahooks';
 import { getLogKeys, searchAppChatLogs } from '@/web/core/app/api/log';
 import type { AppLogKeysType } from '@fastgpt/global/core/app/logs/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -51,6 +39,7 @@ import LogKeysConfigPopover from './LogKeysConfigPopover';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import { downloadFetch } from '@/web/common/system/utils';
 import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {
   AppChatLogsSearchCursor,
@@ -77,7 +66,7 @@ import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelec
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import MyLoading from '@fastgpt/web/components/common/MyLoading';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
 import type { LogFeedbackChange } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
 
@@ -194,14 +183,7 @@ const LogTable = ({
     { defaultValue: 'title' }
   );
   const searchType: AppChatLogSearchType = storedSearchType === 'chatId' ? 'chatId' : 'title';
-  const [searchResult, setSearchResult] = useState<{
-    list: AppLogsListItemType[];
-    nextCursor?: AppChatLogsSearchCursor;
-    loading: boolean;
-    error: boolean;
-  }>({ list: [], loading: false, error: false });
-  const searchNextCursorRef = useRef<AppChatLogsSearchCursor>();
-  const pendingSearch = useRef<{ controller: AbortController; changes: RowChanges }>();
+  const pendingChanges = useRef<RowChanges>();
 
   // log keys
   const [storedLogKeys, setLogKeys] = useLocalStorageState<AppLogKeysType[]>(
@@ -310,94 +292,37 @@ const LogTable = ({
 
   // @types/react 18 的 DOM ref 与 FixedTable 的 RefObject<HTMLDivElement> 签名兼容。
   const virtualContainerRef = useRef<HTMLDivElement>(null!);
-  const logs = searchResult.list;
+  const {
+    data: logs,
+    setData: setLogs,
+    scrollProps
+  } = useScrollPagination(
+    async (position: typeof params & { cursor?: AppChatLogsSearchCursor }) => {
+      const changes: RowChanges = new Map();
+      pendingChanges.current = changes;
+      try {
+        const page = await searchAppChatLogs(position);
+        return { ...page, list: mergeRows(page.list, changes) };
+      } finally {
+        if (pendingChanges.current === changes) pendingChanges.current = undefined;
+      }
+    },
+    {
+      mode: 'cursor',
+      params,
+      showErrorToast: false,
+      EmptyTip: <EmptyTip text={t('app:logs_empty')} />
+    }
+  );
+  React.useEffect(() => {
+    if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
+  }, [params]);
   const { virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } = useStaticVirtualList({
     data: logs,
     itemHeight: logRowHeight,
     overscan: 8,
     containerRef: virtualContainerRef
   });
-
-  /**
-   * 加载一页搜索结果。重置请求会取消旧搜索；追加请求保留已有列表。
-   * 只接收仍在途的请求，并合入查询期间已确认的行变更。
-   */
-  const loadSearchPage = useCallback(
-    async ({ reset = false }: { reset?: boolean } = {}) => {
-      if (!reset && (pendingSearch.current || !searchNextCursorRef.current)) return;
-
-      if (reset) {
-        pendingSearch.current?.controller.abort();
-        searchNextCursorRef.current = undefined;
-        if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
-      }
-
-      const request = {
-        controller: new AbortController(),
-        changes: new Map<string, RowPatch | null>()
-      };
-      pendingSearch.current = request;
-      setSearchResult((prev) => ({
-        list: reset ? [] : prev.list,
-        nextCursor: reset ? undefined : prev.nextCursor,
-        loading: true,
-        error: false
-      }));
-
-      try {
-        const res = await searchAppChatLogs(
-          {
-            ...params,
-            cursor: reset ? undefined : searchNextCursorRef.current
-          },
-          request.controller
-        );
-        if (pendingSearch.current !== request) return;
-
-        const page = mergeRows(res.list, request.changes);
-        searchNextCursorRef.current = res.nextCursor;
-        setSearchResult((prev) => ({
-          list: reset ? page : [...prev.list, ...page],
-          nextCursor: res.nextCursor,
-          loading: false,
-          error: false
-        }));
-      } catch {
-        if (pendingSearch.current !== request) return;
-        setSearchResult((prev) => ({ ...prev, loading: false, error: true }));
-      } finally {
-        if (pendingSearch.current === request) pendingSearch.current = undefined;
-      }
-    },
-    [params]
-  );
-
-  React.useEffect(() => {
-    loadSearchPage({ reset: true });
-    return () => {
-      pendingSearch.current?.controller.abort();
-      pendingSearch.current = undefined;
-    };
-  }, [loadSearchPage]);
-
-  useEventListener(
-    'scroll',
-    () => {
-      const container = virtualContainerRef.current;
-      if (
-        !container ||
-        pendingSearch.current ||
-        searchResult.error ||
-        !searchNextCursorRef.current
-      ) {
-        return;
-      }
-      if (container.scrollTop + container.clientHeight >= container.scrollHeight - 100) {
-        loadSearchPage();
-      }
-    },
-    { target: virtualContainerRef, passive: true }
-  );
 
   const {
     selectedItems,
@@ -433,14 +358,14 @@ const LogTable = ({
 
   /** 当前列表和在途页同时保留已确认的行变更。 */
   const applyRowChanges = (changes: RowChanges) => {
-    const pending = pendingSearch.current?.changes;
+    const pending = pendingChanges.current;
     if (pending) {
       changes.forEach((change, chatId) => {
         const previous = pending.get(chatId);
         if (previous !== null) pending.set(chatId, change && { ...previous, ...change });
       });
     }
-    setSearchResult((previous) => ({ ...previous, list: mergeRows(previous.list, changes) }));
+    setLogs((previous) => mergeRows(previous, changes));
     setSelectedItems((items) => items.filter(({ chatId }) => changes.get(chatId) !== null));
   };
 
@@ -775,6 +700,7 @@ const LogTable = ({
       <FixedTableContainer
         maxH="none"
         ref={virtualContainerRef}
+        scrollProps={scrollProps}
         mt={[2, 4]}
         flex={'1 0 0'}
         footer={
@@ -815,17 +741,12 @@ const LogTable = ({
               <Th>{t('common:Action')}</Th>
             </Tr>
           </Thead>
-          <Tbody fontSize={'xs'}>
-            {topPlaceholderHeight > 0 && (
-              <Tr aria-hidden>
-                <Td
-                  colSpan={logKeys.filter((logKey) => logKey.enable).length + 2}
-                  h={`${topPlaceholderHeight}px`}
-                  p={0}
-                  border={0}
-                />
-              </Tr>
-            )}
+          <VirtualTableBody
+            fontSize={'xs'}
+            colSpan={logKeys.filter((logKey) => logKey.enable).length + 2}
+            topPlaceholderHeight={topPlaceholderHeight}
+            bottomPlaceholderHeight={bottomPlaceholderHeight}
+          >
             {virtualDataList.map(({ data: item }) => {
               const cellRenderMap = getCellRenderMap(item);
               return (
@@ -861,47 +782,8 @@ const LogTable = ({
                 </Tr>
               );
             })}
-            {bottomPlaceholderHeight > 0 && (
-              <Tr aria-hidden>
-                <Td
-                  colSpan={logKeys.filter((logKey) => logKey.enable).length + 2}
-                  h={`${bottomPlaceholderHeight}px`}
-                  p={0}
-                  border={0}
-                />
-              </Tr>
-            )}
-          </Tbody>
+          </VirtualTableBody>
         </Table>
-        {(searchResult.loading ||
-          searchResult.error ||
-          searchResult.nextCursor ||
-          logs.length > 0) && (
-          <Box mt={2} h={8} position={'relative'} fontSize={'xs'} color={'blackAlpha.500'}>
-            {searchResult.loading ? (
-              <MyLoading fixed={false} bg={'transparent'} size={'md'} />
-            ) : searchResult.error || searchResult.nextCursor ? (
-              <Flex alignItems={'center'} justifyContent={'center'} gap={1}>
-                {searchResult.error && <Box>{t('common:load_failed')}</Box>}
-                <Box
-                  as={'button'}
-                  type={'button'}
-                  color={'primary.600'}
-                  cursor={'pointer'}
-                  onClick={() => loadSearchPage({ reset: !searchResult.nextCursor })}
-                >
-                  {searchResult.error ? t('common:refresh') : t('common:request_more')}
-                </Box>
-              </Flex>
-            ) : (
-              <Box textAlign={'center'}>{t('common:request_end')}</Box>
-            )}
-          </Box>
-        )}
-        {logs.length === 0 &&
-          !searchResult.nextCursor &&
-          !searchResult.loading &&
-          !searchResult.error && <EmptyTip text={t('app:logs_empty')}></EmptyTip>}
       </FixedTableContainer>
 
       {detailLogData?.appId === appId && (

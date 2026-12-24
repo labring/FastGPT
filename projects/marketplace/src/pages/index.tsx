@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { serviceSideProps } from '@/web/common/i18n/utils';
 import { useTranslation } from 'next-i18next';
 import { Box, Button, Flex, Grid, Input, InputGroup, Text, VStack } from '@chakra-ui/react';
@@ -12,7 +13,7 @@ import ToolTagFilterBox, {
 } from '@fastgpt/web/components/core/plugin/tool/TagFilterBox';
 import ToolDetailDrawer from '@fastgpt/web/components/core/plugin/tool/ToolDetailDrawer';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
-import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -242,24 +243,16 @@ const ToolkitMarketplaceContent = ({
   const {
     data: tools,
     isLoading: loadingTools,
-    ScrollData
-  } = usePagination(
-    ({ pageNum = 1, pageSize = 20 }) =>
-      getMarketplaceTools({
-        pageNum,
-        pageSize,
-        type: activeTab,
-        searchKey: searchText || undefined,
-        tags: activeTab === 'tool' && selectedTagIds.length > 0 ? selectedTagIds : undefined,
-        source: selectedSource
-      }),
-    {
-      type: 'scroll',
-      pageSizeCacheKey: `marketplace-tools-${activeTab}`,
-      throttleWait: 500,
-      refreshDeps: [activeTab, searchText, selectedTagIds, selectedSource]
-    }
-  );
+    scrollProps
+  } = useScrollPagination(getMarketplaceTools, {
+    params: {
+      type: activeTab,
+      searchKey: searchText || undefined,
+      tags: activeTab === 'tool' && selectedTagIds.length > 0 ? selectedTagIds : undefined,
+      source: selectedSource
+    },
+    throttleWait: 500
+  });
 
   const displayTools: ToolCardItemType[] = useMemo(() => {
     if (!tools || !Array.isArray(tools) || !toolTags) return [];
@@ -636,8 +629,9 @@ const ToolkitMarketplaceContent = ({
           </Box>
         </Box>
 
-        <ScrollData
-          ScrollContainerRef={scrollContainerRef}
+        <ScrollList
+          {...scrollProps}
+          scrollContainerRef={scrollContainerRef}
           flex={1}
           minHeight={0}
           height="auto"
@@ -810,7 +804,7 @@ const ToolkitMarketplaceContent = ({
               <EmptyTip />
             )}
           </Box>
-        </ScrollData>
+        </ScrollList>
       </MyBox>
 
       {!!selectedTool && (

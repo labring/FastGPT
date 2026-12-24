@@ -280,8 +280,6 @@
   "model_deprecation.done": "완료",
   "model_deprecation.no_history": "지원 중단 알림 전송 기록이 없습니다",
   "model_deprecation.create_success": "지원 중단 알림이 생성되었습니다",
-  "model_deprecation.previous_page": "이전",
-  "model_deprecation.next_page": "다음",
   "model_deprecation.actions": "작업",
   "model_deprecation.retry": "재시도",
   "model_deprecation.recover": "실행 복구",

@@ -25,10 +25,15 @@ import type {
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 
 export const getDatasetDataList = async (
-  data: GetDatasetDataListProps
+  data: GetDatasetDataListProps,
+  cancelToken?: AbortController
 ): Promise<GetDatasetDataListRes> =>
   normalizeListResponse(
-    await POST<GetDatasetDataListRes>({ url: `/core/dataset/data/v2/list`, data }),
+    await POST<GetDatasetDataListRes>({
+      config: { cancelToken },
+      url: `/core/dataset/data/v2/list`,
+      data
+    }),
     normalizeDatasetDataListItem
   );
 

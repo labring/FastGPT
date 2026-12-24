@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import {
   channelListItemToChannelInfo,
   deleteChannel,
@@ -48,7 +49,6 @@ import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
 import { useLockFn, useSet } from 'ahooks';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
-import { toOffsetParams } from '@/web/common/api/pagination';
 import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelect';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import type { ChannelListItem } from '@fastgpt/global/openapi/core/ai/model/channel/api';
@@ -89,15 +89,13 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
     isLoading: loadingChannelList,
     total,
     pageSize,
-    Pagination,
+    paginationProps,
     refresh
-  } = usePagination((params) => getChannelPageList(toOffsetParams(params)), {
-    defaultPageSize: 20,
+  } = usePagination(getChannelPageList, {
     params: {
       channelType,
       search: search.trim() || undefined
-    },
-    refreshDeps: [channelType, search]
+    }
   });
 
   const refreshChannelList = useCallback(() => {
@@ -562,7 +560,7 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
               />
             ) : total > pageSize ? (
               <Flex flexShrink={0} mt={3} px={6} justifyContent={'center'}>
-                <Pagination />
+                <Pagination {...paginationProps} />
               </Flex>
             ) : undefined
           }

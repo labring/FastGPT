@@ -71,12 +71,13 @@ vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
 }));
 vi.mock('@fastgpt/web/components/common/FixedTable', async () => {
   const React = await import('react');
+  const { default: ScrollList } = await import('@fastgpt/web/components/common/ScrollList');
   return {
     FixedTableContainer: React.forwardRef(function FixedTableContainer(
-      { children }: any,
+      { children, scrollProps }: any,
       ref: any
     ) {
-      return React.createElement('div', { ref }, children);
+      return React.createElement(ScrollList, { ...scrollProps, scrollContainerRef: ref }, children);
     })
   };
 });
@@ -429,8 +430,7 @@ describe('LogTable identity columns UI', () => {
   it('loads logs without a search term', async () => {
     await render();
     expect(searchAppChatLogs).toHaveBeenCalledWith(
-      expect.objectContaining({ chatSearch: '', searchType: 'title', cursor: undefined }),
-      expect.any(AbortController)
+      expect.objectContaining({ chatSearch: '', searchType: 'title' })
     );
     expect(container.querySelector('tbody')?.textContent).toContain('customer-42');
     expect(container.textContent).toContain('common:request_end');
@@ -511,15 +511,13 @@ describe('LogTable identity columns UI', () => {
     localStorage.setItem('app_log_search_type_app-1', JSON.stringify('chatId'));
     await render();
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ searchType: 'chatId' }),
-      expect.any(AbortController)
+      expect.objectContaining({ searchType: 'chatId' })
     );
     await click(
       container.querySelector('button[aria-label="app:logs_search_chat_id_placeholder"]')
     );
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ searchType: 'chatId', chatSearch: 'needle' }),
-      expect.any(AbortController)
+      expect.objectContaining({ searchType: 'chatId', chatSearch: 'needle' })
     );
     await click(
       [...container.querySelectorAll('button')].find(
@@ -537,8 +535,7 @@ describe('LogTable identity columns UI', () => {
     await click(container.querySelector('button[aria-label="app:logs_search_type"]'));
     expect(JSON.parse(localStorage.getItem('app_log_search_type_app-1') || 'null')).toBe('chatId');
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ searchType: 'chatId', cursor: undefined }),
-      expect.any(AbortController)
+      expect.objectContaining({ searchType: 'chatId' })
     );
   });
 });
