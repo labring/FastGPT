@@ -93,6 +93,12 @@ const MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES = [
 const DAL_DB_SHARED_SYNTAX_REDLINES = [
   groupedChatSourceComparisonRule,
   {
+    selector:
+      'CallExpression[callee.object.name="Date"][callee.property.name="UTC"]:not([arguments.0.type="Literal"][arguments.0.raw=/^[1-9]\\d{3}$/])',
+    message:
+      'Date.UTC 会把 0 至 99 年映射到 1900 至 1999 年。DAL 仅允许四位年份字面量，动态年份请用 setUTCFullYear。'
+  },
+  {
     selector: 'CallExpression[callee.property.name="date"][callee.object.property.name="coerce"]',
     message:
       '持久化日期禁止使用 z.coerce.date()（会静默把 null/0/字符串转成日期），请复用 @fastgpt/dal/db/parse 的 PersistedDateSchema。'

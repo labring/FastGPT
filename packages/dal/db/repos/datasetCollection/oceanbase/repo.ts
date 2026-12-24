@@ -858,7 +858,7 @@ const buildTagLeafExistsSql = ({
         AND tv.value_hash IN (${sql.join(hashes)})
         AND CAST(tv.str_value AS BINARY) IN (${sql.join(sqlValues.map(sqlOceanBaseBinary))})
       GROUP BY tv.entry_seq
-      HAVING COUNT(DISTINCT BINARY tv.str_value) = ${sqlValues.length}
+      HAVING COUNT(DISTINCT CAST(tv.str_value AS BINARY)) = ${sqlValues.length}
     )`;
   }
 

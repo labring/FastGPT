@@ -1077,6 +1077,16 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
           expect.stringContaining('hand-writes SQL LIKE/ILIKE')
         ]);
       }
+      expect(
+        writeTempRepo(
+          "const q = sql`CAST(t.binary AS BINARY) = CONVERT(y, BINARY(16)) AND name = 'BINARY' /* BINARY */`;"
+        )
+      ).toEqual([]);
+      for (const expr of ['COUNT(DISTINCT BINARY t.name)', 'binary (name)', 'BINARY ${value}']) {
+        expect(writeTempRepo(`const q = sql\`${expr}\`;`)).toEqual([
+          expect.stringContaining('deprecated unary BINARY')
+        ]);
+      }
       for (const badKyselyLike of [
         "export const q = (db: any, p: string) => db.selectFrom('t').where((e: any) => e('name', 'like', p));\n",
         "export const q = (db: any) => db.selectFrom('t').innerJoin('rules', (j: any) => j.on('t.name', 'like', 'abc%'));\n",

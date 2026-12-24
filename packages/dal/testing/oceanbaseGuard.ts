@@ -17,6 +17,9 @@ const OB_TABLE_INDEX_DECL_RE =
 const OB_MANAGED_INDEX_NAME_RE = /^fg_[A-Za-z0-9_]+$/;
 const OB_MAX_INDEX_NAME_BYTES = 63;
 const OB_DISALLOWED_LIKE_OPS = new Set(['like', 'ilike', 'not like', 'not ilike']);
+// 只检查静态 SQL，排除类型转换、字符集、排序规则和带表名前缀的列名。
+const OB_NON_UNARY_BINARY_RE =
+  /(?:\b(?:AS|USING|COLLATE|CHARACTER\s+SET)\s+|\.\s*)BINARY\b|,\s*BINARY\b(?=\s*(?:\(\s*\d+\s*\))?\s*\))/gi;
 const OB_PARALLEL_UNIQUE_CONFLICT_RE = /^with.*UniqueConflict$/i;
 
 /**
@@ -289,7 +292,7 @@ export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string)
       }
     }
 
-    // 域仓储禁止在 sql`...` 中手写 LIKE/ILIKE，统一复用 base.ts 的 sqlLikeWithEscape（Buffer+CONVERT+ESCAPE '!'）
+    // 仅检查 SQL 关键字，忽略注释、字符串与带引号的标识符。
     if (ts.isTaggedTemplateExpression(node)) {
       const skeleton = getSqlTaggedTemplateSkeleton(node);
       if (skeleton !== undefined) {
@@ -297,6 +300,11 @@ export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string)
         if (/\bI?LIKE\b/i.test(sqlKeywordsOnly)) {
           violations.push(
             `Repo "${domain}" oceanbase/repo.ts hand-writes SQL LIKE/ILIKE in sql\`...\`; use sqlLikeWithEscape + escapeOceanBaseLikePattern from @fastgpt/dal/db/oceanbase/base`
+          );
+        }
+        if (/\bBINARY\b/i.test(sqlKeywordsOnly.replace(OB_NON_UNARY_BINARY_RE, ' '))) {
+          violations.push(
+            `Repo "${domain}" oceanbase/repo.ts uses deprecated unary BINARY. Use CAST(column AS BINARY)`
           );
         }
       }

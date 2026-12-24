@@ -60,6 +60,7 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 | 非反斜杠 `LIKE` 与大小写不敏感匹配 | `escapeOceanBaseLikePattern(v)` / `sqlLikeWithEscape(col, pattern)` / `sqlCaseInsensitiveContains(col, keyword)` | 裸 `LIKE`、反斜杠 `ESCAPE`、在域仓储手写 `sql\`... LIKE ...\``，或跨 PR 重复粘贴 Unicode 折叠表 |
 | 数据库服务端时钟与 UTC 解析 | `this.getServerTime(tx)` / `queryOceanBaseServerTime(db)` / `parseOceanBaseUtcDate(raw)` | 用 `new Date()` 做跨节点租约/TTL 判定，或在域内重复手写 `SELECT UTC_TIMESTAMP(3)` |
 | UTF-8 序与参数预算分批 | `compareOceanBaseUtf8(a, b)` / `chunkOceanBaseByParamBudget({ items, estimateParams })` | 跨分片归并用 JS `<`/`>` 排序或仅按外层分支数切批导致参数爆炸 |
+| 偏移分页 | 先计数再查列表用 `this.runPagedCountAndSelect`。并发查询用 [`isQueryOffsetOutOfRange(offset, limit)`](../../packages/dal/db/parse.ts) 判断分页上界，越界时保留总数并跳过列表查询 | 仅检查 `clampQueryOffset(offset) > Number.MAX_SAFE_INTEGER`，该条件永远不成立 |
 | ID 规范化 | `this.tryNormalizeId(id)` / `this.normalizeId(id)` / `this.normalizeIds(ids)` | 手写正则或未转小写直接拼 SQL |
 | 列双态/安全解码 | `parseOceanBaseJsonColumn(raw)` / `parseOceanBaseIntegerColumn(raw)` / `parseOceanBaseTinyIntBoolean(raw)` | 各域重复手写解析；对超 `Number.MAX_SAFE_INTEGER` 的 `BIGINT` 盲用 `Number(...)` 静默丢精度；将 `undefined` 强转 `null` |
 | 唯一冲突归因 | `this.withUniqueConflict(fn, { table, constraint })` / `this.isUniqueConflictOnKey(...)` / `extractOceanBaseDuplicateKeyName(err)` | 另写 `withXxxUniqueConflict` 或加 `resolveConstraint` 钩子抹除驱动物理索引证据，或解析用户键值文本 |
@@ -161,6 +162,8 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 
 1. **显式 `tx?: DbSession`、短事务与并发原语**
    - 统一通过 `this.readDb({ tx, useReadReplica })` 与 `this.db(tx)` 获取执行器（带 `tx` 时自动走主写事务连接并禁用只读副本），严禁 `AsyncLocalStorage` 隐式传事务。
+   - 仓储接入后检查主仓和 Pro 中使用该仓储的事务。需要保留 MongoDB 提交超时时，复用 [`withMongoCommitTimeout(repos)`](../../packages/dal/db/transaction.ts)，避免将 `timeoutScope: 'commit'` 传给 OceanBase。
+   - 普通只读查询不加排他锁。读后更新或删除需要加锁时，核对调用方的并发场景，确保各写入路径按相同顺序锁定同一组资源。
    - **短事务铁律**：SQL 事务内严禁夹带 LLM 流式调用、S3 对象读写/删除或外部 HTTP 请求；事务提交后的缓存失效、队列投递、Redis `SignalPubSubChannel` 通知一律注册在 `tx.afterCommit`。
    - **并发原语不退化**：队列/任务抢占采用 `SELECT ... FOR UPDATE SKIP LOCKED`（经 `this.claimOneWithSkipLocked`）或单条条件 `UPDATE`（CAS），严禁无锁先查后改；Upsert（`ON DUPLICATE KEY UPDATE`）不误改不可变列（`_id`/`team_id`/`created_at`）。
 2. **ER 父子拆表：同一快照防撕裂**
@@ -194,7 +197,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 1. **双引擎契约**。目标域 `repo.contract.test.ts` 的 `createContractBackends` 同时传非空 `oceanBaseTables` 和 `oceanBaseDdls`。同一 HEAD 配置真实 `FASTGPT_TEST_OCEANBASE_URI` 并启用 `FASTGPT_TEST_REQUIRED_OCEANBASE=1`，确认两端均实际执行且通过，归属 DDL 注册表二次建表幂等。CI 可能未配置 URI，须核对实际执行记录。
 2. **SeekDB `EXPLAIN` 四条硬门槛（逐域必过）**：
    - 多域 PR 中**每个**新适配 OB 的域都必须在各自 `repo.contract.test.ts` 补齐 SeekDB `EXPLAIN`（复用 `@fastgpt/dal/testing` 的 `createOceanBaseExplainCapture`），严禁仅留 Mongo `explain` 或漏域；
-   - `ANALYZE TABLE` 前必须向**主表与所有 ER 子表**写入足量多租户噪声行（禁子表 0 行噪声）；
+   - `ANALYZE TABLE` 前向**主表与所有 ER 子表**写入足量多租户噪声行。按查询条件覆盖目标租户内的非命中数据与有代表性的时间分布，避免仅用其他租户的数据高估索引选择性。
    - 用**真实已写入数据**覆盖全部核心读写删及第 2 页 keyset `OR` 游标 / 跨双唯一索引 `OR` / `EXISTS` 子查询 / 管理分页分支（禁查 0 行空跑）；
    - 断言**显式拒绝 `TABLE FULL SCAN`**（禁宽松正则放行）并核对命中预期 `fg_*` / `PRIMARY` 索引。
    - **固化窄例外（仅以下两类无筛选例外 + 一类经维护者拍板的无索引子串管理检索例外，须经 `@fastgpt/dal/testing` 显式声明目标表启用）**：

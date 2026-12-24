@@ -7,7 +7,12 @@ import {
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
-import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
+import {
+  clampQueryLimit,
+  clampQueryOffset,
+  isQueryOffsetOutOfRange,
+  omitUndefinedFields
+} from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -333,28 +338,23 @@ export class OceanBaseAgentSkillsVersionRepository
       return query;
     };
 
-    // 超出安全整数范围的 offset 必无匹配行，提前仅查总数避免 SeekDB INT64 溢出报错。
-    if (safeOffset > Number.MAX_SAFE_INTEGER) {
-      const countRow = await buildFilteredQuery()
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .executeTakeFirstOrThrow();
-      return { total: Number(countRow.count), list: [] };
-    }
-
     const [countRow, rows] = await this.runReadPair({
       tx,
       runFirst: () =>
         buildFilteredQuery()
           .select((eb) => eb.fn.countAll<string>().as('count'))
           .executeTakeFirstOrThrow(),
-      runSecond: () =>
-        buildFilteredQuery()
+      runSecond: async () => {
+        // offset 已被钳制，仍需检查 offset + limit。越界时只执行上面的计数查询。
+        if (isQueryOffsetOutOfRange(safeOffset, safeLimit)) return [];
+        return buildFilteredQuery()
           .select(['_id', 'skill_id', 'tmb_id', 'version_name', 'created_at'])
           .orderBy('created_at', 'desc')
           .orderBy('_id', 'desc')
           .limit(safeLimit)
           .offset(safeOffset)
-          .execute()
+          .execute();
+      }
     });
 
     return {
