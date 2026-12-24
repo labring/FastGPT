@@ -1,4 +1,8 @@
-import { modelCallCharges, sumUsageTokens } from '@fastgpt/global/support/wallet/usage/tools';
+import {
+  modelCallCharges,
+  sumUsageTokens,
+  usageTokens
+} from '@fastgpt/global/support/wallet/usage/tools';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import type {
   ChatCompletionMessageParam,
@@ -872,6 +876,49 @@ describe('createLLMResponse', () => {
   });
 
   describe('Stream text output', () => {
+    it.each([
+      { rounds: [undefined], totals: [200] },
+      { rounds: [{ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }], totals: [0] },
+      { rounds: [{ prompt_tokens: 7 }], totals: [107] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: 0 }], totals: [7] },
+      { rounds: [undefined, { total_tokens: 14 }], totals: [undefined, 14] },
+      { rounds: [undefined, undefined], totals: [undefined, 200] }
+    ])(
+      'meters stream usage frames independently of text chunks: $rounds',
+      async ({ rounds, totals }) => {
+        const { parseLLMStreamResponse } = await vi.importActual<
+          typeof import('@fastgpt/service/core/ai/utils')
+        >('@fastgpt/service/core/ai/utils');
+        const create = vi.fn();
+        rounds.forEach((usage, index) => {
+          mockParseLLMStreamResponse.mockImplementationOnce(parseLLMStreamResponse);
+          const finish_reason = index === rounds.length - 1 ? 'stop' : 'length';
+          create.mockResolvedValueOnce(
+            createMockStreamResponse([
+              { choices: [{ delta: { content: 'ok' }, finish_reason: null }], usage: null },
+              { choices: [{ delta: {}, finish_reason }] },
+              ...(usage ? [{ choices: [], usage }] : [])
+            ])
+          );
+        });
+        mockGetAIApi.mockReturnValue(createMockAIApiResult({ chat: { completions: { create } } }));
+        const result = await createLLMResponse({
+          maxContinuations: rounds.length,
+          body: {
+            model: createMockModelData(),
+            messages: [{ role: 'user', content: 'Hi' }],
+            stream: true
+          }
+        });
+        expect(result.answerText).toBe('ok'.repeat(rounds.length));
+        const rows = modelCallCharges(result.usage, 3);
+        expect(rows.map(usageTokens)).toEqual(totals);
+        expect(sumUsageTokens(rows)).toBe(
+          totals.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+        );
+      }
+    );
+
     it('should handle simple stream text response', async () => {
       const chunks = [
         {
