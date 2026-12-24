@@ -2526,7 +2526,7 @@ describe.each(obBackends)(
             nameSortKey: '0:t:1:tagged1',
             qaPrompt: longQaPrompt,
             tags: [
-              { tagId: tagA, value: ['v1', 'v2'] },
+              { tagId: tagA, value: ['v1', 'v1 '] },
               { tagId: tagB, value: 'val' },
               'legacy-bare-tag'
             ]
@@ -2563,7 +2563,7 @@ describe.each(obBackends)(
       });
       expect((await repo.findById({ id: tagged1._id, teamId }))?.qaPrompt).toBe(longQaPrompt);
       expect((await repo.findById({ id: tagged1._id, teamId }))?.tags).toEqual([
-        { tagId: tagA, value: ['v1', 'v2'] },
+        { tagId: tagA, value: ['v1', 'v1 '] },
         { tagId: tagB, value: 'val' },
         'legacy-bare-tag'
       ]);
@@ -2581,10 +2581,11 @@ describe.each(obBackends)(
       });
       expect(exactTagHits.map((r) => r._id)).toEqual([tagged1._id]);
 
+      // DISTINCT 必须区分仅相差尾空格的两个值。
       const allTagHits = await repo.listTagPrefilterCandidates({
         teamId,
         datasetId,
-        andValueFilters: [{ kind: 'arrayAll', tagId: tagA, values: ['v1', 'v2'] }]
+        andValueFilters: [{ kind: 'arrayAll', tagId: tagA, values: ['v1', 'v1 '] }]
       });
       expect(allTagHits.map((r) => r._id)).toEqual([tagged1._id]);
 

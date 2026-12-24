@@ -990,6 +990,12 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
     const eslint = new ESLint({ cwd: REPO_ROOT });
 
     const forbiddenCases = [
+      ...['year', '99', '10000', '2026.5'].map((value) => ({
+        name: `DAL Date.UTC with year ${value}`,
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/timezone.ts'),
+        code: `export const startOfYear = (year: number) => Date.UTC(${value}, 0, 1);\n`,
+        ruleId: 'no-restricted-syntax'
+      })),
       {
         name: 'DAL importing @fastgpt-sdk/otel',
         filePath: path.join(REPO_ROOT, 'packages/dal/redis/caches/demo.ts'),
@@ -1435,6 +1441,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
     }
 
     const allowedCases = [
+      {
+        name: 'DAL Date.UTC with a four-digit year literal',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'export const startOfYear = Date.UTC(2026, 0, 1);\n'
+      },
       {
         name: 'repo.type.ts importing L0 parse & types cleanly',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
