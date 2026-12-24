@@ -181,9 +181,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       });
       const identity = { _id: syncId, username: 'sync-old-date', status: UserStatusEnum.active };
       expect(await repo.findIdentityStatusById({ id: syncId })).toEqual(identity);
-      expect(
-        await repo.listSyncCandidatesByIdsAndPrefix({ ids: [syncId], prefix: 'sync-' })
-      ).toEqual([identity]);
       await ctx.insertRawRow({
         table: UserCollectionName,
         row: {
@@ -400,19 +397,13 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       await repo.countCreatedBefore({ before: new Date('2026-12-03T00:00:00.000Z') })
     ).toBeGreaterThan(0);
 
-    // 关键字与同步前缀检索
+    // 关键字检索
     expect(await repo.listIdsByKeyword({ searchKey: '13900000001', ids })).toEqual([users[0]!._id]);
     expect(
       await repo.listContactsByIdsOrKeyword({
         includedIds: [users[2]!._id],
         scopeIds: [users[0]!._id, users[1]!._id],
         searchKey: '13900000001'
-      })
-    ).toHaveLength(2);
-    expect(
-      await repo.listSyncCandidatesByIdsAndPrefix({
-        ids: [users[0]!._id, users[1]!._id],
-        prefix: 'sync-'
       })
     ).toHaveLength(2);
     expect(await repo.findFirstActivatedWecomLicenseIdByIds({ ids })).toBe(users[1]!._id);
@@ -843,7 +834,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       foreignLogTx.dispose('committed');
     }
   });
-  it('distinguishes İstanbul from i\\u0307stanbul in case-insensitive searches and keeps prefix search case-sensitive', async () => {
+  it('distinguishes İstanbul from i\\u0307stanbul in case-insensitive searches', async () => {
     const turkishUser = await repo.create({
       data: { username: 'İstanbul', contact: 'İstanbul@example.com' }
     });
@@ -877,22 +868,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     expect(hitPage.list.map((u) => u._id)).toEqual([turkishUser._id]);
     expect(missPage.total).toBe(0);
     expect(missPage.list).toEqual([]);
-
-    // 区分大小写的前缀匹配语义保持不变
-    expect(
-      (
-        await repo.listSyncCandidatesByIdsAndPrefix({
-          ids: [plainUser._id],
-          prefix: 'Prefix'
-        })
-      ).map((u) => u._id)
-    ).toEqual([plainUser._id]);
-    expect(
-      await repo.listSyncCandidatesByIdsAndPrefix({
-        ids: [plainUser._id],
-        prefix: 'prefix'
-      })
-    ).toEqual([]);
   });
   it('uses OceanBase indexes without TABLE FULL SCAN for core user queries and updates', async () => {
     if (backend.name !== 'oceanbase') return;

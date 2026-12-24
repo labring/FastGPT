@@ -530,11 +530,6 @@ export type UserRepository = {
     } & DbReadOptions
   ) => Promise<UserContactDTO[]>;
 
-  /** 在候选用户 ID 范围内按用户名前缀筛选同期同步候选记录（仅投影 `_id`/`username`/`status`）。 */
-  listSyncCandidatesByIdsAndPrefix: (
-    params: { ids: readonly string[]; prefix: string } & DbReadOptions
-  ) => Promise<UserIdentityStatusDTO[]>;
-
   /** 管理端用户列表分页查询（支持精确 `userId`、模糊 `username` 与多选虚拟状态过滤）。 */
   findAdminPage: (
     params: {

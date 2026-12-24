@@ -808,31 +808,6 @@ export class MongoUserRepository
     return Array.from(unionMap.values());
   }
 
-  async listSyncCandidatesByIdsAndPrefix({
-    ids,
-    prefix,
-    tx,
-    useReadReplica
-  }: { ids: readonly string[]; prefix: string } & DbReadOptions): Promise<UserIdentityStatusDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const oids = this.validUniqueOids(ids);
-    if (oids.length === 0) {
-      return [];
-    }
-
-    const prefixRegex = new RegExp(`^${replaceRegChars(prefix)}`);
-    return this.findManyByInChunks({
-      values: oids,
-      buildFilter: (idFilter) => ({
-        _id: idFilter,
-        username: { $regex: prefixRegex }
-      }),
-      projection: USER_IDENTITY_STATUS_PROJECTION,
-      readSchema: UserIdentityStatusReadSchema,
-      readOpts
-    });
-  }
-
   async findAdminPage({
     userId,
     username,

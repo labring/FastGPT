@@ -6,6 +6,7 @@ const NON_RETRYABLE_MODEL_ERROR_LIST = [
   ModelErrEnum.unConfigured,
   ModelErrEnum.noAvailableChannel,
   ModelErrEnum.teamModelDisabled,
+  ModelErrEnum.teamModelNotSupport,
   ModelErrEnum.embeddingEmptyInput,
   ModelErrEnum.privateEndpointBlocked,
   ModelErrEnum.authFailed,

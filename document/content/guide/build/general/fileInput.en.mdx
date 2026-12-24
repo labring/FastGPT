@@ -27,11 +27,19 @@ In Workflows, find the `File Upload` option in the system configuration panel an
 
 ![Enable file upload](/imgs/optimized/current/file-upload-settings.png.webp)
 
-Connect **Start → File URLs** to **Document Parse → Document URLs**, then pass the parsed text to AI Chat, content extraction, or HTTP nodes. Upload a TXT file, run the workflow, and check that the parsed output contains its content.
+Connect **Start → File Link** to **Document Parse → Document URLs**, then pass the parsed text to AI Chat, content extraction, or HTTP nodes. Upload a TXT file, run the workflow, and check that the parsed output contains its content.
 
 ![Document parsing workflow and result](/imgs/optimized/current/document-parse-result.png.webp)
 
 ![Document parsing inputs and outputs](/imgs/optimized/current/document-parse-node.png.webp)
+
+### Why can’t I upload a PNG while debugging a Workflow with Multimodal recognition enabled?
+
+**Multimodal recognition** controls whether the model reads images. The Workflow has separate upload rules. In v4.18.0 through v4.18.4, if the **File Link** field of the **Start** node reports “Unsupported file content or file extension does not match” when you upload a PNG, open **System → File Upload**. Check whether PNG files are allowed under **Supported file types**.
+
+To allow common image formats, select **Images**, confirm, and run the debug session again. This changes the Workflow’s upload rules and allows JPG, JPEG, PNG, GIF, BMP, WebP, and SVG.
+
+If images are already allowed, check that the file format matches its extension. Try exporting the image as a PNG in an image editor. Renaming the file alone does not convert it.
 
 ## How Document Parsing Works
 

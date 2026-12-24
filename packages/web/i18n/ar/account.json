@@ -40,5 +40,6 @@
   "yes": "نعم",
   "no": "لا",
   "yuan": "¥{{amount}}",
-  "bill.not_need_invoice": "لا تنطبق الفواتير على المدفوعات من الرصيد"
+  "bill.not_need_invoice": "لا تنطبق الفواتير على المدفوعات من الرصيد",
+  "team_model_requests_per_minute": "حد طلبات نماذج الفريق (QPM)"
 }

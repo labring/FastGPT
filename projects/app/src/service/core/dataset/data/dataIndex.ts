@@ -28,6 +28,7 @@ import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/cons
 import { countPromptTokens } from '@fastgpt/service/common/string/tiktoken';
 import { text2Chunks } from '@fastgpt/service/worker/function';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { GetVectorsRateLimitWaiter } from '@fastgpt/service/core/ai/embedding';
 import { getMultipleDataToBase64 } from '@fastgpt/service/common/system/constants';
 import {
   isImageEmbeddingIndex,
@@ -526,13 +527,15 @@ export class DatasetDataIndexOperation {
     teamId,
     datasetId,
     collectionId,
-    transformText
+    transformText,
+    waitForRateLimit
   }: {
     indexes: DatasetDataIndexDraft[];
     teamId: string;
     datasetId: string;
     collectionId: string;
     transformText?: (text: string) => string;
+    waitForRateLimit?: GetVectorsRateLimitWaiter;
   }) {
     const embModel = this.getEmbeddingModel();
     // 批量入口一次求值下传：管理员中途保存配置不会让同批索引出现混合形态
@@ -586,7 +589,8 @@ export class DatasetDataIndexOperation {
           model: embModel,
           teamId,
           datasetId,
-          collectionId
+          collectionId,
+          waitForRateLimit
         })
       : { tokens: 0, insertIds: [] as string[] };
 
@@ -622,13 +626,15 @@ export class DatasetDataIndexOperation {
     teamId,
     datasetId,
     collectionId,
-    transformText
+    transformText,
+    waitForRateLimit
   }: {
     patchResult: DatasetDataIndexPatch[];
     teamId: string;
     datasetId: string;
     collectionId: string;
     transformText?: (text: string) => string;
+    waitForRateLimit?: GetVectorsRateLimitWaiter;
   }) {
     const insertItems = patchResult.filter(
       (item) => item.type === 'create' || item.type === 'update'
@@ -640,7 +646,8 @@ export class DatasetDataIndexOperation {
       teamId,
       datasetId,
       collectionId,
-      transformText
+      transformText,
+      waitForRateLimit
     });
 
     insertItems.forEach((item) => {

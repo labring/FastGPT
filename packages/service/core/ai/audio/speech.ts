@@ -1,4 +1,5 @@
 import { getAIApi, getModelOpenAIOptions } from '../config';
+import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import { Readable, type Writable } from 'stream';
 import type { TTSModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -48,6 +49,7 @@ export const requestSpeech = async ({
           ...(isTeamModel(model) ? { model } : {})
         }
   );
+  await assertTeamModelRuntimeLimit({ model });
   onRequestStart?.();
   try {
     return await ai.audio.speech.create(

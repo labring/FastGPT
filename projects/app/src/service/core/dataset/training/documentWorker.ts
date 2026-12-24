@@ -30,7 +30,10 @@ import {
 } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
+import {
+  getModelErrorRetryDelayMs,
+  isNonRetryableModelError
+} from '@fastgpt/global/common/error/model';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
@@ -70,6 +73,7 @@ import {
   onSystemInstanceConfigSnapshot
 } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
+import type { GetVectorsRateLimitWaiter } from '@fastgpt/service/core/ai/embedding';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
@@ -133,6 +137,9 @@ const trainingPageSize = 128;
 const MAX_PROMOTION_UNKNOWN_OUTCOME_RETRIES = 3;
 /** 流式 CSV 暂存期间每累计该条数即提前复核一次团队容量，超限时尽早中止流并回收已写页。 */
 const STREAM_CSV_CAPACITY_CHECK_INTERVAL = 10_000;
+const MAX_TRAINING_RATE_LIMIT_WAIT_MS = 65_000;
+const TRAINING_RATE_LIMIT_POLL_MS = 2_000;
+const MAX_TRAINING_RATE_LIMIT_RETRIES_PER_CHUNK = 5;
 
 class DocumentTrainingRunLostError extends Error {}
 class DocumentTrainingCommitError extends Error {}
@@ -1590,6 +1597,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     const status = item.indexStatus;
     const diffSynonym = isDatasetDataSynonymRebuild(status);
     const rebuildModel = isDatasetDataModelRebuild(status);
+    let localRateLimitExhausted = false;
     await runItem(context, {
       stage: diffSynonym
         ? TrainingModeEnum.rebuildSynonym
@@ -1597,7 +1605,9 @@ async function processIndexes(context: DocumentTrainingContext) {
           ? TrainingModeEnum.rebuildIndex
           : TrainingModeEnum.index,
       itemId: String(item._id),
+      shouldStopRetry: () => localRateLimitExhausted,
       run: async () => {
+        localRateLimitExhausted = false;
         const modelHandle = await getTeamModelHandle({ teamId });
         const model = modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding'
@@ -1638,13 +1648,17 @@ async function processIndexes(context: DocumentTrainingContext) {
           });
           if (!committed) throw new DocumentTrainingRunLostError();
         };
+        const waitForRateLimit = createChunkRateLimitWaiter(ownership, () => {
+          localRateLimitExhausted = true;
+        });
         if (rebuildModel || diffSynonym) {
           return rebuildDatasetDataIndexes({
             recordUsage,
             dataId: String(item._id),
             model,
             diffSynonym,
-            commit
+            commit,
+            waitForRateLimit
           });
         }
         if (item.draftIndexes?.some((idx) => idx.type === UNKNOWN_ENUM_VALUE)) {
@@ -1671,7 +1685,8 @@ async function processIndexes(context: DocumentTrainingContext) {
           imageIndex: collection.imageIndex,
           indexSize: item.trainingIndexSize || getMaxIndexSize(model),
           indexPrefix: collection.indexPrefixTitle ? `# ${collection.name}` : undefined,
-          commit
+          commit,
+          waitForRateLimit
         });
       },
       markFailed
@@ -1742,12 +1757,14 @@ async function runItem<T>(
     stage,
     itemId,
     run,
+    shouldStopRetry,
     markFailed,
     skipOnFailure
   }: {
     stage: TrainingModeEnum;
     itemId: string;
     run: () => Promise<T>;
+    shouldStopRetry?: () => boolean;
   } & (
     | {
         markFailed: (errorMsg: string, tx: DbSession) => Promise<boolean>;
@@ -1793,14 +1810,28 @@ async function runItem<T>(
         // 提交故障触发 Job 退避重试，业务调用重试耗尽才标记该条分块错误。
         if (error instanceof DocumentTrainingCommitError) throw error.cause;
         if (await pauseOnQuotaError({ ownership, teamId, error })) return;
+        // 限流等待期间若失去 runId 或队列被暂停，应直接退出而非误标分块失败。
+        if (
+          !(await stillOwnsRun(ownership)) ||
+          (await datasetTrainingMQService.getQueue().isPaused())
+        ) {
+          return;
+        }
+        const retryDelayMs = getModelErrorRetryDelayMs(error);
         if (
           attempt < 2 &&
+          // 仅当本次调用的本地 QPM 分批等待器确实耗尽时才停止重放，保留上游 429 的退避重试语义。
+          !shouldStopRetry?.() &&
           // 物理行可能已写入。保留 writing 并标记分块失败，等待恢复，不能再次调用模型和插入。
           !(error instanceof VectorInsertOutcomeUnknownError) &&
           !getDatasetParseQuotaErrorCode(error) &&
           !isNonRetryableModelError(error)
         ) {
-          await delay(500);
+          if (retryDelayMs !== undefined) {
+            if (!(await waitForRateLimitWindow({ ownership, retryAfterMs: retryDelayMs }))) return;
+          } else {
+            await delay(500);
+          }
           continue;
         }
 
@@ -1945,6 +1976,45 @@ export function runDatasetTrainingCommitTx<T>({
     return write(tx);
   }, withMongoCommitTimeout(txRepos));
 }
+
+/** 按限流剩余窗口分段等待，期间持续核验 runId 归属与队列暂停状态，避免阻塞取消或停机。 */
+async function waitForRateLimitWindow({
+  ownership,
+  retryAfterMs
+}: {
+  ownership: DatasetTrainingRun;
+  retryAfterMs: number;
+}): Promise<boolean> {
+  const boundedWaitMs = Math.min(
+    Math.max(1000, Math.ceil(retryAfterMs)),
+    MAX_TRAINING_RATE_LIMIT_WAIT_MS
+  );
+  let remainingMs = boundedWaitMs;
+
+  while (remainingMs > 0) {
+    if (
+      !(await stillOwnsRun(ownership)) ||
+      (await datasetTrainingMQService.getQueue().isPaused())
+    ) {
+      return false;
+    }
+    const sliceMs = Math.min(remainingMs, TRAINING_RATE_LIMIT_POLL_MS);
+    await delay(sliceMs);
+    remainingMs -= sliceMs;
+  }
+
+  return (await stillOwnsRun(ownership)) && !(await datasetTrainingMQService.getQueue().isPaused());
+}
+
+const createChunkRateLimitWaiter =
+  (ownership: DatasetTrainingRun, onExhausted: () => void): GetVectorsRateLimitWaiter =>
+  async ({ retryAfterMs, attempt }) => {
+    if (attempt >= MAX_TRAINING_RATE_LIMIT_RETRIES_PER_CHUNK) {
+      onExhausted();
+      return false;
+    }
+    return waitForRateLimitWindow({ ownership, retryAfterMs });
+  };
 
 function writeWhileOwned<T>(
   scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>,

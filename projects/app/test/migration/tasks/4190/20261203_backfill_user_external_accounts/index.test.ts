@@ -103,7 +103,7 @@ describe('classifyLegacyUsernameForBackfill', () => {
       rawUsername: 'microsoft-ms-1'
     });
 
-    // 历史 Pro 企微建号带有 tags: ['wecom'] 权威信号，即使当前开启 SSO 也必须归属 wecom
+    // 历史 Pro SaaS 企微建号带有 tags: ['wecom'] 权威信号，即使当前开启 SSO 也必须归属 wecom-saas
     expect(
       classifyLegacyUsernameForBackfill({
         username: 'wecom-corp1',
@@ -111,9 +111,14 @@ describe('classifyLegacyUsernameForBackfill', () => {
         hasSso: true,
         hasSaasWecom: false
       })
-    ).toEqual({ kind: 'bind', type: 'wecom', externalId: 'corp1', rawUsername: 'wecom-corp1' });
+    ).toEqual({
+      kind: 'bind',
+      type: 'wecom-saas',
+      externalId: 'corp1',
+      rawUsername: 'wecom-corp1'
+    });
 
-    // wecom- 无权威标签且开启 SSO 时视为歧义跳过，交由下次登录 Lazy Backfill
+    // wecom- 无权威标签且开启 SSO 时视为歧义跳过，交由下次登录或同步自动补绑
     expect(
       classifyLegacyUsernameForBackfill({
         username: 'wecom-corp1',
@@ -122,14 +127,19 @@ describe('classifyLegacyUsernameForBackfill', () => {
       })
     ).toEqual({ kind: 'skip_ambiguous_wecom' });
 
-    // wecom- 单边 SaaS 企微归属 wecom（剥离 wecom- 前缀）
+    // wecom- 单边 SaaS 企微归属 wecom-saas（剥离 wecom- 前缀）
     expect(
       classifyLegacyUsernameForBackfill({
         username: 'wecom-open1',
         hasSso: false,
         hasSaasWecom: true
       })
-    ).toEqual({ kind: 'bind', type: 'wecom', externalId: 'open1', rawUsername: 'wecom-open1' });
+    ).toEqual({
+      kind: 'bind',
+      type: 'wecom-saas',
+      externalId: 'open1',
+      rawUsername: 'wecom-open1'
+    });
 
     // wecom- 双边同时配置或均未配置时跳过，交由下次登录 Lazy Backfill
     expect(
@@ -233,11 +243,11 @@ describe('backfillUserExternalAccounts', () => {
       seedRawUser('wecom-already-bound')
     ]);
 
-    // 模拟已通过 Lazy Backfill 精确绑定为 SaaS wecom 的用户：迁移任务不得覆盖或新增第二条绑定。
+    // 模拟已通过 Lazy Backfill 精确绑定为 SaaS wecom-saas 的用户：迁移任务不得覆盖或新增第二条绑定。
     await repo.bind({
       data: {
         userId: String(alreadyBoundUser._id),
-        type: 'wecom',
+        type: 'wecom-saas',
         externalId: 'already-bound',
         rawUsername: 'wecom-already-bound'
       }
@@ -272,7 +282,7 @@ describe('backfillUserExternalAccounts', () => {
     const alreadyBoundRecords = await repo.listByUserId({ userId: String(alreadyBoundUser._id) });
     expect(alreadyBoundRecords).toHaveLength(1);
     expect(alreadyBoundRecords[0]).toMatchObject({
-      type: 'wecom',
+      type: 'wecom-saas',
       externalId: 'already-bound'
     });
 
@@ -322,7 +332,7 @@ describe('backfillUserExternalAccounts', () => {
     await repo.bind({
       data: {
         userId: String(alreadyBoundWecomUser._id),
-        type: 'wecom',
+        type: 'wecom-saas',
         externalId: 'already-classified',
         rawUsername: 'wecom-already-classified'
       }

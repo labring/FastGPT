@@ -57,7 +57,8 @@ const LegacyPlans = ({
       getColumnFeatures({
         plan: planMap[level],
         t,
-        showShareBrand: feConfigs.show_outlink_brand
+        showShareBrand: feConfigs.show_outlink_brand,
+        showTeamModel: feConfigs.enable_team_model
       })
     );
     const maxRows = Math.max(...columnsFeatures.map((col) => col.length));
@@ -75,7 +76,7 @@ const LegacyPlans = ({
       prices: levels.map((level) => `￥${planMap[level]?.price ?? 0}`),
       features: featureRows
     };
-  }, [planMap, t, levels, feConfigs.show_outlink_brand]);
+  }, [planMap, t, levels, feConfigs.show_outlink_brand, feConfigs.enable_team_model]);
 
   return (
     <>

@@ -231,6 +231,23 @@ export const EditPlanModal = ({
               }}
             />
           </Box>
+          {feConfigs.enable_team_model && (
+            <Box>
+              <FormLabel mb={2}>{t('admin:team_model_requests_per_minute')}</FormLabel>
+              <MyNumberInput
+                isInvalid={Boolean(
+                  form.getFieldState('teamModelRequestsPerMinute', form.formState).error
+                )}
+                bg={'myGray.50'}
+                value={watch('teamModelRequestsPerMinute')}
+                min={0}
+                placeholder={t('admin:team_model_qpm_placeholder')}
+                onChange={(e) => {
+                  setValue('teamModelRequestsPerMinute', e ?? 0);
+                }}
+              />
+            </Box>
+          )}
           <Box>
             <FormLabel mb={2}>{t('admin:website_sync_count_per_dataset_2')}</FormLabel>
             <MyNumberInput
@@ -422,11 +439,13 @@ export const EditPlanModal = ({
 export const getColumnFeatures = ({
   plan,
   t,
-  showShareBrand = true
+  showShareBrand = true,
+  showTeamModel = false
 }: {
   plan: TeamStandardSubPlanItemType | undefined;
   t: (key: string, options?: any) => string;
   showShareBrand?: boolean;
+  showTeamModel?: boolean;
 }): string[] => {
   const features: string[] = [
     t('common:n_ai_points', { amount: plan?.totalPoints }),
@@ -447,6 +466,13 @@ export const getColumnFeatures = ({
       amount: plan?.chatHistoryStoreDuration
     })
   ];
+  if (showTeamModel && plan?.teamModelRequestsPerMinute) {
+    features.push(
+      t('common:n_team_model_qpm', {
+        amount: plan.teamModelRequestsPerMinute
+      })
+    );
+  }
   if (plan?.websiteSyncPerDataset) {
     features.push(
       t('common:n_website_sync_max_pages', {

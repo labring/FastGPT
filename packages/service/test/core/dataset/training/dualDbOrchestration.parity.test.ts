@@ -277,10 +277,34 @@ describe.each(backends)('Dataset training dual-DB Service parity ($name)', (back
       ).toBe(false);
     }
   });
+});
+
+const obBackends = backends.filter((b) => b.dialect === 'oceanbase');
+
+describe.each(obBackends)('Dataset training OceanBase-only orchestration ($name)', (backend) => {
+  let ctx!: ContractBackendContext;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+    vi.clearAllMocks();
+    mocks.checkTeamAIPoints.mockResolvedValue(undefined);
+    mocks.checkDatasetIndexLimit.mockResolvedValue(undefined);
+    mocks.clearTeamPointsCache.mockResolvedValue(undefined);
+    mocks.enqueueBatch.mockResolvedValue(undefined);
+  });
 
   it('rolls back the entire resumed page and emits zero enqueues when OceanBase pause version mismatches mid-page', async () => {
     const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
-    if (!bounded) return;
+    expect(bounded).toBeDefined();
+    if (!bounded) throw new Error('Expected OceanBase bounded orchestration');
 
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -372,7 +396,8 @@ describe.each(backends)('Dataset training dual-DB Service parity ($name)', (back
 
   it('continues past raw read-only 4012 timeouts while still stopping on DbTransactionOutcomeUnknownError', async () => {
     const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
-    if (!bounded) return;
+    expect(bounded).toBeDefined();
+    if (!bounded) throw new Error('Expected OceanBase bounded orchestration');
 
     const [teamA, teamB] = [createEntityId(), createEntityId()].sort() as [string, string];
     const tmbId = createEntityId();

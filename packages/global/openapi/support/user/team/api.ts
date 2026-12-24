@@ -538,6 +538,11 @@ export const GetTeamPlanEntitlementsResponseSchema = z.object({
   canHideShareBrand: z.boolean().meta({
     description: '当前团队是否具有隐藏分享链接品牌的权益',
     example: true
+  }),
+  canUseTeamModel: z.boolean().optional().meta({
+    description:
+      '当前团队套餐是否支持使用团队模型（未开启商业套餐时为 true；开启商业套餐时需有效配额大于 0；旧版本响应可能缺省）',
+    example: true
   })
 });
 export type GetTeamPlanEntitlementsResponse = z.infer<typeof GetTeamPlanEntitlementsResponseSchema>;

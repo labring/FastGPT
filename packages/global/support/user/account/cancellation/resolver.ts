@@ -34,7 +34,7 @@ const narrowVerificationResolutionToCancellation = (
   };
 };
 
-/** 将统一 resolver 的结果收窄为注销允许的非密码验证方式（兼容未迁入绑定表的纯 username 调用）。 */
+/** 将统一 resolver 的结果收窄为注销允许的非密码验证方式（无绑定记录时按本地邮箱/手机号判定）。 */
 export const resolveAccountCancellationByUsername = ({
   username,
   capabilities
@@ -49,7 +49,7 @@ export const resolveAccountCancellationByUsername = ({
     })
   );
 
-/** 优先依据外部身份绑定记录推导注销可用的非密码验证方式，无绑定记录时平滑回退旧 username 规则。 */
+/** 依据外部身份绑定记录推导注销可用的非密码验证方式；无绑定记录时按本地邮箱/手机号判定。 */
 export const resolveAccountCancellationByBindings = ({
   externalAccountTypes,
   username,

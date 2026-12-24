@@ -99,6 +99,12 @@ App 对话命令仅对接 OpenAPI。应用 API Key 可省略 `--id`；个人 API
 
 `chat run` 默认 HTTP 超时为 300000 毫秒，可通过 `--timeout` 调整；超时不会自动停止 App，生成失败也不会自动重试。`chat stop` 写入停止信号后立即返回，不等待后台收尾。完整参数通过各命令的 `--help` 查看。
 
+### 怎样让 Codex 先读懂 FastGPT 的工作流配置？
+
+无需另装专用 Skill。安装支持 `workflow-build skills` 的 FastGPT CLI 后，让 Codex 运行 `fastgpt workflow-build skills --format text`。它会读取 CLI 自带的工作流搭建指南，并列出可查阅的参考文档 ID。
+
+例如，要了解如何规划批量改动，可以再运行 `fastgpt workflow-build skills changesets-and-plans --format text`。这两条命令都可以离线运行，无需登录，也不会创建、修改或发布工作流。
+
 ---
 
 ## 自动化与脚本规范建议
