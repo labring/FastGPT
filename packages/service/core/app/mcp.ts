@@ -800,16 +800,19 @@ export class MCPClient {
       return this.connectionPromise;
     }
 
-    this.connectionPromise = this.doConnect().catch((error) => {
-      // 连接失败时清除缓存，允许下次重试
-      this.connectionPromise = null;
+    // 旧 transport 在重连期间关闭时，不能清除已经缓存的新连接。
+    const clearConnection = () => {
+      if (this.connectionPromise === connection) this.connectionPromise = null;
+    };
+    const connection = this.doConnect(clearConnection).catch((error) => {
+      clearConnection();
       throw error;
     });
-
-    return this.connectionPromise;
+    this.connectionPromise = connection;
+    return connection;
   }
 
-  private async doConnect(): Promise<Client> {
+  private async doConnect(clearConnection: () => void): Promise<Client> {
     await assertMCPUrlNotInternal(this.url);
 
     this.client.onerror = undefined;
@@ -832,12 +835,12 @@ export class MCPClient {
       } catch (streamableError: any) {
         // 外部 server 返回不合规响应时，直接转换为用户配置错误，避免继续探测 SSE。
         if (isMcpResponseFormatError(streamableError)) {
-          await this.closeSafeFetch();
+          await this.closeSafeFetch(safeFetch);
           throw toMcpProtocolUserError(streamableError);
         }
 
         if (!shouldFallbackToSSE(streamableError)) {
-          await this.closeSafeFetch();
+          await this.closeSafeFetch(safeFetch);
           logger.info('Streamable HTTP error', {
             error: streamableError,
             ...(isMcpExternalFailure(streamableError) ? { otel: false } : {})
@@ -859,7 +862,7 @@ export class MCPClient {
         } catch (sseError: any) {
           const handshakeError = sseFetch.getLastHandshakeError();
           await this.client.close().catch(() => {});
-          await this.closeSafeFetch();
+          await this.closeSafeFetch(safeFetch);
           const resolvedSseError = resolveSseHandshakeError(sseError, handshakeError);
           if (isMcpResponseFormatError(resolvedSseError)) {
             throw toMcpProtocolUserError(resolvedSseError);
@@ -880,9 +883,21 @@ export class MCPClient {
       }
     });
 
-    this.client.onerror = (error) => {
-      // 忽略掉不支持 streamable 的错误
+    const transport = this.client.transport;
+    const releaseConnection = () => {
+      clearConnection();
+      void this.closeSafeFetch(safeFetch);
+    };
+    const handleConnectionError = (error: Error) => {
       if (error?.message?.includes('SSE stream: Not Found')) return;
+      // 只忽略已关闭的 Streamable HTTP 连接中止 SSE 读取产生的异常。
+      if (
+        transport instanceof StreamableHTTPClientTransport &&
+        this.client.transport !== transport &&
+        error.message.startsWith('SSE stream disconnected: AbortError:')
+      ) {
+        return;
+      }
       const resolvedError = resolveSseHandshakeError(
         error,
         activeSseFetch?.getLastHandshakeError()
@@ -891,12 +906,17 @@ export class MCPClient {
         urlHost: getMcpLogHost(this.url),
         error: normalizeMcpClientError(resolvedError)
       });
-      this.connectionPromise = null;
-      void this.closeSafeFetch();
+      releaseConnection();
     };
+
+    this.client.onerror = handleConnectionError;
     this.client.onclose = () => {
-      this.connectionPromise = null;
-      void this.closeSafeFetch();
+      // SDK 会把旧流的延迟异常转发给复用中的 Client。关闭后只保留本次连接的日志处理。
+      if (transport) {
+        transport.onclose = undefined;
+        transport.onerror = handleConnectionError;
+      }
+      releaseConnection();
     };
 
     return this.client;
@@ -906,8 +926,8 @@ export class MCPClient {
    * 关闭 MCP fetch 使用的 dispatcher。
    * MCP 工作流可能复用同一个 client，因此 dispatcher 必须跟随 client 生命周期释放。
    */
-  private async closeSafeFetch() {
-    const safeFetch = this.safeFetch;
+  private async closeSafeFetch(safeFetch: McpSafeFetch | null) {
+    if (this.safeFetch !== safeFetch) return;
     this.safeFetch = null;
     await safeFetch?.close().catch(() => {});
   }
@@ -915,26 +935,21 @@ export class MCPClient {
   // 内部方法：关闭连接
   async closeConnection() {
     this.connectionPromise = null;
-    // SDK 主动关闭时会中止 SSE 读取。错误可能在重连后才到达，只过滤被关闭的 transport。
+    const safeFetch = this.safeFetch;
     const transport = this.client.transport;
-    if (transport instanceof StreamableHTTPClientTransport) {
-      const onError = transport.onerror;
-      transport.onerror = (error) => {
-        if (error.message.startsWith('SSE stream disconnected: AbortError:')) return;
-        onError?.(error);
-      };
-    }
-
     try {
-      await retryFn(() => this.client.close(), 3);
-      await this.closeSafeFetch();
+      await retryFn(async () => {
+        // 重试间隔内可能已经重连，不能让旧关闭请求作用到新 transport。
+        if (this.client.transport === transport) await this.client.close();
+      }, 3);
       logger.debug('MCP client connection closed', { urlHost: getMcpLogHost(this.url) });
     } catch (error) {
-      await this.closeSafeFetch();
       logger.error('MCP client failed to close connection', {
         urlHost: getMcpLogHost(this.url),
         error
       });
+    } finally {
+      await this.closeSafeFetch(safeFetch);
     }
   }
 
