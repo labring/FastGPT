@@ -20,7 +20,7 @@ export const recordChatTitleUsage = async ({
   model: LLMModelDataType;
   usage?: ModelCallUsage & { calls?: ModelCallUsage[] };
 }) => {
-  if (!usage) return;
+  if (!usage || !injectRepo(UsageRepoToken).hasPlatformTitle) return;
   const time = new Date();
   const items = (usage.calls?.length ? usage.calls : [usage]).flatMap((call, index) => {
     const totalTokens = usageTokens(call);

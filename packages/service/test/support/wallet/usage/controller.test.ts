@@ -26,6 +26,7 @@ import {
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const usageRepoOverrides = vi.hoisted(() => ({}));
 const usageItemRepoOverrides = vi.hoisted<Partial<UsageItemRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async () => {
@@ -34,13 +35,18 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
   ]);
   return createDalRepoContainerMock({
-    actual,
+    actual: createDalRepoContainerMock({
+      actual,
+      tokenName: 'UsageRepository',
+      overrides: usageRepoOverrides
+    }),
     tokenName: 'UsageItemRepository',
     overrides: usageItemRepoOverrides
   });
 });
 
 afterEach(() => {
+  resetDalRepoOverrides(usageRepoOverrides);
   resetDalRepoOverrides(usageItemRepoOverrides);
 });
 
@@ -363,6 +369,12 @@ describe('recordChatTitleUsage', () => {
     config: { maxContext: 1000, maxResponse: 100, quoteMaxToken: 500 },
     pricing: { tiers: [{ inputPrice: 3, outputPrice: 6 }] }
   };
+  it('does not submit a platform order to a team-only store', async () => {
+    const createMany = vi.fn();
+    Object.assign(usageRepoOverrides, { hasPlatformTitle: null, createMany });
+    await recordChatTitleUsage({ usageId: createEntityId(), model, usage: { totalTokens: 7 } });
+    expect(createMany).not.toHaveBeenCalled();
+  });
   it('keeps title continuations on one platform order with one row per call', async () => {
     const usageId = createEntityId();
     await recordChatTitleUsage({

@@ -25,7 +25,11 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
-import { UsageRepoToken, supportsUsageDetails } from '@fastgpt/dal/db/repos/usage/repo';
+import {
+  UsageRepoToken,
+  supportsUsageDetails,
+  findLegacyTeamUsage
+} from '@fastgpt/dal/db/repos/usage/repo';
 import {
   CreateUsageWriteSchema,
   UsageDomainReadSchema,
@@ -1609,6 +1613,56 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(ownerByUsageId.get(idsA[idsA.length - 1])).toBe(teamA);
   });
 
+  it('accepts classified chat orders for both single and batch writes', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId(),
+      tmbId = createEntityId(),
+      appId = createEntityId();
+    const data = {
+      teamId,
+      tmbId,
+      appId,
+      appName: 'Chat',
+      source: UsageSourceEnum.fastgpt,
+      totalPoints: 0,
+      usageCategory: 'appRun',
+      usageScene: 'appUsage',
+      sourceChannel: 'web',
+      relatedObjectType: 'app',
+      relatedObjectId: appId,
+      relatedObjectName: 'Chat'
+    } as const;
+    const order = await repo.create({ data });
+    expect(order).toMatchObject({ teamId, tmbId, appId, source: data.source });
+    const [second] = await repo.createMany({ items: [data] });
+    expect(second).toBeDefined();
+    const time = new Date(Date.now() + 10000);
+    await repo.bulkIncrementPoints({
+      items: [order._id, second].map((usageId) => ({
+        teamId,
+        usageId,
+        occurredAt: time,
+        totalPointsDelta: 1
+      }))
+    });
+    const lookup = (member: string, usageId = order._id) =>
+      runInTransaction(
+        (tx) =>
+          findLegacyTeamUsage(repo, {
+            teamId,
+            usageId,
+            scope: { kind: 'self', tmbId: member },
+            tx
+          }),
+        { repos: [UsageRepoToken], readConsistency: 'snapshot' }
+      );
+    expect(await lookup(tmbId)).toMatchObject({ _id: order._id, appId, tmbId, totalPoints: 1 });
+    expect(await lookup(createEntityId())).toBeNull();
+    expect(await lookup(tmbId, createEntityId())).toBeNull();
+    await expect(
+      repo.create({ data: { ...data, relatedObjectId: createEntityId() } })
+    ).rejects.toThrow();
+  });
   it.runIf(backend.name === 'mongo')(
     'increments only reported token deltas for each order in a batch',
     async () => {

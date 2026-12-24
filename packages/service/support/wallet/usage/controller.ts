@@ -4,7 +4,7 @@ import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
 import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { getAudioTokens } from '../../../core/ai/audio/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { UsageRepoToken, supportsUsageDetails } from '@fastgpt/dal/db/repos/usage/repo';
+import { UsageRepoToken, findLegacyTeamUsage } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { IncrementUsageItemWriteInput } from '@fastgpt/dal/db/repos/usageItem/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -162,8 +162,13 @@ export const createChatUsageRecord = async ({
 }: { appName: string; teamId: string; tmbId: string; usageId?: string } & TeamUsageOrigin) => {
   const repo = injectRepo(UsageRepoToken);
   if (usageId) {
-    if (!supportsUsageDetails(repo)) throw new Error('Usage detail lookup is unavailable');
-    const bill = await repo.findTeamUsage({ teamId, usageId });
+    const bill = repo.findTeamUsage
+      ? await repo.findTeamUsage({ teamId, usageId })
+      : await runInTransaction(
+          (tx) =>
+            findLegacyTeamUsage(repo, { teamId, usageId, scope: { kind: 'self', tmbId }, tx }),
+          { repos: [UsageRepoToken], readConsistency: 'snapshot' }
+        );
     if (
       !bill ||
       bill.tmbId !== normalizeEntityId(tmbId) ||

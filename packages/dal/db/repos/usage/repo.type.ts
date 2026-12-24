@@ -310,21 +310,11 @@ const usageBase = z.object({
   appName: z.string().default(''),
   time: PersistedDateSchema.optional()
 });
-export const CreateUsageWriteSchema = usageBase.extend({
-  usageCategory: z.never().optional(),
-  usageScene: z.never().optional(),
-  relatedObjectType: z.never().optional(),
-  relatedObjectId: z.never().optional(),
-  relatedObjectName: z.never().optional(),
-  sourceChannel: z.never().optional(),
-  totalTokens: z.never().optional(),
-  _id: EntityIdStringSchema.optional(),
+const legacyTeamColumns = usageBase.extend({
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
   source: UsageSourceSchema,
-  appName: z.string().default(''),
   totalPoints: z.number().finite(),
-  time: PersistedDateSchema.optional(),
   appId: EntityIdStringSchema.optional(),
   skillId: EntityIdStringSchema.optional(),
   datasetId: EntityIdStringSchema.optional(),
@@ -339,8 +329,18 @@ export const CreateTeamUsageWriteSchema = z.union([
       totalTokens: z.number().nonnegative().optional()
     })
     .and(TeamUsageOriginSchema),
-  CreateUsageWriteSchema
+  legacyTeamColumns.extend({
+    usageCategory: z.never().optional(),
+    usageScene: z.never().optional(),
+    relatedObjectType: z.never().optional(),
+    relatedObjectId: z.never().optional(),
+    relatedObjectName: z.never().optional(),
+    sourceChannel: z.never().optional(),
+    totalTokens: z.never().optional()
+  })
 ]);
+// 旧仓储只持久化已有列。同时验证完整分类、关联对象和旧表必填列，不能把非法新单当成旧单。
+export const CreateUsageWriteSchema = CreateTeamUsageWriteSchema.and(legacyTeamColumns);
 export const CreateUsageBatchWriteSchema = z.union([
   CreateTeamUsageWriteSchema,
   usageBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageOriginSchema)
