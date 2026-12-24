@@ -26,6 +26,7 @@ import RawSourceBox from '@/components/core/dataset/RawSourceBox';
 import {
   deleteTrainingData,
   getDatasetTrainingError,
+  getDatasetTrainingErrorItems,
   getTrainingDataDetail,
   getTrainingError,
   updateTrainingData
@@ -222,7 +223,7 @@ const TrainingErrorList = ({
     useScrollPagination<TrainingErrorListParams, TrainingErrorListResponse>(getErrorData, {
       pageSize: 20,
       params: (scope.type === 'dataset'
-        ? { ...requestParams, itemPageSize: datasetGroupItemPageSize }
+        ? { ...requestParams, itemPagination: { offset: 0, pageSize: datasetGroupItemPageSize } }
         : requestParams) as TrainingErrorRequestParams,
       refreshDeps: [
         scope.type,
@@ -352,20 +353,17 @@ const TrainingErrorList = ({
     (group: TrainingErrorGroupType) => {
       if (scope.type !== 'dataset') return Promise.reject('scope error');
 
-      return getDatasetTrainingError({
+      return getDatasetTrainingErrorItems({
         datasetId: scope.datasetId,
         collectionId: String(group.collection.collectionId),
-        offset: 0,
-        pageSize: 1,
-        itemOffset: group.items.length,
-        itemPageSize: datasetGroupItemPageSize
+        offset: group.items.length,
+        pageSize: datasetGroupItemPageSize
       });
     },
     {
       manual: true,
       onSuccess: (res, [group]) => {
-        const nextGroup = res.list[0] as TrainingErrorGroupType | undefined;
-        if (!nextGroup || nextGroup.items.length === 0) {
+        if (res.list.length === 0) {
           pendingDatasetScrollTopRef.current = undefined;
           return;
         }
@@ -377,15 +375,13 @@ const TrainingErrorList = ({
             if (String(item.collection.collectionId) !== targetCollectionId) return item;
 
             const loadedItemIds = new Set(item.items.map((chunk) => String(chunk._id)));
-            const appendItems = nextGroup.items.filter(
-              (chunk) => !loadedItemIds.has(String(chunk._id))
-            );
+            const appendItems = res.list.filter((chunk) => !loadedItemIds.has(String(chunk._id)));
 
             return {
               ...item,
               items: [...item.items, ...appendItems],
-              errorCount: nextGroup.errorCount,
-              hasMoreItems: nextGroup.hasMoreItems
+              errorCount: res.total,
+              hasMoreItems: res.hasMore
             };
           });
           trainingErrorDataRef.current = nextData;

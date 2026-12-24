@@ -22,6 +22,7 @@ import MySelect from '@fastgpt/web/components/common/MySelect';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import { toOffsetParams } from '@/web/common/api/pagination';
 import { postAdminGetModerationRecords } from '@/web/core/plugin/admin/moderation/api';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
@@ -49,21 +50,15 @@ const ModerationRecords = () => {
     total,
     getData
   } = usePagination<Record<string, never>, ModerationRecordType>(
-    async ({ pageNum = 1, pageSize }) => {
-      const res = await postAdminGetModerationRecords({
+    (params) =>
+      postAdminGetModerationRecords({
         stage: stageFilter === 'all' ? undefined : (stageFilter as ModerationStageEnum),
         verdict: verdictFilter === 'all' ? undefined : verdictFilter,
-        offset: (pageNum - 1) * pageSize,
-        limit: pageSize
-      });
-
-      return {
-        total: res.total,
-        list: res.list
-      };
-    },
+        ...toOffsetParams(params)
+      }),
     {
       defaultPageSize: 20,
+      pageSizeOptions: [20, 50, 100],
       refreshDeps: [stageFilter, verdictFilter]
     }
   );

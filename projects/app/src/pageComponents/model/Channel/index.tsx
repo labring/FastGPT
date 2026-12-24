@@ -48,6 +48,7 @@ import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
 import { useLockFn, useSet } from 'ahooks';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import { toOffsetParams } from '@/web/common/api/pagination';
 import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelect';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import type { ChannelListItem } from '@fastgpt/global/openapi/core/ai/model/channel/api';
@@ -90,7 +91,7 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
     pageSize,
     Pagination,
     refresh
-  } = usePagination(getChannelPageList, {
+  } = usePagination((params) => getChannelPageList(toOffsetParams(params)), {
     defaultPageSize: 20,
     params: {
       channelType,

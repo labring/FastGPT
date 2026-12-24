@@ -1,3 +1,4 @@
+import type { OffsetPaginationParams } from '@fastgpt/global/openapi/api';
 import { GET, POST, PUT } from '@/web/common/api/request';
 import { normalizeListResponse } from '@/web/common/api/readBoundary';
 import {
@@ -64,6 +65,29 @@ export const getDatasetTrainingError = async (
     }),
     normalizeTrainingErrorGroup
   );
+
+// 组内分页以当前集合的异常记录数为总数，外层 total 只统计集合数。
+export const getDatasetTrainingErrorItems = async ({
+  datasetId,
+  collectionId,
+  offset,
+  pageSize
+}: { datasetId: string; collectionId: string } & OffsetPaginationParams) => {
+  const {
+    list: [group]
+  } = await getDatasetTrainingError({
+    datasetId,
+    collectionId,
+    offset: 0,
+    pageSize: 1,
+    itemPagination: { offset, pageSize }
+  });
+  return {
+    list: group?.items ?? [],
+    total: group?.errorCount ?? 0,
+    hasMore: group?.hasMoreItems ?? false
+  };
+};
 
 export const hasDatasetTrainingError = (datasetId: string) =>
   GET<HasDatasetTrainingErrorResponse>({

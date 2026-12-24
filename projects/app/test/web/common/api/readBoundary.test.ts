@@ -162,7 +162,7 @@ describe('frontend HTTP read boundary helpers', () => {
       ]
     });
 
-    const records = await postAdminGetModerationRecords({ offset: 0, limit: 20 });
+    const records = await postAdminGetModerationRecords({ offset: 0, pageSize: 20 });
     expect(records.list[0]).toMatchObject({
       stage: ModerationStageEnum.entry,
       verdict: 'block',

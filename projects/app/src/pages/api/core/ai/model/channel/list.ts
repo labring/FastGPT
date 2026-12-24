@@ -19,7 +19,7 @@ async function handler(
 ): Promise<ListChannelsResponse> {
   // 未传 channelType 按成员私有渠道处理，与原有列表行为一致，同时统一校验安装模型权限。
   const {
-    pageNum,
+    offset,
     pageSize,
     channelType = 'team',
     search
@@ -30,6 +30,7 @@ async function handler(
 
   const { tmbId, teamId } = await authModelScope({ req, channelType });
 
+  const pageNum = offset / pageSize + 1;
   if (channelType === 'system') {
     return ListChannelsResponseSchema.parse(
       await getSystemChannelList({ pageNum, pageSize, search })

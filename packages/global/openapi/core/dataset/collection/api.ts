@@ -227,6 +227,8 @@ const CollectionListSortOrderWriteSchema = strictEnum(['asc', 'desc'] as const, 
   reason: '集合列表排序方向入参直接映射数据库排序方向，非法值须返回 400'
 });
 
+export const DatasetCollectionListPageSizeLimit = 100;
+
 export const ListCollectionV2BodySchema = createPaginationSchema({
   datasetId: z.string().meta({ description: '数据集 ID' }),
   parentId: z.string().nullable().optional().default(null).meta({ description: '父级目录 ID' }),

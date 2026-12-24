@@ -20,6 +20,7 @@ import {
 import dayjs from 'dayjs';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import { toOffsetParams } from '@/web/common/api/pagination';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -167,7 +168,7 @@ export default function DatasetSearchPerf(): JSX.Element {
     total: eventsTotal,
     pageSize: eventsPageSize,
     getData: refreshEvents
-  } = usePagination(getDatasetSearchPerfEvents, {
+  } = usePagination((params) => getDatasetSearchPerfEvents(toOffsetParams(params)), {
     defaultPageSize: 20,
     pageSizeOptions: [20, 50, 100],
     pageSizeCacheKey: 'admin-ops-perf-dataset-search-events',

@@ -24,6 +24,7 @@ import MyBox from '@fastgpt/web/components/common/MyBox';
 import { SingleSelectFilter } from '@fastgpt/web/components/common/TagFilter';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import { toOffsetParams } from '@/web/common/api/pagination';
 import { addDays } from 'date-fns';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useMemo, useRef, useState } from 'react';
@@ -95,22 +96,25 @@ const ChannelLog = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
     return [{ label: t('common:All'), value: '' }, ...res];
   }, [availableModels, getModelProvider, i18n.language, t]);
 
-  const { data, isLoading, total, pageSize, Pagination } = usePagination(getChannelLog, {
-    defaultPageSize: 20,
-    pageSizeOptions: [20, 50, 100, 200],
-    pageSizeCacheKey: 'config-model-channel-log',
-    refreshDeps: [filterProps, channelType],
-    params: {
-      channelType,
-      requestId: filterProps.request_id,
-      channelId: filterProps.channelId ? Number(filterProps.channelId) : undefined,
-      modelName: filterProps.model,
-      codeType: filterProps.code_type,
-      startTimestamp: filterProps.dateRange.from?.getTime() || 0,
-      endTimestamp: filterProps.dateRange.to?.getTime() || 0
-    },
-    scrollContainerRef
-  });
+  const { data, isLoading, total, pageSize, Pagination } = usePagination(
+    (params) => getChannelLog(toOffsetParams(params)),
+    {
+      defaultPageSize: 20,
+      pageSizeOptions: [20, 50, 100, 200],
+      pageSizeCacheKey: 'config-model-channel-log',
+      refreshDeps: [filterProps, channelType],
+      params: {
+        channelType,
+        requestId: filterProps.request_id,
+        channelId: filterProps.channelId ? Number(filterProps.channelId) : undefined,
+        modelName: filterProps.model,
+        codeType: filterProps.code_type,
+        startTimestamp: filterProps.dateRange.from?.getTime() || 0,
+        endTimestamp: filterProps.dateRange.to?.getTime() || 0
+      },
+      scrollContainerRef
+    }
+  );
 
   const formatData = useMemo<LogDetailType[]>(() => {
     return data.map((item) => {

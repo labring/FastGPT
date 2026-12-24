@@ -351,6 +351,8 @@ export const GetDataListItemSchema = z.object({
     })
 });
 
+export const DatasetDataListPageSizeLimit = 30;
+
 export const GetDatasetDataListBodySchema = createPaginationSchema({
   collectionId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a06',

@@ -21,7 +21,7 @@ describe('model references response boundary', () => {
     const issue = { modelId: 'old-embedding', status: 'disabled', slot: 'embedding' };
     vi.mocked(GET).mockResolvedValueOnce({
       total: 1,
-      resources: [
+      list: [
         {
           id: 'dataset-1',
           name: 'Knowledge base',
@@ -33,8 +33,8 @@ describe('model references response boundary', () => {
       embeddingDatasetCount: 1
     });
 
-    const { resources } = await getModelIssues({ category: 'dataset', pageNum: 1, pageSize: 30 });
-    const [knownIssue, futureIssue] = resources[0].issues;
+    const { list } = await getModelIssues({ category: 'dataset', offset: 0, pageSize: 30 });
+    const [knownIssue, futureIssue] = list[0].issues;
     expect(getPersonalReplacementModelType('dataset', knownIssue)).toBe(ModelTypeEnum.embedding);
     expect(futureIssue).toMatchObject({ modelId: 'future-model', status: UNKNOWN_ENUM_VALUE });
     expect(getPersonalReplacementModelType('dataset', futureIssue)).toBeUndefined();

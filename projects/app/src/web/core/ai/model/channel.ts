@@ -82,10 +82,10 @@ export const getChannelList = async (
   params: Pick<ListChannelsQuery, 'search'> & { channelType: ChannelType }
 ): Promise<ChannelListItem[]> => {
   const list: ChannelListItem[] = [];
-  for (let pageNum = 1; ; pageNum++) {
+  for (let offset = 0; ; offset += PaginationPageSizeLimit) {
     const page = await getChannelPageList({
       ...params,
-      pageNum,
+      offset,
       pageSize: PaginationPageSizeLimit
     });
     list.push(...page.list);

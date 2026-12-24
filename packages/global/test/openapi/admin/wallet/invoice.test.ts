@@ -46,17 +46,17 @@ describe('Admin invoice schemas', () => {
 
   it('provides default pagination values for invoice list requests', () => {
     const parsed = InvoiceListBodySchema.parse({});
-    expect(parsed.pageNum).toBe(1);
+    expect(parsed.offset).toBe(0);
     expect(parsed.pageSize).toBe(20);
 
     const custom = InvoiceListBodySchema.parse({
-      pageNum: 2,
+      offset: 15,
       pageSize: 30,
       teamName: 'demo',
       username: 'alice',
       teamId: '68ad85a7463006c963799a06'
     });
-    expect(custom.pageNum).toBe(2);
+    expect(custom.offset).toBe(15);
     expect(custom.pageSize).toBe(30);
     expect(custom.teamName).toBe('demo');
     expect(custom.username).toBe('alice');

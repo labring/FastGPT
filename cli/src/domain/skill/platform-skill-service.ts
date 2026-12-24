@@ -16,7 +16,7 @@ import {
 import type { LoadedBinaryFile } from '../../infra/fs/file-io';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
 import { CliArgumentError } from '../../shared/errors';
-import { buildPaginationMeta, trimIfString } from '../../shared/input';
+import { buildPaginationMeta, parseOffsetPage, trimIfString } from '../../shared/input';
 import { createChangedResult, createDryRunResult, createSuccessResult } from '../../shared/result';
 import type { CliResult } from '../../shared/types';
 
@@ -162,7 +162,8 @@ export type PlatformSkillService = {
 export function createPlatformSkillService(): PlatformSkillService {
   return {
     list: async ({ client, input }) => {
-      const { page, skillIds, parentId, source, ...rest } = input;
+      const { page, pageSize, skillIds, parentId, source, ...rest } = input;
+      const pagination = skillIds === undefined ? parseOffsetPage({ page, pageSize }) : undefined;
       const rawBody =
         skillIds !== undefined
           ? {
@@ -175,7 +176,7 @@ export function createPlatformSkillService(): PlatformSkillService {
               source: source ?? 'mine',
               // 不传 parentId 时允许服务端搜索全部可读技能；显式传 null 时才限定根目录。
               ...(parentId !== undefined ? { parentId } : {}),
-              ...(page !== undefined ? { page } : {})
+              ...pagination?.request
             };
 
       const validatedBody = ListSkillsV2QuerySchema.parse(rawBody);
@@ -188,7 +189,7 @@ export function createPlatformSkillService(): PlatformSkillService {
       return createSuccessResult({
         data,
         meta: buildPaginationMeta({
-          validatedBody: validatedBody as Record<string, unknown>,
+          validatedBody: pagination?.meta ?? {},
           total: data.total,
           count: data.list.length,
           nonPaginated: skillIds !== undefined
@@ -397,13 +398,14 @@ export function createPlatformSkillService(): PlatformSkillService {
     },
 
     listFolders: async ({ client, input }) => {
-      const { page, parentId, ...rest } = input;
+      const { page, pageSize, parentId, ...rest } = input;
+      const pagination = parseOffsetPage({ page, pageSize });
       const validatedBody = ListSkillsV2QuerySchema.parse({
         ...rest,
         source: input.source ?? 'mine',
         type: AgentSkillTypeEnum.folder,
         ...(parentId !== undefined ? { parentId } : {}),
-        ...(page !== undefined ? { page } : {})
+        ...pagination.request
       });
 
       const data = await client.request<ListSkillsResponse>({
@@ -415,7 +417,7 @@ export function createPlatformSkillService(): PlatformSkillService {
       return createSuccessResult({
         data,
         meta: buildPaginationMeta({
-          validatedBody: validatedBody as Record<string, unknown>,
+          validatedBody: pagination.meta,
           total: data.total,
           count: data.list.length
         })

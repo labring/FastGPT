@@ -91,6 +91,7 @@ import {
 } from '@/web/core/dataset/api/data';
 import {
   getDatasetTrainingError,
+  getDatasetTrainingErrorItems,
   getTrainingDataDetail,
   getTrainingError
 } from '@/web/core/dataset/api/training';
@@ -250,7 +251,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
         { _id: 'inv-2', status: 99, createTime: '2026-01-01T00:00:00Z' }
       ]
     });
-    const adminRes = await getInvoiceList({ pageNum: 1, pageSize: 20 });
+    const adminRes = await getInvoiceList({ offset: 0, pageSize: 20 });
     expect(adminRes.list.map((item) => item.status)).toEqual([
       InvoiceStatusEnum.submitted,
       undefined
@@ -314,7 +315,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
     // 分页与详情接口对损坏外层结构保留失败语义，交给 usePagination / useRequest 错误处理
     mocks.get.mockResolvedValueOnce({ total: 5, list: null });
     await expect(
-      getChannelPageList({ pageNum: 1, pageSize: 20, channelType: 'system' })
+      getChannelPageList({ offset: 0, pageSize: 20, channelType: 'system' })
     ).rejects.toThrow(TypeError);
     mocks.post.mockResolvedValueOnce(null);
     await expect(getEvalItemsList({ evalId: 'e1', pageNum: 1, pageSize: 20 })).rejects.toThrow(
@@ -323,7 +324,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
     mocks.post.mockResolvedValueOnce({ total: 1, list: 'invalid' });
     await expect(getInvoiceRecords({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
     mocks.adminPost.mockResolvedValueOnce(null);
-    await expect(getInvoiceList({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+    await expect(getInvoiceList({ offset: 0, pageSize: 20 })).rejects.toThrow(TypeError);
     mocks.post.mockResolvedValueOnce({ total: 0, list: 'bad' });
     await expect(getMarketplaceTools({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
     mocks.get.mockResolvedValueOnce(null);
@@ -474,7 +475,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
         scopeChanged: false,
         resetPagination: false
       },
-      options: [{ id: 'm2', name: 'Legacy', status: 'waiting' }],
+      list: [{ id: 'm2', name: 'Legacy', status: 'waiting' }],
       total: 1,
       hasMore: false,
       breadcrumbs: []
@@ -483,7 +484,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
       subjectFilter: { type: 'member', ids: [] }
     });
     expect(filterOptions.context.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
-    expect(filterOptions.options[0]?.status).toBe('waiting');
+    expect(filterOptions.list[0]?.status).toBe('waiting');
 
     mocks.get.mockResolvedValueOnce([
       { _id: 'k1', sourceMember: { name: 'Alice', status: 'future_status' }, tags: [] }
@@ -535,7 +536,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
       total: 1,
       list: [{ _id: 'sv1', sourceMember: { name: 'Pub', status: 'future_status' } }]
     });
-    const skillVersions = await getSkillVersionList({ skillId: 's1', pageNum: 1, pageSize: 20 });
+    const skillVersions = await getSkillVersionList({ skillId: 's1', offset: 0, pageSize: 20 });
     expect(skillVersions.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
 
     mocks.post.mockResolvedValueOnce([
@@ -1257,6 +1258,27 @@ describe('frontend HTTP read boundary enum normalization', () => {
     expect(datasetTrainingErrors.list[0]?.items[0]?.mode).toBe(UNKNOWN_ENUM_VALUE);
     expect(datasetTrainingErrors.list[0]?.items[0]?.indexes[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(isKnownTrainingMode(datasetTrainingErrors.list[0]!.items[0]!.mode)).toBe(false);
+
+    const group = { ...datasetTrainingErrors.list[0], errorCount: 8, hasMoreItems: true };
+    mocks.post.mockResolvedValueOnce({ total: 1, list: [group] });
+    const items = await getDatasetTrainingErrorItems({
+      datasetId: 'ds1',
+      collectionId: 'c1',
+      offset: 5,
+      pageSize: 1
+    });
+    expect(mocks.post).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: {
+          datasetId: 'ds1',
+          collectionId: 'c1',
+          offset: 0,
+          pageSize: 1,
+          itemPagination: { offset: 5, pageSize: 1 }
+        }
+      })
+    );
+    expect(items).toEqual({ list: group.items, total: 8, hasMore: true });
 
     mocks.post.mockResolvedValueOnce({ _id: 'td1', mode: 'future_mode' });
     expect((await getTrainingDataDetail({ collectionId: 'c1', dataId: 'td1' }))?.mode).toBe(
@@ -2376,7 +2398,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
 
     mocks.post.mockResolvedValueOnce({
       context: buildContext(),
-      options: [],
+      list: [],
       total: 0,
       hasMore: false,
       breadcrumbs: []
@@ -2389,7 +2411,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
 
     mocks.post.mockResolvedValueOnce({
       context: buildContext({ notices: null }),
-      options: [],
+      list: [],
       total: 0,
       hasMore: false,
       breadcrumbs: []

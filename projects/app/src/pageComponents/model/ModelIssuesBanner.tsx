@@ -55,7 +55,7 @@ const TeamModelIssuesBanner = ({
   const { isOpen, onOpen, onClose } = useDisclosure();
   const noticeQuery = useQuery({
     queryKey: ['modelIssues', teamId, category, 'notice'],
-    queryFn: () => getModelIssues({ category, pageNum: 1, pageSize: 1 }),
+    queryFn: () => getModelIssues({ category, offset: 0, pageSize: 1 }),
     staleTime: 30_000
   });
   const total = noticeQuery.data?.total ?? 0;

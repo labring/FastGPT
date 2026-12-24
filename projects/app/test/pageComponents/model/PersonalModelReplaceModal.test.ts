@@ -181,7 +181,7 @@ it('opens related apps only for an owned dataset with a positive count', async (
   const issue = { modelId: 'llm', slot: 'agent', status: 'disabled' } as const;
   vi.mocked(getModelIssues).mockResolvedValue({
     total: 3,
-    resources: [
+    list: [
       {
         id: owned,
         parentId: '695acdbc5555957b22815603',
@@ -287,7 +287,7 @@ const issuePage = ({
   issues
 }: Pick<ModelIssueResourceItem, 'id' | 'issues'>): GetModelIssuesResponse => ({
   total: 31,
-  resources: [{ id, name: id, type: 'dataset', issues }],
+  list: [{ id, name: id, type: 'dataset', issues }],
   models: [],
   embeddingDatasetCount: 0
 });
@@ -312,7 +312,7 @@ it('translates the version subtitle after publishing a partial app replacement',
   };
   const firstPage: GetModelIssuesResponse = {
     total: 1,
-    resources: [app],
+    list: [app],
     models: [],
     embeddingDatasetCount: 0
   };
@@ -320,7 +320,7 @@ it('translates the version subtitle after publishing a partial app replacement',
     .mockResolvedValueOnce(firstPage)
     .mockResolvedValue({
       ...firstPage,
-      resources: [
+      list: [
         { ...app, publishedVersionName: 'config_model:replace_modal_title', issues: [remaining] }
       ]
     });
@@ -389,7 +389,7 @@ it.each([false, true])(
   async (reuseEmptyPage) => {
     const embeddingIssue = { ...agentIssue, modelId: 'embedding', slot: 'embedding' } as const;
     const firstPage = { ...issuePage({ id: firstId, issues: [embeddingIssue] }), total: 1 };
-    const emptyPage = { ...firstPage, resources: [] };
+    const emptyPage = { ...firstPage, list: [] };
     const queryKey = ['modelIssues', 'team', 'dataset', 'list'];
     vi.mocked(getModelIssues).mockResolvedValue(firstPage);
     vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
@@ -417,12 +417,12 @@ it.each([false, true])(
     }
 
     const previousResources =
-      client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.resources;
+      client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.list;
     await refresh({ ...emptyPage, total: 0 });
     await waitForModal(() => expect(dom.window.document.querySelector('section')).toBeNull());
     if (reuseEmptyPage) {
       expect(
-        client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.resources
+        client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.list
       ).toBe(previousResources);
     }
 
@@ -448,8 +448,8 @@ it.each([
       issues: [{ ...agentIssue, modelId: 'other-llm' }]
     });
     let currentFirstPage = firstPage;
-    vi.mocked(getModelIssues).mockImplementation(async ({ pageNum }) =>
-      pageNum === 1 ? currentFirstPage : secondPage
+    vi.mocked(getModelIssues).mockImplementation(async ({ offset }) =>
+      offset === 0 ? currentFirstPage : secondPage
     );
     vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
     vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
@@ -467,7 +467,7 @@ it.each([
     expect(dom.window.document.querySelector('section')?.textContent).toContain('replacement');
     expect(getModelIssues).toHaveBeenLastCalledWith({
       category: 'dataset',
-      pageNum: 2,
+      offset: firstPage.list.length,
       pageSize: 30,
       withResourceDetails: true
     });

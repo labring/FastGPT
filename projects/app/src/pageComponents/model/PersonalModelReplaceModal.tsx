@@ -81,10 +81,12 @@ const PersonalModelReplaceModal = ({
 
   const issuesQuery = useInfiniteQuery({
     queryKey: ['modelIssues', teamId, category, 'list'],
-    queryFn: ({ pageParam = 1 }) =>
-      getModelIssues({ category, pageNum: pageParam, pageSize, withResourceDetails: true }),
-    getNextPageParam: ({ resources, total }, pages) =>
-      resources.length > 0 && pages.length * pageSize < total ? pages.length + 1 : undefined
+    queryFn: ({ pageParam = 0 }) =>
+      getModelIssues({ category, offset: pageParam, pageSize, withResourceDetails: true }),
+    getNextPageParam: ({ list, total }, pages) => {
+      const offset = pages.reduce((sum, page) => sum + page.list.length, 0);
+      return list.length > 0 && offset < total ? offset : undefined;
+    }
   });
   const replace = useMutation({ mutationFn: postReplacePersonalModelReferences });
   const [updatingList, setUpdatingList] = useState(false);
@@ -92,7 +94,7 @@ const PersonalModelReplaceModal = ({
   const { data, hasNextPage, isError, isFetching, fetchNextPage } = issuesQuery;
   const canSubmit = selection.size > 0 && !busy && !isError;
   const resources = useMemo(() => {
-    const rows = data?.pages.flatMap((page) => page.resources) ?? [];
+    const rows = data?.pages.flatMap((page) => page.list) ?? [];
     return [...new Map(rows.map((resource) => [resource.id, resource])).values()];
   }, [data]);
   const [previousData, setPreviousData] = useState<typeof data>();
@@ -131,7 +133,7 @@ const PersonalModelReplaceModal = ({
   }, [busy, fetchNextPage, hasNextPage, isError, isFetching]);
 
   const appCounts = useQueries({
-    queries: (isDataset ? (data?.pages ?? []) : []).flatMap(({ resources }) => {
+    queries: (isDataset ? (data?.pages ?? []) : []).flatMap(({ list: resources }) => {
       if (resources.length === 0) return [];
       const datasetIds = resources.map(({ id }) => id);
       return {

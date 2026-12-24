@@ -33,7 +33,7 @@ export async function handler(
     stage: body.stage,
     verdict: body.verdict,
     offset: body.offset,
-    limit: body.limit
+    limit: body.pageSize
   });
 
   return GetModerationRecordsResponseSchema.parse(result);

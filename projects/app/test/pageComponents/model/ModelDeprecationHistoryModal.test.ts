@@ -263,7 +263,7 @@ it.each([0, 2])(
       expect(mocks.listFailures).toHaveBeenCalledWith({
         campaignId: 'plan',
         runIndex: 0,
-        pageNum: 1,
+        offset: 0,
         pageSize: 20
       });
 

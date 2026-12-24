@@ -8,6 +8,9 @@ import { insertAgentSkillDoc, updateOneAgentSkillDoc } from '@test/utils/agentSk
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
+import type { ListSkillVersionsResponse } from '@fastgpt/global/openapi/core/ai/skill/api';
+
+const callList = Call<unknown, Record<string, never>, ListSkillVersionsResponse>;
 
 describe('skill version list', () => {
   it('should return the publisher avatar', async () => {
@@ -31,7 +34,7 @@ describe('skill version list', () => {
     const member = await injectRepo(TeamMemberRepoToken).findUserAndAvatarById({
       id: publisher.tmbId
     });
-    const res = await Call(handler, {
+    const res = await callList(handler, {
       auth: root,
       body: {
         skillId: String(skill._id),
@@ -56,7 +59,7 @@ describe('skill version list', () => {
     });
     const skillId = String(skill._id);
 
-    const emptyCurrentRes = await Call(handler, {
+    const emptyCurrentRes = await callList(handler, {
       auth: root,
       body: {
         skillId,
@@ -109,7 +112,7 @@ describe('skill version list', () => {
       update: { $set: { currentVersionId: v2Id } }
     });
 
-    const allRes = await Call(handler, {
+    const allRes = await callList(handler, {
       auth: root,
       body: { skillId, pageSize: 10 }
     });
@@ -121,7 +124,10 @@ describe('skill version list', () => {
       { id: v1Id, isCurrent: false }
     ]);
 
-    const currentOnlyRes = await Call(handler, {
+    const next = await callList(handler, { auth: root, body: { skillId, offset: 1, pageSize: 2 } });
+    expect(next.data).toEqual({ total: 3, list: allRes.data.list.slice(1) });
+
+    const currentOnlyRes = await callList(handler, {
       auth: root,
       body: { skillId, pageSize: 10, isCurrent: true }
     });
@@ -129,7 +135,7 @@ describe('skill version list', () => {
     expect(currentOnlyRes.data.total).toBe(1);
     expect(currentOnlyRes.data.list.map((item) => item._id)).toEqual([v2Id]);
 
-    const nonCurrentRes = await Call(handler, {
+    const nonCurrentRes = await callList(handler, {
       auth: root,
       body: { skillId, pageSize: 10, isCurrent: false }
     });

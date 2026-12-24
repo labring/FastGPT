@@ -64,7 +64,7 @@ const normalizeSubjectFilter = (
 
 const optionsFor = (body: UsageFilterOptionsBody, manage = true): UsageFilterOptionsResponse => ({
   context: contextFor(normalizeSubjectFilter(body.subjectFilter), manage),
-  options: [],
+  list: [],
   total: 0,
   hasMore: false,
   breadcrumbs: []
@@ -166,7 +166,7 @@ describe('useUsageFilterController', () => {
     };
     mocks.options.mockImplementation(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
-      options: [
+      list: [
         {
           id: body.departmentDirectoryId ? a : b,
           name: body.departmentDirectoryId ? 'Sub Dept' : 'Root Dept',
@@ -235,7 +235,7 @@ describe('useUsageFilterController', () => {
     await act(async () => controller.navigate(a));
     mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
-      options: [{ id: b, name: 'Group B', status: TeamMemberStatusEnum.active }]
+      list: [{ id: b, name: 'Group B', status: TeamMemberStatusEnum.active }]
     }));
     await act(async () => controller.changeType('group'));
     await flush();
@@ -401,7 +401,7 @@ describe('useUsageFilterController', () => {
   it('browses, searches, navigates, appends options, and handles ORG_PATH_RESET in a single options call', async () => {
     mocks.options.mockImplementation(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
-      options: [{ id: a, name: 'Option A', status: TeamMemberStatusEnum.active }],
+      list: [{ id: a, name: 'Option A', status: TeamMemberStatusEnum.active }],
       total: 2,
       hasMore: body.intent === 'options' && (body.pagination?.offset ?? 0) === 0
     }));
@@ -424,7 +424,7 @@ describe('useUsageFilterController', () => {
         selectionChanged: true,
         resetPagination: true
       },
-      options: [{ id: b, name: 'Root Dept', status: TeamMemberStatusEnum.active }],
+      list: [{ id: b, name: 'Root Dept', status: TeamMemberStatusEnum.active }],
       total: 1,
       hasMore: false
     }));

@@ -258,9 +258,9 @@ describe('moderationRecordService (MongoDB integration)', () => {
           stage: 'legacy_stage',
           verdict: 'legacy_verdict',
           offset: 0,
-          limit: 20
+          pageSize: 10
         })
-      ).toEqual({ stage: undefined, verdict: undefined, offset: 0, limit: 20 });
+      ).toEqual({ stage: undefined, verdict: undefined, offset: 0, pageSize: 10 });
 
       expect(
         GetModerationRecordsBodySchema.parse({ stage: ModerationStageEnum.entry, verdict: 'block' })

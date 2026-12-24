@@ -1,4 +1,5 @@
 import z from 'zod';
+import { OffsetPaginationParamsSchema, OffsetPaginationResponseSchema } from '../../../../api';
 import { ModerationCheckInputSchema, type ModerationResultType } from '@fastgpt-plugin/sdk-client';
 import { BoolSchema, IntSchema } from '../../../../../common/zod';
 import { optionalFallbackEnum } from '../../../../../common/zod/enum';
@@ -132,18 +133,18 @@ export type UpdateModerationPolicyResponseType = SystemModerationPolicyReadType;
  * Tags: ['PluginAdmin', 'Read']
  * ============================================================================ */
 
-export const GetModerationRecordsBodySchema = z.object({
+export const GetModerationRecordsBodySchema = OffsetPaginationParamsSchema.extend({
   stage: optionalFallbackEnum(ModerationStageEnum).meta({ description: '审核环节' }),
   verdict: optionalFallbackEnum(ModerationVerdictValues).meta({ description: '裁决结果' }),
-  offset: IntSchema.default(0).meta({ description: '分页 offset' }),
-  limit: IntSchema.min(1).max(100).default(20).meta({ description: '分页 limit' })
+  pageSize: IntSchema.positive()
+    .max(100)
+    .default(20)
+    .meta({ example: 20, description: '每页记录数，最大 100' })
 });
 export type GetModerationRecordsBodyType = z.infer<typeof GetModerationRecordsBodySchema>;
 
-export const GetModerationRecordsResponseSchema = z.object({
-  total: z.number().meta({ description: '总条数' }),
-  list: z.array(ModerationRecordSchema).meta({ description: '记录列表' })
-});
+export const GetModerationRecordsResponseSchema =
+  OffsetPaginationResponseSchema(ModerationRecordSchema);
 export type GetModerationRecordsResponseType = z.infer<typeof GetModerationRecordsResponseSchema>;
 
 /* API: Restore moderation plugin

@@ -250,7 +250,7 @@ export const useUsageFilterController = ({
         if (response.context.canManageMembers) {
           setDirectory(response);
           setOptions((prev) =>
-            append && !resetDirectory ? [...prev, ...response.options] : response.options
+            append && !resetDirectory ? [...prev, ...response.list] : response.list
           );
         }
       })

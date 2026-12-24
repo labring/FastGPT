@@ -15,6 +15,7 @@ import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React from 'react';
+import { toOffsetParams } from '@/web/common/api/pagination';
 import {
   postListModelDeprecationFailures,
   postListModelDeprecationInforms,
@@ -73,7 +74,7 @@ const ModelDeprecationHistoryModal = ({
     manual: true
   });
   React.useEffect(() => {
-    void runAsync({ pageNum, pageSize });
+    void runAsync(toOffsetParams({ pageNum, pageSize }));
   }, [pageNum, runAsync]);
   const modelNames = React.useMemo(
     () => new Map(models.map((model) => [model.modelId, model.name || model.model])),
@@ -195,7 +196,7 @@ const ModelDeprecationHistoryModal = ({
                       item={item}
                       modelNames={modelNames}
                       channelLabels={channelLabels}
-                      onRefresh={() => void runAsync({ pageNum, pageSize })}
+                      onRefresh={() => void runAsync(toOffsetParams({ pageNum, pageSize }))}
                     />
                   ))
                 )}
@@ -456,7 +457,7 @@ const FailureModal = ({
   const { loading, runAsync } = useRequest(postListModelDeprecationFailures);
 
   React.useEffect(() => {
-    void runAsync({ campaignId, runIndex, pageNum, pageSize }).then((data) => {
+    void runAsync(toOffsetParams({ campaignId, runIndex, pageNum, pageSize })).then((data) => {
       setItems(data.list);
       setTotal(data.total);
     });

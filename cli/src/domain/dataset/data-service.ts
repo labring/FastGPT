@@ -1,4 +1,5 @@
 import {
+  DatasetDataListPageSizeLimit,
   DeleteDatasetDataQuerySchema,
   GetDatasetDataDetailQuerySchema,
   GetDatasetDataListBodySchema,
@@ -64,6 +65,9 @@ export function createDatasetDataService(): DatasetDataService {
         ...(page !== undefined ? { pageNum: page } : {})
       });
 
+      if (validatedBody.pageSize !== undefined) {
+        validatedBody.pageSize = Math.min(validatedBody.pageSize, DatasetDataListPageSizeLimit);
+      }
       const res = await client.request<GetDatasetDataListResponse>({
         method: 'POST',
         path: '/core/dataset/data/v2/list',
@@ -73,7 +77,7 @@ export function createDatasetDataService(): DatasetDataService {
       return createSuccessResult({
         data: res,
         meta: buildPaginationMeta({
-          validatedBody: validatedBody as Record<string, unknown>,
+          validatedBody,
           total: res.total,
           count: res.list.length
         })

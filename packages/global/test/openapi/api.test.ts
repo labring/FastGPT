@@ -1,6 +1,13 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   createPaginationSchema,
+  OffsetPaginationParamsSchema,
+  OffsetPaginationResponseSchema,
+  CursorPaginationParamsSchema,
+  CursorPaginationResponseSchema,
+  LinkedPaginationParamsSchema,
+  LinkedPaginationResponseSchema,
+  type LinkedPaginationParams,
   LinkedListResponseSchema,
   LinkedPaginationSchema,
   type LinkedPaginationProps,
@@ -141,7 +148,7 @@ describe('shared API schemas', () => {
   it('applies the common limit to standalone list APIs and their OpenAPI metadata', () => {
     const query = Object.fromEntries(
       new URLSearchParams(
-        'pageNum=1&pageSize=500&channelType=system&requestId=&codeType=all&startTimestamp=1791734400000&endTimestamp=1791907199999'
+        'offset=500&pageSize=500&channelType=system&requestId=&codeType=all&startTimestamp=1791734400000&endTimestamp=1791907199999'
       )
     );
     for (const { schema, input } of [
@@ -174,6 +181,55 @@ describe('shared API schemas', () => {
         hasMoreNext: true
       }).list[0].anchor
     ).toEqual(anchor);
+  });
+});
+
+describe('standard pagination contracts', () => {
+  it('keeps zero offsets, rejects invalid positions and requires the filtered total', () => {
+    expect(OffsetPaginationParamsSchema.parse({ offset: '0', pageNum: 3, pageSize: '30' })).toEqual(
+      {
+        offset: 0,
+        pageSize: 30
+      }
+    );
+    for (const offset of [-1, 1.5, 'abcd']) {
+      expect(OffsetPaginationParamsSchema.safeParse({ offset }).success).toBe(false);
+    }
+    const response = OffsetPaginationResponseSchema(z.string());
+    expect(response.safeParse({ list: [] }).success).toBe(false);
+    expect(response.parse({ list: [], total: 10 }).total).toBe(10);
+  });
+
+  it('round-trips a composite cursor and ends only when the cursor is absent', () => {
+    const cursor = z.object({ timestamp: z.int(), id: z.string() });
+    const request = CursorPaginationParamsSchema(cursor);
+    const response = CursorPaginationResponseSchema(z.string(), cursor);
+    const nextCursor = { timestamp: 123, id: 'item' };
+    expect(request.parse({})).toEqual({});
+    const first = response.parse({ list: ['item'], nextCursor });
+    expect(request.parse({ cursor: first.nextCursor }).cursor).toEqual(nextCursor);
+    expect(response.parse({ list: ['end'] }).nextCursor).toBeUndefined();
+  });
+
+  it('requires one direction and a continuation cursor, preserving anchor zero', () => {
+    const cursor = z.object({ id: z.string(), anchor: z.int() });
+    const request = LinkedPaginationParamsSchema(cursor);
+    const position = { id: 'chunk', anchor: 0 };
+    expect(request.parse({ direction: 'initial' }).cursor).toBeUndefined();
+    for (const direction of ['prev', 'next']) {
+      expect(request.safeParse({ direction }).success).toBe(false);
+      expect(request.parse({ direction, cursor: position }).cursor).toEqual(position);
+    }
+    expect(request.safeParse({ direction: ['prev', 'next'], cursor: position }).success).toBe(
+      false
+    );
+    const response = LinkedPaginationResponseSchema(z.string(), cursor);
+    expect(
+      response.parse({ list: ['chunk'], prevCursor: null, nextCursor: position }).prevCursor
+    ).toBeNull();
+    expectTypeOf<
+      Extract<LinkedPaginationParams<string>, { direction: 'next' }>['cursor']
+    >().toEqualTypeOf<string>();
   });
 });
 

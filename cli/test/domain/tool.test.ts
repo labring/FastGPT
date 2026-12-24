@@ -232,8 +232,8 @@ describe('Tool Domain Services (folder / mcp / http)', () => {
         return undefined;
       }
       if (path === '/core/app/toolSet/listV2') {
-        expect(body.parentId).toBe(HTTP_ID);
-        return { total: 1, list: [{ id: `http-${HTTP_ID}/get_weather`, name: 'get_weather' }] };
+        expect(body).toEqual({ parentId: HTTP_ID, offset: 10, pageSize: 10 });
+        return { total: 11, list: [{ id: `http-${HTTP_ID}/get_weather`, name: 'get_weather' }] };
       }
       if (path === '/core/app/detail') {
         return {
@@ -282,9 +282,9 @@ describe('Tool Domain Services (folder / mcp / http)', () => {
 
     const children = await httpService.listChildren({
       client,
-      input: { appId: HTTP_ID, page: 1, pageSize: 10 }
+      input: { appId: HTTP_ID, page: 2, pageSize: 10 }
     });
-    expect(children.meta).toEqual({ total: 1, page: 1, pageSize: 10, hasMore: false, count: 1 });
+    expect(children.meta).toEqual({ total: 11, page: 2, pageSize: 10, hasMore: false, count: 1 });
 
     const updated = await httpService.update({
       client,

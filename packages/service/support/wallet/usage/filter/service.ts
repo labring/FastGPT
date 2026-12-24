@@ -2,6 +2,7 @@ import type {
   UsageSubjectFilter,
   UsageFilterOption
 } from '@fastgpt/global/support/wallet/usage/filter';
+import type { UsageFilterOptionsResponse } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import { UsageFilterContextSchema } from '@fastgpt/global/support/wallet/usage/filter';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
@@ -213,14 +214,14 @@ export const getUsageFilterOptions = async ({
   defaultGroupName?: string;
   offset: number;
   pageSize: number;
-}) => {
+}): Promise<UsageFilterOptionsResponse> => {
   const { context, departments, directoryId } = result;
-  const empty = {
+  const empty: UsageFilterOptionsResponse = {
     context,
-    options: [] as UsageFilterOption[],
+    list: [],
     total: 0,
     hasMore: false,
-    breadcrumbs: [] as { id: string; name: string }[]
+    breadcrumbs: []
   };
   if (!context.canManageMembers) return empty;
   const effectiveSearchKey = context.notices.includes('ORG_PATH_RESET') ? '' : searchKey;
@@ -241,7 +242,7 @@ export const getUsageFilterOptions = async ({
       ...empty,
       total,
       hasMore: effectiveOffset + members.length < total,
-      options: members.map((item) => ({
+      list: members.map((item) => ({
         id: item._id,
         ...formatSourceMember({
           name: item.name,
@@ -269,7 +270,7 @@ export const getUsageFilterOptions = async ({
       ...empty,
       total,
       hasMore: effectiveOffset + groups.length < total,
-      options: groups.map((item) => ({
+      list: groups.map((item) => ({
         id: item._id,
         ...formatSourceMember(item),
         isDefault: item.name === DefaultGroupName
@@ -311,7 +312,7 @@ export const getUsageFilterOptions = async ({
     }));
   return {
     ...empty,
-    options,
+    list: options,
     total: matches.length,
     hasMore: effectiveOffset + options.length < matches.length,
     departmentDirectory: {

@@ -29,6 +29,7 @@ import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tool
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import { toOffsetParams } from '@/web/common/api/pagination';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import dayjs from 'dayjs';
 import { useCallback, useRef, useState } from 'react';
@@ -67,7 +68,7 @@ const InvoiceManageTable = () => {
     total,
     pageSize,
     getData
-  } = usePagination(getInvoiceList, {
+  } = usePagination((params) => getInvoiceList(toOffsetParams(params)), {
     defaultPageSize: 20,
     pageSizeCacheKey: 'users-invoice-list',
     params: searchParams,
@@ -296,7 +297,6 @@ function InvoiceDetailModal({
 }
 
 function LabelItem({ label, value }: { label: string; value?: string }) {
-  const { t } = useSafeTranslation();
   return (
     <Flex alignItems={'center'} justify={'space-between'}>
       <FormLabel flex={'0 0 120px'}>{label}</FormLabel>

@@ -31,16 +31,17 @@ describe('Agent Domain Services (agent / folder / version / logs)', () => {
     let seenBody: unknown;
     const client = createMockClient(({ body }) => {
       seenBody = body;
-      return { total: 1, list: [{ _id: AGENT_ID, name: 'Bot', type: AppTypeEnum.chatAgent }] };
+      return { total: 501, list: [{ _id: AGENT_ID, name: 'Bot', type: AppTypeEnum.chatAgent }] };
     });
 
-    const listRes = await agentService.list({ client, input: { page: 1, pageSize: 10 } });
+    const listRes = await agentService.list({ client, input: { page: 2, pageSize: 1000 } });
     expect(seenBody).toMatchObject({
       type: [AppTypeEnum.chatAgent, AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.folder],
-      pageNum: 1,
-      pageSize: 10
+      offset: 500,
+      pageSize: 500
     });
-    expect(listRes.meta).toMatchObject({ total: 1, count: 1, hasMore: false });
+    expect(seenBody).not.toHaveProperty('pageNum');
+    expect(listRes.meta).toEqual({ total: 501, page: 2, pageSize: 500, count: 1, hasMore: false });
 
     await expect(
       agentService.list({ client, input: { type: ['workflow'] } })
@@ -185,9 +186,10 @@ describe('Agent Domain Services (agent / folder / version / logs)', () => {
 
     const listRes = await versionService.list({
       client,
-      input: { appId: AGENT_ID, isPublish: true, page: 1, pageSize: 1 }
+      input: { appId: AGENT_ID, isPublish: true, page: 2, pageSize: 1 }
     });
-    expect(listRes.meta).toMatchObject({ total: 2, count: 1, hasMore: true });
+    expect(seen[0].body).toEqual({ appId: AGENT_ID, isPublish: true, offset: 1, pageSize: 1 });
+    expect(listRes.meta).toEqual({ total: 2, page: 2, pageSize: 1, count: 1, hasMore: false });
 
     const latestRes = await versionService.getDetail({ client, appId: AGENT_ID });
     expect(latestRes.data).toMatchObject({ versionId: VERSION_ID });

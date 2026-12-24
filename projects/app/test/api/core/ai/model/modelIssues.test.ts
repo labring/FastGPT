@@ -92,7 +92,7 @@ describe('GET /api/core/ai/model/references/issues', () => {
     expect(response.code).toBe(200);
     expect(response.data).toEqual({
       total: 0,
-      resources: [],
+      list: [],
       models: [],
       embeddingDatasetCount: 0
     });
@@ -212,8 +212,8 @@ describe('GET /api/core/ai/model/references/issues', () => {
       .map(({ _id }) => String(_id))
       .sort()
       .reverse();
-    expect(result.data.resources.map(({ id }) => id)).toEqual(expected.slice(0, 2));
-    expect(result.data.resources[0].issues).toEqual([
+    expect(result.data.list.map(({ id }) => id)).toEqual(expected.slice(0, 2));
+    expect(result.data.list[0].issues).toEqual([
       {
         modelId: retiredId,
         status: 'invalid',
@@ -261,12 +261,26 @@ describe('GET /api/core/ai/model/references/issues', () => {
       orgIds: expect.arrayContaining([String(parentOrg._id)])
     });
 
+    const next = await callIssues({
+      auth: member,
+      query: {
+        category: 'agent',
+        statuses: ['invalid'],
+        modelId: retiredId,
+        pageSize: '2',
+        offset: '1'
+      }
+    });
+    expect(next.data.list.map(({ id }) => id)).toEqual(expected.slice(1));
+    expect(next.data.models).toEqual(result.data.models);
+    expect(next.data.total).toBe(3);
+
     const toolResult = await callIssues({
       auth: member,
       query: { category: 'tool', withResourceDetails: 'true' }
     });
-    expect(toolResult.data.resources.map(({ id }) => id)).toEqual([String(plugin._id)]);
-    expect(toolResult.data.resources[0].publishedVersionName).toBe('Stable tool release');
+    expect(toolResult.data.list.map(({ id }) => id)).toEqual([String(plugin._id)]);
+    expect(toolResult.data.list[0].publishedVersionName).toBe('Stable tool release');
     personalAcl.mockClear();
     inheritedAcl.mockClear();
     const ownerResult = await callIssues({ auth: owner, query: { category: 'agent' } });
@@ -310,7 +324,7 @@ describe('GET /api/core/ai/model/references/issues', () => {
     expect(result.data).toMatchObject({
       total: 1,
       embeddingDatasetCount: 0,
-      resources: [
+      list: [
         {
           id: String(dataset._id),
           name: 'Historical models',
@@ -333,7 +347,7 @@ describe('GET /api/core/ai/model/references/issues', () => {
       ]
     });
 
-    const [resource] = result.data.resources;
+    const [resource] = result.data.list;
     expect(resource.issues[0].slot).toBeUndefined();
     const select = (issue: (typeof resource.issues)[number]) =>
       selectPersonalReplacement({
@@ -353,7 +367,7 @@ describe('GET /api/core/ai/model/references/issues', () => {
       auth,
       query: { ...query, statuses: 'disabled,invalid' }
     });
-    expect(filtered.data.resources[0].issues.map(({ modelId }) => modelId)).toEqual([
+    expect(filtered.data.list[0].issues.map(({ modelId }) => modelId)).toEqual([
       legacySlotId,
       knownId
     ]);
@@ -438,18 +452,28 @@ describe('GET /api/core/ai/model/references/issues', () => {
     const query = { category: 'dataset', withResourceDetails: 'true' };
     const { data } = await callIssues({ auth: owner, query });
     expect(data.total).toBe(2);
-    expect(data.resources).toEqual(
+    expect(data.list).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: String(ordinary._id), datasetDataCount: 2 }),
         expect.objectContaining({ id: String(apiDataset._id), datasetDataCount: 0 })
       ])
     );
-    expect(data.resources.find(({ id }) => id === String(ordinary._id))?.issues).toHaveLength(3);
+    expect(data.list.find(({ id }) => id === String(ordinary._id))?.issues).toHaveLength(3);
     expect(
-      data.resources.find(({ id }) => id === String(apiDataset._id))?.issues.map(({ slot }) => slot)
+      data.list.find(({ id }) => id === String(apiDataset._id))?.issues.map(({ slot }) => slot)
     ).toEqual(['agent', 'vlm']);
     expect(data.embeddingDatasetCount).toBe(1);
     expect(data.models.find((model) => model.modelId === modelId)?.datasetCount).toBe(2);
+
+    // 横幅只取一条，统计仍覆盖全部可操作的知识库。
+    const notice = await callIssues({
+      auth: owner,
+      query: { category: 'dataset', offset: '0', pageSize: '1' }
+    });
+    expect(notice.data.list).toHaveLength(1);
+    expect(notice.data.total).toBe(data.total);
+    expect(notice.data.embeddingDatasetCount).toBe(data.embeddingDatasetCount);
+    expect(notice.data.models).toEqual(data.models);
 
     const creator = await callIssues({ auth: member, query });
     expect(creator.data.total).toBe(4);
