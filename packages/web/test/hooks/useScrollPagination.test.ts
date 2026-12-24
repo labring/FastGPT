@@ -277,13 +277,89 @@ describe('useScrollPagination', () => {
     expect(requests[1].params.offset).toBe(30);
     await act(async () => requests[1].resolve({ list: ['next'], total: 40 }));
     await act(async () => {
-      state.setData((rows) => rows.slice(1));
-      state.removeFromPage(1);
+      state.removeFromPage((rows) => rows.slice(1));
       void state.loadMore();
     });
     expect(requests[2].params.offset).toBe(30);
     await act(async () => root.unmount());
     expect(requests[2].controller?.signal.aborted).toBe(true);
+  });
+
+  it.each(['delete first', 'search first', 'same query'])(
+    'only deducts rows still present when deletion completes (%s)',
+    async (order) => {
+      const { api, requests } = createDeferredApi();
+      const root = createRoot(document.createElement('div'));
+      const onState = vi.fn<HarnessProps['onState']>();
+      const state = () => onState.mock.lastCall![0];
+      const render = (query: string) => renderHarness(root, { api, pageSize: 20, query, onState });
+      const page = (query: string) => ({
+        list: Array.from({ length: 20 }, (_, i) => query + i),
+        total: 40
+      });
+      try {
+        await render('a');
+        await act(async () => requests[0].resolve(page('a')));
+        const { removeFromPage } = state();
+        const remove = () => removeFromPage((rows) => rows.filter((row) => row !== 'a0'));
+        const same = order === 'same query';
+        if (same) {
+          await act(async () => {
+            void state().loadMore();
+          });
+        } else {
+          await render('b');
+        }
+        if (order === 'search first') await act(async () => requests[1].resolve(page('b')));
+        const before = state().data;
+        await act(async () => {
+          remove();
+          remove();
+        });
+        expect(requests[1].controller?.signal.aborted).toBe(same);
+        if (!same) {
+          expect(state().total).toBe(order === 'search first' ? 40 : 0);
+          expect(state().data).toBe(before);
+        }
+        if (order !== 'search first') await act(async () => requests[1].resolve(page('b')));
+        expect(state()).toMatchObject({
+          data: same ? page('a').list.slice(1) : page('b').list,
+          total: same ? 39 : 40,
+          hasMore: true
+        });
+        await act(async () => {
+          void state().loadMore();
+        });
+        expect(requests[2].params).toMatchObject({
+          query: same ? 'a' : 'b',
+          offset: same ? 19 : 20
+        });
+      } finally {
+        await act(async () => root.unmount());
+      }
+    }
+  );
+
+  it('clears unseen records as well as the loaded page when all histories are deleted', async () => {
+    const { api, requests } = createDeferredApi();
+    const root = createRoot(document.createElement('div'));
+    const onState = vi.fn<HarnessProps['onState']>();
+    const state = () => onState.mock.lastCall![0];
+    try {
+      await renderHarness(root, { api, query: 'chat', onState });
+      await act(async () => requests[0].resolve({ list: ['a'], total: 40 }));
+      await act(async () => {
+        void state().loadMore();
+      });
+      await act(async () => {
+        state().removeFromPage('all');
+      });
+      expect(requests[1].controller?.signal.aborted).toBe(true);
+      await act(async () => requests[1].resolve({ list: ['b'], total: 40 }));
+      expect(state()).toMatchObject({ data: [], total: 0, hasMore: false, isEmpty: true });
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it('omits the initial cursor and retries a failed page at the same cursor', async () => {

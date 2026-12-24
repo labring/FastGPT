@@ -18,7 +18,6 @@ const mocks = vi.hoisted(() => ({
     pathname: '/test',
     replace: vi.fn()
   },
-  isPc: false,
   toast: vi.fn()
 }));
 
@@ -27,7 +26,7 @@ vi.mock('next/router', () => ({
 }));
 
 vi.mock('../../hooks/useSystem', () => ({
-  useSystem: () => ({ isPc: mocks.isPc })
+  useSystem: () => ({ isPc: false })
 }));
 
 vi.mock('../../hooks/useToast', () => ({
@@ -40,15 +39,6 @@ vi.mock('next-i18next', () => ({
 
 vi.mock('../../components/common/Icon', () => ({
   default: () => null
-}));
-
-vi.mock('../../components/common/MyMenu', () => ({
-  default: ({ menuList }: { menuList: { children: { label: string; onClick: () => void }[] }[] }) =>
-    menuList.flatMap(({ children }) =>
-      children.map(({ label, onClick }) =>
-        React.createElement('button', { key: label, onClick }, label)
-      )
-    )
 }));
 
 vi.mock('@chakra-ui/react', () => ({
@@ -123,7 +113,6 @@ describe('usePagination', () => {
     vi.useFakeTimers();
     mocks.router.query = {};
     mocks.router.replace.mockReset();
-    mocks.isPc = false;
     mocks.toast.mockReset();
     container = document.createElement('div');
     root = createRoot(container);
@@ -161,8 +150,8 @@ describe('usePagination', () => {
       const done = vi.fn();
       let state!: Parameters<HarnessProps['onState']>[0];
       function Table({ team, filter }: { team: string; filter: string }) {
-        const page = usePagination<{ filter: string }, string>(api, {
-          params: { filter },
+        const page = usePagination<{ filter: { dates: Date[] } }, string>(api, {
+          params: { filter: { dates: [new Date(filter === 'all' ? 0 : 1)] } },
           refreshDeps: [team]
         });
         useEffect(() => {
@@ -303,7 +292,6 @@ describe('usePagination', () => {
     const onState = vi.fn<HarnessProps['onState']>();
     const props = { api, onState } as const;
     mocks.router.query = { page: '2' };
-    mocks.isPc = true;
     await renderHarness(root, { ...props, forceFirstPage: false });
     expect(requests[0].params.offset).toBe(1);
     await act(async () => requests[0].resolve({ list: ['old second page'], total: 30 }));
@@ -314,11 +302,7 @@ describe('usePagination', () => {
     });
     await act(async () => {
       if (trigger === 'page size change') {
-        const option = Array.from(container.querySelectorAll('button')).find(
-          (button) => button.textContent === '10'
-        );
-        if (!option) throw new Error('Missing page size option');
-        option.click();
+        void onState.mock.lastCall?.[0].paginationProps.onPageSizeChange(10);
       } else {
         void onState.mock.lastCall?.[0].getData(2);
       }

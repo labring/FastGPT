@@ -110,7 +110,6 @@ const DataCard = () => {
     setData: setDatasetDataList
   } = useScrollPagination(getDatasetDataList, {
     params: scrollParams,
-    refreshDeps: [searchText, collectionId],
     EmptyTip: EmptyTipDom
   });
   const showSkeleton = isInitialLoading || (isLoading && datasetDataList.length === 0);
@@ -344,10 +343,7 @@ const DataCard = () => {
   const onDeleteOneData = useMemoizedFn(async (dataId: string) => {
     try {
       await delOneDatasetDataById(dataId);
-      if (datasetDataList.some((data) => data._id === dataId)) {
-        setDatasetDataList((prev) => prev.filter((data) => data._id !== dataId));
-        removeFromPage(1);
-      }
+      removeFromPage((rows) => rows.filter((data) => data._id !== dataId));
       setMediaTimelineState((prev) =>
         prev.collectionId === collectionId
           ? {

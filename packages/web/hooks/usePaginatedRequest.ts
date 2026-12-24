@@ -62,41 +62,6 @@ export const withRequestAbortController = <T>(controller: AbortController, fn: (
 export const getCurrentRequestAbortController = (): AbortController | undefined =>
   requestAbortControllerStack.at(-1);
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (!value || typeof value !== 'object') return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-};
-
-/** 深比较查询参数（支持原始值、Date、Array 与普通对象），用于避免内联 params 每次渲染触发重查。 */
-export const isPaginationParamsEqual = (a: unknown, b: unknown): boolean => {
-  if (Object.is(a, b)) return true;
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((item, i) => isPaginationParamsEqual(item, b[i]));
-  }
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const keysA = Object.keys(a);
-    const keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    return keysA.every(
-      (key) =>
-        Object.prototype.hasOwnProperty.call(b, key) && isPaginationParamsEqual(a[key], b[key])
-    );
-  }
-  return false;
-};
-
-/** 仅当深层值发生变化时更新引用，使内联 params 对象可作为稳定的刷新依赖。 */
-export const useStablePaginationParams = <T>(params: T): T => {
-  const [stable, setStable] = useState(params);
-  if (!isPaginationParamsEqual(stable, params)) {
-    setStable(params);
-    return params;
-  }
-  return stable;
-};
-
 /** 一个实例只管理一个可相互替换的请求方向。同步锁覆盖 React 提交前的重复触发。 */
 export function usePaginatedRequest(showErrorToast = true) {
   const { t } = useTranslation();

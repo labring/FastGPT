@@ -16,10 +16,10 @@ import {
 } from '@fastgpt/global/openapi/api';
 import {
   usePaginatedRequest,
-  useStablePaginationParams,
   useSyncState,
   withRequestAbortController
 } from './usePaginatedRequest';
+import { useMemoEnhance } from './useMemoEnhance';
 
 type OffsetPage<T> = OffsetPaginationResponse<T> & { replace?: boolean };
 
@@ -118,7 +118,7 @@ function useScrollPaginationImpl<P, T, C, R>(
   const local = usePaginatedRequest(showErrorToast);
   const [data, setData, getData] = useSyncState<T[]>(initialPage?.list ?? []);
   const [response, setResponse] = useState<R>();
-  const [total, setTotalState] = useSyncState<number>(initialPage?.total ?? 0);
+  const [total, setTotalState, getTotal] = useSyncState<number>(initialPage?.total ?? 0);
   const consumedOffsetRef = useRef(initialPage?.list.length ?? 0);
   const nextCursorRef = useRef<C>();
   const [hasMore, setHasMore, getHasMore] = useSyncState<boolean>(
@@ -303,14 +303,23 @@ function useScrollPaginationImpl<P, T, C, R>(
     retryInit.current ? refreshList(retryInit.current) : loadMore()
   );
 
-  // 仅服务端确认移出结果集后调用。展示去重和局部替换均不调用此操作。
-  const removeFromPage = useMemoizedFn((count: number) => {
-    reset();
-    consumedOffsetRef.current = Math.max(0, consumedOffsetRef.current - count);
-    setTotal((value) => Math.max(0, value - count));
+  // 删除完成时只扣减当前结果中实际移除的行。清空全部时还要扣除未加载的记录。
+  const removeFromPage = useMemoizedFn((update: ((rows: T[]) => T[]) | 'all') => {
+    const current = getData();
+    const next = update === 'all' ? [] : update(current);
+    const removed = current.length - next.length;
+    if (update === 'all' || removed > 0) {
+      reset();
+      consumedOffsetRef.current =
+        update === 'all' ? 0 : Math.max(0, consumedOffsetRef.current - removed);
+      setTotal(update === 'all' ? 0 : Math.max(0, getTotal() - removed));
+    }
+    // 组内删除可能只更新行内容。未命中时保留列表引用，避免中断当前结果的后台刷新。
+    if (removed || next.some((row, index) => row !== current[index])) setData(next);
+    return { data: next, total: getTotal() };
   });
 
-  const stableParams = useStablePaginationParams(params);
+  const stableParams = useMemoEnhance(() => params, [params]);
   const query = useCreation(() => ({}), [stableParams, ...refreshDeps]);
   const throttled = useThrottleFn(() => void refreshList(), { wait: throttleWait });
   const debounced = useDebounceFn(() => void refreshList(), { wait: debounceWait });

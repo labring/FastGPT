@@ -60,8 +60,13 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
           isEmpty: pendingTotal === 0 && pendingData.length === 0,
           error: null,
           isInitialLoading: false,
-          setData: setPendingData,
-          removeFromPage: (n: number) => setPendingTotal((v) => v - n),
+          removeFromPage: (update: (rows: typeof pendingData) => typeof pendingData) => {
+            const data = update(pendingData);
+            const total = pendingTotal - (pendingData.length - data.length);
+            setPendingData(data);
+            setPendingTotal(total);
+            return { data, total };
+          },
           refreshList: () => {
             mocks.refreshPendingList();
             if (mocks.refreshNextMembers !== null) {

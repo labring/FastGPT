@@ -1,8 +1,7 @@
 import React, { type RefObject } from 'react';
-import { Flex, Box, type FlexProps } from '@chakra-ui/react';
+import { Flex, Box, Menu, MenuButton, MenuItem, MenuList, type FlexProps } from '@chakra-ui/react';
 import MyIcon from '../Icon';
 import type { IconNameType } from '../Icon/type';
-import MyMenu from '../MyMenu';
 import { useTranslation } from 'next-i18next';
 import { useSystem } from '../../../hooks/useSystem';
 
@@ -110,33 +109,36 @@ export default function Pagination({
       </Flex>
 
       {isPc && (
-        <MyMenu
-          menuList={[
-            {
-              label: '',
-              children: pageSizeOptions.map((item) => ({
-                label: `${item}`,
-                isActive: pageSize === item,
-                menuItemStyles:
-                  pageSize === item ? { color: 'primary.700', fontWeight: 'bold' } : undefined,
-                onClick: () => onPageSizeChange(item)
-              }))
-            }
-          ]}
-          Button={
-            <Flex alignItems={'center'} cursor={'pointer'}>
-              <Box color={'myGray.900'}>{pageSize}</Box>
-              <Box mx={1} color={'myGray.500'}>
+        <Menu strategy="fixed" isLazy>
+          <MenuButton type="button" whiteSpace="nowrap">
+            <Flex as="span" alignItems="center">
+              <Box as="span" color="myGray.900">
+                {pageSize}
+              </Box>
+              <Box as="span" mx={1} color="myGray.500">
                 /
               </Box>
-              <Box color={'myGray.500'}>{t('common:page')}</Box>
-              <MyIcon ml={1} name={'core/chat/chevronDown'} w={'14px'} color={'myGray.900'} />
+              <Box as="span" color="myGray.500">
+                {t('common:page')}
+              </Box>
+              <MyIcon ml={1} name="core/chat/chevronDown" w="14px" color="myGray.900" />
             </Flex>
-          }
-        />
+          </MenuButton>
+          <MenuList minW="80px" p="6px">
+            {pageSizeOptions.map((size) => (
+              <MenuItem
+                key={size}
+                borderRadius="sm"
+                color={pageSize === size ? 'primary.700' : 'myGray.600'}
+                fontWeight={pageSize === size ? 'bold' : 'normal'}
+                onClick={() => onPageSizeChange(size)}
+              >
+                {size}
+              </MenuItem>
+            ))}
+          </MenuList>
+        </Menu>
       )}
     </Flex>
   );
 }
-
-export { default as PaginationFooter } from './Footer';

@@ -19,7 +19,7 @@ import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useMemoizedFn } from 'ahooks';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import RawSourceBox from '@/components/core/dataset/RawSourceBox';
 import {
   deleteTrainingData,
@@ -245,7 +245,6 @@ const TrainingErrorList = ({
   });
   const [editChunk, setEditChunk] = useState<GetTrainingDataDetailResponse>();
   const datasetScrollRef = useRef<HTMLDivElement>(null);
-  const trainingErrorDataRef = useRef<TrainingErrorListItem[]>([]);
   const { data, setData, removeFromPage, scrollProps, isInitialLoading, total, refreshList } =
     useScrollPagination<unknown, TrainingErrorListItem>(
       (position, controller) =>
@@ -269,10 +268,6 @@ const TrainingErrorList = ({
       }
     );
 
-  useEffect(() => {
-    trainingErrorDataRef.current = data;
-  }, [data]);
-
   /**
    * 单条异常被删除、重试或编辑后都会离开异常列表，这里只修补当前列表。
    * dataset 视图保留每个 collection 已加载的 items 数量，避免“加载更多”后的内容缩回首屏数量。
@@ -281,65 +276,25 @@ const TrainingErrorList = ({
     ({ collectionId, dataId }: { collectionId?: string; dataId: string }) => {
       const targetCollectionId = collectionId ? String(collectionId) : undefined;
       const targetDataId = String(dataId);
-      const currentData = trainingErrorDataRef.current;
-
-      if (scope.type === 'collection') {
-        const nextData = (currentData as TrainingErrorItemType[]).filter(
-          (item) => String(item._id) !== targetDataId
-        );
-        const removedCount = currentData.length - nextData.length;
-        if (removedCount === 0) return;
-
-        trainingErrorDataRef.current = nextData;
-        setData(nextData);
-        removeFromPage(removedCount);
-        return;
-      }
-
-      let removedGroupCount = 0;
-      let removedItemCount = 0;
-      const nextData = (currentData as TrainingErrorGroupType[]).reduce<TrainingErrorGroupType[]>(
-        (groups, group) => {
+      removeFromPage((rows) =>
+        rows.flatMap<TrainingErrorListItem>((row) => {
+          if (!('items' in row)) return String(row._id) === targetDataId ? [] : [row];
           if (
             targetCollectionId !== undefined &&
-            String(group.collection.collectionId) !== targetCollectionId
+            String(row.collection.collectionId) !== targetCollectionId
           ) {
-            groups.push(group);
-            return groups;
+            return [row];
           }
 
-          const nextItems = group.items.filter((item) => String(item._id) !== targetDataId);
-          const currentRemovedItemCount = group.items.length - nextItems.length;
-          if (currentRemovedItemCount === 0) {
-            groups.push(group);
-            return groups;
-          }
-
-          removedItemCount += currentRemovedItemCount;
-          const nextErrorCount = Math.max(group.errorCount - currentRemovedItemCount, 0);
-          if (nextErrorCount === 0) {
-            removedGroupCount += 1;
-            return groups;
-          }
-
-          groups.push({
-            ...group,
-            items: nextItems,
-            errorCount: nextErrorCount,
-            hasMoreItems: nextItems.length < nextErrorCount
-          });
-          return groups;
-        },
-        []
+          const items = row.items.filter((item) => String(item._id) !== targetDataId);
+          const removed = row.items.length - items.length;
+          if (!removed) return [row];
+          const errorCount = row.errorCount - removed;
+          return errorCount > 0
+            ? [{ ...row, items, errorCount, hasMoreItems: items.length < errorCount }]
+            : [];
+        })
       );
-
-      if (removedItemCount === 0) return;
-
-      trainingErrorDataRef.current = nextData;
-      setData(nextData);
-      if (removedGroupCount > 0) {
-        removeFromPage(removedGroupCount);
-      }
     }
   );
 

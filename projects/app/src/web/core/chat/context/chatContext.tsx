@@ -202,7 +202,6 @@ const ChatContextProvider = ({
     isLoading: isPaginationLoading,
     isInitialLoading,
     setData: setServerHistories,
-    total: historyTotal,
     removeFromPage: removeHistories,
     refreshList: loadHistories,
     data: serverHistories
@@ -405,20 +404,13 @@ const ChatContextProvider = ({
     {
       onSuccess(data, params) {
         const chatId = params[0];
-        const hasDeletedServerHistory = (serverHistoriesRef.current ?? []).some(
-          (i) => i.chatId === chatId
-        );
-
-        setServerHistories((old) => old.filter((i) => i.chatId !== chatId));
+        removeHistories((rows) => rows.filter((i) => i.chatId !== chatId));
         setPendingState((prev) =>
           prev.target === historyTargetParams && prev.items.some((i) => i.chatId === chatId)
             ? { ...prev, items: prev.items.filter((i) => i.chatId !== chatId) }
             : prev
         );
         pendingMissedPollsRef.current.delete(chatId);
-        if (hasDeletedServerHistory) {
-          removeHistories(1);
-        }
       },
       refreshDeps: [historyTargetParams]
     }
@@ -436,10 +428,9 @@ const ChatContextProvider = ({
     {
       refreshDeps: [historyTargetParams],
       onSuccess() {
-        setServerHistories([]);
+        removeHistories('all');
         setPendingState({ target: historyTargetParams, items: [] });
         pendingMissedPollsRef.current.clear();
-        removeHistories(historyTotal);
       },
       onFinally() {
         onChangeChatId();

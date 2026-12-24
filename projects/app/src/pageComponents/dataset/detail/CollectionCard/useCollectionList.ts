@@ -24,17 +24,17 @@ export const useCollectionList = (datasetId: string, permissionEnabled = false) 
   );
   const [loadedScope, setLoadedScope] = useState(scope);
   const [loadedSelection, setLoadedSelection] = useState<CollectionListHeaderSelection>();
-  const [retryFirstPage, setRetryFirstPage] = useState(false);
-  const loadedPageSize = useRef<number>();
+  const previousScope = useRef(scope);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const firstPagePending = scope !== loadedScope || sortPending || retryFirstPage;
+  const firstPagePending = scope !== loadedScope || sortPending;
   const pagination = usePagination(getDatasetCollections, {
     maxPageSize: 100,
     pageSizeCacheKey: 'dataset-detail-collections',
     storeToQuery: true,
     scrollContainerRef,
     autoRefresh: false,
+    refreshDeps: [scope],
     forceFirstPage: firstPagePending,
     params: {
       datasetId,
@@ -44,21 +44,17 @@ export const useCollectionList = (datasetId: string, permissionEnabled = false) 
       ...defaultCollectionListSort,
       ...headerSelection?.params
     },
-    onChange: (_, size) => {
-      loadedPageSize.current = size;
+    onChange: () => {
       setLoadedScope(scope);
       setLoadedSelection(headerSelection);
       if (sortPending)
         setSort((current) => (current === sort ? { ...sort, pending: false } : current));
-      setRetryFirstPage(false);
     },
-    onError: (_, size) => {
+    onError: () => {
       if (!sortPending) return;
-      // 回退排序后，尚未加载的搜索范围或每页条数仍需完成首页请求。
       setSort((current) =>
         current === sort ? { selection: loadedSelection, pending: false } : current
       );
-      if (loadedPageSize.current !== size) setRetryFirstPage(true);
     }
   });
 
@@ -74,8 +70,10 @@ export const useCollectionList = (datasetId: string, permissionEnabled = false) 
   });
 
   useEffect(() => {
-    if (firstPagePending) void getData(1);
-  }, [firstPagePending, getData, headerSelection, scope]);
+    // 换范围（含搜索与排序同时变更）由分页 Hook 加载。这里只处理同范围排序及失败回退。
+    if (previousScope.current === scope && firstPagePending) void getData(1);
+    previousScope.current = scope;
+  }, [firstPagePending, getData, sort, scope]);
 
   const refreshCollections = useMemoizedFn(({ firstPage = false } = {}) =>
     refresh({ firstPage, queueIfLoading: true })

@@ -195,11 +195,9 @@ export function PendingLeaveHandoverModal({
 
   const {
     data: rawPendingMembers = [],
-    total,
     isEmpty,
     error,
     isInitialLoading,
-    setData: setPendingMembers,
     removeFromPage: removePending,
     refreshList: refreshPendingList,
     scrollProps: pendingScrollProps
@@ -237,10 +235,9 @@ export function PendingLeaveHandoverModal({
     member: HandoverMemberItem,
     completedTransferee?: MemberTransfereeOption
   ) => {
-    const nextTotal = Math.max(0, total - 1);
-    const remainingLoaded = rawPendingMembers.filter((item) => item.tmbId !== member.tmbId);
-    setPendingMembers(remainingLoaded);
-    removePending(1);
+    const { data: remainingLoaded, total: nextTotal } = removePending((rows) =>
+      rows.filter((item) => item.tmbId !== member.tmbId)
+    );
     setSelectedMap((prev) => {
       const next = { ...prev };
       delete next[member.tmbId];

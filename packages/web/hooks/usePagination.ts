@@ -8,11 +8,8 @@ import {
   type OffsetPaginationParams,
   type OffsetPaginationResponse
 } from '@fastgpt/global/openapi/api';
-import {
-  usePaginatedRequest,
-  useStablePaginationParams,
-  withRequestAbortController
-} from './usePaginatedRequest';
+import { usePaginatedRequest, withRequestAbortController } from './usePaginatedRequest';
+import { useMemoEnhance } from './useMemoEnhance';
 
 const scrollAncestorToTargetTop = ({
   scrollContainer,
@@ -194,6 +191,16 @@ export function usePagination<
             setData(result.list);
             setTotal(result.total);
             setPageNum(num);
+            if (size !== pageSize) {
+              setPageSize(size);
+              if (pageSizeStorageKey) {
+                try {
+                  window.localStorage.setItem(pageSizeStorageKey, String(size));
+                } catch {
+                  /* 浏览器禁用本地存储时仍可切换每页条数。 */
+                }
+              }
+            }
             if (storeToQuery && num !== queryPage)
               void router.replace({
                 pathname: router.pathname,
@@ -221,14 +228,6 @@ export function usePagination<
   );
   const onPageSizeChange = useMemoizedFn((size: number) => {
     if (size === pageSize || !pageSizeOptions.includes(size)) return;
-    setPageSize(size);
-    if (pageSizeStorageKey) {
-      try {
-        window.localStorage.setItem(pageSizeStorageKey, String(size));
-      } catch {
-        /* 浏览器禁用本地存储时仍可切换每页条数。 */
-      }
-    }
     return getData(1, { size, scroll: true });
   });
   const onPageChange = useMemoizedFn((page: number) => getData(page, { scroll: true }));
@@ -248,7 +247,7 @@ export function usePagination<
   const poll = useMemoizedFn(async () => {
     if (!active.current && !queued.current) await getData();
   });
-  const stableParams = useStablePaginationParams(params);
+  const stableParams = useMemoEnhance(() => params, [params]);
   const query = useCreation(() => ({}), autoRefresh ? [stableParams, ...refreshDeps] : refreshDeps);
   const firstQuery = useRef(query);
   const reload = useMemoizedFn(() => {
