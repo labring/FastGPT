@@ -25,6 +25,7 @@
   "citation_card_prefix": "Toplam ",
   "citation_card_suffix": " alıntı",
   "citation_card_title": "Toplam {{num}} alıntı",
+  "restart_reupload_files": "Önceki ekler yeni sohbetten kaldırıldı. Gerekirse tekrar yükleyin.",
   "clear_input_value": "Girişi temizle",
   "click_to_add_url": "Dosya bağlantısı gir",
   "completion_finish_abnormal_close": "Beklenmedik kesinti",
