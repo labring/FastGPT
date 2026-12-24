@@ -117,6 +117,8 @@ vi.mock('@fastgpt/web/components/common/DndDrag', () => ({
             {
               isDragging: true,
               isDropAnimating: false,
+              isClone: true,
+              dropAnimation: null,
               draggingOver: 'droppable',
               combineWith: null,
               combineTargetFor: null,
