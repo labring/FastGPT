@@ -96,7 +96,7 @@ rate-limit:member:export-dataset:member:member-id
 
 | Member policy | 额度 | 窗口 |
 | --- | ---: | ---: |
-| `get-llm-request-record` | 1 | 1 秒 |
+| `get-llm-request-record` | 5 | 1 秒 |
 | `chat-agent-helper-completions` | 10 | 60 秒 |
 | `transcriptions` | 1 | 1 秒 |
 | `redeem-coupon` | 1 | 1 秒 |

@@ -1,5 +1,6 @@
 import { createChatTargetQueryParameters } from '../chat/api';
 import type { OpenAPIPath } from '../../type';
+import { ERROR_ENUM, ERROR_RESPONSE } from '../../../common/error/errorCode';
 import { DevApiTagsMap } from '../../tag';
 import {
   GetLLMRequestRecordParamsSchema,
@@ -48,7 +49,8 @@ export const AIPath: OpenAPIPath = {
   '/core/ai/record/getRecord': {
     get: {
       summary: '获取 LLM 请求追踪记录',
-      description: '根据 requestId 查询 LLM 请求的详细信息,包括请求体和响应内容',
+      description:
+        '根据 requestId 查询 LLM 请求的详细信息，包括请求体和响应内容。每位团队成员每秒最多查询 5 次。',
       tags: [DevApiTagsMap.aiCommon],
       requestParams: {
         query: GetLLMRequestRecordParamsSchema
@@ -59,6 +61,14 @@ export const AIPath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: LLMRequestRecordSchema
+            }
+          }
+        },
+        429: {
+          description: '当前团队成员查询过于频繁',
+          content: {
+            'application/json': {
+              schema: getErrorResponse(ERROR_RESPONSE[ERROR_ENUM.tooManyRequest])
             }
           }
         }

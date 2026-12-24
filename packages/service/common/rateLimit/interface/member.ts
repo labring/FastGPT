@@ -32,7 +32,7 @@ type MemberRateLimitParams = {
 /** 成员场景的额度统一在接口层维护，避免业务路由自行声明窗口或额度。 */
 const memberRateLimitConfig = {
   // 查看单条 LLM 请求记录，避免高频查询明细。
-  [MemberRateLimitPolicy.GetLlmRequestRecord]: { limit: 1, seconds: 1 },
+  [MemberRateLimitPolicy.GetLlmRequestRecord]: { limit: 5, seconds: 1 },
   // Chat Agent 辅助生成，限制同一成员触发补全的频率。
   [MemberRateLimitPolicy.ChatAgentHelperCompletions]: { limit: 10, seconds: 60 },
   // 音频转写，限制同一成员提交语音识别任务的频率。
