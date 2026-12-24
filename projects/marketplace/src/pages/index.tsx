@@ -15,6 +15,7 @@ import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
+import { normalizePluginServerVersion } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
   MarketplaceCommunitySource,
   MarketplaceOfficialSource
@@ -29,6 +30,7 @@ import {
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import I18nLngSelector from '@/web/common/Select/I18nLngSelector';
+import PluginVersionSelector from '@/web/PluginVersionSelector';
 import Head from 'next/head';
 import {
   buildMarketplacePageUrl,
@@ -76,6 +78,12 @@ const getSourceFilterValue = (value: string | string[] | undefined) => {
     : undefined;
 };
 
+const getPluginVersionFilterValue = (value: string | string[] | undefined) => {
+  const rawVersion = getSingleQueryValue(value);
+  if (!rawVersion || rawVersion === '*') return '*';
+  return normalizePluginServerVersion(rawVersion) ?? '*';
+};
+
 const isSameBrowserUrl = (nextUrl: string) => {
   if (typeof window === 'undefined') return false;
 
@@ -95,6 +103,8 @@ type ToolkitMarketplaceContentProps = {
   queryTags: string[];
   queryPluginId?: string;
   queryVersion?: string;
+  queryPluginVersion: string;
+  legacyPluginVersion: string;
   toolTags: SystemPluginToolTagType[];
 };
 
@@ -106,6 +116,8 @@ const ToolkitMarketplaceContent = ({
   queryTags,
   queryPluginId,
   queryVersion,
+  queryPluginVersion,
+  legacyPluginVersion,
   toolTags
 }: ToolkitMarketplaceContentProps) => {
   const { t, i18n } = useTranslation();
@@ -116,6 +128,8 @@ const ToolkitMarketplaceContent = ({
   const [selectedSource, setSelectedSource] = useState<MarketplaceSourceFilterValue | undefined>(
     querySource
   );
+  const [selectedPluginVersion, setSelectedPluginVersion] = useState<string>(queryPluginVersion);
+  const isVersionFiltered = selectedPluginVersion !== '*';
   const [isSearchExpanded, setIsSearchExpanded] = useState(Boolean(querySearch));
   const [rawSelectedTool, setRawSelectedTool] = useState<ToolCardItemType | null>(() =>
     queryPluginId
@@ -156,13 +170,15 @@ const ToolkitMarketplaceContent = ({
       tags: newTags = selectedTagIds,
       detailQuery = detailQueryRef.current,
       source: newSource = selectedSource,
-      tab: newTab = activeTab
+      tab: newTab = activeTab,
+      pluginVersion: newPluginVersion = selectedPluginVersion
     }: {
       search?: string;
       tags?: string[];
       detailQuery?: MarketplaceDetailQuery | null;
       source?: MarketplaceSourceFilterValue;
       tab?: MarketplaceTab;
+      pluginVersion?: string;
     } = {}) => {
       try {
         const newUrl = buildMarketplacePageUrl({
@@ -171,6 +187,7 @@ const ToolkitMarketplaceContent = ({
           tags: newTab === 'tool' ? newTags : [],
           source: newSource,
           type: newTab,
+          pluginVersion: newPluginVersion !== '*' ? newPluginVersion : undefined,
           pluginId: detailQuery?.pluginId,
           version: detailQuery?.version
         });
@@ -197,7 +214,25 @@ const ToolkitMarketplaceContent = ({
         // 如果 URL 操作失败，跳过更新
       }
     },
-    [activeTab, pathname, searchText, selectedSource, selectedTagIds]
+    [activeTab, pathname, searchText, selectedPluginVersion, selectedSource, selectedTagIds]
+  );
+
+  const handlePluginVersionChange = useCallback(
+    (nextVersion: string) => {
+      if (nextVersion === selectedPluginVersion) return;
+      detailQueryRef.current = null;
+      setRawSelectedTool(null);
+      setSelectedPluginVersion(nextVersion);
+      updateUrlParams({
+        search: searchText,
+        tags: selectedTagIds,
+        detailQuery: null,
+        source: selectedSource,
+        tab: activeTab,
+        pluginVersion: nextVersion
+      });
+    },
+    [activeTab, searchText, selectedPluginVersion, selectedSource, selectedTagIds, updateUrlParams]
   );
 
   // 处理搜索框失焦,更新 URL
@@ -245,19 +280,22 @@ const ToolkitMarketplaceContent = ({
     ScrollData
   } = usePagination(
     ({ pageNum = 1, pageSize = 20 }) =>
-      getMarketplaceTools({
-        pageNum,
-        pageSize,
-        type: activeTab,
-        searchKey: searchText || undefined,
-        tags: activeTab === 'tool' && selectedTagIds.length > 0 ? selectedTagIds : undefined,
-        source: selectedSource
-      }),
+      getMarketplaceTools(
+        {
+          pageNum,
+          pageSize,
+          type: activeTab,
+          searchKey: searchText || undefined,
+          tags: activeTab === 'tool' && selectedTagIds.length > 0 ? selectedTagIds : undefined,
+          source: selectedSource
+        },
+        selectedPluginVersion
+      ),
     {
       type: 'scroll',
       pageSizeCacheKey: `marketplace-tools-${activeTab}`,
       throttleWait: 500,
-      refreshDeps: [activeTab, searchText, selectedTagIds, selectedSource]
+      refreshDeps: [activeTab, searchText, selectedTagIds, selectedSource, selectedPluginVersion]
     }
   );
 
@@ -291,7 +329,7 @@ const ToolkitMarketplaceContent = ({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { gridRef, renderVirtualGridItems } = useVirtualGridList({
     list: displayTools,
-    listKey: `${activeTab}-${searchText}-${selectedTagKey}-${selectedSourceKey}-${i18n.language}`,
+    listKey: `${activeTab}-${searchText}-${selectedTagKey}-${selectedSourceKey}-${selectedPluginVersion}-${i18n.language}`,
     scrollContainerRef,
     estimatedRowHeight: 178,
     estimatedRowGap: 20
@@ -327,7 +365,12 @@ const ToolkitMarketplaceContent = ({
       type?: MarketplaceTab;
     }) => {
       try {
-        const url = await getDownloadURL({ toolId, version, type });
+        const url = await getDownloadURL({
+          toolId,
+          version,
+          type,
+          pluginVersion: selectedPluginVersion
+        });
         if (url) {
           // Create download link
           const link = document.createElement('a');
@@ -343,7 +386,7 @@ const ToolkitMarketplaceContent = ({
         // Can add error prompt here
       }
     },
-    [activeTab]
+    [activeTab, selectedPluginVersion]
   );
 
   const handleSelectTool = useCallback(
@@ -386,12 +429,13 @@ const ToolkitMarketplaceContent = ({
           item={tool}
           mode="marketplace"
           variant="marketplace"
+          enforceCompatibility={isVersionFiltered}
           onInstall={() => onDownload({ toolId: tool.id, version: tool.version, type: tool.type })}
           onClickCard={() => handleSelectTool(tool)}
         />
       </Box>
     ),
-    [handleSelectTool, onDownload]
+    [handleSelectTool, isVersionFiltered, onDownload]
   );
 
   // 使用 IntersectionObserver 监听英雄区域是否在视窗中
@@ -634,6 +678,13 @@ const ToolkitMarketplaceContent = ({
                     </Flex>
                   )}
                 </Box>
+                <Box ml={'auto'} flexShrink={0}>
+                  <PluginVersionSelector
+                    value={selectedPluginVersion}
+                    legacyPluginVersion={legacyPluginVersion}
+                    onChange={handlePluginVersionChange}
+                  />
+                </Box>
               </Flex>
             </Box>
           </Box>
@@ -759,7 +810,7 @@ const ToolkitMarketplaceContent = ({
               opacity={showCompactSearch ? 0 : 1}
               pointerEvents={showCompactSearch ? 'none' : 'auto'}
             >
-              <Box flex={'1'} overflow={'auto'}>
+              <Box flex={'1'} overflow={'auto'} mr={3}>
                 {activeTab === 'tool' ? (
                   <ToolTagFilterBox
                     tags={toolTags}
@@ -799,6 +850,11 @@ const ToolkitMarketplaceContent = ({
                   </Flex>
                 )}
               </Box>
+              <PluginVersionSelector
+                value={selectedPluginVersion}
+                legacyPluginVersion={legacyPluginVersion}
+                onChange={handlePluginVersionChange}
+              />
             </Flex>
             {displayTools.length > 0 ? (
               <Grid
@@ -821,12 +877,14 @@ const ToolkitMarketplaceContent = ({
           onClose={handleCloseToolDetail}
           showPoint={false}
           mode="marketplace"
+          enforceCompatibility={isVersionFiltered}
           selectedTool={selectedTool}
           onFetchDetail={async (toolId: string, version?: string) =>
             await getMarketplaceToolDetail({
               toolId,
               version,
-              type: selectedTool.type ?? activeTab
+              type: selectedTool.type ?? activeTab,
+              pluginVersion: selectedPluginVersion
             })
           }
           onToggleInstall={(_, version) => {
@@ -837,7 +895,11 @@ const ToolkitMarketplaceContent = ({
             });
           }}
           onFetchVersions={(toolId?: string) =>
-            getMarketplaceToolVersions(toolId, selectedTool.type ?? activeTab)
+            getMarketplaceToolVersions({
+              toolId,
+              type: selectedTool.type ?? activeTab,
+              pluginVersion: selectedPluginVersion
+            })
           }
           onVersionChange={handleVersionChange}
         />
@@ -846,9 +908,13 @@ const ToolkitMarketplaceContent = ({
   );
 };
 
-const ToolkitMarketplace = () => {
+const ToolkitMarketplace = ({
+  legacyPluginVersion = '1.3.2'
+}: {
+  legacyPluginVersion?: string;
+}) => {
   const router = useRouter();
-  const { search, tags, pluginId, version, source, type, tab } = router.query;
+  const { search, tags, pluginId, version, source, type, tab, pluginVersion } = router.query;
   const queryPluginId = getSingleQueryValue(pluginId);
   const queryVersion = getSingleQueryValue(version);
   const querySearch = typeof search === 'string' ? search : '';
@@ -864,6 +930,7 @@ const ToolkitMarketplace = () => {
   );
   const querySource = getSourceFilterValue(source);
   const queryTab = getTabFilterValue(type, tab);
+  const queryPluginVersion = getPluginVersionFilterValue(pluginVersion);
 
   // 同页查询切换时通过 key 重置本地筛选与详情状态，避免 A → B → A 导航命中上次访问的过期编辑。
   const routeQueryKey = JSON.stringify([
@@ -872,7 +939,8 @@ const ToolkitMarketplace = () => {
     querySearch,
     queryTags,
     queryPluginId ?? '',
-    queryVersion ?? ''
+    queryVersion ?? '',
+    queryPluginVersion
   ]);
 
   const { data: toolTags = [] } = useRequest(getToolTags, {
@@ -889,14 +957,18 @@ const ToolkitMarketplace = () => {
       queryTags={queryTags}
       queryPluginId={queryPluginId}
       queryVersion={queryVersion}
+      queryPluginVersion={queryPluginVersion}
+      legacyPluginVersion={legacyPluginVersion}
       toolTags={toolTags}
     />
   );
 };
 
 export async function getServerSideProps(content: any) {
+  const { marketplaceEnv } = await import('@/env');
   return {
     props: {
+      legacyPluginVersion: marketplaceEnv.MARKETPLACE_LEGACY_PLUGIN_VERSION,
       ...(await serviceSideProps(content, ['app', 'marketplace']))
     }
   };

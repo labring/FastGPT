@@ -650,7 +650,7 @@ export const ModerationPolicy = () => {
                           <Box flex={'1 1 0'} minW={0} px={6}>
                             {t('admin:moderation.table_description')}
                           </Box>
-                          <Box w={'100px'} flexShrink={0} px={6}>
+                          <Box w={'116px'} flexShrink={0} px={6}>
                             {t('admin:moderation.table_status')}
                           </Box>
                           <Box w={'180px'} flexShrink={0} px={6} textAlign={'right'}>

@@ -77,6 +77,7 @@ const workflowCheckMessageKeys = {
     'common:core.workflow.check.tool_set_not_configured'
   ),
   [WorkflowCheckIssueCodeEnum.toolInactive]: i18nT('common:core.workflow.check.tool_inactive'),
+  [WorkflowCheckIssueCodeEnum.toolIncompatible]: i18nT('app:toolkit_plugin_version_too_low'),
   [WorkflowCheckIssueCodeEnum.toolMissing]: i18nT('common:core.workflow.check.tool_missing'),
   [WorkflowCheckIssueCodeEnum.toolLoadFailed]: i18nT('common:core.workflow.check.tool_load_failed'),
   [WorkflowCheckIssueCodeEnum.toolNoPermission]: i18nT(
@@ -138,6 +139,7 @@ const WORKFLOW_CHECK_PENDING_HANDLE_CODES = new Set<WorkflowCheckIssue['code']>(
   WorkflowCheckIssueCodeEnum.agentToolAbnormal,
   WorkflowCheckIssueCodeEnum.invalidReference,
   WorkflowCheckIssueCodeEnum.toolMissing,
+  WorkflowCheckIssueCodeEnum.toolIncompatible,
   WorkflowCheckIssueCodeEnum.toolLoadFailed,
   WorkflowCheckIssueCodeEnum.toolNoPermission,
   WorkflowCheckIssueCodeEnum.toolOffline,
@@ -214,6 +216,8 @@ export const getWorkflowCheckIssueMessage = ({
       return t('common:core.workflow.check.tool_set_not_configured', params);
     case WorkflowCheckIssueCodeEnum.toolInactive:
       return t('common:core.workflow.check.tool_inactive', params);
+    case WorkflowCheckIssueCodeEnum.toolIncompatible:
+      return t('app:toolkit_plugin_version_too_low', params);
     case WorkflowCheckIssueCodeEnum.toolMissing:
       return t('common:core.workflow.check.tool_missing', params);
     case WorkflowCheckIssueCodeEnum.toolLoadFailed:
@@ -249,13 +253,21 @@ export const getWorkflowCheckIssueMessage = ({
  */
 export const getToolErrorMessage = ({
   status,
+  compatible,
   error,
   t
 }: {
   status?: PluginStatusType;
+  compatible?: boolean;
   error?: string | null;
   t: TFunction;
 }): string | undefined => {
+  if (compatible === false) {
+    return getWorkflowCheckIssueMessage({
+      issueCode: WorkflowCheckIssueCodeEnum.toolIncompatible,
+      t
+    });
+  }
   if (status === PluginStatusEnum.Offline) {
     return getWorkflowCheckIssueMessage({ issueCode: WorkflowCheckIssueCodeEnum.toolOffline, t });
   }

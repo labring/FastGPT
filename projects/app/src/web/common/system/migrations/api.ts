@@ -4,7 +4,8 @@ import {
   type RetrySystemMigrationBody,
   type StartSystemMigrationBody,
   type SystemMigrationFailedRecordsResponse,
-  type SystemMigrationListResponse
+  type SystemMigrationListResponse,
+  type SystemMigrationPluginAvailabilityResponse
 } from '@fastgpt/global/migration/schema';
 import { GET, POST } from '@/web/common/api/request';
 import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
@@ -57,3 +58,9 @@ export const getSystemMigrationFailedRecords = ({
 /** 首次手动执行：仅入队，进度和恢复由 runner 统一管理。 */
 export const startSystemMigration = (body: StartSystemMigrationBody) =>
   POST({ url: `${systemMigrationPath}/start`, data: body });
+
+/** 获取版本升级页的插件分类可用性与 Marketplace 连通汇总。 */
+export const getSystemMigrationPluginAvailability = async () =>
+  GET<SystemMigrationPluginAvailabilityResponse>({
+    url: `${systemMigrationPath}/pluginAvailability`
+  });

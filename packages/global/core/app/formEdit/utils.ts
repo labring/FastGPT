@@ -816,11 +816,12 @@ export const getToolConfigStatus = ({
 export const getAgentToolRuntimeStatus = (
   tool: Pick<
     FlowNodeTemplateType,
-    'inputs' | 'status' | 'pluginData' | 'hasSystemSecret' | 'source'
+    'inputs' | 'status' | 'pluginData' | 'hasSystemSecret' | 'source' | 'compatible'
   >,
   options?: { allowOptionalUnconfiguredSecret?: boolean }
 ) => {
   if (tool.pluginData?.error) return 'invalid';
+  if (tool.compatible === false || tool.pluginData?.compatible === false) return 'incompatible';
   if ((tool.status ?? tool.pluginData?.status) === PluginStatusEnum.Offline) return 'offline';
   return getToolConfigStatus({ tool, ...options }).status;
 };

@@ -103,5 +103,20 @@
   "migrations.20261203_backfill_user_external_accounts.description": "启动后在后台独立分批扫描存量外部认证用户（微信、GitHub、Google、Microsoft、企业微信与 SSO），按用户名历史前缀与当前实例配置回填至 user_external_accounts 绑定表；不改写原 username，支持断点续跑、跳过歧义企微前缀交由下次登录自动补齐，并在结束后全量校验绑定完整性。",
   "migrations.20261203_backfill_user_external_accounts.users": "回填外部身份绑定",
   "migrations.20261203_backfill_user_external_accounts.validation": "校验外部身份绑定完整性",
-  "migrations.20261203_backfill_user_external_accounts.result": "已扫描 {{scannedCount}} 个用户，回填 {{backfilledCount}} 条外部身份绑定，跳过 {{skippedAmbiguousWecomCount}} 个待登录自动识别的企微前缀账号。"
+  "migrations.20261203_backfill_user_external_accounts.result": "已扫描 {{scannedCount}} 个用户，回填 {{backfilledCount}} 条外部身份绑定，跳过 {{skippedAmbiguousWecomCount}} 个待登录自动识别的企微前缀账号。",
+  "plugin_availability_title": "插件可用性检查",
+  "plugin_marketplace_online": "已连接插件市场",
+  "plugin_marketplace_offline": "离线状态",
+  "plugin_offline_handle_tip": "当前处于离线状态，存在不兼容插件，请前往对应插件管理页面手动升级或卸载处理。",
+  "plugin_category_system_tools": "系统工具",
+  "plugin_category_team_tools": "团队工具",
+  "plugin_category_moderation": "内容审查",
+  "plugin_incompatible_count": "{{count}} 个不可用",
+  "plugin_all_available": "全部可用（{{available}} / {{total}}）",
+  "plugin_metric_available": "可用",
+  "plugin_metric_incompatible": "不可用",
+  "plugin_metric_updatable": "可更新",
+  "plugin_go_update": "去更新",
+  "plugin_manage_entry": "查看管理",
+  "plugin_go_handle_offline": "前往管理页处理"
 }

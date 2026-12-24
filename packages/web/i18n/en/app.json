@@ -676,5 +676,9 @@
   "toolkit_incompatible_version_tip": "Requires plugin server {{version}}",
   "toolkit_plugin_server_requirement": "Plugin Server",
   "toolkit_newer_version_requires_upgrade": "Latest v{{version}} requires upgrading plugin server",
-  "toolkit_switch_version": "Switch to this version"
+  "toolkit_switch_version": "Switch to this version",
+  "toolkit_no_available_version": "No available version",
+  "toolkit_plugin_version_too_low": "Plugin server version is too low, please upgrade",
+  "toolkit_go_to_marketplace": "Go to Marketplace",
+  "toolkit_contact_admin_upgrade": "This plugin is incompatible with the current plugin server. Please contact your system administrator to upgrade."
 }

@@ -153,6 +153,36 @@ export class MongoTeamInstalledPluginRepository
     return this.parseList(docs);
   }
 
+  async listAllInstalled({
+    tx,
+    useReadReplica
+  }: {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  } = {}): Promise<TeamInstalledPluginDomainDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+
+    // 仅管理员升级检查调用：汇总全站仍处于安装态的团队插件记录（兼容历史仅写 installed 字段）。
+    const docs = await this.model
+      .find(
+        {
+          $or: [
+            { status: TeamPluginPolicyStatusEnum.installed },
+            { status: { $exists: false }, installed: { $ne: false } },
+            { status: null, installed: { $ne: false } }
+          ]
+        },
+        TEAM_INSTALLED_PLUGIN_PROJECTION,
+        {
+          ...readOpts,
+          sort: { teamId: 1, pluginId: 1 }
+        }
+      )
+      .lean();
+
+    return this.parseList(docs);
+  }
+
   async upsertInstalled({
     data,
     tx

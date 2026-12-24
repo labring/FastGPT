@@ -96,3 +96,36 @@ describe('getPluginServerVersion', () => {
     expect(pluginClientMocks.getPluginServiceFeatures).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('isInstalledPluginCompatible', () => {
+  it('evaluates SemVer compatibility and conservatively allows missing engines or unknown serverVersion', async () => {
+    const { isInstalledPluginCompatible } = await import(
+      '@fastgpt/service/thirdProvider/fastgptPlugin/version'
+    );
+
+    expect(
+      isInstalledPluginCompatible({
+        engines: { pluginServer: '>=1.4.0' },
+        serverVersion: '1.3.2'
+      })
+    ).toBe(false);
+    expect(
+      isInstalledPluginCompatible({
+        engines: { pluginServer: '>=1.4.0' },
+        serverVersion: '1.4.0'
+      })
+    ).toBe(true);
+    expect(
+      isInstalledPluginCompatible({
+        engines: undefined,
+        serverVersion: '1.3.2'
+      })
+    ).toBe(true);
+    expect(
+      isInstalledPluginCompatible({
+        engines: { pluginServer: '>=1.4.0' },
+        serverVersion: undefined
+      })
+    ).toBe(true);
+  });
+});

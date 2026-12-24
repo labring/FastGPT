@@ -369,6 +369,7 @@ const RenderList = React.memo(function RenderList({
   const renderTemplate = useMemoizedFn((template: TeamAppTemplateListItemType) => {
     const isSystemTool = type === TemplateTypeEnum.systemTools;
     const isUnknownAppType = isUnknownTeamAppTemplate(template);
+    const isIncompatible = template.compatible === false;
     const templateKey = getAgentToolIdentityKey(template);
     const selected = selectedTools.some((tool) => getAgentToolIdentityKey(tool) === templateKey);
     const name = t(selectPluginText(template.name, i18n.language));
@@ -383,35 +384,39 @@ const RenderList = React.memo(function RenderList({
         key={templateKey}
         isDisabled={!isTooltipEnabled}
         label={
-          <Box py={2} minW={['auto', '250px']}>
-            <Flex alignItems={'center'} w={'100%'}>
-              <MyAvatar
-                src={template.avatar}
-                w={'1.75rem'}
-                objectFit={'contain'}
-                borderRadius={'sm'}
-              />
-              <Box
-                fontWeight={'bold'}
-                ml={3}
-                color={'myGray.900'}
-                flex={'1 0 0'}
-                overflow={'hidden'}
-              >
-                {name}
+          isIncompatible ? (
+            <Box py={1}>{t('app:toolkit_plugin_version_too_low')}</Box>
+          ) : (
+            <Box py={2} minW={['auto', '250px']}>
+              <Flex alignItems={'center'} w={'100%'}>
+                <MyAvatar
+                  src={template.avatar}
+                  w={'1.75rem'}
+                  objectFit={'contain'}
+                  borderRadius={'sm'}
+                />
+                <Box
+                  fontWeight={'bold'}
+                  ml={3}
+                  color={'myGray.900'}
+                  flex={'1 0 0'}
+                  overflow={'hidden'}
+                >
+                  {name}
+                </Box>
+                {isDebugTool && <DebugToolTag />}
+                {isSystemTool && (
+                  <Box color={'myGray.500'}>By {template.author || feConfigs?.systemTitle}</Box>
+                )}
+              </Flex>
+              <Box mt={2} color={'myGray.500'} maxH={'100px'} overflow={'hidden'}>
+                {intro}
               </Box>
-              {isDebugTool && <DebugToolTag />}
               {isSystemTool && (
-                <Box color={'myGray.500'}>By {template.author || feConfigs?.systemTitle}</Box>
+                <CostTooltip cost={template.currentCost} hasTokenFee={template.hasTokenFee} />
               )}
-            </Flex>
-            <Box mt={2} color={'myGray.500'} maxH={'100px'} overflow={'hidden'}>
-              {intro}
             </Box>
-            {isSystemTool && (
-              <CostTooltip cost={template.currentCost} hasTokenFee={template.hasTokenFee} />
-            )}
-          </Box>
+          )
         }
       >
         <Grid
@@ -423,7 +428,8 @@ const RenderList = React.memo(function RenderList({
           minH={'54px'}
           py={3}
           px={3}
-          _hover={{ bg: 'myWhite.600' }}
+          opacity={isIncompatible ? 0.55 : 1}
+          _hover={isIncompatible ? undefined : { bg: 'myWhite.600' }}
           borderRadius={'sm'}
           h={'54px'}
         >
@@ -439,6 +445,22 @@ const RenderList = React.memo(function RenderList({
               <Box color={'myGray.900'} fontWeight={'500'} fontSize={'sm'} className="textEllipsis">
                 {name}
               </Box>
+              {isIncompatible && (
+                <Box
+                  px={1.5}
+                  py={0.5}
+                  borderRadius={'4px'}
+                  bg={'orange.50'}
+                  color={'orange.700'}
+                  border={'1px solid'}
+                  borderColor={'orange.200'}
+                  fontSize={'10px'}
+                  fontWeight={'medium'}
+                  flexShrink={0}
+                >
+                  {t('app:toolkit_no_available_version')}
+                </Box>
+              )}
               {feConfigs?.enable_team_plugin_upload === true && isSystemSource && <SystemToolTag />}
               {isDebugTool && <DebugToolTag />}
             </Flex>
@@ -456,7 +478,7 @@ const RenderList = React.memo(function RenderList({
                 icon={<MyIcon name={'delete'} w={'13px'} />}
                 onClick={() => onRemoveTool(template)}
               />
-            ) : isUnknownAppType ? (
+            ) : isUnknownAppType || isIncompatible ? (
               <IconButton
                 aria-label={t('common:Add')}
                 size={'xsSquare'}

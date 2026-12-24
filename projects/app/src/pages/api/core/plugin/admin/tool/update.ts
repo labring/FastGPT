@@ -10,6 +10,7 @@ import {
   restoreSystemPlugin
 } from '@fastgpt/service/thirdProvider/fastgptPlugin/lifecycle';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
+import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
@@ -64,6 +65,18 @@ export async function handler(
       plugin?.status === PluginStatusEnum.Offline
     )
       await restoreSystemPlugin(rawPluginId);
+    else if (
+      updateFields.status !== undefined &&
+      updateFields.status !== plugin?.status
+    ) {
+      const currentToolDetail = await SystemToolRepo.getInstance().getSystemToolDetail({
+        pluginId,
+        source: 'system'
+      });
+      if (currentToolDetail.compatible === false) {
+        return Promise.reject(PluginErrEnum.incompatibleVersion);
+      }
+    }
   }
 
   const storedSecretsVal = await (async () => {

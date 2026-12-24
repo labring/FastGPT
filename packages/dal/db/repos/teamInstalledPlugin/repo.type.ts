@@ -114,6 +114,10 @@ export type TeamInstalledPluginRepository = {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<TeamInstalledPluginDomainDTO[]>;
+  listAllInstalled: (params?: {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<TeamInstalledPluginDomainDTO[]>;
   upsertInstalled: (params: {
     data: UpsertTeamInstalledPluginWriteInput;
     tx?: DbSession;

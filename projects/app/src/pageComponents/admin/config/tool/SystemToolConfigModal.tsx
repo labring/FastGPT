@@ -24,6 +24,7 @@ import {
   SimpleGrid
 } from '@chakra-ui/react';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useRouter } from 'next/router';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import { Controller, useForm } from 'react-hook-form';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -180,6 +181,7 @@ const SystemToolConfigModal = ({
   onClose: () => void;
 }) => {
   const { t, i18n } = useSafeTranslation();
+  const router = useRouter();
   const { feConfigs } = useSystemStore();
   const { toast } = useToast();
   const { register, reset, handleSubmit, setValue, watch, control } =
@@ -255,6 +257,7 @@ const SystemToolConfigModal = ({
     'hideTags'
   ]);
   const isToolOffline = status === PluginStatusEnum.Offline;
+  const isToolIncompatible = tool?.compatible === false;
 
   // 从 tool 读取只读数据
   const inputList = useMemo(
@@ -619,7 +622,7 @@ const SystemToolConfigModal = ({
             status === PluginStatusEnum.Offline ? t('common:error.tool_not_exist') : undefined
           }
           list={pluginStatusSelectList}
-          isDisabled={isToolOffline}
+          isDisabled={isToolOffline || isToolIncompatible}
           onChange={(e) => setValue('status', e)}
         />
       </ConfigRow>
@@ -864,6 +867,40 @@ const SystemToolConfigModal = ({
         {t('app:toolkit_tool_config', { name: selectPluginText(tool?.name, i18n.language) })}
       </Box>
       <ModalBody flex={1} minH={0} overflowY={'auto'} px={8} pt={0} pb={0}>
+        {isToolIncompatible && (
+          <Flex
+            mb={4}
+            p={3}
+            borderRadius={'md'}
+            bg={'orange.50'}
+            border={'1px solid'}
+            borderColor={'orange.200'}
+            alignItems={'center'}
+            justifyContent={'space-between'}
+            gap={3}
+          >
+            <Box fontSize={'xs'} color={'orange.700'}>
+              <Box as={'span'} fontWeight={'semibold'} mr={1.5}>
+                {t('app:toolkit_no_available_version')}
+              </Box>
+              {t('app:toolkit_plugin_version_too_low')}
+              {tool?.engines?.pluginServer ? ` (${tool.engines.pluginServer})` : ''}
+            </Box>
+            {!feConfigs?.disableMarketplace && (
+              <Button
+                size={'xs'}
+                variant={'whiteBase'}
+                flexShrink={0}
+                onClick={() => {
+                  onClose();
+                  router.push('/config/tool/marketplace');
+                }}
+              >
+                {t('app:toolkit_go_to_marketplace')}
+              </Button>
+            )}
+          </Flex>
+        )}
         {isToolOffline ? (
           offlineVersionInfoSection
         ) : (

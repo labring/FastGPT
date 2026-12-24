@@ -9,9 +9,9 @@ import {
   MarketplaceToolsResponseSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 
-const PUBLIC_MARKETPLACE_HEADERS = {
-  [MARKETPLACE_PLUGIN_VERSION_HEADER]: '*'
-};
+const buildMarketplaceHeaders = (pluginVersion?: string) => ({
+  [MARKETPLACE_PLUGIN_VERSION_HEADER]: pluginVersion?.trim() || '*'
+});
 
 const ApiEnvelopeSchema = z.object({
   code: z.number(),
@@ -46,7 +46,7 @@ const requestMarketplaceApi = async <T>({
   return schema.parse(envelope.data.data);
 };
 
-export const getMarketplaceTools = async (body: ToolListBody) =>
+export const getMarketplaceTools = async (body: ToolListBody, pluginVersion?: string) =>
   requestMarketplaceApi({
     url: 'api/tool/list',
     init: {
@@ -54,7 +54,7 @@ export const getMarketplaceTools = async (body: ToolListBody) =>
       body: JSON.stringify(body),
       headers: {
         'Content-Type': 'application/json',
-        ...PUBLIC_MARKETPLACE_HEADERS
+        ...buildMarketplaceHeaders(pluginVersion)
       }
     },
     schema: MarketplaceToolsResponseSchema
@@ -63,11 +63,13 @@ export const getMarketplaceTools = async (body: ToolListBody) =>
 export const getMarketplaceToolDetail = async ({
   toolId,
   version,
-  type
+  type,
+  pluginVersion
 }: {
   toolId: string;
   version?: string;
   type?: 'tool' | 'moderation';
+  pluginVersion?: string;
 }) => {
   const params = new URLSearchParams({ toolId });
   if (version) {
@@ -81,16 +83,21 @@ export const getMarketplaceToolDetail = async ({
     url: `api/tool/detail?${params.toString()}`,
     init: {
       method: 'GET',
-      headers: PUBLIC_MARKETPLACE_HEADERS
+      headers: buildMarketplaceHeaders(pluginVersion)
     },
     schema: MarketplaceToolDetailSchema
   });
 };
 
-export const getMarketplaceToolVersions = async (
-  toolId?: string,
-  type?: 'tool' | 'moderation'
-) => {
+export const getMarketplaceToolVersions = async ({
+  toolId,
+  type,
+  pluginVersion
+}: {
+  toolId?: string;
+  type?: 'tool' | 'moderation';
+  pluginVersion?: string;
+} = {}) => {
   const params = new URLSearchParams();
   if (toolId) {
     params.set('toolId', toolId);
@@ -104,7 +111,7 @@ export const getMarketplaceToolVersions = async (
     url: `api/tool/versions${queryString ? `?${queryString}` : ''}`,
     init: {
       method: 'GET',
-      headers: PUBLIC_MARKETPLACE_HEADERS
+      headers: buildMarketplaceHeaders(pluginVersion)
     },
     schema: GetMarketplaceToolVersionsResponseSchema
   });
@@ -115,7 +122,7 @@ export const getToolTags = async () =>
     url: 'api/tool/tags',
     init: {
       method: 'GET',
-      headers: PUBLIC_MARKETPLACE_HEADERS
+      headers: buildMarketplaceHeaders('*')
     },
     schema: GetMarketplaceToolTagsResponseSchema
   });
@@ -123,11 +130,13 @@ export const getToolTags = async () =>
 export const getDownloadURL = async ({
   toolId,
   version,
-  type
+  type,
+  pluginVersion
 }: {
   toolId: string;
   version?: string;
   type?: 'tool' | 'moderation';
+  pluginVersion?: string;
 }) => {
   const params = new URLSearchParams({ toolId });
   if (version) {
@@ -141,7 +150,7 @@ export const getDownloadURL = async ({
     url: `api/tool/getDownloadUrl?${params.toString()}`,
     init: {
       method: 'GET',
-      headers: PUBLIC_MARKETPLACE_HEADERS
+      headers: buildMarketplaceHeaders(pluginVersion)
     },
     schema: GetMarketplaceDownloadUrlResponseSchema
   });

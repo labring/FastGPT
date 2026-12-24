@@ -1,4 +1,8 @@
-import { normalizePluginServerVersion } from '@fastgpt/global/sdk/fastgpt-plugin';
+import {
+  isPluginServerVersionCompatible,
+  normalizePluginServerVersion,
+  type PluginEnginesType
+} from '@fastgpt/global/sdk/fastgpt-plugin';
 import { serviceEnv } from '../../env';
 import { pluginClient } from './index';
 
@@ -81,4 +85,27 @@ export const getPluginServerVersion = async (): Promise<string | undefined> => {
   };
 
   return requestPromise;
+};
+
+/**
+ * 判断已安装插件与当前 fastgpt-plugin 服务版本的兼容性：
+ * - 未声明 `engines.pluginServer` 视为全版本兼容；
+ * - 未探测到服务版本（老版服务端或瞬时不可达）保守视为兼容，避免误伤已有插件。
+ */
+export const isInstalledPluginCompatible = ({
+  engines,
+  serverVersion
+}: {
+  engines?: PluginEnginesType;
+  serverVersion?: string;
+}): boolean => {
+  const requiredRange = engines?.pluginServer?.trim();
+  if (!requiredRange || !serverVersion) {
+    return true;
+  }
+
+  return isPluginServerVersionCompatible({
+    serverVersion,
+    range: requiredRange
+  });
 };

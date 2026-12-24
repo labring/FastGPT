@@ -53,6 +53,7 @@ export const checkAppFormResourceIssues = ({
     return (
       getToolErrorMessage({
         status: issue.tool.status ?? issue.tool.pluginData?.status,
+        compatible: issue.tool.compatible ?? issue.tool.pluginData?.compatible,
         error: issue.tool.pluginData?.error,
         t
       }) ?? t('app:app.error.publish_unExist_app')

@@ -692,5 +692,9 @@
   "toolkit_incompatible_version_tip": "يتطلب خادم الإضافات {{version}}",
   "toolkit_plugin_server_requirement": "خادم الإضافات",
   "toolkit_newer_version_requires_upgrade": "يتطلب أحدث إصدار v{{version}} ترقية خادم الإضافات",
-  "toolkit_switch_version": "التبديل إلى هذا الإصدار"
+  "toolkit_switch_version": "التبديل إلى هذا الإصدار",
+  "toolkit_no_available_version": "لا يوجد إصدار متاح",
+  "toolkit_plugin_version_too_low": "إصدار خادم الإضافات منخفض جدًا، يرجى الترقية",
+  "toolkit_go_to_marketplace": "الانتقال إلى السوق",
+  "toolkit_contact_admin_upgrade": "هذه الإضافة غير متوافقة مع خادم الإضافات الحالي. يرجى التواصل مع مسؤول النظام للترقية."
 }

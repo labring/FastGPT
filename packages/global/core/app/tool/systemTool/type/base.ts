@@ -3,7 +3,10 @@ import { fallbackEnum } from '../../../../../common/zod/enum';
 import { PluginStatusSchema, PluginTextSchema } from '../../../../plugin/type';
 import { I18nStringSchema } from '../../../../../common/i18n/type';
 import { UserTagsSchema } from '../../../../../support/user/type';
-import { PluginPermissionEnumSchema } from '../../../../../sdk/fastgpt-plugin';
+import {
+  PluginEnginesSchema,
+  PluginPermissionEnumSchema
+} from '../../../../../sdk/fastgpt-plugin';
 import { SystemToolSystemSecretStatusEnum } from '../constants';
 import { JSONSchemaInputTypeSchema, JSONSchemaOutputTypeSchema } from '../../../jsonschema';
 
@@ -80,7 +83,15 @@ export const SystemToolListItemSchema = z.object({
 
   // 用户筛选
   hideTags: z.array(UserTagsSchema).optional(),
-  promoteTags: z.array(UserTagsSchema).optional()
+  promoteTags: z.array(UserTagsSchema).optional(),
+
+  // 服务端版本兼容信息
+  engines: PluginEnginesSchema.optional().meta({
+    description: '插件声明的运行环境版本要求'
+  }),
+  compatible: z.boolean().optional().meta({
+    description: '当前插件版本是否兼容当前 fastgpt-plugin 服务版本'
+  })
 });
 
 export type SystemToolListItemType = z.infer<typeof SystemToolListItemSchema>;

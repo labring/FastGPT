@@ -130,16 +130,19 @@ const NodeTemplateListItem = ({
   const handleParams = useWorkflowModalValue((v) => v.handleParams);
   const isSystemTool = templateType === TemplateTypeEnum.systemTools;
   const isUnknownAppType = isUnknownTeamAppTemplate(template);
+  const isIncompatible = template.compatible === false;
+  const isBlockedTemplate = isUnknownAppType || isIncompatible;
   const isToolSet = template.flowNodeType === FlowNodeTypeEnum.toolSet;
   const isToolSelector = handleParams?.handleId === NodeOutputKeyEnum.selectedTools;
   const isLocalToolSet = isLocalToolSetTemplate(template);
   const allowDirectAddToolSet = canDirectAddToolSet({ template, isPopover, isToolSelector });
   const canDragCreateNode =
-    !isUnknownAppType &&
+    !isBlockedTemplate &&
     !isPopover &&
     (!template.isFolder || isToolSet) &&
     (!isToolSet || allowDirectAddToolSet);
-  const showExpandArrow = !isUnknownAppType && (template.isFolder || isToolSet) && !isLocalToolSet;
+  const showExpandArrow =
+    !isBlockedTemplate && (template.isFolder || isToolSet) && !isLocalToolSet;
   const isDebugTool = isDebugToolSource(template.source);
   const isSystemSource = template.source === 'system';
 
@@ -147,38 +150,42 @@ const NodeTemplateListItem = ({
     <MyTooltip
       placement={'right'}
       label={
-        <Box py={2} minW={['auto', '250px']}>
-          <Flex alignItems={'center'}>
-            <MyAvatar
-              src={template.avatar}
-              w={'1.75rem'}
-              objectFit={'contain'}
-              borderRadius={'sm'}
-            />
-            <Flex alignItems={'center'} gap={2} ml={3} flex={'1'} minW={0}>
-              <Box fontWeight={'bold'} color={'myGray.900'} className="textEllipsis">
-                {t(selectPluginText(template.name, i18n.language))}
-              </Box>
-              {isDebugTool && <DebugToolTag />}
+        isIncompatible ? (
+          <Box py={1}>{t('app:toolkit_plugin_version_too_low')}</Box>
+        ) : (
+          <Box py={2} minW={['auto', '250px']}>
+            <Flex alignItems={'center'}>
+              <MyAvatar
+                src={template.avatar}
+                w={'1.75rem'}
+                objectFit={'contain'}
+                borderRadius={'sm'}
+              />
+              <Flex alignItems={'center'} gap={2} ml={3} flex={'1'} minW={0}>
+                <Box fontWeight={'bold'} color={'myGray.900'} className="textEllipsis">
+                  {t(selectPluginText(template.name, i18n.language))}
+                </Box>
+                {isDebugTool && <DebugToolTag />}
+              </Flex>
+              {isSystemTool && (
+                <Box color={'myGray.500'}>By {template.author || feConfigs?.systemTitle}</Box>
+              )}
             </Flex>
+            <Box mt={2} color={'myGray.500'} maxH={'100px'} overflow={'hidden'}>
+              {isUnknownAppType
+                ? t('app:unknown_app_type_tip')
+                : t(selectPluginText(template.intro, i18n.language)) ||
+                  t('common:core.workflow.Not intro')}
+            </Box>
             {isSystemTool && (
-              <Box color={'myGray.500'}>By {template.author || feConfigs?.systemTitle}</Box>
+              <CostTooltip
+                cost={template.currentCost}
+                hasTokenFee={template.hasTokenFee}
+                isFolder={template.isFolder}
+              />
             )}
-          </Flex>
-          <Box mt={2} color={'myGray.500'} maxH={'100px'} overflow={'hidden'}>
-            {isUnknownAppType
-              ? t('app:unknown_app_type_tip')
-              : t(selectPluginText(template.intro, i18n.language)) ||
-                t('common:core.workflow.Not intro')}
           </Box>
-          {isSystemTool && (
-            <CostTooltip
-              cost={template.currentCost}
-              hasTokenFee={template.hasTokenFee}
-              isFolder={template.isFolder}
-            />
-          )}
-        </Box>
+        )
       }
       shouldWrapChildren={false}
     >
@@ -187,11 +194,11 @@ const NodeTemplateListItem = ({
         alignItems={'center'}
         py={isPopover ? 2 : 3}
         px={isPopover ? 2 : 3}
-        cursor={isUnknownAppType ? 'not-allowed' : 'pointer'}
-        opacity={isUnknownAppType ? 0.5 : 1}
-        aria-disabled={isUnknownAppType || undefined}
+        cursor={isBlockedTemplate ? 'not-allowed' : 'pointer'}
+        opacity={isBlockedTemplate ? 0.5 : 1}
+        aria-disabled={isBlockedTemplate || undefined}
         _hover={
-          isUnknownAppType
+          isBlockedTemplate
             ? undefined
             : {
                 bg: 'myWhite.600',
@@ -215,7 +222,7 @@ const NodeTemplateListItem = ({
           });
         }}
         onClick={() => {
-          if (isUnknownAppType) return;
+          if (isBlockedTemplate) return;
           if (isToolSet && !allowDirectAddToolSet) {
             onUpdateParentId(template.id, template.source);
             return;
@@ -250,6 +257,22 @@ const NodeTemplateListItem = ({
             >
               {t(selectPluginText(template.name, i18n.language))}
             </Box>
+            {isIncompatible && (
+              <Box
+                px={1.5}
+                py={0.5}
+                borderRadius={'4px'}
+                bg={'orange.50'}
+                color={'orange.700'}
+                border={'1px solid'}
+                borderColor={'orange.200'}
+                fontSize={'10px'}
+                fontWeight={'medium'}
+                flexShrink={0}
+              >
+                {t('app:toolkit_no_available_version')}
+              </Box>
+            )}
             {feConfigs?.enable_team_plugin_upload === true && isSystemSource && <SystemToolTag />}
             {isDebugTool && <DebugToolTag />}
           </Flex>

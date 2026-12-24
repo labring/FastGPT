@@ -168,7 +168,9 @@ export const checkWorkflowNodeResourceRules = ({
 }): WorkflowRuleIssue[] => {
   const issues: WorkflowRuleIssue[] = [];
   const inputs = new Map(data.inputs.map((input) => [input.key, input]));
-  if ((data.status ?? data.pluginData?.status) === PluginStatusEnum.Offline) {
+  if (data.pluginData?.compatible === false) {
+    issues.push({ code: WorkflowCheckIssueCodeEnum.toolIncompatible });
+  } else if ((data.status ?? data.pluginData?.status) === PluginStatusEnum.Offline) {
     issues.push({ code: WorkflowCheckIssueCodeEnum.toolOffline });
   } else if (data.pluginData?.error) {
     issues.push({ code: resolvePluginDataErrorIssueCode(data.pluginData.error) });

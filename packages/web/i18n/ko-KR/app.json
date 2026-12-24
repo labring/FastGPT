@@ -672,5 +672,9 @@
   "toolkit_incompatible_version_tip": "플러그인 서버 {{version}} 필요",
   "toolkit_plugin_server_requirement": "플러그인 서버 요구 사항",
   "toolkit_newer_version_requires_upgrade": "최신 버전 v{{version}}은 플러그인 서버 업그레이드가 필요합니다",
-  "toolkit_switch_version": "이 버전으로 전환"
+  "toolkit_switch_version": "이 버전으로 전환",
+  "toolkit_no_available_version": "사용 가능한 버전 없음",
+  "toolkit_plugin_version_too_low": "플러그인 서버 버전이 너무 낮습니다. 업그레이드해 주세요",
+  "toolkit_go_to_marketplace": "마켓플레이스로 이동",
+  "toolkit_contact_admin_upgrade": "현재 플러그인 서버 버전과 호환되지 않습니다. 시스템 관리자에게 업그레이드를 요청해 주세요."
 }

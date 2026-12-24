@@ -443,6 +443,8 @@ export async function rewriteAppWorkflowToDetail({
             name: node.pluginData?.name ?? preview.name,
             avatar: preview.avatar,
             status: preview.status,
+            ...(preview.engines !== undefined ? { engines: preview.engines } : {}),
+            ...(preview.compatible !== undefined ? { compatible: preview.compatible } : {}),
             diagram: preview.diagram,
             userGuide: preview.userGuide,
             courseUrl: preview.courseUrl,
@@ -583,6 +585,15 @@ export async function rewriteAppWorkflowToDetail({
                   name: tool.name ?? data.name,
                   avatar: tool.avatar ?? data.avatar,
                   source: source ?? getAgentToolSource(data),
+                  ...(data.engines !== undefined || data.compatible !== undefined
+                    ? {
+                        pluginData: {
+                          ...toolData.pluginData,
+                          ...(data.engines !== undefined ? { engines: data.engines } : {}),
+                          ...(data.compatible !== undefined ? { compatible: data.compatible } : {})
+                        }
+                      }
+                    : {}),
                   toolConfig:
                     (tool.toolConfig?.mcpToolSet && 'toolId' in tool.toolConfig.mcpToolSet) ||
                     (tool.toolConfig?.httpToolSet && 'toolId' in tool.toolConfig.httpToolSet) ||

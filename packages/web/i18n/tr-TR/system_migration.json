@@ -103,5 +103,20 @@
   "migrations.20261203_backfill_user_external_accounts.description": "Başlangıçtan sonra arka planda bağımsız olarak mevcut harici kimlik doğrulama kullanıcılarını (WeChat, GitHub, Google, Microsoft, WeCom ve SSO) gruplar halinde tarar ve kullanıcı adlarını değiştirmeden user_external_accounts bağlamalarını geriye dönük doldurur. Belirsiz wecom- hesapları bir sonraki girişte otomatik tamamlanmak üzere atlanır ve ardından bağlama bütünlüğü doğrulanır.",
   "migrations.20261203_backfill_user_external_accounts.users": "Harici kimlik bağlamalarını doldur",
   "migrations.20261203_backfill_user_external_accounts.validation": "Harici kimlik bağlamalarını doğrula",
-  "migrations.20261203_backfill_user_external_accounts.result": "{{scannedCount}} kullanıcı tarandı, {{backfilledCount}} harici kimlik bağlaması dolduruldu ve girişte çözümlenmek üzere {{skippedAmbiguousWecomCount}} belirsiz wecom- hesabı atlandı."
+  "migrations.20261203_backfill_user_external_accounts.result": "{{scannedCount}} kullanıcı tarandı, {{backfilledCount}} harici kimlik bağlaması dolduruldu ve girişte çözümlenmek üzere {{skippedAmbiguousWecomCount}} belirsiz wecom- hesabı atlandı.",
+  "plugin_availability_title": "Eklenti Kullanılabilirlik Kontrolü",
+  "plugin_marketplace_online": "Pazar Bağlı",
+  "plugin_marketplace_offline": "Çevrimdışı",
+  "plugin_offline_handle_tip": "Şu anda çevrimdışısınız ve uyumsuz eklentiler bulunuyor. Lütfen ilgili eklenti yönetim sayfasından manuel olarak işlem yapın.",
+  "plugin_category_system_tools": "Sistem Araçları",
+  "plugin_category_team_tools": "Ekip Araçları",
+  "plugin_category_moderation": "İçerik Denetimi",
+  "plugin_incompatible_count": "{{count}} uyumsuz",
+  "plugin_all_available": "Tümü kullanılabilir ({{available}} / {{total}})",
+  "plugin_metric_available": "Kullanılabilir",
+  "plugin_metric_incompatible": "Uyumsuz",
+  "plugin_metric_updatable": "Güncellenebilir",
+  "plugin_go_update": "Güncellemeye Git",
+  "plugin_manage_entry": "Yönet",
+  "plugin_go_handle_offline": "Yönetim Sayfasında İşle"
 }

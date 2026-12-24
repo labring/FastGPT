@@ -20,6 +20,7 @@ type ToolDetailBodyProps = {
   activationAction?: ReactNode;
   showPoint?: boolean;
   showNewerVersionUpgradeTip?: boolean;
+  useLowVersionCopy?: boolean;
   systemTitle?: string;
 };
 
@@ -37,6 +38,7 @@ const ToolDetailBody = ({
   activationAction,
   showPoint = false,
   showNewerVersionUpgradeTip = false,
+  useLowVersionCopy = false,
   systemTitle
 }: ToolDetailBodyProps) => {
   const { t, i18n } = useTranslation();
@@ -83,29 +85,52 @@ const ToolDetailBody = ({
         {`by ${author}`}
       </Box>
 
-      {parentTool?.engines?.pluginServer && (
+      {(parentTool?.engines?.pluginServer || parentTool?.compatible === false) && (
         <Flex mt={3} gap={1.5} alignItems={'center'} flexWrap={'wrap'}>
-          <Box fontWeight={'medium'} fontSize={'13px'} color={'myGray.900'}>
-            {t('app:toolkit_plugin_server_requirement')}
-          </Box>
-          <Box
-            px={2}
-            py={0.5}
-            borderRadius={'6px'}
-            fontSize={'12px'}
-            fontFamily={'mono'}
-            bg={parentTool.compatible === false ? 'orange.50' : 'myGray.100'}
-            color={parentTool.compatible === false ? 'orange.700' : 'myGray.700'}
-            border={'1px solid'}
-            borderColor={parentTool.compatible === false ? 'orange.200' : 'myGray.200'}
-          >
-            {parentTool.engines.pluginServer}
-          </Box>
-          {parentTool.compatible === false && (
+          {parentTool?.compatible === false && useLowVersionCopy && (
+            <Box
+              px={2}
+              py={0.5}
+              borderRadius={'6px'}
+              fontSize={'11px'}
+              fontWeight={'medium'}
+              bg={'orange.50'}
+              color={'orange.700'}
+              border={'1px solid'}
+              borderColor={'orange.200'}
+            >
+              {t('app:toolkit_no_available_version')}
+            </Box>
+          )}
+          {parentTool?.engines?.pluginServer && (
+            <>
+              <Box fontWeight={'medium'} fontSize={'13px'} color={'myGray.900'}>
+                {t('app:toolkit_plugin_server_requirement')}
+              </Box>
+              <Box
+                px={2}
+                py={0.5}
+                borderRadius={'6px'}
+                fontSize={'12px'}
+                fontFamily={'mono'}
+                bg={parentTool.compatible === false ? 'orange.50' : 'myGray.100'}
+                color={parentTool.compatible === false ? 'orange.700' : 'myGray.700'}
+                border={'1px solid'}
+                borderColor={parentTool.compatible === false ? 'orange.200' : 'myGray.200'}
+              >
+                {parentTool.engines.pluginServer}
+              </Box>
+            </>
+          )}
+          {parentTool?.compatible === false && (
             <Box fontSize={'12px'} color={'orange.600'}>
-              {t('app:toolkit_incompatible_version_tip', {
-                version: parentTool.engines.pluginServer
-              })}
+              {useLowVersionCopy
+                ? t('app:toolkit_plugin_version_too_low')
+                : parentTool.engines?.pluginServer
+                  ? t('app:toolkit_incompatible_version_tip', {
+                      version: parentTool.engines.pluginServer
+                    })
+                  : t('app:toolkit_plugin_version_too_low')}
             </Box>
           )}
         </Flex>
