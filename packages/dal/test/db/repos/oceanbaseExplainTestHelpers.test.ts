@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
@@ -1418,6 +1418,10 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
       "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where !(REGEXP_LIKE(`t`.`name`, ?, 'c'))",
       "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c') = 0",
       "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where EXISTS (select 1 from `teams` as `x` where REGEXP_LIKE(`t`.`name`, ?, 'c'))",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where EXISTS (select 1 from `teams` as `x` where REGEXP_LIKE(`t`.`name`, ?, 'c') and `x`.`_id` = `a`.`team_id`)",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where EXISTS (select 1 from `teams` as `x` where `x`.`_id` = `a`.`team_id` and REGEXP_LIKE(`t`.`name`, ?, 'c'))",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` and EXISTS (select 1 from `teams` as `x` where `x`.`_id` = `t`.`_id`) where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c') having EXISTS (select 1 from `teams` as `x` where `x`.`_id` = `t`.`_id`)",
       "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where `t`.`name` = 'REGEXP_LIKE(t.name, ?, c)'",
       "select count(*) as `count` from (select `_id`, `name` from `teams`) as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c')",
       "select count(*) as `count` from (`teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` and `a`.`team_id` = ?) where REGEXP_LIKE(`t`.`name`, ?, 'c')",
@@ -1440,9 +1444,35 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
       ).toThrow(/allowedRegexpSubstringFullScans/);
     }
 
-    // 字符串字面量内含关键字或正常列间等值关联（含 GROUP BY / ORDER BY / LIMIT 与括号）均应放行
+    // 子查询条件换序反例经 assertOceanBaseExplainEntries 公共入口同样必须拒绝
+    const existsSwappedSql =
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where EXISTS (select 1 from `teams` as `x` where `x`.`_id` = `a`.`team_id` and REGEXP_LIKE(`t`.`name`, ?, 'c'))";
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured: [CompiledQuery.raw(existsSwappedSql, ['foo'])],
+        explainQueries: async () => [{ sql: existsSwappedSql, plan: regexpCoveringPlan }],
+        label: 'swapped subquery condition rejected',
+        allowedRegexpSubstringFullScans: {
+          regexpFilters: [{ table: 't', column: 'name' }],
+          coveringIndexes: [{ table: 'a', indexNames: ['fg_app_team_update_id'] }]
+        },
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: 't', index: 'PRIMARY' },
+              { table: 'a', index: 'fg_app_team_update_id' }
+            ],
+            label: 'swapped subquery condition rejected'
+          }
+        ]
+      })
+    ).rejects.toThrow(/allowedRegexpSubstringFullScans/);
+
+    // 字符串字面量内含关键字（含 select）或正常列间等值关联（含 GROUP BY / ORDER BY / LIMIT 与括号）均应放行
     for (const allowedSql of [
       "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on (`a`.`team_id` = `t`.`_id`) where REGEXP_LIKE(`t`.`name`, 'union all', 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on (`a`.`team_id` = `t`.`_id`) where REGEXP_LIKE(`t`.`name`, 'select 1', 'c')",
       "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on (`a`.`team_id` = `t`.`_id`) where NOT (`a`.`team_id` = `t`.`_id` and 1 = 0) and (REGEXP_LIKE(`t`.`name`, ?, 'c'))",
       "select count(*) as `count` from `teams` as `t`, `apps` as `a` where `a`.`team_id` = `t`.`_id` and REGEXP_LIKE(`t`.`name`, ?, 'c')",
       "select `t`.`_id` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, '/* ok */', 'c') group by `t`.`_id` order by `t`.`_id` desc limit 10 offset 0"

@@ -1628,13 +1628,6 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
   let depth = 0;
   let stage: SqlClauseStage = 'select';
   let expectTableSource = false;
-  let sawFrom = false;
-  let sawWhere = false;
-  let sawGroupBy = false;
-  let sawHaving = false;
-  let sawOrderBy = false;
-  let sawLimit = false;
-  let sawOffset = false;
   let predicateStart: number | null = null;
   const onClauses: string[] = [];
   const whereClauses: string[] = [];
@@ -1719,7 +1712,6 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
       if (stage !== 'select') {
         return null;
       }
-      sawFrom = true;
       stage = 'from';
       expectTableSource = true;
       idx += fromLen - 1;
@@ -1728,7 +1720,7 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 
     const joinLen = matchesTopLevelKeyword(idx, JOIN_START_SQL_RE);
     if (joinLen > 0) {
-      if (!sawFrom || (stage !== 'from' && stage !== 'join' && stage !== 'on')) {
+      if (stage !== 'from' && stage !== 'join' && stage !== 'on') {
         return null;
       }
       if (!flushPredicate(idx)) {
@@ -1753,13 +1745,12 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 
     const whereLen = matchesTopLevelKeyword(idx, /^where\b/i);
     if (whereLen > 0) {
-      if (!sawFrom || sawWhere || (stage !== 'from' && stage !== 'join' && stage !== 'on')) {
+      if (stage !== 'from' && stage !== 'join' && stage !== 'on') {
         return null;
       }
       if (!flushPredicate(idx)) {
         return null;
       }
-      sawWhere = true;
       stage = 'where';
       predicateStart = idx + whereLen;
       idx += whereLen - 1;
@@ -1768,13 +1759,12 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 
     const groupByLen = matchesTopLevelKeyword(idx, /^group\s+by\b/i);
     if (groupByLen > 0) {
-      if (!sawWhere || sawGroupBy || stage !== 'where') {
+      if (stage !== 'where') {
         return null;
       }
       if (!flushPredicate(idx)) {
         return null;
       }
-      sawGroupBy = true;
       stage = 'group_by';
       idx += groupByLen - 1;
       continue;
@@ -1782,13 +1772,12 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 
     const havingLen = matchesTopLevelKeyword(idx, /^having\b/i);
     if (havingLen > 0) {
-      if (!sawWhere || sawHaving || (stage !== 'where' && stage !== 'group_by')) {
+      if (stage !== 'where' && stage !== 'group_by') {
         return null;
       }
       if (!flushPredicate(idx)) {
         return null;
       }
-      sawHaving = true;
       stage = 'having';
       predicateStart = idx + havingLen;
       idx += havingLen - 1;
@@ -1797,17 +1786,12 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 
     const orderByLen = matchesTopLevelKeyword(idx, /^order\s+by\b/i);
     if (orderByLen > 0) {
-      if (
-        !sawWhere ||
-        sawOrderBy ||
-        (stage !== 'where' && stage !== 'group_by' && stage !== 'having')
-      ) {
+      if (stage !== 'where' && stage !== 'group_by' && stage !== 'having') {
         return null;
       }
       if (!flushPredicate(idx)) {
         return null;
       }
-      sawOrderBy = true;
       stage = 'order_by';
       idx += orderByLen - 1;
       continue;
@@ -1815,17 +1799,12 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 
     const limitLen = matchesTopLevelKeyword(idx, /^limit\b/i);
     if (limitLen > 0) {
-      if (
-        !sawWhere ||
-        sawLimit ||
-        (stage !== 'where' && stage !== 'group_by' && stage !== 'having' && stage !== 'order_by')
-      ) {
+      if (stage !== 'where' && stage !== 'group_by' && stage !== 'having' && stage !== 'order_by') {
         return null;
       }
       if (!flushPredicate(idx)) {
         return null;
       }
-      sawLimit = true;
       stage = 'limit';
       idx += limitLen - 1;
       continue;
@@ -1833,16 +1812,15 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 
     const offsetLen = matchesTopLevelKeyword(idx, /^offset\b/i);
     if (offsetLen > 0) {
-      if (!sawLimit || sawOffset || stage !== 'limit') {
+      if (stage !== 'limit') {
         return null;
       }
-      sawOffset = true;
       stage = 'offset';
       idx += offsetLen - 1;
     }
   }
 
-  if (depth !== 0 || !flushPredicate(trimmed.length) || !sawFrom || whereClauses.length !== 1) {
+  if (depth !== 0 || !flushPredicate(trimmed.length) || whereClauses.length !== 1) {
     return null;
   }
   return {
@@ -1853,8 +1831,8 @@ const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | nu
 };
 
 /**
- * 将 `ON`/`WHERE`/`HAVING` 谓词文本切分为 Token 序列（含括号内嵌套表达式与子查询）。
- * 引号字面量、字符集前缀串、十六进制/位字面量统一归为 `literal`；未闭合引号或注释返回 `null`。
+ * 将 `ON`/`WHERE`/`HAVING` 谓词文本切分为 Token 序列（含括号内嵌套表达式）。
+ * 引号字面量、字符集前缀串、十六进制/位字面量统一归为 `literal`；未闭合引号、注释或未引用的独立 `SELECT` 关键字（子查询）返回 `null`。
  */
 const tokenizeSqlPredicate = (clause: string): SqlPredicateToken[] | null => {
   const tokens: SqlPredicateToken[] = [];
@@ -1982,7 +1960,12 @@ const tokenizeSqlPredicate = (clause: string): SqlPredicateToken[] | null => {
         !firstSegment.quoted &&
         SQL_NON_COLUMN_KEYWORDS.has(parts[0]!.toUpperCase())
       ) {
-        tokens.push({ kind: 'keyword', upper: parts[0]!.toUpperCase() });
+        const upper = parts[0]!.toUpperCase();
+        // 拒绝 ON/WHERE/HAVING 中的未引用子查询，防止内层条件伪装外层 REGEXP_LIKE 或隐藏 ID 锚点。
+        if (upper === 'SELECT') {
+          return null;
+        }
+        tokens.push({ kind: 'keyword', upper });
       } else {
         tokens.push({ kind: 'col', parts, quoted: firstSegment.quoted });
       }
@@ -2086,7 +2069,7 @@ const hasRegexpLikeOnColumn = ({
     ) {
       continue;
     }
-    // 跳过紧邻的左括号以拦截 `NOT (REGEXP_LIKE(...))`、`!REGEXP_LIKE(...)`、`!(REGEXP_LIKE(...))` 及 `EXISTS (... WHERE REGEXP_LIKE(...))`。
+    // 跳过紧邻的左括号以拦截 `NOT (REGEXP_LIKE(...))`、`!REGEXP_LIKE(...)`、`!(REGEXP_LIKE(...))`；子查询已在分词阶段拒绝。
     let prevIdx = idx - 1;
     while (prevIdx >= 0 && whereTokens[prevIdx]?.kind === 'lparen') {
       prevIdx -= 1;
