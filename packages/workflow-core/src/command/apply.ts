@@ -443,18 +443,27 @@ export const applyWorkflowCommand = async ({
   }
 
   if (command.type === 'variable.add') {
-    const addedKey = addGlobalVariable({ document: nextDocument, variable: command.variable });
-    // 规范化实际落盘的变量 key（含省略时的随机生成与首尾空白清理），确保后续重放完全确定。
-    if (command.variable.key !== addedKey) {
+    const addedVariable = addGlobalVariable({
+      document: nextDocument,
+      variable: command.variable
+    });
+    // 规范化实际落盘的变量 key、控件类型与值类型（如 textarea -> input/string），确保计划与重放结果一致。
+    if (
+      command.variable.key !== addedVariable.key ||
+      command.variable.type !== addedVariable.type ||
+      command.variable.valueType !== addedVariable.valueType
+    ) {
       normalizedCommand = {
         ...command,
         variable: {
           ...command.variable,
-          key: addedKey
+          key: addedVariable.key,
+          type: addedVariable.type,
+          ...(addedVariable.valueType !== undefined ? { valueType: addedVariable.valueType } : {})
         }
       };
     }
-    changes.push({ type: command.type, key: addedKey });
+    changes.push({ type: command.type, key: addedVariable.key });
   }
 
   if (command.type === 'variable.update') {
@@ -467,7 +476,20 @@ export const applyWorkflowCommand = async ({
         }
       ]);
     }
-    updateGlobalVariable({ document: nextDocument, key: command.key, patch: command.patch });
+    const normalizedPatch = updateGlobalVariable({
+      document: nextDocument,
+      key: command.key,
+      patch: command.patch
+    });
+    if (
+      command.patch.type !== normalizedPatch.type ||
+      command.patch.valueType !== normalizedPatch.valueType
+    ) {
+      normalizedCommand = {
+        ...command,
+        patch: normalizedPatch
+      };
+    }
     changes.push({ type: command.type, key: command.key });
   }
 

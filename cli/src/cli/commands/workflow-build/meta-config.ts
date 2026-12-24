@@ -281,7 +281,7 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
           name: 'type',
           flags: '--type <type>',
           takesValue: true,
-          description: 'Variable input type; external is an alias for custom'
+          description: 'Variable input type; external maps to custom and textarea maps to input'
         },
         {
           name: 'valueType',
