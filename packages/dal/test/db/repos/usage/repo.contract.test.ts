@@ -6,11 +6,7 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbUniqueConflictError,
-  hasDbErrorCode
-} from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -442,6 +438,7 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
     expect(USAGE_OCEANBASE_DDL).toContain('KEY `fg_usages_team_time_id`');
     expect(USAGE_OCEANBASE_DDL).toContain('KEY `fg_usages_time_id`');
     expect(USAGE_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+    expect(USAGE_OCEANBASE_DDL).not.toContain('explicit_null_mask');
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
       // 模拟无 IANA 时区名表场景：CONVERT_TZ 返回 bucket_key: null，触发 15 分钟 UTC 切片重分桶降级
@@ -1149,7 +1146,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             tmb_id: tmbId,
             source: UsageSourceEnum.training,
             total_points: null,
-            explicit_null_mask: 1 << 4,
             time: initialTime
           }
         }),
@@ -1162,7 +1158,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             source: UsageSourceEnum.training,
             total_points: 0,
             training_collection_id: null,
-            explicit_null_mask: 1 << 3,
             time: initialTime
           }
         }),
@@ -1175,7 +1170,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             source: UsageSourceEnum.training,
             total_points: 0,
             dataset_id: null,
-            explicit_null_mask: 1 << 2,
             time: initialTime
           }
         })
@@ -1197,20 +1191,33 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       ]);
       expect([race1, race2].filter(Boolean)).toHaveLength(1);
 
-      for (const badId of [
-        alreadyClaimedId,
-        nonZeroId,
-        wrongSourceId,
-        nullPointsId,
-        nullCollectionId,
-        nullDatasetId
-      ]) {
+      for (const badId of [alreadyClaimedId, nonZeroId, wrongSourceId, nullPointsId]) {
         expect(
           await repo.claimTrainingBill({
             teamId,
             usageId: badId,
             datasetId,
             trainingCollectionId: collectionA
+          })
+        ).toBe(false);
+      }
+
+      // 方案 A 两态语义：training_collection_id IS NULL / dataset_id IS NULL 均视为未绑定可原子认领一次
+      for (const nullableId of [nullCollectionId, nullDatasetId]) {
+        expect(
+          await repo.claimTrainingBill({
+            teamId,
+            usageId: nullableId,
+            datasetId,
+            trainingCollectionId: collectionA
+          })
+        ).toBe(true);
+        expect(
+          await repo.claimTrainingBill({
+            teamId,
+            usageId: nullableId,
+            datasetId,
+            trainingCollectionId: collectionB
           })
         ).toBe(false);
       }
@@ -2486,7 +2493,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     }
   });
 
-  it('preserves default predicates and nullable source handling identically across dashboard, list, and export', async () => {
+  it('preserves default predicates and nullable source handling (Mongo three-state vs OceanBase two-state)', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -2671,7 +2678,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             team_id: teamId,
             tmb_id: tmbId,
             source: null,
-            explicit_null_mask: 1 << 0,
             app_name: 'Legacy null source',
             total_points: 0,
             time: bucketTime
@@ -2684,7 +2690,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             team_id: teamId,
             tmb_id: tmbId,
             source: null,
-            explicit_null_mask: 0,
             app_name: 'Missing source',
             total_points: 5,
             time: bucketTime
@@ -2698,7 +2703,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             tmb_id: tmbId,
             source: UsageSourceEnum.api,
             app_name: null,
-            explicit_null_mask: 0,
             total_points: 3,
             time: bucketTime
           }
@@ -2730,11 +2734,13 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         dateStart,
         dateEnd
       });
-      expect(page.total).toBe(3);
-      expect(page.list[0]).toMatchObject({
-        _id: nullSourceId.toHexString(),
-        source: UNKNOWN_ENUM_VALUE
-      });
+      // 方案 A 两态语义：默认筛选 source IS NOT NULL AND app_name IS NOT NULL，排除 NULL 行
+      expect(page.total).toBe(2);
+      expect(page.list.map((item) => item._id)).toEqual([
+        numZeroId.toHexString(),
+        numThreeId.toHexString()
+      ]);
+      expect(page.list.map((item) => item._id)).not.toContain(nullSourceId.toHexString());
       expect(page.list.map((item) => item._id)).not.toContain(missingAppNameId.toHexString());
       expect(page.list.map((item) => item._id)).not.toContain(missingSourceId.toHexString());
 
@@ -2745,17 +2751,14 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         dateEnd,
         limit: 10
       });
-      expect(exportPage.items).toHaveLength(3);
-      expect(exportPage.items[0]).toMatchObject({
-        _id: nullSourceId.toHexString(),
-        source: '',
-        appName: 'Legacy null source',
-        totalPoints: 0
-      });
+      expect(exportPage.items.map((item) => item._id)).toEqual([
+        numZeroId.toHexString(),
+        numThreeId.toHexString()
+      ]);
     }
   });
 
-  it('enforces 360-day TTL, explicit null totalPoints TypeMismatch, and line-1 createMany session guard on OceanBase', async () => {
+  it('enforces 360-day TTL, NULL totalPoints COALESCE increment, and line-1 createMany session guard on OceanBase', async () => {
     if (ctx.dialect !== 'oceanbase') {
       return;
     }
@@ -2763,7 +2766,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const expiredId = createEntityId();
-    const explicitNullPointsId = createEntityId();
+    const nullPointsId = createEntityId();
     const expiredTime = new Date(Date.now() - 361 * DAY_MS);
     const recentTime = buildRecentDate(1);
 
@@ -2782,13 +2785,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     await ctx.insertRawRow({
       table: UsageTableName,
       row: {
-        _id: explicitNullPointsId,
+        _id: nullPointsId,
         team_id: teamId,
         tmb_id: tmbId,
         source: UsageSourceEnum.api,
         app_name: 'Null Points App',
         total_points: null,
-        explicit_null_mask: 1 << 4,
         time: recentTime
       }
     });
@@ -2815,7 +2817,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           dateEnd: rangeEnd
         })
       ).items.map((item) => item._id)
-    ).toEqual([explicitNullPointsId]);
+    ).toEqual([nullPointsId]);
     expect(
       await repo.aggregateTeamDashboardPoints({
         teamId,
@@ -2859,24 +2861,20 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       .executeTakeFirstOrThrow();
     expect(expiredAfter.time.getTime()).toBeLessThan(Date.now() - 360 * DAY_MS);
 
-    // 显式 null totalPoints 累加拒绝修改并携带 code 14（供结算隔离坏单）
-    let nullIncError: unknown;
-    try {
+    // 方案 A 两态语义：SQL NULL total_points 累加直接走 COALESCE(total_points, 0) + delta
+    expect(
       await repo.incrementPoints({
         teamId,
-        usageId: explicitNullPointsId,
+        usageId: nullPointsId,
         totalPointsDelta: 5
-      });
-    } catch (err) {
-      nullIncError = err;
-    }
-    expect(hasDbErrorCode(nullIncError, 14)).toBe(true);
+      })
+    ).toBe(true);
     const nullAfter = await getOceanBaseDb()
       .selectFrom(UsageTableName)
       .select('total_points')
-      .where('_id', '=', explicitNullPointsId)
+      .where('_id', '=', nullPointsId)
       .executeTakeFirstOrThrow();
-    expect(nullAfter.total_points).toBeNull();
+    expect(nullAfter.total_points).toBe(5);
 
     // createMany 外方言会话 + 非法非空载荷首行抛 DbConfigurationError（而非 ZodError）
     const foreignManaged = createManagedDbSession({
