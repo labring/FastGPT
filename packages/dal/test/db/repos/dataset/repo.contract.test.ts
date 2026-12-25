@@ -3425,6 +3425,73 @@ describe.each(obBackends)(
         agent_model_id: dedupModel,
         delete_time: null
       });
+      // 大规模合法小写 24-hex 模型数组（1,502 项唯一 + 1 项大写重复 → 4 片：500/500/500/2）：
+      // 目标行跨片与跨槽分布且全部位于 3,000 条新租户噪声之前，验证单片 IN <= 500、全局无全扫、跨片顺序与去重。
+      const bigHexTeamId = createEntityId();
+      const bigHexVecModel = createEntityId();
+      const bigHexAgentModel = createEntityId();
+      const bigHexVlmModel = createEntityId();
+      const bigHexNoiseIds = Array.from(
+        { length: 1499 },
+        (_, i) => `90000000${String(i).padStart(16, '0')}`
+      );
+      const bigHexModelIds = [
+        bigHexVecModel,
+        ...bigHexNoiseIds.slice(0, 999),
+        bigHexAgentModel,
+        ...bigHexNoiseIds.slice(999, 1499),
+        bigHexVlmModel,
+        bigHexVecModel.toUpperCase()
+      ];
+      const bigHexTargetIds: string[] = [];
+      for (let i = 0; i < 204; i += 1) {
+        const id = olderEntityId();
+        bigHexTargetIds.push(id);
+        scanFixtureRows.push({
+          _id: id,
+          team_id: bigHexTeamId,
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: `big-hex-agent-${i}`,
+          agent_model_id: bigHexAgentModel,
+          delete_time: null
+        });
+      }
+      const bigHexVecOnlyId = olderEntityId();
+      const bigHexVlmOnlyId = olderEntityId();
+      const bigHexCrossChunkDedupId = olderEntityId();
+      bigHexTargetIds.push(bigHexVecOnlyId, bigHexVlmOnlyId, bigHexCrossChunkDedupId);
+      scanFixtureRows.push(
+        {
+          _id: bigHexVecOnlyId,
+          team_id: bigHexTeamId,
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: 'big-hex-vec-only',
+          vector_model_id: bigHexVecModel,
+          delete_time: null
+        },
+        {
+          _id: bigHexVlmOnlyId,
+          team_id: bigHexTeamId,
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: 'big-hex-vlm-only',
+          vlm_model_id: bigHexVlmModel,
+          delete_time: null
+        },
+        {
+          _id: bigHexCrossChunkDedupId,
+          team_id: bigHexTeamId,
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: 'big-hex-cross-chunk-dedup',
+          vector_model_id: bigHexVecModel,
+          agent_model_id: bigHexAgentModel,
+          vlm_model_id: bigHexVlmModel,
+          delete_time: null
+        }
+      );
       const tailNoiseRows: Array<Record<string, unknown>> = [];
       for (let t = 0; t < 50; t += 1) {
         const tailTeamId = createEntityId();
@@ -3456,11 +3523,17 @@ describe.each(obBackends)(
       sparseIssueIds.sort();
       sparseRefIds.sort();
       concIds.sort();
+      bigHexTargetIds.sort();
       expect(String(tailNoiseRows[0]!._id) > concIds[concIds.length - 1]!).toBe(true);
+      expect(String(tailNoiseRows[0]!._id) > bigHexTargetIds[bigHexTargetIds.length - 1]!).toBe(
+        true
+      );
 
       const assertLimit200AndIndex = async ({
         label,
         expectedIndex,
+        continuationIndex,
+        maxInItems,
         minQueries,
         exactQueries,
         requireContinuation,
@@ -3468,6 +3541,8 @@ describe.each(obBackends)(
       }: {
         label: string;
         expectedIndex: RegExp;
+        continuationIndex?: RegExp;
+        maxInItems?: number;
         minQueries?: number;
         exactQueries?: number;
         requireContinuation: boolean;
@@ -3487,6 +3562,17 @@ describe.each(obBackends)(
           ),
           `${label}: expected LIMIT 200 on all queries`
         ).toBe(true);
+        if (maxInItems !== undefined) {
+          for (const q of captured) {
+            for (const match of q.sql.matchAll(/\bin\s*\(([^)]+)\)/gi)) {
+              const itemCount = match[1]!.split(',').length;
+              expect(
+                itemCount,
+                `${label}: IN list size ${itemCount} > ${maxInItems}`
+              ).toBeLessThanOrEqual(maxInItems);
+            }
+          }
+        }
         if (requireContinuation) {
           expect(
             captured.some((q) => /`_id`\s*>\s*/i.test(q.sql)),
@@ -3496,13 +3582,23 @@ describe.each(obBackends)(
         const explains = await explainQueries(captured);
         for (const explain of explains) {
           expect(explain.plan, `${label}: ${explain.sql}`).not.toContain('TABLE FULL SCAN');
-          expect(explain.plan, `${label}: ${explain.sql}`).toMatch(expectedIndex);
+          const isContinuation = /`_id`\s*>\s*/i.test(explain.sql);
+          if (!isContinuation && maxInItems !== undefined) {
+            expect(explain.plan, `${label}: ${explain.sql}`).not.toContain('HASH JOIN');
+          }
+          const pattern =
+            isContinuation && continuationIndex !== undefined ? continuationIndex : expectedIndex;
+          expect(explain.plan, `${label}: ${explain.sql}`).toMatch(pattern);
         }
       };
 
       const globalModelIndexPattern = /fg_ds_(?:vec|agent|vlm)_model_l/;
+      const globalModelOrPrimaryRangePattern =
+        /fg_ds_(?:vec|agent|vlm)_model_l|TABLE RANGE SCAN\s*\|\s*datasets\s*\|/;
       const teamOrModelIndexPattern =
         /fg_ds_(?:vec|agent|vlm)_model_l|fg_ds_team_del_utime|fg_ds_team_del_parent|fg_ds_team_type_id/;
+      const teamOrModelOrPrimaryRangePattern =
+        /fg_ds_(?:vec|agent|vlm)_model_l|fg_ds_team_del_utime|fg_ds_team_del_parent|fg_ds_team_type_id|TABLE RANGE SCAN\s*\|\s*datasets\s*\|/;
 
       // 全局 existingOnly=true：稀疏与集中首页及续页（LIMIT 200）均走 fg_ds_has_issues_id。
       await assertLimit200AndIndex({
@@ -3663,6 +3759,82 @@ describe.each(obBackends)(
             limit: 200
           });
           expect(rows.map((r) => r._id)).toEqual([dedupId]);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false large 24-hex array p1+p2',
+        expectedIndex: globalModelIndexPattern,
+        continuationIndex: globalModelOrPrimaryRangePattern,
+        maxInItems: 500,
+        minQueries: 13,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: bigHexModelIds,
+            existingOnly: false,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(bigHexTargetIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false large 24-hex array limit=200 lazy refill',
+        expectedIndex: globalModelIndexPattern,
+        maxInItems: 500,
+        exactQueries: 12,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: bigHexModelIds,
+            existingOnly: false,
+            limit: 200
+          });
+          expect(rows.map((r) => r._id)).toEqual(bigHexTargetIds.slice(0, 200));
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false large 24-hex array explicit p2',
+        expectedIndex: globalModelOrPrimaryRangePattern,
+        continuationIndex: globalModelOrPrimaryRangePattern,
+        maxInItems: 500,
+        minQueries: 12,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            afterDatasetId: bigHexTargetIds[199],
+            modelIds: bigHexModelIds,
+            existingOnly: false,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(bigHexTargetIds.slice(200));
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'iterateModelReferences large 24-hex array cross-chunk',
+        expectedIndex: teamOrModelIndexPattern,
+        continuationIndex: teamOrModelOrPrimaryRangePattern,
+        maxInItems: 500,
+        minQueries: 13,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReferences({ teamId: bigHexTeamId, modelIds: bigHexModelIds })
+          );
+          expect(rows.map((r) => r._id)).toEqual(bigHexTargetIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'iterateModelReplacementRows large 24-hex array cross-chunk',
+        expectedIndex: teamOrModelIndexPattern,
+        continuationIndex: teamOrModelOrPrimaryRangePattern,
+        maxInItems: 500,
+        minQueries: 13,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReplacementRows({ teamId: bigHexTeamId, modelIds: bigHexModelIds })
+          );
+          expect(rows.map((r) => r._id)).toEqual(bigHexTargetIds);
         }
       });
 

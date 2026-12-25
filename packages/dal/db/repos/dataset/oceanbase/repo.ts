@@ -141,6 +141,8 @@ import {
 
 const DATASET_TYPE_VALUES = new Set<string>(Object.values(DatasetTypeEnum));
 const MODEL_SCAN_BATCH_SIZE = 200;
+// 对齐拆流前 3 列 OR 的单片上限（1500 / 3 = 500），防止单个 VARBINARY IN 达到 ~1000 项时 SeekDB/OB CBO 退化为 HASH JOIN + TABLE FULL SCAN。
+const MODEL_SCAN_MAX_IN_ITEMS = 500;
 const DELETION_ROOT_BATCH_SIZE = 100;
 const AUTO_SYNC_BATCH_SIZE = 200;
 const PERMISSION_TASK_BATCH_SIZE = 50;
@@ -3904,14 +3906,14 @@ export class OceanBaseDatasetRepository
     const chunks = chunkOceanBaseByParamBudget({
       items: lowerModelIds,
       estimateParams: () => 1,
-      maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
+      maxParams: Math.min(MODEL_SCAN_MAX_IN_ITEMS, DEFAULT_OCEANBASE_MAX_BIND_PARAMS)
     });
     if (chunks.length === 0) {
       return;
     }
 
     // 按单个 *_model_id_lower 列拆分流并做 k-way 有界归并：避免 3 列 OR 在集中命中下被 CBO 退化为 TABLE FULL SCAN，
-    // 同时保持每条查询 <= 1500 模型参数并按 _id 升序流式去重。
+    // 同时限制单片 <= 500 项（规避 >= 1000 项时 SeekDB/OB 退化为 HASH JOIN 全扫）并按 _id 升序流式去重。
     type StreamState = {
       column: DatasetLowerModelColumn;
       chunk: string[];
