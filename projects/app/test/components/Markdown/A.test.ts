@@ -12,11 +12,17 @@ const mocks = vi.hoisted(() => ({
 import A from '@/components/Markdown/components/A';
 import Markdown from '@/components/Markdown';
 import { CachedMarkdown } from '@/components/Markdown/stream/CachedMarkdown';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
     t: (str: string) => str
   })
+}));
+
+vi.mock('@fastgpt/web/components/common/Icon', () => ({
+  default: ({ name }: { name?: string }) =>
+    React.createElement('span', { 'data-testid': 'my-icon', 'data-icon-name': name })
 }));
 
 vi.mock('next/dynamic', async () => {
@@ -244,5 +250,67 @@ describe('Markdown A component', () => {
       root.unmount();
     });
     dom.window.close();
+  });
+
+  it('renders common/linkBlue icon in CiteLink popover when link collection source fields are stripped', async () => {
+    const quoteId = '507f1f77bcf86cd799439011';
+    mocks.isPc = true;
+    mocks.getQuoteData.mockResolvedValueOnce({
+      q: 'Cited paragraph',
+      a: '',
+      collection: {
+        _id: '68ad85a7463006c963799a06',
+        datasetId: '68ad85a7463006c963799a09',
+        name: 'Product Overview',
+        type: DatasetCollectionTypeEnum.link
+      }
+    });
+
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://fastgpt.test/chat' });
+    vi.stubGlobal('React', React);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('navigator', dom.window.navigator);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            Suspense,
+            { fallback: 'loading' },
+            React.createElement(Markdown, {
+              source: `参考[${quoteId}](CITE)`,
+              allowedCitationIds: new Set([quoteId])
+            })
+          )
+        );
+      });
+      await act(async () => vi.dynamicImportSettled());
+
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="common:chat.quote_detail_title"]'
+      );
+      expect(button).not.toBeNull();
+
+      await act(async () => {
+        button?.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }));
+        button?.dispatchEvent(new dom.window.MouseEvent('mouseenter', { bubbles: false }));
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.getQuoteData).toHaveBeenCalledWith({ id: quoteId });
+        expect(container.querySelector('[data-icon-name="common/linkBlue"]')).not.toBeNull();
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.window.close();
+    }
   });
 });

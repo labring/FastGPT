@@ -22,7 +22,8 @@ import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/strin
 import {
   GetQuoteDataBodySchema,
   GetQuoteDataResponseSchema,
-  type GetQuoteDataResponse
+  type GetQuoteDataResponse,
+  type QuoteDataCollection
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 
 async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
@@ -45,7 +46,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
   if (body.chatId && !body.sourceType) throw ChatErrEnum.unAuthChat;
 
   // Auth
-  const { collection, q, a } = await (async () => {
+  const { collection, canDownloadSource, q, a } = await (async () => {
     if (body.chatId && body.sourceType && body.chatItemDataId) {
       const { customUid, authProxy, sourceType, sourceId, chatId, outLinkAuthData } = body;
       const authRes = await authChatTargetCrud({
@@ -111,6 +112,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
 
       return {
         collection,
+        canDownloadSource: authRes.canDownloadSource === true,
         ...(await formatDatasetDataValue(
           {
             q: datasetData.q,
@@ -132,6 +134,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
       });
       return {
         collection,
+        canDownloadSource: true,
         ...(await formatDatasetDataValue(
           {
             q: datasetData.q,
@@ -144,8 +147,30 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
     }
   })();
 
+  // 运行时显式白名单构造最小集合 DTO：永久剥离团队/成员/内部配置与元数据，
+  // 仅当具备原文下载权限时附带来源定位字段。
+  const quoteCollection: QuoteDataCollection = {
+    _id: String(collection._id),
+    datasetId: String(collection.datasetId),
+    name: collection.name,
+    type: collection.type,
+    ...(canDownloadSource
+      ? {
+          ...(collection.fileId !== undefined ? { fileId: collection.fileId } : {}),
+          ...(collection.rawLink !== undefined ? { rawLink: collection.rawLink } : {}),
+          ...(collection.externalFileId !== undefined
+            ? { externalFileId: collection.externalFileId }
+            : {}),
+          ...(collection.externalFileUrl !== undefined
+            ? { externalFileUrl: collection.externalFileUrl }
+            : {}),
+          ...(collection.apiFileId !== undefined ? { apiFileId: collection.apiFileId } : {})
+        }
+      : {})
+  };
+
   return GetQuoteDataResponseSchema.parse({
-    collection,
+    collection: quoteCollection,
     q,
     a
   });
