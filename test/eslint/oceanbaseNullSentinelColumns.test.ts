@@ -92,6 +92,23 @@ describe('fastgpt/no-ob-null-sentinel-columns ESLint gate', () => {
     expect(hits.map((m) => m.line)).toEqual([1, 1, 2, 6, 7]);
   });
 
+  it('keeps scanning columns before and after escaped quotes inside SQL COMMENT strings', async () => {
+    const code = [
+      'export const DDL_ESCAPED_COMMENT = `CREATE TABLE IF NOT EXISTS \\`demos\\` (',
+      '  \\`_id\\` VARCHAR(24) NOT NULL,',
+      '  \\`before_is_null\\` TINYINT(1) NOT NULL DEFAULT 0,',
+      "  \\`note\\` VARCHAR(64) NULL COMMENT 'user\\'s info (legacy), fake_is_null',",
+      '  \\`after_is_null\\` TINYINT(1) NOT NULL DEFAULT 0',
+      ') DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;',
+      "export const DDL_SINGLE_DOUBLED = 'CREATE TABLE demos (_id VARCHAR(24), note VARCHAR(64) COMMENT \\'it\\'\\'s ok (x)\\', tail_is_null TINYINT(1))';",
+      ''
+    ].join('\n');
+
+    const hits = await lintText(code, 'packages/dal/db/repos/demo/oceanbase/table.ts');
+    expect(hits.every((m) => m.severity === 2)).toBe(true);
+    expect(hits.map((m) => m.line)).toEqual([3, 5, 7]);
+  });
+
   it('does not false-positive on legitimate column names, SQL keywords, comments, or index names', async () => {
     const valid = [
       'export type CleanOceanBaseRow = {',

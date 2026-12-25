@@ -13,7 +13,7 @@
  * 2. 检查范围：
  *    - TypeScript `TSPropertySignature` 静态属性键（标识符或字符串字面量，覆盖 `*OceanBaseRow` 等行类型定义）；
  *    - 含 `CREATE TABLE` 的字符串字面量 / 模板字符串（包括含 `${tableName}` 插值的模板字面量，保留 1:1 源码行列位置）：
- *      仅提取顶层逗号分隔子句的首个标识符（跳过 SQL 行/块注释、字符串字面量及未加引号的表级约束/索引关键字
+ *      仅提取顶层逗号分隔子句的首个标识符（跳过 SQL 行/块注释、引号字面量及其转义引号，以及未加引号的表级约束/索引关键字
  *      `PRIMARY` / `UNIQUE` / `KEY` / `INDEX` / `FULLTEXT` / `SPATIAL` / `CONSTRAINT` / `FOREIGN` / `CHECK`），
  *      不误报 `COMMENT '...'`、`DEFAULT CHARSET=...` 或索引名。
  * 3. 白名单棘轮：存量 13 个文件通过 `eslint.config.mjs` 的 `ignores` 引用
@@ -21,8 +21,8 @@
  *
  * 明确不支持：
  * - 文件级白名单生效期间，若在已列入白名单的存量文件中追加新哨兵列，需由 PR 审查与后续 CS-1~CS-7 清理兜底；
- * - 共享聚合文件 `oceanbase/migrations/registry.ts`（无法按域逐个收缩白名单），须与 `table.ts` 同步精简并通过
- *   `schema-drift-guard` 与 PR 审查保持一致；
+ * - 共享聚合文件 `oceanbase/migrations/registry.ts`（无法按域逐个收缩白名单），须与 `table.ts` 同步精简
+ *   （`schema-drift-guard` 保障表名/DDL 合规与建表幂等，列级一致性当前由 PR 审查与实库对账保障）；
  * - 动态拼接或运行时插值生成的 DDL 列名（`oceanbase.md` §3.4 本已要求 `table.ts` 使用静态字面量 DDL）。
  */
 
@@ -118,7 +118,8 @@ const skipSqlTrivia = (text, index, end) => {
 };
 
 /**
- * 跳过引号包裹的 SQL 字面量或标识符（支持 `` \` `` 转义反引号及 `''` / `""` 双写转义）。
+ * 跳过引号包裹的 SQL 字面量或标识符，严格按开头界定符是否带 JS 反斜杠转义配对闭合，
+ * 避免模板字面量中的 MySQL `COMMENT 'it\'s ok'` 被提前闭合导致整表漏检。
  *
  * @param {string} text
  * @param {number} start
@@ -127,15 +128,16 @@ const skipSqlTrivia = (text, index, end) => {
  * @returns {number}
  */
 const skipQuotedSegment = (text, start, end, quote) => {
-  let i = start;
-  if (text[i] === '\\' && i + 1 < end && text[i + 1] === quote) {
-    i += 2;
-  } else {
-    i += 1;
-  }
+  const isEscapedDelim = text[start] === '\\' && start + 1 < end && text[start + 1] === quote;
+  let i = start + (isEscapedDelim ? 2 : 1);
   while (i < end) {
     if (text[i] === '\\' && i + 1 < end) {
-      if (text[i + 1] === quote) {
+      if (isEscapedDelim && text[i + 1] === quote) {
+        // 单/双引号 JS 字符串中 SQL 双写转义引号呈 `\'it\'\'s\'`，不可误判为结束符。
+        if (quote !== '`' && i + 3 < end && text[i + 2] === '\\' && text[i + 3] === quote) {
+          i += 4;
+          continue;
+        }
         return i + 2;
       }
       i += 2;
@@ -151,6 +153,29 @@ const skipQuotedSegment = (text, start, end, quote) => {
     i += 1;
   }
   return end;
+};
+
+/**
+ * 若当前位置为引号或 JS 转义引号开头，则跳过整个引号段；否则原样返回 `index`。
+ *
+ * @param {string} text
+ * @param {number} index
+ * @param {number} end
+ * @returns {number}
+ */
+const trySkipQuoted = (text, index, end) => {
+  const ch = text[index];
+  if (ch === "'" || ch === '"' || ch === '`') {
+    return skipQuotedSegment(text, index, end, ch);
+  }
+  if (
+    ch === '\\' &&
+    index + 1 < end &&
+    (text[index + 1] === '`' || text[index + 1] === "'" || text[index + 1] === '"')
+  ) {
+    return skipQuotedSegment(text, index, end, text[index + 1]);
+  }
+  return index;
 };
 
 /**
@@ -203,24 +228,17 @@ const findMatchingCloseParen = (text, openParenIdx) => {
   let depth = 0;
   let i = openParenIdx;
   while (i < text.length) {
-    const next = skipSqlTrivia(text, i, text.length);
-    if (next !== i) {
-      i = next;
+    const nextTrivia = skipSqlTrivia(text, i, text.length);
+    if (nextTrivia !== i) {
+      i = nextTrivia;
+      continue;
+    }
+    const nextQuote = trySkipQuoted(text, i, text.length);
+    if (nextQuote !== i) {
+      i = nextQuote;
       continue;
     }
     const ch = text[i];
-    if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipQuotedSegment(text, i, text.length, ch);
-      continue;
-    }
-    if (
-      ch === '\\' &&
-      i + 1 < text.length &&
-      (text[i + 1] === '`' || text[i + 1] === "'" || text[i + 1] === '"')
-    ) {
-      i = skipQuotedSegment(text, i, text.length, text[i + 1]);
-      continue;
-    }
     if (ch === '(') {
       depth += 1;
     } else if (ch === ')') {
@@ -248,24 +266,17 @@ const extractCreateTableColumns = (text) => {
     let cursor = match.index + match[0].length;
     let openParenIdx = -1;
     while (cursor < text.length) {
-      const next = skipSqlTrivia(text, cursor, text.length);
-      if (next !== cursor) {
-        cursor = next;
+      const nextTrivia = skipSqlTrivia(text, cursor, text.length);
+      if (nextTrivia !== cursor) {
+        cursor = nextTrivia;
+        continue;
+      }
+      const nextQuote = trySkipQuoted(text, cursor, text.length);
+      if (nextQuote !== cursor) {
+        cursor = nextQuote;
         continue;
       }
       const ch = text[cursor];
-      if (ch === "'" || ch === '"' || ch === '`') {
-        cursor = skipQuotedSegment(text, cursor, text.length, ch);
-        continue;
-      }
-      if (
-        ch === '\\' &&
-        cursor + 1 < text.length &&
-        (text[cursor + 1] === '`' || text[cursor + 1] === "'" || text[cursor + 1] === '"')
-      ) {
-        cursor = skipQuotedSegment(text, cursor, text.length, text[cursor + 1]);
-        continue;
-      }
       if (ch === ';') {
         break;
       }
@@ -293,24 +304,17 @@ const extractCreateTableColumns = (text) => {
     };
 
     while (i < closeParenIdx) {
-      const next = skipSqlTrivia(text, i, closeParenIdx);
-      if (next !== i) {
-        i = next;
+      const nextTrivia = skipSqlTrivia(text, i, closeParenIdx);
+      if (nextTrivia !== i) {
+        i = nextTrivia;
+        continue;
+      }
+      const nextQuote = trySkipQuoted(text, i, closeParenIdx);
+      if (nextQuote !== i) {
+        i = nextQuote;
         continue;
       }
       const ch = text[i];
-      if (ch === "'" || ch === '"' || ch === '`') {
-        i = skipQuotedSegment(text, i, closeParenIdx, ch);
-        continue;
-      }
-      if (
-        ch === '\\' &&
-        i + 1 < closeParenIdx &&
-        (text[i + 1] === '`' || text[i + 1] === "'" || text[i + 1] === '"')
-      ) {
-        i = skipQuotedSegment(text, i, closeParenIdx, text[i + 1]);
-        continue;
-      }
       if (ch === '(') {
         depth += 1;
       } else if (ch === ')' && depth > 0) {
