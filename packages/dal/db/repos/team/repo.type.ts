@@ -204,7 +204,7 @@ export const TeamExternalProviderReadSchema = z.object({
 });
 export type TeamExternalProviderDTO = z.infer<typeof TeamExternalProviderReadSchema>;
 
-// 付费团队的提醒周期随积分发放重置，不能使用 30 天自动清理的通用计数器。
+// 团队积分提醒只在充值或兑换成功时重置，不能使用 30 天自动清理的通用计数器。
 export const PointNoticeSchema = z.object({
   revision: z.string().min(1),
   lowCount: z.int().min(0).max(2),
