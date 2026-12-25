@@ -474,6 +474,67 @@ describe('ChatCheckpointService', () => {
     ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
     expect(onVersionMismatch).not.toHaveBeenCalled();
 
+    // 6) Dual-field validation (#5055122209): stale top-level interruptId combined with valid interruptAnswers
+    //    must reject with expired (0 DB writes / 0 version cleanup) on both same-version and old-version checkpoints,
+    //    while valid dual-field requests resume normally and version-drift still takes precedence over payload validation
+    onVersionMismatch.mockClear();
+    resolveAuthoritative.mockClear();
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(v2Checkpoint);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptId: 'int-old',
+        interruptAnswers: [{ interruptId: 'biz-2', payload: 'V1' }],
+        appVersionId: 'ver-2',
+        resolveAuthoritativeAppVersionId: resolveAuthoritative,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
+
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptId: 'int-old',
+        interruptAnswers: [{ interruptId: 'biz-1', payload: 'V1' }],
+        appVersionId: 'ver-2',
+        resolveAuthoritativeAppVersionId: resolveAuthoritative,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
+    expect(resolveAuthoritative).not.toHaveBeenCalled();
+    expect(onVersionMismatch).not.toHaveBeenCalled();
+    expect(repo.deleteByChat).not.toHaveBeenCalled();
+
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(v2Checkpoint);
+    expect(
+      await service.resolveForResume({
+        ...scope,
+        interruptId: 'biz-2',
+        interruptAnswers: [{ interruptId: 'biz-2', payload: 'V1' }],
+        appVersionId: 'ver-2'
+      })
+    ).toEqual({
+      kind: 'resume',
+      checkpoint: v2Checkpoint,
+      answeringInterrupt: biz2,
+      answeringInterrupts: [{ entry: biz2, payload: 'V1', isStructuredAnswer: true }]
+    });
+
+    // Old-version valid ID with invalid payload still reports version changed (payload check stays after version check)
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptId: 'biz-1',
+        interruptAnswers: [{ interruptId: 'biz-1', payload: 'NOT_AN_OPTION' }],
+        appVersionId: 'ver-2',
+        resolveAuthoritativeAppVersionId: resolveAuthoritative,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+    expect(onVersionMismatch).toHaveBeenCalledExactlyOnceWith(versioned);
+
     vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
     expect(
       await service.resolveForResume({ ...scope, interruptId: 'biz-1', appVersionId: 'ver-1' })

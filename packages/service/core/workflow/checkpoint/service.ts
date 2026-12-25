@@ -22,6 +22,64 @@ import { normalizeAndValidateInterruptAnswer } from '../../chat/interactiveCard'
 export const WORKFLOW_INTERRUPT_EXPIRED_ERROR = ChatErrEnum.chatInterruptExpired;
 export const WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR = ChatErrEnum.chatInterruptVersionChanged;
 
+type MatchedInterruptAnswer = {
+  entry: PendingInterruptEntry;
+  payload?: WorkflowInterruptAnswerItem['payload'];
+};
+
+/**
+ * 将提交的批量答卷按 `interruptId` 去重并校验归属当前活跃中断集合（不做载荷校验）；
+ * 供 `resolveForResume` 版本检查前置归属校验与 `matchAndValidateInterruptAnswers` 共用。
+ */
+const matchInterruptAnswers = ({
+  entries,
+  answers
+}: {
+  entries: readonly PendingInterruptEntry[];
+  answers: readonly WorkflowInterruptAnswerItem[];
+}): MatchedInterruptAnswer[] => {
+  const pendingById = new Map(entries.map((entry) => [entry.interruptId, entry] as const));
+  const seenIds = new Set<string>();
+  const matched: MatchedInterruptAnswer[] = [];
+
+  for (const answer of answers) {
+    const targetId = answer.interruptId.trim();
+    if (!targetId || seenIds.has(targetId)) {
+      throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    }
+    const entry = pendingById.get(targetId);
+    if (!entry) {
+      throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    }
+    seenIds.add(targetId);
+    matched.push({ entry, payload: answer.payload });
+  }
+
+  return matched;
+};
+
+const validateMatchedInterruptAnswers = ({
+  matched,
+  requireSubmitMode = false
+}: {
+  matched: readonly MatchedInterruptAnswer[];
+  requireSubmitMode?: boolean;
+}): AnsweringInterruptInput[] =>
+  matched.map(({ entry, payload }) => {
+    if (requireSubmitMode && getInteractiveContinuationMode(entry.prompt.type) !== 'submit') {
+      throw new UserError('Query-mode interactive prompts must be submitted via chat completions');
+    }
+    const { normalizedPayload } = normalizeAndValidateInterruptAnswer({
+      entry,
+      payload
+    });
+    return {
+      entry,
+      ...(normalizedPayload !== undefined ? { payload: normalizedPayload } : {}),
+      isStructuredAnswer: true
+    };
+  });
+
 /**
  * 将提交的批量答卷按 `interruptId` 去重匹配到活跃中断集合，并逐项校验归一化载荷；
  * 供 `ChatCheckpointService.resolveForResume`（冷路径）与 `POST /api/core/chat/interrupt/submit`（热路径）共用。
@@ -34,37 +92,11 @@ export const matchAndValidateInterruptAnswers = ({
   entries: readonly PendingInterruptEntry[];
   answers: readonly WorkflowInterruptAnswerItem[];
   requireSubmitMode?: boolean;
-}): AnsweringInterruptInput[] => {
-  const pendingById = new Map(entries.map((entry) => [entry.interruptId, entry] as const));
-  const seenIds = new Set<string>();
-  const matched: AnsweringInterruptInput[] = [];
-
-  for (const answer of answers) {
-    const targetId = answer.interruptId.trim();
-    if (!targetId || seenIds.has(targetId)) {
-      throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-    }
-    const entry = pendingById.get(targetId);
-    if (!entry) {
-      throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-    }
-    if (requireSubmitMode && getInteractiveContinuationMode(entry.prompt.type) !== 'submit') {
-      throw new UserError('Query-mode interactive prompts must be submitted via chat completions');
-    }
-    const { normalizedPayload } = normalizeAndValidateInterruptAnswer({
-      entry,
-      payload: answer.payload
-    });
-    seenIds.add(targetId);
-    matched.push({
-      entry,
-      ...(normalizedPayload !== undefined ? { payload: normalizedPayload } : {}),
-      isStructuredAnswer: true
-    });
-  }
-
-  return matched;
-};
+}): AnsweringInterruptInput[] =>
+  validateMatchedInterruptAnswers({
+    matched: matchInterruptAnswers({ entries, answers }),
+    requireSubmitMode
+  });
 
 export type ChatCheckpointServiceDeps = {
   checkpointRepo?: ChatCheckpointRepository;
@@ -151,22 +183,19 @@ export class ChatCheckpointService {
       return { kind: 'none' };
     }
 
-    // 1. 显式传入中断 ID 时必须先校验全部 ID 归属于当前断点：
-    //    未命中直接拒收零写入，避免迟到旧请求（携带旧快照 ver-1 + int-v1）误触发新断点 ver-2 的版本漂移清理。
-    if (hasExplicitAnswers && interruptAnswers) {
-      const pendingIds = new Set(active.pendingInterrupts.map((entry) => entry.interruptId));
-      const seenIds = new Set<string>();
-      for (const answer of interruptAnswers) {
-        const targetId = answer.interruptId.trim();
-        if (!targetId || seenIds.has(targetId) || !pendingIds.has(targetId)) {
-          throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-        }
-        seenIds.add(targetId);
-      }
-    } else if (
-      normalizedInterruptId &&
-      !active.pendingInterrupts.some((entry) => entry.interruptId === normalizedInterruptId)
-    ) {
+    // 1. 显式传入中断 ID 时必须先独立校验全部 ID 归属于当前断点（不跳过同时传入的顶层 interruptId）：
+    //    未命中直接拒收零写入，避免迟到旧请求（携带旧快照 ver-1 + int-v1）或过期顶层 interruptId 误触发续跑或版本漂移清理。
+    const matchedAnswers =
+      hasExplicitAnswers && interruptAnswers
+        ? matchInterruptAnswers({
+            entries: active.pendingInterrupts,
+            answers: interruptAnswers
+          })
+        : undefined;
+    const matchedInterrupt = normalizedInterruptId
+      ? active.pendingInterrupts.find((entry) => entry.interruptId === normalizedInterruptId)
+      : undefined;
+    if (normalizedInterruptId && !matchedInterrupt) {
       throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
     }
 
@@ -194,27 +223,19 @@ export class ChatCheckpointService {
       throw new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR);
     }
 
-    if (hasExplicitAnswers && interruptAnswers) {
-      const matched = matchAndValidateInterruptAnswers({
-        entries: active.pendingInterrupts,
-        answers: interruptAnswers
-      });
+    // 3. 版本确认后再校验并归一化结构化答卷载荷，避免旧版本有效 ID 提前报载荷错误掩盖版本变更错误。
+    if (matchedAnswers) {
+      const validated = validateMatchedInterruptAnswers({ matched: matchedAnswers });
 
       return {
         kind: 'resume',
         checkpoint: active,
-        answeringInterrupt: matched[0].entry,
-        answeringInterrupts: matched
+        answeringInterrupt: validated[0].entry,
+        answeringInterrupts: validated
       };
     }
 
-    const answeringInterrupt = normalizedInterruptId
-      ? active.pendingInterrupts.find((entry) => entry.interruptId === normalizedInterruptId)
-      : active.pendingInterrupts[0];
-
-    if (!answeringInterrupt) {
-      throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-    }
+    const answeringInterrupt = matchedInterrupt ?? active.pendingInterrupts[0];
 
     return {
       kind: 'resume',

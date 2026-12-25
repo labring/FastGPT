@@ -2291,7 +2291,8 @@ describe('prepare chat round', () => {
       await resumed.releaseGenerationLease?.();
       expect(resumed.answeringInterrupt?.interruptId).toBe('int-v2');
 
-      // ③ 正向场景：库里确为旧 ver-1 断点、权威版本已升 ver-2，提交 int-v1 正确条件删旧断点并置 expired
+      // ③ 正向场景：库里确为旧 ver-1 断点、权威版本已升 ver-2
+      //    先验证同时携带过期顶层 interruptId + 有效 interruptAnswers 时直接报 expired、0 删除、断点与卡片保持 pending
       await insertChatItemDoc({
         teamId: testTeamId,
         tmbId: testTmbId,
@@ -2318,6 +2319,26 @@ describe('prepare chat round', () => {
           }
         ]
       });
+      await expect(
+        callRound({
+          appVersionId: ver2Id,
+          interruptId: 'int-stale-top',
+          interruptAnswers: [{ interruptId: 'int-v1-old', payload: 'Yes' }]
+        })
+      ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      expect(deleteSpy).not.toHaveBeenCalled();
+      expect((await chatCheckpointService.findByChat(scope))?.aiChatItemDataId).toBe('ai-v1-old');
+      const stillPendingOldAi = await findOneChatItemDoc({
+        appId: verAppId,
+        chatId,
+        dataId: 'ai-v1-old'
+      });
+      expect(
+        stillPendingOldAi?.obj === ChatRoleEnum.AI &&
+          stillPendingOldAi.value[0]?.interactive?.status
+      ).toBe('pending');
+
+      // 仅传有效 int-v1-old 正确条件删旧断点并置 expired
       await expect(
         callRound({
           appVersionId: ver2Id,
