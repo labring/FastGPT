@@ -92,8 +92,8 @@ export const formatTimeToChatItemTime = (time: Date) => {
 /* cron time parse */
 const CRON_MAX_EXPRESSION_LENGTH = 1024;
 const CRON_MAX_FIELD_VALUES = 256;
+const CRON_LOOP_LIMIT = 10000;
 const CRON_DEFAULT_FIELDS = ['0', '*', '*', '*', '*', '*'] as const;
-const CRON_DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 // 保持与 cron-parser v4 一致的预设宏与字符白名单，避免写入 v5 专有语法（如 H/LW/@annually）导致回滚或旧实例停用任务。
 const CRON_V4_PREDEFINED: Record<string, string> = {
   '@yearly': '0 0 1 1 *',
@@ -108,42 +108,11 @@ const CRON_STD_CHARS_RE = /^[,*\d/-]+$/;
 const CRON_DOM_CHARS_RE = /^[?,*\dL/-]+$/;
 const CRON_DOW_CHARS_RE = /^[?,*\dL#/-]+$/;
 
-const parseCronFieldDedup = <T>(
-  fieldIndex: number,
-  rawField: string,
-  selectValues: (fields: CronFieldCollection) => readonly T[]
-): T[] => {
-  const atoms = rawField.split(',');
-  if (atoms.length > CRON_MAX_FIELD_VALUES || atoms.some((atom) => !atom)) {
-    throw new Error('Invalid cron list format');
-  }
-
-  const seen = new Set<T>();
-  let totalExpanded = 0;
-  for (const atom of atoms) {
-    const template = ['0', '0', '0', '*', '*', '*'];
-    template[fieldIndex] = atom;
-    const values = selectValues(CronExpressionParser.parse(template.join(' ')).fields);
-    totalExpanded += values.length;
-    if (totalExpanded > CRON_MAX_FIELD_VALUES) {
-      throw new Error('Cron field expansion exceeds limit');
-    }
-    for (const value of values) {
-      seen.add(value);
-    }
-  }
-
-  return [...seen];
-};
-
-// 在 cron-parser v5 上统一保留 v4 的调度与校验语义：
-// - 拒绝 v5 新增语法（H、LW、非日字段 ?、额外 @ 宏），保障滚动升级与回滚兼容；
-// - 容忍逗号列表重复值（含 dayOfWeek 0,7 双周日）并沿用展开上限防 DoS；
-// - dayOfMonth / dayOfWeek 按展开值全覆盖判定 wildcard，保留 */1、1-31、1-7 等存量表达式的调度日期。
-const parseCompatCronExpression = (
-  trimmedCron: string,
-  options?: CronExpressionOptions
-): CronExpression => {
+// 在 cron-parser v5 上统一保留 v4 的有界展开、校验与组合日期语义：
+// - 拒绝 v5 新增语法（H、LW、非日字段 ?、额外 @ 宏）与单月越界月日（如 2 月 31 日），保障滚动升级与回滚兼容；
+// - 逗号列表按原子有界展开（上限 256 防 DoS），同时保留去重前长度用于还原 v4 通配判定；
+// - 日期匹配按候选月实际天数与后置 # 约束判定，兼容 1-30,L、0-6,7、1-30（短月）及月日+MON#2 组合。
+const parseCompatCron = (trimmedCron: string) => {
   if (trimmedCron.length > CRON_MAX_EXPRESSION_LENGTH) {
     throw new Error('Cron expression exceeds max length');
   }
@@ -177,17 +146,41 @@ const parseCompatCronExpression = (
     throw new Error('Cron expression contains unsupported characters');
   }
 
+  const expandField = <T>(
+    fieldIndex: number,
+    selectValues: (fields: CronFieldCollection) => readonly T[]
+  ) => {
+    const parts = fieldsText[fieldIndex].split(',');
+    if (parts.length > CRON_MAX_FIELD_VALUES || parts.some((part) => !part)) {
+      throw new Error('Invalid cron list format');
+    }
+
+    const rawValues: T[] = [];
+    for (const part of parts) {
+      const template = ['0', '0', '0', '*', '*', '*'];
+      template[fieldIndex] = part;
+      const values = selectValues(CronExpressionParser.parse(template.join(' ')).fields);
+      if (rawValues.length + values.length > CRON_MAX_FIELD_VALUES) {
+        throw new Error('Cron field expansion exceeds limit');
+      }
+      rawValues.push(...values);
+    }
+
+    return { rawValues, values: [...new Set(rawValues)] };
+  };
+
   const hasComma = fieldsText.some((field) => field.includes(','));
-  const parsed = (() => {
+  const expanded = (() => {
     if (!hasComma) {
       const baseFields = CronExpressionParser.parse(fieldsText.join(' ')).fields;
       return {
         second: baseFields.second.values,
         minute: baseFields.minute.values,
         hour: baseFields.hour.values,
-        dayOfMonth: baseFields.dayOfMonth.values,
+        domRaw: [...baseFields.dayOfMonth.values],
         month: baseFields.month.values,
-        dayOfWeek: baseFields.dayOfWeek.values,
+        dowRaw: [...baseFields.dayOfWeek.values],
+        dowValues: baseFields.dayOfWeek.values,
         nthDayOfWeek: baseFields.dayOfWeek.nthDay
       };
     }
@@ -195,58 +188,126 @@ const parseCompatCronExpression = (
     const dayOfWeekResult = (() => {
       if (rawDayOfWeek.includes('#')) {
         const dowField = CronExpressionParser.parse(`0 0 0 * * ${rawDayOfWeek}`).fields.dayOfWeek;
-        return { values: dowField.values, nthDayOfWeek: dowField.nthDay };
+        return {
+          rawValues: [...dowField.values],
+          values: dowField.values,
+          nthDayOfWeek: dowField.nthDay
+        };
       }
       return {
-        values: parseCronFieldDedup(5, rawDayOfWeek, (f) => f.dayOfWeek.values),
+        ...expandField(5, (f) => f.dayOfWeek.values),
         nthDayOfWeek: 0
       };
     })();
 
     return {
-      second: parseCronFieldDedup(0, rawSecond, (f) => f.second.values),
-      minute: parseCronFieldDedup(1, rawMinute, (f) => f.minute.values),
-      hour: parseCronFieldDedup(2, rawHour, (f) => f.hour.values),
-      dayOfMonth: parseCronFieldDedup(3, rawDayOfMonth, (f) => f.dayOfMonth.values),
-      month: parseCronFieldDedup(4, rawMonth, (f) => f.month.values),
-      dayOfWeek: dayOfWeekResult.values,
+      second: expandField(0, (f) => f.second.values).values,
+      minute: expandField(1, (f) => f.minute.values).values,
+      hour: expandField(2, (f) => f.hour.values).values,
+      domRaw: expandField(3, (f) => f.dayOfMonth.values).rawValues,
+      month: expandField(4, (f) => f.month.values).values,
+      dowRaw: dayOfWeekResult.rawValues,
+      dowValues: dayOfWeekResult.values,
       nthDayOfWeek: dayOfWeekResult.nthDayOfWeek
     };
   })();
 
-  const maxDays = parsed.month.length === 1 ? CRON_DAYS_IN_MONTH[parsed.month[0] - 1] : 31;
-  const preliminaryDom = CronDayOfMonth.fromMonth(parsed.month, parsed.dayOfMonth, {
-    rawValue: rawDayOfMonth
-  });
-  const numericDomCount = preliminaryDom.values.filter((v) => typeof v === 'number').length;
-  const isDayOfMonthWildcard =
-    rawDayOfMonth === '*' || rawDayOfMonth === '?' || numericDomCount >= maxDays;
+  let domRaw = expanded.domRaw;
+  if (expanded.month.length === 1) {
+    const daysInMonth = CronMonth.daysInMonth[expanded.month[0] - 1];
+    const minNumericDay = domRaw.reduce(
+      (min, value) => (typeof value === 'number' && value < min ? value : min),
+      Infinity
+    );
+    if (minNumericDay !== Infinity && minNumericDay > daysInMonth) {
+      throw new Error('Invalid explicit day of month definition');
+    }
+    domRaw = domRaw.filter(
+      (value) => value === 'L' || (typeof value === 'number' && value <= daysInMonth)
+    );
+  }
 
-  const numericDowCount = parsed.dayOfWeek.filter((v) => typeof v === 'number').length;
-  const isDayOfWeekWildcard =
-    parsed.nthDayOfWeek === 0 &&
-    (rawDayOfWeek === '*' || rawDayOfWeek === '?' || numericDowCount === 8);
+  const domValues = [...new Set(domRaw)];
+  const domRawLength = domRaw.length;
+  const dowRawLength = expanded.dowRaw.length;
+  const isDomAlwaysWildcard = expanded.month.every(
+    (month) => domRawLength >= CronMonth.daysInMonth[month - 1]
+  );
+  const isDowWildcard = dowRawLength === 8;
 
   const collection = new CronFieldCollection({
-    second: new CronSecond(parsed.second, { rawValue: rawSecond }),
-    minute: new CronMinute(parsed.minute, { rawValue: rawMinute }),
-    hour: new CronHour(parsed.hour, { rawValue: rawHour }),
-    dayOfMonth: CronDayOfMonth.fromMonth(parsed.month, parsed.dayOfMonth, {
+    second: new CronSecond(expanded.second, { rawValue: rawSecond }),
+    minute: new CronMinute(expanded.minute, { rawValue: rawMinute }),
+    hour: new CronHour(expanded.hour, { rawValue: rawHour }),
+    dayOfMonth: new CronDayOfMonth(domValues, {
       rawValue: rawDayOfMonth,
-      wildcard: isDayOfMonthWildcard
+      wildcard: isDomAlwaysWildcard
     }),
-    month: new CronMonth(parsed.month, { rawValue: rawMonth }),
-    dayOfWeek: new CronDayOfWeek(parsed.dayOfWeek, {
+    month: new CronMonth(expanded.month, { rawValue: rawMonth }),
+    dayOfWeek: new CronDayOfWeek(expanded.dowValues, {
       rawValue: rawDayOfWeek,
-      wildcard: isDayOfWeekWildcard,
-      nthDayOfWeek: parsed.nthDayOfWeek
+      wildcard: isDowWildcard,
+      nthDayOfWeek: expanded.nthDayOfWeek
     })
   });
 
-  return CronExpression.fieldsToExpression(collection, {
+  return {
+    collection,
+    normalized,
+    domRawLength,
+    dowRawLength,
+    nthDayOfWeek: expanded.nthDayOfWeek
+  };
+};
+
+const nextCompatCronDate = (trimmedCron: string, options?: CronExpressionOptions): Date => {
+  const { collection, normalized, domRawLength, dowRawLength, nthDayOfWeek } =
+    parseCompatCron(trimmedCron);
+  const interval = CronExpression.fieldsToExpression(collection, {
     ...options,
     expression: normalized
   });
+
+  const needsDynamicDayFilter =
+    !collection.dayOfMonth.isWildcard &&
+    (nthDayOfWeek > 0 ||
+      collection.month.values.some((month) => domRawLength >= CronMonth.daysInMonth[month - 1]));
+  if (!needsDynamicDayFilter) {
+    return interval.next().toDate();
+  }
+
+  const domValues = collection.dayOfMonth.values;
+  const domValueSet = new Set<number | string>(domValues);
+  const domHasLast = collection.dayOfMonth.hasLastChar;
+  const dowValues = collection.dayOfWeek.values;
+  const dowValueSet = new Set<number | string>(dowValues);
+  const dowHasLast = collection.dayOfWeek.hasLastChar;
+  const isDowWildcard = dowRawLength === 8;
+
+  for (let step = 0; step < CRON_LOOP_LIMIT; step++) {
+    const candidate = interval.next();
+    const dayOfMonth = candidate.getDate();
+    const dayOfWeek = candidate.getDay();
+    const domMatch = domValueSet.has(dayOfMonth) || (domHasLast && candidate.isLastDayOfMonth());
+    const dowMatch =
+      dowValueSet.has(dayOfWeek) ||
+      (dowHasLast &&
+        candidate.isLastWeekdayOfMonth() &&
+        dowValues.some(
+          (value) => typeof value === 'string' && dayOfWeek === parseInt(value, 10) % 7
+        ));
+    const isDomWildcard = domRawLength >= CronMonth.daysInMonth[candidate.getMonth()];
+
+    const dayMatched = isDowWildcard ? domMatch : isDomWildcard ? dowMatch : domMatch || dowMatch;
+    const nthMatched = nthDayOfWeek <= 0 || Math.ceil(dayOfMonth / 7) === nthDayOfWeek;
+    if (dayMatched && nthMatched) {
+      return candidate.toDate();
+    }
+    candidate.setEndOfDay();
+    interval.reset(candidate);
+  }
+
+  throw new Error('Cron iteration loop limit exceeded');
 };
 
 /** 解析 Cron 表达式字段；缺失、非字符串、空串或非法表达式返回 null。 */
@@ -257,7 +318,7 @@ export const cronParser2Fields = (cronString?: unknown) => {
 
   try {
     const { second, minute, hour, dayOfMonth, month, dayOfWeek } =
-      parseCompatCronExpression(trimmedCron).fields;
+      parseCompatCron(trimmedCron).collection;
     return {
       second: second.values,
       minute: minute.values,
@@ -288,8 +349,7 @@ export const parseCronNextTime = (config?: {
       currentDate: dayjs().tz(trimmedTimezone).format(),
       tz: trimmedTimezone
     };
-    const interval = parseCompatCronExpression(trimmedCron, options);
-    const nextDate = interval.next().toDate();
+    const nextDate = nextCompatCronDate(trimmedCron, options);
     return Number.isNaN(nextDate.getTime()) ? null : nextDate;
   } catch {
     return null;

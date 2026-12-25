@@ -276,8 +276,30 @@ describe('parseCronNextTime', () => {
       expect(
         parseCronNextTime({ cronString: '0 9 1-3,2-5 * *', timezone: 'UTC' })?.toISOString()
       ).toBe('2027-01-01T09:00:00.000Z');
+      expect(
+        parseCronNextTime({ cronString: '0 9 1-30,L * MON-FRI', timezone: 'UTC' })?.toISOString()
+      ).toBe('2026-12-28T09:00:00.000Z');
+      expect(
+        parseCronNextTime({ cronString: '0 9 1 * 0-6,7', timezone: 'UTC' })?.toISOString()
+      ).toBe('2027-01-01T09:00:00.000Z');
+      expect(
+        parseCronNextTime({ cronString: '0 9 1 * MON#2', timezone: 'UTC' })?.toISOString()
+      ).toBe('2027-01-11T09:00:00.000Z');
 
-      // 拒绝 v5 专有语法（回滚/旧实例兼容）与超长/超量展开（GHSA-r9w7-75q6-r884）
+      // 短月（4 月 30 天）中 1-30 视为月日通配，大月（5 月 31 天）仍保持月日/星期并集
+      vi.setSystemTime(new Date('2026-04-03T10:00:00.000Z'));
+      expect(
+        parseCronNextTime({ cronString: '0 9 1-30 * 1-5', timezone: 'UTC' })?.toISOString()
+      ).toBe('2026-04-06T09:00:00.000Z');
+      vi.setSystemTime(new Date('2026-05-01T10:00:00.000Z'));
+      expect(
+        parseCronNextTime({ cronString: '0 9 1-30 * 1-5', timezone: 'UTC' })?.toISOString()
+      ).toBe('2026-05-02T09:00:00.000Z');
+
+      // 拒绝 v5 专有语法、单月越界月日（回滚/旧实例兼容）与超长/超量展开（GHSA-r9w7-75q6-r884）
+      vi.setSystemTime(new Date('2026-12-25T10:00:00.000Z'));
+      expect(parseCronNextTime({ cronString: '0 9 31 2 MON', timezone: 'UTC' })).toBeNull();
+      expect(cronParser2Fields('0 9 31 2 MON')).toBeNull();
       expect(parseCronNextTime({ cronString: '0 H * * *', timezone: 'UTC' })).toBeNull();
       expect(parseCronNextTime({ cronString: '0 9 LW * *', timezone: 'UTC' })).toBeNull();
       expect(parseCronNextTime({ cronString: '@annually', timezone: 'UTC' })).toBeNull();

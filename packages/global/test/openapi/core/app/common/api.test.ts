@@ -164,8 +164,15 @@ describe('CreateAppBodySchema', () => {
       defaultPrompt: 'ping'
     });
 
-    // 存量 v4 表达式（含重复周日 0,7、全覆盖 */1 与 1-7）重新保存仍合法，v5 专有语法（H/LW）写入拒绝以保障回滚兼容。
-    for (const legacyCron of ['0 9 */1 * 1-5', '0 9 1 * 1-7', '0 9 * * 0,7']) {
+    // 存量 v4 表达式（含重复周日 0,7、全覆盖 */1、1-7、1-30,L、0-6,7 与 # 约束）重新保存仍合法，v5 专有或旧版不可执行语法写入拒绝以保障回滚兼容。
+    for (const legacyCron of [
+      '0 9 */1 * 1-5',
+      '0 9 1 * 1-7',
+      '0 9 * * 0,7',
+      '0 9 1-30,L * MON-FRI',
+      '0 9 1 * 0-6,7',
+      '0 9 1 * MON#2'
+    ]) {
       expect(
         AppChatConfigInputSchema.safeParse({
           scheduledTriggerConfig: {
@@ -176,7 +183,7 @@ describe('CreateAppBodySchema', () => {
         }).success
       ).toBe(true);
     }
-    for (const v5OnlyCron of ['0 H * * *', '0 9 LW * *', '@annually']) {
+    for (const v5OnlyCron of ['0 H * * *', '0 9 LW * *', '@annually', '0 9 31 2 MON']) {
       expect(
         AppChatConfigInputSchema.safeParse({
           scheduledTriggerConfig: {
