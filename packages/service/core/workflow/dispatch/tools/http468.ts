@@ -90,6 +90,29 @@ type HttpResponse = DispatchNodeResultType<
   }
 >;
 
+/**
+ * 从 HTTP 响应中按 JSONPath 提取字段值。
+ * 显式禁用脚本与过滤表达式求值（eval: false），避免在主服务进程中执行用户可控表达式。
+ */
+const extractHttpOutputByJsonPath = (path: string, json: unknown) => {
+  const key = path.startsWith('$') ? path : `$.${path}`;
+  const rawResult: unknown = JSONPath({ path: key, json, eval: false });
+
+  const result = Array.isArray(rawResult) ? rawResult : [];
+  if (result.length === 0) {
+    return undefined;
+  }
+
+  // 以下情况返回数组:
+  // 1. 使用通配符 *
+  // 2. 使用数组切片 [start:end]
+  // 3. 使用递归下降 ..
+  // 4. 使用多个结果运算符 ,
+  const needArrayResult = /[*]|\[[:]|\.\.|,/.test(key);
+
+  return needArrayResult ? result : result[0];
+};
+
 const UNDEFINED_SIGN = 'UNDEFINED_SIGN';
 
 export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<HttpResponse> => {
@@ -268,25 +291,7 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
           item.id !== NodeOutputKeyEnum.addOutputParam
       )
       .forEach((item) => {
-        const key = item.key.startsWith('$') ? item.key : `$.${item.key}`;
-        results[item.key] = (() => {
-          const result = JSONPath({ path: key, json: formatResponse });
-
-          // 如果结果为空,返回 undefined
-          if (!result || result.length === 0) {
-            return undefined;
-          }
-
-          // 以下情况返回数组:
-          // 1. 使用通配符 *
-          // 2. 使用数组切片 [start:end]
-          // 3. 使用过滤表达式 [?(...)]
-          // 4. 使用递归下降 ..
-          // 5. 使用多个结果运算符 ,
-          const needArrayResult = /[*]|[\[][:?]|\.\.|\,/.test(key);
-
-          return needArrayResult ? result : result[0];
-        })();
+        results[item.key] = extractHttpOutputByJsonPath(item.key, formatResponse);
       });
 
     return {

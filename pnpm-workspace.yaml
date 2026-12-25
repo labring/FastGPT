@@ -121,6 +121,7 @@ onlyBuiltDependencies:
   - vue-demi
 
 overrides:
+  '@kubernetes/client-node@1>jsonpath-plus@10': ^11.3.0
   '@tootallnate/once': 2.0.1
   'proxy-agent>pac-proxy-agent': 7.2.0
   '@swc/helpers': ^0.5.23
