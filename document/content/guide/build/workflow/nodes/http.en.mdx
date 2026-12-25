@@ -1,6 +1,6 @@
 ---
 title: HTTP Request
-description: "Configure the FastGPT Workflow HTTP Request node to call external REST APIs, pass authentication headers, and handle response payloads."
+description: 'Configure the FastGPT Workflow HTTP Request node to call external REST APIs, pass authentication headers, and handle response payloads.'
 ---
 
 import { Alert } from '@/components/docs/Alert';
@@ -113,6 +113,8 @@ When referencing a `string` in the Body, wrap it in quotes: `"{{string}}"`.
 FastGPT lets you define multiple outputs, each with a rule for extracting a value from the API response. Use `JSONPath` syntax to select the values you need.
 
 See the [JSONPath-Plus syntax reference](https://github.com/JSONPath-Plus/JSONPath?tab=readme-ov-file).
+
+> For security reasons, the HTTP node only supports path selection syntax (property access, array indexing, wildcard `*`, slicing, recursive descent `..`, etc.) and **does not** support script or filter expression evaluation (`[?(...)]`, `[(...)]`). For conditional filtering or transformation, pass the raw response to a downstream Code node.
 
 <Tabs items={['API response example','Extraction example']}>
   <Tab value="API response example" >

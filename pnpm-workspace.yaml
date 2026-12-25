@@ -153,6 +153,7 @@ onlyBuiltDependencies:
 overrides:
   '@ai-sdk/provider-utils@4': ^4.0.33
   '@crawlee/core@3>minimatch@9': ^11.0.8
+  '@kubernetes/client-node@1>jsonpath-plus@10': ^11.3.0
   '@opentelemetry/core@2': ^2.8.0
   '@swc/helpers': ^0.5.23
   '@types/react': ^18
