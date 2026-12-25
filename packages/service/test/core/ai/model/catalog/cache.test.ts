@@ -3,7 +3,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { SystemCacheKeyEnum } from '@fastgpt/service/common/cache/type';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   clearTeamModelCatalogCache,
   getScopedTeamModelHandle,
@@ -16,12 +16,12 @@ import { CATALOG_CACHE_MAX_AGE_MS } from '@fastgpt/service/core/ai/model/catalog
 import { clearAIModelCollections, createAIModel } from '@test/utils/aiModelFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const teamId = new Types.ObjectId().toString();
+const teamId = createEntityId();
 const context = { scope: ModelScopeEnum.team, teamId } as const;
 const modelData = {
   scope: ModelScopeEnum.team,
   teamId,
-  tmbId: new Types.ObjectId().toString(),
+  tmbId: createEntityId(),
   type: ModelTypeEnum.llm as const,
   provider: 'OpenAI',
   model: 'team-model',
@@ -162,7 +162,7 @@ describe('scoped team catalog cache', () => {
 
   it('keeps unrelated teams cached and never exposes their models', async () => {
     const first = await getScopedTeamModelHandle({ teamId, systemHandle });
-    const otherTeamId = new Types.ObjectId().toString();
+    const otherTeamId = createEntityId();
     await runModelTransaction({ scope: ModelScopeEnum.team, teamId: otherTeamId }, (tx) =>
       createAIModel({ ...modelData, teamId: otherTeamId }, tx)
     );
@@ -176,7 +176,7 @@ describe('scoped team catalog cache', () => {
       models: [
         {
           ...modelData,
-          modelId: new Types.ObjectId().toString(),
+          modelId: createEntityId(),
           scope: ModelScopeEnum.system,
           isActive: false
         }

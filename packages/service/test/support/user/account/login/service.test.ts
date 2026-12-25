@@ -1,24 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { assertPasswordLoginUser } from '@fastgpt/service/support/user/account/login/service';
 
 describe('assertPasswordLoginUser', () => {
-  const createdUserIds: string[] = [];
-
-  afterEach(async () => {
-    const userAccountRepo = injectRepo(UserAccountRepoToken);
-    for (const userId of createdUserIds.splice(0)) {
-      await userAccountRepo.deleteByUserId({ userId });
-      await connectionMongo.connection
-        .collection('users')
-        .deleteOne({ _id: new Types.ObjectId(userId) });
-    }
-  });
-
   it('rejects users bound to SaaS wecom-saas regardless of username prefix', async () => {
     const created = await injectRepo(UserRepoToken).create({
       data: {
@@ -26,7 +13,6 @@ describe('assertPasswordLoginUser', () => {
         status: UserStatusEnum.active
       }
     });
-    createdUserIds.push(String(created._id));
     const user = (await injectRepo(UserRepoToken).findLoginById({ id: created._id }))!;
 
     await injectRepo(UserAccountRepoToken).bind({
@@ -50,7 +36,6 @@ describe('assertPasswordLoginUser', () => {
         status: UserStatusEnum.active
       }
     });
-    createdUserIds.push(String(created._id));
     const user = (await injectRepo(UserRepoToken).findLoginById({ id: created._id }))!;
 
     await injectRepo(UserAccountRepoToken).bind({
@@ -72,7 +57,6 @@ describe('assertPasswordLoginUser', () => {
         status: UserStatusEnum.active
       }
     });
-    createdUserIds.push(String(created._id));
     const user = (await injectRepo(UserRepoToken).findLoginById({ id: created._id }))!;
 
     await expect(assertPasswordLoginUser({ user })).resolves.toBeUndefined();

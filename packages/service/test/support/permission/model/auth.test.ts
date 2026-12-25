@@ -5,11 +5,10 @@ import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
@@ -48,9 +47,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   );
 });
 
-const teamId = new Types.ObjectId().toString();
-const tmbId = new Types.ObjectId().toString();
-const otherTmbId = new Types.ObjectId().toString();
+const teamId = createEntityId();
+const tmbId = createEntityId();
+const otherTmbId = createEntityId();
 const actor = {
   teamId,
   tmbId,
@@ -92,10 +91,7 @@ beforeEach(async () => {
   await Promise.all([
     clearAIModelCollections(),
     clearResourcePermissionCollection(),
-    clearTmpDataCollection(),
-    connectionMongo.connection.collection('team_group_members').deleteMany({}),
-    connectionMongo.connection.collection('team_member_groups').deleteMany({}),
-    connectionMongo.connection.collection('team_org_members').deleteMany({})
+    clearTmpDataCollection()
   ]);
   publishSystemModelHandle(undefined);
   clearTeamModelCatalogCache();
@@ -206,7 +202,7 @@ describe('authModels', () => {
     await injectRepo(GroupMemberRepoToken).create({
       data: { tmbId, groupId: group._id, role: 'member' }
     });
-    const orgId = new Types.ObjectId().toHexString();
+    const orgId = createEntityId();
     await injectRepo(OrgMemberRepoToken).createMany({
       items: [{ teamId, tmbId, orgId }]
     });
@@ -264,13 +260,13 @@ describe('authModels', () => {
     ).toEqual(new Set([created.modelId]));
   });
   it.each(['use', 'config', 'grant'] as const)('denies unknown model IDs (%s)', async (action) => {
-    const missingId = new Types.ObjectId().toString();
+    const missingId = createEntityId();
     expect(await authModels({ actor: rootActor, modelIds: [missingId], action })).toEqual([
       missingId
     ]);
   });
   it('rejects foreign team models even for root or a misplaced ACL', async () => {
-    const foreignTeamId = new Types.ObjectId().toString();
+    const foreignTeamId = createEntityId();
     const created = await createModel({ ...owner, teamId: foreignTeamId, modelData: draft });
     await grant(created.modelId, tmbId);
     const modelIds = await getModelIds(foreignTeamId);
@@ -446,9 +442,9 @@ describe('authModels', () => {
   });
 
   it('scopes cache invalidation to affected teams only when deleteCollaboratorPermissions omits teamId', async () => {
-    const teamBId = new Types.ObjectId().toString();
-    const tmbBId = new Types.ObjectId().toString();
-    const otherTmbBId = new Types.ObjectId().toString();
+    const teamBId = createEntityId();
+    const tmbBId = createEntityId();
+    const otherTmbBId = createEntityId();
     const actorB = { ...actor, teamId: teamBId, tmbId: tmbBId };
 
     const modelA = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
@@ -458,7 +454,7 @@ describe('authModels', () => {
       tmbId: otherTmbBId,
       modelData: { ...draft, model: 'team-b-model' }
     });
-    const appResourceId = new Types.ObjectId().toString();
+    const appResourceId = createEntityId();
     const groupA = await injectRepo(MemberGroupRepoToken).create({
       data: { teamId, name: 'Team A Group' }
     });
@@ -539,7 +535,7 @@ describe('authModels', () => {
   });
 
   it('immediately invalidates cached model access on transferTmbPermissions and migrateOrgPermissions', async () => {
-    const recipientTmbId = new Types.ObjectId().toString();
+    const recipientTmbId = createEntityId();
     const recipientActor = { ...actor, tmbId: recipientTmbId };
     const first = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
     const second = await createModel({
@@ -568,7 +564,7 @@ describe('authModels', () => {
     ).toEqual([]);
 
     // 组织同步移除旧 org ACL 时立即失效
-    const oldOrgId = new Types.ObjectId().toHexString();
+    const oldOrgId = createEntityId();
     await injectRepo(OrgMemberRepoToken).createMany({
       items: [{ teamId, tmbId, orgId: oldOrgId }]
     });

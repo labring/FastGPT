@@ -3,7 +3,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Types } from '../../../../common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import {
@@ -47,8 +47,8 @@ describe('core/app/logs/entity helpers', () => {
   });
 
   it('recovers after multi-batch replica lag while throttling permanently missing version queries via backoff', async () => {
-    const teamMemberId = new Types.ObjectId();
-    const appId = new Types.ObjectId();
+    const teamMemberId = createEntityId();
+    const appId = createEntityId();
     const version = await createAppVersionDoc({
       tmbId: teamMemberId,
       appId,
@@ -57,7 +57,7 @@ describe('core/app/logs/entity helpers', () => {
       edges: []
     });
     const versionIdStr = String(version._id);
-    const deletedVersionId = new Types.ObjectId();
+    const deletedVersionId = createEntityId();
 
     const realFindNamesByIds = injectRepo(AppVersionRepoToken).findNamesByIds.bind(
       injectRepo(AppVersionRepoToken)
@@ -114,8 +114,8 @@ describe('core/app/logs/entity helpers', () => {
 
   it('retries missed version IDs immediately once missRetryTtlMs expires', async () => {
     const version = await createAppVersionDoc({
-      tmbId: new Types.ObjectId(),
-      appId: new Types.ObjectId(),
+      tmbId: createEntityId(),
+      appId: createEntityId(),
       versionName: 'v-ttl-recover',
       nodes: [],
       edges: []
@@ -158,9 +158,9 @@ describe('core/app/logs/entity helpers', () => {
   });
 
   it('aggregates chat_item_responses points for both explicit app and legacy missing-sourceType rows', async () => {
-    const teamId = new Types.ObjectId().toString();
-    const appId = new Types.ObjectId().toString();
-    const otherAppId = new Types.ObjectId().toString();
+    const teamId = createEntityId();
+    const appId = createEntityId();
+    const otherAppId = createEntityId();
 
     await clearChatItemResponseCollection({ teamId });
     await insertChatItemResponseDocs([

@@ -5,18 +5,15 @@ import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permi
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { Types } from '@fastgpt/service/common/mongo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import {
-  findResourcePermissionDocs,
-  insertResourcePermissionDoc
-} from '@test/utils/resourcePermissionFixture';
 import { updateCollectionCollaboratorsWithAuth } from '@fastgpt/service/support/permission/collection/collaborator';
 
 /** 建一个托管 dataset 及其 collection，并写入一条现有 ACL 用于观察是否被改写。 */
 const createManagedCollection = async ({ permissionSync }: { permissionSync: boolean }) => {
-  const teamId = String(new Types.ObjectId());
-  const tmbId = String(new Types.ObjectId());
+  const teamId = createEntityId();
+  const tmbId = createEntityId();
   const dataset = await injectRepo(DatasetRepoToken).create({
     data: {
       teamId,
@@ -43,12 +40,15 @@ const createManagedCollection = async ({ permissionSync }: { permissionSync: boo
       }
     ]
   });
-  await insertResourcePermissionDoc({
+  await injectRepo(ResourcePermissionRepoToken).insertResources({
     teamId,
     resourceType: PerResourceTypeEnum.collection,
-    resourceId: String(collection._id),
-    tmbId,
-    permission: OwnerRoleVal
+    resources: [
+      {
+        resourceId: String(collection._id),
+        collaborators: [{ tmbId, permission: OwnerRoleVal }]
+      }
+    ]
   });
   return { teamId, tmbId, datasetId: String(dataset._id), collection };
 };
@@ -77,10 +77,10 @@ describe('updateCollectionCollaboratorsWithAuth permission sync guard', () => {
     ).rejects.toBe(DatasetErrEnum.permissionSyncManaged);
 
     expect(authorize).not.toHaveBeenCalled();
-    const rows = await findResourcePermissionDocs({
+    const rows = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
-      resourceId: String(collection._id)
+      resourceIds: [String(collection._id)]
     });
     expect(rows).toHaveLength(1);
     expect(rows[0].permission).toBe(OwnerRoleVal);

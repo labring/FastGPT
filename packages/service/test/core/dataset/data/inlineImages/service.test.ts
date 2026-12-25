@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -51,15 +50,11 @@ describe('normalizeDatasetDataImages', () => {
     ]);
     expect(s3Utils.uploadImage2S3Bucket).toHaveBeenCalledTimes(1);
     expect(
-      (
-        await connectionMongo.connection
-          .db!.collection('s3_ttls')
-          .find({ bucketName: S3Buckets.private, minioKey: key })
-          .toArray()
-      )[0]
-    ).toMatchObject({
-      minioKey: key
-    });
+      await injectRepo(S3TtlRepoToken).findPendingKeys({
+        bucketName: S3Buckets.private,
+        keys: [key]
+      })
+    ).toEqual([key]);
     expect(
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
         ?.chunkImagePrefixId
@@ -97,7 +92,14 @@ describe('normalizeDatasetDataImages', () => {
       normalizeDatasetDataImages({ ...scope, data: [{ q: `![bad](${invalid})` }] })
     ).rejects.toThrow();
     expect(s3Utils.uploadImage2S3Bucket).not.toHaveBeenCalled();
-    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
+    expect(
+      (
+        await injectRepo(S3TtlRepoToken).findExpired({
+          before: new Date('2999-01-01T00:00:00.000Z'),
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(0);
   });
 
   it('registers cleanup before uploading and propagates storage failure', async () => {
@@ -116,7 +118,14 @@ describe('normalizeDatasetDataImages', () => {
     await expect(
       normalizeDatasetDataImages({ ...scope, data: [{ q: `![image](${url})` }] })
     ).rejects.toThrow('storage unavailable');
-    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(1);
+    expect(
+      (
+        await injectRepo(S3TtlRepoToken).findExpired({
+          before: new Date('2999-01-01T00:00:00.000Z'),
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(1);
   });
 
   it('concurrent first uploads acquire the same stable directory', async () => {
@@ -218,7 +227,14 @@ describe('normalizeDatasetDataImages', () => {
       })
     ).rejects.toThrow();
     expect(s3Utils.uploadImage2S3Bucket).not.toHaveBeenCalled();
-    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
+    expect(
+      (
+        await injectRepo(S3TtlRepoToken).findExpired({
+          before: new Date('2999-01-01T00:00:00.000Z'),
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(0);
     expect(
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
         ?.chunkImagePrefixId

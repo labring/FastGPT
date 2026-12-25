@@ -17,7 +17,7 @@ import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { authEval } from '@fastgpt/service/support/permission/evaluation/auth';
 import type { NodeHttpRequest } from '@fastgpt/service/types/http';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
@@ -38,7 +38,7 @@ describe('authEval', () => {
     });
     return Object.assign(new IncomingMessage(socket), {
       auth: {
-        userId: new Types.ObjectId().toHexString(),
+        userId: createEntityId(),
         teamId,
         tmbId,
         appId: '',
@@ -50,7 +50,7 @@ describe('authEval', () => {
   };
 
   it('enforces member status on creator and deleted-app paths for Web sessions while allowing personal API key unless forbidden before pendingLeave', async () => {
-    const suffix = new Types.ObjectId().toHexString();
+    const suffix = createEntityId();
     const [ownerUser, creatorUser, colleagueUser] = await injectRepo(UserRepoToken).createMany({
       items: [
         { username: `eval-owner-${suffix}`, password: 'pwd' },
@@ -84,8 +84,8 @@ describe('authEval', () => {
     const evaluation = await injectRepo(EvaluationRepoToken).create({
       teamId: String(team._id),
       tmbId: String(creatorTmb._id),
-      appId: new Types.ObjectId().toHexString(),
-      usageId: new Types.ObjectId().toHexString(),
+      appId: createEntityId(),
+      usageId: createEntityId(),
       name: 'PendingLeave Eval'
     });
     const teamId = String(team._id);
