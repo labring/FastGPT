@@ -1,5 +1,5 @@
 import dayjs from 'dayjs';
-import cronParser from 'cron-parser';
+import { CronExpressionParser, type CronExpressionOptions } from 'cron-parser';
 import utc from 'dayjs/plugin/utc.js';
 import timezone from 'dayjs/plugin/timezone.js';
 import { i18nT } from '../i18n/utils';
@@ -79,6 +79,16 @@ export const formatTimeToChatItemTime = (time: Date) => {
 };
 
 /* cron time parse */
+// FastGPT 调度器不传 hashSeed，拒绝 Jenkins H 语法避免同一表达式反复解析产生随机时间漂移。
+const CRON_HASH_TOKEN_RE = /(?:^|[\s,])H(?=$|[\s,(/#])/;
+
+const parseCronExpression = (trimmedCron: string, options?: CronExpressionOptions) => {
+  if (CRON_HASH_TOKEN_RE.test(trimmedCron)) {
+    throw new Error('Hashed cron expressions are not supported');
+  }
+  return CronExpressionParser.parse(trimmedCron, options);
+};
+
 /** 解析 Cron 表达式字段；缺失、非字符串、空串或非法表达式返回 null。 */
 export const cronParser2Fields = (cronString?: unknown) => {
   if (typeof cronString !== 'string') return null;
@@ -86,8 +96,16 @@ export const cronParser2Fields = (cronString?: unknown) => {
   if (!trimmedCron) return null;
 
   try {
-    const cronField = cronParser.parseExpression(trimmedCron).fields;
-    return cronField;
+    const { second, minute, hour, dayOfMonth, month, dayOfWeek } =
+      parseCronExpression(trimmedCron).fields;
+    return {
+      second: second.values,
+      minute: minute.values,
+      hour: hour.values,
+      dayOfMonth: dayOfMonth.values,
+      month: month.values,
+      dayOfWeek: dayOfWeek.values
+    };
   } catch {
     return null;
   }
@@ -110,8 +128,7 @@ export const parseCronNextTime = (config?: {
       currentDate: dayjs().tz(trimmedTimezone).format(),
       tz: trimmedTimezone
     };
-    const interval = cronParser.parseExpression(trimmedCron, options);
-    const nextDate = new Date(String(interval.next()));
+    const nextDate = parseCronExpression(trimmedCron, options).next().toDate();
     return Number.isNaN(nextDate.getTime()) ? null : nextDate;
   } catch {
     return null;

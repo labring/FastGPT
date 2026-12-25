@@ -70,7 +70,7 @@ catalog:
   express: ^4
   file-type: 21.3.4
   gpt-tokenizer: 3.4.0
-  hono: 4.13.16
+  hono: 4.13.26
   i18next: 26.3.4
   ipaddr.js: ^2.4.0
   js-yaml: ^4.3.2

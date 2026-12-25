@@ -164,6 +164,30 @@ describe('CreateAppBodySchema', () => {
       defaultPrompt: 'ping'
     });
 
+    // 拒绝 Jenkins H 随机语法（含星期 H#n，无 hashSeed 导致调度漂移），保留标准星期别名（含 THU / THU#2）。
+    for (const hashedCron of ['0 H * * *', '0 9 * * H#2']) {
+      expect(
+        AppChatConfigInputSchema.safeParse({
+          scheduledTriggerConfig: {
+            cronString: hashedCron,
+            timezone: 'UTC',
+            defaultPrompt: ''
+          }
+        }).success
+      ).toBe(false);
+    }
+    for (const standardCron of ['0 9 * * THU', '0 9 * * THU#2']) {
+      expect(
+        AppChatConfigInputSchema.safeParse({
+          scheduledTriggerConfig: {
+            cronString: standardCron,
+            timezone: 'UTC',
+            defaultPrompt: ''
+          }
+        }).success
+      ).toBe(true);
+    }
+
     // 历史已落库版本读取仍需容忍脏表达式，避免详情页与版本历史读取报错。
     expect(
       OpenAPIAppChatConfigSchema.safeParse({
