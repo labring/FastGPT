@@ -55,6 +55,7 @@ import {
 } from '@fastgpt/service/support/invoke/invoke';
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
+import { canUseMemberAcl } from '@fastgpt/service/support/permission/utils';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
 import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
 import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
@@ -319,12 +320,16 @@ const resolveAuthorizedTeamLLMModel = async ({
   teamId,
   tmbId,
   isRoot,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   authorizedModelIds,
   modelId
 }: {
   teamId: string;
   tmbId: string;
   isRoot?: boolean;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   authorizedModelIds?: string[];
   modelId: string;
 }): Promise<
@@ -364,6 +369,16 @@ const resolveAuthorizedTeamLLMModel = async ({
       authorizedModelIds?.some((id) => normalizeEntityId(id) === normalizedModelId)
     );
     if (!isPreAuthorized) {
+      if (
+        !canUseMemberAcl({
+          tmbId,
+          hasVerifiedMember,
+          isAnonymousVisitor,
+          isRoot: isRoot ?? false
+        })
+      ) {
+        throw new UserError(ModelErrEnum.unAuthModel);
+      }
       await assertAuthModels({
         actor: {
           teamId,
@@ -820,6 +835,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     teamId: session.teamId,
     tmbId: session.tmbId,
     isRoot: session.isRoot,
+    hasVerifiedMember: session.hasVerifiedMember,
+    isAnonymousVisitor: session.isAnonymousVisitor,
     authorizedModelIds: session.authorizedModelIds,
     modelId: body.model
   });

@@ -7,6 +7,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getAgentLoopHistories } from '../../../utils';
 import { filterDatasetsByTmbId } from '../../../../../dataset/utils';
+import { canUseMemberAcl } from '../../../../../../support/permission/utils';
 import { hasWorkflowResource } from '../../../context/resource';
 import { getWorkflowResourceContext } from '../../../context';
 import type { DeployedSkillInfo } from '../../../../../ai/sandbox/application/runtime/skill/types';
@@ -33,10 +34,14 @@ type AgentSelectedDatasetContext = AgentLoopCoreSelectedDatasetContext;
 export const loadAgentDatasetContext = async ({
   selectedDataset = [],
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   authTmbId = false
 }: {
   selectedDataset?: AgentSelectedDatasetInput[];
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   authTmbId?: boolean;
 }): Promise<AgentSelectedDatasetContext[]> => {
   if (selectedDataset.length === 0) return [];
@@ -58,8 +63,14 @@ export const loadAgentDatasetContext = async ({
   const uncheckedDatasetIds = datasetIds.filter(
     (id) => !hasWorkflowResource({ context: resourceContext, type: 'dataset', id })
   );
+  const allowMemberAcl = canUseMemberAcl({
+    tmbId,
+    hasVerifiedMember,
+    isAnonymousVisitor
+  });
   let authorizedDatasetIds = datasetIds;
   if (authTmbId) {
+    if (!allowMemberAcl) return [];
     authorizedDatasetIds = (
       await filterDatasetsByTmbId({
         datasetIds,
@@ -67,17 +78,21 @@ export const loadAgentDatasetContext = async ({
       })
     ).map((id) => normalizeEntityId(String(id)));
   } else if (uncheckedDatasetIds.length > 0) {
-    const allowedUncheckedSet = new Set(
-      (
-        await filterDatasetsByTmbId({
-          datasetIds: uncheckedDatasetIds,
-          tmbId
-        })
-      ).map((id) => normalizeEntityId(String(id)))
-    );
-    authorizedDatasetIds = datasetIds.filter(
-      (id) => !uncheckedDatasetIds.includes(id) || allowedUncheckedSet.has(id)
-    );
+    if (!allowMemberAcl) {
+      authorizedDatasetIds = datasetIds.filter((id) => !uncheckedDatasetIds.includes(id));
+    } else {
+      const allowedUncheckedSet = new Set(
+        (
+          await filterDatasetsByTmbId({
+            datasetIds: uncheckedDatasetIds,
+            tmbId
+          })
+        ).map((id) => normalizeEntityId(String(id)))
+      );
+      authorizedDatasetIds = datasetIds.filter(
+        (id) => !uncheckedDatasetIds.includes(id) || allowedUncheckedSet.has(id)
+      );
+    }
   }
   if (authorizedDatasetIds.length === 0) return [];
   const authorizedDatasetIdSet = new Set(authorizedDatasetIds);
@@ -150,6 +165,8 @@ export const useUserContext = async ({
   selectedDataset,
   authTmbId,
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   timezone
 }: {
   history?: ChatItemMiniType[] | number;
@@ -163,6 +180,8 @@ export const useUserContext = async ({
   selectedDataset?: AgentSelectedDatasetInput[];
   authTmbId?: boolean;
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   timezone: string;
 }): Promise<UseUserContextResult> => {
   const chatHistories = getAgentLoopHistories(history, histories);
@@ -200,6 +219,8 @@ export const useUserContext = async ({
   const selectedDatasetWithIntro = await loadAgentDatasetContext({
     selectedDataset,
     tmbId,
+    hasVerifiedMember,
+    isAnonymousVisitor,
     authTmbId
   });
 

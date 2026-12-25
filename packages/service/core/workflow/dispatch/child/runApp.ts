@@ -351,6 +351,8 @@ export const runChildAppWorkflow = async ({
     appId,
     versionId,
     tmbId: workflowProps.runningUserInfo.tmbId,
+    hasVerifiedMember: workflowProps.runningUserInfo.hasVerifiedMember,
+    isAnonymousVisitor: workflowProps.runningUserInfo.isAnonymousVisitor,
     type: 'agent'
   });
   const isChatAgent = appData.type === AppTypeEnum.chatAgent;

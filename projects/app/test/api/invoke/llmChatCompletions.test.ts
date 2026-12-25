@@ -174,13 +174,17 @@ const createInvokeToken = ({
   permissions = [PluginPermissionEnum['model:invoke']],
   usageId = '67f000000000000000000099',
   toolId = 'systemTool-webSearch',
-  authorizedModelIds
+  authorizedModelIds,
+  hasVerifiedMember = true,
+  isAnonymousVisitor
 }: {
   teamId?: string;
   permissions?: InvokeProcessor['session']['permissions'];
   usageId?: string;
   toolId?: string;
   authorizedModelIds?: string[];
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
 } = {}) =>
   new InvokeProcessor({
     appId: 'app-1',
@@ -191,6 +195,8 @@ const createInvokeToken = ({
     permissions,
     usageId,
     toolId,
+    ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
+    ...(isAnonymousVisitor !== undefined ? { isAnonymousVisitor } : {}),
     ...(authorizedModelIds ? { authorizedModelIds } : {})
   }).generateToken();
 
@@ -1374,6 +1380,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         uId: 'user-1',
         teamId: 'team-1',
         tmbId: 'member-1',
+        hasVerifiedMember: true,
         permissions: [PluginPermissionEnum['model:invoke']],
         toolId: 'systemTool-webSearch'
       }).generateToken();
@@ -1444,6 +1451,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
           uId: 'user-1',
           teamId: 'team-1',
           tmbId: 'member-1',
+          hasVerifiedMember: true,
           permissions: [PluginPermissionEnum['model:invoke']],
           toolId: debugToolId
         }).generateToken();
@@ -1494,6 +1502,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         uId: 'user-1',
         teamId: 'team-1',
         tmbId: 'member-no-acl',
+        hasVerifiedMember: true,
         permissions: [PluginPermissionEnum['model:invoke']]
       }).generateToken();
 
@@ -1601,6 +1610,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         uId: 'root-user',
         teamId: 'team-1',
         tmbId: 'root-tmb',
+        hasVerifiedMember: true,
         isRoot: true,
         permissions: [PluginPermissionEnum['model:invoke']]
       }).generateToken();
@@ -1627,6 +1637,50 @@ describe('POST /api/invoke/llm/chat/completions', () => {
           action: 'use'
         })
       );
+    });
+
+    it('rejects non-snapshot models without member ACL fallback for anonymous visitors and app-scoped API keys', async () => {
+      const unverifiedSessions = [
+        { hasVerifiedMember: false, isAnonymousVisitor: true },
+        { isAnonymousVisitor: true },
+        { hasVerifiedMember: false }
+      ];
+
+      for (const flags of unverifiedSessions) {
+        mocks.assertAuthModels.mockClear();
+        mocks.createChatCompletion.mockClear();
+
+        const token = new InvokeProcessor({
+          appId: 'app-1',
+          chatId: 'chat-1',
+          uId: 'visitor-1',
+          teamId: 'team-1',
+          tmbId: 'team-owner-tmb',
+          ...flags,
+          permissions: [PluginPermissionEnum['model:invoke']]
+        }).generateToken();
+
+        const ctx = createMockHttpContext({
+          authorization: `Bearer ${token}`,
+          body: {
+            model: ACTIVE_SYSTEM_LLM_ID,
+            messages: [{ role: 'user', content: 'Hello' }]
+          }
+        });
+
+        await completionsRoute(ctx.req as any, ctx.res as any);
+
+        expect(ctx.res.statusCode).toBe(403);
+        expect(ctx.getJsonPayload()).toEqual({
+          error: {
+            message: expect.any(String),
+            type: 'permission_error',
+            code: 'model_access_denied'
+          }
+        });
+        expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+        expect(mocks.createChatCompletion).not.toHaveBeenCalled();
+      }
     });
 
     it('returns 402 insufficient_quota and skips upstream call when team AI points are exhausted', async () => {
@@ -1777,6 +1831,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         uId: 'user-1',
         teamId: 'team-1',
         tmbId: 'member-1',
+        hasVerifiedMember: true,
         permissions: [PluginPermissionEnum['model:invoke']],
         toolId: 'systemTool-webSearch'
       }).generateToken();

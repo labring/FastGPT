@@ -19,6 +19,7 @@ import { authAppByTmbId } from '../../../support/permission/app/auth';
 import { authDatasetByTmbId } from '../../../support/permission/dataset/auth';
 import { assertAuthModels, getAuthorizedModelIds } from '../../../support/permission/model/auth';
 import { authSkillByTmbId } from '../../../support/permission/skill/auth';
+import { canUseMemberAcl } from '../../../support/permission/utils';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
@@ -62,6 +63,7 @@ const getDynamicResourceTeamId = async ({
 export type WorkflowResourceUserInfo = {
   teamId: string;
   tmbId: string;
+  hasVerifiedMember?: boolean;
   isAnonymousVisitor?: boolean;
 };
 
@@ -108,6 +110,12 @@ export const loadWorkflowModelResource = async <
   const normalizedUserTmbId = userInfo.tmbId ? normalizeEntityId(String(userInfo.tmbId)) : '';
   const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: normalizedAppTeamId }));
   const context = getWorkflowResourceContext();
+  const allowMemberAcl = canUseMemberAcl({
+    tmbId: normalizedUserTmbId,
+    hasVerifiedMember: userInfo.hasVerifiedMember,
+    isAnonymousVisitor: userInfo.isAnonymousVisitor,
+    isRoot: context?.isRoot ?? false
+  });
   const actor = {
     teamId: normalizedUserTeamId,
     tmbId: normalizedUserTmbId,
@@ -146,6 +154,9 @@ export const loadWorkflowModelResource = async <
     }
 
     if (!isPreAuthorized && !hasWorkflowResource({ context, type: 'model', id: resolvedId })) {
+      if (!allowMemberAcl) {
+        throw new UserError(ModelErrEnum.unAuthModel);
+      }
       await assertAuthModels({
         actor,
         modelIds: [resolvedId],
@@ -157,6 +168,22 @@ export const loadWorkflowModelResource = async <
   } catch (error) {
     if (!fallbackToDefault || !isModelConfigError(error)) {
       throw error;
+    }
+    if (!allowMemberAcl) {
+      const snapshotDefaultModel = appHandle.getDefaultModelData(type, {
+        optional: true
+      });
+      if (
+        snapshotDefaultModel &&
+        hasWorkflowResource({ context, type: 'model', id: snapshotDefaultModel.modelId }) &&
+        (!context?.teamId ||
+          !isTeamModel(snapshotDefaultModel) ||
+          normalizeEntityId(String(snapshotDefaultModel.teamId)) ===
+            normalizeEntityId(String(context.teamId)))
+      ) {
+        return snapshotDefaultModel as Result;
+      }
+      return undefined as Result;
     }
     const authHandle = await getAuthHandle();
     const authorizedIds = await getAuthorizedModelIds({ actor, handle: authHandle });
@@ -193,8 +220,12 @@ export const loadWorkflowAutoRerankModelResource = async ({
 }): Promise<RerankModelDataType> => {
   const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
   const context = getWorkflowResourceContext();
-  const allowMemberFallback =
-    !userInfo.isAnonymousVisitor && Boolean(userInfo.tmbId || context?.isRoot);
+  const allowMemberFallback = canUseMemberAcl({
+    tmbId: userInfo.tmbId,
+    hasVerifiedMember: userInfo.hasVerifiedMember,
+    isAnonymousVisitor: userInfo.isAnonymousVisitor,
+    isRoot: context?.isRoot ?? false
+  });
 
   return resolveAutoRerankModel({
     modelHandle: appHandle,
@@ -227,10 +258,14 @@ export const loadWorkflowAutoRerankModelResource = async ({
  */
 export const loadWorkflowDatasetResources = async ({
   datasetIds,
-  tmbId
+  tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor
 }: {
   datasetIds: string[];
   tmbId?: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
 }) => {
   const context = getWorkflowResourceContext();
   const allDatasetIds = Array.from(
@@ -242,6 +277,17 @@ export const loadWorkflowDatasetResources = async ({
   const uncheckedDatasetIds = allDatasetIds.filter(
     (id) => !hasWorkflowResource({ context, type: 'dataset', id })
   );
+  if (
+    uncheckedDatasetIds.length > 0 &&
+    !canUseMemberAcl({
+      tmbId,
+      hasVerifiedMember,
+      isAnonymousVisitor,
+      isRoot: context?.isRoot ?? false
+    })
+  ) {
+    throw DatasetErrEnum.unAuthDataset;
+  }
   const resourceTeamId = uncheckedDatasetIds.length
     ? await getDynamicResourceTeamId({ context, tmbId })
     : undefined;
@@ -294,16 +340,30 @@ export const loadWorkflowDatasetResources = async ({
 export const loadWorkflowAppResource = async ({
   appId,
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   type,
   toolName
 }: {
   appId: string;
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   type: Extract<AppResourceType, 'agent' | 'tool'>;
   toolName?: string;
 }) => {
   const context = getWorkflowResourceContext();
   if (!hasWorkflowResource({ context, type, id: appId, toolName })) {
+    if (
+      !canUseMemberAcl({
+        tmbId,
+        hasVerifiedMember,
+        isAnonymousVisitor,
+        isRoot: context?.isRoot ?? false
+      })
+    ) {
+      throw AppErrEnum.unAuthApp;
+    }
     const app = (
       await authAppByTmbId({
         appId,
@@ -335,12 +395,22 @@ export const loadWorkflowAppResource = async ({
  */
 export const loadWorkflowSkillResources = async ({
   skillIds,
-  tmbId
+  tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor
 }: {
   skillIds: string[];
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
 }) => {
   const context = getWorkflowResourceContext();
+  const allowMemberAcl = canUseMemberAcl({
+    tmbId,
+    hasVerifiedMember,
+    isAnonymousVisitor,
+    isRoot: context?.isRoot ?? false
+  });
   const seenSkillIds = new Set<string>();
   const uniqueIds: string[] = [];
   for (const skillId of skillIds) {
@@ -364,6 +434,10 @@ export const loadWorkflowSkillResources = async ({
         });
         if (!skill) throw SkillErrEnum.unExist;
         return skill;
+      }
+
+      if (!allowMemberAcl) {
+        return null;
       }
 
       try {
@@ -402,6 +476,8 @@ export const loadChildWorkflowWithResource = async ({
   appId,
   versionId,
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   type,
   toolName,
   appTeamId,
@@ -410,6 +486,8 @@ export const loadChildWorkflowWithResource = async ({
   appId: string;
   versionId?: string;
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   type: Extract<AppResourceType, 'agent' | 'tool'>;
   toolName?: string;
   appTeamId?: string;
@@ -418,6 +496,8 @@ export const loadChildWorkflowWithResource = async ({
   const appData = await loadWorkflowAppResource({
     appId,
     tmbId,
+    hasVerifiedMember,
+    isAnonymousVisitor,
     type,
     toolName
   });

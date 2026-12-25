@@ -121,7 +121,8 @@ describe('agent sub app dispatchPlugin', () => {
       },
       runningUserInfo: {
         teamId: 'team',
-        tmbId: 'member'
+        tmbId: 'member',
+        hasVerifiedMember: true
       },
       customAppVariables: {},
       userChatInput: '',
@@ -258,7 +259,8 @@ describe('agent sub app dispatchPlugin', () => {
       },
       runningUserInfo: {
         teamId: 'team',
-        tmbId: 'member'
+        tmbId: 'member',
+        hasVerifiedMember: true
       },
       customAppVariables: {
         query: 'hello',
@@ -530,7 +532,7 @@ describe('agent sub app dispatchPlugin', () => {
           tmbId: 'member',
           name: 'parent'
         },
-        runningUserInfo: { teamId: 'team', tmbId: 'member' },
+        runningUserInfo: { teamId: 'team', tmbId: 'member', hasVerifiedMember: true },
         customAppVariables: {},
         userChatInput: '',
         timezone: 'Asia/Shanghai',
@@ -647,7 +649,8 @@ describe('agent sub app dispatchPlugin', () => {
       },
       runningUserInfo: {
         teamId: 'team',
-        tmbId: 'member'
+        tmbId: 'member',
+        hasVerifiedMember: true
       },
       customAppVariables: {},
       userChatInput: '',
@@ -728,7 +731,8 @@ describe('agent sub app dispatchPlugin', () => {
         memberName: 'member',
         contact: '',
         teamId: 'team',
-        tmbId: 'member'
+        tmbId: 'member',
+        hasVerifiedMember: true
       },
       externalProvider: {},
       customAppVariables: {},
@@ -857,7 +861,8 @@ describe('agent sub app dispatchApp', () => {
       },
       runningUserInfo: {
         teamId: 'team',
-        tmbId: 'member'
+        tmbId: 'member',
+        hasVerifiedMember: true
       },
       customAppVariables: {},
       userChatInput: 'hello',
@@ -948,7 +953,8 @@ describe('agent sub app dispatchApp', () => {
       },
       runningUserInfo: {
         teamId: 'team',
-        tmbId: 'member'
+        tmbId: 'member',
+        hasVerifiedMember: true
       },
       customAppVariables: {
         code: '123456',
@@ -1000,7 +1006,7 @@ describe('agent sub app dispatchApp', () => {
         tmbId: 'member',
         name: 'Middle'
       },
-      runningUserInfo: { teamId: 'team', tmbId: 'member' },
+      runningUserInfo: { teamId: 'team', tmbId: 'member', hasVerifiedMember: true },
       customAppVariables: { fileUrlList: [fileUrl] },
       userChatInput: 'analyze this file',
       timezone: 'Asia/Shanghai',
@@ -1088,6 +1094,7 @@ describe('Agent nested workflow memory isolation', () => {
           runningUserInfo: {
             teamId: 'team',
             tmbId: 'member',
+            hasVerifiedMember: true,
             username: 'user',
             teamName: 'Team',
             memberName: 'Member',

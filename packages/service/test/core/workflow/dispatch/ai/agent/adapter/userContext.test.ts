@@ -427,6 +427,7 @@ describe('useUserContext', () => {
           selectedDataset,
           currentWorkingDirectory: '/workspace',
           tmbId: 'tmb_1',
+          hasVerifiedMember: true,
           timezone: 'Asia/Shanghai',
           maxFileAmount: 20
         });
@@ -539,6 +540,7 @@ describe('useUserContext', () => {
             }
           ],
           tmbId: 'tmb_1',
+          hasVerifiedMember: true,
           timezone: 'Asia/Shanghai',
           maxFileAmount: 20
         });
@@ -588,6 +590,7 @@ describe('useUserContext', () => {
           ],
           authTmbId: true,
           tmbId: 'tmb_1',
+          hasVerifiedMember: true,
           timezone: 'Asia/Shanghai',
           maxFileAmount: 20
         });
@@ -1059,6 +1062,7 @@ describe('useUserContext', () => {
     const result = await loadAgentDatasetContext({
       selectedDataset: [{ datasetId: datasetId.toUpperCase() }, { datasetId, name: 'Stale Name' }],
       tmbId: 'tmb_1',
+      hasVerifiedMember: true,
       authTmbId: true
     });
 
@@ -1076,6 +1080,41 @@ describe('useUserContext', () => {
         intro: 'Critical KB intro for Agent'
       }
     ]);
+  });
+
+  it('fails closed on authTmbId and snapshot misses in loadAgentDatasetContext for unverified callers', async () => {
+    const unverifiedCallers = [
+      { hasVerifiedMember: false, isAnonymousVisitor: true },
+      { isAnonymousVisitor: true },
+      { hasVerifiedMember: false }
+    ];
+
+    for (const caller of unverifiedCallers) {
+      vi.mocked(filterDatasetsByTmbId).mockClear();
+      listSummariesByIdsMock.mockClear();
+
+      // Path 2A: authTmbId=true without verified member must return empty
+      const authResult = await loadAgentDatasetContext({
+        selectedDataset: [{ datasetId: 'dataset_1' }],
+        tmbId: 'team_owner_tmb',
+        authTmbId: true,
+        ...caller
+      });
+      expect(authResult).toEqual([]);
+      expect(filterDatasetsByTmbId).not.toHaveBeenCalled();
+      expect(listSummariesByIdsMock).not.toHaveBeenCalled();
+
+      // Path 2B: authTmbId=false with snapshot miss must drop unchecked dataset without member ACL fallback
+      const dynamicResult = await loadAgentDatasetContext({
+        selectedDataset: [{ datasetId: 'private_dynamic_dataset' }],
+        tmbId: 'team_owner_tmb',
+        authTmbId: false,
+        ...caller
+      });
+      expect(dynamicResult).toEqual([]);
+      expect(filterDatasetsByTmbId).not.toHaveBeenCalled();
+      expect(listSummariesByIdsMock).not.toHaveBeenCalled();
+    }
   });
 });
 

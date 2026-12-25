@@ -16,10 +16,18 @@ import {
   checkQuoteQAValue,
   filterSystemVariables,
   formatHttpError,
-  rewriteRuntimeWorkFlow,
+  rewriteRuntimeWorkFlow as rewriteRuntimeWorkFlowRaw,
   getNodeErrResponse,
   safePoints
 } from '@fastgpt/service/core/workflow/dispatch/utils';
+
+const rewriteRuntimeWorkFlow = (
+  params: Parameters<typeof rewriteRuntimeWorkFlowRaw>[0]
+): ReturnType<typeof rewriteRuntimeWorkFlowRaw> =>
+  rewriteRuntimeWorkFlowRaw({
+    hasVerifiedMember: true,
+    ...params
+  });
 import {
   summarizeRuntimeNodeResponses,
   createNodeSummary,
@@ -1454,7 +1462,7 @@ describe('rewriteRuntimeWorkFlow', () => {
       }
     ]);
 
-    await rewriteRuntimeWorkFlow({ teamId: 'team1', nodes, edges });
+    await rewriteRuntimeWorkFlow({ teamId: 'team1', tmbId: 'tmb1', nodes, edges });
 
     expect(nodes.find((node) => node.name === 'MCP ToolSet/search')?.intro).toBe(
       'Saved MCP description'
@@ -1691,6 +1699,7 @@ describe('rewriteRuntimeWorkFlow', () => {
 
     await rewriteRuntimeWorkFlow({
       teamId: 'team1',
+      tmbId: 'tmb1',
       nodes: [mcpToolNode, httpToolNode],
       edges: []
     });
@@ -1946,7 +1955,9 @@ describe('getNodeErrResponse', () => {
       system_memories: { mem: 'val' }
     });
     expect(result[DispatchNodeResponseKeyEnum.runTimes]).toBe(3);
-    expect(result[DispatchNodeResponseKeyEnum.newVariables]).toBeUndefined();
+    expect(
+      (result as Record<string, unknown>)[DispatchNodeResponseKeyEnum.newVariables]
+    ).toBeUndefined();
     expect(result[DispatchNodeResponseKeyEnum.memories]).toEqual({ mem: 'val' });
   });
 
@@ -2072,6 +2083,7 @@ describe('summarizeRuntimeNodeResponses', () => {
       {
         id: 'canvas-plugin',
         nodeId: 'plugin-node',
+        moduleName: 'Plugin',
         moduleType: FlowNodeTypeEnum.pluginModule,
         toolInput: { query: 'test' },
         errorText: 'Plugin failed'
@@ -2161,6 +2173,7 @@ describe('summarizeRuntimeNodeResponses', () => {
         id: 'parent',
         nodeId: 'parent-node',
         moduleName: 'Parent',
+        moduleType: FlowNodeTypeEnum.agent,
         totalPoints: 1,
         childResponseCount: 1
       },
@@ -2169,6 +2182,7 @@ describe('summarizeRuntimeNodeResponses', () => {
         parentId: 'parent',
         nodeId: 'child-node',
         moduleName: 'Child',
+        moduleType: FlowNodeTypeEnum.tool,
         totalPoints: 2
       }
     ]);
@@ -2183,7 +2197,8 @@ describe('summarizeRuntimeNodeResponses', () => {
         id: 'child',
         parentId: 'parent',
         nodeId: 'child-node',
-        moduleName: 'Child'
+        moduleName: 'Child',
+        moduleType: FlowNodeTypeEnum.tool
       }
     ]);
     const summary = summarizeRuntimeNodeResponses(childSummary, [
@@ -2191,6 +2206,7 @@ describe('summarizeRuntimeNodeResponses', () => {
         id: 'parent',
         nodeId: 'parent-node',
         moduleName: 'Parent',
+        moduleType: FlowNodeTypeEnum.agent,
         childResponseCount: 1
       }
     ]);
@@ -2204,12 +2220,14 @@ describe('summarizeRuntimeNodeResponses', () => {
         id: 'parent',
         nodeId: 'parent-node',
         moduleName: 'Parent',
+        moduleType: FlowNodeTypeEnum.agent,
         totalPoints: 1,
         childrenResponses: [
           {
             id: 'child',
             nodeId: 'child-node',
             moduleName: 'Child',
+            moduleType: FlowNodeTypeEnum.tool,
             totalPoints: 2
           }
         ]
@@ -2226,6 +2244,7 @@ describe('summarizeRuntimeNodeResponses', () => {
         id: 'repeat',
         nodeId: 'repeat-node',
         moduleName: 'Repeat',
+        moduleType: FlowNodeTypeEnum.chatNode,
         runningTime: 1,
         totalPoints: 2
       }
@@ -2235,6 +2254,7 @@ describe('summarizeRuntimeNodeResponses', () => {
         id: 'repeat',
         nodeId: 'repeat-node',
         moduleName: 'Repeat',
+        moduleType: FlowNodeTypeEnum.chatNode,
         runningTime: 1,
         totalPoints: 2
       },
@@ -2242,6 +2262,7 @@ describe('summarizeRuntimeNodeResponses', () => {
         id: 'next',
         nodeId: 'next-node',
         moduleName: 'Next',
+        moduleType: FlowNodeTypeEnum.chatNode,
         runningTime: 3,
         totalPoints: 4
       }

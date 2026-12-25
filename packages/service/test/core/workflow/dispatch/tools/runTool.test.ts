@@ -139,7 +139,8 @@ const createRunToolProps = (
       contact: '',
       teamId: 'attacker-team',
       // 调用者与应用创建者不同；工具引用按当前运行人鉴权。
-      tmbId: 'caller-without-toolset-permission'
+      tmbId: 'caller-without-toolset-permission',
+      hasVerifiedMember: true
     },
     variableContext: {
       get: vi.fn()

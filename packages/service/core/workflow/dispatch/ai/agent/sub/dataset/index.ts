@@ -16,6 +16,7 @@ import { getLogger, LogCategories } from '../../../../../../../common/logger';
 import { pushTrack } from '../../../../../../../common/middle/tracks/utils';
 import { countPromptTokens } from '../../../../../../../common/string/tiktoken/index';
 import { resolveReadableCollectionIds } from '../../../../../../../support/permission/collection/auth';
+import { canUseMemberAcl } from '../../../../../../../support/permission/utils';
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import { calculateCompressionThresholds } from '../../../../../../ai/llm/compress/constants';
 import { createLLMResponse } from '../../../../../../ai/llm/request';
@@ -41,6 +42,7 @@ type DatasetSearchParams = {
   appTeamId?: string;
   teamId: string;
   tmbId: string;
+  hasVerifiedMember?: boolean;
   isAnonymousVisitor?: boolean;
   args: string;
   llmModel: LLMModelDataType;
@@ -191,6 +193,7 @@ export const dispatchAgentDatasetSearch = async ({
   appTeamId,
   teamId,
   tmbId,
+  hasVerifiedMember,
   isAnonymousVisitor,
   llmModel,
   userKey,
@@ -230,10 +233,21 @@ export const dispatchAgentDatasetSearch = async ({
   });
 
   const nodeSummary = createNodeSummary();
+  const userInfo = {
+    teamId,
+    tmbId,
+    ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
+    ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
+  };
   try {
     const requestedDatasetIds = toUniqueNormalizedIds(
       datasetParams.datasets.map((item) => item.datasetId)
     );
+    if (datasetParams.authTmbId && !canUseMemberAcl(userInfo)) {
+      return {
+        response: 'No authorized dataset selected'
+      };
+    }
     const datasetIds = datasetParams.authTmbId
       ? await filterDatasetsByTmbId({
           datasetIds: requestedDatasetIds,
@@ -258,16 +272,15 @@ export const dispatchAgentDatasetSearch = async ({
       : undefined;
 
     const effectiveAppTeamId = appTeamId || teamId;
-    const userInfo = {
-      teamId,
-      tmbId,
-      ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
-    };
 
     // 全量加载并鉴权所有目标知识库；检索模型按搜索模式解析（纯全文仅解析首库模型，语义/混合严格校验全部库）。
     const resolvedDatasets = await loadWorkflowDatasetResources({
       datasetIds,
-      tmbId
+      tmbId,
+      ...(userInfo.hasVerifiedMember !== undefined
+        ? { hasVerifiedMember: userInfo.hasVerifiedMember }
+        : {}),
+      ...(userInfo.isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
     });
     if (resolvedDatasets.length === 0) {
       return {

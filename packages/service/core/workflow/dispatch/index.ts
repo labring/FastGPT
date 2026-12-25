@@ -552,6 +552,8 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             await rewriteRuntimeWorkFlow({
               teamId: data.runningAppInfo.teamId,
               tmbId: data.runningUserInfo.tmbId,
+              hasVerifiedMember: data.runningUserInfo.hasVerifiedMember,
+              isAnonymousVisitor: data.runningUserInfo.isAnonymousVisitor,
               nodes: data.runtimeNodes,
               edges: data.runtimeEdges,
               lang: data.lang

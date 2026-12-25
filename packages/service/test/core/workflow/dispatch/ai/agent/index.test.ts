@@ -324,7 +324,8 @@ const createProps = () =>
       memberName: 'member',
       contact: '',
       teamId: 'team_1',
-      tmbId: 'tmb_1'
+      tmbId: 'tmb_1',
+      hasVerifiedMember: true
     },
     uid: 'user_1',
     externalProvider: {},
@@ -2282,7 +2283,15 @@ describe('dispatchRunAgent user context', () => {
     const sourceId = '67e0d5535c02d1d5cdede721';
     const master = 'chat:master_agent_call';
     const app = { teamId, sourceType: ChatSourceTypeEnum.app, sourceId };
-    const user = { username: 'u', teamName: 't', memberName: 'm', contact: '', teamId, tmbId: 't' };
+    const user = {
+      username: 'u',
+      teamName: 't',
+      memberName: 'm',
+      contact: '',
+      teamId,
+      tmbId: 't',
+      hasVerifiedMember: true
+    };
     const baseNode = { name: 'Agent', avatar: '', isEntry: true, inputs: [], outputs: [] };
     const hid = [FlowNodeInputTypeEnum.hidden];
     const mkIn = (k: string, value: unknown) => ({ key: k, label: k, renderTypeList: hid, value });

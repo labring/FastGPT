@@ -331,7 +331,10 @@ export const runScheduledTriggerApp = async ({
         teamId: String(app.teamId),
         tmbId: String(app.tmbId)
       },
-      runningUserInfo: await getRunningUserInfoByTmbId(app.tmbId),
+      runningUserInfo: {
+        ...(await getRunningUserInfoByTmbId(app.tmbId)),
+        hasVerifiedMember: false
+      },
       uid: String(app.tmbId),
       runtimeNodes: storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes)),
       runtimeEdges: storeEdges2RuntimeEdges(edges),
