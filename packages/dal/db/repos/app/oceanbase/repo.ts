@@ -128,6 +128,8 @@ const APP_FIELD_SET = new Set<string>(AppFieldNames);
 const LARGE_IN_BUDGET_THRESHOLD = 1_200;
 const LARGE_IN_CHUNK_SIZE = 400;
 const DELETION_ROOT_BATCH_SIZE = 100;
+// 与 OceanBase DATETIME(3) 合法下界对齐（同 team/oceanbase/repo.ts），让软删首批扫描走 fg_app_del_id 范围扫描而非 MIN..MAX 全索引扫。
+const MIN_OCEANBASE_DELETE_TIME = new Date('1000-01-01T00:00:00.000Z');
 // app_ancestors / app_model_issues 每行 5 列：按单条 INSERT ≤ 1,500 参数控批。
 const APP_SUBTABLE_INSERT_CHUNK_SIZE = 300;
 
@@ -180,8 +182,7 @@ const BASE_LIST_ITEM_COLUMNS = [
 
 const PINNED_LIST_ITEM_COLUMNS = [...BASE_LIST_ITEM_COLUMNS, 'is_pinned', 'pinned_at'] as const;
 
-const PUBLISHED_LOOKUP_SUMMARY_COLUMNS = [
-  '_id',
+const PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS = [
   'parent_id',
   'avatar',
   'type',
@@ -191,6 +192,15 @@ const PUBLISHED_LOOKUP_SUMMARY_COLUMNS = [
   'update_time',
   'inherit_permission',
   'published_version_id'
+] as const;
+
+const PUBLISHED_LOOKUP_SUMMARY_COLUMNS = ['_id', ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS] as const;
+
+// 团队内未发布占比高时，CBO 可能低估 published_version_id IS NOT NULL 选择性而退化为全表扫描；
+// 仅在无 ids 限制分支显式固定团队覆盖前缀索引 fg_app_team_del_pub_id。
+const TEAM_PUBLISHED_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_team_del_pub_id) */ ${sql.ref('_id')}`.as('_id'),
+  ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS
 ] as const;
 
 const MODEL_ISSUE_CANDIDATE_COLUMNS = [
@@ -924,23 +934,27 @@ export class OceanBaseAppRepository
     return (async function* (self: OceanBaseAppRepository) {
       let lastCursor: { deleteTime: Date; id: string } | undefined;
       while (true) {
-        // 拆成覆盖索引 (delete_time, _id, team_id, parent_id) keyset 游标扫 + 主键批量核验父行软删状态，
-        // 避免 SeekDB 对 NOT EXISTS 编译为双侧全扫 ANTI JOIN 或触发 TOP-N SORT。
+        // 拆成覆盖索引 (delete_time, _id, team_id, parent_id) keyset 游标扫 + 主键批量核验父行软删状态；
+        // 首批用 DATETIME(3) 合法下界替代 IS NOT NULL，避免 SeekDB 对 fg_app_del_id 退化为 MIN..MAX 全索引扫描，
+        // 也避免 NOT EXISTS 编译为双侧全扫 ANTI JOIN 或触发 TOP-N SORT。
         let query = executor
           .selectFrom(AppTableName)
           .select(['_id', 'team_id', 'parent_id', 'delete_time'])
-          .where('delete_time', 'is not', null)
           .orderBy('delete_time', 'asc')
           .orderBy('_id', 'asc')
           .limit(DELETION_ROOT_BATCH_SIZE);
         if (lastCursor !== undefined) {
           const { deleteTime: cursorDeleteTime, id: cursorId } = lastCursor;
-          query = query.where((eb) =>
-            eb.or([
-              eb('delete_time', '>', cursorDeleteTime),
-              eb.and([eb('delete_time', '=', cursorDeleteTime), eb('_id', '>', cursorId)])
-            ])
-          );
+          query = query
+            .where('delete_time', '>=', cursorDeleteTime)
+            .where((eb) =>
+              eb.or([
+                eb('delete_time', '>', cursorDeleteTime),
+                eb.and([eb('delete_time', '=', cursorDeleteTime), eb('_id', '>', cursorId)])
+              ])
+            );
+        } else {
+          query = query.where('delete_time', '>=', MIN_OCEANBASE_DELETE_TIME);
         }
         const rows = await query.execute();
         if (rows.length === 0) {
@@ -2947,7 +2961,7 @@ export class OceanBaseAppRepository
 
     const rows = await executor
       .selectFrom(AppTableName)
-      .select(PUBLISHED_LOOKUP_SUMMARY_COLUMNS)
+      .select(TEAM_PUBLISHED_INDEX_HINT_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
       .where('published_version_id', 'is not', null)
@@ -3014,7 +3028,7 @@ export class OceanBaseAppRepository
     const applyBaseFilter = <TO>(
       query: SelectQueryBuilder<AppDatabase, typeof AppTableName, TO>
     ) => {
-      // 团队内扫描走 fg_app_team_del_pub_id (team_id, delete_time, published_version_id, _id)；
+      // 团队内扫描走 fg_app_team_del_pub_id (team_id, delete_time, _id, published_version_id)；
       // 全局扫描（无 teamId）走 fg_app_del_pub_id_type (delete_time, _id, published_version_id, type) 或主键范围扫描，按 _id ASC 避免全表扫与排序。
       let q = query;
       if (normalizedTeamId !== undefined) {
