@@ -103,7 +103,7 @@ $release-version v4.17.6
 
 - 在 `upstream/main` 上读取目标版本的中文与英文文档（`document/content/self-host/upgrading/<X-Y>/<XYZ>.mdx`、`<XYZ>.en.mdx`）及同目录 `meta.json` / `meta.en.json`。
 - 逐条对照主仓 `${prev_tag}..upstream/${target_branch}` 与 `pro` `${pro_old}..${pro_new}` 的全部真实代码变更，核验：
-  1. 所有用户可感知的新增、优化、修复、安全修复及升级动作是否已完整记录且无虚构；
+  1. 所有用户可感知的新增、优化、修复及升级动作是否已完整记录且无虚构。安全修复按[版本文档的统一表述](../../doc/fastgpt-release-docs/SKILL.md#安全修复统一表述)核对，合并为一条即视为完整；
   2. 无用户感知的内部杂项（测试、`.agents/skills/`、内部脚本等）未混入；
   3. 中英文内容、条目数量与顺序一致，且保留人工编辑决策；
   4. `meta.json` / `meta.en.json` 已包含该版本页面。
@@ -140,7 +140,7 @@ $release-version v4.17.6
 
 1. 按第 7 节的 **GitHub Release 模板** 生成发布说明：
    - 前置「升级指南」（含 `### 镜像更新`、`### 重要与配置说明`、`### 升级脚本`）保持精简并链接至完整产品文档；严禁在「镜像更新」中写成带固定仓库域名的格式，也不列出带随机后缀的 `fastgpt-pro`。
-   - **完整写入功能清单**：从版本中文文档完整纳入 `## 🚀 新增`、`## ⚙️ 优化`、`## 🔒 安全修复`（若有）与 `## 🐛 修复`（将文档站相对链接转为 `https://doc.fastgpt.cn/docs/...` 绝对地址）。
+   - **完整写入功能清单**：从版本中文文档完整纳入 `## 🚀 新增`、`## ⚙️ 优化` 与 `## 🐛 修复`（将文档站相对链接转为 `https://doc.fastgpt.cn/docs/...` 绝对地址）。
    - **必须附带完整贡献者清单**：直接复用第 1 节确定的可达正式版基线 `prev_tag`，通过 GitHub `releases/generate-notes` 接口生成 `## What's Changed`（含 PR 作者 `@` 提及）、`## New Contributors`（首次贡献者 `@` 提及）与 `Full Changelog`：
      ```bash
      gh api repos/labring/FastGPT/releases/generate-notes \
@@ -149,6 +149,8 @@ $release-version v4.17.6
        -f previous_tag_name="${prev_tag}" \
        --jq '.body'
      ```
+     发布前检查生成内容。所有安全修复合并为「🐛 修复」下的一条「修复安全问题。」，不在其他章节重复。从自动生成的清单中移除相关 PR 标题、编号和链接，保留作者署名并去重。无安全修复时不添加该条目。
+
      （若正文与贡献者清单合并后超过 GitHub 125,000 字符上限，可省略末段「🛠️ 代码优化」以保全完整功能清单与贡献者清单。）
 2. 基于 `upstream/${target_branch}` 创建正式 GitHub Release（自动创建并推送 tag `${tag_name}`）：
    ```bash
@@ -272,17 +274,13 @@ $release-version v4.17.6
 
 （从版本中文文档完整写入，相对链接转为绝对地址）
 
-## 🔒 安全修复
-
-（可选：若版本中文文档包含独立安全修复章节，完整写入并转换相对链接；无内容时省略）
-
 ## 🐛 修复
 
 （从版本中文文档完整写入，相对链接转为绝对地址）
 
 ## What's Changed
 
-（由 GitHub `releases/generate-notes` 自动生成，完整保留所有 PR 与 `@author` 提及）
+（由 GitHub `releases/generate-notes` 自动生成，保留普通 PR 和全部贡献者署名，安全修复仅保留署名）
 
 ## New Contributors
 
