@@ -318,6 +318,8 @@
   "training.delete_rebuild_data_title": "Yeniden oluşturulan veri silinsin mi?",
   "training.delete_rebuild_data_content": "Bu yeniden oluşturma görevini silmek, orijinal veriyi ve tüm dizinlerini de siler ve geri alınamaz. Silinsin mi?",
   "training.unknown_status_not_editable": "Bilinmeyen durumdaki eğitim görevlerinde işlem yapılamaz",
+  "training.cancel_media_rebuild_title": "Yeniden oluşturma görevi iptal edilsin mi?",
+  "training.cancel_media_rebuild_content": "Bu yeniden oluşturma görevini iptal etmek yalnızca başarısız eğitim görevini kaldırır ve orijinal ses/video parçalarını korur. Devam edilsin mi?",
   "process.Synonym_Rebuild": "Eş anlamlıları yeniden oluşturma",
   "data_index_status_synonym_pending": "Eş anlamlılar yeniden oluşturulacak",
   "data_index_status_synonym_running": "Eş anlamlılar yeniden oluşturuluyor",
@@ -337,5 +339,17 @@
   "sync_new_children": "Dizin eşitleme",
   "sync_new_children_tip": "Açıldığında elle veya zamanlanmış eşitlemede bu dizindeki yeni dosya ve alt dizinler otomatik çekilir. Kapatıldığında bu dizindeki yeni içerikler artık çekilmez, içe aktarılan dosyalar normal şekilde güncellenmeye devam eder",
   "sync_children_enabled_next_sync_tip": "Dizin eşitleme açıldı, bir sonraki elle veya zamanlanmış eşitlemede bu dizindeki yeni içerikler çekilecek",
-  "sync_children_paused_tip": "Dizin eşitleme kapatıldı, içe aktarılan dosyalar normal şekilde güncellenmeye devam eder"
+  "sync_children_paused_tip": "Dizin eşitleme kapatıldı, içe aktarılan dosyalar normal şekilde güncellenmeye devam eder",
+  "audio_model": "Ses Anlama Modeli",
+  "audio_model_tip": "Bu bilgi tabanına yüklenen ses dosyalarını ayrıştırmak için kullanılır.",
+  "video_model": "Video Anlama Modeli",
+  "video_model_tip": "Bu bilgi tabanına yüklenen video dosyalarını ayrıştırmak için kullanılır.",
+  "core.dataset.Audio collection": "Ses Koleksiyonu",
+  "core.dataset.Video collection": "Video Koleksiyonu",
+  "please_config_audio_model_first": "Lütfen önce ses anlama modelini yapılandırın",
+  "please_config_video_model_first": "Lütfen önce video anlama modelini yapılandırın",
+  "confirm_import_audios": "İçe Aktarmayı Onayla ({{num}} Ses)",
+  "confirm_import_videos": "İçe Aktarmayı Onayla ({{num}} Video)",
+  "media_timeline_truncated_tip": "Toplam {{total}} bölüm var; zaman çizelgesi ilk {{limit}} bölümü gösterir. Diğer parçaları aşağıdan sayfalama veya arama ile görüntüleyebilirsiniz.",
+  "media_inline_base64_size_limit_tip": "Satır içi Base64 ayrıştırma modu etkin: dosya başına yükleme sınırı {{limit}} MB. Daha büyük dosyalar için genel erişim URL adresi yapılandırıp Base64 modunu kapatın."
 }

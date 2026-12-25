@@ -540,7 +540,7 @@ export type DatasetCollectionCleanupTargetDTO = z.infer<
   typeof DatasetCollectionCleanupTargetReadSchema
 >;
 
-/** 召回反查来源展示窄 Read Schema（对齐 `datasetCollectionSelectField`）。 */
+/** 召回反查来源展示窄 Read Schema（对齐 `datasetCollectionSelectField`，未知或缺失集合类型单独降级为 undefined，避免整条召回来源被丢弃）。 */
 export const DatasetCollectionRecallSourceReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
   name: true,
@@ -549,6 +549,8 @@ export const DatasetCollectionRecallSourceReadSchema = DatasetCollectionReadSche
   apiFileId: true,
   externalFileId: true,
   externalFileUrl: true
+}).extend({
+  type: optionalFallbackEnum(DatasetCollectionTypeEnum)
 });
 export type DatasetCollectionRecallSourceDTO = z.infer<
   typeof DatasetCollectionRecallSourceReadSchema
@@ -1219,6 +1221,7 @@ export type DatasetCollectionRepository = {
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
 
   /* ---- API 知识库同步与历史 SYSTEM_ROOT 清理 ---- */
+  /** 返回指定知识库下未软删除的集合完整记录；非法 ID 或空 `types` 返回空数组。 */
   listByDataset: (
     params: {
       teamId: string;

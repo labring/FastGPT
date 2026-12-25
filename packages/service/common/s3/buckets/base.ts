@@ -1109,10 +1109,14 @@ export class S3BaseBucket {
     };
   }
 
-  async getFileStream(key: string, options?: { abortSignal?: AbortSignal }) {
+  async getFileStream(
+    key: string,
+    options?: { abortSignal?: AbortSignal; range?: { start: number; end: number } }
+  ) {
     const downloadResponse = await withStorageKeyFallback(key, (candidate) =>
       this.client.downloadObject({
         key: candidate,
+        ...(options?.range ? { range: options.range } : {}),
         ...(options?.abortSignal ? { abortSignal: options.abortSignal } : {})
       })
     );

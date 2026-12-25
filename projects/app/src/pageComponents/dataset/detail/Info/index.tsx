@@ -42,10 +42,15 @@ const EditResourceModal = dynamic(() => import('@/components/common/Modal/EditRe
 const EditAPIDatasetInfoModal = dynamic(() => import('./components/EditApiServiceModal'));
 
 /** 表单同时承接接口返回的初始模型对象与目录选择器新选中的 `MyModelItemType`，提交时仅提取稳定 `modelId`。 */
-type DatasetInfoFormType = Omit<DatasetItemType, 'vectorModel' | 'agentModel' | 'vlmModel'> & {
+type DatasetInfoFormType = Omit<
+  DatasetItemType,
+  'vectorModel' | 'agentModel' | 'vlmModel' | 'audioModel' | 'videoModel'
+> & {
   vectorModel?: DatasetItemType['vectorModel'] | MyEmbeddingModelItemType;
   agentModel?: DatasetItemType['agentModel'] | MyLLMModelItemType;
   vlmModel?: DatasetItemType['vlmModel'] | MyLLMModelItemType;
+  audioModel?: DatasetItemType['audioModel'] | MyLLMModelItemType;
+  videoModel?: DatasetItemType['videoModel'] | MyLLMModelItemType;
 };
 
 const Info = ({ datasetId }: { datasetId: string }) => {
@@ -78,6 +83,8 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   const agentModel = watch('agentModel');
 
   const vlmModel = watch('vlmModel');
+  const audioModel = watch('audioModel');
+  const videoModel = watch('videoModel');
 
   const { openConfirm: onOpenConfirmRebuild, ConfirmModal: ConfirmRebuildModal } = useConfirm({
     title: t('common:action_confirm'),
@@ -168,6 +175,40 @@ const Info = ({ datasetId }: { datasetId: string }) => {
       errorToast: t('common:update_failed')
     }
   );
+
+  const { runAsync: onSaveMediaModel } = useRequest(
+    (payload: { audioModelId?: string | null; videoModelId?: string | null }) =>
+      updateDataset({ id: datasetId, ...payload }),
+    {
+      successToast: t('common:update_success'),
+      errorToast: t('common:update_failed')
+    }
+  );
+
+  const handleChangeMediaModel = async (slot: 'audio' | 'video', modelId: string) => {
+    const isAudio = slot === 'audio';
+    const modelField = isAudio ? 'audioModel' : 'videoModel';
+    const idField = isAudio ? 'audioModelId' : 'videoModelId';
+
+    if (modelId === '') {
+      await onSaveMediaModel(isAudio ? { audioModelId: null } : { videoModelId: null });
+      setValue(modelField, undefined);
+      setValue(idField, undefined);
+      return;
+    }
+
+    const nextModel = await getModelDetail({
+      modelId,
+      modelType: ModelTypeEnum.llm,
+      ...(isAudio ? { audio: true } : { video: true })
+    });
+    if (!nextModel) return;
+    await onSaveMediaModel(
+      isAudio ? { audioModelId: nextModel.modelId } : { videoModelId: nextModel.modelId }
+    );
+    setValue(modelField, nextModel);
+    setValue(idField, nextModel.modelId);
+  };
 
   const { runAsync: onRebuilding } = useRequest(
     (vectorModel: MyEmbeddingModelItemType) => {
@@ -369,6 +410,46 @@ const Info = ({ datasetId }: { datasetId: string }) => {
             />
           </Box>
         </Box>
+
+        {feConfigs?.isPlus && datasetDetail.type === DatasetTypeEnum.dataset && (
+          <>
+            <Box pt={5}>
+              <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                {t('dataset:audio_model')}
+              </FormLabel>
+              <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
+                <AIModelSelector
+                  modelType={ModelTypeEnum.llm}
+                  w={'100%'}
+                  value={audioModel?.modelId ?? datasetDetail.audioModelId ?? ''}
+                  canBeUnset
+                  unsetLabel={t('common:not_set')}
+                  audio
+                  fontSize={'mini'}
+                  onChange={(e) => handleChangeMediaModel('audio', e)}
+                />
+              </Box>
+            </Box>
+
+            <Box pt={5}>
+              <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                {t('dataset:video_model')}
+              </FormLabel>
+              <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
+                <AIModelSelector
+                  modelType={ModelTypeEnum.llm}
+                  w={'100%'}
+                  value={videoModel?.modelId ?? datasetDetail.videoModelId ?? ''}
+                  canBeUnset
+                  unsetLabel={t('common:not_set')}
+                  video
+                  fontSize={'mini'}
+                  onChange={(e) => handleChangeMediaModel('video', e)}
+                />
+              </Box>
+            </Box>
+          </>
+        )}
 
         {feConfigs?.isPlus && (
           <Flex alignItems={'center'} pt={5}>

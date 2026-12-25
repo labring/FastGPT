@@ -521,11 +521,49 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     }
     expect(collectionRows.length).toBeGreaterThanOrEqual(chunkCount + 3);
 
-    const backupRows: Array<{ q: string; indexes: unknown[] }> = [];
-    for await (const row of repo.iterateBackupExportRows({ teamId, datasetId })) {
-      backupRows.push(row);
+    // 全库备份两阶段有界读取：游标扫描仅取 { _id, collectionId } 与不透明 rowKey，再按允许的行键有序取正文且不因脏行静默丢行
+    if (repo.listBackupExportCursorBatch && repo.findBackupExportRowsByIds) {
+      const scannedIds: string[] = [];
+      const scannedRowKeyById = new Map<string, string>();
+      let backupCursor: string | undefined;
+      do {
+        const page = await repo.listBackupExportCursorBatch({
+          teamId,
+          datasetId,
+          afterId: backupCursor,
+          batchSize: 200
+        });
+        for (const item of page.items) {
+          scannedIds.push(item._id);
+          scannedRowKeyById.set(item._id, item.rowKey);
+        }
+        backupCursor = page.nextCursor;
+      } while (backupCursor !== undefined);
+      expect(scannedIds.length).toBeGreaterThanOrEqual(chunkCount + 3);
+      expect(scannedIds).toContain(dirtyId);
+
+      const orderedSampleIds = [dirtyId, presetId];
+      const sampleRows = await repo.findBackupExportRowsByIds({
+        teamId,
+        datasetId,
+        ids: orderedSampleIds.map((id) => scannedRowKeyById.get(id)!)
+      });
+      expect(sampleRows.map((row) => row._id)).toEqual(orderedSampleIds);
+      expect(sampleRows[0]).toMatchObject({ _id: dirtyId, q: '' });
+      expect(sampleRows[0]?.metadata).toBeUndefined();
+      expect(sampleRows[1]).toMatchObject({
+        _id: presetId,
+        q: 'Primary Question',
+        a: 'Primary Answer',
+        metadata: { page: 1 }
+      });
+      expect(
+        await repo.listBackupExportCursorBatch({ teamId, datasetId, afterId: 'invalid-cursor' })
+      ).toEqual({ items: [] });
+      expect(
+        await repo.findBackupExportRowsByIds({ teamId, datasetId, ids: ['invalid-id'] })
+      ).toEqual([]);
     }
-    expect(backupRows.length).toBeGreaterThanOrEqual(chunkCount + 3);
 
     if (ctx.dialect === 'mongo') {
       // ISO 字符串格式的 updateTime 在精确 Date CAS 下不匹配（与基线 Mongoose updateOne 1:1 一致）
@@ -546,6 +584,184 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         })
       ).toBe(0);
     }
+  });
+
+  it('handles mixed string/ObjectId _id pagination, lookup, and uppercase collectionId normalization', async () => {
+    if (
+      ctx.dialect !== 'mongo' ||
+      !repo.listBackupExportCursorBatch ||
+      !repo.findBackupExportRowsByIds
+    ) {
+      return;
+    }
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const colId = createEntityId();
+    const prefix = '6600000000000000000000';
+    const oidFirstId = `${prefix}10`;
+    const strLowerId = `${prefix}99`;
+    const strUpperId = `${prefix}AA`;
+    const oidSecondId = `${prefix}20`;
+
+    // 使用原生驱动绕过 Mongoose 自动转型，写入混合字符串主键（含与 ObjectId 相同 hex 及大小写）、ObjectId 主键以及大写字符串/缺省 collectionId。
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: oidFirstId,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: colId.toUpperCase(),
+        q: 'string-same-hex-10'
+      }
+    });
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: strLowerId,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: colId.toUpperCase(),
+        q: 'string-lower-99'
+      }
+    });
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: strUpperId,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        q: 'string-upper-AA'
+      }
+    });
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(oidFirstId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: colId.toUpperCase(),
+        q: 'oid-10'
+      }
+    });
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(oidSecondId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(colId),
+        q: 'oid-20'
+      }
+    });
+
+    // BSON 升序：string 按字节序在 ObjectId 之前（'1' < '9' < 'A'），同 hex 的 string(10) 与 oid(10) 必须各自保留不合并。
+    const expectedIds = [oidFirstId, strLowerId, strUpperId.toLowerCase(), oidFirstId, oidSecondId];
+    const expectedQs = [
+      'string-same-hex-10',
+      'string-lower-99',
+      'string-upper-AA',
+      'oid-10',
+      'oid-20'
+    ];
+
+    // 1. 单页全扫（batchSize = 500）
+    const singlePage = await repo.listBackupExportCursorBatch({
+      teamId,
+      datasetId,
+      batchSize: 500
+    });
+    expect(singlePage.nextCursor).toBeUndefined();
+    expect(singlePage.items.map((item) => item._id)).toEqual(expectedIds);
+    expect(singlePage.items.map((item) => item.collectionId)).toEqual([
+      colId,
+      colId,
+      '',
+      colId,
+      colId
+    ]);
+
+    const singlePageRows = await repo.findBackupExportRowsByIds({
+      teamId,
+      datasetId,
+      ids: singlePage.items.map((item) => item.rowKey)
+    });
+    expect(singlePageRows.map((row) => row.q)).toEqual(expectedQs);
+
+    // 2. 跨页边界（batchSize = 1），覆盖 string -> string 与 string -> ObjectId 续页
+    const pagedIds: string[] = [];
+    const pagedQs: string[] = [];
+    let cursor: string | undefined;
+    let pageCount = 0;
+    do {
+      const page = await repo.listBackupExportCursorBatch({
+        teamId,
+        datasetId,
+        afterId: cursor,
+        batchSize: 1
+      });
+      pageCount += 1;
+      expect(pageCount).toBeLessThanOrEqual(6);
+      pagedIds.push(...page.items.map((item) => item._id));
+      const pageRows = await repo.findBackupExportRowsByIds({
+        teamId,
+        datasetId,
+        ids: page.items.map((item) => item.rowKey)
+      });
+      pagedQs.push(...pageRows.map((row) => row.q));
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+
+    expect(pagedIds).toEqual(expectedIds);
+    expect(pagedQs).toEqual(expectedQs);
+
+    // 仅接受扫描返回的不透明键：空串、裸 24-hex ID、畸形键均被安全忽略，重复行键按首次出现顺序去重。
+    expect(await repo.listBackupExportCursorBatch({ teamId, datasetId, afterId: '' })).toEqual({
+      items: []
+    });
+    expect(
+      await repo.listBackupExportCursorBatch({ teamId, datasetId, afterId: oidFirstId })
+    ).toEqual({ items: [] });
+    expect(
+      await repo.listBackupExportCursorBatch({ teamId, datasetId, afterId: 'oid:bad' })
+    ).toEqual({ items: [] });
+    expect(await repo.listBackupExportCursorBatch({ teamId, datasetId, afterId: 'str:' })).toEqual({
+      items: []
+    });
+    expect(await repo.findBackupExportRowsByIds({ teamId, datasetId, ids: [] })).toEqual([]);
+    expect(
+      await repo.findBackupExportRowsByIds({
+        teamId,
+        datasetId,
+        ids: [oidFirstId, strLowerId]
+      })
+    ).toEqual([]);
+
+    const strSameHexKey = singlePage.items[0]!.rowKey;
+    const strLowerKey = singlePage.items[1]!.rowKey;
+    const oidFirstKey = singlePage.items[3]!.rowKey;
+    const oidSecondKey = singlePage.items[4]!.rowKey;
+    const dedupedRows = await repo.findBackupExportRowsByIds({
+      teamId,
+      datasetId,
+      ids: [
+        oidSecondKey,
+        oidSecondId,
+        'invalid-id',
+        'oid:bad',
+        'str:',
+        strSameHexKey,
+        oidFirstKey,
+        strLowerKey,
+        oidSecondKey,
+        strSameHexKey
+      ]
+    });
+    expect(dedupedRows.map((row) => row.q)).toEqual([
+      'oid-20',
+      'string-same-hex-10',
+      'oid-10',
+      'string-lower-99'
+    ]);
   });
 
   it('matches baseline updateTime CAS semantics across BSON Date, missing, null, and ISO string', async () => {
@@ -856,7 +1072,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     ).toBe(0);
 
     if (ctx.dialect === 'mongo') {
-      // 2b. 历史损坏标量 indexes（非数组）下 updateSystemIndexesAndContent 与 getBackupExportSchema 均不报 Mongo 28651
+      // 2b. 历史损坏标量 indexes（非数组）下 updateSystemIndexesAndContent 与备份行读取均安全降级不报错
       const scalarIndexesId = createEntityId();
       const scalarCollectionId = createEntityId();
       await seedRawDoc({
@@ -870,16 +1086,39 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         indexes: 'bad_non_array',
         updateTime: new Date('2025-02-01T00:00:00.000Z')
       });
-      expect(
-        await repo.getBackupExportSchema({
-          teamId,
-          datasetId,
-          collectionIds: [scalarCollectionId]
-        })
-      ).toEqual({
-        maxIndexCount: 0,
-        hasMetadata: false
-      });
+      if (repo.getBackupExportSchema) {
+        expect(
+          await repo.getBackupExportSchema({
+            teamId,
+            datasetId,
+            collectionIds: [scalarCollectionId]
+          })
+        ).toEqual({
+          maxIndexCount: 0,
+          hasMetadata: false
+        });
+      }
+      if (repo.listBackupExportCursorBatch && repo.findBackupExportRowsByIds) {
+        const scalarCursorPage = await repo.listBackupExportCursorBatch({ teamId, datasetId });
+        const scalarRowKey = scalarCursorPage.items.find(
+          (item) => item._id === scalarIndexesId
+        )?.rowKey;
+        expect(scalarRowKey).toBeDefined();
+        expect(
+          await repo.findBackupExportRowsByIds({
+            teamId,
+            datasetId,
+            ids: [scalarRowKey!]
+          })
+        ).toEqual([
+          {
+            _id: scalarIndexesId,
+            q: 'legacy scalar indexes',
+            a: '',
+            indexes: []
+          }
+        ]);
+      }
       expect(
         await repo.updateSystemIndexesAndContent({
           id: scalarIndexesId,
@@ -1100,6 +1339,35 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       ids
     });
     expect(synonyms).toHaveLength(total);
+
+    // 跨 MAX_MONGO_INSERT_CHUNK_SIZE（1,000）分片回查全库备份正文：通过游标扫描获取全部 1,005 个行键并单次逆序回查，断言完整保序无漏片。
+    if (repo.listBackupExportCursorBatch && repo.findBackupExportRowsByIds) {
+      const scannedBackupItems: Array<{ _id: string; rowKey: string }> = [];
+      let backupChunkCursor: string | undefined;
+      do {
+        const page = await repo.listBackupExportCursorBatch({
+          teamId,
+          datasetId,
+          afterId: backupChunkCursor,
+          batchSize: 500
+        });
+        scannedBackupItems.push(
+          ...page.items.map((item) => ({ _id: item._id, rowKey: item.rowKey }))
+        );
+        backupChunkCursor = page.nextCursor;
+      } while (backupChunkCursor !== undefined);
+      expect(scannedBackupItems).toHaveLength(total);
+
+      const reversedItems = [...scannedBackupItems].reverse();
+      const backupRowsByRowKeys = await repo.findBackupExportRowsByIds({
+        teamId,
+        datasetId,
+        ids: reversedItems.map((item) => item.rowKey)
+      });
+      expect(backupRowsByRowKeys.map((row) => row._id)).toEqual(
+        reversedItems.map((item) => item._id)
+      );
+    }
   }, 60_000);
 
   it('deduplicates chunks matched across findRecallItemsByVectorIds batches and normalizes listDeletionBatch datasetId to lowercase', async () => {
@@ -3529,6 +3797,35 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             tx: badTx
           })
         ).rejects.toThrow(DbConfigurationError);
+        if (repoInstance.listBackupExportCursorBatch) {
+          await expect(
+            repoInstance.listBackupExportCursorBatch({
+              teamId: 'invalid',
+              datasetId: 'invalid',
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        }
+        if (repoInstance.findBackupExportRowsByIds) {
+          await expect(
+            repoInstance.findBackupExportRowsByIds({
+              teamId: 'invalid',
+              datasetId: 'invalid',
+              ids: [],
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        }
+        if (repoInstance.listCollectionMediaTimeline) {
+          await expect(
+            repoInstance.listCollectionMediaTimeline({
+              teamId: 'invalid',
+              datasetId: 'invalid',
+              collectionId: 'invalid',
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        }
         await expect(async () => {
           for await (const _ of repoInstance.iterateCollectionExportRows({
             teamId: 'invalid',
@@ -3848,25 +4145,27 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     }
 
     const excludedCollectionIds = Array.from({ length: 501 }, () => createEntityId());
-    for (const [label, filter] of [
-      ['included', { collectionIds: [collectionId] }],
-      ['largeExclude', { excludedCollectionIds }]
-    ] as const) {
-      const schema = await repo.getBackupExportSchema({
-        teamId,
-        datasetId,
-        ...filter
-      });
-      expect(schema, `${label} schema`).toEqual({ maxIndexCount: 1, hasMetadata: true });
-      const rows: unknown[] = [];
-      for await (const row of repo.iterateBackupExportRows({
-        teamId,
-        datasetId,
-        ...filter
-      })) {
-        rows.push(row);
+    if (repo.getBackupExportSchema && repo.iterateBackupExportRows) {
+      for (const [label, filter] of [
+        ['included', { collectionIds: [collectionId] }],
+        ['largeExclude', { excludedCollectionIds }]
+      ] as const) {
+        const schema = await repo.getBackupExportSchema({
+          teamId,
+          datasetId,
+          ...filter
+        });
+        expect(schema, `${label} schema`).toEqual({ maxIndexCount: 1, hasMetadata: true });
+        const rows: unknown[] = [];
+        for await (const row of repo.iterateBackupExportRows({
+          teamId,
+          datasetId,
+          ...filter
+        })) {
+          rows.push(row);
+        }
+        expect(rows, `${label} rows`).toEqual([{ q: 'json-q', a: 'json-a', metadata, indexes }]);
       }
-      expect(rows, `${label} rows`).toEqual([{ q: 'json-q', a: 'json-a', metadata, indexes }]);
     }
 
     expect(
@@ -3899,12 +4198,14 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         image_desc_type: 'OBJECT'
       });
     }
-    const updatedSchema = await repo.getBackupExportSchema({
-      teamId,
-      datasetId,
-      collectionIds: [collectionId]
-    });
-    expect(updatedSchema.hasMetadata).toBe(true);
+    if (repo.getBackupExportSchema) {
+      const updatedSchema = await repo.getBackupExportSchema({
+        teamId,
+        datasetId,
+        collectionIds: [collectionId]
+      });
+      expect(updatedSchema.hasMetadata).toBe(true);
+    }
   });
 
   it('minimizes empty createMany objects like Mongoose while preserving explicit empty objects on updates', async () => {
@@ -4125,30 +4426,32 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         testCase.expectImageDescMap !== undefined
       );
 
-      const exportSchema = await repo.getBackupExportSchema({
-        teamId,
-        datasetId,
-        collectionIds: [collectionId]
-      });
-      expect(exportSchema, `${testCase.label} export schema`).toEqual({
-        maxIndexCount: 0,
-        hasMetadata: testCase.expectHasMetadata
-      });
-      const exportRows: unknown[] = [];
-      for await (const row of repo.iterateBackupExportRows({
-        teamId,
-        datasetId,
-        collectionIds: [collectionId]
-      })) {
-        exportRows.push(row);
-      }
-      expect(exportRows, `${testCase.label} export rows`).toEqual([
-        {
-          q: testCase.label,
-          indexes: [],
-          ...(testCase.expectMetadata !== undefined ? { metadata: testCase.expectMetadata } : {})
+      if (repo.getBackupExportSchema && repo.iterateBackupExportRows) {
+        const exportSchema = await repo.getBackupExportSchema({
+          teamId,
+          datasetId,
+          collectionIds: [collectionId]
+        });
+        expect(exportSchema, `${testCase.label} export schema`).toEqual({
+          maxIndexCount: 0,
+          hasMetadata: testCase.expectHasMetadata
+        });
+        const exportRows: unknown[] = [];
+        for await (const row of repo.iterateBackupExportRows({
+          teamId,
+          datasetId,
+          collectionIds: [collectionId]
+        })) {
+          exportRows.push(row);
         }
-      ]);
+        expect(exportRows, `${testCase.label} export rows`).toEqual([
+          {
+            q: testCase.label,
+            indexes: [],
+            ...(testCase.expectMetadata !== undefined ? { metadata: testCase.expectMetadata } : {})
+          }
+        ]);
+      }
     }
 
     // updateContentAndIndexes 把非空对象改为空对象时两库均保留原值，不做 createMany 裁剪
@@ -4372,6 +4675,152 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     ]);
   });
 
+  it('lists lightweight media timeline projections with ordering, truncation, and beforeChatTime filtering', async () => {
+    if (!repo.listCollectionMediaTimeline) {
+      return;
+    }
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const otherCollectionId = createEntityId();
+    const t1 = new Date('2026-01-01T00:00:00.000Z');
+    const t2 = new Date('2026-01-02T00:00:00.000Z');
+    const t3 = new Date('2026-01-03T00:00:00.000Z');
+
+    const created = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: 'very long transcript body 2 '.repeat(50),
+          a: 'answer 2',
+          chunkIndex: 2,
+          updateTime: t2,
+          metadata: { startSeconds: 60, endSeconds: 120, title: '第二段' },
+          indexes: [
+            {
+              type: DatasetDataIndexTypeEnum.default,
+              dataId: 'vec-tl-2',
+              text: '[01:00 - 02:00] 第二段'
+            }
+          ]
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: 'very long transcript body 0 '.repeat(50),
+          chunkIndex: 0,
+          updateTime: t1,
+          metadata: { startSeconds: 0, endSeconds: 30, title: '开场' }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: 'very long transcript body 1 '.repeat(50),
+          chunkIndex: 1,
+          updateTime: t1,
+          metadata: { startSeconds: 30, endSeconds: 60, title: '第一段' }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: 'newer chunk after chatTime',
+          chunkIndex: 3,
+          updateTime: t3,
+          metadata: { startSeconds: 120, endSeconds: 180, title: '新增段落' }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: otherCollectionId,
+          q: 'other collection chunk',
+          chunkIndex: 0,
+          updateTime: t1,
+          metadata: { startSeconds: 0, endSeconds: 10, title: '其他集合' }
+        }
+      ]
+    });
+
+    // Full non-truncated timeline ordered by chunkIndex ASC, omitting heavy q/a/indexes fields
+    const fullResult = await repo.listCollectionMediaTimeline({
+      teamId,
+      datasetId,
+      collectionId,
+      limit: 10
+    });
+    expect(fullResult.truncated).toBe(false);
+    expect(fullResult.total).toBe(4);
+    expect(fullResult.list.map((item) => item.chunkIndex)).toEqual([0, 1, 2, 3]);
+    expect(fullResult.list.map((item) => item._id)).toEqual([
+      created[1]._id,
+      created[2]._id,
+      created[0]._id,
+      created[3]._id
+    ]);
+    expect(fullResult.list[0]).toEqual({
+      _id: created[1]._id,
+      chunkIndex: 0,
+      metadata: { startSeconds: 0, endSeconds: 30, title: '开场' }
+    });
+    expect(fullResult.list[2]).not.toHaveProperty('q');
+    expect(fullResult.list[2]).not.toHaveProperty('a');
+    expect(fullResult.list[2]).not.toHaveProperty('indexes');
+
+    // Truncated timeline returns exact limit items, truncated=true, and exact total count
+    const truncatedResult = await repo.listCollectionMediaTimeline({
+      teamId,
+      datasetId,
+      collectionId,
+      limit: 2
+    });
+    expect(truncatedResult.truncated).toBe(true);
+    expect(truncatedResult.total).toBe(4);
+    expect(truncatedResult.list).toHaveLength(2);
+    expect(truncatedResult.list.map((item) => item.chunkIndex)).toEqual([0, 1]);
+
+    // beforeChatTime follows buildChatTimeWindowFilter ($lt beforeChatTime)
+    const chatSnapshotAtT2 = await repo.listCollectionMediaTimeline({
+      teamId,
+      datasetId,
+      collectionId,
+      beforeChatTime: t2,
+      limit: 10
+    });
+    expect(chatSnapshotAtT2.truncated).toBe(false);
+    expect(chatSnapshotAtT2.total).toBe(2);
+    expect(chatSnapshotAtT2.list.map((item) => item.chunkIndex)).toEqual([0, 1]);
+
+    const chatSnapshotAtT3 = await repo.listCollectionMediaTimeline({
+      teamId,
+      datasetId,
+      collectionId,
+      beforeChatTime: t3,
+      limit: 10
+    });
+    expect(chatSnapshotAtT3.truncated).toBe(false);
+    expect(chatSnapshotAtT3.total).toBe(3);
+    expect(chatSnapshotAtT3.list.map((item) => item.chunkIndex)).toEqual([0, 1, 2]);
+
+    // Invalid IDs fail closed
+    expect(
+      await repo.listCollectionMediaTimeline({
+        teamId: 'invalid',
+        datasetId,
+        collectionId
+      })
+    ).toEqual({ list: [], total: 0, truncated: false });
+  });
+
   it('verifies hot query indexes, readPreference/readConcern, and legacy in-place index upgrades', async () => {
     if (ctx.dialect !== 'mongo') {
       return;
@@ -4488,6 +4937,286 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       expect(explainUpdateScopes.explain.hasCollscan).toBe(false);
       expect(explainUpdateScopes.explain.usesIndex('updateTime_1')).toBe(true);
 
+      // 逆序写入 650 段长文件 + 跨集合/跨团队干扰记录，验证知识库详情与对话时间窗口两种时间轴查询均命中排序索引、无 COLLSCAN、无阻塞 SORT
+      const timelineTeamId = createEntityId();
+      const timelineDatasetId = createEntityId();
+      const timelineColId = createEntityId();
+      const timelineNoiseColId = createEntityId();
+      const timelineNoiseTeamId = createEntityId();
+      const timelineNoiseDatasetId = createEntityId();
+      const timelineBaseMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+      const timelineRows = [
+        ...Array.from({ length: 650 }, (_, idx) => {
+          const chunkIndex = 649 - idx;
+          return {
+            teamId: timelineTeamId,
+            tmbId,
+            datasetId: timelineDatasetId,
+            collectionId: timelineColId,
+            q: `timeline-chunk-${chunkIndex}`,
+            chunkIndex,
+            updateTime: new Date(timelineBaseMs + chunkIndex * 1000),
+            metadata: {
+              startSeconds: chunkIndex * 5,
+              endSeconds: (chunkIndex + 1) * 5,
+              title: `段落 ${chunkIndex}`
+            }
+          };
+        }),
+        ...Array.from({ length: 25 }, (_, idx) => ({
+          teamId: timelineTeamId,
+          tmbId,
+          datasetId: timelineDatasetId,
+          collectionId: timelineNoiseColId,
+          q: `noise-col-${idx}`,
+          chunkIndex: idx,
+          updateTime: new Date(timelineBaseMs + idx * 1000)
+        })),
+        ...Array.from({ length: 25 }, (_, idx) => ({
+          teamId: timelineNoiseTeamId,
+          tmbId,
+          datasetId: timelineNoiseDatasetId,
+          collectionId: timelineNoiseColId,
+          q: `noise-team-${idx}`,
+          chunkIndex: idx,
+          updateTime: new Date(timelineBaseMs + idx * 1000)
+        }))
+      ];
+      await repoInstance.createMany({ items: timelineRows });
+
+      const explainMongooseFindWithLimit = async <T>(run: () => Promise<T>) => {
+        const findSpy = vi.spyOn(model, 'find');
+        let result: T;
+        let capturedArgs: readonly unknown[] | undefined;
+        try {
+          result = await run();
+          capturedArgs = findSpy.mock.calls[0];
+        } finally {
+          findSpy.mockRestore();
+        }
+        if (capturedArgs === undefined) {
+          throw new Error('Expected model.find to be invoked');
+        }
+        const [rawFilter, rawProjection, rawOptions] = capturedArgs;
+        const filter =
+          rawFilter && typeof rawFilter === 'object' ? (rawFilter as Record<string, unknown>) : {};
+        const projection =
+          rawProjection && typeof rawProjection === 'object'
+            ? (rawProjection as Record<string, 0 | 1>)
+            : undefined;
+        const optRecord =
+          rawOptions && typeof rawOptions === 'object'
+            ? (rawOptions as { sort?: Record<string, 1 | -1>; limit?: number })
+            : undefined;
+        const rawExplain = await model.collection
+          .find(filter, {
+            ...(projection ? { projection } : {}),
+            ...(optRecord?.sort ? { sort: optRecord.sort } : {}),
+            ...(typeof optRecord?.limit === 'number' ? { limit: optRecord.limit } : {})
+          })
+          .explain('executionStats');
+        return { result, explain: inspectMongoExplainResult(rawExplain) };
+      };
+
+      const listCollectionMediaTimeline =
+        repoInstance.listCollectionMediaTimeline?.bind(repoInstance);
+      const listBackupExportCursorBatch =
+        repoInstance.listBackupExportCursorBatch?.bind(repoInstance);
+      const findBackupExportRowsByIds = repoInstance.findBackupExportRowsByIds?.bind(repoInstance);
+      if (
+        !listCollectionMediaTimeline ||
+        !listBackupExportCursorBatch ||
+        !findBackupExportRowsByIds
+      ) {
+        throw new Error('Expected Mongo backup export and media timeline methods to be defined');
+      }
+
+      const explainDatasetMediaTimeline = await explainMongooseFindWithLimit(() =>
+        listCollectionMediaTimeline({
+          teamId: timelineTeamId,
+          datasetId: timelineDatasetId,
+          collectionId: timelineColId,
+          limit: 600
+        })
+      );
+      expect(explainDatasetMediaTimeline.result.truncated).toBe(true);
+      expect(explainDatasetMediaTimeline.result.total).toBe(650);
+      expect(explainDatasetMediaTimeline.result.list).toHaveLength(600);
+      expect(explainDatasetMediaTimeline.result.list[0]?.chunkIndex).toBe(0);
+      expect(explainDatasetMediaTimeline.result.list[599]?.chunkIndex).toBe(599);
+      expect(explainDatasetMediaTimeline.explain.hasCollscan).toBe(false);
+      expect(explainDatasetMediaTimeline.explain.hasSort).toBe(false);
+      expect(explainDatasetMediaTimeline.explain.hasStage('SORT')).toBe(false);
+      expect(explainDatasetMediaTimeline.explain.usesIndex('fg_dataset_data_media_timeline')).toBe(
+        true
+      );
+      expect(
+        explainDatasetMediaTimeline.explain.explain.executionStats?.totalDocsExamined
+      ).toBeLessThanOrEqual(601);
+
+      const explainChatMediaTimeline = await explainMongooseFindWithLimit(() =>
+        listCollectionMediaTimeline({
+          teamId: timelineTeamId,
+          datasetId: timelineDatasetId,
+          collectionId: timelineColId,
+          beforeChatTime: new Date(timelineBaseMs + 500 * 1000),
+          limit: 600
+        })
+      );
+      expect(explainChatMediaTimeline.result.truncated).toBe(false);
+      expect(explainChatMediaTimeline.result.total).toBe(500);
+      expect(explainChatMediaTimeline.result.list).toHaveLength(500);
+      expect(explainChatMediaTimeline.result.list[0]?.chunkIndex).toBe(0);
+      expect(explainChatMediaTimeline.result.list[499]?.chunkIndex).toBe(499);
+      expect(explainChatMediaTimeline.explain.hasCollscan).toBe(false);
+      expect(explainChatMediaTimeline.explain.hasSort).toBe(false);
+      expect(explainChatMediaTimeline.explain.hasStage('SORT')).toBe(false);
+      expect(explainChatMediaTimeline.explain.usesIndex('fg_dataset_data_media_timeline')).toBe(
+        true
+      );
+
+      // 多团队交错数据 + 尾部数据场景下验证全库备份游标索引首页与续页：无 COLLSCAN、无阻塞 SORT、零回表且只扫单批索引键
+      const multiTeamTargetId = createEntityId();
+      const multiDatasetTargetId = createEntityId();
+      const multiColTargetId = createEntityId();
+      const noiseTeams = Array.from({ length: 3 }, () => ({
+        teamId: createEntityId(),
+        datasetId: createEntityId(),
+        collectionId: createEntityId()
+      }));
+      const interleavedRows = [];
+      for (let round = 0; round < 30; round++) {
+        for (const noise of noiseTeams) {
+          interleavedRows.push({
+            teamId: noise.teamId,
+            tmbId,
+            datasetId: noise.datasetId,
+            collectionId: noise.collectionId,
+            q: `noise-${round}`
+          });
+        }
+        interleavedRows.push({
+          teamId: multiTeamTargetId,
+          tmbId,
+          datasetId: multiDatasetTargetId,
+          collectionId: multiColTargetId,
+          q: `target-${round}`
+        });
+      }
+      await repoInstance.createMany({ items: interleavedRows });
+      // 在交错目标数据集头部额外插入 1 条字符串主键，验证 string -> ObjectId 跨类型边界续页同样全走覆盖索引。
+      const mixedStringHeadId = '660000000000000000000099';
+      await model.db
+        .collection<
+          { _id: Types.ObjectId | string } & Record<string, unknown>
+        >(datasetDataMongoCollection.name)
+        .insertOne({
+          _id: mixedStringHeadId,
+          teamId: new Types.ObjectId(multiTeamTargetId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(multiDatasetTargetId),
+          collectionId: new Types.ObjectId(multiColTargetId),
+          q: 'target-string-head'
+        });
+
+      const explainBackupNativeFinds = async <T>(run: () => Promise<T>) => {
+        const findSpy = vi.spyOn(model.collection, 'find');
+        let result: T;
+        let capturedCalls: Array<Parameters<typeof model.collection.find>> = [];
+        try {
+          result = await run();
+          capturedCalls = [...findSpy.mock.calls];
+        } finally {
+          findSpy.mockRestore();
+        }
+        if (capturedCalls.length === 0) {
+          throw new Error('Expected model.collection.find to be invoked');
+        }
+        const explains = [];
+        for (const args of capturedCalls) {
+          const rawExplain = await model.collection.find(...args).explain('executionStats');
+          explains.push(inspectMongoExplainResult(rawExplain));
+        }
+        return { result, explains };
+      };
+
+      // 1) batchSize=1 命中首位字符串主键，续页跨越 string -> ObjectId 边界，每次查询均走覆盖索引且零回表
+      const explainStringHeadPage = await explainBackupNativeFinds(() =>
+        listBackupExportCursorBatch({
+          teamId: multiTeamTargetId,
+          datasetId: multiDatasetTargetId,
+          batchSize: 1
+        })
+      );
+      expect(explainStringHeadPage.result.items.map((item) => item._id)).toEqual([
+        mixedStringHeadId
+      ]);
+      expect(explainStringHeadPage.result.nextCursor).toBeDefined();
+      for (const exp of explainStringHeadPage.explains) {
+        expect(exp.hasCollscan).toBe(false);
+        expect(exp.hasSort).toBe(false);
+        expect(exp.usesIndex('fg_dataset_data_backup_cursor')).toBe(true);
+        expect(exp.explain.executionStats?.totalDocsExamined).toBe(0);
+        expect(exp.explain.executionStats?.totalKeysExamined).toBeLessThanOrEqual(2);
+      }
+
+      const explainBoundaryPage = await explainBackupNativeFinds(() =>
+        listBackupExportCursorBatch({
+          teamId: multiTeamTargetId,
+          datasetId: multiDatasetTargetId,
+          afterId: explainStringHeadPage.result.nextCursor,
+          batchSize: 10
+        })
+      );
+      expect(explainBoundaryPage.result.items).toHaveLength(10);
+      expect(explainBoundaryPage.result.nextCursor).toBeDefined();
+      for (const exp of explainBoundaryPage.explains) {
+        expect(exp.hasCollscan).toBe(false);
+        expect(exp.hasSort).toBe(false);
+        expect(exp.usesIndex('fg_dataset_data_backup_cursor')).toBe(true);
+        expect(exp.explain.executionStats?.totalDocsExamined).toBe(0);
+        expect(exp.explain.executionStats?.totalKeysExamined).toBeLessThanOrEqual(11);
+      }
+
+      // 2) 标准 ObjectId 续页同样单次命中覆盖索引且零回表
+      const explainNextBackupPage = await explainBackupNativeFinds(() =>
+        listBackupExportCursorBatch({
+          teamId: multiTeamTargetId,
+          datasetId: multiDatasetTargetId,
+          afterId: explainBoundaryPage.result.nextCursor,
+          batchSize: 10
+        })
+      );
+      expect(explainNextBackupPage.explains).toHaveLength(1);
+      expect(explainNextBackupPage.explains[0]?.hasCollscan).toBe(false);
+      expect(explainNextBackupPage.explains[0]?.hasSort).toBe(false);
+      expect(explainNextBackupPage.explains[0]?.usesIndex('fg_dataset_data_backup_cursor')).toBe(
+        true
+      );
+      expect(
+        explainNextBackupPage.explains[0]?.explain.executionStats?.totalKeysExamined
+      ).toBeLessThanOrEqual(11);
+      expect(explainNextBackupPage.explains[0]?.explain.executionStats?.totalDocsExamined).toBe(0);
+
+      // 3) 混合 rowKey（string + ObjectId）回查正文走索引且只回表当前批次文档
+      const mixedLookupKeys = [
+        explainStringHeadPage.result.items[0]!.rowKey,
+        ...explainBoundaryPage.result.items.slice(0, 9).map((item) => item.rowKey)
+      ];
+      const explainBackupRowsByIds = await explainBackupNativeFinds(() =>
+        findBackupExportRowsByIds({
+          teamId: multiTeamTargetId,
+          datasetId: multiDatasetTargetId,
+          ids: mixedLookupKeys
+        })
+      );
+      expect(explainBackupRowsByIds.result).toHaveLength(10);
+      expect(explainBackupRowsByIds.explains[0]?.hasCollscan).toBe(false);
+      expect(explainBackupRowsByIds.explains[0]?.hasSort).toBe(false);
+      expect(
+        explainBackupRowsByIds.explains[0]?.explain.executionStats?.totalDocsExamined
+      ).toBeLessThanOrEqual(10);
+
       const captureAndExplainAggregate = async (run: () => Promise<unknown>) => {
         const aggSpy = vi.spyOn(model, 'aggregate');
         try {
@@ -4520,9 +5249,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         ),
         await captureAndExplainAggregate(() =>
           repoInstance.getCollectionTrainingDetailCounts({ teamId, datasetId, collectionId })
-        ),
-        await captureAndExplainAggregate(() =>
-          repoInstance.getBackupExportSchema({ teamId, datasetId, collectionIds: [collectionId] })
         ),
         await captureAndExplainAggregate(() =>
           repoInstance.findCollectionIdsWithRunnableIndex({
@@ -4596,6 +5322,10 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             { key: { indexStatus: 1, teamId: 1, datasetId: 1 } },
             { key: { teamId: 1, datasetId: 1, collectionId: 1, indexStatus: 1 } },
             { key: { updateTime: 1 } }
+          ],
+          expectedCreatedIndexNames: [
+            'fg_dataset_data_backup_cursor',
+            'fg_dataset_data_media_timeline'
           ]
         });
 
@@ -4611,6 +5341,8 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             { key: { updateTime: 1 } }
           ],
           expectedCreatedIndexNames: [
+            'fg_dataset_data_backup_cursor',
+            'fg_dataset_data_media_timeline',
             'teamId_1_datasetId_1_synonymVersion_1_synonymRebuildingVersion_1'
           ]
         });
@@ -5418,15 +6150,20 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       exportPlans.some((entry) => /`chunk_index`\s*>\s*\?/i.test(entry.sql)),
       'collection export pagination must trigger page 2+ cursor OR SQL'
     ).toBe(true);
+    const getBackupExportSchema = repo.getBackupExportSchema?.bind(repo);
+    const iterateBackupExportRows = repo.iterateBackupExportRows?.bind(repo);
+    if (!getBackupExportSchema || !iterateBackupExportRows) {
+      throw new Error('Expected OceanBase backup export methods to be defined');
+    }
     await explainQueries(
       'getBackupExportSchema',
-      () => repo.getBackupExportSchema({ teamId, datasetId, collectionIds: [colA] }),
+      () => getBackupExportSchema({ teamId, datasetId, collectionIds: [colA] }),
       { expectedAccess: [DD_SCOPE_CHUNK, DD_TEAM_DS_ID, PK_OR_GET] }
     );
     await explainQueries(
       'iterateBackupExportRows',
       async () => {
-        for await (const _ of repo.iterateBackupExportRows({ teamId, datasetId })) {
+        for await (const _ of iterateBackupExportRows({ teamId, datasetId })) {
           // consume
         }
       },
@@ -5660,7 +6397,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     const largeExcludeSchemaPlans = await explainQueries(
       'getBackupExportSchema:largeExclude',
       async () => {
-        const schema = await repo.getBackupExportSchema({
+        const schema = await getBackupExportSchema({
           teamId,
           datasetId: largeExcludeDatasetId,
           excludedCollectionIds: largeExcludedColIds
@@ -5689,7 +6426,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     const largeExcludeExportPlans = await explainQueries(
       'iterateBackupExportRows:largeExclude',
       async () => {
-        for await (const row of repo.iterateBackupExportRows({
+        for await (const row of iterateBackupExportRows({
           teamId,
           datasetId: largeExcludeDatasetId,
           excludedCollectionIds: largeExcludedColIds

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { SearchDataResponseItemSchema } from '@fastgpt/global/core/dataset/type';
 import {
   InsertDataBodySchema,
@@ -99,5 +102,43 @@ describe('dataset data metadata API schemas', () => {
         }
       }
     }
+  });
+
+  it('preserves known collectionType values and degrades unknown or null collectionType to undefined', () => {
+    const baseItem = {
+      id: objectId,
+      datasetId: objectId,
+      collectionId: objectId,
+      q: 'question',
+      updateTime: new Date(),
+      sourceName: 'collection',
+      chunkIndex: 0,
+      score: []
+    };
+
+    expect(
+      SearchDataResponseItemSchema.parse({
+        ...baseItem,
+        collectionType: DatasetCollectionTypeEnum.audio
+      }).collectionType
+    ).toBe(DatasetCollectionTypeEnum.audio);
+    expect(
+      SearchDataResponseItemSchema.parse({
+        ...baseItem,
+        collectionType: DatasetCollectionTypeEnum.video
+      }).collectionType
+    ).toBe(DatasetCollectionTypeEnum.video);
+    expect(
+      SearchDataResponseItemSchema.parse({
+        ...baseItem,
+        collectionType: 'future_collection_type'
+      }).collectionType
+    ).toBeUndefined();
+    expect(
+      SearchDataResponseItemSchema.parse({
+        ...baseItem,
+        collectionType: null
+      }).collectionType
+    ).toBeUndefined();
   });
 });

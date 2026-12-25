@@ -219,7 +219,9 @@ export const processDatasetConfigUpdateSpecific = (
       }
       if (
         itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.AGENT_MODEL] ||
-        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.VLM_MODEL]
+        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.VLM_MODEL] ||
+        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.AUDIO_MODEL] ||
+        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.VIDEO_MODEL]
       ) {
         return 'model';
       }
@@ -273,7 +275,7 @@ export const processDatasetConfigUpdateSpecific = (
   };
 };
 
-/** 集合创建审计只翻译已知的 7 种集合对象类型，未知类型与路径原文保留。 */
+/** 集合创建审计只翻译已知的 9 种集合对象类型，未知类型与路径原文保留。 */
 export const processDatasetCollectionSpecific = (metadata: any, t: (key: string) => string) => {
   // 有限枚举保留字面量调用，静态 i18n 扫描无需依赖服务端同步声明翻译标记。
   const translateObjectType = (value: string) => {
@@ -292,6 +294,10 @@ export const processDatasetCollectionSpecific = (metadata: any, t: (key: string)
         return t('common:core.dataset.apiFile');
       case 'dataset:core.dataset.Image collection':
         return t('dataset:core.dataset.Image collection');
+      case 'dataset:core.dataset.Audio collection':
+        return t('dataset:core.dataset.Audio collection');
+      case 'dataset:core.dataset.Video collection':
+        return t('dataset:core.dataset.Video collection');
       default:
         return value;
     }

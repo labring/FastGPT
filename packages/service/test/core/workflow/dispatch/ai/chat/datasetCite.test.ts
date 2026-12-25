@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { AiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat';
 import { getDatasetCiteData } from '@fastgpt/service/core/workflow/dispatch/ai/chat/datasetCite';
@@ -158,5 +159,36 @@ describe('dataset citation synonym compatibility', () => {
       userChatInput: ''
     });
     expect(customExpandedVar.userInput).toBe('请总结：来自工作流变量的正文\n');
+  });
+
+  it('assembles media time range + title into LLM quote text and injects <video>/<audio> embed prompt', async () => {
+    const videoItem: SearchDataResponseItemType = {
+      ...item,
+      id: '69de327d95bc2b42600f8015',
+      collectionType: DatasetCollectionTypeEnum.video,
+      sourceName: 'demo.mp4',
+      q: '这里演示了新建知识库流程',
+      metadata: {
+        startSeconds: 65,
+        endSeconds: 125,
+        title: '新建知识库'
+      },
+      synonymMappings: undefined
+    };
+
+    const result = await getDatasetCiteData({
+      quoteQA: [videoItem],
+      model: { config: { quoteMaxToken: 2000 } } as LLMModelDataType,
+      quoteTemplate: '{{q}}',
+      aiChatQuoteRole: 'user',
+      userChatInput: '怎么新建知识库',
+      useDatasetQuote: true
+    });
+
+    expect(result.userInput).toContain('[01:05 - 02:05] 新建知识库\n这里演示了新建知识库流程');
+    expect(result.userInput).toContain('<video data-cite-ids="67e517e74767063e882d6861"></video>');
+    expect(result.userInput).toContain('<audio data-cite-ids="67e517e74767063e882d6863"></audio>');
+    expect(result.userInput).toContain('69de327d95bc2b42600f8015（视频，使用 <video> · demo.mp4）');
+    expect(result.userInput).not.toContain('```media-cite');
   });
 });

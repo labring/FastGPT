@@ -881,6 +881,46 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         errorCode: ModelErrEnum.invalidImage
       },
       {
+        name: 'DashScope corrupted video file',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: '<400> InternalError.Algo.InvalidParameter: Invalid video file.',
+        category: 'invalidMedia',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidMedia
+      },
+      {
+        name: 'Corrupted audio decode failure',
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message: 'Failed to decode audio file',
+        category: 'invalidMedia',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidMedia
+      },
+      {
+        name: '500 upstream outage mentioning video remains retryable unavailable',
+        status: 500,
+        code: 'internal_error',
+        type: 'server_error',
+        message: 'Internal server error while processing video',
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      },
+      {
+        name: 'HTTP 415 Unsupported Media Type stays invalidRequest instead of invalidMedia',
+        status: 415,
+        code: 'unsupported_media_type',
+        type: 'invalid_request_error',
+        message: 'Unsupported Media Type: expected application/json',
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest
+      },
+      {
         name: 'Chinese text length limit exceeded',
         status: 400,
         code: 'InvalidParameter',

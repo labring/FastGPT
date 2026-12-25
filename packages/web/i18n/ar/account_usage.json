@@ -76,5 +76,7 @@
   "wecom": "WeCom",
   "wechat": "WeChat الشخصي",
   "cache_read_token_length": "رموز قراءة الذاكرة المؤقتة",
-  "cache_creation_token_length": "رموز إنشاء الذاكرة المؤقتة"
+  "cache_creation_token_length": "رموز إنشاء الذاكرة المؤقتة",
+  "audio_parse": "تحليل الصوت",
+  "video_parse": "تحليل الفيديو"
 }

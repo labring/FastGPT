@@ -323,6 +323,8 @@
   "training.delete_rebuild_data_title": "Delete rebuild data?",
   "training.delete_rebuild_data_content": "Deleting this rebuild task also permanently deletes the original data and all its indexes. Continue?",
   "training.unknown_status_not_editable": "Operations on training tasks with an unknown status are not supported",
+  "training.cancel_media_rebuild_title": "Cancel rebuild task?",
+  "training.cancel_media_rebuild_content": "Canceling this rebuild task only removes the failed training task and keeps the original audio/video chunks. Continue?",
   "process.Synonym_Rebuild": "Synonym rebuild",
   "data_index_status_synonym_pending": "Pending synonym rebuild",
   "data_index_status_synonym_running": "Rebuilding synonyms",
@@ -342,5 +344,17 @@
   "sync_new_children": "Folder sync",
   "sync_new_children_tip": "When enabled, manual and scheduled syncs will automatically pull new files and subfolders under this folder; when disabled, new items in this folder are no longer pulled, while existing files continue to update",
   "sync_children_enabled_next_sync_tip": "Folder sync enabled. New items in this folder will be pulled on the next manual or scheduled sync.",
-  "sync_children_paused_tip": "Folder sync disabled; existing files will continue to update"
+  "sync_children_paused_tip": "Folder sync disabled; existing files will continue to update",
+  "audio_model": "Audio Model",
+  "audio_model_tip": "Used to parse audio files uploaded to this knowledge base.",
+  "video_model": "Video Model",
+  "video_model_tip": "Used to parse video files uploaded to this knowledge base.",
+  "core.dataset.Audio collection": "Audio Collection",
+  "core.dataset.Video collection": "Video Collection",
+  "please_config_audio_model_first": "Please configure an audio model first",
+  "please_config_video_model_first": "Please configure a video model first",
+  "confirm_import_audios": "Confirm Import ({{num}} Audio Files)",
+  "confirm_import_videos": "Confirm Import ({{num}} Video Files)",
+  "media_timeline_truncated_tip": "{{total}} segments in total. The timeline shows the first {{limit}} segments; use pagination or search below to view the rest.",
+  "media_inline_base64_size_limit_tip": "Inline Base64 parsing is active: uploads are limited to {{limit}} MB per file. Configure a public file URL and disable Base64 mode to upload larger files."
 }

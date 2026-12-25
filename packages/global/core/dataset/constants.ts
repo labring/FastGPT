@@ -4,6 +4,8 @@ import type { DatasetModelSlot } from '../ai/model/issue';
 export const datasetModelSlots = {
   agent: 'agentModelId',
   vlm: 'vlmModelId',
+  audio: 'audioModelId',
+  video: 'videoModelId',
   embedding: 'vectorModelId'
 } as const satisfies Record<DatasetModelSlot, string>;
 
@@ -131,7 +133,9 @@ export enum DatasetCollectionTypeEnum {
   link = 'link', // one link
   externalFile = 'externalFile',
   apiFile = 'apiFile',
-  images = 'images'
+  images = 'images',
+  audio = 'audio',
+  video = 'video'
 }
 export const DatasetCollectionTypeMap = {
   [DatasetCollectionTypeEnum.folder]: {
@@ -154,6 +158,12 @@ export const DatasetCollectionTypeMap = {
   },
   [DatasetCollectionTypeEnum.images]: {
     name: i18nT('dataset:core.dataset.Image collection')
+  },
+  [DatasetCollectionTypeEnum.audio]: {
+    name: i18nT('dataset:core.dataset.Audio collection')
+  },
+  [DatasetCollectionTypeEnum.video]: {
+    name: i18nT('dataset:core.dataset.Video collection')
   }
 };
 
@@ -401,7 +411,9 @@ export enum ImportDataSourceEnum {
   externalFile = 'externalFile',
   apiDataset = 'apiDataset',
   reTraining = 'reTraining',
-  imageDataset = 'imageDataset'
+  imageDataset = 'imageDataset',
+  audioDataset = 'audioDataset',
+  videoDataset = 'videoDataset'
 }
 
 export enum TrainingModeEnum {

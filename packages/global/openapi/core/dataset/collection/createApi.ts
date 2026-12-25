@@ -123,6 +123,35 @@ export const CreateCollectionByFileIdBodySchema = ApiCreateCollectionRequestBase
 export type CreateCollectionByFileIdBodyType = z.infer<typeof CreateCollectionByFileIdBodySchema>;
 
 /* ============================================================================
+ * API: 通过音视频文件 ID 创建媒体集合
+ * Route: POST /core/dataset/collection/create/media
+ * ============================================================================ */
+export const CreateMediaCollectionByFileIdBodySchema = z.object({
+  datasetId: ObjectIdSchema.meta({
+    example: '68ad85a7463006c963799a01',
+    description: '数据集 ID'
+  }),
+  parentId: ParentIdSchema.optional().meta({
+    example: '68ad85a7463006c963799a02',
+    description: '父级目录 ID'
+  }),
+  fileId: z.string().min(1).meta({
+    example: 'dataset/68ad85a7463006c963799a01/product-demo.mp4',
+    description: 'S3 音视频对象键（由同知识库预签名接口返回，须位于 dataset/<datasetId>/ 路径下）'
+  }),
+  type: strictEnum([DatasetCollectionTypeEnum.audio, DatasetCollectionTypeEnum.video], {
+    reason: '创建媒体集合写路径严格限定 audio/video'
+  }).meta({
+    example: DatasetCollectionTypeEnum.video,
+    description: '媒体集合类型（audio: 音频数据集，video: 视频数据集）'
+  }),
+  tags: CollectionTagsInputSchema
+});
+export type CreateMediaCollectionByFileIdBodyType = z.infer<
+  typeof CreateMediaCollectionByFileIdBodySchema
+>;
+
+/* ============================================================================
  * API: 上传本地文件创建集合
  * Route: POST /core/dataset/collection/create/localFile
  * Content-Type: multipart/form-data

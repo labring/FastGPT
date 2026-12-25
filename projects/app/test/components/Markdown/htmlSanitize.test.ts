@@ -1,4 +1,3 @@
-/* eslint-disable react/no-children-prop */
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -55,12 +54,15 @@ const renderMarkdown = (source: string, contextValue: any = {}) => {
           ...contextValue
         }
       },
-      React.createElement(ReactMarkdown, {
-        remarkPlugins: [RemarkMath as any],
-        rehypePlugins: testPlugins as any,
-        components: testComponents as any,
-        children: source
-      })
+      React.createElement(
+        ReactMarkdown,
+        {
+          remarkPlugins: [RemarkMath as any],
+          rehypePlugins: testPlugins as any,
+          components: testComponents as any
+        },
+        source
+      )
     )
   );
 };
@@ -203,6 +205,43 @@ describe('Markdown Controlled HTML Rendering & Sanitization', () => {
       expect(finalHtml).toContain('<audio');
       expect(finalHtml).toContain('src="https://example.com/voice.mp3"');
       expect(finalHtml).not.toContain('common:audio_preparing');
+    });
+
+    it('should preserve data-cite-ids on <video>/<audio> through rehypeRaw + rehypeSanitize while stripping dangerous attrs', () => {
+      const captured: Array<{ tag: string; props: Record<string, unknown> }> = [];
+      renderToStaticMarkup(
+        React.createElement(
+          ReactMarkdown,
+          {
+            remarkPlugins: [RemarkMath as any],
+            rehypePlugins: testPlugins as any,
+            components: {
+              video: ({ node, ...props }: any) => {
+                captured.push({ tag: 'video', props });
+                return React.createElement('div', { 'data-captured': 'video' });
+              },
+              audio: ({ node, ...props }: any) => {
+                captured.push({ tag: 'audio', props });
+                return React.createElement('div', { 'data-captured': 'audio' });
+              }
+            } as any
+          },
+          [
+            '<video data-cite-ids="67e517e74767063e882d6861,67e517e74767063e882d6862" onerror="alert(1)"></video>',
+            '<audio data-cite-ids="67e517e74767063e882d6863" onclick="alert(2)"></audio>'
+          ].join('\n\n')
+        )
+      );
+
+      expect(captured).toHaveLength(2);
+      expect(captured[0].tag).toBe('video');
+      expect(captured[0].props['data-cite-ids']).toBe(
+        '67e517e74767063e882d6861,67e517e74767063e882d6862'
+      );
+      expect(captured[0].props).not.toHaveProperty('onerror');
+      expect(captured[1].tag).toBe('audio');
+      expect(captured[1].props['data-cite-ids']).toBe('67e517e74767063e882d6863');
+      expect(captured[1].props).not.toHaveProperty('onclick');
     });
   });
 });

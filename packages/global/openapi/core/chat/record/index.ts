@@ -9,6 +9,7 @@ import {
   GetQuoteResponseSchema,
   GetCollectionQuoteBodyRawSchema,
   GetCollectionQuoteResSchema,
+  GetCollectionMediaTimelineBodyRawSchema,
   GetPaginationRecordsBodyRawSchema,
   GetPaginationRecordsResponseSchema,
   GetRecordsV2BodyRawSchema,
@@ -18,6 +19,7 @@ import {
   GetSubAgentItemsQueryRawSchema,
   GetSubAgentItemsResponseSchema
 } from './api';
+import { GetDatasetDataMediaTimelineResponseSchema } from '../../dataset/data/api';
 
 export const ChatRecordPath: OpenAPIPath = {
   '/core/chat/record/getPaginationRecords': {
@@ -179,6 +181,30 @@ export const ChatRecordPath: OpenAPIPath = {
       responses: {
         200: {
           description: '删除成功'
+        }
+      }
+    }
+  },
+  '/core/chat/record/getCollectionMediaTimeline': {
+    post: {
+      summary: '获取对话引用集合轻量音视频时间轴',
+      description: '在 showFullText=true 鉴权范围内返回音视频集合的轻量时间轴投影',
+      tags: [DevApiTagsMap.chatRecord],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: GetCollectionMediaTimelineBodyRawSchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '成功返回轻量音视频时间轴',
+          content: {
+            'application/json': {
+              schema: GetDatasetDataMediaTimelineResponseSchema
+            }
+          }
         }
       }
     }

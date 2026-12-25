@@ -1,5 +1,9 @@
 import z from 'zod';
-import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import {
+  EntityIdSchema,
+  EntityIdStringSchema,
+  normalizeEntityId
+} from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
@@ -290,7 +294,8 @@ export const DatasetDataQuoteItemReadSchema = DatasetDataBaseReadSchema.pick({
   a: true,
   imageId: true,
   history: true,
-  chunkIndex: true
+  chunkIndex: true,
+  metadata: true
 })
   .extend({
     updateTime: TolerantPersistedDateWithFallbackSchema
@@ -305,10 +310,27 @@ export const DatasetDataQuoteItemReadSchema = DatasetDataBaseReadSchema.pick({
     ...omitUndefinedFields({
       a: row.a,
       imageId: row.imageId,
-      history: row.history
+      history: row.history,
+      metadata: row.metadata
     })
   }));
 export type DatasetDataQuoteItemDTO = z.infer<typeof DatasetDataQuoteItemReadSchema>;
+
+/** 音视频轻量时间轴投影窄读模型：仅拉取分块 ID、序号与时间轴元数据，避免加载正文与索引。 */
+export const DatasetDataMediaTimelineItemReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  chunkIndex: true,
+  metadata: true
+}).transform((row) => ({
+  _id: row._id,
+  chunkIndex: row.chunkIndex,
+  ...omitUndefinedFields({
+    metadata: row.metadata
+  })
+}));
+export type DatasetDataMediaTimelineItemDTO = z.infer<
+  typeof DatasetDataMediaTimelineItemReadSchema
+>;
 
 /** 分块列表页窄读模型（对应 `data/v2/list`，缺失 `createTime` 交由上层按 ID 时间戳兜底）。 */
 export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
@@ -320,6 +342,7 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
   a: true,
   chunkIndex: true,
   imageId: true,
+  metadata: true,
   indexStatus: true,
   indexError: true,
   indexErrorMsg: true
@@ -333,6 +356,7 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
     createTime: row.createTime,
     a: row.a,
     imageId: row.imageId,
+    metadata: row.metadata,
     indexStatus: row.indexStatus,
     indexError: row.indexError,
     indexErrorMsg: row.indexErrorMsg
@@ -493,15 +517,50 @@ const ExportBackupIndexesReadSchema = z
     });
   });
 
+const normalizeBackupCollectionId = (val: unknown): string => {
+  if (val === null || val === undefined) {
+    return '';
+  }
+  if (typeof val === 'string') {
+    return normalizeEntityId(val);
+  }
+  if (typeof val === 'object' && 'toHexString' in val && typeof val.toHexString === 'function') {
+    return normalizeEntityId(String(val.toHexString()));
+  }
+  return normalizeEntityId(String(val));
+};
+
 /**
- * 全库备份导出宽容流式读模型：
- * 保持与历史 `.lean()` 1:1 兼容，对单条旧记录不做严格 EntityId / 数值范围淘汰，
- * 并在数组元素级隔离异常索引条目，防止整条数据行在备份中静默缺失。
+ * 全库备份导出游标候选极窄读模型：
+ * 仅投影 `_id` 与 `collectionId`，供上层按批完成 ACL、清理态与媒体集合过滤后再按 `rowKey` 取正文；
+ * `collectionId` 经 `normalizeEntityId` 规范化，缺省或 `null` 时保留为空串 `''` 以兼容历史宽容语义。
+ */
+export const DatasetDataBackupExportCursorItemReadSchema = z.object({
+  _id: EntityIdSchema,
+  /** 供 `findBackupExportRowsByIds` 回查正文的不透明行键（对上层无业务含义，保留底层存储主键形态）。 */
+  rowKey: z.string().min(1),
+  collectionId: z.unknown().optional().transform(normalizeBackupCollectionId)
+});
+export type DatasetDataBackupExportCursorItemDTO = z.infer<
+  typeof DatasetDataBackupExportCursorItemReadSchema
+>;
+
+/**
+ * 全库备份导出宽容读模型：
+ * 保持与历史 `.lean()` 1:1 兼容，对单条旧记录不做严格类型淘汰，
+ * 并在数组元素级隔离异常索引条目（含历史标量 `indexes`），防止有效数据行在备份中静默缺失。
  */
 export const DatasetDataBackupExportRowReadSchema = z
   .object({
-    q: nullishToDefault(z.string(), ''),
-    a: optionalNullToUndefined(z.string()),
+    _id: EntityIdSchema.optional(),
+    q: z
+      .unknown()
+      .optional()
+      .transform((val) => (typeof val === 'string' ? val : '')),
+    a: z
+      .unknown()
+      .optional()
+      .transform((val) => (typeof val === 'string' ? val : undefined)),
     indexes: ExportBackupIndexesReadSchema,
     metadata: TolerantMetadataReadSchema
   })
@@ -509,11 +568,17 @@ export const DatasetDataBackupExportRowReadSchema = z
     q: row.q,
     indexes: row.indexes,
     ...omitUndefinedFields({
+      _id: row._id,
       a: row.a,
       metadata: row.metadata
     })
   }));
 export type DatasetDataBackupExportRowDTO = z.infer<typeof DatasetDataBackupExportRowReadSchema>;
+
+export type DatasetDataBackupExportSchemaDTO = {
+  maxIndexCount: number;
+  hasMetadata: boolean;
+};
 
 /* ===== Count / Aggregation DTOs ===== */
 
@@ -554,11 +619,6 @@ export type DatasetDataCollectionDetailCounts = DatasetDataTrainingStatusCounts 
   trainedCount: number;
   rebuildIndexRunningCount: number;
   rebuildSynonymRunningCount: number;
-};
-
-export type DatasetDataBackupExportSchemaDTO = {
-  maxIndexCount: number;
-  hasMetadata: boolean;
 };
 
 /* ===== Write Schemas & Types ===== */
@@ -752,6 +812,25 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<{ total: number; list: DatasetDataListItemDTO[] }>;
 
+  /**
+   * 轻量查询音视频集合的时间轴分块投影（仅 `_id / chunkIndex / metadata`），按 `chunkIndex` 升序排列。
+   * 非法 ID 返回空结果；传入 `beforeChatTime` 时按对话时间窗口过滤；超过 `limit`（上限 600）时返回 `truncated: true` 与精确总数 `total`。
+   * 过渡期暂设为可选（待独立 OceanBase 适配 PR 接入后收紧为必填）。
+   */
+  listCollectionMediaTimeline?: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      beforeChatTime?: Date;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<{
+    list: DatasetDataMediaTimelineItemDTO[];
+    total: number;
+    truncated: boolean;
+  }>;
+
   findSynonymSnapshotsByIds: (
     params: {
       teamId: string;
@@ -785,7 +864,46 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => AsyncGenerator<DatasetDataCollectionExportRowDTO>;
 
-  getBackupExportSchema: (
+  /**
+   * 按 `(teamId, datasetId, _id)` 复合索引游标分批扫描全库备份候选分块：
+   * - 非法 `teamId`、`datasetId` 或 `afterId`（含空串、裸 ID 与畸形游标）不抛错，直接返回 `{ items: [] }`；无命中返回 `{ items: [] }` 且无 `nextCursor`。
+   * - 严格按 `_id` 升序扫描（Mongo 遵循 BSON 规范序并在不透明游标 `nextCursor` 中保留底层主键形态，支持字符串与 ObjectId 混合主键无缝跨页续读）；`afterId` 仅接受本方法返回的 `nextCursor`，且 `nextCursor` 始终取自本批最后一条原始扫描文档。
+   * - `items[].collectionId` 经 `normalizeEntityId` 规范为小写（缺失或 `null` 归一为 `''`）；`items[].rowKey` 为不透明行键，供 `findBackupExportRowsByIds` 精确回查正文。
+   * - 不包含集合软删/清理态过滤（`dataset_datas` 无软删列，清理中集合、ACL 与媒体集合由调用方按批过滤）。
+   * - 只读方法，不要求在事务内调用，支持透传可选 `tx` 与 `useReadReplica`。
+   * - 过渡期暂设为可选（待独立 OceanBase 适配 PR 接入后收紧为必填）。
+   */
+  listBackupExportCursorBatch?: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      afterId?: string;
+      batchSize?: number;
+    } & DbReadOptions
+  ) => Promise<{
+    items: DatasetDataBackupExportCursorItemDTO[];
+    nextCursor?: string;
+  }>;
+
+  /**
+   * 按不透明行键列表分片回查全库备份导出正文行：
+   * - 非法 `teamId`、`datasetId`、空 `ids` 或全部条目均非合法行键时返回 `[]`（不抛错）；混合输入中的裸 ID 或非法条目会被忽略。
+   * - `ids` 仅接受 `listBackupExportCursorBatch` 返回的不透明 `rowKey`，按原始存储主键形态精确匹配（不触发隐式转型，也不按小写 hex 合并相同值但不同存储类型的真实记录）。
+   * - 对精确行键按首次出现顺序去重并严格按去重后的入参顺序返回结果，缺失或不属于当前 `(teamId, datasetId)` 的键会被静默省略；查询按 `MAX_MONGO_INSERT_CHUNK_SIZE` 有界分片，并对历史脏字段宽容归一。
+   * - 不包含集合软删/清理态过滤，清理中集合与权限范围由调用方在回查前过滤。
+   * - 只读方法，不要求在事务内调用，支持透传可选 `tx` 与 `useReadReplica`。
+   * - 过渡期暂设为可选（待独立 OceanBase 适配 PR 接入后收紧为必填）。
+   */
+  findBackupExportRowsByIds?: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetDataBackupExportRowDTO[]>;
+
+  /** 过渡期保留旧备份导出方法（由既有 OceanBase 实现继续提供，待独立 OceanBase 适配 PR 迁移至游标接口后收口）。 */
+  getBackupExportSchema?: (
     params: {
       teamId: string;
       datasetId: string;
@@ -795,7 +913,7 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<DatasetDataBackupExportSchemaDTO>;
 
-  iterateBackupExportRows: (
+  iterateBackupExportRows?: (
     params: {
       teamId: string;
       datasetId: string;
@@ -1142,6 +1260,7 @@ export type DatasetDataRepository = {
       id: string;
       q: string;
       a: string;
+      metadata?: Record<string, unknown>;
       history?: readonly DatasetDataHistoryWriteInput[];
       replaceAllIndexes: boolean;
       nextIndexes: readonly DatasetDataIndexItemWriteInput[];

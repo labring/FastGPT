@@ -6,6 +6,7 @@ import { strictEnum } from '../../../../common/zod/enum';
 import { IntSchema } from '../../../../common/zod';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import { DatasetCiteItemSchema } from '../../../../core/dataset/type';
+import type { GetDatasetDataMediaTimelineResponse } from '../../dataset/data/api';
 import {
   LinkedListResponseSchema,
   LinkedPaginationSchema,
@@ -166,6 +167,32 @@ export const GetCollectionQuoteResSchema = z.object({
   hasMoreNext: z.boolean().describe('是否还有更多后置数据')
 });
 export type GetCollectionQuoteResType = z.infer<typeof GetCollectionQuoteResSchema>;
+
+/* ============================================================================
+ * API: 获取对话引用集合轻量音视频时间轴
+ * Route: POST /api/core/chat/record/getCollectionMediaTimeline
+ * Method: POST
+ * Description: 在 showFullText=true 鉴权范围内返回音视频集合的轻量时间轴投影，解耦进度条加载与正文分页
+ * Tags: ['ChatRecord', 'Read']
+ * ============================================================================ */
+const CollectionMediaTimelineBodyPropsSchema = {
+  chatId: ChatIdSchema.min(1).describe('会话 ID'),
+  chatItemDataId: z.string().min(1).max(256).meta({
+    example: 'item_abc123',
+    description: '对话消息 dataId'
+  }),
+  collectionId: ObjectIdSchema.describe('集合 ID')
+};
+
+export const GetCollectionMediaTimelineBodyRawSchema = createOutLinkChatTargetInputSchema(
+  CollectionMediaTimelineBodyPropsSchema
+);
+export const GetCollectionMediaTimelineBodySchema =
+  GetCollectionMediaTimelineBodyRawSchema.transform(transformChatAuthTargetInput);
+export type GetCollectionMediaTimelineBodyType = z.infer<
+  typeof GetCollectionMediaTimelineBodyRawSchema
+>;
+export type GetCollectionMediaTimelineResType = GetDatasetDataMediaTimelineResponse;
 
 /* ============================================================================
  * API: 分页获取对话

@@ -35,7 +35,11 @@ import {
   isNonRetryableModelError
 } from '@fastgpt/global/common/error/model';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
+import {
+  getErrText,
+  isExpectedBusinessError,
+  isUserConfigError
+} from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -80,6 +84,7 @@ import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/
 import { streamDatasetBackupCsvBatches } from '@fastgpt/service/core/dataset/read';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
+import { writeDatasetMediaParseCache } from '@fastgpt/service/core/dataset/mediaParse';
 import { cleanupUnusedDatasetSynonymMappings } from '@fastgpt/service/core/dataset/synonym/controller';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
 import { publishVectorChange } from '@fastgpt/service/core/dataset/vectorTask/service';
@@ -1023,6 +1028,7 @@ async function processParse(
   const parseRunId = randomUUID();
   const stagedAt = new Date();
   const paragraphUsageEvent = prepared.paragraphUsage ? newUsageEvent() : undefined;
+  const mediaParseUsageEvent = prepared.mediaParseUsage ? newUsageEvent() : undefined;
 
   type StageAndCommitResult =
     | { status: 'committed'; stagedCount: number }
@@ -1155,7 +1161,10 @@ async function processParse(
 
         const parseCommitRepos: DialectAwareRepoToken[] = [
           DatasetCollectionRepoToken,
-          ...(prepared.paragraphUsage && paragraphUsageEvent ? [UsageTaskRepoToken] : []),
+          ...((prepared.paragraphUsage && paragraphUsageEvent) ||
+          (prepared.mediaParseUsage && mediaParseUsageEvent)
+            ? [UsageTaskRepoToken]
+            : []),
           ...(hasDeletableTempRawText ? [S3TtlRepoToken] : [])
         ];
 
@@ -1176,6 +1185,12 @@ async function processParse(
               if (prepared.paragraphUsage && paragraphUsageEvent) {
                 await pushLLMTrainingUsage(prepared.paragraphUsage, {
                   event: paragraphUsageEvent,
+                  tx
+                });
+              }
+              if (prepared.mediaParseUsage && mediaParseUsageEvent) {
+                await pushLLMTrainingUsage(prepared.mediaParseUsage, {
+                  event: mediaParseUsageEvent,
                   tx
                 });
               }
@@ -1206,6 +1221,12 @@ async function processParse(
                 if (prepared.paragraphUsage && paragraphUsageEvent) {
                   await pushLLMTrainingUsage(prepared.paragraphUsage, {
                     event: paragraphUsageEvent,
+                    tx
+                  });
+                }
+                if (prepared.mediaParseUsage && mediaParseUsageEvent) {
+                  await pushLLMTrainingUsage(prepared.mediaParseUsage, {
+                    event: mediaParseUsageEvent,
                     tx
                   });
                 }
@@ -1242,7 +1263,7 @@ async function processParse(
               error: commitError
             });
             // 事务已在主库原子提交（parseRunId 与 usage_tasks 同事务落盘），补投一次结算唤醒避免等待定时巡检。
-            if (prepared.paragraphUsage && isProVersion()) {
+            if ((prepared.paragraphUsage || prepared.mediaParseUsage) && isProVersion()) {
               await enqueueUsageSettlement(teamId);
             }
             stagingCommitted = true;
@@ -1291,7 +1312,6 @@ async function processParse(
         }
         throw error;
       }
-
       if (!stagingCommitted) {
         await cleanupUncommittedStaging();
         return { status: 'aborted' };
@@ -1304,6 +1324,9 @@ async function processParse(
   if (stageAndCommit.value.status === 'aborted') return false;
   if (stageAndCommit.value.status === 'failed_business') {
     return Boolean(await stillOwnsRun(ownership));
+  }
+  if (prepared.mediaParseCache) {
+    await writeDatasetMediaParseCache(prepared.mediaParseCache);
   }
   if (prepared.collectionUpdate.name) collection.name = prepared.collectionUpdate.name;
   if (stageAndCommit.value.status === 'completed_empty') {
@@ -1825,7 +1848,8 @@ async function runItem<T>(
           // 物理行可能已写入。保留 writing 并标记分块失败，等待恢复，不能再次调用模型和插入。
           !(error instanceof VectorInsertOutcomeUnknownError) &&
           !getDatasetParseQuotaErrorCode(error) &&
-          !isNonRetryableModelError(error)
+          !isNonRetryableModelError(error) &&
+          !isUserConfigError(error)
         ) {
           if (retryDelayMs !== undefined) {
             if (!(await waitForRateLimitWindow({ ownership, retryAfterMs: retryDelayMs }))) return;

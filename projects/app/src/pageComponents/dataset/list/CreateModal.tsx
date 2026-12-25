@@ -3,6 +3,7 @@ import ComplianceTip from '@/components/common/ComplianceTip/index';
 import AIModelSelector from '@/components/Select/AIModelSelector';
 import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
 import { getDocPath } from '@/web/common/system/doc';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
 import { postCreateDataset } from '@/web/core/dataset/api';
 import { Box, Button, Flex, HStack, Input } from '@chakra-ui/react';
@@ -41,6 +42,7 @@ const CreateModal = ({
 }) => {
   const { t } = useTranslation();
   const router = useRouter();
+  const { feConfigs } = useSystemStore();
 
   const form = useForm<CreateDatasetBody>({
     defaultValues: {
@@ -51,7 +53,9 @@ const CreateModal = ({
       intro: '',
       vectorModelId: '',
       agentModelId: '',
-      vlmModelId: ''
+      vlmModelId: '',
+      audioModelId: '',
+      videoModelId: ''
     }
   });
   const { register, setValue, handleSubmit, watch } = form;
@@ -78,6 +82,9 @@ const CreateModal = ({
   const vectorModelId = watch('vectorModelId');
   const agentModelId = watch('agentModelId');
   const vlmModelId = watch('vlmModelId');
+  const audioModelId = watch('audioModelId');
+  const videoModelId = watch('videoModelId');
+  const showMediaModels = feConfigs?.isPlus && type === DatasetTypeEnum.dataset;
   const showApiDatasetForm =
     type === DatasetTypeEnum.apiDataset ||
     type === DatasetTypeEnum.feishu ||
@@ -266,6 +273,76 @@ const CreateModal = ({
               />
             </Box>
           </Flex>
+
+          {showMediaModels && (
+            <>
+              <Flex
+                w={'100%'}
+                alignItems={['flex-start', 'center']}
+                justify={'space-between'}
+                flexDir={['column', 'row']}
+              >
+                <HStack
+                  spacing={1}
+                  alignItems={'center'}
+                  flex={['', '0 0 110px']}
+                  fontSize={'sm'}
+                  color={'myGray.900'}
+                  fontWeight={500}
+                  pb={['12px', '0']}
+                >
+                  <Box>{t('dataset:audio_model')}</Box>
+                  <QuestionTip label={t('dataset:audio_model_tip')} />
+                </HStack>
+                <Box w={['100%', '300px']}>
+                  <AIModelSelector
+                    modelType={ModelTypeEnum.llm}
+                    w={['100%', '300px']}
+                    value={audioModelId ?? ''}
+                    canBeUnset
+                    unsetLabel={t('common:not_set')}
+                    audio
+                    onChange={(e) => {
+                      setValue('audioModelId', e, { shouldDirty: true });
+                    }}
+                  />
+                </Box>
+              </Flex>
+
+              <Flex
+                w={'100%'}
+                alignItems={['flex-start', 'center']}
+                justify={'space-between'}
+                flexDir={['column', 'row']}
+              >
+                <HStack
+                  spacing={1}
+                  alignItems={'center'}
+                  flex={['', '0 0 110px']}
+                  fontSize={'sm'}
+                  color={'myGray.900'}
+                  fontWeight={500}
+                  pb={['12px', '0']}
+                >
+                  <Box>{t('dataset:video_model')}</Box>
+                  <QuestionTip label={t('dataset:video_model_tip')} />
+                </HStack>
+                <Box w={['100%', '300px']}>
+                  <AIModelSelector
+                    modelType={ModelTypeEnum.llm}
+                    w={['100%', '300px']}
+                    value={videoModelId ?? ''}
+                    canBeUnset
+                    unsetLabel={t('common:not_set')}
+                    video
+                    onChange={(e) => {
+                      setValue('videoModelId', e, { shouldDirty: true });
+                    }}
+                  />
+                </Box>
+              </Flex>
+            </>
+          )}
         </Flex>
 
         {showApiDatasetForm && (

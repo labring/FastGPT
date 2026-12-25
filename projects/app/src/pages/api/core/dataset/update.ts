@@ -10,6 +10,7 @@ import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   computeDatasetModelIssues,
@@ -68,6 +69,8 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       agentModel,
       vlmModelId,
       vlmModel,
+      audioModelId,
+      videoModelId,
       websiteConfig,
       externalReadUrl,
       apiDatasetServer,
@@ -100,6 +103,8 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     agentModel !== undefined ||
     vlmModelId !== undefined ||
     vlmModel !== undefined ||
+    audioModelId !== undefined ||
+    videoModelId !== undefined ||
     websiteConfig !== undefined ||
     externalReadUrl !== undefined ||
     apiDatasetServer !== undefined ||
@@ -163,7 +168,38 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     vision: true,
     optional: true
   });
-  const selectedModels = [agentModelData, vlmModelData].filter((model) => model !== undefined);
+  const clearAudioModel = audioModelId !== undefined && isEmptyModelValue(audioModelId);
+  const clearVideoModel = videoModelId !== undefined && isEmptyModelValue(videoModelId);
+  const hasAudioModelBind = audioModelId !== undefined && !clearAudioModel;
+  const hasVideoModelBind = videoModelId !== undefined && !clearVideoModel;
+  // 仅商业版通用知识库允许绑定音视频理解模型；允许显式清空以清理历史或降级后的脏数据。
+  if (hasAudioModelBind || hasVideoModelBind) {
+    if (!isProVersion()) {
+      return Promise.reject(CommonErrEnum.unAuthFile);
+    }
+    if (dataset.type !== DatasetTypeEnum.dataset) {
+      return Promise.reject(CommonErrEnum.invalidParams);
+    }
+  }
+  const audioModelData = modelHandle.getModelData(
+    { modelId: audioModelId },
+    {
+      type: 'llm',
+      audio: true,
+      optional: true
+    }
+  );
+  const videoModelData = modelHandle.getModelData(
+    { modelId: videoModelId },
+    {
+      type: 'llm',
+      video: true,
+      optional: true
+    }
+  );
+  const selectedModels = [agentModelData, vlmModelData, audioModelData, videoModelData].filter(
+    (model) => model !== undefined
+  );
   await assertAuthModels({
     actor: { teamId: datasetTeamId, tmbId, isRoot },
     modelIds: selectedModels.map((model) => model.modelId),
@@ -287,12 +323,20 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     const nextModelSlots = {
       agentModelId: agentModelData?.modelId ?? lockedDataset.agentModelId,
       vlmModelId: clearVlmModel ? undefined : (vlmModelData?.modelId ?? lockedDataset.vlmModelId),
+      audioModelId: clearAudioModel
+        ? undefined
+        : (audioModelData?.modelId ?? lockedDataset.audioModelId),
+      videoModelId: clearVideoModel
+        ? undefined
+        : (videoModelData?.modelId ?? lockedDataset.videoModelId),
       vectorModelId: lockedDataset.vectorModelId
     };
     const modelSlotsChanged =
       lockedDataset.type !== DatasetTypeEnum.folder &&
       (nextModelSlots.agentModelId !== lockedDataset.agentModelId ||
-        nextModelSlots.vlmModelId !== lockedDataset.vlmModelId);
+        nextModelSlots.vlmModelId !== lockedDataset.vlmModelId ||
+        nextModelSlots.audioModelId !== lockedDataset.audioModelId ||
+        nextModelSlots.videoModelId !== lockedDataset.videoModelId);
     await datasetRepo.updateConfigById({
       id: String(id),
       data: {
@@ -308,6 +352,10 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         ...(vlmModelData && { vlmModelId: vlmModelData.modelId }),
         // 旧名称也必须删除，否则兼容读取或旧版本会重新恢复已清空的视觉配置。
         ...(clearVlmModel && { clearVlmModel: true }),
+        ...(audioModelData && { audioModelId: audioModelData.modelId }),
+        ...(clearAudioModel && { clearAudioModel: true }),
+        ...(videoModelData && { videoModelId: videoModelData.modelId }),
+        ...(clearVideoModel && { clearVideoModel: true }),
         ...(websiteConfig && { websiteConfig }),
         ...(chunkSettings && { chunkSettings }),
         ...(needsWebsiteRebuild && { websiteRebuildPending: true }),
@@ -358,6 +406,12 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         vlmModel,
         vlmModelData,
         clearVlmModel,
+        audioModelId,
+        audioModelData,
+        clearAudioModel,
+        videoModelId,
+        videoModelData,
+        clearVideoModel,
         websiteConfig,
         externalReadUrl,
         apiDatasetServer: {

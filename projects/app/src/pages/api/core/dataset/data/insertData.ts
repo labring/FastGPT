@@ -11,7 +11,9 @@ import { createDatasetData } from '@/service/core/dataset/data/data';
 import { hasSameValue } from '@/service/core/dataset/data/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import { simpleText } from '@fastgpt/global/common/string/tools';
 import {
   InsertDataBodySchema,
@@ -45,6 +47,10 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
     collectionId,
     per: WritePermissionVal
   });
+  // 音视频集合分块严格来自多模态时间轴解析，不支持手动插入纯文本分块。
+  if (isMediaCollectionType(collection.type)) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
   await assertDatasetCollectionWritableDuringSync({
     teamId,
     datasetId: String(collection.datasetId),

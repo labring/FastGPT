@@ -110,6 +110,8 @@
   "view_chart": "圖表",
   "view_table": "表格",
   "vlm_model": "圖片理解模型",
+  "audio_model": "音訊理解模型",
+  "video_model": "影片理解模型",
   "vlm_model_tip": "自動標註文件裡的圖片並生成文字描述，輔助文字檢索",
   "chat_title_model": "對話標題模型",
   "chat_title_model_tip": "用於自動生成對話標題；不設定時不調用模型，僅使用使用者問題截斷作為標題",
@@ -354,6 +356,8 @@
   "personal_model_deleted": "模型已被刪除",
   "personal_agent_slot": "文件處理",
   "personal_vlm_slot": "圖片理解",
+  "personal_audio_slot": "音訊理解",
+  "personal_video_slot": "影片理解",
   "personal_embedding_slot": "索引模型",
   "personal_dataset_data_count": "{{count}} 筆資料",
   "personal_related_apps": "關聯應用程式",
@@ -412,5 +416,7 @@
   "model.tts_billing_characters": "按字元長度",
   "model.stt_input_price": "輸入價格（積分）",
   "model.stt_output_price": "輸出價格（積分）",
-  "model.cache_price_tip": "價格單位：積分 / M Tokens，最多 2 位小數。"
+  "model.cache_price_tip": "價格單位：積分 / M Tokens，最多 2 位小數。",
+  "replace_target_requires_audio": "請選擇支援音訊識別的語言模型，替換知識庫的音訊理解模型。",
+  "replace_target_requires_video": "請選擇支援影片識別的語言模型，替換知識庫的影片理解模型。"
 }

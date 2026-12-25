@@ -11,6 +11,8 @@ export type ModelReadOptions = { outLinkAuthData?: OutLinkChatAuthProps };
 export type ModelFilter<T extends ModelTypeEnum = ModelTypeEnum> = ModelReadOptions & {
   modelType?: T;
   vision?: boolean;
+  audio?: boolean;
+  video?: boolean;
   excludeHidden?: boolean;
 };
 export type ModelOfType<T extends ModelTypeEnum> = Extract<MyModelItemType, { type: T }>;
@@ -84,6 +86,8 @@ export const matchesModelFilter = <T extends ModelTypeEnum>(
   model.isActive !== false &&
   (!options.modelType || model.type === options.modelType) &&
   (!options.vision || ('vision' in model.config && !!model.config.vision)) &&
+  (!options.audio || ('audio' in model.config && !!model.config.audio)) &&
+  (!options.video || ('video' in model.config && !!model.config.video)) &&
   (!options.excludeHidden || !('hidden' in model.config && model.config.hidden));
 
 /** 获取真正用于选择的候选列表；保留服务端 catalog 排序，不在业务页面预先下发。 */

@@ -23,7 +23,12 @@ import {
 } from '@test/modelCache';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), paragraph: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  read: vi.fn(),
+  paragraph: vi.fn(),
+  parseMedia: vi.fn(),
+  checkDatasetIndexLimit: vi.fn()
+}));
 // 本文件需要验证真实模型状态，不能使用全局测试环境里始终返回成功的向量模型 getter。
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) =>
   importOriginal<typeof import('@fastgpt/service/core/ai/model/catalog/service')>()
@@ -32,12 +37,15 @@ vi.mock('@fastgpt/service/core/dataset/read', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/read')>()),
   readDatasetSourceRawText: mocks.read
 }));
+vi.mock('@fastgpt/service/core/dataset/mediaParse', () => ({
+  parseDatasetMediaCollection: mocks.parseMedia
+}));
 vi.mock('@fastgpt/service/thirdProvider/fastgptPro/api', () => ({
   postCreateParagraphTitle: mocks.paragraph
 }));
 vi.mock('@fastgpt/service/support/permission/teamLimit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/support/permission/teamLimit')>()),
-  checkDatasetIndexLimit: vi.fn().mockResolvedValue(undefined)
+  checkDatasetIndexLimit: mocks.checkDatasetIndexLimit
 }));
 import { prepareDatasetCollectionParse } from '@/service/core/dataset/queues/datasetParse';
 
@@ -45,18 +53,24 @@ import { prepareDatasetCollectionParse } from '@/service/core/dataset/queues/dat
 const createParse = async ({
   agentModelId,
   vlmModelId,
+  audioModelId,
+  videoModelId,
   vectorModelId = getModelTestDefaults().embedding!.modelId,
   paragraphChunkAIMode = ParagraphChunkAIModeEnum.forbid,
   imageIndex = false,
   autoIndexes = false,
+  collectionType = DatasetCollectionTypeEnum.file,
   trainingType = DatasetCollectionDataProcessModeEnum.chunk
 }: {
   agentModelId?: string;
   vlmModelId?: string;
+  audioModelId?: string;
+  videoModelId?: string;
   vectorModelId?: string;
   paragraphChunkAIMode?: ParagraphChunkAIModeEnum;
   imageIndex?: boolean;
   autoIndexes?: boolean;
+  collectionType?: DatasetCollectionTypeEnum;
   trainingType?: DatasetCollectionDataProcessModeEnum;
 } = {}) => {
   const user = await getRootUser();
@@ -68,6 +82,8 @@ const createParse = async ({
         name: 'parse models',
         agentModelId,
         vlmModelId,
+        audioModelId,
+        videoModelId,
         vectorModelId
       }
     })
@@ -80,8 +96,8 @@ const createParse = async ({
         datasetId: String(dataset._id),
         name: 'source',
         nameSortKey: buildDatasetCollectionNameSortKey('source'),
-        type: DatasetCollectionTypeEnum.file,
-        fileId: 'test-file',
+        type: collectionType,
+        fileId: `dataset/${dataset._id}/test-file`,
         trainingType,
         paragraphChunkAIMode,
         imageIndex,
@@ -102,9 +118,9 @@ const createParse = async ({
 describe('prepareDatasetCollectionParse model validation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.checkDatasetIndexLimit.mockResolvedValue(undefined);
     mocks.read.mockResolvedValue({ rawText: 'Original source text.' });
     mocks.paragraph.mockReset();
-    global.prepareDatasetCollectionParseLen = 0;
     setTestLicenseActive(true);
   });
 
@@ -199,9 +215,9 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.checkDatasetIndexLimit.mockResolvedValue(undefined);
     mocks.read.mockResolvedValue({ rawText: templateCsv });
     mocks.paragraph.mockReset();
-    global.prepareDatasetCollectionParseLen = 0;
     setTestLicenseActive(true);
   });
 
@@ -287,5 +303,88 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
     await parse();
 
     expect(mocks.read).not.toHaveBeenCalledWith(expect.objectContaining({ getFormatText: false }));
+  });
+});
+
+describe('prepareDatasetCollectionParse media collections', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.checkDatasetIndexLimit.mockResolvedValue(undefined);
+    setTestLicenseActive(true);
+  });
+
+  it('rejects media collection parse on community edition', async () => {
+    setTestLicenseActive(false);
+    const parse = await createParse({ collectionType: DatasetCollectionTypeEnum.video });
+    await expect(parse()).rejects.toThrow();
+    expect(mocks.parseMedia).not.toHaveBeenCalled();
+  });
+
+  it('routes video collections strictly to videoModelId and checks exact 2N index capacity', async () => {
+    const previousMap = getModelTestMap();
+    setModelTestMap(new Map(previousMap));
+    const videoModel = {
+      ...getModelTestDefaults().llm!,
+      modelId: 'video-llm-id',
+      config: { ...getModelTestDefaults().llm!.config, video: true, audio: false }
+    };
+    addModelTestModel(videoModel);
+
+    mocks.parseMedia.mockResolvedValue({
+      trainingData: [
+        {
+          q: '内容一',
+          a: '',
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: '【demo】摘要一' }],
+          metadata: { startSeconds: 0, endSeconds: 60, title: '第一章' },
+          chunkIndex: 0
+        },
+        {
+          q: '内容二',
+          a: '',
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: '【demo】摘要二' }],
+          metadata: { startSeconds: 60, endSeconds: 120, title: '第二章' },
+          chunkIndex: 1
+        }
+      ],
+      rawTextLength: 40,
+      hashRawText: 'hash-video',
+      mediaParseUsage: { teamId: 't', inputTokens: 100, outputTokens: 20 },
+      mediaParseCache: {
+        sourceId: `media:video:${videoModel.modelId}:dataset/d/video.mp4`,
+        sourceName: 'doc',
+        text: '{"segments":[]}',
+        fileId: 'dataset/d/video.mp4',
+        modelId: videoModel.modelId
+      }
+    });
+
+    try {
+      const parse = await createParse({
+        collectionType: DatasetCollectionTypeEnum.video,
+        videoModelId: videoModel.modelId
+      });
+      const result = await parse();
+
+      expect(mocks.parseMedia).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaType: 'video',
+          model: expect.objectContaining({ modelId: videoModel.modelId })
+        })
+      );
+      expect(mocks.checkDatasetIndexLimit).toHaveBeenCalledWith(
+        expect.objectContaining({ insertLen: 4 })
+      );
+      expect(result).toMatchObject({
+        trainingMode: TrainingModeEnum.index,
+        mediaParseUsage: { inputTokens: 100, outputTokens: 20 },
+        mediaParseCache: expect.objectContaining({
+          modelId: videoModel.modelId
+        })
+      });
+      expect(mocks.read).not.toHaveBeenCalled();
+    } finally {
+      setModelTestMap(previousMap);
+    }
   });
 });

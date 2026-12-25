@@ -1,11 +1,17 @@
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
+import { useContextSelector } from 'use-context-selector';
 import { type SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import {
+  ChatItemContext,
   type GetCollectionQuoteDataProps,
   type GetQuoteProps
 } from '@/web/core/chat/context/chatItemContext';
-import CollectionQuoteReader from './CollectionQuoteReader';
 import QuoteReader from './QuoteReader';
+
+const CollectionQuoteReader = dynamic(() => import('./CollectionQuoteReader'), {
+  ssr: false
+});
 
 type Props = {
   rawSearch: SearchDataResponseQuoteListItemType[];
@@ -23,10 +29,11 @@ const ChatQuoteListContent = ({
   singleQuote = false,
   onClose
 }: Props) => {
+  const isShowFullText = useContextSelector(ChatItemContext, (v) => v.isShowFullText);
   const [activeMetadata, setActiveMetadata] = useState<GetQuoteProps>(metadata);
   const [canBackToQuoteList, setCanBackToQuoteList] = useState(false);
 
-  if ('collectionId' in activeMetadata) {
+  if (isShowFullText && 'collectionId' in activeMetadata) {
     return (
       <CollectionQuoteReader
         rawSearch={rawSearch}
@@ -50,10 +57,14 @@ const ChatQuoteListContent = ({
         metadata={activeMetadata}
         singleQuote={singleQuote}
         onClose={onClose}
-        onOpenCollectionQuote={(nextMetadata: GetCollectionQuoteDataProps) => {
-          setActiveMetadata(nextMetadata);
-          setCanBackToQuoteList(true);
-        }}
+        onOpenCollectionQuote={
+          isShowFullText
+            ? (nextMetadata: GetCollectionQuoteDataProps) => {
+                setActiveMetadata(nextMetadata);
+                setCanBackToQuoteList(true);
+              }
+            : undefined
+        }
       />
     );
   }

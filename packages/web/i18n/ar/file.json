@@ -11,6 +11,7 @@
   "select_and_drag_file_tip": "انقر على الملفات أو اسحبها إلى هنا للرفع",
   "select_file_amount_limit": "الحد الأقصى لعدد الملفات المحددة: {{max}}",
   "some_file_count_exceeds_limit": "تجاوز عدد الملفات الحد {{maxCount}}، وتم الاقتصار عليه تلقائيًا",
+  "some_file_empty": "بعض الملفات فارغة (0 بايت) وتمت تصفيتها",
   "some_file_size_exceeds_limit": "تتجاوز بعض الملفات الحد {{maxSize}} وتمت تصفيتها",
   "upload_file_limit_tip": "حتى {{maxCount}} ملفات، بحد أقصى {{maxSize}} لكل ملف",
   "support_file_type": "تدعم أنواع الملفات {{fileType}}",

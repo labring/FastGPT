@@ -34,7 +34,8 @@ export enum ModelErrEnum {
   channelCatalogUnsupported = 'modelChannelCatalogUnsupported',
   channelModelMappingConflict = 'channelModelMappingConflict',
   channelWriteBusy = 'modelChannelWriteBusy',
-  teamModelNotSupport = 'teamModelNotSupport'
+  teamModelNotSupport = 'teamModelNotSupport',
+  invalidMedia = 'modelInvalidMedia'
 }
 
 const modelErrList: Array<{
@@ -202,6 +203,11 @@ const modelErrList: Array<{
     statusText: ModelErrEnum.teamModelNotSupport,
     message: i18nT('common:code_error.model_error.team_model_not_support'),
     httpStatus: 403
+  },
+  {
+    statusText: ModelErrEnum.invalidMedia,
+    message: i18nT('common:code_error.model_error.invalid_media'),
+    httpStatus: 400
   }
 ];
 

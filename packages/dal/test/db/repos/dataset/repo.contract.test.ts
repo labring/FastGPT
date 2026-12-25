@@ -383,6 +383,8 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
         agentModelId: 'llm-1',
         vlmModelId: 'vlm-1',
         vlmModel: 'legacy-vlm',
+        audioModelId: 'audio-1',
+        videoModelId: 'video-1',
         apiDatasetServer: {
           apiServer: {
             baseUrl: 'example.com/api',
@@ -400,6 +402,10 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(created.parentId).toBeNull();
     expect(created.avatar).toBeUndefined();
     expect(created.ancestorIds).toBeUndefined();
+    if (backend.dialect === 'mongo') {
+      expect(created.audioModelId).toBe('audio-1');
+      expect(created.videoModelId).toBe('video-1');
+    }
     expect(created.apiDatasetServer).toEqual({
       apiServer: {
         baseUrl: 'https://example.com/api',
@@ -409,12 +415,14 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       permissionSync: true
     });
 
-    // 局部更新 apiDatasetServerPatch 必须保留未提交的兄弟敏感凭据字段，并支持 clearVlmModel 同时清除 vlmModelId 与旧 vlmModel
+    // 局部更新 apiDatasetServerPatch 必须保留未提交的兄弟敏感凭据字段，并支持 clearVlmModel/clearAudioModel/clearVideoModel 清除模型槽位
     const updated = await repo.updateConfigById({
       id: presetId,
       data: {
         name: 'API Docs Updated',
         clearVlmModel: true,
+        clearAudioModel: true,
+        clearVideoModel: true,
         chunkSettings: {
           chunkSettingMode: ChunkSettingModeEnum.custom,
           imageIndex: true
@@ -432,6 +440,8 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(afterUpdate?.name).toBe('API Docs Updated');
     expect(afterUpdate?.vlmModelId).toBeUndefined();
     expect(afterUpdate?.vlmModel).toBeUndefined();
+    expect(afterUpdate?.audioModelId).toBeUndefined();
+    expect(afterUpdate?.videoModelId).toBeUndefined();
     expect(afterUpdate?.apiDatasetServer?.apiServer?.baseUrl).toBe('https://new.example.com/v2');
     expect(
       afterUpdate?.apiDatasetServer?.apiServer?.authorization === 'secret-token-value',
@@ -823,8 +833,12 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     const tmbId = createEntityId();
     const agentId = createEntityId();
     const vlmUpper = createEntityId().toUpperCase();
+    const audioUpper = createEntityId().toUpperCase();
+    const videoUpper = createEntityId().toUpperCase();
     const vectorId = createEntityId();
     const nextAgentId = createEntityId();
+    const nextAudioId = createEntityId();
+    const nextVideoId = createEntityId();
 
     const created = await repo.create({
       data: {
@@ -836,7 +850,9 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
         vectorModel: 'legacy-vec',
         agentModelId: agentId,
         vlmModelId: vlmUpper,
-        vlmModel: 'legacy-vlm'
+        vlmModel: 'legacy-vlm',
+        audioModelId: audioUpper,
+        videoModelId: videoUpper
       }
     });
     const datasetId = created._id;
@@ -845,6 +861,10 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(full?.vectorModelId).toBe(vectorId);
     expect(full?.agentModelId).toBe(agentId);
     expect(full?.vlmModelId).toBe(vlmUpper);
+    if (backend.dialect === 'mongo') {
+      expect(full?.audioModelId).toBe(audioUpper);
+      expect(full?.videoModelId).toBe(videoUpper);
+    }
 
     const batchSwitchRow = await repo.findActiveForEmbeddingSwitch({
       teamId,
@@ -855,6 +875,10 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(batchSwitchRow?.vectorModel).toBeUndefined();
     expect(batchSwitchRow?.vlmModel).toBeUndefined();
     expect(batchSwitchRow?.vectorModelId).toBe(vectorId);
+    if (backend.dialect === 'mongo') {
+      expect(batchSwitchRow?.audioModelId).toBe(audioUpper);
+      expect(batchSwitchRow?.videoModelId).toBe(videoUpper);
+    }
 
     const refsByUpper: string[] = [];
     for await (const row of repo.iterateModelReferences({
@@ -864,37 +888,92 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       refsByUpper.push(row._id);
       expect(row.agentModelIdCas).toEqual({ kind: 'string', value: agentId });
       expect(row.vlmModelIdCas).toEqual({ kind: 'string', value: vlmUpper });
+      if (backend.dialect === 'mongo') {
+        expect(row.audioModelIdCas).toEqual({ kind: 'string', value: audioUpper });
+        expect(row.videoModelIdCas).toEqual({ kind: 'string', value: videoUpper });
+      }
     }
     expect(refsByUpper).toEqual([datasetId]);
 
+    if (backend.dialect === 'mongo') {
+      const refsByAudioLower = await Array.fromAsync(
+        repo.iterateModelReferences({
+          teamId,
+          modelIds: [audioUpper.toLowerCase()]
+        })
+      );
+      expect(refsByAudioLower.map((row) => row._id)).toEqual([datasetId]);
+      const refsByVideoLower = await Array.fromAsync(
+        repo.iterateModelReplacementRows({
+          teamId,
+          modelIds: [videoUpper.toLowerCase()]
+        })
+      );
+      expect(refsByVideoLower.map((row) => row._id)).toEqual([datasetId]);
+    }
+
     const replacementRow = await repo.findModelReplacementRow({ teamId, datasetId });
     expect(replacementRow).not.toBeNull();
+    if (backend.dialect === 'mongo') {
+      expect(replacementRow?.audioModelId).toBe(audioUpper);
+      expect(replacementRow?.videoModelId).toBe(videoUpper);
+    }
 
-    // 错误的 CAS 类型（entityId 冒充 string）必须拒绝更新
+    // 错误的 CAS 类型（entityId 冒充 string 或 audio/video 槽位不匹配）必须拒绝更新
     expect(
       await repo.updateLanguageModelReferences({
         teamId,
         datasetId,
         expected: {
           agentModelId: { kind: 'entityId', value: agentId },
-          vlmModelId: replacementRow!.vlmModelIdCas
+          vlmModelId: replacementRow!.vlmModelIdCas,
+          audioModelId: replacementRow!.audioModelIdCas,
+          videoModelId: replacementRow!.videoModelIdCas
         },
         next: { agentModelId: nextAgentId }
       })
     ).toBe(false);
+    if (backend.dialect === 'mongo') {
+      expect(
+        await repo.updateLanguageModelReferences({
+          teamId,
+          datasetId,
+          expected: {
+            agentModelId: replacementRow!.agentModelIdCas,
+            vlmModelId: replacementRow!.vlmModelIdCas,
+            audioModelId: { kind: 'missing' },
+            videoModelId: replacementRow!.videoModelIdCas
+          },
+          next: { audioModelId: nextAudioId }
+        })
+      ).toBe(false);
+    }
 
-    // 精确匹配 CAS 类型时成功写回
+    // 精确匹配 CAS 类型时成功写回模型 ID
     expect(
       await repo.updateLanguageModelReferences({
         teamId,
         datasetId,
         expected: {
           agentModelId: replacementRow!.agentModelIdCas,
-          vlmModelId: replacementRow!.vlmModelIdCas
+          vlmModelId: replacementRow!.vlmModelIdCas,
+          audioModelId: replacementRow!.audioModelIdCas,
+          videoModelId: replacementRow!.videoModelIdCas
         },
-        next: { agentModelId: nextAgentId }
+        next: {
+          agentModelId: nextAgentId,
+          ...(backend.dialect === 'mongo'
+            ? { audioModelId: nextAudioId, videoModelId: nextVideoId }
+            : {})
+        }
       })
     ).toBe(true);
+    const afterSwap = await repo.findById({ id: datasetId, teamId, activeOnly: true });
+    expect(afterSwap?.agentModelId).toBe(nextAgentId);
+    if (backend.dialect === 'mongo') {
+      expect(afterSwap?.audioModelId).toBe(nextAudioId);
+      expect(afterSwap?.videoModelId).toBe(nextVideoId);
+    }
 
     // vectorData pending CAS 并发防重入
     const t1 = new Date('2026-02-01T00:00:00.000Z');

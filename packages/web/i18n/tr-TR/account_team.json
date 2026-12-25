@@ -697,5 +697,7 @@
   "audit_detail_deprecation_run_index": "Tur: {{round}}. Tur",
   "audit_detail_deprecation_retry_round": "Yeniden Deneme: {{sourceRound}}. Tur → Yeni Tur: {{round}}. Tur",
   "audit_detail_deprecation_terminate_result": "Sonlandırılan Turlar: {{terminatedCount}}, Atlanan Turlar: {{skippedCount}}",
-  "audit_deprecation_channel_sms": "SMS"
+  "audit_deprecation_channel_sms": "SMS",
+  "dataset_config_item_audioModel": "Ses Anlama Modeli",
+  "dataset_config_item_videoModel": "Video Anlama Modeli"
 }

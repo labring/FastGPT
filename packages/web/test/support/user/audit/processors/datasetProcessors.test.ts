@@ -10,25 +10,27 @@ import {
   DatasetSchema,
   sangforFileParseConfigSchema
 } from '@fastgpt/global/core/dataset/type';
-import { formatAuditSummary } from '@fastgpt/web/support/user/audit/presenter';
+import { formatAuditSummary } from '../../../../../support/user/audit/presenter';
 import {
   createDatasetAuditProcessors,
   datasetConfigAuditFieldMap,
   processDatasetCollectionSpecific,
   processDatasetConfigUpdateSpecific
-} from '@fastgpt/web/support/user/audit/processors/datasetProcessors';
-import zhCNAccountTeam from '@fastgpt/web/i18n/zh-CN/account_team.json';
-import enAccountTeam from '@fastgpt/web/i18n/en/account_team.json';
-import zhHantAccountTeam from '@fastgpt/web/i18n/zh-Hant/account_team.json';
-import koKRAccountTeam from '@fastgpt/web/i18n/ko-KR/account_team.json';
-import zhCNCommon from '@fastgpt/web/i18n/zh-CN/common.json';
-import enCommon from '@fastgpt/web/i18n/en/common.json';
-import zhHantCommon from '@fastgpt/web/i18n/zh-Hant/common.json';
-import koKRCommon from '@fastgpt/web/i18n/ko-KR/common.json';
+} from '../../../../../support/user/audit/processors/datasetProcessors';
+import zhCNAccountTeam from '../../../../../i18n/zh-CN/account_team.json';
+import enAccountTeam from '../../../../../i18n/en/account_team.json';
+import zhHantAccountTeam from '../../../../../i18n/zh-Hant/account_team.json';
+import koKRAccountTeam from '../../../../../i18n/ko-KR/account_team.json';
+import zhCNCommon from '../../../../../i18n/zh-CN/common.json';
+import zhCNDataset from '../../../../../i18n/zh-CN/dataset.json';
+import enCommon from '../../../../../i18n/en/common.json';
+import zhHantCommon from '../../../../../i18n/zh-Hant/common.json';
+import koKRCommon from '../../../../../i18n/ko-KR/common.json';
 
 const zhCNResources: Record<string, Record<string, string>> = {
   account_team: zhCNAccountTeam,
-  common: zhCNCommon
+  common: zhCNCommon,
+  dataset: zhCNDataset
 };
 
 const t = (key: string, params?: Record<string, unknown>) => {
@@ -133,6 +135,26 @@ describe('processDatasetConfigUpdateSpecific', () => {
       newValueSource: 'literal',
       expectedOld: 'GPT-4o',
       expectedNew: 'common:UnKnow'
+    },
+    {
+      changeItem: 'account_team:dataset_config_item_audioModel',
+      expectedItem: '音频理解模型',
+      oldValue: 'common:UnKnow',
+      newValue: 'Qwen-Audio',
+      oldValueSource: 'fallback',
+      newValueSource: 'literal',
+      expectedOld: '未知',
+      expectedNew: 'Qwen-Audio'
+    },
+    {
+      changeItem: 'account_team:dataset_config_item_videoModel',
+      expectedItem: '视频理解模型',
+      oldValue: 'common:UnKnow',
+      newValue: '-',
+      oldValueSource: 'fallback',
+      newValueSource: 'literal',
+      expectedOld: '未知',
+      expectedNew: '-'
     }
   ])(
     'translates semantic system values for $changeItem ($oldValue -> $newValue)',
@@ -363,18 +385,26 @@ describe('processDatasetConfigUpdateSpecific', () => {
 });
 
 describe('processDatasetCollectionSpecific', () => {
-  it('translates known collection objectType while preserving location and unknown values', () => {
-    const metadata = {
-      name: 'user:owner',
-      objectType: 'common:core.dataset.file',
-      location: 'docs:api/https://example.com/read'
-    };
+  it.each([
+    ['common:core.dataset.file', '文件'],
+    ['dataset:core.dataset.Image collection', '图片数据集'],
+    ['dataset:core.dataset.Audio collection', '音频数据集'],
+    ['dataset:core.dataset.Video collection', '视频数据集']
+  ])(
+    'translates known collection objectType %s while preserving location',
+    (objectType, expected) => {
+      const metadata = {
+        name: 'user:owner',
+        objectType,
+        location: 'docs:api/https://example.com/read'
+      };
 
-    expect(processDatasetCollectionSpecific(metadata, t)).toEqual({
-      ...metadata,
-      objectType: '文件'
-    });
-  });
+      expect(processDatasetCollectionSpecific(metadata, t)).toEqual({
+        ...metadata,
+        objectType: expected
+      });
+    }
+  );
 
   it('leaves unknown objectType untouched and registers collection create processor', () => {
     const metadata = {

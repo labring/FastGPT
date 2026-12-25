@@ -19,6 +19,7 @@ const MODEL_UPSTREAM_ERROR_CATEGORY_LIST = [
   'contentModeration',
   'inputTooLong',
   'invalidImage',
+  'invalidMedia',
   'imageDownloadFailed',
   'invalidRequest',
   'rateLimited',
@@ -145,6 +146,7 @@ const UPSTREAM_FIXED_MODEL_ERROR_CATEGORIES: ReadonlySet<ModelUpstreamErrorCateg
   new Set<ModelUpstreamErrorCategory>([
     'contentModeration',
     'invalidImage',
+    'invalidMedia',
     'imageDownloadFailed',
     'inputTooLong'
   ]);
@@ -792,6 +794,21 @@ export const classifyModelUpstreamError = (
       category: 'invalidImage',
       retryable: false,
       errorCode: ModelErrEnum.invalidImage
+    });
+  }
+
+  // 识别音视频文件损坏、编码/格式不支持或无法解码等确定性多模态输入错误，
+  // 避免透出上游原始英文报错或被当作可重试异常反复消费；
+  // 对通用 `media` 词根限定需带 file/format/data/stream/codec，避免误匹配 HTTP 415 Unsupported Media Type。
+  if (
+    /invalid (?:audio|video)(?: file| format| data| stream| codec| input)?|invalid media (?:file|format|data|stream|codec)|unsupported (?:audio|video)(?: file| format| codec| type)?|unsupported media (?:file|format|codec|stream)|corrupt(?:ed)? (?:audio|video|media (?:file|data|stream))|(?:cannot|failed to|unable to) (?:decode|parse|process|read) (?:the )?(?:audio|video|media (?:file|data|stream))|(?:audio|video) (?:file )?(?:is )?(?:corrupt(?:ed)?|damaged|invalid|malformed|unreadable|unsupported)|media file (?:is )?(?:corrupt(?:ed)?|damaged|invalid|malformed|unreadable|unsupported)|(?:audio|video) (?:format|codec|duration|length|size|resolution) (?:is )?(?:invalid|unsupported|not supported|exceed|too long|too large)|does not support (?:audio|video)|(?:input_audio|video_url).*not support|不支持(?:音频|视频)|(?:音频|视频)(?:文件)?(?:无效|损坏|格式不支持|无法解码|无法解析)/i.test(
+      signals.payloadText
+    )
+  ) {
+    return classified({
+      category: 'invalidMedia',
+      retryable: false,
+      errorCode: ModelErrEnum.invalidMedia
     });
   }
 

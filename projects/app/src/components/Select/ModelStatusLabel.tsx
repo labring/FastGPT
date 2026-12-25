@@ -20,6 +20,7 @@ export const ModelStatusLabel = ({
   showUpcomingDeprecationTag = false,
   hideUpcomingDeprecationTagWhenDisabled = false,
   disabledLabel,
+  unavailableLabel,
   nameSuffix
 }: {
   modelId?: string;
@@ -32,6 +33,8 @@ export const ModelStatusLabel = ({
   showUpcomingDeprecationTag?: boolean;
   hideUpcomingDeprecationTagWhenDisabled?: boolean;
   disabledLabel?: (modelName: string) => string;
+  /** 模型处于 active 状态但缺少当前槽位所需能力（如视觉/音频/视频开关关闭）时的显式标红文案。 */
+  unavailableLabel?: (modelName: string) => string;
   /** 将音色等附加展示内容纳入同一个省略和完整名称 tooltip。 */
   nameSuffix?: string;
 }) => {
@@ -40,19 +43,22 @@ export const ModelStatusLabel = ({
   if (error) return <Box color="red.500">{t('common:model_detail_load_failed')}</Box>;
   if (loading || !detail) return <>{t('common:model_loading_label')}</>;
   if (detail.status === 'deleted') return <Box color="red.500">{t('common:model_delisted')}</Box>;
+  const isCapabilityUnavailable = detail.status === 'active' && Boolean(unavailableLabel);
   const text =
     detail.status === 'forbidden'
       ? t('common:model_forbidden', { model: detail.name })
       : detail.status === 'disabled'
         ? (disabledLabel?.(detail.name) ?? t('common:model_disabled', { model: detail.name }))
-        : `${detail.name}${nameSuffix ?? ''}`;
+        : isCapabilityUnavailable
+          ? unavailableLabel!(detail.name)
+          : `${detail.name}${nameSuffix ?? ''}`;
   return (
     <Flex
       alignItems="center"
       w="100%"
       minW={0}
       gap={2}
-      color={detail.status === 'active' ? undefined : 'red.500'}
+      color={detail.status === 'active' && !isCapabilityUnavailable ? undefined : 'red.500'}
     >
       <Avatar src={detail.avatar ?? HUGGING_FACE_ICON} w={avatarSize} borderRadius={0} />
       <MyTooltip label={text} showOnlyWhenOverflow shouldWrapChildren={false}>
@@ -69,7 +75,10 @@ export const ModelStatusLabel = ({
       </MyTooltip>
       {showUpcomingDeprecationTag &&
         detail.isUpcomingDeprecation === true &&
-        !(hideUpcomingDeprecationTagWhenDisabled && detail.status === 'disabled') && (
+        !(
+          hideUpcomingDeprecationTagWhenDisabled &&
+          (detail.status === 'disabled' || isCapabilityUnavailable)
+        ) && (
           <Box mr={2}>
             <DeprecationTag size={'sm'} />
           </Box>

@@ -53,6 +53,7 @@ import { assertDatasetDataWritable } from '@fastgpt/service/core/dataset/data/ut
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
 import { getChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { isDeletableDatasetImageKey } from '@fastgpt/service/core/dataset/image/utils';
+import { formatMediaChunkContextText } from '@fastgpt/global/core/dataset/utils';
 
 /** 删除只需要定位信息和派生资源，调用方无需构造页面展示字段。 */
 type DeleteDatasetDataProps = Pick<
@@ -204,9 +205,9 @@ export class DatasetDataOperation {
       imageDescMap?: Record<string, string>;
       imageUploadKeys?: string[];
     }) {
-    // 纯图片数据允许没有正文；indexQ 保持为空，避免生成普通 default 文本向量索引。
+    // 纯图片数据允许没有正文；音视频分块仅在默认索引构建时动态拼装时间与标题，库内 q 保持纯正文。
     const dataQ = q || '';
-    const indexQ = q || '';
+    const indexQ = formatMediaChunkContextText({ q: dataQ, metadata });
 
     if ((!dataQ && !imageId) || !datasetId || !collectionId || !embeddingModel) {
       return Promise.reject('q, datasetId, collectionId, embeddingModel is required');
@@ -384,13 +385,15 @@ export class DatasetDataOperation {
     if (hasUnknownIndexType(mongoData.indexes) || hasUnknownIndexType(mongoData.draftIndexes)) {
       return Promise.reject('Unsupported dataset data index type cannot be updated');
     }
-    // 获取新的索引组合
+    // 获取新的索引组合：音视频分块在构建系统默认索引时统一结合元数据拼装时间与标题，库内 q 仍只存纯正文。
     const nextQ = q ?? mongoData.q ?? '';
     const nextA = a ?? mongoData.a ?? '';
     const nextImageId = imageId ?? mongoData.imageId;
+    const effectiveMetadata = metadata !== undefined ? metadata : mongoData.metadata;
+    const indexQ = formatMediaChunkContextText({ q: nextQ, metadata: effectiveMetadata });
     const formatIndexesResult = await this.indexOperation.formatIndexes({
       indexes,
-      q: nextQ,
+      q: indexQ,
       a: nextA,
       imageId: nextImageId,
       imageIndex,
@@ -699,6 +702,7 @@ export class DatasetDataOperation {
     indexSize = 512,
     indexPrefix,
     imageIndex,
+    metadata,
     imageUploadKeys,
     recordUsage
   }: UpdateDatasetDataSystemIndexesProps) {
@@ -723,6 +727,8 @@ export class DatasetDataOperation {
     const nextQ = q ?? mongoData.q ?? '';
     const nextA = a ?? mongoData.a ?? '';
     const nextImageId = imageId ?? mongoData.imageId;
+    const effectiveMetadata = metadata !== undefined ? metadata : mongoData.metadata;
+    const indexQ = formatMediaChunkContextText({ q: nextQ, metadata: effectiveMetadata });
     const synonymContext = serviceEnv.DATASET_SYNONYM_ENABLED
       ? await getDatasetSynonymTransformContext({
           teamId,
@@ -732,7 +738,7 @@ export class DatasetDataOperation {
     indexSize = Math.min(embModel.config.maxToken, indexSize);
 
     const indexInput = {
-      q: nextQ,
+      q: indexQ,
       a: nextA,
       imageId: nextImageId,
       imageIndex,
@@ -858,6 +864,7 @@ export class DatasetDataOperation {
         id: mongoData._id,
         q: nextQ,
         a: nextA,
+        ...(metadata !== undefined ? { metadata } : {}),
         ...(isDataChanged
           ? {
               history: [

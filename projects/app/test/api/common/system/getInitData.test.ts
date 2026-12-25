@@ -13,6 +13,7 @@ import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { serviceEnv } from '@fastgpt/service/env';
 import { postHealth } from '@fastgpt/service/thirdProvider/fastgptPro/api';
+import { isDatasetMediaParseInlineMode } from '@fastgpt/service/core/dataset/mediaParse';
 import { appEnv } from '@/env';
 
 const mocks = vi.hoisted(() => ({
@@ -101,7 +102,8 @@ const expectedAuthenticatedConfig = () => ({
   teamMode: 'sync',
   chineseRedirectUrl: appEnv.CHINESE_IP_REDIRECT_URL,
   show_git: true,
-  showAuxiliaryGenerationRunDetail: false
+  showAuxiliaryGenerationRunDetail: false,
+  datasetMediaInlineBase64: isDatasetMediaParseInlineMode()
 });
 
 const channel = {
@@ -196,6 +198,28 @@ describe('getInitData anonymous configuration filtering', () => {
       expect(global.feConfigs).toEqual(originalConfig);
     }
   );
+
+  it('exposes datasetMediaInlineBase64 only to authenticated Pro members and hides it from anonymous or non-Pro requests', async () => {
+    const expectedInlineMode = isDatasetMediaParseInlineMode();
+    for (const bufferId of [undefined, 'config-1']) {
+      const { code, data } = await Call(handler, { auth, headers: {}, query: { bufferId } });
+      expect(code).toBe(200);
+      expect(data.feConfigs.datasetMediaInlineBase64).toBe(expectedInlineMode);
+    }
+
+    const anonymous = await Call(handler, { headers: {} });
+    expect(anonymous.code).toBe(200);
+    expect(anonymous.data.feConfigs).not.toHaveProperty('datasetMediaInlineBase64');
+
+    global.feConfigs = {
+      ...global.feConfigs,
+      isPlus: false,
+      datasetMediaInlineBase64: true
+    } as typeof global.feConfigs;
+    const communityAuth = await Call(handler, { auth, headers: {} });
+    expect(communityAuth.code).toBe(200);
+    expect(communityAuth.data.feConfigs).not.toHaveProperty('datasetMediaInlineBase64');
+  });
 
   it('returns complete configuration when an authenticated member has an anonymous cache', async () => {
     const { code, data } = await Call(handler, {

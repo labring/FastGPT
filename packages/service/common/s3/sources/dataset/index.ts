@@ -16,14 +16,25 @@ import { addHours } from 'date-fns';
 import { readFileContentBySource } from '../../../file/read/utils';
 import { ensureTextContentTypeCharset, isTextLikeFile, resolveMimeType } from '../../utils/mime';
 import { resolveS3DownloadMimeFallbackExtension } from '../../accessLink/utils';
-import { createUploadConstraints, datasetAllowedExtensions } from '../../utils/uploadConstraints';
+import {
+  createUploadConstraints,
+  datasetAllowedExtensions,
+  datasetAudioAllowedExtensions,
+  datasetVideoAllowedExtensions
+} from '../../utils/uploadConstraints';
 import { getFileS3Key } from '../../utils';
 import { isAuthorizedDatasetFileS3Key } from './key';
 import type { S3RawTextSource } from '../rawText';
 import { getS3RawTextSource } from '../rawText';
 import { getS3UploadContentDisposition, encodeS3Filename } from '../../filename';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { DATASET_MEDIA_INLINE_MAX_UPLOAD_FILE_SIZE_MB } from '@fastgpt/global/common/file/limit';
+import { withStorageKeyFallback } from '../../utils/assert';
 import { createS3FileSource } from '../../../file/read/source';
+
+/** 代理或 Base64 内联模式下单个音视频文件的内存编码上限，避免超大视频引发 Worker OOM。 */
+const MAX_INLINE_MEDIA_DATA_URL_BYTES = DATASET_MEDIA_INLINE_MAX_UPLOAD_FILE_SIZE_MB * 1024 * 1024;
 
 export class S3DatasetSource extends S3PrivateBucket {
   private rawTextSource: S3RawTextSource;
@@ -70,15 +81,26 @@ export class S3DatasetSource extends S3PrivateBucket {
   }
 
   async createUploadDatasetFileURL(params: CreateUploadDatasetFileParams) {
-    const { filename, datasetId, maxFileSize, size } =
-      CreateUploadDatasetFileParamsSchema.parse(params);
+    const {
+      filename,
+      datasetId,
+      maxFileSize,
+      size,
+      fileCategory = 'document'
+    } = CreateUploadDatasetFileParamsSchema.parse(params);
     const { fileKey } = getFileS3Key.dataset({ datasetId, filename });
+    const allowedExtensions =
+      fileCategory === 'audio'
+        ? datasetAudioAllowedExtensions
+        : fileCategory === 'video'
+          ? datasetVideoAllowedExtensions
+          : datasetAllowedExtensions;
     const uploadPolicy = createUploadConstraints({
       filename,
       source: 'local-file',
       ...(size !== undefined ? { size } : {}),
       uploadConstraints: {
-        allowedExtensions: datasetAllowedExtensions
+        allowedExtensions
       }
     });
 
@@ -106,6 +128,44 @@ export class S3DatasetSource extends S3PrivateBucket {
     const buffer = await streamConsumer.buffer(downloadResponse.body);
     const base64 = buffer.toString('base64');
     return `data:${fileMetadata?.contentType || 'image/jpeg'};base64,${base64}`;
+  }
+
+  /** 将私有桶中的音视频对象直接编码为 data URL，供代理模式或强制 Base64 场景调用多模态模型。 */
+  async getDatasetMediaDataUrl(
+    key: string,
+    fallbackContentType: string
+  ): Promise<{ dataUrl: string; base64: string; contentType: string; filename: string }> {
+    const assertInlineMediaByteLimit = (bytes: number) => {
+      if (bytes <= MAX_INLINE_MEDIA_DATA_URL_BYTES) return;
+      throw new UserConfigError(
+        `Media file (${Math.ceil(bytes / (1024 * 1024))}MB) exceeds inline base64 limit (${MAX_INLINE_MEDIA_DATA_URL_BYTES / (1024 * 1024)}MB); configure a public site.publicUrl and disable MULTIPLE_DATA_TO_BASE64 for large media files`
+      );
+    };
+
+    const fileMetadata = await this.getFileMetadata(key);
+    if (!fileMetadata) {
+      throw CommonErrEnum.fileNotFound;
+    }
+    if (typeof fileMetadata.contentLength === 'number') {
+      assertInlineMediaByteLimit(fileMetadata.contentLength);
+    }
+
+    const downloadResponse = await withStorageKeyFallback(key, (candidate) =>
+      this.client.downloadObject({ key: candidate })
+    );
+    if (!downloadResponse) {
+      throw CommonErrEnum.fileNotFound;
+    }
+    const buffer = await streamConsumer.buffer(downloadResponse.body);
+    assertInlineMediaByteLimit(buffer.length);
+    const contentType = fileMetadata.contentType || fallbackContentType;
+    const base64 = buffer.toString('base64');
+    return {
+      dataUrl: `data:${contentType};base64,${base64}`,
+      base64,
+      contentType,
+      filename: fileMetadata.filename || ''
+    };
   }
 
   async getDatasetFileRawText(params: GetDatasetFileContentParams) {

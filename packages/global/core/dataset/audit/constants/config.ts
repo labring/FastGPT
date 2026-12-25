@@ -11,6 +11,8 @@ export enum DatasetConfigAuditItemEnum {
   AVATAR = 'avatar',
   AGENT_MODEL = 'agentModel',
   VLM_MODEL = 'vlmModel',
+  AUDIO_MODEL = 'audioModel',
+  VIDEO_MODEL = 'videoModel',
   WEBSITE_CONFIG = 'websiteConfig',
   EXTERNAL_READ_URL = 'externalReadUrl',
   API_DATASET_SERVER = 'apiDatasetServer',
@@ -46,6 +48,8 @@ export const datasetConfigAuditItemLabelMap: Record<DatasetConfigAuditItem, stri
   [DatasetConfigAuditItemEnum.AVATAR]: i18nT('account_team:dataset_config_item_avatar'),
   [DatasetConfigAuditItemEnum.AGENT_MODEL]: i18nT('account_team:dataset_config_item_agentModel'),
   [DatasetConfigAuditItemEnum.VLM_MODEL]: i18nT('account_team:dataset_config_item_vlmModel'),
+  [DatasetConfigAuditItemEnum.AUDIO_MODEL]: i18nT('account_team:dataset_config_item_audioModel'),
+  [DatasetConfigAuditItemEnum.VIDEO_MODEL]: i18nT('account_team:dataset_config_item_videoModel'),
   [DatasetConfigAuditItemEnum.WEBSITE_CONFIG]: i18nT(
     'account_team:dataset_config_item_websiteConfig'
   ),

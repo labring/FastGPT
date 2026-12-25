@@ -23,13 +23,16 @@ const InputDataModal = ({
   const {
     collection,
     currentTab,
+    mediaMeta,
     deletingIndexClientId,
+    savingIndexClientIds,
     editingIndexClientId,
     focusIndexClientId,
     imagePreivewUrl,
     indexes,
     initLoading,
     isDeletingIndex,
+    isSavingIndex,
     isImporting,
     isUpdating,
     maxToken,
@@ -90,7 +93,8 @@ const InputDataModal = ({
         display={'flex'}
         flexDir={'column'}
         flex={'1 0 0'}
-        minH={['300px', showTabs ? '506px' : '450px']}
+        minH={['300px', currentTab === TabEnum.image ? '450px' : '506px']}
+        h={'100%'}
         overflow={'hidden'}
       >
         {!initLoading && (
@@ -98,7 +102,8 @@ const InputDataModal = ({
             flexDir={'column'}
             gap={'24px'}
             w={'100%'}
-            h={['auto', showTabs ? '506px' : '450px']}
+            flex={'1 0 0'}
+            h={['auto', '100%']}
             minH={0}
           >
             {showTabs && (
@@ -138,26 +143,26 @@ const InputDataModal = ({
               </Flex>
             )}
 
-            <Flex
-              flex={'1 0 0'}
-              h={['auto', '450px']}
-              gap={'32px'}
-              flexDir={['column', 'row']}
-              minH={0}
-            >
+            <Flex flex={'1 0 0'} h={['auto', 0]} gap={'32px'} flexDir={['column', 'row']} minH={0}>
               <DataInputPanel
                 canWrite={collection.permission.hasWritePer}
+                collectionId={collection._id || collectionId}
+                collectionType={collection.type}
+                sourceName={collection.sourceName}
+                mediaMeta={mediaMeta}
                 currentTab={currentTab}
                 imagePreivewUrl={imagePreivewUrl}
                 isImporting={isImporting}
                 isUpdating={isUpdating}
-                isIndexEditing={!!editingIndexClientId}
+                isIndexEditing={!!editingIndexClientId || isSavingIndex}
                 register={register}
                 submitData={submitData}
               />
               <IndexInputPanel
                 canWrite={collection.permission.hasWritePer}
+                headerH={showTabs ? '20px' : '32px'}
                 deletingIndexClientId={deletingIndexClientId}
+                savingIndexClientIds={savingIndexClientIds}
                 focusIndexClientId={focusIndexClientId}
                 indexes={indexes}
                 isDeletingIndex={isDeletingIndex}

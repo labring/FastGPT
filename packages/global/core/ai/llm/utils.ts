@@ -1,3 +1,4 @@
+import { stripMediaCiteTags } from '../../dataset/mediaCitation';
 import type { ReasoningEffort } from './type';
 import type { LLMModelDataType, ReasoningEffortLevel } from '../model/schema';
 import { ChatCompletionRequestMessageRoleEnum, REASONING_EFFORT_LEVELS } from '../constants';
@@ -5,7 +6,7 @@ import { ChatCompletionRequestMessageRoleEnum, REASONING_EFFORT_LEVELS } from '.
 export const removeDatasetCiteText = (text: string, retainDatasetCite: boolean) => {
   return retainDatasetCite
     ? text.replace(/[\[【]id[\]】]\(CITE\)/g, '')
-    : text
+    : stripMediaCiteTags(text)
         .replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '')
         .replace(/[\[【]id[\]】]\(CITE\)/g, '');
 };

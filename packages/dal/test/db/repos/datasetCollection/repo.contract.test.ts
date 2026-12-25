@@ -1646,6 +1646,84 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(aggMapAfter.get(slashTag)).toEqual(['bs']);
     expect(aggMapAfter.get(keySpaceTag)).toEqual(['vksp']);
   });
+
+  it('returns collection type in findRecallSourcesByIds for file, audio, video, and degrades unknown type to undefined (Mongo)', async () => {
+    if (backend.dialect !== 'mongo') {
+      return;
+    }
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+
+    const [fileCol, audioCol, videoCol] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'doc.pdf',
+          nameSortKey: '0:d:1:doc.pdf'
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.audio,
+          name: 'meeting.mp3',
+          nameSortKey: '0:m:1:meeting.mp3',
+          fileId: 'dataset/audio.mp3'
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.video,
+          name: 'demo.mp4',
+          nameSortKey: '0:d:1:demo.mp4',
+          fileId: 'dataset/video.mp4'
+        }
+      ]
+    });
+
+    const unknownTypeId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(unknownTypeId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        type: 'future_collection_type',
+        name: 'future-type.bin',
+        nameSortKey: '0:f:1:future-type.bin',
+        deleteTime: null
+      }
+    });
+
+    const rows = await repo.findRecallSourcesByIds({
+      ids: [fileCol._id, audioCol._id, videoCol._id, unknownTypeId],
+      useReadReplica: false
+    });
+    expect(rows).toHaveLength(4);
+    const byId = new Map(rows.map((row) => [row._id, row]));
+    expect(byId.get(fileCol._id)).toMatchObject({
+      name: 'doc.pdf',
+      type: DatasetCollectionTypeEnum.file
+    });
+    expect(byId.get(audioCol._id)).toMatchObject({
+      name: 'meeting.mp3',
+      type: DatasetCollectionTypeEnum.audio,
+      fileId: 'dataset/audio.mp3'
+    });
+    expect(byId.get(videoCol._id)).toMatchObject({
+      name: 'demo.mp4',
+      type: DatasetCollectionTypeEnum.video,
+      fileId: 'dataset/video.mp4'
+    });
+    expect(byId.get(unknownTypeId)?.name).toBe('future-type.bin');
+    expect(byId.get(unknownTypeId)?.type).toBeUndefined();
+  });
 });
 
 describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & index upgrade', () => {
@@ -2148,6 +2226,51 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
     await expect(
       repo.listSyncPlanSnapshotsByDataset({ teamId, datasetId: corruptedNameDatasetId })
     ).rejects.toThrow(DbRecordCorruptedError);
+  });
+
+  it('preserves recall sources in findRecallSourcesByIds when legacy Mongo collection type is missing or null', async () => {
+    const teamOid = new Types.ObjectId();
+    const tmbOid = new Types.ObjectId();
+    const datasetOid = new Types.ObjectId();
+    const missingTypeId = new Types.ObjectId();
+    const nullTypeId = new Types.ObjectId();
+
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: missingTypeId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        name: 'legacy-missing-type.txt',
+        nameSortKey: '0:l:1:legacy-missing-type.txt',
+        deleteTime: null
+      }
+    });
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: nullTypeId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        type: null,
+        name: 'legacy-null-type.txt',
+        nameSortKey: '0:l:1:legacy-null-type.txt',
+        deleteTime: null
+      }
+    });
+
+    const rows = await repo.findRecallSourcesByIds({
+      ids: [missingTypeId.toHexString(), nullTypeId.toHexString()],
+      useReadReplica: false
+    });
+    expect(rows).toHaveLength(2);
+    const byId = new Map(rows.map((row) => [row._id, row]));
+    expect(byId.get(missingTypeId.toHexString())?.name).toBe('legacy-missing-type.txt');
+    expect(byId.get(missingTypeId.toHexString())?.type).toBeUndefined();
+    expect(byId.get(nullTypeId.toHexString())?.name).toBe('legacy-null-type.txt');
+    expect(byId.get(nullTypeId.toHexString())?.type).toBeUndefined();
   });
 
   it('registers in coreMongoCollections, upgrades legacy indexes in place with zero drift, and hits IXSCAN on hot queries', async () => {

@@ -1,22 +1,28 @@
 import { Box, Flex } from '@chakra-ui/react';
-import { type SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useTranslation } from 'next-i18next';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import QuoteItem from './QuoteItem';
-import { useMemo, useState } from 'react';
-import { getSourceNameIcon } from '@fastgpt/global/core/dataset/utils';
+import React, { useMemo, useState } from 'react';
+import {
+  getCollectionIcon,
+  parseDatasetDataMediaMeta,
+  resolveQuoteMediaType
+} from '@fastgpt/global/core/dataset/utils';
 import { formatScore } from '@/components/core/dataset/QuoteItem';
 import {
+  ChatItemContext,
   type GetAllQuoteDataProps,
   type GetCollectionQuoteDataProps
 } from '@/web/core/chat/context/chatItemContext';
+import { useContextSelector } from 'use-context-selector';
 import { getQuoteDataList } from '@/web/core/chat/record/api';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { getChatAuthTargetInput } from '@/web/core/chat/utils';
+import { canAccessChatMediaSource, getChatAuthTargetInput } from '@/web/core/chat/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 type MobileQuoteTab = 'detail' | 'source';
@@ -32,11 +38,34 @@ const QuoteReader = ({
   metadata: GetAllQuoteDataProps;
   singleQuote?: boolean;
   onClose: () => void;
-  onOpenCollectionQuote: (metadata: GetCollectionQuoteDataProps) => void;
+  onOpenCollectionQuote?: (metadata: GetCollectionQuoteDataProps) => void;
 }) => {
   const { t } = useTranslation();
   const { isPc } = useSystem();
   const [mobileTab, setMobileTab] = useState<MobileQuoteTab>('detail');
+  const canDownloadSource = useContextSelector(ChatItemContext, (v) => v.canDownloadSource);
+  const isShowFullText = useContextSelector(ChatItemContext, (v) => v.isShowFullText);
+  const canOpenCollectionQuote = isShowFullText && Boolean(onOpenCollectionQuote);
+
+  const chatAuthTarget = useMemo(() => getChatAuthTargetInput(metadata), [metadata]);
+  const mediaSourceAuth = useMemo(
+    () => ({
+      ...chatAuthTarget,
+      chatId: metadata.chatId,
+      chatItemDataId: metadata.chatItemDataId
+    }),
+    [chatAuthTarget, metadata.chatId, metadata.chatItemDataId]
+  );
+  const canPlayMediaSource = useMemo(
+    () =>
+      canAccessChatMediaSource({
+        canDownloadSource,
+        chatId: metadata.chatId,
+        chatItemDataId: metadata.chatItemDataId,
+        chatAuthTarget
+      }),
+    [canDownloadSource, chatAuthTarget, metadata.chatId, metadata.chatItemDataId]
+  );
 
   const normalizedCollectionIds = useMemo(
     () => new Set(metadata.collectionIdList.map(normalizeEntityId)),
@@ -70,10 +99,17 @@ const QuoteReader = ({
         const dataItem = quoteList?.find(
           (item) => normalizeEntityId(item._id) === normalizedSearchId
         );
+        const mediaMeta = parseDatasetDataMediaMeta(searchItem.metadata ?? dataItem?.metadata);
+        const mediaType = resolveQuoteMediaType({
+          collectionType: searchItem.collectionType,
+          sourceId: searchItem.sourceId,
+          sourceName: searchItem.sourceName,
+          hasMediaMeta: Boolean(mediaMeta)
+        });
 
         return {
           id: searchItem.id,
-          q: dataItem?.q || 'Can not find Data',
+          q: dataItem?.q || '',
           a: dataItem?.a || '',
           score: searchItem.score,
           quoteId: searchItem.id,
@@ -81,9 +117,12 @@ const QuoteReader = ({
           datasetId: searchItem.datasetId,
           sourceId: searchItem.sourceId,
           sourceName: searchItem?.sourceName || '',
-          icon: getSourceNameIcon({
+          mediaMeta,
+          mediaType,
+          icon: getCollectionIcon({
+            type: searchItem.collectionType,
             sourceId: searchItem.sourceId,
-            sourceName: searchItem.sourceName
+            name: searchItem.sourceName
           })
         };
       })
@@ -110,9 +149,10 @@ const QuoteReader = ({
       datasetId: item.datasetId,
       sourceId: item.sourceId,
       sourceName: item.sourceName || '',
-      icon: getSourceNameIcon({
+      icon: getCollectionIcon({
+        type: item.collectionType,
         sourceId: item.sourceId,
-        sourceName: item.sourceName
+        name: item.sourceName
       })
     }));
   }, [filterRawSearch]);
@@ -130,7 +170,7 @@ const QuoteReader = ({
     sourceName: string;
     datasetId: string;
   }) => {
-    if (!sourceId) return;
+    if (!canOpenCollectionQuote || !onOpenCollectionQuote || !sourceId) return;
 
     onOpenCollectionQuote({
       ...getChatAuthTargetInput(metadata),
@@ -159,10 +199,19 @@ const QuoteReader = ({
               key={item.id}
               icon={item.icon}
               sourceName={item.sourceName}
+              collectionId={item.collectionId}
+              mediaType={item.mediaType}
+              mediaMeta={item.mediaMeta}
+              mediaSourceAuth={mediaSourceAuth}
+              canPlayMedia={canPlayMediaSource}
               q={item.q}
               a={item.a}
               alwaysShowCopy={singleQuote}
-              onClick={singleQuote || !item.sourceId ? undefined : () => openCollectionQuote(item)}
+              onClick={
+                singleQuote || !canOpenCollectionQuote || !item.sourceId || !item.q
+                  ? undefined
+                  : () => openCollectionQuote(item)
+              }
             />
           ))}
         </Flex>
@@ -173,37 +222,40 @@ const QuoteReader = ({
   const quoteSourceList = (
     <Box flex={'1 0 0'} p={'12px'} overflow={'auto'}>
       <Flex flexDir={'column'} gap={'8px'}>
-        {sourceDataList.map((item) => (
-          <Flex
-            key={item.collectionId}
-            alignItems={'center'}
-            gap={'8px'}
-            minH={'40px'}
-            px={'12px'}
-            py={'10px'}
-            borderRadius={'6px'}
-            color={'myGray.900'}
-            fontSize={'14px'}
-            lineHeight={'20px'}
-            cursor={item.sourceId ? 'pointer' : 'default'}
-            _hover={
-              item.sourceId
-                ? {
-                    bg: 'rgba(51, 112, 255, 0.08)',
-                    color: 'primary.600'
-                  }
-                : undefined
-            }
-            onClick={() => openCollectionQuote(item)}
-          >
-            <MyIcon name={item.icon as any} flexShrink={0} w={'16px'} />
-            <MyTooltip label={item.sourceName} showOnlyWhenOverflow>
-              <Box className={'textEllipsis'} minW={0}>
-                {item.sourceName}
-              </Box>
-            </MyTooltip>
-          </Flex>
-        ))}
+        {sourceDataList.map((item) => {
+          const canClickSource = canOpenCollectionQuote && Boolean(item.sourceId);
+          return (
+            <Flex
+              key={item.collectionId}
+              alignItems={'center'}
+              gap={'8px'}
+              minH={'40px'}
+              px={'12px'}
+              py={'10px'}
+              borderRadius={'6px'}
+              color={'myGray.900'}
+              fontSize={'14px'}
+              lineHeight={'20px'}
+              cursor={canClickSource ? 'pointer' : 'default'}
+              _hover={
+                canClickSource
+                  ? {
+                      bg: 'rgba(51, 112, 255, 0.08)',
+                      color: 'primary.600'
+                    }
+                  : undefined
+              }
+              onClick={canClickSource ? () => openCollectionQuote(item) : undefined}
+            >
+              <MyIcon name={item.icon as any} flexShrink={0} w={'16px'} />
+              <MyTooltip label={item.sourceName} showOnlyWhenOverflow>
+                <Box className={'textEllipsis'} minW={0}>
+                  {item.sourceName}
+                </Box>
+              </MyTooltip>
+            </Flex>
+          );
+        })}
       </Flex>
     </Box>
   );

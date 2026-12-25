@@ -2,6 +2,7 @@ import { Box, useDisclosure } from '@chakra-ui/react';
 import React from 'react';
 import dynamic from 'next/dynamic';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
+import type { MediaCitationQuoteItem } from '@fastgpt/global/core/dataset/mediaCitation';
 import type { OnOpenCiteModalProps } from '@/web/core/chat/context/chatItemContext';
 import type { ChatSiteItemType } from '../../type';
 import AIChatBubbleContent from './Content';
@@ -32,6 +33,7 @@ type AIChatBubbleProps = {
   questionGuides: string[];
   enableSandbox: boolean;
   allowedCitationIds?: Set<string>;
+  mediaQuoteMap?: ReadonlyMap<string, MediaCitationQuoteItem>;
   onOpenCiteModal: (e?: OnOpenCiteModalProps) => void;
   chatControllerProps: ChatControllerProps;
   children?: React.ReactNode;
@@ -50,6 +52,7 @@ const AIChatBubble = ({
   questionGuides,
   enableSandbox,
   allowedCitationIds,
+  mediaQuoteMap,
   onOpenCiteModal,
   chatControllerProps,
   children
@@ -115,6 +118,7 @@ const AIChatBubble = ({
           isLastChild={isLastChild && isLastValueGroup}
           isChatting={isChatting}
           allowedCitationIds={allowedCitationIds}
+          mediaQuoteMap={mediaQuoteMap}
           onOpenCiteModal={onOpenCiteModal}
         />
         {placeholderText && (

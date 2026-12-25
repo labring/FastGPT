@@ -16,6 +16,7 @@ const NON_RETRYABLE_MODEL_ERROR_LIST = [
   ModelErrEnum.contentBlocked,
   ModelErrEnum.inputTooLong,
   ModelErrEnum.invalidImage,
+  ModelErrEnum.invalidMedia,
   ModelErrEnum.invalidRequest
 ] as const;
 

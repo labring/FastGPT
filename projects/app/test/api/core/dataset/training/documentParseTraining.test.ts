@@ -17,7 +17,11 @@ import {
   DatasetSourceReadTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import * as datasetMediaParse from '@fastgpt/service/core/dataset/mediaParse';
+import * as usageController from '@fastgpt/service/support/wallet/usage/controller';
+import * as datasetParseQueue from '@/service/core/dataset/queues/datasetParse';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
@@ -35,7 +39,7 @@ import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainin
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
-import { expect, it, vi } from 'vitest';
+import { expect, it, vi, type MockInstance } from 'vitest';
 import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
@@ -325,9 +329,7 @@ it.skipIf(!redisUrl)(
         title: `Parsed doc ${teamId}`,
         rawText: `Searchable text for ${teamId}.`
       }));
-    let limitSpy:
-      | ReturnType<typeof vi.spyOn<typeof teamLimit, 'checkDatasetIndexLimit'>>
-      | undefined;
+    let limitSpy: MockInstance<typeof teamLimit.checkDatasetIndexLimit> | undefined;
     let teamACapacityFull = true;
 
     try {
@@ -500,9 +502,7 @@ it.skipIf(!redisUrl)(
     const read = vi
       .spyOn(datasetRead, 'readDatasetSourceRawText')
       .mockResolvedValue({ title: 'Team B document', rawText: 'Searchable text for team B.' });
-    let limitSpy:
-      | ReturnType<typeof vi.spyOn<typeof teamLimit, 'checkDatasetIndexLimit'>>
-      | undefined;
+    let limitSpy: MockInstance<typeof teamLimit.checkDatasetIndexLimit> | undefined;
 
     try {
       const queue = datasetTrainingMQService.getQueue();
@@ -619,9 +619,7 @@ it.skipIf(!redisUrl)(
       .mockImplementation(async ({ sourceId }) => ({
         rawText: sourceId === largeLink ? largeText : smallText
       }));
-    let limitSpy:
-      | ReturnType<typeof vi.spyOn<typeof teamLimit, 'checkDatasetIndexLimit'>>
-      | undefined;
+    let limitSpy: MockInstance<typeof teamLimit.checkDatasetIndexLimit> | undefined;
 
     try {
       const queue = datasetTrainingMQService.getQueue();
@@ -684,3 +682,194 @@ it.skipIf(!redisUrl)(
   },
   15_000
 );
+
+it('commits media parse chunks and usage atomically, writes cache after commit, and skips both on lost ownership or tx rollback', async () => {
+  const root = await getRootUser();
+  const models = getModelTestDefaults();
+  if (!models.embedding?.modelId || !models.llm?.modelId) {
+    throw new Error('Expected default test models');
+  }
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Media Parse Commit Boundary',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: models.embedding.modelId,
+      agentModelId: models.llm.modelId,
+      videoModelId: models.llm.modelId
+    }
+  });
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+  let capturedProcessor: ((job: { data: { collectionId: string } }) => Promise<void>) | undefined;
+  const isPausedMock = vi.fn().mockResolvedValue(false);
+  const fakeQueue: ReturnType<typeof datasetTrainingMQService.getQueue> = Object.assign(
+    Object.create(null),
+    { setGlobalConcurrency: vi.fn().mockResolvedValue(undefined), isPaused: isPausedMock }
+  );
+  const fakeWorker: ReturnType<typeof datasetTrainingMQService.getWorker> = Object.assign(
+    Object.create(null),
+    { off: vi.fn().mockReturnThis(), on: vi.fn().mockReturnThis() }
+  );
+  const writeCacheSpy = vi
+    .spyOn(datasetMediaParse, 'writeDatasetMediaParseCache')
+    .mockResolvedValue(undefined);
+  const pushUsageSpy = vi
+    .spyOn(usageController, 'pushLLMTrainingUsage')
+    .mockResolvedValue({ totalPoints: 0 });
+  const prepareSpy = vi.spyOn(datasetParseQueue, 'prepareDatasetCollectionParse');
+  const spies = [
+    vi.spyOn(datasetTrainingMQService, 'getQueue').mockReturnValue(fakeQueue),
+    vi.spyOn(datasetTrainingMQService, 'getWorker').mockImplementation((processor) => {
+      capturedProcessor = (job) =>
+        Promise.resolve(Reflect.apply(processor, undefined, [job])).then(() => undefined);
+      return fakeWorker;
+    }),
+    vi.spyOn(teamLimit, 'checkTeamAIPoints').mockResolvedValue(undefined),
+    vi
+      .spyOn(teamLimit, 'checkDatasetIndexLimit')
+      .mockResolvedValue({ totalPoints: null, usedPoints: null }),
+    writeCacheSpy,
+    pushUsageSpy,
+    prepareSpy
+  ];
+
+  const sampleMeta = {
+    startSeconds: 0,
+    endSeconds: 15,
+    title: '开场'
+  };
+  const setupCase = async (name: string) => {
+    const usageId = String(new Types.ObjectId());
+    const fileId = `dataset/${String(dataset._id)}/${name}`;
+    const [col] = await collectionRepo.createMany({
+      items: [
+        {
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: String(dataset._id),
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name),
+          type: DatasetCollectionTypeEnum.video,
+          fileId,
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          training: { status: 'active', usageId, revision: 1, parse: { status: 'active' } }
+        }
+      ]
+    });
+    const mediaParseCache: datasetMediaParse.MediaParseCacheEntry = {
+      sourceId: `media:video:${models.llm!.modelId}:${fileId}`,
+      sourceName: name,
+      text: JSON.stringify({ segments: [{ ...sampleMeta, transcript: '测试视频片段正文' }] }),
+      fileId,
+      modelId: models.llm!.modelId
+    };
+    return {
+      collectionId: String(col._id),
+      usageId,
+      prepared: {
+        trainingMode: TrainingModeEnum.index,
+        existingCollectionVectorCount: 0,
+        streamCsvRawText: undefined,
+        trainingData: [
+          {
+            q: '[00:00 - 00:15] 开场\n测试视频片段正文',
+            a: '',
+            chunkIndex: 0,
+            metadata: sampleMeta
+          }
+        ],
+        embeddingModelData: models.embedding!,
+        agentModelData: models.llm!,
+        vlmModelData: undefined,
+        vlmModelConfigured: false,
+        collectionUpdate: { name: undefined, rawTextLength: 20, hashRawText: 'hash-1' },
+        paragraphUsage: undefined,
+        mediaParseUsage: {
+          teamId: String(root.teamId),
+          usageId,
+          model: models.llm!,
+          inputTokens: 120,
+          outputTokens: 60,
+          type: UsageItemTypeEnum.training_videoParse as const
+        },
+        mediaParseCache
+      }
+    };
+  };
+
+  try {
+    await initDatasetTrainingWorker();
+    expect(capturedProcessor).toBeDefined();
+
+    // 1) 成功提交：暂存与计费同事务提交，提交后才写解析缓存并转正时间轴元数据。
+    const callOrder: string[] = [];
+    const ok = await setupCase('ok.mp4');
+    prepareSpy.mockResolvedValueOnce(ok.prepared);
+    pushUsageSpy.mockImplementationOnce(async (_params, opts) => {
+      callOrder.push(opts?.tx ? 'usage-in-tx' : 'usage-no-tx');
+      const colDoc = await getDatasetCollectionsRaw().findOne({
+        _id: new Types.ObjectId(ok.collectionId)
+      });
+      expect(colDoc?.training?.parse?.parseRunId).toBeUndefined();
+      expect(await countDatasetDataDocs({ collectionId: ok.collectionId })).toBe(0);
+      return { totalPoints: 0 };
+    });
+    writeCacheSpy.mockImplementationOnce(async () => {
+      callOrder.push('write-cache');
+      const colDoc = await getDatasetCollectionsRaw().findOne({
+        _id: new Types.ObjectId(ok.collectionId)
+      });
+      expect(colDoc?.training?.parse?.parseRunId).toBeTruthy();
+      expect(colDoc?.training?.parse?.stagedCount).toBe(1);
+    });
+    isPausedMock
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    await capturedProcessor!({ data: { collectionId: ok.collectionId } });
+    expect(callOrder).toEqual(['usage-in-tx', 'write-cache']);
+    expect(pushUsageSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ usageId: ok.usageId, type: UsageItemTypeEnum.training_videoParse }),
+      expect.objectContaining({ tx: expect.anything(), event: expect.anything() })
+    );
+    expect(writeCacheSpy).toHaveBeenCalledExactlyOnceWith(ok.prepared.mediaParseCache);
+    expect(await countDatasetDataDocs({ collectionId: ok.collectionId })).toBe(1);
+    expect((await findOneDatasetDataDoc({ collectionId: ok.collectionId }))?.metadata).toEqual(
+      sampleMeta
+    );
+
+    // 2) 失去任务所有权：解析耗时期间 runId 被抢占，无分块、无计费、无缓存。
+    pushUsageSpy.mockClear();
+    writeCacheSpy.mockClear();
+    isPausedMock.mockResolvedValue(false);
+    const lost = await setupCase('lost.mp4');
+    prepareSpy.mockImplementationOnce(async () => {
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(lost.collectionId) },
+        { $set: { 'training.runId': 'another-worker-run' } }
+      );
+      return lost.prepared;
+    });
+    await capturedProcessor!({ data: { collectionId: lost.collectionId } });
+    expect(await countDatasetDataDocs({ collectionId: lost.collectionId })).toBe(0);
+    expect(pushUsageSpy).not.toHaveBeenCalled();
+    expect(writeCacheSpy).not.toHaveBeenCalled();
+
+    // 3) 事务内失败回滚：计费抛错时分块回滚，且不写缓存。
+    pushUsageSpy.mockClear();
+    writeCacheSpy.mockClear();
+    const rollback = await setupCase('rollback.mp4');
+    prepareSpy.mockResolvedValueOnce(rollback.prepared);
+    pushUsageSpy.mockRejectedValueOnce(new Error('usage tx failed'));
+    await expect(
+      capturedProcessor!({ data: { collectionId: rollback.collectionId } })
+    ).rejects.toThrow('usage tx failed');
+    expect(await countDatasetDataDocs({ collectionId: rollback.collectionId })).toBe(0);
+    expect(writeCacheSpy).not.toHaveBeenCalled();
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});

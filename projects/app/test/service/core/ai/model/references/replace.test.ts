@@ -28,7 +28,7 @@ import type {
   ReplacePersonalModelReferencesBody
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -2634,5 +2634,86 @@ describe('replace team model references', () => {
       { config: { summaryModel: activeLlm.modelId } }
     ]);
     expect(afterOwner.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
+
+  it('replaces disabled audio/video slots independently and preserves unreplaced media modelIssues when switching vectorModelId', async () => {
+    const { activeLlm, disabledLlm, disabledEmbedding, activeEmbedding } = createModels();
+    const registerMediaLlm = (
+      base: typeof activeLlm | typeof disabledLlm,
+      name: string,
+      isActive: boolean,
+      caps: { audio?: boolean; video?: boolean }
+    ) => {
+      const model = {
+        ...base,
+        ...modelFields(name),
+        isActive,
+        config: { ...base.config, vision: false, audio: false, video: false, ...caps }
+      };
+      addModelTestModel(model);
+      return model;
+    };
+    const disabledAudio = registerMediaLlm(disabledLlm, 'disabled-audio-source', false, {
+      audio: true
+    });
+    const disabledVideo = registerMediaLlm(disabledLlm, 'disabled-video-source', false, {
+      video: true
+    });
+    const audioTarget = registerMediaLlm(activeLlm, 'audio-only-target', true, { audio: true });
+    const videoTarget = registerMediaLlm(activeLlm, 'video-only-target', true, { video: true });
+
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '独立音视频停用槽位库',
+        type: DatasetTypeEnum.dataset,
+        agentModelId: disabledLlm.modelId,
+        vectorModelId: disabledEmbedding.modelId,
+        audioModelId: disabledAudio.modelId,
+        videoModelId: disabledVideo.modelId,
+        modelIssues: [
+          { modelId: disabledLlm.modelId, slot: 'agent', status: 'disabled' },
+          { modelId: disabledAudio.modelId, slot: 'audio', status: 'disabled' },
+          { modelId: disabledVideo.modelId, slot: 'video', status: 'disabled' },
+          { modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }
+        ]
+      }
+    });
+
+    // 1) 仅切换 vectorModelId 时必须保留未替换槽位的 audio/video 告警。
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'disabled',
+        replacements: [
+          { sourceModelId: disabledEmbedding.modelId, targetModelId: activeEmbedding.modelId }
+        ]
+      })
+    ).resolves.toEqual({ completed: true });
+    const afterVector = await findDatasetRawDoc(dataset._id);
+    expect(afterVector?.vectorModelId).toBe(activeEmbedding.modelId);
+    expect(afterVector?.modelIssues).toEqual([
+      { modelId: disabledLlm.modelId, slot: 'agent', status: 'disabled' },
+      { modelId: disabledAudio.modelId, slot: 'audio', status: 'disabled' },
+      { modelId: disabledVideo.modelId, slot: 'video', status: 'disabled' }
+    ]);
+
+    // 2) 独立替换 agent/audio/video 槽位到对应能力模型，所有告警清零。
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'disabled',
+        replacements: [
+          { sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId },
+          { sourceModelId: disabledAudio.modelId, targetModelId: audioTarget.modelId },
+          { sourceModelId: disabledVideo.modelId, targetModelId: videoTarget.modelId }
+        ]
+      })
+    ).resolves.toEqual({ completed: true });
+    const updated = await datasetRepo.findById({ id: dataset._id });
+    expect(updated?.agentModelId).toBe(activeLlm.modelId);
+    expect(updated?.audioModelId).toBe(audioTarget.modelId);
+    expect(updated?.videoModelId).toBe(videoTarget.modelId);
+    expect((await findDatasetRawDoc(dataset._id))?.modelIssues).toBeUndefined();
   });
 });

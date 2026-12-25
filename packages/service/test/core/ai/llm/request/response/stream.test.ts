@@ -1404,5 +1404,48 @@ describe('createStreamResponse', () => {
         expect(abort).not.toHaveBeenCalled();
       }
     );
+
+    it('strips split, first-chunk, and unclosed <video>/<audio> media citation tags in prompt tool mode when retainDatasetCite is false', async () => {
+      const promptBody = createBody({
+        tools: [tool('search')],
+        toolCallMode: 'prompt',
+        retainDatasetCite: false
+      });
+
+      // 1) 首片即为 <video data-cite-ids="..."> 且跨片拆分标签名、属性与结束标签
+      const splitCallbacks = createCallbacks();
+      const splitStream = createStream([
+        chunk({ content: '0:<vi' }),
+        chunk({ content: 'deo data-cite-ids="680000000000000000000001">' }),
+        chunk({ content: '</vid' }),
+        chunk({ content: 'eo>\n结论如下' }),
+        chunk({}, 'stop')
+      ]);
+      const splitResult = await createStreamResponse({
+        body: promptBody,
+        response: splitStream.response,
+        ...splitCallbacks
+      });
+      expect(splitResult.error).toBeUndefined();
+      expect(textOf(splitCallbacks.onStreaming)).toBe('结论如下');
+      expect(textOf(splitCallbacks.onStreaming)).not.toContain('data-cite-ids');
+      expect(textOf(splitCallbacks.onStreaming)).not.toContain('680000000000000000000001');
+
+      // 2) 正文中段出现跨片 <audio data-cite-ids=...> 且流在中途未闭合时结束
+      const truncatedCallbacks = createCallbacks();
+      const truncatedStream = createStream([
+        chunk({ content: '0:前文说明\n<au' }),
+        chunk({ content: 'dio data-cite-ids="680000000000000000000002' })
+      ]);
+      const truncatedResult = await createStreamResponse({
+        body: promptBody,
+        response: truncatedStream.response,
+        ...truncatedCallbacks
+      });
+      expect(truncatedResult.error).toBeUndefined();
+      expect(textOf(truncatedCallbacks.onStreaming)).toBe('前文说明\n');
+      expect(textOf(truncatedCallbacks.onStreaming)).not.toContain('data-cite-ids');
+      expect(textOf(truncatedCallbacks.onStreaming)).not.toContain('680000000000000000000002');
+    });
   });
 });

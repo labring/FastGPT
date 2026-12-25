@@ -250,6 +250,8 @@ export const DatasetSchema = z
     vectorModelId: z.string().optional().meta({ description: '向量模型 ID' }),
     agentModelId: z.string().optional().meta({ description: 'AI 模型 ID' }),
     vlmModelId: z.string().optional().meta({ description: '视觉语言模型 ID' }),
+    audioModelId: z.string().optional().meta({ description: '音频理解模型 ID' }),
+    videoModelId: z.string().optional().meta({ description: '视频理解模型 ID' }),
     vectorModel: z.string().optional().meta({ description: '向量模型', deprecated: true }),
     agentModel: z.string().optional().meta({ description: 'AI 模型', deprecated: true }),
     vlmModel: z.string().optional().meta({ description: '视觉语言模型', deprecated: true }),
@@ -720,6 +722,8 @@ export const DatasetItemSchema = DatasetSchema.omit({
     description: 'AI 模型；模型已删除时为空，已停用模型仍返回展示数据'
   }),
   vlmModel: LLMModelDataSchema.optional().meta({ description: '视觉语言模型' }),
+  audioModel: LLMModelDataSchema.optional().meta({ description: '音频理解模型' }),
+  videoModel: LLMModelDataSchema.optional().meta({ description: '视频理解模型' }),
   permission: PermissionSchema
 });
 export type DatasetItemType = z.infer<typeof DatasetItemSchema>;
@@ -854,6 +858,13 @@ export const DatasetFileSchema = z.object({
 });
 export type DatasetFileSchemaType = z.infer<typeof DatasetFileSchema>;
 
+export const DatasetDataMediaMetaSchema = z.object({
+  startSeconds: z.number().nonnegative().meta({ description: '媒体片段起始秒数' }),
+  endSeconds: z.number().nonnegative().meta({ description: '媒体片段结束秒数' }),
+  title: z.string().optional().meta({ description: '章节标题' })
+});
+export type DatasetDataMediaMetaType = z.infer<typeof DatasetDataMediaMetaSchema>;
+
 /* ============= search =============== */
 export const DatasetSearchModeWriteSchema = strictEnum(DatasetSearchModeEnum, {
   reason: '知识库检索模式入参决定召回链路与自动重排策略，非法值须返回 400'
@@ -876,6 +887,9 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   metadata: true
 })
   .extend({
+    collectionType: optionalFallbackEnum(DatasetCollectionTypeEnum).meta({
+      description: '集合类型'
+    }),
     score: z.array(SearchScoreItemSchema).meta({ description: '评分列表' }),
     metadata: z.record(z.string(), z.any()).optional().meta({ description: '自定义元数据' }),
     // 重排前的召回序列位置（0 起步），供调用方对比召回与重排；未参与文本召回的条目不写入。
@@ -899,11 +913,15 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   chunkIndex: true,
   datasetId: true,
   collectionId: true,
+  collectionType: true,
   sourceId: true,
   sourceName: true,
   retrievalRank: true
 })
   .extend({
+    metadata: DatasetDataMediaMetaSchema.optional().meta({
+      description: '音视频片段时间轴元数据'
+    }),
     score: SearchDataResponseQuoteScoreSchema
   })
   .meta({ description: '搜索数据引用响应项（精简）' });
@@ -932,6 +950,9 @@ export const DatasetCiteItemSchema = z
     q: z.string().meta({ description: '问题/主文本' }),
     a: z.string().optional().meta({ description: '回答/补充文本' }),
     imagePreivewUrl: z.string().optional().meta({ description: '图片预览 URL' }),
+    metadata: DatasetDataMediaMetaSchema.optional().meta({
+      description: '音视频片段时间轴元数据'
+    }),
     history: DatasetDataSchema.shape.history.optional(),
     updateTime: DatasetDataSchema.shape.updateTime,
     index: DatasetDataSchema.shape.chunkIndex,

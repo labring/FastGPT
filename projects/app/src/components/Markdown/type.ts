@@ -1,4 +1,5 @@
 import type { PluggableList } from 'unified';
+import type { MediaCitationQuoteItem } from '@fastgpt/global/core/dataset/mediaCitation';
 import type { AProps } from './components/A';
 
 /** 展示组件只上报用户意图，由调用方决定发送、填入输入框或处理快捷回复。 */
@@ -23,6 +24,10 @@ export type MarkdownProps = {
   className?: string;
   /** 是否在 HTML/HTM 代码块中默认开启沙箱 iframe 实时预览 */
   autoPreviewHtmlCodeBlock?: boolean;
+  /** 当前消息可播放音视频引文映射，供文中 `<video>` / `<audio>` 引用标签校验与渲染 */
+  mediaQuoteMap?: ReadonlyMap<string, MediaCitationQuoteItem>;
+  /** 是否允许预览/下载原音视频文件（受限分享链接为 false 时静默隐藏文中播放器） */
+  canDownloadMediaSource?: boolean;
 } & AProps &
   MarkdownActionProps;
 

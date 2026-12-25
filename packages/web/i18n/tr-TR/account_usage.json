@@ -76,5 +76,7 @@
   "wecom": "WeCom",
   "wechat": "Kişisel WeChat",
   "cache_read_token_length": "Önbellek okuma token'ları",
-  "cache_creation_token_length": "Önbellek oluşturma token'ları"
+  "cache_creation_token_length": "Önbellek oluşturma token'ları",
+  "audio_parse": "Ses Ayrıştırma",
+  "video_parse": "Video Ayrıştırma"
 }

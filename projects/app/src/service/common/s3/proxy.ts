@@ -26,10 +26,13 @@ import {
   resolveS3DownloadPreviewHints,
   type S3DownloadPreviewHints
 } from '@fastgpt/service/common/s3/download';
+import { isFileNotFoundError } from '@fastgpt/service/common/s3/utils/assert';
 import {
   canUseStorageDownloadRedirect,
   replaceS3UrlWithCdnEndpoint,
-  getStorageRedirectTtlSeconds
+  getStorageMediaRedirectTtlSeconds,
+  getStorageRedirectTtlSeconds,
+  S3Buckets
 } from '@fastgpt/service/common/s3/config/constants';
 import {
   getUploadInspectBytes,
@@ -268,11 +271,75 @@ const resolveProxyUploadFileHint = ({
  *
  * 该函数只处理文件流、响应头和对象不存在等存储层错误；业务权限和短链校验必须在调用前完成。
  */
+export type ParsedHttpByteRangeResult =
+  | { status: 'ignore' }
+  | { status: 'unsatisfiable' }
+  | { status: 'range'; start: number; end: number };
+
+/**
+ * 解析 RFC 9110 单区间 `Range: bytes=...` 请求头。
+ * - 非 `bytes=` 单位、语法不合法或多区间请求返回 `ignore`（按规范降级为 200 全量响应）；
+ * - 越界、反转区间或空文件请求返回 `unsatisfiable`（由调用方返回 416）；
+ * - 合法单区间自动将越界上界钳位到 `totalLength - 1`。
+ */
+export const parseHttpByteRange = (
+  rangeHeader: string | undefined,
+  totalLength: number | undefined
+): ParsedHttpByteRangeResult => {
+  if (!rangeHeader) return { status: 'ignore' };
+  if (typeof totalLength !== 'number' || !Number.isSafeInteger(totalLength) || totalLength < 0) {
+    return { status: 'ignore' };
+  }
+
+  const trimmed = rangeHeader.trim();
+  if (!/^bytes=/i.test(trimmed)) return { status: 'ignore' };
+
+  const spec = trimmed.slice('bytes='.length).trim();
+  // 暂不生成 multipart/byteranges，多区间降级为 200 完整响应。
+  if (!spec || spec.includes(',')) return { status: 'ignore' };
+
+  const match = /^(\d*)-(\d*)$/.exec(spec);
+  if (!match) return { status: 'ignore' };
+
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return { status: 'ignore' };
+  if (totalLength === 0) return { status: 'unsatisfiable' };
+
+  if (!rawStart) {
+    const suffixLength = Number(rawEnd);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return { status: 'unsatisfiable' };
+    }
+    const start = Math.max(0, totalLength - suffixLength);
+    return { status: 'range', start, end: totalLength - 1 };
+  }
+
+  const start = Number(rawStart);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalLength) {
+    return { status: 'unsatisfiable' };
+  }
+
+  if (!rawEnd) {
+    return { status: 'range', start, end: totalLength - 1 };
+  }
+
+  const end = Number(rawEnd);
+  if (!Number.isSafeInteger(end) || end < start) {
+    return { status: 'unsatisfiable' };
+  }
+
+  return {
+    status: 'range',
+    start,
+    end: Math.min(end, totalLength - 1)
+  };
+};
+
 export const handleS3ProxyDownload = async ({
   req,
   res,
   payload,
-  cacheControl = 'public, max-age=31536000'
+  cacheControl
 }: {
   req: NextApiRequest;
   res: NextApiResponse;
@@ -286,20 +353,29 @@ export const handleS3ProxyDownload = async ({
     throw new Error('S3 bucket not found');
   }
 
+  // 仅公开桶（如头像）允许长时公有缓存；私有桶（知识库、会话附件等）默认禁止共享反代/CDN 缓存，
+  // 避免短链过期、外链撤权或集合删除后仍命中下游缓存泄露私有媒体。
+  const resolvedCacheControl =
+    cacheControl ??
+    (bucketName === S3Buckets.public ? 'public, max-age=31536000' : 'private, no-store');
+
   const abortContext = createS3ProxyAbortContext({ req, res });
   let stream: Awaited<ReturnType<typeof bucket.getFileStream>>;
 
-  const setResponseHeaders = ({
-    filename,
-    contentType,
-    contentLength,
-    previewHints
-  }: {
-    filename: string;
-    contentType: string;
-    contentLength?: number;
-    previewHints?: S3DownloadPreviewHints;
-  }) => {
+  const setResponseHeaders = (
+    {
+      filename,
+      contentType,
+      contentLength,
+      previewHints
+    }: {
+      filename: string;
+      contentType: string;
+      contentLength?: number;
+      previewHints?: S3DownloadPreviewHints;
+    },
+    byteRange?: { start: number; end: number; totalLength: number }
+  ) => {
     const { disposition, securityHeaders } = resolveFilePreviewHeaders({
       req,
       contentTypes: [contentType, ...(previewHints?.contentTypes ?? [])],
@@ -307,15 +383,44 @@ export const handleS3ProxyDownload = async ({
     });
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (contentLength) {
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (byteRange) {
+      res.setHeader(
+        'Content-Range',
+        `bytes ${byteRange.start}-${byteRange.end}/${byteRange.totalLength}`
+      );
+      res.setHeader('Content-Length', byteRange.end - byteRange.start + 1);
+    } else if (contentLength !== undefined) {
       res.setHeader('Content-Length', contentLength);
     }
     res.setHeader('Content-Disposition', getContentDisposition({ filename, type: disposition }));
-    res.setHeader('Cache-Control', cacheControl);
+    res.setHeader('Cache-Control', resolvedCacheControl);
     for (const [name, value] of Object.entries(securityHeaders)) {
       res.setHeader(name, value);
     }
   };
+
+  const openStream = (range?: { start: number; end: number }) =>
+    bucket
+      .getFileStream(objectKey, {
+        abortSignal: abortContext.signal,
+        ...(range ? { range } : {})
+      })
+      .then((value) => {
+        stream = value;
+        value?.once('error', (error) => {
+          if (!abortContext.isClientAborted() && !req.aborted && !res.destroyed) {
+            logger.error('Error reading proxy download stream', { objectKey, bucketName, error });
+          }
+        });
+        return value;
+      })
+      .catch((error) => {
+        if (isFileNotFoundError(error)) {
+          throw CommonErrEnum.fileNotFound;
+        }
+        throw error;
+      });
 
   try {
     if (req.method === 'HEAD') {
@@ -326,6 +431,47 @@ export const handleS3ProxyDownload = async ({
       });
       res.status(200).end();
       return;
+    }
+
+    const rawRangeHeader = Array.isArray(req.headers?.range)
+      ? req.headers.range[0]
+      : req.headers?.range;
+
+    if (rawRangeHeader) {
+      const metadata = await bucket.getFileMetadata(objectKey);
+      const parsedRange = parseHttpByteRange(rawRangeHeader, metadata?.contentLength);
+
+      if (parsedRange.status === 'unsatisfiable') {
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Range', `bytes */${metadata?.contentLength ?? 0}`);
+        res.status(416).end();
+        return;
+      }
+
+      if (parsedRange.status === 'range' && metadata?.contentLength !== undefined) {
+        const downloadStream = await openStream({
+          start: parsedRange.start,
+          end: parsedRange.end
+        });
+        if (!downloadStream) {
+          throw CommonErrEnum.fileNotFound;
+        }
+
+        setResponseHeaders(
+          {
+            ...resolveS3DownloadMeta({ payload, metadata }),
+            previewHints: resolveS3DownloadPreviewHints({ payload, metadata })
+          },
+          {
+            start: parsedRange.start,
+            end: parsedRange.end,
+            totalLength: metadata.contentLength
+          }
+        );
+        res.status(206);
+        await pipeline(downloadStream, res, { signal: abortContext.signal });
+        return;
+      }
     }
 
     const opened = await openS3DownloadStream({
@@ -358,14 +504,29 @@ export const handleS3ProxyDownload = async ({
   }
 };
 
-const resolveS3RedirectExpiresSeconds = ({ expiresAt }: { expiresAt: Date }) => {
+const isStreamableMediaContentType = (contentType?: string) => {
+  const normalized = contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  return normalized.startsWith('audio/') || normalized.startsWith('video/');
+};
+
+const resolveS3RedirectExpiresSeconds = ({
+  expiresAt,
+  contentType
+}: {
+  expiresAt: Date;
+  contentType?: string;
+}) => {
   const remainingSeconds = Math.floor((expiresAt.getTime() - Date.now()) / 1000);
 
   if (remainingSeconds <= 0) {
     throw CommonErrEnum.unAuthFile;
   }
 
-  return Math.min(getStorageRedirectTtlSeconds(), remainingSeconds);
+  const maxTtlSeconds = isStreamableMediaContentType(contentType)
+    ? getStorageMediaRedirectTtlSeconds()
+    : getStorageRedirectTtlSeconds();
+
+  return Math.min(maxTtlSeconds, remainingSeconds);
 };
 
 /**
@@ -413,7 +574,10 @@ export const handleS3RedirectDownload = async ({
 
   const result = await bucket.externalClient.generatePresignedGetUrl({
     key: resolvedObjectKey,
-    expiredSeconds: resolveS3RedirectExpiresSeconds({ expiresAt }),
+    expiredSeconds: resolveS3RedirectExpiresSeconds({
+      expiresAt,
+      contentType: payload.responseContentType ?? metadata.contentType
+    }),
     ...(payload.responseContentType ? { responseContentType: payload.responseContentType } : {})
   });
 

@@ -697,5 +697,7 @@
   "audit_detail_deprecation_run_index": "الجولة: الجولة {{round}}",
   "audit_detail_deprecation_retry_round": "إعادة الإرسال من الجولة {{sourceRound}} ← الجولة الجديدة {{round}}",
   "audit_detail_deprecation_terminate_result": "الجولات المنتهية: {{terminatedCount}}، الجولات المتخطاة: {{skippedCount}}",
-  "audit_deprecation_channel_sms": "رسالة نصية"
+  "audit_deprecation_channel_sms": "رسالة نصية",
+  "dataset_config_item_audioModel": "نموذج فهم الصوت",
+  "dataset_config_item_videoModel": "نموذج فهم الفيديو"
 }

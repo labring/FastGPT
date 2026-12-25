@@ -44,6 +44,7 @@ describe('isNonRetryableModelError', () => {
     ModelErrEnum.contentBlocked,
     ModelErrEnum.inputTooLong,
     ModelErrEnum.invalidImage,
+    ModelErrEnum.invalidMedia,
     ModelErrEnum.invalidRequest,
     ModelErrEnum.privateEndpointBlocked,
     ModelErrEnum.embeddingEmptyInput

@@ -16,8 +16,9 @@ type DatasetAuditModelData = { modelId?: string; model?: string; name?: string }
 
 /**
  * 解析模型审计用的稳定身份和展示名称；身份始终优先使用 modelId，名称只用于日志文案。
- * 历史数据仅存 model 时继续以旧标识作身份，并优先展示目录名称或旧 model 名称；
- * 同时标记名称来源（`literal` / `fallback`），避免真实模型名恰好与兜底 key 同名时被误译。
+ * 槽位原本未配置（无 modelId 且无历史 model）时返回 undefined，交由外层渲染为 `-`（与清空对称）；
+ * 仅在引用非空但目录无法解析时才回退为 `common:UnKnow` 并标记来源为 `fallback`，
+ * 避免真实模型名恰好与兜底 key 同名时被误译。
  */
 export const resolveDatasetAuditModel = ({
   reference,
@@ -25,13 +26,26 @@ export const resolveDatasetAuditModel = ({
 }: {
   reference: ModelReferenceType;
   modelData?: DatasetAuditModelData;
-}): { modelId: string; modelName: string; valueSource: DatasetConfigAuditValueSource } => {
+}): {
+  modelId: string;
+  modelName: string | undefined;
+  valueSource: DatasetConfigAuditValueSource | undefined;
+} => {
   const legacyModel =
     reference.model && reference.model !== reference.modelId ? reference.model : undefined;
+  const modelId = modelData?.modelId || reference.modelId || legacyModel || '';
   const resolvedName = modelData?.name || modelData?.model || legacyModel;
 
+  if (!modelId && !resolvedName) {
+    return {
+      modelId: '',
+      modelName: undefined,
+      valueSource: undefined
+    };
+  }
+
   return {
-    modelId: modelData?.modelId || reference.modelId || legacyModel || '',
+    modelId,
     modelName: resolvedName || i18nT('common:UnKnow'),
     valueSource: resolvedName ? 'literal' : 'fallback'
   };
@@ -48,7 +62,7 @@ export const buildDatasetUpdateAuditLogs = ({
   update
 }: {
   dataset: DatasetEntityType;
-  modelHandle: ModelHandle;
+  modelHandle: Pick<ModelHandle, 'findModelData'>;
   update: {
     name?: string;
     intro?: string;
@@ -60,6 +74,12 @@ export const buildDatasetUpdateAuditLogs = ({
     vlmModel?: string | null;
     vlmModelData?: DatasetAuditModelData;
     clearVlmModel: boolean;
+    audioModelId?: string | null;
+    audioModelData?: DatasetAuditModelData;
+    clearAudioModel?: boolean;
+    videoModelId?: string | null;
+    videoModelData?: DatasetAuditModelData;
+    clearVideoModel?: boolean;
     websiteConfig?: unknown;
     externalReadUrl?: string;
     apiDatasetServer: { enabled: boolean; value?: unknown };
@@ -94,6 +114,30 @@ export const buildDatasetUpdateAuditLogs = ({
     ? resolveDatasetAuditModel({
         reference: { modelId: update.vlmModelData.modelId, model: update.vlmModelData.model },
         modelData: update.vlmModelData
+      })
+    : undefined;
+
+  const audioReference = getDatasetModelReference(dataset, 'audio');
+  const oldAudioModel = resolveDatasetAuditModel({
+    reference: audioReference,
+    modelData: modelHandle.findModelData(audioReference, { type: 'llm', audio: true })
+  });
+  const newAudioModel = update.audioModelData
+    ? resolveDatasetAuditModel({
+        reference: { modelId: update.audioModelData.modelId, model: update.audioModelData.model },
+        modelData: update.audioModelData
+      })
+    : undefined;
+
+  const videoReference = getDatasetModelReference(dataset, 'video');
+  const oldVideoModel = resolveDatasetAuditModel({
+    reference: videoReference,
+    modelData: modelHandle.findModelData(videoReference, { type: 'llm', video: true })
+  });
+  const newVideoModel = update.videoModelData
+    ? resolveDatasetAuditModel({
+        reference: { modelId: update.videoModelData.modelId, model: update.videoModelData.model },
+        modelData: update.videoModelData
       })
     : undefined;
 
@@ -147,6 +191,38 @@ export const buildDatasetUpdateAuditLogs = ({
       enabled:
         (update.vlmModelId !== undefined || update.vlmModel !== undefined) &&
         (update.clearVlmModel || !!update.vlmModelData)
+    }),
+    ...buildDatasetConfigAuditChanges({
+      item: DatasetConfigAuditItemEnum.AUDIO_MODEL,
+      oldValue: oldAudioModel.modelName,
+      newValue: update.clearAudioModel ? undefined : newAudioModel?.modelName,
+      compareValues: {
+        oldValue: oldAudioModel.modelId,
+        newValue: update.clearAudioModel ? '' : (newAudioModel?.modelId ?? '')
+      },
+      valueSources: {
+        oldValue: oldAudioModel.valueSource,
+        newValue: update.clearAudioModel ? undefined : newAudioModel?.valueSource
+      },
+      enabled:
+        update.audioModelId !== undefined &&
+        (Boolean(update.clearAudioModel) || !!update.audioModelData)
+    }),
+    ...buildDatasetConfigAuditChanges({
+      item: DatasetConfigAuditItemEnum.VIDEO_MODEL,
+      oldValue: oldVideoModel.modelName,
+      newValue: update.clearVideoModel ? undefined : newVideoModel?.modelName,
+      compareValues: {
+        oldValue: oldVideoModel.modelId,
+        newValue: update.clearVideoModel ? '' : (newVideoModel?.modelId ?? '')
+      },
+      valueSources: {
+        oldValue: oldVideoModel.valueSource,
+        newValue: update.clearVideoModel ? undefined : newVideoModel?.valueSource
+      },
+      enabled:
+        update.videoModelId !== undefined &&
+        (Boolean(update.clearVideoModel) || !!update.videoModelData)
     }),
     ...buildDatasetConfigAuditChanges({
       item: DatasetConfigAuditItemEnum.WEBSITE_CONFIG,

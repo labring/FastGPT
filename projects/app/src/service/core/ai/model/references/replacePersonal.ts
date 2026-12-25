@@ -141,6 +141,12 @@ export const replacePersonalModelReferences = async (
             if (slot === 'vlm' && target.type === ModelTypeEnum.llm && !target.config.vision) {
               throw new UserConfigError(i18nT('config_model:replace_target_requires_vision'));
             }
+            if (slot === 'audio' && target.type === ModelTypeEnum.llm && !target.config.audio) {
+              throw new UserConfigError(i18nT('config_model:replace_target_requires_audio'));
+            }
+            if (slot === 'video' && target.type === ModelTypeEnum.llm && !target.config.video) {
+              throw new UserConfigError(i18nT('config_model:replace_target_requires_video'));
+            }
             return target;
           };
           const authorize = async (member: Member, per: number) => {

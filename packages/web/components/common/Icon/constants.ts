@@ -258,6 +258,7 @@ export const iconPaths = {
     import('./icons/core/chat/workflowBuilder/preview.svg'),
   'core/chat/workflowBuilder/query': () => import('./icons/core/chat/workflowBuilder/query.svg'),
   'core/chat/workflowBuilder/stage': () => import('./icons/core/chat/workflowBuilder/stage.svg'),
+  'core/dataset/audioCollection': () => import('./icons/core/dataset/audioCollection.svg'),
   'core/dataset/commonDatasetColor': () => import('./icons/core/dataset/commonDatasetColor.svg'),
   'core/dataset/commonDatasetOutline': () =>
     import('./icons/core/dataset/commonDatasetOutline.svg'),
@@ -279,12 +280,22 @@ export const iconPaths = {
   'core/dataset/fullTextRecall': () => import('./icons/core/dataset/fullTextRecall.svg'),
   'core/dataset/imageFill': () => import('./icons/core/dataset/imageFill.svg'),
   'core/dataset/manualCollection': () => import('./icons/core/dataset/manualCollection.svg'),
+  'core/dataset/media/fullscreenEnter': () =>
+    import('./icons/core/dataset/media/fullscreenEnter.svg'),
+  'core/dataset/media/fullscreenExit': () =>
+    import('./icons/core/dataset/media/fullscreenExit.svg'),
+  'core/dataset/media/pause': () => import('./icons/core/dataset/media/pause.svg'),
+  'core/dataset/media/play': () => import('./icons/core/dataset/media/play.svg'),
+  'core/dataset/media/segmentsPanel': () => import('./icons/core/dataset/media/segmentsPanel.svg'),
+  'core/dataset/media/volume': () => import('./icons/core/dataset/media/volume.svg'),
+  'core/dataset/media/volumeMute': () => import('./icons/core/dataset/media/volumeMute.svg'),
   'core/dataset/mixedRecall': () => import('./icons/core/dataset/mixedRecall.svg'),
   'core/dataset/modeEmbedding': () => import('./icons/core/dataset/modeEmbedding.svg'),
   'core/dataset/otherDataset': () => import('./icons/core/dataset/otherDataset.svg'),
   'core/dataset/questionExtension': () => import('./icons/core/dataset/questionExtension.svg'),
   'core/dataset/searchfilter': () => import('./icons/core/dataset/searchfilter.svg'),
   'core/dataset/tag': () => import('./icons/core/dataset/tag.svg'),
+  'core/dataset/videoCollection': () => import('./icons/core/dataset/videoCollection.svg'),
   'core/dataset/websiteDataset': () => import('./icons/core/dataset/websiteDataset.svg'),
   'core/dataset/websiteDatasetColor': () => import('./icons/core/dataset/websiteDatasetColor.svg'),
   'core/dataset/websiteDatasetOutline': () =>

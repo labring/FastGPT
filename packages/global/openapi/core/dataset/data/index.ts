@@ -11,6 +11,8 @@ import {
   PushDataResponseSchema,
   GetDatasetDataListBodySchema,
   GetDatasetDataListResponseSchema,
+  GetDatasetDataMediaTimelineBodySchema,
+  GetDatasetDataMediaTimelineResponseSchema,
   UpdateDatasetDataResponseSchema,
   CreateDatasetDataIndexBodySchema,
   DatasetDataIndexResponseSchema,
@@ -44,6 +46,30 @@ export const DatasetDataPath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: GetDatasetDataListResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/dataset/data/mediaTimeline': {
+    post: {
+      summary: '获取音视频集合轻量时间轴',
+      description: '仅投影分块 ID、序号与音视频时间轴元数据，供播放器绘制全片分段进度条',
+      tags: [DevApiTagsMap.datasetData],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: GetDatasetDataMediaTimelineBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '成功返回轻量媒体时间轴',
+          content: {
+            'application/json': {
+              schema: GetDatasetDataMediaTimelineResponseSchema
             }
           }
         }

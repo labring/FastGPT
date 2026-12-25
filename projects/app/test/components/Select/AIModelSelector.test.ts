@@ -357,4 +357,39 @@ describe('AIModelSelector lazy directory', () => {
     expect(shouldShowTestModeTag({ testMode: true })).toBe(true);
     expect(shouldShowTestModeTag({ testMode: true, isUpcomingDeprecation: true })).toBe(false);
   });
+
+  it('passes unavailableLabel instead of mutating status to disabled when an active model lacks required capability', () => {
+    mocks.detail.mockReturnValue({
+      detail: {
+        modelId: 'omni',
+        name: 'Qwen Omni',
+        status: 'active',
+        vision: true,
+        audio: false,
+        video: false
+      },
+      loading: false,
+      error: false,
+      refresh: mocks.refresh,
+      setFromCatalog: mocks.setFromCatalog
+    });
+
+    const audioSelector = AIModelSelector({
+      modelType: ModelTypeEnum.llm,
+      value: 'omni',
+      audio: true
+    });
+    expect(audioSelector.props.label.props.detail.status).toBe('active');
+    expect(audioSelector.props.label.props.unavailableLabel?.('Qwen Omni')).toBe(
+      'common:model_capability_disabled_prefix'
+    );
+
+    const visionSelector = AIModelSelector({
+      modelType: ModelTypeEnum.llm,
+      value: 'omni',
+      vision: true
+    });
+    expect(visionSelector.props.label.props.detail.status).toBe('active');
+    expect(visionSelector.props.label.props.unavailableLabel).toBeUndefined();
+  });
 });

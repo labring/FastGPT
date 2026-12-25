@@ -143,7 +143,15 @@ export const PresignDatasetFilePostUrlBodySchema = z.object({
   size: IntSchema.positive().optional().meta({
     example: 52428800,
     description: '文件大小，单位 byte；旧客户端不传时继续使用单 PUT'
+  }),
+  fileCategory: strictEnum(['document', 'audio', 'video'], {
+    reason: '文件上传预签名写路径分类校验'
   })
+    .optional()
+    .meta({
+      example: 'document',
+      description: '文件上传类别：document（默认文档）、audio（音频数据集）、video（视频数据集）'
+    })
 });
 export type PresignDatasetFilePostUrlBody = z.infer<typeof PresignDatasetFilePostUrlBodySchema>;
 

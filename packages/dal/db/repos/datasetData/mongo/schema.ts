@@ -196,6 +196,16 @@ const DATASET_DATA_STATIC_INDEXES: readonly MongoCollectionIndexDef[] = [
   {
     key: { teamId: 1, datasetId: 1, collectionId: 1, indexStatus: 1 }
   },
+  // 全库备份导出游标分批扫描：按 (teamId, datasetId, _id) 索引有序扫描并覆盖 { _id, collectionId } 投影，避免跨团队扫 _id_、阻塞 SORT 与多余回表
+  {
+    key: { teamId: 1, datasetId: 1, _id: 1, collectionId: 1 },
+    options: { name: 'fg_dataset_data_backup_cursor' }
+  },
+  // 音视频轻量时间轴查询：按 (teamId, datasetId, collectionId, chunkIndex, _id) 索引有序扫描，避免长文件截断查询触发阻塞 SORT
+  {
+    key: { teamId: 1, datasetId: 1, collectionId: 1, chunkIndex: 1, _id: 1 },
+    options: { name: 'fg_dataset_data_media_timeline' }
+  },
   // Cron clear invalid data
   {
     key: { updateTime: 1 }
@@ -203,7 +213,7 @@ const DATASET_DATA_STATIC_INDEXES: readonly MongoCollectionIndexDef[] = [
 ];
 
 /**
- * dataset_datas 主库完整集合声明（零导入副作用，原样冻结全部 5 条静态索引与 1 条同义词条件索引）。
+ * dataset_datas 主库完整集合声明（零导入副作用，原样冻结全部 5 条历史静态索引，新增 1 条备份游标索引与 1 条同义词条件索引）。
  *
  * 同义词复合索引仅在启动/索引同步期按 `DATASET_SYNONYM_ENABLED` 求值声明（schema 求值早于实例配置加载），
  * 避免模块导入期耦合业务 env 模块。

@@ -5,6 +5,7 @@ import type {
 } from '@fastgpt/global/core/chat/type';
 import React, { useCallback } from 'react';
 import { useContextSelector } from 'use-context-selector';
+import type { MediaCitationQuoteItem } from '@fastgpt/global/core/dataset/mediaCitation';
 import {
   ChatItemContext,
   type OnOpenCiteModalProps
@@ -45,6 +46,7 @@ const AIResponseBox = ({
   isChatting,
   onOpenCiteModal,
   allowedCitationIds,
+  mediaQuoteMap,
   wrapProcessing = true,
   showProcessing = true,
   showFoldableProcessing: showFoldableProcessingProp = true,
@@ -65,6 +67,7 @@ const AIResponseBox = ({
   isChatting: boolean;
   onOpenCiteModal?: (e?: OnOpenCiteModalProps) => void;
   allowedCitationIds?: Set<string>;
+  mediaQuoteMap?: ReadonlyMap<string, MediaCitationQuoteItem>;
   wrapProcessing?: boolean;
   showProcessing?: boolean;
   showFoldableProcessing?: boolean;
@@ -220,6 +223,7 @@ const AIResponseBox = ({
         text={textContent}
         onOpenCiteModal={nested ? undefined : onOpenCiteModal}
         allowedCitationIds={nested ? EMPTY_CITATION_IDS : allowedCitationIds}
+        mediaQuoteMap={nested ? undefined : mediaQuoteMap}
         isDisabled={disableStreamingInteraction}
         autoPreviewHtmlCodeBlock={!nested}
       />

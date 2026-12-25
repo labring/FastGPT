@@ -39,8 +39,10 @@ type Props = Omit<SelectProps, 'list'> & {
   canBeUnset?: boolean;
   unsetLabel?: string;
   outLinkAuthData?: OutLinkChatAuthProps;
-  /** 只展示具备视觉能力的候选，不要求父组件预加载模型列表。 */
+  /** 只展示具备视觉/音频/视频能力的候选，不要求父组件预加载模型列表。 */
   vision?: boolean;
+  audio?: boolean;
+  video?: boolean;
   excludeHidden?: boolean;
   appId?: string;
   requireTtsVoice?: boolean;
@@ -127,6 +129,8 @@ const AIModelSelector = ({
   placeholder,
   outLinkAuthData,
   vision,
+  audio,
+  video,
   excludeHidden,
   appId,
   // Chakra Button 不消费 isInvalid，留在兜底 props 里只会泄漏成 DOM 非法属性。
@@ -148,6 +152,8 @@ const AIModelSelector = ({
     enabled: isOpen,
     modelType,
     vision,
+    audio,
+    video,
     excludeHidden
   });
   const getModelProvider = useUserModelStore((state) => state.getModelProvider);
@@ -167,6 +173,17 @@ const AIModelSelector = ({
     appId,
     outLinkAuthData
   });
+  // 模型仍启用但管理员中途关闭所需能力开关（视觉/音频/视频）时，槽位显式标红为「能力未开启」，
+  // 不复用「已停用」以免与模型真实启停状态冲突，并与左侧置灰上传入口和后端硬拒绝保持一致。
+  const lacksCapability = useMemo(() => {
+    const detail = detailState.detail;
+    if (!detail || detail.status !== 'active') return false;
+    return Boolean(
+      (vision && detail.vision === false) ||
+      (audio && detail.audio === false) ||
+      (video && detail.video === false)
+    );
+  }, [audio, detailState.detail, video, vision]);
 
   const models = useMemo(
     () =>
@@ -281,6 +298,11 @@ const AIModelSelector = ({
           showUpcomingDeprecationTag
           hideUpcomingDeprecationTagWhenDisabled
           disabledLabel={(name) => t('common:model_disabled_prefix', { model: name })}
+          unavailableLabel={
+            lacksCapability
+              ? (name) => t('common:model_capability_disabled_prefix', { model: name })
+              : undefined
+          }
         />
       }
       list={loading || catalogError ? [] : selectorList}

@@ -21,11 +21,16 @@ const FileSelector = ({
   fileType,
   selectFiles,
   onSelectFiles,
+  maxCount: maxCountOverride,
+  maxSizeMB: maxSizeMBOverride,
   ...props
 }: {
   fileType: string;
   selectFiles: ImportSourceItemType[];
   onSelectFiles: (e: SelectFileItemType[]) => any;
+  /** 可选的独立限额（传入时直接生效，如音视频单次数量与单文件体积上限）。 */
+  maxCount?: number;
+  maxSizeMB?: number;
 } & FlexProps) => {
   const { t } = useTranslation();
 
@@ -55,12 +60,18 @@ const FileSelector = ({
     };
   }, [teamPlanStatus]);
 
-  const maxCount = maxUploadFileCount;
-  // 文件大小限制（bytes）：与 presignDatasetFilePostUrl / 代理上传 JWT 一致 — 须等套餐拉取后再算，避免未加载时用 feConfigs 显示 1000M、实际套餐为 5M
+  const maxCount =
+    typeof maxCountOverride === 'number' && maxCountOverride > 0
+      ? maxCountOverride
+      : maxUploadFileCount;
+  // 文件大小限制（bytes）：独立传入 maxSizeMB 时直接生效；否则与 presignDatasetFilePostUrl / 代理上传 JWT 一致，须等套餐拉取后再算。
   const maxSize = useMemo(() => {
+    if (typeof maxSizeMBOverride === 'number' && maxSizeMBOverride > 0) {
+      return maxSizeMBOverride * 1024 * 1024;
+    }
     if (!teamPlanReady) return null;
     return maxUploadFileSize * 1024 * 1024;
-  }, [teamPlanReady, maxUploadFileSize]);
+  }, [teamPlanReady, maxUploadFileSize, maxSizeMBOverride]);
 
   const { File, onOpen } = useSelectFile({
     fileType,
@@ -83,24 +94,44 @@ const FileSelector = ({
 
   const selectFileCallback = useCallback(
     (files: SelectFileItemType[]) => {
-      if (selectFiles.length + files.length > maxCount) {
-        files = files.slice(0, Math.max(maxCount - selectFiles.length, 0));
+      // 前置过滤 0 字节空文件，避免落到预签名接口被 Zod size>0 拦截成泛化的「数据校验失败」。
+      const nonEmptyFiles = files.filter((item) => item.file.size > 0);
+      if (nonEmptyFiles.length < files.length) {
+        toast({
+          status: 'warning',
+          title: t('file:some_file_empty')
+        });
+      }
+      if (nonEmptyFiles.length === 0) {
+        return;
+      }
+
+      let validFiles = nonEmptyFiles;
+      if (selectFiles.length + validFiles.length > maxCount) {
+        validFiles = validFiles.slice(0, Math.max(maxCount - selectFiles.length, 0));
         toast({
           status: 'warning',
           title: t('file:some_file_count_exceeds_limit', { maxCount })
         });
       }
+      if (validFiles.length === 0) {
+        return;
+      }
       // size check
       if (maxSize === null || maxSize === undefined) {
-        return onSelectFiles(files);
+        return onSelectFiles(validFiles);
       }
-      const filterFiles = files.filter((item) => item.file.size <= maxSize);
+      const filterFiles = validFiles.filter((item) => item.file.size <= maxSize);
 
-      if (filterFiles.length < files.length) {
+      if (filterFiles.length < validFiles.length) {
         toast({
           status: 'warning',
           title: t('file:some_file_size_exceeds_limit', { maxSize: formatFileSize(maxSize) })
         });
+      }
+
+      if (filterFiles.length === 0) {
+        return;
       }
 
       return onSelectFiles(filterFiles);
@@ -173,8 +204,7 @@ const FileSelector = ({
             if (entry.isFile) {
               await readFile(entry);
             } else if (entry.isDirectory) {
-              //@ts-ignore
-              await traverseFileTree(entry.createReader());
+              await traverseFileTree((entry as FileSystemDirectoryEntry).createReader());
             }
           }
         }

@@ -76,5 +76,7 @@
   "wecom": "WeCom",
   "wechat": "WeChat Personal",
   "cache_read_token_length": "Cache read tokens",
-  "cache_creation_token_length": "Cache creation tokens"
+  "cache_creation_token_length": "Cache creation tokens",
+  "audio_parse": "Audio Parse",
+  "video_parse": "Video Parse"
 }

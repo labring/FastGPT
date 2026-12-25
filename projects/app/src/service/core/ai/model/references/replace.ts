@@ -99,6 +99,13 @@ const maxConflictRetries = 3;
 const writeBatchSize = 50;
 export const modelReferenceWriteConcurrency = 10;
 const visionErrorMessage = i18nT('config_model:replace_target_requires_vision');
+const audioErrorMessage = i18nT('config_model:replace_target_requires_audio');
+const videoErrorMessage = i18nT('config_model:replace_target_requires_video');
+const datasetCapabilityChecks = [
+  { slot: 'vlm', flag: 'vision', errorMessage: visionErrorMessage },
+  { slot: 'audio', flag: 'audio', errorMessage: audioErrorMessage },
+  { slot: 'video', flag: 'video', errorMessage: videoErrorMessage }
+] as const;
 
 /** 汇总已确认提交的映射，供两种批量入口写入同一种审计事件。 */
 export const createModelReplacementAudit = (
@@ -147,14 +154,23 @@ export const replaceTeamModelReferences = async (
     );
   };
 
-  if (plan.needsVisionPreflight) {
+  const activePreflightChecks = datasetCapabilityChecks.filter(({ flag }) =>
+    flag === 'vision'
+      ? plan.needsVisionPreflight
+      : flag === 'audio'
+        ? plan.needsAudioPreflight
+        : plan.needsVideoPreflight
+  );
+  if (activePreflightChecks.length > 0) {
     for await (const dataset of iterateDatasetModelReferences({
       teamId,
       modelIds: plan.modelIds
     })) {
-      const target = resolveDatasetTarget(dataset, 'vlm');
-      if (target?.type === ModelTypeEnum.llm && !target.config.vision) {
-        throw new UserConfigError(visionErrorMessage);
+      for (const { slot, flag, errorMessage } of activePreflightChecks) {
+        const target = resolveDatasetTarget(dataset, slot);
+        if (target?.type === ModelTypeEnum.llm && !target.config[flag]) {
+          throw new UserConfigError(errorMessage);
+        }
       }
     }
   }
@@ -301,7 +317,7 @@ export const replaceTeamModelReferences = async (
 
       for await (const dataset of iterateDatasetModelReplacementRows(teamId, plan.modelIds)) {
         counts.scannedDatasets++;
-        const matched = (['agent', 'vlm', 'embedding'] as const).some((slot) =>
+        const matched = (['agent', 'vlm', 'audio', 'video', 'embedding'] as const).some((slot) =>
           resolveDatasetTarget(dataset, slot)
         );
         if (!matched) continue;
@@ -383,13 +399,17 @@ const addDatasetLanguageModelAuditLogs = ({
   handle,
   dataset,
   agent,
-  vlm
+  vlm,
+  audio,
+  video
 }: {
   actor: ReplacementContext['actor'];
   handle: ModelHandle;
   dataset: DatasetModelReferenceRow;
   agent?: AIModelDataType;
   vlm?: AIModelDataType;
+  audio?: AIModelDataType;
+  video?: AIModelDataType;
 }) => {
   const oldAgentId = getDatasetReferenceId(dataset.agentModelId);
   const oldAgentModel = resolveDatasetAuditModel({
@@ -416,6 +436,34 @@ const addDatasetLanguageModelAuditLogs = ({
     ? resolveDatasetAuditModel({
         reference: { modelId: vlm.modelId, model: vlm.model },
         modelData: vlm
+      })
+    : undefined;
+
+  const oldAudioId = getDatasetReferenceId(dataset.audioModelId);
+  const oldAudioModel = resolveDatasetAuditModel({
+    reference: { modelId: oldAudioId },
+    modelData: oldAudioId
+      ? handle.findModelData({ modelId: oldAudioId }, { type: 'llm', audio: true })
+      : undefined
+  });
+  const newAudioModel = audio
+    ? resolveDatasetAuditModel({
+        reference: { modelId: audio.modelId, model: audio.model },
+        modelData: audio
+      })
+    : undefined;
+
+  const oldVideoId = getDatasetReferenceId(dataset.videoModelId);
+  const oldVideoModel = resolveDatasetAuditModel({
+    reference: { modelId: oldVideoId },
+    modelData: oldVideoId
+      ? handle.findModelData({ modelId: oldVideoId }, { type: 'llm', video: true })
+      : undefined
+  });
+  const newVideoModel = video
+    ? resolveDatasetAuditModel({
+        reference: { modelId: video.modelId, model: video.model },
+        modelData: video
       })
     : undefined;
 
@@ -447,6 +495,34 @@ const addDatasetLanguageModelAuditLogs = ({
         newValue: newVlmModel?.valueSource
       },
       enabled: Boolean(vlm)
+    }),
+    ...buildDatasetConfigAuditChanges({
+      item: DatasetConfigAuditItemEnum.AUDIO_MODEL,
+      oldValue: oldAudioModel.modelName,
+      newValue: newAudioModel?.modelName,
+      compareValues: {
+        oldValue: oldAudioModel.modelId,
+        newValue: newAudioModel?.modelId ?? ''
+      },
+      valueSources: {
+        oldValue: oldAudioModel.valueSource,
+        newValue: newAudioModel?.valueSource
+      },
+      enabled: Boolean(audio)
+    }),
+    ...buildDatasetConfigAuditChanges({
+      item: DatasetConfigAuditItemEnum.VIDEO_MODEL,
+      oldValue: oldVideoModel.modelName,
+      newValue: newVideoModel?.modelName,
+      compareValues: {
+        oldValue: oldVideoModel.modelId,
+        newValue: newVideoModel?.modelId ?? ''
+      },
+      valueSources: {
+        oldValue: oldVideoModel.valueSource,
+        newValue: newVideoModel?.valueSource
+      },
+      enabled: Boolean(video)
     })
   ];
   if (changes.length === 0) return;
@@ -494,11 +570,17 @@ export const replaceDatasetLanguageModels = async ({
     write: async (current) => {
       const agent = resolveTarget(current, 'agent');
       const vlm = resolveTarget(current, 'vlm');
-      if (vlm?.type === ModelTypeEnum.llm && !vlm.config.vision) {
-        // 预检后并发新增了命中的图片理解引用，仍需阻止写入非视觉模型。
-        throw new ReplacementConditionsChangedError(visionErrorMessage);
+      const audio = resolveTarget(current, 'audio');
+      const video = resolveTarget(current, 'video');
+      const slotTargets = { vlm, audio, video };
+      for (const { slot, flag, errorMessage } of datasetCapabilityChecks) {
+        const target = slotTargets[slot];
+        if (target?.type === ModelTypeEnum.llm && !target.config[flag]) {
+          // 预检后并发新增了命中的多模态引用，仍需阻止写入不具备对应能力的目标模型。
+          throw new ReplacementConditionsChangedError(errorMessage);
+        }
       }
-      if (!agent && !vlm) return 0;
+      if (!agent && !vlm && !audio && !video) return 0;
 
       await authorizeWrite?.(current);
       const updated = await updateDatasetLanguageModelReferences({
@@ -507,7 +589,9 @@ export const replaceDatasetLanguageModels = async ({
         computeModelIssues: (dataset) => computeDatasetModelIssues(dataset, lookup),
         next: {
           ...(agent && { agentModelId: agent.modelId }),
-          ...(vlm && { vlmModelId: vlm.modelId })
+          ...(vlm && { vlmModelId: vlm.modelId }),
+          ...(audio && { audioModelId: audio.modelId }),
+          ...(video && { videoModelId: video.modelId })
         }
       });
       if (!updated) throw new ReferenceConflictError('Dataset language models changed');
@@ -523,8 +607,33 @@ export const replaceDatasetLanguageModels = async ({
           target: vlm
         });
       }
-      addDatasetLanguageModelAuditLogs({ actor, handle, dataset: current, agent, vlm });
-      return Number(Boolean(agent)) + Number(Boolean(vlm));
+      if (audio) {
+        recordReplacement({
+          source: { modelId: getDatasetReferenceId(current.audioModelId) },
+          target: audio
+        });
+      }
+      if (video) {
+        recordReplacement({
+          source: { modelId: getDatasetReferenceId(current.videoModelId) },
+          target: video
+        });
+      }
+      addDatasetLanguageModelAuditLogs({
+        actor,
+        handle,
+        dataset: current,
+        agent,
+        vlm,
+        audio,
+        video
+      });
+      return (
+        Number(Boolean(agent)) +
+        Number(Boolean(vlm)) +
+        Number(Boolean(audio)) +
+        Number(Boolean(video))
+      );
     }
   });
   return replaced ?? 0;
