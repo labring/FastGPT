@@ -19,6 +19,7 @@ import {
   type AiproxyLogSearchParams,
   type AiproxyLogSearchResult,
   type AiproxyTypeMetaItem,
+  type BatchChannelStatusResult,
   type ChannelListParams,
   type ChannelListResult,
   type ChannelStatus,
@@ -186,14 +187,29 @@ export class AIProxyClient {
       },
       updateStatus: (id: number, status: ChannelStatus): Promise<void> =>
         this.post<void>(`${basePath}/channel/${id}/status`, { status }),
-      batchUpdateStatus: async (ids: number[], status: ChannelStatus): Promise<void> => {
-        if (ids.length === 0) return;
+      batchUpdateStatus: async (
+        ids: number[],
+        status: ChannelStatus
+      ): Promise<BatchChannelStatusResult> => {
+        const uniqueIds = Array.from(new Set(ids));
+        if (uniqueIds.length === 0) return { succeededIds: [], failures: [] };
         const limit = pLimit(AIPROXY_BATCH_STATUS_CONCURRENCY);
-        await Promise.all(
-          ids.map((id) =>
+        const settled = await Promise.allSettled(
+          uniqueIds.map((id) =>
             limit(() => this.post<void>(`${basePath}/channel/${id}/status`, { status }))
           )
         );
+        const succeededIds: number[] = [];
+        const failures: BatchChannelStatusResult['failures'] = [];
+        settled.forEach((result, index) => {
+          const id = uniqueIds[index];
+          if (result.status === 'fulfilled') {
+            succeededIds.push(id);
+          } else {
+            failures.push({ id, error: result.reason });
+          }
+        });
+        return { succeededIds, failures };
       },
       test: (id: number, model: string): Promise<void> =>
         this.get<void>(`${basePath}/channel/${id}/test/${encodeURIComponent(model)}`)

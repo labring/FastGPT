@@ -27,7 +27,7 @@ export const ResourceConfigSchema = z.strictObject({
     description: '单次评估任务最大数据行数，不含表头；0 表示禁止创建包含数据的评估任务'
   }),
   teamModel: z
-    .strictObject({
+    .object({
       maxModelsPerMember: z
         .number()
         .int()

@@ -7,12 +7,11 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { aiProxyClient } from '../../../../thirdProvider/aiproxy/client';
 import { isAiproxyNotImplementedError } from '../../../../thirdProvider/aiproxy/error';
-import {
-  MAX_CHANNEL_MODELS_PER_WRITE,
-  type BatchChannelBody,
-  type UpdateChannelBody,
-  type UpdateChannelStatusBody,
-  type ProviderMetasResponse
+import type {
+  BatchChannelBody,
+  UpdateChannelBody,
+  UpdateChannelStatusBody,
+  ProviderMetasResponse
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import type { UpdateChannelData } from '../../../../thirdProvider/aiproxy/type';
@@ -23,6 +22,7 @@ import { resolveChannelForOperation, resolveChannelsForOperation } from './resol
 import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock, withMemberChannelCreateLock } from './lock';
 import { getChannelsAffectedModels } from './association';
+import { assertChannelCollectionCapacity } from './binding';
 import { getModelProviderMetadata } from '../provider/controller';
 import { diffChannelUpdateAudit, writeScopedModelAudit, type ModelAuditActor } from '../audit';
 
@@ -278,9 +278,10 @@ export const updateChannel = async ({
         const keptSet = new Set(keptModels);
         const nextModels = [...keptModels, ...addList.filter((model) => !keptSet.has(model))];
         // 阻止通过多次增量 addModels 累积突破单渠道模型上限，同时兼容存量超大渠道的缩减编辑。
-        if (nextModels.length > Math.max(currentModels.length, MAX_CHANNEL_MODELS_PER_WRITE)) {
-          return Promise.reject(ModelErrEnum.invalidModelConfig);
-        }
+        assertChannelCollectionCapacity({
+          currentCount: currentModels.length,
+          nextCount: nextModels.length
+        });
         const modelsChanged =
           nextModels.length !== currentModels.length ||
           nextModels.some((model, index) => model !== currentModels[index]);
@@ -303,9 +304,10 @@ export const updateChannel = async ({
         const currentKeys = Object.keys(currentMapping);
         const nextKeys = Object.keys(nextMapping);
         // 阻止通过多次增量 setModelMapping 累积突破映射条数上限，同时兼容存量超大渠道的缩减编辑。
-        if (nextKeys.length > Math.max(currentKeys.length, MAX_CHANNEL_MODELS_PER_WRITE)) {
-          return Promise.reject(ModelErrEnum.invalidModelConfig);
-        }
+        assertChannelCollectionCapacity({
+          currentCount: currentKeys.length,
+          nextCount: nextKeys.length
+        });
         const mappingChanged =
           currentKeys.length !== nextKeys.length ||
           nextKeys.some(
@@ -424,7 +426,8 @@ export const batchOperateChannels = async ({
   audit?: ModelAuditActor;
 }): Promise<{ affectedModels?: AffectedModel[] }> => {
   const { channelType } = body;
-  const channels = await resolveChannelsForOperation({ ids: body.ids, channelType, tmbId });
+  const uniqueIds = Array.from(new Set(body.ids));
+  const channels = await resolveChannelsForOperation({ ids: uniqueIds, channelType, tmbId });
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
   if (body.action === 'delete') {
     const affectedModels = await getChannelsAffectedModels({
@@ -433,7 +436,7 @@ export const batchOperateChannels = async ({
       teamId,
       tmbId
     });
-    await client.batchDelete(body.ids);
+    await client.batchDelete(uniqueIds);
     if (audit && channels.length > 0) {
       await writeScopedModelAudit({
         action: 'deleteChannel',
@@ -451,8 +454,11 @@ export const batchOperateChannels = async ({
     return { affectedModels };
   }
 
-  await client.batchUpdateStatus(body.ids, body.status);
-  const changedChannels = channels.filter((item) => item.status !== body.status);
+  const { succeededIds, failures } = await client.batchUpdateStatus(uniqueIds, body.status);
+  const succeededIdSet = new Set(succeededIds);
+  const changedChannels = channels.filter(
+    (item) => succeededIdSet.has(item.id) && item.status !== body.status
+  );
   if (audit && changedChannels.length > 0) {
     await writeScopedModelAudit({
       action: 'updateChannelStatus',
@@ -464,6 +470,9 @@ export const batchOperateChannels = async ({
         ...(changedChannels.length > 1 ? { count: String(changedChannels.length) } : {})
       }
     });
+  }
+  if (failures.length > 0) {
+    throw failures[0].error;
   }
   return {};
 };

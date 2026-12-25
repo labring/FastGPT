@@ -82,6 +82,11 @@ export type ChannelListParams = {
   search?: string;
 };
 
+export type BatchChannelStatusResult = {
+  succeededIds: number[];
+  failures: Array<{ id: number; error: unknown }>;
+};
+
 export type AiproxyLogUsage = {
   input_tokens?: number;
   output_tokens?: number;

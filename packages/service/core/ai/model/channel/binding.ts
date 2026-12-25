@@ -6,8 +6,9 @@ import type {
   UpdateChannelData
 } from '../../../../thirdProvider/aiproxy/type';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { getErrorMessage } from '@fastgpt/global/common/error/utils';
+import { getErrorMessage, UserError } from '@fastgpt/global/common/error/utils';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
+import { MAX_CHANNEL_MODELS_PER_WRITE } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import {
   isAiproxyAmbiguousWriteError,
   tolerateNotFound
@@ -44,7 +45,23 @@ export const hasChannelModelMappingConflict = (
   model: string
 ): boolean => Boolean(mapping && Object.hasOwn(mapping, model) && mapping[model] !== model);
 
-/** 按渠道快照批量追加缺失模型，透传已有别名配置；全部已关联时不写入。 */
+/**
+ * 校验合并后的渠道集合（模型列表或模型映射）容量：
+ * 阻止突破单渠道写入上限，同时兼容存量超大渠道保持原大小或缩减。
+ */
+export const assertChannelCollectionCapacity = ({
+  currentCount,
+  nextCount
+}: {
+  currentCount: number;
+  nextCount: number;
+}): void => {
+  if (nextCount > Math.max(currentCount, MAX_CHANNEL_MODELS_PER_WRITE)) {
+    throw new UserError(ModelErrEnum.invalidModelConfig);
+  }
+};
+
+/** 按渠道快照批量追加缺失模型，透传已有别名配置；全部已关联时不写入，净增超限时拒绝。 */
 const getChannelModelsBindingPatch = ({
   channel,
   models
@@ -57,8 +74,14 @@ const getChannelModelsBindingPatch = ({
   const missingModels = Array.from(new Set(models)).filter((model) => !existingModels.has(model));
   if (missingModels.length === 0) return;
 
+  const nextModels = [...currentModels, ...missingModels];
+  assertChannelCollectionCapacity({
+    currentCount: currentModels.length,
+    nextCount: nextModels.length
+  });
+
   return {
-    models: [...currentModels, ...missingModels],
+    models: nextModels,
     ...(channel.model_mapping !== undefined && { model_mapping: channel.model_mapping })
   };
 };
@@ -101,19 +124,12 @@ const buildChannelModelRenamePlan = ({
   };
 };
 
-export type ModelChannelBindingResult = {
-  addedChannelIds: number[];
-  removedChannelIds: number[];
-  addedChannels: string[];
-  removedChannels: string[];
-};
-
 /**
  * 调整一个模型与若干渠道的关联：addChannelIds 追加模型名，removeChannelIds 剔除模型名及映射。
  * 渠道只在当前操作者的 system/成员桶内解析，其他成员的渠道一律按不存在处理；操作幂等。
  * 与创建时的快捷关联不同，这里是用户显式操作，失败必须抛出让前端提示。
  * 每个渠道的读改写都在统一渠道写锁内执行，避免与批量导入或其他写入互相覆盖。
- * 部分渠道写入成功而其他渠道失败时，先按实际成功的增删落审计并通知调用方，再抛出原错误。
+ * 部分渠道写入成功而其他渠道失败时，先按实际成功的增删落审计，再抛出原错误。
  */
 export const updateModelChannelBindings = async ({
   model,
@@ -122,9 +138,7 @@ export const updateModelChannelBindings = async ({
   channelType,
   tmbId,
   audit,
-  auditModel,
-  canBind,
-  onSettled
+  auditModel
 }: {
   model: string;
   addChannelIds?: number[];
@@ -137,9 +151,6 @@ export const updateModelChannelBindings = async ({
     name?: string;
     provider?: string;
   };
-  /** 创建和模板追加在写锁内核对目标，排队期间已失效时跳过本次写入和审计。 */
-  canBind?: () => Promise<boolean>;
-  onSettled?: (result: ModelChannelBindingResult) => void;
 }): Promise<void> => {
   const trimmedModel = model.trim();
   if (!trimmedModel) return Promise.reject(ModelErrEnum.invalidModelConfig);
@@ -148,23 +159,10 @@ export const updateModelChannelBindings = async ({
   const addIdSet = new Set(uniqueAddIds);
   const uniqueRemoveIds = Array.from(new Set(removeChannelIds)).filter((id) => !addIdSet.has(id));
   const targetChannelIds = [...uniqueAddIds, ...uniqueRemoveIds];
-  if (targetChannelIds.length === 0) {
-    onSettled?.({
-      addedChannelIds: [],
-      removedChannelIds: [],
-      addedChannels: [],
-      removedChannels: []
-    });
-    return;
-  }
+  if (targetChannelIds.length === 0) return;
 
-  // 手动操作先校验所有渠道。创建后逐个处理，单个渠道已删不影响其余渠道。
-  if (!canBind) {
-    await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
-  }
+  await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
-  const addedChannelIds: number[] = [];
-  const removedChannelIds: number[] = [];
   const addedChannels: string[] = [];
   const removedChannels: string[] = [];
 
@@ -184,15 +182,13 @@ export const updateModelChannelBindings = async ({
           action === 'add'
             ? getChannelModelsBindingPatch({ channel: latestChannel, models: [trimmedModel] })
             : stripModelsFromChannel(latestChannel, new Set([trimmedModel]));
-        if (!patch || (canBind && !(await canBind()))) return;
+        if (!patch) return;
         assertValid();
         await client.update(channelId, patch);
         const channelLabel = latestChannel.name?.trim() || String(channelId);
         if (action === 'add') {
-          addedChannelIds.push(channelId);
           addedChannels.push(channelLabel);
         } else {
-          removedChannelIds.push(channelId);
           removedChannels.push(channelLabel);
         }
       }
@@ -203,13 +199,6 @@ export const updateModelChannelBindings = async ({
     ...uniqueAddIds.map((channelId) => limit(() => runBindingWrite(channelId, 'add'))),
     ...uniqueRemoveIds.map((channelId) => limit(() => runBindingWrite(channelId, 'remove')))
   ]);
-  const result: ModelChannelBindingResult = {
-    addedChannelIds,
-    removedChannelIds,
-    addedChannels,
-    removedChannels
-  };
-  onSettled?.(result);
 
   if (audit && auditModel && (addedChannels.length > 0 || removedChannels.length > 0)) {
     await writeScopedModelAudit({

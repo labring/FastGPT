@@ -153,6 +153,22 @@ const LimitsSettingComponent = () => {
 
   const { runAsync: onSave, loading: isSaving } = useAdminConfigSaveRequest(
     async (formData: LimitsConfigForm) => {
+      // 服务端会记录显式恢复默认值的操作，未修改的生效叶子不能回写。
+      const teamModelOverrides = {
+        ...(showTeamModelMaxModels &&
+        formData.teamModel?.maxModelsPerMember !== undefined &&
+        formData.teamModel.maxModelsPerMember !==
+          resource.effectiveConfig.teamModel?.maxModelsPerMember
+          ? { maxModelsPerMember: formData.teamModel.maxModelsPerMember }
+          : {}),
+        ...(showTeamModelMaxChannels &&
+        formData.teamModel?.maxChannelsPerMember !== undefined &&
+        formData.teamModel.maxChannelsPerMember !==
+          resource.effectiveConfig.teamModel?.maxChannelsPerMember
+          ? { maxChannelsPerMember: formData.teamModel.maxChannelsPerMember }
+          : {})
+      };
+
       // 跨域原子提交：resource、performance、auth、storage、vector 五个域合并为单个事务请求
       await updateDomainConfigApi({
         items: [
@@ -173,18 +189,8 @@ const LimitsSettingComponent = () => {
               uploadFileMaxSize: Number(formData.uploadFileMaxSize) || 1000,
               uploadFileMaxAmount: Number(formData.uploadFileMaxAmount) || 1000,
               ...(showEvaluationMaxRows ? { evaluationMaxRows: formData.evaluationMaxRows } : {}),
-              ...(showTeamModelLimits
-                ? {
-                    teamModel: ResourceConfigSchema.shape.teamModel.parse({
-                      ...resource.effectiveConfig?.teamModel,
-                      ...(showTeamModelMaxModels
-                        ? { maxModelsPerMember: formData.teamModel?.maxModelsPerMember }
-                        : {}),
-                      ...(showTeamModelMaxChannels
-                        ? { maxChannelsPerMember: formData.teamModel?.maxChannelsPerMember }
-                        : {})
-                    })
-                  }
+              ...(Object.keys(teamModelOverrides).length > 0
+                ? { teamModel: teamModelOverrides }
                 : {}),
               // 清空的输入由 Schema 补齐默认值，避免页面另维护一套归档限制。
               datasetArchive: ResourceConfigSchema.shape.datasetArchive.parse(

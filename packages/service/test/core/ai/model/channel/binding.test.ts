@@ -6,7 +6,7 @@ import {
   RedisLeaseWaitTimeoutError
 } from '@fastgpt/dal/redis/caches/lease';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { isServerConfigError } from '@fastgpt/global/common/error/utils';
+import { isServerConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import type { AiproxyGroupChannel } from '@fastgpt/service/thirdProvider/aiproxy/type';
 
 const mocks = vi.hoisted(() => {
@@ -31,6 +31,7 @@ vi.mock('@fastgpt/service/thirdProvider/aiproxy/client', () => ({
 
 import {
   appendModelsToChannels,
+  bindImportedModelsToChannel,
   removeModelsFromChannels,
   syncModelNameInChannels,
   updateModelChannelBindings
@@ -491,7 +492,6 @@ describe('channel binding write serialization', () => {
     });
 
     const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
-    const settledResults: Array<{ addedChannelIds: number[]; addedChannels: string[] }> = [];
     try {
       await expect(
         updateModelChannelBindings({
@@ -500,19 +500,12 @@ describe('channel binding write serialization', () => {
           channelType: 'team',
           tmbId: TMB_ID,
           audit: { userId: 'u1', teamId: 'team-1', tmbId: TMB_ID },
-          auditModel: { modelId: 'm-1', name: 'Partial Model', provider: 'OpenAI' },
-          onSettled: (result) => settledResults.push(result)
+          auditModel: { modelId: 'm-1', name: 'Partial Model', provider: 'OpenAI' }
         })
       ).rejects.toThrow('channel 2 unavailable');
 
       expect(channels.get(1)?.models).toEqual(['partial-model']);
       expect(channels.get(2)?.models).toEqual([]);
-      expect(settledResults).toEqual([
-        expect.objectContaining({
-          addedChannelIds: [1],
-          addedChannels: ['Channel A']
-        })
-      ]);
       expect(addAuditSpy).toHaveBeenCalledTimes(1);
       expect(addAuditSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -525,5 +518,155 @@ describe('channel binding write serialization', () => {
     } finally {
       addAuditSpy.mockRestore();
     }
+  });
+
+  describe('channel model capacity enforcement across all binding entrypoints', () => {
+    const makeModels = (count: number) => Array.from({ length: count }, (_, i) => `m-${i}`);
+
+    it('allows reaching 2000 models, treats duplicate binds as no-ops, and rejects growth past 2000 or legacy oversized channels across manual, batch append, and import paths', async () => {
+      // 1. 1999 -> 2000: 三条绑定路径均允许恰好达到 2000。
+      setChannel(1, { name: 'Manual-1999', models: makeModels(1999) });
+      await updateModelChannelBindings({
+        model: 'm-1999',
+        addChannelIds: [1],
+        channelType: 'team',
+        tmbId: TMB_ID
+      });
+      expect(channels.get(1)?.models).toHaveLength(2000);
+
+      setChannel(2, { name: 'Batch-1999', models: makeModels(1999) });
+      const batchTo2000 = await appendModelsToChannels({
+        models: ['m-1999'],
+        channelIds: [2],
+        channelType: 'team',
+        tmbId: TMB_ID
+      });
+      expect(batchTo2000.failures).toEqual([]);
+      expect(channels.get(2)?.models).toHaveLength(2000);
+
+      setChannel(3, { name: 'Import-1999', models: makeModels(1999) });
+      const importTo2000 = await bindImportedModelsToChannel({
+        channelId: 3,
+        channelType: 'team',
+        tmbId: TMB_ID,
+        models: [{ model: 'm-1999', modelId: 'id-1999' }],
+        currentModelIds: async () => new Set(['id-1999'])
+      });
+      expect(importTo2000.get('id-1999')).toEqual({ status: 'success' });
+      expect(channels.get(3)?.models).toHaveLength(2000);
+
+      // 2. 满额（2000）与历史超限（2001）：重复绑定幂等不写，新增模型拒绝且不写、不计成功审计。
+      const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      try {
+        for (const [channelId, count] of [
+          [10, 2000],
+          [11, 2001]
+        ] as const) {
+          setChannel(channelId, { name: `Full-${count}`, models: makeModels(count) });
+          mocks.group.update.mockClear();
+          addAuditSpy.mockClear();
+
+          // 重复绑定已有模型：不占位、不发 PUT、不报错、不写审计。
+          await updateModelChannelBindings({
+            model: 'm-0',
+            addChannelIds: [channelId],
+            channelType: 'team',
+            tmbId: TMB_ID,
+            audit: { userId: 'u1', teamId: 'team-1', tmbId: TMB_ID },
+            auditModel: { modelId: 'm-0-id', name: 'm-0', provider: 'OpenAI' }
+          });
+          const dupBatch = await appendModelsToChannels({
+            models: ['m-0'],
+            channelIds: [channelId],
+            channelType: 'team',
+            tmbId: TMB_ID
+          });
+          expect(dupBatch).toEqual({ addedModelsByChannel: [], failures: [] });
+          const dupImport = await bindImportedModelsToChannel({
+            channelId,
+            channelType: 'team',
+            tmbId: TMB_ID,
+            models: [{ model: 'm-0', modelId: 'id-0' }],
+            currentModelIds: async () => new Set(['id-0'])
+          });
+          expect(dupImport.get('id-0')).toEqual({ status: 'success' });
+          expect(mocks.group.update).not.toHaveBeenCalled();
+          expect(addAuditSpy).not.toHaveBeenCalled();
+
+          // 新增模型超限：三条入口均拒绝，零 PUT，零成功审计。
+          const manualError = await updateModelChannelBindings({
+            model: 'm-overflow',
+            addChannelIds: [channelId],
+            channelType: 'team',
+            tmbId: TMB_ID,
+            audit: { userId: 'u1', teamId: 'team-1', tmbId: TMB_ID },
+            auditModel: { modelId: 'm-ov-id', name: 'm-overflow', provider: 'OpenAI' }
+          }).catch((error) => error);
+          expect(manualError).toBeInstanceOf(UserError);
+          expect(manualError.message).toBe(ModelErrEnum.invalidModelConfig);
+
+          const batchOverflow = await appendModelsToChannels({
+            models: ['m-overflow'],
+            channelIds: [channelId],
+            channelType: 'team',
+            tmbId: TMB_ID
+          });
+          expect(batchOverflow.addedModelsByChannel).toEqual([]);
+          expect(batchOverflow.failures).toHaveLength(1);
+          expect(batchOverflow.failures[0].channelId).toBe(channelId);
+          const batchOverflowError = batchOverflow.failures[0].error;
+          expect(batchOverflowError).toBeInstanceOf(UserError);
+          if (batchOverflowError instanceof UserError) {
+            expect(batchOverflowError.message).toBe(ModelErrEnum.invalidModelConfig);
+          }
+
+          const importOverflow = await bindImportedModelsToChannel({
+            channelId,
+            channelType: 'team',
+            tmbId: TMB_ID,
+            models: [{ model: 'm-overflow', modelId: 'id-ov' }],
+            currentModelIds: async () => new Set(['id-ov'])
+          });
+          expect(importOverflow.get('id-ov')).toEqual({
+            status: 'failed',
+            error: ModelErrEnum.invalidModelConfig
+          });
+
+          expect(mocks.group.update).not.toHaveBeenCalled();
+          expect(addAuditSpy).not.toHaveBeenCalled();
+          expect(channels.get(channelId)?.models).toHaveLength(count);
+        }
+
+        // 3. 部分成功 + 部分满额：仅审计成功渠道，失败渠道不计入成功审计并抛出容量错误。
+        setChannel(20, { name: 'Has-Space', models: [] });
+        setChannel(21, { name: 'Full-2000', models: makeModels(2000) });
+        mocks.group.update.mockClear();
+        addAuditSpy.mockClear();
+
+        const partialError = await updateModelChannelBindings({
+          model: 'm-new',
+          addChannelIds: [20, 21],
+          channelType: 'team',
+          tmbId: TMB_ID,
+          audit: { userId: 'u1', teamId: 'team-1', tmbId: TMB_ID },
+          auditModel: { modelId: 'm-new-id', name: 'm-new', provider: 'OpenAI' }
+        }).catch((error) => error);
+
+        expect(partialError).toBeInstanceOf(UserError);
+        expect(partialError.message).toBe(ModelErrEnum.invalidModelConfig);
+        expect(mocks.group.update).toHaveBeenCalledTimes(1);
+        expect(channels.get(20)?.models).toEqual(['m-new']);
+        expect(channels.get(21)?.models).toHaveLength(2000);
+        expect(addAuditSpy).toHaveBeenCalledTimes(1);
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: AuditEventEnum.UPDATE_MODEL,
+            params: { addedChannels: ['Has-Space'] }
+          })
+        );
+      } finally {
+        addAuditSpy.mockRestore();
+      }
+    });
   });
 });

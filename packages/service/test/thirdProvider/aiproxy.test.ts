@@ -206,11 +206,53 @@ describe('AIProxyClient', () => {
       });
 
       const ids = Array.from({ length: 12 }, (_, i) => i + 1);
-      await client.system.channels.batchUpdateStatus(ids, 2);
+      const res = await client.system.channels.batchUpdateStatus(ids, 2);
 
       expect(mockAxiosWithoutSSRF).toHaveBeenCalledTimes(12);
       expect(maxInFlight).toBeLessThanOrEqual(AIPROXY_BATCH_STATUS_CONCURRENCY);
       expect(maxInFlight).toBeGreaterThan(1);
+      expect(res).toEqual({ succeededIds: ids, failures: [] });
+    });
+
+    it('waits for all queued status writes to settle after an early failure before returning confirmed successes and failures', async () => {
+      const ids = Array.from({ length: 12 }, (_, i) => i + 1);
+      const firstError = new Error('channel 1 update rejected');
+      const releasePending = Promise.withResolvers<void>();
+      const startedIds: number[] = [];
+
+      mockAxiosWithoutSSRF.mockImplementation(async ({ url }: { url: string }) => {
+        const match = /\/channel\/(\d+)\/status$/.exec(url);
+        const id = Number(match?.[1]);
+        startedIds.push(id);
+        if (id === 1) {
+          throw firstError;
+        }
+        await releasePending.promise;
+        return { data: { success: true, data: null } };
+      });
+
+      let settled = false;
+      const batchPromise = client.system.channels.batchUpdateStatus(ids, 2).then((result) => {
+        settled = true;
+        return result;
+      });
+
+      // 首项立刻失败，但其余并发与排队项仍未完成，调用不得提前返回以免后续请求在返回后继续写入。
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      expect(startedIds.length).toBeLessThan(ids.length);
+
+      releasePending.resolve();
+      const result = await batchPromise;
+      const callsAtReturn = mockAxiosWithoutSSRF.mock.calls.length;
+
+      expect(result).toEqual({
+        succeededIds: ids.slice(1),
+        failures: [{ id: 1, error: firstError }]
+      });
+      expect(callsAtReturn).toBe(12);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mockAxiosWithoutSSRF).toHaveBeenCalledTimes(callsAtReturn);
     });
   });
 

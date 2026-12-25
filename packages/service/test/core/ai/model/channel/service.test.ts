@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
@@ -169,8 +170,16 @@ describe('channel service', () => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     mocks.group.list.mockResolvedValue({ channels: [], total: 0 });
     mocks.group.listAll.mockResolvedValue([]);
+    mocks.group.batchUpdateStatus.mockImplementation(async (ids: number[]) => ({
+      succeededIds: ids,
+      failures: []
+    }));
     mocks.system.list.mockResolvedValue({ channels: [], total: 0 });
     mocks.system.listAll.mockResolvedValue([]);
+    mocks.system.batchUpdateStatus.mockImplementation(async (ids: number[]) => ({
+      succeededIds: ids,
+      failures: []
+    }));
   });
 
   describe('createChannel', () => {
@@ -302,6 +311,57 @@ describe('channel service', () => {
           channelData: { name: 'sys-ch', type: 1, key: 'sk-sys', models: [] }
         })
       ).resolves.toEqual({ id: 501 });
+    });
+
+    it('serializes concurrent team channel creation for the same member so the last quota slot cannot be oversold', async () => {
+      getTestInstanceConfig().resource.teamModel.maxChannelsPerMember = 2;
+      const existingChannels = [makeChannel(1, { name: 'existing-ch' })];
+      const firstCreateStarted = Promise.withResolvers<void>();
+      const releaseFirstCreate = Promise.withResolvers<void>();
+
+      mocks.group.list.mockImplementation(async () => ({
+        channels: existingChannels.slice(0, 1),
+        total: existingChannels.length
+      }));
+      mocks.group.listAll.mockImplementation(async () => [...existingChannels]);
+      mocks.group.create.mockImplementation(async (data: { name: string }) => {
+        if (existingChannels.length === 1) {
+          firstCreateStarted.resolve();
+          await releaseFirstCreate.promise;
+        }
+        const created = makeChannel(existingChannels.length + 1, { name: data.name });
+        existingChannels.push(created);
+        return { id: created.id };
+      });
+
+      const firstPromise = createChannel({
+        channelType: 'team',
+        tmbId: TMB_ID,
+        channelData: { name: 'concurrent-a', type: 1, key: 'sk-a', models: [] }
+      });
+      await Promise.race([firstCreateStarted.promise, firstPromise]);
+
+      const secondPromise = createChannel({
+        channelType: 'team',
+        tmbId: TMB_ID,
+        channelData: { name: 'concurrent-b', type: 1, key: 'sk-b', models: [] }
+      });
+
+      // 第二个请求必须等待成员创建锁，不得在第一个请求落库前并发进入 create。
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(mocks.group.create).toHaveBeenCalledTimes(1);
+
+      releaseFirstCreate.resolve();
+      const [firstResult, secondResult] = await Promise.allSettled([firstPromise, secondPromise]);
+
+      expect(firstResult).toEqual({ status: 'fulfilled', value: { id: 2 } });
+      expect(secondResult.status).toBe('rejected');
+      if (secondResult.status === 'rejected') {
+        expect(secondResult.reason).toBeInstanceOf(UserError);
+        expect(secondResult.reason.message).toBe(ModelErrEnum.teamChannelLimitExceeded);
+      }
+      expect(mocks.group.create).toHaveBeenCalledTimes(1);
+      expect(existingChannels).toHaveLength(2);
     });
 
     it('rejects private/loopback/metadata base_url for team channels (SSRF protection) while allowing system channels', async () => {
@@ -700,6 +760,43 @@ describe('channel service', () => {
 
       expect(mocks.group.batchDelete).not.toHaveBeenCalled();
     });
+
+    it('audits confirmed succeeded status changes before rethrowing when batchUpdateStatus partially fails', async () => {
+      const ids = Array.from({ length: 12 }, (_, i) => i + 1);
+      const firstError = new Error('channel 1 status failed');
+      mocks.group.get.mockImplementation((id: number) =>
+        Promise.resolve(makeChannel(id, { name: `ch-${id}`, status: id === 12 ? 2 : 1 }))
+      );
+      mocks.group.batchUpdateStatus.mockResolvedValueOnce({
+        succeededIds: ids.slice(1),
+        failures: [{ id: 1, error: firstError }]
+      });
+
+      const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      try {
+        await expect(
+          batchOperateChannels({
+            teamId: TEAM_ID,
+            body: { ids, action: 'status', status: 2, channelType: 'team' },
+            tmbId: TMB_ID,
+            audit: { userId: 'u-1', teamId: TEAM_ID, tmbId: TMB_ID }
+          })
+        ).rejects.toBe(firstError);
+
+        // 1 失败未审计，12 原状态已为 2 未变化，仅记录 2..11 共 10 条确认成功变更。
+        expect(addAuditSpy).toHaveBeenCalledTimes(1);
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamId: TEAM_ID,
+            tmbId: TMB_ID,
+            event: AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS,
+            params: { status: '2', count: '10' }
+          })
+        );
+      } finally {
+        addAuditSpy.mockRestore();
+      }
+    });
   });
 
   describe('updateChannel audit diffing', () => {
@@ -788,23 +885,23 @@ describe('channel service', () => {
       mocks.group.get.mockResolvedValue(fullChannel);
       mocks.group.update.mockClear();
 
-      await expect(
-        updateChannel({
-          id: 10,
-          channelType: 'team',
-          tmbId: TMB_ID,
-          channelData: { addModels: ['m-2000'] }
-        })
-      ).rejects.toBe(ModelErrEnum.invalidModelConfig);
+      const addModelsError = await updateChannel({
+        id: 10,
+        channelType: 'team',
+        tmbId: TMB_ID,
+        channelData: { addModels: ['m-2000'] }
+      }).catch((error) => error);
+      expect(addModelsError).toBeInstanceOf(UserError);
+      expect(addModelsError.message).toBe(ModelErrEnum.invalidModelConfig);
 
-      await expect(
-        updateChannel({
-          id: 10,
-          channelType: 'team',
-          tmbId: TMB_ID,
-          channelData: { setModelMapping: { 'm-2000': 'up/m-2000' } }
-        })
-      ).rejects.toBe(ModelErrEnum.invalidModelConfig);
+      const setMappingError = await updateChannel({
+        id: 10,
+        channelType: 'team',
+        tmbId: TMB_ID,
+        channelData: { setModelMapping: { 'm-2000': 'up/m-2000' } }
+      }).catch((error) => error);
+      expect(setMappingError).toBeInstanceOf(UserError);
+      expect(setMappingError.message).toBe(ModelErrEnum.invalidModelConfig);
       expect(mocks.group.update).not.toHaveBeenCalled();
 
       // 存量超过 2000 的渠道允许继续缩减
