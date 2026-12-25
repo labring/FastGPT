@@ -551,6 +551,14 @@ describe.each(
       activeAfter: new Date(now)
     });
     expect(multiActiveTeams).toEqual([team2]);
+    if (ctx.dialect === 'mongo') {
+      const paidTeams = await repo.listTeamIdsWithMultipleActivePlans({
+        activeAfter: new Date(now),
+        includeSinglePaid: true
+      });
+      expect(paidTeams).toContain(tiedLatestPlan.teamId);
+      expect(paidTeams).not.toContain(team1);
+    }
 
     // 3. listExpiringSoon（未来 0~8 天内的非免费套餐）
     const expiringSoon = await repo.listExpiringSoon({
@@ -684,7 +692,7 @@ describe.each(
       ).toBe(false);
       expect((await repo.findById({ id: freeSub._id }))?.surplusPoints).toBe(470);
 
-      // 缺失 surplusPoints 的旧记录在重置前若发生透支扣费（-30），数据库端原子结转必须得到 470 而非覆盖为 500
+      // 缺失 surplusPoints 的旧记录在重置前若发生透支扣费（-30），新周期不追扣上期超额
       const missingSurplusTeam = createEntityId();
       const missingSurplusSub = await repo.create({
         data: {
@@ -711,9 +719,9 @@ describe.each(
           data: { expiredTime: nextExpired, totalPoints: 500 }
         })
       ).toBe(true);
-      expect((await repo.findById({ id: missingSurplusSub._id }))?.surplusPoints).toBe(470);
+      expect((await repo.findById({ id: missingSurplusSub._id }))?.surplusPoints).toBe(500);
 
-      // Mongo 历史 Decimal128('0.1') 与 Decimal128('-30') 余额可直接命中并正确结转，不因 JS 浮点归一化失配
+      // Mongo 历史 Decimal128('0.1') 与 Decimal128('-30') 余量均重置为新周期额度，不因 JS 浮点归一化失配
       if (ctx.dialect === 'mongo') {
         const decPosId = createEntityId();
         const decNegId = createEntityId();
@@ -761,7 +769,7 @@ describe.each(
             data: { expiredTime: nextExpired, totalPoints: 500 }
           })
         ).toBe(true);
-        expect((await repo.findById({ id: decNegId }))?.surplusPoints).toBe(470);
+        expect((await repo.findById({ id: decNegId }))?.surplusPoints).toBe(500);
       }
 
       expect(

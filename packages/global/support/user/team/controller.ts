@@ -1,3 +1,4 @@
+import type { PointReminder } from '../../wallet/sub/type';
 import type { TeamMetaType } from '../type';
 import type { TeamMemberRoleEnum } from './constant';
 import type { TeamMemberSchema, ThirdPartyAccountType } from './type';
@@ -18,6 +19,7 @@ export type CreateTeamProps = {
 export type UpdateTeamProps = Omit<ThirdPartyAccountType, 'externalWorkflowVariable'> & {
   name?: string;
   avatar?: string;
+  pointReminder?: PointReminder;
   externalWorkflowVariable?: { key: string; value: string };
 };
 

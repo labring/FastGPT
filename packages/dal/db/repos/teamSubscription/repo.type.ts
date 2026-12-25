@@ -384,6 +384,7 @@ export type TeamSubscriptionRepository = {
 
   listTeamIdsWithMultipleActivePlans: (
     params: {
+      includeSinglePaid?: boolean;
       activeAfter: Date;
     } & DbReadOptions
   ) => Promise<string[]>;
@@ -401,8 +402,7 @@ export type TeamSubscriptionRepository = {
 
   /**
    * 仅当记录仍为免费标准套餐且 `expiredTime` 等于 `expectedExpiredTime` 时原子更新。
-   * - `grantPoints` 会在数据库端原子结转负余额（`surplusPoints < 0 ? surplusPoints + grantPoints : grantPoints`），
-   *   避免缺失字段、历史 Decimal128 精度差异及并发透支扣费被旧快照覆盖；
+   * - 新周期全额发放 `grantPoints`，已耗尽的套餐不重复抵扣超额消费。
    * - `id` 非法、无有效更新字段或已被并发重置/变更时返回 `false`；
    * - 条件命中时返回 `true`（同值写入语义与 `updateById` 一致）；
    * - 过渡期暂设为可选（待独立 OceanBase 适配 PR 接入后收紧为必填）。

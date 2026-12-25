@@ -283,6 +283,7 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
       'billingNotify.lackOfPoints.zh',
       'billingNotify.pointsThirtyPercentRemain.zh',
       'billingNotify.pointsTenPercentRemain.zh',
+      'billingNotify.pointsLow.zh',
       'billingNotify.expireSoon.zh',
       'billingNotify.expired.zh'
     ],

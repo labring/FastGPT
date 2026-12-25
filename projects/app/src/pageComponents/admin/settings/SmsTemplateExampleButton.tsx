@@ -20,6 +20,7 @@ export const SMS_TEMPLATE_EXAMPLES = {
   lackOfPoints: '尊敬的${name}团队，您的AI积分已耗尽，AI相关功能已停止运行，请及时登录平台充值。',
   pointsThirtyPercentRemain:
     '尊敬的${name}团队，您的AI积分已不足30%，为保障服务正常运行，请及时登录平台充值。',
+  pointsLow: '尊敬的${name}团队，您的剩余积分已达到或低于${threshold}积分，请及时登录平台充值。',
   pointsTenPercentRemain:
     '尊敬的${name}团队，您的AI积分已不足10%，即将耗尽，为保障服务正常运行，请及时登录平台充值。',
   freeClean:

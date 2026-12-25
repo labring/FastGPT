@@ -15,6 +15,8 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateTeamWriteSchema,
+  PointNoticeSchema,
+  type PointNotice,
   DEFAULT_TEAM_PAGE_LIMIT,
   MAX_TEAM_PAGE_LIMIT,
   TeamAdminPageItemReadSchema,
@@ -68,6 +70,8 @@ const TEAM_INFORM_TARGET_PROJECTION = {
   _id: 1,
   ownerId: 1,
   name: 1,
+  pointReminder: 1,
+  pointNotice: 1,
   notificationAccount: 1
 } as const;
 const TEAM_ADMIN_PAGE_PROJECTION = {
@@ -443,6 +447,30 @@ export class MongoTeamRepository
       .findOne({ _id: idOid }, TEAM_EXTERNAL_PROVIDER_PROJECTION, readOpts)
       .lean();
     return this.parseNullable(doc, TeamExternalProviderReadSchema);
+  }
+
+  async savePointNotice({
+    id,
+    notice,
+    expectedRevision,
+    tx
+  }: {
+    id: string;
+    notice: PointNotice;
+    expectedRevision?: string | null;
+  } & DbWriteOptions): Promise<boolean> {
+    const oid = this.tryOid(id);
+    if (!oid) return false;
+    const result = await this.model.updateOne(
+      {
+        _id: oid,
+        deleteTime: null,
+        ...(expectedRevision !== undefined ? { 'pointNotice.revision': expectedRevision } : {})
+      },
+      { $set: { pointNotice: PointNoticeSchema.parse(notice) } },
+      this.txOpts(tx)
+    );
+    return result.matchedCount > 0;
   }
 
   async findInformTargetById({
@@ -924,6 +952,9 @@ export class MongoTeamRepository
       setFields.avatar = parsed.avatar;
     }
 
+    if (parsed.pointReminder !== undefined) {
+      setFields.pointReminder = parsed.pointReminder;
+    }
     if (parsed.openaiAccount === null) {
       unsetFields.openaiAccount = 1;
     } else if (parsed.openaiAccount !== undefined) {

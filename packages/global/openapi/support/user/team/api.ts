@@ -17,6 +17,7 @@ import {
 } from '../../../../support/user/team/type';
 import {
   ClientTeamPlanStatusSchema,
+  PointReminderSchema,
   PlanLevelFormatSchema,
   TeamSubSchema
 } from '../../../../support/wallet/sub/type';
@@ -477,6 +478,10 @@ export type TeamChangeOwnerResponseType = z.infer<typeof TeamChangeOwnerResponse
  * Method: PUT
  * ============================================================================ */
 export const UpdateTeamBodySchema = z.object({
+  pointReminder: PointReminderSchema.optional().meta({
+    description: '团队积分提醒，default 跟随套餐，off 关闭，整数 1 到 100000 指定阈值',
+    example: 200
+  }),
   name: z.string().max(100).optional().meta({
     example: '我的团队',
     description: '团队名称'

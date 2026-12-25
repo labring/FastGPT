@@ -7,7 +7,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import ExtraPlan from '@/pageComponents/price/ExtraPlan';
 import StandardPlan, { BillingModeSwitch } from '@/pageComponents/price/Standard';
 import PricePlanTabs from '@/pageComponents/price/PricePlanTabs';
-import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
+import { RemainingPoints, DatasetUsage } from '../ResourceAmount';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { SubModeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -122,95 +122,60 @@ export const RechargeModal = ({
   return (
     <MyModal
       isOpen
-      title={title ?? t('common:user.Pay')}
+      title={
+        <Flex align="center" gap={3} wrap="wrap">
+          {title ?? t('account_info:plan_usage')}
+          <Button
+            size="sm"
+            variant="link"
+            color="primary.600"
+            onClick={() => {
+              router.push('/account/usage');
+              onClose();
+              onPaySuccess();
+            }}
+          >
+            {t('account_info:view_usage_records')}
+          </Button>
+        </Flex>
+      }
       onClose={onClose}
       isCentered
       minW={'90%'}
       maxH={'90%'}
       onClickCapture={() => setShareBrandHighlightActive(false)}
     >
-      <Flex alignItems={'center'} mb={6}>
-        <Flex>
-          <FormLabel fontSize={'16px'} fontWeight={'medium'} color={'myGray.900'}>
-            {t('common:support.wallet.subscription.Current plan')}
-          </FormLabel>
-          <Box fontSize={'14px'} ml={5} color={'myGray.900'}>
-            {t(planName)}
+      {teamPlanStatus && (
+        <Flex
+          mb={6}
+          p={[4, 6]}
+          gap={5}
+          borderWidth="1px"
+          borderColor="myGray.200"
+          rounded="md"
+          direction={['column', 'column', 'row']}
+        >
+          <Box flex={1}>
+            <Box color="myGray.600" fontSize="xs">
+              {t('account_info:current_package')}
+            </Box>
+            <Box fontSize="24px" fontWeight="medium">
+              {t(planName)}
+            </Box>
+          </Box>
+          <Box flex={1} borderStartWidth={[0, 0, '1px']} ps={[0, 0, 6]}>
+            <Box color="myGray.600" fontSize="xs">
+              {t('account_info:remaining_points')}
+            </Box>
+            <Box fontSize="24px" fontWeight="medium">
+              <RemainingPoints status={teamPlanStatus} />
+            </Box>
+          </Box>
+          <Box flex={1} borderStartWidth={[0, 0, '1px']} ps={[0, 0, 6]}>
+            <DatasetUsage status={teamPlanStatus} />
           </Box>
         </Flex>
-        <Box flex={1} />
-        <Button
-          size={'md'}
-          variant={'transparentBase'}
-          color={'primary.700'}
-          onClick={() => {
-            router.push('/account/usage');
-            onClose();
-            onPaySuccess();
-          }}
-        >
-          {t('common:usage_records')}
-        </Button>
-      </Flex>
-
-      <Flex mb={6} gap={8} w={'100%'}>
-        <Box flex={1}>
-          <Flex gap={4} alignItems={'center'} mb={2}>
-            <Box fontSize={'16px'} fontWeight={'medium'} color={'myGray.900'}>
-              {t('common:support.wallet.subscription.AI points usage')}
-            </Box>
-            <Box
-              fontSize={'14px'}
-              fontWeight={'medium'}
-            >{`${teamPlanStatus?.usedPoints === null ? t('common:Unlimited') : Math.round(teamPlanStatus?.usedPoints ?? 0)} / ${teamPlanStatus?.totalPoints ?? t('common:Unlimited')}`}</Box>
-          </Flex>
-          <Flex h={2} w={'full'} p={0.5} bg={'primary.50'} borderRadius={'md'}>
-            <Box
-              borderRadius={'sm'}
-              transition="width 0.3s"
-              w={`${teamPlanStatus?.totalPoints && teamPlanStatus.usedPoints !== null ? Math.max((teamPlanStatus.usedPoints / teamPlanStatus.totalPoints) * 100, 0) : 0}%`}
-              bg={`${
-                teamPlanStatus?.totalPoints && teamPlanStatus.usedPoints !== null
-                  ? (teamPlanStatus.usedPoints / teamPlanStatus.totalPoints) * 100 < 50
-                    ? 'primary'
-                    : (teamPlanStatus.usedPoints / teamPlanStatus.totalPoints) * 100 < 80
-                      ? 'yellow'
-                      : 'red'
-                  : 'primary'
-              }.500`}
-            />
-          </Flex>
-        </Box>
-        <Box flex={1}>
-          <Flex gap={4} alignItems={'center'} mb={2}>
-            <Box fontSize={'16px'} fontWeight={'medium'} color={'myGray.900'}>
-              {t('common:support.user.team.Dataset usage')}
-            </Box>
-            <Box
-              fontSize={'14px'}
-              fontWeight={'medium'}
-            >{`${teamPlanStatus?.usedDatasetIndexSize || 0} / ${teamPlanStatus?.datasetMaxSize ?? t('common:Unlimited')}`}</Box>
-          </Flex>
-          <Flex h={2} w={'full'} p={0.5} bg={'primary.50'} borderRadius={'md'}>
-            <Box
-              borderRadius={'sm'}
-              transition="width 0.3s"
-              w={`${teamPlanStatus?.datasetMaxSize ? Math.max((teamPlanStatus.usedDatasetIndexSize / teamPlanStatus.datasetMaxSize) * 100, 0) : 0}%`}
-              bg={`${
-                teamPlanStatus?.datasetMaxSize
-                  ? (teamPlanStatus.usedDatasetIndexSize / teamPlanStatus.datasetMaxSize) * 100 < 50
-                    ? 'primary'
-                    : (teamPlanStatus.usedDatasetIndexSize / teamPlanStatus.datasetMaxSize) * 100 <
-                        80
-                      ? 'yellow'
-                      : 'red'
-                  : 'primary'
-              }.500`}
-            />
-          </Flex>
-        </Box>
-      </Flex>
-
+      )}
       <Box
         p={8}
         bg={'myGray.50'}

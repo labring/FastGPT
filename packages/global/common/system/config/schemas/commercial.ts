@@ -32,12 +32,14 @@ const BillingNotifySmsTemplateSchema = z.strictObject({
 });
 
 const BillingNotifyConfigSchema = z.strictObject({
-  // 余额不足预警模板
+  // 积分用尽通知模板
   lackOfPoints: BillingNotifySmsTemplateSchema.prefault({}),
   // 积分剩余 30% 预警模板
   pointsThirtyPercentRemain: BillingNotifySmsTemplateSchema.prefault({}),
   // 积分即将耗尽提醒模板
   pointsTenPercentRemain: BillingNotifySmsTemplateSchema.prefault({}),
+  // 可配置阈值的积分预警模板
+  pointsLow: BillingNotifySmsTemplateSchema.prefault({}),
   // 免费版知识库清理预警模板
   freeClean: BillingNotifySmsTemplateSchema.prefault({}),
   // 套餐即将到期提醒模板

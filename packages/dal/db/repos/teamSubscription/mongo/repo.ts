@@ -543,16 +543,28 @@ export class MongoTeamSubscriptionRepository
 
   async listTeamIdsWithMultipleActivePlans({
     activeAfter,
+    includeSinglePaid,
     tx,
     useReadReplica
-  }: { activeAfter: Date } & DbReadOptions): Promise<string[]> {
+  }: { activeAfter: Date; includeSinglePaid?: boolean } & DbReadOptions): Promise<string[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
     const validActiveAfter = PersistedDateSchema.parse(activeAfter);
 
     const pipeline: PipelineStage[] = [
       {
         $match: {
-          expiredTime: { $gt: validActiveAfter }
+          expiredTime: { $gt: validActiveAfter },
+          ...(includeSinglePaid
+            ? {
+                $or: [
+                  { type: { $in: [SubTypeEnum.extraPoints, SubTypeEnum.extraDatasetSize] } },
+                  {
+                    type: SubTypeEnum.standard,
+                    currentSubLevel: { $exists: true, $nin: [null, StandardSubLevelEnum.free] }
+                  }
+                ]
+              }
+            : {})
         }
       },
       {
@@ -563,7 +575,7 @@ export class MongoTeamSubscriptionRepository
       },
       {
         $match: {
-          subscriptionCount: { $gte: 2 }
+          subscriptionCount: { $gte: includeSinglePaid ? 1 : 2 }
         }
       },
       {
@@ -655,13 +667,7 @@ export class MongoTeamSubscriptionRepository
       {
         $set: {
           ...setFields,
-          surplusPoints: {
-            $cond: [
-              { $lt: [{ $ifNull: ['$surplusPoints', 0] }, 0] },
-              { $add: ['$surplusPoints', validGrantPoints] },
-              validGrantPoints
-            ]
-          }
+          surplusPoints: validGrantPoints
         }
       }
     ];

@@ -1,3 +1,4 @@
+import { PointReminderSchema } from '@fastgpt/global/support/wallet/sub/type';
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -203,11 +204,22 @@ export const TeamExternalProviderReadSchema = z.object({
 });
 export type TeamExternalProviderDTO = z.infer<typeof TeamExternalProviderReadSchema>;
 
-/** 模型下架通知与团队通知任务窄 Read Schema（仅投影 `_id`/`ownerId`/`name`/`notificationAccount`，缺名历史团队保留进入投递判断）。 */
+// 付费团队的提醒周期随积分发放重置，不能使用 30 天自动清理的通用计数器。
+export const PointNoticeSchema = z.object({
+  revision: z.string().min(1),
+  lowCount: z.int().min(0).max(2),
+  lastLowAt: z.number().optional(),
+  exhausted: z.boolean()
+});
+export type PointNotice = z.infer<typeof PointNoticeSchema>;
+
+/** 团队通知目标及积分提醒设置。 */
 export const TeamInformTargetReadSchema = z.object({
   _id: EntityIdSchema,
   ownerId: OptionalEntityIdSchema,
   name: OptionalDisplayStringSchema,
+  pointReminder: PointReminderSchema.optional(),
+  pointNotice: PointNoticeSchema.optional(),
   notificationAccount: NullableDisplayStringSchema
 });
 export type TeamInformTargetDTO = z.infer<typeof TeamInformTargetReadSchema>;
@@ -252,6 +264,7 @@ export type UpdateTeamProfileWriteInput = z.input<typeof UpdateTeamProfileWriteS
 
 /** 更新团队配置及外部凭据/环境变量写契约（保留 `$unset` 清除语义）。 */
 export const UpdateTeamSettingsWriteSchema = z.object({
+  pointReminder: PointReminderSchema.optional(),
   name: z.string().optional(),
   avatar: z.string().optional(),
   openaiAccount: z
@@ -326,6 +339,10 @@ export type TeamRepository = {
     params: { id: string } & DbReadOptions
   ) => Promise<TeamExternalProviderDTO | null>;
 
+  /** 条件更新提醒状态，防止旧扫描覆盖到账后的新周期。 */
+  savePointNotice?: (
+    params: { id: string; notice: PointNotice; expectedRevision?: string | null } & DbWriteOptions
+  ) => Promise<boolean>;
   findInformTargetById: (
     params: { id: string } & DbReadOptions
   ) => Promise<TeamInformTargetDTO | null>;

@@ -40,6 +40,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
+import updateTeamHandler from '@/pages/api/support/user/team/update';
 import getTeamPlanStatusHandler from '@/pages/api/support/user/team/plan/getTeamPlanStatus';
 
 afterEach(() => {
@@ -49,6 +50,50 @@ afterEach(() => {
 });
 
 describe('getTeamPlanStatus', () => {
+  it('仅团队管理员和所有者可更新提醒，状态接口读回设置并拒绝越界值', async () => {
+    configureAgentQuota();
+    const {
+      owner,
+      manager,
+      members: [member]
+    } = await getFakeUsers(1);
+    teamSubRepoOverrides.listByTeam = vi.fn().mockResolvedValue([
+      {
+        _id: '507f1f77bcf86cd799439012',
+        teamId: owner.teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.free,
+        totalPoints: 100,
+        surplusPoints: -20,
+        expiredTime: new Date('2099-01-01')
+      },
+      {
+        _id: '507f1f77bcf86cd799439013',
+        teamId: owner.teamId,
+        type: SubTypeEnum.extraPoints,
+        totalPoints: 500,
+        surplusPoints: 0,
+        expiredTime: new Date('2099-01-01')
+      }
+    ]);
+    const read = async () => (await Call(getTeamPlanStatusHandler, { auth: owner })).data;
+    const update = (auth: typeof owner, pointReminder: string | number) =>
+      Call(updateTeamHandler, { auth, body: { pointReminder } });
+    expect(await read()).toMatchObject({
+      remainingPoints: 0,
+      pointSources: [],
+      pointReminder: 'default',
+      defaultPointThreshold: 200
+    });
+    expect((await update(owner, 100000)).code).toBe(200);
+    expect(await read()).toMatchObject({ pointReminder: 100000 });
+    expect((await update(manager, 'off')).code).toBe(200);
+    expect((await update(member, 200)).code).not.toBe(200);
+    for (const n of [0, 100001, 1.25, '200']) expect((await update(owner, n)).code).not.toBe(200);
+    expect(await read()).toMatchObject({ pointReminder: 'off' });
+    expect((await update(manager, 'default')).code).toBe(200);
+    expect(await read()).toMatchObject({ pointReminder: 'default' });
+  });
   it('reports the real Agent count above quota, includes chatAgent, and excludes tools and folders', async () => {
     configureAgentQuota();
     const { owner } = await getFakeUsers(0);

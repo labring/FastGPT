@@ -191,6 +191,7 @@ export const adminConfigPageFieldsMap: Record<string, readonly string[]> = {
     'commercial.billingNotify.lackOfPoints.zh',
     'commercial.billingNotify.pointsThirtyPercentRemain.zh',
     'commercial.billingNotify.pointsTenPercentRemain.zh',
+    'commercial.billingNotify.pointsLow.zh',
     'commercial.billingNotify.expireSoon.zh',
     'commercial.billingNotify.expired.zh',
     'commercial.billingNotify.freeClean.zh',

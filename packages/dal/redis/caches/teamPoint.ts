@@ -35,6 +35,7 @@ const noopLogger: RedisCacheLogger<'warn'> = {
  * 返回 miss 让 wallet service 回源 Mongo。写入、增量和清理失败只记录 warning，不覆盖钱包主流程。
  */
 export class TeamPointCache {
+  static readonly ttlMs = TEAM_POINT_CACHE_TTL_MS;
   private readonly redis: RedisCacheAdapter;
   private readonly logger: RedisCacheLogger<'warn'>;
 

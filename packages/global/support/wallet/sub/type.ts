@@ -276,7 +276,32 @@ export const TeamPlanStandardSchema = z.object({
 
 export type TeamPlanStandardType = z.infer<typeof TeamPlanStandardSchema>;
 
+export const PointReminderSchema = z
+  .union([z.literal('default'), z.literal('off'), z.int().min(1).max(100000)])
+  .meta({
+    description: '团队积分提醒，默认、关闭或自定义积分阈值',
+    example: 1500
+  });
+export type PointReminder = z.infer<typeof PointReminderSchema>;
+
 export const TeamPlanStatusSchema = z.object({
+  remainingPoints: z.number().nonnegative().nullable().optional(),
+  defaultPointThreshold: z
+    .number()
+    .optional()
+    .meta({ description: '有未过期付费套餐时返回默认提醒积分数', example: 200 }),
+  pointSources: z
+    .array(
+      z.object({
+        id: z.string(),
+        standard: z.boolean(),
+        remaining: z.number(),
+        total: z.number(),
+        expiresAt: z.number().optional()
+      })
+    )
+    .optional()
+    .meta({ description: '按到期时间排列的可用积分来源，时间为毫秒时间戳' }),
   [SubTypeEnum.standard]: TeamPlanStandardSchema.optional(),
   totalPoints: z.number().nullable(),
   usedPoints: z.number().nullable(),
@@ -285,6 +310,7 @@ export const TeamPlanStatusSchema = z.object({
 export type TeamPlanStatusType = z.infer<typeof TeamPlanStatusSchema>;
 
 export const ClientTeamPlanStatusSchema = TeamPlanStatusSchema.extend({
+  pointReminder: PointReminderSchema.optional(),
   usedMember: z.int(),
   usedAppAmount: z.int(),
   usedDatasetSize: z.int(),

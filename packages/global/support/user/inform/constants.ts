@@ -62,6 +62,7 @@ export enum SendInformTemplateCodeEnum {
   FREE_CLEAN = 'FREE_CLEAN', // 免费版清理
 
   POINTS_THIRTY_PERCENT_REMAIN = 'POINTS_THIRTY_PERCENT_REMAIN', // 积分30%剩余
+  POINTS_LOW = 'POINTS_LOW', // 积分余量达到提醒阈值
   POINTS_TEN_PERCENT_REMAIN = 'POINTS_TEN_PERCENT_REMAIN', // 积分10%剩余
   LACK_OF_POINTS = 'LACK_OF_POINTS', // 积分不足
 

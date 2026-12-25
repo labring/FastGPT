@@ -19,7 +19,6 @@ import {
   type TeamSubSchemaType,
   type StandSubPlanLevelMapType
 } from '@fastgpt/global/support/wallet/sub/type';
-import dayjs from 'dayjs';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { addMonths, addDays } from 'date-fns';
 import { TeamPointCache, teamQpmCache } from '@fastgpt/dal/redis/caches';
@@ -125,7 +124,10 @@ export const buildStandardPlan = (
   nextMode: standard.nextMode ?? standard.currentMode ?? SubModeEnum.month,
   nextSubLevel: standard.nextSubLevel ?? standard.currentSubLevel,
   totalPoints: normalizeUnlimitedValue(standard.totalPoints),
-  surplusPoints: normalizeUnlimitedValue(standard.surplusPoints),
+  surplusPoints:
+    typeof standard.surplusPoints !== 'number'
+      ? null
+      : normalizeUnlimitedValue(Math.max(0, standard.surplusPoints)),
   currentExtraDatasetSize: standard.currentExtraDatasetSize ?? 0,
   name: standardConstants.name,
   desc: standardConstants.desc,
@@ -192,7 +194,7 @@ export const initTeamFreePlan = async ({
 }: {
   teamId: string;
   isWecomTeam?: boolean;
-  /** 仅用于懒重置并发防重：传入观察到的旧 `expiredTime`，仅首个匹配更新会在数据库端原子结转负余额并重置周期。 */
+  /** 仅用于懒重置并发防重：传入观察到的旧 `expiredTime`，仅首个匹配更新重置周期，不追扣上期超额部分。 */
   expectedExpiredTime?: Date;
   /** 仅用于缺失套餐时的懒初始化：若已被并发创建，直接返回现有记录而不覆盖积分。 */
   createOnlyIfMissing?: boolean;
@@ -275,20 +277,13 @@ export const initTeamFreePlan = async ({
       return {
         ...freePlan,
         ...baseResetPatch,
-        surplusPoints:
-          freePlan.surplusPoints && freePlan.surplusPoints < 0
-            ? freePlan.surplusPoints + freePoints
-            : freePoints
+        surplusPoints: freePoints
       };
     }
 
-    const nextSurplusPoints =
-      freePlan.surplusPoints && freePlan.surplusPoints < 0
-        ? freePlan.surplusPoints + freePoints
-        : freePoints;
     const resetPatch = {
       ...baseResetPatch,
-      surplusPoints: nextSurplusPoints
+      surplusPoints: freePoints
     };
     await teamSubRepo.updateById({
       id: freePlan._id,
@@ -440,6 +435,15 @@ export const getTeamStandPlan = async ({
   };
 };
 
+// 付费附加包可与免费主套餐共存。旧企业版沿用高级版阈值，其他历史付费档按基础版。
+const getDefaultPointThreshold = (level: TeamSubscriptionDTO['currentSubLevel']) => {
+  if (!level || level === StandardSubLevelEnum.free) return 200;
+  if (level === StandardSubLevelEnum.custom) return 5000;
+  if (level === StandardSubLevelEnum.advanced || level === StandardSubLevelEnum.enterprise)
+    return 3000;
+  return 1000;
+};
+
 /** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
 const readTeamPlanSnapshot = async ({
   teamId,
@@ -463,11 +467,24 @@ const readTeamPlanSnapshot = async ({
 
   /* Get all standardPlans and active standardPlan */
   const now = Date.now();
+  const isActive = (plan: TeamSubscriptionDTO) =>
+    (!plan.startTime || plan.startTime.getTime() <= now) &&
+    (!plan.expiredTime || plan.expiredTime.getTime() > now);
+  // 到期清理任务有延迟，免费套餐仍需进入下方懒重置逻辑。
   const { teamStandardPlans, standardPlan, standardConstants, resolvedStandard } =
-    resolveTeamStandardPlan({ plans, standardPlans, now });
-
-  const extraDatasetSize = plans.filter((plan) => plan.type === SubTypeEnum.extraDatasetSize);
-  const extraPoints = plans.filter((plan) => plan.type === SubTypeEnum.extraPoints);
+    resolveTeamStandardPlan({
+      plans: plans.filter(
+        (plan) => plan.currentSubLevel === StandardSubLevelEnum.free || isActive(plan)
+      ),
+      standardPlans,
+      now
+    });
+  const extraDatasetSize = plans.filter(
+    (plan) => plan.type === SubTypeEnum.extraDatasetSize && isActive(plan)
+  );
+  const extraPoints = plans.filter(
+    (plan) => plan.type === SubTypeEnum.extraPoints && isActive(plan)
+  );
 
   // Free user, first login after expiration. The free subscription plan will be reset
   if (teamStandardPlans.length === 0) {
@@ -482,7 +499,7 @@ const readTeamPlanSnapshot = async ({
     standardPlan &&
     standardPlan.expiredTime &&
     standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
-    dayjs(standardPlan.expiredTime).isBefore(new Date())
+    standardPlan.expiredTime.getTime() <= now
   ) {
     if (hasRetriedFreePlanInit) {
       throw new Error(`Failed to reset expired free standard plan for team ${teamId}`);
@@ -495,18 +512,49 @@ const readTeamPlanSnapshot = async ({
     return readTeamPlanSnapshot({ teamId, hasRetriedFreePlanInit: true });
   }
 
+  // 已耗尽的包仍决定提醒资格。仅当前主套餐和生效的积分包参与可用量计算。
+  const paid = plans.some(
+    (plan) =>
+      plan.expiredTime &&
+      plan.expiredTime.getTime() > now &&
+      (plan.type !== SubTypeEnum.standard ||
+        (plan.currentSubLevel && plan.currentSubLevel !== StandardSubLevelEnum.free))
+  );
+  const current = standardPlan && isActive(standardPlan) ? standardPlan : undefined;
+  const sources = current ? [current, ...extraPoints] : extraPoints;
   const totalPoints = standardPlans
-    ? normalizeUnlimitedValue(
-        (standardPlan?.totalPoints || 0) +
-          extraPoints.reduce((acc, cur) => acc + (cur.totalPoints || 0), 0)
-      )
+    ? normalizeUnlimitedValue(sources.reduce((sum, plan) => sum + (plan.totalPoints ?? 0), 0))
     : null;
-  const surplusPoints = standardPlans
-    ? normalizeUnlimitedValue(
-        (standardPlan?.surplusPoints || 0) +
-          extraPoints.reduce((acc, cur) => acc + (cur.surplusPoints || 0), 0)
-      )
-    : null;
+  // 每项独立截断，先相加再取零会让一个已耗尽的包侵占其他包的可用积分。
+  const surplusPoints =
+    totalPoints === null
+      ? null
+      : normalizeUnlimitedValue(
+          sources.reduce((sum, plan) => sum + Math.max(0, plan.surplusPoints ?? 0), 0)
+        );
+  const pointSources =
+    surplusPoints === null
+      ? []
+      : sources
+          .flatMap((plan) => {
+            if (!plan.surplusPoints || plan.surplusPoints <= 0) return [];
+            return [
+              {
+                id: plan._id,
+                standard: plan.type === SubTypeEnum.standard,
+                remaining: plan.surplusPoints,
+                total: plan.totalPoints ?? plan.surplusPoints,
+                expiresAt: plan.expiredTime?.getTime()
+              }
+            ];
+          })
+          .sort(
+            (a, b) =>
+              (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity) || a.id.localeCompare(b.id)
+          );
+  const defaultPointThreshold = paid
+    ? getDefaultPointThreshold(current?.currentSubLevel)
+    : undefined;
 
   const configuredStandardMaxDatasetSize =
     standardPlan?.currentSubLevel && standardPlans
@@ -528,10 +576,16 @@ const readTeamPlanSnapshot = async ({
   // 未知套餐开始与到期均无写事件。只要还可能生效，就不能缓存当前免费版或历史权益。
   const cacheable = !plans.some(
     (plan) =>
-      plan.type === SubTypeEnum.standard &&
-      plan.currentSubLevel === UNKNOWN_ENUM_VALUE &&
-      plan.expiredTime &&
-      plan.expiredTime.getTime() > now
+      (plan.startTime &&
+        plan.startTime.getTime() > now &&
+        plan.startTime.getTime() <= now + TeamPointCache.ttlMs) ||
+      (plan.expiredTime &&
+        plan.expiredTime.getTime() > now &&
+        plan.expiredTime.getTime() <= now + TeamPointCache.ttlMs) ||
+      (plan.type === SubTypeEnum.standard &&
+        plan.currentSubLevel === UNKNOWN_ENUM_VALUE &&
+        plan.expiredTime &&
+        plan.expiredTime.getTime() > now)
   );
   if (totalPoints === null || surplusPoints === null || !cacheable) {
     void teamPointCache.clear(teamId);
@@ -544,6 +598,9 @@ const readTeamPlanSnapshot = async ({
     standardPlan,
     status: {
       [SubTypeEnum.standard]: resolvedStandard,
+      pointSources,
+      remainingPoints: surplusPoints,
+      defaultPointThreshold,
       totalPoints,
       usedPoints:
         totalPoints === null || surplusPoints === null ? null : totalPoints - surplusPoints,
@@ -574,10 +631,7 @@ export const teamPoint = {
     const planStatus = await getTeamPlanStatus({ teamId });
     return {
       totalPoints: planStatus.totalPoints,
-      surplusPoints:
-        planStatus.totalPoints === null || planStatus.usedPoints === null
-          ? null
-          : planStatus.totalPoints - planStatus.usedPoints,
+      surplusPoints: planStatus.remainingPoints ?? null,
       usedPoints: planStatus.usedPoints
     };
   },

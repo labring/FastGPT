@@ -49,11 +49,20 @@ export const withTeamResourceQuotaLock = <T>(
   );
 };
 
-export type TeamAIPointBalance = Pick<TeamPlanStatusType, 'totalPoints' | 'usedPoints'>;
+export type TeamAIPointBalance = Pick<
+  TeamPlanStatusType,
+  'totalPoints' | 'usedPoints' | 'remainingPoints'
+>;
 
-/** 按套餐余额判断是否还有可用积分，null 表示不限额。 */
-export const hasTeamAIPoints = ({ totalPoints, usedPoints }: TeamAIPointBalance) =>
-  totalPoints === null || usedPoints === null || usedPoints < totalPoints;
+/** 优先比较原始余量，避免极小正值被总量与用量的浮点减法抹掉。兼容旧的双字段快照。 */
+export const hasTeamAIPoints = ({
+  totalPoints,
+  usedPoints,
+  remainingPoints
+}: TeamAIPointBalance) =>
+  remainingPoints === undefined
+    ? totalPoints === null || usedPoints === null || usedPoints < totalPoints
+    : remainingPoints === null || remainingPoints > 0;
 
 export const checkTeamAIPoints = async (
   teamId: string,
@@ -61,11 +70,14 @@ export const checkTeamAIPoints = async (
 ) => {
   if (!getSystemInstanceConfig().commercial.subPlans?.standard) return;
 
-  const { totalPoints, usedPoints } = refreshBalance
+  const balance = refreshBalance
     ? await getTeamPlanStatus({ teamId })
     : await teamPoint.getTeamPoints({ teamId });
 
-  if (!hasTeamAIPoints({ totalPoints, usedPoints })) {
+  const { totalPoints, usedPoints } = balance;
+  const remainingPoints =
+    'surplusPoints' in balance ? balance.surplusPoints : balance.remainingPoints;
+  if (!hasTeamAIPoints({ totalPoints, usedPoints, remainingPoints })) {
     return Promise.reject(TeamErrEnum.aiPointsNotEnough);
   }
 
@@ -188,10 +200,16 @@ export const checkDatasetIndexLimit = async ({
   teamId: string;
   insertLen?: number;
 }): Promise<TeamAIPointBalance> => {
-  const [{ standard, totalPoints, usedPoints, datasetMaxSize }, usedDatasetIndexSize] =
-    await Promise.all([getTeamPlanStatus({ teamId }), getVectorCountByTeamId(teamId)]);
+  const [
+    { standard, totalPoints, usedPoints, remainingPoints, datasetMaxSize },
+    usedDatasetIndexSize
+  ] = await Promise.all([getTeamPlanStatus({ teamId }), getVectorCountByTeamId(teamId)]);
 
-  const teamPoints = { totalPoints, usedPoints };
+  const teamPoints = {
+    totalPoints,
+    usedPoints,
+    ...(remainingPoints !== undefined ? { remainingPoints } : {})
+  };
   if (!standard) return teamPoints;
 
   if (datasetMaxSize !== null && usedDatasetIndexSize + insertLen >= datasetMaxSize) {

@@ -275,12 +275,16 @@ export async function createDefaultTeam({
 }
 
 export async function updateTeam({
+  pointReminder,
   teamId,
   name,
   avatar,
   openaiAccount,
   externalWorkflowVariable
 }: UpdateTeamProps & { teamId: string }) {
+  if (pointReminder !== undefined && !injectRepo(TeamRepoToken).savePointNotice) {
+    throw new Error('Point reminders are unavailable for the current storage provider');
+  }
   if (openaiAccount?.key) {
     const baseUrl = openaiAccount.baseUrl || defaultUserOpenAIBaseUrl;
     await checkUrlSafety(baseUrl, 'openaiAccount.baseUrl');
@@ -307,6 +311,7 @@ export async function updateTeam({
           ...(name ? { name } : {}),
           ...(avatar ? { avatar } : {}),
           ...(openaiAccount !== undefined ? { openaiAccount } : {}),
+          ...(pointReminder !== undefined ? { pointReminder } : {}),
           ...(externalWorkflowVariable ? { externalWorkflowVariable } : {})
         },
         tx
