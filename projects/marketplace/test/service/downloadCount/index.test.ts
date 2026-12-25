@@ -1,12 +1,13 @@
 import { MARKETPLACE_PLUGIN_TYPES } from '@fastgpt/global/core/plugin/marketplace/type';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const aggregateMock = vi.hoisted(() => vi.fn());
+const bulkWriteMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/service/mongo/models/download', () => ({
   MongoDownloadCount: {
     aggregate: aggregateMock,
-    bulkWrite: vi.fn()
+    bulkWrite: bulkWriteMock
   }
 }));
 
@@ -259,4 +260,58 @@ describe('downloadCount admin stats helpers', () => {
       }
     });
   });
+});
+
+describe('increaseDownloadCount batching', () => {
+  const sumIncrements = (callIndex: number) =>
+    (bulkWriteMock.mock.calls[callIndex]?.[0] ?? []).reduce(
+      (sum: number, op: { updateOne: { update: { $inc: { downloadCount: number } } } }) =>
+        sum + op.updateOne.update.$inc.downloadCount,
+      0
+    );
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-05-03T10:15:00.000Z'));
+    bulkWriteMock.mockReset();
+    global.__downloadCache = [];
+    global.__batchTimer = undefined;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(['succeeds', 'fails'] as const)(
+    'keeps downloads recorded while a batch write is in flight for the next batch (write %s)',
+    async (outcome) => {
+      let finishFirstWrite: () => void = () => {};
+      bulkWriteMock
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              finishFirstWrite =
+                outcome === 'succeeds' ? resolve : () => reject(new Error('write failed'));
+            })
+        )
+        .mockResolvedValue({});
+
+      const { increaseDownloadCount } = await import('../../../src/service/downloadCount');
+
+      await increaseDownloadCount('tool-a', 'tool');
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(bulkWriteMock).toHaveBeenCalledTimes(1);
+      expect(sumIncrements(0)).toBe(1);
+
+      // Two more downloads arrive while the first bulkWrite is still pending.
+      await increaseDownloadCount('tool-a', 'tool');
+      await increaseDownloadCount('tool-b', 'tool');
+      finishFirstWrite();
+      await vi.advanceTimersByTimeAsync(10000);
+
+      expect(bulkWriteMock).toHaveBeenCalledTimes(2);
+      expect(sumIncrements(1)).toBe(2);
+      expect(global.__downloadCache).toEqual([]);
+    }
+  );
 });
