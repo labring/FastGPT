@@ -33,6 +33,7 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as chatS3SourceModule from '@fastgpt/service/common/s3/sources/chat';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { getSandboxStaticRuntimePaths } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile';
+import { resolvePausedToolOwnershipFromValues } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/interface';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import {
@@ -1374,6 +1375,7 @@ describe('dispatchRunAgent user context', () => {
         status: 'paused',
         pause: {
           toolCallId: 'call_ask_hidden',
+          modelResponseId: 'resp_ask_hidden',
           interactive: {
             type: 'agentAsk',
             params: {
@@ -1406,6 +1408,7 @@ describe('dispatchRunAgent user context', () => {
       type: 'suspended',
       pendingInterrupts: [
         expect.objectContaining({
+          parentModelResponseId: 'resp_ask_hidden',
           prompt: expect.objectContaining({
             type: 'agentAsk',
             params: expect.objectContaining({ toolCallId: 'call_ask_hidden' })
@@ -2034,7 +2037,12 @@ describe('dispatchRunAgent user context', () => {
               ],
               // call_tool_4 在 nodeState 仍残留欠费前的旧 ID，而权威 pendingInterrupts 已重签为 int_tool_4_resigned
               queuedPausedTools: [
-                { toolCallId: 'call_tool_1', interrupts: [int1] },
+                {
+                  toolCallId: 'call_tool_1',
+                  modelResponseId: 'resp_tool_1',
+                  functionName: 'sub_worker',
+                  interrupts: [int1]
+                },
                 { toolCallId: 'call_tool_2', interrupts: [int2] },
                 { toolCallId: 'call_tool_3', interrupts: [int3] },
                 { toolCallId: 'call_tool_4', interrupts: [int4Old] }
@@ -2054,19 +2062,35 @@ describe('dispatchRunAgent user context', () => {
     const props = createProps();
     props.checkpointContext = checkpointContext;
     const seenStepInputs: string[][] = [];
+    const seenChildrenParams: Array<
+      { toolCallId: string; modelResponseId?: string; functionName?: string } | undefined
+    > = [];
     const makeStepImpl =
       (
         text: string,
-        pause?: { toolCallId: string; interactive: ReturnType<typeof makeSubInterrupt>[] }
+        pause?: {
+          toolCallId: string;
+          modelResponseId?: string;
+          functionName?: string;
+          interactive: ReturnType<typeof makeSubInterrupt>[];
+        }
       ) =>
       async ({
         runtime,
         input
       }: {
         runtime: { emitEvent: (evt: AgentLoopEvent) => void };
-        input: { messages: ChatCompletionMessageParam[] };
+        input: {
+          messages: ChatCompletionMessageParam[];
+          childrenInteractiveParams?: {
+            toolCallId: string;
+            modelResponseId?: string;
+            functionName?: string;
+          };
+        };
       }) => {
         seenStepInputs.push(input.messages.map((m) => getMessageTextForTest(m.content)));
+        seenChildrenParams.push(input.childrenInteractiveParams);
         runtime.emitEvent({ type: 'answer_delta', text });
         return {
           status: pause ? ('paused' as const) : ('done' as const),
@@ -2081,10 +2105,21 @@ describe('dispatchRunAgent user context', () => {
       .mockImplementationOnce(makeStepImpl('step-0-text'))
       .mockImplementationOnce(makeStepImpl('step-1-text'))
       .mockImplementationOnce(
-        makeStepImpl('step-2-text', { toolCallId: 'call_tool_3', interactive: [repausedInt3] })
+        makeStepImpl('step-2-text', {
+          toolCallId: 'call_tool_3',
+          modelResponseId: 'resp_tool_3',
+          functionName: 'sub_worker',
+          interactive: [repausedInt3]
+        })
       );
 
     const res = await runWithContext({ mcpClientMemory: {} }, () => dispatchRunAgent(props));
+
+    expect(seenChildrenParams[0]).toMatchObject({
+      toolCallId: 'call_tool_1',
+      modelResponseId: 'resp_tool_1',
+      functionName: 'sub_worker'
+    });
 
     // step 2 看到的累计输入中 step-0-text 只能出现 1 次；nextTranscript 中每步正文仅出现 1 次
     const step2Joined = seenStepInputs[2]?.join('\n') ?? '';
@@ -2092,9 +2127,19 @@ describe('dispatchRunAgent user context', () => {
     expect(step2Joined.match(/step-1-text/g) ?? []).toHaveLength(1);
 
     const savedState = checkpointContext.snapshotScopes().root?.nodeState as {
-      transcript: Array<{ obj: string; value: Array<{ text?: { content?: string } }> }>;
-      queuedPausedTools: Array<{ toolCallId: string; interrupts: Array<{ interruptId: string }> }>;
+      transcript: Array<{
+        obj: string;
+        value: Array<{ text?: { content?: string }; toolResponses?: unknown[] }>;
+      }>;
+      queuedPausedTools: Array<{
+        toolCallId: string;
+        modelResponseId?: string;
+        functionName?: string;
+        interrupts: Array<{ interruptId: string }>;
+      }>;
     };
+    // 子工具恢复二次暂停时必须合并进既有 AI 消息，绝不追加第二条未合并 AI 消息
+    expect(savedState.transcript.filter((msg) => msg.obj === ChatRoleEnum.AI)).toHaveLength(1);
     const savedJoined = savedState.transcript
       .flatMap((msg) => msg.value.map((v) => v.text?.content ?? ''))
       .join('\n');
@@ -2115,6 +2160,36 @@ describe('dispatchRunAgent user context', () => {
       savedState.queuedPausedTools.find((t) => t.toolCallId === 'call_tool_4')?.interrupts[0]
         ?.interruptId
     ).toBe('int_tool_4_resigned');
+    expect(savedState.queuedPausedTools.find((t) => t.toolCallId === 'call_tool_3')).toMatchObject({
+      modelResponseId: 'resp_tool_3',
+      functionName: 'sub_worker'
+    });
+
+    // 暂停前含非空暂态输出的 tools[] 仍能经 resolvePausedToolOwnershipFromValues 恢复完整 modelResponseId + functionName
+    expect(
+      resolvePausedToolOwnershipFromValues(
+        [
+          {
+            modelResponseId: 'resp_transient',
+            toolCallIds: ['call_transient'],
+            tools: [
+              {
+                id: 'call_transient',
+                functionName: 'plugin_workflow',
+                toolName: 'Plugin',
+                toolAvatar: '',
+                params: '{}',
+                response: 'Waiting for user confirmation'
+              }
+            ]
+          }
+        ],
+        'call_transient'
+      )
+    ).toEqual({
+      modelResponseId: 'resp_transient',
+      functionName: 'plugin_workflow'
+    });
   });
 
   it('keeps reasoning with hideReason when reasoning display is disabled', async () => {

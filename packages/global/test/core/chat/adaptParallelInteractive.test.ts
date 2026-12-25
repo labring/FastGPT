@@ -362,4 +362,365 @@ describe('chats2GPTMessages parallel query + submit interactive coexistence', ()
     expect(guarded[2].tools?.[0]).toMatchObject({ response: 'other-response-id' });
     expect(guarded[3].tools?.[0]).toMatchObject({ functionName: 'stock', response: 'other-fn' });
   });
+
+  it('backfills parallel same-call_0 branches out of order [B, A] by modelResponseId and isolates dual provisional agentAsk(call_0)', () => {
+    const refA = {
+      subSessionId: '68ad85a7463006c963799a01',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const refB = {
+      subSessionId: '68ad85a7463006c963799a02',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const wave1: AIChatItemValueItemType[] = [
+      {
+        modelResponseId: 'resp-agent-a',
+        toolCallIds: ['call_0'],
+        tools: [
+          {
+            id: 'call_0',
+            functionName: 'sub_worker',
+            toolName: 'SubWorker',
+            toolAvatar: '',
+            params: '{"branch":"A"}'
+          }
+        ]
+      },
+      {
+        modelResponseId: 'resp-agent-b',
+        toolCallIds: ['call_0'],
+        tools: [
+          {
+            id: 'call_0',
+            functionName: 'sub_worker',
+            toolName: 'SubWorker',
+            toolAvatar: '',
+            params: '{"branch":"B"}'
+          }
+        ]
+      }
+    ];
+
+    // 先恢复 B，再恢复 A：按 modelResponseId 精确归属，绝不串写 response 或 subAgentRef
+    const afterB = mergeResumedAssistantValues({
+      existing: wave1,
+      incoming: [
+        {
+          modelResponseId: 'resp-agent-b',
+          hideInUI: true,
+          toolResponses: [
+            { id: 'call_0', functionName: 'sub_worker', response: 'result-B', subAgentRef: refB }
+          ]
+        }
+      ]
+    });
+    expect(afterB[0].tools?.[0].response).toBeUndefined();
+    expect(afterB[0].tools?.[0].subAgentRef).toBeUndefined();
+    expect(afterB[1].tools?.[0]).toMatchObject({
+      id: 'call_0',
+      response: 'result-B',
+      subAgentRef: refB
+    });
+
+    const afterA = mergeResumedAssistantValues({
+      existing: afterB,
+      incoming: [
+        {
+          modelResponseId: 'resp-agent-a',
+          hideInUI: true,
+          toolResponses: [
+            { id: 'call_0', functionName: 'sub_worker', response: 'result-A', subAgentRef: refA }
+          ]
+        }
+      ]
+    });
+    expect(afterA[0].tools?.[0]).toMatchObject({
+      id: 'call_0',
+      response: 'result-A',
+      subAgentRef: refA
+    });
+    expect(afterA[1].tools?.[0]).toMatchObject({
+      id: 'call_0',
+      response: 'result-B',
+      subAgentRef: refB
+    });
+
+    // 并行双 Agent 同发临时 agentAsk(interruptId='call_0')：不同 modelResponseId 绝不互相覆盖
+    const askA = mkAgentAskValue({
+      suffix: 'a',
+      status: 'pending',
+      question: 'Region?',
+      options: regionOpts
+    });
+    const askB = mkAgentAskValue({
+      suffix: 'b',
+      status: 'pending',
+      question: 'Tier?',
+      options: tierOpts
+    });
+    const mergedProvisional = mergeResumedAssistantValues({
+      existing: [
+        {
+          ...askA,
+          modelResponseId: 'resp-ask-a',
+          toolCallIds: ['call_0'],
+          interactive: askA.interactive
+            ? { ...askA.interactive, interruptId: 'call_0', parentModelResponseId: 'resp-ask-a' }
+            : undefined
+        }
+      ],
+      incoming: [
+        {
+          ...askB,
+          modelResponseId: 'resp-ask-b',
+          toolCallIds: ['call_0'],
+          interactive: askB.interactive
+            ? { ...askB.interactive, interruptId: 'call_0', parentModelResponseId: 'resp-ask-b' }
+            : undefined
+        }
+      ]
+    });
+    expect(mergedProvisional).toHaveLength(2);
+    expect(mergedProvisional.map((v) => v.modelResponseId)).toEqual(['resp-ask-a', 'resp-ask-b']);
+  });
+
+  it('scopes chats2GPTMessages resumed toolResponses by modelResponseId and ignores trailing expired sibling child-tool cards', () => {
+    const messages = chats2GPTMessages({
+      messages: [
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Run multi-step call_0' } }] },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              modelResponseId: 'resp-0',
+              tools: [
+                {
+                  id: 'call_0',
+                  functionName: 'weather',
+                  toolName: 'Weather',
+                  toolAvatar: '',
+                  params: '{}',
+                  response: 'SUNNY'
+                }
+              ]
+            },
+            {
+              modelResponseId: 'resp-a',
+              tools: [
+                {
+                  id: 'call_0',
+                  functionName: 'sub_agent',
+                  toolName: 'SubA',
+                  toolAvatar: '',
+                  params: '{"b":"A"}',
+                  response: 'none'
+                }
+              ]
+            },
+            {
+              modelResponseId: 'resp-b',
+              tools: [
+                {
+                  id: 'call_0',
+                  functionName: 'sub_agent',
+                  toolName: 'SubB',
+                  toolAvatar: '',
+                  params: '{"b":"B"}',
+                  response: 'none'
+                }
+              ]
+            },
+            {
+              interactive: {
+                type: 'agentAsk',
+                interruptId: 'int-child-a',
+                parentToolCallId: 'call_0',
+                status: 'submitted',
+                params: {
+                  toolCallId: 'child-ask-a',
+                  arguments: JSON.stringify({
+                    reason: 'A',
+                    blockerType: 'user_choice',
+                    questions: [{ question: 'Region?', options: regionOpts }]
+                  })
+                }
+              }
+            },
+            {
+              interactive: {
+                type: 'agentAsk',
+                interruptId: 'int-child-b',
+                parentToolCallId: 'call_0',
+                status: 'expired',
+                params: {
+                  toolCallId: 'child-ask-b',
+                  arguments: JSON.stringify({
+                    reason: 'B',
+                    blockerType: 'user_choice',
+                    questions: [{ question: 'Tier?', options: tierOpts }]
+                  })
+                }
+              }
+            }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            { select: { type: 'agentAsk', questions: [{ question: 'Region?', value: 'cn' }] } }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              modelResponseId: 'resp-a',
+              hideInUI: true,
+              toolResponses: [{ id: 'call_0', functionName: 'sub_agent', response: 'RES_A' }]
+            }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              modelResponseId: 'resp-b',
+              hideInUI: true,
+              toolResponses: [{ id: 'call_0', functionName: 'sub_agent', response: 'RES_B' }]
+            }
+          ]
+        }
+      ],
+      reserveId: false,
+      reserveTool: true
+    });
+
+    const toolContents = messages
+      .filter((m) => m.role === ChatCompletionRequestMessageRoleEnum.Tool)
+      .map((m) => m.content);
+    const userMessages = messages.filter(
+      (m) => m.role === ChatCompletionRequestMessageRoleEnum.User
+    );
+    expect(toolContents).toEqual(['SUNNY', 'RES_A', 'RES_B']);
+    expect(userMessages).toHaveLength(1);
+  });
+
+  it('overwrites transient non-empty pre-pause tool output on exact modelResponseId, treats response=null as unresolved, and preserves rolling-upgrade mixed query turns', () => {
+    // 1. 精确命中 modelResponseId 时允许 toolResponses 原位覆盖暂停前暂态输出，同时不泄漏 toolResponses；response=null 判未决
+    const merged = mergeResumedAssistantValues({
+      existing: [
+        {
+          modelResponseId: 'resp-plugin',
+          toolCallIds: ['call_0'],
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'plugin_sub',
+              toolName: 'PluginSub',
+              toolAvatar: '',
+              params: '{}',
+              response: 'Waiting for confirmation'
+            }
+          ]
+        },
+        {
+          tools: [
+            {
+              id: 'call_null',
+              functionName: 'legacy_sub',
+              toolName: 'LegacySub',
+              toolAvatar: '',
+              params: '{}',
+              response: null
+            }
+          ]
+        }
+      ],
+      incoming: [
+        {
+          modelResponseId: 'resp-plugin',
+          hideInUI: true,
+          toolResponses: [{ id: 'call_0', functionName: 'plugin_sub', response: 'FINAL_PLUGIN' }]
+        },
+        {
+          hideInUI: true,
+          toolResponses: [{ id: 'call_null', response: 'FINAL_NULL' }]
+        }
+      ]
+    });
+    expect(merged).toHaveLength(2);
+    expect(merged.some((item) => item.toolResponses?.length)).toBe(false);
+    expect(merged[0].tools?.[0].response).toBe('FINAL_PLUGIN');
+    expect(merged[1].tools?.[0].response).toBe('FINAL_NULL');
+
+    // 2. 滚动升级混跑期：Turn 1 存量无 modelResponseId 的 query 续跑 + Turn 2 新版带 modelResponseId 的 query 续跑复用 call_0
+    const mixedHistory = chats2GPTMessages({
+      messages: [
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Turn 1' } }] },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              tools: [
+                {
+                  id: 'call_0',
+                  functionName: 'sub_agent',
+                  toolName: 'Sub',
+                  toolAvatar: '',
+                  params: '{"turn":1}',
+                  response: 'none'
+                }
+              ]
+            }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              hideInUI: true,
+              toolResponses: [{ id: 'call_0', response: 'RES_1' }]
+            }
+          ]
+        },
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Turn 2' } }] },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              modelResponseId: 'resp-2',
+              tools: [
+                {
+                  id: 'call_0',
+                  functionName: 'sub_agent',
+                  toolName: 'Sub',
+                  toolAvatar: '',
+                  params: '{"turn":2}',
+                  response: 'none'
+                }
+              ]
+            }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              modelResponseId: 'resp-2',
+              hideInUI: true,
+              toolResponses: [{ id: 'call_0', functionName: 'sub_agent', response: 'RES_2' }]
+            }
+          ]
+        }
+      ],
+      reserveId: false,
+      reserveTool: true
+    });
+    const mixedToolContents = mixedHistory
+      .filter((m) => m.role === ChatCompletionRequestMessageRoleEnum.Tool)
+      .map((m) => m.content);
+    expect(mixedToolContents).toEqual(['RES_1', 'RES_2']);
+  });
 });

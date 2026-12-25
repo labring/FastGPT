@@ -105,6 +105,7 @@ const deriveClientInteractiveCompatFields = (
 const needsClientInteractiveProjection = (card: unknown): boolean =>
   isPlainRecord(card) &&
   (Object.hasOwn(card, 'parentToolCallId') ||
+    Object.hasOwn(card, 'parentModelResponseId') ||
     (card.type === 'userInput' &&
       (card.status === 'pending'
         ? isPlainRecord(card.params) && Object.hasOwn(card.params, 'submitted')
@@ -125,7 +126,7 @@ export const buildClientInteractiveCardFromInterrupt = ({
     ...(entry.nodeName ? { nodeName: entry.nodeName } : {})
   });
 
-/** 将服务端 PendingInterruptEntry 构建为 ChatItem 持久化卡片（仅在子工具交互时附带内部 parentToolCallId）。 */
+/** 将服务端 PendingInterruptEntry 构建为 ChatItem 持久化卡片（附带内部归属字段，出站自动剥离）。 */
 export const buildPersistedInteractiveCardFromInterrupt = ({
   entry,
   status = 'pending'
@@ -137,7 +138,8 @@ export const buildPersistedInteractiveCardFromInterrupt = ({
   interruptId: entry.interruptId,
   status,
   ...(entry.nodeName ? { nodeName: entry.nodeName } : {}),
-  ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {})
+  ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {}),
+  ...(entry.parentModelResponseId ? { parentModelResponseId: entry.parentModelResponseId } : {})
 });
 
 /**

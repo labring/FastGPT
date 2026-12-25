@@ -1,4 +1,62 @@
-import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+
+/** 从单条 AI 响应步骤列表中逆序解析暂停工具的归属（modelResponseId + functionName），供 Agent 与 ToolCall 共用。 */
+export const resolvePausedToolOwnershipFromValues = (
+  values: readonly AIChatItemValueItemType[],
+  toolCallId: string
+): { modelResponseId?: string; functionName?: string } => {
+  const isUnresolved = (response?: string | null) =>
+    response === undefined || response === null || response === '' || response === 'none';
+  let fallbackToolOwnership: { modelResponseId?: string; functionName?: string } | undefined;
+  let fallbackCallIdResponseId: string | undefined;
+
+  for (let i = values.length - 1; i >= 0; i--) {
+    const item = values[i];
+    if (item.displayOnly) continue;
+    const matchedTool =
+      item.tools?.find((tool) => tool.id === toolCallId) ??
+      (item.tool?.id === toolCallId ? item.tool : undefined);
+    if (matchedTool) {
+      const ownership = {
+        ...(item.modelResponseId ? { modelResponseId: item.modelResponseId } : {}),
+        ...(matchedTool.functionName ? { functionName: matchedTool.functionName } : {})
+      };
+      if (isUnresolved(matchedTool.response)) {
+        return ownership;
+      }
+      fallbackToolOwnership ??= ownership;
+      continue;
+    }
+    if (
+      !fallbackCallIdResponseId &&
+      item.toolCallIds?.includes(toolCallId) &&
+      item.modelResponseId
+    ) {
+      fallbackCallIdResponseId = item.modelResponseId;
+    }
+  }
+  return (
+    fallbackToolOwnership ??
+    (fallbackCallIdResponseId ? { modelResponseId: fallbackCallIdResponseId } : {})
+  );
+};
+
+/** 从恢复 transcript 逆序定位最近 AI 消息中未决暂停工具的归属。 */
+export const resolvePausedToolOwnershipFromTranscript = (
+  transcript: readonly ChatItemMiniType[],
+  toolCallId: string
+): { modelResponseId?: string; functionName?: string } => {
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const msg = transcript[i];
+    if (msg.obj !== ChatRoleEnum.AI) continue;
+    const ownership = resolvePausedToolOwnershipFromValues(msg.value, toolCallId);
+    if (ownership.modelResponseId || ownership.functionName) {
+      return ownership;
+    }
+  }
+  return {};
+};
 
 /**
  * 从结构化 assistantResponses 中提取纯文本节点输出。

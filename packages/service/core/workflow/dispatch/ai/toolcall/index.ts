@@ -1,4 +1,5 @@
 import z from 'zod';
+import { mergeResumedAssistantValues } from '@fastgpt/global/core/chat/adapt';
 import { ChatItemMiniSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -26,7 +27,10 @@ import { getAgentLoopHistories, getNodeErrResponse } from '../../utils';
 import { getDispatchModerationContext } from '../../utils/runtime';
 import { buildAgentLoopCoreRequestMessages } from '../agentLoopCore/application/context/messages';
 import { createAgentLoopCoreToolCallNodeResponse } from '../agentLoopCore/adapter/nodeResponse/toolCallNodeResponse';
-import { getAgentLoopCorePersistedTextOutput } from '../agentLoopCore/application/output/assistantResponses';
+import {
+  getAgentLoopCorePersistedTextOutput,
+  resolvePausedToolOwnershipFromTranscript
+} from '../agentLoopCore/application/output/assistantResponses';
 import { ensureWorkflowSandboxReadyForUse } from '../sandbox';
 import { useToolMessages } from './hooks/useToolMessages';
 import { useToolNodeList } from './hooks/useToolNodeList';
@@ -42,6 +46,8 @@ type Response = DispatchNodeResultType<{
 const ToolCallCheckpointStateSchema = z.object({
   transcript: z.array(ChatItemMiniSchema),
   toolCallId: z.string().min(1),
+  modelResponseId: z.string().min(1).optional(),
+  functionName: z.string().min(1).optional(),
   childMemories: z.record(z.string(), z.any()).optional()
 });
 
@@ -218,6 +224,8 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
 
     const {
       pausedToolCallId,
+      pausedModelResponseId,
+      pausedFunctionName,
       toolWorkflowPendingInterrupts,
       toolRunTimes: runTimes,
       toolCallInputTokens,
@@ -246,9 +254,22 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
           toolModel,
           messages: adaptMessages,
           childrenInteractiveParams: restoredState
-            ? {
-                toolCallId: restoredState.toolCallId
-              }
+            ? (() => {
+                const fallback =
+                  !restoredState.modelResponseId || !restoredState.functionName
+                    ? resolvePausedToolOwnershipFromTranscript(
+                        restoredState.transcript,
+                        restoredState.toolCallId
+                      )
+                    : undefined;
+                const modelResponseId = restoredState.modelResponseId ?? fallback?.modelResponseId;
+                const functionName = restoredState.functionName ?? fallback?.functionName;
+                return {
+                  toolCallId: restoredState.toolCallId,
+                  ...(modelResponseId ? { modelResponseId } : {}),
+                  ...(functionName ? { functionName } : {})
+                };
+              })()
             : undefined
         })
       );
@@ -290,17 +311,36 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     }
 
     if (toolWorkflowPendingInterrupts?.length && pausedToolCallId) {
-      const nextTranscript: ChatItemMiniType[] = [
-        ...messages,
-        {
-          dataId: responseChatItemId,
-          obj: ChatRoleEnum.AI,
-          value: assistantResponses
-        }
-      ];
+      const lastAiIdx = isInteractiveResume
+        ? messages.findLastIndex((item) => item.obj === ChatRoleEnum.AI)
+        : -1;
+      const lastAiMsg = lastAiIdx >= 0 ? messages[lastAiIdx] : undefined;
+      const nextTranscript: ChatItemMiniType[] =
+        lastAiMsg?.obj === ChatRoleEnum.AI
+          ? [
+              ...messages.slice(0, lastAiIdx),
+              {
+                ...lastAiMsg,
+                value: mergeResumedAssistantValues({
+                  existing: lastAiMsg.value,
+                  incoming: assistantResponses
+                })
+              },
+              ...messages.slice(lastAiIdx + 1)
+            ]
+          : [
+              ...messages,
+              {
+                dataId: responseChatItemId,
+                obj: ChatRoleEnum.AI,
+                value: assistantResponses
+              }
+            ];
       checkpointContext?.writeNodeState({
         transcript: nextTranscript,
         toolCallId: pausedToolCallId,
+        ...(pausedModelResponseId ? { modelResponseId: pausedModelResponseId } : {}),
+        ...(pausedFunctionName ? { functionName: pausedFunctionName } : {}),
         ...(systemMemories ? { childMemories: systemMemories } : {})
       });
       return {

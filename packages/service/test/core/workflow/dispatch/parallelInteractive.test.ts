@@ -15,7 +15,9 @@ import {
   SseResponseEventEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { mergeResumedAssistantValues } from '@fastgpt/global/core/chat/adapt';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
+import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import { attachClientInteractiveCard } from '@fastgpt/global/core/workflow/runtime/utils';
@@ -1553,6 +1555,338 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     } finally {
       toolParamsSpy.mockRestore();
       pointsSpy.mockRestore();
+    }
+  });
+
+  it('preserves ownership on parallel call_0 out-of-order hot resume, dual agentAsk(call_0), and legacy carryover shell priority', async () => {
+    const origToolParams = callbackMap[FlowNodeTypeEnum.toolParams];
+    const toolParamsSpy = vi.spyOn(callbackMap, FlowNodeTypeEnum.toolParams);
+    const baseNodes: RuntimeNodeItemType[] = [
+      graphNode({
+        id: 'start',
+        name: 'Start',
+        type: FlowNodeTypeEnum.workflowStart,
+        isEntry: true,
+        outputs: [NodeOutputKeyEnum.userChatInput]
+      }),
+      graphNode({
+        id: 'branchA',
+        name: 'Branch A',
+        type: FlowNodeTypeEnum.toolParams,
+        outputs: []
+      }),
+      graphNode({ id: 'branchB', name: 'Branch B', type: FlowNodeTypeEnum.toolParams, outputs: [] })
+    ];
+    const baseEdges: RuntimeEdgeItemType[] = [
+      graphEdge({ source: 'start', target: 'branchA' }),
+      graphEdge({ source: 'start', target: 'branchB' })
+    ];
+
+    try {
+      // 1. 并行双 Agent 复用 call_0 + 乱序 [B, A] 热恢复：按 modelResponseId 精确回填
+      const dualHot = await createInMemoryHotInterruptController();
+      const holdGate = Promise.withResolvers<void>();
+      const bothEarlyEmitted = Promise.withResolvers<void>();
+      const emittedDualIds = new Set<string>();
+      const branches = {
+        branchA: {
+          phase: 0,
+          respId: 'resp-hot-a',
+          intId: 'dual-int-a',
+          label: 'A',
+          result: 'result-from-A',
+          ref: {
+            subSessionId: '68ad85a7463006c963799b01',
+            runSeq: 1,
+            status: 'completed' as const
+          },
+          resumed: Promise.withResolvers<void>()
+        },
+        branchB: {
+          phase: 0,
+          respId: 'resp-hot-b',
+          intId: 'dual-int-b',
+          label: 'B',
+          result: 'result-from-B',
+          ref: {
+            subSessionId: '68ad85a7463006c963799b02',
+            runSeq: 1,
+            status: 'completed' as const
+          },
+          resumed: Promise.withResolvers<void>()
+        }
+      };
+
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'holdNode') {
+          await holdGate.promise;
+          return { [DispatchNodeResponseKeyEnum.assistantResponses]: [] };
+        }
+        const cfg = branches[props.node.nodeId as keyof typeof branches];
+        if (!cfg) return origToolParams(props);
+        cfg.phase += 1;
+        const collector = createAgentLoopCoreAssistantEventCollector();
+        const toolCall = {
+          id: 'call_0',
+          type: 'function' as const,
+          function: { name: 'sub_tool', arguments: JSON.stringify({ branch: cfg.label }) }
+        };
+        if (cfg.phase === 1) {
+          collector.emitEvent({
+            type: 'llm_request_end',
+            responseId: cfg.respId,
+            requestId: `req-${cfg.respId}`,
+            requestIndex: 1,
+            modelName: 'Model',
+            finishReason: 'tool_calls',
+            toolCalls: [toolCall],
+            seconds: 0
+          });
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: collector.assistantResponses,
+            [DispatchNodeResponseKeyEnum.interactive]: {
+              type: 'suspended',
+              pendingInterrupts: [
+                {
+                  interruptId: cfg.intId,
+                  scopePath: `root/${props.node.nodeId}/leaf`,
+                  priority: 1,
+                  rootEntryNodeId: props.node.nodeId,
+                  sourceNodeId: 'leaf',
+                  parentToolCallId: 'call_0',
+                  prompt: { type: 'userInput', params: { description: cfg.label, inputForm: [] } }
+                }
+              ]
+            }
+          };
+        }
+        getWorkflowContext()
+          .checkpointContext?.forkScope('leaf')
+          .consumeLeafInterrupt('userInput', 'leaf');
+        collector.emitEvent({
+          type: 'tool_run_end',
+          resumed: true,
+          modelResponseId: cfg.respId,
+          call: toolCall,
+          response: cfg.result,
+          subAgentRef: cfg.ref,
+          seconds: 0
+        });
+        cfg.resumed.resolve();
+        return { [DispatchNodeResponseKeyEnum.assistantResponses]: collector.assistantResponses };
+      });
+
+      const dualHotPromise = runGraph({
+        nodes: [
+          ...structuredClone(baseNodes),
+          graphNode({
+            id: 'holdNode',
+            name: 'Hold',
+            type: FlowNodeTypeEnum.toolParams,
+            outputs: []
+          })
+        ],
+        edges: [...structuredClone(baseEdges), graphEdge({ source: 'start', target: 'holdNode' })],
+        overrides: {
+          hotInterruptController: dualHot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            if (payload.event !== SseResponseEventEnum.interactive) return;
+            const id =
+              typeof payload.data === 'object' &&
+              payload.data !== null &&
+              'interactive' in payload.data
+                ? (payload.data as { interactive?: { interruptId?: string } }).interactive
+                    ?.interruptId
+                : undefined;
+            if (id) emittedDualIds.add(id);
+            if (emittedDualIds.has('dual-int-a') && emittedDualIds.has('dual-int-b')) {
+              bothEarlyEmitted.resolve();
+            }
+          })
+        }
+      });
+      await bothEarlyEmitted.promise;
+      dualHot.submitAnswers([{ interruptId: 'dual-int-b', payload: { ok: 'B' } }]);
+      await branches.branchB.resumed.promise;
+      dualHot.submitAnswers([{ interruptId: 'dual-int-a', payload: { ok: 'A' } }]);
+      await branches.branchA.resumed.promise;
+      holdGate.resolve();
+      const dualHotRun = await dualHotPromise;
+
+      expect(
+        dualHotRun.result.assistantResponses.find((v) => v.modelResponseId === 'resp-hot-a')
+          ?.tools?.[0]
+      ).toMatchObject({
+        id: 'call_0',
+        response: 'result-from-A',
+        subAgentRef: branches.branchA.ref
+      });
+      expect(
+        dualHotRun.result.assistantResponses.find((v) => v.modelResponseId === 'resp-hot-b')
+          ?.tools?.[0]
+      ).toMatchObject({
+        id: 'call_0',
+        response: 'result-from-B',
+        subAgentRef: branches.branchB.ref
+      });
+
+      // 2. 并行双直调 agentAsk(call_0) 保留各自 modelResponseId，且无 parentModelResponseId 的旧卡不抢占新卡壳
+      const mkAskArgs = (question: string) =>
+        JSON.stringify({
+          reason: question,
+          blockerType: 'user_choice',
+          questions: [
+            {
+              question,
+              options: [
+                { summary: 'Y', value: 'yes' },
+                { summary: 'N', value: 'no' }
+              ]
+            }
+          ]
+        });
+      const emitAsk = (respId: string, question: string) => {
+        const askArgs = mkAskArgs(question);
+        const askPrompt = {
+          type: 'agentAsk' as const,
+          params: { toolCallId: 'call_0', arguments: askArgs }
+        };
+        const askCall = {
+          id: 'call_0',
+          type: 'function' as const,
+          function: { name: 'ask_user', arguments: askArgs }
+        };
+        const collector = createAgentLoopCoreAssistantEventCollector();
+        collector.emitEvent({
+          type: 'llm_request_end',
+          responseId: respId,
+          requestId: `req-${respId}`,
+          requestIndex: 1,
+          modelName: 'Model',
+          finishReason: 'tool_calls',
+          toolCalls: [askCall],
+          seconds: 0
+        });
+        collector.emitEvent({ type: 'tool_interactive', call: askCall, interactive: askPrompt });
+        return { askPrompt, assistantResponses: collector.assistantResponses };
+      };
+
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId !== 'branchA' && props.node.nodeId !== 'branchB') {
+          return origToolParams(props);
+        }
+        const isA = props.node.nodeId === 'branchA';
+        const respId = isA ? 'resp-ask-a' : 'resp-ask-b';
+        const { askPrompt, assistantResponses } = emitAsk(
+          respId,
+          isA ? 'Confirm A?' : 'Confirm B?'
+        );
+        return {
+          [DispatchNodeResponseKeyEnum.assistantResponses]: assistantResponses,
+          [DispatchNodeResponseKeyEnum.interactive]: {
+            type: 'suspended',
+            pendingInterrupts: [
+              {
+                interruptId: isA ? 'formal-ask-a' : 'formal-ask-b',
+                scopePath: `root/${props.node.nodeId}`,
+                priority: 1,
+                rootEntryNodeId: props.node.nodeId,
+                sourceNodeId: props.node.nodeId,
+                parentModelResponseId: respId,
+                prompt: askPrompt
+              }
+            ]
+          }
+        };
+      });
+      const dualAskRun = await runGraph({
+        nodes: structuredClone(baseNodes),
+        edges: structuredClone(baseEdges)
+      });
+      expect(
+        dualAskRun.result.assistantResponses.find((v) => v.modelResponseId === 'resp-ask-a')
+          ?.interactive
+      ).toMatchObject({
+        type: 'agentAsk',
+        interruptId: 'formal-ask-a',
+        parentModelResponseId: 'resp-ask-a',
+        status: 'pending'
+      });
+      expect(
+        dualAskRun.result.assistantResponses.find((v) => v.modelResponseId === 'resp-ask-b')
+          ?.interactive
+      ).toMatchObject({
+        type: 'agentAsk',
+        interruptId: 'formal-ask-b',
+        parentModelResponseId: 'resp-ask-b',
+        status: 'pending'
+      });
+      const [publicAi] = stripInternalInteractiveFields([
+        { obj: ChatRoleEnum.AI, value: dualAskRun.result.assistantResponses }
+      ]);
+      expect(JSON.stringify(publicAi)).not.toContain('parentModelResponseId');
+
+      // 3. 滚动升级旧卡（无 parentModelResponseId）排在队列前列时，新卡仍优先独占其 resp-fresh 壳，旧卡独立追加
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'branchA') {
+          const legacyPrompt = {
+            type: 'agentAsk' as const,
+            params: { toolCallId: 'call_0', arguments: mkAskArgs('Legacy A?') }
+          };
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: [],
+            [DispatchNodeResponseKeyEnum.interactive]: {
+              type: 'suspended',
+              pendingInterrupts: [
+                {
+                  interruptId: 'legacy-carryover-ask',
+                  scopePath: 'root/branchA',
+                  priority: 1,
+                  rootEntryNodeId: 'branchA',
+                  sourceNodeId: 'branchA',
+                  prompt: legacyPrompt
+                }
+              ]
+            }
+          };
+        }
+        if (props.node.nodeId === 'branchB') {
+          const { askPrompt, assistantResponses } = emitAsk('resp-fresh-b', 'Fresh B?');
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: assistantResponses,
+            [DispatchNodeResponseKeyEnum.interactive]: {
+              type: 'suspended',
+              pendingInterrupts: [
+                {
+                  interruptId: 'fresh-ask-b',
+                  scopePath: 'root/branchB',
+                  priority: 1,
+                  rootEntryNodeId: 'branchB',
+                  sourceNodeId: 'branchB',
+                  parentModelResponseId: 'resp-fresh-b',
+                  prompt: askPrompt
+                }
+              ]
+            }
+          };
+        }
+        return origToolParams(props);
+      });
+      const mixedRun = await runGraph({
+        nodes: structuredClone(baseNodes),
+        edges: structuredClone(baseEdges)
+      });
+      expect(
+        mixedRun.result.assistantResponses.find((v) => v.modelResponseId === 'resp-fresh-b')
+          ?.interactive?.interruptId
+      ).toBe('fresh-ask-b');
+      expect(
+        mixedRun.result.assistantResponses.some(
+          (v) => !v.modelResponseId && v.interactive?.interruptId === 'legacy-carryover-ask'
+        )
+      ).toBe(true);
+    } finally {
+      toolParamsSpy.mockRestore();
     }
   });
 });

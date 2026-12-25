@@ -6,6 +6,7 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
+import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { softDeleteChatItems } from '@fastgpt/service/core/chat/delete';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { buildAgentLoopCoreRequestMessages } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/messages';
@@ -99,47 +100,69 @@ const originalChatLogInterval = serviceEnv.CHAT_LOG_INTERVAL;
 const originalChatLogSourceIdPrefix = serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX;
 
 const createMockProps = (
-  overrides?: Partial<Props>,
+  overrides?: Omit<Partial<Props>, 'workflowRuntimeSummary'> & {
+    workflowRuntimeSummary?: Partial<NonNullable<Props['workflowRuntimeSummary']>>;
+  },
   ids?: { appId?: string; teamId?: string; tmbId?: string }
-): Props => ({
-  chatId: 'test-chat-id',
-  sourceType: ChatSourceTypeEnum.app,
-  sourceId: ids?.appId || '67e0d5535c02d1d5cdede71f',
-  teamId: ids?.teamId || '654a4107c32f3bf5f998452f',
-  tmbId: ids?.tmbId || '65ab7007462ada7dbb899948',
-  nodes: [
-    {
-      nodeId: 'node-1',
-      name: 'test-node',
-      flowNodeType: FlowNodeTypeEnum.workflowStart,
-      inputs: [],
-      outputs: []
-    }
-  ],
-  source: 'online' as any,
-  userContent: {
-    obj: ChatRoleEnum.Human,
-    value: [
+): Props => {
+  const { workflowRuntimeSummary, ...restOverrides } = overrides ?? {};
+  return {
+    chatId: 'test-chat-id',
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: ids?.appId || '67e0d5535c02d1d5cdede71f',
+    teamId: ids?.teamId || '654a4107c32f3bf5f998452f',
+    tmbId: ids?.tmbId || '65ab7007462ada7dbb899948',
+    nodes: [
       {
-        text: {
-          content: 'Hello, how are you?'
-        }
+        nodeId: 'node-1',
+        name: 'test-node',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        inputs: [],
+        outputs: []
       }
-    ]
-  },
-  aiContent: {
-    obj: ChatRoleEnum.AI,
-    value: [
-      {
-        text: {
-          content: 'I am doing well, thank you!'
+    ],
+    source: ChatSourceEnum.online,
+    userContent: {
+      obj: ChatRoleEnum.Human,
+      value: [
+        {
+          text: {
+            content: 'Hello, how are you?'
+          }
         }
-      }
-    ]
-  },
-  durationSeconds: 2.5,
-  ...overrides
-});
+      ]
+    },
+    aiContent: {
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          text: {
+            content: 'I am doing well, thank you!'
+          }
+        }
+      ]
+    },
+    durationSeconds: 2.5,
+    ...restOverrides,
+    ...(workflowRuntimeSummary
+      ? {
+          workflowRuntimeSummary: {
+            citeCollectionIds: [],
+            errorCount: 0,
+            totalPoints: 0,
+            llmInputTokens: 0,
+            llmOutputTokens: 0,
+            responseIds: [],
+            finishedNodeIds: [],
+            hasLoopRunBreak: false,
+            hasToolStop: false,
+            hasNestedEnd: false,
+            ...workflowRuntimeSummary
+          }
+        }
+      : {})
+  };
+};
 
 describe('saveChat', () => {
   let testAppId: string;
@@ -220,9 +243,11 @@ describe('saveChat', () => {
 
   afterEach(() => {
     resetDalRepoOverrides(chatItemRepoOverrides);
-    serviceEnv.CHAT_LOG_URL = originalChatLogUrl;
-    serviceEnv.CHAT_LOG_INTERVAL = originalChatLogInterval;
-    serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX = originalChatLogSourceIdPrefix;
+    Object.assign(serviceEnv, {
+      CHAT_LOG_URL: originalChatLogUrl,
+      CHAT_LOG_INTERVAL: originalChatLogInterval,
+      CHAT_LOG_SOURCE_ID_PREFIX: originalChatLogSourceIdPrefix
+    });
   });
 
   describe('publishSource 保存边界', () => {
@@ -692,7 +717,7 @@ describe('saveChat', () => {
       await runPreparedRound({
         ...firstProps,
         workflowRuntimeSummary: {
-          ...firstProps.workflowRuntimeSummary,
+          ...firstProps.workflowRuntimeSummary!,
           llmInputTokens: 3,
           llmOutputTokens: 5
         }
@@ -709,9 +734,11 @@ describe('saveChat', () => {
     });
 
     it('should push chat log response time from persisted response rows', async () => {
-      serviceEnv.CHAT_LOG_URL = 'http://chat-log.test';
-      serviceEnv.CHAT_LOG_INTERVAL = 50;
-      serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX = 'test-';
+      Object.assign(serviceEnv, {
+        CHAT_LOG_URL: 'http://chat-log.test',
+        CHAT_LOG_INTERVAL: 50,
+        CHAT_LOG_SOURCE_ID_PREFIX: 'test-'
+      });
 
       const aiDataId = 'log-push-ai-data-id';
       const props = createMockProps(
@@ -1958,8 +1985,8 @@ describe('saveChat', () => {
       });
       await createAiChatItem(chatId, 'plan-compact-data-id', [
         { plan: displayOnlyPlan, displayOnly: true },
-        { id: 'call_empty', tools: [mkTool('call_empty', 'pending')] },
-        { id: 'call_mixed', tools: [mkTool('call_mixed', 'pending')] },
+        { id: 'call_empty', tools: [mkTool('call_empty', 'none')] },
+        { id: 'call_mixed', tools: [mkTool('call_mixed', 'none')] },
         { plan: mkPlan('plan_1', 'in_progress') },
         { interactive: card }
       ]);
@@ -2024,6 +2051,246 @@ describe('saveChat', () => {
         tools: [{ id: 'call_plan_done', response: 'done', hideInUI: true }]
       });
       expect(updated.value[7].plan).toEqual(plan2);
+    });
+
+    it('preserves ownership on cold out-of-order [B, A] call_0 resume and dual agentAsk(call_0) MongoDB readback', async () => {
+      const chatId = `parallel-own-${Math.random().toString(36).slice(2, 8)}`;
+      const refA = {
+        subSessionId: '68ad85a7463006c963799c01',
+        runSeq: 1,
+        status: 'completed' as const
+      };
+      const refB = {
+        subSessionId: '68ad85a7463006c963799c02',
+        runSeq: 1,
+        status: 'completed' as const
+      };
+      const entryA: PendingInterruptEntry = {
+        interruptId: 'cold-int-a',
+        scopePath: 'root/agentA/leaf',
+        priority: 1,
+        rootEntryNodeId: 'agentA',
+        sourceNodeId: 'leaf',
+        parentToolCallId: 'call_0',
+        prompt: {
+          type: 'userSelect',
+          params: { description: 'A?', userSelectOptions: [{ key: 'a', value: 'A' }] }
+        }
+      };
+      const entryB: PendingInterruptEntry = {
+        interruptId: 'cold-int-b',
+        scopePath: 'root/agentB/leaf',
+        priority: 1,
+        rootEntryNodeId: 'agentB',
+        sourceNodeId: 'leaf',
+        parentToolCallId: 'call_0',
+        prompt: {
+          type: 'userSelect',
+          params: { description: 'B?', userSelectOptions: [{ key: 'b', value: 'B' }] }
+        }
+      };
+
+      const checkpoint1 = await chatCheckpointService.saveSuspendedCheckpoint({
+        teamId: testTeamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        aiChatItemDataId: 'cold-own-ai-1',
+        scopes: {},
+        pendingInterrupts: [entryA, entryB]
+      });
+      await createAiChatItem(chatId, 'cold-own-ai-1', [
+        {
+          modelResponseId: 'resp-cold-a',
+          toolCallIds: ['call_0'],
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'sub_worker',
+              toolName: 'SubWorker',
+              toolAvatar: '',
+              params: '{"branch":"A"}'
+            }
+          ]
+        },
+        {
+          modelResponseId: 'resp-cold-b',
+          toolCallIds: ['call_0'],
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'sub_worker',
+              toolName: 'SubWorker',
+              toolAvatar: '',
+              params: '{"branch":"B"}'
+            }
+          ]
+        },
+        {
+          interactive: {
+            ...entryA.prompt,
+            interruptId: entryA.interruptId,
+            parentToolCallId: 'call_0',
+            status: 'pending'
+          }
+        },
+        {
+          interactive: {
+            ...entryB.prompt,
+            interruptId: entryB.interruptId,
+            parentToolCallId: 'call_0',
+            status: 'pending'
+          }
+        }
+      ]);
+
+      // Wave 2: 冷恢复先答 B
+      await updateInteractiveChat({
+        activeCheckpoint: checkpoint1,
+        answeringInterrupt: entryB,
+        workflowSuspendResult: {
+          pendingInterrupts: [entryA],
+          clientCard: { ...entryA.prompt, interruptId: entryA.interruptId, status: 'pending' },
+          scopes: {}
+        },
+        ...createMockProps(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'b' } }] },
+            aiContent: {
+              obj: ChatRoleEnum.AI,
+              value: [
+                {
+                  modelResponseId: 'resp-cold-b',
+                  hideInUI: true,
+                  toolResponses: [
+                    {
+                      id: 'call_0',
+                      functionName: 'sub_worker',
+                      response: 'cold-res-B',
+                      subAgentRef: refB
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      });
+
+      const checkpoint2 = await chatCheckpointService.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(checkpoint2?.pendingInterrupts.map((i) => i.interruptId)).toEqual(['cold-int-a']);
+
+      // Wave 3: 冷恢复再答 A
+      await updateInteractiveChat({
+        activeCheckpoint: checkpoint2!,
+        answeringInterrupt: entryA,
+        ...createMockProps(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'a' } }] },
+            aiContent: {
+              obj: ChatRoleEnum.AI,
+              value: [
+                {
+                  modelResponseId: 'resp-cold-a',
+                  hideInUI: true,
+                  toolResponses: [
+                    {
+                      id: 'call_0',
+                      functionName: 'sub_worker',
+                      response: 'cold-res-A',
+                      subAgentRef: refA
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      });
+
+      const coldSaved = await findOneChatItemDoc({ chatId, dataId: 'cold-own-ai-1' });
+      if (coldSaved?.obj !== ChatRoleEnum.AI) throw new Error('expected AI item');
+      expect(
+        coldSaved.value.find((v) => v.modelResponseId === 'resp-cold-a')?.tools?.[0]
+      ).toMatchObject({ id: 'call_0', response: 'cold-res-A', subAgentRef: refA });
+      expect(
+        coldSaved.value.find((v) => v.modelResponseId === 'resp-cold-b')?.tools?.[0]
+      ).toMatchObject({ id: 'call_0', response: 'cold-res-B', subAgentRef: refB });
+
+      // 并行双直调 agentAsk(call_0) 落 MongoDB 回读：双卡独立存活且对外剥离 parentModelResponseId
+      const askChatId = `dual-ask-db-${Math.random().toString(36).slice(2, 8)}`;
+      const mkAskPrompt = (q: string) => ({
+        type: 'agentAsk' as const,
+        params: {
+          toolCallId: 'call_0',
+          arguments: JSON.stringify({
+            reason: q,
+            blockerType: 'user_choice',
+            questions: [
+              {
+                question: q,
+                options: [
+                  { summary: 'Yes', value: 'yes' },
+                  { summary: 'No', value: 'no' }
+                ]
+              }
+            ]
+          })
+        }
+      });
+      await createAiChatItem(askChatId, 'dual-ask-ai-1', [
+        {
+          modelResponseId: 'resp-db-ask-a',
+          toolCallIds: ['call_0'],
+          interactive: {
+            ...mkAskPrompt('Ask A?'),
+            interruptId: 'db-ask-int-a',
+            parentModelResponseId: 'resp-db-ask-a',
+            status: 'pending'
+          }
+        },
+        {
+          modelResponseId: 'resp-db-ask-b',
+          toolCallIds: ['call_0'],
+          interactive: {
+            ...mkAskPrompt('Ask B?'),
+            interruptId: 'db-ask-int-b',
+            parentModelResponseId: 'resp-db-ask-b',
+            status: 'pending'
+          }
+        }
+      ]);
+
+      const { histories } = await getChatItems({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId: askChatId,
+        offset: 0,
+        limit: 10,
+        field: 'dataId obj value'
+      });
+      const publicHistories = stripInternalInteractiveFields(histories);
+      const aiHistory = publicHistories.find((item) => item.obj === ChatRoleEnum.AI);
+      if (aiHistory?.obj !== ChatRoleEnum.AI) throw new Error('expected AI history');
+      expect(aiHistory.value).toHaveLength(2);
+      expect(
+        aiHistory.value.map((v) => ({
+          resp: v.modelResponseId,
+          interruptId: v.interactive?.interruptId
+        }))
+      ).toEqual([
+        { resp: 'resp-db-ask-a', interruptId: 'db-ask-int-a' },
+        { resp: 'resp-db-ask-b', interruptId: 'db-ask-int-b' }
+      ]);
+      expect(JSON.stringify(publicHistories)).not.toContain('parentModelResponseId');
     });
 
     it.each([

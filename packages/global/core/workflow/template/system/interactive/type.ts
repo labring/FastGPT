@@ -162,6 +162,10 @@ const PersistedInteractiveCardMetaShape = {
   parentToolCallId: z.string().optional().meta({
     description:
       '服务端内部存储字段：该交互来自父 Agent/ToolCall 子工具时记录父调用 ID，供 chats2GPTMessages 区分直调与子工具交互，出站自动剥离'
+  }),
+  parentModelResponseId: z.string().optional().meta({
+    description:
+      '服务端内部存储字段：直调交互（agentAsk / workflowBuilderPreview）所属父模型响应 ID，用于并行同 toolCallId 分支归属消歧，出站自动剥离'
   })
 };
 

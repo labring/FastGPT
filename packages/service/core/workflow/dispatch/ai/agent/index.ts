@@ -49,6 +49,7 @@ import {
   buildAgentLoopCoreFinalAssistantOutput,
   buildAgentLoopCoreInput,
   readAgentLoopCoreActivePlan,
+  resolvePausedToolOwnershipFromValues,
   runAgentLoopCoreWithSummary
 } from '../agentLoopCore/interface';
 import {
@@ -116,6 +117,8 @@ type Response = DispatchNodeResultType<{
 
 const AgentQueuedPausedToolSchema = z.object({
   toolCallId: z.string().min(1),
+  modelResponseId: z.string().min(1).optional(),
+  functionName: z.string().min(1).optional(),
   interrupts: z.array(PendingInterruptEntrySchema)
 });
 type AgentQueuedPausedTool = z.infer<typeof AgentQueuedPausedToolSchema>;
@@ -630,7 +633,12 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     let outputSummary!: Awaited<
       ReturnType<typeof runAgentLoopCoreWithSummary<PendingInterruptEntry[]>>
     >['summary'];
-    let directAskFromBatch: ReturnType<typeof AgentAskInteractiveSchema.safeParse> | undefined;
+    let directAskFromBatch:
+      | {
+          data: z.infer<typeof AgentAskInteractiveSchema>;
+          modelResponseId?: string;
+        }
+      | undefined;
 
     for (let stepIndex = 0; stepIndex < toolTargetsToRun.length; stepIndex += 1) {
       const stepStartIdx = assistantResponses.length;
@@ -639,9 +647,18 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         stepIndex < toolTargetsToRun.length - 1 ||
         rePausedToolsFromBatch.length > 0 ||
         resumedToolSelection.remainingQueuedPausedTools.length > 0;
+      const targetOwnershipFallback =
+        targetTool && (!targetTool.modelResponseId || !targetTool.functionName)
+          ? resolvePausedToolOwnershipFromValues(previousAssistantResponses, targetTool.toolCallId)
+          : undefined;
+      const targetModelResponseId =
+        targetTool?.modelResponseId ?? targetOwnershipFallback?.modelResponseId;
+      const targetFunctionName = targetTool?.functionName ?? targetOwnershipFallback?.functionName;
       const childrenInteractiveParams = targetTool
         ? {
             toolCallId: targetTool.toolCallId,
+            ...(targetModelResponseId ? { modelResponseId: targetModelResponseId } : {}),
+            ...(targetFunctionName ? { functionName: targetFunctionName } : {}),
             hasRemainingPausedTools: hasRemainingAfterThis
           }
         : undefined;
@@ -686,14 +703,40 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         const pausedToolsList = coreResult.pause.pausedTools ?? [
           {
             toolCallId: coreResult.pause.toolCallId,
+            ...(coreResult.pause.modelResponseId
+              ? { modelResponseId: coreResult.pause.modelResponseId }
+              : {}),
+            ...(coreResult.pause.functionName
+              ? { functionName: coreResult.pause.functionName }
+              : {}),
             interactive: coreResult.pause.interactive
           }
         ];
-        const directAsk = pausedToolsList
-          .map((item) => AgentAskInteractiveSchema.safeParse(item.interactive))
-          .find((parsed) => parsed.success);
-        if (directAsk?.success) {
-          directAskFromBatch = directAsk;
+        let matchedDirectAsk:
+          | {
+              data: z.infer<typeof AgentAskInteractiveSchema>;
+              modelResponseId?: string;
+            }
+          | undefined;
+        for (const item of pausedToolsList) {
+          const parsed = AgentAskInteractiveSchema.safeParse(item.interactive);
+          if (parsed.success) {
+            const directModelResponseId =
+              item.modelResponseId ??
+              coreResult.pause.modelResponseId ??
+              resolvePausedToolOwnershipFromValues(
+                assistantResponses,
+                parsed.data.params.toolCallId
+              ).modelResponseId;
+            matchedDirectAsk = {
+              data: parsed.data,
+              ...(directModelResponseId ? { modelResponseId: directModelResponseId } : {})
+            };
+            break;
+          }
+        }
+        if (matchedDirectAsk) {
+          directAskFromBatch = matchedDirectAsk;
           break;
         }
         for (const pausedTool of pausedToolsList) {
@@ -701,8 +744,22 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
             pausedTool.interactive
           );
           if (!parsedEntries.success || parsedEntries.data.length === 0) continue;
+          const fallbackOwnership =
+            !pausedTool.modelResponseId || !pausedTool.functionName
+              ? resolvePausedToolOwnershipFromValues(assistantResponses, pausedTool.toolCallId)
+              : undefined;
+          const modelResponseId =
+            pausedTool.modelResponseId ??
+            (pausedToolsList.length === 1 ? coreResult.pause.modelResponseId : undefined) ??
+            fallbackOwnership?.modelResponseId;
+          const functionName =
+            pausedTool.functionName ??
+            (pausedToolsList.length === 1 ? coreResult.pause.functionName : undefined) ??
+            fallbackOwnership?.functionName;
           rePausedToolsFromBatch.push({
             toolCallId: pausedTool.toolCallId,
+            ...(modelResponseId ? { modelResponseId } : {}),
+            ...(functionName ? { functionName } : {}),
             interrupts: parsedEntries.data.map((entry) => ({
               ...entry,
               parentToolCallId: pausedTool.toolCallId
@@ -756,8 +813,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       ...rePausedToolsFromBatch,
       ...resumedToolSelection.remainingQueuedPausedTools
     ];
-    const hasInteractivePause =
-      Boolean(directAskFromBatch?.success) || rePausedToolsFromBatch.length > 0;
+    const hasInteractivePause = Boolean(directAskFromBatch) || rePausedToolsFromBatch.length > 0;
     const hasCarryoverPausedTools =
       !hasInteractivePause &&
       coreResult.status === 'done' &&
@@ -768,14 +824,34 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       coreResult.status !== 'error' &&
       (hasInteractivePause || hasCarryoverPausedTools)
     ) {
-      const nextTranscript: ChatItemMiniType[] = [
-        ...requestMessages,
-        {
-          dataId: responseChatItemId,
-          obj: ChatRoleEnum.AI,
-          value: outputAssistantResponses
-        }
-      ];
+      // 子工具恢复后若再次暂停或仍有兄弟暂停工具，先将本轮工具回执合入末尾 AI 消息再落盘 transcript，
+      // 防止二次暂停留下未合并的独立 AI 条目导致后续 chats2GPTMessages 回放串写。
+      const lastAiIdx =
+        restoredState?.pauseReason === 'tool'
+          ? requestMessages.findLastIndex((item) => item.obj === ChatRoleEnum.AI)
+          : -1;
+      const lastAiMsg = lastAiIdx >= 0 ? requestMessages[lastAiIdx] : undefined;
+      const nextTranscript: ChatItemMiniType[] =
+        lastAiMsg?.obj === ChatRoleEnum.AI
+          ? [
+              ...requestMessages.slice(0, lastAiIdx),
+              {
+                ...lastAiMsg,
+                value: mergeResumedAssistantValues({
+                  existing: lastAiMsg.value,
+                  incoming: outputAssistantResponses
+                })
+              },
+              ...requestMessages.slice(lastAiIdx + 1)
+            ]
+          : [
+              ...requestMessages,
+              {
+                dataId: responseChatItemId,
+                obj: ChatRoleEnum.AI,
+                value: outputAssistantResponses
+              }
+            ];
       const nextActivePlan =
         currentActivePlan ??
         readAgentLoopCoreActivePlan({ histories: nextTranscript }) ??
@@ -784,7 +860,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         textOutput: finalOutput.answerText
       });
 
-      if (directAskFromBatch?.success) {
+      if (directAskFromBatch) {
         const askInterrupt: PendingInterruptEntry = {
           interruptId: getNanoid(),
           scopePath:
@@ -794,6 +870,9 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
           rootEntryNodeId: nodeId,
           sourceNodeId: nodeId,
           ...(props.node.name ? { nodeName: props.node.name } : {}),
+          ...(directAskFromBatch.modelResponseId
+            ? { parentModelResponseId: directAskFromBatch.modelResponseId }
+            : {}),
           prompt: directAskFromBatch.data
         };
         checkpointContext?.writeNodeState({

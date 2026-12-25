@@ -2230,7 +2230,12 @@ export class WorkflowQueue {
           }
         }
       }
-      for (const persistedCard of persistedCards) {
+      // 优先挂载带 parentModelResponseId 的新卡，再挂载无 parentModelResponseId 的旧卡，防止滚动升级遗留旧卡抢占新卡分组壳。
+      const orderedPersistedCards = [
+        ...persistedCards.filter((card) => Boolean(card.parentModelResponseId)),
+        ...persistedCards.filter((card) => !card.parentModelResponseId)
+      ];
+      for (const persistedCard of orderedPersistedCards) {
         attachClientInteractiveCard(this.chatAssistantResponse, persistedCard);
       }
     }
@@ -2269,14 +2274,23 @@ export class WorkflowQueue {
         value.workflowBuilderVersion ||
         value.chatAgentBuilderVersion
       );
-    const winningDirectAskToolCallIds = new Set<string>();
+    const winningDirectAskByResponse = new Map<string, Set<string>>();
+    const winningDirectAskFallbackToolCallIds = new Set<string>();
     for (const persistedCard of persistedCards) {
       if (
         !persistedCard.parentToolCallId &&
         (persistedCard.type === 'agentAsk' || persistedCard.type === 'workflowBuilderPreview') &&
         persistedCard.params.toolCallId
       ) {
-        winningDirectAskToolCallIds.add(persistedCard.params.toolCallId);
+        if (persistedCard.parentModelResponseId) {
+          const idSet =
+            winningDirectAskByResponse.get(persistedCard.parentModelResponseId) ??
+            new Set<string>();
+          idSet.add(persistedCard.params.toolCallId);
+          winningDirectAskByResponse.set(persistedCard.parentModelResponseId, idSet);
+        } else {
+          winningDirectAskFallbackToolCallIds.add(persistedCard.params.toolCallId);
+        }
       }
     }
 
@@ -2288,10 +2302,24 @@ export class WorkflowQueue {
       }
 
       const { interactive: provisional, ...rest } = value;
+      const scopedWinningIds = rest.modelResponseId
+        ? winningDirectAskByResponse.get(rest.modelResponseId)
+        : undefined;
+      const matchesFallbackAsk =
+        !scopedWinningIds &&
+        winningDirectAskFallbackToolCallIds.size > 0 &&
+        Boolean(
+          rest.toolCallIds?.some(
+            (id) =>
+              winningDirectAskFallbackToolCallIds.has(id) &&
+              !rest.tools?.some((tool) => tool.id === id) &&
+              rest.tool?.id !== id
+          )
+        );
       const matchesWinningAsk = Boolean(
-        winningDirectAskToolCallIds.size > 0 &&
         !rest.displayOnly &&
-        rest.toolCallIds?.some((id) => winningDirectAskToolCallIds.has(id))
+        ((scopedWinningIds && rest.toolCallIds?.some((id) => scopedWinningIds.has(id))) ||
+          matchesFallbackAsk)
       );
       if (matchesWinningAsk) {
         cleaned.push(rest);

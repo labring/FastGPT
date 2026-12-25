@@ -46,6 +46,8 @@ type ResponseType = {
   assistantResponses: AIChatItemValueItemType[];
   finish_reason: CompletionFinishReason;
   pausedToolCallId?: string;
+  pausedModelResponseId?: string;
+  pausedFunctionName?: string;
   toolWorkflowPendingInterrupts?: PendingInterruptEntry[];
 };
 
@@ -237,6 +239,12 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     assistantResponses: outputSummary.assistantResponses,
     finish_reason: outputSummary.finishReason,
     pausedToolCallId: toolWorkflowPendingInterrupts ? outputSummary.pause?.toolCallId : undefined,
+    pausedModelResponseId: toolWorkflowPendingInterrupts
+      ? outputSummary.pause?.modelResponseId
+      : undefined,
+    pausedFunctionName: toolWorkflowPendingInterrupts
+      ? outputSummary.pause?.functionName
+      : undefined,
     toolWorkflowPendingInterrupts
   };
 };
