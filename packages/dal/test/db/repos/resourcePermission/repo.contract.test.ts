@@ -1819,6 +1819,12 @@ describe.each(
         limit: 10
       })
     ).toEqual({ items: [] });
+    expect(
+      await repo.findByTeam({
+        teamId: 'bad-team-id',
+        resourceType: PerResourceTypeEnum.team
+      })
+    ).toEqual([]);
 
     // 5. 错误数据源（log）与外方言事务 tx 即使空输入早退也必须 fail-closed 拒绝
     const oppositeDialect = backend.dialect === 'mongo' ? 'oceanbase' : 'mongo';
@@ -1895,6 +1901,13 @@ describe.each(
           repo.findDistinctTeamIdsByCollaborator({
             collaborator: { tmbId: 'invalid-oid' },
             resourceType: PerResourceTypeEnum.model,
+            tx: badTx
+          })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+        await expect(
+          repo.findByTeam({
+            teamId: 'bad-team-id',
+            resourceType: PerResourceTypeEnum.team,
             tx: badTx
           })
         ).rejects.toBeInstanceOf(DbConfigurationError);
