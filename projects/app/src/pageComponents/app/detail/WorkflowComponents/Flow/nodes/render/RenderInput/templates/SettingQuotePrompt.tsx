@@ -8,6 +8,7 @@ import {
   IconButton,
   Input,
   Flex,
+  Grid,
   ModalFooter,
   Switch,
   Textarea,
@@ -20,6 +21,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyTag from '@fastgpt/web/components/common/Tag';
+import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { legacyQuotePrompts, legacyQuoteTemplate } from '@fastgpt/global/core/ai/prompt/AIChat';
 import PromptEditor from '@fastgpt/web/components/common/Textarea/PromptEditor';
@@ -126,49 +128,112 @@ const QuoteModal = ({
       onClose={onClose}
       footer={
         <>
-          <Button variant="whiteBase" onClick={onClose}>
-            {t('common:Close')}
+          <Button size="sm" minW={16} fontSize="mini" variant="whiteBase" onClick={onClose}>
+            {t('common:Cancel')}
           </Button>
-          <Button isDisabled={!settings.success} onClick={onSubmit}>
+          <Button
+            size="sm"
+            minW={16}
+            fontSize="mini"
+            isDisabled={!settings.success}
+            onClick={onSubmit}
+          >
             {t('common:Confirm')}
           </Button>
         </>
       }
     >
-      <Box>
-        <FormLabel mb={1.5}>{t('workflow:quote_reply_language')}</FormLabel>
-        <MySelect<string>
-          aria-label={t('workflow:quote_reply_language')}
-          w="100%"
-          value={language}
-          list={[...languages, { label: t('workflow:quote_language_other'), value: 'other' }]}
-          onChange={setLanguage}
-        />
-        {language === 'other' && (
-          <Input
-            mt={2}
-            aria-label={t('workflow:quote_language_other')}
-            placeholder={t('workflow:quote_language_placeholder')}
-            value={customLanguage}
-            isRequired
-            isInvalid={!!customLanguage && !settings.success}
-            onChange={(event) => setCustomLanguage(event.target.value)}
+      <Flex wrap="wrap" align="center" rowGap={2}>
+        <FormLabel w="180px">{t('workflow:quote_reply_language')}</FormLabel>
+        <Grid flex="1 1 280px" minW={0} autoFlow="column" autoColumns="minmax(0, 1fr)" gap={2.5}>
+          <MySelect<string>
+            aria-label={t('workflow:quote_reply_language')}
+            size="sm"
+            fontSize="mini"
+            color={
+              language === AiChatQuoteSettings.defaultValue.replyLanguage
+                ? 'myGray.500'
+                : 'myGray.900'
+            }
+            value={language}
+            list={[...languages, { label: t('workflow:quote_language_other'), value: 'other' }]}
+            onChange={setLanguage}
           />
-        )}
-      </Box>
-      <Flex align="center" justify="space-between" my={4}>
-        <FormLabel>{t('workflow:quote_show_cite')}</FormLabel>
+          {language === 'other' && (
+            <Input
+              minW={0}
+              size="sm"
+              fontSize="mini"
+              aria-label={t('workflow:quote_language_other')}
+              placeholder={t('workflow:quote_language_placeholder')}
+              value={customLanguage}
+              isRequired
+              isInvalid={!!customLanguage && !settings.success}
+              onChange={(event) => setCustomLanguage(event.target.value)}
+            />
+          )}
+        </Grid>
+      </Flex>
+      <Flex align="center" justify="space-between" my={4} minH={8}>
+        <Flex align="center" gap={1}>
+          <FormLabel>{t('workflow:quote_show_cite')}</FormLabel>
+          <MyTooltip
+            shouldWrapChildren={false}
+            placement="bottom"
+            offset={[92, 12]}
+            w="420px"
+            maxW="calc(100vw - 24px)"
+            p={4}
+            boxShadow="3.5"
+            letterSpacing="0.5px"
+            label={
+              <>
+                <Flex align="center" gap={3} mb={2.5} fontSize="mini" lineHeight="16px">
+                  <Flex
+                    align="center"
+                    justify="center"
+                    boxSize={9}
+                    flexShrink={0}
+                    bg="#EDF7FF"
+                    borderRadius="md"
+                  >
+                    <MyIcon name="common/link" w={5} color="primary.600" />
+                  </Flex>
+                  <Box>
+                    <Box fontWeight="medium" color="myGray.900" mb={0.5}>
+                      {t('workflow:quote_show_cite')}
+                    </Box>
+                    <Box color="myGray.700">{t('workflow:quote_show_cite_tip')}</Box>
+                  </Box>
+                </Flex>
+                <MyImage src="/imgs/workflow/quoteCite.svg" alt="" />
+              </>
+            }
+          >
+            <IconButton
+              aria-label={t('workflow:quote_show_cite_tip')}
+              variant="unstyled"
+              minW={4}
+              minH={4}
+              h={4}
+              p={0}
+              icon={<MyIcon name="help" w={4} color="myGray.500" />}
+            />
+          </MyTooltip>
+        </Flex>
         <Switch
           aria-label={t('workflow:quote_show_cite')}
+          sx={{ '--switch-track-width': '32px', '.chakra-switch__track': { p: '1px' } }}
           isChecked={showCite}
           onChange={(event) => setShowCite(event.target.checked)}
         />
       </Flex>
-      <FormLabel mb={1.5}>{t('workflow:quote_additional_rules')}</FormLabel>
+      <FormLabel mb={2}>{t('workflow:quote_additional_rules')}</FormLabel>
       <Textarea
         aria-label={t('workflow:quote_additional_rules')}
         placeholder={t('workflow:quote_additional_rules_placeholder')}
-        minH="150px"
+        minH="108px"
+        lineHeight="20px"
         value={additionalRules ?? ''}
         onChange={(event) => setAdditionalRules(event.target.value)}
       />
