@@ -1,10 +1,10 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { UpdatePlaygroundVisibilityConfigBody } from '@fastgpt/global/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { getRootUser, getUser } from '@test/datas/users';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { Call } from '@test/utils/request';
 import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
 import * as configApi from '@/pages/api/support/outLink/playground/config';
@@ -18,11 +18,13 @@ describe('Playground Visibility Update API', () => {
     rootUser = await getRootUser();
 
     // Create a test app owned by the root user
-    testApp = await insertAppDoc({
-      name: 'Test App for Playground Update',
-      type: 'simple',
-      tmbId: rootUser.tmbId,
-      teamId: rootUser.teamId
+    testApp = await injectRepo(AppRepoToken).create({
+      data: {
+        name: 'Test App for Playground Update',
+        type: AppTypeEnum.simple,
+        tmbId: rootUser.tmbId,
+        teamId: rootUser.teamId
+      }
     });
   });
 
@@ -36,7 +38,7 @@ describe('Playground Visibility Update API', () => {
 
   afterAll(async () => {
     // Clean up test data
-    await deleteOneAppDoc({ _id: testApp._id });
+    await injectRepo(AppRepoToken).deleteById({ id: testApp._id });
   });
 
   it('should handle update request with valid data', async () => {
@@ -227,11 +229,13 @@ describe('Playground Visibility Update API', () => {
 
   it('should handle updates for different apps independently', async () => {
     // Create a second test app
-    const testApp2 = await insertAppDoc({
-      name: 'Test App 2 for Playground Update',
-      type: 'simple',
-      tmbId: rootUser.tmbId,
-      teamId: rootUser.teamId
+    const testApp2 = await injectRepo(AppRepoToken).create({
+      data: {
+        name: 'Test App 2 for Playground Update',
+        type: AppTypeEnum.simple,
+        tmbId: rootUser.tmbId,
+        teamId: rootUser.teamId
+      }
     });
 
     // Create config for first app
@@ -304,17 +308,19 @@ describe('Playground Visibility Update API', () => {
       teamId: String(rootUser.teamId),
       appIds: [String(testApp2._id)]
     });
-    await deleteOneAppDoc({ _id: testApp2._id });
+    await injectRepo(AppRepoToken).deleteById({ id: testApp2._id });
   });
 
   it('updates another team app playground config in place when managed by root without duplicating records', async () => {
     const crossTeamRoot = await getRootUser();
     const otherOwner = await getUser('playground-cross-team-owner');
-    const otherApp = await insertAppDoc({
-      name: 'Foreign Team App for Playground Update',
-      type: 'simple',
-      tmbId: otherOwner.tmbId,
-      teamId: otherOwner.teamId
+    const otherApp = await injectRepo(AppRepoToken).create({
+      data: {
+        name: 'Foreign Team App for Playground Update',
+        type: AppTypeEnum.simple,
+        tmbId: otherOwner.tmbId,
+        teamId: otherOwner.teamId
+      }
     });
 
     try {
@@ -351,15 +357,12 @@ describe('Playground Visibility Update API', () => {
       expect(updateRes.code).toBe(200);
       expect(updateRes.error).toBeUndefined();
 
-      const storedConfigs = await connectionMongo.connection.db
-        ?.collection('outlinks')
-        .find({
-          appId: otherApp._id,
-          type: PublishChannelEnum.playground
-        })
-        .toArray();
+      const storedConfigs = await injectRepo(OutLinkRepoToken).listByAppAndType({
+        appId: String(otherApp._id),
+        type: PublishChannelEnum.playground
+      });
       expect(storedConfigs).toHaveLength(1);
-      expect(String(storedConfigs?.[0]?.teamId)).toBe(String(otherOwner.teamId));
+      expect(storedConfigs[0]?.teamId).toBe(String(otherOwner.teamId));
 
       // 无论 chat SSR（findPlaygroundConfig）还是 root / 原团队读接口，均按 appId 读取最新值
       const ssrConfig = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
@@ -396,18 +399,20 @@ describe('Playground Visibility Update API', () => {
         teamId: String(crossTeamRoot.teamId),
         appIds: [String(otherApp._id)]
       });
-      await deleteOneAppDoc({ _id: otherApp._id });
+      await injectRepo(AppRepoToken).deleteById({ id: otherApp._id });
     }
   });
 
   it('preserves baseline session teamId/tmbId on initial playground upsert by root and remains readable by both teams', async () => {
     const crossTeamRoot = await getRootUser();
     const otherOwner = await getUser('playground-cross-team-init-owner');
-    const otherApp = await insertAppDoc({
-      name: 'Foreign Team App Without Playground Config',
-      type: 'simple',
-      tmbId: otherOwner.tmbId,
-      teamId: otherOwner.teamId
+    const otherApp = await injectRepo(AppRepoToken).create({
+      data: {
+        name: 'Foreign Team App Without Playground Config',
+        type: AppTypeEnum.simple,
+        tmbId: otherOwner.tmbId,
+        teamId: otherOwner.teamId
+      }
     });
 
     try {
@@ -458,7 +463,7 @@ describe('Playground Visibility Update API', () => {
         teamId: String(crossTeamRoot.teamId),
         appIds: [String(otherApp._id)]
       });
-      await deleteOneAppDoc({ _id: otherApp._id });
+      await injectRepo(AppRepoToken).deleteById({ id: otherApp._id });
     }
   });
 });

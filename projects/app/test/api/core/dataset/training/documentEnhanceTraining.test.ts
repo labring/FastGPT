@@ -6,6 +6,8 @@ import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrain
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import modelErrs, { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import {
@@ -239,6 +241,15 @@ it.skipIf(!redisUrl).each([
           }
         });
         expect(
+          await injectRepo(DatasetCollectionRepoToken).findById({
+            id: scope.collectionId,
+            teamId: scope.teamId,
+            datasetId: scope.datasetId
+          })
+        ).not.toBeNull();
+        // findById 会将 training: null 归一为 undefined，而 touchTrainingRound 仍按 $exists: true 匹配；
+        // 保留原始存储断言以回归确认 training 字段已被物理移除。
+        expect(
           await connectionMongo.connection.db!.collection('dataset_collections').findOne({
             _id: new Types.ObjectId(scope.collectionId),
             training: { $exists: true }
@@ -255,11 +266,16 @@ it.skipIf(!redisUrl).each([
       ])
     });
     expect(trained).not.toHaveProperty('draftIndexes');
-    const bills = await connectionMongo.connection
-      .db!.collection('usages')
-      .find({ teamId: new Types.ObjectId(scope.teamId) })
-      .toArray();
-    expect(bills).toHaveLength(1);
+    const usagePage = await injectRepo(UsageRepoToken).findTeamPage({
+      teamId: scope.teamId,
+      scope: { kind: 'all' },
+      dateStart: new Date(0),
+      dateEnd: new Date('2999-12-31T23:59:59.999Z'),
+      offset: 0,
+      limit: 10
+    });
+    const bills = usagePage.list;
+    expect(usagePage.total).toBe(1);
     expect(postToPro.mock.calls.map(([request]) => request.mode)).toEqual(expectedModes);
     if (enhancement !== 'completed') {
       expect(trained).toMatchObject({

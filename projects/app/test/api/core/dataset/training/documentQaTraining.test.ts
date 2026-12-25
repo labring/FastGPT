@@ -5,14 +5,13 @@ import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import {
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { countDatasetDataDocs, findDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -139,9 +138,16 @@ it.skipIf(!redisUrl)('converts one QA document job into ready searchable data', 
     expect(rows.every((row) => row.indexStatus === undefined && row.indexes.length > 0)).toBe(true);
     expect(generateQa).toHaveBeenCalledTimes(1);
     expect(
-      await connectionMongo.connection.db
-        ?.collection('usages')
-        .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+      (
+        await injectRepo(UsageRepoToken).findTeamPage({
+          teamId: scope.teamId,
+          scope: { kind: 'all' },
+          dateStart: new Date(0),
+          dateEnd: new Date('2999-12-31T23:59:59.999Z'),
+          offset: 0,
+          limit: 1
+        })
+      ).total
     ).toBe(1);
     expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
   } finally {

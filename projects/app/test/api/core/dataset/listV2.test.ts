@@ -9,7 +9,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -79,14 +79,14 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
 
   it('跨目录返回全部指定资源，并排除已删除资源', async () => {
     const user = await getUser(`dataset-ids-${getNanoid(6)}`);
-    const parentId = new Types.ObjectId();
+    const parentId = createEntityId();
     const datasets = await createDatasets(
       Array.from({ length: 51 }, (_, index) => ({
         name: `Selected ${index}`,
         type: index === 0 ? DatasetTypeEnum.folder : DatasetTypeEnum.dataset,
         teamId: String(user.teamId),
         tmbId: String(user.tmbId),
-        parentId: index % 2 ? parentId.toHexString() : null
+        parentId: index % 2 ? parentId : null
       }))
     );
     await injectRepo(DatasetCollectionRepoToken).createMany({
@@ -114,8 +114,8 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
     const response = await Call<unknown, Record<string, never>, GetDatasetListV2Response>(handler, {
       auth: user,
       body: {
-        datasetIds: [...ids, ids[0], String(deleted._id), String(new Types.ObjectId())],
-        parentId: String(new Types.ObjectId()),
+        datasetIds: [...ids, ids[0], String(deleted._id), createEntityId()],
+        parentId: createEntityId(),
         pageNum: 3,
         pageSize: 1,
         offset: 1000,
@@ -234,7 +234,7 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
         name: `Dataset ${index}`,
         teamId: String(user.teamId),
         tmbId: String(user.tmbId),
-        parentId: index === 2 ? new Types.ObjectId().toHexString() : null,
+        parentId: index === 2 ? createEntityId() : null,
         updateTime: new Date(2026, 0, index + 1)
       }))
     );
@@ -271,16 +271,16 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
     const teamId = String(owner.teamId);
 
     // 造一条超过 MAX_FOLDER_DEPTH(4) 的历史嵌套：f0 -> f1 -> f2 -> f3 -> f4（5 层）。
-    const chainIds = Array.from({ length: 5 }, () => new Types.ObjectId());
+    const chainIds = Array.from({ length: 5 }, () => createEntityId());
     await createDatasets(
       chainIds.map((_id, index) => ({
-        _id: _id.toHexString(),
+        _id,
         teamId: String(owner.teamId),
         tmbId: String(owner.tmbId),
         name: `deep-folder-${index}`,
         type: DatasetTypeEnum.folder,
-        parentId: chainIds[index - 1] ? chainIds[index - 1].toHexString() : null,
-        ancestorIds: chainIds.slice(0, index).map((id) => id.toHexString()),
+        parentId: chainIds[index - 1] ?? null,
+        ancestorIds: chainIds.slice(0, index),
         inheritPermission: false
       }))
     );

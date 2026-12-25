@@ -11,7 +11,6 @@ import {
   findDatasetDataDocs,
   insertDatasetDataDoc
 } from '@test/utils/datasetDataFixture';
-import type { Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -65,8 +64,8 @@ const createData = async ({
   synonymVersion
 }: {
   root: Awaited<ReturnType<typeof getRootUser>>;
-  dataset: { _id: Types.ObjectId | string };
-  collection: { _id: Types.ObjectId | string };
+  dataset: { _id: string };
+  collection: { _id: string };
   indexStatus?: DatasetDataIndexStatusEnum;
   synonymVersion?: number;
 }) =>

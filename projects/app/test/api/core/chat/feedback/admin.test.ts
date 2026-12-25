@@ -19,8 +19,8 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
-import { Types } from '@fastgpt/service/common/mongo';
 import { insertAppDoc } from '@test/utils/appFixture';
 import {
   clearChatItemCollection,
@@ -99,9 +99,9 @@ describe('adminUpdate api test', () => {
   });
 
   it('should update admin feedback and remain readable by record endpoints', async () => {
-    const datasetId = new Types.ObjectId().toString();
-    const collectionId = new Types.ObjectId().toString();
-    const feedbackDataId = new Types.ObjectId().toString();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const feedbackDataId = createEntityId();
     const q = 'What is AI?';
     const a = 'AI stands for Artificial Intelligence';
 
@@ -227,9 +227,9 @@ describe('adminUpdate api test', () => {
         appId,
         chatId,
         dataId,
-        datasetId: new Types.ObjectId().toString(),
+        datasetId: createEntityId(),
         collectionId: 'collection123',
-        feedbackDataId: new Types.ObjectId().toString(),
+        feedbackDataId: createEntityId(),
         q: 'invalid collection test'
       }
     });

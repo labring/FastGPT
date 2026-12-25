@@ -1,10 +1,12 @@
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { createDatasetCollectionSource } from '#fastgpt/app/test/utils/datasetCollectionSourceFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { insertActiveTestRawRow } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { Types } from '@fastgpt/service/common/mongo';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,32 +20,6 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
     getFileMetadata: mockGetFileMetadata
   })
 }));
-
-const createCollection = async ({ teamId, tmbId }: { teamId: string; tmbId: string }) => {
-  const dataset = await injectRepo(DatasetRepoToken).create({
-    data: {
-      name: 'detail-source',
-      teamId: String(teamId),
-      tmbId: String(tmbId),
-      vectorModel: 'test',
-      agentModel: 'test'
-    }
-  });
-  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
-    items: [
-      {
-        name: 'file',
-        nameSortKey: buildDatasetCollectionNameSortKey('file'),
-        type: DatasetCollectionTypeEnum.file,
-        teamId: String(teamId),
-        tmbId: String(tmbId),
-        datasetId: dataset._id
-      }
-    ]
-  });
-
-  return { dataset, collection };
-};
 
 describe('collection detail S3 metadata binding', () => {
   beforeEach(() => {
@@ -60,21 +36,65 @@ describe('collection detail S3 metadata binding', () => {
     async (apiFileParentId) => {
       const users = await getFakeUsers(1);
       const member = users.members[0];
-      const { collection } = await createCollection({
-        teamId: users.owner.teamId,
-        tmbId: member.tmbId
-      });
-      // 直接写原始记录，包含历史版本可能持久化的 null。
-      await connectionMongo.connection
-        .db!.collection('dataset_collections')
-        .updateOne(
-          { _id: new Types.ObjectId(collection._id) },
-          { $set: { type: DatasetCollectionTypeEnum.apiFile, apiFileParentId } }
-        );
+      const collectionId = await (async () => {
+        if (apiFileParentId === null) {
+          const dataset = await injectRepo(DatasetRepoToken).create({
+            data: {
+              name: 'detail-source',
+              teamId: String(users.owner.teamId),
+              tmbId: String(member.tmbId),
+              vectorModel: 'test',
+              agentModel: 'test'
+            }
+          });
+          const rawId = createEntityId();
+          const nameSortKey = buildDatasetCollectionNameSortKey('file');
+          // 直接写原始记录，包含历史版本可能持久化的 null。
+          await insertActiveTestRawRow({
+            mongo: {
+              collection: 'dataset_collections',
+              doc: {
+                _id: new Types.ObjectId(rawId),
+                parentId: null,
+                teamId: new Types.ObjectId(users.owner.teamId),
+                tmbId: new Types.ObjectId(member.tmbId),
+                datasetId: new Types.ObjectId(dataset._id),
+                type: DatasetCollectionTypeEnum.apiFile,
+                name: 'file',
+                nameSortKey,
+                apiFileParentId: null
+              }
+            },
+            oceanbase: {
+              table: 'dataset_collections',
+              row: {
+                _id: rawId,
+                parent_id: null,
+                team_id: users.owner.teamId,
+                tmb_id: member.tmbId,
+                dataset_id: dataset._id,
+                type: DatasetCollectionTypeEnum.apiFile,
+                name: 'file',
+                name_sort_key: Buffer.from(nameSortKey, 'utf8'),
+                api_file_parent_id: null
+              }
+            }
+          });
+          return rawId;
+        }
+        const { collection } = await createDatasetCollectionSource({
+          teamId: users.owner.teamId,
+          tmbId: member.tmbId,
+          datasetName: 'detail-source',
+          type: DatasetCollectionTypeEnum.apiFile,
+          ...(apiFileParentId !== undefined ? { apiFileParentId } : {})
+        });
+        return collection._id;
+      })();
 
       const response = await Call(detailHandler, {
         auth: member,
-        query: { id: String(collection._id) }
+        query: { id: collectionId }
       });
 
       expect(response.code).toBe(200);
@@ -85,18 +105,17 @@ describe('collection detail S3 metadata binding', () => {
   it('reads metadata when the fileId belongs to the collection dataset', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const { dataset, collection } = await createCollection({
+    const { dataset, collection } = await createDatasetCollectionSource({
       teamId: users.owner.teamId,
-      tmbId: member.tmbId
+      tmbId: member.tmbId,
+      datasetName: 'detail-source',
+      fileName: 'own.pdf'
     });
     const ownFileId = `dataset/${dataset._id}/own.pdf`;
-    await connectionMongo.connection
-      .db!.collection('dataset_collections')
-      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { fileId: ownFileId } });
 
     const response = await Call(detailHandler, {
       auth: member,
-      query: { id: String(collection._id) }
+      query: { id: collection._id }
     });
 
     expect(response.code).toBe(200);
@@ -106,20 +125,16 @@ describe('collection detail S3 metadata binding', () => {
   it('rejects a fileId that belongs to another dataset without reading metadata', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const { collection } = await createCollection({
+    const { collection } = await createDatasetCollectionSource({
       teamId: users.owner.teamId,
-      tmbId: member.tmbId
+      tmbId: member.tmbId,
+      datasetName: 'detail-source',
+      fileId: 'dataset/507f1f77bcf86cd799439099/foreign.pdf'
     });
-    await connectionMongo.connection
-      .db!.collection('dataset_collections')
-      .updateOne(
-        { _id: new Types.ObjectId(collection._id) },
-        { $set: { fileId: 'dataset/507f1f77bcf86cd799439099/foreign.pdf' } }
-      );
 
     const response = await Call(detailHandler, {
       auth: member,
-      query: { id: String(collection._id) }
+      query: { id: collection._id }
     });
 
     expect(response.code).not.toBe(200);

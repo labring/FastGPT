@@ -10,7 +10,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { WorkflowResponseItemType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ensureWorkflowSandboxReadyForUse } from '@fastgpt/service/core/workflow/dispatch/ai/sandbox';
 import {
   createTestWorkflowFileContext,
@@ -203,9 +203,9 @@ describe('resolveSandboxSessionAvailability', () => {
 describe('authSandboxRuntimeSession', () => {
   const source = {
     sourceType: ChatSourceTypeEnum.app,
-    sourceId: new Types.ObjectId().toString(),
-    teamId: new Types.ObjectId().toString(),
-    userId: new Types.ObjectId().toString(),
+    sourceId: createEntityId(),
+    teamId: createEntityId(),
+    userId: createEntityId(),
     chatId: 'streaming-chat'
   };
   const createChat = (appSandboxEnabled: boolean) =>

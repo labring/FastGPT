@@ -9,7 +9,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { insertAppDocs } from '@test/utils/appFixture';
 import {
@@ -25,7 +25,7 @@ describe('POST /api/core/app/listV2 - appIds', () => {
     '跨目录返回全部指定资源，并排除已删除资源（pinnedFirst=%s）',
     async (pinnedFirst) => {
       const user = await getUser(`app-ids-${getNanoid(6)}`);
-      const parentId = new Types.ObjectId();
+      const parentId = createEntityId();
       const apps = await insertAppDocs(
         Array.from({ length: 51 }, (_, index) => ({
           name: `Selected ${index}`,
@@ -50,8 +50,8 @@ describe('POST /api/core/app/listV2 - appIds', () => {
       const response = await Call<unknown, Record<string, never>, ListAppV2ResponseType>(handler, {
         auth: user,
         body: {
-          appIds: [...ids, ids[0], String(deleted._id), String(new Types.ObjectId())],
-          parentId: String(new Types.ObjectId()),
+          appIds: [...ids, ids[0], String(deleted._id), createEntityId()],
+          parentId: createEntityId(),
           pageNum: 3,
           pageSize: 1,
           offset: 1000,
@@ -159,7 +159,7 @@ describe('POST /api/core/app/listV2 - appIds', () => {
         name: `App ${index}`,
         teamId: user.teamId,
         tmbId: user.tmbId,
-        parentId: index === 2 ? new Types.ObjectId() : null,
+        parentId: index === 2 ? createEntityId() : null,
         updateTime: new Date(2026, 0, index + 1)
       }))
     );
