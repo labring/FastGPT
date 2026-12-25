@@ -28,14 +28,16 @@ const ECHARTS_GL_OPTION_KEYS = [
   'maptalks3D'
 ] as const;
 
+// 仅替换 echarts-gl 共用 HTML 默认模板的系列，保留二维图表的多系列轴提示。
+const GL_SERIES_WITH_HTML_TOOLTIP = ['bar3D', 'line3D', 'scatter3D', 'surface', 'map3D'];
+const GL_TOOLTIP_THEME = Object.fromEntries(
+  GL_SERIES_WITH_HTML_TOOLTIP.map((type) => [type, { tooltip: { formatter: '{b} {c}' } }])
+);
+
 const ECHARTS_GL_SERIES_TYPES = new Set([
-  'bar3D',
-  'line3D',
-  'scatter3D',
+  ...GL_SERIES_WITH_HTML_TOOLTIP,
   'lines3D',
   'polygons3D',
-  'surface',
-  'map3D',
   'scatterGL',
   'graphGL',
   'flowGL',
@@ -93,16 +95,22 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
       if (!isRecord(userOption)) return null;
 
       const options = getChartOptions(userOption);
+      let hasFormatter = false;
       // 只调整已声明的提示框，保留触发方式、文本模板和关闭状态。
       for (const { tooltip } of options) {
         for (const item of Array.isArray(tooltip) ? tooltip : [tooltip]) {
           if (Array.isArray(item)) return null;
-          if (isRecord(item)) item.renderMode = 'richText';
+          if (!isRecord(item)) continue;
+          item.renderMode = 'richText';
+          if (typeof item.formatter === 'string') hasFormatter = true;
         }
       }
 
+      const requiresGl = options.some(hasGlInSingleOption);
       return {
-        requiresGl: options.some(hasGlInSingleOption),
+        requiresGl,
+        // 系列级 formatter 优先级高于图表级，已有文本模板时交给图表自行处理。
+        theme: requiresGl && !hasFormatter ? GL_TOOLTIP_THEME : undefined,
         // 工具栏由外部 Chakra UI 操作栏接管
         option: { ...userOption, toolbox: { show: false } }
       };
@@ -135,9 +143,7 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
           if (eChart.current) {
             eChart.current.dispose();
           }
-          // echarts-gl 默认拼接 HTML，使用主题提供文本默认值，显式 formatter 仍优先。
-          const theme = parsedOption.requiresGl ? { tooltip: { formatter: '{b} {c}' } } : undefined;
-          eChart.current = module.init(chartRef.current, theme);
+          eChart.current = module.init(chartRef.current, parsedOption.theme);
           eChart.current.setOption(parsedOption.option);
           // 初始化完成后立即根据容器真实宽度自适应拉满
           eChart.current.resize();

@@ -121,11 +121,17 @@ const TIMELINE_3D_CODE = `{
 
 const MEDIA_3D_CODE = `{
   baseOption: {
-    title: { text: 'Responsive 3D' }
+    tooltip: { trigger: 'axis' },
+    xAxis: { type: 'category', data: ['Mon'] },
+    yAxis: { type: 'value' },
+    series: [
+      { type: 'bar', name: 'West', data: [12] },
+      { type: 'line', name: 'East', data: [78] }
+    ]
   },
   media: [
     {
-      query: { minWidth: 600 },
+      query: { maxWidth: 600 },
       option: {
         grid3D: {},
         series: [{ type: 'bar3D', data: [[0, 0, 5]] }]
@@ -232,6 +238,20 @@ describe('EChartsCodeBlock', () => {
     expect(loaderState.setOption).not.toHaveBeenCalled();
   });
 
+  it('keeps the chart formatter when loading GL series', async () => {
+    registerGlMock();
+    await renderChart(`{
+      tooltip: { formatter: 'Point {c}' },
+      grid3D: {},
+      series: [{ type: 'surface', data: [] }]
+    }`);
+
+    expect(loaderState.init).toHaveBeenCalledWith(expect.anything(), undefined);
+    expect(loaderState.setOption.mock.calls[0][0]).toMatchObject({
+      tooltip: { formatter: 'Point {c}', renderMode: 'richText' }
+    });
+  });
+
   it('waits for echarts-gl registration before initializing a 3D chart', async () => {
     const deferred = createDeferred();
     loaderState.glMode = 'deferred';
@@ -261,9 +281,9 @@ describe('EChartsCodeBlock', () => {
       'echarts:init',
       'echarts:setOption'
     ]);
-    expect(loaderState.init).toHaveBeenCalledWith(expect.anything(), {
-      tooltip: { formatter: '{b} {c}' }
-    });
+    const theme = loaderState.init.mock.calls[0][1];
+    expect(theme).toMatchObject({ bar3D: { tooltip: { formatter: '{b} {c}' } } });
+    expect(theme).not.toHaveProperty('tooltip');
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="echarts-error-card"]')).toBeNull();
   });
@@ -298,7 +318,7 @@ describe('EChartsCodeBlock', () => {
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for echarts-gl when 3D options are declared inside media[].option', async () => {
+  it('loads GL for media options without replacing the multi-series axis formatter', async () => {
     const deferred = createDeferred();
     loaderState.glMode = 'deferred';
     loaderState.glDeferred = deferred;
@@ -327,6 +347,11 @@ describe('EChartsCodeBlock', () => {
       'echarts:setOption'
     ]);
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
+    expect(loaderState.init.mock.calls[0][1]).not.toHaveProperty('tooltip');
+    expect(loaderState.setOption.mock.calls[0][0].baseOption.tooltip).toEqual({
+      trigger: 'axis',
+      renderMode: 'richText'
+    });
     expect(container.querySelector('[data-testid="echarts-error-card"]')).toBeNull();
   });
 });
