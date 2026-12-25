@@ -6,8 +6,10 @@ import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/er
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  getOceanBaseExecutor
+  getOceanBaseExecutor,
+  parseOceanBaseUtf8Binary
 } from '../../../../db/oceanbase/base';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -1550,18 +1552,44 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
       if (backend.dialect === 'oceanbase') {
         it('uses fg_ and PRIMARY index plans without TABLE FULL SCAN on OceanBase core queries', async () => {
           const repo = injectRepo(SystemModerationPluginRepoToken);
-          await repo.upsertConfig({
-            data: { pluginId: 'explain-mod-a', version: '1.0.0', enabled: true }
+          const baseTimeMs = Date.now() - 60_000;
+          const explainModASystem = await repo.upsertConfig({
+            data: {
+              pluginId: 'explain-mod-a',
+              version: '1.0.0',
+              enabled: true,
+              now: new Date(baseTimeMs + 500)
+            }
           });
           await repo.upsertConfig({
             data: {
               pluginId: 'explain-mod-b',
               source: 'commercial',
               version: '1.0.0',
-              enabled: false
+              enabled: false,
+              now: new Date(baseTimeMs + 300)
             }
           });
           const obDb = getOceanBaseExecutor<SystemModerationPluginDatabase>({ datasource: 'main' });
+          // 为同一审核插件预置同时启用的空串历史别名（update_time 略早于 system 行），
+          // 确保 upsertConfig / softDelete 的别名停用 UPDATE 与 enableSingle 剩余批量停用均实际命中并停用另一行。
+          const explainModAAliasId = createEntityId();
+          await obDb
+            .insertInto(SystemModerationPluginTableName)
+            .values({
+              _id: explainModAAliasId,
+              plugin_id: Buffer.from('explain-mod-a', 'utf8'),
+              source: Buffer.from('', 'utf8'),
+              version: '1.0.0',
+              enabled: 1,
+              secrets_val: null,
+              deleted: 0,
+              deleted_at: null,
+              deleted_by_tmb_id: null,
+              create_time: new Date(baseTimeMs - 10_000),
+              update_time: new Date(baseTimeMs + 400)
+            })
+            .execute();
           await obDb
             .insertInto(SystemModerationPluginTableName)
             .values(
@@ -1573,14 +1601,55 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
                 enabled: 0,
                 secrets_val: null,
                 deleted: i === 0 ? 1 : 0,
-                deleted_at: i === 0 ? new Date() : null,
+                deleted_at: i === 0 ? new Date(baseTimeMs - i * 1_000) : null,
                 deleted_by_tmb_id: null,
-                create_time: new Date(),
-                update_time: new Date(Date.now() + i)
+                create_time: new Date(baseTimeMs - (i + 1) * 60_000),
+                update_time: new Date(baseTimeMs - i * 1_000)
               }))
             )
             .execute();
           await sql`ANALYZE TABLE system_moderation_plugins`.execute(obDb);
+
+          const assertExplainModAAliasDisabledBeforeRollback = async (
+            runMutation: (tx: DbSession) => Promise<unknown>,
+            expectedSystem: { enabled: number; deleted: number }
+          ) => {
+            const rollbackSentinel = new Error('rollback alias disable assertion');
+            try {
+              await runInTransaction(
+                async (tx) => {
+                  await runMutation(tx);
+                  const txDb = getOceanBaseExecutor<SystemModerationPluginDatabase>({
+                    datasource: 'main',
+                    tx
+                  });
+                  const rows = await txDb
+                    .selectFrom(SystemModerationPluginTableName)
+                    .select(['_id', 'source', 'enabled', 'deleted'])
+                    .where('plugin_id', '=', Buffer.from('explain-mod-a', 'utf8'))
+                    .execute();
+                  const bySource = new Map(
+                    rows.map((row) => [parseOceanBaseUtf8Binary(row.source), row])
+                  );
+                  expect(bySource.get('system')).toMatchObject({
+                    _id: explainModASystem._id,
+                    ...expectedSystem
+                  });
+                  expect(bySource.get('')).toMatchObject({
+                    _id: explainModAAliasId,
+                    enabled: 0,
+                    deleted: 0
+                  });
+                  throw rollbackSentinel;
+                },
+                { repos: [SystemModerationPluginRepoToken], datasource: 'main' }
+              );
+            } catch (error) {
+              if (error !== rollbackSentinel) {
+                throw error;
+              }
+            }
+          };
           const capture = createOceanBaseExplainCapture({
             executor: obDb,
             repoToken: SystemModerationPluginRepoToken
@@ -1701,6 +1770,14 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
               }
             ]
           });
+          await assertExplainModAAliasDisabledBeforeRollback(
+            (tx) =>
+              repo.upsertConfig({
+                data: { pluginId: 'explain-mod-a', version: '2.0.0', enabled: true },
+                tx
+              }),
+            { enabled: 1, deleted: 0 }
+          );
 
           const softDeleteCaptured = await capture.captureRolledBackTx((tx) =>
             repo.softDelete({ data: { pluginId: 'explain-mod-a' }, tx })
@@ -1740,6 +1817,10 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
               }
             ]
           });
+          await assertExplainModAAliasDisabledBeforeRollback(
+            (tx) => repo.softDelete({ data: { pluginId: 'explain-mod-a' }, tx }),
+            { enabled: 0, deleted: 1 }
+          );
 
           const restoreCaptured = await capture.captureRolledBackTx((tx) =>
             repo.restoreDeleted({ data: { pluginIds: ['explain-noise-mod-0'] }, tx })
@@ -1793,6 +1874,12 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
                 scans: [{ table: SystemModerationPluginTableName, index: 'PRIMARY' }],
                 sqlIncludes: /where `_id` = \? and `enabled` = \?/,
                 label: 'disableAll(update canonical row)'
+              },
+              {
+                sqlPrefix: 'update',
+                scans: [{ table: SystemModerationPluginTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` in \(\?\) and `enabled` = \?/,
+                label: 'disableAll(disable remaining enabled rows batch)'
               }
             ]
           });
@@ -1888,7 +1975,7 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
               {
                 sqlPrefix: 'update',
                 scans: [{ table: SystemModerationPluginTableName, index: 'PRIMARY' }],
-                sqlIncludes: /where `_id` in \(\?\) and `enabled` = \?/,
+                sqlIncludes: /where `_id` in \(\?, \?\) and `enabled` = \?/,
                 label: 'enableSingle(disable remaining enabled rows batch)'
               }
             ]
