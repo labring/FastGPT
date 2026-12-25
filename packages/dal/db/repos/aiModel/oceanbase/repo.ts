@@ -1,10 +1,4 @@
-import {
-  sql,
-  type InsertObject,
-  type RawBuilder,
-  type SelectQueryBuilder,
-  type UpdateObject
-} from 'kysely';
+import { sql, type InsertObject, type SelectQueryBuilder, type UpdateObject } from 'kysely';
 import z from 'zod';
 import {
   createEntityId,
@@ -82,15 +76,13 @@ const AI_MODEL_FULL_SELECT_COLUMNS = [
   'request_auth',
   'test_mode',
   'pricing',
-  'config',
-  'null_fields'
+  'config'
 ] as const;
 
 const AI_MODEL_FULL_SELECT = [
   ...AI_MODEL_FULL_SELECT_COLUMNS,
   sql<unknown>`JSON_TYPE(pricing)`.as('pricing_json_type'),
-  sql<unknown>`JSON_TYPE(config)`.as('config_json_type'),
-  sql<unknown>`JSON_TYPE(null_fields)`.as('null_fields_json_type')
+  sql<unknown>`JSON_TYPE(config)`.as('config_json_type')
 ] as const;
 
 type AIModelFullSelectedRow = Pick<
@@ -99,21 +91,7 @@ type AIModelFullSelectedRow = Pick<
 > & {
   pricing_json_type: unknown;
   config_json_type: unknown;
-  null_fields_json_type: unknown;
 };
-
-type NullTrackableField =
-  | 'sortOrder'
-  | 'tmbId'
-  | 'teamId'
-  | 'isActive'
-  | 'isUpcomingDeprecation'
-  | 'requestUrl'
-  | 'requestAuth'
-  | 'testMode'
-  | 'pricing'
-  | 'config'
-  | 'deleteTime';
 
 type AIModelInsertRow = InsertObject<AIModelDatabase, typeof AIModelTableName>;
 type AIModelUpdateRow = UpdateObject<AIModelDatabase, typeof AIModelTableName>;
@@ -151,57 +129,6 @@ const omitUndefinedRecord = (record: Record<string, unknown>): Record<string, un
   return cleaned;
 };
 
-const parseNullFieldsMap = (value: unknown): Record<string, unknown> | undefined =>
-  isPlainRecord(value) ? value : undefined;
-
-const hasExplicitNullFlag = (
-  nullFields: Record<string, unknown> | undefined,
-  field: NullTrackableField
-): boolean => nullFields !== undefined && (nullFields[field] === true || nullFields[field] === 1);
-
-const resolveNullableField = <T>({
-  value,
-  nullFields,
-  field
-}: {
-  value: T | null;
-  nullFields: Record<string, unknown> | undefined;
-  field: NullTrackableField;
-}): T | null | undefined => {
-  if (value !== null) {
-    return value;
-  }
-  return hasExplicitNullFlag(nullFields, field) ? null : undefined;
-};
-
-const buildNullFieldsUpdateSql = ({
-  setNull = [],
-  clearNull = []
-}: {
-  setNull?: readonly NullTrackableField[];
-  clearNull?: readonly NullTrackableField[];
-}): RawBuilder<string | null> | undefined => {
-  const uniqueSet = Array.from(new Set(setNull));
-  const uniqueClear = Array.from(new Set(clearNull)).filter((f) => !uniqueSet.includes(f));
-  if (uniqueSet.length === 0 && uniqueClear.length === 0) {
-    return undefined;
-  }
-
-  let expr: RawBuilder<unknown> = sql`${sql.ref('null_fields')}`;
-  if (uniqueClear.length > 0) {
-    const clearArgs = uniqueClear.map((field) => sql`${`$.${field}`}`);
-    expr = sql`JSON_REMOVE(${expr}, ${sql.join(clearArgs)})`;
-  }
-  if (uniqueSet.length > 0) {
-    const setArgs = uniqueSet.flatMap((field) => [sql`${`$.${field}`}`, sql`1`]);
-    expr = sql`JSON_SET(COALESCE(${expr}, JSON_OBJECT()), ${sql.join(setArgs)})`;
-  }
-
-  return sql<
-    string | null
-  >`CASE WHEN ${expr} IS NULL OR JSON_LENGTH(${expr}) = 0 THEN NULL ELSE ${expr} END`;
-};
-
 const buildConfigPatchUpdate = (
   patch: z.output<typeof AIModelConfigPatchSchema>
 ): AIModelUpdateRow | null => {
@@ -212,7 +139,6 @@ const buildConfigPatchUpdate = (
   }
 
   const update: AIModelUpdateRow = {};
-  const clearNull: NullTrackableField[] = [];
 
   if ('model' in cleanedSet && patch.set.model !== undefined) {
     update.model = sqlOceanBaseUtf8Bin(patch.set.model);
@@ -225,52 +151,36 @@ const buildConfigPatchUpdate = (
   }
   if ('isActive' in cleanedSet && patch.set.isActive !== undefined) {
     update.is_active = patch.set.isActive ? 1 : 0;
-    clearNull.push('isActive');
   }
   if ('isUpcomingDeprecation' in cleanedSet && patch.set.isUpcomingDeprecation !== undefined) {
     update.is_upcoming_deprecation = patch.set.isUpcomingDeprecation ? 1 : 0;
-    clearNull.push('isUpcomingDeprecation');
   }
   if ('requestUrl' in cleanedSet && patch.set.requestUrl !== undefined) {
     update.request_url = sqlOceanBaseUtf8Bin(patch.set.requestUrl);
-    clearNull.push('requestUrl');
   }
   if ('requestAuth' in cleanedSet && patch.set.requestAuth !== undefined) {
     update.request_auth = sqlOceanBaseUtf8Bin(patch.set.requestAuth);
-    clearNull.push('requestAuth');
   }
   if ('testMode' in cleanedSet && patch.set.testMode !== undefined) {
     update.test_mode = patch.set.testMode ? 1 : 0;
-    clearNull.push('testMode');
   }
   if ('pricing' in cleanedSet && patch.set.pricing !== undefined) {
     update.pricing = sqlOceanBaseJson(omitUndefinedDeep(patch.set.pricing));
-    clearNull.push('pricing');
   }
   if ('config' in cleanedSet && patch.set.config !== undefined) {
     update.config = sqlOceanBaseJson(cleanedSet.config);
-    clearNull.push('config');
   }
 
   for (const field of unsetFields) {
     if (field === 'requestUrl') {
       update.request_url = null;
-      clearNull.push('requestUrl');
     } else if (field === 'requestAuth') {
       update.request_auth = null;
-      clearNull.push('requestAuth');
     } else if (field === 'testMode') {
       update.test_mode = null;
-      clearNull.push('testMode');
     } else if (field === 'pricing') {
       update.pricing = null;
-      clearNull.push('pricing');
     }
-  }
-
-  const nullFieldsExpr = buildNullFieldsUpdateSql({ clearNull });
-  if (nullFieldsExpr !== undefined) {
-    update.null_fields = nullFieldsExpr;
   }
 
   return update;
@@ -291,46 +201,31 @@ const applyScopeFilter = <O>(
 const buildInsertRow = (
   parsed: z.output<typeof CreateAIModelWriteSchema>,
   id: string
-): AIModelInsertRow => {
-  const nullFieldsMap: Record<string, true> = {};
-  if (parsed.tmbId === null) {
-    nullFieldsMap.tmbId = true;
-  }
-  if (parsed.teamId === null) {
-    nullFieldsMap.teamId = true;
-  }
-  const hasNullFields = Object.keys(nullFieldsMap).length > 0;
-
-  return {
-    _id: id,
-    model: sqlOceanBaseUtf8Bin(parsed.model),
-    type: parsed.type,
-    provider: sqlOceanBaseUtf8Bin(parsed.provider),
-    name: sqlOceanBaseUtf8Bin(parsed.name),
-    scope: parsed.scope,
-    sort_order: parsed.sortOrder ?? null,
-    tmb_id: parsed.tmbId ?? null,
-    team_id: parsed.teamId ?? null,
-    is_active: parsed.isActive === undefined ? null : parsed.isActive ? 1 : 0,
-    is_upcoming_deprecation:
-      parsed.isUpcomingDeprecation === undefined ? null : parsed.isUpcomingDeprecation ? 1 : 0,
-    delete_time: null,
-    request_url: parsed.requestUrl !== undefined ? sqlOceanBaseUtf8Bin(parsed.requestUrl) : null,
-    request_auth: parsed.requestAuth !== undefined ? sqlOceanBaseUtf8Bin(parsed.requestAuth) : null,
-    test_mode: parsed.testMode === undefined ? null : parsed.testMode ? 1 : 0,
-    pricing:
-      parsed.pricing !== undefined ? sqlOceanBaseJson(omitUndefinedDeep(parsed.pricing)) : null,
-    config: sqlOceanBaseJson(omitUndefinedRecord(parsed.config)),
-    null_fields: hasNullFields ? sqlOceanBaseJson(nullFieldsMap) : null
-  };
-};
+): AIModelInsertRow => ({
+  _id: id,
+  model: sqlOceanBaseUtf8Bin(parsed.model),
+  type: parsed.type,
+  provider: sqlOceanBaseUtf8Bin(parsed.provider),
+  name: sqlOceanBaseUtf8Bin(parsed.name),
+  scope: parsed.scope,
+  sort_order: parsed.sortOrder ?? null,
+  tmb_id: parsed.tmbId ?? null,
+  team_id: parsed.teamId ?? null,
+  is_active: parsed.isActive === undefined ? null : parsed.isActive ? 1 : 0,
+  is_upcoming_deprecation:
+    parsed.isUpcomingDeprecation === undefined ? null : parsed.isUpcomingDeprecation ? 1 : 0,
+  delete_time: null,
+  request_url: parsed.requestUrl !== undefined ? sqlOceanBaseUtf8Bin(parsed.requestUrl) : null,
+  request_auth: parsed.requestAuth !== undefined ? sqlOceanBaseUtf8Bin(parsed.requestAuth) : null,
+  test_mode: parsed.testMode === undefined ? null : parsed.testMode ? 1 : 0,
+  pricing:
+    parsed.pricing !== undefined ? sqlOceanBaseJson(omitUndefinedDeep(parsed.pricing)) : null,
+  config: sqlOceanBaseJson(omitUndefinedRecord(parsed.config))
+});
 
 const buildUpsertSystemUpdatePayload = (
   parsed: z.output<typeof CreateAIModelWriteSchema>
 ): AIModelUpdateRow => {
-  const setNull: NullTrackableField[] = [];
-  const clearNull: NullTrackableField[] = ['config'];
-
   const update: AIModelUpdateRow = {
     model: sqlOceanBaseUtf8Bin(parsed.model),
     type: parsed.type,
@@ -342,52 +237,30 @@ const buildUpsertSystemUpdatePayload = (
 
   if (parsed.sortOrder !== undefined) {
     update.sort_order = parsed.sortOrder;
-    clearNull.push('sortOrder');
   }
   if (parsed.tmbId !== undefined) {
     update.tmb_id = parsed.tmbId;
-    if (parsed.tmbId === null) {
-      setNull.push('tmbId');
-    } else {
-      clearNull.push('tmbId');
-    }
   }
   if (parsed.teamId !== undefined) {
     update.team_id = parsed.teamId;
-    if (parsed.teamId === null) {
-      setNull.push('teamId');
-    } else {
-      clearNull.push('teamId');
-    }
   }
   if (parsed.isActive !== undefined) {
     update.is_active = parsed.isActive ? 1 : 0;
-    clearNull.push('isActive');
   }
   if (parsed.isUpcomingDeprecation !== undefined) {
     update.is_upcoming_deprecation = parsed.isUpcomingDeprecation ? 1 : 0;
-    clearNull.push('isUpcomingDeprecation');
   }
   if (parsed.requestUrl !== undefined) {
     update.request_url = sqlOceanBaseUtf8Bin(parsed.requestUrl);
-    clearNull.push('requestUrl');
   }
   if (parsed.requestAuth !== undefined) {
     update.request_auth = sqlOceanBaseUtf8Bin(parsed.requestAuth);
-    clearNull.push('requestAuth');
   }
   if (parsed.testMode !== undefined) {
     update.test_mode = parsed.testMode ? 1 : 0;
-    clearNull.push('testMode');
   }
   if (parsed.pricing !== undefined) {
     update.pricing = sqlOceanBaseJson(omitUndefinedDeep(parsed.pricing));
-    clearNull.push('pricing');
-  }
-
-  const nullFieldsExpr = buildNullFieldsUpdateSql({ setNull, clearNull });
-  if (nullFieldsExpr !== undefined) {
-    update.null_fields = nullFieldsExpr;
   }
 
   return update;
@@ -411,16 +284,6 @@ export class OceanBaseAIModelRepository
   }
 
   private mapDomainRow(row: AIModelFullSelectedRow) {
-    const nullFields = parseNullFieldsMap(
-      decodeOceanBaseThreeStateJson(row.null_fields, row.null_fields_json_type)
-    );
-    const parsedPricing =
-      row.pricing === null
-        ? null
-        : decodeOceanBaseThreeStateJson(row.pricing, row.pricing_json_type);
-    const parsedConfig =
-      row.config === null ? null : decodeOceanBaseThreeStateJson(row.config, row.config_json_type);
-
     return omitUndefinedFields({
       _id: row._id,
       model: row.model,
@@ -428,32 +291,16 @@ export class OceanBaseAIModelRepository
       provider: row.provider,
       name: row.name,
       scope: row.scope,
-      sortOrder: resolveNullableField({ value: row.sort_order, nullFields, field: 'sortOrder' }),
-      tmbId: resolveNullableField({ value: row.tmb_id, nullFields, field: 'tmbId' }),
-      teamId: resolveNullableField({ value: row.team_id, nullFields, field: 'teamId' }),
-      isActive: resolveNullableField({
-        value: parseOceanBaseTinyIntBoolean(row.is_active),
-        nullFields,
-        field: 'isActive'
-      }),
-      isUpcomingDeprecation: resolveNullableField({
-        value: parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation),
-        nullFields,
-        field: 'isUpcomingDeprecation'
-      }),
-      requestUrl: resolveNullableField({ value: row.request_url, nullFields, field: 'requestUrl' }),
-      requestAuth: resolveNullableField({
-        value: row.request_auth,
-        nullFields,
-        field: 'requestAuth'
-      }),
-      testMode: resolveNullableField({
-        value: parseOceanBaseTinyIntBoolean(row.test_mode),
-        nullFields,
-        field: 'testMode'
-      }),
-      pricing: resolveNullableField({ value: parsedPricing, nullFields, field: 'pricing' }),
-      config: resolveNullableField({ value: parsedConfig, nullFields, field: 'config' })
+      sortOrder: row.sort_order ?? undefined,
+      tmbId: row.tmb_id ?? undefined,
+      teamId: row.team_id ?? undefined,
+      isActive: parseOceanBaseTinyIntBoolean(row.is_active) ?? undefined,
+      isUpcomingDeprecation: parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation) ?? undefined,
+      requestUrl: row.request_url ?? undefined,
+      requestAuth: row.request_auth ?? undefined,
+      testMode: parseOceanBaseTinyIntBoolean(row.test_mode) ?? undefined,
+      pricing: decodeOceanBaseThreeStateJson(row.pricing, row.pricing_json_type),
+      config: decodeOceanBaseThreeStateJson(row.config, row.config_json_type)
     });
   }
 
@@ -475,39 +322,23 @@ export class OceanBaseAIModelRepository
           'is_upcoming_deprecation',
           'delete_time',
           'scope',
-          'team_id',
-          'null_fields',
-          sql<unknown>`JSON_TYPE(null_fields)`.as('null_fields_json_type')
+          'team_id'
         ])
         .where('_id', 'in', chunk)
         .execute();
 
       for (const row of rows) {
-        const nullFields = parseNullFieldsMap(
-          decodeOceanBaseThreeStateJson(row.null_fields, row.null_fields_json_type)
-        );
         result.push(
           this.parseRow(
             omitUndefinedFields({
               _id: row._id,
               type: row.type,
-              teamId: resolveNullableField({ value: row.team_id, nullFields, field: 'teamId' }),
-              isActive: resolveNullableField({
-                value: parseOceanBaseTinyIntBoolean(row.is_active),
-                nullFields,
-                field: 'isActive'
-              }),
-              isUpcomingDeprecation: resolveNullableField({
-                value: parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation),
-                nullFields,
-                field: 'isUpcomingDeprecation'
-              }),
+              teamId: row.team_id ?? undefined,
+              isActive: parseOceanBaseTinyIntBoolean(row.is_active) ?? undefined,
+              isUpcomingDeprecation:
+                parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation) ?? undefined,
               scope: row.scope,
-              deleteTime: resolveNullableField({
-                value: row.delete_time,
-                nullFields,
-                field: 'deleteTime'
-              })
+              deleteTime: row.delete_time ?? undefined
             }),
             AIModelIssueScanReadSchema
           )
@@ -651,42 +482,24 @@ export class OceanBaseAIModelRepository
     const executor = this.readDb({ tx });
     const rows = await executor
       .selectFrom(AIModelTableName)
-      .select([
-        '_id',
-        'model',
-        'type',
-        'is_active',
-        'is_upcoming_deprecation',
-        'null_fields',
-        sql<unknown>`JSON_TYPE(null_fields)`.as('null_fields_json_type')
-      ])
+      .select(['_id', 'model', 'type', 'is_active', 'is_upcoming_deprecation'])
       .where('scope', '=', ModelScopeEnum.system)
       .where('delete_time', 'is', null)
       .execute();
 
-    return rows.map((row) => {
-      const nullFields = parseNullFieldsMap(
-        decodeOceanBaseThreeStateJson(row.null_fields, row.null_fields_json_type)
-      );
-      return this.parseRow(
+    return rows.map((row) =>
+      this.parseRow(
         omitUndefinedFields({
           _id: row._id,
           model: row.model,
           type: row.type,
-          isActive: resolveNullableField({
-            value: parseOceanBaseTinyIntBoolean(row.is_active),
-            nullFields,
-            field: 'isActive'
-          }),
-          isUpcomingDeprecation: resolveNullableField({
-            value: parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation),
-            nullFields,
-            field: 'isUpcomingDeprecation'
-          })
+          isActive: parseOceanBaseTinyIntBoolean(row.is_active) ?? undefined,
+          isUpcomingDeprecation:
+            parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation) ?? undefined
         }),
         AIModelIdentityReadSchema
-      );
-    });
+      )
+    );
   }
 
   async listSortOrdersInScope({
@@ -977,8 +790,8 @@ export class OceanBaseAIModelRepository
         name: parsed.name,
         scope: parsed.scope,
         sortOrder: parsed.sortOrder,
-        tmbId: parsed.tmbId,
-        teamId: parsed.teamId,
+        tmbId: parsed.tmbId ?? undefined,
+        teamId: parsed.teamId ?? undefined,
         isActive: parsed.isActive,
         isUpcomingDeprecation: parsed.isUpcomingDeprecation,
         requestUrl: parsed.requestUrl,
@@ -1113,7 +926,6 @@ export class OceanBaseAIModelRepository
       return { matchedCount: 0, modifiedCount: 0 };
     }
 
-    const clearNullExpr = buildNullFieldsUpdateSql({ clearNull: ['isActive'] });
     let matchedCount = 0;
     let modifiedCount = 0;
 
@@ -1121,8 +933,7 @@ export class OceanBaseAIModelRepository
       let query = executor
         .updateTable(AIModelTableName)
         .set({
-          is_active: isActive ? 1 : 0,
-          ...(clearNullExpr !== undefined ? { null_fields: clearNullExpr } : {})
+          is_active: isActive ? 1 : 0
         })
         .where('_id', 'in', chunk)
         .where('scope', '=', parsedScope.scope)
@@ -1159,8 +970,6 @@ export class OceanBaseAIModelRepository
       return;
     }
 
-    const clearNullExpr = buildNullFieldsUpdateSql({ clearNull: ['sortOrder'] });
-
     for (const chunk of this.chunkBatch(parsedItems, 400)) {
       // 同分片内重复 modelId 以最后一次写入为准，等价 Mongo ordered bulkWrite 顺序覆盖语义。
       const latestByModelId = new Map<string, number>();
@@ -1174,8 +983,7 @@ export class OceanBaseAIModelRepository
       let query = executor
         .updateTable(AIModelTableName)
         .set({
-          sort_order: sortOrderCase,
-          ...(clearNullExpr !== undefined ? { null_fields: clearNullExpr } : {})
+          sort_order: sortOrderCase
         })
         .where(
           '_id',
@@ -1313,9 +1121,6 @@ export class OceanBaseAIModelRepository
     }
 
     const deleteTime = new Date();
-    const clearNullExpr = buildNullFieldsUpdateSql({
-      clearNull: ['deleteTime', 'isActive', 'isUpcomingDeprecation']
-    });
     let deleted = 0;
 
     for (const chunk of this.chunkBatch(ids)) {
@@ -1324,8 +1129,7 @@ export class OceanBaseAIModelRepository
         .set({
           delete_time: deleteTime,
           is_active: 0,
-          is_upcoming_deprecation: 0,
-          ...(clearNullExpr !== undefined ? { null_fields: clearNullExpr } : {})
+          is_upcoming_deprecation: 0
         })
         .where('_id', 'in', chunk)
         .where('delete_time', 'is', null)

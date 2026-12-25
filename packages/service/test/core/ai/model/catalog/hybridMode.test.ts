@@ -69,9 +69,7 @@ describe('AI model catalog hybrid mode (OceanBase + fallbackMongo)', () => {
               pricing: null,
               pricing_json_type: null,
               config: JSON.stringify({ vision: true }),
-              config_json_type: 'OBJECT',
-              null_fields: null,
-              null_fields_json_type: null
+              config_json_type: 'OBJECT'
             }
           ]
         };
