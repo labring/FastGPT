@@ -3,6 +3,7 @@ import { EntityIdStringSchema, createEntityId } from '@fastgpt/global/common/str
 import { DbRecordCorruptedError, DbTransactionConflictError } from '../../../errors';
 import {
   OceanBaseRepositoryBase,
+  parseOceanBaseUtf8Binary,
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryEq,
@@ -32,10 +33,7 @@ import {
   type SystemModerationPluginTable
 } from './table';
 
-type SystemModerationPluginRow = Omit<
-  Selectable<SystemModerationPluginTable>,
-  'plugin_id_key' | 'source_key'
->;
+type SystemModerationPluginRow = Selectable<SystemModerationPluginTable>;
 
 const SYSTEM_MODERATION_PLUGIN_COLUMNS = [
   '_id',
@@ -56,8 +54,8 @@ const MODERATION_LIST_BATCH_SIZE = 200;
 
 const mapSystemModerationPluginRow = (row: SystemModerationPluginRow) => ({
   _id: row._id,
-  pluginId: row.plugin_id,
-  source: row.source,
+  pluginId: parseOceanBaseUtf8Binary(row.plugin_id),
+  source: parseOceanBaseUtf8Binary(row.source),
   version: row.version,
   enabled: row.enabled === null ? null : Boolean(row.enabled),
   secretsVal: row.secrets_val,
@@ -193,8 +191,8 @@ export class OceanBaseSystemModerationPluginRepository
       const rows = await db
         .selectFrom(SystemModerationPluginTableName)
         .select(SYSTEM_MODERATION_PLUGIN_COLUMNS)
-        .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
-        .where(sqlOceanBaseVarbinaryIn('source_key', SYSTEM_SOURCE_ALIASES))
+        .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
+        .where(sqlOceanBaseVarbinaryIn('source', SYSTEM_SOURCE_ALIASES))
         .execute();
 
       const canonical = pickCanonicalModerationRow(rows);
@@ -204,8 +202,8 @@ export class OceanBaseSystemModerationPluginRepository
     const row = await db
       .selectFrom(SystemModerationPluginTableName)
       .select(SYSTEM_MODERATION_PLUGIN_COLUMNS)
-      .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
-      .where(sqlOceanBaseVarbinaryEq('source_key', normalizedSource))
+      .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
+      .where(sqlOceanBaseVarbinaryEq('source', normalizedSource))
       .executeTakeFirst();
 
     return this.parseNullable(row ? mapSystemModerationPluginRow(row) : null);
@@ -325,7 +323,7 @@ export class OceanBaseSystemModerationPluginRepository
     activeDb: Kysely<SystemModerationPluginDatabase>;
     activeTx: DbSession;
   }): Promise<SystemModerationPluginDomainDTO> {
-    const normalizedPluginId = sqlOceanBaseUtf8Bin(pluginId);
+    const normalizedPluginId = Buffer.from(pluginId, 'utf8');
     const normalizedSource = normalizeModerationPluginSource(source);
 
     if (normalizedSource === DEFAULT_MODERATION_PLUGIN_SOURCE) {
@@ -336,8 +334,8 @@ export class OceanBaseSystemModerationPluginRepository
           txDb
             .selectFrom(SystemModerationPluginTableName)
             .select(['_id', 'enabled', 'deleted', 'update_time'])
-            .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
-            .where(sqlOceanBaseVarbinaryIn('source_key', SYSTEM_SOURCE_ALIASES))
+            .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
+            .where(sqlOceanBaseVarbinaryIn('source', SYSTEM_SOURCE_ALIASES))
       });
 
       const target = pickCanonicalModerationRow(candidates);
@@ -365,8 +363,8 @@ export class OceanBaseSystemModerationPluginRepository
           await activeDb
             .updateTable(SystemModerationPluginTableName)
             .set({ enabled: 0 })
-            .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
-            .where(sqlOceanBaseVarbinaryIn('source_key', SYSTEM_SOURCE_ALIASES))
+            .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
+            .where(sqlOceanBaseVarbinaryIn('source', SYSTEM_SOURCE_ALIASES))
             .where('_id', '!=', target._id)
             .where('enabled', '=', 1)
             .execute();
@@ -384,7 +382,7 @@ export class OceanBaseSystemModerationPluginRepository
       }
     }
 
-    const normalizedSourceValue = sqlOceanBaseUtf8Bin(normalizedSource);
+    const normalizedSourceValue = Buffer.from(normalizedSource, 'utf8');
     const lockedRows = await this.selectForUpdate({
       tx: activeTx,
       skipLocked: false,
@@ -392,8 +390,8 @@ export class OceanBaseSystemModerationPluginRepository
         txDb
           .selectFrom(SystemModerationPluginTableName)
           .select(['_id'])
-          .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
-          .where(sqlOceanBaseVarbinaryEq('source_key', normalizedSource))
+          .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
+          .where(sqlOceanBaseVarbinaryEq('source', normalizedSource))
     });
     const existingId = lockedRows[0]?._id;
     if (existingId !== undefined) {
@@ -498,30 +496,32 @@ export class OceanBaseSystemModerationPluginRepository
               .select(['plugin_id'])
               .where('_id', '=', resolvedExceptId)
               .executeTakeFirst()
-              .then((row) => row?.plugin_id)
+              .then((row) =>
+                row !== undefined ? parseOceanBaseUtf8Binary(row.plugin_id) : undefined
+              )
           : undefined;
 
-    const activeByPluginId = new Map<
-      string,
-      Array<
-        Pick<SystemModerationPluginRow, '_id' | 'plugin_id' | 'enabled' | 'deleted' | 'update_time'>
-      >
-    >();
+    type DecodedEnabledRow = Pick<
+      SystemModerationPluginRow,
+      '_id' | 'enabled' | 'deleted' | 'update_time'
+    > & { plugin_id: string };
+
+    const activeByPluginId = new Map<string, DecodedEnabledRow[]>();
     for (const row of enabledRows) {
       if (row._id === resolvedExceptId) continue;
       if (!isActiveEnabledModerationRow(row)) continue;
-      if (row.plugin_id === exceptPluginId) continue;
-      const group = activeByPluginId.get(row.plugin_id);
+      const rowPluginId = parseOceanBaseUtf8Binary(row.plugin_id);
+      if (rowPluginId === exceptPluginId) continue;
+      const decodedRow: DecodedEnabledRow = { ...row, plugin_id: rowPluginId };
+      const group = activeByPluginId.get(rowPluginId);
       if (group !== undefined) {
-        group.push(row);
+        group.push(decodedRow);
       } else {
-        activeByPluginId.set(row.plugin_id, [row]);
+        activeByPluginId.set(rowPluginId, [decodedRow]);
       }
     }
 
-    const canonicalRows: Array<
-      Pick<SystemModerationPluginRow, '_id' | 'plugin_id' | 'enabled' | 'deleted' | 'update_time'>
-    > = [];
+    const canonicalRows: DecodedEnabledRow[] = [];
     for (const group of activeByPluginId.values()) {
       const canonical = pickCanonicalModerationRow(group);
       if (canonical !== undefined) {
@@ -533,15 +533,20 @@ export class OceanBaseSystemModerationPluginRepository
 
     if (canonicalRows.length > 0) {
       const canonicalPluginIds = canonicalRows.map((row) => row.plugin_id);
-      const peerRows: Array<Pick<SystemModerationPluginRow, '_id' | 'plugin_id' | 'update_time'>> =
-        [];
+      const peerRows: Array<{ _id: string; plugin_id: string; update_time: Date | null }> = [];
       for (const chunk of this.chunkBatch(canonicalPluginIds, 200)) {
         const chunkRows = await activeDb
           .selectFrom(SystemModerationPluginTableName)
           .select(['_id', 'plugin_id', 'update_time'])
-          .where(sqlOceanBaseVarbinaryIn('plugin_id_key', chunk))
+          .where(sqlOceanBaseVarbinaryIn('plugin_id', chunk))
           .execute();
-        peerRows.push(...chunkRows);
+        for (const peer of chunkRows) {
+          peerRows.push({
+            _id: peer._id,
+            plugin_id: parseOceanBaseUtf8Binary(peer.plugin_id),
+            update_time: peer.update_time
+          });
+        }
       }
 
       for (const canonicalRow of canonicalRows) {
@@ -641,7 +646,7 @@ export class OceanBaseSystemModerationPluginRepository
             txDb
               .selectFrom(SystemModerationPluginTableName)
               .select(SYSTEM_MODERATION_PLUGIN_COLUMNS)
-              .where(sqlOceanBaseVarbinaryEq('plugin_id_key', parsed.pluginId))
+              .where(sqlOceanBaseVarbinaryEq('plugin_id', parsed.pluginId))
               .orderBy('update_time', 'desc')
               .orderBy('_id', 'desc')
         });
@@ -766,13 +771,13 @@ export class OceanBaseSystemModerationPluginRepository
           deleted_by_tmb_id: null,
           update_time: now
         })
-        .where(sqlOceanBaseVarbinaryIn('plugin_id_key', chunk))
+        .where(sqlOceanBaseVarbinaryIn('plugin_id', chunk))
         .where('deleted', '=', 1);
 
       if (normalizedSource === DEFAULT_MODERATION_PLUGIN_SOURCE) {
-        query = query.where(sqlOceanBaseVarbinaryIn('source_key', SYSTEM_SOURCE_ALIASES));
+        query = query.where(sqlOceanBaseVarbinaryIn('source', SYSTEM_SOURCE_ALIASES));
       } else {
-        query = query.where(sqlOceanBaseVarbinaryEq('source_key', normalizedSource));
+        query = query.where(sqlOceanBaseVarbinaryEq('source', normalizedSource));
       }
 
       const result = await query.executeTakeFirst();

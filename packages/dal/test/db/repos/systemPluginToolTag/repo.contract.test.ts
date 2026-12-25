@@ -39,11 +39,10 @@ describe('SystemPluginToolTagRepository OceanBase DDL & L0 SQL behavior', () => 
       'CREATE TABLE IF NOT EXISTS `system_plugin_tool_tags`'
     );
     expect(SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL).toContain('`tag_order` DOUBLE NULL DEFAULT 0');
+    expect(SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL).toContain('`tag_id` VARBINARY(1020) NOT NULL');
+    expect(SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL).not.toContain('tag_id_key');
     expect(SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL).toContain(
-      '`tag_id_key` VARBINARY(1020) GENERATED ALWAYS AS (CAST(`tag_id` AS BINARY)) STORED NOT NULL'
-    );
-    expect(SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_spt_tag_id_uniq` (`tag_id_key`)'
+      'UNIQUE KEY `fg_spt_tag_id_uniq` (`tag_id`)'
     );
     expect(SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL).toContain(
       'KEY `fg_spt_tag_order` (`tag_order`, `_id`)'
@@ -675,14 +674,14 @@ describe.each(
       const obDb = getOceanBaseExecutor({ datasource: 'main' });
       const noiseRows = Array.from({ length: 505 }, (_, i) => ({
         _id: i.toString(16).padStart(24, '0'),
-        tag_id: `noise-tag-${i}`,
+        tag_id: Buffer.from(`noise-tag-${i}`, 'utf8'),
         tag_name: JSON.stringify(`Noise ${i}`),
         tag_order: i === 500 ? null : i,
         is_system: 0
       }));
       const targetRow = {
         _id: 'fffffffffffffffffffffff0',
-        tag_id: 'tag-explain',
+        tag_id: Buffer.from('tag-explain', 'utf8'),
         tag_name: JSON.stringify('Explain Tag'),
         tag_order: 1,
         is_system: 0
@@ -751,7 +750,7 @@ describe.each(
           {
             sqlPrefix: 'update',
             scans: [{ table: SystemPluginToolTagTableName, index: 'fg_spt_tag_id_uniq' }],
-            sqlIncludes: /where `tag_id_key` = /,
+            sqlIncludes: /where `tag_id` = /,
             label: 'updateNameByTagId'
           }
         ]
@@ -771,7 +770,7 @@ describe.each(
           {
             sqlPrefix: 'update',
             scans: [{ table: SystemPluginToolTagTableName, index: 'fg_spt_tag_id_uniq' }],
-            sqlIncludes: /case when `tag_id_key` = /i,
+            sqlIncludes: /case when `tag_id` = /i,
             label: 'updateOrders'
           }
         ]
@@ -788,7 +787,7 @@ describe.each(
           {
             sqlPrefix: 'delete',
             scans: [{ table: SystemPluginToolTagTableName, index: 'fg_spt_tag_id_uniq' }],
-            sqlIncludes: /where `tag_id_key` = /,
+            sqlIncludes: /where `tag_id` = /,
             label: 'deleteByTagId'
           }
         ]

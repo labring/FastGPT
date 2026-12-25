@@ -124,11 +124,10 @@ describe('TeamInstalledPluginRepository OceanBase DDL, schema purity & L0 SQL be
     expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `team_installed_plugins`'
     );
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain('`plugin_id` VARBINARY(2048) NOT NULL');
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).not.toContain('plugin_id_key');
     expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
-      '`plugin_id_key` VARBINARY(2048) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
-    );
-    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_tip_team_plugin_uniq` (`team_id`, `plugin_id_key`)'
+      'UNIQUE KEY `fg_tip_team_plugin_uniq` (`team_id`, `plugin_id`)'
     );
     expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
       'KEY `fg_tip_team_status_upd` (`team_id`, `status`, `update_time`)'
@@ -1327,6 +1326,7 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
             datasource: 'main'
           }) as Kysely<TeamInstalledPluginDatabase>;
           const teamId = createEntityId();
+          const baseTimeMs = Date.now() - 86_400_000;
           const target = await repo.upsertInstalled({
             data: {
               teamId,
@@ -1335,35 +1335,83 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
               installSource: TeamPluginInstallSourceEnum.upload,
               confirmedPermissions: ['user:read'],
               tmbId: 'tmb-1',
-              now: new Date()
+              now: new Date(baseTimeMs + 10_000)
             }
           });
+
+          const noiseInstallSources = [
+            TeamPluginInstallSourceEnum.upload,
+            TeamPluginInstallSourceEnum.marketplace
+          ] as const;
+          const noiseMembers = ['tmb-1', 'tmb-2', 'tmb-3'] as const;
 
           await obDb
             .insertInto(TeamInstalledPluginTableName)
             .values(
-              Array.from({ length: 80 }, (_, i) => ({
-                _id: createEntityId(),
-                team_id: createEntityId(),
-                plugin_type: 'tool',
-                plugin_id: `noise-plugin-${i}`,
-                version: '1.0.0',
-                etag: null,
-                install_source: 'upload',
-                status: TeamPluginPolicyStatusEnum.installed,
-                package_source: null,
-                confirmed_permissions: null,
-                permissions_confirmed_at: null,
-                installed_by_tmb_id: null,
-                installed_at: null,
-                updated_by_tmb_id: null,
-                updated_at: null,
-                deleted_by_tmb_id: null,
-                deleted_at: null,
-                create_time: new Date(),
-                update_time: new Date(),
-                installed: 1
-              }))
+              Array.from({ length: 80 }, (_, i) => {
+                const rowTime = new Date(baseTimeMs - (i + 1) * 60_000);
+                const isDeleted = i % 5 === 0;
+                const member = noiseMembers[i % noiseMembers.length]!;
+                return {
+                  _id: createEntityId(),
+                  team_id: createEntityId(),
+                  plugin_type: 'tool',
+                  plugin_id: Buffer.from(`noise-plugin-${i}`, 'utf8'),
+                  version: '1.0.0',
+                  etag: null,
+                  install_source: noiseInstallSources[i % noiseInstallSources.length]!,
+                  status: isDeleted
+                    ? TeamPluginPolicyStatusEnum.deleted
+                    : TeamPluginPolicyStatusEnum.installed,
+                  package_source: null,
+                  confirmed_permissions: null,
+                  permissions_confirmed_at: rowTime,
+                  installed_by_tmb_id: member,
+                  installed_at: rowTime,
+                  updated_by_tmb_id: member,
+                  updated_at: rowTime,
+                  deleted_by_tmb_id: isDeleted ? member : null,
+                  deleted_at: isDeleted ? rowTime : null,
+                  create_time: rowTime,
+                  update_time: rowTime,
+                  installed: isDeleted ? 0 : 1
+                };
+              })
+            )
+            .execute();
+          // 同租户噪声行：覆盖不同插件、安装来源、成员、状态与分散时间，验证联合索引后续列选择性
+          await obDb
+            .insertInto(TeamInstalledPluginTableName)
+            .values(
+              Array.from({ length: 80 }, (_, i) => {
+                const rowTime = new Date(baseTimeMs - (i + 1) * 120_000);
+                const isDeleted = i % 3 === 0;
+                const member = noiseMembers[i % noiseMembers.length]!;
+                return {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  plugin_type: 'tool',
+                  plugin_id: Buffer.from(`team-noise-plugin-${i}`, 'utf8'),
+                  version: '1.0.0',
+                  etag: null,
+                  install_source: noiseInstallSources[i % noiseInstallSources.length]!,
+                  status: isDeleted
+                    ? TeamPluginPolicyStatusEnum.deleted
+                    : TeamPluginPolicyStatusEnum.installed,
+                  package_source: null,
+                  confirmed_permissions: null,
+                  permissions_confirmed_at: rowTime,
+                  installed_by_tmb_id: member,
+                  installed_at: rowTime,
+                  updated_by_tmb_id: member,
+                  updated_at: rowTime,
+                  deleted_by_tmb_id: isDeleted ? member : null,
+                  deleted_at: isDeleted ? rowTime : null,
+                  create_time: rowTime,
+                  update_time: rowTime,
+                  installed: isDeleted ? 0 : 1
+                };
+              })
             )
             .execute();
           await sql`ANALYZE TABLE team_installed_plugins`.execute(obDb);
@@ -1401,7 +1449,7 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
               {
                 sqlPrefix: 'select',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                sqlIncludes: /where `team_id` = \? and `plugin_id` = /,
                 label: 'findByTeamAndPlugin'
               }
             ]
@@ -1416,7 +1464,7 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
               {
                 sqlPrefix: 'select',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /order by `plugin_id_key` asc/,
+                sqlIncludes: /order by `plugin_id` asc/,
                 label: 'listByTeam'
               }
             ]
@@ -1482,13 +1530,13 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
               {
                 sqlPrefix: 'update',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                sqlIncludes: /where `team_id` = \? and `plugin_id` = /,
                 label: 'markDeleted(update)'
               },
               {
                 sqlPrefix: 'select',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                sqlIncludes: /where `team_id` = \? and `plugin_id` = /,
                 label: 'markDeleted(readback)'
               }
             ]

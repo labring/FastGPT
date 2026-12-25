@@ -5,10 +5,10 @@ import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import {
   OceanBaseRepositoryBase,
   escapeOceanBaseLikePattern,
+  parseOceanBaseUtf8Binary,
   sqlBinaryLikeWithEscape,
   sqlOceanBaseJson,
   sqlOceanBaseJsonLiteral,
-  sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryEq,
   sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
@@ -36,10 +36,7 @@ import {
   type SystemPluginToolTable
 } from './table';
 
-type SystemPluginToolRow = Omit<
-  Selectable<SystemPluginToolTable>,
-  'plugin_id_key' | 'associated_plugin_id_key'
->;
+type SystemPluginToolRow = Selectable<SystemPluginToolTable>;
 
 /** 裁剪未显式提交的 `customConfig` 字段，仅保留已提交且非 `undefined` 的字段。 */
 const stripUndefinedCustomConfig = (
@@ -96,11 +93,12 @@ const mergeCustomConfigObject = ({
 };
 
 const resolveEffectiveExistingCustomConfig = (row: {
-  associated_plugin_id: string | null;
+  associated_plugin_id: Buffer | string | null;
   custom_config: unknown;
 }): unknown => {
-  if (isPlainRecord(row.custom_config) && row.associated_plugin_id !== null) {
-    return { ...row.custom_config, associatedPluginId: row.associated_plugin_id };
+  const associatedPluginId = parseOceanBaseUtf8Binary(row.associated_plugin_id);
+  if (isPlainRecord(row.custom_config) && associatedPluginId !== null) {
+    return { ...row.custom_config, associatedPluginId };
   }
   return row.custom_config;
 };
@@ -110,14 +108,15 @@ const mapSystemPluginToolRow = (row: SystemPluginToolRow) => {
     row.secrets_disabled === 1 ? null : row.secrets_val === null ? undefined : row.secrets_val;
 
   const rawCustomConfig = row.custom_config;
+  const associatedPluginId = parseOceanBaseUtf8Binary(row.associated_plugin_id);
   const customConfig =
-    isPlainRecord(rawCustomConfig) && row.associated_plugin_id !== null
-      ? { ...rawCustomConfig, associatedPluginId: row.associated_plugin_id }
+    isPlainRecord(rawCustomConfig) && associatedPluginId !== null
+      ? { ...rawCustomConfig, associatedPluginId }
       : rawCustomConfig;
 
   return {
     _id: row._id,
-    pluginId: row.plugin_id,
+    pluginId: parseOceanBaseUtf8Binary(row.plugin_id),
     status: row.status,
     originCost: row.origin_cost,
     currentCost: row.current_cost,
@@ -227,7 +226,7 @@ export class OceanBaseSystemPluginToolRepository
     const row = await db
       .selectFrom(SystemPluginToolTableName)
       .select(SYSTEM_PLUGIN_TOOL_COLUMNS)
-      .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+      .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
       .executeTakeFirst();
 
     return this.parseNullable(row ? mapSystemPluginToolRow(row) : null);
@@ -249,7 +248,7 @@ export class OceanBaseSystemPluginToolRepository
       const rows = await db
         .selectFrom(SystemPluginToolTableName)
         .select(SYSTEM_PLUGIN_TOOL_COLUMNS)
-        .where(sqlOceanBaseVarbinaryIn('plugin_id_key', chunk))
+        .where(sqlOceanBaseVarbinaryIn('plugin_id', chunk))
         .execute();
       collected.push(...rows);
     }
@@ -367,7 +366,7 @@ export class OceanBaseSystemPluginToolRepository
           .insertInto(SystemPluginToolTableName)
           .values({
             _id: id,
-            plugin_id: sqlOceanBaseUtf8Bin(parsed.pluginId),
+            plugin_id: Buffer.from(parsed.pluginId, 'utf8'),
             status: statusCode,
             origin_cost: parsed.originCost,
             current_cost: parsed.currentCost,
@@ -380,7 +379,7 @@ export class OceanBaseSystemPluginToolRepository
             secrets_disabled: secretsDisabled,
             input_list_val: null,
             associated_plugin_id:
-              associatedPluginId !== null ? sqlOceanBaseUtf8Bin(associatedPluginId) : null,
+              associatedPluginId !== null ? Buffer.from(associatedPluginId, 'utf8') : null,
             custom_config:
               cleanedCustomConfig !== undefined ? sqlOceanBaseJson(cleanedCustomConfig) : null
           })
@@ -425,7 +424,7 @@ export class OceanBaseSystemPluginToolRepository
       const existing = await writeTx.executor
         .selectFrom(SystemPluginToolTableName)
         .select(['_id'])
-        .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+        .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
         .executeTakeFirst();
       return { matchedCount: existing !== undefined ? 1 : 0, modifiedCount: 0 };
     }
@@ -439,7 +438,7 @@ export class OceanBaseSystemPluginToolRepository
           txDb
             .selectFrom(SystemPluginToolTableName)
             .select(['_id'])
-            .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+            .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
             .orderBy('_id', 'asc')
       });
 
@@ -471,7 +470,7 @@ export class OceanBaseSystemPluginToolRepository
           .set({
             ...scalarUpdate,
             associated_plugin_id:
-              associatedPluginId !== null ? sqlOceanBaseUtf8Bin(associatedPluginId) : null,
+              associatedPluginId !== null ? Buffer.from(associatedPluginId, 'utf8') : null,
             custom_config: sqlOceanBaseJson(mergedCustomConfig)
           })
           .where('_id', '=', existing._id)
@@ -520,7 +519,7 @@ export class OceanBaseSystemPluginToolRepository
           txDb
             .selectFrom(SystemPluginToolTableName)
             .select(['_id', 'associated_plugin_id', 'custom_config'])
-            .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+            .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
             .orderBy('_id', 'asc')
       });
 
@@ -541,7 +540,7 @@ export class OceanBaseSystemPluginToolRepository
             .set({
               ...scalarUpdate,
               associated_plugin_id:
-                associatedPluginId !== null ? sqlOceanBaseUtf8Bin(associatedPluginId) : null,
+                associatedPluginId !== null ? Buffer.from(associatedPluginId, 'utf8') : null,
               custom_config: sqlOceanBaseJson(mergedCustomConfig)
             })
             .where('_id', '=', existing._id)
@@ -571,7 +570,7 @@ export class OceanBaseSystemPluginToolRepository
             .insertInto(SystemPluginToolTableName)
             .values({
               _id: id,
-              plugin_id: sqlOceanBaseUtf8Bin(pluginId),
+              plugin_id: Buffer.from(pluginId, 'utf8'),
               status: scalarUpdate.status ?? encodeSystemPluginToolStatus(PluginStatusEnum.Normal),
               origin_cost: scalarUpdate.origin_cost ?? 0,
               current_cost: scalarUpdate.current_cost ?? 0,
@@ -584,7 +583,7 @@ export class OceanBaseSystemPluginToolRepository
               secrets_disabled: scalarUpdate.secrets_disabled ?? 0,
               input_list_val: null,
               associated_plugin_id:
-                associatedPluginId !== null ? sqlOceanBaseUtf8Bin(associatedPluginId) : null,
+                associatedPluginId !== null ? Buffer.from(associatedPluginId, 'utf8') : null,
               custom_config: sqlOceanBaseJson(customConfigPatch)
             })
             .executeTakeFirst();
@@ -594,7 +593,7 @@ export class OceanBaseSystemPluginToolRepository
             .insertInto(SystemPluginToolTableName)
             .values({
               _id: id,
-              plugin_id: sqlOceanBaseUtf8Bin(pluginId),
+              plugin_id: Buffer.from(pluginId, 'utf8'),
               status: scalarUpdate.status ?? encodeSystemPluginToolStatus(PluginStatusEnum.Normal),
               origin_cost: scalarUpdate.origin_cost ?? 0,
               current_cost: scalarUpdate.current_cost ?? 0,
@@ -664,7 +663,7 @@ export class OceanBaseSystemPluginToolRepository
     const result = await writeTx.executor
       .updateTable(SystemPluginToolTableName)
       .set(updateFields)
-      .where(sqlBinaryLikeWithEscape('plugin_id_key', prefixPattern))
+      .where(sqlBinaryLikeWithEscape('plugin_id', prefixPattern))
       .executeTakeFirst();
 
     return Number(result?.numChangedRows ?? 0n);
@@ -694,7 +693,7 @@ export class OceanBaseSystemPluginToolRepository
           .select(['_id', 'plugin_id'])
           .where(
             sqlOceanBaseVarbinaryIn(
-              'plugin_id_key',
+              'plugin_id',
               chunk.map(([pluginId]) => pluginId)
             )
           )
@@ -703,8 +702,9 @@ export class OceanBaseSystemPluginToolRepository
 
         const existingIdByPluginId = new Map<string, string>();
         for (const row of existingRows) {
-          if (!existingIdByPluginId.has(row.plugin_id)) {
-            existingIdByPluginId.set(row.plugin_id, row._id);
+          const rowPluginId = parseOceanBaseUtf8Binary(row.plugin_id);
+          if (!existingIdByPluginId.has(rowPluginId)) {
+            existingIdByPluginId.set(rowPluginId, row._id);
           }
         }
 
@@ -724,7 +724,7 @@ export class OceanBaseSystemPluginToolRepository
               .insertInto(SystemPluginToolTableName)
               .values({
                 _id: createEntityId(),
-                plugin_id: sqlOceanBaseUtf8Bin(pluginId),
+                plugin_id: Buffer.from(pluginId, 'utf8'),
                 status: normalCode,
                 origin_cost: 0,
                 current_cost: 0,
@@ -856,7 +856,7 @@ export class OceanBaseSystemPluginToolRepository
           associated_plugin_id: null,
           custom_config: sql<string>`CASE WHEN \`custom_config\` IS NULL THEN NULL WHEN JSON_TYPE(\`custom_config\`) = 'OBJECT' THEN JSON_REMOVE(\`custom_config\`, '$.associatedPluginId') ELSE \`custom_config\` END`
         })
-        .where(sqlOceanBaseVarbinaryIn('associated_plugin_id_key', chunk))
+        .where(sqlOceanBaseVarbinaryIn('associated_plugin_id', chunk))
         .executeTakeFirst();
       modified += Number(result?.numChangedRows ?? 0n);
     }
@@ -880,7 +880,7 @@ export class OceanBaseSystemPluginToolRepository
       const row = await db
         .selectFrom(SystemPluginToolTableName)
         .select((eb) => eb.fn.countAll<number | string>().as('cnt'))
-        .where(sqlOceanBaseVarbinaryIn('associated_plugin_id_key', chunk))
+        .where(sqlOceanBaseVarbinaryIn('associated_plugin_id', chunk))
         .executeTakeFirst();
       total += Number(row?.cnt ?? 0);
     }
@@ -909,8 +909,8 @@ export class OceanBaseSystemPluginToolRepository
         .where((eb) =>
           eb.or(
             chunk.flatMap((prefix) => [
-              sqlOceanBaseVarbinaryEq('plugin_id_key', prefix),
-              sqlBinaryLikeWithEscape('plugin_id_key', `${escapeOceanBaseLikePattern(prefix)}/%`)
+              sqlOceanBaseVarbinaryEq('plugin_id', prefix),
+              sqlBinaryLikeWithEscape('plugin_id', `${escapeOceanBaseLikePattern(prefix)}/%`)
             ])
           )
         )

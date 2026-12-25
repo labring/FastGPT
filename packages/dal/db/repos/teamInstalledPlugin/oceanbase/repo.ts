@@ -4,6 +4,7 @@ import { TeamPluginPolicyStatusEnum } from '@fastgpt/global/core/plugin/schema/t
 import { DbRecordCorruptedError, DbTransactionConflictError } from '../../../errors';
 import {
   OceanBaseRepositoryBase,
+  parseOceanBaseUtf8Binary,
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryEq
@@ -26,7 +27,7 @@ import {
   type TeamInstalledPluginTable
 } from './table';
 
-type TeamInstalledPluginRow = Omit<Selectable<TeamInstalledPluginTable>, 'plugin_id_key'>;
+type TeamInstalledPluginRow = Selectable<TeamInstalledPluginTable>;
 
 const TEAM_INSTALLED_PLUGIN_COLUMNS = [
   '_id',
@@ -80,7 +81,7 @@ const mapTeamInstalledPluginRow = (row: TeamInstalledPluginRow) => ({
   _id: row._id,
   teamId: row.team_id,
   pluginType: row.plugin_type,
-  pluginId: row.plugin_id,
+  pluginId: parseOceanBaseUtf8Binary(row.plugin_id),
   version: row.version,
   etag: row.etag,
   installSource: row.install_source,
@@ -136,7 +137,7 @@ export class OceanBaseTeamInstalledPluginRepository
       .selectFrom(TeamInstalledPluginTableName)
       .select(TEAM_INSTALLED_PLUGIN_COLUMNS)
       .where('team_id', '=', teamId)
-      .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+      .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
       .executeTakeFirst();
   }
 
@@ -189,7 +190,7 @@ export class OceanBaseTeamInstalledPluginRepository
       .selectFrom(TeamInstalledPluginTableName)
       .select(TEAM_INSTALLED_PLUGIN_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
-      .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+      .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
       .executeTakeFirst();
 
     return this.parseNullable(row ? mapTeamInstalledPluginRow(row) : null);
@@ -214,7 +215,7 @@ export class OceanBaseTeamInstalledPluginRepository
       .selectFrom(TeamInstalledPluginTableName)
       .select(TEAM_INSTALLED_PLUGIN_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
-      .orderBy('plugin_id_key', 'asc')
+      .orderBy('plugin_id', 'asc')
       .execute();
 
     return this.parseList(rows.map(mapTeamInstalledPluginRow));
@@ -231,7 +232,7 @@ export class OceanBaseTeamInstalledPluginRepository
     const parsed = UpsertTeamInstalledPluginWriteSchema.parse(data);
     const candidateId = parsed._id ? this.normalizeId(parsed._id) : createEntityId();
     const teamId = this.normalizeId(parsed.teamId);
-    const pluginId = sqlOceanBaseUtf8Bin(parsed.pluginId);
+    const pluginId = Buffer.from(parsed.pluginId, 'utf8');
     const now = parsed.now ?? new Date();
     const cleanPackageSource = normalizePackageSourceInput(parsed.packageSource);
 
@@ -266,7 +267,7 @@ export class OceanBaseTeamInstalledPluginRepository
             .selectFrom(TeamInstalledPluginTableName)
             .select(['_id'])
             .where('team_id', '=', teamId)
-            .where(sqlOceanBaseVarbinaryEq('plugin_id_key', parsed.pluginId))
+            .where(sqlOceanBaseVarbinaryEq('plugin_id', parsed.pluginId))
       });
 
       const targetId = lockedRows[0]?._id;
@@ -345,7 +346,7 @@ export class OceanBaseTeamInstalledPluginRepository
           update_time: now
         })
         .where('team_id', '=', teamId)
-        .where(sqlOceanBaseVarbinaryEq('plugin_id_key', parsed.pluginId))
+        .where(sqlOceanBaseVarbinaryEq('plugin_id', parsed.pluginId))
         .executeTakeFirst();
 
       if (Number(result?.numUpdatedRows ?? 0n) === 0) {

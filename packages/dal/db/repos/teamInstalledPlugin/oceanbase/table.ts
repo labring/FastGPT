@@ -1,4 +1,4 @@
-import type { ColumnType, GeneratedAlways, RawBuilder } from 'kysely';
+import type { ColumnType, RawBuilder } from 'kysely';
 
 /** `TeamInstalledPlugin` 在 OceanBase（MySQL 兼容模式）中的物理表名。 */
 export const TeamInstalledPluginTableName = 'team_installed_plugins' as const;
@@ -8,8 +8,7 @@ export type TeamInstalledPluginTable = {
   _id: string;
   team_id: string;
   plugin_type: string | null;
-  plugin_id: ColumnType<string, string | RawBuilder<string>, string | RawBuilder<string>>;
-  plugin_id_key: GeneratedAlways<Buffer>;
+  plugin_id: ColumnType<Buffer | string, Buffer | RawBuilder<Buffer>, Buffer | RawBuilder<Buffer>>;
   version: ColumnType<
     string | null,
     string | RawBuilder<string> | null,
@@ -63,15 +62,14 @@ export type TeamInstalledPluginDatabase = {
 
 /**
  * `team_installed_plugins` 原生 OceanBase 建表 DDL（静态字面量，供静态 DDL 护栏与迁移注册复用）。
- * `plugin_id_key` 以 STORED 生成列保存原始 UTF-8 字节：唯一约束、点查与排序均使用 `VARBINARY` NO-PAD 语义，
+ * `plugin_id` 直接使用 `VARBINARY` 保存原始 UTF-8 字节：唯一约束、点查与排序均使用 NO-PAD 语义，
  * 对齐 MongoDB 尾空格区分与字节序排序，并免疫 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍。
  */
 export const TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`team_installed_plugins\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
   \`plugin_type\` VARCHAR(32) NULL DEFAULT 'tool',
-  \`plugin_id\` VARCHAR(512) NOT NULL,
-  \`plugin_id_key\` VARBINARY(2048) GENERATED ALWAYS AS (CAST(\`plugin_id\` AS BINARY)) STORED NOT NULL,
+  \`plugin_id\` VARBINARY(2048) NOT NULL,
   \`version\` VARCHAR(128) NULL,
   \`etag\` VARCHAR(255) NULL,
   \`install_source\` VARCHAR(64) NULL,
@@ -89,6 +87,6 @@ export const TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \
   \`update_time\` DATETIME(3) NULL,
   \`installed\` TINYINT(1) NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_tip_team_plugin_uniq\` (\`team_id\`, \`plugin_id_key\`),
+  UNIQUE KEY \`fg_tip_team_plugin_uniq\` (\`team_id\`, \`plugin_id\`),
   KEY \`fg_tip_team_status_upd\` (\`team_id\`, \`status\`, \`update_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

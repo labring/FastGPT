@@ -81,23 +81,20 @@ describe('PluginToolSecretRepository OceanBase DDL, schema purity & L0 SQL behav
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `plugin_tool_secrets`'
     );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain('`source` VARBINARY(512) NOT NULL');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain('`plugin_id` VARBINARY(1020) NOT NULL');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain('`name` VARBINARY(512) NOT NULL');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).not.toContain('source_key');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).not.toContain('plugin_id_key');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).not.toContain('name_key');
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      '`source_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`source` AS BINARY)) STORED NOT NULL'
+      'UNIQUE KEY `fg_pts_owner_name_uniq` (`team_id`, `tmb_id`, `source`, `plugin_id`, `name`)'
     );
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      '`plugin_id_key` VARBINARY(1020) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
+      'KEY `fg_pts_owner_tool` (`team_id`, `tmb_id`, `source`, `plugin_id`, `create_time`, `_id`)'
     );
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      '`name_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`name` AS BINARY)) STORED NOT NULL'
-    );
-    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_pts_owner_name_uniq` (`team_id`, `tmb_id`, `source_key`, `plugin_id_key`, `name_key`)'
-    );
-    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      'KEY `fg_pts_owner_tool` (`team_id`, `tmb_id`, `source_key`, `plugin_id_key`, `create_time`, `_id`)'
-    );
-    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      'KEY `fg_pts_team_src_plugin` (`team_id`, `source_key`, `plugin_id_key`, `create_time`, `_id`)'
+      'KEY `fg_pts_team_src_plugin` (`team_id`, `source`, `plugin_id`, `create_time`, `_id`)'
     );
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
       'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
@@ -817,13 +814,26 @@ describe('PluginToolSecretRepository live dual-engine contract', () => {
           const teamId = createEntityId();
           const ownerA = createEntityId();
           const ownerB = createEntityId();
+          const otherMember = createEntityId();
+          const baseTimeMs = Date.now() - 86_400_000;
           const target = await repo.create({
             data: {
               teamId,
               tmbId: ownerA,
               pluginId: 'systemTool-dalle3',
               source: 'system',
-              name: 'Target Key'
+              name: 'Target Key',
+              now: new Date(baseTimeMs + 20_000)
+            }
+          });
+          const extraOwn = await repo.create({
+            data: {
+              teamId,
+              tmbId: ownerA,
+              pluginId: 'systemTool-dalle3',
+              source: 'system',
+              name: 'Extra Own Key',
+              now: new Date(baseTimeMs + 5_000)
             }
           });
           const shared = await repo.create({
@@ -832,31 +842,86 @@ describe('PluginToolSecretRepository live dual-engine contract', () => {
               tmbId: ownerB,
               pluginId: 'systemTool-dalle3',
               source: 'system',
-              name: 'Shared Key'
+              name: 'Shared Key',
+              now: new Date(baseTimeMs + 10_000)
             }
           });
 
           const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
             datasource: 'main'
           }) as Kysely<PluginToolSecretDatabase>;
+          const noiseSources = ['system', 'vendor', 'commercial'] as const;
           await obDb
             .insertInto(PluginToolSecretTableName)
             .values(
-              Array.from({ length: 80 }, (_, i) => ({
-                _id: createEntityId(),
-                team_id: createEntityId(),
-                tmb_id: createEntityId(),
-                plugin_id: `systemTool-noise-${i}`,
-                source: 'system',
-                name: `Noise Key ${i}`,
-                description: null,
-                secrets_val: null,
-                create_time: new Date(),
-                update_time: new Date()
-              }))
+              Array.from({ length: 80 }, (_, i) => {
+                const rowTime = new Date(baseTimeMs - (i + 1) * 60_000);
+                return {
+                  _id: createEntityId(),
+                  team_id: createEntityId(),
+                  tmb_id: createEntityId(),
+                  plugin_id: Buffer.from(`systemTool-noise-${i}`, 'utf8'),
+                  source: Buffer.from(noiseSources[i % noiseSources.length]!, 'utf8'),
+                  name: Buffer.from(`Noise Key ${i}`, 'utf8'),
+                  description: null,
+                  secrets_val: null,
+                  create_time: rowTime,
+                  update_time: rowTime
+                };
+              })
+            )
+            .execute();
+          // 同租户噪声行：覆盖不同成员、来源、插件组合与分散时间，验证复合索引后续列选择性
+          await obDb
+            .insertInto(PluginToolSecretTableName)
+            .values(
+              Array.from({ length: 80 }, (_, i) => {
+                const rowTime = new Date(baseTimeMs - (i + 1) * 120_000);
+                const variant = i % 4;
+                const tmbId = variant === 2 ? ownerB : variant === 3 ? otherMember : ownerA;
+                const source = variant === 1 ? 'vendor' : variant === 3 ? 'commercial' : 'system';
+                const pluginId =
+                  variant === 0 || variant === 3
+                    ? `systemTool-team-noise-${i}`
+                    : 'systemTool-dalle3';
+                return {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  plugin_id: Buffer.from(pluginId, 'utf8'),
+                  source: Buffer.from(source, 'utf8'),
+                  name: Buffer.from(`Team Noise Key ${i}`, 'utf8'),
+                  description: null,
+                  secrets_val: null,
+                  create_time: rowTime,
+                  update_time: rowTime
+                };
+              })
             )
             .execute();
           await sql`ANALYZE TABLE plugin_tool_secrets`.execute(obDb);
+
+          expect(
+            (
+              await repo.listAccessibleByTool({
+                teamId,
+                tmbId: ownerA,
+                source: 'system',
+                pluginId: 'systemTool-dalle3'
+              })
+            ).map((item) => item._id)
+          ).toEqual([target._id, extraOwn._id]);
+          expect(
+            (
+              await repo.listAccessibleByTool({
+                teamId,
+                tmbId: ownerA,
+                sharedSecretIds: [shared._id],
+                source: 'system',
+                pluginId: 'systemTool-dalle3'
+              })
+            ).map((item) => item._id)
+          ).toEqual([target._id, shared._id, extraOwn._id]);
           const capture = createOceanBaseExplainCapture({
             executor: obDb,
             repoToken: PluginToolSecretRepoToken
@@ -951,7 +1016,7 @@ describe('PluginToolSecretRepository live dual-engine contract', () => {
                   }
                 ],
                 sqlIncludes:
-                  /where `team_id` = \? and `source_key` = .* and `plugin_id_key` = .* and `_id` in \(/,
+                  /where `team_id` = \? and `source` = .* and `plugin_id` = .* and `_id` in \(/,
                 label: 'listAccessibleByTool(shared authorized)'
               }
             ]
