@@ -51,12 +51,10 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`_id\` VARCHAR(24) NOT NULL,
   \`timer_id\` MEDIUMBLOB NOT NULL,
   \`timer_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`timer_id\`, 256)) STORED NOT NULL,
-  \`timer_id_rev\` VARBINARY(191) GENERATED ALWAYS AS (REVERSE(RIGHT(\`timer_id\`, 191))) STORED NOT NULL,
   \`expired_time\` DATETIME(3) NULL,
   \`owner_token\` MEDIUMBLOB NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_timer_locks_timer_id\` (\`timer_id_hash\`),
-  KEY \`fg_timer_locks_timer_id_rev\` (\`timer_id_rev\`),
   KEY \`fg_timer_locks_expired_time\` (\`expired_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`system_count_limits\` (
