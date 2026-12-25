@@ -3066,6 +3066,8 @@ type ChatRecordsGetResponseDataResItem struct {
 	// 思考文本
 	ReasoningText *string `json:"reasoningText,omitempty"`
 	// 上下文预览
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 	HistoryPreview []ChatRecordsGetResponseDataResItemHistoryPreviewItem `json:"historyPreview,omitempty"`
 	// 模型完成原因
 	FinishReason *string `json:"finishReason,omitempty"`
@@ -3220,6 +3222,9 @@ type ChatRecordsListParams struct {
 	Type Opt[string] `json:"type,omitzero"`
 	// 是否包含已删除的记录
 	IncludeDeleted Opt[bool] `json:"includeDeleted,omitzero"`
+	// 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）
+	// Allowed values: "preview", "full".
+	ResponseDetailMode Opt[string] `json:"responseDetailMode,omitzero"`
 	// 页码，从 1 开始；传入 offset 时忽略
 	PageNum Opt[int] `json:"pageNum,omitzero"`
 	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
@@ -3248,6 +3253,9 @@ type ChatRecordsListByAnchorParams struct {
 	Type Opt[string] `json:"type,omitzero"`
 	// 是否包含已删除的记录
 	IncludeDeleted Opt[bool] `json:"includeDeleted,omitzero"`
+	// 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）
+	// Allowed values: "preview", "full".
+	ResponseDetailMode Opt[string] `json:"responseDetailMode,omitzero"`
 	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
@@ -5376,6 +5384,8 @@ type ChatRecordsListByAnchorResListItemAIResponseDataItem struct {
 	// 思考文本
 	ReasoningText *string `json:"reasoningText,omitempty"`
 	// 上下文预览
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 	HistoryPreview []ChatRecordsGetResponseDataResItemHistoryPreviewItem `json:"historyPreview,omitempty"`
 	// 模型完成原因
 	FinishReason *string `json:"finishReason,omitempty"`
@@ -6178,6 +6188,12 @@ func (u DatasetsCollectionsDetailResTagsItem) MarshalJSON() ([]byte, error) {
 	return []byte("null"), nil
 }
 
+// 文档权限切换中，仅公开方向
+type DatasetsCollectionsDetailResDatasetCollectionPermissionTask struct {
+	// 正在开启文档权限，false 表示正在清理
+	Enable bool `json:"enable"`
+}
+
 // 网站配置
 type DatasetsCollectionsDetailResDatasetWebsiteConfig struct {
 	// 网站 URL
@@ -6306,6 +6322,8 @@ type DatasetsCollectionsDetailResDataset struct {
 	UpdateTime string `json:"updateTime"`
 	// 继承权限
 	InheritPermission bool `json:"inheritPermission"`
+	// 文档权限切换中，仅公开方向
+	CollectionPermissionTask *DatasetsCollectionsDetailResDatasetCollectionPermissionTask `json:"collectionPermissionTask,omitempty"`
 	// collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）
 	CollectionPermissionEnabled *bool `json:"collectionPermissionEnabled,omitempty"`
 	// 头像
@@ -7243,6 +7261,8 @@ type DatasetsDetailRes struct {
 	UpdateTime string `json:"updateTime"`
 	// 继承权限
 	InheritPermission bool `json:"inheritPermission"`
+	// 文档权限切换中，仅公开方向
+	CollectionPermissionTask *DatasetsCollectionsDetailResDatasetCollectionPermissionTask `json:"collectionPermissionTask,omitempty"`
 	// collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）
 	CollectionPermissionEnabled *bool `json:"collectionPermissionEnabled,omitempty"`
 	// 头像

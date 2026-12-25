@@ -1,4 +1,5 @@
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../../chat/nodeResponseStorage';
 import type { WorkflowNodeResponseContext } from '../../context/nodeResponse';
 import type { WorkflowRuntimeSummaryType } from '../../type';
 import { createWorkflowRuntimeSummary, summarizeRuntimeNodeResponses } from '../../utils/summary';
@@ -18,6 +19,7 @@ export const createAgentNodeResponseCollector = ({
 }) => {
   let workflowRuntimeSummary: WorkflowRuntimeSummaryType = createWorkflowRuntimeSummary();
   let writeQueue = Promise.resolve();
+  let fatalError: unknown;
 
   const appendNodeResponse = (nodeResponse: ChatHistoryItemResType) => {
     workflowRuntimeSummary = summarizeRuntimeNodeResponses(workflowRuntimeSummary, [nodeResponse]);
@@ -36,13 +38,20 @@ export const createAgentNodeResponseCollector = ({
       )
       .then(
         () => undefined,
-        () => undefined
+        (error) => {
+          if (isUnrecoverableWorkflowPersistenceError(error) && fatalError === undefined) {
+            fatalError = error;
+          }
+        }
       );
   };
 
   return {
     appendNodeResponse,
-    flush: () => writeQueue,
+    flush: async () => {
+      await writeQueue;
+      if (fatalError !== undefined) throw fatalError;
+    },
     getWorkflowRuntimeSummary: () => workflowRuntimeSummary
   };
 };

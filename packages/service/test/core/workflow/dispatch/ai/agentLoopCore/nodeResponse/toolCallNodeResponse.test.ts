@@ -1,27 +1,18 @@
-import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { createAgentLoopCoreToolCallNodeResponse } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/nodeResponse/toolCallNodeResponse';
 import { describe, expect, it } from 'vitest';
 
 describe('createAgentLoopCoreToolCallNodeResponse', () => {
-  it('builds ToolCall node response with history preview and tool summary fields', () => {
-    expect(
-      createAgentLoopCoreToolCallNodeResponse({
-        totalPoints: 3,
-        toolCallInputTokens: 10,
-        toolCallOutputTokens: 5,
-        modelName: 'GPT-5',
-        query: 'hello',
-        completeMessages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: 'history'
-          }
-        ],
-        useVision: false,
-        finishReason: 'stop',
-        requestIds: ['req_1']
-      })
-    ).toEqual(
+  it('builds ToolCall node response without deprecated historyPreview', () => {
+    const res = createAgentLoopCoreToolCallNodeResponse({
+      totalPoints: 3,
+      toolCallInputTokens: 10,
+      toolCallOutputTokens: 5,
+      modelName: 'GPT-5',
+      query: 'hello',
+      finishReason: 'stop',
+      requestIds: ['req_1']
+    });
+    expect(res).toEqual(
       expect.objectContaining({
         totalPoints: 3,
         toolCallInputTokens: 10,
@@ -32,20 +23,8 @@ describe('createAgentLoopCoreToolCallNodeResponse', () => {
         llmRequestIds: ['req_1']
       })
     );
-    expect(
-      createAgentLoopCoreToolCallNodeResponse({
-        totalPoints: 3,
-        toolCallInputTokens: 10,
-        toolCallOutputTokens: 5,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
-        modelName: 'GPT-5',
-        query: 'hello',
-        completeMessages: [],
-        finishReason: 'stop',
-        requestIds: []
-      })
-    ).not.toHaveProperty('childTotalPoints');
+    expect(res).not.toHaveProperty('historyPreview');
+    expect(res).not.toHaveProperty('childTotalPoints');
 
     const withCache = createAgentLoopCoreToolCallNodeResponse({
       totalPoints: 3,
@@ -55,7 +34,6 @@ describe('createAgentLoopCoreToolCallNodeResponse', () => {
       cacheCreationTokens: 15,
       modelName: 'GPT-5',
       query: 'hello',
-      completeMessages: [],
       finishReason: 'stop',
       requestIds: ['req_cache']
     });
@@ -74,7 +52,6 @@ describe('createAgentLoopCoreToolCallNodeResponse', () => {
       cacheCreationTokens: undefined,
       modelName: 'GPT-5',
       query: 'hello',
-      completeMessages: [],
       finishReason: 'stop',
       requestIds: []
     });

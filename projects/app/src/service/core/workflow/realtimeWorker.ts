@@ -37,7 +37,7 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsageSourceByAuthType } from '@fastgpt/global/support/wallet/usage/tools';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -301,8 +301,16 @@ export const executeAppChatRealtimeRun = async ({
         stream: input.stream,
         retainDatasetCite: input.workflowRetainDatasetCite,
         workflowStreamResponse: prepared.workflowResponseWrite,
+        isOutLink: input.authType === AuthUserTypeEnum.outLink || Boolean(input.shareId),
+        isPlugin: app.type === AppTypeEnum.workflowTool,
         ...(input.apiVersion === 'v2'
-          ? { responseAllData: input.responseAllData, responseDetail: input.showCite }
+          ? {
+              responseAllData:
+                input.responseAllData &&
+                input.authType !== AuthUserTypeEnum.outLink &&
+                !input.shareId,
+              responseDetail: input.showCite
+            }
           : {}),
         nodeResponseWriteConfig: {
           persistToDb: input.shouldPersistChatRound,

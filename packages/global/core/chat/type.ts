@@ -523,6 +523,14 @@ export const ToolCiteLinksSchema = z.object({
 });
 export type ToolCiteLinksType = z.infer<typeof ToolCiteLinksSchema>;
 
+/** 节点响应超阈值字段外置占位结构：保留预览文本与单层 S3 对象键指针。 */
+export const ChatResponseOffloadSlotSchema = z.object({
+  __offload: z.object({
+    key: z.string().min(1)
+  }),
+  preview: z.string()
+});
+
 export const ResponseTagItemSchema = z.object({
   useAgentSandbox: z.boolean().optional(),
   totalQuoteList: z.array(SearchDataResponseQuoteListItemSchema).optional(),

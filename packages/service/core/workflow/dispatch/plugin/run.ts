@@ -1,4 +1,5 @@
 import { maskSecretValue } from '../utils/maskSecretValue';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../chat/nodeResponseStorage';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
   filterWorkflowToolInputVariables,
@@ -562,6 +563,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     };
   } catch (error) {
+    if (isUnrecoverableWorkflowPersistenceError(error)) throw error;
     return getNodeErrResponse({
       error,
       [DispatchNodeResponseKeyEnum.nodeResponse]: { moduleLogo: workflowTool?.avatar }

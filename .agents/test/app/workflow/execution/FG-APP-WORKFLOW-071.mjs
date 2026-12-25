@@ -4,6 +4,19 @@ import { success } from '../../../support/scenario.mjs';
 import { runHttpWorkflow, workflowScenario } from './workflow-api.mjs';
 import { fixtureEdge, fixtureNode } from './workflow-fixtures.mjs';
 
+/** historyPreview 已停写，改经 llmRequestIds 轮询读取实际发给模型的请求追踪记录。 */
+async function loadLlmRequestRecord(c, requestIds) {
+  assert.ok(Array.isArray(requestIds) && requestIds.length > 0, '必须记录 llmRequestIds');
+  return c.poll(async () =>
+    success(
+      await c.request({
+        method: 'GET',
+        route: `/api/core/ai/record/getRecord?requestId=${encodeURIComponent(requestIds[0])}`
+      })
+    )
+  );
+}
+
 /** 按真实管理 API 创建并预检独立知识库；异常时也通过业务入口删除。 */
 async function prepareDataset(context, c) {
   const embedding = await c.activeModel('text-embedding-v3');
@@ -204,12 +217,12 @@ await runNodeCase('FG-APP-WORKFLOW-071', {
         (row) => row.chatItemDataId === modelRow.chatItemDataId && row.data.nodeId === 'Reply'
       )?.data;
       assert.equal(modelResponse.model, model.model);
+      assert.equal(modelResponse.historyPreview, undefined, '不再新写入已弃用的 historyPreview');
       assert.ok(modelResponse.inputTokens > 0 && modelResponse.outputTokens > 0, '必须有真实用量');
       assert.ok(reply?.textOutput?.startsWith('FINAL:'), '下游必须消费模型输出');
       assert.ok(reply.textOutput.length > 'FINAL:'.length, '模型输出不能为空');
-      const modelAnswer = modelResponse.historyPreview.at(-1);
-      assert.equal(modelAnswer.obj, 'AI');
-      assert.equal(reply.textOutput, `FINAL:${modelAnswer.value}`, '下游必须消费本轮模型原始正文');
+      const llmRecord = await loadLlmRequestRecord(c, modelResponse.llmRequestIds);
+      const replyBody = reply.textOutput.slice('FINAL:'.length);
       assert.ok(response.text.includes(reply.textOutput), '最终消息必须包含下游回复');
       if (index === 0) {
         assert.equal(
@@ -219,13 +232,17 @@ await runNodeCase('FG-APP-WORKFLOW-071', {
         );
       } else if (index === 1) {
         assert.ok(
-          JSON.stringify(modelResponse.historyPreview).includes(questions[0]),
+          JSON.stringify(llmRecord.body).includes(questions[0]),
           '开启历史后模型输入必须包含同会话首轮问题'
         );
       } else {
         assert.ok(
           response.text.indexOf(reply.textOutput) > 0,
           '开启直接回复后应先显示模型正文，再显示下游回复'
+        );
+        assert.ok(
+          response.text.slice(0, response.text.indexOf(reply.textOutput)).includes(replyBody),
+          '开启直接回复后前置模型正文应与下游消费一致'
         );
       }
       observations.push({ question: questions[index], response, modelResponse, reply });
@@ -260,12 +277,14 @@ await runNodeCase('FG-APP-WORKFLOW-071', {
       const modelRow = rows.find((row) => row.nodeId === 'Model');
       const reply = rows.find((row) => row.nodeId === 'Reply');
       assert.ok(searchRow && modelRow && reply);
+      assert.equal(modelRow.historyPreview, undefined, '不再新写入已弃用的 historyPreview');
       assert.ok(modelRow.inputTokens > 0 && modelRow.outputTokens > 0);
-      assert.equal(reply.textOutput, `FINAL:${modelRow.historyPreview.at(-1).value}`);
+      assert.ok(reply.textOutput?.startsWith('FINAL:') && reply.textOutput.length > 'FINAL:'.length);
+      const llmRecord = await loadLlmRequestRecord(c, modelRow.llmRequestIds);
       if (label === 'hit') {
         assert.ok(searchRow.quoteList.some((item) => item.id === dataId));
-        assert.ok(JSON.stringify(modelRow.historyPreview).includes(keyword));
-        assert.ok(JSON.stringify(modelRow.historyPreview).includes(answer));
+        assert.ok(JSON.stringify(llmRecord.body).includes(keyword));
+        assert.ok(JSON.stringify(llmRecord.body).includes(answer));
       } else assert.deepEqual(searchRow.quoteList, []);
       c.record('真实知识库检索及模型消费', {
         label,

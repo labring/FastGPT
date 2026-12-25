@@ -92,6 +92,8 @@ type Props = Pick<
   apiVersion?: RunWorkflowProps['apiVersion'];
   responseAllData?: boolean;
   responseDetail?: boolean;
+  isOutLink?: boolean;
+  isPlugin?: boolean;
   variables: Record<string, any>;
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
@@ -155,6 +157,8 @@ export async function dispatchWorkFlow({
   apiVersion,
   responseAllData,
   responseDetail,
+  isOutLink,
+  isPlugin,
   workflowStreamResponse,
   checkpointContext,
   debugResumeNodeIds,
@@ -368,7 +372,9 @@ export async function dispatchWorkFlow({
         nodeResponseWriteConfig,
         apiVersion: apiVersion,
         responseAllData: responseAllData,
-        responseDetail: responseDetail
+        responseDetail: responseDetail,
+        isOutLink,
+        isPlugin
       })
     );
 
@@ -451,7 +457,7 @@ export async function dispatchWorkFlow({
               : {})
           };
         } catch (error) {
-          await closeWorkflowSinks();
+          await closeWorkflowSinks().catch(() => undefined);
           throw error;
         } finally {
           Object.values(ctx.mcpClientMemory).forEach((client) => {

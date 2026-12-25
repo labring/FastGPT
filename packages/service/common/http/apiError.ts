@@ -13,6 +13,10 @@ export class ApiHttpError extends Error {
   }
 }
 
+/** 对外 503 通用提示：绝不包含任何 S3 bucket/key 或内部路径。 */
+export const CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE =
+  'Chat response storage is temporarily unavailable';
+
 /** 跨模块识别显式 HTTP 错误；普通业务对象即使包含同名字段也不改变响应状态。 */
 export const isApiHttpError = (error: unknown): error is ApiHttpError =>
   error instanceof ApiHttpError ||

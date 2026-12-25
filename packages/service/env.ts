@@ -15,6 +15,16 @@ const OptionalTrimmedStringSchema = z
   })
   .optional();
 
+/** 严格正整数环境变量校验（拒绝 0、负数、小数、科学计数法与非法字符，避免配置误写静默降级）。 */
+const StrictPositiveIntEnvSchema = z.preprocess((value) => {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return value;
+}, z.number().int().min(1));
+
 export const serviceEnv = createEnv({
   skipValidation: isPhaseProductionBuild,
   server: {
@@ -268,7 +278,10 @@ export const serviceEnv = createEnv({
     CHAT_LOG_INTERVAL: IntSchema.optional().meta({
       description: '聊天日志推送延迟时间（毫秒）'
     }),
-    CHAT_LOG_SOURCE_ID_PREFIX: z.string().default('fastgpt-')
+    CHAT_LOG_SOURCE_ID_PREFIX: z.string().default('fastgpt-'),
+    CHAT_RESPONSE_OFFLOAD_THRESHOLD_BYTES: StrictPositiveIntEnvSchema.default(65536).meta({
+      description: '节点响应大字段与子 Agent 轨迹写时直卸 S3 的字节阈值，默认 65536 (64 KiB)'
+    })
   },
   emptyStringAsUndefined: true,
   runtimeEnv: getRuntimeEnv(),

@@ -1,4 +1,5 @@
 import z from 'zod';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../../chat/nodeResponseStorage';
 import { ChatItemMiniSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -105,7 +106,6 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       userInfo: runningUserInfo,
       modelId
     });
-    const useVision = aiChatVision && toolModel.config.vision;
     const useAudio = aiChatAudio && toolModel.config.audio;
     const useVideo = aiChatVideo && toolModel.config.video;
     const chatHistories = restoredState?.transcript ?? getAgentLoopHistories(history, histories);
@@ -225,7 +225,6 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       cacheReadTokens,
       cacheCreationTokens,
       toolCallTotalPoints,
-      completeMessages = [], // 实际发送给模型的消息，只保留文本用于预览。
       assistantResponses = [], // FastGPT 持久化到 assistant.value 的响应。
       finish_reason,
       error,
@@ -265,8 +264,6 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       cacheCreationTokens,
       modelName,
       query: userChatInput,
-      completeMessages,
-      useVision,
       finishReason: finish_reason || 'stop',
       requestIds,
       firstTokenTime
@@ -336,6 +333,7 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       [DispatchNodeResponseKeyEnum.nodeResponse]: nodeResponse
     };
   } catch (error) {
+    if (isUnrecoverableWorkflowPersistenceError(error)) throw error;
     if (!isWorkflowStopping(workflowContext)) {
       checkpointContext?.clearScope();
     }

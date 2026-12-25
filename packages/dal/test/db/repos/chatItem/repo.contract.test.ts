@@ -1782,6 +1782,9 @@ describe('ChatItemRepository behavioral contract suite', () => {
         const pushAi = await repo.findLogPushItemById({ id: a1._id });
         expect(pushHuman?.obj).toBe(ChatRoleEnum.Human);
         expect(pushAi?.userGoodFeedback).toBe('great-again');
+        if (backend.dialect === 'mongo') {
+          expect(pushAi?.durationSeconds).toBe(2.5);
+        }
         expect((await repo.findTimeByDataId({ ...chatScope, dataId: 'r1' }))?.time).toBeInstanceOf(
           Date
         );

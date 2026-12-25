@@ -1,8 +1,8 @@
-import type { FilterQuery, ProjectionType } from 'mongoose';
+import { mongo, type FilterQuery, type ProjectionType } from 'mongoose';
 import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
-import { DbUniqueConflictError } from '../../../errors';
+import { DbConfigurationError, DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
 import { isPureMongoDuplicateKeyBulkError } from '../../../mongo/errors';
@@ -29,10 +29,15 @@ import {
 } from '../repo.type';
 import { chatItemResponseMongoCollection, type ChatItemResponseMongoDoc } from './schema';
 
+const CHAT_ITEM_RESPONSE_OFFLOAD_DELETE_MAX_LIMIT = 2000;
+// MongoDB 16 MiB 单文档 BSON 硬上限
+const MAX_MONGO_BSON_DOC_BYTES = 16 * 1024 * 1024;
+
 const CHAT_ITEM_RESPONSE_FULL_ITEM_PROJECTION: ProjectionType<ChatItemResponseMongoDoc> = {
   _id: 1,
   chatItemDataId: 1,
-  data: 1
+  data: 1,
+  offloadKeys: 1
 };
 
 /**
@@ -124,6 +129,33 @@ export class MongoChatItemResponseRepository
     });
   }
 
+  private mapCreateItemToDoc(item: CreateChatItemResponseWriteInput, now: Date) {
+    const parsed = CreateChatItemResponseWriteSchema.parse(item);
+    return {
+      _id: this.oid(parsed._id ?? createEntityId()),
+      teamId: this.oid(parsed.teamId),
+      sourceType: parsed.sourceType,
+      appId: this.oid(parsed.sourceId),
+      chatId: parsed.chatId,
+      chatItemDataId: parsed.chatItemDataId,
+      data: parsed.data,
+      ...(parsed.offloadKeys?.length ? { offloadKeys: parsed.offloadKeys } : {}),
+      time: parsed.time ?? now
+    };
+  }
+
+  exceedsWriteRowSizeLimit(item: CreateChatItemResponseWriteInput): boolean {
+    try {
+      const doc = this.mapCreateItemToDoc(item, item.time ?? new Date());
+      // 对齐 mongodb@6.20.0 BulkOperationBase.addToOperationsList（ignoreUndefined: false 且 >= 16 MiB 拒写）
+      return (
+        mongo.BSON.calculateObjectSize(doc, { ignoreUndefined: false }) >= MAX_MONGO_BSON_DOC_BYTES
+      );
+    } catch {
+      return true;
+    }
+  }
+
   private buildSourceFilter({
     sourceType,
     sourceId
@@ -153,19 +185,7 @@ export class MongoChatItemResponseRepository
     }
 
     const now = new Date();
-    const docsToInsert = items.map((item) => {
-      const parsed = CreateChatItemResponseWriteSchema.parse(item);
-      return {
-        _id: this.oid(parsed._id ?? createEntityId()),
-        teamId: this.oid(parsed.teamId),
-        sourceType: parsed.sourceType,
-        appId: this.oid(parsed.sourceId),
-        chatId: parsed.chatId,
-        chatItemDataId: parsed.chatItemDataId,
-        data: parsed.data,
-        time: parsed.time ?? now
-      };
-    });
+    const docsToInsert = items.map((item) => this.mapCreateItemToDoc(item, now));
 
     // 非活跃事务追加写入沿用原 writePrimary（w:1, journal:false）；活跃事务内严禁传单语句 writeConcern。
     // 开启 ignoreUndefined 保留旧版 Mongoose Model.create 对可选字段（如 childrenResponses: undefined）省略落库的语义，
@@ -438,6 +458,74 @@ export class MongoChatItemResponseRepository
       }),
       txOpts: deleteOpts
     });
+  }
+
+  async deleteBySourceWithOffloadKeys({
+    sourceType,
+    sourceId,
+    limit,
+    chatIds,
+    tx
+  }: Parameters<
+    NonNullable<ChatItemResponseRepository['deleteBySourceWithOffloadKeys']>
+  >[0]): Promise<{
+    deletedCount: number;
+    offloadKeys: string[];
+  }> {
+    const deleteOpts = this.txOpts(tx);
+    if (!this.isInActiveTransaction(deleteOpts)) {
+      throw new DbConfigurationError(
+        'ChatItemResponseRepository.deleteBySourceWithOffloadKeys requires an active transaction'
+      );
+    }
+    if (
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > CHAT_ITEM_RESPONSE_OFFLOAD_DELETE_MAX_LIMIT
+    ) {
+      throw new RangeError('Invalid deletion page size');
+    }
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null) return { deletedCount: 0, offloadKeys: [] };
+
+    const collectedKeys = new Set<string>();
+    const collectKeys = (rows: Array<Record<string, unknown>>) => {
+      for (const row of rows) {
+        if (!Array.isArray(row.offloadKeys)) continue;
+        for (const key of row.offloadKeys) {
+          if (typeof key === 'string' && key.length > 0) collectedKeys.add(key);
+        }
+      }
+    };
+
+    if (chatIds === undefined) {
+      const page = await this.deleteManyPageReturning({
+        filter: sourceFilter,
+        limit,
+        extraProjection: { offloadKeys: 1 },
+        txOpts: deleteOpts
+      });
+      collectKeys(page.rows);
+      return { deletedCount: page.deletedCount, offloadKeys: Array.from(collectedKeys) };
+    }
+    const uniqueChatIds = Array.from(new Set(chatIds));
+    if (uniqueChatIds.length === 0) return { deletedCount: 0, offloadKeys: [] };
+
+    let deletedCount = 0;
+    let remaining = limit;
+    for (const chunk of this.chunkBatch(uniqueChatIds, CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE)) {
+      if (remaining <= 0) break;
+      const page = await this.deleteManyPageReturning({
+        filter: { ...sourceFilter, chatId: buildEqOrInFilter(chunk) },
+        limit: remaining,
+        extraProjection: { offloadKeys: 1 },
+        txOpts: deleteOpts
+      });
+      deletedCount += page.deletedCount;
+      remaining -= page.deletedCount;
+      collectKeys(page.rows);
+    }
+    return { deletedCount, offloadKeys: Array.from(collectedKeys) };
   }
 
   async rebindChatId({

@@ -8,12 +8,14 @@ import type {
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
+  PUBLIC_OUTLINK_ERROR_TEXT,
   filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
   filterPublicNodeResponseData,
   findFailedResponseNode,
-  getFlatAppResponses
+  getFlatAppResponses,
+  removeAIResponseCite
 } from '@fastgpt/global/core/chat/utils';
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { extractMediaCiteIdsFromText } from '@fastgpt/global/core/dataset/mediaCitation';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -82,14 +84,6 @@ export const getChatItemErrorText = (
   };
 };
 
-const PUBLIC_CHAT_ITEM_ERROR_TEXT = i18nT('common:core.chat.error.Chat error');
-
-/**
- * 分享/公开历史边界的错误摘要提取。
- *
- * 先基于完整父子关系判定整轮是否真实失败（避免先裁剪非公开父节点后将已捕获循环内的子节点误判为孤儿），
- * 再校验失败节点是否属于公开节点白名单并脱敏为通用错误文案；非公开内部节点返回 `undefined`。
- */
 export const getPublicChatItemErrorText = (
   responseData: ChatHistoryItemResType[] = []
 ): ErrorTextItemType | undefined => {
@@ -101,24 +95,55 @@ export const getPublicChatItemErrorText = (
 
   return {
     moduleName: failedNode.moduleName,
-    errorText: PUBLIC_CHAT_ITEM_ERROR_TEXT
+    errorText: PUBLIC_OUTLINK_ERROR_TEXT
   };
 };
 
 /**
- * 匿名分享历史记录的公开裁剪边界（纯函数，供列表接口与完成态恢复共用）。
- *
- * 先按完整响应关系提取并脱敏公开错误摘要，再执行 `filterPublicNodeResponseData` 裁剪节点详情，
- * 返回新记录对象而不修改入参。
+ * 匿名分享历史记录的公开裁剪边界（纯函数，供 `getRecords_v2` / `getPaginationRecords` / `resume` 共用）：
+ * 剔除内部字段（`customFeedbacks`/`isFeedbackRead`/`deleteTime`），按 `showRunningStatus` / `showSkillReferences`
+ * 裁剪 `tools`/`skills`，按 `!showCite` 剥离正文 `[24hex](CITE)` 并脱敏 `errorMsg`/`errorText` 与节点详情。
  */
-export const sanitizeOutLinkChatHistoryItem = <T extends HistoricalChatItemWithResponsesType>(
+export const sanitizeOutLinkChatHistoryItem = <
+  T extends HistoricalChatItemWithResponsesType & {
+    customFeedbacks?: unknown;
+    isFeedbackRead?: unknown;
+    deleteTime?: unknown;
+  }
+>(
   item: T,
-  showCite: boolean
+  options:
+    | boolean
+    | {
+        showCite: boolean;
+        isPlugin?: boolean;
+        showRunningStatus?: boolean;
+        showSkillReferences?: boolean;
+      }
 ): T => {
-  if (item.obj !== ChatRoleEnum.AI) return item;
+  const publicItem: T = { ...item };
+  delete publicItem.customFeedbacks;
+  delete publicItem.isFeedbackRead;
+  delete publicItem.deleteTime;
+  if (item.obj !== ChatRoleEnum.AI) {
+    return publicItem;
+  }
 
-  const publicErrorText = getPublicChatItemErrorText(item.responseData);
-  const sanitizedValue = Array.isArray(item.value)
+  const showCite = typeof options === 'boolean' ? options : options.showCite;
+  const isPlugin = typeof options === 'boolean' ? false : options.isPlugin === true;
+  const showRunningStatus = typeof options === 'boolean' ? undefined : options.showRunningStatus;
+  const showSkillReferences =
+    typeof options === 'boolean' ? undefined : options.showSkillReferences;
+  const publicErrorText = isPlugin
+    ? (() => {
+        const failedNode = findFailedResponseNode(item.responseData);
+        return failedNode
+          ? { moduleName: failedNode.moduleName, errorText: PUBLIC_OUTLINK_ERROR_TEXT }
+          : undefined;
+      })()
+    : getPublicChatItemErrorText(item.responseData);
+
+  let sanitizedValue = Array.isArray(item.value)
     ? item.value.map((valueItem) => {
         if (
           !valueItem ||
@@ -135,21 +160,52 @@ export const sanitizeOutLinkChatHistoryItem = <T extends HistoricalChatItemWithR
         return publicValueItem;
       })
     : item.value;
+
+  if (Array.isArray(sanitizedValue)) {
+    if (!isPlugin) {
+      if (showRunningStatus === false) {
+        sanitizedValue = sanitizedValue.filter(
+          (v) =>
+            v.text?.content ||
+            v.reasoning?.content ||
+            v.interactive ||
+            v.plan ||
+            (!('tool' in v) && !v.tools && !v.skills)
+        );
+      } else if (showSkillReferences === false) {
+        sanitizedValue = sanitizedValue.filter((v) => !v.skills);
+      }
+    }
+    if (!showCite) {
+      sanitizedValue = removeAIResponseCite(sanitizedValue, false);
+    }
+  }
+
+  const sanitizedErrorText =
+    publicErrorText ??
+    (item.errorText
+      ? {
+          moduleName: item.errorText.moduleName,
+          errorText: PUBLIC_OUTLINK_ERROR_TEXT
+        }
+      : undefined);
+
   return {
-    ...item,
+    ...publicItem,
     value: sanitizedValue,
-    errorText:
-      publicErrorText ??
-      (item.errorText
-        ? {
-            moduleName: item.errorText.moduleName,
-            errorText: PUBLIC_CHAT_ITEM_ERROR_TEXT
-          }
-        : undefined),
-    responseData: filterPublicNodeResponseData({
-      nodeRespones: item.responseData,
-      responseDetail: showCite
-    })
+    errorText: sanitizedErrorText,
+    ...(item.errorMsg ? { errorMsg: PUBLIC_OUTLINK_ERROR_TEXT } : {}),
+    responseData: isPlugin
+      ? item.responseData
+        ? filterOutLinkPluginNodeResponseData({
+            nodeResponses: item.responseData,
+            responseDetail: showCite
+          })
+        : undefined
+      : filterPublicNodeResponseData({
+          nodeRespones: item.responseData,
+          responseDetail: showCite
+        })
   };
 };
 

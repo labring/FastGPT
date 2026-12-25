@@ -1739,7 +1739,7 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
     expect(memRes.res.end).toHaveBeenCalledOnce();
   });
 
-  it('ignores tokenless stale unavailable markers when lease carries a round token, and preserves workflowTool responseAllData on outLink backfill', async () => {
+  it('ignores tokenless stale unavailable markers when lease carries a round token, and filters workflowTool internal fields while keeping pluginOutput on outLink backfill', async () => {
     // 1. Stale tokenless unavailable key MUST NOT block a new round that carries a lease token
     await legacyStreamResumeCache.setUnavailable(
       { teamId, ...appSource, chatId },
@@ -1761,7 +1761,9 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
         nodeId: 'pn1',
         moduleName: 'PluginStep',
         moduleType: FlowNodeTypeEnum.code,
-        customOutputs: { secretInternalStep: 'preserved-for-workflowTool' }
+        codeLog: 'secret-code-log',
+        customOutputs: { secretInternalStep: 'stripped-for-outLink' },
+        pluginOutput: { answer: 'preserved-plugin-output' }
       } as Awaited<ReturnType<typeof getChatItemResponseData>>[number]
     ]);
 
@@ -1785,8 +1787,77 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
     const body = chunks.join('');
     expect(body).not.toContain(`event: ${StreamResumeUnavailableEvent}`);
     expect(body).toContain('event: flowResponses\n');
-    expect(body).toContain('preserved-for-workflowTool');
+    expect(body).toContain('preserved-plugin-output');
+    expect(body).not.toContain('secret-code-log');
+    expect(body).not.toContain('stripped-for-outLink');
     expect(body).toContain('data: [DONE]');
+
+    // When getChatItemResponseData throws ApiHttpError(503), emit SSE error with 503 and NEVER emit [DONE]
+    const { ApiHttpError } = await import('@fastgpt/service/common/http/apiError');
+    const runId503 = 'run-resume-backfill-503';
+    const writer503 = new WorkflowStreamWriter({ runId: runId503, epoch: 1, batchIntervalMs: 0 });
+    generating = true;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () =>
+      generating
+        ? { status: ChatGenerateStatusEnum.generating, token: 'tok-503', runId: runId503, epoch: 1 }
+        : { status: ChatGenerateStatusEnum.done }
+    );
+    vi.mocked(getChatItemResponseData).mockRejectedValueOnce(
+      new ApiHttpError(503, 'Chat response storage is temporarily unavailable')
+    );
+    await writer503.emitStarted();
+    const resume503 = startMuxResume({
+      canWrite: false,
+      showCite: true,
+      authType: AuthUserTypeEnum.outLink
+    });
+    await resume503.liveReady;
+    generating = false;
+    await writer503.finish({
+      status: 'completed',
+      doneEvent: 'answer',
+      shouldBackfillFlowResponses: true,
+      responseChatItemId: 'resp-plugin-503'
+    });
+    const body503 = (await resume503.promise).chunks.join('');
+    expect(sseErrRes).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        statusCode: 503,
+        message: 'Chat response storage is temporarily unavailable'
+      })
+    );
+    expect(body503).not.toContain('data: [DONE]');
+
+    // When post-SSE findCompletedChat throws ApiHttpError(503), emit SSE error via sseErrRes without [DONE]
+    vi.mocked(sseErrRes).mockClear();
+    let poll503 = 0;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () => {
+      poll503 += 1;
+      return poll503 === 1
+        ? {
+            status: ChatGenerateStatusEnum.generating,
+            token: 'tok-comp-503',
+            streamResumeEnabled: false
+          }
+        : { status: ChatGenerateStatusEnum.done };
+    });
+    vi.mocked(getChatItems).mockRejectedValueOnce(
+      new ApiHttpError(503, 'Chat response storage is temporarily unavailable')
+    );
+    const comp503Res = await invokeStreamingHandler(
+      { teamId, appId, chatId },
+      { headers: { accept: 'text/event-stream' } }
+    );
+    expect(sseErrRes).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        statusCode: 503,
+        message: 'Chat response storage is temporarily unavailable'
+      })
+    );
+    expect(comp503Res.chunks.join('')).not.toContain('data: [DONE]');
+    expect(comp503Res.res.end).toHaveBeenCalledOnce();
   });
 
   it('recovers cleanly from >256-frame multi-page catchup backpressure without overflowing, deadlocking, or emitting premature live phase', async () => {

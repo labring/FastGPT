@@ -7,7 +7,11 @@ import type {
   WorkflowStreamTerminalPayload,
   WorkflowTransportErrorPayload
 } from '@fastgpt/dal/redis/workflow/stream';
-import { isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  isServerConfigError,
+  isUserConfigError,
+  UserError
+} from '@fastgpt/global/common/error/utils';
 import {
   ChatGenerateStatusEnum,
   NO_RECORD_CHAT_ID,
@@ -59,7 +63,8 @@ export const serializeWorkflowTransportError = (error: unknown): WorkflowTranspo
     httpStatus: processed.httpStatus,
     statusText: processed.statusText,
     message: processed.message,
-    isUserError: error instanceof UserError || isUserConfigError(error),
+    isUserError:
+      !isServerConfigError(error) && (error instanceof UserError || isUserConfigError(error)),
     ...(processed.data !== undefined ? { data: processed.data } : {}),
     ...(processed.zodError !== undefined ? { zodError: processed.zodError } : {})
   };

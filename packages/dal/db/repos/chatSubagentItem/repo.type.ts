@@ -13,7 +13,7 @@ import {
   UserChatItemValueItemSchema
 } from '@fastgpt/global/core/chat/type';
 import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 子 Agent 单轮执行记录领域读模型（1-run-1-doc，零格式转换）。 */
 export const ChatSubagentRunReadSchema = z
@@ -32,16 +32,18 @@ export const ChatSubagentRunReadSchema = z
     status: optionalNullToUndefined(fallbackEnum(SUB_AGENT_RUN_STATUS_VALUES)),
     createdAt: optionalNullToUndefined(PersistedDateSchema),
     input: z.array(UserChatItemValueItemSchema),
-    steps: z.array(AIChatItemValueSchema)
+    steps: z.array(AIChatItemValueSchema),
+    offloadKey: optionalNullToUndefined(z.string().min(1)).catch(undefined)
   })
-  .transform(({ parentRunSeq, status, createdAt, ...required }) => ({
+  .transform(({ parentRunSeq, status, createdAt, offloadKey, ...required }) => ({
     ...required,
-    ...omitUndefinedFields({ parentRunSeq, status, createdAt })
+    ...omitUndefinedFields({ parentRunSeq, status, createdAt, offloadKey })
   }));
 export type ChatSubagentRunRead = z.infer<typeof ChatSubagentRunReadSchema>;
 
 /** 子 Agent 单轮终态纯追加写契约。 */
 export const CreateChatSubagentRunWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   subSessionId: EntityIdStringSchema,
   targetAppId: EntityIdStringSchema,
@@ -58,14 +60,15 @@ export const CreateChatSubagentRunWriteSchema = z.object({
   }),
   createdAt: PersistedDateSchema.optional(),
   input: z.array(UserChatItemValueItemSchema),
-  steps: z.array(AIChatItemValueWriteSchema)
+  steps: z.array(AIChatItemValueWriteSchema),
+  offloadKey: z.string().min(1).optional()
 });
 export type CreateChatSubagentRunWrite = z.input<typeof CreateChatSubagentRunWriteSchema>;
 
 export type ChatSubagentItemRepository = {
   /** 纯追加写入单轮完整记录；`(subSessionId, runSeq)` 冲突抛 `DbUniqueConflictError`。 */
   insertRun: (params: { run: CreateChatSubagentRunWrite } & DbWriteOptions) => Promise<void>;
-  /** 按根会话五元组 + `subSessionId` 强校验归属并按 `runSeq` 升序读取；传 `runSeq` 时精确单轮查询。 */
+  /** 按根会话五元组 + `subSessionId` 强校验归属并按 `runSeq` 升序读取；传 `runSeq` 时精确单轮查询，传 `beforeRunSeq` 时仅查早于该轮的历史。 */
   findRunsBySubSession: (
     params: {
       teamId: string;
@@ -74,6 +77,7 @@ export type ChatSubagentItemRepository = {
       rootChatId: string;
       subSessionId: string;
       runSeq?: number;
+      beforeRunSeq?: number;
     } & DbReadOptions
   ) => Promise<ChatSubagentRunRead[]>;
   /** 按根来源物理删除；省略 `chatIds` 整源清理，空数组严格 no-op 返回 `0`。 */
@@ -86,6 +90,17 @@ export type ChatSubagentItemRepository = {
       chatIds?: readonly string[];
     } & DbWriteOptions
   ) => Promise<number>;
+  /**
+   * 强事务分页删前轻量投影（仅选 `_id` 与 `offloadKey`，不读 `input`/`steps`）并同事务删除：
+   * 必须在活跃事务 `tx` 内调用；`chatIds: []` 严格 no-op；单批 `limit` 上限 2,000。
+   */
+  deleteBySourceWithOffloadKeys?: (params: {
+    limit: number;
+    sourceType: ChatSourceTypeEnum;
+    sourceId: string;
+    chatIds?: readonly string[];
+    tx: DbSession;
+  }) => Promise<{ deletedCount: number; offloadKeys: string[] }>;
   /** 原子改绑历史子 Agent 记录的 `rootChatId`。 */
   rebindChatId: (
     params: {

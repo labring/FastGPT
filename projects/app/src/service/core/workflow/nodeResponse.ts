@@ -1,6 +1,7 @@
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
   filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
   findFailedResponseNode,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
@@ -86,19 +87,33 @@ export const filterWorkflowFinalResponseData = ({
   responseData,
   responseAllData,
   responseDetail,
-  canReadModerationRecords = false
+  canReadModerationRecords = false,
+  isOutLink = false,
+  isPlugin = false
 }: {
   responseData: ChatHistoryItemResType[];
   responseAllData?: boolean;
   responseDetail?: boolean;
   canReadModerationRecords?: boolean;
+  isOutLink?: boolean;
+  isPlugin?: boolean;
 }) => {
-  if (responseAllData) {
+  if (isOutLink && isPlugin) {
+    return filterOutLinkPluginNodeResponseData({
+      nodeResponses: responseData,
+      responseDetail
+    });
+  }
+  if (responseAllData && !isOutLink) {
     return canReadModerationRecords
       ? responseData
       : stripModerationRecordsFromNodeResponses(responseData);
   }
-  return filterNodeResponseTreeData({ nodeResponses: responseData, responseDetail });
+  return filterNodeResponseTreeData({
+    nodeResponses: responseData,
+    responseDetail,
+    isOutLink
+  });
 };
 
 /**

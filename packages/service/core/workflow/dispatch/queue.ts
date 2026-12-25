@@ -1,4 +1,8 @@
 import { workflowScheduleMessages } from './schedule/messages';
+import {
+  isUnrecoverableWorkflowPersistenceError,
+  getNodeResponseChildResponseCount
+} from '../../chat/nodeResponseStorage';
 import { cloneDeep } from 'lodash-es';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SpanStatusCode, type Span } from '@opentelemetry/api';
@@ -81,7 +85,6 @@ import {
   runWithWorkflowLeafConcurrency
 } from './context/concurrency';
 import { createWorkflowNodeResponseActivity } from './context/nodeResponse';
-import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
   addWorkflowStepEvent,
   getWorkflowStepStatus,
@@ -518,10 +521,14 @@ export class WorkflowQueue {
     const budget = this.runtimeControl.budget;
     const running = new Set<Promise<void>>();
     const abort = new AbortController();
+    let fatalError: unknown;
     this.stopSignal = this.stopSignal
       ? AbortSignal.any([this.stopSignal, abort.signal])
       : abort.signal;
     const fail = (error: unknown) => {
+      if (isUnrecoverableWorkflowPersistenceError(error) && fatalError === undefined) {
+        fatalError = error;
+      }
       if (this.halted) return;
       this.halted = true;
       if (error instanceof UserError) this.scheduleError = error;
@@ -658,6 +665,7 @@ export class WorkflowQueue {
       await Promise.allSettled(running);
       if (budget.exhausted) fail(new UserError(budget.exhausted));
       this.closed = true;
+      if (fatalError !== undefined) throw fatalError;
     }
   }
   /** 在挂起游标保存完局部值之后，仅将已提交输出留给调用方。 */
@@ -1002,6 +1010,7 @@ export class WorkflowQueue {
               ).filter(Boolean)
             };
           } catch (error) {
+            if (isUnrecoverableWorkflowPersistenceError(error)) throw error;
             const errorText = getErrText(error);
             // Skip all edges and return error
             let skipHandleId = targetEdges.map((item) => item.sourceHandle);

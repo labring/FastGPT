@@ -2422,7 +2422,12 @@ describe('dispatchRunAgent user context', () => {
       }
     });
 
-    it.each(['item5-llm-error', 'item5-tool-then-done', 'item5-tool-then-error'] as const)(
+    it.each([
+      'item5-llm-error',
+      'item5-tool-then-done',
+      'item5-tool-then-error',
+      'item5-tool-then-pause'
+    ] as const)(
       'flat chatAgent workflowStart->Agent handles batch=5 DbTransactionOutcomeUnknownError (%s)',
       async (scenario) => {
         const batches: string[][] = [];
@@ -2441,28 +2446,41 @@ describe('dispatchRunAgent user context', () => {
         const sink = createWorkflowEntryNodeResponseSink({ writer, apiVersion: 'v2' });
         const err = new Error('upstream 500');
         const isDone = scenario === 'item5-tool-then-done';
+        const isPause = scenario === 'item5-tool-then-pause';
         runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
           emitLlm(runtime, 'tool_calls', undefined, 1);
           emitTool(runtime, 'c1');
           emitLlm(runtime, 'tool_calls', undefined, 2);
           if (scenario !== 'item5-llm-error') emitTool(runtime, 'c2');
+          if (isPause) {
+            return {
+              ...loopRes(undefined, 'done'),
+              status: 'paused' as const,
+              pause: {
+                toolCallId: 'c_ask',
+                interactive: {
+                  type: 'agentAsk',
+                  params: {
+                    toolCallId: 'c_ask',
+                    arguments:
+                      '{"reason":"confirm","blockerType":"missing_required_input","question":"Ok?","options":["Yes","No"]}'
+                  }
+                }
+              }
+            };
+          }
           emitLlm(runtime, isDone ? 'stop' : 'error', isDone ? undefined : err, 3);
           return isDone ? loopRes(undefined, 'done') : loopRes(err);
         });
         const runOpts = { withStart: true, nodeResponseSink: sink, workflowStreamResponse: sse };
-        const { result } = await runAgentInQueue(true, runOpts);
-        await sink.close();
+        await expect(runAgentInQueue(true, runOpts)).rejects.toBeInstanceOf(
+          DbTransactionOutcomeUnknownError
+        );
+        await expect(sink.close()).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
 
-        expect(batches.map((b) => b.length)).toEqual(scenario === 'item5-llm-error' ? [5] : [5, 1]);
-        if (batches.length === 2) {
-          expect(batches[0]).not.toContain(batches[1][0]);
-          expect(flow.at(-1)).toMatchObject({ id: batches[1][0], moduleName: master });
-        }
-        expect(result.workflowRuntimeSummary.errorCount).toBe(isDone ? 0 : 1);
-        const wantErr = isDone ? [] : [{ moduleName: master, errorText: err.message }];
+        expect(batches.map((b) => b.length)).toEqual([5]);
+        const wantErr = isDone || isPause ? [] : [{ moduleName: master, errorText: err.message }];
         expect(flow.filter((d) => d.errorText)).toMatchObject(wantErr);
-        const ans = result.assistantResponses.at(-1);
-        if (isDone) expect(ans).toMatchObject({ text: { content: 'done' } });
       }
     );
 

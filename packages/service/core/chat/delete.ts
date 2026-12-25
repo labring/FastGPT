@@ -18,8 +18,10 @@ import type {
   ChatCleanupBatch,
   ChatExpiredCleanupItemDTO
 } from '@fastgpt/dal/db/repos/chat/repo.type';
+import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { getLogger, LogCategories } from '../../common/logger';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
+import { getS3ChatResponseOffloadSource } from '../../common/s3/sources/chatResponseOffload';
 import { getS3ToolOutputSpillSource } from '../../common/s3/sources/toolOutputSpill';
 import type { ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
@@ -155,7 +157,10 @@ async function deleteChildPage(
   source: ChatSourceParams,
   { chatIds, tx, page }: { chatIds?: string[]; tx?: DbSession; page?: ChildPage } = {}
 ): Promise<ChildPage | undefined> {
-  const repos = [
+  const repos: Array<{
+    deleteBySource: ChatItemResponseRepository['deleteBySource'];
+    deleteBySourceWithOffloadKeys?: ChatItemResponseRepository['deleteBySourceWithOffloadKeys'];
+  }> = [
     injectRepo(ChatItemResponseRepoToken),
     injectRepo(ChatSubagentItemRepoToken),
     injectRepo(ChatItemRepoToken)
@@ -163,7 +168,26 @@ async function deleteChildPage(
   let remaining = DELETE_PAGE_SIZE;
   for (let offset = 0; offset < repos.length; offset++) {
     const table = ((page?.table ?? 0) + offset) % repos.length;
-    const deleted = await repos[table].deleteBySource({ ...source, chatIds, limit: remaining, tx });
+    const repo = repos[table];
+    let deleted: number;
+    // 运行时能力探测：支持带外置键返回的仓储在活跃事务内精准回收 0s Outbox，兼容未适配的 OceanBase 仓储。
+    if (tx && typeof repo.deleteBySourceWithOffloadKeys === 'function') {
+      const res = await repo.deleteBySourceWithOffloadKeys({
+        ...source,
+        chatIds,
+        limit: remaining,
+        tx
+      });
+      deleted = res.deletedCount;
+      if (res.offloadKeys.length > 0) {
+        await getS3ChatResponseOffloadSource().scheduleDeletionByKeys({
+          keys: res.offloadKeys,
+          tx
+        });
+      }
+    } else {
+      deleted = await repo.deleteBySource({ ...source, chatIds, limit: remaining, tx });
+    }
     remaining -= deleted;
     if (!remaining || (!tx && deleted > 0)) {
       return { table, afterKey: page?.afterKey };
@@ -455,6 +479,7 @@ async function deleteWholeSource(source: ChatSourceParams) {
         if (deleted === remaining) return true;
         await getS3ChatSource().scheduleChatFilesDeletionByPrefix({ ...source, tx });
         await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({ ...source, tx });
+        await getS3ChatResponseOffloadSource().scheduleDeletionByPrefix({ ...source, tx });
         return false;
       },
       { repos: cleanupRepos }

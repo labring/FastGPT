@@ -85,9 +85,23 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
   });
 
   it('lazily resolves DI tokens per dialect/runtime without import-time side effects', async () => {
-    const mongoFactory = vi.fn(() => ({ kind: () => 'mongo' }));
-    const obFactory = vi.fn(() => ({ kind: () => 'oceanbase' }));
-    const token = defineRepoToken('DemoToken', {
+    class BaseRepo {
+      readonly ownFlag = true;
+      constructor(private readonly label: string) {}
+      kind() {
+        return this.label;
+      }
+    }
+    class MongoRepo extends BaseRepo {
+      optionalOp() {
+        return 'mongo-optional';
+      }
+    }
+    type DemoRepo = BaseRepo & { optionalOp?: () => string; missingMethod?: () => void };
+
+    const mongoFactory = vi.fn((): DemoRepo => new MongoRepo('mongo'));
+    const obFactory = vi.fn((): DemoRepo => new BaseRepo('oceanbase'));
+    const token = defineRepoToken<DemoRepo>('DemoToken', {
       mongo: mongoFactory,
       oceanbase: obFactory
     });
@@ -96,14 +110,26 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
     expect(mongoFactory).not.toHaveBeenCalled();
     expect(obFactory).not.toHaveBeenCalled();
     expect(Reflect.get(proxy, 'then')).toBeUndefined();
+    expect('then' in proxy).toBe(false);
+    expect(Symbol.toStringTag in proxy).toBe(true);
+    expect(mongoFactory).not.toHaveBeenCalled();
+    expect(obFactory).not.toHaveBeenCalled();
 
     configureDbRuntime({ dialect: 'oceanbase', mainWriteUrl: 'mysql://root@127.0.0.1:2881/app' });
+    expect('kind' in proxy).toBe(true);
+    expect('ownFlag' in proxy).toBe(true);
+    expect('optionalOp' in proxy).toBe(false);
+    expect('missingMethod' in proxy).toBe(false);
     expect(proxy.kind()).toBe('oceanbase');
     expect(proxy.kind()).toBe('oceanbase');
     expect(obFactory).toHaveBeenCalledTimes(1);
 
     await closeDbRuntime();
     configureDbRuntime({ dialect: 'mongo', mainWriteUrl: 'mongodb://localhost:27017/app' });
+    expect('kind' in proxy).toBe(true);
+    expect('ownFlag' in proxy).toBe(true);
+    expect('optionalOp' in proxy).toBe(true);
+    expect('missingMethod' in proxy).toBe(false);
     expect(proxy.kind()).toBe('mongo');
     expect(mongoFactory).toHaveBeenCalledTimes(1);
   });
@@ -269,7 +295,7 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
     const mongoOnlyToken = defineRepoToken('MongoOnlyDemoRepo', {
       mongo: mongoOnlyFactory
     });
-    const dualToken = defineRepoToken('DualDemoRepo', {
+    const dualToken = defineRepoToken<{ dialect: () => string }>('DualDemoRepo', {
       mongo: dualMongoFactory,
       oceanbase: dualObFactory
     });

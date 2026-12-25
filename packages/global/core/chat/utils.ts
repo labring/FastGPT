@@ -2,13 +2,14 @@ import { type DispatchNodeResponseType } from '../workflow/runtime/type';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { ChatRoleEnum, ChatSourceEnum } from './constants';
 import {
+  ToolCiteLinksSchema,
   type ChatHistoryItemResType,
-  type ChatItemMiniType,
   type HistoricalAIChatItemValueItemType,
   type HistoricalChatItemType,
+  type ToolCiteLinksType,
   type UserChatItemValueItemType
 } from './type';
-import { sliceStrStartEnd } from '../../common/string/tools';
+import { i18nT } from '../../common/i18n/utils';
 import { PublishChannelEnum } from '../../support/outLink/constant';
 import { removeDatasetCiteText } from '../ai/llm/utils';
 import { childrenResponseFields, getChildrenResponses } from './utils/mergeNode';
@@ -90,62 +91,6 @@ export const findFailedResponseNode = (
   );
 };
 
-// Keep the first n and last n characters
-export const getHistoryPreview = ({
-  completeMessages,
-  size = 100,
-  useVision = false
-}: {
-  completeMessages: ChatItemMiniType[];
-  size?: number;
-  useVision?: boolean;
-}): {
-  obj: ChatRoleEnum;
-  value: string;
-}[] => {
-  return completeMessages.map((item, i) => {
-    const n =
-      (item.obj === ChatRoleEnum.System && i === 0) || i >= completeMessages.length - 2 ? size : 50;
-
-    // Get message text content
-    const rawText = (() => {
-      if (item.obj === ChatRoleEnum.System) {
-        return item.value?.map((item) => item.text?.content).join('') || '';
-      } else if (item.obj === ChatRoleEnum.Human) {
-        return (
-          item.value
-            ?.map((item) => {
-              if (item?.text?.content) return item?.text?.content;
-              if (item.file?.type === 'image' && useVision)
-                return `![Input an image](${item.file.url.slice(0, 100)}...)`;
-              return '';
-            })
-            .join('\n') || ''
-        );
-      } else if (item.obj === ChatRoleEnum.AI) {
-        return (
-          item.value
-            ?.map((item) => {
-              return (
-                item.text?.content ||
-                item.tool?.toolName ||
-                item?.tools?.map((item) => item.toolName).join(',') ||
-                ''
-              );
-            })
-            .join('') || ''
-        );
-      }
-      return '';
-    })();
-
-    return {
-      obj: item.obj,
-      value: sliceStrStartEnd({ str: rawText, start: n, end: n })
-    };
-  });
-};
-
 const publicNodeMap: Record<string, boolean> = {
   [FlowNodeTypeEnum.appModule]: true,
   [FlowNodeTypeEnum.pluginModule]: true,
@@ -195,11 +140,13 @@ const getNodeResponseFieldMap = ({
 const filterNodeResponseData = ({
   nodeResponses = [],
   responseDetail = false,
-  keepTreeFields = false
+  keepTreeFields = false,
+  isOutLink = false
 }: {
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   keepTreeFields?: boolean;
+  isOutLink?: boolean;
 }) => {
   const fieldMap = getNodeResponseFieldMap({ responseDetail, keepTreeFields });
 
@@ -214,11 +161,16 @@ const filterNodeResponseData = ({
           obj[childField] = filterNodeResponseData({
             nodeResponses: childResponses,
             responseDetail,
-            keepTreeFields
+            keepTreeFields,
+            isOutLink
           });
         } else if (fieldMap[key]) {
           (obj as Record<string, unknown>)[key] = item[key as keyof ChatHistoryItemResType];
         }
+      }
+
+      if (isOutLink && (item.errorText || item.error)) {
+        obj.errorText = PUBLIC_OUTLINK_ERROR_TEXT;
       }
 
       if (keepTreeFields) {
@@ -236,6 +188,118 @@ const filterNodeResponseData = ({
         ...obj
       } as ChatHistoryItemResType;
     });
+};
+
+export const PUBLIC_OUTLINK_ERROR_TEXT = i18nT('common:core.chat.error.Chat error');
+
+const outLinkPluginSafeKeys: ReadonlyArray<keyof ChatHistoryItemResType> = [
+  'pluginOutput',
+  'runningTime',
+  'toolId',
+  'parentId',
+  'moduleLogo',
+  'moduleNameArgs',
+  'totalPoints',
+  'childResponseCount',
+  'isToolCall',
+  'errorCaptured',
+  'textOutput',
+  'reasoningText',
+  'model',
+  'tokens',
+  'inputTokens',
+  'outputTokens',
+  'cqResult',
+  'ifElseResult',
+  'extractResult',
+  'userSelectResult',
+  'formInputResult',
+  'agentPlanStatus',
+  'agentPlanResult',
+  'loopResult',
+  'parallelResult',
+  'mergeSignId'
+];
+
+const copyResponseField = <K extends keyof ChatHistoryItemResType>({
+  target,
+  source,
+  key
+}: {
+  target: ChatHistoryItemResType;
+  source: ChatHistoryItemResType;
+  key: K;
+}) => {
+  if (source[key] !== undefined) target[key] = source[key];
+};
+
+/** 复用 `ToolCiteLinksSchema` 逐项校验并提取合法 `{ name, url }` 引用链接列表。 */
+export const extractValidToolCiteLinks = (value: unknown): ToolCiteLinksType[] | undefined => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const rawLinks = 'citeLinks' in value ? value.citeLinks : undefined;
+  if (!Array.isArray(rawLinks) || rawLinks.length === 0) return undefined;
+  const citeLinks = rawLinks.flatMap((entry) => {
+    const parsed = ToolCiteLinksSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+  return citeLinks.length > 0 ? citeLinks : undefined;
+};
+
+const extractSafeToolCiteRes = (value: unknown): { citeLinks: ToolCiteLinksType[] } | undefined => {
+  const citeLinks = extractValidToolCiteLinks(value);
+  return citeLinks ? { citeLinks } : undefined;
+};
+
+/**
+ * 过滤外链插件（workflowTool）的节点响应详情：保留节点身份、树结构与 `pluginOutput`，
+ * 按 `responseDetail` 门控引用与安全 `citeLinks`，剔除 `httpResult`/`codeLog`/`headers`/`params`/`body`/`systemPrompt`/原始 `toolRes` 等排障字段。
+ */
+export const filterOutLinkPluginNodeResponseData = ({
+  nodeResponses = [],
+  responseDetail = false
+}: {
+  nodeResponses?: ChatHistoryItemResType[];
+  responseDetail?: boolean;
+}): ChatHistoryItemResType[] => {
+  const allowedKeys: ReadonlyArray<keyof ChatHistoryItemResType> = responseDetail
+    ? [...outLinkPluginSafeKeys, 'quoteList', 'retrievalResults']
+    : outLinkPluginSafeKeys;
+
+  return nodeResponses.map((item) => {
+    const filtered: ChatHistoryItemResType = {
+      id: item.id,
+      nodeId: item.nodeId,
+      moduleName: item.moduleName,
+      moduleType: item.moduleType
+    };
+    for (const key of allowedKeys) copyResponseField({ target: filtered, source: item, key });
+    for (const childField of childrenResponseFields) {
+      const children = item[childField];
+      if (Array.isArray(children)) {
+        filtered[childField] = filterOutLinkPluginNodeResponseData({
+          nodeResponses: children,
+          responseDetail
+        });
+      }
+    }
+    if (!responseDetail) {
+      if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode) {
+        delete filtered.textOutput;
+      }
+      if (typeof filtered.textOutput === 'string') {
+        filtered.textOutput = removeAIResponseCite(filtered.textOutput, false);
+      }
+      if (typeof filtered.reasoningText === 'string') {
+        filtered.reasoningText = removeAIResponseCite(filtered.reasoningText, false);
+      }
+    }
+    if (item.errorText || item.error) filtered.errorText = PUBLIC_OUTLINK_ERROR_TEXT;
+    if (responseDetail) {
+      const safeToolRes = extractSafeToolCiteRes(item.toolRes);
+      if (safeToolRes) filtered.toolRes = safeToolRes;
+    }
+    return filtered;
+  });
 };
 
 /**
@@ -264,15 +328,18 @@ export const filterPublicNodeResponseData = ({
  */
 export const filterNodeResponseTreeData = ({
   nodeResponses = [],
-  responseDetail = false
+  responseDetail = false,
+  isOutLink = false
 }: {
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
+  isOutLink?: boolean;
 }) =>
   filterNodeResponseData({
     nodeResponses,
     responseDetail,
-    keepTreeFields: true
+    keepTreeFields: true,
+    isOutLink
   });
 
 /**

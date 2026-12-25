@@ -1,4 +1,5 @@
 import z from 'zod';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../chat/nodeResponseStorage';
 import type {
   ChatItemMiniType,
   UserChatItemFileItemType,
@@ -552,6 +553,7 @@ export const dispatchRunAppNode = async (props: Props): Promise<Response> => {
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     };
   } catch (error) {
+    if (isUnrecoverableWorkflowPersistenceError(error)) throw error;
     return getNodeErrResponse({ error });
   }
 };

@@ -13,6 +13,8 @@ export type ChatItemResponseMongoDoc = {
   chatId: string;
   chatItemDataId: string;
   data?: Record<string, unknown>;
+  /** 本行超阈值字段直卸 S3 后登记的对象键列表，供回读防碰撞校验与删前精准回收。 */
+  offloadKeys?: string[];
   time?: Date;
 };
 
@@ -44,6 +46,10 @@ const ChatItemResponseMongoSchema = new Schema<ChatItemResponseMongoDoc>(
     data: {
       type: Schema.Types.Mixed,
       default: () => ({})
+    },
+    offloadKeys: {
+      type: [String],
+      default: undefined
     },
     time: {
       type: Date,

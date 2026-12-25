@@ -14,6 +14,7 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { sanitizeVisibleAIResponseValues } from '@fastgpt/service/core/chat/controller';
+import { hydrateSubagentRuns } from '@fastgpt/service/core/chat/offload';
 
 /**
  * 懒加载指定子 Agent 单轮执行步骤（按根会话权限统一鉴权，与实时 SSE 流式结构同构）。
@@ -76,8 +77,13 @@ export async function handler(req: ApiRequestProps): Promise<GetSubAgentItemsRes
     }
   }
 
+  const [hydratedRun] = await hydrateSubagentRuns({
+    runs: [run],
+    sourceType: authRes.sourceType,
+    sourceId: authRes.sourceId
+  });
   const hideSkills = isOutLink && authRes.showSkillReferences === false;
-  let steps = sanitizeVisibleAIResponseValues(run.steps).flatMap((step) => {
+  let steps = sanitizeVisibleAIResponseValues(hydratedRun.steps).flatMap((step) => {
     const next =
       hideSkills && step.skills?.length
         ? (() => {

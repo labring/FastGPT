@@ -295,9 +295,14 @@ describe('dispatchTool runtime toolset auth', () => {
       { type: 'text', text: result.response },
       { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
     ]);
-    // 文本里不再带一份 base64；原始结果仍保留在节点响应里供详情展示。
+    // 文本与节点详情均脱敏 base64 图片载荷，避免原图绕过脱敏进入 chat_item_responses。
     expect(result.response).not.toContain('AAAA');
-    expect(result.nodeResponse?.toolRes).toEqual(toolResult);
+    expect(result.nodeResponse?.toolRes).toEqual({
+      content: [
+        { type: 'text', text: 'chart ready' },
+        { type: 'image', mimeType: 'image/png', data: '[image data omitted]' }
+      ]
+    });
   });
 
   it.each(['mcp', 'http'] as const)(
