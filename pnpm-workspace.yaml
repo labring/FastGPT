@@ -61,7 +61,7 @@ catalog:
   '@xterm/xterm': ^5.5.0
   ahooks: ^3.9.5
   ajv: ^8.18.0
-  axios: ^1.20.0
+  axios: ^1.22.0
   chalk: ^5.6.2
   commander: ^14.0.3
   date-fns: ^3.6.0
