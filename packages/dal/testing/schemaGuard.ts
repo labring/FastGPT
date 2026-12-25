@@ -25,6 +25,7 @@ import {
   inspectOceanBaseRepoRedlines,
   inspectOceanBaseRootDirectoryPurity
 } from './oceanbaseGuard';
+import { parseOceanBaseCreateTableNames } from './oceanbaseSql';
 
 /** 动态发现 `db/repos/` 下所有仓储域目录（含嵌套子仓储），跳过 `_catalog`/`_shared`/`mongo`/`oceanbase`。 */
 export const discoverDalRepoDomains = (reposRoot: string, prefix = ''): string[] => {
@@ -187,24 +188,9 @@ export const verifyOceanBaseDdlMigrationsIdempotent = async ({
   }
 };
 
-const CREATE_TABLE_RE =
-  /\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
-const SQL_COMMENT_OR_QUOTED_RE = /'(?:[^'\\]|\\.|'')*'|`(?:[^`]|``)*`|\/\*[\s\S]*?\*\/|--[^\n]*/g;
-
-/** 从 SQL 文本（忽略注释）提取所有 `CREATE TABLE IF NOT EXISTS` 的物理表名。 */
-export const extractOceanBaseCreateTableNames = (sqlText: string): string[] => {
-  const withoutComments = sqlText.replace(SQL_COMMENT_OR_QUOTED_RE, (segment) =>
-    segment.startsWith("'") || segment.startsWith('`') ? segment : ' '
-  );
-  const tableNames: string[] = [];
-  for (const match of withoutComments.matchAll(CREATE_TABLE_RE)) {
-    const tableName = match[1] ?? match[2];
-    if (tableName !== undefined && tableName.length > 0) {
-      tableNames.push(tableName);
-    }
-  }
-  return tableNames;
-};
+/** 从 SQL 文本（忽略注释与字符串字面量）提取所有 `CREATE TABLE IF NOT EXISTS` 的物理表名。 */
+export const extractOceanBaseCreateTableNames = (sqlText: string): string[] =>
+  parseOceanBaseCreateTableNames(sqlText);
 
 const parseTsSourceFile = (filePath: string): ts.SourceFile =>
   ts.createSourceFile(

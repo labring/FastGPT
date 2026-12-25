@@ -37,6 +37,10 @@ import type {
   DbTransactionRunner,
   DialectAwareRepoToken
 } from '../db/types';
+import {
+  parseOceanBaseCreateTableNames,
+  stripOceanBaseSqlCommentsAndStrings
+} from './oceanbaseSql';
 
 // 延迟加载 `kysely` 供同步桩构造器按需使用，避免纯 Mongo 测试导入 `@fastgpt/dal/testing` 时静态加载 MySQL/Kysely 模块图。
 const requireFromDalTesting = createRequire(import.meta.url);
@@ -4026,10 +4030,6 @@ const assertSafeOceanBaseIdentifier = (value: string, label: string): string => 
   return value;
 };
 
-const TEST_SUITE_CREATE_TABLE_RE =
-  /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
-const TEST_SUITE_SQL_COMMENTS_AND_STRINGS_RE =
-  /'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|--[^\n]*/g;
 const TEST_SUITE_TABLE_REF_RE =
   /\b(?:FROM|JOIN|INTO|UPDATE|TABLE|DESCRIBE|DESC)\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
 const TEST_SUITE_CLAUSE_STOP_RE =
@@ -4045,18 +4045,12 @@ const TEST_SUITE_MUTATING_KEYWORDS = new Set([
   'LOAD'
 ]);
 
-const stripSqlCommentsAndStrings = (sqlText: string): string =>
-  sqlText.replace(TEST_SUITE_SQL_COMMENTS_AND_STRINGS_RE, ' ');
-
 const buildOceanBaseDdlMap = (ddls: readonly string[]): Map<string, string[]> => {
   const map = new Map<string, string[]>();
   for (const ddl of ddls) {
     const trimmed = ddl.trim();
     if (trimmed.length === 0) continue;
-    const masked = stripSqlCommentsAndStrings(trimmed);
-    for (const match of masked.matchAll(TEST_SUITE_CREATE_TABLE_RE)) {
-      const tableName = match[1] ?? match[2];
-      if (!tableName) continue;
+    for (const tableName of parseOceanBaseCreateTableNames(trimmed)) {
       const existing = map.get(tableName) ?? [];
       if (!existing.includes(trimmed)) {
         existing.push(trimmed);
@@ -4115,7 +4109,7 @@ const analyzeOceanBaseMutation = (
   sqlText: string,
   knownTables: ReadonlySet<string>
 ): { mutating: boolean; tables: string[] } => {
-  const stripped = stripSqlCommentsAndStrings(sqlText).trimStart();
+  const stripped = stripOceanBaseSqlCommentsAndStrings(sqlText).trimStart();
   const leadingKeyword = stripped.match(/^([A-Za-z]+)/)?.[1]?.toUpperCase();
   if (leadingKeyword === undefined) {
     return { mutating: false, tables: [] };
@@ -4535,7 +4529,7 @@ export const createOceanBaseTestSuite = async ({
         if (!wrappedExecutors.has(executor)) {
           wrappedExecutors.add(executor);
           const restore = patchOceanBaseSuiteExecutor(executor, async (compiledQuery) => {
-            const stripped = stripSqlCommentsAndStrings(compiledQuery.sql);
+            const stripped = stripOceanBaseSqlCommentsAndStrings(compiledQuery.sql);
             const referenced = extractReferencedOceanBaseTables(stripped, knownTables);
             if (referenced.length > 0) {
               await ensureTables(referenced, physicalDs);

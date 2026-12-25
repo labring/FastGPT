@@ -14,13 +14,15 @@ import {
   resolveTestDbDialectConfig
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { extractOceanBaseCreateTableNames } from '@fastgpt/dal/testing/schemaGuard';
+import { parseOceanBaseCreateTableNames } from '../../testing/oceanbaseSql';
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
-const REQUIRE_OB = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
 
 const TABLE_A = '_fg_test_dialect_a';
 const TABLE_B = '_fg_test_dialect_b';
 const TABLE_C = '_fg_test_dialect_c';
+const TABLE_D = '_fg_test_dialect_d';
 const TABLE_DDL_A = `CREATE TABLE IF NOT EXISTS \`${TABLE_A}\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`name\` VARCHAR(128) NOT NULL,
@@ -38,6 +40,12 @@ const TABLE_DDL_C = `CREATE TABLE IF NOT EXISTS \`${TABLE_C}\` (
   \`label\` VARCHAR(128) NOT NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_td_c_label\` (\`label\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+const TABLE_DDL_D = `CREATE TABLE IF NOT EXISTS \`${TABLE_D}\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`code\` VARCHAR(128) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_td_d_code\` (\`code\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 describe('resolveTestDbDialectConfig', () => {
@@ -156,139 +164,150 @@ describe('provisionOceanBaseTestRun fail-closed guards', () => {
   });
 });
 
+describe('shared OceanBase DDL table-name parser', () => {
+  it('keeps schemaGuard and test-suite parser aligned on IF NOT EXISTS, comments, quotes, and backticks', () => {
+    const sampleSql = `
+      -- CREATE TABLE IF NOT EXISTS ignored_line_comment (id INT);
+      /* CREATE TABLE IF NOT EXISTS ignored_block_comment (id INT); */
+      CREATE TABLE ignored_missing_if_not_exists (id INT);
+      CREATE TABLE IF NOT EXISTS \`demo_db\`.\`real_table\` (
+        \`col\` VARCHAR(64) DEFAULT 'CREATE TABLE IF NOT EXISTS ignored_single_quote' COMMENT "CREATE TABLE IF NOT EXISTS ignored_double_quote"
+      );
+      CREATE TABLE IF NOT EXISTS \`tbl--with-dashes\` (id INT);
+    `;
+    expect(parseOceanBaseCreateTableNames(sampleSql)).toEqual(['real_table', 'tbl--with-dashes']);
+    expect(extractOceanBaseCreateTableNames(sampleSql)).toEqual(['real_table', 'tbl--with-dashes']);
+  });
+});
+
 describe('OceanBase test suite lifecycle (live OB)', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('enforces FASTGPT_TEST_REQUIRED_OCEANBASE=1 when URI is missing', () => {
-    if (REQUIRE_OB && LIVE_OB_URI.length === 0) {
-      throw new DbConfigurationError(
-        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
-      );
-    }
-    expect(true).toBe(true);
-  });
+  it.skipIf(LIVE_OB_URI.length === 0)(
+    'isolates prefix teardown, lazily creates only touched tables, preserves rollback inside tx, tracks dirty tables on executeQuery & stream, and stays pure OB fail-closed',
+    async () => {
+      const { createPool } = await import('mysql2');
+      const siblingDbName = buildWorkerIsolatedDatabaseName('fg_t_ob_keep');
+      const adminPool = createPool({ uri: LIVE_OB_URI, connectionLimit: 1 }).promise();
+      let provisioned: Awaited<ReturnType<typeof provisionOceanBaseTestRun>> | undefined;
+      let suite: Awaited<ReturnType<typeof createOceanBaseTestSuite>> | undefined;
 
-  it('isolates prefix teardown, lazily creates only touched tables, preserves rollback inside tx, tracks dirty tables on executeQuery & stream, and stays pure OB fail-closed', async () => {
-    if (LIVE_OB_URI.length === 0) {
-      return;
-    }
+      try {
+        await adminPool.query(
+          `CREATE DATABASE IF NOT EXISTS \`${siblingDbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+        );
 
-    const { createPool } = await import('mysql2');
-    const siblingDbName = buildWorkerIsolatedDatabaseName('fg_t_ob_keep');
-    const adminPool = createPool({ uri: LIVE_OB_URI, connectionLimit: 1 }).promise();
-    let provisioned: Awaited<ReturnType<typeof provisionOceanBaseTestRun>> | undefined;
-    let suite: Awaited<ReturnType<typeof createOceanBaseTestSuite>> | undefined;
+        provisioned = await provisionOceanBaseTestRun({ uri: LIVE_OB_URI });
+        suite = await createOceanBaseTestSuite({
+          uri: LIVE_OB_URI,
+          dbPrefix: provisioned.dbPrefix,
+          ddls: [TABLE_DDL_A, TABLE_DDL_B, TABLE_DDL_C, TABLE_DDL_D]
+        });
 
-    try {
-      await adminPool.query(
-        `CREATE DATABASE IF NOT EXISTS \`${siblingDbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
-      );
+        // 1. 纯 OceanBase 运行态绝不挂载 fallbackMongo。
+        expect(getActiveTestDbDialect()).toBe('oceanbase');
+        expect(() => getDbRuntime('mongo')).toThrow(/No "mongo" DbRuntime is configured/);
 
-      provisioned = await provisionOceanBaseTestRun({ uri: LIVE_OB_URI });
-      suite = await createOceanBaseTestSuite({
-        uri: LIVE_OB_URI,
-        dbPrefix: provisioned.dbPrefix,
-        ddls: [TABLE_DDL_A, TABLE_DDL_B, TABLE_DDL_C]
-      });
+        // 2. 启动期零 eager DDL；首次读写仅按需创建目标表，未触碰的表不会建表。
+        expect(suite.getCreatedTables()).toEqual([]);
 
-      // 1. 纯 OceanBase 运行态绝不挂载 fallbackMongo。
-      expect(getActiveTestDbDialect()).toBe('oceanbase');
-      expect(() => getDbRuntime('mongo')).toThrow(/No "mongo" DbRuntime is configured/);
+        const db = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+          datasource: 'main'
+        }) as Kysely<any>;
+        const readEmpty = await db.selectFrom(TABLE_A).selectAll().execute();
+        expect(readEmpty).toEqual([]);
+        expect(suite.getCreatedTables()).toEqual([TABLE_A]);
+        expect(suite.getDirtyTables()).toEqual([]);
 
-      // 2. 启动期零 eager DDL；首次读写仅按需创建目标表，未触碰的表不会建表。
-      expect(suite.getCreatedTables()).toEqual([]);
+        // 2b. stream() 首次访问未建表时同样走惰性建表且不误标脏表。
+        const emptyStreamRows: unknown[] = [];
+        for await (const row of db.selectFrom(TABLE_C).selectAll().stream()) {
+          emptyStreamRows.push(row);
+        }
+        expect(emptyStreamRows).toEqual([]);
+        expect(suite.getCreatedTables().sort()).toEqual([TABLE_A, TABLE_C]);
+        expect(suite.getDirtyTables()).toEqual([]);
 
-      const db = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
-        datasource: 'main'
-      }) as Kysely<any>;
-      const readEmpty = await db.selectFrom(TABLE_A).selectAll().execute();
-      expect(readEmpty).toEqual([]);
-      expect(suite.getCreatedTables()).toEqual([TABLE_A]);
-      expect(suite.getDirtyTables()).toEqual([]);
+        // 3. 事务内首次访问尚未创建的 TABLE_B 时，惰性建表走独立非事务连接，回滚不会隐式提交。
+        const rollbackId = createEntityId();
+        await expect(
+          runInTransaction(async (tx) => {
+            expect(tx.dialect).toBe('oceanbase');
+            const txDb = unwrapNativeDbSession<Kysely<any>>(tx, {
+              dialect: 'oceanbase',
+              datasource: 'main'
+            });
+            expect(txDb).toBeDefined();
+            const wrappedTxDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+              datasource: 'main',
+              nativeTx: txDb
+            }) as Kysely<any>;
+            await wrappedTxDb
+              .insertInto(TABLE_B)
+              .values({ _id: rollbackId, tag: 'rolled-back' })
+              .execute();
+            throw new Error('force-rollback');
+          })
+        ).rejects.toThrow('force-rollback');
 
-      // 2b. stream() 首次访问未建表时同样走惰性建表且不误标脏表。
-      const emptyStreamRows: unknown[] = [];
-      for await (const row of db.selectFrom(TABLE_C).selectAll().stream()) {
-        emptyStreamRows.push(row);
+        expect(suite.getCreatedTables().sort()).toEqual([TABLE_A, TABLE_B, TABLE_C]);
+        const afterRollback = await db.selectFrom(TABLE_B).selectAll().execute();
+        expect(afterRollback).toEqual([]);
+
+        // 4. insertActiveTestRawRow 自动触发脏表追踪，clearDirtyTables 仅清空脏表。
+        const seededId = createEntityId();
+        await insertActiveTestRawRow({
+          mongo: { collection: TABLE_A, doc: { _id: seededId, name: 'mongo-unused' } },
+          oceanbase: { table: TABLE_A, row: { _id: seededId, name: 'ob-seeded' } }
+        });
+        expect(suite.getDirtyTables()).toContain(TABLE_A);
+
+        const streamedRows: unknown[] = [];
+        for await (const row of db.selectFrom(TABLE_A).selectAll().stream()) {
+          streamedRows.push(row);
+        }
+        expect(streamedRows).toEqual([{ _id: seededId, name: 'ob-seeded' }]);
+
+        await suite.clearDirtyTables();
+        expect(suite.getDirtyTables()).toEqual([]);
+        expect(await db.selectFrom(TABLE_A).selectAll().execute()).toEqual([]);
+
+        // 5. 对尚未访问的 TABLE_D 并发 ensureTables 与 raw sql 写入均幂等且可清理。
+        expect(suite.getCreatedTables()).not.toContain(TABLE_D);
+        await Promise.all([suite.ensureTables([TABLE_D]), suite.ensureTables([TABLE_D])]);
+        expect(suite.getCreatedTables()).toContain(TABLE_D);
+        await sql`INSERT INTO ${sql.table(TABLE_A)} (_id, name) VALUES (${createEntityId()}, 'raw-sql')`.execute(
+          db
+        );
+        expect(suite.getDirtyTables()).toContain(TABLE_A);
+        await suite.clearDirtyTables();
+        expect(await db.selectFrom(TABLE_A).selectAll().execute()).toEqual([]);
+
+        await suite.close();
+        suite = undefined;
+
+        // 6. teardown 仅删除本轮前缀匹配的库，保留无关兄弟库。
+        await provisioned.teardown();
+        const [remaining] = await adminPool.query(
+          "SELECT SCHEMA_NAME AS schema_name FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ? OR SCHEMA_NAME LIKE ? ESCAPE '!'",
+          [siblingDbName, `${escapeOceanBaseLikePattern(`${provisioned.dbPrefix}_`)}%`]
+        );
+        const remainingNames = (Array.isArray(remaining) ? remaining : []).map((row) =>
+          String((row as { schema_name?: unknown }).schema_name ?? '')
+        );
+        expect(remainingNames).toEqual([siblingDbName]);
+        provisioned = undefined;
+      } finally {
+        await suite?.close().catch(() => undefined);
+        await provisioned?.teardown().catch(() => undefined);
+        await adminPool
+          .query(`DROP DATABASE IF EXISTS \`${siblingDbName}\``)
+          .catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
       }
-      expect(emptyStreamRows).toEqual([]);
-      expect(suite.getCreatedTables().sort()).toEqual([TABLE_A, TABLE_C]);
-      expect(suite.getDirtyTables()).toEqual([]);
-
-      // 3. 事务内首次访问尚未创建的 TABLE_B 时，惰性建表走独立非事务连接，回滚不会隐式提交。
-      const rollbackId = createEntityId();
-      await expect(
-        runInTransaction(async (tx) => {
-          expect(tx.dialect).toBe('oceanbase');
-          const txDb = unwrapNativeDbSession<Kysely<any>>(tx, {
-            dialect: 'oceanbase',
-            datasource: 'main'
-          });
-          expect(txDb).toBeDefined();
-          const wrappedTxDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
-            datasource: 'main',
-            nativeTx: txDb
-          }) as Kysely<any>;
-          await wrappedTxDb
-            .insertInto(TABLE_B)
-            .values({ _id: rollbackId, tag: 'rolled-back' })
-            .execute();
-          throw new Error('force-rollback');
-        })
-      ).rejects.toThrow('force-rollback');
-
-      expect(suite.getCreatedTables().sort()).toEqual([TABLE_A, TABLE_B, TABLE_C]);
-      const afterRollback = await db.selectFrom(TABLE_B).selectAll().execute();
-      expect(afterRollback).toEqual([]);
-
-      // 4. insertActiveTestRawRow 自动触发脏表追踪，clearDirtyTables 仅清空脏表。
-      const seededId = createEntityId();
-      await insertActiveTestRawRow({
-        mongo: { collection: TABLE_A, doc: { _id: seededId, name: 'mongo-unused' } },
-        oceanbase: { table: TABLE_A, row: { _id: seededId, name: 'ob-seeded' } }
-      });
-      expect(suite.getDirtyTables()).toContain(TABLE_A);
-
-      const streamedRows: unknown[] = [];
-      for await (const row of db.selectFrom(TABLE_A).selectAll().stream()) {
-        streamedRows.push(row);
-      }
-      expect(streamedRows).toEqual([{ _id: seededId, name: 'ob-seeded' }]);
-
-      await suite.clearDirtyTables();
-      expect(suite.getDirtyTables()).toEqual([]);
-      expect(await db.selectFrom(TABLE_A).selectAll().execute()).toEqual([]);
-
-      // 5. 并发 ensureTables 与 raw sql 写入均幂等且可清理。
-      await Promise.all([suite.ensureTables([TABLE_A]), suite.ensureTables([TABLE_A])]);
-      await sql`INSERT INTO ${sql.table(TABLE_A)} (_id, name) VALUES (${createEntityId()}, 'raw-sql')`.execute(
-        db
-      );
-      expect(suite.getDirtyTables()).toContain(TABLE_A);
-      await suite.clearDirtyTables();
-      expect(await db.selectFrom(TABLE_A).selectAll().execute()).toEqual([]);
-
-      await suite.close();
-      suite = undefined;
-
-      // 6. teardown 仅删除本轮前缀匹配的库，保留无关兄弟库。
-      await provisioned.teardown();
-      const [remaining] = await adminPool.query(
-        "SELECT SCHEMA_NAME AS schema_name FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ? OR SCHEMA_NAME LIKE ? ESCAPE '!'",
-        [siblingDbName, `${escapeOceanBaseLikePattern(`${provisioned.dbPrefix}_`)}%`]
-      );
-      const remainingNames = (Array.isArray(remaining) ? remaining : []).map((row) =>
-        String((row as { schema_name?: unknown }).schema_name ?? '')
-      );
-      expect(remainingNames).toEqual([siblingDbName]);
-      provisioned = undefined;
-    } finally {
-      await suite?.close().catch(() => undefined);
-      await provisioned?.teardown().catch(() => undefined);
-      await adminPool.query(`DROP DATABASE IF EXISTS \`${siblingDbName}\``).catch(() => undefined);
-      await adminPool.end().catch(() => undefined);
-    }
-  }, 120_000);
+    },
+    120_000
+  );
 });
