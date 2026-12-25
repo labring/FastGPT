@@ -917,6 +917,7 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     const slowBranchNodes: RuntimeNodeItemType[] = [
       nodes[0],
       nodes[1],
+      nodes[2],
       graphNode({
         id: 'slowB',
         name: 'Slow LLM Branch',
@@ -930,15 +931,18 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
         type: FlowNodeTypeEnum.toolParams,
         inputs: [
           graphReference({ key: 'cityOut', from: ['formA', 'city'] }),
+          graphReference({ key: 'decisionOut', from: ['selectB', NodeOutputKeyEnum.selectResult] }),
           graphReference({ key: 'summaryOut', from: ['slowB', 'summary'] })
         ],
-        outputs: ['cityOut', 'summaryOut']
+        outputs: ['cityOut', 'decisionOut', 'summaryOut']
       })
     ];
     const slowBranchEdges: RuntimeEdgeItemType[] = [
       graphEdge({ source: 'start', target: 'formA' }),
+      graphEdge({ source: 'start', target: 'selectB' }),
       graphEdge({ source: 'start', target: 'slowB' }),
       graphEdge({ source: 'formA', target: 'joinD' }),
+      graphEdge({ source: 'selectB', target: 'joinD' }),
       graphEdge({ source: 'slowB', target: 'joinD' })
     ];
     const resumeRun = (
@@ -974,6 +978,7 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     const slowBranchRelease = Promise.withResolvers<void>();
     let failNextBalanceCheck = false;
     const balanceHit = Promise.withResolvers<void>();
+    let earlyPushCount = 0;
 
     const origToolParams = callbackMap[FlowNodeTypeEnum.toolParams];
     const toolParamsSpy = vi
@@ -995,7 +1000,7 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
 
     const sseEvents: Array<{ event: SseResponseEventEnum; data: unknown }> = [];
     try {
-      // 1. 根层热唤醒命中 checkTeamBlance 欠费暂停：0 虚假 submitted，充值续跑后完成 joinD
+      // 1. 双卡早推后热提交 formA 命中根层 checkTeamBlance 欠费：SSE 仅推支付卡、持久化保留支付卡 + 原 ID 兄弟卡 selectB（不暴露重签 formA'、0 虚假 submitted），充值续跑后完成 joinD
       const run1Promise = runGraph({
         nodes: structuredClone(slowBranchNodes),
         edges: structuredClone(slowBranchEdges),
@@ -1003,14 +1008,19 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
           hotInterruptController: hot.controller,
           workflowStreamResponse: vi.fn((payload) => {
             sseEvents.push(payload);
-            if (payload.event === SseResponseEventEnum.interactive) earlyPushReady.resolve();
+            if (payload.event === SseResponseEventEnum.interactive) {
+              earlyPushCount += 1;
+              if (earlyPushCount >= 2) earlyPushReady.resolve();
+            }
           })
         }
       });
 
       await Promise.all([slowBranchStarted.promise, earlyPushReady.promise]);
-      const earlyFormEntry = hot.listActive()[0];
-      expect(earlyFormEntry.sourceNodeId).toBe('formA');
+      const earlyFormEntry = hot.listActive().find((e) => e.sourceNodeId === 'formA')!;
+      const earlySiblingEntry = hot.listActive().find((e) => e.sourceNodeId === 'selectB')!;
+      expect(earlyFormEntry).toBeDefined();
+      expect(earlySiblingEntry).toBeDefined();
 
       failNextBalanceCheck = true;
       hot.submitAnswers([
@@ -1031,23 +1041,47 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       const resignedFormEntry = suspend1.pendingInterrupts.find(
         (e) => e.sourceNodeId === 'formA' && e.prompt.type === 'userInput'
       );
+      const preservedSiblingEntry = suspend1.pendingInterrupts.find(
+        (e) => e.sourceNodeId === 'selectB' && e.prompt.type === 'userSelect'
+      );
       expect(paymentEntry?.priority).toBe(0);
       expect(resignedFormEntry?.interruptId).not.toBe(earlyFormEntry.interruptId);
+      expect(preservedSiblingEntry?.interruptId).toBe(earlySiblingEntry.interruptId);
+
+      // 挂起收口 SSE 仅推支付卡（不推重签 formA'、不重推 selectB）；持久化卡片含支付卡 + 原 ID selectB（不含重签 formA' 或旧 formA）
+      const sseInteractiveIds = sseEvents
+        .filter((e) => e.event === SseResponseEventEnum.interactive)
+        .map(
+          (e) => (e.data as { interactive?: { interruptId?: string } }).interactive?.interruptId
+        );
+      expect(sseInteractiveIds.slice(2)).toEqual([paymentEntry!.interruptId]);
+      const persistedInteractiveIds = run1.result.assistantResponses
+        .map((item) => item.interactive?.interruptId)
+        .filter((id): id is string => Boolean(id));
+      expect(persistedInteractiveIds).toEqual([
+        paymentEntry!.interruptId,
+        earlySiblingEntry.interruptId
+      ]);
 
       const run2 = await resumeRun(run1, [{ entry: paymentEntry!, payload: '' }]);
       expect(
         run2.result.workflowSuspendResult?.pendingInterrupts.map((e) => e.interruptId)
-      ).toEqual([resignedFormEntry!.interruptId]);
+      ).toEqual([resignedFormEntry!.interruptId, earlySiblingEntry.interruptId]);
 
       const run3 = await resumeRun(run2, [
         {
           entry: run2.result.workflowSuspendResult!.pendingInterrupts[0],
           payload: { city: 'Hangzhou' }
+        },
+        {
+          entry: run2.result.workflowSuspendResult!.pendingInterrupts[1],
+          payload: 'Approve'
         }
       ]);
       expect(run3.result.workflowSuspendResult).toBeUndefined();
       expect(graphValues(run3.nextGraph.nodes.find((n) => n.nodeId === 'joinD')!)).toEqual({
         cityOut: 'Hangzhou',
+        decisionOut: 'Approve',
         summaryOut: 'branch-b-done'
       });
 
