@@ -1808,6 +1808,8 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
           const obDb = getOceanBaseExecutor<AIModelDatabase>();
           const teamId = createEntityId();
           const tmbId = createEntityId();
+          const otherTmbId = createEntityId();
+          const otherTeamIds = Array.from({ length: 4 }, () => createEntityId());
           const systemScope = { scope: ModelScopeEnum.system } as const;
           const teamScope = { scope: ModelScopeEnum.team, teamId, tmbId } as const;
           const createdSystem = await repo.createMany({
@@ -1822,8 +1824,35 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
               })
             )
           });
+          const createdOtherMember = await repo.createMany({
+            items: Array.from({ length: 80 }, (_, i) =>
+              buildSystemLlmInput(`explain-other-member-${i}`, {
+                scope: ModelScopeEnum.team,
+                teamId,
+                tmbId: otherTmbId
+              })
+            )
+          });
+          const createdOtherTeams = await repo.createMany({
+            items: otherTeamIds.flatMap((noiseTeamId, teamIndex) => {
+              const noiseTmbId = createEntityId();
+              return Array.from({ length: 200 }, (_, i) =>
+                buildSystemLlmInput(`explain-noise-t${teamIndex}-${i}`, {
+                  scope: ModelScopeEnum.team,
+                  teamId: noiseTeamId,
+                  tmbId: noiseTmbId
+                })
+              );
+            })
+          });
           await repo.softDeleteByIds({
-            modelIds: [createdSystem[0]._id, createdSystem[1]._id, createdTeam[0]._id]
+            modelIds: [
+              createdSystem[0]._id,
+              createdSystem[1]._id,
+              createdTeam[0]._id,
+              createdOtherMember[0]._id,
+              createdOtherTeams[0]._id
+            ]
           });
           await sql`ANALYZE TABLE ai_models`.execute(obDb);
 
@@ -1835,6 +1864,7 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             expect(await repo.listByScope({ scope: systemScope, sortBy: 'idDesc' })).toHaveLength(
               58
             );
+            expect(await repo.listByScope({ scope: systemScope, sortBy: 'none' })).toHaveLength(58);
             expect(await repo.listByScope({ scope: teamScope, sortBy: 'idDesc' })).toHaveLength(39);
             expect(
               await repo.existsByModelNameInScope({ scope: systemScope, model: 'explain-sys-10' })
@@ -1845,7 +1875,7 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
                 models: ['explain-sys-10', 'explain-sys-11']
               })
             ).toHaveLength(2);
-            expect(await repo.listDeletedSummaries({ teamId })).toHaveLength(3);
+            expect(await repo.listDeletedSummaries({ teamId })).toHaveLength(4);
             expect(await repo.listSystemModelsForDefaultCheck()).toHaveLength(58);
             expect(
               await repo.findByIdInScope({ modelId: createdSystem[2]._id, scope: systemScope })
@@ -1865,6 +1895,7 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             ).not.toBeNull();
           });
           const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(await repo.listSystemModelIdentities({ tx })).toHaveLength(58);
             expect(
               await repo.updateConfigInScope({
                 modelId: createdSystem[2]._id,
@@ -1875,6 +1906,17 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             ).toEqual({ matchedCount: 1, modifiedCount: 1 });
             await repo.bulkSyncSystemModels({
               operations: [
+                {
+                  kind: 'updateExisting',
+                  modelId: createdSystem[3]._id,
+                  patch: {
+                    set: {
+                      name: 'Explain Update Existing',
+                      requestUrl: 'https://example.invalid/explain-update-existing'
+                    },
+                    unset: []
+                  }
+                },
                 {
                   kind: 'upsertNew',
                   data: buildSystemLlmInput('explain-sys-10', {
@@ -1905,7 +1947,9 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
               })
             ).toEqual({ matchedCount: 2, modifiedCount: 2 });
           });
-          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          const nonTxPlans = await capture.explainQueries(nonTxCaptured);
+          const txPlans = await capture.explainQueries(txCaptured);
+          const plans = [...nonTxPlans, ...txPlans];
           expect(plans.length).toBeGreaterThan(0);
           for (const { sql: querySql, plan } of plans) {
             expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
@@ -1923,6 +1967,46 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             if (/delete_time`? is not null/i.test(querySql) && !/`_id`\s+in\s*\(/i.test(querySql)) {
               expect(plan, querySql).toMatch(/fg_ai_model_scope_(?:team_)?del_(?:id|model)/i);
             }
+          }
+          const systemIdentityPlans = txPlans.filter(
+            ({ sql: querySql }) =>
+              /^\s*select\b/i.test(querySql) &&
+              /`?is_upcoming_deprecation`?/i.test(querySql) &&
+              /`?scope`?\s*=\s*\?/i.test(querySql) &&
+              /`?delete_time`?\s+is\s+null/i.test(querySql) &&
+              !/`?pricing_json_type`?/i.test(querySql)
+          );
+          expect(systemIdentityPlans).toHaveLength(1);
+          for (const { sql: querySql, plan } of systemIdentityPlans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(/fg_ai_model_scope_del_(?:id|model)/i);
+          }
+          const exportListPlans = nonTxPlans.filter(
+            ({ sql: querySql }) =>
+              /^\s*select\b/i.test(querySql) &&
+              /`?pricing_json_type`?/i.test(querySql) &&
+              /`?scope`?\s*=\s*\?/i.test(querySql) &&
+              /`?delete_time`?\s+is\s+null/i.test(querySql) &&
+              !/order\s+by/i.test(querySql) &&
+              !/`_id`\s*=\s*\?/i.test(querySql)
+          );
+          expect(exportListPlans).toHaveLength(1);
+          for (const { sql: querySql, plan } of exportListPlans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(/fg_ai_model_scope_del_(?:id|model)/i);
+          }
+          const bulkUpdateExistingPlans = txPlans.filter(
+            ({ sql: querySql }) =>
+              /^\s*update\s+`?ai_models`?/i.test(querySql) &&
+              /`?request_url`?\s*=/i.test(querySql) &&
+              /`?_id`?\s*=\s*\?/i.test(querySql) &&
+              /`?scope`?\s*=\s*\?/i.test(querySql) &&
+              /`?delete_time`?\s+is\s+null/i.test(querySql)
+          );
+          expect(bulkUpdateExistingPlans).toHaveLength(1);
+          for (const { sql: querySql, plan } of bulkUpdateExistingPlans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(/PRIMARY|range_key\(\[ai_models\._id\]\)/i);
           }
           const deletedByIdPlans = plans.filter(
             ({ sql: querySql }) =>
