@@ -958,7 +958,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`limit_json\` JSON NULL,
   \`storage_json\` JSON NULL,
   \`workspace_claim_name\` VARCHAR(255) NULL,
-  \`has_extra_volume_claims\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`storage_json\` IS NULL THEN 0 WHEN JSON_TYPE(\`storage_json\`) = 'OBJECT' AND (JSON_EXTRACT(\`storage_json\`, '$.volumes') IS NULL OR JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'NULL' OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'ARRAY' AND JSON_LENGTH(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 0) OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'ARRAY' AND JSON_LENGTH(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 1 AND JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0]')) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].name')) = 'STRING' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].name')) AS BINARY) = CAST('workspace' AS BINARY) AND (JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName') IS NULL OR JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) = 'NULL' OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) = 'STRING' AND (CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) AS BINARY) = CAST('' AS BINARY) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) AS BINARY) = CAST(\`workspace_claim_name\` AS BINARY)))))) THEN 0 ELSE 1 END) STORED NOT NULL,
+  \`has_extra_volume_claims\` TINYINT(1) NOT NULL DEFAULT 1,
   \`team_id\` VARCHAR(128) NULL,
   \`image\` JSON NULL,
   \`version_id\` VARCHAR(128) NULL,
