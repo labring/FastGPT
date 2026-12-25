@@ -18,9 +18,14 @@ import {
   SearchDatasetTestResponseSchema
 } from '../../../openapi/core/dataset/api';
 import {
+  CreateApiCollectionV2BodySchema,
   CreateCollectionBodySchema,
   CreateCollectionByFileIdBodySchema
 } from '../../../openapi/core/dataset/collection/createApi';
+import {
+  GetApiDatasetCatalogResponseSchema,
+  GetApiDatasetFileListResponseSchema
+} from '../../../openapi/core/dataset/apiDataset/api';
 import { GetPreviewChunksBodySchema } from '../../../openapi/core/dataset/file/api';
 import {
   SearchDatasetBodySchema,
@@ -1104,6 +1109,35 @@ describe('Dataset OpenAPI contracts', () => {
     expect(APIFileItemSchema.safeParse(baseApiFile).success).toBe(false);
     expect(APIFileItemReadSchema.parse(baseApiFile).type).toBe(UNKNOWN_ENUM_VALUE);
     expect(APIFileItemReadSchema.safeParse({ ...baseApiFile, type: '' }).success).toBe(false);
+
+    const optionalTimeNode = { id: 'f2', rawId: 'f2', name: 'Node', type: 'file' as const };
+    for (const timeFields of [
+      { createTime: 'created' },
+      { updateTime: 'v2' },
+      { updateTime: 'v2', createTime: 1735689600 }
+    ]) {
+      const node = { ...optionalTimeNode, ...timeFields };
+      expect(GetApiDatasetFileListResponseSchema.parse([node])[0]).toMatchObject(node);
+      expect(GetApiDatasetCatalogResponseSchema.parse([node])[0]).toMatchObject(node);
+      const imported = CreateApiCollectionV2BodySchema.parse({
+        datasetId: objectId,
+        apiFiles: [node]
+      });
+      expect(imported.apiFiles?.[0]).toMatchObject(node);
+    }
+    for (const invalidTime of [{}, true]) {
+      for (const key of ['updateTime', 'createTime'] as const) {
+        const node = { ...optionalTimeNode, [key]: invalidTime };
+        expect(APIFileItemSchema.safeParse(node).success).toBe(false);
+        expect(APIFileItemReadSchema.safeParse(node).success).toBe(false);
+        expect(GetApiDatasetFileListResponseSchema.safeParse([node]).success).toBe(false);
+        expect(GetApiDatasetCatalogResponseSchema.safeParse([node]).success).toBe(false);
+        expect(
+          CreateApiCollectionV2BodySchema.safeParse({ datasetId: objectId, apiFiles: [node] })
+            .success
+        ).toBe(false);
+      }
+    }
 
     // Data index splits strict write from fallback read; DataItem preserves undefined vs unknown
     expect(

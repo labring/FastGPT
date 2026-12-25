@@ -32,7 +32,11 @@ import {
   type ApiFileTreeSeed
 } from './tree';
 import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
   buildApiFileParentUpdates,
+  buildApiFileUpdateTimeMetadata,
+  canSyncApiFileByUpdateTime,
   resolveApiDatasetProvider,
   resolveApiFileRecordParent,
   planLegacyApiFileFolders,
@@ -49,7 +53,8 @@ import { getLogger, LogCategories } from '../../../common/logger';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import {
   isKnownApiFileItem,
-  isPermissionSyncDataset
+  isPermissionSyncDataset,
+  normalizeApiFileUpdateTime
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
@@ -326,13 +331,52 @@ export const createApiDatasetCollection = async ({
     const explicitSelectedIds = new Set(verifiedApiFiles.map((item) => item.id));
     const autoAncestorSeeds = new Map<string, ApiFileTreeSeed>();
     const explicitTreeSeeds: ApiFileTreeSeed[] = [];
+    const usesUpdateTimePrefilter = canSyncApiFileByUpdateTime(dataset.apiDatasetServer);
+
+    // 根级选中节点的时间以服务端根列表为准：客户端时间可伪造，而它是跳过正文校验的依据。
+    // 根列表失败时剥离客户端时间，退回正文哈希校验。
+    const rootItemsByServer = new Map<string, APIFileItemType>();
+    if (usesUpdateTimePrefilter) {
+      try {
+        for (const rootItem of await cachedListFiles(startId)) {
+          rootItemsByServer.set(rootItem.id, rootItem);
+        }
+      } catch {
+        // 根列表只用于补时间，失败不阻断局部导入
+      }
+    }
+    // V1 单文件导入的嵌套文件不在根列表里，服务端补查一次详情取时间；按 id 缓存，
+    // 失败视作无时间（仍不使用客户端时间），退回正文哈希校验。
+    const detailUpdateTimeCache = new Map<string, Promise<string | undefined>>();
+    const getTrustedDetailUpdateTime = (apiFileId: string) => {
+      let pending = detailUpdateTimeCache.get(apiFileId);
+      if (!pending) {
+        pending = request
+          .getFileDetail({ apiFileId })
+          .then((detail) =>
+            detail.success ? normalizeApiFileUpdateTime(detail.data.updateTime) : undefined
+          )
+          .catch(() => undefined);
+        detailUpdateTimeCache.set(apiFileId, pending);
+      }
+      return pending;
+    };
 
     for (const item of verifiedApiFiles) {
       const rawPath = ancestorPaths?.[item.id];
       const path = rawPath?.filter(Boolean) ?? [];
       if (path.length === 0) {
+        const serverItem = rootItemsByServer.get(item.id);
+        const { updateTime, createTime, ...clientItem } = item;
+        const detailUpdateTime =
+          usesUpdateTimePrefilter && !serverItem
+            ? await getTrustedDetailUpdateTime(item.id)
+            : undefined;
         explicitTreeSeeds.push({
-          ...item,
+          ...(usesUpdateTimePrefilter
+            ? (serverItem ??
+              (detailUpdateTime ? { ...clientItem, updateTime: detailUpdateTime } : clientItem))
+            : item),
           serverParentId: null,
           syncChildren: true,
           expandChildren: true,
@@ -657,6 +701,21 @@ export const createApiDatasetCollection = async ({
   }
 
   if (writable.length > 0) {
+    // 导入即落库远端时间：首轮解析成功后有 hashRawText，下一轮同步可直接跳过正文。
+    // 时间与来源指纹成对写入，来源取自本次导入的 dataset 快照。
+    const apiFileMetadataOf = (record: ApiFileRecord) => {
+      const apiFileUpdateTime = buildApiFileUpdateTimeMetadata(
+        dataset.apiDatasetServer,
+        record.updateTime
+      );
+      return {
+        relatedImgId: record.apiFileId,
+        ...(apiFileUpdateTime && {
+          [API_FILE_UPDATE_TIME_METADATA_KEY]: apiFileUpdateTime.updateTime,
+          [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: apiFileUpdateTime.sourceKey
+        })
+      };
+    };
     // 事务前快照标签入参并据此声明完整 repos，防止外层固定 Mongo 事务在回调内撞方言冲突。
     const requestedTags = cloneCollectionTagLabels(body.tags);
     const txRepos = resolveCollectionCreateTxRepos({
@@ -677,7 +736,7 @@ export const createApiDatasetCollection = async ({
               parentId: parentId ?? undefined,
               inheritPermission: inheritPermissionOf(record),
               permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
-              metadata: { relatedImgId: record.apiFileId }
+              metadata: apiFileMetadataOf(record)
             })),
             createCollectionParams: {
               ...body,

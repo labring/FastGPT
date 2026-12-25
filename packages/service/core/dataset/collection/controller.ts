@@ -56,6 +56,7 @@ import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTrain
 import { collectionDeleteMQService, type DatasetDeleteJobData } from '@fastgpt/dal/redis/bullmq';
 import { buildDatasetCollectionNameSortKey } from './sortKey';
 import { createOrGetCollectionTags, getTrainingModeByCollection } from './utils';
+import { normalizeApiFileUpdateTimeMetadata } from '../apiDataset/utils';
 
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -1330,7 +1331,8 @@ export const createApiFileCollectionsBatch = async ({
         apiFileParentId: file.apiFileParentId,
         inheritPermission: file.inheritPermission,
         permissionSourceCollectionId: file.permissionSourceCollectionId,
-        metadata: file.metadata,
+        // 时间标记与来源指纹成对落库：调用方（含 pro 每日同步）可能只传时间，由这里按本批 dataset 补齐
+        metadata: normalizeApiFileUpdateTimeMetadata(file.metadata, dataset.apiDatasetServer),
         trainingType,
         chunkSize: formatCreateCollectionParams.chunkSize,
         indexSize: formatCreateCollectionParams.indexSize,

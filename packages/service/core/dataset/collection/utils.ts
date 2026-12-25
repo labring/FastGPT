@@ -1,6 +1,7 @@
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isProVersion } from '../../../common/system/constants';
+import { updateApiFileCollectionSyncMetadata } from './entity';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
@@ -51,13 +52,22 @@ import { readDatasetSourceRawText } from '../read';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { resolveCollectionSubtreeNodeView } from './controller';
-import { buildDatasetCollectionNameSortKey } from './sortKey';
 import { ensureDatasetCollectionTraining } from '../training/orchestration';
 import {
   enqueueDatasetTrainingBatch,
   settleDatasetTrainingRoundAfterWrite
 } from '../training/runtime';
 import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils';
+import { normalizeApiFileUpdateTime } from '@fastgpt/global/core/dataset/apiDataset/utils';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
+  buildApiFileUpdateTimeMetadata,
+  canSkipApiFileContentSync,
+  canSyncApiFileByUpdateTime,
+  type ApiFileUpdateTimeState
+} from '../apiDataset/utils';
+import { getApiDatasetRequest } from '../apiDataset/index';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 
@@ -432,6 +442,11 @@ export const collectionTagsToTagLabel = async ({
     .filter((item): item is CollectionTagLabelType => item !== null);
 };
 
+/**
+ * 重新拉取正文并与本地 hash 比对；正文变化时提交异步重解析，否则只做改名/时间回填。
+ * 自定义 API 文件库先用远端 updateTime 预筛，命中时完全不拉正文；
+ * 未命中或时间不可信时才读正文（强制绕过缓存），由正文哈希决定是否重建。
+ */
 export const syncCollection = async (
   collection: CollectionWithDatasetEntityType,
   options?: {
@@ -440,6 +455,10 @@ export const syncCollection = async (
       rawText: string;
       title?: string;
     };
+    /** 每日同步从远端列表带入的修改时间原始值；缺省时手动路径可补查一次详情 */
+    apiFileUpdateTime?: string;
+    /** 每日同步逐文件关闭详情请求；手动单集合同步默认允许 best-effort 补查 */
+    useRemoteDetail?: boolean;
   }
 ) => {
   const dataset = collection.dataset;
@@ -447,6 +466,106 @@ export const syncCollection = async (
   if (!collectionCanSync(collection.type)) {
     return Promise.reject(DatasetErrEnum.notSupportSync);
   }
+
+  const teamId = String(collection.teamId);
+  const datasetId = String(collection.datasetId);
+  const collectionId = String(collection._id);
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+  // 预筛只适用于自定义 API 文件库；详情查询是尽力而为，失败退回正文哈希
+  const apiFileDetail = await (async (): Promise<
+    { updateTime?: string; name?: string } | undefined
+  > => {
+    if (
+      collection.type !== DatasetCollectionTypeEnum.apiFile ||
+      !canSyncApiFileByUpdateTime(dataset.apiDatasetServer)
+    )
+      return undefined;
+    const optionUpdateTime = normalizeApiFileUpdateTime(options?.apiFileUpdateTime);
+    if (optionUpdateTime !== undefined) return { updateTime: optionUpdateTime };
+    if (options?.useRemoteDetail === false || !collection.apiFileId) return undefined;
+    try {
+      const request = await getApiDatasetRequest(dataset.apiDatasetServer);
+      const detail = await request.getFileDetail({ apiFileId: collection.apiFileId });
+      return detail.success
+        ? {
+            updateTime: normalizeApiFileUpdateTime(detail.data.updateTime),
+            name: detail.data.name
+          }
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const apiFileUpdateTime = apiFileDetail?.updateTime;
+
+  // 预筛命中与未命中路径各自在收敛前读取最新快照，事务内仍会复核重训状态。
+  const readSyncTarget = async (tx?: DbSession) => {
+    const doc = await collectionRepo.findById({ id: collectionId, teamId, tx });
+    if (!doc) throw DatasetErrEnum.unExistCollection;
+    if (doc.training?.parse?.retrainSettings) {
+      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
+    }
+    return doc;
+  };
+
+  if (
+    canSkipApiFileContentSync({
+      collection,
+      apiDatasetServer: dataset.apiDatasetServer,
+      remoteUpdateTime: apiFileUpdateTime
+    })
+  ) {
+    const latestSnapshot = await readSyncTarget();
+    if (
+      canSkipApiFileContentSync({
+        collection: latestSnapshot,
+        apiDatasetServer: dataset.apiDatasetServer,
+        remoteUpdateTime: apiFileUpdateTime
+      })
+    ) {
+      // 详情已拿到远端名称：命中跳过时也要完成改名，仍然不读正文
+      const renameTo =
+        apiFileDetail?.name && latestSnapshot.name !== apiFileDetail.name
+          ? apiFileDetail.name
+          : undefined;
+      if (renameTo === undefined) {
+        return DatasetCollectionSyncResultEnum.sameRaw;
+      }
+      const renamed = await runInTransaction(
+        async (tx) => {
+          const latest = await readSyncTarget(tx);
+          if (
+            !canSkipApiFileContentSync({
+              collection: latest,
+              apiDatasetServer: dataset.apiDatasetServer,
+              remoteUpdateTime: apiFileUpdateTime
+            })
+          ) {
+            return false;
+          }
+          if (latest.name === renameTo) return true;
+          await updateApiFileCollectionSyncMetadata({
+            collectionId,
+            name: renameTo,
+            tx
+          });
+          return true;
+        },
+        withMongoCommitTimeout([DatasetCollectionRepoToken])
+      );
+      if (renamed) {
+        return DatasetCollectionSyncResultEnum.success;
+      }
+    }
+  }
+
+  // 来源身份只能取自本次同步的 dataset 快照：同步途中改配置时，旧任务写出的标记仍属于旧来源，
+  // 下一轮预筛会按来源不符自动失效，不能在这里重新读库取最新配置。
+  const apiFileUpdateTimeMetadata = buildApiFileUpdateTimeMetadata(
+    dataset.apiDatasetServer,
+    apiFileUpdateTime
+  );
 
   // Get new text
   const { title, rawText } = options?.prefetchedSource
@@ -480,7 +599,9 @@ export const syncCollection = async (
           teamId: collection.teamId,
           tmbId: collection.tmbId,
           datasetId: collection.datasetId,
-          ...(await sourceReadType)
+          ...(await sourceReadType),
+          // 同步必须拿最新正文：预览链接可能不变但内容已换，命中旧缓存会把新版本误判为未变化
+          allowRawTextCache: false
         });
       })();
 
@@ -488,27 +609,43 @@ export const syncCollection = async (
     return DatasetCollectionSyncResultEnum.failed;
   }
 
-  const teamId = String(collection.teamId);
-  const datasetId = String(collection.datasetId);
-  const collectionId = String(collection._id);
-  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  // 拉正文期间也可能启动手动重训；先读下载后的权威快照，避免按旧快照直接改名或回填。
+  const currentSnapshot = await readSyncTarget();
   const hashRawText = hashStr(rawText);
 
-  // 仅更新标题（无正文重建时共用）。
-  const updateTitleIfChanged = async (
-    latest: DatasetCollectionDTO,
-    tx?: DbSession
-  ): Promise<DatasetCollectionSyncResultEnum> => {
-    if (title && latest.name !== title) {
-      await collectionRepo.updateMetadataById({
-        id: collectionId,
-        name: title,
-        nameSortKey: buildDatasetCollectionNameSortKey(title),
-        tx
-      });
-      return DatasetCollectionSyncResultEnum.success;
+  // 只有正文已成功索引（有 hashRawText）且与本次正文一致时才推进远端时间，
+  // 否则（如在途转正文、解析失败）下一轮仍会重新拉取正文
+  const confirmedApiFileUpdateTime = (doc: DatasetCollectionDTO) =>
+    collection.type === DatasetCollectionTypeEnum.apiFile &&
+    doc.hashRawText &&
+    !doc.parseIncomplete &&
+    doc.hashRawText === hashRawText
+      ? apiFileUpdateTimeMetadata
+      : undefined;
+
+  // 仅更新标题与已确认的远端时间标记（无正文重建时共用）。
+  const updateTitleIfChanged = async ({
+    latest,
+    tx,
+    apiFileUpdateTime
+  }: {
+    latest: DatasetCollectionDTO;
+    tx?: DbSession;
+    apiFileUpdateTime?: ApiFileUpdateTimeState;
+  }): Promise<DatasetCollectionSyncResultEnum> => {
+    const renameTo = title && latest.name !== title ? title : undefined;
+    if (renameTo === undefined && apiFileUpdateTime === undefined) {
+      return DatasetCollectionSyncResultEnum.sameRaw;
     }
-    return DatasetCollectionSyncResultEnum.sameRaw;
+    await updateApiFileCollectionSyncMetadata({
+      collectionId,
+      name: renameTo,
+      apiFileUpdateTime,
+      tx
+    });
+    return renameTo !== undefined
+      ? DatasetCollectionSyncResultEnum.success
+      : DatasetCollectionSyncResultEnum.sameRaw;
   };
 
   // 同正文收敛：统一处理未提交过期替换的撤销、在途同正文转正放行、临时原文回收、改名与返回值映射。
@@ -521,7 +658,14 @@ export const syncCollection = async (
     if (existingParse) {
       // 已提交 active 批次且库中 hashRawText 已匹配当前正文：正在清旧/转正的正是这份正文，无需返回 409 或撤销，按 sameRaw 处理改名即可。
       if (existingParse.parseRunId && existingParse.status === 'active') {
-        return { result: await updateTitleIfChanged(latest, tx), needsWakeup: false };
+        return {
+          result: await updateTitleIfChanged({
+            latest,
+            tx,
+            apiFileUpdateTime: confirmedApiFileUpdateTime(latest)
+          }),
+          needsWakeup: false
+        };
       }
       if (!tx) {
         throw new Error('Transaction is required to cancel uncommitted parse');
@@ -552,7 +696,14 @@ export const syncCollection = async (
       needsWakeup = !settled;
     }
 
-    return { result: await updateTitleIfChanged(latest, tx), needsWakeup };
+    return {
+      result: await updateTitleIfChanged({
+        latest,
+        tx,
+        apiFileUpdateTime: confirmedApiFileUpdateTime(latest)
+      }),
+      needsWakeup
+    };
   };
 
   // 判断是否为“首次异步导入已被 Worker 领取且尚未提交”，此类在途任务不接受周期同步抢断重置，避免白耗 PDF/AI 分段 token。
@@ -574,32 +725,14 @@ export const syncCollection = async (
   };
 
   // 预取正文期间也可能启动手动重训。事务内再读时同样不能按正文哈希撤销新的分块策略。
-  const readSyncTarget = async (tx?: DbSession) => {
-    const doc = await collectionRepo.findById({ id: collectionId, teamId, tx });
-    if (!doc) throw DatasetErrEnum.unExistCollection;
-    if (doc.training?.parse?.retrainSettings) {
-      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
-    }
-    return doc;
-  };
-  const currentSnapshot = await readSyncTarget();
-
   // 0) 首次异步导入已被 Worker 领取（有 training.runId 且未提交）：直接按 sameRaw 收敛（仅处理改名），不上传新原文也不撤销执行权。
   if (isClaimedInitialParseInProgress(currentSnapshot)) {
-    return updateTitleIfChanged(currentSnapshot);
+    return updateTitleIfChanged({ latest: currentSnapshot });
   }
 
   // 1) 最新正文与已完整落地正文（或在途同正文 active 批次）一致：无需重新解析或清旧；若存在未提交过期替换（如 A -> B -> A），原子撤销并回收临时原文。
   if (hasMatchedContent(currentSnapshot)) {
-    if (
-      !currentSnapshot.training?.parse ||
-      (currentSnapshot.training.parse.parseRunId &&
-        currentSnapshot.training.parse.status === 'active')
-    ) {
-      return (await applyMatchedLandedContent(currentSnapshot)).result;
-    }
-
-    const revertOutcome = await runInTransaction(
+    const matchedOutcome = await runInTransaction(
       async (tx) => {
         const latest = await readSyncTarget(tx);
         if (!hasMatchedContent(latest)) return null;
@@ -612,11 +745,11 @@ export const syncCollection = async (
         S3TtlRepoToken
       ])
     );
-    if (revertOutcome) {
-      if (revertOutcome.needsWakeup) {
+    if (matchedOutcome) {
+      if (matchedOutcome.needsWakeup) {
         await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
       }
-      return revertOutcome.result;
+      return matchedOutcome.result;
     }
   }
 
@@ -651,7 +784,7 @@ export const syncCollection = async (
         // 上传临时正文期间若首次解析已被 Worker 领取，回收本次临时文件并直接按 sameRaw 处理改名，不抢断执行权。
         if (isClaimedInitialParseInProgress(latest)) {
           await scheduleParseRawTextDeletion({ key: rawTextS3Key, datasetId, tx });
-          return { result: await updateTitleIfChanged(latest, tx), needsWakeup: false };
+          return { result: await updateTitleIfChanged({ latest, tx }), needsWakeup: false };
         }
         // 上传临时正文期间若 Worker 恰好落地或提交了相同正文，回收本次临时文件并走统一同正文分支。
         if (hasMatchedContent(latest)) {
@@ -662,6 +795,20 @@ export const syncCollection = async (
         // 仅当存在待替换的已完整落地版本（hashRawText）或正式表已被部分清旧/转正（parseIncomplete）时清旧；
         // 首次导入尚未转正即失败（!hashRawText && !parseIncomplete）时直接重同步必须保留用户已确认的手工追加分块。
         const shouldClearBeforePromote = Boolean(latest.hashRawText || latest.parseIncomplete);
+        // 正文变化待重解析：旧标记对应的是旧正文，必须成对移除。
+        // 不能在这里提前写新时间：重解析完成前旧 hashRawText 仍在，会让下一轮预筛把未落地的正文误跳过。
+        if (
+          collection.type === DatasetCollectionTypeEnum.apiFile &&
+          latest.metadata &&
+          (API_FILE_UPDATE_TIME_METADATA_KEY in latest.metadata ||
+            API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY in latest.metadata)
+        ) {
+          await updateApiFileCollectionSyncMetadata({
+            collectionId,
+            clearApiFileUpdateTime: true,
+            tx
+          });
+        }
         await ensureDatasetCollectionTraining(
           {
             teamId,

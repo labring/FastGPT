@@ -30,6 +30,8 @@ const contentInput = { teamId: 'team', tmbId: 'member', apiFileId: 'file', datas
 const hierarchyCases = [
   { type: 'folder', hasChild: undefined, expected: true },
   { type: 'file', hasChild: undefined, expected: false },
+  { type: 'folder', hasChild: null, expected: true },
+  { type: 'file', hasChild: null, expected: false },
   { type: 'folder', hasChild: false, expected: false },
   { type: 'file', hasChild: true, expected: true }
 ];
@@ -107,6 +109,40 @@ describe('listFiles', () => {
     );
     expect(mocks.request.mock.calls[0][0].data).toEqual({});
   });
+  it('保留有效原始时间并省略缺失或非法时间', async () => {
+    mocks.request.mockResolvedValueOnce(
+      ok([
+        {
+          id: 'raw',
+          name: 'Raw',
+          type: 'file',
+          updateTime: 'v2',
+          createTime: 1735689600
+        },
+        {
+          id: 'invalid',
+          name: 'Invalid',
+          type: 'file',
+          updateTime: {},
+          createTime: true
+        },
+        {
+          id: 'empty',
+          name: 'Empty',
+          type: 'file',
+          updateTime: '',
+          createTime: null
+        }
+      ])
+    );
+
+    const files = await provider().listFiles({});
+    expect(files[0]).toMatchObject({ updateTime: 'v2', createTime: 1735689600 });
+    expect(files[1]).not.toHaveProperty('updateTime');
+    expect(files[1]).not.toHaveProperty('createTime');
+    expect(files[2]).not.toHaveProperty('updateTime');
+    expect(files[2]).not.toHaveProperty('createTime');
+  });
   it.each([
     ['not-array', 'Invalid file list format'],
     [[{ id: '', name: 'Doc', type: 'file' }], 'Invalid file data format'],
@@ -166,6 +202,33 @@ describe('getFileDetail', () => {
       });
     }
   );
+  it('详情保留有效原始时间并省略非法时间', async () => {
+    mocks.request.mockResolvedValueOnce(
+      ok({
+        id: 'remote',
+        name: 'Doc',
+        parentId: null,
+        type: 'file',
+        updateTime: 'v2',
+        createTime: {},
+        hasChild: null
+      })
+    );
+
+    const result = await provider().getFileDetail({ apiFileId: 'file' });
+    expect(result).toEqual({
+      success: true,
+      data: {
+        id: 'remote',
+        rawId: 'file',
+        name: 'Doc',
+        parentId: '',
+        type: 'file',
+        hasChild: false,
+        updateTime: 'v2'
+      }
+    });
+  });
   it('保留有效父级 ID', async () => {
     mocks.request.mockResolvedValueOnce(
       ok({ id: 'file', name: 'Doc', parentId: 'parent', type: 'file' })
@@ -245,6 +308,14 @@ describe('getFileContent', () => {
       sangforFileParseConfig: undefined
     });
     expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+  it('allowRawTextCache=false 跳过解析缓存，直接下载最新内容', async () => {
+    mocks.request.mockResolvedValueOnce(ok({ previewUrl: 'https://example.com/doc.pdf' }));
+    await expect(
+      provider().getFileContent({ ...contentInput, allowRawTextCache: false })
+    ).resolves.toMatchObject({ rawText: 'parsed' });
+    expect(mocks.getBuffer).not.toHaveBeenCalled();
+    expect(mocks.read).toHaveBeenCalledTimes(1);
   });
   it.each([
     { title: 'Response', filename: 'cached.pdf', expected: 'Response' },
