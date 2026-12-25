@@ -18,6 +18,8 @@
  *      不误报 `COMMENT '...'`、`DEFAULT CHARSET=...` 或索引名。
  * 3. 白名单棘轮：存量 13 个文件通过 `eslint.config.mjs` 的 `ignores` 引用
  *    `packages/dal/oceanbaseNullSentinelAllowlist.mjs`（只缩不扩）；新文件或移出白名单的文件立即报错。
+ *    `scripts/eslint/diff.mjs` 进一步对比基线与当前白名单：拒绝任何新增/回加（含重复与非静态写法），
+ *    并对从白名单移出的文件按整文件执行本规则（不受 changed-lines 过滤影响）。
  *
  * 明确不支持：
  * - 文件级白名单生效期间，若在已列入白名单的存量文件中追加新哨兵列，需由 PR 审查与后续 CS-1~CS-7 清理兜底；
@@ -46,7 +48,14 @@ const SQL_TABLE_CONSTRAINT_KEYWORDS = new Set([
   'CHECK'
 ]);
 
-const CREATE_TABLE_RE = /\bCREATE\s+(?:TEMPORARY\s+)?TABLE\b/gi;
+const SQL_ESCAPED_WS_CHARS = 'nrt';
+const SQL_WS_SOURCE = `(?:\\s|\\\\[${SQL_ESCAPED_WS_CHARS}])`;
+// 与列扫描共用空白判定（含单/双引号 JS 字符串中的转义空白 `\n` / `\r` / `\t`）。
+const CREATE_TABLE_RE = new RegExp(
+  `(?:\\b|(?<=\\\\[${SQL_ESCAPED_WS_CHARS}]))CREATE${SQL_WS_SOURCE}+(?:TEMPORARY${SQL_WS_SOURCE}+)?TABLE\\b`,
+  'gi'
+);
+const RAW_WS_RE = /\s/;
 const IDENT_CHAR_RE = /[A-Za-z0-9_]/;
 const IDENT_START_RE = /[A-Za-z_]/;
 
@@ -62,192 +71,190 @@ const matchSentinelPattern = (columnName) => {
 };
 
 /**
- * 跳过 SQL 空白、JS 转义空白（如单引号字符串中的 `\n` / `\t`）及 SQL 注释（`-- ...`、`# ...`、`/* ... *\/`）。
+ * 为单份 DDL 文本创建共享扫描器，避免在各 helper 间重复透传 `text` 与边界参数。
  *
  * @param {string} text
- * @param {number} index
- * @param {number} end
- * @returns {number}
  */
-const skipSqlTrivia = (text, index, end) => {
-  let i = index;
-  while (i < end) {
-    const ch = text[i];
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v') {
-      i += 1;
-      continue;
-    }
-    if (
-      ch === '\\' &&
-      i + 1 < end &&
-      (text[i + 1] === 'n' || text[i + 1] === 'r' || text[i + 1] === 't')
-    ) {
-      i += 2;
-      continue;
-    }
-    if (ch === '-' && i + 1 < end && text[i + 1] === '-') {
-      i += 2;
-      while (i < end && text[i] !== '\n') {
-        if (text[i] === '\\' && i + 1 < end && text[i + 1] === 'n') {
-          i += 2;
-          break;
-        }
+const createSqlScanner = (text) => {
+  /**
+   * 跳过 SQL 空白、JS 转义空白（如单引号字符串中的 `\n` / `\r` / `\t`）及 SQL 注释（`-- ...`、`# ...`、`/* ... *\/`）。
+   *
+   * @param {number} index
+   * @param {number} [end]
+   * @returns {number}
+   */
+  const skipTrivia = (index, end = text.length) => {
+    let i = index;
+    while (i < end) {
+      const ch = text[i];
+      if (RAW_WS_RE.test(ch)) {
         i += 1;
+        continue;
       }
-      continue;
-    }
-    if (ch === '#') {
-      i += 1;
-      while (i < end && text[i] !== '\n') {
-        if (text[i] === '\\' && i + 1 < end && text[i + 1] === 'n') {
-          i += 2;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '/' && i + 1 < end && text[i + 1] === '*') {
-      const closeIdx = text.indexOf('*/', i + 2);
-      i = closeIdx === -1 ? end : closeIdx + 2;
-      continue;
-    }
-    break;
-  }
-  return i;
-};
-
-/**
- * 跳过引号包裹的 SQL 字面量或标识符，严格按开头界定符是否带 JS 反斜杠转义配对闭合，
- * 避免模板字面量中的 MySQL `COMMENT 'it\'s ok'` 被提前闭合导致整表漏检。
- *
- * @param {string} text
- * @param {number} start
- * @param {number} end
- * @param {string} quote
- * @returns {number}
- */
-const skipQuotedSegment = (text, start, end, quote) => {
-  const isEscapedDelim = text[start] === '\\' && start + 1 < end && text[start + 1] === quote;
-  let i = start + (isEscapedDelim ? 2 : 1);
-  while (i < end) {
-    if (text[i] === '\\' && i + 1 < end) {
-      if (isEscapedDelim && text[i + 1] === quote) {
-        // 单/双引号 JS 字符串中 SQL 双写转义引号呈 `\'it\'\'s\'`，不可误判为结束符。
-        if (quote !== '`' && i + 3 < end && text[i + 2] === '\\' && text[i + 3] === quote) {
-          i += 4;
-          continue;
-        }
-        return i + 2;
-      }
-      i += 2;
-      continue;
-    }
-    if (text[i] === quote) {
-      if (quote !== '`' && i + 1 < end && text[i + 1] === quote) {
+      if (ch === '\\' && i + 1 < end && SQL_ESCAPED_WS_CHARS.includes(text[i + 1])) {
         i += 2;
         continue;
       }
-      return i + 1;
+      if (ch === '-' && i + 1 < end && text[i + 1] === '-') {
+        i += 2;
+        while (i < end && text[i] !== '\n') {
+          if (text[i] === '\\' && i + 1 < end && text[i + 1] === 'n') {
+            i += 2;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '#') {
+        i += 1;
+        while (i < end && text[i] !== '\n') {
+          if (text[i] === '\\' && i + 1 < end && text[i + 1] === 'n') {
+            i += 2;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '/' && i + 1 < end && text[i + 1] === '*') {
+        const closeIdx = text.indexOf('*/', i + 2);
+        i = closeIdx === -1 ? end : closeIdx + 2;
+        continue;
+      }
+      break;
     }
-    i += 1;
-  }
-  return end;
-};
+    return i;
+  };
 
-/**
- * 若当前位置为引号或 JS 转义引号开头，则跳过整个引号段；否则原样返回 `index`。
- *
- * @param {string} text
- * @param {number} index
- * @param {number} end
- * @returns {number}
- */
-const trySkipQuoted = (text, index, end) => {
-  const ch = text[index];
-  if (ch === "'" || ch === '"' || ch === '`') {
-    return skipQuotedSegment(text, index, end, ch);
-  }
-  if (
-    ch === '\\' &&
-    index + 1 < end &&
-    (text[index + 1] === '`' || text[index + 1] === "'" || text[index + 1] === '"')
-  ) {
-    return skipQuotedSegment(text, index, end, text[index + 1]);
-  }
-  return index;
-};
-
-/**
- * 从当前偏移量起读取首个 SQL 标识符（支持 `` `col` ``、`` \`col\` `` 与未加引号形式）。
- *
- * @param {string} text
- * @param {number} start
- * @param {number} end
- * @returns {{ name: string; start: number; end: number; quoted: boolean } | null}
- */
-const readLeadingSqlIdentifier = (text, start, end) => {
-  const i = skipSqlTrivia(text, start, end);
-  if (i >= end) return null;
-
-  const isEscapedBacktick = text[i] === '\\' && i + 1 < end && text[i + 1] === '`';
-  const isRawBacktick = text[i] === '`';
-  if (isEscapedBacktick || isRawBacktick) {
-    const nameStart = i + (isEscapedBacktick ? 2 : 1);
-    let cursor = nameStart;
-    while (cursor < end) {
-      if (text[cursor] === '\\' && cursor + 1 < end && text[cursor + 1] === '`') {
-        const name = text.slice(nameStart, cursor);
-        return name.length > 0 ? { name, start: nameStart, end: cursor, quoted: true } : null;
+  /**
+   * 跳过引号包裹的 SQL 字面量或标识符，严格按开头界定符是否带 JS 反斜杠转义配对闭合，
+   * 避免模板字面量中的 MySQL `COMMENT 'it\'s ok'` 被提前闭合导致整表漏检。
+   *
+   * @param {{ start: number; end: number; quote: string }} params
+   * @returns {number}
+   */
+  const skipQuotedSegment = ({ start, end, quote }) => {
+    const isEscapedDelim = text[start] === '\\' && start + 1 < end && text[start + 1] === quote;
+    let i = start + (isEscapedDelim ? 2 : 1);
+    while (i < end) {
+      if (text[i] === '\\' && i + 1 < end) {
+        if (isEscapedDelim && text[i + 1] === quote) {
+          // 单/双引号 JS 字符串中 SQL 双写转义引号呈 `\'it\'\'s\'`，不可误判为结束符。
+          if (quote !== '`' && i + 3 < end && text[i + 2] === '\\' && text[i + 3] === quote) {
+            i += 4;
+            continue;
+          }
+          return i + 2;
+        }
+        i += 2;
+        continue;
       }
-      if (text[cursor] === '`') {
-        const name = text.slice(nameStart, cursor);
-        return name.length > 0 ? { name, start: nameStart, end: cursor, quoted: true } : null;
+      if (text[i] === quote) {
+        if (quote !== '`' && i + 1 < end && text[i + 1] === quote) {
+          i += 2;
+          continue;
+        }
+        return i + 1;
       }
+      i += 1;
+    }
+    return end;
+  };
+
+  /**
+   * 若当前位置为引号或 JS 转义引号开头，则跳过整个引号段；否则原样返回 `index`。
+   *
+   * @param {number} index
+   * @param {number} [end]
+   * @returns {number}
+   */
+  const trySkipQuoted = (index, end = text.length) => {
+    const ch = text[index];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      return skipQuotedSegment({ start: index, end, quote: ch });
+    }
+    if (
+      ch === '\\' &&
+      index + 1 < end &&
+      (text[index + 1] === '`' || text[index + 1] === "'" || text[index + 1] === '"')
+    ) {
+      return skipQuotedSegment({ start: index, end, quote: text[index + 1] });
+    }
+    return index;
+  };
+
+  /**
+   * 从当前偏移量起读取首个 SQL 标识符（支持 `` `col` ``、`` \`col\` `` 与未加引号形式）。
+   *
+   * @param {number} start
+   * @param {number} [end]
+   * @returns {{ name: string; start: number; end: number; quoted: boolean } | null}
+   */
+  const readLeadingIdentifier = (start, end = text.length) => {
+    const i = skipTrivia(start, end);
+    if (i >= end) return null;
+
+    const isEscapedBacktick = text[i] === '\\' && i + 1 < end && text[i + 1] === '`';
+    const isRawBacktick = text[i] === '`';
+    if (isEscapedBacktick || isRawBacktick) {
+      const nameStart = i + (isEscapedBacktick ? 2 : 1);
+      let cursor = nameStart;
+      while (cursor < end) {
+        if (text[cursor] === '\\' && cursor + 1 < end && text[cursor + 1] === '`') {
+          const name = text.slice(nameStart, cursor);
+          return name.length > 0 ? { name, start: nameStart, end: cursor, quoted: true } : null;
+        }
+        if (text[cursor] === '`') {
+          const name = text.slice(nameStart, cursor);
+          return name.length > 0 ? { name, start: nameStart, end: cursor, quoted: true } : null;
+        }
+        cursor += 1;
+      }
+      return null;
+    }
+
+    if (!IDENT_START_RE.test(text[i])) return null;
+    let cursor = i + 1;
+    while (cursor < end && IDENT_CHAR_RE.test(text[cursor])) {
       cursor += 1;
     }
-    return null;
-  }
+    return { name: text.slice(i, cursor), start: i, end: cursor, quoted: false };
+  };
 
-  if (!IDENT_START_RE.test(text[i])) return null;
-  let cursor = i + 1;
-  while (cursor < end && IDENT_CHAR_RE.test(text[cursor])) {
-    cursor += 1;
-  }
-  return { name: text.slice(i, cursor), start: i, end: cursor, quoted: false };
-};
+  /**
+   * 查找自 `openParenIdx` 起的配对 `)` 索引（忽略注释及引号内容）。
+   *
+   * @param {number} openParenIdx
+   * @returns {number}
+   */
+  const findMatchingCloseParen = (openParenIdx) => {
+    let depth = 0;
+    let i = openParenIdx;
+    while (i < text.length) {
+      const nextTrivia = skipTrivia(i);
+      if (nextTrivia !== i) {
+        i = nextTrivia;
+        continue;
+      }
+      const nextQuote = trySkipQuoted(i);
+      if (nextQuote !== i) {
+        i = nextQuote;
+        continue;
+      }
+      const ch = text[i];
+      if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+      i += 1;
+    }
+    return -1;
+  };
 
-/**
- * 查找自 `openParenIdx` 起的配对 `)` 索引（忽略注释及引号内容）。
- *
- * @param {string} text
- * @param {number} openParenIdx
- * @returns {number}
- */
-const findMatchingCloseParen = (text, openParenIdx) => {
-  let depth = 0;
-  let i = openParenIdx;
-  while (i < text.length) {
-    const nextTrivia = skipSqlTrivia(text, i, text.length);
-    if (nextTrivia !== i) {
-      i = nextTrivia;
-      continue;
-    }
-    const nextQuote = trySkipQuoted(text, i, text.length);
-    if (nextQuote !== i) {
-      i = nextQuote;
-      continue;
-    }
-    const ch = text[i];
-    if (ch === '(') {
-      depth += 1;
-    } else if (ch === ')') {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-    i += 1;
-  }
-  return -1;
+  return { skipTrivia, trySkipQuoted, readLeadingIdentifier, findMatchingCloseParen };
 };
 
 /**
@@ -259,6 +266,7 @@ const findMatchingCloseParen = (text, openParenIdx) => {
 const extractCreateTableColumns = (text) => {
   /** @type {Array<{ name: string; start: number; end: number }>} */
   const columns = [];
+  const scanner = createSqlScanner(text);
   CREATE_TABLE_RE.lastIndex = 0;
 
   let match;
@@ -266,12 +274,12 @@ const extractCreateTableColumns = (text) => {
     let cursor = match.index + match[0].length;
     let openParenIdx = -1;
     while (cursor < text.length) {
-      const nextTrivia = skipSqlTrivia(text, cursor, text.length);
+      const nextTrivia = scanner.skipTrivia(cursor);
       if (nextTrivia !== cursor) {
         cursor = nextTrivia;
         continue;
       }
-      const nextQuote = trySkipQuoted(text, cursor, text.length);
+      const nextQuote = scanner.trySkipQuoted(cursor);
       if (nextQuote !== cursor) {
         cursor = nextQuote;
         continue;
@@ -288,7 +296,7 @@ const extractCreateTableColumns = (text) => {
     }
 
     if (openParenIdx === -1) continue;
-    const closeParenIdx = findMatchingCloseParen(text, openParenIdx);
+    const closeParenIdx = scanner.findMatchingCloseParen(openParenIdx);
     if (closeParenIdx === -1) continue;
 
     // 按括号深度 0 的逗号切分表体子句，仅取每段首部列名。
@@ -297,19 +305,19 @@ const extractCreateTableColumns = (text) => {
     let i = openParenIdx + 1;
 
     const flushClause = (clauseEnd) => {
-      const ident = readLeadingSqlIdentifier(text, clauseStart, clauseEnd);
+      const ident = scanner.readLeadingIdentifier(clauseStart, clauseEnd);
       if (!ident) return;
       if (!ident.quoted && SQL_TABLE_CONSTRAINT_KEYWORDS.has(ident.name.toUpperCase())) return;
       columns.push({ name: ident.name, start: ident.start, end: ident.end });
     };
 
     while (i < closeParenIdx) {
-      const nextTrivia = skipSqlTrivia(text, i, closeParenIdx);
+      const nextTrivia = scanner.skipTrivia(i, closeParenIdx);
       if (nextTrivia !== i) {
         i = nextTrivia;
         continue;
       }
-      const nextQuote = trySkipQuoted(text, i, closeParenIdx);
+      const nextQuote = scanner.trySkipQuoted(i, closeParenIdx);
       if (nextQuote !== i) {
         i = nextQuote;
         continue;
