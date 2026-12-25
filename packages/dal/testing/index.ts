@@ -4246,14 +4246,18 @@ export type OceanBaseProvisionedTestRun = {
 const dropOceanBaseDatabasesByPrefix = async ({
   uri,
   dbPrefix,
-  escapeLike
+  escapeLike,
+  poolLabel
 }: {
   uri: string;
   dbPrefix: string;
   escapeLike: (value: string) => string;
+  poolLabel: string;
 }): Promise<void> => {
   const { createPool } = await import('mysql2');
   const pool = createPool({ uri, connectionLimit: 2 }).promise();
+  const failedDrops: string[] = [];
+  const dropErrors: unknown[] = [];
   try {
     const likePattern = `${escapeLike(`${dbPrefix}_`)}%`;
     const [rows] = await pool.query(
@@ -4268,11 +4272,23 @@ const dropOceanBaseDatabasesByPrefix = async ({
         (schemaName === dbPrefix || schemaName.startsWith(`${dbPrefix}_`)) &&
         SAFE_OB_IDENTIFIER_RE.test(schemaName)
       ) {
-        await pool.query(`DROP DATABASE IF EXISTS \`${schemaName}\``).catch(() => undefined);
+        try {
+          await pool.query(`DROP DATABASE IF EXISTS \`${schemaName}\``);
+        } catch (error) {
+          // 单库删除失败时继续尝试其余目标库，全部完成后统一上报残留。
+          failedDrops.push(`${poolLabel}.${schemaName}`);
+          dropErrors.push(error);
+        }
       }
     }
   } finally {
     await pool.end().catch(() => undefined);
+  }
+  if (failedDrops.length > 0) {
+    throw new AggregateError(
+      dropErrors,
+      `Failed to drop OceanBase test databases for prefix "${dbPrefix}": ${failedDrops.join(', ')}`
+    );
   }
 };
 
@@ -4326,22 +4342,47 @@ export const provisionOceanBaseTestRun = async ({
     'dbPrefix'
   );
 
+  const teardownTargets: Array<{ poolLabel: string; uri: string }> = [
+    { poolLabel: 'main', uri: normalizedUri },
+    ...(distinctLogUri !== undefined ? [{ poolLabel: 'log', uri: distinctLogUri }] : [])
+  ];
+
   let teardownPromise: Promise<void> | undefined;
   const teardown = (): Promise<void> => {
-    teardownPromise ??= (async () => {
-      await dropOceanBaseDatabasesByPrefix({
-        uri: normalizedUri,
-        dbPrefix,
-        escapeLike: escapeOceanBaseLikePattern
+    if (teardownPromise === undefined) {
+      const current = (async () => {
+        const failures: Array<{ poolLabel: string; error: unknown }> = [];
+        for (const target of teardownTargets) {
+          try {
+            await dropOceanBaseDatabasesByPrefix({
+              uri: target.uri,
+              dbPrefix,
+              escapeLike: escapeOceanBaseLikePattern,
+              poolLabel: target.poolLabel
+            });
+          } catch (error) {
+            failures.push({ poolLabel: target.poolLabel, error });
+          }
+        }
+        const [singleFailure] = failures;
+        if (failures.length === 1 && singleFailure !== undefined) {
+          throw singleFailure.error;
+        }
+        if (failures.length > 1) {
+          throw new AggregateError(
+            failures.map((item) => item.error),
+            `Failed to tear down OceanBase test databases for prefix "${dbPrefix}" across pools: ${failures.map((item) => item.poolLabel).join(', ')}`
+          );
+        }
+      })();
+      teardownPromise = current;
+      // 清理失败时不固化 rejected Promise，便于故障解除后再次调用补清；成功后仍复用结果保持幂等。
+      current.catch(() => {
+        if (teardownPromise === current) {
+          teardownPromise = undefined;
+        }
       });
-      if (distinctLogUri !== undefined) {
-        await dropOceanBaseDatabasesByPrefix({
-          uri: distinctLogUri,
-          dbPrefix,
-          escapeLike: escapeOceanBaseLikePattern
-        });
-      }
-    })();
+    }
     return teardownPromise;
   };
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { escapeOceanBaseLikePattern } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -16,6 +16,40 @@ import {
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { extractOceanBaseCreateTableNames } from '@fastgpt/dal/testing/schemaGuard';
 import { parseOceanBaseCreateTableNames } from '../../testing/oceanbaseSql';
+
+type StubMysqlPoolFactory = (config: { uri?: string }) => {
+  promise: () => {
+    query: (sqlText: string, params?: unknown[]) => Promise<[unknown]>;
+    end: () => Promise<void>;
+  };
+};
+
+const mysql2StubState = vi.hoisted(() => ({
+  factory: undefined as StubMysqlPoolFactory | undefined
+}));
+
+vi.mock('mysql2', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('mysql2')>();
+  return {
+    ...actual,
+    createPool: (...args: Parameters<typeof actual.createPool>) => {
+      if (mysql2StubState.factory !== undefined) {
+        const config = args[0];
+        const uri =
+          typeof config === 'string'
+            ? config
+            : typeof config === 'object' &&
+                config !== null &&
+                'uri' in config &&
+                typeof config.uri === 'string'
+              ? config.uri
+              : undefined;
+        return mysql2StubState.factory({ uri });
+      }
+      return actual.createPool(...args);
+    }
+  };
+});
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
 
@@ -161,6 +195,174 @@ describe('provisionOceanBaseTestRun fail-closed guards', () => {
     expect(caught).toBeInstanceOf(DbConfigurationError);
     expect((caught as Error).message).toContain('FASTGPT_TEST_OCEANBASE_URI');
     expect((caught as Error).message).not.toContain(secret);
+  });
+});
+
+describe('provisionOceanBaseTestRun teardown fault injection', () => {
+  afterEach(() => {
+    mysql2StubState.factory = undefined;
+  });
+
+  it('continues dropping remaining target databases, reports failures, closes pool, and allows retry after a DROP failure', async () => {
+    const droppedSqls: string[] = [];
+    let endedCount = 0;
+    let shouldFailFirstDrop = true;
+    const dropFailure = new Error('drop-db-a-failed');
+
+    mysql2StubState.factory = () => ({
+      promise: () => ({
+        query: async (sqlText: string, params?: unknown[]) => {
+          if (sqlText === 'SELECT 1') {
+            return [[{ 1: 1 }]];
+          }
+          if (sqlText.includes('information_schema.SCHEMATA')) {
+            const prefix = typeof params?.[0] === 'string' ? params[0] : '';
+            return [
+              [
+                { schema_name: `${prefix}_a` },
+                { schema_name: `${prefix}_b` },
+                { schema_name: `${prefix}keep` }
+              ]
+            ];
+          }
+          if (sqlText.startsWith('DROP DATABASE IF EXISTS')) {
+            droppedSqls.push(sqlText);
+            if (shouldFailFirstDrop && sqlText.includes('_a`')) {
+              throw dropFailure;
+            }
+            return [{}];
+          }
+          throw new Error(`Unexpected SQL: ${sqlText}`);
+        },
+        end: async () => {
+          endedCount += 1;
+        }
+      })
+    });
+
+    const provisioned = await provisionOceanBaseTestRun({
+      uri: 'mysql://root@127.0.0.1:2881/main'
+    });
+    const prefix = provisioned.dbPrefix;
+    const endedAfterProbe = endedCount;
+
+    let caught: unknown;
+    try {
+      await provisioned.teardown();
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(AggregateError);
+    if (caught instanceof AggregateError) {
+      expect(caught.message).toContain(`main.${prefix}_a`);
+      expect(caught.errors).toEqual([dropFailure]);
+    }
+    expect(droppedSqls).toEqual([
+      `DROP DATABASE IF EXISTS \`${prefix}_a\``,
+      `DROP DATABASE IF EXISTS \`${prefix}_b\``
+    ]);
+    expect(endedCount).toBe(endedAfterProbe + 1);
+
+    // 失败后不固化 rejected Promise：故障解除后再次调用可重新执行补清，成功后幂等复用。
+    shouldFailFirstDrop = false;
+    droppedSqls.length = 0;
+    await provisioned.teardown();
+    expect(droppedSqls).toEqual([
+      `DROP DATABASE IF EXISTS \`${prefix}_a\``,
+      `DROP DATABASE IF EXISTS \`${prefix}_b\``
+    ]);
+    const endedAfterRetry = endedCount;
+    await provisioned.teardown();
+    expect(endedCount).toBe(endedAfterRetry);
+  });
+
+  it('still cleans up the distinct log pool when main pool enumeration fails, and aggregates failures when both pools fail', async () => {
+    const mainUri = 'mysql://root@127.0.0.1:2881/main';
+    const logUri = 'mysql://root@127.0.0.1:2882/log';
+    const mainEnumError = new Error('main-enum-failed');
+    const logDropError = new Error('log-drop-failed');
+    const events: string[] = [];
+    let failLogDrop = false;
+
+    mysql2StubState.factory = ({ uri }) => {
+      const label = uri === logUri ? 'log' : 'main';
+      return {
+        promise: () => ({
+          query: async (sqlText: string, params?: unknown[]) => {
+            if (sqlText === 'SELECT 1') {
+              return [[{ 1: 1 }]];
+            }
+            if (sqlText.includes('information_schema.SCHEMATA')) {
+              events.push(`${label}:list`);
+              if (label === 'main') {
+                throw mainEnumError;
+              }
+              const prefix = typeof params?.[0] === 'string' ? params[0] : '';
+              return [[{ schema_name: `${prefix}_log_1` }]];
+            }
+            if (sqlText.startsWith('DROP DATABASE IF EXISTS')) {
+              events.push(`${label}:drop:${sqlText}`);
+              if (label === 'log' && failLogDrop) {
+                throw logDropError;
+              }
+              return [{}];
+            }
+            throw new Error(`Unexpected SQL: ${sqlText}`);
+          },
+          end: async () => {
+            events.push(`${label}:end`);
+          }
+        })
+      };
+    };
+
+    const provisioned = await provisionOceanBaseTestRun({ uri: mainUri, logUri });
+    const prefix = provisioned.dbPrefix;
+    events.length = 0;
+
+    let firstCaught: unknown;
+    try {
+      await provisioned.teardown();
+    } catch (error) {
+      firstCaught = error;
+    }
+
+    expect(firstCaught).toBe(mainEnumError);
+    expect(events).toEqual([
+      'main:list',
+      'main:end',
+      'log:list',
+      `log:drop:DROP DATABASE IF EXISTS \`${prefix}_log_1\``,
+      'log:end'
+    ]);
+
+    events.length = 0;
+    failLogDrop = true;
+    let secondCaught: unknown;
+    try {
+      await provisioned.teardown();
+    } catch (error) {
+      secondCaught = error;
+    }
+
+    expect(secondCaught).toBeInstanceOf(AggregateError);
+    if (secondCaught instanceof AggregateError) {
+      expect(secondCaught.message).toContain('pools: main, log');
+      expect(secondCaught.errors).toHaveLength(2);
+      expect(secondCaught.errors[0]).toBe(mainEnumError);
+      expect(secondCaught.errors[1]).toBeInstanceOf(AggregateError);
+      if (secondCaught.errors[1] instanceof AggregateError) {
+        expect(secondCaught.errors[1].errors).toEqual([logDropError]);
+      }
+    }
+    expect(events).toEqual([
+      'main:list',
+      'main:end',
+      'log:list',
+      `log:drop:DROP DATABASE IF EXISTS \`${prefix}_log_1\``,
+      'log:end'
+    ]);
   });
 });
 
