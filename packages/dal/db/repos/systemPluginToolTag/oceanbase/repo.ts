@@ -2,8 +2,8 @@ import { sql, type Selectable } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   OceanBaseRepositoryBase,
+  parseOceanBaseUtf8Binary,
   sqlOceanBaseJson,
-  sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryEq,
   sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
@@ -28,14 +28,14 @@ import {
   type SystemPluginToolTagTable
 } from './table';
 
-type SystemPluginToolTagRow = Omit<Selectable<SystemPluginToolTagTable>, 'tag_id_key'>;
+type SystemPluginToolTagRow = Selectable<SystemPluginToolTagTable>;
 
 const TAG_LIST_BATCH_SIZE = 500;
 const TAG_WRITE_CHUNK_SIZE = 200;
 
 const mapSystemPluginToolTagRow = (row: SystemPluginToolTagRow) => ({
   _id: row._id,
-  tagId: row.tag_id,
+  tagId: parseOceanBaseUtf8Binary(row.tag_id),
   tagName: row.tag_name,
   tagOrder: row.tag_order,
   isSystem: row.is_system === null ? null : Boolean(row.is_system)
@@ -151,7 +151,7 @@ export class OceanBaseSystemPluginToolTagRepository
           .insertInto(SystemPluginToolTagTableName)
           .values({
             _id: id,
-            tag_id: sqlOceanBaseUtf8Bin(parsed.tagId),
+            tag_id: Buffer.from(parsed.tagId, 'utf8'),
             tag_name: sqlOceanBaseJson(parsed.tagName),
             tag_order: parsed.tagOrder,
             is_system: parsed.isSystem ? 1 : 0
@@ -191,7 +191,7 @@ export class OceanBaseSystemPluginToolTagRepository
       .set({
         tag_name: sqlOceanBaseJson(parsed.tagName)
       })
-      .where(sqlOceanBaseVarbinaryEq('tag_id_key', tagId))
+      .where(sqlOceanBaseVarbinaryEq('tag_id', tagId))
       .executeTakeFirst();
 
     return {
@@ -222,7 +222,7 @@ export class OceanBaseSystemPluginToolTagRepository
     for (const chunk of this.chunkBatch(entries, TAG_WRITE_CHUNK_SIZE)) {
       const whenClauses = chunk.map(
         ([tagId, tagOrder]) =>
-          sql`WHEN ${sqlOceanBaseVarbinaryEq('tag_id_key', tagId)} THEN ${tagOrder}`
+          sql`WHEN ${sqlOceanBaseVarbinaryEq('tag_id', tagId)} THEN ${tagOrder}`
       );
       await writeTx.executor
         .updateTable(SystemPluginToolTagTableName)
@@ -231,7 +231,7 @@ export class OceanBaseSystemPluginToolTagRepository
         })
         .where(
           sqlOceanBaseVarbinaryIn(
-            'tag_id_key',
+            'tag_id',
             chunk.map(([tagId]) => tagId)
           )
         )
@@ -265,7 +265,7 @@ export class OceanBaseSystemPluginToolTagRepository
             .values(
               chunk.map((tag) => ({
                 _id: createEntityId(),
-                tag_id: sqlOceanBaseUtf8Bin(tag.tagId),
+                tag_id: Buffer.from(tag.tagId, 'utf8'),
                 tag_name: sqlOceanBaseJson(tag.tagName),
                 tag_order: tag.tagOrder,
                 is_system: tag.isSystem ? 1 : 0
@@ -293,7 +293,7 @@ export class OceanBaseSystemPluginToolTagRepository
 
     const result = await writeTx.executor
       .deleteFrom(SystemPluginToolTagTableName)
-      .where(sqlOceanBaseVarbinaryEq('tag_id_key', tagId))
+      .where(sqlOceanBaseVarbinaryEq('tag_id', tagId))
       .executeTakeFirst();
 
     return Number(result?.numDeletedRows ?? 0n);

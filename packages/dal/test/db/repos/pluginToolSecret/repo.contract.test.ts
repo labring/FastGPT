@@ -81,23 +81,20 @@ describe('PluginToolSecretRepository OceanBase DDL, schema purity & L0 SQL behav
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `plugin_tool_secrets`'
     );
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain('`source` VARBINARY(512) NOT NULL');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain('`plugin_id` VARBINARY(1020) NOT NULL');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain('`name` VARBINARY(512) NOT NULL');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).not.toContain('source_key');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).not.toContain('plugin_id_key');
+    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).not.toContain('name_key');
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      '`source_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`source` AS BINARY)) STORED NOT NULL'
+      'UNIQUE KEY `fg_pts_owner_name_uniq` (`team_id`, `tmb_id`, `source`, `plugin_id`, `name`)'
     );
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      '`plugin_id_key` VARBINARY(1020) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
+      'KEY `fg_pts_owner_tool` (`team_id`, `tmb_id`, `source`, `plugin_id`, `create_time`, `_id`)'
     );
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      '`name_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`name` AS BINARY)) STORED NOT NULL'
-    );
-    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_pts_owner_name_uniq` (`team_id`, `tmb_id`, `source_key`, `plugin_id_key`, `name_key`)'
-    );
-    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      'KEY `fg_pts_owner_tool` (`team_id`, `tmb_id`, `source_key`, `plugin_id_key`, `create_time`, `_id`)'
-    );
-    expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
-      'KEY `fg_pts_team_src_plugin` (`team_id`, `source_key`, `plugin_id_key`, `create_time`, `_id`)'
+      'KEY `fg_pts_team_src_plugin` (`team_id`, `source`, `plugin_id`, `create_time`, `_id`)'
     );
     expect(PLUGIN_TOOL_SECRET_OCEANBASE_DDL).toContain(
       'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
@@ -846,9 +843,9 @@ describe('PluginToolSecretRepository live dual-engine contract', () => {
                 _id: createEntityId(),
                 team_id: createEntityId(),
                 tmb_id: createEntityId(),
-                plugin_id: `systemTool-noise-${i}`,
-                source: 'system',
-                name: `Noise Key ${i}`,
+                plugin_id: Buffer.from(`systemTool-noise-${i}`, 'utf8'),
+                source: Buffer.from('system', 'utf8'),
+                name: Buffer.from(`Noise Key ${i}`, 'utf8'),
                 description: null,
                 secrets_val: null,
                 create_time: new Date(),
@@ -951,7 +948,7 @@ describe('PluginToolSecretRepository live dual-engine contract', () => {
                   }
                 ],
                 sqlIncludes:
-                  /where `team_id` = \? and `source_key` = .* and `plugin_id_key` = .* and `_id` in \(/,
+                  /where `team_id` = \? and `source` = .* and `plugin_id` = .* and `_id` in \(/,
                 label: 'listAccessibleByTool(shared authorized)'
               }
             ]

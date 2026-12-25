@@ -124,11 +124,10 @@ describe('TeamInstalledPluginRepository OceanBase DDL, schema purity & L0 SQL be
     expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `team_installed_plugins`'
     );
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain('`plugin_id` VARBINARY(2048) NOT NULL');
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).not.toContain('plugin_id_key');
     expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
-      '`plugin_id_key` VARBINARY(2048) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
-    );
-    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_tip_team_plugin_uniq` (`team_id`, `plugin_id_key`)'
+      'UNIQUE KEY `fg_tip_team_plugin_uniq` (`team_id`, `plugin_id`)'
     );
     expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
       'KEY `fg_tip_team_status_upd` (`team_id`, `status`, `update_time`)'
@@ -1346,7 +1345,7 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
                 _id: createEntityId(),
                 team_id: createEntityId(),
                 plugin_type: 'tool',
-                plugin_id: `noise-plugin-${i}`,
+                plugin_id: Buffer.from(`noise-plugin-${i}`, 'utf8'),
                 version: '1.0.0',
                 etag: null,
                 install_source: 'upload',
@@ -1401,7 +1400,7 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
               {
                 sqlPrefix: 'select',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                sqlIncludes: /where `team_id` = \? and `plugin_id` = /,
                 label: 'findByTeamAndPlugin'
               }
             ]
@@ -1416,7 +1415,7 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
               {
                 sqlPrefix: 'select',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /order by `plugin_id_key` asc/,
+                sqlIncludes: /order by `plugin_id` asc/,
                 label: 'listByTeam'
               }
             ]
@@ -1482,13 +1481,13 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
               {
                 sqlPrefix: 'update',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                sqlIncludes: /where `team_id` = \? and `plugin_id` = /,
                 label: 'markDeleted(update)'
               },
               {
                 sqlPrefix: 'select',
                 scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
-                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                sqlIncludes: /where `team_id` = \? and `plugin_id` = /,
                 label: 'markDeleted(readback)'
               }
             ]

@@ -52,20 +52,18 @@ describe('SystemPluginToolRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
       '`secrets_disabled` TINYINT(1) NOT NULL DEFAULT 0'
     );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain('`plugin_id` VARBINARY(1020) NOT NULL');
     expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
-      '`plugin_id_key` VARBINARY(1020) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
+      '`associated_plugin_id` VARBINARY(512) NULL'
     );
-    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
-      '`associated_plugin_id_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`associated_plugin_id` AS BINARY)) STORED'
-    );
-    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
-      'KEY `fg_sys_tool_plugin_id` (`plugin_id_key`)'
-    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).not.toContain('plugin_id_key');
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).not.toContain('associated_plugin_id_key');
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain('KEY `fg_sys_tool_plugin_id` (`plugin_id`)');
     expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
       'KEY `fg_sys_tool_plugin_order` (`plugin_order`)'
     );
     expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
-      'KEY `fg_sys_tool_assoc_plugin` (`associated_plugin_id_key`)'
+      'KEY `fg_sys_tool_assoc_plugin` (`associated_plugin_id`)'
     );
     expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
       'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
@@ -1344,7 +1342,7 @@ describe.each(
       const rows = [
         ...Array.from({ length: 505 }, (_, i) => ({
           _id: i.toString(16).padStart(24, '0'),
-          plugin_id: `remove-tag-bulk-${i}`,
+          plugin_id: Buffer.from(`remove-tag-bulk-${i}`, 'utf8'),
           status: 1,
           origin_cost: 0,
           current_cost: 0,
@@ -1361,7 +1359,7 @@ describe.each(
         })),
         ...targetIds.map((id, index) => ({
           _id: id,
-          plugin_id: `remove-tag-target-${index}`,
+          plugin_id: Buffer.from(`remove-tag-target-${index}`, 'utf8'),
           status: 1,
           origin_cost: 0,
           current_cost: 0,
@@ -1424,7 +1422,7 @@ describe.each(
       const obDb = getOceanBaseExecutor({ datasource: 'main' });
       const noiseRows = Array.from({ length: 505 }, (_, i) => ({
         _id: i.toString(16).padStart(24, '0'),
-        plugin_id: `systemTool-explain-noise-${i}`,
+        plugin_id: Buffer.from(`systemTool-explain-noise-${i}`, 'utf8'),
         status: 1,
         origin_cost: 0,
         current_cost: 0,
@@ -1444,7 +1442,7 @@ describe.each(
       const targetRows = [
         {
           _id: parentId,
-          plugin_id: 'systemTool-explain',
+          plugin_id: Buffer.from('systemTool-explain', 'utf8'),
           status: 3,
           origin_cost: 0,
           current_cost: 0,
@@ -1456,7 +1454,7 @@ describe.each(
           secrets_val: null,
           secrets_disabled: 0,
           input_list_val: null,
-          associated_plugin_id: 'app-explain',
+          associated_plugin_id: Buffer.from('app-explain', 'utf8'),
           custom_config: JSON.stringify({
             name: 'Explain',
             version: 'v1',
@@ -1466,7 +1464,7 @@ describe.each(
         },
         {
           _id: childId,
-          plugin_id: 'systemTool-explain/child',
+          plugin_id: Buffer.from('systemTool-explain/child', 'utf8'),
           status: 3,
           origin_cost: 0,
           current_cost: 0,
@@ -1507,7 +1505,7 @@ describe.each(
           {
             sqlPrefix: 'select',
             scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
-            sqlIncludes: /where `plugin_id_key` = /,
+            sqlIncludes: /where `plugin_id` = /,
             label: 'findByPluginId'
           }
         ]
@@ -1640,7 +1638,7 @@ describe.each(
           {
             sqlPrefix: 'update',
             scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
-            sqlIncludes: /`plugin_id_key` like .* escape '!'/i,
+            sqlIncludes: /`plugin_id` like .* escape '!'/i,
             label: 'updateChildrenByParentPrefix'
           }
         ]
@@ -1722,7 +1720,7 @@ describe.each(
           {
             sqlPrefix: 'update',
             scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_assoc_plugin' }],
-            sqlIncludes: /where `associated_plugin_id_key` = /,
+            sqlIncludes: /where `associated_plugin_id` = /,
             label: 'clearAssociatedPluginIds'
           }
         ]
@@ -1739,7 +1737,7 @@ describe.each(
           {
             sqlPrefix: 'select',
             scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_assoc_plugin' }],
-            sqlIncludes: /where `associated_plugin_id_key` = /,
+            sqlIncludes: /where `associated_plugin_id` = /,
             label: 'countByAssociatedPluginIds'
           }
         ]
@@ -1756,7 +1754,7 @@ describe.each(
           {
             sqlPrefix: 'update',
             scans: [{ table: SystemPluginToolTableName, index: 'fg_sys_tool_plugin_id' }],
-            sqlIncludes: /`plugin_id_key` like .* escape '!'/i,
+            sqlIncludes: /`plugin_id` like .* escape '!'/i,
             label: 'restoreOfflineByPluginPrefixes'
           }
         ]

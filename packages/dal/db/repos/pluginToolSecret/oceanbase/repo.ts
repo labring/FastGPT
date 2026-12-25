@@ -2,6 +2,7 @@ import type { Kysely, Selectable } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   OceanBaseRepositoryBase,
+  parseOceanBaseUtf8Binary,
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryEq
@@ -23,10 +24,7 @@ import {
   type PluginToolSecretTable
 } from './table';
 
-type PluginToolSecretRow = Omit<
-  Selectable<PluginToolSecretTable>,
-  'plugin_id_key' | 'source_key' | 'name_key'
->;
+type PluginToolSecretRow = Selectable<PluginToolSecretTable>;
 
 const PLUGIN_TOOL_SECRET_COLUMNS = [
   '_id',
@@ -45,9 +43,9 @@ const mapPluginToolSecretRow = (row: PluginToolSecretRow) => ({
   _id: row._id,
   teamId: row.team_id,
   tmbId: row.tmb_id,
-  pluginId: row.plugin_id,
-  source: row.source,
-  name: row.name,
+  pluginId: parseOceanBaseUtf8Binary(row.plugin_id),
+  source: parseOceanBaseUtf8Binary(row.source),
+  name: parseOceanBaseUtf8Binary(row.name),
   description: row.description,
   secretsVal: row.secrets_val,
   createTime: row.create_time,
@@ -192,8 +190,8 @@ export class OceanBasePluginToolSecretRepository
         .select(PLUGIN_TOOL_SECRET_COLUMNS)
         .where('team_id', '=', normalizedTeamId)
         .where('tmb_id', '=', normalizedTmbId)
-        .where(sqlOceanBaseVarbinaryEq('source_key', source))
-        .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+        .where(sqlOceanBaseVarbinaryEq('source', source))
+        .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
         .orderBy('create_time', 'desc')
         .orderBy('_id', 'desc')
         .execute();
@@ -208,8 +206,8 @@ export class OceanBasePluginToolSecretRepository
       .select(PLUGIN_TOOL_SECRET_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('tmb_id', '=', normalizedTmbId)
-      .where(sqlOceanBaseVarbinaryEq('source_key', source))
-      .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+      .where(sqlOceanBaseVarbinaryEq('source', source))
+      .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
       .execute();
     for (const row of ownRows) {
       rowById.set(row._id, row);
@@ -220,8 +218,8 @@ export class OceanBasePluginToolSecretRepository
         .selectFrom(PluginToolSecretTableName)
         .select(PLUGIN_TOOL_SECRET_COLUMNS)
         .where('team_id', '=', normalizedTeamId)
-        .where(sqlOceanBaseVarbinaryEq('source_key', source))
-        .where(sqlOceanBaseVarbinaryEq('plugin_id_key', pluginId))
+        .where(sqlOceanBaseVarbinaryEq('source', source))
+        .where(sqlOceanBaseVarbinaryEq('plugin_id', pluginId))
         .where('_id', 'in', chunk)
         .execute();
       for (const row of sharedRows) {
@@ -266,9 +264,9 @@ export class OceanBasePluginToolSecretRepository
             _id: id,
             team_id: teamId,
             tmb_id: tmbId,
-            plugin_id: sqlOceanBaseUtf8Bin(parsed.pluginId),
-            source: sqlOceanBaseUtf8Bin(parsed.source),
-            name: sqlOceanBaseUtf8Bin(parsed.name),
+            plugin_id: Buffer.from(parsed.pluginId, 'utf8'),
+            source: Buffer.from(parsed.source, 'utf8'),
+            name: Buffer.from(parsed.name, 'utf8'),
             description: description !== null ? sqlOceanBaseUtf8Bin(description) : null,
             secrets_val: sqlOceanBaseJson(parsed.secretsVal),
             create_time: now,
@@ -321,14 +319,14 @@ export class OceanBasePluginToolSecretRepository
 
     const updateValues: {
       update_time: Date;
-      name?: ReturnType<typeof sqlOceanBaseUtf8Bin>;
+      name?: Buffer;
       secrets_val?: ReturnType<typeof sqlOceanBaseJson>;
       description?: ReturnType<typeof sqlOceanBaseUtf8Bin> | null;
     } = {
       update_time: now
     };
     if (parsed.name !== undefined) {
-      updateValues.name = sqlOceanBaseUtf8Bin(parsed.name);
+      updateValues.name = Buffer.from(parsed.name, 'utf8');
     }
     if (parsed.secretsVal !== undefined) {
       updateValues.secrets_val = sqlOceanBaseJson(parsed.secretsVal);

@@ -135,16 +135,15 @@ describe('SystemModerationPluginRepository OceanBase DDL, schema purity & L0 SQL
       'CREATE TABLE IF NOT EXISTS `system_moderation_plugins`'
     );
     expect(SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL).toContain(
-      "`source` VARCHAR(128) NOT NULL DEFAULT 'system'"
+      '`plugin_id` VARBINARY(1020) NOT NULL'
     );
     expect(SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL).toContain(
-      '`plugin_id_key` VARBINARY(1020) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
+      "`source` VARBINARY(512) NOT NULL DEFAULT 'system'"
     );
+    expect(SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL).not.toContain('plugin_id_key');
+    expect(SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL).not.toContain('source_key');
     expect(SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL).toContain(
-      '`source_key` VARBINARY(512) GENERATED ALWAYS AS (CAST(`source` AS BINARY)) STORED NOT NULL'
-    );
-    expect(SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_smp_plugin_source_uniq` (`plugin_id_key`, `source_key`)'
+      'UNIQUE KEY `fg_smp_plugin_source_uniq` (`plugin_id`, `source`)'
     );
     expect(SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL).toContain(
       'KEY `fg_smp_enabled_update` (`enabled`, `update_time`, `_id`)'
@@ -1097,8 +1096,8 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
               .values(
                 slice.map((doc) => ({
                   _id: doc._id.toHexString(),
-                  plugin_id: doc.pluginId,
-                  source: doc.source,
+                  plugin_id: Buffer.from(doc.pluginId, 'utf8'),
+                  source: Buffer.from(doc.source, 'utf8'),
                   enabled: 0,
                   deleted: doc.deleted ? 1 : 0,
                   deleted_at: doc.deletedAt ?? null,
@@ -1568,8 +1567,8 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
             .values(
               Array.from({ length: 205 }, (_, i) => ({
                 _id: createEntityId(),
-                plugin_id: `explain-noise-mod-${i}`,
-                source: 'system',
+                plugin_id: Buffer.from(`explain-noise-mod-${i}`, 'utf8'),
+                source: Buffer.from('system', 'utf8'),
                 version: '1.0.0',
                 enabled: 0,
                 secrets_val: null,
@@ -1600,7 +1599,7 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
                 scans: [
                   { table: SystemModerationPluginTableName, index: 'fg_smp_plugin_source_uniq' }
                 ],
-                sqlIncludes: /where `plugin_id_key` = .* and .*`source_key`/,
+                sqlIncludes: /where `plugin_id` = .* and .*`source`/,
                 label: 'findByPluginAndSource(default)'
               }
             ]
@@ -1619,7 +1618,7 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
                 scans: [
                   { table: SystemModerationPluginTableName, index: 'fg_smp_plugin_source_uniq' }
                 ],
-                sqlIncludes: /where `plugin_id_key` = .* and .*`source_key`/,
+                sqlIncludes: /where `plugin_id` = .* and .*`source`/,
                 label: 'findByPluginAndSource(explicit)'
               }
             ]
@@ -1786,7 +1785,7 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
                     index: 'fg_smp_plugin_source_uniq'
                   }
                 ],
-                sqlIncludes: /`plugin_id_key` = /,
+                sqlIncludes: /`plugin_id` = /,
                 label: 'disableAll(peer update times)'
               },
               {
@@ -1804,8 +1803,8 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
             .values([
               {
                 _id: createEntityId(),
-                plugin_id: 'explain-mod-multi',
-                source: 'system',
+                plugin_id: Buffer.from('explain-mod-multi', 'utf8'),
+                source: Buffer.from('system', 'utf8'),
                 version: '1.0.0',
                 enabled: 1,
                 secrets_val: null,
@@ -1817,8 +1816,8 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
               },
               {
                 _id: createEntityId(),
-                plugin_id: 'explain-mod-multi',
-                source: 'vendor',
+                plugin_id: Buffer.from('explain-mod-multi', 'utf8'),
+                source: Buffer.from('vendor', 'utf8'),
                 version: '1.0.0',
                 enabled: 1,
                 secrets_val: null,
@@ -1848,8 +1847,8 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
                   }
                 ],
                 sqlIncludes:
-                  /where `plugin_id_key` = .* order by `update_time` desc, `_id` desc for update/,
-                label: 'enableSingle(lock candidates by plugin_id_key)'
+                  /where `plugin_id` = .* order by `update_time` desc, `_id` desc for update/,
+                label: 'enableSingle(lock candidates by plugin_id)'
               },
               {
                 sqlPrefix: 'update',
@@ -1877,7 +1876,7 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
                     index: 'fg_smp_plugin_source_uniq'
                   }
                 ],
-                sqlIncludes: /where `plugin_id_key` = \?/,
+                sqlIncludes: /where `plugin_id` = \?/,
                 label: 'enableSingle(peer update times)'
               },
               {
