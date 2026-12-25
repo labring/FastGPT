@@ -20,6 +20,8 @@ import {
 } from '@fastgpt/global/core/ai/model/status';
 import {
   BatchChannelBodySchema,
+  CHANNEL_DASHBOARD_HOUR_MAX_RANGE_MS,
+  CHANNEL_DASHBOARD_MINUTE_MAX_RANGE_MS,
   ChannelListItemSchema,
   CreateChannelBodySchema,
   GetAffectedModelsQuerySchema,
@@ -28,6 +30,10 @@ import {
   ListChannelsQuerySchema,
   MAX_CHANNEL_BATCH_IDS,
   MAX_CHANNEL_MODELS_PER_WRITE,
+  SYSTEM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS,
+  SYSTEM_CHANNEL_LOG_MAX_RANGE_MS,
+  TEAM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS,
+  TEAM_CHANNEL_LOG_MAX_RANGE_MS,
   UpdateChannelBodySchema
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import {
@@ -324,5 +330,342 @@ describe('AI model channel, scope, status, and schema enum boundaries', () => {
         templates: [{ type: ModelTypeEnum.llm, model: 'gpt-5' }]
       }).success
     ).toBe(false);
+  });
+});
+
+describe('channel observability query time-range bounds', () => {
+  const baseStart = 1787500800000;
+
+  const expectValidationIssue = (
+    result: {
+      success: boolean;
+      error?: { issues: Array<{ path: PropertyKey[]; message: string }> };
+    },
+    expected: { path: PropertyKey[]; message: string | RegExp }
+  ) => {
+    expect(result.success).toBe(false);
+    if (result.success || !result.error) return;
+    expect(result.error.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: expected.path,
+          message:
+            typeof expected.message === 'string'
+              ? expected.message
+              : expect.stringMatching(expected.message)
+        })
+      ])
+    );
+  };
+
+  describe('GetChannelLogsQuerySchema', () => {
+    it.each([
+      { channelType: 'team' as const, maxRangeMs: TEAM_CHANNEL_LOG_MAX_RANGE_MS },
+      { channelType: 'system' as const, maxRangeMs: SYSTEM_CHANNEL_LOG_MAX_RANGE_MS }
+    ])(
+      'accepts equal and exact max-range timestamps for $channelType logs',
+      ({ channelType, maxRangeMs }) => {
+        expect(
+          GetChannelLogsQuerySchema.parse({
+            channelType,
+            startTimestamp: baseStart,
+            endTimestamp: baseStart,
+            pageSize: 20
+          })
+        ).toMatchObject({ startTimestamp: baseStart, endTimestamp: baseStart });
+
+        expect(
+          GetChannelLogsQuerySchema.parse({
+            channelType,
+            startTimestamp: baseStart,
+            endTimestamp: baseStart + maxRangeMs,
+            pageSize: 20
+          })
+        ).toMatchObject({
+          startTimestamp: baseStart,
+          endTimestamp: baseStart + maxRangeMs
+        });
+      }
+    );
+
+    it.each([
+      {
+        channelType: 'team' as const,
+        maxRangeMs: TEAM_CHANNEL_LOG_MAX_RANGE_MS,
+        expectedMessage: 'Query time range cannot exceed 7 days for team channel logs'
+      },
+      {
+        channelType: 'system' as const,
+        maxRangeMs: SYSTEM_CHANNEL_LOG_MAX_RANGE_MS,
+        expectedMessage: 'Query time range cannot exceed 31 days for system channel logs'
+      }
+    ])(
+      'rejects $channelType log queries exceeding max range by 1ms',
+      ({ channelType, maxRangeMs, expectedMessage }) => {
+        const result = GetChannelLogsQuerySchema.safeParse({
+          channelType,
+          startTimestamp: baseStart,
+          endTimestamp: baseStart + maxRangeMs + 1,
+          pageSize: 20
+        });
+        expectValidationIssue(result, {
+          path: ['endTimestamp'],
+          message: expectedMessage
+        });
+      }
+    );
+
+    it.each(['team', 'system'] as const)(
+      'rejects reversed, negative, zero, and half-zero timestamps for %s logs',
+      (channelType) => {
+        expectValidationIssue(
+          GetChannelLogsQuerySchema.safeParse({
+            channelType,
+            startTimestamp: baseStart + 1000,
+            endTimestamp: baseStart,
+            pageSize: 20
+          }),
+          {
+            path: ['endTimestamp'],
+            message: 'endTimestamp must be greater than or equal to startTimestamp'
+          }
+        );
+
+        expectValidationIssue(
+          GetChannelLogsQuerySchema.safeParse({
+            channelType,
+            startTimestamp: -1,
+            endTimestamp: baseStart,
+            pageSize: 20
+          }),
+          { path: ['startTimestamp'], message: />=0|>0/ }
+        );
+
+        expectValidationIssue(
+          GetChannelLogsQuerySchema.safeParse({
+            channelType,
+            startTimestamp: baseStart,
+            endTimestamp: -1,
+            pageSize: 20
+          }),
+          { path: ['endTimestamp'], message: />=0|>0/ }
+        );
+
+        const bothZero = GetChannelLogsQuerySchema.safeParse({
+          channelType,
+          startTimestamp: 0,
+          endTimestamp: 0,
+          pageSize: 20
+        });
+        expectValidationIssue(bothZero, { path: ['startTimestamp'], message: />0/ });
+        expectValidationIssue(bothZero, { path: ['endTimestamp'], message: />0/ });
+
+        expectValidationIssue(
+          GetChannelLogsQuerySchema.safeParse({
+            channelType,
+            startTimestamp: 0,
+            endTimestamp: baseStart,
+            pageSize: 20
+          }),
+          { path: ['startTimestamp'], message: />0/ }
+        );
+
+        expectValidationIssue(
+          GetChannelLogsQuerySchema.safeParse({
+            channelType,
+            startTimestamp: baseStart,
+            endTimestamp: 0,
+            pageSize: 20
+          }),
+          { path: ['endTimestamp'], message: />0/ }
+        );
+      }
+    );
+  });
+
+  describe('GetChannelDashboardQuerySchema', () => {
+    const baseDashboard = { timezone: 'Asia/Shanghai' };
+
+    it.each(['hour', 'day'] as const)(
+      'allows omitting both timestamps for system %s dashboard queries',
+      (timespan) => {
+        const parsed = GetChannelDashboardQuerySchema.parse({
+          ...baseDashboard,
+          channelType: 'system',
+          timespan
+        });
+        expect(parsed.startTimestamp).toBeUndefined();
+        expect(parsed.endTimestamp).toBeUndefined();
+      }
+    );
+
+    it.each([
+      {
+        channelType: 'team' as const,
+        timespan: 'minute' as const,
+        maxRangeMs: CHANNEL_DASHBOARD_MINUTE_MAX_RANGE_MS,
+        days: 2
+      },
+      {
+        channelType: 'system' as const,
+        timespan: 'minute' as const,
+        maxRangeMs: CHANNEL_DASHBOARD_MINUTE_MAX_RANGE_MS,
+        days: 2
+      },
+      {
+        channelType: 'team' as const,
+        timespan: 'hour' as const,
+        maxRangeMs: CHANNEL_DASHBOARD_HOUR_MAX_RANGE_MS,
+        days: 8
+      },
+      {
+        channelType: 'system' as const,
+        timespan: 'hour' as const,
+        maxRangeMs: CHANNEL_DASHBOARD_HOUR_MAX_RANGE_MS,
+        days: 8
+      },
+      {
+        channelType: 'team' as const,
+        timespan: 'day' as const,
+        maxRangeMs: TEAM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS,
+        days: 90
+      },
+      {
+        channelType: 'system' as const,
+        timespan: 'day' as const,
+        maxRangeMs: SYSTEM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS,
+        days: 366
+      }
+    ])(
+      'accepts equal and exact $days-day window and rejects +1ms for $channelType/$timespan dashboard',
+      ({ channelType, timespan, maxRangeMs, days }) => {
+        expect(
+          GetChannelDashboardQuerySchema.parse({
+            ...baseDashboard,
+            channelType,
+            timespan,
+            startTimestamp: baseStart,
+            endTimestamp: baseStart
+          })
+        ).toMatchObject({ startTimestamp: baseStart, endTimestamp: baseStart });
+
+        expect(
+          GetChannelDashboardQuerySchema.parse({
+            ...baseDashboard,
+            channelType,
+            timespan,
+            startTimestamp: baseStart,
+            endTimestamp: baseStart + maxRangeMs
+          })
+        ).toMatchObject({
+          startTimestamp: baseStart,
+          endTimestamp: baseStart + maxRangeMs
+        });
+
+        expectValidationIssue(
+          GetChannelDashboardQuerySchema.safeParse({
+            ...baseDashboard,
+            channelType,
+            timespan,
+            startTimestamp: baseStart,
+            endTimestamp: baseStart + maxRangeMs + 1
+          }),
+          {
+            path: ['endTimestamp'],
+            message: `Query time range cannot exceed ${days} days for ${channelType} channel dashboard (${timespan})`
+          }
+        );
+      }
+    );
+
+    it('requires paired positive timestamps for team scope and minute timespan, and rejects half-missing, reversed, zero, or negative bounds', () => {
+      for (const timespan of ['minute', 'hour', 'day'] as const) {
+        expectValidationIssue(
+          GetChannelDashboardQuerySchema.safeParse({
+            ...baseDashboard,
+            channelType: 'team',
+            timespan
+          }),
+          {
+            path: ['startTimestamp'],
+            message: 'startTimestamp and endTimestamp are required for team channel dashboard'
+          }
+        );
+      }
+
+      expectValidationIssue(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboard,
+          channelType: 'system',
+          timespan: 'minute'
+        }),
+        {
+          path: ['startTimestamp'],
+          message: 'startTimestamp and endTimestamp are required when timespan is minute'
+        }
+      );
+
+      expectValidationIssue(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboard,
+          channelType: 'system',
+          timespan: 'hour',
+          startTimestamp: baseStart
+        }),
+        {
+          path: ['endTimestamp'],
+          message: 'startTimestamp and endTimestamp must be provided together'
+        }
+      );
+
+      expectValidationIssue(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboard,
+          channelType: 'system',
+          timespan: 'hour',
+          endTimestamp: baseStart
+        }),
+        {
+          path: ['startTimestamp'],
+          message: 'startTimestamp and endTimestamp must be provided together'
+        }
+      );
+
+      expectValidationIssue(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboard,
+          channelType: 'team',
+          timespan: 'hour',
+          startTimestamp: baseStart + 1000,
+          endTimestamp: baseStart
+        }),
+        {
+          path: ['endTimestamp'],
+          message: 'endTimestamp must be greater than or equal to startTimestamp'
+        }
+      );
+
+      expectValidationIssue(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboard,
+          channelType: 'system',
+          timespan: 'hour',
+          startTimestamp: 0,
+          endTimestamp: baseStart
+        }),
+        { path: ['startTimestamp'], message: />0/ }
+      );
+
+      expectValidationIssue(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboard,
+          channelType: 'team',
+          timespan: 'hour',
+          startTimestamp: -10,
+          endTimestamp: baseStart
+        }),
+        { path: ['startTimestamp'], message: />=0|>0/ }
+      );
+    });
   });
 });

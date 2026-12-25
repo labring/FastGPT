@@ -105,8 +105,8 @@ const ChannelLog = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
       channelId: filterProps.channelId ? Number(filterProps.channelId) : undefined,
       modelName: filterProps.model,
       codeType: filterProps.code_type,
-      startTimestamp: filterProps.dateRange.from?.getTime() || 0,
-      endTimestamp: filterProps.dateRange.to?.getTime() || 0
+      startTimestamp: filterProps.dateRange.from.getTime(),
+      endTimestamp: filterProps.dateRange.to.getTime()
     },
     scrollContainerRef
   });
@@ -164,6 +164,7 @@ const ChannelLog = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
             flexShrink={0}
             defaultDate={filterProps.dateRange}
             dateRange={filterProps.dateRange}
+            historyLimitDays={channelType === 'team' ? 6 : undefined}
             onSuccess={(e) => setFilterProps({ ...filterProps, dateRange: e })}
           />
           <SingleSelectFilter
@@ -342,7 +343,8 @@ const LogDetail = ({
   const { t } = useSafeTranslation();
   const { data: detailData } = useRequest(
     async () => {
-      if (data.code === 200) return data;
+      // 团队渠道日志停存错误请求/响应体详情（aiproxy#934），直接展示主表错误摘要与元数据，避免发无效 404 请求。
+      if (data.code === 200 || channelType === 'team') return data;
       try {
         const res = await getLogDetail(data.id, channelType);
         return {

@@ -23,6 +23,14 @@ export const MAX_CHANNEL_MODELS_PER_WRITE = 2000;
 const MAX_CHANNEL_SETS_PER_WRITE = 50;
 export const MAX_CHANNEL_BATCH_IDS = 200;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const TEAM_CHANNEL_LOG_MAX_RANGE_MS = 7 * DAY_MS;
+export const SYSTEM_CHANNEL_LOG_MAX_RANGE_MS = 31 * DAY_MS;
+export const CHANNEL_DASHBOARD_MINUTE_MAX_RANGE_MS = 2 * DAY_MS;
+export const CHANNEL_DASHBOARD_HOUR_MAX_RANGE_MS = 8 * DAY_MS;
+export const TEAM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS = 90 * DAY_MS;
+export const SYSTEM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS = 366 * DAY_MS;
+
 const ChannelModelMappingWriteSchema = z
   .record(z.string(), z.string())
   .refine((mapping) => Object.keys(mapping).length <= MAX_CHANNEL_MODELS_PER_WRITE, {
@@ -330,28 +338,51 @@ export const ChannelObservabilityScopeSchema = ChannelTypeSchema.meta({
 });
 export type ChannelObservabilityScope = z.infer<typeof ChannelObservabilityScopeSchema>;
 
-export const GetChannelLogsQuerySchema = channelPage.safeExtend({
-  channelType: ChannelObservabilityScopeSchema,
-  requestId: z.string().optional().meta({ example: 'req_xxx', description: '请求 ID' }),
-  channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
-  modelName: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
-  codeType: strictEnum(['all', 'success', 'error'] as const, {
-    reason: '渠道日志响应状态筛选仅接受受支持的枚举值，非法值需返回 400 避免静默放宽为全部日志'
-  })
-    .optional()
-    .meta({
-      example: 'all',
-      description: '响应状态分类'
+export const GetChannelLogsQuerySchema = channelPage
+  .safeExtend({
+    channelType: ChannelObservabilityScopeSchema,
+    requestId: z.string().optional().meta({ example: 'req_xxx', description: '请求 ID' }),
+    channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
+    modelName: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
+    codeType: strictEnum(['all', 'success', 'error'] as const, {
+      reason: '渠道日志响应状态筛选仅接受受支持的枚举值，非法值需返回 400 避免静默放宽为全部日志'
+    })
+      .optional()
+      .meta({
+        example: 'all',
+        description: '响应状态分类'
+      }),
+    // 全仓生产代码与测试均无依赖 0,0 全量扫描的调用方；system/team 统一要求正整数毫秒，
+    // 防止负数、双 0 或半边为 0 绕过时间窗口上限触发无界日志查询。
+    startTimestamp: IntSchema.positive().meta({
+      example: 1787500800000,
+      description: '查询开始时间（Unix 毫秒，正整数）'
     }),
-  startTimestamp: IntSchema.meta({
-    example: 1787500800000,
-    description: '查询开始时间（Unix 毫秒）'
-  }),
-  endTimestamp: IntSchema.meta({
-    example: 1787673599999,
-    description: '查询结束时间（Unix 毫秒）'
+    endTimestamp: IntSchema.positive().meta({
+      example: 1787673599999,
+      description: '查询结束时间（Unix 毫秒，正整数；team 跨度上限 7 天，system 跨度上限 31 天）'
+    })
   })
-});
+  .superRefine((data, ctx) => {
+    if (data.endTimestamp < data.startTimestamp) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['endTimestamp'],
+        message: 'endTimestamp must be greater than or equal to startTimestamp'
+      });
+      return;
+    }
+
+    const maxRangeMs =
+      data.channelType === 'team' ? TEAM_CHANNEL_LOG_MAX_RANGE_MS : SYSTEM_CHANNEL_LOG_MAX_RANGE_MS;
+    if (data.endTimestamp - data.startTimestamp > maxRangeMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['endTimestamp'],
+        message: `Query time range cannot exceed ${maxRangeMs / DAY_MS} days for ${data.channelType} channel logs`
+      });
+    }
+  });
 export type GetChannelLogsQuery = z.infer<typeof GetChannelLogsQuerySchema>;
 
 export const ChannelLogUsageSchema = z.object({
@@ -428,26 +459,81 @@ export type GetChannelLogDetailResponse = z.infer<typeof GetChannelLogDetailResp
  * Tags: ['Model', 'Channel', 'Monitoring', 'Read']
  * ============================================================================ */
 
-export const GetChannelDashboardQuerySchema = z.object({
-  channelType: ChannelObservabilityScopeSchema,
-  channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
-  model: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
-  startTimestamp: IntSchema.optional().meta({
-    example: 1787500800000,
-    description: '查询开始时间（Unix 毫秒）'
-  }),
-  endTimestamp: IntSchema.optional().meta({
-    example: 1787673599999,
-    description: '查询结束时间（Unix 毫秒）'
-  }),
-  timezone: z.string().meta({ example: 'Asia/Shanghai', description: 'IANA 时区名' }),
-  timespan: strictEnum(['day', 'hour', 'minute'], {
-    reason: '渠道监控聚合粒度直接透传 AI Proxy 时序查询，拒绝非法粒度并由 parseApiInput 返回 400'
-  }).meta({
-    example: 'hour',
-    description: '统计粒度'
+export const GetChannelDashboardQuerySchema = z
+  .object({
+    channelType: ChannelObservabilityScopeSchema,
+    channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
+    model: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
+    startTimestamp: IntSchema.positive().optional().meta({
+      example: 1787500800000,
+      description: '查询开始时间（Unix 毫秒，正整数；team 作用域或 minute 粒度必填）'
+    }),
+    endTimestamp: IntSchema.positive().optional().meta({
+      example: 1787673599999,
+      description:
+        '查询结束时间（Unix 毫秒，正整数；minute 上限 2 天，hour 上限 8 天，day 上限 team 90 天 / system 366 天）'
+    }),
+    timezone: z.string().meta({ example: 'Asia/Shanghai', description: 'IANA 时区名' }),
+    timespan: strictEnum(['day', 'hour', 'minute'], {
+      reason: '渠道监控聚合粒度直接透传 AI Proxy 时序查询，拒绝非法粒度并由 parseApiInput 返回 400'
+    }).meta({
+      example: 'hour',
+      description: '统计粒度'
+    })
   })
-});
+  .superRefine((data, ctx) => {
+    const { startTimestamp, endTimestamp } = data;
+    const hasStart = startTimestamp !== undefined;
+    const hasEnd = endTimestamp !== undefined;
+
+    if (hasStart !== hasEnd) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [hasStart ? 'endTimestamp' : 'startTimestamp'],
+        message: 'startTimestamp and endTimestamp must be provided together'
+      });
+      return;
+    }
+
+    if (startTimestamp === undefined || endTimestamp === undefined) {
+      if (data.channelType === 'team' || data.timespan === 'minute') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['startTimestamp'],
+          message:
+            data.channelType === 'team'
+              ? 'startTimestamp and endTimestamp are required for team channel dashboard'
+              : 'startTimestamp and endTimestamp are required when timespan is minute'
+        });
+      }
+      return;
+    }
+
+    if (endTimestamp < startTimestamp) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['endTimestamp'],
+        message: 'endTimestamp must be greater than or equal to startTimestamp'
+      });
+      return;
+    }
+
+    const maxRangeMs = (() => {
+      if (data.timespan === 'minute') return CHANNEL_DASHBOARD_MINUTE_MAX_RANGE_MS;
+      if (data.timespan === 'hour') return CHANNEL_DASHBOARD_HOUR_MAX_RANGE_MS;
+      return data.channelType === 'team'
+        ? TEAM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS
+        : SYSTEM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS;
+    })();
+
+    if (endTimestamp - startTimestamp > maxRangeMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['endTimestamp'],
+        message: `Query time range cannot exceed ${maxRangeMs / DAY_MS} days for ${data.channelType} channel dashboard (${data.timespan})`
+      });
+    }
+  });
 export type GetChannelDashboardQuery = z.infer<typeof GetChannelDashboardQuerySchema>;
 
 export const ChannelDashboardSummarySchema = z.object({
