@@ -115,6 +115,26 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     ? await injectRepo(UserRepoToken).findUsernameById({ id: tmb.userId })
     : null;
 
+  // 客户端新建边界先拒绝原始密文并清理无效脱敏占位；服务端内部 copy/transition 不经由此 HTTP 入口。
+  const clientWorkflow = AppFolderTypeList.includes(type)
+    ? undefined
+    : (() => {
+        const normalized = normalizeAppWorkflowForWrite(
+          {
+            nodes: nodes ?? [],
+            edges: edges ?? [],
+            chatConfig,
+            referenceSnapshots
+          },
+          type
+        );
+        hydrateClientWorkflowSecrets({
+          nodes: normalized.nodes,
+          chatConfig: normalized.chatConfig
+        });
+        return normalized;
+      })();
+
   // 创建app
   const appId = await onCreateApp({
     parentId,
@@ -122,10 +142,10 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     avatar: avatar ?? undefined,
     intro: intro ?? undefined,
     type,
-    nodes,
-    edges,
-    chatConfig,
-    referenceSnapshots,
+    nodes: clientWorkflow ? clientWorkflow.nodes : nodes,
+    edges: clientWorkflow ? clientWorkflow.edges : edges,
+    chatConfig: clientWorkflow ? clientWorkflow.chatConfig : chatConfig,
+    referenceSnapshots: clientWorkflow ? clientWorkflow.referenceSnapshots : referenceSnapshots,
     teamId,
     tmbId,
     userAvatar: undefined,
@@ -168,8 +188,7 @@ const formatAppWorkflowForSave = async ({
   teamId,
   tmbId,
   isRoot,
-  appType,
-  allowPersistedSecrets = false
+  appType
 }: {
   appType?: AppTypeEnum;
   nodes?: unknown[];
@@ -180,8 +199,6 @@ const formatAppWorkflowForSave = async ({
   teamId: string;
   tmbId: string;
   isRoot?: boolean;
-  /** 仅服务端内部复制/原地转换允许直接保留数据库中的已加密密文；客户端新建必须拦截密文。 */
-  allowPersistedSecrets?: boolean;
 }) => {
   const workflow = normalizeAppWorkflowForWrite(
     {
@@ -205,13 +222,12 @@ const formatAppWorkflowForSave = async ({
     defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
     modelReferencePolicy: 'fallback'
   });
-  if (!allowPersistedSecrets) {
-    hydrateClientWorkflowSecrets({
-      nodes: workflow.nodes,
-      chatConfig: workflow.chatConfig
-    });
-  }
-  await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId, tmbId });
+  await beforeUpdateAppFormat({
+    nodes: workflow.nodes,
+    chatConfig: workflow.chatConfig,
+    teamId,
+    tmbId
+  });
   await assertNodesTeamSecretAccess({
     nodes: workflow.nodes,
     previousNodes,
@@ -244,8 +260,7 @@ export const onCreateApp = async ({
   templateId,
   inheritPermission,
   isRoot,
-  copyAvatar = false,
-  allowPersistedSecrets = false
+  copyAvatar = false
 }: {
   parentId?: ParentIdType;
   name?: string;
@@ -267,8 +282,6 @@ export const onCreateApp = async ({
   isRoot?: boolean;
   /** 为复制/转换新建复用源头像时开启：S3 头像锁外带 TTL 预拷，旧版 Mongo 头像留在事务内拷贝。 */
   copyAvatar?: boolean;
-  /** 仅服务端内部来源（复制/转换/工具集创建）可透传已加密密文；客户端新建默认拒绝密文。 */
-  allowPersistedSecrets?: boolean;
 }) => {
   const quotaResource = getAppQuotaResource(type);
   const isFolder = quotaResource === 'appFolder';
@@ -301,8 +314,7 @@ export const onCreateApp = async ({
           referenceSnapshots,
           teamId,
           tmbId,
-          isRoot,
-          allowPersistedSecrets
+          isRoot
         });
         // 新建、导入或复制应用时，仅将操作人有权限读取的资源写入初始快照，无权限或不存在的资源不阻断创建。
         const resources = await filterAuthorizedAppResources({
@@ -537,8 +549,7 @@ export const onUpdateAppWorkflow = async ({
     referenceSnapshots,
     teamId,
     tmbId,
-    isRoot,
-    allowPersistedSecrets: true
+    isRoot
   });
 
   const previousVersion = await getAppDraftVersion(appId, tx);

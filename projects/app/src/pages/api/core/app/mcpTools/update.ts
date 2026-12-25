@@ -25,12 +25,10 @@ import {
   decodeMcpToolSetNodesFromStorage,
   encodeMcpToolSetNodesForStorage
 } from '@fastgpt/service/core/app/jsonSchemaStorage';
-import { isMaskedSecretValue } from '@fastgpt/global/common/secret/utils';
 import {
-  assertMcpCredentialTargetUnchanged,
   parseSavedMcpToolSetSecretConfig,
-  resolveClientHeaderSecret
-} from '@fastgpt/service/core/app/tool/secretConfig';
+  resolveMcpToolHeaderSecret
+} from '@fastgpt/service/core/app/tool/toolSetSecrets';
 
 async function handler(
   req: ApiRequestProps<UpdateMcpToolsBodyType>
@@ -45,26 +43,17 @@ async function handler(
 
   await assertMCPUrlNotInternal(url);
 
-  const hasMaskedHeaderSecret = Boolean(
-    headerSecret && Object.values(headerSecret).some(isMaskedSecretValue)
-  );
-  const savedToolSet = hasMaskedHeaderSecret
-    ? await getAppLatestVersion(app._id, app).then((version) => {
-        const decodedNodes = decodeMcpToolSetNodesFromStorage(version.nodes);
-        return parseSavedMcpToolSetSecretConfig(decodedNodes[0]?.toolConfig?.mcpToolSet);
-      })
-    : undefined;
-  const { resolved: hydratedHeaderSecret, usedStoredSecret } = resolveClientHeaderSecret({
+  const hydratedHeaderSecret = await resolveMcpToolHeaderSecret({
     headerSecret,
-    previousHeaderSecret: savedToolSet?.headerSecret,
-    onUnresolvedMask: 'clear'
+    appId,
+    url,
+    onUnresolvedMask: 'clear',
+    loadSavedToolSet: async () => {
+      const version = await getAppLatestVersion(app._id, app);
+      const decodedNodes = decodeMcpToolSetNodesFromStorage(version.nodes);
+      return parseSavedMcpToolSetSecretConfig(decodedNodes[0]?.toolConfig?.mcpToolSet);
+    }
   });
-  if (usedStoredSecret && savedToolSet?.url.trim()) {
-    assertMcpCredentialTargetUnchanged({
-      savedUrl: savedToolSet.url,
-      targetUrl: url
-    });
-  }
 
   const formatedHeaderAuth = storeSecretValue(hydratedHeaderSecret);
 

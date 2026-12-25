@@ -76,8 +76,7 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
     teamId,
     tmbId,
     isRoot,
-    pluginData: app.pluginData,
-    allowPersistedSecrets: true
+    pluginData: app.pluginData
   });
 
   (async () => {

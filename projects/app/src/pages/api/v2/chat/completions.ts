@@ -207,24 +207,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const workflowVersion = await getAppLatestVersion(app._id, app);
     const { versionId, nodes, chatConfig } = workflowVersion;
 
-    // Get obj=Human history
-    const userQuestion: UserChatItemType = (() => {
-      if (isPlugin) {
-        return serverGetWorkflowToolRunUserQuery({
-          pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
-          variables,
-          files: variables.files
-        });
-      }
-
-      const latestHumanChat = chatMessages.pop() as UserChatItemType | undefined;
-      if (!latestHumanChat) {
-        throw new Error('User question is empty');
-      }
-      return latestHumanChat;
-    })();
-
-    // Get and concat history;
+    // Get and concat history; hydrate masked passwords before serializing plugin userQuery
     const limit = getMaxHistoryLimitFromNodes(nodes);
     const chatSource = {
       sourceType: ChatSourceTypeEnum.app,
@@ -244,13 +227,31 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       })
     ]);
 
+    const pluginInputs = isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined;
     // Get store variables(Api variable precedence); reject client ciphertexts and hydrate masked passwords
     variables = mergeChatRequestVariables({
       storedVariables: chatDetail?.variables,
       incomingVariables: variables,
       variableConfig: chatConfig?.variables,
-      pluginInputs: isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined
+      pluginInputs
     });
+
+    // Get obj=Human history
+    const userQuestion: UserChatItemType = (() => {
+      if (isPlugin) {
+        return serverGetWorkflowToolRunUserQuery({
+          pluginInputs: pluginInputs ?? [],
+          variables,
+          files: variables.files
+        });
+      }
+
+      const latestHumanChat = chatMessages.pop() as UserChatItemType | undefined;
+      if (!latestHumanChat) {
+        throw new Error('User question is empty');
+      }
+      return latestHumanChat;
+    })();
 
     // Get chat histories
     const newHistories = concatHistories(histories, chatMessages);

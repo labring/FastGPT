@@ -8,8 +8,10 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
-import { resolveClientHeaderSecret } from '@fastgpt/service/core/app/tool/secretConfig';
+import {
+  resolveClientStoreSecretValue,
+  storeSecretValue
+} from '@fastgpt/service/common/secret/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   CreateMcpToolsBodySchema,
@@ -44,8 +46,8 @@ async function handler(
 
   await assertMCPUrlNotInternal(url);
 
-  const { resolved: sanitizedHeaderSecret } = resolveClientHeaderSecret({
-    headerSecret,
+  const { resolved: sanitizedHeaderSecret } = resolveClientStoreSecretValue({
+    storeSecret: headerSecret,
     onUnresolvedMask: 'clear'
   });
   const formatedHeaderAuth = storeSecretValue(sanitizedHeaderSecret);
@@ -66,8 +68,7 @@ async function handler(
     type: AppTypeEnum.mcpToolSet,
     nodes: [toolSetRuntimeNode],
     storageNodes: encodeMcpToolSetNodesForStorage([toolSetRuntimeNode]),
-    inheritPermission,
-    allowPersistedSecrets: true
+    inheritPermission
   });
 
   pushTrack.createApp({

@@ -146,11 +146,39 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     pushTrack.teamChatQPM({ teamId });
 
+    // 获取历史记录与持久化会话变量；先拒绝客户端密码密文并回填脱敏占位，再构建插件运行入参。
+    const limit = getMaxHistoryLimitFromNodes(nodes);
+    const chatSource = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: String(app._id)
+    };
+    const [{ histories }, chatDetail] = await Promise.all([
+      getChatItems({
+        ...chatSource,
+        chatId,
+        offset: 0,
+        limit,
+        field: `obj value memories`
+      }),
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        chatId
+      })
+    ]);
+
+    const pluginInputs = isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined;
+    variables = mergeChatRequestVariables({
+      storedVariables: chatDetail?.variables,
+      incomingVariables: variables,
+      variableConfig: chatConfig?.variables,
+      pluginInputs
+    });
+
     // 获取用户问题
     const userQuestion: UserChatItemType = await (async () => {
       if (isPlugin) {
         return serverGetWorkflowToolRunUserQuery({
-          pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
+          pluginInputs: pluginInputs ?? [],
           variables,
           files: variables.files
         });
@@ -172,34 +200,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
       return latestHumanChat;
     })();
-
-    // 获取历史记录
-    const limit = getMaxHistoryLimitFromNodes(nodes);
-    const chatSource = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: String(app._id)
-    };
-    const [{ histories }, chatDetail] = await Promise.all([
-      getChatItems({
-        ...chatSource,
-        chatId,
-        offset: 0,
-        limit,
-        field: `obj value memories`
-      }),
-      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
-        ...chatSource,
-        chatId
-      })
-    ]);
-
-    // 把旧的历史变量值写入，同时拒绝客户端直接提交密码密文并回填脱敏占位。
-    variables = mergeChatRequestVariables({
-      storedVariables: chatDetail?.variables,
-      incomingVariables: variables,
-      variableConfig: chatConfig?.variables,
-      pluginInputs: isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined
-    });
 
     const newHistories = concatHistories(histories, chatMessages);
     const entryVariables = variables;

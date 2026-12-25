@@ -62,6 +62,13 @@ export const isRawSecretCipherValue = (value: unknown): boolean => {
   return cipher !== undefined && cipher !== '' && cipher !== SecretMaskedValue;
 };
 
+/** 判断密码输入值是否已配置有效内容；空字符串与未配置凭据包装均视为未配置。 */
+export const hasConfiguredPasswordValue = (value: unknown): boolean => {
+  if (value === undefined || value === null || value === '') return false;
+  const parsed = parseSecretValue(value);
+  return parsed ? isSecretValueConfigured(parsed) : true;
+};
+
 /** 将单个凭据脱敏为前端编辑态可识别的占位标记；引用与未配置项保持原语义。 */
 export const maskSecretValue = (value: unknown): unknown => {
   const secretValue = parseSecretValue(value);

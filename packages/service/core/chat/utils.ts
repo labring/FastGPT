@@ -269,6 +269,30 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
   );
 };
 
+/** 将返回给客户端的变量字典中的密码变量脱敏为占位标记，禁止输出真实密文或明文。 */
+export const maskChatPasswordVariables = ({
+  variables,
+  variableConfig
+}: {
+  variables?: RuntimeVariableMap;
+  variableConfig?: VariableItemType[];
+}): RuntimeVariableMap | undefined => {
+  if (!variables || !variableConfig?.length) return variables;
+
+  const cloneVars: RuntimeVariableMap = { ...variables };
+  variableConfig.forEach((item) => {
+    if (item.type !== VariableInputEnum.password || !Object.hasOwn(cloneVars, item.key)) {
+      return;
+    }
+    const rawValue = cloneVars[item.key];
+    cloneVars[item.key] =
+      typeof rawValue === 'string' && rawValue !== ''
+        ? maskSecretValue({ value: rawValue })
+        : maskSecretValue(rawValue);
+  });
+  return cloneVars;
+};
+
 // Presign variables file urls
 export const presignVariablesFileUrls = async ({
   variables,
@@ -279,15 +303,14 @@ export const presignVariablesFileUrls = async ({
 }) => {
   if (!variables || !variableConfig) return variables;
 
-  const cloneVars: RuntimeVariableMap = { ...variables };
+  const cloneVars: RuntimeVariableMap = maskChatPasswordVariables({
+    variables,
+    variableConfig
+  }) ?? { ...variables };
   const getPreviewUrl = createChatFilePreviewUrlGetter();
 
   await Promise.all(
     variableConfig.map(async (item) => {
-      if (item.type === VariableInputEnum.password && Object.hasOwn(cloneVars, item.key)) {
-        cloneVars[item.key] = maskSecretValue(cloneVars[item.key]);
-        return;
-      }
       if (item.type === VariableInputEnum.file) {
         const files = formatFileValueList(variables[item.key]);
         cloneVars[item.key] = await Promise.all(

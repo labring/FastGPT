@@ -31,6 +31,17 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import {
+  containsMaskedSecretValue,
+  hydrateClientWorkflowSecrets,
+  maskWorkflowNodesSecretsForDetail
+} from '@fastgpt/service/core/app/tool/secretConfig';
+import {
+  maskChatPasswordVariables,
+  mergeChatRequestVariables
+} from '@fastgpt/service/core/chat/utils';
+import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<WorkflowDebugResponse> {
   const {
@@ -56,7 +67,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     // 工作流调试会执行用户传入的节点定义（包括代码节点），需要写入权限
     authApp({ req, authToken: true, appId, per: WritePermissionVal })
   ]);
-  // 兼容未传 chatConfig 的旧客户端；仅在缺省 chatConfig 或节点含团队托管密钥时按需加载一次草稿。
+  // 兼容未传 chatConfig 的旧客户端；仅在缺省 chatConfig、存在脱敏占位回填或含团队托管密钥时按需加载一次草稿。
   let draftWorkflowPromise: ReturnType<typeof getAppDraftWorkflow> | undefined;
   const loadDraftWorkflow = () => {
     if (!draftWorkflowPromise) {
@@ -64,7 +75,35 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     }
     return draftWorkflowPromise;
   };
-  const workflowChatConfig = chatConfig ?? (await loadDraftWorkflow()).chatConfig;
+  const needsDraftForSecrets =
+    containsMaskedSecretValue(nodes) ||
+    containsMaskedSecretValue(chatConfig) ||
+    containsMaskedSecretValue(variables);
+  const draftWorkflow =
+    chatConfig === undefined || needsDraftForSecrets ? await loadDraftWorkflow() : undefined;
+  const workflowChatConfig = chatConfig ?? draftWorkflow?.chatConfig;
+  // 仅校验客户端实际提交的 nodes 与 chatConfig，避免误把库中草稿自带的 chatConfig 密文当作客户端输入拒绝。
+  hydrateClientWorkflowSecrets({
+    nodes,
+    previousNodes: draftWorkflow?.nodes,
+    chatConfig,
+    previousChatConfig: draftWorkflow?.chatConfig
+  });
+  const draftPasswordDefaults = draftWorkflow
+    ? Object.fromEntries(
+        (draftWorkflow.chatConfig?.variables ?? [])
+          .filter(
+            (item) => item.type === VariableInputEnum.password && item.defaultValue !== undefined
+          )
+          .map((item) => [item.key, item.defaultValue])
+      )
+    : undefined;
+  const sanitizedVariables = mergeChatRequestVariables({
+    storedVariables: draftPasswordDefaults,
+    incomingVariables: variables,
+    variableConfig: workflowChatConfig?.variables,
+    pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes)
+  });
   await assertNodesTeamSecretAccess({
     nodes,
     loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
@@ -155,7 +194,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       checkpointContext,
       debugResumeNodeIds: debugCheckpoint?.debugResumeNodeIds,
       debugSchedule: debugCheckpoint?.schedule,
-      variables,
+      variables: sanitizedVariables,
       query: workflowQuery,
       maxFileAmount,
       maxBytesPerFile,
@@ -212,12 +251,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     };
   })();
 
+  const safeMemoryNodes = structuredClone(debugResponse?.memoryNodes ?? []);
+  maskWorkflowNodesSecretsForDetail(safeMemoryNodes);
+  const safeNewVariables =
+    maskChatPasswordVariables({
+      variables: newVariables,
+      variableConfig: workflowChatConfig?.variables
+    }) ?? newVariables;
+
   return WorkflowDebugResponseSchema.parse({
     ...debugResponse!,
+    memoryNodes: safeMemoryNodes,
     // 旧画布读取该数组，新调试只通过 debugCheckpoint.schedule 恢复。
     skipNodeQueue: [],
     nodeResponses,
-    newVariables,
+    newVariables: safeNewVariables,
     usageId: newUsageId,
     ...(nextDebugCheckpoint ? { debugCheckpoint: nextDebugCheckpoint } : {})
   });

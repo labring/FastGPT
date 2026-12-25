@@ -17,6 +17,7 @@ import {
   storeSecretValue
 } from '../../../common/secret/utils';
 import {
+  isMaskedSecretValue,
   isSecretValueConfigured,
   maskSecretValue,
   maskStoreSecretValue,
@@ -31,121 +32,35 @@ import {
 } from '@fastgpt/global/common/workflow/input';
 import {
   StoreSecretValueTypeSchema,
+  type SecretValueType,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
+import {
+  TARGET_URL_CHANGED_ERROR,
+  assertHttpBaseCredentialTargetUnchanged,
+  assertHttpToolEndpointUnchanged,
+  assertMcpCredentialTargetUnchanged,
+  isSameToolTargetEndpoint,
+  isTargetUrlWithinBaseUrl,
+  tryResolveHttpToolOutboundUrl
+} from '../httpTool/url';
+import { findSavedHttpToolEntry, parseSavedHttpToolSetSecretConfig } from './toolSetSecrets';
 
 const TOOL_CONFIG_SECRET_KEYS = ['mcpTool', 'httpTool', 'mcpToolSet', 'httpToolSet'] as const;
-const TARGET_URL_CHANGED_ERROR =
-  'Target URL changed; please re-enter credentials instead of reusing saved secrets';
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const normalizePathname = (pathname: string): string => {
-  if (pathname.length > 1 && pathname.endsWith('/')) {
-    return pathname.slice(0, -1);
+const FLOW_NODE_TYPE_LIST = Object.values(FlowNodeTypeEnum);
+const parseFlowNodeType = (value: unknown): FlowNodeTypeEnum => {
+  if (typeof value === 'string') {
+    for (const candidate of FLOW_NODE_TYPE_LIST) {
+      if (candidate === value) return candidate;
+    }
   }
-  return pathname || '/';
-};
-
-const parseHttpTargetUrl = (rawUrl?: string): URL | undefined => {
-  const trimmed = rawUrl?.trim();
-  if (!trimmed) return undefined;
-  const fullUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    return new URL(fullUrl);
-  } catch {
-    return undefined;
-  }
-};
-
-/** 按运行期相同规则解析 HTTP 工具最终出站 URL，用于已存凭据的目标地址绑定校验。 */
-export const resolveHttpToolOutboundUrl = ({
-  baseUrl,
-  toolPath
-}: {
-  baseUrl?: string;
-  toolPath: string;
-}): URL | undefined => {
-  const trimmedBase = baseUrl?.trim() ?? '';
-  const trimmedPath = toolPath.trim();
-  if (!trimmedPath) return undefined;
-  const fullBaseUrl = !trimmedBase
-    ? ''
-    : /^https?:\/\//i.test(trimmedBase)
-      ? trimmedBase
-      : `https://${trimmedBase}`;
-  try {
-    return fullBaseUrl ? new URL(trimmedPath, fullBaseUrl) : new URL(trimmedPath);
-  } catch {
-    return undefined;
-  }
-};
-
-/** 校验目标出站地址与已保存端点是否一致（同源且归一化路径一致）。 */
-export const isSameToolTargetEndpoint = ({
-  savedUrl,
-  targetUrl
-}: {
-  savedUrl?: URL;
-  targetUrl?: URL;
-}): boolean => {
-  if (!savedUrl || !targetUrl) return false;
-  return (
-    savedUrl.origin === targetUrl.origin &&
-    normalizePathname(savedUrl.pathname) === normalizePathname(targetUrl.pathname)
-  );
-};
-
-/** 校验目标出站地址是否仍位于已保存的 baseUrl 同源路径前缀内。 */
-export const isTargetUrlWithinBaseUrl = ({
-  savedBaseUrl,
-  targetUrl
-}: {
-  savedBaseUrl?: string;
-  targetUrl?: URL;
-}): boolean => {
-  const base = parseHttpTargetUrl(savedBaseUrl);
-  if (!base || !targetUrl) return false;
-  if (base.origin !== targetUrl.origin) return false;
-
-  const basePath = normalizePathname(base.pathname);
-  if (basePath === '/') return true;
-  const targetPath = normalizePathname(targetUrl.pathname);
-  return targetPath === basePath || targetPath.startsWith(`${basePath}/`);
-};
-
-/** 校验复用已保存 MCP 凭据时，目标 MCP 服务地址未发生变更。 */
-export const assertMcpCredentialTargetUnchanged = ({
-  savedUrl,
-  targetUrl
-}: {
-  savedUrl?: string;
-  targetUrl?: string;
-}): void => {
-  const saved = parseHttpTargetUrl(savedUrl);
-  const target = parseHttpTargetUrl(targetUrl);
-  if (!isSameToolTargetEndpoint({ savedUrl: saved, targetUrl: target })) {
-    throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
-  }
-};
-
-/** 校验复用已保存 HTTP 工具集父级凭据时，基础地址仍保持同一同源路径前缀。 */
-export const assertHttpBaseCredentialTargetUnchanged = ({
-  savedBaseUrl,
-  targetBaseUrl
-}: {
-  savedBaseUrl?: string;
-  targetBaseUrl?: string;
-}): void => {
-  const target = parseHttpTargetUrl(targetBaseUrl);
-  if (!isTargetUrlWithinBaseUrl({ savedBaseUrl, targetUrl: target })) {
-    throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
-  }
+  return FlowNodeTypeEnum.tool;
 };
 
 /**
@@ -153,10 +68,11 @@ export const assertHttpBaseCredentialTargetUnchanged = ({
  * 密文和引用保持不变；无法识别的历史鉴权数据不向外返回，普通业务字段不参与处理。
  */
 export const formatToolConfigHeaderSecrets = (toolConfig: unknown) => {
-  if (!isRecord(toolConfig)) return;
+  if (!isPlainRecord(toolConfig)) return;
 
   const formatHeaders = (value: unknown) => {
-    if (!isRecord(value) || value.headerSecret === undefined || value.headerSecret === null) return;
+    if (!isPlainRecord(value) || value.headerSecret === undefined || value.headerSecret === null)
+      return;
     const parsed = StoreSecretValueTypeSchema.safeParse(value.headerSecret);
     if (parsed.success) {
       value.headerSecret = storeSecretValue(parsed.data);
@@ -168,7 +84,7 @@ export const formatToolConfigHeaderSecrets = (toolConfig: unknown) => {
   TOOL_CONFIG_SECRET_KEYS.forEach((key) => {
     const tool = toolConfig[key];
     formatHeaders(tool);
-    if (isRecord(tool) && Array.isArray(tool.toolList)) {
+    if (isPlainRecord(tool) && Array.isArray(tool.toolList)) {
       tool.toolList.forEach(formatHeaders);
     }
   });
@@ -176,10 +92,11 @@ export const formatToolConfigHeaderSecrets = (toolConfig: unknown) => {
 
 /** 将工具配置中的鉴权头脱敏为占位标记，禁止把密文或明文返回给编辑态客户端。 */
 const maskToolConfigHeaderSecrets = (toolConfig: unknown) => {
-  if (!isRecord(toolConfig)) return;
+  if (!isPlainRecord(toolConfig)) return;
 
   const maskHeaders = (value: unknown) => {
-    if (!isRecord(value) || value.headerSecret === undefined || value.headerSecret === null) return;
+    if (!isPlainRecord(value) || value.headerSecret === undefined || value.headerSecret === null)
+      return;
     const parsed = StoreSecretValueTypeSchema.safeParse(value.headerSecret);
     if (parsed.success) {
       value.headerSecret = maskStoreSecretValue(parsed.data);
@@ -191,41 +108,48 @@ const maskToolConfigHeaderSecrets = (toolConfig: unknown) => {
   TOOL_CONFIG_SECRET_KEYS.forEach((key) => {
     const tool = toolConfig[key];
     maskHeaders(tool);
-    if (isRecord(tool) && Array.isArray(tool.toolList)) {
+    if (isPlainRecord(tool) && Array.isArray(tool.toolList)) {
       tool.toolList.forEach(maskHeaders);
     }
   });
+};
+
+const omitHeaderSecret = <T extends Record<string, unknown>>(value: T): T => {
+  if (!('headerSecret' in value)) return value;
+  const next = { ...value };
+  delete next.headerSecret;
+  return next;
+};
+
+const stripToolSetHeaderSecrets = <T extends Record<string, unknown>>(value: T): T => {
+  const next = omitHeaderSecret(value);
+  if (!Array.isArray(next.toolList)) return next;
+  return {
+    ...next,
+    toolList: next.toolList.map((item) => (isPlainRecord(item) ? omitHeaderSecret(item) : item))
+  };
 };
 
 /** 面向只读预览接口剥离工具配置中的所有内联鉴权头，不修改调用方入参。 */
 const stripToolConfigHeaderSecrets = (
   toolConfig?: NodeToolConfigType
 ): NodeToolConfigType | undefined => {
-  if (!isRecord(toolConfig)) return toolConfig;
+  if (!toolConfig) return toolConfig;
 
-  const stripEntry = (value: unknown): unknown => {
-    if (!isRecord(value)) return value;
-    const next: Record<string, unknown> = { ...value };
-    delete next.headerSecret;
-    if (Array.isArray(value.toolList)) {
-      next.toolList = value.toolList.map((item) => {
-        if (!isRecord(item) || !('headerSecret' in item)) return item;
-        const nextItem = { ...item };
-        delete nextItem.headerSecret;
-        return nextItem;
-      });
-    }
-    return next;
-  };
-
-  const nextConfig: Record<string, unknown> = { ...toolConfig };
-  TOOL_CONFIG_SECRET_KEYS.forEach((key) => {
-    if (key in nextConfig) {
-      nextConfig[key] = stripEntry(nextConfig[key]);
-    }
-  });
-
-  return nextConfig as NodeToolConfigType;
+  const nextConfig: NodeToolConfigType = { ...toolConfig };
+  if (toolConfig.mcpTool) {
+    nextConfig.mcpTool = omitHeaderSecret(toolConfig.mcpTool);
+  }
+  if (toolConfig.httpTool) {
+    nextConfig.httpTool = omitHeaderSecret(toolConfig.httpTool);
+  }
+  if (toolConfig.mcpToolSet) {
+    nextConfig.mcpToolSet = stripToolSetHeaderSecrets(toolConfig.mcpToolSet);
+  }
+  if (toolConfig.httpToolSet) {
+    nextConfig.httpToolSet = stripToolSetHeaderSecrets(toolConfig.httpToolSet);
+  }
+  return nextConfig;
 };
 
 /** 面向只读预览和对话初始化剥离输入列表中的密码默认值及凭据容器，不修改原数组。 */
@@ -382,7 +306,10 @@ export const formatToolInputSecrets = ({
   inputs,
   flowNodeType
 }: {
-  inputs: Pick<FlowNodeInputItemType, 'key' | 'value' | 'renderTypeList' | 'inputList'>[];
+  inputs: Pick<
+    FlowNodeInputItemType,
+    'key' | 'value' | 'defaultValue' | 'renderTypeList' | 'inputList'
+  >[];
   flowNodeType: FlowNodeTypeEnum;
 }) => {
   inputs.forEach((input) => {
@@ -423,8 +350,35 @@ export const formatToolInputSecrets = ({
     }
 
     if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
-      input.value = encryptSecretValue(input.value);
+      input.value = encryptSecretValue(
+        typeof input.value === 'string' && input.value !== '' ? { value: input.value } : input.value
+      );
+      if (input.defaultValue !== undefined) {
+        input.defaultValue = encryptSecretValue(
+          typeof input.defaultValue === 'string' && input.defaultValue !== ''
+            ? { value: input.defaultValue }
+            : input.defaultValue
+        );
+      }
     }
+  });
+};
+
+/** 持久化前加密 chatConfig 中密码变量的静态默认值，保留引用与空值。 */
+export const formatChatConfigSecrets = (chatConfig?: AppChatConfigType): void => {
+  if (!chatConfig?.variables?.length) return;
+
+  chatConfig.variables.forEach((variable) => {
+    if (variable.type !== VariableInputEnum.password || variable.defaultValue === undefined) {
+      return;
+    }
+    if (typeof variable.defaultValue === 'string') {
+      if (variable.defaultValue !== '') {
+        variable.defaultValue = encryptSecretValue({ value: variable.defaultValue });
+      }
+      return;
+    }
+    variable.defaultValue = encryptSecretValue(variable.defaultValue);
   });
 };
 
@@ -432,6 +386,15 @@ type SecretMaskInput = Pick<
   FlowNodeInputItemType,
   'key' | 'value' | 'defaultValue' | 'renderTypeList' | 'inputList'
 >;
+
+const isSecretMaskInput = (value: unknown): value is SecretMaskInput =>
+  isPlainRecord(value) &&
+  typeof value.key === 'string' &&
+  (value.renderTypeList === undefined || Array.isArray(value.renderTypeList)) &&
+  (value.inputList === undefined || Array.isArray(value.inputList));
+
+const toSecretMaskInputs = (items: unknown): SecretMaskInput[] | undefined =>
+  Array.isArray(items) ? items.filter(isSecretMaskInput) : undefined;
 
 type SecretInspectableNode = {
   nodeId: string;
@@ -447,7 +410,7 @@ const maskSystemInputConfigValue = ({
   value: unknown;
   inputList?: InputConfigType[];
 }): unknown => {
-  if (!isRecord(value)) return value;
+  if (!isPlainRecord(value)) return value;
   if (isUnconfiguredSystemToolInputConfig(value)) {
     return createUnconfiguredSystemToolInputConfig();
   }
@@ -468,14 +431,19 @@ const maskSystemInputConfigValue = ({
 
   const next = { ...value };
   delete next.secretId;
-  if (isRecord(value.value)) {
+  if (isPlainRecord(value.value)) {
+    const hasSchema = Array.isArray(inputList);
     const secretKeys = new Set(
       (inputList ?? []).filter((item) => item.inputType === 'secret').map((item) => item.key)
     );
     const nextValues: Record<string, unknown> = { ...value.value };
     Object.entries(value.value).forEach(([key, fieldValue]) => {
       const parsed = parseSecretValue(fieldValue);
-      if (secretKeys.has(key) || (parsed && 'secret' in parsed)) {
+      // 缺少 schema 时（如未解析/失效的 Agent 子工具）按 fail-closed 脱敏所有静态凭据包装（含明文与密文）。
+      const shouldMask = hasSchema
+        ? secretKeys.has(key) || (parsed !== undefined && 'secret' in parsed)
+        : parsed !== undefined && !('ref' in parsed);
+      if (shouldMask) {
         nextValues[key] = maskSecretValue(fieldValue);
       }
     });
@@ -494,37 +462,49 @@ export const maskToolInputSecrets = ({
 }) => {
   inputs.forEach((input) => {
     const secretInputKind = getWorkflowSecretInputKind({ flowNodeType, inputKey: input.key });
-    if (secretInputKind === 'systemConfig' && isRecord(input.value)) {
+    if (secretInputKind === 'systemConfig' && isPlainRecord(input.value)) {
       input.value = maskSystemInputConfigValue({
         value: input.value,
         inputList: input.inputList
       });
     }
 
-    if (secretInputKind === 'headers' && isRecord(input.value)) {
+    if (secretInputKind === 'headers' && isPlainRecord(input.value)) {
       const parsed = StoreSecretValueTypeSchema.safeParse(input.value);
       input.value = parsed.success ? maskStoreSecretValue(parsed.data) : {};
     }
 
     if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
-      input.value = maskSecretValue(input.value);
+      input.value =
+        typeof input.value === 'string' && input.value !== ''
+          ? maskSecretValue({ value: input.value })
+          : maskSecretValue(input.value);
       if (input.defaultValue !== undefined) {
-        input.defaultValue = maskSecretValue(input.defaultValue);
+        input.defaultValue =
+          typeof input.defaultValue === 'string' && input.defaultValue !== ''
+            ? maskSecretValue({ value: input.defaultValue })
+            : maskSecretValue(input.defaultValue);
       }
     }
   });
 };
 
-const maskAgentSelectedToolConfig = (config: unknown) => {
-  if (!isRecord(config)) return;
+const maskAgentSelectedToolConfig = ({
+  config,
+  inputList
+}: {
+  config: unknown;
+  inputList?: InputConfigType[];
+}) => {
+  if (!isPlainRecord(config)) return;
 
   Object.entries(config).forEach(([key, val]) => {
-    if (key === NodeInputKeyEnum.systemInputConfig && isRecord(val)) {
-      config[key] = maskSystemInputConfigValue({ value: val });
+    if (key === NodeInputKeyEnum.systemInputConfig && isPlainRecord(val)) {
+      config[key] = maskSystemInputConfigValue({ value: val, inputList });
       return;
     }
     const parsed = parseSecretValue(val);
-    if (parsed && 'secret' in parsed) {
+    if (parsed && !('ref' in parsed)) {
       config[key] = maskSecretValue(parsed);
     }
   });
@@ -546,25 +526,30 @@ export const maskWorkflowNodesSecretsForDetail = (nodes: SecretInspectableNode[]
           Array.isArray(selectedTools.value)
         ) {
           selectedTools.value.forEach((tool) => {
-            if (!isRecord(tool)) return;
-            const toolFlowNodeType =
-              typeof tool.flowNodeType === 'string'
-                ? (tool.flowNodeType as FlowNodeTypeEnum)
-                : FlowNodeTypeEnum.tool;
+            if (!isPlainRecord(tool)) return;
+            const toolFlowNodeType = parseFlowNodeType(tool.flowNodeType);
             maskToolConfigHeaderSecrets(tool.toolConfig);
-            if (Array.isArray(tool.inputs)) {
+            const toolInputs = toSecretMaskInputs(tool.inputs);
+            if (toolInputs) {
               maskToolInputSecrets({
-                inputs: tool.inputs as SecretMaskInput[],
+                inputs: toolInputs,
                 flowNodeType: toolFlowNodeType
               });
             }
-            if (Array.isArray(tool.rawInputs)) {
+            const toolRawInputs = toSecretMaskInputs(tool.rawInputs);
+            if (toolRawInputs) {
               maskToolInputSecrets({
-                inputs: tool.rawInputs as SecretMaskInput[],
+                inputs: toolRawInputs,
                 flowNodeType: toolFlowNodeType
               });
             }
-            maskAgentSelectedToolConfig(tool.config);
+            const systemConfigInput = toolInputs?.find(
+              (item) => item.key === NodeInputKeyEnum.systemInputConfig
+            );
+            maskAgentSelectedToolConfig({
+              config: tool.config,
+              inputList: systemConfigInput?.inputList
+            });
           });
         }
       }
@@ -574,33 +559,44 @@ export const maskWorkflowNodesSecretsForDetail = (nodes: SecretInspectableNode[]
   });
 };
 
-const matchToolListItem = (
-  previousToolList: unknown[] | undefined,
-  currentTool: Record<string, unknown>
-): Record<string, unknown> | undefined => {
-  if (!Array.isArray(previousToolList)) return undefined;
-  const name = typeof currentTool.name === 'string' ? currentTool.name : undefined;
-  const method =
-    typeof currentTool.method === 'string' ? currentTool.method.toUpperCase() : undefined;
-  const path = typeof currentTool.path === 'string' ? currentTool.path : undefined;
-
-  const exactMatch = previousToolList.find(
-    (item): item is Record<string, unknown> =>
-      isRecord(item) &&
-      (name !== undefined ? item.name === name : true) &&
-      (method !== undefined
-        ? typeof item.method === 'string' && item.method.toUpperCase() === method
-        : true) &&
-      (path !== undefined ? item.path === path : true)
-  );
-  if (exactMatch) return exactMatch;
-
-  if (name !== undefined) {
-    return previousToolList.find(
-      (item): item is Record<string, unknown> => isRecord(item) && item.name === name
-    );
+/** 校验并回填单个 headerSecret 字典；即使存在畸形条目也逐项拒绝客户端真密文。 */
+const hydrateHeaderSecretRecord = ({
+  rawHeaderSecret,
+  previousHeaderSecret
+}: {
+  rawHeaderSecret: Record<string, unknown>;
+  previousHeaderSecret?: StoreSecretValueType;
+}): { resolved: StoreSecretValueType; usedStoredSecret: boolean } => {
+  const parsed = StoreSecretValueTypeSchema.safeParse(rawHeaderSecret);
+  if (parsed.success) {
+    return resolveClientStoreSecretValue({
+      storeSecret: parsed.data,
+      previousStoreSecret: previousHeaderSecret,
+      onUnresolvedMask: 'clear'
+    });
   }
-  return undefined;
+
+  let usedStoredSecret = false;
+  const resolvedEntries: [string, SecretValueType][] = [];
+  for (const [key, rawValue] of Object.entries(rawHeaderSecret)) {
+    const { resolved, usedStoredSecret: entryUsedStored } = resolveClientSecretValue({
+      value: rawValue,
+      previousValue: previousHeaderSecret?.[key],
+      onUnresolvedMask: 'clear'
+    });
+    if (entryUsedStored) {
+      usedStoredSecret = true;
+    }
+    const parsedEntry = parseSecretValue(resolved);
+    if (!parsedEntry) continue;
+    if (isMaskedSecretValue(rawValue) && !entryUsedStored) continue;
+    resolvedEntries.push([key, parsedEntry]);
+  }
+
+  return {
+    resolved: Object.fromEntries(resolvedEntries),
+    usedStoredSecret
+  };
 };
 
 const hydrateToolConfigHeaderSecrets = ({
@@ -610,26 +606,27 @@ const hydrateToolConfigHeaderSecrets = ({
   toolConfig: unknown;
   previousToolConfig?: unknown;
 }) => {
-  if (!isRecord(toolConfig)) return;
-  const prevConfig = isRecord(previousToolConfig) ? previousToolConfig : undefined;
+  if (!isPlainRecord(toolConfig)) return;
+  const prevConfig = isPlainRecord(previousToolConfig) ? previousToolConfig : undefined;
 
-  const hydrateHeaders = (current: unknown, previous: unknown): { usedStoredSecret: boolean } => {
-    if (!isRecord(current) || current.headerSecret === undefined || current.headerSecret === null) {
+  const hydrateHeaders = (
+    current: unknown,
+    previousHeaderSecret?: StoreSecretValueType
+  ): { usedStoredSecret: boolean } => {
+    if (
+      !isPlainRecord(current) ||
+      current.headerSecret === undefined ||
+      current.headerSecret === null
+    ) {
       return { usedStoredSecret: false };
     }
-    const parsed = StoreSecretValueTypeSchema.safeParse(current.headerSecret);
-    if (!parsed.success) {
+    if (!isPlainRecord(current.headerSecret)) {
       delete current.headerSecret;
       return { usedStoredSecret: false };
     }
-    const prevParsed =
-      isRecord(previous) && previous.headerSecret !== undefined
-        ? StoreSecretValueTypeSchema.safeParse(previous.headerSecret)
-        : undefined;
-    const { resolved, usedStoredSecret } = resolveClientStoreSecretValue({
-      storeSecret: parsed.data,
-      previousStoreSecret: prevParsed?.success ? prevParsed.data : undefined,
-      onUnresolvedMask: 'clear'
+    const { resolved, usedStoredSecret } = hydrateHeaderSecretRecord({
+      rawHeaderSecret: current.headerSecret,
+      previousHeaderSecret
     });
     current.headerSecret = resolved;
     return { usedStoredSecret };
@@ -637,10 +634,91 @@ const hydrateToolConfigHeaderSecrets = ({
 
   TOOL_CONFIG_SECRET_KEYS.forEach((key) => {
     const current = toolConfig[key];
-    const previous = prevConfig?.[key];
-    const { usedStoredSecret } = hydrateHeaders(current, previous);
+    if (!isPlainRecord(current)) return;
 
-    if (usedStoredSecret && isRecord(current) && isRecord(previous)) {
+    // 单节点调试内联工具集时，前端会将 mcpToolSet/httpToolSet 展开为单工具 mcpTool/httpTool。
+    if (
+      key === 'mcpTool' &&
+      !isPlainRecord(prevConfig?.mcpTool) &&
+      isPlainRecord(prevConfig?.mcpToolSet)
+    ) {
+      const prevToolSet = prevConfig.mcpToolSet;
+      const prevHeaderSecret =
+        prevToolSet.headerSecret !== undefined
+          ? StoreSecretValueTypeSchema.safeParse(prevToolSet.headerSecret).data
+          : undefined;
+      const { usedStoredSecret } = hydrateHeaders(current, prevHeaderSecret);
+      if (
+        usedStoredSecret &&
+        typeof prevToolSet.url === 'string' &&
+        prevToolSet.url.trim() !== ''
+      ) {
+        assertMcpCredentialTargetUnchanged({
+          savedUrl: prevToolSet.url,
+          targetUrl: typeof current.url === 'string' ? current.url : undefined
+        });
+      }
+      return;
+    }
+
+    if (
+      key === 'httpTool' &&
+      !isPlainRecord(prevConfig?.httpTool) &&
+      isPlainRecord(prevConfig?.httpToolSet)
+    ) {
+      const savedHttpToolSet = parseSavedHttpToolSetSecretConfig(prevConfig.httpToolSet);
+      const matchedChild = savedHttpToolSet
+        ? findSavedHttpToolEntry({
+            toolList: savedHttpToolSet.toolList,
+            name: typeof current.name === 'string' ? current.name : undefined,
+            method: typeof current.method === 'string' ? current.method : undefined,
+            path: typeof current.path === 'string' ? current.path : undefined
+          })
+        : undefined;
+      const usingChildSecret = Boolean(
+        matchedChild?.headerSecret && Object.keys(matchedChild.headerSecret).length > 0
+      );
+      const previousHeaderSecret = usingChildSecret
+        ? matchedChild?.headerSecret
+        : savedHttpToolSet?.headerSecret;
+      const { usedStoredSecret } = hydrateHeaders(current, previousHeaderSecret);
+      if (usedStoredSecret && savedHttpToolSet) {
+        const targetOutbound = tryResolveHttpToolOutboundUrl({
+          baseUrl: typeof current.baseUrl === 'string' ? current.baseUrl : '',
+          toolPath: typeof current.path === 'string' ? current.path : ''
+        });
+        const matchedSavedOutbound = matchedChild?.path
+          ? tryResolveHttpToolOutboundUrl({
+              baseUrl: savedHttpToolSet.baseUrl,
+              toolPath: matchedChild.path
+            })
+          : undefined;
+        const targetAuthorized = usingChildSecret
+          ? isSameToolTargetEndpoint({ savedUrl: matchedSavedOutbound, targetUrl: targetOutbound })
+          : savedHttpToolSet.baseUrl.trim()
+            ? isTargetUrlWithinBaseUrl({
+                savedBaseUrl: savedHttpToolSet.baseUrl,
+                targetUrl: targetOutbound
+              })
+            : isSameToolTargetEndpoint({
+                savedUrl: matchedSavedOutbound,
+                targetUrl: targetOutbound
+              });
+        if (!targetAuthorized) {
+          throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
+        }
+      }
+      return;
+    }
+
+    const previous = prevConfig?.[key];
+    const prevHeaderSecret =
+      isPlainRecord(previous) && previous.headerSecret !== undefined
+        ? StoreSecretValueTypeSchema.safeParse(previous.headerSecret).data
+        : undefined;
+    const { usedStoredSecret } = hydrateHeaders(current, prevHeaderSecret);
+
+    if (usedStoredSecret && isPlainRecord(previous)) {
       if (
         (key === 'mcpToolSet' || key === 'mcpTool') &&
         typeof previous.url === 'string' &&
@@ -663,29 +741,28 @@ const hydrateToolConfigHeaderSecrets = ({
       }
     }
 
-    if (isRecord(current) && Array.isArray(current.toolList)) {
-      const prevToolList =
-        isRecord(previous) && Array.isArray(previous.toolList) ? previous.toolList : undefined;
-      const prevBaseUrl =
-        isRecord(previous) && typeof previous.baseUrl === 'string' ? previous.baseUrl : '';
+    if (Array.isArray(current.toolList)) {
+      const savedHttpToolSet = parseSavedHttpToolSetSecretConfig(previous);
+      const prevToolList = savedHttpToolSet?.toolList ?? [];
+      const prevBaseUrl = savedHttpToolSet?.baseUrl ?? '';
       const nextBaseUrl = typeof current.baseUrl === 'string' ? current.baseUrl : '';
 
       current.toolList.forEach((tool) => {
-        if (!isRecord(tool)) return;
-        const prevTool = matchToolListItem(prevToolList, tool);
-        const { usedStoredSecret: childUsedStored } = hydrateHeaders(tool, prevTool);
-        if (childUsedStored && prevTool && typeof prevTool.path === 'string') {
-          const savedOutbound = resolveHttpToolOutboundUrl({
-            baseUrl: prevBaseUrl,
-            toolPath: prevTool.path
+        if (!isPlainRecord(tool)) return;
+        const prevTool = findSavedHttpToolEntry({
+          toolList: prevToolList,
+          name: typeof tool.name === 'string' ? tool.name : undefined,
+          method: typeof tool.method === 'string' ? tool.method : undefined,
+          path: typeof tool.path === 'string' ? tool.path : undefined
+        });
+        const { usedStoredSecret: childUsedStored } = hydrateHeaders(tool, prevTool?.headerSecret);
+        if (childUsedStored && prevTool?.path) {
+          assertHttpToolEndpointUnchanged({
+            savedBaseUrl: prevBaseUrl,
+            savedToolPath: prevTool.path,
+            targetBaseUrl: nextBaseUrl,
+            targetToolPath: typeof tool.path === 'string' ? tool.path : ''
           });
-          const nextOutbound = resolveHttpToolOutboundUrl({
-            baseUrl: nextBaseUrl,
-            toolPath: typeof tool.path === 'string' ? tool.path : ''
-          });
-          if (!isSameToolTargetEndpoint({ savedUrl: savedOutbound, targetUrl: nextOutbound })) {
-            throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
-          }
         }
       });
     }
@@ -699,15 +776,15 @@ const hydrateSystemInputConfigValue = ({
   value: unknown;
   previousValue?: unknown;
 }): unknown => {
-  if (!isRecord(value) || value.type !== SystemToolSecretInputTypeEnum.manual) {
+  if (!isPlainRecord(value) || value.type !== SystemToolSecretInputTypeEnum.manual) {
     return value;
   }
-  if (!isRecord(value.value)) return value;
+  if (!isPlainRecord(value.value)) return value;
 
   const prevManualValues =
-    isRecord(previousValue) &&
+    isPlainRecord(previousValue) &&
     previousValue.type === SystemToolSecretInputTypeEnum.manual &&
-    isRecord(previousValue.value)
+    isPlainRecord(previousValue.value)
       ? previousValue.value
       : undefined;
 
@@ -742,27 +819,22 @@ const hydrateInputsSecrets = ({
     const prevInput = prevInputMap.get(input.key);
     const secretInputKind = getWorkflowSecretInputKind({ flowNodeType, inputKey: input.key });
 
-    if (secretInputKind === 'systemConfig' && isRecord(input.value)) {
+    if (secretInputKind === 'systemConfig' && isPlainRecord(input.value)) {
       input.value = hydrateSystemInputConfigValue({
         value: input.value,
         previousValue: prevInput?.value
       });
     }
 
-    if (secretInputKind === 'headers' && isRecord(input.value)) {
-      const parsed = StoreSecretValueTypeSchema.safeParse(input.value);
+    if (secretInputKind === 'headers' && isPlainRecord(input.value)) {
       const prevParsed =
         prevInput?.value !== undefined
           ? StoreSecretValueTypeSchema.safeParse(prevInput.value)
           : undefined;
-      if (parsed.success) {
-        const { resolved } = resolveClientStoreSecretValue({
-          storeSecret: parsed.data,
-          previousStoreSecret: prevParsed?.success ? prevParsed.data : undefined,
-          onUnresolvedMask: 'clear'
-        });
-        input.value = resolved;
-      }
+      input.value = hydrateHeaderSecretRecord({
+        rawHeaderSecret: input.value,
+        previousHeaderSecret: prevParsed?.success ? prevParsed.data : undefined
+      }).resolved;
     }
 
     if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
@@ -786,6 +858,18 @@ const getAgentToolKey = (tool: Record<string, unknown>): string | undefined => {
   if (typeof tool.id === 'string' && tool.id) return tool.id;
   if (typeof tool.pluginId === 'string' && tool.pluginId) return tool.pluginId;
   return undefined;
+};
+
+/** 检查客户端传入的工作流节点、chatConfig 或变量中是否包含脱敏占位标记，用于按需加载草稿库。 */
+export const containsMaskedSecretValue = (value: unknown): boolean => {
+  if (isMaskedSecretValue(value)) return true;
+  if (Array.isArray(value)) {
+    return value.some(containsMaskedSecretValue);
+  }
+  if (isPlainRecord(value)) {
+    return Object.values(value).some(containsMaskedSecretValue);
+  }
+  return false;
 };
 
 /**
@@ -826,7 +910,7 @@ export const hydrateClientWorkflowSecrets = ({
         const prevToolMap = new Map<string, Record<string, unknown>>();
         if (Array.isArray(prevSelectedTools?.value)) {
           prevSelectedTools.value.forEach((tool) => {
-            if (!isRecord(tool)) return;
+            if (!isPlainRecord(tool)) return;
             const key = getAgentToolKey(tool);
             if (key) prevToolMap.set(key, tool);
           });
@@ -838,56 +922,50 @@ export const hydrateClientWorkflowSecrets = ({
           Array.isArray(selectedTools.value)
         ) {
           selectedTools.value.forEach((tool) => {
-            if (!isRecord(tool)) return;
+            if (!isPlainRecord(tool)) return;
             const toolKey = getAgentToolKey(tool);
             const prevTool = toolKey ? prevToolMap.get(toolKey) : undefined;
-            const prevToolConfigMap = isRecord(prevTool?.config) ? prevTool.config : undefined;
-            const toolFlowNodeType =
-              typeof tool.flowNodeType === 'string'
-                ? (tool.flowNodeType as FlowNodeTypeEnum)
-                : FlowNodeTypeEnum.tool;
+            const prevToolConfigMap = isPlainRecord(prevTool?.config) ? prevTool.config : undefined;
+            const toolFlowNodeType = parseFlowNodeType(tool.flowNodeType);
 
             hydrateToolConfigHeaderSecrets({
               toolConfig: tool.toolConfig,
               previousToolConfig: prevTool?.toolConfig
             });
 
-            if (Array.isArray(tool.inputs)) {
-              const prevInputs: SecretMaskInput[] = Array.isArray(prevTool?.inputs)
-                ? (prevTool.inputs as SecretMaskInput[])
-                : Object.entries(prevToolConfigMap ?? {}).map(([key, value]) => ({
-                    key,
-                    value,
-                    renderTypeList: []
-                  }));
+            const toolInputs = toSecretMaskInputs(tool.inputs);
+            if (toolInputs) {
+              const prevInputs: SecretMaskInput[] =
+                toSecretMaskInputs(prevTool?.inputs) ??
+                Object.entries(prevToolConfigMap ?? {}).map(([key, value]) => ({
+                  key,
+                  value,
+                  renderTypeList: []
+                }));
               hydrateInputsSecrets({
-                inputs: tool.inputs as SecretMaskInput[],
+                inputs: toolInputs,
                 previousInputs: prevInputs,
                 flowNodeType: toolFlowNodeType
               });
             }
 
-            if (Array.isArray(tool.rawInputs)) {
-              const prevRawInputs = Array.isArray(prevTool?.rawInputs)
-                ? (prevTool.rawInputs as SecretMaskInput[])
-                : undefined;
+            const toolRawInputs = toSecretMaskInputs(tool.rawInputs);
+            if (toolRawInputs) {
               hydrateInputsSecrets({
-                inputs: tool.rawInputs as SecretMaskInput[],
-                previousInputs: prevRawInputs,
+                inputs: toolRawInputs,
+                previousInputs: toSecretMaskInputs(prevTool?.rawInputs),
                 flowNodeType: toolFlowNodeType
               });
             }
 
-            if (isRecord(tool.config)) {
-              Object.entries(tool.config).forEach(([configKey, configVal]) => {
-                if (configKey === NodeInputKeyEnum.systemInputConfig && isRecord(configVal)) {
-                  tool.config = {
-                    ...(tool.config as Record<string, unknown>),
-                    [configKey]: hydrateSystemInputConfigValue({
-                      value: configVal,
-                      previousValue: prevToolConfigMap?.[configKey]
-                    })
-                  };
+            if (isPlainRecord(tool.config)) {
+              const toolConfigRecord = tool.config;
+              Object.entries(toolConfigRecord).forEach(([configKey, configVal]) => {
+                if (configKey === NodeInputKeyEnum.systemInputConfig && isPlainRecord(configVal)) {
+                  toolConfigRecord[configKey] = hydrateSystemInputConfigValue({
+                    value: configVal,
+                    previousValue: prevToolConfigMap?.[configKey]
+                  });
                   return;
                 }
                 const { resolved } = resolveClientSecretValue({
@@ -895,7 +973,7 @@ export const hydrateClientWorkflowSecrets = ({
                   previousValue: prevToolConfigMap?.[configKey],
                   onUnresolvedMask: 'clear'
                 });
-                (tool.config as Record<string, unknown>)[configKey] = resolved;
+                toolConfigRecord[configKey] = resolved;
               });
             }
           });
@@ -926,94 +1004,4 @@ export const hydrateClientWorkflowSecrets = ({
       variable.defaultValue = resolved;
     });
   }
-};
-
-/** 面向调试或更新接口解析客户端 headerSecret：拒绝真密文，占位项从服务端记录回填。 */
-export const resolveClientHeaderSecret = ({
-  headerSecret,
-  previousHeaderSecret,
-  onUnresolvedMask
-}: {
-  headerSecret?: StoreSecretValueType;
-  previousHeaderSecret?: StoreSecretValueType;
-  onUnresolvedMask: 'clear' | 'throw';
-}): { resolved: StoreSecretValueType | undefined; usedStoredSecret: boolean } => {
-  if (headerSecret === undefined) {
-    return { resolved: undefined, usedStoredSecret: false };
-  }
-  return resolveClientStoreSecretValue({
-    storeSecret: headerSecret,
-    previousStoreSecret: previousHeaderSecret,
-    onUnresolvedMask
-  });
-};
-
-type SavedHttpToolSecretEntry = {
-  name?: string;
-  path?: string;
-  method?: string;
-  headerSecret?: StoreSecretValueType;
-};
-
-type SavedHttpToolSetSecretConfig = {
-  baseUrl: string;
-  headerSecret?: StoreSecretValueType;
-  toolList: SavedHttpToolSecretEntry[];
-};
-
-type SavedMcpToolSetSecretConfig = {
-  url: string;
-  headerSecret?: StoreSecretValueType;
-};
-
-/** 从已持久化节点中提取 HTTP 工具集目标地址与凭据结构，用于调试与更新时的查库回填。 */
-export const parseSavedHttpToolSetSecretConfig = (
-  rawToolSet: unknown
-): SavedHttpToolSetSecretConfig | undefined => {
-  if (!isRecord(rawToolSet)) return undefined;
-  const baseUrl = typeof rawToolSet.baseUrl === 'string' ? rawToolSet.baseUrl : '';
-  const headerSecret =
-    rawToolSet.headerSecret !== undefined
-      ? StoreSecretValueTypeSchema.safeParse(rawToolSet.headerSecret).data
-      : undefined;
-  const toolList: SavedHttpToolSecretEntry[] = Array.isArray(rawToolSet.toolList)
-    ? rawToolSet.toolList.flatMap((item): SavedHttpToolSecretEntry[] => {
-        if (!isRecord(item)) return [];
-        const itemHeaderSecret =
-          item.headerSecret !== undefined
-            ? StoreSecretValueTypeSchema.safeParse(item.headerSecret).data
-            : undefined;
-        return [
-          {
-            name: typeof item.name === 'string' ? item.name : undefined,
-            path: typeof item.path === 'string' ? item.path : undefined,
-            method: typeof item.method === 'string' ? item.method : undefined,
-            headerSecret: itemHeaderSecret
-          }
-        ];
-      })
-    : [];
-
-  return {
-    baseUrl,
-    headerSecret,
-    toolList
-  };
-};
-
-/** 从已持久化节点中提取 MCP 工具集目标地址与凭据结构，用于调试与更新时的查库回填。 */
-export const parseSavedMcpToolSetSecretConfig = (
-  rawToolSet: unknown
-): SavedMcpToolSetSecretConfig | undefined => {
-  if (!isRecord(rawToolSet)) return undefined;
-  const url = typeof rawToolSet.url === 'string' ? rawToolSet.url : '';
-  const headerSecret =
-    rawToolSet.headerSecret !== undefined
-      ? StoreSecretValueTypeSchema.safeParse(rawToolSet.headerSecret).data
-      : undefined;
-
-  return {
-    url,
-    headerSecret
-  };
 };

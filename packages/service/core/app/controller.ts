@@ -1,7 +1,7 @@
 import pLimit from 'p-limit';
 import { isValidEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import type { AppEntityType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppEntityType } from '@fastgpt/global/core/app/type';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import {
   AppFieldNames,
@@ -24,7 +24,11 @@ import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getClientToolPreviewNode } from './tool/utils/client';
-import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
+import {
+  formatChatConfigSecrets,
+  formatToolConfigHeaderSecrets,
+  formatToolInputSecrets
+} from './tool/secretConfig';
 import { storeSecretValue } from '../../common/secret/utils';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
@@ -79,13 +83,16 @@ const EVALUATION_JOB_REMOVE_CONCURRENCY = 10;
  */
 export const beforeUpdateAppFormat = async ({
   nodes,
+  chatConfig,
   teamId,
   tmbId
 }: {
   nodes?: StoreNodeItemType[];
+  chatConfig?: AppChatConfigType;
   teamId?: string;
   tmbId?: string;
 }) => {
+  formatChatConfigSecrets(chatConfig);
   if (!nodes) return;
 
   /**

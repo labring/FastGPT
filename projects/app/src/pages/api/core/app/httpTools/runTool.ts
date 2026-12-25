@@ -11,17 +11,13 @@ import {
   type RunHttpToolBodyType,
   type RunHttpToolResponseType
 } from '@fastgpt/global/openapi/core/app/httpTools/api';
-import { isMaskedSecretValue } from '@fastgpt/global/common/secret/utils';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { decodeHttpToolSetNodesFromStorage } from '@fastgpt/service/core/app/jsonSchemaStorage';
 import {
-  isSameToolTargetEndpoint,
-  isTargetUrlWithinBaseUrl,
   parseSavedHttpToolSetSecretConfig,
-  resolveClientHeaderSecret,
-  resolveHttpToolOutboundUrl
-} from '@fastgpt/service/core/app/tool/secretConfig';
+  resolveHttpToolRunHeaderSecret
+} from '@fastgpt/service/core/app/tool/toolSetSecrets';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 
 async function handler(
@@ -47,86 +43,32 @@ async function handler(
     bodySchema: RunHttpToolBodySchema
   }).body;
 
-  const hasMaskedHeaderSecret = Boolean(
-    headerSecret && Object.values(headerSecret).some(isMaskedSecretValue)
-  );
-
-  // 客户端仅允许提交明文或脱敏占位；复用已保存密文时须鉴权并查库回填，且绑定原始目标地址。
-  const effectiveHeaderSecret = await (async () => {
-    if (!headerSecret) return undefined;
-    if (!hasMaskedHeaderSecret) {
-      return resolveClientHeaderSecret({
-        headerSecret,
-        onUnresolvedMask: 'throw'
-      }).resolved;
-    }
-
-    if (!appId) {
-      throw new UserConfigError('appId is required when reusing saved headerSecret');
-    }
-
-    const { app } = await authApp({
-      req,
-      authToken: true,
-      appId,
-      per: WritePermissionVal
-    });
-    if (app.type !== AppTypeEnum.httpToolSet) {
-      throw new UserConfigError('Saved headerSecret can only be resolved from an HTTP toolset app');
-    }
-
-    const latestVersion = await getAppLatestVersion(app._id, app);
-    const decodedNodes = decodeHttpToolSetNodesFromStorage(latestVersion.nodes);
-    const savedToolSet = parseSavedHttpToolSetSecretConfig(
-      decodedNodes[0]?.toolConfig?.httpToolSet
-    );
-    if (!savedToolSet) {
-      throw new UserConfigError('Saved HTTP toolset configuration not found');
-    }
-
-    const savedBaseUrl = savedToolSet.baseUrl;
-    const matchedTool = savedToolSet.toolList.find((item) => {
-      if (toolName && item.name === toolName) return true;
-      return (
-        item.path === toolPath &&
-        item.method !== undefined &&
-        item.method.toUpperCase() === method.toUpperCase()
-      );
-    });
-
-    const childHeaderSecret = matchedTool?.headerSecret;
-    const parentHeaderSecret = savedToolSet.headerSecret;
-    const usingChildSecret = Boolean(
-      childHeaderSecret && Object.keys(childHeaderSecret).length > 0
-    );
-    const previousHeaderSecret = usingChildSecret ? childHeaderSecret : parentHeaderSecret;
-
-    const { resolved, usedStoredSecret } = resolveClientHeaderSecret({
-      headerSecret,
-      previousHeaderSecret,
-      onUnresolvedMask: 'throw'
-    });
-
-    if (usedStoredSecret) {
-      const targetOutbound = resolveHttpToolOutboundUrl({ baseUrl, toolPath });
-      const matchedSavedOutbound = matchedTool?.path
-        ? resolveHttpToolOutboundUrl({ baseUrl: savedBaseUrl, toolPath: matchedTool.path })
-        : undefined;
-      const targetAuthorized = usingChildSecret
-        ? isSameToolTargetEndpoint({ savedUrl: matchedSavedOutbound, targetUrl: targetOutbound })
-        : savedBaseUrl.trim()
-          ? isTargetUrlWithinBaseUrl({ savedBaseUrl, targetUrl: targetOutbound })
-          : isSameToolTargetEndpoint({ savedUrl: matchedSavedOutbound, targetUrl: targetOutbound });
-
-      if (!targetAuthorized) {
+  const effectiveHeaderSecret = await resolveHttpToolRunHeaderSecret({
+    headerSecret,
+    appId,
+    toolName,
+    apiSchemaStr,
+    params,
+    baseUrl,
+    toolPath,
+    method,
+    loadSavedToolSet: async (targetAppId) => {
+      const { app } = await authApp({
+        req,
+        authToken: true,
+        appId: targetAppId,
+        per: WritePermissionVal
+      });
+      if (app.type !== AppTypeEnum.httpToolSet) {
         throw new UserConfigError(
-          'Target URL changed; please re-enter credentials instead of reusing saved secrets'
+          'Saved headerSecret can only be resolved from an HTTP toolset app'
         );
       }
+      const latestVersion = await getAppLatestVersion(app._id, app);
+      const decodedNodes = decodeHttpToolSetNodesFromStorage(latestVersion.nodes);
+      return parseSavedHttpToolSetSecretConfig(decodedNodes[0]?.toolConfig?.httpToolSet);
     }
-
-    return resolved;
-  })();
+  });
 
   return RunHttpToolResponseSchema.parse(
     await runHTTPTool({

@@ -26,7 +26,7 @@ import type { RunWorkflowProps, WorkflowRuntimeSummaryType } from '../type';
 import { dispatchRunTool } from '../child/runTool';
 import type { AppToolRuntimeType } from '@fastgpt/global/core/app/tool/type';
 import { decryptSecretValue } from '../../../../common/secret/utils';
-import { isSecretValueConfigured, parseSecretValue } from '@fastgpt/global/common/secret/utils';
+import { hasConfiguredPasswordValue } from '@fastgpt/global/common/secret/utils';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { getWorkflowFileInputsFromValue } from '../context/variables';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
@@ -254,19 +254,16 @@ export const runPluginWorkflow = async ({
           const externalVal = hasExternalValue ? workflowToolVariables[input.key] : undefined;
           const isPasswordInput = input.renderTypeList.includes(FlowNodeInputTypeEnum.password);
           // 预览节点已剥离插件默认密码；调用方未覆写或传空占位时回退使用数据库保存的插件默认密码。
-          const hasConfiguredExternalPassword =
-            isPasswordInput &&
-            externalVal !== undefined &&
-            externalVal !== '' &&
-            !(parseSecretValue(externalVal) && !isSecretValueConfigured(externalVal));
+          const configuredPasswordValue = hasConfiguredPasswordValue(input.value)
+            ? input.value
+            : input.defaultValue;
           let val = isPasswordInput
-            ? hasConfiguredExternalPassword
+            ? hasConfiguredPasswordValue(externalVal)
               ? externalVal
-              : input.value
+              : configuredPasswordValue
             : hasExternalValue
               ? externalVal
-              : input.value;
-          val ??= input.defaultValue;
+              : (input.value ?? input.defaultValue);
           if (isPasswordInput) {
             val = decryptSecretValue(val);
             if (hasExternalValue) maskedPasswords[input.key] = maskSecretValue(val);

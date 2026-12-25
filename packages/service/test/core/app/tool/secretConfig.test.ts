@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatChatConfigSecrets,
   formatToolInputSecrets,
   hydrateClientWorkflowSecrets,
   maskChatConfigSecretsForDetail,
@@ -8,8 +9,9 @@ import {
   stripClientPreviewSecrets
 } from '@fastgpt/service/core/app/tool/secretConfig';
 import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
+import { getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
-import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
+import { decryptSecret, encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -410,11 +412,14 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
       type: 'manual',
       value: { token: { secret: toolCipher } }
     });
-    expect((submittedNodes[3].inputs[0].value as any)[0].config).toEqual({
-      apiKey: { secret: agentToolCipher },
-      [NodeInputKeyEnum.systemInputConfig]: {
-        type: 'team',
-        secretId: '68ad85a7463006c963799a10'
+    const selectedToolsVal = submittedNodes[3].inputs[0].value;
+    expect(Array.isArray(selectedToolsVal) ? selectedToolsVal[0] : undefined).toMatchObject({
+      config: {
+        apiKey: { secret: agentToolCipher },
+        [NodeInputKeyEnum.systemInputConfig]: {
+          type: 'team',
+          secretId: '68ad85a7463006c963799a10'
+        }
       }
     });
     // 复制节点找不到原 nodeId 历史密文，应被清空而不是报错或复用其他节点密文
@@ -422,7 +427,161 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
     expect(submittedChatConfig?.variables?.[0].defaultValue).toEqual({ secret: varCipher });
   });
 
-  it('hard-rejects client-submitted raw ciphertexts and URL changes reusing masked toolSet secrets', () => {
+  it('encrypts password node defaultValue and chatConfig password variable plaintexts on save', () => {
+    const inputs: FlowNodeInputItemType[] = [
+      {
+        key: 'apiKey',
+        label: 'API Key',
+        renderTypeList: [FlowNodeInputTypeEnum.password],
+        value: { value: 'input-plain' },
+        defaultValue: { value: 'default-plain' }
+      }
+    ];
+    formatToolInputSecrets({ inputs, flowNodeType: FlowNodeTypeEnum.pluginInput });
+    expect(inputs[0].value).toEqual({ secret: expect.any(String) });
+    expect(inputs[0].defaultValue).toEqual({ secret: expect.any(String) });
+    expect(decryptSecret(getSecretCipherValue(inputs[0].defaultValue))).toBe('default-plain');
+
+    const chatConfig = {
+      variables: [
+        {
+          id: 'v1',
+          key: 'pwd',
+          label: 'Password',
+          description: '',
+          type: VariableInputEnum.password,
+          defaultValue: { value: 'var-plain' }
+        }
+      ]
+    };
+    formatChatConfigSecrets(chatConfig);
+    expect(chatConfig.variables[0].defaultValue).toEqual({ secret: expect.any(String) });
+    expect(decryptSecret(getSecretCipherValue(chatConfig.variables[0].defaultValue))).toBe(
+      'var-plain'
+    );
+  });
+
+  it('masks plaintext secrets inside unresolved agent selectedTools.config and hydrates inline toolSet debug nodes', () => {
+    const fallbackNodes = [
+      {
+        nodeId: 'agent-1',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [],
+            value: [
+              {
+                id: 'missing-tool',
+                config: {
+                  plainKey: { value: 'plain-secret' },
+                  normalParam: 'ordinary-string',
+                  [NodeInputKeyEnum.systemInputConfig]: {
+                    type: 'manual',
+                    value: {
+                      token: { value: 'manual-plain-secret' },
+                      count: { value: 0 },
+                      refField: { ref: ['start', 'token'] }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+
+    maskWorkflowNodesSecretsForDetail(fallbackNodes);
+    const serialized = JSON.stringify(fallbackNodes);
+    expect(serialized).not.toContain('plain-secret');
+    expect(serialized).not.toContain('manual-plain-secret');
+    expect(fallbackNodes[0].inputs[0].value).toEqual([
+      {
+        id: 'missing-tool',
+        config: {
+          plainKey: { secret: SecretMaskedValue },
+          normalParam: 'ordinary-string',
+          [NodeInputKeyEnum.systemInputConfig]: {
+            type: 'manual',
+            value: {
+              token: { secret: SecretMaskedValue },
+              count: { value: 0 },
+              refField: { ref: ['start', 'token'] }
+            }
+          }
+        }
+      }
+    ]);
+
+    const mcpCipher = encryptSecret('inline-mcp-token');
+    const httpCipher = encryptSecret('inline-http-token');
+    const debugNodes = [
+      {
+        nodeId: 'inline-mcp-1',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [],
+        toolConfig: {
+          mcpTool: {
+            url: 'https://mcp.example.com/sse',
+            toolName: 'ping',
+            headerSecret: { Authorization: { secret: SecretMaskedValue } }
+          }
+        }
+      },
+      {
+        nodeId: 'inline-http-1',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [],
+        toolConfig: {
+          httpTool: {
+            name: 'search',
+            baseUrl: 'https://api.example.com/v1',
+            path: '/v1/search',
+            method: 'GET',
+            headerSecret: { Authorization: { secret: SecretMaskedValue } }
+          }
+        }
+      }
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: debugNodes,
+      previousNodes: [
+        {
+          nodeId: 'inline-mcp-1',
+          flowNodeType: FlowNodeTypeEnum.toolSet,
+          inputs: [],
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://mcp.example.com/sse',
+              headerSecret: { Authorization: { secret: mcpCipher } },
+              toolList: []
+            }
+          }
+        },
+        {
+          nodeId: 'inline-http-1',
+          flowNodeType: FlowNodeTypeEnum.toolSet,
+          inputs: [],
+          toolConfig: {
+            httpToolSet: {
+              baseUrl: 'https://api.example.com/v1',
+              headerSecret: { Authorization: { secret: httpCipher } },
+              toolList: []
+            }
+          }
+        }
+      ]
+    });
+    expect(debugNodes[0].toolConfig?.mcpTool?.headerSecret).toEqual({
+      Authorization: { secret: mcpCipher }
+    });
+    expect(debugNodes[1].toolConfig?.httpTool?.headerSecret).toEqual({
+      Authorization: { secret: httpCipher }
+    });
+  });
+
+  it('hard-rejects client-submitted raw ciphertexts (including malformed headerSecret) and URL changes reusing masked toolSet secrets', () => {
     const cipher = encryptSecret('leaked-or-forged');
 
     expect(() =>
@@ -436,6 +595,27 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
                 key: 'apiKey',
                 renderTypeList: [FlowNodeInputTypeEnum.password],
                 value: { secret: cipher }
+              }
+            ]
+          }
+        ]
+      })
+    ).toThrow(UserConfigError);
+
+    expect(() =>
+      hydrateClientWorkflowSecrets({
+        nodes: [
+          {
+            nodeId: 'http-node',
+            flowNodeType: FlowNodeTypeEnum.httpRequest468,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.headerSecret,
+                renderTypeList: [],
+                value: {
+                  Authorization: { secret: cipher },
+                  Malformed: 123
+                }
               }
             ]
           }

@@ -150,6 +150,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
 
   await beforeUpdateAppFormat({
     nodes: normalizedWorkflow.nodes,
+    chatConfig: normalizedWorkflow.chatConfig,
     teamId,
     tmbId
   });

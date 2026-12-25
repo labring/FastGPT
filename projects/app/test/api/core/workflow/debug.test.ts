@@ -5,7 +5,11 @@ import {
 } from '@fastgpt/global/openapi/core/workflow/api';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
+import { NodeInputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -321,6 +325,159 @@ describe('workflow debug API chatId', () => {
         debugCheckpoint: { scopes: {}, pendingInterrupts: [] }
       })
     ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('hydrates masked draft secrets before dispatch, masks memoryNodes/newVariables in response, and rejects raw client ciphertexts', async () => {
+    const headerCipher = encryptSecret('debug-http-header-token');
+    const mcpCipher = encryptSecret('debug-mcp-token');
+    const varCipher = encryptSecret('debug-var-password');
+
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [
+        {
+          nodeId: 'http-1',
+          flowNodeType: FlowNodeTypeEnum.httpRequest468,
+          name: 'HTTP',
+          inputs: [
+            {
+              key: NodeInputKeyEnum.headerSecret,
+              label: 'Auth',
+              renderTypeList: [],
+              value: { Authorization: { secret: headerCipher } }
+            }
+          ],
+          outputs: []
+        },
+        {
+          nodeId: 'mcp-toolset-1',
+          flowNodeType: FlowNodeTypeEnum.toolSet,
+          name: 'MCP ToolSet',
+          inputs: [],
+          outputs: [],
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://mcp.example.com/sse',
+              headerSecret: { Authorization: { secret: mcpCipher } },
+              toolList: []
+            }
+          }
+        }
+      ],
+      edges: [],
+      chatConfig: {
+        variables: [
+          {
+            id: 'v1',
+            key: 'pwd',
+            label: 'Password',
+            description: '',
+            type: VariableInputEnum.password,
+            defaultValue: { secret: varCipher }
+          }
+        ]
+      },
+      resources: []
+    });
+
+    mocks.dispatchWorkFlow.mockImplementation(async (params: { runtimeNodes: unknown[] }) => ({
+      debugResponse: {
+        memoryEdges: [],
+        memoryNodes: params.runtimeNodes,
+        entryNodeIds: ['http-1'],
+        nodeResponses: {}
+      },
+      newVariables: {
+        pwd: { secret: varCipher },
+        plainVar: 'visible'
+      },
+      flatNodeResponses: []
+    }));
+
+    const res = WorkflowDebugResponseSchema.parse(
+      await callDebug({
+        appId,
+        nodes: [
+          {
+            nodeId: 'http-1',
+            flowNodeType: FlowNodeTypeEnum.httpRequest468,
+            name: 'HTTP',
+            inputs: [
+              {
+                key: NodeInputKeyEnum.headerSecret,
+                label: 'Auth',
+                renderTypeList: [],
+                value: { Authorization: { secret: SecretMaskedValue } }
+              }
+            ],
+            outputs: []
+          },
+          {
+            nodeId: 'mcp-toolset-1',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            name: 'MCP Tool',
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              mcpTool: {
+                url: 'https://mcp.example.com/sse',
+                toolName: 'ping',
+                headerSecret: { Authorization: { secret: SecretMaskedValue } }
+              }
+            }
+          }
+        ],
+        edges: [],
+        variables: {
+          pwd: { secret: SecretMaskedValue }
+        }
+      })
+    );
+
+    // dispatchWorkFlow 收到的是查库回填后的真密文
+    const dispatchArgs = mocks.dispatchWorkFlow.mock.calls[0][0];
+    expect(dispatchArgs.runtimeNodes[0].inputs[0].value).toEqual({
+      Authorization: { secret: headerCipher }
+    });
+    expect(dispatchArgs.runtimeNodes[1].toolConfig.mcpTool.headerSecret).toEqual({
+      Authorization: { secret: mcpCipher }
+    });
+    expect(dispatchArgs.variables.pwd).toEqual({ secret: varCipher });
+
+    // 返回给客户端的 memoryNodes 与 newVariables 必须完全脱敏，不含真密文
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain(headerCipher);
+    expect(serialized).not.toContain(mcpCipher);
+    expect(serialized).not.toContain(varCipher);
+    expect(res.newVariables).toEqual({
+      pwd: { secret: SecretMaskedValue },
+      plainVar: 'visible'
+    });
+
+    // 客户端直接提交真密文必须被硬拒绝
+    mocks.dispatchWorkFlow.mockClear();
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            nodeId: 'http-1',
+            flowNodeType: FlowNodeTypeEnum.httpRequest468,
+            name: 'HTTP',
+            inputs: [
+              {
+                key: NodeInputKeyEnum.headerSecret,
+                label: 'Auth',
+                renderTypeList: [],
+                value: { Authorization: { secret: headerCipher } }
+              }
+            ],
+            outputs: []
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

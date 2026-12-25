@@ -8,14 +8,27 @@ import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import type {
+  FlowNodeTemplateType,
+  StoreNodeItemType
+} from '@fastgpt/global/core/workflow/type/node';
+import type {
+  CopyAppResponseType,
+  GetAppDetailResponseType
+} from '@fastgpt/global/openapi/core/app/common/api';
+import type { PublishAppResponseType } from '@fastgpt/global/openapi/core/app/version/api';
 import { decryptSecret, encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import {
   getAppDraftWorkflow,
@@ -60,6 +73,25 @@ import runMcpToolHandler from '@/pages/api/core/app/mcpTools/runTool';
 import getMcpToolsHandler from '@/pages/api/core/app/mcpTools/getTools';
 import chatInitHandler from '@/pages/api/core/chat/init';
 import outLinkInitHandler from '@/pages/api/core/chat/outLink/init';
+
+const readCipherFromValue = (value: unknown): string => {
+  if (!isPlainRecord(value) || typeof value.secret !== 'string') {
+    throw new Error(`Expected secret cipher wrapper, got: ${JSON.stringify(value)}`);
+  }
+  return value.secret;
+};
+
+const readHeaderSecretFromToolConfig = (
+  toolConfig: unknown,
+  key: 'mcpToolSet' | 'httpToolSet'
+): Record<string, unknown> => {
+  if (!isPlainRecord(toolConfig)) throw new Error('Expected toolConfig record');
+  const entry = toolConfig[key];
+  if (!isPlainRecord(entry) || !isPlainRecord(entry.headerSecret)) {
+    throw new Error(`Expected ${key}.headerSecret record`);
+  }
+  return entry.headerSecret;
+};
 
 describe('secret isolation across preview, chat init, editor detail, save, and debug APIs', () => {
   beforeEach(() => {
@@ -133,7 +165,11 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
     });
 
     // 1. 只读协作者调用 getPreviewNode 不应拿到密文或明文
-    const previewRes = await Call(getPreviewNodeHandler, {
+    const previewRes = await Call<
+      Record<string, never>,
+      { appId: string; getLatestVersion: boolean },
+      FlowNodeTemplateType
+    >(getPreviewNodeHandler, {
       auth: reader,
       query: { appId, getLatestVersion: true }
     });
@@ -141,10 +177,10 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
     const previewText = JSON.stringify(previewRes.data);
     expect(previewText).not.toContain(storedPassword.secret);
     expect(previewText).not.toContain('TOP-SECRET-API-KEY');
-    const previewApiKey = (previewRes.data as any).inputs.find((i: any) => i.key === 'apiKey');
+    const previewApiKey = previewRes.data?.inputs.find((item) => item.key === 'apiKey');
     expect(previewApiKey).toBeDefined();
-    expect(previewApiKey.value).toBeUndefined();
-    expect(previewApiKey.defaultValue).toBeUndefined();
+    expect(previewApiKey?.value).toBeUndefined();
+    expect(previewApiKey?.defaultValue).toBeUndefined();
 
     // 2. 对话初始化与公开外链初始化均不得泄漏插件默认密码密文
     const chatInitRes = await Call(chatInitHandler, {
@@ -229,45 +265,45 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
       chatConfig: {}
     });
 
+    const legacyToolNode: StoreNodeItemType = {
+      nodeId: 'legacy-tool',
+      flowNodeType: FlowNodeTypeEnum.tool,
+      name: 'Legacy Tool',
+      inputs: [
+        {
+          key: 'token',
+          label: 'Token',
+          renderTypeList: [FlowNodeInputTypeEnum.password],
+          valueType: WorkflowIOValueTypeEnum.string,
+          value: { secret: httpCipher }
+        }
+      ],
+      outputs: [],
+      toolConfig: {
+        httpTool: {
+          name: 'legacyHttp',
+          description: 'legacy',
+          baseUrl: 'https://api.example.com',
+          path: '/v1',
+          method: 'GET',
+          headerSecret: { Authorization: { secret: httpCipher } }
+        },
+        mcpTool: {
+          name: 'legacyMcp',
+          description: 'legacy',
+          url: 'https://mcp.example.com',
+          headerSecret: { 'X-Mcp': { secret: mcpCipher } }
+        }
+      }
+    };
+
     await injectRepo(AppVersionRepoToken).create({
       data: {
         tmbId: owner.tmbId,
         appId,
         versionName: 'legacy',
         isPublish: true,
-        nodes: [
-          {
-            nodeId: 'legacy-tool',
-            flowNodeType: FlowNodeTypeEnum.tool,
-            name: 'Legacy Tool',
-            inputs: [
-              {
-                key: 'token',
-                label: 'Token',
-                renderTypeList: [FlowNodeInputTypeEnum.password],
-                valueType: WorkflowIOValueTypeEnum.string,
-                value: { secret: httpCipher }
-              }
-            ],
-            outputs: [],
-            toolConfig: {
-              httpTool: {
-                name: 'legacyHttp',
-                description: 'legacy',
-                baseUrl: 'https://api.example.com',
-                path: '/v1',
-                method: 'GET',
-                headerSecret: { Authorization: { secret: httpCipher } }
-              },
-              mcpTool: {
-                name: 'legacyMcp',
-                description: 'legacy',
-                url: 'https://mcp.example.com',
-                headerSecret: { 'X-Mcp': { secret: mcpCipher } }
-              }
-            }
-          } as any
-        ],
+        nodes: [legacyToolNode],
         edges: [],
         chatConfig: {},
         time: new Date()
@@ -310,11 +346,9 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
     const mcpAppId = String(mcpCreateRes.data);
 
     const mcpStored = await getAppLatestVersion(mcpAppId);
-    const mcpStoredCipher = (
-      (mcpStored.nodes[0].toolConfig?.mcpToolSet as any).headerSecret.Authorization as {
-        secret: string;
-      }
-    ).secret;
+    const mcpStoredCipher = readCipherFromValue(
+      readHeaderSecretFromToolConfig(mcpStored.nodes[0].toolConfig, 'mcpToolSet').Authorization
+    );
     expect(decryptSecret(mcpStoredCipher)).toBe('MCP-SECRET-VALUE');
 
     await insertResourcePermissionDoc({
@@ -326,14 +360,20 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
     });
 
     // 2. 编辑详情接口只返回占位标记，不返回真密文
-    const detailRes = await Call(detailAppHandler, {
+    const detailRes = await Call<
+      Record<string, never>,
+      { appId: string },
+      GetAppDetailResponseType
+    >(detailAppHandler, {
       auth: owner,
       query: { appId: mcpAppId }
     });
     expect(detailRes.code).toBe(200);
     expect(JSON.stringify(detailRes.data)).not.toContain(mcpStoredCipher);
     expect(JSON.stringify(detailRes.data)).not.toContain('MCP-SECRET-VALUE');
-    expect((detailRes.data as any).nodes[0].toolConfig.mcpToolSet.headerSecret).toEqual({
+    expect(
+      readHeaderSecretFromToolConfig(detailRes.data?.nodes[0]?.toolConfig, 'mcpToolSet')
+    ).toEqual({
       Authorization: { secret: SecretMaskedValue }
     });
 
@@ -410,20 +450,29 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
     const mcpAfterUpdate = await getAppLatestVersion(mcpAppId);
     expect(
       decryptSecret(
-        (mcpAfterUpdate.nodes[0].toolConfig?.mcpToolSet as any).headerSecret.Authorization.secret
+        readCipherFromValue(
+          readHeaderSecretFromToolConfig(mcpAfterUpdate.nodes[0].toolConfig, 'mcpToolSet')
+            .Authorization
+        )
       )
     ).toBe('MCP-SECRET-VALUE');
 
     // 7. 服务端内部复制应用仍可正常保留数据库密文
-    const copyRes = await Call(copyAppHandler, {
-      auth: owner,
-      body: { appId: mcpAppId }
-    });
+    const copyRes = await Call<{ appId: string }, Record<string, never>, CopyAppResponseType>(
+      copyAppHandler,
+      {
+        auth: owner,
+        body: { appId: mcpAppId }
+      }
+    );
     expect(copyRes.code).toBe(200);
-    const copiedVersion = await getAppLatestVersion(String((copyRes.data as any).appId));
+    const copiedVersion = await getAppLatestVersion(String(copyRes.data?.appId));
     expect(
       decryptSecret(
-        (copiedVersion.nodes[0].toolConfig?.mcpToolSet as any).headerSecret.Authorization.secret
+        readCipherFromValue(
+          readHeaderSecretFromToolConfig(copiedVersion.nodes[0].toolConfig, 'mcpToolSet')
+            .Authorization
+        )
       )
     ).toBe('MCP-SECRET-VALUE');
 
@@ -498,12 +547,18 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
       chatConfig: {}
     });
 
-    const httpDetailRes = await Call(detailAppHandler, {
+    const httpDetailRes = await Call<
+      Record<string, never>,
+      { appId: string },
+      GetAppDetailResponseType
+    >(detailAppHandler, {
       auth: owner,
       query: { appId: String(httpAppId) }
     });
     expect(httpDetailRes.code).toBe(200);
-    expect((httpDetailRes.data as any).nodes[0].toolConfig.httpToolSet.headerSecret).toEqual({
+    expect(
+      readHeaderSecretFromToolConfig(httpDetailRes.data?.nodes[0]?.toolConfig, 'httpToolSet')
+    ).toEqual({
       Authorization: { secret: SecretMaskedValue }
     });
 
@@ -561,11 +616,14 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
     const httpStoredAfter = await getAppLatestVersion(String(httpAppId));
     expect(
       decryptSecret(
-        (httpStoredAfter.nodes[0].toolConfig?.httpToolSet as any).headerSecret.Authorization.secret
+        readCipherFromValue(
+          readHeaderSecretFromToolConfig(httpStoredAfter.nodes[0].toolConfig, 'httpToolSet')
+            .Authorization
+        )
       )
     ).toBe('HTTP-PARENT-SECRET');
 
-    // 10. 工作流插件 detail -> publish 回传占位标记后保留密文，拒绝真密文
+    // 10. 工作流插件 detail -> publish 回传占位标记后保留密文，加密 chatConfig 密码变量，并拒绝真密文
     const pluginCreate = await Call(createAppHandler, {
       auth: owner,
       body: {
@@ -579,7 +637,19 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
             targetHandle: 'plugin-out-target-left'
           }
         ],
-        chatConfig: {},
+        chatConfig: {
+          variables: [
+            {
+              id: 'var-pwd-1',
+              key: 'chatPwd',
+              label: 'Chat Password',
+              description: '',
+              type: VariableInputEnum.password,
+              valueType: WorkflowIOValueTypeEnum.string,
+              defaultValue: { value: 'CHAT-VAR-SECRET' }
+            }
+          ]
+        },
         nodes: [
           {
             nodeId: 'plugin-in',
@@ -591,7 +661,8 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
                 label: 'API Key',
                 renderTypeList: [FlowNodeInputTypeEnum.password],
                 valueType: WorkflowIOValueTypeEnum.string,
-                value: { value: 'PLUGIN-PUBLISH-SECRET' }
+                value: { value: 'PLUGIN-PUBLISH-SECRET' },
+                defaultValue: { value: 'PLUGIN-DEFAULT-SECRET' }
               }
             ],
             outputs: []
@@ -608,33 +679,67 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
     });
     expect(pluginCreate.code, String(pluginCreate.error)).toBe(200);
     const pluginAppId = String(pluginCreate.data);
-    const pluginDetail = await Call(detailAppHandler, {
+    const pluginBeforeDetail = await getAppLatestVersion(pluginAppId);
+    expect(
+      decryptSecret(
+        readCipherFromValue(pluginBeforeDetail.chatConfig?.variables?.[0]?.defaultValue)
+      )
+    ).toBe('CHAT-VAR-SECRET');
+    expect(
+      decryptSecret(readCipherFromValue(pluginBeforeDetail.nodes[0].inputs[0].defaultValue))
+    ).toBe('PLUGIN-DEFAULT-SECRET');
+
+    const pluginDetail = await Call<
+      Record<string, never>,
+      { appId: string },
+      GetAppDetailResponseType
+    >(detailAppHandler, {
       auth: owner,
       query: { appId: pluginAppId }
     });
-    expect((pluginDetail.data as any).nodes[0].inputs[0].value).toEqual({
+    const detailData = pluginDetail.data;
+    if (!detailData) throw new Error('Expected plugin detail data');
+    expect(detailData.nodes[0].inputs[0].value).toEqual({
+      secret: SecretMaskedValue
+    });
+    expect(detailData.chatConfig?.variables?.[0]?.defaultValue).toEqual({
       secret: SecretMaskedValue
     });
 
-    const publishRes = await Call(publishAppHandler, {
+    const publishRes = await Call<
+      Record<string, unknown>,
+      { appId: string },
+      PublishAppResponseType
+    >(publishAppHandler, {
       auth: owner,
       query: { appId: pluginAppId },
       body: {
-        nodes: (pluginDetail.data as any).nodes,
-        edges: (pluginDetail.data as any).edges,
-        chatConfig: {},
+        nodes: detailData.nodes,
+        edges: detailData.edges,
+        chatConfig: detailData.chatConfig,
         isPublish: true,
         returnWorkflow: true
       }
     });
     expect(publishRes.code, String(publishRes.error)).toBe(200);
-    expect((publishRes.data as any).workflow.nodes[0].inputs[0].value).toEqual({
+    expect(publishRes.data?.workflow?.nodes[0].inputs[0].value).toEqual({
+      secret: SecretMaskedValue
+    });
+    expect(publishRes.data?.workflow?.chatConfig?.variables?.[0]?.defaultValue).toEqual({
       secret: SecretMaskedValue
     });
     const pluginAfterPublish = await getAppLatestVersion(pluginAppId);
-    expect(decryptSecret((pluginAfterPublish.nodes[0].inputs[0].value as any).secret)).toBe(
+    expect(decryptSecret(readCipherFromValue(pluginAfterPublish.nodes[0].inputs[0].value))).toBe(
       'PLUGIN-PUBLISH-SECRET'
     );
+    expect(
+      decryptSecret(readCipherFromValue(pluginAfterPublish.nodes[0].inputs[0].defaultValue))
+    ).toBe('PLUGIN-DEFAULT-SECRET');
+    expect(
+      decryptSecret(
+        readCipherFromValue(pluginAfterPublish.chatConfig?.variables?.[0]?.defaultValue)
+      )
+    ).toBe('CHAT-VAR-SECRET');
 
     const forgedPublish = await Call(publishAppHandler, {
       auth: owner,
@@ -642,17 +747,17 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
       body: {
         nodes: [
           {
-            ...(pluginDetail.data as any).nodes[0],
+            ...detailData.nodes[0],
             inputs: [
               {
-                ...(pluginDetail.data as any).nodes[0].inputs[0],
+                ...detailData.nodes[0].inputs[0],
                 value: { secret: mcpStoredCipher }
               }
             ]
           },
-          (pluginDetail.data as any).nodes[1]
+          detailData.nodes[1]
         ],
-        edges: (pluginDetail.data as any).edges,
+        edges: detailData.edges,
         chatConfig: {},
         isPublish: true
       }
