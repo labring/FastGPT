@@ -392,9 +392,13 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionFreeExpireDTO[]>;
 
+  /** 按团队游标读取未过期订阅，返回单个付费订阅或多个订阅的团队。 */
+  listReminderTeams?: (
+    params: { activeAfter: Date; afterTeamId?: string; limit: number } & DbReadOptions
+  ) => Promise<{ items: { teamId: string; notifyDataset: boolean }[]; nextCursor?: string }>;
+
   listTeamIdsWithMultipleActivePlans: (
     params: {
-      includeSinglePaid?: boolean;
       activeAfter: Date;
     } & DbReadOptions
   ) => Promise<string[]>;

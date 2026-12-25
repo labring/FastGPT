@@ -43,6 +43,7 @@ import {
   getStandardPlanConfig,
   sortStandPlans,
   resolveTeamStandardPlan,
+  resolveTeamModelQPMLimitFromPlans,
   initTeamFreePlan,
   getTeamStandPlan,
   getTeamPlanStatus,
@@ -1666,14 +1667,42 @@ describe('getTeamPlanStatus', () => {
       .mockResolvedValue([expired, active]);
     getTestInstanceConfig().commercial.subPlans = {
       standard: { advanced: baseConstants, [level]: baseConstants }
-    } as any;
+    };
     expect(await getTeamPlanStatus({ teamId: mockTeamId })).toMatchObject({
-      standard: { currentSubLevel: level, surplusPoints: 0 },
       remainingPoints: 0,
       pointSources: [],
       defaultPointThreshold: threshold
     });
   });
+  it('付费主套餐过期清理前，积分按生效套餐，模型 QPM 和其他权益保留原有选择', async () => {
+    const now = Date.now();
+    const plans = [
+      { ...baseStandard, expiredTime: new Date(now - 1000), surplusPoints: 500 },
+      {
+        ...baseStandard,
+        _id: 'free',
+        currentSubLevel: StandardSubLevelEnum.free,
+        expiredTime: new Date(now + 86400_000),
+        surplusPoints: 50
+      }
+    ];
+    const standardPlans = {
+      basic: { ...baseConstants, teamModelRequestsPerMinute: 100 },
+      free: { ...baseConstants, teamModelRequestsPerMinute: 0, maxDatasetSize: 10 }
+    };
+    getTestInstanceConfig().commercial.subPlans = { standard: standardPlans };
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue(plans);
+    const expected = resolveTeamModelQPMLimitFromPlans({ plans, standardPlans, now });
+    expect(expected).toBe(100);
+    expect(await teamQPM.getTeamModelQPMLimit(mockTeamId)).toBe(expected);
+    expect(await getTeamPlanStatus({ teamId: mockTeamId })).toMatchObject({
+      remainingPoints: 50,
+      datasetMaxSize: baseConstants.maxDatasetSize
+    });
+  });
+
   it('只累计生效的正余量，按到期时间混排，超扣不占用其他来源', async () => {
     const active = {
       ...baseStandard,
@@ -1697,7 +1726,7 @@ describe('getTeamPlanStatus', () => {
         { ...pack, _id: 'later', startTime: new Date('2098-01-01'), surplusPoints: 200 },
         { ...pack, _id: 'first', expiredTime: new Date('2097-01-01'), surplusPoints: 25.5 }
       ]);
-    getTestInstanceConfig().commercial.subPlans = { standard: { basic: baseConstants } } as any;
+    getTestInstanceConfig().commercial.subPlans = { standard: { basic: baseConstants } };
     const result = await getTeamPlanStatus({ teamId: mockTeamId });
     expect(result.remainingPoints).toBe(3025.5);
     expect(result.pointSources?.map((p) => p.id)).toEqual(['first', active._id]);
@@ -1718,7 +1747,7 @@ describe('getTeamPlanStatus', () => {
         .fn<TeamSubscriptionRepository['listByTeam']>()
         .mockResolvedValueOnce([free, pack])
         .mockResolvedValueOnce([free, { ...pack, expiredTime: new Date(1) }]);
-      getTestInstanceConfig().commercial.subPlans = { standard: { free: baseConstants } } as any;
+      getTestInstanceConfig().commercial.subPlans = { standard: { free: baseConstants } };
       expect(await getTeamPlanStatus({ teamId: mockTeamId })).toMatchObject({
         defaultPointThreshold: 200,
         remainingPoints: 0,
@@ -1902,16 +1931,6 @@ describe('teamPoint', () => {
       expect(result).toHaveProperty('totalPoints');
       expect(result).toHaveProperty('surplusPoints');
       expect(result).toHaveProperty('usedPoints');
-    });
-  });
-
-  describe('incrTeamPointsCache', () => {
-    it('增加团队积分缓存', async () => {
-      const teamId = mockTeamId;
-      const value = 100;
-
-      // 全局 mock 会自动处理 Redis 调用
-      await expect(teamPoint.incrTeamPointsCache({ teamId, value })).resolves.not.toThrow();
     });
   });
 

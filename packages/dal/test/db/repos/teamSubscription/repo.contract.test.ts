@@ -552,12 +552,28 @@ describe.each(
     });
     expect(multiActiveTeams).toEqual([team2]);
     if (ctx.dialect === 'mongo') {
-      const paidTeams = await repo.listTeamIdsWithMultipleActivePlans({
-        activeAfter: new Date(now),
-        includeSinglePaid: true
-      });
-      expect(paidTeams).toContain(tiedLatestPlan.teamId);
-      expect(paidTeams).not.toContain(team1);
+      const read = async () => {
+        const teams: string[] = [];
+        let afterTeamId: string | undefined;
+        do {
+          const page = await repo.listReminderTeams!({
+            activeAfter: new Date(now),
+            afterTeamId,
+            limit: 2
+          });
+          for (const item of page.items) {
+            expect(item.notifyDataset).toBe(item.teamId === team2);
+            teams.push(item.teamId);
+          }
+          afterTeamId = page.nextCursor;
+        } while (afterTeamId);
+        return teams;
+      };
+      const ids = await read();
+      expect(ids).toContain(tiedLatestPlan.teamId);
+      expect(ids).not.toContain(team1);
+      expect(ids).toEqual([...new Set(ids)].sort());
+      expect(await read()).toEqual(ids);
     }
 
     // 3. listExpiringSoon（未来 0~8 天内的非免费套餐）
@@ -2514,6 +2530,15 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
         }
       });
 
+      for (const afterTeamId of [undefined, teamId]) {
+        const page = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.listReminderTeams!({ activeAfter: new Date(now), afterTeamId, limit: 2 })
+        });
+        expect(page.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
+        expect(page.explain.hasCollscan).toBe(false);
+      }
       const byLevelExplain = await captureAndExplainMongoQuery({
         model,
         method: 'findOne',

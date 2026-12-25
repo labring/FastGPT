@@ -27,11 +27,11 @@ const BankPayConfigSchema = z.strictObject({
   description: textWithDefault()
 });
 
-const BillingNotifySmsTemplateSchema = z.strictObject({
+const BillingNotifySmsTemplateSchema = z.object({
   zh: z.string().max(2000).default('')
 });
 
-const BillingNotifyConfigSchema = z.strictObject({
+const BillingNotifyConfigSchema = z.object({
   // 积分用尽通知模板
   lackOfPoints: BillingNotifySmsTemplateSchema.prefault({}),
   // 积分剩余 30% 预警模板

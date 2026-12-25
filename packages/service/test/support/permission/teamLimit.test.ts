@@ -152,7 +152,7 @@ describe('checkTeamAIPoints', () => {
   });
 
   it('积分总量很大时仍按未舍入的微小正余量放行', async () => {
-    getTestInstanceConfig().commercial.subPlans = { standard: {} } as any;
+    getTestInstanceConfig().commercial.subPlans = { standard: {} };
     vi.spyOn(walletUtils.teamPoint, 'getTeamPoints').mockResolvedValue({
       totalPoints: 1e9,
       usedPoints: 1e9,

@@ -213,13 +213,18 @@ export const PointNoticeSchema = z.object({
 });
 export type PointNotice = z.infer<typeof PointNoticeSchema>;
 
-/** 团队通知目标及积分提醒设置。 */
+/** 已知缺省沿用默认值，无法解释的设置禁止发送，不影响其他通知。 */
+export const TeamPointNoticeReadSchema = z.object({
+  pointReminder: optionalNullToUndefined(PointReminderSchema).catch('off'),
+  pointNotice: optionalNullToUndefined(PointNoticeSchema).catch(undefined)
+});
+export type TeamPointNoticeDTO = z.infer<typeof TeamPointNoticeReadSchema>;
+
+/** 团队通知目标。 */
 export const TeamInformTargetReadSchema = z.object({
   _id: EntityIdSchema,
   ownerId: OptionalEntityIdSchema,
   name: OptionalDisplayStringSchema,
-  pointReminder: PointReminderSchema.optional(),
-  pointNotice: PointNoticeSchema.optional(),
   notificationAccount: NullableDisplayStringSchema
 });
 export type TeamInformTargetDTO = z.infer<typeof TeamInformTargetReadSchema>;
@@ -338,6 +343,10 @@ export type TeamRepository = {
   findExternalProviderById: (
     params: { id: string } & DbReadOptions
   ) => Promise<TeamExternalProviderDTO | null>;
+
+  findPointNoticeById?: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamPointNoticeDTO | null>;
 
   /** 条件更新提醒状态，防止旧扫描覆盖到账后的新周期。 */
   savePointNotice?: (

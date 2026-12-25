@@ -542,30 +542,64 @@ export class MongoTeamSubscriptionRepository
     return this.parseList(docs, TeamSubscriptionFreeExpireReadSchema);
   }
 
-  async listTeamIdsWithMultipleActivePlans({
+  async listReminderTeams({
     activeAfter,
-    includeSinglePaid,
+    afterTeamId,
+    limit,
     tx,
     useReadReplica
-  }: { activeAfter: Date; includeSinglePaid?: boolean } & DbReadOptions): Promise<string[]> {
+  }: {
+    activeAfter: Date;
+    afterTeamId?: string;
+    limit: number;
+  } & DbReadOptions) {
+    const opts = this.readOpts({ tx, useReadReplica });
+    const size = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 500 });
+    const filter: FilterQuery<TeamSubscriptionMongoDoc> = {
+      expiredTime: { $gt: PersistedDateSchema.parse(activeAfter) }
+    };
+    if (afterTeamId !== undefined)
+      filter.teamId = { $gt: this.oid(EntityIdSchema.parse(afterTeamId)) };
+    // 利用现有团队索引顺序，多读一行区分末尾单订阅和跨页多订阅。团队完整权益由处理时重新读取。
+    const rows = await this.model
+      .find(filter, { teamId: 1, type: 1, currentSubLevel: 1 }, opts)
+      .hint({ teamId: 1, type: 1, expiredTime: -1 })
+      .sort({ teamId: 1 })
+      .limit(size + 1)
+      .lean();
+    const items: { teamId: string; notifyDataset: boolean }[] = [];
+    let nextCursor: string | undefined;
+    for (let i = 0; i < Math.min(size, rows.length); ) {
+      const row = this.parseRow(rows[i], TeamSubscriptionCandidateReadSchema);
+      const teamId = row.teamId;
+      let end = i + 1;
+      while (end < rows.length && String(rows[end].teamId) === teamId) end++;
+      const notifyDataset = end - i > 1;
+      if (
+        notifyDataset ||
+        row.type !== SubTypeEnum.standard ||
+        (row.currentSubLevel && row.currentSubLevel !== StandardSubLevelEnum.free)
+      ) {
+        items.push({ teamId, notifyDataset });
+      }
+      if (rows.length > size) nextCursor = teamId;
+      i = end;
+    }
+    return { items, nextCursor };
+  }
+
+  async listTeamIdsWithMultipleActivePlans({
+    activeAfter,
+    tx,
+    useReadReplica
+  }: { activeAfter: Date } & DbReadOptions): Promise<string[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
     const validActiveAfter = PersistedDateSchema.parse(activeAfter);
 
     const pipeline: PipelineStage[] = [
       {
         $match: {
-          expiredTime: { $gt: validActiveAfter },
-          ...(includeSinglePaid
-            ? {
-                $or: [
-                  { type: { $in: [SubTypeEnum.extraPoints, SubTypeEnum.extraDatasetSize] } },
-                  {
-                    type: SubTypeEnum.standard,
-                    currentSubLevel: { $exists: true, $nin: [null, StandardSubLevelEnum.free] }
-                  }
-                ]
-              }
-            : {})
+          expiredTime: { $gt: validActiveAfter }
         }
       },
       {
@@ -576,7 +610,7 @@ export class MongoTeamSubscriptionRepository
       },
       {
         $match: {
-          subscriptionCount: { $gte: includeSinglePaid ? 1 : 2 }
+          subscriptionCount: { $gte: 2 }
         }
       },
       {

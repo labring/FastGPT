@@ -60,9 +60,7 @@ async function handler(
         getTeamPlanStatus({
           teamId
         }),
-        teamRepo.savePointNotice
-          ? teamRepo.findActiveInformTargetById({ id: teamId, useReadReplica: false })
-          : undefined,
+        teamRepo.findPointNoticeById?.({ id: teamId, useReadReplica: false }),
         countEffectiveTeamMembers(teamId),
         injectRepo(AppRepoToken).count({
           teamId: String(teamId),

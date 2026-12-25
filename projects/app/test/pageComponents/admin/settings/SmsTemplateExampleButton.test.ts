@@ -76,7 +76,8 @@ describe('SmsTemplateExampleButton', () => {
   });
 
   it('defines non-empty example copy for every admin SMS template', () => {
-    expect(Object.keys(SMS_TEMPLATE_EXAMPLES)).toHaveLength(14);
+    expect(SMS_TEMPLATE_EXAMPLES.pointsLow).toContain('${name}');
+    expect(SMS_TEMPLATE_EXAMPLES.pointsLow).toContain('${threshold}');
     for (const template of Object.values(SMS_TEMPLATE_EXAMPLES)) {
       expect(template.trim().length).toBeGreaterThan(0);
     }

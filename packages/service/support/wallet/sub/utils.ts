@@ -1,3 +1,6 @@
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
@@ -185,6 +188,14 @@ export const getPlansCanHideShareBrand = ({
   );
 };
 
+/** 积分实际到账时在同一事务开启新周期，旧扫描按版本失效。 */
+export const resetPointNotice = async (teamId: string, tx: DbSession) =>
+  injectRepo(TeamRepoToken).savePointNotice?.({
+    id: String(teamId),
+    notice: { revision: createEntityId(), lowCount: 0, exhausted: false },
+    tx
+  });
+
 export const initTeamFreePlan = async ({
   teamId,
   isWecomTeam = false,
@@ -241,6 +252,17 @@ export const initTeamFreePlan = async ({
     return null;
   })();
 
+  const grant = async <T>(write: (session: DbSession) => Promise<T>) => {
+    const apply = async (session: DbSession) => {
+      const changed = await write(session);
+      if (changed && freePoints > 0) await resetPointNotice(normalizedTeamId, session);
+      return changed;
+    };
+    return tx
+      ? apply(tx)
+      : runInTransaction(apply, { repos: [TeamSubscriptionRepoToken, TeamRepoToken] });
+  };
+
   // Reset one month free plan
   if (freePlan) {
     if (createOnlyIfMissing) {
@@ -264,13 +286,16 @@ export const initTeamFreePlan = async ({
     };
 
     if (expectedExpiredTime !== undefined && teamSubRepo.resetExpiredFreePlanById) {
-      const updated = await teamSubRepo.resetExpiredFreePlanById({
-        id: freePlan._id,
-        expectedExpiredTime,
-        grantPoints: freePoints,
-        data: baseResetPatch,
-        tx
-      });
+      const reset = teamSubRepo.resetExpiredFreePlanById;
+      const updated = await grant((tx) =>
+        reset({
+          id: freePlan._id,
+          expectedExpiredTime,
+          grantPoints: freePoints,
+          data: baseResetPatch,
+          tx
+        })
+      );
       if (!updated) {
         return freePlan;
       }
@@ -285,11 +310,14 @@ export const initTeamFreePlan = async ({
       ...baseResetPatch,
       surplusPoints: freePoints
     };
-    await teamSubRepo.updateById({
-      id: freePlan._id,
-      data: resetPatch,
-      tx
-    });
+    const updated = await grant((tx) =>
+      teamSubRepo.updateById({
+        id: freePlan._id,
+        data: resetPatch,
+        tx
+      })
+    );
+    if (!updated) return freePlan;
     return {
       ...freePlan,
       ...resetPatch
@@ -299,24 +327,26 @@ export const initTeamFreePlan = async ({
   const now = new Date();
   let created;
   try {
-    created = await teamSubRepo.create({
-      data: {
-        teamId: normalizedTeamId,
-        type: SubTypeEnum.standard,
-        currentMode: SubModeEnum.month,
-        nextMode: SubModeEnum.month,
-        startTime: now,
-        expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
+    created = await grant((tx) =>
+      teamSubRepo.create({
+        data: {
+          teamId: normalizedTeamId,
+          type: SubTypeEnum.standard,
+          currentMode: SubModeEnum.month,
+          nextMode: SubModeEnum.month,
+          startTime: now,
+          expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
 
-        currentSubLevel: StandardSubLevelEnum.free,
-        nextSubLevel: StandardSubLevelEnum.free,
+          currentSubLevel: StandardSubLevelEnum.free,
+          nextSubLevel: StandardSubLevelEnum.free,
 
-        totalPoints: freePoints,
-        surplusPoints: freePoints,
-        ...(specialConfig ?? {})
-      },
-      tx
-    });
+          totalPoints: freePoints,
+          surplusPoints: freePoints,
+          ...(specialConfig ?? {})
+        },
+        tx
+      })
+    );
   } catch (error) {
     if (createOnlyIfMissing && isDbUniqueConflictError(error)) {
       return [];
@@ -347,14 +377,7 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   standardConstants?: TeamStandardSubPlanItemType;
   resolvedStandard?: TeamPlanStandardType;
 } => {
-  return resolveStandardPlanDetails(getCurrentStandardPlans(plans, now), standardPlans, now);
-};
-
-const resolveStandardPlanDetails = <T extends TeamSubPlanRecord>(
-  teamStandardPlans: T[],
-  standardPlans: StandSubPlanLevelMapType | undefined,
-  now: number
-) => {
+  const teamStandardPlans = getCurrentStandardPlans(plans, now);
   const standardPlan = teamStandardPlans[0];
   const standardLevel = standardPlan?.currentSubLevel;
   const standardConstants = standardLevel
@@ -500,18 +523,18 @@ const readTeamPlanSnapshot = async ({
 
   /* Get all standardPlans and active standardPlan */
   const now = Date.now();
-  const { teamStandardPlans, current, sources } = getTeamPointPlans(plans, now);
-  const { standardPlan, standardConstants, resolvedStandard } = resolveStandardPlanDetails(
-    teamStandardPlans,
+  // 权益延续订阅清理任务的切换时机。只有积分计算提前排除未生效和已过期来源。
+  const { standardPlan, standardConstants, resolvedStandard } = resolveTeamStandardPlan({
+    plans,
     standardPlans,
     now
-  );
-  const extraDatasetSize = plans.filter(
-    (plan) => plan.type === SubTypeEnum.extraDatasetSize && isActivePlan(plan, now)
-  );
+  });
+  const { teamStandardPlans: pointStandards, current, sources } = getTeamPointPlans(plans, now);
+  const pointStandard = pointStandards[0];
+  const extraDatasetSize = plans.filter((plan) => plan.type === SubTypeEnum.extraDatasetSize);
 
   // Free user, first login after expiration. The free subscription plan will be reset
-  if (teamStandardPlans.length === 0) {
+  if (pointStandards.length === 0) {
     if (hasRetriedFreePlanInit) {
       throw new Error(`Failed to initialize free standard plan for team ${teamId}`);
     }
@@ -520,10 +543,10 @@ const readTeamPlanSnapshot = async ({
     return readTeamPlanSnapshot({ teamId, hasRetriedFreePlanInit: true });
   }
   if (
-    standardPlan &&
-    standardPlan.expiredTime &&
-    standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
-    standardPlan.expiredTime.getTime() <= now
+    pointStandard &&
+    pointStandard.expiredTime &&
+    pointStandard.currentSubLevel === StandardSubLevelEnum.free &&
+    pointStandard.expiredTime.getTime() <= now
   ) {
     if (hasRetriedFreePlanInit) {
       throw new Error(`Failed to reset expired free standard plan for team ${teamId}`);
@@ -531,7 +554,7 @@ const readTeamPlanSnapshot = async ({
     logger.info('Initializing free standard plan', { teamId });
     await initTeamFreePlan({
       teamId,
-      expectedExpiredTime: standardPlan.expiredTime
+      expectedExpiredTime: pointStandard.expiredTime
     });
     return readTeamPlanSnapshot({ teamId, hasRetriedFreePlanInit: true });
   }
@@ -651,9 +674,6 @@ export const teamPoint = {
       surplusPoints: planStatus.remainingPoints ?? null,
       usedPoints: planStatus.usedPoints
     };
-  },
-  incrTeamPointsCache: async ({ teamId, value }: { teamId: string; value: number }) => {
-    await teamPointCache.incrementSurplus({ teamId, value });
   },
   updateTeamPointsCache: async ({
     teamId,

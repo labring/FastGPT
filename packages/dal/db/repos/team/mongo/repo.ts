@@ -16,6 +16,7 @@ import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateTeamWriteSchema,
   PointNoticeSchema,
+  TeamPointNoticeReadSchema,
   type PointNotice,
   DEFAULT_TEAM_PAGE_LIMIT,
   MAX_TEAM_PAGE_LIMIT,
@@ -70,8 +71,6 @@ const TEAM_INFORM_TARGET_PROJECTION = {
   _id: 1,
   ownerId: 1,
   name: 1,
-  pointReminder: 1,
-  pointNotice: 1,
   notificationAccount: 1
 } as const;
 const TEAM_ADMIN_PAGE_PROJECTION = {
@@ -449,6 +448,16 @@ export class MongoTeamRepository
     return this.parseNullable(doc, TeamExternalProviderReadSchema);
   }
 
+  async findPointNoticeById({ id, tx, useReadReplica }: { id: string } & DbReadOptions) {
+    const opts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
+    const oid = this.tryOid(id);
+    if (!oid) return null;
+    const doc = await this.model
+      .findOne({ _id: oid, deleteTime: null }, { _id: 0, pointReminder: 1, pointNotice: 1 }, opts)
+      .lean();
+    return this.parseNullable(doc, TeamPointNoticeReadSchema);
+  }
+
   async savePointNotice({
     id,
     notice,
@@ -459,6 +468,7 @@ export class MongoTeamRepository
     notice: PointNotice;
     expectedRevision?: string | null;
   } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
     const oid = this.tryOid(id);
     if (!oid) return false;
     const result = await this.model.updateOne(
@@ -468,7 +478,7 @@ export class MongoTeamRepository
         ...(expectedRevision !== undefined ? { 'pointNotice.revision': expectedRevision } : {})
       },
       { $set: { pointNotice: PointNoticeSchema.parse(notice) } },
-      this.txOpts(tx)
+      txOpts
     );
     return result.matchedCount > 0;
   }

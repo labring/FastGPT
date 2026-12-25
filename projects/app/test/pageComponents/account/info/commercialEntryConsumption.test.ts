@@ -38,7 +38,7 @@ vi.mock('@/web/support/user/useUserStore', () => ({
   })
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key })
+  useSafeTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key })
 }));
 vi.mock('@fastgpt/web/hooks/useSystem', () => ({ useSystem: () => ({ isPc: true }) }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
