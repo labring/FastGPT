@@ -238,5 +238,43 @@ describe('executeInterruptSubmit & invalidateInterruptSession', () => {
     expect(await firstStop).toBe(true);
     expect(session.isCancelling).toBe(false);
     expect(cancellingChanges).toEqual([true, false]);
+
+    // 6. 同帧并发重复提交同一 answerId 时，同步 inFlightSubmitIds 门控只放行首次请求
+    const dupDeferred = Promise.withResolvers<SubmitRes>();
+    const dupSubmit = vi.fn(() => dupDeferred.promise);
+    const firstDup = executeInterruptSubmit(
+      makeSubmitArgs({ answerId: 'int-dup', submit: dupSubmit })
+    );
+    const secondDup = executeInterruptSubmit(
+      makeSubmitArgs({ answerId: 'int-dup', submit: dupSubmit })
+    );
+    expect(dupSubmit).toHaveBeenCalledTimes(1);
+    dupDeferred.resolve({ streamMode: 'existing', acceptedInterruptIds: ['int-dup'] });
+    await Promise.all([firstDup, secondDup]);
+    expect(session.inFlightSubmitIds.has('int-dup')).toBe(false);
+
+    // 7. 失效/版本漂移错误自动收敛：expired 触发 onRefreshRecords，version_changed 触发 onExpireVersionChanged
+    const expiredArgs = makeSubmitArgs({
+      answerId: 'int-expired',
+      submit: vi.fn(async () => {
+        throw { statusText: 'chatInterruptExpired' };
+      })
+    });
+    await executeInterruptSubmit(expiredArgs);
+    expect(expiredArgs.onError).toHaveBeenCalledTimes(1);
+    expect(expiredArgs.onRefreshRecords).toHaveBeenCalledTimes(1);
+
+    const onExpireVersionChanged = vi.fn(async () => undefined);
+    const versionArgs = makeSubmitArgs({
+      answerId: 'int-ver',
+      submit: vi.fn(async () => {
+        throw { statusText: 'chatInterruptVersionChanged' };
+      }),
+      onExpireVersionChanged
+    });
+    await executeInterruptSubmit(versionArgs);
+    expect(versionArgs.onError).toHaveBeenCalledTimes(1);
+    expect(onExpireVersionChanged).toHaveBeenCalledTimes(1);
+    expect(versionArgs.onRefreshRecords).not.toHaveBeenCalled();
   });
 });

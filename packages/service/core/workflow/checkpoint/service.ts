@@ -6,6 +6,7 @@ import type {
   ChatCheckpointScope
 } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { DbReadOptions, DbWriteOptions } from '@fastgpt/dal/db/types';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
@@ -18,10 +19,8 @@ import { sortPendingInterrupts } from './context';
 import type { AnsweringInterruptInput } from './type';
 import { normalizeAndValidateInterruptAnswer } from '../../chat/interactiveCard';
 
-export const WORKFLOW_INTERRUPT_EXPIRED_ERROR =
-  'Interactive prompt has expired or already been submitted';
-export const WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR =
-  'Workflow version has changed since this interactive prompt was created';
+export const WORKFLOW_INTERRUPT_EXPIRED_ERROR = ChatErrEnum.chatInterruptExpired;
+export const WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR = ChatErrEnum.chatInterruptVersionChanged;
 
 /**
  * 将提交的批量答卷按 `interruptId` 去重匹配到活跃中断集合，并逐项校验归一化载荷；
@@ -80,22 +79,6 @@ export type ResolveChatCheckpointResult =
       answeringInterrupt: PendingInterruptEntry;
       answeringInterrupts: AnsweringInterruptInput[];
     };
-
-const assertCheckpointAppVersionMatches = ({
-  checkpoint,
-  expectedAppVersionId
-}: {
-  checkpoint: ChatCheckpointDomainDTO;
-  expectedAppVersionId?: string;
-}): void => {
-  if (
-    checkpoint.appVersionId &&
-    expectedAppVersionId &&
-    checkpoint.appVersionId !== expectedAppVersionId
-  ) {
-    throw new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR);
-  }
-};
 
 /**
  * 会话交互断点控制面服务（chat_checkpoints）：
@@ -162,10 +145,17 @@ export class ChatCheckpointService {
       return { kind: 'none' };
     }
 
-    assertCheckpointAppVersionMatches({
-      checkpoint: active,
-      expectedAppVersionId: appVersionId
-    });
+    const hasVersionMismatch = Boolean(
+      active.appVersionId && appVersionId && active.appVersionId !== appVersionId
+    );
+    if (hasVersionMismatch) {
+      // 普通新消息请求（未显式指定 interruptId/interruptAnswers）遇到应用发版漂移时，
+      // 自动作废陈旧断点并按新版本开启新对话，避免固定 chatId 被旧断点永久锁死。
+      if (!normalizedInterruptId && !hasExplicitAnswers) {
+        return { kind: 'none' };
+      }
+      throw new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR);
+    }
 
     if (hasExplicitAnswers && interruptAnswers) {
       const matched = matchAndValidateInterruptAnswers({

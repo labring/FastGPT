@@ -337,8 +337,8 @@ describe('ChatCheckpointService', () => {
       await service.resolveForResume({
         ...scope,
         interruptAnswers: [
-          { interruptId: 'biz-2', payload: 'opt2' },
-          { interruptId: 'biz-1', payload: 'opt1' }
+          { interruptId: 'biz-2', payload: 'V1' },
+          { interruptId: 'biz-1', payload: 'V1' }
         ]
       })
     ).toEqual({
@@ -346,16 +346,16 @@ describe('ChatCheckpointService', () => {
       checkpoint: active,
       answeringInterrupt: biz2,
       answeringInterrupts: [
-        { entry: biz2, payload: 'opt2', isStructuredAnswer: true },
-        { entry: biz1, payload: 'opt1', isStructuredAnswer: true }
+        { entry: biz2, payload: 'V1', isStructuredAnswer: true },
+        { entry: biz1, payload: 'V1', isStructuredAnswer: true }
       ]
     });
     await expect(
       service.resolveForResume({
         ...scope,
         interruptAnswers: [
-          { interruptId: 'biz-1', payload: 'opt1' },
-          { interruptId: 'biz-1', payload: 'dup' }
+          { interruptId: 'biz-1', payload: 'V1' },
+          { interruptId: 'biz-1', payload: 'V1' }
         ]
       })
     ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
@@ -364,12 +364,16 @@ describe('ChatCheckpointService', () => {
     );
     expect(repo.deleteByChat).not.toHaveBeenCalled();
 
-    // Version drift guard: rejects when checkpoint.appVersionId differs from current published appVersionId
+    // Version drift guard: rejects explicit interrupt resume, but auto-unlocks plain new messages
     const versioned = makeCheckpoint({ appVersionId: 'ver-1', pendingInterrupts: [biz1] });
     vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
     await expect(
       service.resolveForResume({ ...scope, interruptId: 'biz-1', appVersionId: 'ver-2' })
     ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    expect(await service.resolveForResume({ ...scope, appVersionId: 'ver-2' })).toEqual({
+      kind: 'none'
+    });
 
     vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
     expect(

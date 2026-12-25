@@ -887,6 +887,42 @@ export const chats2GPTMessages = ({
 
   const EXPIRED_INTERACTIVE_RESPONSE = 'Prompt expired before user replied.';
   const isClosedInteractiveCard = (status: InteractiveCardStatus) => status === 'expired';
+  // 跨 AI 消息迁移的并行交互卡（如双并行 Agent 依次作答 agentAsk 时，AI_1 的兄弟卡先标 expired 再于 AI_2 续答或双双过期）
+  // 仅在最后出现该 interruptId 的消息处投影，避免旧消息伪造重复的 EXPIRED_INTERACTIVE_RESPONSE 与 tool_call。
+  const laterInterruptIndexById = new Map<string, number>();
+  sourceMessages.forEach((msg, msgIndex) => {
+    if (msg.obj !== ChatRoleEnum.AI) return;
+    msg.value.forEach((val) => {
+      if (val.displayOnly || !val.interactive) {
+        return;
+      }
+      laterInterruptIndexById.set(val.interactive.interruptId, msgIndex);
+    });
+  });
+  const isSupersededExpiredCard = (
+    card: Pick<PersistedInteractiveCard, 'interruptId' | 'status'>,
+    itemIndex: number
+  ) =>
+    isClosedInteractiveCard(card.status) &&
+    (laterInterruptIndexById.get(card.interruptId) ?? -1) > itemIndex;
+  // 跨并行 Agent 共用同一 ask_user toolCallId（如均从 call_0 起始）时，仅在发生冲突时按 interruptId 确定性重映射，
+  // 既防止严格 LLM API 报重复 tool_call_id 400，又保持普通工具与既有单 Agent ID 语义零变化。
+  const usedAskToolCallIds = new Set<string>();
+  const resolveAskToolCallId = (ask: { interruptId: string; params: { toolCallId: string } }) => {
+    const rawId = ask.params.toolCallId;
+    if (!usedAskToolCallIds.has(rawId)) {
+      usedAskToolCallIds.add(rawId);
+      return rawId;
+    }
+    let candidate = `${rawId}__${ask.interruptId}`;
+    let suffix = 2;
+    while (usedAskToolCallIds.has(candidate)) {
+      candidate = `${rawId}__${ask.interruptId}_${suffix}`;
+      suffix += 1;
+    }
+    usedAskToolCallIds.add(candidate);
+    return candidate;
+  };
 
   /**
    * 逆序查找当前 AI 消息中最后一张直调 query 续跑卡：
@@ -922,7 +958,9 @@ export const chats2GPTMessages = ({
     const interactive = getLatestQueryInteractiveCard(item);
     if (!interactive || interactive.type !== 'agentAsk') return;
     const parsed = AgentAskInteractiveSchema.safeParse(interactive);
-    return parsed.success ? { ...parsed.data, status: interactive.status } : undefined;
+    return parsed.success
+      ? { ...parsed.data, interruptId: interactive.interruptId, status: interactive.status }
+      : undefined;
   };
   const getAskResponse = (
     ask: NonNullable<ReturnType<typeof getAsk>>,
@@ -962,6 +1000,8 @@ export const chats2GPTMessages = ({
   type NormalizedChatToolContext = {
     toolCall: ChatCompletionMessageToolCall;
     toolResponse: ChatCompletionToolMessageParam;
+    /** 若 toolCall.id 发生跨 Agent 冲突重映射，保留原始 toolCallId 供 value.toolCallIds 稳定排序。 */
+    rawToolCallId?: string;
   };
   const isNormalizedChatToolContext = (
     item: NormalizedChatToolContext | undefined
@@ -1339,14 +1379,16 @@ export const chats2GPTMessages = ({
             : [];
           const currentAsk = getAsk({ ...item, value: [value] });
           if (previewToolContext) contexts.push(previewToolContext);
-          if (reserveTool && currentAsk) {
+          if (reserveTool && currentAsk && !isSupersededExpiredCard(currentAsk, index)) {
             const response = isClosedInteractiveCard(currentAsk.status)
               ? EXPIRED_INTERACTIVE_RESPONSE
               : getAskResponse(currentAsk, next);
-            if (response !== undefined)
+            if (response !== undefined) {
+              const askToolCallId = resolveAskToolCallId(currentAsk);
               contexts.push({
+                rawToolCallId: currentAsk.params.toolCallId,
                 toolCall: {
-                  id: currentAsk.params.toolCallId,
+                  id: askToolCallId,
                   type: 'function',
                   function: {
                     name: 'ask_user',
@@ -1355,15 +1397,16 @@ export const chats2GPTMessages = ({
                 },
                 toolResponse: {
                   role: ChatCompletionRequestMessageRoleEnum.Tool,
-                  tool_call_id: currentAsk.params.toolCallId,
+                  tool_call_id: askToolCallId,
                   content: response
                 }
               });
+            }
           }
           contexts.sort(
             (a, b) =>
-              (value.toolCallIds?.indexOf(a.toolCall.id) ?? 0) -
-              (value.toolCallIds?.indexOf(b.toolCall.id) ?? 0)
+              (value.toolCallIds?.indexOf(a.rawToolCallId ?? a.toolCall.id) ?? 0) -
+              (value.toolCallIds?.indexOf(b.rawToolCallId ?? b.toolCall.id) ?? 0)
           );
           const assistant: ChatCompletionMessageParam = {
             dataId,
@@ -1504,18 +1547,20 @@ export const chats2GPTMessages = ({
         // Agent ask tool
         if (reserveTool && value.interactive) {
           const ask = getAsk({ ...item, value: [value] });
-          const response = ask
-            ? isClosedInteractiveCard(ask.status)
-              ? EXPIRED_INTERACTIVE_RESPONSE
-              : getAskResponse(ask, next)
-            : undefined;
+          const response =
+            ask && !isSupersededExpiredCard(ask, index)
+              ? isClosedInteractiveCard(ask.status)
+                ? EXPIRED_INTERACTIVE_RESPONSE
+                : getAskResponse(ask, next)
+              : undefined;
           if (ask && response !== undefined) {
+            const askToolCallId = resolveAskToolCallId(ask);
             appendAssistantToolCall({
-              id: ask.params.toolCallId,
+              id: askToolCallId,
               functionName: 'ask_user',
               params: ask.params.arguments
             });
-            appendToolMessage({ id: ask.params.toolCallId, response });
+            appendToolMessage({ id: askToolCallId, response });
           }
         }
 

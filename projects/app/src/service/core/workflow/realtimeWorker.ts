@@ -273,7 +273,7 @@ export const executeAppChatRealtimeRun = async ({
       titleSender?.close();
       void hotInterruptController?.stopListening();
     },
-    onAfterLeaseReleased: async () => {
+    onBeforeLeaseRelease: async () => {
       await hotInterruptController?.cleanup();
     },
     listenRunScopedStopSignal: input.apiVersion === 'v1',
@@ -581,7 +581,7 @@ export const executeAppTestRealtimeRun = async ({
     onCleanupBeforeError: () => {
       void hotInterruptController?.stopListening();
     },
-    onAfterLeaseReleased: async () => {
+    onBeforeLeaseRelease: async () => {
       await hotInterruptController?.cleanup();
     },
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {

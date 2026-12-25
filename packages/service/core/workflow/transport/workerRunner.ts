@@ -226,7 +226,7 @@ export const runRealtimeWorkerLifecycle = async ({
   setResult,
   execute,
   onCleanupBeforeError,
-  onAfterLeaseReleased,
+  onBeforeLeaseRelease,
   listenRunScopedStopSignal = false,
   abortSignal,
   leaseLostSignal,
@@ -244,8 +244,8 @@ export const runRealtimeWorkerLifecycle = async ({
     markFinalized: () => void;
   }) => Promise<RealtimeWorkerLifecycleResult>;
   onCleanupBeforeError?: () => void;
-  /** 可选：在释放生成租约后的 finally 中执行清理（供热中断控制面在未正常封口时按 runId 精确清理 DB activeRun）。 */
-  onAfterLeaseReleased?: () => Promise<void> | void;
+  /** 可选：在释放生成租约及 failChatRound 之前执行清理（并在 finally 幂等兜底，供热中断控制面按 runId 精确清理 DB activeRun）。 */
+  onBeforeLeaseRelease?: () => Promise<void> | void;
   /** 为 `v1` 开启按 `runId` 隔离的断连停止信号监听，与会话级 `chatId` 主动停止解耦，防跨轮误杀。 */
   listenRunScopedStopSignal?: boolean;
   /** 可选本机直跑模式下的内存中止信号（与失租及 run 级 Redis 停止信号合并为 `externalStopSignal`）。 */
@@ -391,7 +391,8 @@ export const runRealtimeWorkerLifecycle = async ({
         return;
       }
 
-      // 终态落库后先释放生成租约（不依赖客户端读流速度），避免客户端立即发起下一轮撞 409。
+      // 终态落库后先清理未封口热通道，再释放生成租约（不依赖客户端读流速度），避免客户端立即发起下一轮撞 409 或命中失效热收件箱。
+      await Promise.resolve(onBeforeLeaseRelease?.()).catch(() => undefined);
       await releaseOwnedLease();
 
       // 写入 answerStop 等终态前控制帧，再写入终止帧并将流 TTL 缩至 30s。
@@ -402,6 +403,8 @@ export const runRealtimeWorkerLifecycle = async ({
     } catch (error) {
       onCleanupBeforeError?.();
       await writer.fence();
+      // 在 failChatRound 与释放生成租约前先清理未封口 activeRun，杜绝 dispatchWorkFlow 入口前抛错或异常早停期间敞开热收件箱。
+      await Promise.resolve(onBeforeLeaseRelease?.()).catch(() => undefined);
 
       let effectiveError: unknown = error;
       // 已明确失去生成租约时严禁再回写 DB，防止脑裂旧 Worker 覆写新接管轮次或历史消息状态。
@@ -445,8 +448,9 @@ export const runRealtimeWorkerLifecycle = async ({
       });
     } finally {
       await runStopController?.cleanup().catch(() => undefined);
+      // 幂等兜底：若前面早退或首次 clearActiveRun 瞬时失败，确保在释放生成租约前再次收敛未封口 activeRun。
+      await Promise.resolve(onBeforeLeaseRelease?.()).catch(() => undefined);
       await releaseOwnedLease();
-      await Promise.resolve(onAfterLeaseReleased?.()).catch(() => undefined);
       if (!isLocalExecution) {
         await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
       }

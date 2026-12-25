@@ -58,7 +58,7 @@ export const SelectOptionsComponent = React.memo(function SelectOptionsComponent
   return (
     <Box maxW={'100%'}>
       {!hideDescription && <DescriptionBox description={description} />}
-      <Box w={'250px'}>
+      <Box w={'100%'} maxW={'100%'}>
         <LeftRadio<string>
           py={3.5}
           gridGap={3}

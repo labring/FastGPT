@@ -9,6 +9,7 @@ import {
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
+import { reconcileTailPendingInterruptsWithCheckpoint } from '@fastgpt/service/core/chat/interrupt/service';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import {
@@ -107,6 +108,14 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
   });
 
   result.histories = stripInternalInteractiveFields(result.histories);
+  result.histories = await reconcileTailPendingInterruptsWithCheckpoint({
+    sourceType: resolvedSourceType,
+    sourceId: resolvedSourceId,
+    chatId,
+    teamId: authRes.teamId,
+    histories: result.histories,
+    hasMoreNext: result.hasMoreNext
+  });
 
   // Presign file urls
   result.histories = await addPreviewUrlToChatItems({

@@ -15,6 +15,7 @@ import type {
   GetRecordsV2ResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { insertAppDoc } from '@test/utils/appFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDoc, updateOneChatItemDoc } from '@test/utils/chatItemFixture';
@@ -674,6 +675,39 @@ describe('getRecords_v2 skill edit target', () => {
       ]
     });
 
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testUser.teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: reconcileChatId,
+      aiChatItemDataId: 'turn-1',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'select-active',
+          scopePath: 'root/select1',
+          priority: 1,
+          rootEntryNodeId: 'select1',
+          sourceNodeId: 'select1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
+          }
+        },
+        {
+          interruptId: 'form-open',
+          scopePath: 'root/form1',
+          priority: 1,
+          rootEntryNodeId: 'form1',
+          sourceNodeId: 'form1',
+          prompt: {
+            type: 'userInput',
+            params: { description: 'Open', inputForm: [] }
+          }
+        }
+      ]
+    });
+
     const [v2Active, paginatedActive] = await Promise.all([
       Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
         auth: testUser,
@@ -697,7 +731,7 @@ describe('getRecords_v2 skill edit target', () => {
       );
       expect(oldValues[0].interactive).not.toHaveProperty('parentToolCallId');
     }
-    // 末尾同一 AI 消息中的并行兄弟未决卡片均保留 pending，同时剥离内部字段且不派生 submitted
+    // 末尾同一 AI 消息中的并行兄弟未决卡片在活跃断点存在时均保留 pending，同时剥离内部字段且不派生 submitted
     for (const tailValues of [
       v2Tail?.obj === ChatRoleEnum.AI ? v2Tail.value : [],
       paginatedActive.data.list[1].value
@@ -708,6 +742,38 @@ describe('getRecords_v2 skill edit target', () => {
       ]);
       expect(tailValues[0].interactive).not.toHaveProperty('parentToolCallId');
       expect('submitted' in tailValues[1].interactive.params).toBe(false);
+    }
+
+    // 断点被 TTL 清理或删除后，尾条未决卡片在 getRecords_v2 与 getPaginationRecords 中均自动收敛为 expired
+    await chatCheckpointService.deleteByChat({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: reconcileChatId
+    });
+    const [v2Expired, paginatedExpired] = await Promise.all([
+      Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+        auth: testUser,
+        body: { appId, chatId: reconcileChatId, pageSize: 10 }
+      }),
+      Call<any, any, any>(paginationHandler, {
+        auth: testUser,
+        body: { appId, chatId: reconcileChatId, offset: 0, pageSize: 10 }
+      })
+    ]);
+    const v2ExpiredTail = v2Expired.data.list[1];
+    for (const tailValues of [
+      v2ExpiredTail?.obj === ChatRoleEnum.AI ? v2ExpiredTail.value : [],
+      paginatedExpired.data.list[1].value
+    ]) {
+      expect(
+        tailValues.map((v: { interactive?: { interruptId?: string; status?: string } }) => ({
+          id: v.interactive?.interruptId,
+          status: v.interactive?.status
+        }))
+      ).toEqual([
+        { id: 'select-active', status: 'expired' },
+        { id: 'form-open', status: 'expired' }
+      ]);
     }
   });
 

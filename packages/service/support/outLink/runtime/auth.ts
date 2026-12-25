@@ -64,8 +64,11 @@ const assertOutLinkQpmLimit = async (outLink: OutLinkSchemaType, uid: string) =>
 export async function authOutLinkLimit({
   outLink,
   outLinkUid,
-  question
-}: AuthOutLinkLimitProps): Promise<AuthOutLinkResponse> {
+  question,
+  resolveQuestion
+}: AuthOutLinkLimitProps & {
+  resolveQuestion?: () => Promise<string>;
+}): Promise<AuthOutLinkResponse> {
   if (!outLink.limit) {
     return { uid: outLinkUid };
   }
@@ -86,6 +89,7 @@ export async function authOutLinkLimit({
   if (!outLink.limit.hookUrl) {
     return { uid: outLinkUid };
   }
+  const effectiveQuestion = resolveQuestion ? await resolveQuestion() : question;
   try {
     const { data } = await axios<TokenAuthResponseType>({
       baseURL: outLink.limit.hookUrl,
@@ -93,7 +97,7 @@ export async function authOutLinkLimit({
       method: 'POST',
       data: {
         token: outLinkUid,
-        question
+        question: effectiveQuestion
       }
     });
 

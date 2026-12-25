@@ -723,4 +723,178 @@ describe('chats2GPTMessages parallel query + submit interactive coexistence', ()
       .map((m) => m.content);
     expect(mixedToolContents).toEqual(['RES_1', 'RES_2']);
   });
+
+  it('skips superseded migrated expired agentAsk on AI_1 and disambiguates duplicate call_0 across dual parallel agentAsk turns', () => {
+    const mkSameCallIdAsk = ({
+      interruptId,
+      status,
+      question,
+      options,
+      modelResponseId
+    }: {
+      interruptId: string;
+      status: InteractiveCardStatus;
+      question: string;
+      options: Array<{ value: string; summary: string }>;
+      modelResponseId: string;
+    }): AIChatItemValueItemType => ({
+      modelResponseId,
+      toolCallIds: ['call_0'],
+      interactive: {
+        type: 'agentAsk',
+        interruptId,
+        status,
+        params: {
+          toolCallId: 'call_0',
+          arguments: JSON.stringify({
+            reason: `Ask ${interruptId}`,
+            blockerType: 'user_choice',
+            questions: [{ question, options }]
+          })
+        }
+      }
+    });
+
+    const messages = chats2GPTMessages({
+      messages: [
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Start dual agents' } }] },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            mkSameCallIdAsk({
+              interruptId: 'int-ask-a',
+              status: 'submitted',
+              question: 'Region?',
+              options: regionOpts,
+              modelResponseId: 'resp-a'
+            }),
+            mkSameCallIdAsk({
+              interruptId: 'int-ask-b',
+              status: 'expired',
+              question: 'Tier?',
+              options: tierOpts,
+              modelResponseId: 'resp-b'
+            })
+          ]
+        },
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            { select: { type: 'agentAsk', questions: [{ question: 'Region?', value: 'cn' }] } }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            mkSameCallIdAsk({
+              interruptId: 'int-ask-b',
+              status: 'submitted',
+              question: 'Tier?',
+              options: tierOpts,
+              modelResponseId: 'resp-b'
+            })
+          ]
+        },
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            { select: { type: 'agentAsk', questions: [{ question: 'Tier?', value: 'pro' }] } }
+          ]
+        }
+      ],
+      reserveId: false,
+      reserveTool: true
+    });
+
+    const toolMessages = messages.filter(
+      (msg) => msg.role === ChatCompletionRequestMessageRoleEnum.Tool
+    );
+    const assistantToolCallIds = messages
+      .filter((msg) => msg.role === ChatCompletionRequestMessageRoleEnum.Assistant)
+      .flatMap((msg) => ('tool_calls' in msg && msg.tool_calls ? msg.tool_calls : []))
+      .map((tc) => tc.id);
+    const toolResultCallIds = toolMessages.map((msg) => msg.tool_call_id);
+
+    // 1. 已被 AI_2 接管的 AI_1 过期 ask_B 不再注入 "Prompt expired before user replied."
+    expect(toolMessages.some((m) => String(m.content).includes('Prompt expired'))).toBe(false);
+    // 2. 两次均使用原始 call_0 时，第二张按 interruptId 去重，避免相邻/跨轮重复 tool_call_id
+    expect(toolMessages).toHaveLength(2);
+    expect(new Set(toolResultCallIds).size).toBe(2);
+    expect(assistantToolCallIds).toEqual(toolResultCallIds);
+    expect(String(toolMessages[0].content)).toContain('cn');
+    expect(String(toolMessages[1].content)).toContain('pro');
+
+    // 3. AI_1 expired + AI_2 expired 双过期迁移卡只保留最后一次，且重映射后的 ask_user 严格按原始 toolCallIds 顺序排序
+    const doubleExpired = chats2GPTMessages({
+      messages: [
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Dual expired & ordered' } }] },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            mkSameCallIdAsk({
+              interruptId: 'int-exp-a',
+              status: 'submitted',
+              question: 'Region?',
+              options: regionOpts,
+              modelResponseId: 'resp-exp-a'
+            }),
+            mkSameCallIdAsk({
+              interruptId: 'int-exp-b',
+              status: 'expired',
+              question: 'Tier?',
+              options: tierOpts,
+              modelResponseId: 'resp-exp-b1'
+            })
+          ]
+        },
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            { select: { type: 'agentAsk', questions: [{ question: 'Region?', value: 'cn' }] } }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              ...mkSameCallIdAsk({
+                interruptId: 'int-exp-b',
+                status: 'expired',
+                question: 'Tier?',
+                options: tierOpts,
+                modelResponseId: 'resp-exp-b2'
+              }),
+              toolCallIds: ['call_other', 'call_0'],
+              tools: [
+                {
+                  id: 'call_other',
+                  functionName: 'lookup',
+                  toolName: 'Lookup',
+                  toolAvatar: '',
+                  params: '{}',
+                  response: 'looked-up'
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      reserveId: false,
+      reserveTool: true
+    });
+    const doubleExpiredTools = doubleExpired.filter(
+      (msg) => msg.role === ChatCompletionRequestMessageRoleEnum.Tool
+    );
+    expect(
+      doubleExpiredTools.filter((m) => String(m.content).includes('Prompt expired'))
+    ).toHaveLength(1);
+    const orderedAssistant = doubleExpired
+      .filter((msg) => msg.role === ChatCompletionRequestMessageRoleEnum.Assistant)
+      .at(-1);
+    expect(
+      orderedAssistant && 'tool_calls' in orderedAssistant
+        ? orderedAssistant.tool_calls?.map((tc) => tc.id)
+        : []
+    ).toEqual(['call_other', 'call_0__int-exp-b']);
+  });
 });

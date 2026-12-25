@@ -1,5 +1,6 @@
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { delay } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -82,7 +83,13 @@ const ATOMIC_INCREMENT_VERSION_EXPR = {
 } as const;
 
 const CHAT_UNIQUE_FIELDS = ['sourceType', 'sourceId', 'chatId'] as const;
-const ACTIVE_RUN_CAS_MAX_ATTEMPTS = 8;
+const ACTIVE_RUN_CAS_MAX_ATTEMPTS = 16;
+
+const backoffActiveRunCasRetry = async (attempt: number) => {
+  if (attempt <= 0) return;
+  const jitterMs = 4 + Math.floor(Math.random() * Math.min(20, attempt * 4));
+  await delay(jitterMs);
+};
 
 /** 兼容存量缺少 version 或显式为 null 的冷断点文档，与 ReadSchema 的 optionalNullToUndefined 语义对称。 */
 const buildVersionFilter = (currentVersion: number) =>
@@ -473,6 +480,7 @@ export class MongoChatCheckpointRepository
     const maxAttempts = inActiveTx ? 1 : ACTIVE_RUN_CAS_MAX_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (maxAttempts > 1) await backoffActiveRunCasRetry(attempt);
       const doc = this.parseNullable(
         await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
@@ -611,6 +619,7 @@ export class MongoChatCheckpointRepository
     const maxAttempts = inActiveTx ? 1 : ACTIVE_RUN_CAS_MAX_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (maxAttempts > 1) await backoffActiveRunCasRetry(attempt);
       const doc = this.parseNullable(
         await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
@@ -698,6 +707,7 @@ export class MongoChatCheckpointRepository
     const maxAttempts = inActiveTx ? 1 : ACTIVE_RUN_CAS_MAX_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (maxAttempts > 1) await backoffActiveRunCasRetry(attempt);
       const doc = this.parseNullable(
         await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
@@ -792,6 +802,7 @@ export class MongoChatCheckpointRepository
     const maxAttempts = this.isInActiveTransaction(txOpts) ? 1 : ACTIVE_RUN_CAS_MAX_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (maxAttempts > 1) await backoffActiveRunCasRetry(attempt);
       const doc = this.parseNullable(
         await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
@@ -842,6 +853,7 @@ export class MongoChatCheckpointRepository
     const maxAttempts = this.isInActiveTransaction(txOpts) ? 1 : ACTIVE_RUN_CAS_MAX_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (maxAttempts > 1) await backoffActiveRunCasRetry(attempt);
       const doc = this.parseNullable(
         await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema

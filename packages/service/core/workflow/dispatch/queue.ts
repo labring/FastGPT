@@ -1018,7 +1018,13 @@ export class WorkflowQueue {
     } finally {
       cleanupStopListener?.();
       await Promise.allSettled(running);
-      await this.hotInterruptController?.stopListening().catch(() => undefined);
+      // 主动停止、异常中断或预算耗尽跳过正常 tryBeginClosing 封口时，必须在 saveChat 与释放租约前立即清理 activeRun，
+      // 彻底封死并发热提交先返回 200 后静默丢答案的竞态窗口。
+      if (this.isStopping() || this.halted || budget.exhausted || this.fatalError) {
+        await this.hotInterruptController?.cleanup().catch(() => undefined);
+      } else {
+        await this.hotInterruptController?.stopListening().catch(() => undefined);
+      }
       if (budget.exhausted) fail(new UserError(budget.exhausted));
       this.closed = true;
     }

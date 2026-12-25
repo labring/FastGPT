@@ -5,15 +5,27 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { delay, isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { ChatGenerateStatusEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
+import {
+  ChatGenerateStatusEnum,
+  ChatRoleEnum,
+  isSkipSaveChatId
+} from '@fastgpt/global/core/chat/constants';
+import type {
+  ChatItemMiniType,
+  HistoricalChatItemType,
+  HistoricalChatItemWithResponsesType,
+  UserChatItemType
+} from '@fastgpt/global/core/chat/type';
 import type {
   PendingInterruptEntry,
   WorkflowInterruptAnswerItem
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { chatCheckpointService } from '../../workflow/checkpoint/service';
 import { getChatGenerationLeaseState, tryStartChatGenerationLease } from '../generationLease';
-import { formatInterruptAnswersText } from '../interactiveCard';
+import {
+  formatInterruptAnswersText,
+  reconcileTailPendingInteractiveCards
+} from '../interactiveCard';
 import type { ChatSourceParams } from '../source';
 import { setAgentRuntimeStop } from '../stop';
 import {
@@ -45,6 +57,64 @@ export const formatInterruptAnswersAsUserContent = (
     }
   ]
 });
+
+/**
+ * 历史读边界按活跃断点收敛尾消息僵尸 `pending` 卡片：
+ * 仅在末页且尾条 AI 消息实际包含 `pending` 卡片时点查 1 次 `chat_checkpoints`，
+ * 取 `pendingInterrupts ∪ activeRun.activeInterrupts` 并集（绝不误杀运行中热早推卡片），
+ * 不在并集内的无断点残余 `pending` 卡片统一投影为 `expired`。
+ */
+export const reconcileTailPendingInterruptsWithCheckpoint = async <
+  T extends ChatItemMiniType | HistoricalChatItemType | HistoricalChatItemWithResponsesType
+>({
+  sourceType,
+  sourceId,
+  chatId,
+  teamId,
+  histories,
+  hasMoreNext
+}: ChatSourceParams & {
+  chatId: string;
+  teamId?: string;
+  histories: readonly T[];
+  hasMoreNext: boolean;
+}): Promise<T[]> => {
+  if (hasMoreNext || histories.length === 0 || !chatId || isSkipSaveChatId(chatId)) {
+    return [...histories];
+  }
+  const lastItem = histories[histories.length - 1];
+  if (
+    lastItem.obj !== ChatRoleEnum.AI ||
+    !Array.isArray(lastItem.value) ||
+    !lastItem.value.some((entry) => !entry.displayOnly && entry.interactive?.status === 'pending')
+  ) {
+    return [...histories];
+  }
+
+  const checkpoint = await chatCheckpointService
+    .findByChat({
+      sourceType,
+      sourceId: String(sourceId),
+      chatId,
+      teamId
+    })
+    .catch(() => undefined);
+  // 查询异常时 fail-open 保留原卡片状态，避免瞬时 DB 抖动误伤活跃交互。
+  if (checkpoint === undefined) {
+    return [...histories];
+  }
+
+  const activeInterruptIds = new Set<string>([
+    ...(checkpoint?.pendingInterrupts ?? []).map((entry) => entry.interruptId),
+    ...(checkpoint?.activeRun?.activeInterrupts ?? []).map((entry) => entry.interruptId)
+  ]);
+
+  return reconcileTailPendingInteractiveCards({
+    histories,
+    hasMoreNext,
+    activeInterruptIds
+  });
+};
 
 /**
  * 放弃当前会话全部活跃交互（"放弃交互"逃生通道）：

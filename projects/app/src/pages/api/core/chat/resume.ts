@@ -11,7 +11,11 @@ import {
 } from '@fastgpt/global/openapi/core/ai/api';
 import { NextAPI } from '@/service/middleware/entry';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import {
+  assertTestChatWriteAccess,
+  authChatTargetCrud,
+  isTestChatRecord
+} from '@fastgpt/service/core/chat/auth';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
@@ -43,6 +47,7 @@ import { sseErrRes } from '@fastgpt/service/common/response';
 import { filterWorkflowFinalResponseData } from '@/service/core/workflow/nodeResponse';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
+import { reconcileTailPendingInterruptsWithCheckpoint } from '@fastgpt/service/core/chat/interrupt/service';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import {
   sanitizeOutLinkChatHistoryItem,
@@ -147,6 +152,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     outLinkAuthData,
     authToken: true
   });
+  assertTestChatWriteAccess({
+    isTestChat: isTestChatRecord(authRes.chat),
+    authType: authRes.authType,
+    isProxy: authRes.isProxy,
+    canWrite: authRes.canWrite
+  });
   const { teamId, showCite = true, canWrite = false } = authRes;
   const isOutLink = authRes.authType === AuthUserTypeEnum.outLink;
   const canReadModerationRecords = Boolean(canWrite);
@@ -190,7 +201,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       nodeResponseMode: isPlugin ? 'full' : 'preview'
     });
 
-    const publicHistories = stripInternalInteractiveFields(result.histories);
+    const publicHistories = await reconcileTailPendingInterruptsWithCheckpoint({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId,
+      teamId,
+      histories: stripInternalInteractiveFields(result.histories),
+      hasMoreNext: result.hasMoreNext
+    });
 
     const previewHistories = await addPreviewUrlToChatItems({
       histories: publicHistories,

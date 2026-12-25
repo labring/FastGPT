@@ -2704,6 +2704,7 @@ describe('dispatchRunAgent user context', () => {
       });
       const intA0 = mkInt('A0', 'agent1', 'call_0', true);
       const intA1 = mkInt('A1', 'agent1', 'call_1');
+      const intA10 = mkInt('A10', 'agent1', 'call_10');
       const intB0 = mkInt('B0', 'agent10', 'call_0');
 
       const mkAgentNode = (nodeId: string) => ({
@@ -2757,7 +2758,8 @@ describe('dispatchRunAgent user context', () => {
                   interactive: [intA0],
                   pausedTools: [
                     { toolCallId: 'call_0', interactive: [intA0] },
-                    { toolCallId: 'call_1', interactive: [intA1] }
+                    { toolCallId: 'call_1', interactive: [intA1] },
+                    { toolCallId: 'call_10', interactive: [intA10] }
                   ]
                 },
                 completeMessages: [],
@@ -2810,12 +2812,17 @@ describe('dispatchRunAgent user context', () => {
             : {})
         });
 
-      // Wave 1: agent1 挂起 call_0/A0 + call_1/A1，agent10 挂起 call_0/B0
+      // Wave 1: agent1 挂起 call_0/A0 + call_1/A1 + call_10/A10，agent10 挂起 call_0/B0
       const wave1 = await runParallel();
       const cp1 = wave1.workflowSuspendResult!;
-      expect(cp1.pendingInterrupts.map((e) => e.interruptId).sort()).toEqual(['A0', 'A1', 'B0']);
+      expect(cp1.pendingInterrupts.map((e) => e.interruptId).sort()).toEqual([
+        'A0',
+        'A1',
+        'A10',
+        'B0'
+      ]);
 
-      // 场景 1（单答 A1）：仅派发 agent1:call_1，私有队列无 B0，下一断点严格为 [A0, B0] 且入口归属唯一
+      // 场景 1（单答 A1）：仅派发 agent1:call_1，call_10 与 call_0 均留在私有队列，绝不前缀串台
       dispatched.length = 0;
       const singleRes = await runParallel(cp1, [{ entry: intA1, payload: 'Yes' }]);
       expect(dispatched).toEqual(['agent1:call_1']);
@@ -2826,9 +2833,9 @@ describe('dispatchRunAgent user context', () => {
           interrupts: Array<{ interruptId: string }>;
         }>;
       };
-      expect(singleAgent1State.queuedPausedTools).toHaveLength(1);
-      expect(singleAgent1State.queuedPausedTools[0].interrupts.map((i) => i.interruptId)).toEqual([
-        'A0'
+      expect(singleAgent1State.queuedPausedTools.map((t) => t.toolCallId)).toEqual([
+        'call_0',
+        'call_10'
       ]);
       expect(
         singleRes.workflowSuspendResult?.pendingInterrupts.map((e) => ({
@@ -2838,10 +2845,11 @@ describe('dispatchRunAgent user context', () => {
         }))
       ).toEqual([
         { id: 'A0', root: 'agent1', scope: 'root/agent1/call_0/child/leaf' },
+        { id: 'A10', root: 'agent1', scope: 'root/agent1/call_10/leaf' },
         { id: 'B0', root: 'agent10', scope: 'root/agent10/call_0/leaf' }
       ]);
 
-      // 场景 2（批答 A1 + B0 且 agent1 先进入恢复）：agent1 绝不误派发未答 A0，下一断点严格保留 A0
+      // 场景 2（批答 A1 + B0 且 agent1 先进入恢复）：agent1 绝不误派发未答 A0/A10，下一断点严格保留 A0/A10
       dispatched.length = 0;
       const batchRes = await runParallel(cp1, [
         { entry: intA1, payload: 'Yes' },
@@ -2854,14 +2862,18 @@ describe('dispatchRunAgent user context', () => {
           root: e.rootEntryNodeId,
           scope: e.scopePath
         }))
-      ).toEqual([{ id: 'A0', root: 'agent1', scope: 'root/agent1/call_0/child/leaf' }]);
+      ).toEqual([
+        { id: 'A0', root: 'agent1', scope: 'root/agent1/call_0/child/leaf' },
+        { id: 'A10', root: 'agent1', scope: 'root/agent1/call_10/leaf' }
+      ]);
 
-      // 场景 3（补答剩余 A0）：精确派发 agent1:call_0 并清空断点
+      // 场景 3（补答剩余 A0 + A10）：精确派发 agent1:call_0 与 agent1:call_10 并清空断点
       dispatched.length = 0;
       const finalRes = await runParallel(batchRes.workflowSuspendResult!, [
-        { entry: intA0, payload: 'Yes' }
+        { entry: intA0, payload: 'Yes' },
+        { entry: intA10, payload: 'Yes' }
       ]);
-      expect(dispatched).toEqual(['agent1:call_0']);
+      expect([...dispatched].sort()).toEqual(['agent1:call_0', 'agent1:call_10']);
       expect(finalRes.workflowSuspendResult).toBeUndefined();
     });
   });

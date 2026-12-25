@@ -331,6 +331,8 @@
   "interactive.pill.replied": "응답 완료",
   "interactive.pill.pending": "응답 대기",
   "interactive.pill.skipped": "건너뜀",
+  "interactive.error.expired": "이 대화형 프롬프트가 만료되었거나 이미 제출되었습니다",
+  "interactive.error.version_changed": "이 대화형 프롬프트가 생성된 후 워크플로 버전이 변경되었습니다",
   "view_all_citations": "모두 보기",
   "view_citations": "인용 보기",
   "sandbox_connection_closed": "샌드박스 연결이 종료되었습니다",

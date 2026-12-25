@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   getAppLatestVersion: vi.fn(),
   getChatItems: vi.fn(),
   findInitDetailBySourceChatId: vi.fn(),
+  findAuthCheckBySourceChatId: vi.fn(),
   getWorkflowFileLimits: vi.fn(),
   prepareWorkflowFileQuery: vi.fn(),
   preChatRound: vi.fn(),
@@ -42,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   getChatGenerationStatuses: vi.fn(),
   tryStartChatGenerationLease: vi.fn(),
   setAgentRuntimeStop: vi.fn(),
+  shouldWorkflowStop: vi.fn(),
   checkEntryModeration: vi.fn(),
   findActiveRunByChat: vi.fn(),
   enqueueActiveRunAnswers: vi.fn(),
@@ -83,7 +85,8 @@ vi.mock('@fastgpt/service/core/workflow/checkpoint/service', async (importOrigin
   }
 }));
 vi.mock('@fastgpt/service/core/chat/stop', () => ({
-  setAgentRuntimeStop: mocks.setAgentRuntimeStop
+  setAgentRuntimeStop: mocks.setAgentRuntimeStop,
+  shouldWorkflowStop: mocks.shouldWorkflowStop
 }));
 vi.mock('@/service/support/permission/auth/chatCompletion', () => ({
   authChatCompletionHeaderRequest: mocks.authChatCompletionHeaderRequest,
@@ -108,16 +111,20 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     ...actual,
     injectRepo: vi.fn((token: Parameters<typeof actual.injectRepo>[0]) => {
       if (token === ChatRepoToken) {
-        return { findInitDetailBySourceChatId: mocks.findInitDetailBySourceChatId };
+        return {
+          findInitDetailBySourceChatId: mocks.findInitDetailBySourceChatId,
+          findAuthCheckBySourceChatId: mocks.findAuthCheckBySourceChatId
+        };
       }
       if (token === ChatCheckpointRepoToken) {
         return mocks.hotChannelRepoEnabled
           ? {
+              findByChat: mocks.findCheckpointByChat,
               findActiveRunByChat: mocks.findActiveRunByChat,
               enqueueActiveRunAnswers: mocks.enqueueActiveRunAnswers,
               clearActiveRun: mocks.clearActiveRun
             }
-          : {};
+          : { findByChat: mocks.findCheckpointByChat };
       }
       if (token === ChatItemRepoToken) {
         return {
@@ -261,6 +268,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       source: ChatSourceEnum.online,
       publishSource: { type: ChatSourceEnum.online }
     });
+    mocks.findAuthCheckBySourceChatId.mockResolvedValue(null);
     mocks.getWorkflowFileLimits.mockResolvedValue({ maxFileAmount: 10, maxBytesPerFile: 1024 });
     mocks.prepareWorkflowFileQuery.mockImplementation(async ({ query }) => ({
       query,
@@ -289,6 +297,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       leaseLostSignal: new AbortController().signal
     });
     mocks.setAgentRuntimeStop.mockResolvedValue(undefined);
+    mocks.shouldWorkflowStop.mockResolvedValue(false);
     mocks.notifyWorkflowCommandWake.mockResolvedValue(undefined);
   });
 
@@ -298,7 +307,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       sourceId: appId,
       teamId,
       tmbId,
-      chat: { chatId: 'chat-1' }
+      chat: { chatId: 'chat-1', tmbId, source: ChatSourceEnum.online }
     });
     mocks.cancelChatActiveInterrupts.mockResolvedValue({
       cancelled: true,
@@ -324,7 +333,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
         sourceId: appId,
         teamId,
         tmbId,
-        chat: { chatId: 'chat-hot-api-cancel' }
+        chat: { chatId: 'chat-hot-api-cancel', tmbId, source: ChatSourceEnum.online }
       });
       mocks.cancelChatActiveInterrupts.mockImplementation((params) =>
         mocks.realCancelChatActiveInterrupts!(params)
@@ -994,7 +1003,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       expect(mocks.setAgentRuntimeStop).not.toHaveBeenCalled();
     }
 
-    mockTestCrudAuth({ chat: { chatId: 'chat-test-ok', source: ChatSourceEnum.test } });
+    mockTestCrudAuth({ chat: { chatId: 'chat-test-ok', tmbId, source: ChatSourceEnum.test } });
     mocks.cancelChatActiveInterrupts.mockResolvedValueOnce({
       cancelled: true,
       expiredInterruptIds: ['int-test-1']
@@ -1004,12 +1013,351 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       expiredInterruptIds: ['int-test-1']
     });
 
-    mockTestCrudAuth({ chat: { chatId: 'chat-test-ok', source: ChatSourceEnum.test } });
+    mockTestCrudAuth({ chat: { chatId: 'chat-test-ok', tmbId, source: ChatSourceEnum.test } });
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-stop-ok',
+      epoch: 1
+    });
     expect(await stopHandler(createReq({ appId, chatId: 'chat-test-ok' }), createRes())).toEqual({
       success: true,
       completed: false,
       chatGenerateStatus: ChatGenerateStatusEnum.done
     });
     expect(mocks.setAgentRuntimeStop).toHaveBeenCalledOnce();
+    expect(mocks.clearActiveRun).toHaveBeenCalledWith({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: 'chat-test-ok',
+      runId: 'run-stop-ok'
+    });
+  });
+
+  it('enforces cross-user ReadChatLog and App API Key source guards, omits password fields in share hookUrl question, and rejects hot submit after stop', async () => {
+    const otherTmbId = createEntityId();
+
+    // 1. 非 root 仅持有 ReadChatLog 查看他人会话时，submit / cancel / stop 一律拒绝 403
+    mocks.authChatCompletionHeaderRequest.mockResolvedValueOnce({
+      teamId,
+      tmbId,
+      app: { _id: appId, type: AppTypeEnum.workflow },
+      chat: { chatId: 'chat-other', tmbId: otherTmbId, source: ChatSourceEnum.online },
+      showCite: true,
+      authType: AuthUserTypeEnum.token,
+      isTestChat: false,
+      canWrite: true,
+      isRoot: false,
+      sourceName: 'App',
+      publishSource: { type: ChatSourceEnum.online },
+      responseAllData: true,
+      canReadModerationRecords: true,
+      hasVerifiedMember: true,
+      showRunningStatus: true
+    });
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-other',
+          answers: [{ interruptId: 'int-1', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    for (const badAuth of [
+      // ReadChatLog 跨人写操作
+      {
+        chat: { chatId: 'chat-other', tmbId: otherTmbId, source: ChatSourceEnum.online },
+        authType: AuthUserTypeEnum.token,
+        isRoot: false
+      },
+      // App API Key 跨渠道越权操作 online / share / feishu 会话一律拒绝（白名单仅允许 api）
+      {
+        chat: { chatId: 'chat-web', tmbId: otherTmbId, source: ChatSourceEnum.online },
+        authType: AuthUserTypeEnum.apikey,
+        apiKeyType: 'app',
+        isRoot: false
+      },
+      {
+        chat: {
+          chatId: 'chat-share-channel',
+          tmbId: otherTmbId,
+          source: ChatSourceEnum.share,
+          publishSource: { type: ChatSourceEnum.share, id: 'share-id-1' }
+        },
+        authType: AuthUserTypeEnum.apikey,
+        apiKeyType: 'app',
+        isRoot: false
+      },
+      {
+        chat: {
+          chatId: 'chat-feishu-channel',
+          tmbId: otherTmbId,
+          source: ChatSourceEnum.feishu,
+          publishSource: { type: ChatSourceEnum.feishu, id: 'feishu-id-1' }
+        },
+        authType: AuthUserTypeEnum.apikey,
+        apiKeyType: 'app',
+        isRoot: false
+      }
+    ]) {
+      mocks.authChatTargetCrud.mockResolvedValueOnce({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        teamId,
+        tmbId,
+        ...badAuth
+      });
+      await expect(
+        cancelHandler(createReq({ appId, chatId: badAuth.chat.chatId }), createRes())
+      ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+      mocks.authChatTargetCrud.mockResolvedValueOnce({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        teamId,
+        tmbId,
+        ...badAuth
+      });
+      await expect(
+        stopHandler(createReq({ appId, chatId: badAuth.chat.chatId }), createRes())
+      ).rejects.toBe(ChatErrEnum.unAuthChat);
+    }
+
+    // App API Key 在 submit 入口操作 online 会话同样被拒绝；操作 api 会话放行
+    mocks.authChatCompletionHeaderRequest.mockResolvedValueOnce({
+      teamId,
+      tmbId,
+      app: { _id: appId, type: AppTypeEnum.workflow },
+      chat: { chatId: 'chat-web', tmbId: otherTmbId, source: ChatSourceEnum.online },
+      showCite: true,
+      authType: AuthUserTypeEnum.apikey,
+      apiKeyType: 'app',
+      isTestChat: false,
+      canWrite: true,
+      isRoot: false,
+      sourceName: 'App',
+      publishSource: { type: ChatSourceEnum.api },
+      responseAllData: true,
+      canReadModerationRecords: true,
+      hasVerifiedMember: true,
+      showRunningStatus: true
+    });
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-web',
+          answers: [{ interruptId: 'int-1', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    // 2. 外链 shareId 鉴权后回调 resolveQuestion：
+    // 先校验 chat 存在性、publishSource 与 outLinkUid，再查 checkpoint 剥离 password；
+    // 同时模拟真实 authOutLinkChatStart 返回 authType=token 且外链已交接（outLink.tmbId !== chat.tmbId），合法访客须放行。
+    const sharePublishSource = { type: ChatSourceEnum.share, id: 'outlink-doc-1' } as const;
+    let capturedQuestion = '';
+    mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce({
+      _id: createEntityId(),
+      teamId,
+      tmbId: otherTmbId,
+      outLinkUid: 'share-uid-1',
+      source: ChatSourceEnum.share,
+      publishSource: sharePublishSource
+    });
+    mocks.findCheckpointByChat.mockResolvedValueOnce({
+      _id: createEntityId(),
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: 'chat-share-pw',
+      aiChatItemDataId: 'ai-1',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-share-pw',
+          scopePath: 'root/formPw',
+          priority: 1,
+          rootEntryNodeId: 'formPw',
+          sourceNodeId: 'formPw',
+          prompt: {
+            type: 'userInput',
+            params: {
+              description: 'Secret form',
+              inputForm: [
+                {
+                  type: FlowNodeInputTypeEnum.password,
+                  key: 'secretToken',
+                  label: 'Token',
+                  required: true
+                },
+                {
+                  type: FlowNodeInputTypeEnum.password,
+                  key: 'secretObj',
+                  label: 'Obj',
+                  required: true
+                },
+                {
+                  type: FlowNodeInputTypeEnum.input,
+                  key: 'publicNote',
+                  label: 'Note',
+                  required: false
+                }
+              ]
+            }
+          }
+        }
+      ],
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    mocks.authShareChatRequest.mockImplementationOnce(async (params) => {
+      capturedQuestion = await params.resolveQuestion?.({
+        appId,
+        teamId,
+        publishSource: sharePublishSource,
+        outLinkUid: 'share-uid-1',
+        hasVerifiedMember: false
+      });
+      return {
+        teamId,
+        tmbId,
+        app: { _id: appId, type: AppTypeEnum.workflow },
+        // 真实场景：外链交接后 outLink.tmbId (tmbId) !== chat.tmbId (otherTmbId)，且 authOutLinkChatStart 返回 authType=token
+        chat: {
+          chatId: 'chat-share-pw',
+          tmbId: otherTmbId,
+          outLinkUid: 'share-uid-1',
+          source: ChatSourceEnum.share,
+          publishSource: sharePublishSource
+        },
+        showCite: true,
+        authType: AuthUserTypeEnum.token,
+        uid: 'share-uid-1',
+        sourceName: 'Share',
+        publishSource: sharePublishSource,
+        responseAllData: false,
+        canReadModerationRecords: false,
+        hasVerifiedMember: false,
+        showRunningStatus: false
+      };
+    });
+    mocks.preChatRound.mockResolvedValueOnce(
+      makePreparedRound({ chatId: 'chat-share-pw', runId: 'run-share-pw' })
+    );
+    const shareRes = await submitHandler(
+      createReq({
+        outLinkAuthData: { shareId: 'share-1', outLinkUid: 'share-uid-1' },
+        chatId: 'chat-share-pw',
+        answers: [
+          {
+            interruptId: 'int-share-pw',
+            payload: {
+              secretToken: 'plain-secret-123',
+              secretObj: { value: 'obj-secret-456' },
+              publicNote: 'visible-note'
+            }
+          }
+        ]
+      }),
+      createRes()
+    );
+    expect(shareRes).toMatchObject({ runId: 'run-share-pw', streamMode: 'attach' });
+    expect(capturedQuestion).toContain('visible-note');
+    expect(capturedQuestion).not.toContain('plain-secret-123');
+    expect(capturedQuestion).not.toContain('obj-secret-456');
+
+    // 未鉴权 chatId（不同 publishSource / 不同 outLinkUid）绝不得查询主库 checkpoint 或泄露原始答案
+    mocks.findCheckpointByChat.mockClear();
+    mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce({
+      _id: createEntityId(),
+      teamId,
+      tmbId: otherTmbId,
+      outLinkUid: 'victim-uid',
+      source: ChatSourceEnum.share,
+      publishSource: { type: ChatSourceEnum.share, id: 'other-outlink-id' }
+    });
+    mocks.authShareChatRequest.mockImplementationOnce(async (params) => {
+      await params.resolveQuestion?.({
+        appId,
+        teamId,
+        publishSource: sharePublishSource,
+        outLinkUid: 'attacker-uid',
+        hasVerifiedMember: false
+      });
+      throw new Error('should have rejected mismatched publishSource');
+    });
+    await expect(
+      submitHandler(
+        createReq({
+          outLinkAuthData: { shareId: 'share-1', outLinkUid: 'attacker-uid' },
+          chatId: 'victim-chat-1',
+          answers: [{ interruptId: 'int-victim', payload: { secretToken: 'must-not-leak' } }]
+        }),
+        createRes()
+      )
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+    expect(mocks.findCheckpointByChat).not.toHaveBeenCalled();
+
+    let unmatchedQuestion = 'unset';
+    mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce({
+      _id: createEntityId(),
+      teamId,
+      tmbId: otherTmbId,
+      outLinkUid: 'victim-uid',
+      source: ChatSourceEnum.share,
+      publishSource: sharePublishSource
+    });
+    mocks.authShareChatRequest.mockImplementationOnce(async (params) => {
+      unmatchedQuestion = await params.resolveQuestion?.({
+        appId,
+        teamId,
+        publishSource: sharePublishSource,
+        outLinkUid: 'attacker-uid',
+        hasVerifiedMember: false
+      });
+      throw ChatErrEnum.unAuthChat;
+    });
+    await expect(
+      submitHandler(
+        createReq({
+          outLinkAuthData: { shareId: 'share-1', outLinkUid: 'attacker-uid' },
+          chatId: 'victim-chat-2',
+          answers: [{ interruptId: 'int-missing', payload: { secretToken: 'must-not-leak' } }]
+        }),
+        createRes()
+      )
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+    expect(unmatchedQuestion).toBe('');
+    expect(mocks.findCheckpointByChat).not.toHaveBeenCalled();
+
+    // 3. stop 信号已落盘时，热路径 submit 立即拒绝 409，绝不返回 200 或入队收件箱
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-stopping',
+      epoch: 1
+    });
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-stopping',
+      activeInterrupts: [makeSelectEntry('int-hot-1')],
+      consumedInterruptIds: [],
+      queuedAnswers: []
+    });
+    mocks.shouldWorkflowStop.mockResolvedValueOnce(true);
+    mocks.enqueueActiveRunAnswers.mockClear();
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-stopping',
+          answers: [{ interruptId: 'int-hot-1', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    expect(mocks.enqueueActiveRunAnswers).not.toHaveBeenCalled();
   });
 });

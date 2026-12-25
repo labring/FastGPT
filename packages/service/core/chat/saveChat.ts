@@ -24,8 +24,10 @@ import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import type { ChatItemInteractiveEntryPatch } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { PersistedInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import { getLogger, LogCategories } from '../../common/logger';
@@ -568,6 +570,31 @@ export const finalizeChatRound = async (props: Props) => {
       chatId
     }
   });
+
+  // query 续跑开启新 AI_2 期间若热提交了原属 AI_1 的兄弟 submit 卡，同事务把完整 submitted 卡片回写到 AI_1
+  // 并从 AI_2 去除重复项，彻底避免同一 interruptId 在 AI_1 显示 expired、在 AI_2 显示 submitted 的双态撕裂。
+  const hotSubmittedPrevAiCards = new Map<string, PersistedInteractiveCard>();
+  if (props.activeCheckpoint && props.activeCheckpoint.aiChatItemDataId !== aiDataId) {
+    const prevAiInterruptIds = new Set(
+      props.activeCheckpoint.pendingInterrupts.map((entry) => entry.interruptId)
+    );
+    const dedupedValues: AIChatItemValueItemType[] = [];
+    for (const entry of aiResponse.value) {
+      const card = !entry.displayOnly ? entry.interactive : undefined;
+      if (card && card.status === 'submitted' && prevAiInterruptIds.has(card.interruptId)) {
+        hotSubmittedPrevAiCards.set(card.interruptId, card);
+        const { interactive: _moved, ...rest } = entry;
+        if (hasAIChatSemanticValue(rest)) {
+          dedupedValues.push(rest);
+        }
+        continue;
+      }
+      dedupedValues.push(entry);
+    }
+    if (hotSubmittedPrevAiCards.size > 0) {
+      aiResponse.value = dedupedValues;
+    }
+  }
   const finalizeRepos: DialectAwareRepoToken[] = [
     ChatRepoToken,
     ChatItemRepoToken,
@@ -674,6 +701,37 @@ export const finalizeChatRound = async (props: Props) => {
         interactiveFileKeys: finalizeInteractiveFileKeys,
         tx
       });
+
+      if (hotSubmittedPrevAiCards.size > 0 && props.activeCheckpoint) {
+        const prevAiItem = await chatItemRepo.findByDataId({
+          ...chatSource,
+          chatId,
+          dataId: props.activeCheckpoint.aiChatItemDataId,
+          obj: ChatRoleEnum.AI,
+          includeDeleted: false,
+          fields: ['value'],
+          tx
+        });
+        if (prevAiItem && Array.isArray(prevAiItem.value)) {
+          const updates: ChatItemInteractiveEntryPatch[] = [];
+          prevAiItem.value.forEach((rawEntry, index) => {
+            if (!isPlainRecord(rawEntry) || rawEntry.displayOnly) return;
+            const rawCard = rawEntry.interactive;
+            if (!isPlainRecord(rawCard) || typeof rawCard.interruptId !== 'string') return;
+            const submittedCard = hotSubmittedPrevAiCards.get(rawCard.interruptId);
+            if (submittedCard) {
+              updates.push({ index, interactive: submittedCard });
+            }
+          });
+          if (updates.length > 0) {
+            await chatItemRepo.patchValueInteractiveEntries({
+              id: prevAiItem._id,
+              updates,
+              tx
+            });
+          }
+        }
+      }
 
       await syncChatCheckpointInTx({
         teamId: String(teamId),

@@ -1,14 +1,39 @@
-import { getErrText } from '@fastgpt/global/common/error/utils';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { getErrResponse, getErrText } from '@fastgpt/global/common/error/utils';
 import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { safeAbortController } from './generate';
 
 export const STOP_STREAM_SETTLE_TIMEOUT_MS = 4000;
+
+const isVersionChangedInterruptError = (error: unknown): boolean => {
+  const errRes = getErrResponse(error);
+  if (errRes?.statusText === ChatErrEnum.chatInterruptVersionChanged) return true;
+  const errText = String(getErrText(error, ''));
+  return (
+    errText.includes(ChatErrEnum.chatInterruptVersionChanged) ||
+    errText.includes('chat:interactive.error.version_changed') ||
+    errText.includes('Workflow version has changed')
+  );
+};
+
+const isStaleInterruptSubmitError = (error: unknown): boolean => {
+  if (isVersionChangedInterruptError(error)) return true;
+  const errRes = getErrResponse(error);
+  if (errRes?.statusText === ChatErrEnum.chatInterruptExpired) return true;
+  const errText = String(getErrText(error, ''));
+  return (
+    errText.includes(ChatErrEnum.chatInterruptExpired) ||
+    errText.includes('chat:interactive.error.expired') ||
+    errText.includes('Interactive prompt has expired')
+  );
+};
 
 export type InterruptSessionState<TDraftInput = unknown> = {
   epoch: number;
   isCancelling: boolean;
   pendingAttach: boolean;
   pendingDraftSubmit: TDraftInput | undefined;
+  inFlightSubmitIds: Set<string>;
 };
 
 export const createInterruptSessionState = <
@@ -17,7 +42,8 @@ export const createInterruptSessionState = <
   epoch: 0,
   isCancelling: false,
   pendingAttach: false,
-  pendingDraftSubmit: undefined
+  pendingDraftSubmit: undefined,
+  inFlightSubmitIds: new Set()
 });
 
 export const isInterruptSessionStale = <TDraftInput>({
@@ -41,6 +67,7 @@ export const invalidateInterruptSession = <TDraftInput>(
   session.epoch += 1;
   session.pendingAttach = false;
   session.pendingDraftSubmit = undefined;
+  session.inFlightSubmitIds.clear();
   if (opts?.resetCancelling) {
     session.isCancelling = false;
   }
@@ -98,6 +125,7 @@ export const executeInterruptSubmit = async <TDraftInput, TRes extends Interrupt
   draftPromptInput: TDraftInput;
   onAccepted: (res: TRes) => void;
   onRefreshRecords: () => Promise<unknown>;
+  onExpireVersionChanged?: () => Promise<unknown>;
   onAttachStream: () => boolean;
   onSendPrompt: (input: TDraftInput) => void;
   onError: (error: unknown) => void;
@@ -107,6 +135,8 @@ export const executeInterruptSubmit = async <TDraftInput, TRes extends Interrupt
   const submitEpoch = session.epoch;
   const isStale = () =>
     isInterruptSessionStale({ session, epoch: submitEpoch, isActive: isSessionActive() });
+  if (session.inFlightSubmitIds.has(answerId)) return;
+  session.inFlightSubmitIds.add(answerId);
   let keepSubmitting = false;
 
   try {
@@ -139,7 +169,15 @@ export const executeInterruptSubmit = async <TDraftInput, TRes extends Interrupt
       return;
     }
     args.onError(error);
+    if (isStaleInterruptSubmitError(error)) {
+      if (isVersionChangedInterruptError(error) && args.onExpireVersionChanged) {
+        await args.onExpireVersionChanged().catch(() => undefined);
+      } else {
+        await args.onRefreshRecords().catch(() => undefined);
+      }
+    }
   } finally {
+    session.inFlightSubmitIds.delete(answerId);
     if (!keepSubmitting && isSessionActive()) {
       args.onClearSubmitting();
     }

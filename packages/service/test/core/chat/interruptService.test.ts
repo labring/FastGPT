@@ -9,6 +9,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   extractPersistedUserInputFileKeys,
@@ -70,7 +71,8 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 
 import {
   cancelChatActiveInterrupts,
-  formatInterruptAnswersAsUserContent
+  formatInterruptAnswersAsUserContent,
+  reconcileTailPendingInterruptsWithCheckpoint
 } from '@fastgpt/service/core/chat/interrupt/service';
 
 const makeInterrupt = (overrides: Partial<PendingInterruptEntry> = {}): PendingInterruptEntry => ({
@@ -846,5 +848,87 @@ describe('chat interrupt service', () => {
       }
     });
     expect(keys).toEqual([ownKey]);
+  });
+
+  it('reconciles tail zombie pending cards against checkpoint union (pendingInterrupts ∪ activeRun.activeInterrupts) with zero DB reads when unnecessary', async () => {
+    const sourceId = createEntityId();
+    const makePendingCard = (interruptId: string) => ({
+      interactive: {
+        type: 'userSelect' as const,
+        interruptId,
+        status: 'pending' as const,
+        params: { description: 'Pick', userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+      }
+    });
+
+    // 1. 非尾页（hasMoreNext=true）或尾条无 pending 卡：零 DB 查询
+    await reconcileTailPendingInterruptsWithCheckpoint({
+      histories: [{ obj: ChatRoleEnum.AI, value: [makePendingCard('int-page')] }],
+      hasMoreNext: true,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-reconcile'
+    });
+    await reconcileTailPendingInterruptsWithCheckpoint({
+      histories: [{ obj: ChatRoleEnum.AI, value: [{ text: { content: 'plain' } }] }],
+      hasMoreNext: false,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-reconcile'
+    });
+    expect(mocks.findByChat).not.toHaveBeenCalled();
+
+    // 2. 尾条 pending 卡但无 checkpoint：自动修正为 expired，避免僵尸待回复卡死面板
+    mocks.findByChat.mockResolvedValueOnce(null);
+    const zombieHistories: ChatItemMiniType[] = [
+      { obj: ChatRoleEnum.AI, value: [makePendingCard('int-zombie')] }
+    ];
+    const reconciledZombie = await reconcileTailPendingInterruptsWithCheckpoint({
+      histories: zombieHistories,
+      hasMoreNext: false,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-reconcile'
+    });
+    const zombieAi = reconciledZombie[0];
+    expect(zombieAi.obj === ChatRoleEnum.AI && zombieAi.value[0].interactive?.status).toBe(
+      'expired'
+    );
+
+    // 3. 运行中早推卡仅位于 activeRun.activeInterrupts（pendingInterrupts 为空）：绝不误杀，但同消息僵尸卡仍被修正
+    mocks.findByChat.mockResolvedValueOnce({
+      _id: createEntityId(),
+      teamId: createEntityId(),
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-reconcile',
+      aiChatItemDataId: 'ai-1',
+      scopes: {},
+      pendingInterrupts: [],
+      activeRun: {
+        runId: 'run-live',
+        activeInterrupts: [makeInterrupt({ interruptId: 'int-live-hot' })],
+        consumedInterruptIds: [],
+        queuedAnswers: []
+      },
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    const liveHistories: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.AI,
+        value: [makePendingCard('int-live-hot'), makePendingCard('int-stale-sibling')]
+      }
+    ];
+    const reconciledLive = await reconcileTailPendingInterruptsWithCheckpoint({
+      histories: liveHistories,
+      hasMoreNext: false,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-reconcile'
+    });
+    const liveAi = reconciledLive[0];
+    expect(liveAi.obj === ChatRoleEnum.AI && liveAi.value[0].interactive?.status).toBe('pending');
+    expect(liveAi.obj === ChatRoleEnum.AI && liveAi.value[1].interactive?.status).toBe('expired');
   });
 });

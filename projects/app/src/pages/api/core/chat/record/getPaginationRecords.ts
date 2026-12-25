@@ -9,6 +9,7 @@ import {
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
+import { reconcileTailPendingInterruptsWithCheckpoint } from '@fastgpt/service/core/chat/interrupt/service';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import {
@@ -101,7 +102,14 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
     nodeResponseMode: isPlugin ? 'full' : 'preview'
   });
 
-  const sourceHistories = stripInternalInteractiveFields(rawHistories);
+  const sourceHistories = await reconcileTailPendingInterruptsWithCheckpoint({
+    sourceType: resolvedSourceType,
+    sourceId: resolvedSourceId,
+    chatId,
+    teamId: authRes.teamId,
+    histories: stripInternalInteractiveFields(rawHistories),
+    hasMoreNext
+  });
 
   // Presign file urls
   const histories = (

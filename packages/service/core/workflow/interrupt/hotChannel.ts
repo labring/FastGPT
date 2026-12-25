@@ -350,6 +350,8 @@ export const createWorkflowHotInterruptController = async ({
   let wakeQueued = false;
   /** 已确认交付给 Worker 内存的 interruptId（用于 DB ack 瞬时失败时的幂等去重）。 */
   const ackedIds = new Set<string>();
+  /** 进程内串行链：消除同 Worker 多并行分支同时早推触发 DB 单文档 CAS 互相竞争耗尽。 */
+  let registerChain: Promise<void> = Promise.resolve();
 
   const notifyWaiters = () => {
     wakeQueued = true;
@@ -417,24 +419,33 @@ export const createWorkflowHotInterruptController = async ({
     async registerActiveInterrupt(entry) {
       if (stopped || sealed) return false;
       hadDbWriteAttempt = true;
-      try {
-        const registered = await checkpointRepo.registerActiveRunInterrupt({
-          ...bootstrapMeta,
-          entry,
-          allowBootstrap: !activeRunInitialized
-        });
-        if (registered) {
-          activeRunInitialized = true;
+      const runTask = async (): Promise<boolean> => {
+        if (stopped || sealed) return false;
+        try {
+          const registered = await checkpointRepo.registerActiveRunInterrupt({
+            ...bootstrapMeta,
+            entry,
+            allowBootstrap: !activeRunInitialized
+          });
+          if (registered) {
+            activeRunInitialized = true;
+          }
+          return registered;
+        } catch (error) {
+          logger.warn('Failed to register active hot interrupt in DB; keeping cold fallback', {
+            runId,
+            interruptId: entry.interruptId,
+            error
+          });
+          return false;
         }
-        return registered;
-      } catch (error) {
-        logger.warn('Failed to register active hot interrupt in DB; keeping cold fallback', {
-          runId,
-          interruptId: entry.interruptId,
-          error
-        });
-        return false;
-      }
+      };
+      const resultPromise = registerChain.then(runTask, runTask);
+      registerChain = resultPromise.then(
+        () => undefined,
+        () => undefined
+      );
+      return resultPromise;
     },
 
     async drainPendingAnswers() {
@@ -487,6 +498,7 @@ export const createWorkflowHotInterruptController = async ({
     },
 
     async tryBeginClosing(): Promise<HotInterruptCloseResult> {
+      await registerChain;
       if (sealed || !hadDbWriteAttempt) {
         sealed = true;
         notifyWaiters();
@@ -517,14 +529,17 @@ export const createWorkflowHotInterruptController = async ({
 
     async cleanup() {
       await controller.stopListening();
+      await registerChain;
       if (!sealed && hadDbWriteAttempt) {
-        sealed = true;
-        await checkpointRepo.clearActiveRun({ ...scope, runId }).catch((error) => {
+        try {
+          await checkpointRepo.clearActiveRun({ ...scope, runId });
+          sealed = true;
+        } catch (error) {
           logger.warn('Failed to clear activeRun during hot interrupt cleanup', {
             runId,
             error
           });
-        });
+        }
       }
     }
   };

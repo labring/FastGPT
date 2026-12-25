@@ -799,4 +799,61 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     expect(observedControllers[3]).toMatchObject({ defined: true, enabledDuringDispatch: true });
     expect(observedControllers[3]?.controller?.enabled).toBe(false);
   });
+
+  it('runs hotInterruptController.cleanup() before failChatRound and releaseOwnedLease when dispatchWorkFlow throws', async () => {
+    const hotChannelMod = await import('@fastgpt/service/core/workflow/interrupt/hotChannel');
+    const order: string[] = [];
+    const cleanupSpy = vi.fn(async () => {
+      order.push('cleanup');
+    });
+    const stopListeningSpy = vi.fn(async () => {
+      order.push('stopListening');
+    });
+    const fakeHotController: NonNullable<
+      Awaited<ReturnType<typeof hotChannelMod.createWorkflowHotInterruptController>>
+    > = {
+      enabled: true,
+      initialActiveIds: new Set<string>(),
+      registerActiveInterrupt: vi.fn(async () => true),
+      drainPendingAnswers: vi.fn(async () => []),
+      ackAppliedAnswers: vi.fn(async () => undefined),
+      waitForWakeSignal: vi.fn(async () => undefined),
+      tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
+      stopListening: stopListeningSpy,
+      cleanup: cleanupSpy
+    };
+    const createHotSpy = vi
+      .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
+      .mockResolvedValueOnce(fakeHotController);
+
+    const releaseLease = vi.fn(async () => {
+      order.push('releaseLease');
+    });
+    mocks.failChatRound.mockImplementationOnce(async () => {
+      order.push('failChatRound');
+    });
+    mocks.dispatchWorkFlow.mockRejectedValueOnce(new Error('pre-queue boom'));
+
+    try {
+      await runAppChat(
+        {
+          runId: 'run-fail-order',
+          lease: undefined,
+          shouldGenerateTitle: false,
+          stream: true
+        },
+        {
+          isLocalExecution: true,
+          releaseLocalLease: releaseLease
+        }
+      );
+
+      expect(cleanupSpy).toHaveBeenCalled();
+      expect(order.indexOf('cleanup')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('failChatRound')).toBeGreaterThan(order.indexOf('cleanup'));
+      expect(order.indexOf('releaseLease')).toBeGreaterThan(order.indexOf('cleanup'));
+    } finally {
+      createHotSpy.mockRestore();
+    }
+  });
 });

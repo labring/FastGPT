@@ -215,6 +215,7 @@ const ChatBox = ({
   const [submittingInterruptIds, setSubmittingInterruptIds] = useState<Set<string>>(
     () => new Set()
   );
+  const submittingInterruptIdsRef = useRef<Set<string>>(new Set());
   const [activeInterruptSelection, setActiveInterruptSelection] =
     useState<ActiveInterruptSelection>({ interruptId: '', cardIds: [] });
   const [isCancellingInterrupts, setIsCancellingInterrupts] = useState(false);
@@ -352,6 +353,7 @@ const ChatBox = ({
         activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
       const clearSubmitting = () => {
         if (!isStillActive()) return;
+        unlockIds.forEach((id) => submittingInterruptIdsRef.current.delete(id));
         setSubmittingInterruptIds((prev) => {
           const next = new Set(prev);
           unlockIds.forEach((id) => next.delete(id));
@@ -554,6 +556,7 @@ const ChatBox = ({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on chat switch
     setQuestionGuide([]);
     setChatGeneratingConflict(undefined);
+    submittingInterruptIdsRef.current.clear();
     setSubmittingInterruptIds(new Set());
     setActiveInterruptSelection({ interruptId: '', cardIds: [] });
     invalidateInterruptSession(interruptSession, { resetCancelling: true });
@@ -664,6 +667,7 @@ const ChatBox = ({
         const targetKey = `${targetSourceKey}:${targetChatId}`;
         pendingAttachIdsRef.current.delete(targetKey);
         pendingHotIdsRef.current.delete(targetKey);
+        submittingInterruptIdsRef.current.clear();
         setSubmittingInterruptIds(new Set());
         setActiveInterruptSelection({ interruptId: '', cardIds: [] });
 
@@ -772,7 +776,13 @@ const ChatBox = ({
   );
 
   const handleSubmitInterruptCard = useMemoizedFn(async (answer: WorkflowInterruptAnswerItem) => {
-    if (hasPendingPaymentPause || interruptSessionRef.current.isCancelling) return;
+    if (
+      hasPendingPaymentPause ||
+      interruptSessionRef.current.isCancelling ||
+      submittingInterruptIdsRef.current.has(answer.interruptId)
+    ) {
+      return;
+    }
     if (disabledSendTip) {
       toast({
         title: disabledSendTip,
@@ -826,6 +836,7 @@ const ChatBox = ({
     const isSessionActive = () =>
       activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
 
+    submittingInterruptIdsRef.current.add(answerId);
     setSubmittingInterruptIds((prev) => {
       const next = new Set(prev);
       next.add(answerId);
@@ -861,6 +872,16 @@ const ChatBox = ({
         targetRef.set(targetKey, existingSet);
       },
       onRefreshRecords: () => refreshChatRecords(),
+      onExpireVersionChanged: async () => {
+        await postCancelChatInterrupt({
+          ...chatAuthTarget,
+          chatId: targetChatId
+        }).catch(() => undefined);
+        const refreshed = await refreshChatRecords().catch(() => undefined);
+        if (isSessionActive() && (!refreshed || refreshed.length === 0)) {
+          setChatRecords(expirePendingInterruptsInHistories(chatRecordsRef.current ?? chatRecords));
+        }
+      },
       onAttachStream: () => attachInterruptStream(),
       onSendPrompt: (input) => sendPrompt(input),
       onError: (error) => {
@@ -872,6 +893,7 @@ const ChatBox = ({
         });
       },
       onClearSubmitting: () => {
+        submittingInterruptIdsRef.current.delete(answerId);
         setSubmittingInterruptIds((prev) => {
           if (!prev.has(answerId)) return prev;
           const next = new Set(prev);
@@ -924,6 +946,7 @@ const ChatBox = ({
           const targetKey = `${targetSourceKey}:${targetChatId}`;
           pendingAttachIdsRef.current.delete(targetKey);
           pendingHotIdsRef.current.delete(targetKey);
+          submittingInterruptIdsRef.current.clear();
           setSubmittingInterruptIds(new Set());
           setActiveInterruptSelection({ interruptId: '', cardIds: [] });
 
@@ -1064,6 +1087,7 @@ const ChatBox = ({
     restartChat() {
       abortRequest('leave');
       subAgentStreamStore.reset();
+      submittingInterruptIdsRef.current.clear();
       setSubmittingInterruptIds(new Set());
       setActiveInterruptSelection({ interruptId: '', cardIds: [] });
       invalidateInterruptSession(interruptSessionRef.current, { resetCancelling: true });

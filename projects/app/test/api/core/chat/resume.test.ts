@@ -17,9 +17,11 @@ import {
   getWorkflowStreamMux,
   resetWorkflowStreamMuxForTest
 } from '@fastgpt/service/core/workflow/stream/mux';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
+  ChatSourceEnum,
   chatSourceResponseOptions,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
@@ -82,7 +84,8 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
-vi.mock('@fastgpt/service/core/chat/auth', () => ({
+vi.mock('@fastgpt/service/core/chat/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/auth')>()),
   authChatTargetCrud: vi.fn()
 }));
 
@@ -1918,4 +1921,44 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
       }
     }
   );
+
+  it('enforces chatTest write access (token + !isProxy + canWrite) before opening resume stream', async () => {
+    for (const badAuth of [
+      { canWrite: false, authType: AuthUserTypeEnum.token, isProxy: false },
+      { canWrite: true, authType: AuthUserTypeEnum.apikey, isProxy: false },
+      { canWrite: true, authType: AuthUserTypeEnum.token, isProxy: true }
+    ]) {
+      vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        userId: 'user-test',
+        teamId,
+        tmbId: 'tmb-test',
+        uid: 'user-test',
+        chat: {
+          _id: '507f1f77bcf86cd799439099',
+          chatId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          teamId,
+          tmbId: 'tmb-test',
+          source: ChatSourceEnum.test,
+          publishSource: { type: ChatSourceEnum.test }
+        },
+        scope: { teamId, tmbId: 'tmb-test' },
+        app: undefined,
+        skill: undefined,
+        isRoot: false,
+        apiKeyType: undefined,
+        ...chatSourceResponseOptions[ChatSourceTypeEnum.app],
+        ...badAuth
+      });
+
+      const res = await Call(handler, {
+        query: { teamId, appId, chatId }
+      });
+      expect(res.code).not.toBe(200);
+      expect(res.error).toBe(ChatErrEnum.unAuthChat);
+    }
+  });
 });
