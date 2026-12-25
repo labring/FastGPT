@@ -29,13 +29,11 @@ export type ChatItemOceanBaseRow = {
     string | RawBuilder<string> | null,
     string | RawBuilder<string> | null
   >;
-  user_good_feedback_is_null: number;
   user_bad_feedback: ColumnType<
     string | null,
     string | RawBuilder<string> | null,
     string | RawBuilder<string> | null
   >;
-  user_bad_feedback_is_null: number;
   custom_feedbacks: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
   admin_feedback: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
   is_feedback_read: number | null;
@@ -57,7 +55,7 @@ export type ChatItemDatabase = {
  * 聊天消息明细表 OceanBase（4.3+ / SeekDB MySQL 兼容模式）原生建表 DDL（物理名保持历史原位 `chatitems`）。
  *
  * - 提取 `has_context_checkpoint` / `has_plan` / `has_workflow_builder_version` 派生索引列，替代 Mongo `$elemMatch`；
- * - 显式携带 `user_*_feedback_is_null` 哨兵列以无损保留 `undefined` / `null` / `string` 三态反馈语义；
+ * - `user_good_feedback` / `user_bad_feedback` 采用方案 A 两态语义：SQL `NULL` 在读侧统一归约为 `undefined`，不设 `*_is_null` 哨兵列；
  * - `chat_id` 采用 `VARBINARY(4096)` 消除 `PAD SPACE` 尾空格折叠与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍；
  * - `data_id` 采用 `MEDIUMTEXT` + 生成列 `data_id_hash`（SHA-256），兼容无上限 `responseChatItemId` 及取消归档前后缀拼接 ID 并维持复合索引命中；
  * - `error_msg` / `user_good_feedback` / `user_bad_feedback` 使用 `MEDIUMTEXT`（规避 `TEXT` 64KB 截断）；
@@ -83,9 +81,7 @@ export const CHAT_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chatitems\`
   \`duration_seconds\` DOUBLE NULL,
   \`cite_collection_ids\` JSON NULL,
   \`user_good_feedback\` MEDIUMTEXT NULL,
-  \`user_good_feedback_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`user_bad_feedback\` MEDIUMTEXT NULL,
-  \`user_bad_feedback_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`custom_feedbacks\` JSON NULL,
   \`admin_feedback\` JSON NULL,
   \`is_feedback_read\` TINYINT(1) NULL,

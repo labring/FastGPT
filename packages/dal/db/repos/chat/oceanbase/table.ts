@@ -17,13 +17,11 @@ export type ChatOceanBaseRow = {
     string | RawBuilder<string> | null,
     string | RawBuilder<string> | null
   >;
-  title_is_null: ColumnType<number, number | undefined, number>;
   custom_title: ColumnType<
     string | null,
     string | RawBuilder<string> | null,
     string | RawBuilder<string> | null
   >;
-  custom_title_is_null: ColumnType<number, number | undefined, number>;
   top: number | null;
   publish_source_type: ColumnType<
     Buffer | string | null,
@@ -37,13 +35,11 @@ export type ChatOceanBaseRow = {
     string | RawBuilder<string> | null,
     string | RawBuilder<string> | null
   >;
-  source_name_is_null: ColumnType<number, number | undefined, number>;
   out_link_uid: ColumnType<
     Buffer | string | null,
     Buffer | RawBuilder<Buffer> | null,
     Buffer | RawBuilder<Buffer> | null
   >;
-  out_link_uid_is_null: ColumnType<number, number | undefined, number>;
   variable_list: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
   welcome_text: ColumnType<
     string | null,
@@ -78,7 +74,7 @@ export type ChatDatabase = {
  * - 提取 `publish_source_type`（`VARBINARY(256)` 与 `VARCHAR(64) utf8mb4` 同容，直接消除 `PAD SPACE` 双谓词）/ `publish_source_id`（`VARCHAR(128)` 兼容历史非 24-hex ID）与 `summary_llm_*_tokens` 原子累加列；
  * - 未 trim 的精确键 `chat_id` 与 `out_link_uid` 采用 `VARBINARY(4096)`（覆盖 `ChatIdSchema` / `customUid` 1024 字符 × 4 字节 UTF-8 上界），
  *   一次性消除 `utf8mb4_bin` `PAD SPACE` 尾空格冲突与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍；
- * - 可空日志展示字段携带 `*_is_null` 哨兵列以无损保留缺失（`undefined`）/ 显式 `null` / 字符串三态；
+ * - 可空日志展示字段（`title` / `custom_title` / `source_name` / `out_link_uid`）采用方案 A 两态语义：SQL `NULL` 在读侧统一归约为 `undefined`，不设 `*_is_null` 哨兵列；
  * - `has_been_read` 允许 `NULL` 且无默认值，精确区分历史缺失（`undefined`）与新建显式 `false`（`0`）；
  * - `title` / `custom_title` / `source_name` / `welcome_text` 采用 `MEDIUMTEXT` 防止无上限文本 64KB 截断；
  * - 历史物理列名 `app_id` 对应领域契约 `sourceId`；统一 `utf8mb4_bin` 与 `fg_` 索引命名。
@@ -94,17 +90,13 @@ export const CHAT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chats\` (
   \`create_time\` DATETIME(3) NULL,
   \`update_time\` DATETIME(3) NULL,
   \`title\` MEDIUMTEXT NULL,
-  \`title_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`custom_title\` MEDIUMTEXT NULL,
-  \`custom_title_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`top\` TINYINT(1) NULL DEFAULT 0,
   \`publish_source_type\` VARBINARY(256) NULL,
   \`publish_source_id\` VARCHAR(128) NULL,
   \`source\` VARCHAR(64) NOT NULL,
   \`source_name\` MEDIUMTEXT NULL,
-  \`source_name_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`out_link_uid\` VARBINARY(4096) NULL,
-  \`out_link_uid_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`variable_list\` JSON NULL,
   \`welcome_text\` MEDIUMTEXT NULL,
   \`variables\` JSON NULL,
