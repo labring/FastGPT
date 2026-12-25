@@ -9,7 +9,6 @@ import { axios, axiosWithoutSSRF } from '../../common/api/axios';
 import { safeLegacyFetch } from '../../common/api/safeFetch';
 import {
   getLegacyAxiosRequestConfig,
-  getLegacyModelEndpoint,
   getLegacyOpenAIRequestOptions,
   hasLegacyRequestUrl
 } from './legacy/requestUrl';
@@ -62,15 +61,15 @@ export const getAIApi = (props?: {
 }) => {
   const { userKey, timeout, model } = props || {};
   const userOpenAIAccount = getUserOpenAIAccount(userKey);
-  // 仅对团队成员创建的模型启用运行时 SSRF 防护；系统模型由 root 配置，保持原有行为。
-  const legacyEndpoint = userOpenAIAccount ? undefined : getLegacyModelEndpoint(model);
-  const guardedLegacyEndpoint = legacyEndpoint && isTeamModel(model) ? legacyEndpoint : undefined;
+  // 团队账号优先于模型配置，验证密钥和使用历史配置时都要校验每一跳。
+  const useSafeFetch =
+    Boolean(userOpenAIAccount) || (hasLegacyRequestUrl(model) && isTeamModel(model));
 
   const baseUrl = userOpenAIAccount?.baseUrl || getOpenaiBaseUrl();
   const apiKey = userOpenAIAccount?.key || getOpenaiBaseKey();
 
   const defaultHeaders =
-    model && !guardedLegacyEndpoint ? getAiproxyScopeHeaders(model, baseUrl) : undefined;
+    model && !useSafeFetch ? getAiproxyScopeHeaders(model, baseUrl) : undefined;
 
   return {
     ai: new OpenAI({
@@ -81,7 +80,7 @@ export const getAIApi = (props?: {
       maxRetries: 0,
       defaultHeaders:
         defaultHeaders && Object.keys(defaultHeaders).length > 0 ? defaultHeaders : undefined,
-      ...(guardedLegacyEndpoint ? { fetch: safeLegacyFetch } : {})
+      ...(useSafeFetch ? { fetch: safeLegacyFetch } : {})
     }),
     requestMeta: {
       usedUserOpenAIKey: !!userOpenAIAccount,

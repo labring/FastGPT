@@ -49,6 +49,17 @@ describe('AI config instance source', () => {
   });
 });
 describe('AI config user OpenAI account', () => {
+  it('guards team OpenAI accounts during validation and model requests without changing AIProxy', async () => {
+    const { getAIApi } = await importConfig();
+    const { safeLegacyFetch } = await import('@fastgpt/service/common/api/safeFetch');
+    const userKey = { key: 'user-key', baseUrl: 'https://user.example.com/v1' };
+    const model = { scope: 'system' };
+
+    expect(getAIApi({ userKey }).ai).toHaveProperty('fetch', safeLegacyFetch);
+    expect(getAIApi({ userKey, model }).ai).toHaveProperty('fetch', safeLegacyFetch);
+    expect(getAIApi({ model }).ai).not.toHaveProperty('fetch', safeLegacyFetch);
+  });
+
   it('uses AIProxy when the user key is missing, when the user key is missing', async () => {
     const { getAIApi, getAxiosConfig } = await importConfig();
 
