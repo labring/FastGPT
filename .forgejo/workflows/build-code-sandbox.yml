@@ -235,7 +235,6 @@ jobs:
         run: |
           VERSION="${{ needs.validate-version.outputs.version }}"
           echo "Git_Tag=${REGISTRY}/${{ github.repository_owner }}/fastgpt-code-sandbox:${VERSION}" >> $GITHUB_ENV
-          echo "Git_Latest=${REGISTRY}/${{ github.repository_owner }}/fastgpt-code-sandbox:latest" >> $GITHUB_ENV
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests
@@ -246,8 +245,4 @@ jobs:
           SOURCE_REF="${REGISTRY}/${{ github.repository_owner }}/fastgpt-code-sandbox@sha256:%s"
           SOURCES="$(printf "$SOURCE_REF " *)"
 
-          TAGS="$(echo -e "${Git_Tag}\n${Git_Latest}")"
-          for TAG in $TAGS; do
-            docker buildx imagetools create -t "$TAG" $SOURCES
-            sleep 5
-          done
+          retry_imagetools_create "$Git_Tag"
