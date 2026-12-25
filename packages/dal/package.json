@@ -238,7 +238,7 @@
     "ioredis": "^5.11.1",
     "kysely": "^0.29.9",
     "mongoose": "catalog:",
-    "mysql2": "^3.23.1",
+    "mysql2": "^3.27.0",
     "zod": "catalog:"
   },
   "devDependencies": {

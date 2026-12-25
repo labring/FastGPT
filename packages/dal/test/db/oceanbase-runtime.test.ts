@@ -1499,6 +1499,11 @@ const startLoopbackMysqlServer = async ({
         Reflect.set(conn, 'sequenceId', 0);
         return;
       }
+      if (/^\s*select\s+@@(?:session\.)?character_set_client\b/i.test(sqlText)) {
+        writeSingleTextColumnRow(conn, '@@character_set_client', 'utf8mb4');
+        Reflect.set(conn, 'sequenceId', 0);
+        return;
+      }
       if (/^\s*select\s+1\b/i.test(sqlText)) {
         writeSingleTextColumnRow(conn, 'ok', '1');
         Reflect.set(conn, 'sequenceId', 0);

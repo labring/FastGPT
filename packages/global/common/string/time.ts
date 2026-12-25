@@ -1,5 +1,5 @@
 import dayjs from 'dayjs';
-import cronParser from 'cron-parser';
+import { CronExpressionParser } from 'cron-parser';
 import utc from 'dayjs/plugin/utc.js';
 import timezone from 'dayjs/plugin/timezone.js';
 import { i18nT } from '../i18n/utils';
@@ -86,8 +86,16 @@ export const cronParser2Fields = (cronString?: unknown) => {
   if (!trimmedCron) return null;
 
   try {
-    const cronField = cronParser.parseExpression(trimmedCron).fields;
-    return cronField;
+    const { second, minute, hour, dayOfMonth, month, dayOfWeek } =
+      CronExpressionParser.parse(trimmedCron).fields;
+    return {
+      second: second.values,
+      minute: minute.values,
+      hour: hour.values,
+      dayOfMonth: dayOfMonth.values,
+      month: month.values,
+      dayOfWeek: dayOfWeek.values
+    };
   } catch {
     return null;
   }
@@ -110,8 +118,8 @@ export const parseCronNextTime = (config?: {
       currentDate: dayjs().tz(trimmedTimezone).format(),
       tz: trimmedTimezone
     };
-    const interval = cronParser.parseExpression(trimmedCron, options);
-    const nextDate = new Date(String(interval.next()));
+    const interval = CronExpressionParser.parse(trimmedCron, options);
+    const nextDate = interval.next().toDate();
     return Number.isNaN(nextDate.getTime()) ? null : nextDate;
   } catch {
     return null;

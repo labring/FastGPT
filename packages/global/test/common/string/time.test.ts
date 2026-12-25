@@ -197,11 +197,11 @@ describe('cronParser2Fields', () => {
   it('should parse valid cron expression', () => {
     const result = cronParser2Fields('0 0 * * *');
     expect(result).not.toBeNull();
-    expect(result).toHaveProperty('minute');
-    expect(result).toHaveProperty('hour');
-    expect(result).toHaveProperty('dayOfMonth');
-    expect(result).toHaveProperty('month');
-    expect(result).toHaveProperty('dayOfWeek');
+    expect(result?.minute).toEqual([0]);
+    expect(result?.hour).toEqual([0]);
+    expect(result?.dayOfMonth).toHaveLength(31);
+    expect(result?.month).toHaveLength(12);
+    expect(result?.dayOfWeek).toHaveLength(8);
   });
 
   it('should return null for invalid, empty, missing, or non-string cron expression', () => {
