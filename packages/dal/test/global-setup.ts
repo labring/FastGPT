@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { resolveTestDbDialectConfig } from '../testing';
 
 /** 按测试环境优先级定位 DAL 专属环境文件。 */
 const getEnvFilePath = (): URL | undefined => {
@@ -57,6 +58,9 @@ export const setup = async () => {
   if (envFilePath) {
     process.loadEnvFile(envFilePath);
   }
+
+  // 非法 FASTGPT_TEST_DB_DIALECT 或缺失必需的 FASTGPT_TEST_OCEANBASE_URI 时 fail-fast 报错。
+  resolveTestDbDialectConfig(process.env);
 
   const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
   if (
