@@ -5,7 +5,6 @@ import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginToo
 import type { SystemPluginToolRepository } from '@fastgpt/dal/db/repos/systemPluginTool/repo.type';
 import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const mocks = vi.hoisted(() => ({
@@ -42,14 +41,8 @@ describe('admin plugin tool tag delete handler', () => {
     mocks.authSystemAdmin.mockResolvedValue(undefined);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     resetDalRepoOverrides(systemToolOverrides);
-    await connectionMongo.connection.db
-      ?.collection('system_plugin_tool_tags')
-      .deleteMany({ tagId: { $regex: '^test-del-tag-' } });
-    await connectionMongo.connection.db
-      ?.collection('system_plugin_tools')
-      .deleteMany({ pluginId: { $regex: '^systemTool-del-tag-' } });
   });
 
   it('rejects when tag does not exist', async () => {

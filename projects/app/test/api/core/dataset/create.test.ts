@@ -33,9 +33,9 @@ import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 import { describe, it, expect, onTestFinished } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 describe('create dataset', () => {
   it('initializes issues for the selected model slots at creation', async () => {
@@ -44,7 +44,7 @@ describe('create dataset', () => {
     onTestFinished(() => setModelTestSnapshot({ models }));
     const model = {
       ...getModelTestDefaults().llm!,
-      modelId: String(new Types.ObjectId()),
+      modelId: createEntityId(),
       model: 'dataset-create-deprecating-model',
       isUpcomingDeprecation: true
     };
@@ -141,11 +141,13 @@ describe('create dataset', () => {
       }
     );
     expect(res.code).toBe(200);
-    expect(
-      await connectionMongo.connection
-        .collection('datasets')
-        .findOne({ _id: new Types.ObjectId(res.data) })
-    ).not.toHaveProperty('vlmModelId');
+    const row = await injectRepo(DatasetRepoToken).findModelReplacementRow({
+      teamId: owner.teamId,
+      datasetId: res.data
+    });
+    expect(row).not.toBeNull();
+    // 读模型会把显式 null 归一为 undefined，使用 CAS 槽位状态区分缺失字段与 null。
+    expect(row?.vlmModelIdCas).toEqual({ kind: 'missing' });
   });
   it('rejects permissionSync when creating a folder', async () => {
     const users = await getFakeUsers(1);
@@ -177,10 +179,15 @@ describe('create dataset', () => {
 
     expect(res.code).not.toBe(200);
     expect(
-      await connectionMongo.connection
-        .collection('datasets')
-        .countDocuments({ name: 'managed-folder' })
-    ).toBe(0);
+      (
+        await injectRepo(DatasetRepoToken).listActiveForList({
+          teamId: owner.teamId,
+          access: { kind: 'all' },
+          parentScope: { kind: 'any' },
+          searchKey: 'managed-folder'
+        })
+      ).filter((item) => item.name === 'managed-folder')
+    ).toHaveLength(0);
   });
 
   it('should return 200 when create dataset success', async () => {
@@ -517,10 +524,15 @@ describe('generic dataset creation parent checks', () => {
     });
     expect(result.error).toBe(CommonErrEnum.invalidParams);
     expect(
-      await connectionMongo.connection
-        .collection('datasets')
-        .countDocuments({ name: 'invalid-child' })
-    ).toBe(0);
+      (
+        await injectRepo(DatasetRepoToken).listActiveForList({
+          teamId: owner.teamId,
+          access: { kind: 'all' },
+          parentScope: { kind: 'any' },
+          searchKey: 'invalid-child'
+        })
+      ).filter((item) => item.name === 'invalid-child')
+    ).toHaveLength(0);
   });
 
   it('enforces folder depth at the boundary and permits a dataset in the deepest folder', async () => {
@@ -552,8 +564,15 @@ describe('generic dataset creation parent checks', () => {
     });
     expect(overflow.error).toBe(CommonErrEnum.folderDepthLimit);
     expect(
-      await connectionMongo.connection.collection('datasets').countDocuments({ name: 'overflow' })
-    ).toBe(0);
+      (
+        await injectRepo(DatasetRepoToken).listActiveForList({
+          teamId: owner.teamId,
+          access: { kind: 'all' },
+          parentScope: { kind: 'any' },
+          searchKey: 'overflow'
+        })
+      ).filter((item) => item.name === 'overflow')
+    ).toHaveLength(0);
     const leaf = await Call(createHandler, {
       auth: owner,
       body: { name: 'leaf', intro: '', type: DatasetTypeEnum.dataset, parentId: last.data }
@@ -579,10 +598,15 @@ describe('generic dataset creation parent checks', () => {
     });
     expect(deepLeaf.error).toBe(CommonErrEnum.folderDepthLimit);
     expect(
-      await connectionMongo.connection
-        .collection('datasets')
-        .countDocuments({ name: 'invalid-deep-leaf' })
-    ).toBe(0);
+      (
+        await injectRepo(DatasetRepoToken).listActiveForList({
+          teamId: owner.teamId,
+          access: { kind: 'all' },
+          parentScope: { kind: 'any' },
+          searchKey: 'invalid-deep-leaf'
+        })
+      ).filter((item) => item.name === 'invalid-deep-leaf')
+    ).toHaveLength(0);
   });
 
   it.each([DatasetTypeEnum.folder, DatasetTypeEnum.dataset])(
@@ -603,10 +627,11 @@ describe('generic dataset creation parent checks', () => {
       });
       expect(res.error).toBe(CommonErrEnum.invalidParams);
       expect(
-        await connectionMongo.connection
-          .collection('datasets')
-          .countDocuments({ parentId: new Types.ObjectId(parent._id) })
-      ).toBe(0);
+        await injectRepo(DatasetRepoToken).listByParent({
+          teamId: owner.teamId,
+          parentId: parent._id
+        })
+      ).toHaveLength(0);
     }
   );
 

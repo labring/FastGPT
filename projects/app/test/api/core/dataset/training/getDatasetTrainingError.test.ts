@@ -24,7 +24,7 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -207,7 +207,7 @@ describe('dataset training error list test', () => {
           updateTime: new Date('2025-01-01'),
           training: {
             status: 'active',
-            usageId: String(new Types.ObjectId()),
+            usageId: createEntityId(),
             revision: 1,
             parse: { status: 'error', errorMsg: 'file parse error' }
           }

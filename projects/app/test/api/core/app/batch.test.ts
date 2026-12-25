@@ -2,11 +2,12 @@ import { describe, expect, it, beforeEach, vi, afterEach } from 'vitest';
 import deleteHandler from '@/pages/api/core/app/batch/delete';
 import moveHandler from '@/pages/api/core/app/batch/move';
 import updateHandler from '@/pages/api/core/app/update';
-import { deleteAppDocs, findAppById, insertAppDoc } from '@test/utils/appFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import mongoose from 'mongoose';
 
 vi.mock('@fastgpt/dal/redis/bullmq', () => {
   const bullMQ = {
@@ -38,111 +39,120 @@ describe('App Batch API Integration', () => {
 
   describe('Batch Delete', () => {
     it('should successfully delete multiple apps and handle partial failure', async () => {
-      const app1 = await insertAppDoc({
-        name: 'Batch Test App 1',
-        teamId: rootUser.teamId,
-        tmbId: rootUser.tmbId,
-        type: AppTypeEnum.simple,
-        modules: []
+      const appRepo = injectRepo(AppRepoToken);
+      const app1 = await appRepo.create({
+        data: {
+          name: 'Batch Test App 1',
+          teamId: rootUser.teamId,
+          tmbId: rootUser.tmbId,
+          type: AppTypeEnum.simple
+        }
       });
-      const app2 = await insertAppDoc({
-        name: 'Batch Test App 2',
-        teamId: rootUser.teamId,
-        tmbId: rootUser.tmbId,
-        type: AppTypeEnum.simple,
-        modules: []
+      const app2 = await appRepo.create({
+        data: {
+          name: 'Batch Test App 2',
+          teamId: rootUser.teamId,
+          tmbId: rootUser.tmbId,
+          type: AppTypeEnum.simple
+        }
       });
-      const fakeId = new mongoose.Types.ObjectId().toString();
+      const fakeId = createEntityId();
 
       const response = await Call(deleteHandler, {
         auth: rootUser,
         body: {
-          ids: [String(app1._id), String(app2._id), fakeId]
+          ids: [app1._id, app2._id, fakeId]
         }
       });
 
       expect(response.code).toBe(200);
-      expect(response.data.successIds).toContain(String(app1._id));
-      expect(response.data.successIds).toContain(String(app2._id));
+      expect(response.data.successIds).toContain(app1._id);
+      expect(response.data.successIds).toContain(app2._id);
       expect(response.data.failedIds).toContain(fakeId);
-      expect(response.data.affectedIds).toContain(String(app1._id));
-      expect(response.data.affectedIds).toContain(String(app2._id));
+      expect(response.data.affectedIds).toContain(app1._id);
+      expect(response.data.affectedIds).toContain(app2._id);
 
-      const checkApp1 = await findAppById(app1._id);
-      const checkApp2 = await findAppById(app2._id);
+      const checkApp1 = await appRepo.findById({ id: app1._id });
+      const checkApp2 = await appRepo.findById({ id: app2._id });
       expect(checkApp1?.deleteTime).not.toBeNull();
       expect(checkApp2?.deleteTime).not.toBeNull();
 
-      await deleteAppDocs({ _id: { $in: [app1._id, app2._id] } });
+      await appRepo.deleteById({ id: app1._id });
+      await appRepo.deleteById({ id: app2._id });
     });
   });
 
   describe('Batch Move', () => {
     it('should successfully move apps to a target folder and root', async () => {
-      const targetFolder = await insertAppDoc({
-        name: 'Batch Move Target Folder',
-        teamId: rootUser.teamId,
-        tmbId: rootUser.tmbId,
-        type: AppTypeEnum.folder
+      const appRepo = injectRepo(AppRepoToken);
+      const targetFolder = await appRepo.create({
+        data: {
+          name: 'Batch Move Target Folder',
+          teamId: rootUser.teamId,
+          tmbId: rootUser.tmbId,
+          type: AppTypeEnum.folder
+        }
       });
-      const app1 = await insertAppDoc({
-        name: 'Move Test App 1',
-        teamId: rootUser.teamId,
-        tmbId: rootUser.tmbId,
-        type: AppTypeEnum.simple,
-        modules: []
+      const app1 = await appRepo.create({
+        data: {
+          name: 'Move Test App 1',
+          teamId: rootUser.teamId,
+          tmbId: rootUser.tmbId,
+          type: AppTypeEnum.simple
+        }
       });
-      const app2 = await insertAppDoc({
-        name: 'Move Test App 2',
-        teamId: rootUser.teamId,
-        tmbId: rootUser.tmbId,
-        type: AppTypeEnum.simple,
-        modules: []
+      const app2 = await appRepo.create({
+        data: {
+          name: 'Move Test App 2',
+          teamId: rootUser.teamId,
+          tmbId: rootUser.tmbId,
+          type: AppTypeEnum.simple
+        }
       });
 
       // Move to folder
       const moveResponse = await Call(moveHandler, {
         auth: rootUser,
         body: {
-          ids: [String(app1._id), String(app2._id)],
-          parentId: String(targetFolder._id)
+          ids: [app1._id, app2._id],
+          parentId: targetFolder._id
         }
       });
 
       expect(moveResponse.code).toBe(200);
-      expect(moveResponse.data.successIds).toEqual(
-        expect.arrayContaining([String(app1._id), String(app2._id)])
-      );
+      expect(moveResponse.data.successIds).toEqual(expect.arrayContaining([app1._id, app2._id]));
       expect(moveResponse.data.failedIds).toEqual([]);
 
-      const updatedApp1 = await findAppById(app1._id);
-      expect(String(updatedApp1?.parentId)).toBe(String(targetFolder._id));
+      const updatedApp1 = await appRepo.findById({ id: app1._id });
+      expect(String(updatedApp1?.parentId)).toBe(targetFolder._id);
 
       // Move back to root
       const rootMoveResponse = await Call(moveHandler, {
         auth: rootUser,
         body: {
-          ids: [String(app1._id)],
+          ids: [app1._id],
           parentId: null
         }
       });
 
       expect(rootMoveResponse.code).toBe(200);
-      expect(rootMoveResponse.data.successIds).toContain(String(app1._id));
-      const rootApp1 = await findAppById(app1._id);
+      expect(rootMoveResponse.data.successIds).toContain(app1._id);
+      const rootApp1 = await appRepo.findById({ id: app1._id });
       expect(rootApp1?.parentId).toBeNull();
 
       // Test moving via updateHandler (backward compatibility)
       const updateMoveRes = await Call(updateHandler, {
         auth: rootUser,
-        query: { appId: String(app2._id) },
-        body: { parentId: String(targetFolder._id) }
+        query: { appId: app2._id },
+        body: { parentId: targetFolder._id }
       });
       expect(updateMoveRes.code).toBe(200);
-      const updatedApp2 = await findAppById(app2._id);
-      expect(String(updatedApp2?.parentId)).toBe(String(targetFolder._id));
+      const updatedApp2 = await appRepo.findById({ id: app2._id });
+      expect(String(updatedApp2?.parentId)).toBe(targetFolder._id);
 
-      await deleteAppDocs({ _id: { $in: [app1._id, app2._id, targetFolder._id] } });
+      await appRepo.deleteById({ id: app1._id });
+      await appRepo.deleteById({ id: app2._id });
+      await appRepo.deleteById({ id: targetFolder._id });
     });
   });
 });

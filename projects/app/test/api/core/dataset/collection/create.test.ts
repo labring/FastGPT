@@ -16,14 +16,12 @@ import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subt
 import { getOrCreateChunkImagePrefixId } from '@fastgpt/service/core/dataset/collection/entity';
 import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
-import * as datasetS3 from '@fastgpt/service/common/s3/sources/dataset';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getFakeUsers } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -155,10 +153,13 @@ describe('create collection parent checks', () => {
       })
     ).rejects.toBe(CommonErrEnum.folderDepthLimit);
     expect(
-      await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
-        name: { $in: ['mixed-external', 'mixed-manual'] }
-      })
-    ).toBe(0);
+      (
+        await injectRepo(DatasetCollectionRepoToken).listByDataset({
+          teamId: scope.teamId,
+          datasetId: scope.datasetId
+        })
+      ).filter((item) => ['mixed-external', 'mixed-manual'].includes(item.name))
+    ).toHaveLength(0);
     const manual = await Call(createHandler, {
       auth: owner,
       body: {
@@ -186,11 +187,8 @@ describe('create collection parent checks', () => {
       ]
     });
     expect(overflow).toEqual({ successApiFileIds: [], failedApiFileIds: ['folder-21'] });
-    expect(
-      await connectionMongo.connection
-        .db!.collection('dataset_collections')
-        .countDocuments({ _id: new Types.ObjectId(overflowId) })
-    ).toBe(0);
+    // 物理存在性检查不过滤待删除行，也不限定团队或知识库，保留原未落库断言语义。
+    expect(await injectRepo(DatasetCollectionRepoToken).existsById({ id: overflowId })).toBe(false);
     // 模拟已有的超深脏数据：不能在第 21 层继续补建外部正文。
     const [historical] = await injectRepo(DatasetCollectionRepoToken).createMany({
       items: [
@@ -213,10 +211,12 @@ describe('create collection parent checks', () => {
       })
     ).rejects.toBe(CommonErrEnum.folderDepthLimit);
     expect(
-      await connectionMongo.connection
-        .db!.collection('dataset_collections')
-        .countDocuments({ apiFileId: 'file-21' })
-    ).toBe(0);
+      await injectRepo(DatasetCollectionRepoToken).findIdByApiFileId({
+        teamId: scope.teamId,
+        datasetId: scope.datasetId,
+        apiFileId: 'file-21'
+      })
+    ).toBeNull();
   });
 
   it('enforces depth for generic and shared folder creation, and allows a leaf at the boundary', async () => {
@@ -274,10 +274,13 @@ describe('create collection parent checks', () => {
       CommonErrEnum.folderDepthLimit
     );
     expect(
-      await connectionMongo.connection
-        .db!.collection('dataset_collections')
-        .countDocuments({ name: 'overflow' })
-    ).toBe(0);
+      (
+        await injectRepo(DatasetCollectionRepoToken).listByDataset({
+          teamId: scope.teamId,
+          datasetId: scope.datasetId
+        })
+      ).filter((item) => item.name === 'overflow')
+    ).toHaveLength(0);
     const leaf = await Call(createHandler, {
       auth: owner,
       body: { ...props, name: 'leaf', type: DatasetCollectionTypeEnum.virtual }
@@ -320,22 +323,26 @@ describe('create collection parent checks', () => {
     });
     expect(deepLeaf.error).toBe(CommonErrEnum.folderDepthLimit);
     expect(
-      await connectionMongo.connection
-        .db!.collection('dataset_collections')
-        .countDocuments({ name: 'invalid-deep-leaf' })
-    ).toBe(0);
+      (
+        await injectRepo(DatasetCollectionRepoToken).listByDataset({
+          teamId: scope.teamId,
+          datasetId: scope.datasetId
+        })
+      ).filter((item) => item.name === 'invalid-deep-leaf')
+    ).toHaveLength(0);
   });
 
   it.each(['type', 'dataset'] as const)(
     'rejects an invalid %s parent in shared persistence',
     async (mismatch) => {
       const { owner, scope } = await fixture();
+      const parentDatasetId = mismatch === 'dataset' ? createEntityId() : scope.datasetId;
       const [parent] = await injectRepo(DatasetCollectionRepoToken).createMany({
         items: [
           {
             teamId: String(scope.teamId),
             tmbId: String(scope.tmbId),
-            datasetId: mismatch === 'dataset' ? String(new Types.ObjectId()) : scope.datasetId,
+            datasetId: parentDatasetId,
             name: 'parent',
             nameSortKey: buildDatasetCollectionNameSortKey('parent'),
             type:
@@ -345,6 +352,7 @@ describe('create collection parent checks', () => {
           }
         ]
       });
+      const invalidId = createEntityId();
       const props = {
         ...scope,
         name: 'invalid',
@@ -353,14 +361,23 @@ describe('create collection parent checks', () => {
       };
       const response = await Call(createHandler, { auth: owner, body: props });
       expect(response.code).not.toBe(200);
-      await expect(createCollections({ collections: [props] })).rejects.toBe(
+      await expect(createCollections({ collections: [{ ...props, _id: invalidId }] })).rejects.toBe(
         CommonErrEnum.invalidParams
       );
-      expect(
-        await connectionMongo.connection
-          .db!.collection('dataset_collections')
-          .countDocuments({ name: 'invalid' })
-      ).toBe(0);
+      expect(await injectRepo(DatasetCollectionRepoToken).existsById({ id: invalidId })).toBe(
+        false
+      );
+      const datasetIdsToCheck = [...new Set([scope.datasetId, parentDatasetId])];
+      for (const datasetId of datasetIdsToCheck) {
+        expect(
+          (
+            await injectRepo(DatasetCollectionRepoToken).listByDataset({
+              teamId: scope.teamId,
+              datasetId
+            })
+          ).filter((item) => item.name === 'invalid')
+        ).toHaveLength(0);
+      }
     }
   );
 });

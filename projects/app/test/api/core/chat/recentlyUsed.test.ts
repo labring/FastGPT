@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { insertActiveTestRawRow } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { Types } from '@fastgpt/service/common/mongo';
 import initHandler from '@/pages/api/core/chat/init';
 import recentlyUsedHandler from '@/pages/api/core/chat/recentlyUsed';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppRecordService } from '@fastgpt/service/core/app/record/service';
-import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -21,14 +24,17 @@ describe('recentlyUsed chat apps API', () => {
     const owner = await getUser('recent-owner');
     const otherUser = await getUser('recent-other');
 
+    const appRepo = injectRepo(AppRepoToken);
     const apps = await Promise.all(
       Array.from({ length: 22 }, (_, index) =>
-        insertAppDoc({
-          name: `Recent App ${index}`,
-          avatar: index % 2 === 0 ? `/avatar-${index}.png` : undefined,
-          teamId: owner.teamId,
-          tmbId: owner.tmbId,
-          type: AppTypeEnum.simple
+        appRepo.create({
+          data: {
+            name: `Recent App ${index}`,
+            avatar: index % 2 === 0 ? `/avatar-${index}.png` : undefined,
+            teamId: owner.teamId,
+            tmbId: owner.tmbId,
+            type: AppTypeEnum.simple
+          }
         })
       )
     );
@@ -68,18 +74,20 @@ describe('recentlyUsed chat apps API', () => {
     });
 
     // 2. 删除其中一条 App 元数据后，列表自动跳过已缺失应用
-    await deleteOneAppDoc({ _id: apps[21]!._id });
+    await appRepo.deleteById({ id: apps[21]!._id });
     const afterAppDeleted = await Call(recentlyUsedHandler, { auth: owner });
     expect(afterAppDeleted.code).toBe(200);
     expect(afterAppDeleted.data).toHaveLength(19);
     expect(afterAppDeleted.data[0]?.appId).toBe(String(apps[20]!._id));
 
     // 3. 当用户失去某 App 权限并调用 chat/init 时，自动清理对应 AppRecord
-    const lostPerApp = await insertAppDoc({
-      name: 'Other Team App',
-      teamId: otherUser.teamId,
-      tmbId: otherUser.tmbId,
-      type: AppTypeEnum.simple
+    const lostPerApp = await appRepo.create({
+      data: {
+        name: 'Other Team App',
+        teamId: otherUser.teamId,
+        tmbId: otherUser.tmbId,
+        type: AppTypeEnum.simple
+      }
     });
     await new AppRecordService({ now: () => new Date(baseMs + 200_000) }).recordUsage({
       appId: String(lostPerApp._id),
@@ -104,30 +112,51 @@ describe('recentlyUsed chat apps API', () => {
 
   it('keeps legacy app_records with null lastUsedTime in recentlyUsed response', async () => {
     const legacyUser = await getUser('recent-legacy-null-user');
-    const datedApp = await insertAppDoc({
-      name: 'Dated Recent App',
-      teamId: legacyUser.teamId,
-      tmbId: legacyUser.tmbId,
-      type: AppTypeEnum.simple
+    const appRepo = injectRepo(AppRepoToken);
+    const datedApp = await appRepo.create({
+      data: {
+        name: 'Dated Recent App',
+        teamId: legacyUser.teamId,
+        tmbId: legacyUser.tmbId,
+        type: AppTypeEnum.simple
+      }
     });
-    const nullTimeApp = await insertAppDoc({
-      name: 'Legacy Null Time App',
-      teamId: legacyUser.teamId,
-      tmbId: legacyUser.tmbId,
-      type: AppTypeEnum.simple
+    const nullTimeApp = await appRepo.create({
+      data: {
+        name: 'Legacy Null Time App',
+        teamId: legacyUser.teamId,
+        tmbId: legacyUser.tmbId,
+        type: AppTypeEnum.simple
+      }
     });
 
     await new AppRecordService({ now: () => new Date('2026-12-01T10:00:00.000Z') }).recordUsage({
-      appId: String(datedApp._id),
+      appId: datedApp._id,
       tmbId: legacyUser.tmbId,
       teamId: legacyUser.teamId
     });
-    await connectionMongo.connection.db!.collection('app_records').insertOne({
-      _id: new Types.ObjectId(),
-      tmbId: new Types.ObjectId(legacyUser.tmbId),
-      teamId: new Types.ObjectId(legacyUser.teamId),
-      appId: nullTimeApp._id,
-      lastUsedTime: null
+    const legacyRecordId = createEntityId();
+    await insertActiveTestRawRow({
+      mongo: {
+        collection: 'app_records',
+        doc: {
+          _id: new Types.ObjectId(legacyRecordId),
+          tmbId: new Types.ObjectId(legacyUser.tmbId),
+          teamId: new Types.ObjectId(legacyUser.teamId),
+          appId: new Types.ObjectId(nullTimeApp._id),
+          lastUsedTime: null
+        }
+      },
+      oceanbase: {
+        table: 'app_records',
+        row: {
+          _id: legacyRecordId,
+          tmb_id: legacyUser.tmbId,
+          team_id: legacyUser.teamId,
+          app_id: nullTimeApp._id,
+          last_used_time: null
+        }
+      }
     });
 
     const res = await Call(recentlyUsedHandler, { auth: legacyUser });

@@ -12,7 +12,6 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updateRootPasswordApi from '@/pages/api/support/user/account/password/updateRoot';
@@ -68,7 +67,6 @@ describe('password/updateRoot API', () => {
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = false;
     setTestLicenseActive(false);
     getSystemInstanceConfig().proEnv.ssoUrl = '';
-    await connectionMongo.connection.collection('users').deleteMany({ username: 'root' });
     rootUser = await injectRepo(UserRepoToken).create({
       data: {
         username: 'root',

@@ -4,11 +4,13 @@ import {
   startEdge,
   startNode
 } from '#fastgpt/app/test/utils/workflowFixture';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { PluginToolSecretRepoToken } from '@fastgpt/dal/db/repos/pluginToolSecret/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
@@ -31,7 +33,6 @@ import {
   TeamAppCreateRoleVal,
   TeamManageRoleVal
 } from '@fastgpt/global/support/permission/user/constant';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import {
   assertHomeChatNodesTeamSecretAccess,
@@ -222,7 +223,7 @@ describe('Team tool secret end-to-end integration', () => {
 
   beforeEach(async () => {
     setTestProLicense(true);
-    const suffix = new Types.ObjectId().toString().slice(-6);
+    const suffix = createEntityId().slice(-6);
     teamOwner = await getUser(`secret-owner-${suffix}`);
     memberA = await getUser(`secret-a-${suffix}`, teamOwner.teamId);
     memberB = await getUser(`secret-b-${suffix}`, teamOwner.teamId);
@@ -291,18 +292,26 @@ describe('Team tool secret end-to-end integration', () => {
         missingRequiredKeys: []
       });
 
-      // 校验 MongoDB 落库：pluginId 归一到父工具，密文字段以加密对象存储且不落明文
-      const rawDoc = await connectionMongo.connection.db
-        ?.collection('plugin_tool_secrets')
-        .findOne({ _id: new Types.ObjectId(secretId) });
+      // 校验持久化落库：pluginId 归一到父工具，密文字段以加密对象存储且不落明文
+      const rawDoc = await injectRepo(PluginToolSecretRepoToken).findById({
+        id: secretId,
+        teamId: teamOwner.teamId
+      });
       expect(rawDoc).toBeTruthy();
       expect(rawDoc?.pluginId).toBe('searxng');
       expect(rawDoc?.source).toBe('system');
       expect(rawDoc?.secretsVal?.baseUrl).toBe('https://search.example.com');
-      expect(rawDoc?.secretsVal?.apiKey).toEqual({
+      const storedApiKey = rawDoc?.secretsVal?.apiKey;
+      expect(storedApiKey).toEqual({
         secret: expect.any(String)
       });
-      expect(rawDoc?.secretsVal?.apiKey?.secret).not.toBe('');
+      expect(
+        typeof storedApiKey === 'object' &&
+          storedApiKey !== null &&
+          'secret' in storedApiKey &&
+          typeof storedApiKey.secret === 'string' &&
+          storedApiKey.secret.length > 0
+      ).toBe(true);
       expect(JSON.stringify(rawDoc)).not.toContain('sk-live-alpha-001');
 
       // 2. 同名冲突与缺必填字段校验、跨成员 debug source 隔离
@@ -538,9 +547,10 @@ describe('Team tool secret end-to-end integration', () => {
       });
       expect(deleteRes.code).toBe(200);
 
-      const docAfterDelete = await connectionMongo.connection.db
-        ?.collection('plugin_tool_secrets')
-        .findOne({ _id: new Types.ObjectId(secretId) });
+      const docAfterDelete = await injectRepo(PluginToolSecretRepoToken).findById({
+        id: secretId,
+        teamId: teamOwner.teamId
+      });
       expect(docAfterDelete).toBeNull();
 
       const aclAfterDelete = await injectRepo(ResourcePermissionRepoToken).findByResource({

@@ -9,6 +9,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
@@ -145,11 +146,18 @@ describe('reTrainingCollection in place', () => {
     expect(response.data.collectionId).toBe(collectionId);
     const doc = await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId });
     expect(doc?.training?.parse?.status).toBe('active');
-    const bill = await connectionMongo.connection.collection('usages').findOne({
-      _id: new Types.ObjectId(doc!.training!.usageId)
+    const usagePage = await injectRepo(UsageRepoToken).findTeamPage({
+      teamId,
+      scope: { kind: 'self', tmbId: owner.tmbId },
+      dateStart: new Date(0),
+      dateEnd: new Date('2999-12-31T23:59:59.999Z'),
+      offset: 0,
+      limit: 20
     });
-    expect(String(bill?.teamId)).toBe(teamId);
-    expect(String(bill?.tmbId)).toBe(owner.tmbId);
+    const bill = usagePage.list.find((item) => item._id === doc!.training!.usageId);
+    expect(bill).toBeTruthy();
+    expect(bill?.teamId).toBe(teamId);
+    expect(bill?.tmbId).toBe(owner.tmbId);
     await vi.waitFor(async () => {
       const logs = await findTeamAuditDocs({ event: AuditEventEnum.RETRAIN_COLLECTION });
       expect(logs).toHaveLength(1);

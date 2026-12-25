@@ -6,15 +6,13 @@ import retryTrainingHandler from '@/pages/api/core/dataset/training/updateTraini
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import {
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findDatasetDataDocById } from '@test/utils/datasetDataFixture';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
@@ -140,9 +138,16 @@ it.skipIf(!redisUrl)(
       });
       expect(indexed).not.toHaveProperty('draftIndexes');
       expect(
-        await connectionMongo.connection.db
-          ?.collection('usages')
-          .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+        (
+          await injectRepo(UsageRepoToken).findTeamPage({
+            teamId: scope.teamId,
+            scope: { kind: 'all' },
+            dateStart: new Date(0),
+            dateEnd: new Date('2999-12-31T23:59:59.999Z'),
+            offset: 0,
+            limit: 1
+          })
+        ).total
       ).toBe(1);
     } finally {
       if (originalEmbedding) mockGetVectors.mockImplementation(originalEmbedding);

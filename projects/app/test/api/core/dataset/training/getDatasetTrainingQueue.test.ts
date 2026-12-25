@@ -8,8 +8,8 @@ import {
   updateDatasetDataDocs
 } from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetDataIndexStatusEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { Types } from '@fastgpt/service/common/mongo';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -41,7 +41,7 @@ it('returns only task existence, using data for rebuilds and excluding stale or 
     teamId: root.teamId,
     tmbId: root.tmbId,
     datasetId: dataset._id,
-    collectionId: new Types.ObjectId()
+    collectionId: createEntityId()
   };
   await insertDatasetDataDocs(
     [
@@ -53,13 +53,13 @@ it('returns only task existence, using data for rebuilds and excluding stale or 
   );
   await insertDatasetDataDoc({
     ...scope,
-    datasetId: new Types.ObjectId(),
+    datasetId: createEntityId(),
     q: 'outside',
     indexStatus: DatasetDataIndexStatusEnum.rebuildIndexRunning
   });
   await insertDatasetDataDoc({
     ...scope,
-    teamId: new Types.ObjectId(),
+    teamId: createEntityId(),
     indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed
   });
   const [qa] = await datasetQaTrainingService.createMany({

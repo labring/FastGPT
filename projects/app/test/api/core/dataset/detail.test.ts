@@ -8,11 +8,13 @@ import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/core/dataset/detail';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { insertActiveTestRawRow } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { insertDatasetDataDoc, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { Types } from '@fastgpt/service/common/mongo';
 import { getUser } from '@test/datas/users';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { Call } from '@test/utils/request';
@@ -83,24 +85,51 @@ describe('GET /api/core/dataset/detail', () => {
     'returns details without createTime (legacy missing=%s)',
     async (missing) => {
       const owner = await getUser(`dataset-detail-${getNanoid(6)}`);
-      const dataset = await injectRepo(DatasetRepoToken).create({
-        data: {
-          teamId: String(owner.teamId),
-          tmbId: String(owner.tmbId),
-          name: 'Dataset detail',
-          type: DatasetTypeEnum.dataset
+      const datasetId = await (async () => {
+        if (!missing) {
+          const dataset = await injectRepo(DatasetRepoToken).create({
+            data: {
+              teamId: String(owner.teamId),
+              tmbId: String(owner.tmbId),
+              name: 'Dataset detail',
+              type: DatasetTypeEnum.dataset
+            }
+          });
+          return dataset._id;
         }
-      });
-      if (missing) {
         // 绕过新建默认值，模拟尚未补齐创建时间的旧版本记录。
-        const datasetOid = new Types.ObjectId(dataset._id);
-        await connectionMongo.connection
-          .collection('datasets')
-          .updateOne({ _id: datasetOid }, { $unset: { createTime: '' } });
+        const rawId = createEntityId();
+        await insertActiveTestRawRow({
+          mongo: {
+            collection: 'datasets',
+            doc: {
+              _id: new Types.ObjectId(rawId),
+              parentId: null,
+              teamId: new Types.ObjectId(owner.teamId),
+              tmbId: new Types.ObjectId(owner.tmbId),
+              name: 'Dataset detail',
+              type: DatasetTypeEnum.dataset
+            }
+          },
+          oceanbase: {
+            table: 'datasets',
+            row: {
+              _id: rawId,
+              parent_id: null,
+              team_id: owner.teamId,
+              tmb_id: owner.tmbId,
+              name: 'Dataset detail',
+              type: DatasetTypeEnum.dataset,
+              create_time: null
+            }
+          }
+        });
         expect(
-          await connectionMongo.connection.collection('datasets').findOne({ _id: datasetOid })
-        ).not.toHaveProperty('createTime');
-      }
+          (await injectRepo(DatasetRepoToken).findById({ id: rawId, teamId: owner.teamId }))
+            ?.createTime
+        ).toBeUndefined();
+        return rawId;
+      })();
 
       const result = await Call<
         Record<string, never>,
@@ -108,11 +137,11 @@ describe('GET /api/core/dataset/detail', () => {
         GetDatasetDetailResponse
       >(handler, {
         auth: owner,
-        query: { id: String(dataset._id) }
+        query: { id: datasetId }
       });
 
       expect(result.code).toBe(200);
-      expect(result.data).toMatchObject({ _id: String(dataset._id), name: 'Dataset detail' });
+      expect(result.data).toMatchObject({ _id: datasetId, name: 'Dataset detail' });
       expect(result.data).toHaveProperty('permission');
       expect(result.data.hasTrainingTask).toBe(false);
       expect(result.data).not.toHaveProperty('createTime');
@@ -133,7 +162,7 @@ describe('GET /api/core/dataset/detail', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       datasetId: dataset._id,
-      collectionId: new Types.ObjectId()
+      collectionId: createEntityId()
     };
     const read = async () => {
       const result = await Call(handler, { auth: owner, query: { id: String(dataset._id) } });
