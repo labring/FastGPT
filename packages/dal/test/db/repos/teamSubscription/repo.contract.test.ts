@@ -2255,6 +2255,65 @@ describe.each(
     await expect(repo.findById({ id: badBrandOverrideId })).rejects.toThrow(DbRecordCorruptedError);
   });
 
+  it('deducts legacy decimal and double balances exactly, with rollback on a real shortfall', async () => {
+    if (ctx.dialect !== 'mongo') return;
+    const teamId = createEntityId();
+    const ids = [createEntityId(), createEntityId(), createEntityId()];
+    for (const [index, id] of ids.entries())
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: new Types.ObjectId(id),
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.extraPoints,
+          expiredTime: null,
+          surplusPoints: index === 2 ? 0.3 : Types.Decimal128.fromString('0.1')
+        }
+      });
+    const charge = (deductions: { id: string; amount: string; allowOverdraft?: true }[]) =>
+      runInTransaction((tx) => repo.deductPointSources!({ teamId, tx, deductions }), {
+        repos: [TeamSubscriptionRepoToken]
+      });
+    await runInTransaction(
+      async (tx) => {
+        expect(await repo.listPointCandidates!({ teamId: 'bad', now: new Date(), tx })).toBeNull();
+        const page = await repo.listPointCandidates!({ teamId, now: new Date(), tx });
+        expect(page?.plans.map((plan) => plan.exactPoints)).toEqual(['0.1', '0.1', '0.3']);
+        await repo.deductPointSources!({ teamId, tx, deductions: [] });
+        await expect(
+          repo.deductPointSources!({ teamId: 'bad', tx, deductions: [{ id: ids[1], amount: '1' }] })
+        ).rejects.toThrow('Invalid team ID');
+        await expect(
+          repo.deductPointSources!({ teamId, tx, deductions: [{ id: 'bad', amount: '1' }] })
+        ).rejects.toThrow('Invalid point deduction');
+      },
+      { repos: [TeamSubscriptionRepoToken] }
+    );
+    await charge([{ id: ids[0], amount: '0.1' }]);
+    await expect(
+      charge([
+        { id: ids[2], amount: '0.2' },
+        { id: ids[1], amount: '0.10000000000000002' }
+      ])
+    ).rejects.toThrow('Point deduction mismatch');
+    expect((await repo.findById({ id: ids[2] }))?.surplusPoints).toBe(0.3);
+    await charge([
+      { id: ids[1], amount: '0.1' },
+      { id: ids[2], amount: '0.2' }
+    ]);
+    expect(
+      await Promise.all(ids.map(async (id) => (await repo.findById({ id }))?.surplusPoints))
+    ).toEqual([0, 0, 0.1]);
+    await expect(
+      charge([{ id: ids[2], amount: '100.10001', allowOverdraft: true }])
+    ).rejects.toThrow('Point deduction mismatch');
+    await charge([{ id: ids[2], amount: '100.1', allowOverdraft: true }]);
+    expect((await repo.findById({ id: ids[2] }))?.surplusPoints).toBe(-100);
+    await expect(charge([{ id: ids[0], amount: '1', allowOverdraft: true }])).rejects.toThrow(
+      'Point deduction mismatch'
+    );
+  });
+
   it('rolls back the entire deduction if a later source is short or belongs to another team', async () => {
     if (!repo.deductPointSources || !repo.listPointCandidates) return;
     const teamId = createEntityId();
@@ -2273,18 +2332,18 @@ describe.each(
     const deduct = repo.deductPointSources.bind(repo);
     const read = repo.listPointCandidates.bind(repo);
     for (const { id, amount } of [
-      { id: second._id, amount: 6 },
-      { id: other._id, amount: 1 }
+      { id: second._id, amount: '6' },
+      { id: other._id, amount: '1' }
     ]) {
       await expect(
         runInTransaction(
           async (tx) => {
-            expect(await read({ teamId, tx })).toHaveLength(2);
+            expect((await read({ teamId, now: new Date(), tx }))?.plans).toHaveLength(2);
             await deduct({
               teamId,
               tx,
               deductions: [
-                { id: first._id, amount: 5 },
+                { id: first._id, amount: '5' },
                 { id, amount }
               ]
             });
@@ -2367,6 +2426,14 @@ describe.each(
         await expect(repo.hasPaidSubscription({ teamId: 'bad', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );
+        if (repo.listPointCandidates && repo.deductPointSources) {
+          await expect(
+            repo.listPointCandidates({ teamId: 'bad', now: new Date(), tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deductPointSources({ teamId: 'bad', tx: badTx, deductions: [] })
+          ).rejects.toThrow(DbConfigurationError);
+        }
         if (repo.resetExpiredFreePlanById) {
           await expect(
             repo.resetExpiredFreePlanById({
@@ -2539,6 +2606,36 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
         expect(page.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
         expect(page.explain.hasCollscan).toBe(false);
       }
+      const aggregate = vi.spyOn(model, 'aggregate');
+      await runInTransaction(
+        async (tx) => {
+          await repo.listPointCandidates!({ teamId, now: new Date(now), tx });
+        },
+        { repos: [TeamSubscriptionRepoToken] }
+      );
+      const pipeline = aggregate.mock.lastCall?.[0];
+      aggregate.mockRestore();
+      if (!pipeline) throw new Error('Missing point source pipeline');
+      const candidates = inspectMongoExplainResult(
+        await model.aggregate(pipeline).explain('executionStats')
+      );
+      expect(candidates.hasCollscan).toBe(false);
+      expect(candidates.hasStage('IXSCAN')).toBe(true);
+      const debit = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          runInTransaction(
+            (tx) =>
+              repo.deductPointSources!({
+                teamId,
+                tx,
+                deductions: [{ id: standard._id, amount: '0.1' }]
+              }),
+            { repos: [TeamSubscriptionRepoToken] }
+          )
+      });
+      expect(debit.explain.hasCollscan).toBe(false);
       const byLevelExplain = await captureAndExplainMongoQuery({
         model,
         method: 'findOne',

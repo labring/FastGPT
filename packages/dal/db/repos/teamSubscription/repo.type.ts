@@ -324,6 +324,9 @@ export const UpdateTeamSubscriptionWriteSchema = TeamSubscriptionMutableFieldsWr
 });
 export type UpdateTeamSubscriptionWriteInput = z.input<typeof UpdateTeamSubscriptionWriteSchema>;
 
+// 以十进制文本传递实际扣款额，只有本批最后一条允许显式超扣。
+export type TeamPointDeduction = { id: string; amount: string; allowOverdraft?: true };
+
 export type TeamSubscriptionRepository = {
   findById: (params: { id: string } & DbReadOptions) => Promise<TeamSubscriptionDTO | null>;
 
@@ -437,16 +440,16 @@ export type TeamSubscriptionRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
-  /** 结算事务专用的标准套餐和积分包窄投影。保留已耗尽记录，区分无订阅和无余量。 */
-  listPointCandidates?: (params: {
-    teamId: string;
-    tx: DbSession;
-  }) => Promise<TeamSubscriptionDTO[]>;
+  /** 仅结算使用。null 表示无订阅，空列表表示没有可扣来源。末行可能是下一批积分包，不能越过它提前扣主套餐。 */
+  listPointCandidates?: (params: { teamId: string; now: Date; tx: DbSession }) => Promise<{
+    plans: (TeamSubscriptionDTO & { exactPoints?: string })[];
+    nextSourceId?: string;
+  } | null>;
 
   /** 在同一事务中扣减指定来源。任一来源失配必须中止整笔结算。 */
   deductPointSources?: (params: {
     teamId: string;
-    deductions: readonly { id: string; amount: number }[];
+    deductions: readonly TeamPointDeduction[];
     tx: DbSession;
   }) => Promise<void>;
 

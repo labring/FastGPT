@@ -1,3 +1,4 @@
+import BigNumber from 'bignumber.js';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -479,7 +480,7 @@ const isActivePlan = (plan: TeamSubscriptionDTO, now: number) =>
   (!plan.expiredTime || plan.expiredTime.getTime() > now);
 
 /** 展示与结算共用同一主套餐和到期顺序。过期免费版只保留给懒重置，不能参与扣费。 */
-export const getTeamPointPlans = (plans: TeamSubscriptionDTO[], now = Date.now()) => {
+export const getTeamPointPlans = <T extends TeamSubscriptionDTO>(plans: T[], now = Date.now()) => {
   const teamStandardPlans = getCurrentStandardPlans(
     plans.filter(
       (plan) => plan.currentSubLevel === StandardSubLevelEnum.free || isActivePlan(plan, now)
@@ -568,14 +569,18 @@ const readTeamPlanSnapshot = async ({
         (plan.currentSubLevel && plan.currentSubLevel !== StandardSubLevelEnum.free))
   );
   const totalPoints = standardPlans
-    ? normalizeUnlimitedValue(sources.reduce((sum, plan) => sum + (plan.totalPoints ?? 0), 0))
+    ? normalizeUnlimitedValue(
+        sources.reduce((sum, plan) => sum.plus(plan.totalPoints ?? 0), new BigNumber(0)).toNumber()
+      )
     : null;
   // 每项独立截断，先相加再取零会让一个已耗尽的包侵占其他包的可用积分。
   const surplusPoints =
     totalPoints === null
       ? null
       : normalizeUnlimitedValue(
-          sources.reduce((sum, plan) => sum + Math.max(0, plan.surplusPoints ?? 0), 0)
+          sources
+            .reduce((sum, plan) => sum.plus(Math.max(0, plan.surplusPoints ?? 0)), new BigNumber(0))
+            .toNumber()
         );
   const pointSources =
     surplusPoints === null
@@ -643,7 +648,9 @@ const readTeamPlanSnapshot = async ({
       defaultPointThreshold,
       totalPoints,
       usedPoints:
-        totalPoints === null || surplusPoints === null ? null : totalPoints - surplusPoints,
+        totalPoints === null || surplusPoints === null
+          ? null
+          : new BigNumber(totalPoints).minus(surplusPoints).toNumber(),
 
       datasetMaxSize: totalDatasetSize
     }
@@ -664,7 +671,7 @@ export const teamPoint = {
       return {
         totalPoints,
         surplusPoints,
-        usedPoints: totalPoints - surplusPoints
+        usedPoints: new BigNumber(totalPoints).minus(surplusPoints).toNumber()
       };
     }
 

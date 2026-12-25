@@ -1703,6 +1703,31 @@ describe('getTeamPlanStatus', () => {
     });
   });
 
+  it('20 个各余 0.1 的来源合计恰好 2 分，不越过预警阈值', async () => {
+    const active = {
+      ...baseStandard,
+      expiredTime: new Date(Date.now() + 86400000),
+      surplusPoints: 0.1,
+      totalPoints: 0.1
+    };
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([
+        active,
+        ...Array.from({ length: 19 }, (_, i) => ({
+          ...active,
+          _id: String(i),
+          type: SubTypeEnum.extraPoints
+        }))
+      ]);
+    getTestInstanceConfig().commercial.subPlans = { standard: { basic: baseConstants } };
+    expect(await getTeamPlanStatus({ teamId: mockTeamId })).toMatchObject({
+      remainingPoints: 2,
+      totalPoints: 2,
+      usedPoints: 0
+    });
+  });
+
   it('只累计生效的正余量，按到期时间混排，超扣不占用其他来源', async () => {
     const active = {
       ...baseStandard,
