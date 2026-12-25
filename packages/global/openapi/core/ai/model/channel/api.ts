@@ -31,6 +31,13 @@ export const CHANNEL_DASHBOARD_HOUR_MAX_RANGE_MS = 8 * DAY_MS;
 export const TEAM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS = 90 * DAY_MS;
 export const SYSTEM_CHANNEL_DASHBOARD_DAY_MAX_RANGE_MS = 366 * DAY_MS;
 
+// AI Proxy 按数字位数解析 Unix 时间戳（10 位按秒、13 位按毫秒）；
+// 统一收口为 13 位 Unix 毫秒整数，避免 10 位秒级或 16 位微秒级输入绕过毫秒跨度上限校验。
+const MIN_UNIX_MS_TIMESTAMP = 1_000_000_000_000;
+const MAX_UNIX_MS_TIMESTAMP = 9_999_999_999_999;
+const UnixMillisecondTimestampSchema =
+  IntSchema.min(MIN_UNIX_MS_TIMESTAMP).max(MAX_UNIX_MS_TIMESTAMP);
+
 const ChannelModelMappingWriteSchema = z
   .record(z.string(), z.string())
   .refine((mapping) => Object.keys(mapping).length <= MAX_CHANNEL_MODELS_PER_WRITE, {
@@ -352,15 +359,16 @@ export const GetChannelLogsQuerySchema = channelPage
         example: 'all',
         description: '响应状态分类'
       }),
-    // 全仓生产代码与测试均无依赖 0,0 全量扫描的调用方；system/team 统一要求正整数毫秒，
-    // 防止负数、双 0 或半边为 0 绕过时间窗口上限触发无界日志查询。
-    startTimestamp: IntSchema.positive().meta({
+    // 全仓生产代码与测试均无依赖 0,0 全量扫描的调用方；system/team 统一要求 13 位 Unix 毫秒整数，
+    // 防止负数、双 0、半边为 0 或秒/微秒级歧义输入绕过时间窗口上限触发无界或超窗查询。
+    startTimestamp: UnixMillisecondTimestampSchema.meta({
       example: 1787500800000,
-      description: '查询开始时间（Unix 毫秒，正整数）'
+      description: '查询开始时间（13 位 Unix 毫秒整数）'
     }),
-    endTimestamp: IntSchema.positive().meta({
+    endTimestamp: UnixMillisecondTimestampSchema.meta({
       example: 1787673599999,
-      description: '查询结束时间（Unix 毫秒，正整数；team 跨度上限 7 天，system 跨度上限 31 天）'
+      description:
+        '查询结束时间（13 位 Unix 毫秒整数；FastGPT 入参跨度上限 team 7 天、system 31 天）'
     })
   })
   .superRefine((data, ctx) => {
@@ -464,14 +472,14 @@ export const GetChannelDashboardQuerySchema = z
     channelType: ChannelObservabilityScopeSchema,
     channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
     model: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
-    startTimestamp: IntSchema.positive().optional().meta({
+    startTimestamp: UnixMillisecondTimestampSchema.optional().meta({
       example: 1787500800000,
-      description: '查询开始时间（Unix 毫秒，正整数；team 作用域或 minute 粒度必填）'
+      description: '查询开始时间（13 位 Unix 毫秒整数；team 作用域或 minute 粒度必填）'
     }),
-    endTimestamp: IntSchema.positive().optional().meta({
+    endTimestamp: UnixMillisecondTimestampSchema.optional().meta({
       example: 1787673599999,
       description:
-        '查询结束时间（Unix 毫秒，正整数；minute 上限 2 天，hour 上限 8 天，day 上限 team 90 天 / system 366 天）'
+        '查询结束时间（13 位 Unix 毫秒整数；FastGPT 入参跨度上限 minute 2 天、hour 8 天、day team 90 天 / system 366 天）'
     }),
     timezone: z.string().meta({ example: 'Asia/Shanghai', description: 'IANA 时区名' }),
     timespan: strictEnum(['day', 'hour', 'minute'], {

@@ -9,18 +9,14 @@ import {
   type ChannelLogListItem,
   type GetChannelLogsQuery
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
-import type { DateRangeType } from '@fastgpt/web/components/common/DateRangePicker';
+import type DateRangePicker from '@fastgpt/web/components/common/DateRangePicker';
+
+type DateRangePickerProps = React.ComponentProps<typeof DateRangePicker>;
 
 const mocks = vi.hoisted(() => ({
   logs: [] as ChannelLogListItem[],
   paginationParams: undefined as GetChannelLogsQuery | undefined,
-  dateRangePickerProps: undefined as
-    | {
-        historyLimitDays?: number | null;
-        dateRange?: DateRangeType;
-        onSuccess?: (range: DateRangeType) => void;
-      }
-    | undefined,
+  dateRangePickerProps: undefined as DateRangePickerProps | undefined,
   getChannelList: vi.fn(),
   getChannelLog: vi.fn(),
   getLogDetail: vi.fn()
@@ -74,11 +70,7 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
   }
 }));
 vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({
-  default: (props: {
-    historyLimitDays?: number | null;
-    dateRange?: DateRangeType;
-    onSuccess?: (range: DateRangeType) => void;
-  }) => {
+  default: (props: DateRangePickerProps) => {
     mocks.dateRangePickerProps = props;
     return null;
   }

@@ -13,7 +13,9 @@ import {
   type GetChannelDashboardResponse
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
-import type { DateRangeType } from '@fastgpt/web/components/common/DateRangePicker';
+import type DateRangePicker from '@fastgpt/web/components/common/DateRangePicker';
+
+type DateRangePickerProps = React.ComponentProps<typeof DateRangePicker>;
 
 vi.mock('@chakra-ui/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@chakra-ui/react')>();
@@ -46,13 +48,7 @@ vi.mock('@chakra-ui/react', async (importOriginal) => {
 const mocks = vi.hoisted(() => ({
   requestIndex: 0,
   data: [] as GetChannelDashboardResponse,
-  dateRangePickerProps: undefined as
-    | {
-        historyLimitDays?: number | null;
-        dateRange?: DateRangeType;
-        onSuccess?: (range: DateRangeType) => void;
-      }
-    | undefined,
+  dateRangePickerProps: undefined as DateRangePickerProps | undefined,
   timespanFilterProps: undefined as
     | {
         value?: 'minute' | 'hour' | 'day';
@@ -109,11 +105,7 @@ vi.mock('@fastgpt/web/components/common/charts/AreaChartComponent', () => ({
     )
 }));
 vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({
-  default: (props: {
-    historyLimitDays?: number | null;
-    dateRange?: DateRangeType;
-    onSuccess?: (range: DateRangeType) => void;
-  }) => {
+  default: (props: DateRangePickerProps) => {
     mocks.dateRangePickerProps = props;
     return null;
   }

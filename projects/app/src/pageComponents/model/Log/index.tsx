@@ -343,7 +343,8 @@ const LogDetail = ({
   const { t } = useSafeTranslation();
   const { data: detailData } = useRequest(
     async () => {
-      // 团队渠道日志停存错误请求/响应体详情（aiproxy#934），直接展示主表错误摘要与元数据，避免发无效 404 请求。
+      // 团队日志页面固定仅展示主表错误摘要与元数据，不请求详情接口（即便上游部署保留明细也不读取），
+      // 避免上游停存团队明细（aiproxy#934）后触发无效 404 请求。
       if (data.code === 200 || channelType === 'team') return data;
       try {
         const res = await getLogDetail(data.id, channelType);

@@ -438,7 +438,7 @@ describe('channel observability query time-range bounds', () => {
             endTimestamp: baseStart,
             pageSize: 20
           }),
-          { path: ['startTimestamp'], message: />=0|>0/ }
+          { path: ['startTimestamp'], message: />=0|>=1000000000000/ }
         );
 
         expectValidationIssue(
@@ -448,7 +448,7 @@ describe('channel observability query time-range bounds', () => {
             endTimestamp: -1,
             pageSize: 20
           }),
-          { path: ['endTimestamp'], message: />=0|>0/ }
+          { path: ['endTimestamp'], message: />=0|>=1000000000000/ }
         );
 
         const bothZero = GetChannelLogsQuerySchema.safeParse({
@@ -457,8 +457,8 @@ describe('channel observability query time-range bounds', () => {
           endTimestamp: 0,
           pageSize: 20
         });
-        expectValidationIssue(bothZero, { path: ['startTimestamp'], message: />0/ });
-        expectValidationIssue(bothZero, { path: ['endTimestamp'], message: />0/ });
+        expectValidationIssue(bothZero, { path: ['startTimestamp'], message: />=1000000000000/ });
+        expectValidationIssue(bothZero, { path: ['endTimestamp'], message: />=1000000000000/ });
 
         expectValidationIssue(
           GetChannelLogsQuerySchema.safeParse({
@@ -467,7 +467,7 @@ describe('channel observability query time-range bounds', () => {
             endTimestamp: baseStart,
             pageSize: 20
           }),
-          { path: ['startTimestamp'], message: />0/ }
+          { path: ['startTimestamp'], message: />=1000000000000/ }
         );
 
         expectValidationIssue(
@@ -477,10 +477,66 @@ describe('channel observability query time-range bounds', () => {
             endTimestamp: 0,
             pageSize: 20
           }),
-          { path: ['endTimestamp'], message: />0/ }
+          { path: ['endTimestamp'], message: />=1000000000000/ }
         );
       }
     );
+
+    it('rejects 10-digit second and 16-digit microsecond timestamps while enforcing millisecond limits on equivalent spans', () => {
+      // 9 天跨度在秒级下仅差 777_600，必须因非 13 位毫秒被拒；换算为毫秒后按作用域上限（team 7d 拒 / system 31d 放）处理。
+      const nineDayStartSec = 1_787_500_800;
+      const nineDayEndSec = 1_788_278_400;
+      for (const channelType of ['team', 'system'] as const) {
+        const secResult = GetChannelLogsQuerySchema.safeParse({
+          channelType,
+          startTimestamp: nineDayStartSec,
+          endTimestamp: nineDayEndSec,
+          pageSize: 20
+        });
+        expectValidationIssue(secResult, { path: ['startTimestamp'], message: />=1000000000000/ });
+        expectValidationIssue(secResult, { path: ['endTimestamp'], message: />=1000000000000/ });
+
+        const microResult = GetChannelLogsQuerySchema.safeParse({
+          channelType,
+          startTimestamp: nineDayStartSec * 1_000_000,
+          endTimestamp: (nineDayStartSec + 60) * 1_000_000,
+          pageSize: 20
+        });
+        expectValidationIssue(microResult, {
+          path: ['startTimestamp'],
+          message: /<=9999999999999/
+        });
+        expectValidationIssue(microResult, {
+          path: ['endTimestamp'],
+          message: /<=9999999999999/
+        });
+      }
+
+      expectValidationIssue(
+        GetChannelLogsQuerySchema.safeParse({
+          channelType: 'team',
+          startTimestamp: nineDayStartSec * 1000,
+          endTimestamp: nineDayEndSec * 1000,
+          pageSize: 20
+        }),
+        {
+          path: ['endTimestamp'],
+          message: 'Query time range cannot exceed 7 days for team channel logs'
+        }
+      );
+
+      expect(
+        GetChannelLogsQuerySchema.parse({
+          channelType: 'system',
+          startTimestamp: nineDayStartSec * 1000,
+          endTimestamp: nineDayEndSec * 1000,
+          pageSize: 20
+        })
+      ).toMatchObject({
+        startTimestamp: nineDayStartSec * 1000,
+        endTimestamp: nineDayEndSec * 1000
+      });
+    });
   });
 
   describe('GetChannelDashboardQuerySchema', () => {
@@ -653,7 +709,7 @@ describe('channel observability query time-range bounds', () => {
           startTimestamp: 0,
           endTimestamp: baseStart
         }),
-        { path: ['startTimestamp'], message: />0/ }
+        { path: ['startTimestamp'], message: />=1000000000000/ }
       );
 
       expectValidationIssue(
@@ -664,8 +720,67 @@ describe('channel observability query time-range bounds', () => {
           startTimestamp: -10,
           endTimestamp: baseStart
         }),
-        { path: ['startTimestamp'], message: />=0|>0/ }
+        { path: ['startTimestamp'], message: />=0|>=1000000000000/ }
       );
+    });
+
+    it('rejects 10-digit second and 16-digit microsecond dashboard timestamps while enforcing limits on equivalent millisecond spans', () => {
+      // 9 天跨度在秒级下为 777_600（小于 8 天毫秒），必须先被 13 位毫秒约束拦截；等价毫秒在 team/hour 下因超过 8 天被拒，在 team/day 下放行。
+      const nineDayStartSec = 1_787_500_800;
+      const nineDayEndSec = 1_788_278_400;
+
+      const secResult = GetChannelDashboardQuerySchema.safeParse({
+        ...baseDashboard,
+        channelType: 'team',
+        timespan: 'hour',
+        startTimestamp: nineDayStartSec,
+        endTimestamp: nineDayEndSec
+      });
+      expectValidationIssue(secResult, { path: ['startTimestamp'], message: />=1000000000000/ });
+      expectValidationIssue(secResult, { path: ['endTimestamp'], message: />=1000000000000/ });
+
+      const microResult = GetChannelDashboardQuerySchema.safeParse({
+        ...baseDashboard,
+        channelType: 'system',
+        timespan: 'day',
+        startTimestamp: nineDayStartSec * 1_000_000,
+        endTimestamp: (nineDayStartSec + 60) * 1_000_000
+      });
+      expectValidationIssue(microResult, {
+        path: ['startTimestamp'],
+        message: /<=9999999999999/
+      });
+      expectValidationIssue(microResult, {
+        path: ['endTimestamp'],
+        message: /<=9999999999999/
+      });
+
+      expectValidationIssue(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboard,
+          channelType: 'team',
+          timespan: 'hour',
+          startTimestamp: nineDayStartSec * 1000,
+          endTimestamp: nineDayEndSec * 1000
+        }),
+        {
+          path: ['endTimestamp'],
+          message: 'Query time range cannot exceed 8 days for team channel dashboard (hour)'
+        }
+      );
+
+      expect(
+        GetChannelDashboardQuerySchema.parse({
+          ...baseDashboard,
+          channelType: 'team',
+          timespan: 'day',
+          startTimestamp: nineDayStartSec * 1000,
+          endTimestamp: nineDayEndSec * 1000
+        })
+      ).toMatchObject({
+        startTimestamp: nineDayStartSec * 1000,
+        endTimestamp: nineDayEndSec * 1000
+      });
     });
   });
 });
