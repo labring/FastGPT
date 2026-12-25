@@ -3593,13 +3593,15 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(modelIssueScanPlans[0]).toContain('fg_ami_model_hash_app');
 
-      // 全局 findModelIssueScanPage（无 teamId）：验证首页命中 fg_app_del_pub_id_type，第 2 页游标走索引范围扫描且均无全表扫/排序
+      // 全局 findModelIssueScanPage（无 teamId）：覆盖 limit 5 / 50 / 500（生产页长）/ 0 及第 2 页游标，验证稳定命中 fg_app_del_pub_id_type 且无全表扫/排序
       let globalScanPage1: Array<{ _id: string }> = [];
       const globalScanPage1Plans = await explainNonTx(async () => {
         globalScanPage1 = await repo.findModelIssueScanPage({ limit: 5 });
       });
       expect(globalScanPage1).toHaveLength(5);
-      expect(globalScanPage1Plans[0]).toContain('fg_app_del_pub_id_type');
+      expect(globalScanPage1Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
       expect(globalScanPage1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       let globalScanPage2: Array<{ _id: string }> = [];
@@ -3611,9 +3613,68 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       });
       expect(globalScanPage2).toHaveLength(5);
       expect(globalScanPage2Plans[0]).toMatch(
-        /TABLE RANGE SCAN\s*\|\s*apps(?:\((?:fg_app_del_pub_id_type|PRIMARY)\))?\s*\|/
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
       );
       expect(globalScanPage2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScan50Page1: Array<{ _id: string }> = [];
+      const globalScan50Page1Plans = await explainNonTx(async () => {
+        globalScan50Page1 = await repo.findModelIssueScanPage({ limit: 50 });
+      });
+      expect(globalScan50Page1).toHaveLength(50);
+      expect(globalScan50Page1Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScan50Page1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScan50Page2: Array<{ _id: string }> = [];
+      const globalScan50Page2Plans = await explainNonTx(async () => {
+        globalScan50Page2 = await repo.findModelIssueScanPage({
+          afterAppId: globalScan50Page1[49]!._id,
+          limit: 50
+        });
+      });
+      expect(globalScan50Page2).toHaveLength(50);
+      expect(globalScan50Page2Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScan50Page2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScan500: Array<{ _id: string }> = [];
+      const globalScan500Plans = await explainNonTx(async () => {
+        globalScan500 = await repo.findModelIssueScanPage({ limit: 500 });
+      });
+      expect(globalScan500.length).toBeGreaterThan(100);
+      expect(globalScan500Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScan500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScanUnbounded: Array<{ _id: string }> = [];
+      const globalScanUnboundedPlans = await explainNonTx(async () => {
+        globalScanUnbounded = await repo.findModelIssueScanPage({ limit: 0 });
+      });
+      expect(globalScanUnbounded.map((row) => row._id)).toEqual(
+        globalScan500.map((row) => row._id)
+      );
+      expect(globalScanUnboundedPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScanUnboundedPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      // 团队态 findModelIssueScanPage（无 existingModelIds，limit 500）：验证不误用全局 hint，稳定命中 fg_app_team_del_pub_id
+      let teamScan500: Array<{ _id: string }> = [];
+      const teamScan500Plans = await explainNonTx(async () => {
+        teamScan500 = await repo.findModelIssueScanPage({
+          teamId: pubSelectivityTeamId,
+          limit: 500
+        });
+      });
+      expect(teamScan500.length).toBeGreaterThan(0);
+      expect(teamScan500Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(teamScan500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       // 验证修正列序后的 fg_app_team_type_del_id (team_id, type, delete_time, _id) 命中 findHiddenIdByTeam 与 count({ teamId, types })
       let foundHiddenId: string | null = null;

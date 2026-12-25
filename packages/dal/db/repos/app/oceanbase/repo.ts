@@ -208,12 +208,20 @@ const MODEL_ISSUE_CANDIDATE_COLUMNS = [
   'model_issues_json'
 ] as const;
 
-const MODEL_ISSUE_SCAN_COLUMNS = [
-  '_id',
+const MODEL_ISSUE_SCAN_REST_COLUMNS = [
   'team_id',
   'published_version_id',
   'update_time',
   'model_issues_json'
+] as const;
+
+const MODEL_ISSUE_SCAN_COLUMNS = ['_id', ...MODEL_ISSUE_SCAN_REST_COLUMNS] as const;
+
+// 全局未发布草稿占比高时，大页长（如 limit 50 / 500）回表读取 update_time/model_issues_json 会诱导 CBO 退化为全表扫；
+// 仅在无 teamId 且无 existingModelIds 的全局扫描分支固定 fg_app_del_pub_id_type。
+const GLOBAL_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_del_pub_id_type) */ ${sql.ref('_id')}`.as('_id'),
+  ...MODEL_ISSUE_SCAN_REST_COLUMNS
 ] as const;
 
 const SCHEDULED_TRIGGER_DUE_COLUMNS = [
@@ -3029,7 +3037,7 @@ export class OceanBaseAppRepository
       query: SelectQueryBuilder<AppDatabase, typeof AppTableName, TO>
     ) => {
       // 团队内扫描走 fg_app_team_del_pub_id (team_id, delete_time, _id, published_version_id)；
-      // 全局扫描（无 teamId）走 fg_app_del_pub_id_type (delete_time, _id, published_version_id, type) 或主键范围扫描，按 _id ASC 避免全表扫与排序。
+      // 全局扫描（无 teamId 且无 existingModelIds）显式固定 fg_app_del_pub_id_type (delete_time, _id, published_version_id, type)，避免大页长回表退化为全表扫与排序。
       let q = query;
       if (normalizedTeamId !== undefined) {
         q = q.where('team_id', '=', normalizedTeamId);
@@ -3050,8 +3058,11 @@ export class OceanBaseAppRepository
       : 0;
 
     if (existingModelIds === undefined) {
+      const baseQuery = executor.selectFrom(AppTableName);
       let query = applyBaseFilter(
-        executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
+        normalizedTeamId === undefined
+          ? baseQuery.select(GLOBAL_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS)
+          : baseQuery.select(MODEL_ISSUE_SCAN_COLUMNS)
       ).orderBy('_id', 'asc');
       if (safeLimit > 0) {
         query = query.limit(safeLimit);
