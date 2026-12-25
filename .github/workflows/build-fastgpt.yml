@@ -169,10 +169,8 @@ jobs:
         run: |
           VERSION="${{ needs.validate-version.outputs.version }}"
           echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:${VERSION}" >> $GITHUB_ENV
-          echo "Git_Latest=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
           if [[ -n "$DOCKER_HUB_NAME" ]]; then
             echo "Docker_Hub_Tag=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:${VERSION}" >> $GITHUB_ENV
-            echo "Docker_Hub_Latest=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
           fi
 
       - name: Create manifest list and push
@@ -210,9 +208,9 @@ jobs:
             done
           }
 
-          TAGS=("${Git_Tag}" "${Git_Latest}")
+          TAGS=("${Git_Tag}")
           if [[ -n "$DOCKER_HUB_NAME" ]]; then
-            TAGS+=("${Docker_Hub_Tag}" "${Docker_Hub_Latest}")
+            TAGS+=("${Docker_Hub_Tag}")
           fi
           for TAG in "${TAGS[@]}"; do
             retry_imagetools_create "$TAG" "${GHCR_SOURCES[@]}"
