@@ -276,6 +276,7 @@ describe('increaseDownloadCount batching', () => {
     bulkWriteMock.mockReset();
     global.__downloadCache = [];
     global.__batchTimer = undefined;
+    global.__batchWriteInFlight = undefined;
   });
 
   afterEach(() => {
@@ -312,6 +313,46 @@ describe('increaseDownloadCount batching', () => {
       expect(bulkWriteMock).toHaveBeenCalledTimes(2);
       expect(sumIncrements(1)).toBe(2);
       expect(global.__downloadCache).toEqual([]);
+    }
+  );
+
+  it.each(['succeeds', 'fails'] as const)(
+    'keeps at most one batch write in flight under sustained slow writes (first write %s)',
+    async (outcome) => {
+      let finishFirstWrite: () => void = () => {};
+      bulkWriteMock
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              finishFirstWrite =
+                outcome === 'succeeds' ? resolve : () => reject(new Error('write failed'));
+            })
+        )
+        .mockResolvedValue({});
+
+      const { increaseDownloadCount } = await import('../../../src/service/downloadCount');
+
+      // One download every cycle while the first bulkWrite never finishes.
+      await increaseDownloadCount('tool-a', 'tool');
+      await vi.advanceTimersByTimeAsync(10000);
+      for (let i = 0; i < 4; i++) {
+        await increaseDownloadCount('tool-a', 'tool');
+        await vi.advanceTimersByTimeAsync(10000);
+      }
+
+      expect(bulkWriteMock).toHaveBeenCalledTimes(1);
+      expect(global.__downloadCache).toHaveLength(4);
+
+      // Releasing the slot schedules the pending records, which are written exactly once.
+      finishFirstWrite();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(bulkWriteMock).toHaveBeenCalledTimes(2);
+      expect(sumIncrements(1)).toBe(4);
+
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(bulkWriteMock).toHaveBeenCalledTimes(2);
+      expect(global.__downloadCache).toEqual([]);
+      expect(global.__batchTimer).toBeUndefined();
     }
   );
 });
