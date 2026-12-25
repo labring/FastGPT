@@ -13,9 +13,11 @@ import type DateRangePicker from '@fastgpt/web/components/common/DateRangePicker
 
 type DateRangePickerProps = React.ComponentProps<typeof DateRangePicker>;
 
+type ChannelLogFilterParams = Omit<GetChannelLogsQuery, 'offset' | 'pageSize'>;
+
 const mocks = vi.hoisted(() => ({
   logs: [] as ChannelLogListItem[],
-  paginationParams: undefined as GetChannelLogsQuery | undefined,
+  paginationParams: undefined as ChannelLogFilterParams | undefined,
   dateRangePickerProps: undefined as DateRangePickerProps | undefined,
   getChannelList: vi.fn(),
   getChannelLog: vi.fn(),
@@ -36,15 +38,21 @@ vi.mock('@/web/core/ai/model/channel', () => ({
   getChannelLog: mocks.getChannelLog,
   getLogDetail: mocks.getLogDetail
 }));
+vi.mock('@fastgpt/web/components/common/Pagination', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
-  usePagination: (_api: unknown, options?: { params?: GetChannelLogsQuery }) => {
+  usePagination: (_api: unknown, options?: { params?: ChannelLogFilterParams }) => {
     mocks.paginationParams = options?.params;
     return {
       data: mocks.logs,
       isLoading: false,
       total: mocks.logs.length,
       pageSize: 20,
-      Pagination: () => null
+      paginationProps: {
+        pageNum: 1,
+        pageSize: 20,
+        total: mocks.logs.length,
+        onChange: vi.fn()
+      }
     };
   }
 }));
@@ -199,6 +207,7 @@ describe('ChannelLog date window and detail request bounds', () => {
     expect(
       GetChannelLogsQuerySchema.parse({
         ...mocks.paginationParams,
+        offset: 0,
         pageSize: 20
       }).startTimestamp
     ).toBeGreaterThan(0);
@@ -213,6 +222,7 @@ describe('ChannelLog date window and detail request bounds', () => {
     expect(
       GetChannelLogsQuerySchema.parse({
         ...mocks.paginationParams,
+        offset: 0,
         pageSize: 20
       }).startTimestamp
     ).toBeGreaterThan(0);

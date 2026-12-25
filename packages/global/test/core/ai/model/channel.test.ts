@@ -530,12 +530,29 @@ describe('channel observability query time-range bounds', () => {
           channelType: 'system',
           startTimestamp: nineDayStartSec * 1000,
           endTimestamp: nineDayEndSec * 1000,
+          offset: 40,
           pageSize: 20
         })
       ).toMatchObject({
         startTimestamp: nineDayStartSec * 1000,
-        endTimestamp: nineDayEndSec * 1000
+        endTimestamp: nineDayEndSec * 1000,
+        offset: 40,
+        pageSize: 20
       });
+
+      expectValidationIssue(
+        GetChannelLogsQuerySchema.safeParse({
+          channelType: 'system',
+          startTimestamp: nineDayStartSec * 1000,
+          endTimestamp: nineDayEndSec * 1000,
+          offset: 15,
+          pageSize: 20
+        }),
+        {
+          path: ['offset'],
+          message: 'offset must be a multiple of pageSize'
+        }
+      );
     });
   });
 
