@@ -403,9 +403,8 @@ describe('useLinkedScroll', () => {
           renderScrollAnchor: true
         });
         const viewport = scrollRef.current!;
-        let scrollHeight = 1400;
         Object.defineProperties(viewport, {
-          scrollHeight: { get: () => scrollHeight },
+          scrollHeight: { get: () => (state.itemRefs.current.get('page-record') ? 1900 : 1400) },
           clientHeight: { value: 400 }
         });
         viewport.scrollTop = direction === 'prev' ? 100 : 900;
@@ -429,7 +428,6 @@ describe('useLinkedScroll', () => {
         );
         getScrollTarget.mockClear();
 
-        scrollHeight = 1900;
         await resolve(1, 'page-record');
         await act(async () => vi.advanceTimersByTimeAsync(250));
         const expectedIds =
@@ -478,7 +476,7 @@ describe('useLinkedScroll', () => {
     }
   );
 
-  it('向前插入引用时保持原分块位置，不把加载提示或并发追加计入补偿', async () => {
+  it.each([0, 300])('向前插入前后保留阅读位置，包括请求期间下滚 %i px', async (distance) => {
     vi.useFakeTimers();
     const scrollRef = React.createRef<HTMLDivElement>();
     await render('quotes', { scrollRef });
@@ -502,14 +500,16 @@ describe('useLinkedScroll', () => {
       return new DOMRect(0, hint + inserted - viewport.scrollTop, 320, 100);
     });
 
+    const initialTop = quote.getBoundingClientRect().top;
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(requests[1].params.direction).toBe('next');
     expect(requests[2].params.direction).toBe('prev');
     await resolve(1, 'newer');
-    expect(quote.getBoundingClientRect().top).toBe(27);
+    viewport.scrollTop = distance;
+    const readingTop = quote.getBoundingClientRect().top;
     await resolve(2, 'older');
-    expect(quote.getBoundingClientRect().top).toBe(0);
-    expect(viewport.scrollTop).toBe(500);
+    expect(quote.getBoundingClientRect().top).toBe(readingTop);
+    expect(readingTop).toBe(initialTop - distance);
   });
 
   it('keeps local replacement and new anchors when an older pagination request finishes', async () => {

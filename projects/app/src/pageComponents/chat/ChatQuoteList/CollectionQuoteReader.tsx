@@ -704,7 +704,13 @@ const CollectionReader = ({
           overflow={'hidden'}
           isLoading={isWaitingInitialMediaLoad}
         >
-          <ScrollList {...scrollProps} scrollContainerRef={mediaScrollRef} px={'16px'} pt={0} pb={'12px'}>
+          <ScrollList
+            {...scrollProps}
+            scrollContainerRef={mediaScrollRef}
+            px={'16px'}
+            pt={0}
+            pb={'12px'}
+          >
             <Flex
               flexDir={'column'}
               gap={'4px'}

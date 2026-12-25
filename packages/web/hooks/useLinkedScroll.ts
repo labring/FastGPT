@@ -142,22 +142,12 @@ export function useLinkedScroll<
     void loadInitData({ refresh: changed });
   }, [queryKey, currentId, initialCursor, pageSize, loadInitData, commit]);
 
-  // 顶部提示会推开首项，在请求开始前测量。跟踪原节点可排除并发向后追加的高度。
-  const captureAnchor = () => {
-    const height = containerRef.current?.scrollHeight ?? 0;
-    const node = itemRefs.current.get(getItemId(dataList[0]));
-    return node?.getClientRects().length
-      ? { node, top: node.getBoundingClientRect().top, height }
-      : { height, top: 0 };
-  };
-
   const load = useMemoizedFn((direction: 'prev' | 'next') => {
     const before = direction === 'prev';
     const request = before ? prev : next;
     const cursor = before ? prevCursor : nextCursor;
     if (!enablePagination || cursor === null || initial.active.current || request.active.current)
       return;
-    const anchor = before && dataList.length ? captureAnchor() : undefined;
     return request.run(
       (controller) =>
         withRequestAbortController(controller, () =>
@@ -165,12 +155,19 @@ export function useLinkedScroll<
         ),
       {
         onSuccess: (page) => {
+          // 在插入前读取最新位置，保留等待期间的主动滚动，排除另一端追加的高度。
+          if (before && dataList.length && containerRef.current) {
+            const height = containerRef.current.scrollHeight;
+            const node = itemRefs.current.get(getItemId(dataList[0]));
+            compensation.current = node?.getClientRects().length
+              ? { node, top: node.getBoundingClientRect().top, height }
+              : { height, top: 0 };
+          }
           setResponse(page);
           if (before) setPrev(page.prevCursor);
           else setNext(page.nextCursor);
           onSuccess?.(page, { direction });
           if (!page.list.length) return;
-          if (anchor) compensation.current = anchor;
           setDataList((rows) => (before ? [...page.list, ...rows] : [...rows, ...page.list]));
         }
       }

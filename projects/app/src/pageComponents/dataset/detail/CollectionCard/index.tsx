@@ -350,8 +350,12 @@ const CollectionCard = () => {
   );
   const hasFilteredUnDeletableItems = ownedSelectedItems.length < selectedItems.length;
 
+  const pollingDatasetId = useRef<string>();
   useDatasetStatusPolling(
     async () => {
+      // 列表由上层 Provider 首次加载。动态挂载的表格从第二轮开始轮询列表。
+      const pollList = pollingDatasetId.current === datasetDetail._id;
+      pollingDatasetId.current = datasetDetail._id;
       const isDatasetProcessing =
         datasetDetail.status !== DatasetStatusEnum.active &&
         datasetDetail.status !== UNKNOWN_ENUM_VALUE;
@@ -359,7 +363,7 @@ const CollectionCard = () => {
       // 所有子请求都结束后，才能开始下一轮的等待；单个失败不能提前结束本轮。
       await Promise.allSettled([
         ...(isDatasetProcessing ? [loadDatasetDetail(datasetDetail._id)] : []),
-        pollCollections(),
+        ...(pollList ? [pollCollections()] : []),
         ...(hasTrainingData || isDatasetProcessing ? [refreshDatasetTrainingError()] : [])
       ]);
     },

@@ -1306,6 +1306,68 @@ describe('useScrollPagination.refreshItems', () => {
     await act(async () => root.unmount());
   });
 
+  it.each(['save', 'page'])(
+    'rebuilds through the requested next page when %s starts first',
+    async (first) => {
+      const { api, requests } = createDeferredApi();
+      const onState = vi.fn<HarnessProps['onState']>();
+      const state = () => onState.mock.lastCall![0];
+      const root = createRoot(document.createElement('div'));
+      await renderHarness(root, { api, onState, query: 'apps', pageSize: 3 });
+      // 首屏为新建按钮预留一个位置。保存后排序变化，不能拼接旧排序的第二页。
+      await act(async () => requests[0].resolve({ list: ['a', 'b'], total: 6 }));
+      await act(async () => {
+        if (first === 'page') void state().loadMore();
+        void state().refreshList({ silent: true, keepPages: true });
+        if (first === 'save') void state().loadMore();
+      });
+      const refresh = first === 'page' ? 2 : 1;
+      await act(async () => requests[refresh].resolve({ list: ['b:saved', 'a'], total: 6 }));
+      expect(requests.slice(refresh).map((r) => r.params.offset)).toEqual([0, 2]);
+      expect(state().data).toEqual(['a', 'b']);
+      await act(async () => requests[refresh + 1].resolve({ list: ['c', 'd', 'e'], total: 6 }));
+      if (first === 'page') {
+        await act(async () => requests[1].resolve({ list: ['obsolete'], total: 3 }));
+      }
+      expect(state()).toMatchObject({ data: ['b:saved', 'a', 'c', 'd', 'e'], hasMore: true });
+      await act(async () => {
+        void state().loadMore();
+      });
+      expect(requests.at(-1)?.params.offset).toBe(5);
+      await act(async () => root.unmount());
+    }
+  );
+
+  it('retries the requested range but discards it when switching folders', async () => {
+    const { api, requests } = createDeferredApi();
+    const onState = vi.fn<HarnessProps['onState']>();
+    const state = () => onState.mock.lastCall![0];
+    const root = createRoot(document.createElement('div'));
+    const props = { api, onState, pageSize: 1 };
+    await renderHarness(root, { ...props, query: 'folder-a' });
+    await act(async () => requests[0].resolve({ list: ['a'], total: 2 }));
+    await act(async () => {
+      void state().refreshList({ silent: true, keepPages: true });
+      void state().loadMore();
+      void state().loadMore();
+    });
+    await act(async () => requests[1].resolve({ list: ['b'], total: 2 }));
+    await act(async () => requests[2].reject(new Error('offline')));
+    expect(state().data).toEqual(['a']);
+    await act(async () => {
+      void state().scrollProps.retry();
+    });
+    await act(async () => requests[3].resolve({ list: ['b'], total: 2 }));
+    expect(requests.map((r) => r.params.offset)).toEqual([0, 0, 1, 0, 1]);
+    await renderHarness(root, { ...props, query: 'folder-b' });
+    expect(requests[4].controller?.signal.aborted).toBe(true);
+    await act(async () => requests[5].resolve({ list: ['new'], total: 2 }));
+    await act(async () => requests[4].resolve({ list: ['old'], total: 2 }));
+    expect(requests).toHaveLength(6);
+    expect(state().data).toEqual(['new']);
+    await act(async () => root.unmount());
+  });
+
   it.each(['edit', 'page'])(
     'preserves the saved row and the next page with %s first',
     async (first) => {

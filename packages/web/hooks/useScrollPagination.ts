@@ -118,6 +118,7 @@ function useScrollPaginationImpl<P, T, C, R>(
   const [response, setResponse] = useState<R>();
   const [total, setTotalState, getTotal] = useSyncState<number>(initialPage?.total ?? 0);
   const consumedOffsetRef = useRef(initialPage?.list.length ?? 0);
+  const requestedEndRef = useRef(0);
   const nextCursorRef = useRef<C>();
   const [hasMore, setHasMore, getHasMore] = useSyncState<boolean>(
     (initialPage?.list.length ?? 0) < (initialPage?.total ?? 0)
@@ -134,6 +135,7 @@ function useScrollPaginationImpl<P, T, C, R>(
   const listRequest = useRef<Promise<unknown>>();
   const reset = useMemoizedFn(() => {
     generation.current++;
+    requestedEndRef.current = 0;
     local.reset();
     pendingIds.current.clear();
     localRequest.current = undefined;
@@ -163,9 +165,10 @@ function useScrollPaginationImpl<P, T, C, R>(
       keepPages = false
     }: { init?: boolean; silent?: boolean; keepPages?: boolean } = {}) => {
       if (disabled) return;
-      const target = init && keepPages ? consumedOffsetRef.current : 0;
       if (init) {
+        const target = keepPages ? Math.max(consumedOffsetRef.current, requestedEndRef.current) : 0;
         reset();
+        requestedEndRef.current = target;
         retryInit.current = { silent, keepPages };
         if (!silent && !keepPages) clearPage();
       } else {
@@ -174,7 +177,12 @@ function useScrollPaginationImpl<P, T, C, R>(
           await localRequest.current;
           if (version !== generation.current) return;
         }
-        if (!getHasMore() || list.active.current) return;
+        if (!getHasMore()) return;
+        // 触底要求读到下一页的首条。重排刷新从头重查时也要覆盖它，重复触底不累加。
+        if (mode === 'offset' && (!list.active.current || retryInit.current?.keepPages)) {
+          requestedEndRef.current = consumedOffsetRef.current + 1;
+        }
+        if (list.active.current) return;
       }
       const offset = init ? 0 : consumedOffsetRef.current;
       const cursor = init ? undefined : nextCursorRef.current;
@@ -195,7 +203,8 @@ function useScrollPaginationImpl<P, T, C, R>(
               !controller.signal.aborted &&
               !result.replace &&
               result.list.length &&
-              result.list.length < Math.min(target, result.total)
+              keepPages &&
+              result.list.length < Math.min(requestedEndRef.current, result.total)
             ) {
               const next = await read(result.list.length);
               if (!next.list.length) break;
@@ -222,6 +231,7 @@ function useScrollPaginationImpl<P, T, C, R>(
             if (!Array.isArray(rows)) throw new Error('Invalid pagination list');
             const replace = init || (page.mode === 'offset' && page.result.replace);
             if (page.mode === 'offset') {
+              requestedEndRef.current = 0;
               consumedOffsetRef.current = (replace ? 0 : offset) + rows.length;
               setTotal(page.result.total);
               if (!rows.length) setHasMore(false);

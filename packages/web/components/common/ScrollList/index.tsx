@@ -66,7 +66,7 @@ export default function ScrollList({
   const inner = useRef<HTMLDivElement>(null);
   const ref = scrollContainerRef ?? inner;
   useImperativeHandle(linked?.containerRef, () => ref.current!, [ref]);
-  // Context 消费者可能晚于分页 Hook 提交。必须等列表子节点更新、顶部提示移除后再补偿。
+  // Context 消费者可能晚于分页 Hook 提交，等列表子节点更新后再补偿。
   useLayoutEffect(() => {
     if (linked && !linked.prev.loading) linked.restoreAnchor();
   }, [linked, children]);
@@ -110,20 +110,24 @@ export default function ScrollList({
     linked,
     children
   ]);
-  const hint = ({ loading, error, load, hasMore }: Direction, showLoading = true) => {
+  const hint = ({ loading, error, load, hasMore }: Direction, isPrev = false) => {
+    if (isPrev && !linked?.showPrevLoading && !error) return null;
+    // 有前页时给加载提示留位，避免请求开始时推移正在阅读的消息。
+    const placeholder = isPrev && hasMore && !loading && !error;
     if (!error && !loading && !hasMore && !showNoMoreTip) return null;
-    if (linked && !error && (!loading || !showLoading)) return null;
+    if (linked && !error && !loading && !placeholder) return null;
     if (error && renderError) return renderError(load);
     return (
       <Box
         role={error ? 'alert' : undefined}
+        visibility={placeholder ? 'hidden' : undefined}
         textAlign="center"
         flexShrink={0}
         color="blackAlpha.500"
         fontSize="xs"
         pt={2}
       >
-        {loading ? (
+        {loading || placeholder ? (
           t('common:is_requesting')
         ) : error || hasMore ? (
           <>
@@ -160,7 +164,7 @@ export default function ScrollList({
       flexDirection={linked ? undefined : 'column'}
       {...props}
     >
-      {linked && hint(linked.prev, linked.showPrevLoading)}
+      {linked && hint(linked.prev, true)}
       {linked && error && retry && hint({ loading: false, error, load: retry, hasMore: true })}
       <ScrollContainerContext.Provider value={ref}>{children}</ScrollContainerContext.Provider>
       {linked ? hint(linked.next) : footer}
