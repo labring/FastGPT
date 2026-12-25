@@ -121,10 +121,10 @@ const extractHttpOutputByJsonPath = (path: string, json: unknown) => {
 
   // 以下情况返回数组:
   // 1. 使用通配符 *
-  // 2. 使用数组切片 [start:end]
+  // 2. 使用数组切片 [start:end] / [start:end:step]（含负索引，避免误匹配 ['a:b'] 等含冒号键名）
   // 3. 使用递归下降 ..
   // 4. 使用多个结果运算符 ,
-  const needArrayResult = /[*]|\[[:]|\.\.|,/.test(key);
+  const needArrayResult = /[*]|\[-?\d*:-?\d*(?::-?\d*)?\]|\.\.|,/.test(key);
 
   return needArrayResult ? result : result[0];
 };
