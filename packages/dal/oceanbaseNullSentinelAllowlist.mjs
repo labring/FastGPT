@@ -21,6 +21,5 @@ export const OCEANBASE_NULL_SENTINEL_ALLOWLIST = Object.freeze([
   'packages/dal/db/repos/resourcePermission/oceanbase/table.ts',
   'packages/dal/db/repos/teamSubCoupon/oceanbase/table.ts',
   'packages/dal/db/repos/teamSubscription/oceanbase/table.ts',
-  'packages/dal/db/repos/usage/oceanbase/table.ts',
-  'pro/admin/src/dal/db/repos/modelDeprecationInform/oceanbase/table.ts'
+  'packages/dal/db/repos/usage/oceanbase/table.ts'
 ]);
