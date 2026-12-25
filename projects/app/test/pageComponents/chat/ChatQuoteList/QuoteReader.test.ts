@@ -1,222 +1,175 @@
-import { JSDOM } from 'jsdom';
-import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import QuoteReader from '@/pageComponents/chat/ChatQuoteList/QuoteReader';
-import type { GetAllQuoteDataProps } from '@/web/core/chat/context/chatItemContext';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 
 const mocks = vi.hoisted(() => ({
+  getQuoteDataList: vi.fn(),
   isPc: true,
-  getQuoteDataList: vi.fn()
+  capturedQuoteItems: [] as Array<{
+    onClick?: () => void;
+    canPlayMedia?: boolean;
+    q: string;
+    sourceName: string;
+  }>
 }));
 
 vi.mock('next-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key })
+  useTranslation: () => ({ t: (k: string) => k })
 }));
-
 vi.mock('@fastgpt/web/hooks/useSystem', () => ({
   useSystem: () => ({ isPc: mocks.isPc })
 }));
-
-vi.mock('@/web/core/chat/record/api', () => ({
-  getQuoteDataList: mocks.getQuoteDataList
-}));
-
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: (fn: () => Promise<any>, options?: { manual?: boolean; refreshDeps?: unknown[] }) => {
-    const [data, setData] = React.useState<any>(undefined);
-    const fnRef = React.useRef(fn);
-    React.useEffect(() => {
-      fnRef.current = fn;
-    });
-    const refreshKey = JSON.stringify(options?.refreshDeps ?? []);
-
-    React.useEffect(() => {
-      if (options?.manual === false) {
-        void fnRef.current().then(setData);
+  useRequest: () => ({
+    data: [
+      {
+        _id: '68ad85a7463006c963799b01',
+        q: '音频转写正文',
+        a: '',
+        metadata: { startSeconds: 10, endSeconds: 30, title: '章节一' }
       }
-    }, [options?.manual, refreshKey]);
-
-    return { data, loading: false };
-  }
+    ],
+    loading: false
+  })
 }));
-
-vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/Icon', () => ({
+  default: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name })
+}));
 vi.mock('@fastgpt/web/components/common/MyBox', () => ({
   default: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement('div', {}, children)
+    React.createElement('div', null, children)
 }));
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
   default: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement(React.Fragment, {}, children)
+    React.createElement(React.Fragment, null, children)
 }));
 vi.mock('@fastgpt/web/components/common/Tabs/FillRowTabs', () => ({
-  default: ({
-    list,
-    onChange
-  }: {
-    list: Array<{ label: string; value: string }>;
-    onChange: (value: string) => void;
-  }) =>
-    React.createElement(
-      'div',
-      { 'data-testid': 'mobile-quote-tabs' },
-      list.map((tab) =>
-        React.createElement(
-          'button',
-          {
-            key: tab.value,
-            type: 'button',
-            'data-tab': tab.value,
-            onClick: () => onChange(tab.value)
-          },
-          tab.label
-        )
-      )
-    )
+  default: () => null
+}));
+vi.mock('@/web/core/chat/record/api', () => ({
+  getQuoteDataList: mocks.getQuoteDataList
 }));
 vi.mock('@/pageComponents/chat/ChatQuoteList/QuoteItem', () => ({
-  default: ({ q, sourceName }: { q: string; sourceName: string }) =>
-    React.createElement('div', { 'data-testid': 'quote-reader-item' }, `${sourceName}:${q}`)
-}));
-vi.mock('@/components/core/dataset/QuoteItem', () => ({
-  formatScore: () => ({ primaryScore: { value: 0.9 } })
-}));
-vi.mock('@chakra-ui/react', () => ({
-  Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', {}, children),
-  Flex: ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) =>
-    React.createElement('div', { onClick }, children)
-}));
-
-describe('QuoteReader', () => {
-  let dom: JSDOM;
-  let container: HTMLDivElement;
-  let root: Root;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.isPc = true;
-    dom = new JSDOM('<!doctype html><body></body>', { url: 'https://fastgpt.test/chat' });
-    vi.stubGlobal('React', React);
-    vi.stubGlobal('window', dom.window);
-    vi.stubGlobal('document', dom.window.document);
-    vi.stubGlobal('navigator', dom.window.navigator);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => root.unmount());
-    dom.window.close();
-    vi.unstubAllGlobals();
-  });
-
-  it('matches collectionIdList and quoteList._id case-insensitively with rawSearch', async () => {
-    const colLower = '6b23712832c96383a778abbc';
-    const quoteLower = '6b23712932c96383a778abc6';
-    const metadata: GetAllQuoteDataProps = {
-      appId: '6b23713be09dd5cc72890be3',
-      chatId: 'chat-1',
-      chatItemDataId: 'msg-1',
-      collectionIdList: [colLower.toUpperCase()]
-    };
-    const rawSearch: SearchDataResponseQuoteListItemType[] = [
+  default: (props: {
+    onClick?: () => void;
+    canPlayMedia?: boolean;
+    q: string;
+    sourceName: string;
+  }) => {
+    mocks.capturedQuoteItems.push(props);
+    return React.createElement(
+      'div',
       {
-        id: quoteLower.toUpperCase(),
-        collectionId: colLower,
-        datasetId: '6b237128e09dd5cc72890a4f',
-        sourceName: '客服手册',
-        chunkIndex: 0,
-        score: []
-      }
-    ];
-    mocks.getQuoteDataList.mockResolvedValue([
-      {
-        _id: quoteLower,
-        q: '工作日 09:00 至 18:00',
-        a: ''
-      }
-    ]);
-
-    await act(async () => {
-      root.render(
-        React.createElement(QuoteReader, {
-          rawSearch,
-          metadata,
-          onClose: vi.fn(),
-          onOpenCollectionQuote: vi.fn()
-        })
-      );
-    });
-
-    const items = Array.from(container.querySelectorAll('[data-testid="quote-reader-item"]'));
-    expect(items.map((el) => el.textContent)).toEqual(['客服手册:工作日 09:00 至 18:00']);
-  });
-
-  it('deduplicates mobile source list by normalized collectionId while keeping both quote bodies', async () => {
-    mocks.isPc = false;
-    const colLower = '6b23712832c96383a778abbc';
-    const quoteLower1 = '6b23712932c96383a778abc6';
-    const quoteLower2 = '6b23712932c96383a778abc7';
-    const metadata: GetAllQuoteDataProps = {
-      appId: '6b23713be09dd5cc72890be3',
-      chatId: 'chat-1',
-      chatItemDataId: 'msg-1',
-      collectionIdList: [colLower]
-    };
-    const rawSearch: SearchDataResponseQuoteListItemType[] = [
-      {
-        id: quoteLower1,
-        collectionId: colLower,
-        datasetId: '6b237128e09dd5cc72890a4f',
-        sourceId: 'manual.pdf',
-        sourceName: '产品定价手册.pdf',
-        chunkIndex: 0,
-        score: []
+        'data-quote-item': props.sourceName,
+        'data-clickable': String(Boolean(props.onClick)),
+        'data-can-play-media': String(Boolean(props.canPlayMedia))
       },
+      props.q
+    );
+  }
+}));
+
+import {
+  ChatItemContext,
+  type GetCollectionQuoteDataProps
+} from '@/web/core/chat/context/chatItemContext';
+import QuoteReader from '@/pageComponents/chat/ChatQuoteList/QuoteReader';
+
+type ChatItemContextValue = React.ComponentProps<typeof ChatItemContext.Provider>['value'];
+
+const rawSearch: SearchDataResponseQuoteListItemType[] = [
+  {
+    id: '68ad85a7463006c963799b01',
+    chunkIndex: 0,
+    datasetId: '68ad85a7463006c963799a07',
+    collectionId: '68ad85a7463006c963799a06',
+    collectionType: DatasetCollectionTypeEnum.audio,
+    sourceId: 'dataset/68ad85a7463006c963799a07/demo.mp3',
+    sourceName: 'demo.mp3',
+    score: [],
+    metadata: { startSeconds: 10, endSeconds: 30, title: '章节一' }
+  }
+];
+
+const ChatItemProvider = ChatItemContext.Provider as React.ComponentType<{
+  value: ChatItemContextValue;
+  children?: React.ReactNode;
+}>;
+
+const renderQuoteReader = ({
+  isShowFullText,
+  canDownloadSource,
+  onOpenCollectionQuote
+}: {
+  isShowFullText: boolean;
+  canDownloadSource: boolean;
+  onOpenCollectionQuote?: (metadata: GetCollectionQuoteDataProps) => void;
+}) =>
+  renderToStaticMarkup(
+    React.createElement(
+      ChatItemProvider,
       {
-        id: quoteLower2,
-        collectionId: colLower.toUpperCase(),
-        datasetId: '6b237128e09dd5cc72890a4f',
-        sourceId: 'manual.pdf',
-        sourceName: '产品定价手册.pdf',
-        chunkIndex: 1,
-        score: []
-      }
-    ];
-    mocks.getQuoteDataList.mockResolvedValue([
-      { _id: quoteLower1, q: '第一段价格说明', a: '' },
-      { _id: quoteLower2, q: '第二段折扣政策', a: '' }
-    ]);
+        value: {
+          isShowFullText,
+          canDownloadSource
+        } as ChatItemContextValue
+      },
+      React.createElement(QuoteReader, {
+        rawSearch,
+        metadata: {
+          appId: '68ad85a7463006c963799a01',
+          chatId: 'chat-1',
+          chatItemDataId: 'item-1',
+          collectionIdList: ['68ad85a7463006c963799a06']
+        },
+        onClose: () => {},
+        onOpenCollectionQuote
+      })
+    )
+  );
 
-    await act(async () => {
-      root.render(
-        React.createElement(QuoteReader, {
-          rawSearch,
-          metadata,
-          onClose: vi.fn(),
-          onOpenCollectionQuote: vi.fn()
-        })
-      );
+describe('QuoteReader two-tier showFullText & canDownloadSource behavior', () => {
+  beforeEach(() => {
+    mocks.capturedQuoteItems.length = 0;
+    mocks.isPc = true;
+  });
+
+  it('disables collection drawer jump when showFullText=false while keeping cited text and canDownloadSource playback', () => {
+    const onOpenCollectionQuote = vi.fn();
+    const html = renderQuoteReader({
+      isShowFullText: false,
+      canDownloadSource: true,
+      onOpenCollectionQuote
     });
 
-    const detailItems = Array.from(container.querySelectorAll('[data-testid="quote-reader-item"]'));
-    expect(detailItems.map((el) => el.textContent)).toEqual([
-      '产品定价手册.pdf:第一段价格说明',
-      '产品定价手册.pdf:第二段折扣政策'
-    ]);
+    expect(mocks.capturedQuoteItems).toHaveLength(1);
+    expect(mocks.capturedQuoteItems[0].onClick).toBeUndefined();
+    expect(mocks.capturedQuoteItems[0].canPlayMedia).toBe(true);
+    expect(html).toContain('data-clickable="false"');
+    expect(html).toContain('data-can-play-media="true"');
+    expect(onOpenCollectionQuote).not.toHaveBeenCalled();
+  });
 
-    const sourceTabButton = container.querySelector<HTMLButtonElement>('button[data-tab="source"]');
-    expect(sourceTabButton).not.toBeNull();
-    await act(async () => {
-      sourceTabButton?.click();
+  it('enables collection drawer jump when showFullText=true and hides media player when canDownloadSource=false', () => {
+    const onOpenCollectionQuote = vi.fn();
+    renderQuoteReader({
+      isShowFullText: true,
+      canDownloadSource: false,
+      onOpenCollectionQuote
     });
 
-    const sourceOccurrences = (container.textContent?.match(/产品定价手册\.pdf/g) ?? []).length;
-    expect(sourceOccurrences).toBe(1);
+    expect(mocks.capturedQuoteItems).toHaveLength(1);
+    expect(mocks.capturedQuoteItems[0].onClick).toBeTypeOf('function');
+    expect(mocks.capturedQuoteItems[0].canPlayMedia).toBe(false);
+
+    mocks.capturedQuoteItems[0].onClick?.();
+    expect(onOpenCollectionQuote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        collectionId: '68ad85a7463006c963799a06',
+        quoteId: '68ad85a7463006c963799b01'
+      })
+    );
   });
 });

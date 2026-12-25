@@ -354,6 +354,8 @@
   "personal_model_deleted": "模型已被删除",
   "personal_agent_slot": "文档处理",
   "personal_vlm_slot": "图片理解",
+  "personal_audio_slot": "音频理解",
+  "personal_video_slot": "视频理解",
   "personal_embedding_slot": "索引模型",
   "personal_dataset_data_count": "{{count}} 条数据",
   "personal_related_apps": "关联应用",
@@ -412,5 +414,9 @@
   "model.tts_billing_characters": "按字符长度",
   "model.stt_input_price": "输入价格（积分）",
   "model.stt_output_price": "输出价格（积分）",
-  "model.cache_price_tip": "价格单位：积分 / M Tokens，最多 2 位小数。"
+  "model.cache_price_tip": "价格单位：积分 / M Tokens，最多 2 位小数。",
+  "replace_target_requires_audio": "请选择支持音频识别的语言模型，替换知识库的音频理解模型。",
+  "replace_target_requires_video": "请选择支持视频识别的语言模型，替换知识库的视频理解模型。",
+  "audio_model": "音频理解模型",
+  "video_model": "视频理解模型"
 }

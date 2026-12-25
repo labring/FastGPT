@@ -17,6 +17,7 @@ import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getSsoConfigured } from '@fastgpt/service/common/system/sso';
 import { resolveEffectiveTeamMode } from '@fastgpt/global/common/system/config/teamMode';
 import { applyEnvAuthoritativeFeConfigs } from '@/service/common/system/envAuthoritativeFeConfigs';
+import { isDatasetMediaParseInlineMode } from '@fastgpt/service/core/dataset/mediaParse';
 
 const logger = getLogger(LogCategories.SYSTEM);
 
@@ -80,13 +81,19 @@ async function handler(
       externalUserSystemConfigured: ssoConfigured !== false
     });
 
-    const { register_method: _deprecatedRegisterMethod, ...feConfigsSnapshot } =
-      runtimeSnapshot.feConfigs ?? {};
+    const {
+      register_method: _deprecatedRegisterMethod,
+      datasetMediaInlineBase64: _ignoredDatasetMediaInlineBase64,
+      ...feConfigsSnapshot
+    } = runtimeSnapshot.feConfigs ?? {};
     const config = {
       ...feConfigsSnapshot,
       ...(effectiveTeamMode !== undefined ? { teamMode: effectiveTeamMode } : {}),
       // 每次响应直接读取环境变量，忽略文件、数据库和热更新配置中的同名字段。
       showAuxiliaryGenerationRunDetail: serviceEnv.AUXILIARY_GENERATION_SHOW_RUN_DETAIL,
+      ...(feConfigsSnapshot.isPlus
+        ? { datasetMediaInlineBase64: isDatasetMediaParseInlineMode() }
+        : {}),
       sso: (() => {
         if (!runtimeSnapshot.feConfigs?.sso && ssoConfigured !== true) return undefined;
         // 只信任 Pro 的部署能力，旧库地址和存储的前端能力标志都不是权威来源。

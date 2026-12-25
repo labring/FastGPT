@@ -257,7 +257,9 @@ const trainingUsageItemNames = {
   [UsageItemTypeEnum.training_qa]: i18nT('account_usage:qa'),
   [UsageItemTypeEnum.training_autoIndex]: i18nT('account_usage:auto_index'),
   [UsageItemTypeEnum.training_imageIndex]: i18nT('account_usage:image_index'),
-  [UsageItemTypeEnum.training_imageParse]: i18nT('account_usage:image_parse')
+  [UsageItemTypeEnum.training_imageParse]: i18nT('account_usage:image_parse'),
+  [UsageItemTypeEnum.training_audioParse]: i18nT('account_usage:audio_parse'),
+  [UsageItemTypeEnum.training_videoParse]: i18nT('account_usage:video_parse')
 };
 
 /** 构造 DB 无关的训练用量累加输入；模型可以在建单后变更，因此按实际模型按需补建明细。 */

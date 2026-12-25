@@ -172,6 +172,8 @@ const LIST_ITEM_PROJECTION = {
   vectorModelId: 1,
   agentModelId: 1,
   vlmModelId: 1,
+  audioModelId: 1,
+  videoModelId: 1,
   vectorModel: 1,
   agentModel: 1,
   vlmModel: 1,
@@ -231,6 +233,8 @@ const PERMISSION_UPDATE_LOCK_PROJECTION = {
   type: 1,
   agentModelId: 1,
   vlmModelId: 1,
+  audioModelId: 1,
+  videoModelId: 1,
   vectorModelId: 1,
   collectionPermissionEnabled: 1,
   apiDatasetServer: 1
@@ -263,7 +267,9 @@ const EMBEDDING_SWITCH_PROJECTION_WITH_LEGACY = {
   vectorModelId: 1,
   vectorModel: 1,
   vlmModelId: 1,
-  vlmModel: 1
+  vlmModel: 1,
+  audioModelId: 1,
+  videoModelId: 1
 } as const;
 const EMBEDDING_SWITCH_PROJECTION_BATCH = {
   _id: 1,
@@ -272,13 +278,17 @@ const EMBEDDING_SWITCH_PROJECTION_BATCH = {
   type: 1,
   agentModelId: 1,
   vectorModelId: 1,
-  vlmModelId: 1
+  vlmModelId: 1,
+  audioModelId: 1,
+  videoModelId: 1
 } as const;
 const VECTOR_DATA_PROJECTION = { _id: 1, vectorData: 1 } as const;
 const MODEL_REFERENCE_PROJECTION = {
   _id: 1,
   agentModelId: 1,
   vlmModelId: 1,
+  audioModelId: 1,
+  videoModelId: 1,
   vectorModelId: 1
 } as const;
 const MODEL_REPLACEMENT_PROJECTION = {
@@ -402,15 +412,21 @@ const toModelReferenceSlotRow = (
   const vectorSlot = extractModelSlotState(raw.vectorModelId);
   const agentSlot = extractModelSlotState(raw.agentModelId);
   const vlmSlot = extractModelSlotState(raw.vlmModelId);
+  const audioSlot = extractModelSlotState(raw.audioModelId);
+  const videoSlot = extractModelSlotState(raw.videoModelId);
 
   return {
     _id: normalizeEntityId(idStr),
     ...(vectorSlot.value !== undefined ? { vectorModelId: vectorSlot.value } : {}),
     ...(agentSlot.value !== undefined ? { agentModelId: agentSlot.value } : {}),
     ...(vlmSlot.value !== undefined ? { vlmModelId: vlmSlot.value } : {}),
+    ...(audioSlot.value !== undefined ? { audioModelId: audioSlot.value } : {}),
+    ...(videoSlot.value !== undefined ? { videoModelId: videoSlot.value } : {}),
     vectorModelIdCas: vectorSlot.cas,
     agentModelIdCas: agentSlot.cas,
-    vlmModelIdCas: vlmSlot.cas
+    vlmModelIdCas: vlmSlot.cas,
+    audioModelIdCas: audioSlot.cas,
+    videoModelIdCas: videoSlot.cas
   };
 };
 
@@ -2458,6 +2474,12 @@ export class MongoDatasetRepository
     if (next.vlmModelId !== undefined) {
       updateSet.vlmModelId = next.vlmModelId;
     }
+    if (next.audioModelId !== undefined) {
+      updateSet.audioModelId = next.audioModelId;
+    }
+    if (next.videoModelId !== undefined) {
+      updateSet.videoModelId = next.videoModelId;
+    }
     if (Object.keys(updateSet).length === 0) {
       return false;
     }
@@ -2470,6 +2492,12 @@ export class MongoDatasetRepository
         type: { $ne: DatasetTypeEnum.folder },
         agentModelId: toMongoCasMatch(expected.agentModelId),
         vlmModelId: toMongoCasMatch(expected.vlmModelId),
+        ...(expected.audioModelId !== undefined
+          ? { audioModelId: toMongoCasMatch(expected.audioModelId) }
+          : {}),
+        ...(expected.videoModelId !== undefined
+          ? { videoModelId: toMongoCasMatch(expected.videoModelId) }
+          : {}),
         ...(expected.vectorModelId && { vectorModelId: toMongoCasMatch(expected.vectorModelId) })
       },
       modelIssuesUpdate(updateSet, DatasetModelIssueListWriteSchema.optional().parse(modelIssues)),
@@ -2575,6 +2603,12 @@ export class MongoDatasetRepository
         deleteTime: null,
         agentModelId: toMongoCasMatch(expected.agentModelIdCas),
         vlmModelId: toMongoCasMatch(expected.vlmModelIdCas),
+        ...(expected.audioModelIdCas !== undefined
+          ? { audioModelId: toMongoCasMatch(expected.audioModelIdCas) }
+          : {}),
+        ...(expected.videoModelIdCas !== undefined
+          ? { videoModelId: toMongoCasMatch(expected.videoModelIdCas) }
+          : {}),
         vectorModelId: toMongoCasMatch(expected.vectorModelIdCas)
       },
       buildModelIssueUpdatePipeline({
@@ -2722,6 +2756,8 @@ export class MongoDatasetRepository
       ...(parsed.vectorModelId !== undefined ? { vectorModelId: parsed.vectorModelId } : {}),
       ...(parsed.agentModelId !== undefined ? { agentModelId: parsed.agentModelId } : {}),
       ...(parsed.vlmModelId !== undefined ? { vlmModelId: parsed.vlmModelId } : {}),
+      ...(parsed.audioModelId !== undefined ? { audioModelId: parsed.audioModelId } : {}),
+      ...(parsed.videoModelId !== undefined ? { videoModelId: parsed.videoModelId } : {}),
       ...(parsed.modelIssues?.length ? { modelIssues: parsed.modelIssues } : {}),
       ...(parsed.vectorModel !== undefined ? { vectorModel: parsed.vectorModel } : {}),
       ...(parsed.agentModel !== undefined ? { agentModel: parsed.agentModel } : {}),
@@ -2802,6 +2838,12 @@ export class MongoDatasetRepository
     if (!parsed.clearVlmModel && parsed.vlmModelId !== undefined) {
       setFields.vlmModelId = parsed.vlmModelId;
     }
+    if (!parsed.clearAudioModel && parsed.audioModelId !== undefined) {
+      setFields.audioModelId = parsed.audioModelId;
+    }
+    if (!parsed.clearVideoModel && parsed.videoModelId !== undefined) {
+      setFields.videoModelId = parsed.videoModelId;
+    }
     if (parsed.websiteConfig !== undefined) setFields.websiteConfig = parsed.websiteConfig;
     if (parsed.chunkSettings !== undefined) setFields.chunkSettings = parsed.chunkSettings;
     if (parsed.websiteRebuildPending) setFields.websiteRebuildPending = true;
@@ -2819,9 +2861,21 @@ export class MongoDatasetRepository
     }
 
     const modelUpdate = modelIssuesUpdate(setFields, parsed.modelIssues);
-    const updateDoc = parsed.clearVlmModel
-      ? { ...modelUpdate, $unset: { ...modelUpdate.$unset, vlmModelId: '', vlmModel: '' } }
-      : modelUpdate;
+    const unsetFields: Record<string, string> = { ...(modelUpdate.$unset ?? {}) };
+    if (parsed.clearVlmModel) {
+      unsetFields.vlmModelId = '';
+      unsetFields.vlmModel = '';
+    }
+    if (parsed.clearAudioModel) {
+      unsetFields.audioModelId = '';
+    }
+    if (parsed.clearVideoModel) {
+      unsetFields.videoModelId = '';
+    }
+    const updateDoc: Record<string, unknown> = {
+      ...modelUpdate,
+      ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
+    };
 
     const res = await this.model.updateOne({ _id: datasetOid }, updateDoc, {
       ...txOpts,

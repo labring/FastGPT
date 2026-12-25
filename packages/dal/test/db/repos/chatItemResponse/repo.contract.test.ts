@@ -3,7 +3,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTypeEnum,
+  DatasetSearchModeEnum
+} from '@fastgpt/global/core/dataset/constants';
+import {
+  buildMediaQuoteMap,
+  resolveMediaCitationGroups
+} from '@fastgpt/global/core/dataset/mediaCitation';
+import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import { parseDatasetDataMediaMeta } from '@fastgpt/global/core/dataset/utils';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
@@ -1750,6 +1759,163 @@ describe('ChatItemResponseRepository contract suite', () => {
           moduleType: FlowNodeTypeEnum.datasetSearchNode,
           quoteList: [{ id: 'nested-quote-1', collectionId: 'col-1' }]
         });
+
+        // Mongo preview 必须保留音视频引用的 collectionType 与 metadata（含引号/反斜杠标题）、保留顺序与历史缺省省略，
+        // 同步裁剪 q/a，且 quoteAuth 保持仅投影 id/collectionId 最小字段集。
+        if (backend.dialect === 'mongo') {
+          const mediaChatItemDataId = 'ai-media-preview';
+          const legacyQuoteId = createEntityId();
+          const videoQuoteId = createEntityId();
+          const audioQuoteId = createEntityId();
+          const videoColId = createEntityId();
+          const audioColId = createEntityId();
+          await repo.createMany({
+            items: [
+              {
+                _id: createEntityId(),
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: sharedSourceId,
+                chatId: 'chat-1',
+                chatItemDataId: mediaChatItemDataId,
+                data: makeNodeResponse({
+                  id: 'resp-media-preview',
+                  moduleType: FlowNodeTypeEnum.datasetSearchNode,
+                  quoteList: [
+                    {
+                      id: legacyQuoteId,
+                      datasetId: 'ds-media',
+                      collectionId: 'col-legacy',
+                      sourceId: 'src-legacy',
+                      sourceName: 'legacy.md',
+                      chunkIndex: 0,
+                      score: [],
+                      q: 'legacy heavy q',
+                      a: 'legacy heavy a'
+                    },
+                    {
+                      id: videoQuoteId,
+                      datasetId: 'ds-media',
+                      collectionId: videoColId,
+                      collectionType: DatasetCollectionTypeEnum.video,
+                      sourceId: 'dataset/ds-media/demo.mp4',
+                      sourceName: 'demo.mp4',
+                      chunkIndex: 1,
+                      score: [],
+                      q: 'video heavy q',
+                      a: 'video heavy a',
+                      metadata: {
+                        startSeconds: 10,
+                        endSeconds: 40,
+                        title: '章节 "A" \\ 介绍'
+                      }
+                    },
+                    {
+                      id: audioQuoteId,
+                      datasetId: 'ds-media',
+                      collectionId: audioColId,
+                      collectionType: DatasetCollectionTypeEnum.audio,
+                      sourceId: 'dataset/ds-media/voice.mp3',
+                      sourceName: 'voice.mp3',
+                      chunkIndex: 2,
+                      score: [],
+                      q: 'audio heavy q',
+                      a: 'audio heavy a',
+                      metadata: {
+                        startSeconds: 45,
+                        endSeconds: 90,
+                        title: '语音片段'
+                      }
+                    }
+                  ]
+                })
+              }
+            ]
+          });
+
+          const mediaPreviewRows = await repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: sharedSourceId,
+            chatId: 'chat-1',
+            chatItemDataIds: [mediaChatItemDataId],
+            mode: 'preview'
+          });
+          expect(mediaPreviewRows).toHaveLength(1);
+          const mediaPreviewQuotes = mediaPreviewRows[0].data?.quoteList ?? [];
+          expect(mediaPreviewQuotes.map((item) => item.id)).toEqual([
+            legacyQuoteId,
+            videoQuoteId,
+            audioQuoteId
+          ]);
+          expect(mediaPreviewQuotes[0]).not.toHaveProperty('collectionType');
+          expect(mediaPreviewQuotes[0]).not.toHaveProperty('metadata');
+          expect(mediaPreviewQuotes[0]).not.toHaveProperty('q');
+          expect(mediaPreviewQuotes[0]).not.toHaveProperty('a');
+          expect(mediaPreviewQuotes[1]).toMatchObject({
+            id: videoQuoteId,
+            collectionId: videoColId,
+            collectionType: DatasetCollectionTypeEnum.video,
+            metadata: {
+              startSeconds: 10,
+              endSeconds: 40,
+              title: '章节 "A" \\ 介绍'
+            }
+          });
+          expect(mediaPreviewQuotes[1]).not.toHaveProperty('q');
+          expect(mediaPreviewQuotes[1]).not.toHaveProperty('a');
+          expect(mediaPreviewQuotes[2]).toMatchObject({
+            id: audioQuoteId,
+            collectionId: audioColId,
+            collectionType: DatasetCollectionTypeEnum.audio,
+            metadata: {
+              startSeconds: 45,
+              endSeconds: 90,
+              title: '语音片段'
+            }
+          });
+          const rebuiltGroups = resolveMediaCitationGroups(
+            [videoQuoteId, audioQuoteId],
+            buildMediaQuoteMap(
+              mediaPreviewQuotes.map((item) => ({
+                id: item.id ?? '',
+                datasetId: item.datasetId ?? '',
+                collectionId: item.collectionId ?? '',
+                collectionType: item.collectionType,
+                sourceId: item.sourceId,
+                sourceName: item.sourceName ?? '',
+                chunkIndex: item.chunkIndex ?? 0,
+                score: item.score ?? [],
+                metadata: parseDatasetDataMediaMeta(item.metadata)
+              })) satisfies SearchDataResponseQuoteListItemType[]
+            )
+          );
+          expect(rebuiltGroups).toHaveLength(2);
+          expect(rebuiltGroups[0]).toMatchObject({
+            collectionId: videoColId,
+            mediaType: 'video',
+            segments: [
+              { id: videoQuoteId, startSeconds: 10, endSeconds: 40, title: '章节 "A" \\ 介绍' }
+            ]
+          });
+          expect(rebuiltGroups[1]).toMatchObject({
+            collectionId: audioColId,
+            mediaType: 'audio',
+            segments: [{ id: audioQuoteId, startSeconds: 45, endSeconds: 90, title: '语音片段' }]
+          });
+
+          const mediaQuoteAuthRows = await repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: sharedSourceId,
+            chatId: 'chat-1',
+            chatItemDataIds: [mediaChatItemDataId],
+            mode: 'quoteAuth'
+          });
+          expect(mediaQuoteAuthRows[0].data?.quoteList).toEqual([
+            { id: legacyQuoteId, collectionId: 'col-legacy' },
+            { id: videoQuoteId, collectionId: videoColId },
+            { id: audioQuoteId, collectionId: audioColId }
+          ]);
+        }
 
         // 历史 BSON ObjectId 引用在 full / preview / quoteAuth 三种读模式下必须保持一致归一化输出（Mongo）。
         if (backend.dialect === 'mongo') {

@@ -18,7 +18,9 @@ type IndexField = UseFieldArrayReturn<InputDataType, 'indexes'>['fields'][number
 
 const IndexInputPanel = ({
   canWrite,
+  headerH = '20px',
   deletingIndexClientId,
+  savingIndexClientIds,
   focusIndexClientId,
   indexes,
   isDeletingIndex,
@@ -35,7 +37,9 @@ const IndexInputPanel = ({
   updateIndexFold
 }: {
   canWrite: boolean;
+  headerH?: string;
   deletingIndexClientId?: string;
+  savingIndexClientIds?: string[];
   focusIndexClientId?: string;
   indexes: IndexField[];
   isDeletingIndex: boolean;
@@ -58,7 +62,7 @@ const IndexInputPanel = ({
       <Flex
         alignItems={'center'}
         justifyContent={'space-between'}
-        h={'20px'}
+        h={headerH}
         mb={'8px'}
         flexShrink={0}
       >
@@ -91,10 +95,12 @@ const IndexInputPanel = ({
             const canFoldIndex = indexes.length > 1;
             const hasIndexDataId = !!index.dataId;
             const isDeletingCurrentIndex = deletingIndexClientId === index.clientId;
+            const isSavingCurrentIndex = Boolean(savingIndexClientIds?.includes(index.clientId));
+            const isBusyCurrentIndex = isDeletingCurrentIndex || isSavingCurrentIndex;
             const canEditIndex = isDatasetDataEditableIndexType(index.type);
             const canDeleteIndex =
-              canWrite && canEditIndex && hasIndexDataId && !isDeletingCurrentIndex;
-            const canToggleFold = canFoldIndex && !isDeletingCurrentIndex;
+              canWrite && canEditIndex && hasIndexDataId && !isBusyCurrentIndex;
+            const canToggleFold = canFoldIndex && !isBusyCurrentIndex;
             const isImageEmbeddingIndex = index.type === DatasetDataIndexTypeEnum.imageEmbedding;
             const indexText = isImageEmbeddingIndex
               ? t('dataset:image_embedding_index_default_desc')
@@ -103,7 +109,7 @@ const IndexInputPanel = ({
             return (
               <MyBox
                 key={field.clientId}
-                isLoading={isDeletingCurrentIndex}
+                isLoading={isBusyCurrentIndex}
                 p={'16px'}
                 borderRadius={'8px'}
                 border={'1px solid'}
@@ -112,7 +118,7 @@ const IndexInputPanel = ({
                 w={'100%'}
                 minH={'104px'}
                 // MyBox renders loading as an overlay; keep the textarea mounted to avoid height jumps.
-                pointerEvents={isDeletingCurrentIndex ? 'none' : 'auto'}
+                pointerEvents={isBusyCurrentIndex ? 'none' : 'auto'}
                 _hover={{
                   '& .delete': {
                     display: 'block'
@@ -316,7 +322,10 @@ const DataIndexTextArea = ({
             autoHeight(e);
             onTextChange(e);
           }}
-          onFocus={autoHeight}
+          onFocus={(e) => {
+            autoHeight(e);
+            onFocus();
+          }}
           onBlur={(e) => {
             onBlur(e);
             onSaveBlur();

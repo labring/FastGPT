@@ -14,6 +14,7 @@ import {
   getFlatAppResponses
 } from '@fastgpt/global/core/chat/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { extractMediaCiteIdsFromText } from '@fastgpt/global/core/dataset/mediaCitation';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { sandboxToolMap } from '@fastgpt/global/core/ai/sandbox/tools';
@@ -181,9 +182,10 @@ const extractAiResponseTextFromValue = (value?: readonly unknown[]): string => {
 const extractCitationIdsFromText = (text: string): string[] => {
   if (!text) return [];
 
-  // Match [24-bit hexadecimal ID](CITE|QUOTE) format. Markdown rendering supports both.
-  const citeRegex = /\[([0-9a-fA-F]{24})\]\((?:CITE|QUOTE)\)/gi;
   const ids = new Set<string>();
+
+  // 1. Match [24-bit hexadecimal ID](CITE|QUOTE) format. Markdown rendering supports both.
+  const citeRegex = /\[([0-9a-fA-F]{24})\]\((?:CITE|QUOTE)\)/gi;
   for (const match of text.matchAll(citeRegex)) {
     const id = match[1];
     if (id) {
@@ -191,10 +193,15 @@ const extractCitationIdsFromText = (text: string): string[] => {
     }
   }
 
+  // 2. Match <video data-cite-ids="..."> / <audio data-cite-ids="..."> tags via shared parser so embedded media quotes remain in totalQuoteList and quote auth scope.
+  for (const id of extractMediaCiteIdsFromText(text)) {
+    ids.add(id);
+  }
+
   return Array.from(ids);
 };
 
-/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 引文标记。 */
+/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 或 `<video>/<audio>` 媒体引文标记。 */
 export const hasCitationMarkersInValue = (value?: readonly unknown[]): boolean =>
   extractCitationIdsFromText(extractAiResponseTextFromValue(value)).length > 0;
 
@@ -249,7 +256,7 @@ const filterCitedQuotesFromFlatResponses = ({
 };
 
 /**
- * 依据服务端保存的 AI 回答正文（CITE/QUOTE 标记）与节点响应树共同推导对用户可见的引用分片列表。
+ * 依据服务端保存的 AI 回答正文（CITE/QUOTE 及 `<video>`/`<audio>` 媒体引用标签）与节点响应树共同推导对用户可见的引用分片列表。
  *
  * 展示侧（`addStatisticalDataToHistoryItem`）与权限侧（`getCitedQuoteKeysInChatItem`）共用同一规则：
  * 仅从 `getFlatAppResponses` 展开后的 `datasetSearchNode.quoteList` 中筛出正文实际引用的分片，

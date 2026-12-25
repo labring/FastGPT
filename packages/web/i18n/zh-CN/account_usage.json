@@ -76,5 +76,7 @@
   "wecom": "企业微信",
   "wechat": "微信个人号",
   "cache_read_token_length": "缓存读取 Tokens",
-  "cache_creation_token_length": "缓存创建 Tokens"
+  "cache_creation_token_length": "缓存创建 Tokens",
+  "audio_parse": "音频解析",
+  "video_parse": "视频解析"
 }

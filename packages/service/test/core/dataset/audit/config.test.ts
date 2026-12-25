@@ -339,6 +339,49 @@ describe('resolveDatasetAuditModel', () => {
     });
   });
 
+  it('treats an unset model slot as empty (-) instead of common:UnKnow when first configured', () => {
+    expect(
+      resolveDatasetAuditModel({ reference: { modelId: undefined, model: undefined } })
+    ).toEqual({
+      modelId: '',
+      modelName: undefined,
+      valueSource: undefined
+    });
+
+    const modelHandle = {
+      findModelData: () => undefined
+    };
+
+    const changes = buildDatasetUpdateAuditLogs({
+      dataset: {} as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['dataset'],
+      modelHandle,
+      update: {
+        clearVlmModel: false,
+        audioModelId: 'audio-1',
+        audioModelData: { modelId: 'audio-1', model: 'qwen-audio', name: 'Qwen Audio' },
+        videoModelId: 'video-1',
+        videoModelData: { modelId: 'video-1', model: 'qwen-video', name: 'Qwen Video' },
+        apiDatasetServer: { enabled: false },
+        chunkSettingsEnabled: false
+      }
+    });
+
+    expect(changes).toEqual([
+      {
+        changeItem: 'account_team:dataset_config_item_audioModel',
+        oldValue: '-',
+        newValue: 'Qwen Audio',
+        newValueSource: 'literal'
+      },
+      {
+        changeItem: 'account_team:dataset_config_item_videoModel',
+        oldValue: '-',
+        newValue: 'Qwen Video',
+        newValueSource: 'literal'
+      }
+    ]);
+  });
+
   it('distinguishes a real model named common:UnKnow from an unresolved fallback end-to-end', () => {
     const dict: Record<string, string> = {
       'account_team:dataset_config_item_agentModel': '知识库 Agent 模型',

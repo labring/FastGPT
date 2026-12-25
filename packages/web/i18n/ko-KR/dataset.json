@@ -319,6 +319,8 @@
   "training.delete_rebuild_data_title": "재구축 데이터 삭제",
   "training.delete_rebuild_data_content": "이 재구축 작업을 삭제하면 원본 데이터와 모든 인덱스도 영구적으로 삭제됩니다. 계속하시겠습니까?",
   "training.unknown_status_not_editable": "알 수 없는 상태의 학습 작업은 조작할 수 없습니다",
+  "training.cancel_media_rebuild_title": "재구축 작업 취소",
+  "training.cancel_media_rebuild_content": "이 재구축 작업을 취소하면 실패한 학습 작업만 제거되며 원본 오디오/비디오 청크는 유지됩니다. 계속하시겠습니까?",
   "process.Synonym_Rebuild": "동의어 재구축",
   "data_index_status_synonym_pending": "동의어 재구축 대기",
   "data_index_status_synonym_running": "동의어 재구축 중",
@@ -338,5 +340,17 @@
   "sync_new_children": "폴더 동기화",
   "sync_new_children_tip": "활성화하면 수동 및 예약 동기화 시 이 폴더의 새 파일과 하위 폴더를 자동으로 가져옵니다. 비활성화하면 이 폴더의 새 항목은 더 이상 가져오지 않으며, 기존 파일은 계속 정상적으로 업데이트됩니다",
   "sync_children_enabled_next_sync_tip": "폴더 동기화가 활성화되었습니다. 다음 수동 또는 예약 동기화 시 이 폴더의 새 항목을 가져옵니다.",
-  "sync_children_paused_tip": "폴더 동기화가 비활성화되었으며, 기존 파일은 계속 업데이트됩니다"
+  "sync_children_paused_tip": "폴더 동기화가 비활성화되었으며, 기존 파일은 계속 업데이트됩니다",
+  "audio_model": "오디오 이해 모델",
+  "audio_model_tip": "이 지식 베이스에 업로드된 오디오 파일을 분석합니다.",
+  "video_model": "비디오 이해 모델",
+  "video_model_tip": "이 지식 베이스에 업로드된 비디오 파일을 분석합니다.",
+  "core.dataset.Audio collection": "오디오 데이터셋",
+  "core.dataset.Video collection": "비디오 데이터셋",
+  "please_config_audio_model_first": "먼저 오디오 이해 모델을 설정하세요",
+  "please_config_video_model_first": "먼저 비디오 이해 모델을 설정하세요",
+  "confirm_import_audios": "가져오기 확인 (오디오 {{num}}개)",
+  "confirm_import_videos": "가져오기 확인 (비디오 {{num}}개)",
+  "media_timeline_truncated_tip": "총 {{total}}개 구간 중 타임라인에는 처음 {{limit}}개만 표시됩니다. 나머지 청크는 아래 페이지네이션 또는 검색으로 확인하세요.",
+  "media_inline_base64_size_limit_tip": "Base64 인라인 분석 모드가 활성화되어 파일당 업로드 제한이 {{limit}} MB입니다. 더 큰 파일을 업로드하려면 공개 접근 URL을 설정하고 Base64 모드를 끄세요."
 }

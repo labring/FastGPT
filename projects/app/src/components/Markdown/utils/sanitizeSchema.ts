@@ -1,4 +1,5 @@
 import { defaultSchema } from 'rehype-sanitize';
+import { MEDIA_CITE_IDS_HAST_PROP } from '@fastgpt/global/core/dataset/mediaCitation';
 
 import { SINGLE_DOLLAR_MATH_CLASS } from './remarkSafeSingleDollarMath';
 
@@ -45,8 +46,18 @@ export const fastgptMarkdownSanitizeSchema = {
   ],
   attributes: {
     ...defaultSchema.attributes,
-    video: ['src', 'controls', 'poster', 'width', 'height', 'preload', 'loop', 'muted'],
-    audio: ['src', 'controls', 'preload', 'loop', 'muted'],
+    video: [
+      'src',
+      'controls',
+      'poster',
+      'width',
+      'height',
+      'preload',
+      'loop',
+      'muted',
+      MEDIA_CITE_IDS_HAST_PROP
+    ],
+    audio: ['src', 'controls', 'preload', 'loop', 'muted', MEDIA_CITE_IDS_HAST_PROP],
     source: ['src', 'type'],
     track: ['src', 'kind', 'srcLang', 'srclang', 'label'],
     details: ['open', 'dataThink'],

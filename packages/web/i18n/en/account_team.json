@@ -697,5 +697,7 @@
   "audit_detail_deprecation_run_index": "Run: Round {{round}}",
   "audit_detail_deprecation_retry_round": "Retry Source: Round {{sourceRound}} → New Round: {{round}}",
   "audit_detail_deprecation_terminate_result": "Terminated Runs: {{terminatedCount}}, Skipped Runs: {{skippedCount}}",
-  "audit_deprecation_channel_sms": "SMS"
+  "audit_deprecation_channel_sms": "SMS",
+  "dataset_config_item_audioModel": "Audio Model",
+  "dataset_config_item_videoModel": "Video Model"
 }

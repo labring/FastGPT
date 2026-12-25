@@ -41,6 +41,13 @@ export const getStorageFileUrlExpiredTime = (now: Date = new Date()): Date =>
 /** 重定向签发的临时存储地址固定最多有效 30 秒，且不能超过原短链剩余有效期。 */
 export const getStorageRedirectTtlSeconds = () => 30;
 
+/**
+ * 音视频流式播放的重定向临时地址有效期（1 小时，仍受原短链剩余有效期上限约束）。
+ * 浏览器 `<video>` / `<audio>` 在 302 后会缓存目标预签名地址用于后续 Range 拖动，
+ * 若沿用 30 秒短 TTL，播放或拖动超过 30 秒就会触发对象存储 403 过期报错。
+ */
+export const getStorageMediaRedirectTtlSeconds = () => 3600;
+
 export const S3_KEY_PATH_INVALID_CHARS = /[|\\/]/;
 
 /** 达到该大小的浏览器直传文件切换到代理层 Multipart 上传。 */

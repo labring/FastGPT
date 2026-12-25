@@ -2,7 +2,10 @@ import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
 import { getVectorCount } from '@fastgpt/service/common/vectorDB/controller';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
+import {
+  assertDatasetMediaModelAvailable,
+  getDatasetModelReference
+} from '@fastgpt/service/core/dataset/model';
 
 /* Dataset collection source parse, not max size. */
 
@@ -13,7 +16,8 @@ import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
   DatasetSourceReadTypeEnum,
-  ParagraphChunkAIModeEnum
+  ParagraphChunkAIModeEnum,
+  TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
@@ -22,10 +26,11 @@ import type {
   DatasetCollectionSchemaType,
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
-import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
+import { isMediaCollectionType, predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getTrainingModeByCollection } from '@fastgpt/service/core/dataset/collection/utils';
+import { parseDatasetMediaCollection } from '@fastgpt/service/core/dataset/mediaParse';
 import { rawText2Chunks, readDatasetSourceRawText } from '@fastgpt/service/core/dataset/read';
 import { getDatasetImageIndexCapability } from '@fastgpt/service/core/dataset/utils';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';
@@ -146,6 +151,66 @@ export const prepareDatasetCollectionParse = async ({
   const vlmModelConfigured = !isEmptyModelValue(
     getModelReferenceValue({ modelId: dataset.vlmModelId, model: dataset.vlmModel })
   );
+
+  // 音视频集合独立走多模态语义解析通道，跳过文档读取、AI 分段与固定窗口切分。
+  if (isMediaCollectionType(collection.type)) {
+    const mediaType = collection.type === DatasetCollectionTypeEnum.audio ? 'audio' : 'video';
+    // 严格一对一路由：音频仅调用 audioModelId，视频仅调用 videoModelId，不做跨槽位回退。
+    const mediaModelData = await assertDatasetMediaModelAvailable({
+      dataset,
+      mediaType,
+      modelHandle,
+      nonRetryable: true
+    });
+    if (!collection.fileId) {
+      return Promise.reject('fileId is missing');
+    }
+
+    const { trainingData, rawTextLength, hashRawText, mediaParseUsage, mediaParseCache } =
+      await parseDatasetMediaCollection({
+        mediaType,
+        fileId: String(collection.fileId),
+        datasetId: String(dataset._id),
+        collectionName: collection.name,
+        model: mediaModelData,
+        teamId,
+        usageId
+      });
+
+    // 方案 B 每个语义章节产出 1 条默认索引 + 1 条摘要/关键词补充索引，按 2N 精确预检容量。
+    await checkDatasetIndexLimit({
+      teamId,
+      insertLen: trainingData.reduce((sum, item) => sum + 1 + item.indexes.length, 0)
+    });
+
+    const normalizedTrainingData: Array<{
+      q: string;
+      a: string;
+      indexes?: Array<{ type: DatasetDataIndexTypeEnum; text: string }>;
+      metadata?: Record<string, any>;
+      chunkIndex: number;
+    }> = trainingData;
+
+    return {
+      collectionUpdate: {
+        name: undefined as string | undefined,
+        rawTextLength,
+        hashRawText
+      },
+      trainingMode: TrainingModeEnum.index,
+      existingCollectionVectorCount: 0,
+      streamCsvRawText: undefined,
+      trainingData: normalizedTrainingData,
+      agentModelData,
+      embeddingModelData,
+      vlmModelData,
+      vlmModelConfigured,
+      paragraphUsage: undefined,
+      mediaParseUsage,
+      mediaParseCache
+    };
+  }
+
   const trainingMode = getTrainingModeByCollection({
     trainingType: collection.trainingType ?? DatasetCollectionDataProcessModeEnum.chunk,
     autoIndexes: collection.autoIndexes,
@@ -354,6 +419,8 @@ export const prepareDatasetCollectionParse = async ({
     embeddingModelData,
     vlmModelData,
     vlmModelConfigured,
-    paragraphUsage
+    paragraphUsage,
+    mediaParseUsage: undefined,
+    mediaParseCache: undefined
   };
 };

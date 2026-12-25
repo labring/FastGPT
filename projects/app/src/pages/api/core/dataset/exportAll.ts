@@ -6,7 +6,6 @@ import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -17,6 +16,10 @@ import {
   updateExportDatasetLimit
 } from '@fastgpt/service/support/user/utils';
 import { NextAPI } from '@/service/middleware/entry';
+import {
+  iterateExportableDatasetBackupRows,
+  resolveExportableDatasetBackupSchema
+} from '@/service/core/dataset/exportBackup';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -73,57 +76,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
         ignoreTeamOwner: isDisableSuperAdmin(dataset.apiDatasetServer)
       });
 
-  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
-  const collectionIds = readableCollectionIds?.map(String);
-  // 全库导出可跳过文件 ACL，仍需排除后台尚在清理的分块。
-  const excludedCollectionIds = await injectRepo(DatasetCollectionRepoToken).listDeletingIds({
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const readableIds = readableCollectionIds?.map(String);
+  // 全库导出可跳过文件 ACL，仍需排除后台清理中的集合；ACL、清理态与音视频过滤均在备份读取层按有界批次执行。
+  const deletingCollectionIds = await collectionRepo.listDeletingIds({
     teamId: datasetTeamId,
     datasetId: String(dataset._id)
   });
-  const exportSchema = await datasetDataRepo.getBackupExportSchema({
-    teamId: datasetTeamId,
-    datasetId: String(dataset._id),
-    collectionIds,
-    excludedCollectionIds,
-    maxRows: maxBackupDataRows,
-    useReadReplica: true
-  });
-
-  const indexCount = exportSchema.maxIndexCount;
-  const hasMetadata = exportSchema.hasMetadata;
-  const headers = [
-    'q',
-    'a',
-    ...Array.from({ length: indexCount }, () => 'index'),
-    ...(hasMetadata ? ['metadata'] : [])
-  ];
-
-  async function* rows(signal: AbortSignal) {
-    yield headers;
-    const iterator = datasetDataRepo.iterateBackupExportRows({
-      teamId: datasetTeamId,
-      datasetId: String(dataset._id),
-      collectionIds,
-      excludedCollectionIds,
-      maxRows: maxBackupDataRows,
-      signal,
-      useReadReplica: true
-    });
-    for await (const doc of iterator) {
-      const indexes = getDatasetDataExternalIndexes(doc.indexes);
-      const metadata = doc.metadata ? JSON.stringify(doc.metadata) : '';
-      // 两次查询之间若新增了表头无法容纳的内容，应终止下载，避免成功导出丢字段。
-      if (indexes.length > indexCount || (metadata && !hasMetadata)) {
-        throw new Error('Dataset backup columns changed during export');
-      }
-      yield [
-        doc.q ?? '',
-        doc.a ?? '',
-        ...Array.from({ length: indexCount }, (_, index) => indexes[index]?.text ?? ''),
-        ...(hasMetadata ? [metadata] : [])
-      ];
-    }
-  }
 
   const controller = new AbortController();
   const { signal } = controller;
@@ -135,6 +94,51 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
   let directory: string | undefined;
 
   try {
+    signal.throwIfAborted();
+    const exportReadParams = {
+      teamId: datasetTeamId,
+      datasetId: String(dataset._id),
+      readableCollectionIds: readableIds,
+      deletingCollectionIds,
+      maxRows: maxBackupDataRows,
+      useReadReplica: true
+    };
+    const exportSchema = await resolveExportableDatasetBackupSchema({
+      ...exportReadParams,
+      signal
+    });
+
+    const indexCount = exportSchema.maxIndexCount;
+    const hasMetadata = exportSchema.hasMetadata;
+    const headers = [
+      'q',
+      'a',
+      ...Array.from({ length: indexCount }, () => 'index'),
+      ...(hasMetadata ? ['metadata'] : [])
+    ];
+
+    async function* rows(rowSignal: AbortSignal) {
+      yield headers;
+      const iterator = iterateExportableDatasetBackupRows({
+        ...exportReadParams,
+        signal: rowSignal
+      });
+      for await (const doc of iterator) {
+        const indexes = getDatasetDataExternalIndexes(doc.indexes);
+        const metadata = doc.metadata ? JSON.stringify(doc.metadata) : '';
+        // 两次查询之间若新增了表头无法容纳的内容，应终止下载，避免成功导出丢字段。
+        if (indexes.length > indexCount || (metadata && !hasMetadata)) {
+          throw new Error('Dataset backup columns changed during export');
+        }
+        yield [
+          doc.q ?? '',
+          doc.a ?? '',
+          ...Array.from({ length: indexCount }, (_, index) => indexes[index]?.text ?? ''),
+          ...(hasMetadata ? [metadata] : [])
+        ];
+      }
+    }
+
     signal.throwIfAborted();
     // 先生成并预检同一个备份，再发送响应头。这样即使数据在导出期间更新，校验与下载仍使用同一份文件。
     directory = await mkdtemp(join(tmpdir(), 'fastgpt-dataset-backup-'));

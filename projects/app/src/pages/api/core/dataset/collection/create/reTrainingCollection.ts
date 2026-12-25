@@ -22,6 +22,7 @@ import { checkCollectionIsFolder } from '@fastgpt/global/core/dataset/collection
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
+import { isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -49,10 +50,11 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     collectionId: inputCollectionId,
     per: WritePermissionVal
   });
-  // 目录和图片集没有可供文档解析器重新切分的原文。
+  // 目录、图片集与音视频集合没有可供文档解析器按文本分段参数重新切分的原文。
   if (
     checkCollectionIsFolder(collection.type) ||
-    collection.type === DatasetCollectionTypeEnum.images
+    collection.type === DatasetCollectionTypeEnum.images ||
+    isMediaCollectionType(collection.type)
   ) {
     throw new ApiHttpError(400, i18nT('dataset:retrain_unsupported'));
   }

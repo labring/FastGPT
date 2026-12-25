@@ -99,5 +99,8 @@ export enum UsageItemTypeEnum {
   training_imageParse = 6,
 
   evaluation_generateAnswer = 7,
-  evaluation_answerAccuracy = 8
+  evaluation_answerAccuracy = 8,
+
+  training_audioParse = 9,
+  training_videoParse = 10
 }

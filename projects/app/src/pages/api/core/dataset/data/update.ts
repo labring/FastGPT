@@ -10,6 +10,10 @@ import { NextAPI } from '@/service/middleware/entry';
 import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
+  isMediaCollectionType,
+  parseDatasetDataMediaMeta
+} from '@fastgpt/global/core/dataset/utils';
+import {
   UpdateDatasetDataBodySchema,
   UpdateDatasetDataResponseSchema,
   type UpdateDatasetDataResponse
@@ -28,7 +32,7 @@ import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
 
 async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse> {
-  const { dataId, q, a, indexes } = parseApiInput({
+  const { dataId, q, a, indexes, title } = parseApiInput({
     req,
     bodySchema: UpdateDatasetDataBodySchema
   }).body;
@@ -82,6 +86,28 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       : { data: [{}], imageUploadKeys: [] };
   const nextQ = normalized.data[0].q ?? datasetData.q ?? '';
   const nextA = normalized.data[0].a ?? datasetData.a ?? '';
+  // 音视频分块时间区间由服务端锁定不可修改，仅允许更新章节标题与正文；q 仅持久化正文，默认索引由 data 层统一拼装。
+  const existingMediaMeta = isMediaCollectionType(collection.type)
+    ? parseDatasetDataMediaMeta(datasetData.metadata)
+    : undefined;
+  const nextTitle =
+    existingMediaMeta && title !== undefined ? title.trim() : (existingMediaMeta?.title ?? '');
+  const nextMetadata = existingMediaMeta
+    ? (() => {
+        const {
+          startTime: _legacyStartTime,
+          endTime: _legacyEndTime,
+          title: _prevTitle,
+          ...restMeta
+        } = datasetData.metadata ?? {};
+        return {
+          ...restMeta,
+          startSeconds: existingMediaMeta.startSeconds,
+          endSeconds: existingMediaMeta.endSeconds,
+          ...(nextTitle ? { title: nextTitle } : {})
+        };
+      })()
+    : undefined;
   const pushUpdateDataAuditLog = () => {
     addAuditLog({
       tmbId,
@@ -106,6 +132,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       dataId,
       q: nextQ,
       a: nextA,
+      ...(nextMetadata !== undefined && { metadata: nextMetadata }),
       ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
@@ -120,6 +147,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       dataId,
       q: nextQ,
       a: nextA,
+      ...(nextMetadata !== undefined && { metadata: nextMetadata }),
       ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
@@ -142,7 +170,8 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
 
   return UpdateDatasetDataResponseSchema.parse({
     q: responseQ,
-    a: nextA ? responseA : undefined
+    a: nextA ? responseA : undefined,
+    ...(nextMetadata !== undefined && { metadata: nextMetadata })
   });
 }
 

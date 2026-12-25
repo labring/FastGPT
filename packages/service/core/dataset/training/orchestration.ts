@@ -728,7 +728,10 @@ export const registerDatasetEmbeddingSwitch = async ({
   supportsImageEmbedding: boolean;
   expectedModelId?: string;
   computeModelIssues: (
-    dataset: Pick<DatasetSchemaType, 'agentModelId' | 'vlmModelId' | 'vectorModelId'>
+    dataset: Pick<
+      DatasetSchemaType,
+      'agentModelId' | 'vlmModelId' | 'audioModelId' | 'videoModelId' | 'vectorModelId'
+    >
   ) => DatasetModelIssue[];
 }) => {
   const scope = { teamId: String(teamId), datasetId: String(datasetId) };
@@ -771,6 +774,8 @@ export const registerDatasetEmbeddingSwitch = async ({
             : computeModelIssues({
                 agentModelId: dataset.agentModelId,
                 vlmModelId: dataset.vlmModelId,
+                audioModelId: dataset.audioModelId,
+                videoModelId: dataset.videoModelId,
                 vectorModelId
               }),
         tx

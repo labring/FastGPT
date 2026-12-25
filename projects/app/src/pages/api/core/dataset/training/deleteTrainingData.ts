@@ -38,7 +38,11 @@ async function handler(req: ApiRequestProps): Promise<DeleteTrainingDataResponse
   if (dataId.toLowerCase() !== scope.collectionId.toLowerCase()) {
     await assertDatasetCollectionWritableDuringSync(scope);
   }
-  const deleted = await cancelDocumentTrainingTask({ scope, taskId: dataId });
+  const deleted = await cancelDocumentTrainingTask({
+    scope,
+    taskId: dataId,
+    collectionType: collection.type
+  });
 
   // 没有实际删除记录时不写审计，避免重复点击产生空日志。
   if (deleted) {

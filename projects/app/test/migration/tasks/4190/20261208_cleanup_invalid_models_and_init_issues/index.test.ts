@@ -1006,4 +1006,66 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       resources: originalResources
     });
   });
+
+  it('preserves valid audio/video dataset model bindings via real projection and clears invalid ones', async () => {
+    const { llm, embedding } = await seedDefaults();
+    const audioModelId = await seedModel(ModelTypeEnum.llm, {
+      config: { audio: true, video: false }
+    });
+    const videoModelId = await seedModel(ModelTypeEnum.llm, {
+      config: { audio: false, video: true }
+    });
+    const textOnlyModelId = await seedModel(ModelTypeEnum.llm, {
+      config: { audio: false, video: false }
+    });
+    const teamId = new Types.ObjectId();
+    const tmbId = new Types.ObjectId();
+
+    const validDatasetId = new Types.ObjectId();
+    const invalidDatasetId = new Types.ObjectId();
+    await getDatasetRawCollection().insertMany([
+      {
+        _id: validDatasetId,
+        teamId,
+        tmbId,
+        name: 'valid-media-kb',
+        avatar: 'dataset.svg',
+        type: DatasetTypeEnum.dataset,
+        agentModelId: llm,
+        vectorModelId: embedding,
+        audioModelId,
+        videoModelId
+      },
+      {
+        _id: invalidDatasetId,
+        teamId,
+        tmbId,
+        name: 'invalid-media-kb',
+        avatar: 'dataset.svg',
+        type: DatasetTypeEnum.dataset,
+        agentModelId: llm,
+        vectorModelId: embedding,
+        audioModelId: modelId(),
+        videoModelId: textOnlyModelId
+      }
+    ]);
+
+    const { context, failures } = createContext();
+    await expect(cleanupInvalidModelsAndInitIssues(context)).resolves.toEqual({
+      apps: 0,
+      datasets: 2,
+      versions: 0
+    });
+    expect(failures()).toEqual([]);
+
+    const validDoc = await findDatasetRawDoc(String(validDatasetId));
+    expect(validDoc?.audioModelId).toBe(audioModelId);
+    expect(validDoc?.videoModelId).toBe(videoModelId);
+    expect(validDoc?.modelIssues).toBeUndefined();
+
+    const invalidDoc = await findDatasetRawDoc(String(invalidDatasetId));
+    expect(invalidDoc?.audioModelId).toBeUndefined();
+    expect(invalidDoc?.videoModelId).toBeUndefined();
+    expect(invalidDoc?.modelIssues).toBeUndefined();
+  });
 });

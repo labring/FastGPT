@@ -1,9 +1,11 @@
-import type { AnyBulkWriteOperation, FilterQuery, Types, UpdateQuery } from 'mongoose';
+import { Types, type AnyBulkWriteOperation, type FilterQuery, type UpdateQuery } from 'mongoose';
 import z from 'zod';
 import {
   createEntityId,
   EntityIdSchema,
-  EntityIdStringSchema
+  EntityIdStringSchema,
+  isValidEntityId,
+  normalizeEntityId
 } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
@@ -36,6 +38,7 @@ import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateDatasetDataWriteSchema,
   DatasetDataArchiveImageReadSchema,
+  DatasetDataBackupExportCursorItemReadSchema,
   DatasetDataBackupExportRowReadSchema,
   DatasetDataCollectionExportRowReadSchema,
   DatasetDataDeletionReadSchema,
@@ -45,6 +48,7 @@ import {
   DatasetDataHistoryWriteSchema,
   DatasetDataIndexItemWriteSchema,
   DatasetDataListItemReadSchema,
+  DatasetDataMediaTimelineItemReadSchema,
   DatasetDataQuoteDetailReadSchema,
   DatasetDataQuoteItemReadSchema,
   DatasetDataReadSchema,
@@ -55,8 +59,8 @@ import {
   DatasetDataTrainingWorkItemReadSchema,
   type CreateDatasetDataWriteInput,
   type DatasetDataArchiveImageDTO,
+  type DatasetDataBackupExportCursorItemDTO,
   type DatasetDataBackupExportRowDTO,
-  type DatasetDataBackupExportSchemaDTO,
   type DatasetDataCollectionCountDTO,
   type DatasetDataCollectionDetailCounts,
   type DatasetDataCollectionExportRowDTO,
@@ -70,6 +74,7 @@ import {
   type DatasetDataHistoryWriteInput,
   type DatasetDataIndexItemWriteInput,
   type DatasetDataListItemDTO,
+  type DatasetDataMediaTimelineItemDTO,
   type DatasetDataQuoteDetailDTO,
   type DatasetDataQuoteItemDTO,
   type DatasetDataRebuildBatchClaim,
@@ -85,12 +90,69 @@ import { datasetDataMongoCollection, type DatasetDataMongoDoc } from './schema';
 
 const DEFAULT_ARCHIVE_BATCH_SIZE = 500;
 const DEFAULT_EXPORT_BATCH_SIZE = 1000;
+const DEFAULT_BACKUP_EXPORT_BATCH_SIZE = 500;
 const DEFAULT_COLLECTION_EXPORT_LIMIT = 50_000;
-const DEFAULT_BACKUP_EXPORT_LIMIT = 50_000;
+
+const BACKUP_CURSOR_OID_PREFIX = 'oid:';
+const BACKUP_CURSOR_STR_PREFIX = 'str:';
+const MIN_OBJECT_ID = new Types.ObjectId('000000000000000000000000');
+
+type BackupExportRawId = Types.ObjectId | string;
+type RawBackupExportDoc = {
+  _id: BackupExportRawId;
+  teamId?: Types.ObjectId;
+  datasetId?: Types.ObjectId;
+  collectionId?: unknown;
+  q?: unknown;
+  a?: unknown;
+  indexes?: unknown;
+  metadata?: unknown;
+};
+type DecodedBackupKey =
+  | { kind: 'oid'; key: string; value: Types.ObjectId }
+  | { kind: 'str'; key: string; value: string };
+
+const isBsonObjectId = (value: unknown): value is { toHexString: () => string } =>
+  value instanceof Types.ObjectId ||
+  (typeof value === 'object' &&
+    value !== null &&
+    'toHexString' in value &&
+    typeof value.toHexString === 'function' &&
+    isValidEntityId(value.toHexString()));
+
+const encodeBackupRawId = (rawId: unknown): string | undefined => {
+  if (isBsonObjectId(rawId)) {
+    return `${BACKUP_CURSOR_OID_PREFIX}${normalizeEntityId(rawId.toHexString())}`;
+  }
+  if (typeof rawId === 'string' && rawId.length > 0) {
+    return `${BACKUP_CURSOR_STR_PREFIX}${rawId}`;
+  }
+  return undefined;
+};
+
+/** 游标续读与正文回查共用的带类型键解码器：仅接受带存储类型前缀的不透明键。 */
+const decodeBackupKey = (encoded: string): DecodedBackupKey | null => {
+  if (encoded.startsWith(BACKUP_CURSOR_OID_PREFIX)) {
+    const hex = encoded.slice(BACKUP_CURSOR_OID_PREFIX.length);
+    if (!isValidEntityId(hex)) return null;
+    const normalized = normalizeEntityId(hex);
+    return {
+      kind: 'oid',
+      key: `${BACKUP_CURSOR_OID_PREFIX}${normalized}`,
+      value: new Types.ObjectId(normalized)
+    };
+  }
+  if (encoded.startsWith(BACKUP_CURSOR_STR_PREFIX)) {
+    const raw = encoded.slice(BACKUP_CURSOR_STR_PREFIX.length);
+    return raw.length > 0 ? { kind: 'str', key: encoded, value: raw } : null;
+  }
+  return null;
+};
 const DEFAULT_QUOTE_LIMIT = 20;
 const MAX_QUOTE_LIMIT = 100;
 const DEFAULT_LIST_PAGE_LIMIT = 10;
 const MAX_LIST_PAGE_LIMIT = 30;
+const MAX_MEDIA_TIMELINE_LIMIT = 600;
 const DEFAULT_TRAINING_PAGE_SIZE = 128;
 const MAX_TRAINING_PAGE_SIZE = 1000;
 
@@ -162,7 +224,14 @@ const DATASET_DATA_QUOTE_ITEM_PROJECTION = {
   imageId: 1,
   history: 1,
   updateTime: 1,
-  chunkIndex: 1
+  chunkIndex: 1,
+  metadata: 1
+} as const;
+
+const DATASET_DATA_MEDIA_TIMELINE_PROJECTION = {
+  _id: 1,
+  chunkIndex: 1,
+  metadata: 1
 } as const;
 
 const DATASET_DATA_LIST_ITEM_PROJECTION = {
@@ -174,6 +243,7 @@ const DATASET_DATA_LIST_ITEM_PROJECTION = {
   a: 1,
   chunkIndex: 1,
   imageId: 1,
+  metadata: 1,
   indexStatus: 1,
   indexError: 1,
   indexErrorMsg: 1
@@ -233,6 +303,11 @@ const DATASET_DATA_COLLECTION_EXPORT_PROJECTION = {
   _id: 1,
   q: 1,
   a: 1
+} as const;
+
+const DATASET_DATA_BACKUP_EXPORT_CURSOR_PROJECTION = {
+  _id: 1,
+  collectionId: 1
 } as const;
 
 const DATASET_DATA_BACKUP_EXPORT_PROJECTION = {
@@ -398,11 +473,6 @@ const CollectionDetailCountsAggRowSchema = TrainingStatusCountFieldsSchema.exten
   trainedCount: nullishToDefault(z.number(), 0),
   rebuildIndexRunningCount: nullishToDefault(z.number(), 0),
   rebuildSynonymRunningCount: nullishToDefault(z.number(), 0)
-});
-
-const BackupExportSchemaAggRowSchema = z.object({
-  maxIndexCount: nullishToDefault(z.number(), 0),
-  hasMetadata: nullishToDefault(z.number(), 0)
 });
 
 const buildChatTimeWindowFilter = ({
@@ -755,6 +825,65 @@ export class MongoDatasetDataRepository
     return this.parseList(docs, DatasetDataQuoteItemReadSchema);
   }
 
+  async listCollectionMediaTimeline({
+    teamId,
+    datasetId,
+    collectionId,
+    beforeChatTime,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    beforeChatTime?: Date;
+    limit?: number;
+  } & DbReadOptions): Promise<{
+    list: DatasetDataMediaTimelineItemDTO[];
+    total: number;
+    truncated: boolean;
+  }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    const collectionOid = this.tryOid(collectionId);
+    if (teamOid === null || datasetOid === null || collectionOid === null) {
+      return { list: [], total: 0, truncated: false };
+    }
+
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: MAX_MEDIA_TIMELINE_LIMIT,
+      maxLimit: MAX_MEDIA_TIMELINE_LIMIT
+    });
+    const filter: FilterQuery<DatasetDataMongoDoc> =
+      beforeChatTime !== undefined
+        ? buildChatTimeWindowFilter({ teamOid, datasetOid, collectionOid, beforeChatTime })
+        : {
+            teamId: teamOid,
+            datasetId: datasetOid,
+            collectionId: collectionOid
+          };
+
+    const docs = await this.model
+      .find(filter, DATASET_DATA_MEDIA_TIMELINE_PROJECTION, {
+        ...readOpts,
+        sort: { chunkIndex: 1, _id: 1 },
+        limit: safeLimit + 1
+      })
+      .lean();
+    const truncated = docs.length > safeLimit;
+    const boundedDocs = truncated ? docs.slice(0, safeLimit) : docs;
+    const list = this.parseList(boundedDocs, DatasetDataMediaTimelineItemReadSchema);
+    const total = truncated ? await this.model.countDocuments(filter, readOpts) : list.length;
+
+    return {
+      list,
+      total: Math.max(total, list.length),
+      truncated
+    };
+  }
+
   async listAdjacentQuotes({
     teamId,
     datasetId,
@@ -1058,171 +1187,148 @@ export class MongoDatasetDataRepository
     }
   }
 
-  async getBackupExportSchema({
+  async listBackupExportCursorBatch({
     teamId,
     datasetId,
-    collectionIds,
-    excludedCollectionIds,
-    maxRows = DEFAULT_BACKUP_EXPORT_LIMIT,
+    afterId,
+    batchSize = DEFAULT_BACKUP_EXPORT_BATCH_SIZE,
     tx,
     useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionIds?: readonly string[];
-    excludedCollectionIds?: readonly string[];
-    maxRows?: number;
-  } & DbReadOptions): Promise<DatasetDataBackupExportSchemaDTO> {
+  }: Parameters<NonNullable<DatasetDataRepository['listBackupExportCursorBatch']>>[0]): Promise<{
+    items: DatasetDataBackupExportCursorItemDTO[];
+    nextCursor?: string;
+  }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return { maxIndexCount: 0, hasMetadata: false };
+    const decodedCursor = afterId !== undefined ? decodeBackupKey(afterId) : undefined;
+    if (teamOid === null || datasetOid === null || decodedCursor === null) {
+      return { items: [] };
     }
 
-    let collectionFilter: Types.ObjectId | { $in: Types.ObjectId[] } | undefined;
-    if (collectionIds !== undefined) {
-      const collectionOids = this.validUniqueOids(collectionIds);
-      if (collectionOids.length === 0) {
-        return { maxIndexCount: 0, hasMetadata: false };
-      }
-      collectionFilter = buildEqOrInFilter(collectionOids);
-    }
-
-    const safeMaxRows = clampQueryLimit(maxRows, {
-      defaultLimit: DEFAULT_BACKUP_EXPORT_LIMIT,
-      maxLimit: DEFAULT_BACKUP_EXPORT_LIMIT
+    const safeLimit = clampQueryLimit(batchSize, {
+      defaultLimit: DEFAULT_BACKUP_EXPORT_BATCH_SIZE,
+      maxLimit: DEFAULT_EXPORT_BATCH_SIZE
     });
+    const probeLimit = safeLimit + 1;
 
-    const agg = this.model.aggregate(
-      [
-        {
-          $match: {
+    // 使用原生 collection.find 绕过 Mongoose 对 _id 的自动 ObjectId 转型，确保混合字符串与 ObjectId 主键按索引原序扫描。
+    const rawCollection = this.model.db.collection<RawBackupExportDoc>(this.tableName);
+    const findRawCursorDocs = (
+      idCondition: Record<string, unknown> | undefined,
+      limit: number
+    ): Promise<Array<Record<string, unknown>>> =>
+      rawCollection
+        .find<Record<string, unknown>>(
+          {
             teamId: teamOid,
             datasetId: datasetOid,
-            ...(collectionFilter !== undefined ? { collectionId: collectionFilter } : {}),
-            ...(excludedCollectionIds?.length
-              ? { $and: [{ collectionId: { $nin: this.validUniqueOids(excludedCollectionIds) } }] }
-              : {})
+            ...(idCondition !== undefined ? { _id: idCondition } : {})
+          },
+          {
+            ...readOpts,
+            projection: DATASET_DATA_BACKUP_EXPORT_CURSOR_PROJECTION,
+            sort: { _id: 1 },
+            limit
           }
-        },
-        { $sort: { _id: 1 } },
-        { $limit: safeMaxRows },
-        {
-          $project: {
-            indexCount: {
-              $size: {
-                $filter: {
-                  input: SAFE_INDEXES_ARRAY_EXPR,
-                  cond: { $not: { $in: ['$$this.type', [...datasetDataSystemIndexTypes]] } }
-                }
-              }
-            },
-            hasMetadata: {
-              $cond: [{ $eq: [{ $type: '$metadata' }, 'object'] }, 1, 0]
-            }
-          }
-        },
-        {
-          $group: {
-            _id: null,
-            maxIndexCount: { $max: '$indexCount' },
-            hasMetadata: { $max: '$hasMetadata' }
-          }
-        }
-      ],
-      readOpts
-    );
-    const [row] = await agg;
-    if (!row) {
-      return { maxIndexCount: 0, hasMetadata: false };
+        )
+        .toArray();
+
+    let rawDocs: Array<Record<string, unknown>>;
+    if (decodedCursor === undefined) {
+      rawDocs = await findRawCursorDocs(undefined, probeLimit);
+    } else if (decodedCursor.kind === 'oid') {
+      rawDocs = await findRawCursorDocs({ $gt: decodedCursor.value }, probeLimit);
+    } else {
+      // MongoDB 对 $gt 施加同类型区间约束，字符串在 BSON 排序中位于 ObjectId 之前：
+      // 先续扫剩余字符串主键，不足 probeLimit 时无缝衔接 ObjectId 区间，两次查询均严格走覆盖索引。
+      const stringDocs = await findRawCursorDocs({ $gt: decodedCursor.value }, probeLimit);
+      if (stringDocs.length < probeLimit) {
+        const oidDocs = await findRawCursorDocs(
+          { $gte: MIN_OBJECT_ID },
+          probeLimit - stringDocs.length
+        );
+        rawDocs = [...stringDocs, ...oidDocs];
+      } else {
+        rawDocs = stringDocs;
+      }
     }
-    const parsed = BackupExportSchemaAggRowSchema.parse(row);
+
+    const hasMore = rawDocs.length > safeLimit;
+    const pageRawDocs = hasMore ? rawDocs.slice(0, safeLimit) : rawDocs;
+    const tailRaw = pageRawDocs[pageRawDocs.length - 1];
+    const nextCursor =
+      hasMore && tailRaw !== undefined ? encodeBackupRawId(tailRaw._id) : undefined;
+
+    const docsWithRowKey = pageRawDocs.map((doc) => ({
+      ...doc,
+      rowKey: encodeBackupRawId(doc._id)
+    }));
+
     return {
-      maxIndexCount: parsed.maxIndexCount,
-      hasMetadata: parsed.hasMetadata === 1
+      items: this.parseList(docsWithRowKey, DatasetDataBackupExportCursorItemReadSchema),
+      ...(nextCursor !== undefined ? { nextCursor } : {})
     };
   }
 
-  async *iterateBackupExportRows({
+  async findBackupExportRowsByIds({
     teamId,
     datasetId,
-    collectionIds,
-    excludedCollectionIds,
-    maxRows = DEFAULT_BACKUP_EXPORT_LIMIT,
-    signal,
+    ids,
     tx,
     useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionIds?: readonly string[];
-    excludedCollectionIds?: readonly string[];
-    maxRows?: number;
-    signal?: AbortSignal;
-  } & DbReadOptions): AsyncGenerator<DatasetDataBackupExportRowDTO> {
+  }: Parameters<NonNullable<DatasetDataRepository['findBackupExportRowsByIds']>>[0]): Promise<
+    DatasetDataBackupExportRowDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return;
+    if (teamOid === null || datasetOid === null || ids.length === 0) {
+      return [];
     }
 
-    let collectionFilter: Types.ObjectId | { $in: Types.ObjectId[] } | undefined;
-    if (collectionIds !== undefined) {
-      const collectionOids = this.validUniqueOids(collectionIds);
-      if (collectionOids.length === 0) {
-        return;
-      }
-      collectionFilter = buildEqOrInFilter(collectionOids);
+    const seenKeys = new Set<string>();
+    const decodedKeys: DecodedBackupKey[] = [];
+    for (const rawKey of ids) {
+      const decoded = decodeBackupKey(rawKey);
+      if (decoded === null || seenKeys.has(decoded.key)) continue;
+      seenKeys.add(decoded.key);
+      decodedKeys.push(decoded);
+    }
+    if (decodedKeys.length === 0) {
+      return [];
     }
 
-    const safeMaxRows = clampQueryLimit(maxRows, {
-      defaultLimit: DEFAULT_BACKUP_EXPORT_LIMIT,
-      maxLimit: DEFAULT_BACKUP_EXPORT_LIMIT
-    });
+    const rowByKey = new Map<string, DatasetDataBackupExportRowDTO>();
+    const rawCollection = this.model.db.collection<RawBackupExportDoc>(this.tableName);
+    for (const chunk of this.chunkBatch(decodedKeys, MAX_MONGO_INSERT_CHUNK_SIZE)) {
+      const rawDocs = await rawCollection
+        .find<Record<string, unknown>>(
+          {
+            teamId: teamOid,
+            datasetId: datasetOid,
+            _id: buildEqOrInFilter(chunk.map((item) => item.value))
+          },
+          {
+            ...readOpts,
+            projection: DATASET_DATA_BACKUP_EXPORT_PROJECTION
+          }
+        )
+        .toArray();
 
-    signal?.throwIfAborted();
-    const cursor = this.model
-      .find(
-        {
-          teamId: teamOid,
-          datasetId: datasetOid,
-          ...(collectionFilter !== undefined ? { collectionId: collectionFilter } : {}),
-          ...(excludedCollectionIds?.length
-            ? { $and: [{ collectionId: { $nin: this.validUniqueOids(excludedCollectionIds) } }] }
-            : {})
-        },
-        DATASET_DATA_BACKUP_EXPORT_PROJECTION,
-        {
-          ...readOpts,
-          sort: { _id: 1 },
-          limit: safeMaxRows
+      for (const rawDoc of rawDocs) {
+        const exactKey = encodeBackupRawId(rawDoc._id);
+        if (exactKey === undefined) continue;
+        const [parsed] = this.parseList([rawDoc], DatasetDataBackupExportRowReadSchema);
+        if (parsed !== undefined) {
+          rowByKey.set(exactKey, parsed);
         }
-      )
-      .lean()
-      .cursor();
-
-    const onAbort = () => void cursor.close().catch(() => undefined);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      signal?.throwIfAborted();
-      for await (const doc of cursor) {
-        signal?.throwIfAborted();
-        yield DatasetDataBackupExportRowReadSchema.parse({
-          q: typeof doc.q === 'string' ? doc.q : undefined,
-          a: typeof doc.a === 'string' ? doc.a : undefined,
-          indexes: doc.indexes,
-          metadata: doc.metadata
-        });
       }
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw error;
-    } finally {
-      signal?.removeEventListener('abort', onAbort);
-      await cursor.close().catch(() => undefined);
     }
+
+    return decodedKeys
+      .map((item) => rowByKey.get(item.key))
+      .filter((row): row is DatasetDataBackupExportRowDTO => row !== undefined);
   }
 
   async existsExactContent({
@@ -2687,6 +2793,7 @@ export class MongoDatasetDataRepository
     id,
     q,
     a,
+    metadata,
     history,
     replaceAllIndexes,
     nextIndexes,
@@ -2702,6 +2809,7 @@ export class MongoDatasetDataRepository
     id: string;
     q: string;
     a: string;
+    metadata?: Record<string, unknown>;
     history?: readonly DatasetDataHistoryWriteInput[];
     replaceAllIndexes: boolean;
     nextIndexes: readonly DatasetDataIndexItemWriteInput[];
@@ -2735,6 +2843,7 @@ export class MongoDatasetDataRepository
 
     const pipelineSet: Record<string, unknown> = {
       ...(parsedHistory !== undefined ? { history: { $literal: parsedHistory } } : {}),
+      ...(metadata !== undefined ? { metadata: { $literal: metadata } } : {}),
       q: { $literal: q },
       a: { $literal: a },
       indexes: replaceAllIndexes

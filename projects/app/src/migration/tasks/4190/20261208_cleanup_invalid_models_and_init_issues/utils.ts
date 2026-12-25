@@ -29,7 +29,7 @@ export type CatalogModel = {
   type: ModelTypeEnum;
   isActive?: boolean;
   isUpcomingDeprecation?: boolean;
-  config: { vision?: boolean; voices?: { value?: string }[] };
+  config: { vision?: boolean; audio?: boolean; video?: boolean; voices?: { value?: string }[] };
 };
 
 export type MigrationLookup = ReturnType<typeof createReferenceModelLookup<CatalogModel>>;
@@ -62,6 +62,12 @@ export const getDatasetSlotModelId = (value: unknown) =>
 
 export const isUsableVlm = (model?: CatalogModel) =>
   model?.type === ModelTypeEnum.llm && model.config.vision === true;
+
+export const isUsableAudio = (model?: CatalogModel) =>
+  model?.type === ModelTypeEnum.llm && model.config.audio === true;
+
+export const isUsableVideo = (model?: CatalogModel) =>
+  model?.type === ModelTypeEnum.llm && model.config.video === true;
 
 /** 已停用模型仍是有效引用，由 modelIssues 标出。这里只替换缺失、删除和槽位类型不匹配的引用。 */
 export const rewriteVersionModelReferences = async ({

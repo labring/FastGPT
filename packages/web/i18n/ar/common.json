@@ -200,6 +200,7 @@
   "code_error.model_error.content_blocked": "حظرت سياسة السلامة في النموذج محتوى الإدخال. يرجى تعديل المحتوى والمحاولة مرة أخرى.",
   "code_error.model_error.input_too_long": "يتجاوز محتوى الإدخال حد طول النموذج. يرجى تقصير المحتوى أو تقليل حجم المقطع والمحاولة مرة أخرى.",
   "code_error.model_error.invalid_image": "تنسيق الصورة غير مدعوم أو غير صالح. يرجى التحقق من الصورة والمحاولة مرة أخرى.",
+  "code_error.model_error.invalid_media": "تنسيق الصوت أو الفيديو غير مدعوم أو الملف تالف. يرجى التحقق من الملف والمحاولة مرة أخرى.",
   "code_error.model_error.image_download_failed": "تعذّر على النموذج تنزيل الصورة. يرجى التحقق من إمكانية الوصول إلى الصورة أو المحاولة لاحقًا.",
   "code_error.model_error.invalid_request": "معاملات طلب النموذج أو تنسيق الإدخال غير مدعومة. يرجى التحقق من بيانات المحتوى أو إعدادات النموذج.",
   "code_error.model_error.rate_limited": "طلبات النموذج محدودة بمعدل معيّن. يرجى المحاولة لاحقًا.",
@@ -1009,6 +1010,7 @@
   "model.upcoming_deprecation": "إيقاف قريب",
   "invalid_value": "قيمة غير صالحة",
   "model_disabled": "تم تعطيل {{model}}",
+  "model_capability_disabled_prefix": "القدرة غير مفعّلة: {{model}}",
   "model_disabled_prefix": "معطّل: {{model}}",
   "model_delisted": "تمت إزالة هذا النموذج",
   "model_id_already_exists": "معرّف النموذج موجود بالفعل",
@@ -1517,5 +1519,16 @@
   "permission.collection_unchanged": "لم تتغير أذونات المستندات. حاول مرة أخرى.",
   "code_error.model_error.team_model_not_support": "خطة الفريق الحالية لا تدعم استخدام نماذج الفريق",
   "n_team_model_qpm": "نماذج الفريق {{amount}} QPM",
-  "team_model_qpm_desc": "الحد الأقصى للطلبات في الدقيقة لنماذج الفريق المثبّتة (بما في ذلك الدردشة والتضمين وإعادة الترتيب والصوت). تركه فارغًا أو 0 يعني أن الخطة لا تدعم نماذج الفريق."
+  "team_model_qpm_desc": "الحد الأقصى للطلبات في الدقيقة لنماذج الفريق المثبّتة (بما في ذلك الدردشة والتضمين وإعادة الترتيب والصوت). تركه فارغًا أو 0 يعني أن الخطة لا تدعم نماذج الفريق.",
+  "dataset_data_input_title": "العنوان",
+  "dataset_data_input_title_placeholder": "أدخل عنوان المقطع",
+  "media_playback_open_source": "فتح الملف الأصلي",
+  "media_playback_retry": "إعادة المحاولة",
+  "media_playback_unsupported": "لا يدعم هذا المتصفح تشغيل هذا التنسيق مباشرةً، يرجى فتح الملف الأصلي.",
+  "media_current_segment": "المقطع الحالي: {{title}}",
+  "media_playback_speed": "السرعة",
+  "media_play": "تشغيل",
+  "media_pause": "إيقاف مؤقت",
+  "media_segments": "المقاطع",
+  "media_playback_load_or_unsupported": "فشل التحميل أو أن التنسيق غير مدعوم للتشغيل المباشر. أعد المحاولة أو افتح الملف الأصلي."
 }

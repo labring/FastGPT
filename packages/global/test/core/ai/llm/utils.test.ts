@@ -42,6 +42,12 @@ describe('removeDatasetCiteText', () => {
       const text = '[id](CITE) start [id](CITE) middle 【id】(CITE) end';
       expect(removeDatasetCiteText(text, true)).toBe(' start  middle  end');
     });
+
+    it('should keep <video>/<audio> media citation tags when retainDatasetCite is true', () => {
+      const text =
+        '段落内容\n\n<video data-cite-ids="507f1f77bcf86cd799439011"></video>\n\n后续内容';
+      expect(removeDatasetCiteText(text, true)).toBe(text);
+    });
   });
 
   describe('when retainDatasetCite is false', () => {
@@ -78,6 +84,14 @@ describe('removeDatasetCiteText', () => {
     it('should handle mixed bracket styles', () => {
       const text = '[507f1f77bcf86cd799439011] and 【607f1f77bcf86cd799439012】';
       expect(removeDatasetCiteText(text, false)).toBe(' and ');
+    });
+
+    it('should remove <video>/<audio> data-cite-ids tags when retainDatasetCite is false while preserving normal <video src>', () => {
+      const text =
+        '第一段[507f1f77bcf86cd799439011](CITE)。\n<video data-cite-ids="507f1f77bcf86cd799439011,607f1f77bcf86cd799439012"></video>\n<video src="https://example.com/a.mp4"></video>\n第二段';
+      expect(removeDatasetCiteText(text, false)).toBe(
+        '第一段。\n<video src="https://example.com/a.mp4"></video>\n第二段'
+      );
     });
   });
 

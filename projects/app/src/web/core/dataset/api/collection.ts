@@ -25,6 +25,7 @@ import type {
   CreateAsyncCollectionResponseType,
   ExternalFileCreateDatasetCollectionParams,
   CreateCollectionByFileIdBodyType,
+  CreateMediaCollectionByFileIdBodyType,
   ReTrainingCollectionBodyType,
   CreateLinkCollectionBodyType,
   CreateTextCollectionBodyType,
@@ -374,6 +375,14 @@ export const postDatasetCollection = (data: CreateCollectionBodyType) =>
 export const postCreateDatasetFileCollection = (data: CreateCollectionByFileIdBodyType) =>
   POST<{ collectionId: string }>({
     url: `/core/dataset/collection/create/fileId`,
+    data,
+    config: {
+      timeout: 360000
+    }
+  });
+export const postCreateDatasetMediaCollection = (data: CreateMediaCollectionByFileIdBodyType) =>
+  POST<{ collectionId: string }>({
+    url: `/core/dataset/collection/create/media`,
     data,
     config: {
       timeout: 360000

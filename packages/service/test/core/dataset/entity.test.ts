@@ -88,9 +88,12 @@ describe('updateDatasetLanguageModelReferences', () => {
       agentModelId: 'stale-agent',
       vlmModelId: 'stale-vlm',
       vectorModelId: hexId,
+      audioModelId: hexId,
       vectorModelIdCas: { kind: 'entityId', value: hexId },
       agentModelIdCas: { kind: 'entityId', value: hexId },
-      vlmModelIdCas: { kind: 'null' }
+      vlmModelIdCas: { kind: 'null' },
+      audioModelIdCas: { kind: 'entityId', value: hexId },
+      videoModelIdCas: { kind: 'missing' }
     };
     const issues: DatasetModelIssue[] = [{ modelId: hexId, slot: 'embedding', status: 'disabled' }];
     const computeModelIssues = vi.fn(() => issues);
@@ -109,6 +112,8 @@ describe('updateDatasetLanguageModelReferences', () => {
       expect(computeModelIssues).toHaveBeenCalledExactlyOnceWith({
         agentModelId: 'next-agent',
         vlmModelId: 'next-vlm',
+        audioModelId: hexId,
+        videoModelId: undefined,
         vectorModelId: hexId
       });
       expect(updateMock).toHaveBeenCalledExactlyOnceWith({
@@ -117,6 +122,8 @@ describe('updateDatasetLanguageModelReferences', () => {
         expected: {
           agentModelId: { kind: 'entityId', value: hexId },
           vlmModelId: { kind: 'null' },
+          audioModelId: { kind: 'entityId', value: hexId },
+          videoModelId: { kind: 'missing' },
           vectorModelId: { kind: 'entityId', value: hexId }
         },
         next: { agentModelId: 'next-agent', vlmModelId: 'next-vlm' },
@@ -151,7 +158,9 @@ describe('updateDatasetLanguageModelReferences', () => {
         expected: {
           _id: hexId,
           agentModelId: 'legacy-string-id',
-          vlmModelId: bsonId
+          vlmModelId: bsonId,
+          audioModelId: 'legacy-audio-id',
+          videoModelId: bsonId
         },
         next: { vlmModelId: 'next-vlm' },
         computeModelIssues
@@ -172,16 +181,22 @@ describe('updateDatasetLanguageModelReferences', () => {
     expect(updateMock.mock.calls[0]?.[0].expected).toEqual({
       agentModelId: { kind: 'entityId', value: getDatasetStoredModelId(noToStringObjectIdLike) },
       vlmModelId: { kind: 'null' },
+      audioModelId: { kind: 'missing' },
+      videoModelId: { kind: 'missing' },
       vectorModelId: { kind: 'missing' }
     });
     expect(updateMock.mock.calls[1]?.[0].expected).toEqual({
       agentModelId: { kind: 'string', value: 'legacy-string-id' },
       vlmModelId: { kind: 'entityId', value: getDatasetStoredModelId(bsonId) },
+      audioModelId: { kind: 'string', value: 'legacy-audio-id' },
+      videoModelId: { kind: 'entityId', value: getDatasetStoredModelId(bsonId) },
       vectorModelId: { kind: 'missing' }
     });
     expect(updateMock.mock.calls[2]?.[0].expected).toEqual({
       agentModelId: { kind: 'missing' },
       vlmModelId: { kind: 'missing' },
+      audioModelId: { kind: 'missing' },
+      videoModelId: { kind: 'missing' },
       vectorModelId: { kind: 'missing' }
     });
   });

@@ -32,7 +32,14 @@ vi.mock('@fastgpt/service/core/app/resource/service', () => ({
 }));
 
 describe('POST /api/core/ai/model/summary', () => {
-  const displayFields = { type: ModelTypeEnum.llm, name: 'Model', avatar: 'logo.svg' };
+  const displayFields = {
+    type: ModelTypeEnum.llm,
+    vision: false,
+    audio: false,
+    video: false,
+    name: 'Model',
+    avatar: 'logo.svg'
+  };
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.authUserPer.mockResolvedValue({

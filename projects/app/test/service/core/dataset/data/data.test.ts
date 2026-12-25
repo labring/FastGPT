@@ -42,6 +42,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   countDatasetDataDocs,
@@ -2909,5 +2910,84 @@ describe('Dataset data service', () => {
         }
       }
     );
+  });
+
+  describe('media chunk default index assembly', () => {
+    it('stores pure body in q while assembling [mm:ss - mm:ss] title into default index and rebuilding when title changes', async () => {
+      const { root, dataset, collection } = await createMongoData({
+        q: 'seed chunk',
+        a: ''
+      });
+      const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+
+      const { insertId } = await createDatasetData({
+        teamId: root.teamId,
+        tmbId: root.tmbId,
+        datasetId: String(dataset._id),
+        collectionId: String(collection._id),
+        q: '纯正文内容，不包含时间前缀',
+        a: '',
+        metadata: {
+          startSeconds: 65,
+          endSeconds: 125,
+          title: '初始章节标题'
+        },
+        embeddingModel
+      });
+
+      const created = await datasetDataRepo.findById({ id: insertId });
+      expect(created?.q).toBe('纯正文内容，不包含时间前缀');
+      expect(created?.metadata).toEqual({
+        startSeconds: 65,
+        endSeconds: 125,
+        title: '初始章节标题'
+      });
+      const createdDefaultIndex = created?.indexes.find(
+        (idx) => idx.type === DatasetDataIndexTypeEnum.default
+      );
+      expect(createdDefaultIndex?.text).toBe(
+        '[01:05 - 02:05] 初始章节标题\n纯正文内容，不包含时间前缀'
+      );
+
+      const vectorInsertsBeforeTitleUpdate = mockVectorInsert.mock.calls.length;
+      // Updating ONLY metadata.title without changing q must rebuild the default index text
+      // while preserving pure body q and locked time bounds.
+      await updateDatasetDataSystemIndexes({
+        dataId: insertId,
+        q: '纯正文内容，不包含时间前缀',
+        a: '',
+        metadata: {
+          startSeconds: 65,
+          endSeconds: 125,
+          title: '修订后的章节标题'
+        },
+        model: embeddingModel
+      });
+
+      const updated = await datasetDataRepo.findById({ id: insertId });
+      expect(updated?.q).toBe('纯正文内容，不包含时间前缀');
+      expect(updated?.metadata).toEqual({
+        startSeconds: 65,
+        endSeconds: 125,
+        title: '修订后的章节标题'
+      });
+      const updatedDefaultIndex = updated?.indexes.find(
+        (idx) => idx.type === DatasetDataIndexTypeEnum.default
+      );
+      expect(updatedDefaultIndex?.text).toBe(
+        '[01:05 - 02:05] 修订后的章节标题\n纯正文内容，不包含时间前缀'
+      );
+      expect(mockVectorInsert.mock.calls.length).toBeGreaterThan(vectorInsertsBeforeTitleUpdate);
+      expect(mockGetVectors).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          inputs: [
+            {
+              input: '[01:05 - 02:05] 修订后的章节标题\n纯正文内容，不包含时间前缀',
+              type: 'text'
+            }
+          ]
+        })
+      );
+    });
   });
 });

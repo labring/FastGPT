@@ -1,3 +1,5 @@
+import { findIncompleteMediaCiteTagTailStart } from '@fastgpt/global/core/dataset/mediaCitation';
+
 export * from './plugins';
 export * from './hooks';
 export * from './runtimeContext';
@@ -402,6 +404,15 @@ export const hideStreamingIncompleteMarkdownTail = (
 
   if (!text || isInsideOpenCodeFence(text)) return text;
 
+  const mediaCiteTailStart = findIncompleteMediaCiteTagTailStart(text);
+  if (
+    mediaCiteTailStart !== -1 &&
+    !isEscapedAt(text, mediaCiteTailStart) &&
+    !isInsideInlineCode(text, mediaCiteTailStart)
+  ) {
+    return text.slice(0, mediaCiteTailStart);
+  }
+
   for (const pattern of streamingIncompleteMarkdownTailPatterns) {
     const match = text.match(pattern);
     const startIndex = match?.index;
@@ -485,7 +496,8 @@ export const prepareStreamingMarkdown = (text: string) => {
   };
 
   if (openCodeFenceStart === undefined) return repairSource(sourceWithoutIncompleteMedia);
-  return `${repairSource(sourceWithoutIncompleteMedia.slice(0, openCodeFenceStart))}${sourceWithoutIncompleteMedia.slice(openCodeFenceStart)}`;
+  const openFenceTail = sourceWithoutIncompleteMedia.slice(openCodeFenceStart);
+  return `${repairSource(sourceWithoutIncompleteMedia.slice(0, openCodeFenceStart))}${openFenceTail}`;
 };
 
 export const mdTextFormat = (text: string) => {

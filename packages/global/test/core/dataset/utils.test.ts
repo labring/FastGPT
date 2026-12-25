@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  formatMediaChunkContextText,
+  formatMediaSecondsToTime,
+  formatMediaTimeRange,
   getCollectionIcon,
   getDatasetCollectionSyncResultLabel,
   getDatasetCollectionTagTypeLabel,
@@ -11,7 +14,10 @@ import {
   isKnownDatasetCollectionType,
   isKnownDatasetType,
   isKnownTrainingMode,
-  predictDataLimitLength
+  isMediaCollectionType,
+  parseDatasetDataMediaMeta,
+  predictDataLimitLength,
+  resolveQuoteMediaType
 } from '@fastgpt/global/core/dataset/utils';
 import {
   DatasetCollectionTagTypeEnum,
@@ -40,6 +46,43 @@ describe('getCollectionIcon', () => {
   it('should return images icon when type is images', () => {
     const result = getCollectionIcon({ type: DatasetCollectionTypeEnum.images });
     expect(result).toBe('core/dataset/imageFill');
+  });
+
+  it('should return audio and video icons for media collection types', () => {
+    expect(getCollectionIcon({ type: DatasetCollectionTypeEnum.audio })).toBe('file/fill/audio');
+    expect(getCollectionIcon({ type: DatasetCollectionTypeEnum.video })).toBe('file/fill/video');
+    expect(isMediaCollectionType(DatasetCollectionTypeEnum.audio)).toBe(true);
+    expect(isMediaCollectionType(DatasetCollectionTypeEnum.video)).toBe(true);
+    expect(isMediaCollectionType(DatasetCollectionTypeEnum.file)).toBe(false);
+  });
+
+  it('resolves quote media type from collectionType or fallback icon when media metadata exists', () => {
+    expect(
+      resolveQuoteMediaType({
+        collectionType: DatasetCollectionTypeEnum.audio,
+        sourceName: 'clip.bin',
+        hasMediaMeta: false
+      })
+    ).toBe('audio');
+    expect(
+      resolveQuoteMediaType({
+        collectionType: DatasetCollectionTypeEnum.video,
+        sourceName: 'clip.bin',
+        hasMediaMeta: false
+      })
+    ).toBe('video');
+    expect(
+      resolveQuoteMediaType({
+        sourceName: 'demo.mp4',
+        hasMediaMeta: true
+      })
+    ).toBe('video');
+    expect(
+      resolveQuoteMediaType({
+        sourceName: 'demo.mp4',
+        hasMediaMeta: false
+      })
+    ).toBeUndefined();
   });
 
   it('should call getSourceNameIcon for file type with name', () => {
@@ -439,5 +482,60 @@ describe('predictDataLimitLength', () => {
       const result = predictDataLimitLength(TrainingModeEnum.qa, data);
       expect(result).toBe(100);
     });
+  });
+});
+
+describe('media chunk context & time helpers', () => {
+  it('assembles index/LLM context text from single-source metadata and pure body q without mutating non-media chunks', () => {
+    expect(
+      formatMediaChunkContextText({
+        q: '应该没了吧。\n画面：浏览器页面',
+        metadata: { startSeconds: 0, endSeconds: 26, title: '  会议准备与等待  ' }
+      })
+    ).toBe('[00:00 - 00:26] 会议准备与等待\n应该没了吧。\n画面：浏览器页面');
+
+    expect(
+      formatMediaChunkContextText({
+        q: '仅正文内容',
+        metadata: { startSeconds: 85, endSeconds: 145, title: '' }
+      })
+    ).toBe('[01:25 - 02:25]\n仅正文内容');
+
+    expect(
+      formatMediaChunkContextText({
+        q: '纯文本降级整段正文',
+        metadata: { startSeconds: 0, endSeconds: 0, title: '会议录音' }
+      })
+    ).toBe('[00:00] 会议录音\n纯文本降级整段正文');
+
+    expect(
+      formatMediaChunkContextText({
+        q: '普通文档分块内容',
+        metadata: { customKey: 'v1' }
+      })
+    ).toBe('普通文档分块内容');
+  });
+
+  it('parses slim media metadata without redundant startTime/endTime and computes display time ranges', () => {
+    const meta = parseDatasetDataMediaMeta({
+      startSeconds: 26,
+      endSeconds: 85,
+      title: '开场介绍',
+      extraIgnored: 'secret'
+    });
+    expect(meta).toEqual({
+      startSeconds: 26,
+      endSeconds: 85,
+      title: '开场介绍'
+    });
+
+    expect(formatMediaSecondsToTime(-5)).toBe('00:00');
+    expect(formatMediaSecondsToTime(135.9)).toBe('02:15');
+    expect(formatMediaSecondsToTime(3723)).toBe('01:02:03');
+    expect(formatMediaTimeRange({ startSeconds: 10, endSeconds: 40 })).toBe('00:10 - 00:40');
+    expect(formatMediaTimeRange({ startSeconds: 40, endSeconds: 40, mediaDuration: 60 })).toBe(
+      '00:40 - 01:00'
+    );
+    expect(formatMediaTimeRange({ startSeconds: 40, endSeconds: 40 })).toBe('00:40');
   });
 });

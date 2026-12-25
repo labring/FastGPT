@@ -86,6 +86,11 @@ const ClientFeConfigsSchema = FastGPTFeConfigsSchema.partial()
       description: '是否展示辅助生成运行详情，仅由 AUXILIARY_GENERATION_SHOW_RUN_DETAIL 控制',
       example: false
     }),
+    datasetMediaInlineBase64: BoolSchema.optional().meta({
+      description:
+        '商业版音视频知识库解析是否确定走 Base64 内联模式（受单文件 50 MiB 上限约束），仅登录态下发',
+      example: false
+    }),
     // SSO 根地址只在服务端访问；客户端通过能力标志展示入口，点击后按需获取授权地址。
     sso: FastGPTFeConfigsSchema.shape.sso
       .unwrap()

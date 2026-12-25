@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { FileUploadLimitsSchema, getFileUploadLimits } from '../../../common/file/limit';
+import {
+  DATASET_MEDIA_INLINE_MAX_UPLOAD_FILE_SIZE_MB,
+  FileUploadLimitsSchema,
+  getDatasetMediaUploadLimits,
+  getFileUploadLimits
+} from '../../../common/file/limit';
 import { UpdatePlanBodySchema } from '../../../openapi/admin/wallet/plan/api';
 import { StandardSubLevelEnum, SubTypeEnum } from '../../../support/wallet/sub/constants';
 
@@ -102,4 +107,29 @@ describe('UpdatePlanBodySchema upload limits', () => {
       ).toBe(false);
     }
   );
+});
+
+describe('getDatasetMediaUploadLimits', () => {
+  it('returns external-URL mode defaults (10 files, 100 MiB audio, 200 MiB video)', () => {
+    expect(getDatasetMediaUploadLimits('audio')).toEqual({
+      maxUploadFileCount: 10,
+      maxUploadFileSize: 100
+    });
+    expect(getDatasetMediaUploadLimits('video')).toEqual({
+      maxUploadFileCount: 10,
+      maxUploadFileSize: 200
+    });
+  });
+
+  it('caps both audio and video to 50 MiB when inlineBase64 mode is enabled', () => {
+    expect(DATASET_MEDIA_INLINE_MAX_UPLOAD_FILE_SIZE_MB).toBe(50);
+    expect(getDatasetMediaUploadLimits('audio', { inlineBase64: true })).toEqual({
+      maxUploadFileCount: 10,
+      maxUploadFileSize: 50
+    });
+    expect(getDatasetMediaUploadLimits('video', { inlineBase64: true })).toEqual({
+      maxUploadFileCount: 10,
+      maxUploadFileSize: 50
+    });
+  });
 });

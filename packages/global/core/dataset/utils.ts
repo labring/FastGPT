@@ -9,6 +9,7 @@ import {
   DatasetTypeMap,
   TrainingModeEnum
 } from './constants';
+import { DatasetDataMediaMetaSchema, type DatasetDataMediaMetaType } from './type';
 import { getFileIcon } from '../../common/file/icon';
 import { i18nT } from '../../common/i18n/utils';
 import { strIsLink } from '../../common/string/tools';
@@ -109,21 +110,55 @@ export function getCollectionIcon({
   sourceId?: string;
 }) {
   if (type === UNKNOWN_ENUM_VALUE) {
-    return 'file/fill/file';
+    return 'file/fill/file' as const;
   }
   if (type === DatasetCollectionTypeEnum.folder) {
-    return 'common/folderFill';
+    return 'common/folderFill' as const;
   }
   if (type === DatasetCollectionTypeEnum.link) {
-    return 'common/linkBlue';
+    return 'common/linkBlue' as const;
   }
   if (type === DatasetCollectionTypeEnum.virtual) {
-    return 'file/fill/manual';
+    return 'file/fill/manual' as const;
   }
   if (type === DatasetCollectionTypeEnum.images) {
-    return 'core/dataset/imageFill';
+    return 'core/dataset/imageFill' as const;
+  }
+  if (type === DatasetCollectionTypeEnum.audio) {
+    return 'file/fill/audio' as const;
+  }
+  if (type === DatasetCollectionTypeEnum.video) {
+    return 'file/fill/video' as const;
   }
   return getSourceNameIcon({ sourceName: name, sourceId });
+}
+
+/** 判断集合类型是否为音视频媒体集合（单一事实源，供存储读取、解析与播放器复用）。 */
+export function isMediaCollectionType(
+  type?: DatasetCollectionTypeEnum | string
+): type is DatasetCollectionTypeEnum.audio | DatasetCollectionTypeEnum.video {
+  return type === DatasetCollectionTypeEnum.audio || type === DatasetCollectionTypeEnum.video;
+}
+
+/** 根据引用项的集合类型或来源文件后缀推导音视频类型，未携带媒体元数据时忽略旧文本集合。 */
+export function resolveQuoteMediaType({
+  collectionType,
+  sourceId,
+  sourceName,
+  hasMediaMeta
+}: {
+  collectionType?: DatasetCollectionTypeEnum;
+  sourceId?: string;
+  sourceName?: string;
+  hasMediaMeta: boolean;
+}): 'audio' | 'video' | undefined {
+  if (collectionType === DatasetCollectionTypeEnum.audio) return 'audio';
+  if (collectionType === DatasetCollectionTypeEnum.video) return 'video';
+  if (!hasMediaMeta) return undefined;
+  const icon = getSourceNameIcon({ sourceId, sourceName: sourceName ?? '' });
+  if (icon === 'file/fill/audio') return 'audio';
+  if (icon === 'file/fill/video') return 'video';
+  return undefined;
 }
 export function getSourceNameIcon({
   sourceName,
@@ -138,11 +173,11 @@ export function getSourceNameIcon({
       return fileIcon;
     }
     if (strIsLink(sourceId)) {
-      return 'common/linkBlue';
+      return 'common/linkBlue' as const;
     }
   } catch {}
 
-  return 'file/fill/file';
+  return 'file/fill/file' as const;
 }
 
 export const predictDataLimitLength = (mode: TrainingModeEnum, data: { length: number }) => {
@@ -200,4 +235,84 @@ export const estimateDatasetChunkPayloadBytes = (item: {
     }
   }
   return bytes;
+};
+
+/** 从分块 metadata 解析音视频片段时间区间（白名单裁剪，仅保留时间轴与标题）；非媒体分块或结构非法时返回 undefined。 */
+export const parseDatasetDataMediaMeta = (
+  metadata?: Record<string, unknown> | null
+): DatasetDataMediaMetaType | undefined => {
+  if (!metadata || typeof metadata !== 'object') return undefined;
+  const parsed = DatasetDataMediaMetaSchema.safeParse(metadata);
+  if (!parsed.success) return undefined;
+  return parsed.data;
+};
+
+/** 将非负秒数格式化为 `mm:ss`（满 1 小时为 `hh:mm:ss`）。 */
+export const formatMediaSecondsToTime = (rawSeconds: number): string => {
+  const totalSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? Math.floor(rawSeconds) : 0;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hours > 0
+    ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
+    : `${pad(minutes)}:${pad(seconds)}`;
+};
+
+/**
+ * 实时格式化媒体片段的时间区间展示文案：
+ * - 显式闭合区间（`endSeconds > startSeconds`）返回 `mm:ss - mm:ss`；
+ * - 开放区间（`endSeconds <= startSeconds`，如末段缺失终点或纯文本降级 `0–0`）在已知 `mediaDuration > startSeconds` 时展示到片尾，否则展示起点时间。
+ */
+export const formatMediaTimeRange = ({
+  startSeconds,
+  endSeconds,
+  mediaDuration
+}: {
+  startSeconds: number;
+  endSeconds: number;
+  mediaDuration?: number;
+}): string => {
+  const safeStart =
+    Number.isFinite(startSeconds) && startSeconds > 0 ? Math.floor(startSeconds) : 0;
+  const safeEnd = Number.isFinite(endSeconds) && endSeconds > 0 ? Math.floor(endSeconds) : 0;
+  const startLabel = formatMediaSecondsToTime(safeStart);
+
+  if (safeEnd > safeStart) {
+    return `${startLabel} - ${formatMediaSecondsToTime(safeEnd)}`;
+  }
+
+  const safeDuration =
+    typeof mediaDuration === 'number' && Number.isFinite(mediaDuration) && mediaDuration > safeStart
+      ? Math.floor(mediaDuration)
+      : 0;
+  if (safeDuration > safeStart) {
+    return `${startLabel} - ${formatMediaSecondsToTime(safeDuration)}`;
+  }
+
+  return startLabel;
+};
+
+/**
+ * 将媒体分块的元数据（起止秒数、标题）与纯正文 `q` 统一拼装为带时间与标题的检索/上下文文本。
+ * 非媒体分块原样返回 `q`，供系统 `default` 索引、重排与模型引用上下文共用同一事实源。
+ */
+export const formatMediaChunkContextText = ({
+  q,
+  metadata
+}: {
+  q: string;
+  metadata?: Record<string, unknown> | null;
+}): string => {
+  const mediaMeta = parseDatasetDataMediaMeta(metadata);
+  if (!mediaMeta) return q ?? '';
+
+  const timeRange = `[${formatMediaTimeRange({
+    startSeconds: mediaMeta.startSeconds,
+    endSeconds: mediaMeta.endSeconds
+  })}]`;
+  const cleanTitle = (mediaMeta.title ?? '').trim();
+  const header = cleanTitle ? `${timeRange} ${cleanTitle}` : timeRange;
+  const normalizedContent = (q ?? '').replace(/^\r?\n+/, '');
+  return normalizedContent ? `${header}\n${normalizedContent}` : header;
 };

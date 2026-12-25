@@ -110,6 +110,8 @@
   "view_chart": "차트",
   "view_table": "테이블",
   "vlm_model": "VLM",
+  "audio_model": "오디오 이해 모델",
+  "video_model": "비디오 이해 모델",
   "vlm_model_tip": "문서 내 이미지를 자동으로 태깅하고 텍스트 설명을 생성하여 텍스트 검색을 돕습니다",
   "chat_title_model": "대화 제목 모델",
   "chat_title_model_tip": "대화 제목을 자동으로 생성하는 데 사용됩니다. 설정하지 않으면 모델을 호출하지 않고 사용자 질문을 잘라 제목으로 사용합니다.",
@@ -354,6 +356,8 @@
   "personal_model_deleted": "모델이 삭제되었습니다",
   "personal_agent_slot": "문서 처리",
   "personal_vlm_slot": "이미지 이해",
+  "personal_audio_slot": "오디오 이해",
+  "personal_video_slot": "비디오 이해",
   "personal_embedding_slot": "색인 모델",
   "personal_dataset_data_count": "데이터 {{count}}개",
   "personal_related_apps": "관련 앱",
@@ -412,5 +416,7 @@
   "model.tts_billing_characters": "문자 수 기준",
   "model.stt_input_price": "입력 가격(포인트)",
   "model.stt_output_price": "출력 가격(포인트)",
-  "model.cache_price_tip": "가격 단위: 포인트 / M 토큰, 소수점 이하 최대 2자리."
+  "model.cache_price_tip": "가격 단위: 포인트 / M 토큰, 소수점 이하 최대 2자리.",
+  "replace_target_requires_audio": "데이터셋의 오디오 이해 모델을 교체하려면 오디오를 지원하는 언어 모델을 선택하세요.",
+  "replace_target_requires_video": "데이터셋의 비디오 이해 모델을 교체하려면 비디오를 지원하는 언어 모델을 선택하세요."
 }

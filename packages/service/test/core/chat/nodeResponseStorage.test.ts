@@ -7,13 +7,16 @@ import {
   type ChatItemResponseRepository
 } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  DatasetCollectionTypeEnum,
+  SearchScoreTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { filterPublicNodeResponseData } from '@fastgpt/global/core/chat/utils';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
-import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   clearChatItemResponseCollection,
@@ -63,7 +66,8 @@ const dbBase = {
 };
 
 const makeResponse = (
-  overrides: Partial<ChatHistoryItemResType> & Pick<ChatHistoryItemResType, 'id'>
+  overrides: Partial<ChatHistoryItemResType> &
+    Pick<ChatHistoryItemResType, 'id'> & { childTotalPoints?: number }
 ): ChatHistoryItemResType => ({
   nodeId: overrides.id,
   moduleName: overrides.id,
@@ -101,6 +105,55 @@ describe('createChatItemResponseRows', () => {
     expect(response.quoteList?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.retrievalResults?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.quoteList?.[0]).not.toHaveProperty('q');
+  });
+
+  it('preserves collectionType and valid media metadata in slim quotes while dropping q/a and redundant time strings', async () => {
+    const mediaQuote = {
+      id: 'media-quote',
+      datasetId: 'dataset',
+      collectionId: 'collection',
+      collectionType: DatasetCollectionTypeEnum.video,
+      sourceName: 'demo.mp4',
+      chunkIndex: 1,
+      score: [],
+      q: '转写正文',
+      a: '',
+      metadata: {
+        startSeconds: 135,
+        endSeconds: 340,
+        startTime: '02:15',
+        endTime: '05:40',
+        title: '章节标题',
+        extraUnused: 'should-drop'
+      }
+    };
+    const createMany = vi.fn().mockResolvedValue(1);
+    const writer = new WorkflowNodeResponseWriter({
+      ...base,
+      batchSize: 1,
+      repo: { createMany }
+    });
+    await writer.record([
+      makeResponse({
+        id: 'search-media',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [mediaQuote]
+      })
+    ]);
+    const savedQuote = createMany.mock.calls[0][0].items[0].data.quoteList?.[0];
+    expect(savedQuote).not.toHaveProperty('q');
+    expect(savedQuote).toMatchObject({
+      id: 'media-quote',
+      collectionType: DatasetCollectionTypeEnum.video,
+      metadata: {
+        startSeconds: 135,
+        endSeconds: 340,
+        title: '章节标题'
+      }
+    });
+    expect(savedQuote.metadata).not.toHaveProperty('startTime');
+    expect(savedQuote.metadata).not.toHaveProperty('endTime');
+    expect(savedQuote.metadata).not.toHaveProperty('extraUnused');
   });
 
   it('creates one row per input response and keeps childrenResponses inline', () => {
@@ -192,10 +245,12 @@ describe('createChatItemResponseRows', () => {
       ]
     });
 
-    expect(rows[0].data.childTotalPoints).toBeUndefined();
-    expect(rows[0].data.childrenResponses?.[0].childTotalPoints).toBeUndefined();
+    expect(Reflect.get(rows[0].data, 'childTotalPoints')).toBeUndefined();
+    expect(
+      Reflect.get(rows[0].data.childrenResponses?.[0] ?? {}, 'childTotalPoints')
+    ).toBeUndefined();
     expect(rows[0].data.childResponseCount).toBe(1);
-    expect(rows[1].data.childTotalPoints).toBeUndefined();
+    expect(Reflect.get(rows[1].data, 'childTotalPoints')).toBeUndefined();
     expect(rows[1].data.childResponseCount).toBe(1);
   });
 
@@ -217,28 +272,25 @@ describe('createChatItemResponseRows', () => {
   });
 
   it('keeps root dataset quote list complete when creating rows', () => {
+    const legacyQuoteWithIndexes = {
+      id: 'quote-1',
+      q: 'full question should not be stored',
+      a: 'full answer should not be stored',
+      indexes: [{ type: 'qa', dataId: 'data-1', text: 'full question should not be stored' }],
+      datasetId: 'dataset-1',
+      collectionId: 'collection-1',
+      sourceId: 'source-1',
+      sourceName: 'source',
+      chunkIndex: 0,
+      score: []
+    };
     const rows = createChatItemResponseRows({
       ...base,
       nodeResponses: [
         makeResponse({
           id: 'dataset-root',
           moduleType: FlowNodeTypeEnum.datasetSearchNode,
-          quoteList: [
-            {
-              id: 'quote-1',
-              q: 'full question should not be stored',
-              a: 'full answer should not be stored',
-              indexes: [
-                { type: 'qa', dataId: 'data-1', text: 'full question should not be stored' }
-              ],
-              datasetId: 'dataset-1',
-              collectionId: 'collection-1',
-              sourceId: 'source-1',
-              sourceName: 'source',
-              chunkIndex: 0,
-              score: []
-            }
-          ]
+          quoteList: [legacyQuoteWithIndexes]
         })
       ]
     });
@@ -666,7 +718,7 @@ describe('getChatItemResponseData', () => {
     // 1. DAL 原始读回保留稀疏持久化形状与历史数值评分，绝不提前填充展示默认值。
     const rows = await getChatItemResponseRows(base);
     expect(rows).toHaveLength(3);
-    expect(rows[0].data?.quoteList?.[0].score).toBe(0.9);
+    expect(Reflect.get(rows[0].data?.quoteList?.[0] ?? {}, 'score')).toBe(0.9);
     expect(rows[1].data).toEqual({
       id: 'dataset-search-1',
       runningTime: 0.5,
@@ -870,7 +922,7 @@ describe('WorkflowNodeResponseWriter', () => {
       childResponseCount: 1,
       childrenResponses: [expect.objectContaining({ id: 'child' })]
     });
-    expect(streamedRoot[0].childTotalPoints).toBeUndefined();
+    expect(Reflect.get(streamedRoot[0], 'childTotalPoints')).toBeUndefined();
 
     await writer.record([makeResponse({ id: 'second' })]);
     expect(createMany).not.toHaveBeenCalled();

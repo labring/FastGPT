@@ -88,6 +88,8 @@ export type DatasetMongoDoc = {
   agentModelId?: unknown;
   vlmModel?: string | null;
   vlmModelId?: unknown;
+  audioModelId?: unknown;
+  videoModelId?: unknown;
   modelIssues?: DatasetModelIssue[];
   intro?: string | null;
   websiteConfig?: {
@@ -174,6 +176,12 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
     },
     vlmModel: String,
     vlmModelId: {
+      type: String
+    },
+    audioModelId: {
+      type: String
+    },
+    videoModelId: {
       type: String
     },
     modelIssues: {

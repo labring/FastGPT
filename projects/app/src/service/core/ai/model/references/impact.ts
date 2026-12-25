@@ -81,6 +81,9 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
 
   let datasetCount = 0;
   let embeddingDatasetCount = 0;
+  let vlmDatasetCount = 0;
+  let audioDatasetCount = 0;
+  let videoDatasetCount = 0;
   for await (const dataset of iterateDatasetModelReferences({
     teamId,
     modelIds: requestedIds
@@ -88,6 +91,24 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
     datasetCount += count(getDatasetReferenceIds(dataset).filter(matchesId), 'datasetCount');
     const embeddingId = getDatasetReferenceId(dataset.vectorModelId);
     if (embeddingId && matchesId(embeddingId)) embeddingDatasetCount++;
+    const vlmId = getDatasetReferenceId(dataset.vlmModelId);
+    if (vlmId && matchesId(vlmId)) {
+      vlmDatasetCount++;
+      const item = items.get(vlmId);
+      if (item) item.requiresVision = true;
+    }
+    const audioId = getDatasetReferenceId(dataset.audioModelId);
+    if (audioId && matchesId(audioId)) {
+      audioDatasetCount++;
+      const item = items.get(audioId);
+      if (item) item.requiresAudio = true;
+    }
+    const videoId = getDatasetReferenceId(dataset.videoModelId);
+    if (videoId && matchesId(videoId)) {
+      videoDatasetCount++;
+      const item = items.get(videoId);
+      if (item) item.requiresVideo = true;
+    }
   }
 
   let appCount = 0;
@@ -123,7 +144,10 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
     }),
     appCount,
     datasetCount,
-    embeddingDatasetCount
+    embeddingDatasetCount,
+    ...(vlmDatasetCount > 0 ? { vlmDatasetCount } : {}),
+    ...(audioDatasetCount > 0 ? { audioDatasetCount } : {}),
+    ...(videoDatasetCount > 0 ? { videoDatasetCount } : {})
   };
 };
 

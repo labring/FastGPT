@@ -410,4 +410,89 @@ describe('getQuote handler', () => {
 
     expect(mocks.findQuoteItemsByIds).not.toHaveBeenCalled();
   });
+
+  it('strips custom metadata on plain chunks and extra keys on media chunks for share users', async () => {
+    const mediaDataId = '68ad85a7463006c963799a14';
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: 'share',
+      sourceId: appId,
+      chat: { _id: chatId },
+      showCite: true,
+      showFullText: false
+    });
+    mocks.findChatItemByDataId.mockResolvedValue({
+      _id: '68ad85a7463006c963799a99',
+      obj: ChatRoleEnum.AI,
+      time: chatTime,
+      value: [
+        {
+          text: {
+            content: `text [${validDataId}](CITE)\n<video data-cite-ids="${mediaDataId}"></video>`
+          }
+        }
+      ]
+    });
+    mocks.getChatItemResponseRows.mockResolvedValue([
+      {
+        data: {
+          id: 'search-1',
+          nodeId: 'n1',
+          moduleName: 'search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [
+            { id: validDataId, collectionId },
+            { id: mediaDataId, collectionId }
+          ]
+        }
+      }
+    ]);
+    mocks.findQuoteItemsByIds.mockResolvedValue([
+      {
+        _id: validDataId,
+        teamId,
+        datasetId,
+        q: 'plain text quote',
+        a: '',
+        metadata: { internalTag: 'secret-plain', ownerNote: 'hidden' },
+        updateTime: new Date('2026-06-06T10:00:00.000Z'),
+        chunkIndex: 0
+      },
+      {
+        _id: mediaDataId,
+        teamId,
+        datasetId,
+        q: '转写内容',
+        a: '',
+        metadata: {
+          startSeconds: 10,
+          endSeconds: 30,
+          title: '章节标题',
+          internalTag: 'secret-media'
+        },
+        updateTime: new Date('2026-06-06T10:00:00.000Z'),
+        chunkIndex: 1
+      }
+    ]);
+
+    const result = GetQuoteResponseSchema.parse(
+      await invokeGetQuote({
+        outLinkAuthData: { shareId: 'share_1', outLinkUid: 'uid_1' },
+        chatId,
+        chatItemDataId,
+        collectionIdList: [collectionId],
+        datasetDataIdList: [validDataId, mediaDataId]
+      })
+    );
+
+    expect(result).toHaveLength(2);
+    expect(result[0]._id).toBe(validDataId);
+    expect(result[0].metadata).toBeUndefined();
+    expect(result[1]._id).toBe(mediaDataId);
+    expect(result[1].metadata).toEqual({
+      startSeconds: 10,
+      endSeconds: 30,
+      title: '章节标题'
+    });
+    expect(result[1].metadata).not.toHaveProperty('internalTag');
+  });
 });

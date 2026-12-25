@@ -113,6 +113,7 @@ const CollectionCard = () => {
 
   const [trainingStatesCollection, setTrainingStatesCollection] = useState<{
     collectionId: string;
+    collectionType?: DatasetCollectionsListItemType['type'];
     permission: DatasetCollectionsListItemType['permission'];
   }>();
   const [isTrainingErrorModalOpen, setIsTrainingErrorModalOpen] = useState(false);
@@ -671,6 +672,7 @@ const CollectionCard = () => {
                           if (!collection.canOpenTrainingStates) return;
                           setTrainingStatesCollection({
                             collectionId: collection._id,
+                            collectionType: collection.type,
                             permission: collection.permission
                           });
                         }}
@@ -901,6 +903,7 @@ const CollectionCard = () => {
         {!!trainingStatesCollection && (
           <TrainingStates
             collectionId={trainingStatesCollection.collectionId}
+            collectionType={trainingStatesCollection.collectionType}
             permission={trainingStatesCollection.permission}
             onClose={() => setTrainingStatesCollection(undefined)}
           />

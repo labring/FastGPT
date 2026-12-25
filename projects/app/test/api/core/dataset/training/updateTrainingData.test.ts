@@ -5,6 +5,7 @@ import { registerRebuild, runRebuild } from '@fastgpt/service/core/dataset/train
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import handler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTraining } from '@/service/core/dataset/training/documentWorker';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum,
@@ -418,4 +419,76 @@ describe('updateTrainingData', () => {
     });
     expect((await findDatasetDataDocById(writableData._id))?.indexError).toBeUndefined();
   });
+
+  it.each([DatasetCollectionTypeEnum.audio, DatasetCollectionTypeEnum.video])(
+    'rejects single-item edit/retry on %s collections without mutating chunk while allowing collection-level batch retry',
+    async (collectionType) => {
+      const { root, dataset } = await createDatasetCollectionFixture();
+      const [mediaCollection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId),
+            datasetId: String(dataset._id),
+            name: `media.${collectionType === DatasetCollectionTypeEnum.audio ? 'mp3' : 'mp4'}`,
+            nameSortKey: buildDatasetCollectionNameSortKey(`media-${collectionType}`),
+            type: collectionType,
+            training: activeRound()
+          }
+        ]
+      });
+      const scope = {
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId: String(dataset._id),
+        collectionId: String(mediaCollection._id)
+      };
+      const failedChunk = await insertDatasetDataDoc({
+        ...scope,
+        q: '[00:10 - 00:30] 原始标题\n原始正文',
+        chunkIndex: 2,
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'Embedding timeout'
+      });
+
+      const singleEditRes = await Call(handler, {
+        auth: root,
+        body: {
+          collectionId: scope.collectionId,
+          dataId: String(failedChunk._id),
+          q: '篡改后的无时间轴正文',
+          chunkIndex: 99
+        }
+      });
+      expect(singleEditRes.code).not.toBe(200);
+      expect(singleEditRes.error).toBe(CommonErrEnum.invalidParams);
+
+      const singleRetryRes = await Call(handler, {
+        auth: root,
+        body: {
+          collectionId: scope.collectionId,
+          dataId: String(failedChunk._id)
+        }
+      });
+      expect(singleRetryRes.code).not.toBe(200);
+      expect(singleRetryRes.error).toBe(CommonErrEnum.invalidParams);
+
+      expect(await findDatasetDataDocById(failedChunk._id)).toMatchObject({
+        q: '[00:10 - 00:30] 原始标题\n原始正文',
+        chunkIndex: 2,
+        indexError: true,
+        indexErrorMsg: 'Embedding timeout'
+      });
+
+      const batchRetryRes = await Call(handler, {
+        auth: root,
+        body: {
+          collectionId: scope.collectionId
+        }
+      });
+      expect(batchRetryRes.code).toBe(200);
+      expect((await findDatasetDataDocById(failedChunk._id))?.indexError).toBeUndefined();
+    }
+  );
 });

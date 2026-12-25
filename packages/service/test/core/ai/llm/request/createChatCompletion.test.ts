@@ -561,6 +561,14 @@ describe('createChatCompletion', () => {
       expectedCode: ModelErrEnum.invalidImage
     },
     {
+      name: 'DashScope corrupted video file',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'invalid_request_error',
+      message: '400 <400> InternalError.Algo.InvalidParameter: Invalid video file.',
+      expectedCode: ModelErrEnum.invalidMedia
+    },
+    {
       name: 'Chinese text length limit exceeded',
       status: 400,
       code: 'InvalidParameter',

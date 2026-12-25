@@ -34,4 +34,26 @@ describe('ModelStatusLabel', () => {
     expect(html).toContain('已停用 qwen3.8-flash');
     expect(html).not.toContain('common:model.upcoming_deprecation');
   });
+
+  it('uses unavailableLabel for active models whose required capability is turned off', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ModelStatusLabel, {
+        modelId: 'model',
+        detail: {
+          modelId: 'model',
+          name: 'qwen3-omni-flash',
+          status: 'active',
+          isUpcomingDeprecation: true
+        },
+        showUpcomingDeprecationTag: true,
+        hideUpcomingDeprecationTagWhenDisabled: true,
+        disabledLabel: (name: string) => `已停用 ${name}`,
+        unavailableLabel: (name: string) => `能力未开启 ${name}`
+      })
+    );
+
+    expect(html).toContain('能力未开启 qwen3-omni-flash');
+    expect(html).not.toContain('已停用');
+    expect(html).not.toContain('common:model.upcoming_deprecation');
+  });
 });

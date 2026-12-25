@@ -20,7 +20,7 @@ export const ModelIssueStatusWriteSchema = strictEnum(modelIssueStatuses, {
   reason: '模型问题状态用于查询筛选和持久化，必须拒绝未知值'
 });
 
-export const datasetModelSlotValues = ['agent', 'vlm', 'embedding'] as const;
+export const datasetModelSlotValues = ['agent', 'vlm', 'audio', 'video', 'embedding'] as const;
 export type DatasetModelSlot = (typeof datasetModelSlotValues)[number];
 const DatasetModelSlotSchema = fallbackEnum(datasetModelSlotValues);
 export const DatasetModelSlotWriteSchema = strictEnum(datasetModelSlotValues, {

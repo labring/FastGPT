@@ -1,3 +1,5 @@
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
   ApiRequestInputParseError,
@@ -307,4 +309,31 @@ describe('POST /api/core/dataset/data/insertImages', () => {
     expect(mockAuthDatasetCollection).not.toHaveBeenCalled();
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
   });
+
+  it.each([DatasetCollectionTypeEnum.audio, DatasetCollectionTypeEnum.video])(
+    'rejects inserting images into %s collections before S3 upload or training enqueue',
+    async (collectionType) => {
+      mockAuthDatasetCollection.mockResolvedValueOnce({
+        collection: {
+          _id: collectionId,
+          type: collectionType,
+          dataset: {
+            _id: datasetId,
+            vectorModel: 'vision-embedding',
+            agentModel: 'gpt-5',
+            vlmModel: 'vision'
+          }
+        },
+        teamId: 'team-id',
+        tmbId: 'tmb-id',
+        isRoot: false
+      });
+
+      await expect(invokeHandler()).rejects.toBe(CommonErrEnum.invalidParams);
+      expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
+      expect(mockAppendDatasetIndexTraining).not.toHaveBeenCalled();
+      expect(mockEnqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+      expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
+    }
+  );
 });

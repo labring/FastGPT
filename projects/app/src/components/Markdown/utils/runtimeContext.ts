@@ -1,4 +1,5 @@
 import React from 'react';
+import type { MediaCitationQuoteItem } from '@fastgpt/global/core/dataset/mediaCitation';
 import type { AProps } from '../components/A';
 import type { MarkdownActionProps } from '../type';
 
@@ -9,6 +10,8 @@ export type MarkdownRendererRuntimeContextValue = {
   chatAuthData?: AProps['chatAuthData'];
   allowedCitationIds?: AProps['allowedCitationIds'];
   onOpenCiteModal?: AProps['onOpenCiteModal'];
+  mediaQuoteMap?: ReadonlyMap<string, MediaCitationQuoteItem>;
+  canDownloadMediaSource?: boolean;
 } & MarkdownActionProps;
 
 /**

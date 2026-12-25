@@ -2,6 +2,7 @@ import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { normalizeRerankCandidateNum } from '@fastgpt/global/core/dataset/search/utils';
+import { formatMediaChunkContextText } from '@fastgpt/global/core/dataset/utils';
 import { concatWeightedRecallLists, removeDuplicateSearchResults } from './result';
 import { rerankDatasetWithSynonyms } from '../../synonym/rerank';
 import { trackDatasetRerankPerf } from '../../../../common/opsPerf/datasetSearch';
@@ -32,7 +33,7 @@ const datasetDataReRank = async ({
     documents: data.map((item) => ({
       id: item.id,
       datasetId: String(item.datasetId),
-      text: `${item.q}\n${item.a}`.trim()
+      text: `${formatMediaChunkContextText({ q: item.q, metadata: item.metadata })}\n${item.a}`.trim()
     })),
     onSynonymRerankResult
   });

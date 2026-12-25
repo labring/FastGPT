@@ -7,6 +7,7 @@ import {
   type GetModelSummariesBody,
   type GetModelSummariesResponse
 } from '@fastgpt/global/openapi/core/ai/model/summary';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isSystemModel } from '@fastgpt/global/core/ai/model/utils';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -68,6 +69,11 @@ export async function handler(
         modelId,
         isUpcomingDeprecation: isSystemModel(model) ? model.isUpcomingDeprecation : undefined,
         type: model.type,
+        ...(model.type === ModelTypeEnum.llm && {
+          vision: Boolean(model.config.vision),
+          audio: Boolean(model.config.audio),
+          video: Boolean(model.config.video)
+        }),
         name: model.name,
         avatar: model.avatar,
         status: !isPermitted ? 'forbidden' : model.isActive ? 'active' : 'disabled'

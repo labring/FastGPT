@@ -263,4 +263,102 @@ describe('PUT /api/core/dataset/data/update', () => {
     expect(filter('dataset/foreign-dataset/image.png')).toBe(false);
     expect(filter('chat/app/user/chat/image.png')).toBe(false);
   });
+
+  it('persists pure body q and slim single-source metadata without startTime/endTime when updating media chunks', async () => {
+    const base = buildAuthResult();
+    mockAuthDatasetData.mockResolvedValueOnce({
+      ...base,
+      collection: {
+        ...base.collection,
+        type: DatasetCollectionTypeEnum.video,
+        imageIndex: false
+      },
+      datasetData: {
+        q: '旧转写正文',
+        a: '',
+        metadata: {
+          startSeconds: 12,
+          endSeconds: 45,
+          title: '旧章节标题'
+        },
+        indexes: []
+      }
+    });
+
+    const result = await Call(handler, {
+      body: {
+        dataId,
+        title: '  新章节标题  ',
+        q: '更新后的纯正文内容'
+      }
+    });
+
+    expect(mockUpdateDatasetDataSystemIndexes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dataId,
+        q: '更新后的纯正文内容',
+        metadata: {
+          startSeconds: 12,
+          endSeconds: 45,
+          title: '新章节标题'
+        }
+      })
+    );
+    expect(result).toEqual({
+      q: '更新后的纯正文内容',
+      metadata: {
+        startSeconds: 12,
+        endSeconds: 45,
+        title: '新章节标题'
+      }
+    });
+  });
+
+  it('clears media metadata.title when title is submitted as empty string while preserving time bounds', async () => {
+    const base = buildAuthResult();
+    mockAuthDatasetData.mockResolvedValueOnce({
+      ...base,
+      collection: {
+        ...base.collection,
+        type: DatasetCollectionTypeEnum.audio,
+        imageIndex: false
+      },
+      datasetData: {
+        q: '音频原文',
+        a: '',
+        metadata: {
+          startSeconds: 5,
+          endSeconds: 20,
+          title: '待清空标题'
+        },
+        indexes: []
+      }
+    });
+
+    const result = await Call(handler, {
+      body: {
+        dataId,
+        q: '音频原文',
+        title: '   '
+      }
+    });
+
+    expect(mockUpdateDatasetDataSystemIndexes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dataId,
+        q: '音频原文',
+        metadata: {
+          startSeconds: 5,
+          endSeconds: 20
+        }
+      })
+    );
+    expect(result).toEqual({
+      q: '音频原文',
+      metadata: {
+        startSeconds: 5,
+        endSeconds: 20
+      }
+    });
+  });
 });

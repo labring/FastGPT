@@ -110,6 +110,8 @@
   "view_chart": "Chart",
   "view_table": "Table",
   "vlm_model": "Vlm",
+  "audio_model": "Audio Model",
+  "video_model": "Video Model",
   "vlm_model_tip": "Uses image captioning to generate text descriptions for images in documents, improving text search",
   "chat_title_model": "Chat title model",
   "chat_title_model_tip": "Automatically generates chat titles. When unset, the system does not make a model call and instead truncates the user’s question for the title.",
@@ -354,6 +356,8 @@
   "personal_model_deleted": "Model has been deleted",
   "personal_agent_slot": "Document processing",
   "personal_vlm_slot": "Image understanding",
+  "personal_audio_slot": "Audio understanding",
+  "personal_video_slot": "Video understanding",
   "personal_embedding_slot": "Index model",
   "personal_dataset_data_count": "Data entries ({{count}})",
   "personal_related_apps": "Related apps",
@@ -412,5 +416,7 @@
   "model.tts_billing_characters": "By characters",
   "model.stt_input_price": "Input price (credits)",
   "model.stt_output_price": "Output price (credits)",
-  "model.cache_price_tip": "Prices are in points / M tokens, with up to 2 decimal places."
+  "model.cache_price_tip": "Prices are in points / M tokens, with up to 2 decimal places.",
+  "replace_target_requires_audio": "Please select an audio-capable LLM to replace the dataset audio model.",
+  "replace_target_requires_video": "Please select a video-capable LLM to replace the dataset video model."
 }

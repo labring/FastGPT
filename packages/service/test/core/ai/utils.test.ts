@@ -695,6 +695,38 @@ describe('parseLLMStreamResponse', () => {
             '【资料】[docs](https://example.com)[0123456789abcdef01234567](CITE)[67e517e74767063e882d6861](CITE) end',
           responseContent: '【资料】[docs](https://example.com) end'
         }
+      },
+      {
+        // streamed <video data-cite-ids="..."> tag split across chunks
+        data: [
+          { content: '第一段\n<vi' },
+          { content: 'deo data-cite-id' },
+          { content: 's="67e517e74767063e882d6861"></v' },
+          { content: 'ideo>\n第二段' }
+        ],
+        correct: {
+          content: '第一段\n<video data-cite-ids="67e517e74767063e882d6861"></video>\n第二段',
+          responseContent: '第一段\n第二段'
+        }
+      },
+      {
+        // external <video src="..."> tag should pass through untouched
+        data: [
+          { content: '外链：<vi' },
+          { content: 'deo src="https://example.com/a.mp4"></video>' }
+        ],
+        correct: {
+          content: '外链：<video src="https://example.com/a.mp4"></video>',
+          responseContent: '外链：<video src="https://example.com/a.mp4"></video>'
+        }
+      },
+      {
+        // normal ts code block should pass through untouched
+        data: [{ content: '示例：\n```ts\nconst a = 1;\n```' }],
+        correct: {
+          content: '示例：\n```ts\nconst a = 1;\n```',
+          responseContent: '示例：\n```ts\nconst a = 1;\n```'
+        }
       }
     ];
 

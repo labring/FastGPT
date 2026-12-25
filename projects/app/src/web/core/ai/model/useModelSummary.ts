@@ -1,5 +1,6 @@
 import { getUserModelSummaries } from './catalogApi';
 import { useUserStore } from '@/web/support/user/useUserStore';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import type { MyModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
 import type { ModelSummary } from '@fastgpt/global/openapi/core/ai/model/summary';
@@ -10,6 +11,29 @@ import { createModelSummaryLoader } from './modelSummaryLoader';
 import { useUserModelStore } from './useUserModelStore';
 
 const loadDetail = createModelSummaryLoader(getUserModelSummaries);
+
+type CatalogModelSummaryInput =
+  | MyModelItemType
+  | Pick<MyModelItemType, 'modelId' | 'name' | 'avatar' | 'isUpcomingDeprecation'>;
+
+const toCatalogModelSummary = (model: CatalogModelSummaryInput): ModelSummary => {
+  const hasModelType = 'type' in model;
+  return {
+    modelId: model.modelId,
+    isUpcomingDeprecation: model.isUpcomingDeprecation,
+    ...(hasModelType ? { type: model.type } : {}),
+    ...(hasModelType && model.type === ModelTypeEnum.llm
+      ? {
+          vision: Boolean(model.config.vision),
+          audio: Boolean(model.config.audio),
+          video: Boolean(model.config.video)
+        }
+      : {}),
+    name: model.name,
+    avatar: model.avatar,
+    status: 'active' as const
+  };
+};
 
 /** 摘要优先复用完整目录；未命中才请求轻量接口，不触发 catalog 加载。 */
 export const getModelSummary = async (options: {
@@ -24,14 +48,7 @@ export const getModelSummary = async (options: {
   const model = peekModelCatalog({ outLinkAuthData: options.outLinkAuthData })?.modelMap[
     options.modelId!
   ];
-  if (model)
-    return {
-      modelId: model.modelId,
-      isUpcomingDeprecation: model.isUpcomingDeprecation,
-      name: model.name,
-      avatar: model.avatar,
-      status: 'active' as const
-    };
+  if (model) return toCatalogModelSummary(model);
   const summary = await loadDetail({
     identity,
     modelId: options.modelId!,
@@ -43,15 +60,7 @@ export const getModelSummary = async (options: {
   const current = peekModelCatalog({ outLinkAuthData: options.outLinkAuthData })?.modelMap[
     options.modelId!
   ];
-  return current
-    ? {
-        modelId: current.modelId,
-        isUpcomingDeprecation: current.isUpcomingDeprecation,
-        name: current.name,
-        avatar: current.avatar,
-        status: 'active' as const
-      }
-    : summary;
+  return current ? toCatalogModelSummary(current) : summary;
 };
 
 /** 收起态独立获取模型展示详情；身份/ID 变化或卸载后丢弃旧响应，不把请求失败当作下架。 */
@@ -86,17 +95,11 @@ export const useModelSummary = ({
   }, [identity, modelId, appId, setRevision]);
   /** 只接收刚通过候选目录确认的模型；缓存先写入，再由调用方更新选中的 ID。 */
   const setFromCatalog = useCallback(
-    (model: Pick<MyModelItemType, 'modelId' | 'name' | 'avatar' | 'isUpcomingDeprecation'>) => {
+    (model: CatalogModelSummaryInput) => {
       if (!identity) return;
       loadDetail.prime({
         identity,
-        detail: {
-          modelId: model.modelId,
-          isUpcomingDeprecation: model.isUpcomingDeprecation,
-          name: model.name,
-          avatar: model.avatar,
-          status: 'active'
-        },
+        detail: toCatalogModelSummary(model),
         appId
       });
       setRevision((value) => value + 1);
@@ -126,13 +129,7 @@ export const useModelSummary = ({
     ? peekModelCatalog({ outLinkAuthData })?.modelMap[modelId]
     : undefined;
   const summary: ModelSummary | undefined = catalogModel
-    ? {
-        modelId: catalogModel.modelId,
-        isUpcomingDeprecation: catalogModel.isUpcomingDeprecation,
-        name: catalogModel.name,
-        avatar: catalogModel.avatar,
-        status: 'active'
-      }
+    ? toCatalogModelSummary(catalogModel)
     : (cached ?? current?.detail ?? (state.targetKey === key ? state.detail : undefined));
   return {
     detail: key ? summary : undefined,

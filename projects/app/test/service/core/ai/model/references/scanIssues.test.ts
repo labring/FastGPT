@@ -637,4 +637,43 @@ describe('model issue scan with MongoDB', () => {
     ]);
     expect((await findDatasetRawDoc(dataset._id))?.modelIssues).toEqual([newestIssue]);
   });
+
+  it('rejects stale dataset modelIssues write when audioModelId or videoModelId changes concurrently during scan', async () => {
+    const actor = owner();
+    const disabledAudioId = await createModel({ isActive: false });
+    const replacementAudioId = await createModel({ isActive: true });
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        ...actor,
+        name: 'Media CAS Dataset',
+        agentModelId: newId(),
+        vectorModelId: newId(),
+        audioModelId: disabledAudioId
+      }
+    });
+
+    const updateDataset = injectRepo(DatasetRepoToken).updateModelIssuesIfCurrent;
+    datasetRepoOverrides.updateModelIssuesIfCurrent = vi
+      .fn(updateDataset)
+      .mockImplementationOnce(async (args) => {
+        // 模拟扫描读取后、写回前用户已更换或清空音频理解模型，旧扫描结果不得覆盖回库。
+        await getDatasetRawCollection().updateOne(
+          { _id: new Types.ObjectId(dataset._id) },
+          { $set: { audioModelId: replacementAudioId }, $unset: { modelIssues: '' } }
+        );
+        await updateDataset(args);
+      });
+
+    await scanModelIssues(
+      {
+        scope: 'system',
+        changes: { [disabledAudioId]: { initialStatus: 'active', modelScope: 'system' } }
+      },
+      assertActive
+    );
+
+    const stored = await findDatasetRawDoc(dataset._id);
+    expect(stored?.audioModelId).toBe(replacementAudioId);
+    expect(stored?.modelIssues).toBeUndefined();
+  });
 });

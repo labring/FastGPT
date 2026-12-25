@@ -189,6 +189,16 @@ const DatasetImportContextProvider = ({ children }: { children: React.ReactNode 
       {
         title: t('dataset:import_confirm')
       }
+    ],
+    [ImportDataSourceEnum.audioDataset]: [
+      {
+        title: t('dataset:import_select_file')
+      }
+    ],
+    [ImportDataSourceEnum.videoDataset]: [
+      {
+        title: t('dataset:import_select_file')
+      }
     ]
   };
   const steps = modeSteps[source];
@@ -265,22 +275,24 @@ const DatasetImportContextProvider = ({ children }: { children: React.ReactNode 
         <Box flex={1} />
       </Flex>
       {/* step */}
-      {source !== ImportDataSourceEnum.imageDataset && (
-        <Box
-          mt={4}
-          mb={5}
-          px={3}
-          py={[2, 4]}
-          bg={'myGray.50'}
-          borderWidth={'1px'}
-          borderColor={'borderColor.low'}
-          borderRadius={'md'}
-        >
-          <Box maxW={['100%', '900px']} mx={'auto'}>
-            <MyStep />
+      {source !== ImportDataSourceEnum.imageDataset &&
+        source !== ImportDataSourceEnum.audioDataset &&
+        source !== ImportDataSourceEnum.videoDataset && (
+          <Box
+            mt={4}
+            mb={5}
+            px={3}
+            py={[2, 4]}
+            bg={'myGray.50'}
+            borderWidth={'1px'}
+            borderColor={'borderColor.low'}
+            borderRadius={'md'}
+          >
+            <Box maxW={['100%', '900px']} mx={'auto'}>
+              <MyStep />
+            </Box>
           </Box>
-        </Box>
-      )}
+        )}
       {children}
     </DatasetImportContext.Provider>
   );

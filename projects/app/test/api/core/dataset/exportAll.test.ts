@@ -16,6 +16,13 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import {
+  DEFAULT_DATASET_BACKUP_EXPORT_BATCH_SIZE,
+  iterateExportableDatasetBackupRows,
+  resolveExportableDatasetBackupSchema
+} from '@/service/core/dataset/exportBackup';
 import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { insertDatasetDataDoc, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
@@ -102,18 +109,20 @@ const createDataset = async ({
 const createFileCollection = async ({
   name,
   owner,
-  datasetId
+  datasetId,
+  type = DatasetCollectionTypeEnum.file
 }: {
   name: string;
   owner: TestUser;
   datasetId: string;
+  type?: DatasetCollectionTypeEnum;
 }) => {
   const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
     items: [
       {
         name,
         nameSortKey: buildDatasetCollectionNameSortKey(name),
-        type: DatasetCollectionTypeEnum.file,
+        type,
         teamId: String(owner.teamId),
         tmbId: String(owner.tmbId),
         datasetId
@@ -496,6 +505,510 @@ describe('export dataset respects collection permission', () => {
     expect(res.code).toBe(200);
     expect(readXlsxRows(res.buffer)).not.toContainEqual(['deleting-file-q', 'deleting-file-a']);
     expect(readXlsxRows(res.buffer)).toContainEqual(['root-file-q', 'root-file-a']);
+  });
+
+  it('excludes audio and video collections from full dataset export for both owners and ACL members', async () => {
+    const users = await getFakeUsers(2);
+    const owner = users.owner;
+    const member = users.members[0];
+    const dataset = await createDataset({
+      name: 'mixed-media-dataset',
+      owner,
+      collectionPermissionEnabled: true
+    });
+    const datasetId = String(dataset._id);
+
+    const fileCol = await createFileCollection({ name: 'doc-file', owner, datasetId });
+    const audioCol = await createFileCollection({
+      name: 'voice-clip',
+      owner,
+      datasetId,
+      type: DatasetCollectionTypeEnum.audio
+    });
+    const videoCol = await createFileCollection({
+      name: 'product-demo',
+      owner,
+      datasetId,
+      type: DatasetCollectionTypeEnum.video
+    });
+
+    await grantDataset({ datasetId, user: member, permission: WriteRoleVal });
+    await grantCollection({ collectionId: String(fileCol._id), user: member });
+    await grantCollection({ collectionId: String(audioCol._id), user: member });
+    await grantCollection({ collectionId: String(videoCol._id), user: member });
+
+    const ownerRes = await StreamCall(handler, {
+      auth: owner,
+      query: { datasetId }
+    });
+    expect(ownerRes.code).toBe(200);
+    const ownerRows = readXlsxRows(ownerRes.buffer);
+    expect(ownerRows).toContainEqual(['doc-file-q', 'doc-file-a']);
+    expect(ownerRows).not.toContainEqual(['voice-clip-q', 'voice-clip-a']);
+    expect(ownerRows).not.toContainEqual(['product-demo-q', 'product-demo-a']);
+
+    const memberRes = await StreamCall(handler, {
+      auth: member,
+      query: { datasetId }
+    });
+    expect(memberRes.code).toBe(200);
+    const memberRows = readXlsxRows(memberRes.buffer);
+    expect(memberRows).toContainEqual(['doc-file-q', 'doc-file-a']);
+    expect(memberRows).not.toContainEqual(['voice-clip-q', 'voice-clip-a']);
+    expect(memberRows).not.toContainEqual(['product-demo-q', 'product-demo-a']);
+  });
+
+  it('skips full batches of media chunks with bounded queries and still exports later regular documents with headers', async () => {
+    const { owner } = await getFakeUsers(1);
+    const dataset = await createDataset({ name: 'cross-batch-media-export', owner });
+    const datasetId = String(dataset._id);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+
+    const [mediaCol, emptyAudioCol, emptyVideoCol] = await collectionRepo.createMany({
+      items: [
+        {
+          name: 'heavy-video.mp4',
+          nameSortKey: buildDatasetCollectionNameSortKey('heavy-video.mp4'),
+          type: DatasetCollectionTypeEnum.video,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId),
+          datasetId
+        },
+        {
+          name: 'empty-audio.mp3',
+          nameSortKey: buildDatasetCollectionNameSortKey('empty-audio.mp3'),
+          type: DatasetCollectionTypeEnum.audio,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId),
+          datasetId
+        },
+        {
+          name: 'empty-video.mp4',
+          nameSortKey: buildDatasetCollectionNameSortKey('empty-video.mp4'),
+          type: DatasetCollectionTypeEnum.video,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId),
+          datasetId
+        }
+      ]
+    });
+
+    // 写入超过单个导出批次（500 条）的视频分块，确保首批全为媒体分块。
+    const mediaChunkCount = DEFAULT_DATASET_BACKUP_EXPORT_BATCH_SIZE + 5;
+    await datasetDataRepo.createMany({
+      items: Array.from({ length: mediaChunkCount }, (_, idx) => ({
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        datasetId,
+        collectionId: String(mediaCol._id),
+        q: `[00:00 - 00:10] 视频片段 ${idx}`,
+        a: '',
+        chunkIndex: idx,
+        metadata: { startSeconds: idx, endSeconds: idx + 10 }
+      }))
+    });
+
+    // 在整批媒体之后插入普通文档（带自定义索引与 metadata），验证表头扫描和内容导出均跨批推进并后置计数。
+    const [textCol] = await collectionRepo.createMany({
+      items: [
+        {
+          name: 'later-doc.txt',
+          nameSortKey: buildDatasetCollectionNameSortKey('later-doc.txt'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId),
+          datasetId
+        }
+      ]
+    });
+    await insertDatasetDataDoc({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      datasetId,
+      collectionId: textCol._id,
+      q: 'later-doc-q',
+      a: 'later-doc-a',
+      indexes: [
+        { type: DatasetDataIndexTypeEnum.default, dataId: 'default-id', text: 'later-doc-q' },
+        { type: DatasetDataIndexTypeEnum.custom, dataId: 'custom-id', text: 'later-custom-index' }
+      ],
+      metadata: { source: 'after-media-batch' }
+    });
+
+    const dataFindSpy = vi.spyOn(
+      connectionMongo.connection.model('dataset_datas').collection,
+      'find'
+    );
+    const colFindSpy = vi.spyOn(connectionMongo.connection.model('dataset_collections'), 'find');
+    try {
+      const res = await StreamCall(handler, { auth: owner, query: { datasetId } });
+      expect(res.code).toBe(200);
+
+      const rows = readXlsxRows(res.buffer);
+      expect(rows).toEqual([
+        ['q', 'a', 'index', 'metadata'],
+        [
+          'later-doc-q',
+          'later-doc-a',
+          'later-custom-index',
+          JSON.stringify({ source: 'after-media-batch' })
+        ]
+      ]);
+
+      const isRecord = (val: unknown): val is Record<string, unknown> =>
+        typeof val === 'object' && val !== null;
+      const dataFindCalls: readonly unknown[][] = dataFindSpy.mock.calls;
+      const colFindCalls: readonly unknown[][] = colFindSpy.mock.calls;
+
+      // 1) 游标扫描仅投影 { _id, collectionId }，不含 collectionId $in/$nin，按有界批次推进（每轮至少 2 批）。
+      const cursorScanCalls = dataFindCalls.filter(
+        ([, options]) =>
+          isRecord(options) &&
+          JSON.stringify(options.projection) === JSON.stringify({ _id: 1, collectionId: 1 })
+      );
+      expect(cursorScanCalls.length).toBeGreaterThanOrEqual(4);
+      expect(
+        cursorScanCalls.some(
+          ([filter]) => isRecord(filter) && isRecord(filter._id) && '$gt' in filter._id
+        )
+      ).toBe(true);
+      for (const [filter, options] of cursorScanCalls) {
+        expect(isRecord(options) ? options.limit : undefined).toBe(
+          DEFAULT_DATASET_BACKUP_EXPORT_BATCH_SIZE + 1
+        );
+        expect(isRecord(filter) ? filter.collectionId : undefined).toBeUndefined();
+      }
+
+      // 2) 集合类型回表只查当前批次实际出现的集合 ID，无分块的媒体集合绝不进入查询参数。
+      const typeLookupCalls = colFindCalls.filter(
+        ([, proj]) => JSON.stringify(proj) === JSON.stringify({ _id: 1, type: 1 })
+      );
+      expect(typeLookupCalls.length).toBeGreaterThanOrEqual(2);
+      for (const [filter] of typeLookupCalls) {
+        const idFilter = isRecord(filter) ? filter._id : undefined;
+        const count = isRecord(idFilter) && Array.isArray(idFilter.$in) ? idFilter.$in.length : 1;
+        expect(count).toBeLessThanOrEqual(DEFAULT_DATASET_BACKUP_EXPORT_BATCH_SIZE);
+        const serialized = JSON.stringify(filter);
+        expect(serialized).not.toContain(String(emptyAudioCol._id));
+        expect(serialized).not.toContain(String(emptyVideoCol._id));
+      }
+
+      // 3) 正文回表仅按放行的普通分块 ID 查询（跳过整批媒体分块，零媒体正文读取）。
+      const contentFetchCalls = dataFindCalls.filter(
+        ([, options]) =>
+          isRecord(options) &&
+          JSON.stringify(options.projection) ===
+            JSON.stringify({ _id: 1, q: 1, a: 1, indexes: 1, metadata: 1 })
+      );
+      expect(contentFetchCalls).toHaveLength(2);
+    } finally {
+      dataFindSpy.mockRestore();
+      colFindSpy.mockRestore();
+    }
+  });
+
+  it('excludes cross-batch video chunks across >2000 distinct collections and avoids passing large ACL lists into cursor queries', async () => {
+    const { owner } = await getFakeUsers(1);
+    const dataset = await createDataset({ name: 'many-collections-boundary', owner });
+    const datasetId = String(dataset._id);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+
+    // 复现跨 2,000 集合边界：1,999 个单分块文档 + 1 个跨第 4/5 批的 2 分块视频 + 1 个末尾文档。
+    const prefixCount = 1999;
+    const prefixCols = await collectionRepo.createMany({
+      items: Array.from({ length: prefixCount }, (_, idx) => ({
+        name: `doc-${idx}.txt`,
+        nameSortKey: buildDatasetCollectionNameSortKey(`doc-${idx}.txt`),
+        type: DatasetCollectionTypeEnum.file,
+        teamId,
+        tmbId,
+        datasetId
+      }))
+    });
+    const [videoCol, tailDocCol] = await collectionRepo.createMany({
+      items: [
+        {
+          name: 'boundary-video.mp4',
+          nameSortKey: buildDatasetCollectionNameSortKey('boundary-video.mp4'),
+          type: DatasetCollectionTypeEnum.video,
+          teamId,
+          tmbId,
+          datasetId
+        },
+        {
+          name: 'tail-doc.txt',
+          nameSortKey: buildDatasetCollectionNameSortKey('tail-doc.txt'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId,
+          tmbId,
+          datasetId
+        }
+      ]
+    });
+
+    await datasetDataRepo.createMany({
+      items: [
+        ...prefixCols.map((col, idx) => ({
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: String(col._id),
+          q: `doc-q-${idx}`,
+          a: ''
+        })),
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: String(videoCol._id),
+          q: 'video-q-1',
+          a: '',
+          metadata: { startSeconds: 0, endSeconds: 10 }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: String(videoCol._id),
+          q: 'video-q-2',
+          a: '',
+          metadata: { startSeconds: 10, endSeconds: 20 }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: String(tailDocCol._id),
+          q: 'tail-doc-q',
+          a: ''
+        }
+      ]
+    });
+
+    const readableCollectionIds = [
+      ...prefixCols.map((c) => String(c._id)),
+      String(videoCol._id),
+      String(tailDocCol._id)
+    ];
+
+    const dataFindSpy = vi.spyOn(
+      connectionMongo.connection.model('dataset_datas').collection,
+      'find'
+    );
+    const colFindSpy = vi.spyOn(connectionMongo.connection.model('dataset_collections'), 'find');
+    try {
+      // 空权限集直接短路，零数据库查询。
+      const emptyRows = await Array.fromAsync(
+        iterateExportableDatasetBackupRows({
+          teamId,
+          datasetId,
+          readableCollectionIds: []
+        })
+      );
+      expect(emptyRows).toEqual([]);
+      expect(dataFindSpy).not.toHaveBeenCalled();
+      expect(colFindSpy).not.toHaveBeenCalled();
+
+      const schema = await resolveExportableDatasetBackupSchema({
+        teamId,
+        datasetId,
+        readableCollectionIds
+      });
+      expect(schema).toEqual({ maxIndexCount: 0, hasMetadata: false });
+
+      const exportedRows = await Array.fromAsync(
+        iterateExportableDatasetBackupRows({
+          teamId,
+          datasetId,
+          readableCollectionIds
+        })
+      );
+      expect(exportedRows).toHaveLength(prefixCount + 1);
+      expect(exportedRows.some((row) => row.q.startsWith('video-q-'))).toBe(false);
+      expect(exportedRows[0]?.q).toBe('doc-q-0');
+      expect(exportedRows.at(-1)?.q).toBe('tail-doc-q');
+
+      const isRecord = (val: unknown): val is Record<string, unknown> =>
+        typeof val === 'object' && val !== null;
+      const dataFindCalls: readonly unknown[][] = dataFindSpy.mock.calls;
+      const cursorCalls = dataFindCalls.filter(
+        ([, options]) =>
+          isRecord(options) &&
+          JSON.stringify(options.projection) === JSON.stringify({ _id: 1, collectionId: 1 })
+      );
+      expect(cursorCalls.length).toBeGreaterThanOrEqual(10);
+      for (const [filter] of cursorCalls) {
+        // 大 ACL 列表绝不拼进游标查询条件
+        expect(isRecord(filter) ? filter.collectionId : undefined).toBeUndefined();
+      }
+    } finally {
+      dataFindSpy.mockRestore();
+      colFindSpy.mockRestore();
+    }
+  });
+
+  it('handles mixed string/ObjectId chunk _id and uppercase string collectionId consistently across schema and rows', async () => {
+    const { owner } = await getFakeUsers(1);
+    const dataset = await createDataset({ name: 'mixed-storage-id-export', owner });
+    const datasetId = String(dataset._id);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+    const [normalCol, deletingCol, videoCol] = await collectionRepo.createMany({
+      items: [
+        {
+          name: 'normal.txt',
+          nameSortKey: buildDatasetCollectionNameSortKey('normal.txt'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId,
+          tmbId,
+          datasetId
+        },
+        {
+          name: 'deleting.txt',
+          nameSortKey: buildDatasetCollectionNameSortKey('deleting.txt'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId,
+          tmbId,
+          datasetId
+        },
+        {
+          name: 'clip.mp4',
+          nameSortKey: buildDatasetCollectionNameSortKey('clip.mp4'),
+          type: DatasetCollectionTypeEnum.video,
+          teamId,
+          tmbId,
+          datasetId
+        }
+      ]
+    });
+
+    const rawCollection = connectionMongo.connection.collection<
+      { _id: InstanceType<typeof connectionMongo.Types.ObjectId> | string } & Record<
+        string,
+        unknown
+      >
+    >('dataset_datas');
+    const prefix = '6700000000000000000000';
+    const teamOid = new connectionMongo.Types.ObjectId(teamId);
+    const datasetOid = new connectionMongo.Types.ObjectId(datasetId);
+    const tmbOid = new connectionMongo.Types.ObjectId(tmbId);
+
+    // 写入 1 条小写字符串主键（尾号 99）与 2 条 ObjectId 主键（尾号 10/20），且普通/清理中/视频分块的 collectionId 均为大写字符串。
+    await rawCollection.insertMany([
+      {
+        _id: `${prefix}99`,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        collectionId: String(normalCol._id).toUpperCase(),
+        q: 'normal-str-99',
+        a: ''
+      },
+      {
+        _id: new connectionMongo.Types.ObjectId(`${prefix}10`),
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        collectionId: String(normalCol._id).toUpperCase(),
+        q: 'normal-oid-10',
+        a: ''
+      },
+      {
+        _id: new connectionMongo.Types.ObjectId(`${prefix}20`),
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        collectionId: String(normalCol._id).toUpperCase(),
+        q: 'normal-oid-20',
+        a: ''
+      },
+      {
+        _id: new connectionMongo.Types.ObjectId(`${prefix}30`),
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        collectionId: String(deletingCol._id).toUpperCase(),
+        q: 'deleting-upper-col',
+        a: '',
+        metadata: { fromDeleting: true }
+      },
+      {
+        _id: new connectionMongo.Types.ObjectId(`${prefix}40`),
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        collectionId: String(videoCol._id).toUpperCase(),
+        q: 'video-upper-col',
+        a: '',
+        metadata: { startSeconds: 0, endSeconds: 10 }
+      }
+    ]);
+
+    const expectedNormalQs = ['normal-str-99', 'normal-oid-10', 'normal-oid-20'];
+    const cases: Array<{
+      readableCollectionIds?: string[];
+      deletingCollectionIds?: string[];
+      batchSize: number;
+    }> = [
+      // 1. 指定普通可读集合（默认批量与 batchSize=1 跨页）
+      { readableCollectionIds: [String(normalCol._id)], batchSize: 500 },
+      { readableCollectionIds: [String(normalCol._id)], batchSize: 1 },
+      // 2. 指定全部集合 + 清理名单
+      {
+        readableCollectionIds: [
+          String(normalCol._id),
+          String(deletingCol._id),
+          String(videoCol._id)
+        ],
+        deletingCollectionIds: [String(deletingCol._id)],
+        batchSize: 500
+      },
+      // 3. 无 ACL 限制 + 清理名单（视频与清理中分块均须排除）
+      {
+        readableCollectionIds: undefined,
+        deletingCollectionIds: [String(deletingCol._id)],
+        batchSize: 500
+      },
+      {
+        readableCollectionIds: undefined,
+        deletingCollectionIds: [String(deletingCol._id)],
+        batchSize: 1
+      },
+      // 4. 调用方传入大写名单同样一致
+      {
+        readableCollectionIds: [String(normalCol._id).toUpperCase()],
+        deletingCollectionIds: [String(deletingCol._id).toUpperCase()],
+        batchSize: 1
+      }
+    ];
+
+    for (const testCase of cases) {
+      const schema = await resolveExportableDatasetBackupSchema({
+        teamId,
+        datasetId,
+        readableCollectionIds: testCase.readableCollectionIds,
+        deletingCollectionIds: testCase.deletingCollectionIds,
+        batchSize: testCase.batchSize
+      });
+      expect(schema).toEqual({ maxIndexCount: 0, hasMetadata: false });
+
+      const rows = await Array.fromAsync(
+        iterateExportableDatasetBackupRows({
+          teamId,
+          datasetId,
+          readableCollectionIds: testCase.readableCollectionIds,
+          deletingCollectionIds: testCase.deletingCollectionIds,
+          batchSize: testCase.batchSize
+        })
+      );
+      expect(rows.map((row) => row.q)).toEqual(expectedNormalQs);
+    }
   });
 
   it('rejects exporting a folder', async () => {
