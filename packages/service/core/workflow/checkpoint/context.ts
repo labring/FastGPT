@@ -19,6 +19,10 @@ const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
 export const ROOT_WORKFLOW_SCOPE_PATH = 'root';
 
+/** 按路径段边界判断 targetScopePath 是否归属 ownerScopePath 本身或其子作用域（避免 agent1 误前缀命中 agent10）。 */
+export const isScopePathWithin = (targetScopePath: string, ownerScopePath: string): boolean =>
+  targetScopePath === ownerScopePath || targetScopePath.startsWith(`${ownerScopePath}/`);
+
 export type WorkflowCheckpointInput = {
   scopes: Record<string, ScopeCheckpoint>;
   pendingInterrupts: PendingInterruptEntry[];
@@ -63,9 +67,8 @@ export const sortPendingInterrupts = (
     .map(({ entry }) => entry);
 
 const deleteScopeTree = (scopes: Record<string, ScopeCheckpoint>, targetScope: string): void => {
-  const prefix = `${targetScope}/`;
   for (const key of Object.keys(scopes)) {
-    if (key === targetScope || key.startsWith(prefix)) {
+    if (isScopePathWithin(key, targetScope)) {
       delete scopes[key];
     }
   }
@@ -80,9 +83,8 @@ const copyScopeTreeToReadable = ({
   resumeReadableScopes: Record<string, ScopeCheckpoint>;
   targetScope: string;
 }): void => {
-  const prefix = `${targetScope}/`;
   for (const [key, value] of Object.entries(draftScopes)) {
-    if (key === targetScope || key.startsWith(prefix)) {
+    if (isScopePathWithin(key, targetScope)) {
       resumeReadableScopes[key] = cloneDeep(value);
     }
   }
@@ -131,8 +133,7 @@ const createScopedContext = ({
       }
       for (const item of state.answeringInterrupts.values()) {
         if (item.consumed) continue;
-        const target = item.entry.scopePath;
-        if (scopePath === target || target.startsWith(`${scopePath}/`)) {
+        if (isScopePathWithin(item.entry.scopePath, scopePath)) {
           return true;
         }
       }
@@ -145,11 +146,10 @@ const createScopedContext = ({
       }
       const targetScope =
         childSegment !== undefined ? `${scopePath}/${encodeScopeSegment(childSegment)}` : scopePath;
-      const prefix = `${targetScope}/`;
       for (const item of state.answeringInterrupts.values()) {
         if (
           item.entry.prompt.type === 'paymentPause' &&
-          (item.entry.scopePath === targetScope || item.entry.scopePath.startsWith(prefix))
+          isScopePathWithin(item.entry.scopePath, targetScope)
         ) {
           return true;
         }

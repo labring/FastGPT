@@ -26,7 +26,11 @@ import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workfl
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../../types/runtime';
-import { ROOT_WORKFLOW_SCOPE_PATH, sortPendingInterrupts } from '../../../checkpoint/context';
+import {
+  isScopePathWithin,
+  ROOT_WORKFLOW_SCOPE_PATH,
+  sortPendingInterrupts
+} from '../../../checkpoint/context';
 import { useUserContext } from './adapter/userContext';
 import { getAgentDatasetParams, getSubapps, type RuntimePromptRefMeta } from './sub/utils';
 
@@ -257,22 +261,31 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         remainingQueuedPausedTools: [] as AgentQueuedPausedTool[]
       };
     }
+    const ownerScopePath = checkpointContext?.scopePath;
+    const isInAgentScope = (entry: PendingInterruptEntry) =>
+      !ownerScopePath || !entry.scopePath || isScopePathWithin(entry.scopePath, ownerScopePath);
     const answeringEntries = checkpointContext
       ? Array.from(checkpointContext.answeringInterrupts.values())
-          .filter((item) => !item.consumed)
+          .filter((item) => !item.consumed && isInAgentScope(item.entry))
           .map((item) => item.entry)
       : [];
     // 若上游欠费暂停重签了子中断 interruptId（未重进 Agent 节点），按权威 initialPendingInterrupts 同步最新 ID，
-    // 防止残余工具继续携带旧 ID 回传导致后续热答卷匹配失败或冷态复活旧卡。
-    const authoritativeInterrupts = checkpointContext?.initialPendingInterrupts ?? [];
+    // 先限定候选在当前 Agent 完整作用域或其子路径内，防止并行兄弟 Agent 复用同 call_0 造成跨分支错配与误派发。
+    const authoritativeInterrupts = (checkpointContext?.initialPendingInterrupts ?? []).filter(
+      isInAgentScope
+    );
     const matchesToolScope = (
       entry: PendingInterruptEntry,
       toolCallId: string,
       toolScope: string
-    ) =>
-      entry.parentToolCallId === toolCallId ||
-      entry.scopePath === toolScope ||
-      entry.scopePath.startsWith(`${toolScope}/`);
+    ) => {
+      if (!isInAgentScope(entry)) return false;
+      if (isScopePathWithin(entry.scopePath, toolScope)) return true;
+      return (
+        (!ownerScopePath || !entry.scopePath || entry.scopePath === ownerScopePath) &&
+        entry.parentToolCallId === toolCallId
+      );
+    };
     const queued = (restoredState.queuedPausedTools ?? []).flatMap((item) => {
       if (!checkpointContext || authoritativeInterrupts.length === 0) return [item];
       const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;

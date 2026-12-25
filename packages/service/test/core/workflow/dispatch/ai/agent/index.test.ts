@@ -2686,5 +2686,183 @@ describe('dispatchRunAgent user context', () => {
         expect(result.workflowRuntimeSummary.errorCount).toBe(catchError ? 0 : 1);
       }
     );
+
+    it('isolates parallel agents (agent1 vs agent10) reusing call_0 across single-answer and batch cold resumes without cross-branch leak or misdispatch', async () => {
+      const mkInt = (id: string, nodeId: string, toolCallId: string, nested = false) => ({
+        interruptId: id,
+        scopePath: nested
+          ? `root/${nodeId}/${toolCallId}/child/leaf`
+          : `root/${nodeId}/${toolCallId}/leaf`,
+        rootEntryNodeId: nodeId,
+        sourceNodeId: 'leaf',
+        parentToolCallId: toolCallId,
+        priority: 1 as const,
+        prompt: {
+          type: 'userSelect' as const,
+          params: { description: id, userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+        }
+      });
+      const intA0 = mkInt('A0', 'agent1', 'call_0', true);
+      const intA1 = mkInt('A1', 'agent1', 'call_1');
+      const intB0 = mkInt('B0', 'agent10', 'call_0');
+
+      const mkAgentNode = (nodeId: string) => ({
+        ...baseNode,
+        nodeId,
+        name: nodeId,
+        flowNodeType: FlowNodeTypeEnum.agent,
+        isEntry: false,
+        inputs: [
+          mkIn(NodeInputKeyEnum.userChatInput, 'q'),
+          mkIn(NodeInputKeyEnum.aiModelId, 'gpt-5'),
+          mkIn(NodeInputKeyEnum.aiSystemPrompt, `AGENT_TAG=${nodeId}`)
+        ]
+      });
+      const startNode = {
+        ...baseNode,
+        nodeId: 'start',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        isEntry: true
+      };
+      const mkGraph = () => ({
+        runtimeNodes: [startNode, mkAgentNode('agent1'), mkAgentNode('agent10')],
+        runtimeEdges: [
+          {
+            source: 'start',
+            target: 'agent1',
+            sourceHandle: 'start',
+            targetHandle: 'agent1',
+            status: 'waiting' as const
+          },
+          {
+            source: 'start',
+            target: 'agent10',
+            sourceHandle: 'start',
+            targetHandle: 'agent10',
+            status: 'waiting' as const
+          }
+        ]
+      });
+
+      const dispatched: string[] = [];
+      runAgentLoopMock.mockImplementation(async ({ input }) => {
+        const owner = input.systemPrompt?.includes('AGENT_TAG=agent10') ? 'agent10' : 'agent1';
+        const resumedToolId = input.childrenInteractiveParams?.toolCallId;
+        if (!resumedToolId) {
+          return owner === 'agent1'
+            ? {
+                status: 'paused',
+                pause: {
+                  toolCallId: 'call_0',
+                  interactive: [intA0],
+                  pausedTools: [
+                    { toolCallId: 'call_0', interactive: [intA0] },
+                    { toolCallId: 'call_1', interactive: [intA1] }
+                  ]
+                },
+                completeMessages: [],
+                assistantMessages: [],
+                requestIds: ['w1-a']
+              }
+            : {
+                status: 'paused',
+                pause: {
+                  toolCallId: 'call_0',
+                  interactive: [intB0],
+                  pausedTools: [{ toolCallId: 'call_0', interactive: [intB0] }]
+                },
+                completeMessages: [],
+                assistantMessages: [],
+                requestIds: ['w1-b']
+              };
+        }
+        dispatched.push(`${owner}:${resumedToolId}`);
+        return loopRes(undefined, `${owner}:${resumedToolId}:ok`);
+      });
+
+      const runParallel = (
+        checkpoint?: NonNullable<
+          Parameters<typeof createWorkflowCheckpointContext>[0]
+        >['checkpoint'],
+        answeringInterrupts?: Array<{ entry: ReturnType<typeof mkInt>; payload: string }>
+      ) =>
+        runWf({
+          apiVersion: 'v2',
+          mode: 'chat',
+          timezone: 'Asia/Shanghai',
+          uid: 'u',
+          chatId: 'c-parallel-scope',
+          responseChatItemId: 'i-parallel-scope',
+          stream: false,
+          runningAppInfo: { ...app, tmbId: 't', name: 'App' },
+          runningUserInfo: user,
+          externalProvider: {},
+          histories: [],
+          query: runtimePrompt2ChatsValue({ text: 'q' }),
+          ...mkGraph(),
+          ...(checkpoint
+            ? {
+                checkpointContext: createWorkflowCheckpointContext({
+                  checkpoint: structuredClone(checkpoint),
+                  answeringInterrupts
+                })
+              }
+            : {})
+        });
+
+      // Wave 1: agent1 挂起 call_0/A0 + call_1/A1，agent10 挂起 call_0/B0
+      const wave1 = await runParallel();
+      const cp1 = wave1.workflowSuspendResult!;
+      expect(cp1.pendingInterrupts.map((e) => e.interruptId).sort()).toEqual(['A0', 'A1', 'B0']);
+
+      // 场景 1（单答 A1）：仅派发 agent1:call_1，私有队列无 B0，下一断点严格为 [A0, B0] 且入口归属唯一
+      dispatched.length = 0;
+      const singleRes = await runParallel(cp1, [{ entry: intA1, payload: 'Yes' }]);
+      expect(dispatched).toEqual(['agent1:call_1']);
+      const singleAgent1State = singleRes.workflowSuspendResult?.scopes['root/agent1']
+        ?.nodeState as {
+        queuedPausedTools: Array<{
+          toolCallId: string;
+          interrupts: Array<{ interruptId: string }>;
+        }>;
+      };
+      expect(singleAgent1State.queuedPausedTools).toHaveLength(1);
+      expect(singleAgent1State.queuedPausedTools[0].interrupts.map((i) => i.interruptId)).toEqual([
+        'A0'
+      ]);
+      expect(
+        singleRes.workflowSuspendResult?.pendingInterrupts.map((e) => ({
+          id: e.interruptId,
+          root: e.rootEntryNodeId,
+          scope: e.scopePath
+        }))
+      ).toEqual([
+        { id: 'A0', root: 'agent1', scope: 'root/agent1/call_0/child/leaf' },
+        { id: 'B0', root: 'agent10', scope: 'root/agent10/call_0/leaf' }
+      ]);
+
+      // 场景 2（批答 A1 + B0 且 agent1 先进入恢复）：agent1 绝不误派发未答 A0，下一断点严格保留 A0
+      dispatched.length = 0;
+      const batchRes = await runParallel(cp1, [
+        { entry: intA1, payload: 'Yes' },
+        { entry: intB0, payload: 'Yes' }
+      ]);
+      expect([...dispatched].sort()).toEqual(['agent10:call_0', 'agent1:call_1']);
+      expect(
+        batchRes.workflowSuspendResult?.pendingInterrupts.map((e) => ({
+          id: e.interruptId,
+          root: e.rootEntryNodeId,
+          scope: e.scopePath
+        }))
+      ).toEqual([{ id: 'A0', root: 'agent1', scope: 'root/agent1/call_0/child/leaf' }]);
+
+      // 场景 3（补答剩余 A0）：精确派发 agent1:call_0 并清空断点
+      dispatched.length = 0;
+      const finalRes = await runParallel(batchRes.workflowSuspendResult!, [
+        { entry: intA0, payload: 'Yes' }
+      ]);
+      expect(dispatched).toEqual(['agent1:call_0']);
+      expect(finalRes.workflowSuspendResult).toBeUndefined();
+    });
   });
 });
