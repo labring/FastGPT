@@ -16,6 +16,7 @@ export type ApiFileLocalCollection = {
   inheritPermission?: boolean;
   syncChildren?: boolean;
   hashRawText?: string;
+  parseIncomplete?: boolean;
   metadata?: Record<string, unknown>;
 };
 
@@ -172,14 +173,14 @@ export const canSkipApiFileContentSync = ({
   apiDatasetServer,
   remoteUpdateTime
 }: {
-  collection: Pick<ApiFileLocalCollection, 'type' | 'hashRawText' | 'metadata'>;
+  collection: Pick<ApiFileLocalCollection, 'type' | 'hashRawText' | 'parseIncomplete' | 'metadata'>;
   apiDatasetServer?: ApiDatasetServerType;
   remoteUpdateTime?: unknown;
 }) => {
   if (collection.type !== DatasetCollectionTypeEnum.apiFile) return false;
   if (!canSyncApiFileByUpdateTime(apiDatasetServer)) return false;
-  // 没有 hashRawText 说明正文尚未成功索引（如解析失败），必须重新拉取正文
-  if (!collection.hashRawText) return false;
+  // 没有 hashRawText 或正文尚未完整落地时，必须重新拉取正文
+  if (!collection.hashRawText || collection.parseIncomplete) return false;
   // 旧任务可能在来源切换后才回填，时间相同也不代表是针对当前来源确认的正文
   if (
     readStoredApiFileUpdateTimeSource(collection.metadata) !==
