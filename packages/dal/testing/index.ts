@@ -13,7 +13,12 @@ import z from 'zod';
 import { DbConfigurationError } from '../db/errors';
 import type { MongoCollectionDefinition, MongoCollectionIndexDef } from '../db/mongo/collection';
 import type { LiveMongoIndexSpec, MongoIndexSyncReport } from '../db/mongo/indexSync';
-import { createMongoRuntimeDeps, DAL_MANAGED_MONGO_MODEL_SYMBOL } from '../db/mongo/runtime';
+import {
+  createMongoRuntimeDeps,
+  DAL_MANAGED_MONGO_MODEL_SYMBOL,
+  getSharedMongoConnection,
+  getSharedMongoLogConnection
+} from '../db/mongo/runtime';
 import { readMongoServerTime } from '../db/mongo/session';
 import {
   closeDbRuntime,
@@ -3929,4 +3934,815 @@ export const collectTestErrorCodes = (value: unknown): unknown[] => {
   };
   visit(value);
   return codes;
+};
+
+// ============================================================================
+// 测试底座双引擎参数化（FASTGPT_TEST_DB_DIALECT=mongo|oceanbase）与隔离套件管理
+// ============================================================================
+
+export type TestDbDialectConfig =
+  | {
+      dialect: 'mongo';
+      oceanBaseUri?: string;
+      oceanBaseLogUri?: string;
+      requireOceanBase: boolean;
+      eagerOceanBaseDdls: boolean;
+    }
+  | {
+      dialect: 'oceanbase';
+      oceanBaseUri: string;
+      oceanBaseLogUri?: string;
+      requireOceanBase: boolean;
+      eagerOceanBaseDdls: boolean;
+    };
+
+/**
+ * 解析并严格校验测试数据库方言环境变量（供 `globalSetup`、`setup` 与测试夹具统一复用）。
+ *
+ * - `FASTGPT_TEST_DB_DIALECT` 缺省或为空时默认为 `'mongo'`，保持存量测试 100% 兼容；
+ * - 非法方言值（含大小写不一致如 `'MONGO'` 或未知引擎）立即抛 `DbConfigurationError`；
+ * - `FASTGPT_TEST_DB_DIALECT=oceanbase` 或 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 缺少非空
+ *   `FASTGPT_TEST_OCEANBASE_URI` 时 fail-closed 抛 `DbConfigurationError`；
+ * - 可选读取 `FASTGPT_TEST_OCEANBASE_LOG_URI`（与主 URI 不同则启用 `separate` 日志库）
+ *   与 `FASTGPT_TEST_OCEANBASE_EAGER_DDL=1`（关闭按需惰性建表，改为初始化时全量建表）。
+ */
+export const resolveTestDbDialectConfig = (
+  env: Record<string, string | undefined> = process.env
+): TestDbDialectConfig => {
+  const rawDialect = env.FASTGPT_TEST_DB_DIALECT?.trim() ?? '';
+  const oceanBaseUri = env.FASTGPT_TEST_OCEANBASE_URI?.trim() || undefined;
+  const oceanBaseLogUri = env.FASTGPT_TEST_OCEANBASE_LOG_URI?.trim() || undefined;
+  const requireOceanBase = env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
+  const eagerOceanBaseDdls = env.FASTGPT_TEST_OCEANBASE_EAGER_DDL === '1';
+
+  if (rawDialect !== '' && rawDialect !== 'mongo' && rawDialect !== 'oceanbase') {
+    throw new DbConfigurationError(
+      `Invalid FASTGPT_TEST_DB_DIALECT "${rawDialect}". Expected "mongo" or "oceanbase".`
+    );
+  }
+
+  if (rawDialect === 'oceanbase') {
+    if (oceanBaseUri === undefined) {
+      throw new DbConfigurationError(
+        'FASTGPT_TEST_DB_DIALECT=oceanbase requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+      );
+    }
+    return {
+      dialect: 'oceanbase',
+      oceanBaseUri,
+      oceanBaseLogUri,
+      requireOceanBase,
+      eagerOceanBaseDdls
+    };
+  }
+
+  if (requireOceanBase && oceanBaseUri === undefined) {
+    throw new DbConfigurationError(
+      'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+    );
+  }
+
+  return {
+    dialect: 'mongo',
+    oceanBaseUri,
+    oceanBaseLogUri,
+    requireOceanBase,
+    eagerOceanBaseDdls
+  };
+};
+
+const SAFE_OB_IDENTIFIER_RE = /^[a-z0-9_]+$/;
+const MAX_OB_IDENTIFIER_BYTES = 64;
+
+const assertSafeOceanBaseIdentifier = (value: string, label: string): string => {
+  if (
+    !SAFE_OB_IDENTIFIER_RE.test(value) ||
+    Buffer.byteLength(value, 'utf8') > MAX_OB_IDENTIFIER_BYTES
+  ) {
+    throw new DbConfigurationError(
+      `Invalid OceanBase test identifier for ${label}: expected /^[a-z0-9_]+$/ within ${MAX_OB_IDENTIFIER_BYTES} bytes`
+    );
+  }
+  return value;
+};
+
+const TEST_SUITE_CREATE_TABLE_RE =
+  /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
+const TEST_SUITE_SQL_COMMENTS_AND_STRINGS_RE =
+  /'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|--[^\n]*/g;
+const TEST_SUITE_SQL_COMMENTS_ONLY_RE = /\/\*[\s\S]*?\*\/|--[^\n]*/g;
+const TEST_SUITE_TABLE_REF_RE =
+  /\b(?:FROM|JOIN|INTO|UPDATE|TABLE|DESCRIBE|DESC)\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
+const TEST_SUITE_CLAUSE_STOP_RE =
+  /\b(?:WHERE|SET|ON|USING|JOIN|INNER|LEFT|RIGHT|CROSS|NATURAL|GROUP|HAVING|ORDER|LIMIT|UNION|VALUES|SELECT)\b|[);]/i;
+const TEST_SUITE_COMMA_TABLE_ITEM_RE =
+  /^\s*(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/;
+const TEST_SUITE_MUTATING_KEYWORDS = new Set([
+  'INSERT',
+  'REPLACE',
+  'UPDATE',
+  'DELETE',
+  'TRUNCATE',
+  'LOAD'
+]);
+
+const stripSqlCommentsAndStrings = (sqlText: string): string =>
+  sqlText.replace(TEST_SUITE_SQL_COMMENTS_AND_STRINGS_RE, ' ');
+
+const stripSqlCommentsKeepingQuoted = (sqlText: string): string =>
+  sqlText.replace(TEST_SUITE_SQL_COMMENTS_ONLY_RE, ' ');
+
+const buildOceanBaseDdlMap = (ddls: readonly string[]): Map<string, string[]> => {
+  const map = new Map<string, string[]>();
+  for (const ddl of ddls) {
+    const trimmed = ddl.trim();
+    if (trimmed.length === 0) continue;
+    const masked = stripSqlCommentsKeepingQuoted(trimmed).replace(
+      /'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"/g,
+      ' '
+    );
+    for (const match of masked.matchAll(TEST_SUITE_CREATE_TABLE_RE)) {
+      const tableName = match[1] ?? match[2];
+      if (!tableName) continue;
+      const existing = map.get(tableName) ?? [];
+      if (!existing.includes(trimmed)) {
+        existing.push(trimmed);
+      }
+      map.set(tableName, existing);
+    }
+  }
+  return map;
+};
+
+const extractCommaSeparatedTables = (
+  segment: string,
+  knownTables: ReadonlySet<string>,
+  target: Set<string>
+): void => {
+  const stopMatch = TEST_SUITE_CLAUSE_STOP_RE.exec(segment);
+  const clause = stopMatch ? segment.slice(0, stopMatch.index) : segment;
+  for (const part of clause.split(',')) {
+    const match = TEST_SUITE_COMMA_TABLE_ITEM_RE.exec(part);
+    const tableName = match?.[1] ?? match?.[2];
+    if (tableName && knownTables.has(tableName)) {
+      target.add(tableName);
+    }
+  }
+};
+
+const extractReferencedOceanBaseTables = (
+  strippedSql: string,
+  knownTables: ReadonlySet<string>
+): string[] => {
+  const found = new Set<string>();
+  for (const match of strippedSql.matchAll(TEST_SUITE_TABLE_REF_RE)) {
+    const tableName = match[1] ?? match[2];
+    if (tableName && knownTables.has(tableName)) {
+      found.add(tableName);
+    }
+  }
+  for (const match of strippedSql.matchAll(/\bFROM\s+/gi)) {
+    extractCommaSeparatedTables(
+      strippedSql.slice((match.index ?? 0) + match[0].length),
+      knownTables,
+      found
+    );
+  }
+  for (const match of strippedSql.matchAll(/\bUPDATE\s+(?:LOW_PRIORITY\s+)?(?:IGNORE\s+)?/gi)) {
+    extractCommaSeparatedTables(
+      strippedSql.slice((match.index ?? 0) + match[0].length),
+      knownTables,
+      found
+    );
+  }
+  return Array.from(found);
+};
+
+const analyzeOceanBaseMutation = (
+  sqlText: string,
+  knownTables: ReadonlySet<string>
+): { mutating: boolean; tables: string[] } => {
+  const stripped = stripSqlCommentsAndStrings(sqlText).trimStart();
+  const leadingKeyword = stripped.match(/^([A-Za-z]+)/)?.[1]?.toUpperCase();
+  if (leadingKeyword === undefined) {
+    return { mutating: false, tables: [] };
+  }
+
+  if (leadingKeyword === 'WITH') {
+    if (!/\b(?:INSERT|REPLACE|UPDATE|DELETE)\b/i.test(stripped)) {
+      return { mutating: false, tables: [] };
+    }
+    return { mutating: true, tables: extractReferencedOceanBaseTables(stripped, knownTables) };
+  }
+
+  if (!TEST_SUITE_MUTATING_KEYWORDS.has(leadingKeyword)) {
+    return { mutating: false, tables: [] };
+  }
+
+  if (leadingKeyword === 'INSERT' || leadingKeyword === 'REPLACE') {
+    const match = stripped.match(
+      /^(?:INSERT|REPLACE)(?:\s+(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE))*\s+(?:INTO\s+)?(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/i
+    );
+    const tableName = match?.[1] ?? match?.[2];
+    return {
+      mutating: true,
+      tables: tableName && knownTables.has(tableName) ? [tableName] : []
+    };
+  }
+
+  if (leadingKeyword === 'TRUNCATE') {
+    const match = stripped.match(
+      /^TRUNCATE\s+(?:TABLE\s+)?(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/i
+    );
+    const tableName = match?.[1] ?? match?.[2];
+    return {
+      mutating: true,
+      tables: tableName && knownTables.has(tableName) ? [tableName] : []
+    };
+  }
+
+  if (leadingKeyword === 'LOAD') {
+    const match = stripped.match(
+      /\bINTO\s+TABLE\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/i
+    );
+    const tableName = match?.[1] ?? match?.[2];
+    return {
+      mutating: true,
+      tables: tableName && knownTables.has(tableName) ? [tableName] : []
+    };
+  }
+
+  if (leadingKeyword === 'UPDATE') {
+    const body = stripped.replace(/^UPDATE(?:\s+(?:LOW_PRIORITY|IGNORE))*\s+/i, '');
+    const setIdx = body.search(/\bSET\b/i);
+    const tableSlice = setIdx >= 0 ? body.slice(0, setIdx) : body;
+    const found = new Set<string>();
+    extractCommaSeparatedTables(tableSlice, knownTables, found);
+    for (const match of tableSlice.matchAll(
+      /\bJOIN\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi
+    )) {
+      const tableName = match[1] ?? match[2];
+      if (tableName && knownTables.has(tableName)) {
+        found.add(tableName);
+      }
+    }
+    return { mutating: true, tables: Array.from(found) };
+  }
+
+  // DELETE（兼容单表、多表别名 `DELETE a FROM t1 a JOIN t2 b` 与 `USING` 语法）
+  const fromMatch = /\b(?:FROM|USING)\s+/i.exec(stripped);
+  if (!fromMatch) {
+    return { mutating: true, tables: [] };
+  }
+  const rest = stripped.slice(fromMatch.index + fromMatch[0].length);
+  const stopIdx = rest.search(/\b(?:WHERE|ORDER|GROUP|HAVING|LIMIT)\b|;/i);
+  const tableSlice = stopIdx >= 0 ? rest.slice(0, stopIdx) : rest;
+  return {
+    mutating: true,
+    tables: extractReferencedOceanBaseTables(`FROM ${tableSlice}`, knownTables)
+  };
+};
+
+const isOceanBaseTableNotFoundError = (error: unknown): boolean => {
+  const codes = collectTestErrorCodes(error);
+  return codes.includes(1146) || codes.includes('ER_NO_SUCH_TABLE');
+};
+
+const patchOceanBaseSuiteExecutor = (
+  executor: ReturnType<Kysely<any>['getExecutor']>,
+  beforeQuery: (compiledQuery: CompiledQuery) => Promise<void>
+): (() => void) => {
+  const execDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
+  const streamDescriptor = Object.getOwnPropertyDescriptor(executor, 'stream');
+  const originalExecuteQuery = executor.executeQuery.bind(executor);
+  const originalStream = executor.stream.bind(executor);
+
+  const patchedExecuteQuery: typeof executor.executeQuery = async <R>(
+    compiledQuery: CompiledQuery<R>,
+    options?: Parameters<typeof executor.executeQuery>[1]
+  ): Promise<QueryResult<R>> => {
+    await beforeQuery(compiledQuery);
+    return originalExecuteQuery(compiledQuery, options);
+  };
+
+  const patchedStream: typeof executor.stream = async function* <R>(
+    compiledQuery: CompiledQuery,
+    chunkSize: number,
+    options?: Parameters<typeof executor.stream>[2]
+  ): AsyncIterableIterator<QueryResult<R>> {
+    await beforeQuery(compiledQuery);
+    yield* originalStream<R>(compiledQuery, chunkSize, options);
+  };
+
+  executor.executeQuery = patchedExecuteQuery;
+  executor.stream = patchedStream;
+
+  return () => {
+    if (execDescriptor !== undefined) {
+      Object.defineProperty(executor, 'executeQuery', execDescriptor);
+    } else {
+      Reflect.deleteProperty(executor, 'executeQuery');
+    }
+    if (streamDescriptor !== undefined) {
+      Object.defineProperty(executor, 'stream', streamDescriptor);
+    } else {
+      Reflect.deleteProperty(executor, 'stream');
+    }
+  };
+};
+
+export type OceanBaseProvisionedTestRun = {
+  dbPrefix: string;
+  teardown: () => Promise<void>;
+};
+
+const dropOceanBaseDatabasesByPrefix = async ({
+  uri,
+  dbPrefix,
+  escapeLike
+}: {
+  uri: string;
+  dbPrefix: string;
+  escapeLike: (value: string) => string;
+}): Promise<void> => {
+  const { createPool } = await import('mysql2');
+  const pool = createPool({ uri, connectionLimit: 2 }).promise();
+  try {
+    const likePattern = `${escapeLike(`${dbPrefix}_`)}%`;
+    const [rows] = await pool.query(
+      "SELECT SCHEMA_NAME AS schema_name FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ? OR SCHEMA_NAME LIKE ? ESCAPE '!'",
+      [dbPrefix, likePattern]
+    );
+    const records = Array.isArray(rows) ? rows : [];
+    for (const row of records) {
+      const schemaName =
+        isPlainRecord(row) && typeof row.schema_name === 'string' ? row.schema_name : '';
+      if (
+        (schemaName === dbPrefix || schemaName.startsWith(`${dbPrefix}_`)) &&
+        SAFE_OB_IDENTIFIER_RE.test(schemaName)
+      ) {
+        await pool.query(`DROP DATABASE IF EXISTS \`${schemaName}\``).catch(() => undefined);
+      }
+    }
+  } finally {
+    await pool.end().catch(() => undefined);
+  }
+};
+
+/**
+ * 在 Vitest `globalSetup` 阶段校验 OceanBase/SeekDB 连通性并分配本轮测试运行专属数据库前缀；
+ * `teardown()` 按精确前缀枚举并删除本轮所有 Worker 主/日志隔离库，避免残留或误删其他库。
+ */
+export const provisionOceanBaseTestRun = async ({
+  uri,
+  logUri
+}: {
+  uri: string;
+  logUri?: string;
+}): Promise<OceanBaseProvisionedTestRun> => {
+  const normalizedUri = uri.trim();
+  if (normalizedUri.length === 0) {
+    throw new DbConfigurationError('OceanBase test uri must be a non-empty string');
+  }
+  const normalizedLogUri = logUri?.trim() || undefined;
+  const distinctLogUri =
+    normalizedLogUri !== undefined && normalizedLogUri !== normalizedUri
+      ? normalizedLogUri
+      : undefined;
+
+  const [{ createPool }, { escapeOceanBaseLikePattern }] = await Promise.all([
+    import('mysql2'),
+    import('../db/oceanbase/base')
+  ]);
+
+  const probeServer = async (targetUri: string, envLabel: string): Promise<void> => {
+    const pool = createPool({ uri: targetUri, connectionLimit: 1 }).promise();
+    try {
+      await pool.query('SELECT 1');
+    } catch (error) {
+      throw new DbConfigurationError(
+        `Failed to connect to OceanBase test server (${envLabel})`,
+        error
+      );
+    } finally {
+      await pool.end().catch(() => undefined);
+    }
+  };
+
+  await probeServer(normalizedUri, 'FASTGPT_TEST_OCEANBASE_URI');
+  if (distinctLogUri !== undefined) {
+    await probeServer(distinctLogUri, 'FASTGPT_TEST_OCEANBASE_LOG_URI');
+  }
+
+  const dbPrefix = assertSafeOceanBaseIdentifier(
+    buildWorkerIsolatedDatabaseName('fg_t_ob'),
+    'dbPrefix'
+  );
+
+  let teardownPromise: Promise<void> | undefined;
+  const teardown = (): Promise<void> => {
+    teardownPromise ??= (async () => {
+      await dropOceanBaseDatabasesByPrefix({
+        uri: normalizedUri,
+        dbPrefix,
+        escapeLike: escapeOceanBaseLikePattern
+      });
+      if (distinctLogUri !== undefined) {
+        await dropOceanBaseDatabasesByPrefix({
+          uri: distinctLogUri,
+          dbPrefix,
+          escapeLike: escapeOceanBaseLikePattern
+        });
+      }
+    })();
+    return teardownPromise;
+  };
+
+  return { dbPrefix, teardown };
+};
+
+export type CreateOceanBaseTestSuiteOptions = {
+  uri: string;
+  dbPrefix: string;
+  ddls: readonly string[];
+  logUri?: string;
+  eagerCreateDdls?: boolean;
+  maxConnections?: number;
+};
+
+export type OceanBaseTestSuiteHandle = {
+  dialect: 'oceanbase';
+  mainDbName: string;
+  logDbName?: string;
+  mainWriteUrl: string;
+  logWriteUrl?: string;
+  /** 在非事务引导连接上幂等建表（不会隐式提交测试活跃事务）。 */
+  ensureTables: (tables: readonly string[], datasource?: DbDatasource) => Promise<void>;
+  /** 仅清空本用例实际写入过的脏表（与 `clearTestMongoDirtyCollections` 对称）；单表清理失败保留脏态并抛出。 */
+  clearDirtyTables: () => Promise<void>;
+  /** 通过当前测试套执行器写入原始行，自动触发惰性建表与脏表追踪。 */
+  insertRawRow: (params: {
+    table: string;
+    row: Record<string, unknown>;
+    datasource?: DbDatasource;
+  }) => Promise<void>;
+  getCreatedTables: (datasource?: DbDatasource) => string[];
+  getDirtyTables: (datasource?: DbDatasource) => string[];
+  close: () => Promise<void>;
+};
+
+/**
+ * 为 `test/setup.ts` 与 `pro/admin/test/support/setup.ts` 装配纯 OceanBase 测试运行态（零 `fallbackMongo`）：
+ * - 按 Vitest Worker 分配 `${dbPrefix}_p<worker>` 隔离库（独立 `logUri` 时额外分配 `_log_p<worker>`）；
+ * - 拦截 `executeQuery` 与 `stream`（含 `runInTransaction` 活跃事务连接），在非事务引导池上按需惰性建表
+ *   （避免每轮测试无谓全量执行 100+ `CREATE TABLE` 且不在测试事务内触发隐式提交）；
+ * - 仅追踪写语句命中的脏表，`onTestFinished` 精准 `DELETE FROM` 并在 `close()` 释放全部句柄（由 `globalSetup` 统一删库）。
+ */
+export const createOceanBaseTestSuite = async ({
+  uri,
+  dbPrefix,
+  ddls,
+  logUri,
+  eagerCreateDdls = false,
+  maxConnections = 10
+}: CreateOceanBaseTestSuiteOptions): Promise<OceanBaseTestSuiteHandle> => {
+  await closeDbRuntime();
+
+  const normalizedUri = uri.trim();
+  const normalizedLogUri = logUri?.trim() || undefined;
+  const distinctLogUri =
+    normalizedLogUri !== undefined && normalizedLogUri !== normalizedUri
+      ? normalizedLogUri
+      : undefined;
+  const safePrefix = assertSafeOceanBaseIdentifier(dbPrefix, 'dbPrefix');
+  const workerToken = getWorkerToken().toLowerCase();
+  const mainDbName = assertSafeOceanBaseIdentifier(`${safePrefix}_p${workerToken}`, 'mainDbName');
+  const logDbName =
+    distinctLogUri !== undefined
+      ? assertSafeOceanBaseIdentifier(`${safePrefix}_log_p${workerToken}`, 'logDbName')
+      : undefined;
+
+  const [{ createPool }, { createOceanBaseRuntimeDeps }, { sql }] = await Promise.all([
+    import('mysql2'),
+    import('../db/oceanbase/runtime'),
+    import('kysely')
+  ]);
+
+  const ensureDatabaseExists = async (serverUri: string, targetDbName: string): Promise<void> => {
+    const adminPool = createPool({ uri: serverUri, connectionLimit: 1 }).promise();
+    try {
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${targetDbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+    } finally {
+      await adminPool.end().catch(() => undefined);
+    }
+  };
+
+  await ensureDatabaseExists(normalizedUri, mainDbName);
+  if (distinctLogUri !== undefined && logDbName !== undefined) {
+    await ensureDatabaseExists(distinctLogUri, logDbName);
+  }
+
+  const mainWriteUrl = withDatabaseNameInUrl(normalizedUri, mainDbName);
+  const logWriteUrl =
+    distinctLogUri !== undefined && logDbName !== undefined
+      ? withDatabaseNameInUrl(distinctLogUri, logDbName)
+      : undefined;
+
+  const ddlByTable = buildOceanBaseDdlMap(ddls);
+  const knownTables = new Set<string>(ddlByTable.keys());
+
+  const bootstrapDeps = createOceanBaseRuntimeDeps({
+    mainWriteUrl,
+    logWriteUrl,
+    maxConnections: 2
+  });
+  const runtimeDeps = createOceanBaseRuntimeDeps({
+    mainWriteUrl,
+    logWriteUrl,
+    maxConnections
+  });
+
+  const bootstrapDbs: Record<DbDatasource, Kysely<any>> = {
+    main: bootstrapDeps.oceanBaseExecutorResolver({ datasource: 'main' }),
+    log: bootstrapDeps.oceanBaseExecutorResolver({ datasource: 'log' })
+  };
+
+  const createdByDs: Record<DbDatasource, Set<string>> = {
+    main: new Set<string>(),
+    log: new Set<string>()
+  };
+  const dirtyByDs: Record<DbDatasource, Set<string>> = {
+    main: new Set<string>(),
+    log: new Set<string>()
+  };
+  const needsFullCleanupByDs: Record<DbDatasource, boolean> = {
+    main: false,
+    log: false
+  };
+  const inFlightCreates = new Map<string, Promise<void>>();
+  let cleaningDepth = 0;
+
+  const resolvePhysicalDs = (datasource: DbDatasource): DbDatasource =>
+    datasource === 'log' && logWriteUrl !== undefined ? 'log' : 'main';
+
+  const ensureTables = async (
+    tables: readonly string[],
+    datasource: DbDatasource = 'main'
+  ): Promise<void> => {
+    const physicalDs = resolvePhysicalDs(datasource);
+    const createdSet = createdByDs[physicalDs];
+    const targetDb = bootstrapDbs[physicalDs];
+
+    for (const tableName of tables) {
+      if (createdSet.has(tableName)) continue;
+      const tableDdls = ddlByTable.get(tableName);
+      if (!tableDdls || tableDdls.length === 0) continue;
+
+      const flightKey = `${physicalDs}:${tableName}`;
+      let pending = inFlightCreates.get(flightKey);
+      if (pending === undefined) {
+        pending = (async () => {
+          for (const ddl of tableDdls) {
+            await sql.raw(ddl).execute(targetDb);
+          }
+          createdSet.add(tableName);
+        })().finally(() => {
+          inFlightCreates.delete(flightKey);
+        });
+        inFlightCreates.set(flightKey, pending);
+      }
+      await pending;
+    }
+  };
+
+  let primaryRuntime: DbRuntime | undefined;
+  let originalGetResolver: DbRuntime['getOceanBaseExecutorResolver'] | undefined;
+  const restorers: Array<() => void> = [];
+  const wrappedExecutors = new WeakSet<object>();
+
+  try {
+    primaryRuntime = configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl,
+      ...(logWriteUrl !== undefined ? { logWriteUrl } : {}),
+      ...runtimeDeps
+    });
+
+    originalGetResolver = primaryRuntime.getOceanBaseExecutorResolver;
+    const boundGetResolver = originalGetResolver.bind(primaryRuntime);
+
+    primaryRuntime.getOceanBaseExecutorResolver = () => {
+      const realResolver = boundGetResolver();
+      return (args) => {
+        const physicalDs = resolvePhysicalDs(args.datasource);
+        const db = realResolver(args) as Kysely<any>;
+        const executor = db.getExecutor();
+        if (!wrappedExecutors.has(executor)) {
+          wrappedExecutors.add(executor);
+          restorers.push(
+            patchOceanBaseSuiteExecutor(executor, async (compiledQuery) => {
+              const stripped = stripSqlCommentsAndStrings(compiledQuery.sql);
+              const referenced = extractReferencedOceanBaseTables(stripped, knownTables);
+              if (referenced.length > 0) {
+                await ensureTables(referenced, physicalDs);
+              }
+              if (cleaningDepth === 0) {
+                const mutation = analyzeOceanBaseMutation(compiledQuery.sql, knownTables);
+                if (mutation.mutating) {
+                  if (mutation.tables.length > 0) {
+                    for (const table of mutation.tables) {
+                      dirtyByDs[physicalDs].add(table);
+                    }
+                  } else {
+                    needsFullCleanupByDs[physicalDs] = true;
+                  }
+                }
+              }
+            })
+          );
+        }
+        return db;
+      };
+    };
+
+    if (eagerCreateDdls) {
+      await ensureTables(Array.from(knownTables), 'main');
+      if (logWriteUrl !== undefined) {
+        await ensureTables(Array.from(knownTables), 'log');
+      }
+    }
+
+    const clearDatasourceDirtyTables = async (physicalDs: DbDatasource): Promise<void> => {
+      const dirtySet = dirtyByDs[physicalDs];
+      const targets = needsFullCleanupByDs[physicalDs]
+        ? Array.from(createdByDs[physicalDs])
+        : Array.from(dirtySet);
+      if (targets.length === 0) {
+        needsFullCleanupByDs[physicalDs] = false;
+        return;
+      }
+
+      const targetDb = bootstrapDbs[physicalDs];
+      let firstError: unknown;
+      for (const table of targets) {
+        try {
+          await sql.raw(`DELETE FROM \`${table}\``).execute(targetDb);
+          dirtySet.delete(table);
+        } catch (error) {
+          if (isOceanBaseTableNotFoundError(error)) {
+            dirtySet.delete(table);
+            continue;
+          }
+          // 保留失败表的脏状态，防止静默跳过残留数据。
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) {
+        throw firstError;
+      }
+      if (needsFullCleanupByDs[physicalDs]) {
+        needsFullCleanupByDs[physicalDs] = false;
+      }
+    };
+
+    const clearDirtyTables = async (): Promise<void> => {
+      cleaningDepth += 1;
+      try {
+        await clearDatasourceDirtyTables('main');
+        if (logWriteUrl !== undefined) {
+          await clearDatasourceDirtyTables('log');
+        }
+      } finally {
+        cleaningDepth -= 1;
+      }
+    };
+
+    const insertRawRow: OceanBaseTestSuiteHandle['insertRawRow'] = async ({
+      table,
+      row,
+      datasource = 'main'
+    }) => {
+      const physicalDs = resolvePhysicalDs(datasource);
+      await ensureTables([table], physicalDs);
+      const targetDb = runtimeDeps.oceanBaseExecutorResolver({ datasource: physicalDs });
+      cleaningDepth += 1;
+      try {
+        await targetDb.insertInto(table).values(row).execute();
+      } finally {
+        cleaningDepth -= 1;
+      }
+      if (knownTables.has(table)) {
+        dirtyByDs[physicalDs].add(table);
+      } else {
+        needsFullCleanupByDs[physicalDs] = true;
+      }
+    };
+
+    let closePromise: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+      closePromise ??= (async () => {
+        let cleanupError: unknown;
+        try {
+          await clearDirtyTables();
+        } catch (error) {
+          cleanupError = error;
+        }
+        if (primaryRuntime !== undefined && originalGetResolver !== undefined) {
+          primaryRuntime.getOceanBaseExecutorResolver = originalGetResolver;
+        }
+        for (let index = restorers.length - 1; index >= 0; index -= 1) {
+          restorers[index]?.();
+        }
+        restorers.length = 0;
+
+        const closeResults = await Promise.allSettled([
+          primaryRuntime !== undefined ? closeOwnedDbRuntime(primaryRuntime) : Promise.resolve(),
+          bootstrapDeps.closeHandler()
+        ]);
+        if (cleanupError !== undefined) {
+          throw cleanupError;
+        }
+        const firstRejected = closeResults.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected'
+        );
+        if (firstRejected !== undefined) {
+          throw firstRejected.reason;
+        }
+      })();
+      return closePromise;
+    };
+
+    return {
+      dialect: 'oceanbase',
+      mainDbName,
+      logDbName,
+      mainWriteUrl,
+      logWriteUrl,
+      ensureTables,
+      clearDirtyTables,
+      insertRawRow,
+      getCreatedTables: (datasource = 'main') =>
+        Array.from(createdByDs[resolvePhysicalDs(datasource)]),
+      getDirtyTables: (datasource = 'main') => Array.from(dirtyByDs[resolvePhysicalDs(datasource)]),
+      close
+    };
+  } catch (error) {
+    if (primaryRuntime !== undefined && originalGetResolver !== undefined) {
+      primaryRuntime.getOceanBaseExecutorResolver = originalGetResolver;
+    }
+    for (let index = restorers.length - 1; index >= 0; index -= 1) {
+      restorers[index]?.();
+    }
+    if (primaryRuntime !== undefined) {
+      await closeOwnedDbRuntime(primaryRuntime).catch(() => undefined);
+    } else {
+      await runtimeDeps.closeHandler().catch(() => undefined);
+    }
+    await bootstrapDeps.closeHandler().catch(() => undefined);
+    throw error;
+  }
+};
+
+/**
+ * 获取当前测试进程活跃的数据库方言：优先读取已配置 `DbRuntime`，未配置时回退解析 `FASTGPT_TEST_DB_DIALECT`。
+ */
+export const getActiveTestDbDialect = (): DbDialect =>
+  getConfiguredDbRuntime()?.dialect ?? resolveTestDbDialectConfig().dialect;
+
+/**
+ * 在当前共享测试运行态（MongoDB 或 OceanBase）写入单条原始行，供脏数据/历史兼容及跨引擎测试复用。
+ *
+ * - MongoDB 下写入共享连接 `collection`，自动触发 `monitorCommands` 脏集合清理；
+ * - OceanBase 下通过活跃 `DbRuntime` 执行器写入 `table`，自动触发惰性建表与脏表清理；
+ * - 使用独立 `createMongoTestHarness` / `createOceanBaseTestHarness` 的契约测试应继续使用各自 `harness.insertRawRow`。
+ */
+export const insertActiveTestRawRow = async ({
+  datasource = 'main',
+  mongo,
+  oceanbase
+}: {
+  datasource?: DbDatasource;
+  mongo: { collection: string; doc: Record<string, unknown> };
+  oceanbase: { table: string; row: Record<string, unknown> };
+}): Promise<void> => {
+  const runtime = getDbRuntime();
+  if (runtime.dialect === 'oceanbase') {
+    const db = runtime.getOceanBaseExecutorResolver()({ datasource }) as Kysely<any>;
+    await db.insertInto(oceanbase.table).values(oceanbase.row).execute();
+    return;
+  }
+
+  const client =
+    datasource === 'log' && runtime.hasSeparateLogDatabase()
+      ? getSharedMongoLogConnection()
+      : getSharedMongoConnection();
+  const db = client.connection.db;
+  if (client.connection.readyState !== 1 || db === undefined) {
+    throw new DbConfigurationError(
+      'Active shared Mongo test connection is not ready; use harness.insertRawRow() inside isolated createMongoTestHarness tests'
+    );
+  }
+  await db.collection(mongo.collection).insertOne(mongo.doc);
 };
