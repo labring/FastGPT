@@ -38,6 +38,7 @@ import {
 } from '../../../core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '../../../core/chat/utils/prepare';
 import { dispatchWorkFlow } from '../../../core/workflow/dispatch';
+import { resolveAppSandboxUserId } from '../../../core/ai/sandbox/utils/id';
 import {
   filterWorkflowQueryFiles,
   getWorkflowFileLimits
@@ -413,6 +414,12 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     roundState.preparedRound = preparedRound;
     roundState.sourceId = chatSource.sourceId;
 
+    const sandboxUserId = resolveAppSandboxUserId({
+      type: 'channel',
+      outLinkId: String(outLinkConfig._id),
+      chatUserId
+    });
+
     const {
       assistantResponses,
       newVariables,
@@ -435,7 +442,9 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
         ...(await getRunningUserInfoByTmbId(app.tmbId)),
         isAnonymousVisitor: true
       },
-      uid: chatUserId || outLinkConfig.tmbId,
+      // 第三方渠道缺失 chatUserId 时绝不可回落外链创建者 tmbId，统一使用隔离后的渠道沙盒标识。
+      uid: chatUserId || sandboxUserId,
+      sandboxUserId,
       chatId: preparedRound.chatId,
       responseChatItemId: preparedRound.responseChatItemId,
       resourceContext: createWorkflowResourceContext({

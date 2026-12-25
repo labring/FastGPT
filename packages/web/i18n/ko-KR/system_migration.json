@@ -103,5 +103,10 @@
   "migrations.20261203_backfill_user_external_accounts.description": "시작 후 백그라운드에서 독립적으로 기존 외부 인증 사용자(WeChat, GitHub, Google, Microsoft 및 명확히 식별되는 SaaS WeCom)를 배치 스캔하여 기존 username을 변경하지 않고 user_external_accounts 바인딩을 보충합니다. 일반 SSO 및 모호한 wecom- 접두사 계정은 로그인 또는 동기화 시 자동 보충되도록 건너뛴 뒤 전체 바인딩 무결성을 검증합니다.",
   "migrations.20261203_backfill_user_external_accounts.users": "외부 ID 바인딩 백필",
   "migrations.20261203_backfill_user_external_accounts.validation": "외부 ID 바인딩 무결성 검증",
-  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 또는 동기화 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다."
+  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 또는 동기화 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다.",
+  "migrations.20261225_isolate_external_sandbox_principals.name": "기존 외부 샌드박스를 격리된 네임스페이스로 마이그레이션",
+  "migrations.20261225_isolate_external_sandbox_principals.description": "수동 실행 전에 모든 App, Pro 및 Worker 노드가 새 버전으로 업그레이드 및 재시작되었고 구버전 쓰기가 종료되었는지 확인하세요. 내부 24자리 hex 멤버 샌드박스는 건드리지 않고 안정 커서로 기존 외부 App 샌드박스를 스캔합니다. 기존 인스턴스를 먼저 안전하게 아카이브한 뒤(실행/중지 인스턴스는 하나씩 아카이브), 업그레이드 창에서 생성된 동일 격리 식별자의 충돌 신규 샌드박스가 있으면 신규 인스턴스를 완전히 삭제하고 기존 S3 아카이브를 유지한 채 제자리에서 마이그레이션합니다. 판별 불가 레코드는 안전하게 건너뛰며 멱등적으로 재실행할 수 있습니다.",
+  "migrations.20261225_isolate_external_sandbox_principals.migrate": "기존 외부 샌드박스 네임스페이스 마이그레이션",
+  "migrations.20261225_isolate_external_sandbox_principals.validation": "마이그레이션된 샌드박스 네임스페이스 검증",
+  "migrations.20261225_isolate_external_sandbox_principals.result": "기존 외부 샌드박스 {{scannedCount}}건을 스캔했습니다: 아카이브 인스턴스 {{migratedCount}}건 제자리 마이그레이션, 실행/중지 인스턴스 {{archivedThenMigratedCount}}건 아카이브 후 마이그레이션, 충돌 신규 샌드박스 {{replacedConflictCount}}건 교체, 판별 불가 또는 삭제 중 레코드 {{skippedCount}}건 안전하게 건너뜀."
 }

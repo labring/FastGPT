@@ -49,7 +49,10 @@ import {
 import { collectPersistChatFileKeys, persistChatFiles } from './utils/persistChatFiles';
 import type { ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
-import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  APP_SANDBOX_ENABLED_CHAT_METADATA_KEY,
+  MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
 import { chatCheckpointService } from '../workflow/checkpoint/service';
 import type { WorkflowSuspendResult } from '../workflow/checkpoint/type';
@@ -59,6 +62,7 @@ const logger = getLogger(LogCategories.MODULE.CHAT);
 export type ChatSystemMetadata = {
   originIp?: string;
   [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]?: boolean;
+  [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]?: boolean;
 };
 
 export type Props = ChatSourceParams & {
@@ -366,7 +370,7 @@ const getRuntimeChatSummary = (summary?: WorkflowRuntimeSummaryType): ChatSummar
  * 合并会话 metadata，隔离客户端自由结构 metadata 与服务端可信 systemMetadata。
  * 保留系统字段（originIp、调试沙盒标记）只接受 systemMetadata 或既有合法值，禁止客户端覆盖。
  */
-const mergeChatMetadata = ({
+export const mergeChatMetadata = ({
   existingMetadata,
   metadata = {},
   systemMetadata,
@@ -380,6 +384,7 @@ const mergeChatMetadata = ({
   const {
     originIp: _clientOriginIp,
     [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: _clientSandboxEnabled,
+    [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: _clientMcpPublishAuthProxy,
     ...sanitizedClientMetadata
   } = metadata;
 
@@ -406,6 +411,17 @@ const mergeChatMetadata = ({
     }
   } else {
     delete merged[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY];
+  }
+
+  if (source === ChatSourceEnum.mcpPublish) {
+    if (typeof systemMetadata?.[MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY] === 'boolean') {
+      merged[MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY] =
+        systemMetadata[MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY];
+    } else if (typeof existingMetadata?.[MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY] !== 'boolean') {
+      delete merged[MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY];
+    }
+  } else {
+    delete merged[MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY];
   }
 
   return merged;

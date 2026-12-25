@@ -1,5 +1,6 @@
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -7,9 +8,7 @@ const mocks = vi.hoisted(() => ({
   buildSandboxClientQueryFromChatSource: vi.fn(),
   createSandboxPreviewFileUrl: vi.fn(),
   getFileInfo: vi.fn(),
-  getSandboxClient: vi.fn(),
-  resolveRuntimePath: vi.fn(),
-  resolveSandboxPreviewPath: vi.fn()
+  getSandboxClient: vi.fn()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -31,8 +30,7 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/preview', async (importOri
   ...(await importOriginal<
     typeof import('@fastgpt/service/core/ai/sandbox/application/preview')
   >()),
-  createSandboxPreviewFileUrl: mocks.createSandboxPreviewFileUrl,
-  resolveSandboxPreviewPath: mocks.resolveSandboxPreviewPath
+  createSandboxPreviewFileUrl: mocks.createSandboxPreviewFileUrl
 }));
 
 import apiHandler from '@/pages/api/core/ai/sandbox/getHtmlPreviewLink';
@@ -67,23 +65,19 @@ describe('sandbox getHtmlPreviewLink API', () => {
       userId: 'user-1',
       chatId: 'chat-1'
     });
-    mocks.resolveRuntimePath.mockImplementation((filePath: string) =>
-      filePath.startsWith('/') ? filePath : `/workspace/sessions/chat-1/${filePath}`
-    );
     mocks.getFileInfo.mockResolvedValue(
       new Map([
-        ['/workspace/sessions/chat-1/dist/index.html', { isDirectory: false, isFile: true }]
+        [
+          '/home/sandbox/workspace/sessions/chat-1/dist/index.html',
+          { isDirectory: false, isFile: true }
+        ],
+        ['/home/sandbox/workspace/dist/index.html', { isDirectory: false, isFile: true }]
       ])
     );
     mocks.getSandboxClient.mockResolvedValue({
-      resolveRuntimePath: mocks.resolveRuntimePath,
       runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
       opensandbox: { getFileInfo: mocks.getFileInfo }
     });
-    mocks.resolveSandboxPreviewPath.mockImplementation((runtimePath: string) => ({
-      providerPath: runtimePath,
-      relativePath: runtimePath.replace(/^\/workspace\//, '')
-    }));
     mocks.createSandboxPreviewFileUrl.mockResolvedValue(
       'https://agent-proxy.example.com/preview/a12345678901234567890123/dist/index.html'
     );
@@ -102,13 +96,9 @@ describe('sandbox getHtmlPreviewLink API', () => {
       outLinkAuthData: undefined,
       per: ReadPermissionVal
     });
-    expect(mocks.resolveRuntimePath).toHaveBeenCalledWith('dist/index.html', {
-      allowAbsolutePath: true
-    });
-    expect(mocks.resolveSandboxPreviewPath).toHaveBeenCalledWith(
-      '/workspace/sessions/chat-1/dist/index.html'
-    );
-    expect(mocks.getFileInfo).toHaveBeenCalledWith(['/workspace/sessions/chat-1/dist/index.html']);
+    expect(mocks.getFileInfo).toHaveBeenCalledWith([
+      '/home/sandbox/workspace/sessions/chat-1/dist/index.html'
+    ]);
     expect(mocks.createSandboxPreviewFileUrl).toHaveBeenCalledWith({
       context: {
         sandboxId,
@@ -128,21 +118,24 @@ describe('sandbox getHtmlPreviewLink API', () => {
     {
       target: { skillId: '507f1f77bcf86cd799439012' },
       sourceType: ChatSourceTypeEnum.skillEdit,
-      sourceId: '507f1f77bcf86cd799439012'
+      sourceId: '507f1f77bcf86cd799439012',
+      expectedRelativePath: 'dist/index.html'
     },
     {
       target: { appId: '507f1f77bcf86cd799439011', sourceType: ChatSourceTypeEnum.workflowBuilder },
       sourceType: ChatSourceTypeEnum.workflowBuilder,
-      sourceId: '507f1f77bcf86cd799439011'
+      sourceId: '507f1f77bcf86cd799439011',
+      expectedRelativePath: 'sessions/chat-1/dist/index.html'
     },
     {
       target: { outLinkAuthData: { shareId: 'share-1', outLinkUid: 'visitor-1' } },
       sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'authorized-shared-app'
+      sourceId: 'authorized-shared-app',
+      expectedRelativePath: 'sessions/chat-1/dist/index.html'
     }
   ])(
     'uses authorized $sourceType identity when creating preview sessions',
-    async ({ target, sourceType, sourceId }) => {
+    async ({ target, sourceType, sourceId, expectedRelativePath }) => {
       const req = {
         ...createReq(),
         body: { ...target, chatId: 'chat-1', filePath: 'dist/index.html' }
@@ -176,7 +169,7 @@ describe('sandbox getHtmlPreviewLink API', () => {
       expect(mocks.getSandboxClient).toHaveBeenCalledExactlyOnceWith(query);
       expect(mocks.createSandboxPreviewFileUrl).toHaveBeenCalledWith({
         context: query,
-        relativePath: 'sessions/chat-1/dist/index.html'
+        relativePath: expectedRelativePath
       });
     }
   );
@@ -191,6 +184,43 @@ describe('sandbox getHtmlPreviewLink API', () => {
     expect(mocks.createSandboxPreviewFileUrl).not.toHaveBeenCalled();
   });
 
+  it('fails fast with HTTP 400 before getSandboxClient on malformed, absolute, traversal or root preview paths', async () => {
+    for (const invalidPath of [
+      '/home/sandbox/workspace/sessions/chat-1/index.html',
+      '../other-chat/index.html',
+      'a\\b.html',
+      'dist//index.html',
+      'dist/./index.html',
+      'a\x00.html'
+    ]) {
+      await expect(handler(createReq(invalidPath))).rejects.toMatchObject({
+        statusCode: 400
+      });
+    }
+
+    // skillEdit 下 '.' 或空相对路径解析为工作区根，也必须在唤醒沙盒前以 HTTP 400 拒绝。
+    for (const skillRootPath of ['.', '']) {
+      mocks.authSandboxRuntimeSession.mockResolvedValueOnce({
+        uid: 'skillEdit',
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: '507f1f77bcf86cd799439012'
+      });
+      const skillCtx = createNextHttpContext({
+        body: {
+          skillId: '507f1f77bcf86cd799439012',
+          chatId: 'edit-debug',
+          filePath: skillRootPath
+        }
+      });
+      await expect(handler(skillCtx.req)).rejects.toMatchObject({
+        statusCode: 400
+      });
+    }
+
+    expect(mocks.getSandboxClient).not.toHaveBeenCalled();
+    expect(mocks.getFileInfo).not.toHaveBeenCalled();
+  });
+
   it('rejects missing files, directories and non-HTML file extensions', async () => {
     mocks.getFileInfo.mockResolvedValueOnce(new Map());
     await expect(handler(createReq())).rejects.toMatchObject({
@@ -199,7 +229,7 @@ describe('sandbox getHtmlPreviewLink API', () => {
     });
 
     mocks.getFileInfo.mockResolvedValueOnce(
-      new Map([['/workspace/sessions/chat-1/dist/index.html', { isDirectory: true }]])
+      new Map([['/home/sandbox/workspace/sessions/chat-1/dist/index.html', { isDirectory: true }]])
     );
     await expect(handler(createReq())).rejects.toMatchObject({
       statusCode: 400,
@@ -208,7 +238,10 @@ describe('sandbox getHtmlPreviewLink API', () => {
 
     mocks.getFileInfo.mockResolvedValueOnce(
       new Map([
-        ['/workspace/sessions/chat-1/dist/readme.txt', { isDirectory: false, isFile: true }]
+        [
+          '/home/sandbox/workspace/sessions/chat-1/dist/readme.txt',
+          { isDirectory: false, isFile: true }
+        ]
       ])
     );
     await expect(handler(createReq('dist/readme.txt'))).rejects.toMatchObject({

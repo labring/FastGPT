@@ -103,5 +103,10 @@
   "migrations.20261203_backfill_user_external_accounts.description": "يعمل بشكل مستقل في الخلفية بعد بدء التشغيل لفحص مستخدمي المصادقة الخارجية الحاليين (WeChat وGitHub وGoogle وMicrosoft وWeCom SaaS المحدد بوضوح) على دفعات واستكمال روابط user_external_accounts دون تعديل أسماء المستخدمين. يتم تخطي حسابات SSO العامة وحسابات wecom- الملتبسة لاستكمالها تلقائياً عند تسجيل الدخول أو المزامنة، يلي ذلك التحقق الكامل من الروابط.",
   "migrations.20261203_backfill_user_external_accounts.users": "استكمال روابط الهويات الخارجية",
   "migrations.20261203_backfill_user_external_accounts.validation": "التحقق من روابط الهويات الخارجية",
-  "migrations.20261203_backfill_user_external_accounts.result": "تم فحص {{scannedCount}} مستخدم، واستكمال {{backfilledCount}} رابط هوية خارجية، وتخطي {{skippedAmbiguousWecomCount}} حساب wecom- ملتبس بانتظار تسجيل الدخول أو المزامنة."
+  "migrations.20261203_backfill_user_external_accounts.result": "تم فحص {{scannedCount}} مستخدم، واستكمال {{backfilledCount}} رابط هوية خارجية، وتخطي {{skippedAmbiguousWecomCount}} حساب wecom- ملتبس بانتظار تسجيل الدخول أو المزامنة.",
+  "migrations.20261225_isolate_external_sandbox_principals.name": "ترحيل صناديق الرمل الخارجية القديمة إلى مساحات أسماء معزولة",
+  "migrations.20261225_isolate_external_sandbox_principals.description": "تأكد من ترقية جميع عقد App وPro وWorker إلى الإصدار الجديد وإعادة تشغيلها وتوقف عمليات الكتابة القديمة قبل التشغيل اليدوي. يفحص صناديق الرمل الخارجية القديمة للتطبيقات عبر مؤشر مستقر دون تعديل صناديق الأعضاء الداخليين؛ تتم أرشفة السجلات القديمة بأمان أولاً، وإذا كان هناك صندوق رمل جديد متعارض بنفس الهوية المعزولة فسيُحذف بالكامل قبل ترحيل القديم في مكانه مع الاحتفاظ بأرشيف S3 الحالي. يتم تخطي السجلات غير القابلة للحل بأمان، ويمكن إعادة التشغيل بأمان.",
+  "migrations.20261225_isolate_external_sandbox_principals.migrate": "ترحيل مساحات أسماء صناديق الرمل الخارجية",
+  "migrations.20261225_isolate_external_sandbox_principals.validation": "التحقق من مساحات أسماء صناديق الرمل المرحّلة",
+  "migrations.20261225_isolate_external_sandbox_principals.result": "تم فحص {{scannedCount}} صندوق رمل خارجي قديم: ترحيل {{migratedCount}} مؤرشف في مكانه، وأرشفة وترحيل {{archivedThenMigratedCount}} نشط/متوقف، واستبدال {{replacedConflictCount}} صندوق رمل هدف متعارض، وتخطي {{skippedCount}} سجل غير قابل للحل أو قيد الحذف بأمان."
 }

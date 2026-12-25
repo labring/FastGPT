@@ -65,7 +65,9 @@ describe('validateSystemMigrationRegistry', () => {
   });
 
   it('appends user external account backfill as an independent v4.19.0 task', () => {
-    const task = systemMigrations.find(({ id }) => id === '20261203_backfill_user_external_accounts');
+    const task = systemMigrations.find(
+      ({ id }) => id === '20261203_backfill_user_external_accounts'
+    );
     expect(task).toMatchObject({
       id: '20261203_backfill_user_external_accounts',
       version: '4.19.0',
@@ -76,6 +78,32 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('blockStartup');
     expect(task).not.toHaveProperty('manual');
     expect(task).not.toHaveProperty('delay');
+  });
+
+  it('registers external sandbox principal isolation as a manual v4.19.0 task after prior tasks', () => {
+    const tasks: readonly SystemMigration[] = systemMigrations;
+    const taskId = '20261225_isolate_external_sandbox_principals';
+    const task = tasks.find(({ id }) => id === taskId);
+    const taskIndex = tasks.findIndex(({ id }) => id === taskId);
+    const previousTaskIndex = tasks.findIndex(
+      ({ id }) => id === '20261213_reconcile_dataset_storage'
+    );
+    expect(taskIndex).toBeGreaterThan(previousTaskIndex);
+    expect(task).toMatchObject({
+      id: taskId,
+      version: '4.19.0',
+      manual: true,
+      requiresLegacyMongo: true,
+      progressSteps: [{ key: 'migrate' }, { key: 'validation' }]
+    });
+    expect(task?.delay).toBeUndefined();
+    expect(task?.independent).toBeUndefined();
+    expect(task?.resumable).toBeUndefined();
+    expect(task?.blockStartup).toBeUndefined();
+    const plan = createSystemMigrationPlan(systemMigrations);
+    expect(plan.backgroundMigrations).toContain(task);
+    expect(plan.startupMigrations).not.toContain(task);
+    expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
   it('rejects delayed manual execution', () => {
     expect(() =>

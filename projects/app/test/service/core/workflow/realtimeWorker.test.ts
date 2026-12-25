@@ -276,13 +276,18 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       await runAppChat({
         runId,
         chatId: 'shared-chat-id',
+        sandboxUserId: 'share:0123456789abcdef0123456789abcdef',
         query: undefined,
         shouldGenerateTitle: false
       });
     }
     expect(observed).toEqual([true, false]);
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
-      expect.objectContaining({ query: [{ text: { content: 'hi' } }] })
+      expect.objectContaining({
+        uid: 'uid-1',
+        sandboxUserId: 'share:0123456789abcdef0123456789abcdef',
+        query: [{ text: { content: 'hi' } }]
+      })
     );
   });
 

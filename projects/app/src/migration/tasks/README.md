@@ -11,6 +11,7 @@
 | `20261210_migrate_chat_interactive_checkpoints` | 管理员手动（`manual`） | 支持在线执行。确认旧版本（< 4.19）节点退出后按需手动启动；单遍按 `_id` 上界分批将 `chatitems` 历史旧交互卡片瘦身为纯展示结构（未回答旧卡统一落盘为 `expired`，不向 `chat_checkpoints` 重建活跃断点），并按 `__v` 版本校验清理旧断点与暂停 Agent 记忆以释放存储空间（若在线续跑在提交前读入旧记忆并于提交后写回，新增记忆保留、仅可能残余旧记忆键）。 |
 | `20261213_reconcile_dataset_storage` | 管理员手动（`manual`） | 支持在线执行。备份后确认旧节点退出、向量表及公私桶均由当前 Mongo 实例独占。逐项补建已完成分块中缺失的文本向量，不计入团队用量、不扣积分。按范围核对并登记孤儿向量删除。无匹配引用或有在途写入时保护向量。文件按页复查后按完整键批量补删，不可自动回滚。成功表示向量补写和文件补删已完成，孤儿向量已登记，由现有任务异步删除。 |
 | `20261203_backfill_user_external_accounts` | 独立自动（`independent`） | 启动后在后台独立分批扫描存量外部认证用户（微信、GitHub、Google、Microsoft 及可明确归属的企业微信），按历史规则回填至 `user_external_accounts` 绑定表；不改写原 `username`，跳过通用带连字符用户名与无权威标签的 `wecom-` 前缀以免误伤本地账号，结束后全量校验绑定完整性 |
+| `20261225_isolate_external_sandbox_principals` | 管理员手动（`manual`） | 须确认所有 App、Pro 及 Worker 节点已升级至新版并重启、旧写入已退出后再手动执行。按 `_id` 游标分批扫描 `agent_sandbox_instances_v3` 中非 24-hex 且未带前缀的存量站外 App 沙盒，经 `chats` 唯一性门禁与主业务 `resolveAppSandboxUserId` / `generateSandboxId` 反推目标隔离命名空间：先确保旧记录安全处于 `archived`（热态实例先逐条归档落盘 `storage.archive.objectKey`），若目标隔离命名空间已有迁移窗口期新建的冲突沙盒则先完整删除新实例（销毁容器、PVC、S3 归档与 DB 记录），再立刻原地原子条件更新旧记录（完整保留旧 S3 归档）；无法唯一解析的记录保守跳过，失败记录汇总上报支持幂等重跑。 |
 
 #### 向量修复范围
 

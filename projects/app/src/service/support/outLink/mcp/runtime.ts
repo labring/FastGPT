@@ -146,7 +146,8 @@ export const callOutLinkMcpTool = async ({
     inputs,
     effectiveTmbId,
     publishSource: { type: ChatSourceEnum.mcpPublish, id: String(outLink._id) },
-    sourceName: outLink.name
+    sourceName: outLink.name,
+    isAuthProxy: Boolean(authProxy)
   });
   if (totalPoints !== undefined) {
     await addOutLinkUsage({ shareId: outLink.shareId, totalPoints });

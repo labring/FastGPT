@@ -3,6 +3,7 @@ import * as chatIdentity from '@fastgpt/service/core/chat/identity';
 import { MarkChatReadBodySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { authChatTargetCrud, assertChatAccess } from '@fastgpt/service/core/chat/auth';
+import { mergeChatMetadata } from '@fastgpt/service/core/chat/saveChat';
 import {
   AuthUserTypeEnum,
   ReadPermissionVal,
@@ -16,10 +17,20 @@ import { AppPermission } from '@fastgpt/global/support/permission/app/controller
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { ShareOutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const chatRepoMocks = vi.hoisted(() => ({
   findInitDetailBySourceChatId: vi.fn()
+}));
+const openApiRepoMocks = vi.hoisted(() => ({
+  findByIdInTeam: vi.fn()
+}));
+const outLinkRepoMocks = vi.hoisted(() => ({
+  findByIdInTeam: vi.fn()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -29,6 +40,12 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     injectRepo: (token: { name?: string }) => {
       if (token?.name === 'ChatRepository') {
         return chatRepoMocks;
+      }
+      if (token?.name === 'OpenApiRepository') {
+        return openApiRepoMocks;
+      }
+      if (token?.name === 'OutLinkRepository') {
+        return outLinkRepoMocks;
       }
       return actual.injectRepo(token as Parameters<typeof actual.injectRepo>[0]);
     }
@@ -101,7 +118,8 @@ describe('authChatTargetCrud App and share access', () => {
           canDownloadSource: true
         }),
         uid: 'user1',
-        appId: 'app1'
+        appId: 'app1',
+        hasVerifiedMember: false
       });
 
       const result = await authChatTargetCrud({
@@ -134,7 +152,8 @@ describe('authChatTargetCrud App and share access', () => {
           ['showRunningStatus', 'canDownloadSource']
         ),
         uid: 'user1',
-        appId: 'app1'
+        appId: 'app1',
+        hasVerifiedMember: false
       });
 
       const result = await authChatTargetCrud({
@@ -167,7 +186,8 @@ describe('authChatTargetCrud App and share access', () => {
           canDownloadSource: true
         }),
         uid: 'user1',
-        appId: 'app1'
+        appId: 'app1',
+        hasVerifiedMember: false
       });
 
       chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValue(mockChat);
@@ -201,7 +221,8 @@ describe('authChatTargetCrud App and share access', () => {
           canDownloadSource: true
         }),
         uid: 'user1',
-        appId: 'app1'
+        appId: 'app1',
+        hasVerifiedMember: false
       });
 
       chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValue(null);
@@ -242,7 +263,8 @@ describe('authChatTargetCrud App and share access', () => {
           canDownloadSource: true
         }),
         uid: 'user1',
-        appId: 'app1'
+        appId: 'app1',
+        hasVerifiedMember: false
       });
 
       chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValue(mockChat);
@@ -263,7 +285,8 @@ describe('authChatTargetCrud App and share access', () => {
       vi.mocked(authOutLink).mockResolvedValue({
         outLinkConfig: buildOutLinkConfig(),
         uid: 'user1',
-        appId: 'different-app'
+        appId: 'different-app',
+        hasVerifiedMember: false
       });
 
       await expect(
@@ -517,7 +540,8 @@ describe('authChatTargetCrud', () => {
     vi.mocked(authOutLink).mockResolvedValue({
       outLinkConfig: buildOutLinkConfig(),
       uid: 'user1',
-      appId: 'app1'
+      appId: 'app1',
+      hasVerifiedMember: false
     });
     chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValue(null);
 
@@ -976,5 +1000,572 @@ describe('assertChatAccess', () => {
     }
   ])('rejects records outside the authorized scope: $chat', (params) => {
     expect(() => assertChatAccess(params)).toThrow(ChatErrEnum.unAuthChat);
+  });
+});
+
+describe('authChatTargetCrud allowMissingChat and sandboxUserId isolation', () => {
+  type ParseHeaderCertResult = Awaited<ReturnType<typeof commonAuth.parseHeaderCert>>;
+
+  const memberTmbId = '68ad85a7463006c963799a01';
+  const appId = '68ad85a7463006c963799a10';
+  const outLinkId = '68ad85a7463006c963799a20';
+  const apiKeyId = '68ad85a7463006c963799a30';
+
+  const mockAuthAppResult = (overrides: {
+    teamId: string;
+    tmbId: string;
+    appId: string;
+    permission: AppPermission;
+    authType: AuthUserTypeEnum;
+    apiKeyType?: ApiKeyTypeEnum;
+    apiKeyId?: string;
+  }) => {
+    vi.mocked(authApp).mockImplementationOnce(async () =>
+      Object.assign(Object.create(null), {
+        ...overrides,
+        app: { _id: overrides.appId }
+      })
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValue(null);
+    openApiRepoMocks.findByIdInTeam.mockResolvedValue(null);
+    outLinkRepoMocks.findByIdInTeam.mockResolvedValue(null);
+  });
+
+  it.each([
+    {
+      branch: 'outLink',
+      setup: () => {
+        vi.mocked(authOutLink).mockResolvedValueOnce({
+          outLinkConfig: buildOutLinkConfig(),
+          uid: 'visitor-1',
+          appId: 'app-1',
+          hasVerifiedMember: false
+        });
+      },
+      extraParams: { outLinkAuthData: { shareId: 'share1', outLinkUid: 'visitor-1' } }
+    },
+    {
+      branch: 'token',
+      setup: () =>
+        mockAuthAppResult({
+          teamId: 'team-1',
+          tmbId: 'member-1',
+          appId: 'app-1',
+          permission: new AppPermission({ role: ReadPermissionVal }),
+          authType: AuthUserTypeEnum.token
+        }),
+      extraParams: { sourceId: 'app-1' }
+    },
+    {
+      branch: 'personalApiKey',
+      setup: () =>
+        mockAuthAppResult({
+          teamId: 'team-1',
+          tmbId: 'member-1',
+          appId: 'app-1',
+          permission: new AppPermission({ role: ReadPermissionVal }),
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.personal,
+          apiKeyId: 'key-1'
+        }),
+      extraParams: { sourceId: 'app-1' }
+    },
+    {
+      branch: 'appApiKey',
+      setup: () =>
+        mockAuthAppResult({
+          teamId: 'team-1',
+          tmbId: 'creator-1',
+          appId: 'app-1',
+          permission: new AppPermission({ role: ReadPermissionVal }),
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.app,
+          apiKeyId: 'app-key-1'
+        }),
+      extraParams: { sourceId: 'app-1' }
+    },
+    {
+      branch: 'authProxy',
+      setup: () => {
+        const proxyCert: ParseHeaderCertResult = {
+          userId: 'creator-user',
+          teamId: 'team-1',
+          tmbId: 'creator-1',
+          appId: '',
+          authType: AuthUserTypeEnum.apikey,
+          sourceName: undefined,
+          legacyAppId: '',
+          parsedAppId: '',
+          apiKeyAuthProxy: true,
+          apiKeyId: 'key-1',
+          apiKeyType: ApiKeyTypeEnum.personal,
+          boundAppId: undefined,
+          apikey: 'key-secret',
+          isRoot: false,
+          sessionId: undefined,
+          session: undefined
+        };
+        const cert = vi.spyOn(commonAuth, 'parseHeaderCert').mockResolvedValueOnce(proxyCert);
+        const proxy = vi
+          .spyOn(chatIdentity, 'resolveChatProxyMember')
+          .mockResolvedValueOnce({ tmbId: 'member-2', userId: 'user-2', isProxy: true });
+        vi.mocked(authAppByTmbId).mockImplementationOnce(async () => ({
+          app: Object.assign(Object.create(null), {
+            _id: 'app-1',
+            permission: new AppPermission({ role: ReadPermissionVal })
+          })
+        }));
+        return () => {
+          cert.mockRestore();
+          proxy.mockRestore();
+        };
+      },
+      extraParams: { sourceId: 'app-1', authProxy: { tmbId: 'member-2' } }
+    }
+  ])(
+    'rejects missing chat when allowMissingChat=false on $branch branch',
+    async ({ setup, extraParams }) => {
+      const cleanup = setup();
+      try {
+        await expect(
+          authChatTargetCrud({
+            req: createNextHttpContext().req,
+            authToken: true,
+            sourceType: ChatSourceTypeEnum.app,
+            chatId: 'missing-chat',
+            allowMissingChat: false,
+            ...extraParams
+          })
+        ).rejects.toBe(ChatErrEnum.unAuthChat);
+      } finally {
+        cleanup?.();
+      }
+    }
+  );
+
+  it.each([
+    {
+      name: 'anonymous share isolates even when outLinkUid matches a member tmbId',
+      setup: () =>
+        vi.mocked(authOutLink).mockResolvedValueOnce({
+          outLinkConfig: buildOutLinkConfig({ _id: outLinkId, appId, allowAnonymous: true }),
+          uid: memberTmbId,
+          appId,
+          hasVerifiedMember: false
+        }),
+      extraParams: { outLinkAuthData: { shareId: 'share1', outLinkUid: memberTmbId } },
+      expectedUid: memberTmbId,
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'share',
+        outLinkId,
+        outLinkUid: memberTmbId
+      })
+    },
+    {
+      name: 'protected share (allowAnonymous=false) reuses verified member bare tmbId',
+      setup: () =>
+        vi.mocked(authOutLink).mockResolvedValueOnce({
+          outLinkConfig: buildOutLinkConfig({ _id: outLinkId, appId, allowAnonymous: false }),
+          uid: memberTmbId,
+          appId,
+          hasVerifiedMember: true
+        }),
+      extraParams: { outLinkAuthData: { shareId: 'share1', outLinkUid: 'ignored-raw' } },
+      expectedUid: memberTmbId,
+      expectedSandboxUserId: memberTmbId
+    },
+    {
+      name: 'appApiKey without customUid uses apikey default namespace instead of chat.tmbId',
+      setup: () => {
+        mockAuthAppResult({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          appId,
+          permission: new AppPermission({ role: ReadPermissionVal }),
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.app,
+          apiKeyId
+        });
+        chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+        });
+      },
+      extraParams: { chatId: 'api-chat-1' },
+      expectedUid: memberTmbId,
+      expectedSandboxUserId: resolveAppSandboxUserId({ type: 'appApiKey', appId, apiKeyId })
+    },
+    {
+      name: 'appApiKey with customUid anchors to appId',
+      setup: () => {
+        mockAuthAppResult({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          appId,
+          permission: new AppPermission({ role: ReadPermissionVal }),
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.app,
+          apiKeyId
+        });
+        chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          outLinkUid: 'cust-1',
+          source: ChatSourceEnum.api
+        });
+      },
+      extraParams: { chatId: 'api-chat-2', customUid: 'cust-1' },
+      expectedUid: 'cust-1',
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'appApiKey',
+        appId,
+        apiKeyId,
+        customUid: 'cust-1'
+      })
+    },
+    {
+      name: 'appApiKey omitting customUid on a customUid-bound api chat resolves app-apikey via chat.outLinkUid',
+      setup: () => {
+        mockAuthAppResult({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          appId,
+          permission: new AppPermission({ role: ReadPermissionVal }),
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.app,
+          apiKeyId
+        });
+        chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          outLinkUid: 'cust-1',
+          source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+        });
+      },
+      extraParams: { chatId: 'api-chat-2b' },
+      expectedUid: 'cust-1',
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'appApiKey',
+        appId,
+        apiKeyId,
+        customUid: 'cust-1'
+      })
+    },
+    {
+      name: 'personalApiKey with customUid anchors to apiKeyId without colliding with tmbId',
+      setup: () => {
+        mockAuthAppResult({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          appId,
+          permission: new AppPermission({ isOwner: true }),
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.personal,
+          apiKeyId
+        });
+        chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+          teamId: 'team-1',
+          tmbId: memberTmbId,
+          outLinkUid: memberTmbId,
+          source: ChatSourceEnum.api
+        });
+      },
+      extraParams: { sourceId: appId, chatId: 'api-chat-3', customUid: memberTmbId },
+      expectedUid: memberTmbId,
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'personalApiKey',
+        tmbId: memberTmbId,
+        apiKeyId,
+        customUid: memberTmbId
+      })
+    }
+  ])(
+    'decouples uid and sandboxUserId: $name',
+    async ({ setup, extraParams, expectedUid, expectedSandboxUserId }) => {
+      setup();
+      const result = await authChatTargetCrud({
+        req: createNextHttpContext().req,
+        authToken: true,
+        sourceType: ChatSourceTypeEnum.app,
+        resolveSandboxUserId: true,
+        ...extraParams
+      });
+      expect(result.uid).toBe(expectedUid);
+      expect(result.sandboxUserId).toBe(expectedSandboxUserId);
+    }
+  );
+
+  it('rejects explicit customUid mismatch on appApiKey api chat via assertChatAccess', async () => {
+    mockAuthAppResult({
+      teamId: 'team-1',
+      tmbId: memberTmbId,
+      appId,
+      permission: new AppPermission({ role: ReadPermissionVal }),
+      authType: AuthUserTypeEnum.apikey,
+      apiKeyType: ApiKeyTypeEnum.app,
+      apiKeyId
+    });
+    chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+      teamId: 'team-1',
+      tmbId: memberTmbId,
+      outLinkUid: 'cust-1',
+      source: ChatSourceEnum.api,
+      publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+    });
+    await expect(
+      authChatTargetCrud({
+        req: createNextHttpContext().req,
+        authToken: true,
+        sourceType: ChatSourceTypeEnum.app,
+        chatId: 'api-chat-mismatch',
+        customUid: 'cust-2',
+        resolveSandboxUserId: true
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+  });
+
+  it('skips sandboxUserId DB lookups when resolveSandboxUserId is omitted', async () => {
+    mockAuthAppResult({
+      teamId: 'team-1',
+      tmbId: '68ad85a7463006c963799a02',
+      appId,
+      permission: new AppPermission({ role: AppReadChatLogPerVal }),
+      authType: AuthUserTypeEnum.token
+    });
+    chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+      teamId: 'team-1',
+      tmbId: memberTmbId,
+      outLinkUid: 'visitor-1',
+      source: ChatSourceEnum.share,
+      publishSource: { type: ChatSourceEnum.share, id: outLinkId }
+    });
+
+    const result = await authChatTargetCrud({
+      req: createNextHttpContext().req,
+      authToken: true,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: 'non-sandbox-read'
+    });
+    expect(result.sandboxUserId).toBeUndefined();
+    expect(outLinkRepoMocks.findByIdInTeam).not.toHaveBeenCalled();
+    expect(openApiRepoMocks.findByIdInTeam).not.toHaveBeenCalled();
+  });
+
+  it('rejects public share access to an internal online chat', async () => {
+    vi.mocked(authOutLink).mockResolvedValueOnce({
+      outLinkConfig: buildOutLinkConfig({ _id: outLinkId, appId, allowAnonymous: true }),
+      uid: memberTmbId,
+      appId,
+      hasVerifiedMember: false
+    });
+    chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+      teamId: 'team1',
+      tmbId: memberTmbId,
+      source: ChatSourceEnum.online,
+      publishSource: { type: ChatSourceEnum.online }
+    });
+    await expect(
+      authChatTargetCrud({
+        req: createNextHttpContext().req,
+        authToken: true,
+        sourceType: ChatSourceTypeEnum.app,
+        chatId: 'internal-online-chat',
+        outLinkAuthData: { shareId: 'share1', outLinkUid: memberTmbId }
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+  });
+
+  it.each([
+    {
+      name: 'api chat created by appApiKey with outLinkUid -> app-apikey namespace',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        outLinkUid: 'cust-1',
+        source: ChatSourceEnum.api,
+        publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+      },
+      apiKeyDoc: { _id: apiKeyId, type: ApiKeyTypeEnum.app, appId },
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'appApiKey',
+        appId,
+        apiKeyId,
+        customUid: 'cust-1'
+      })
+    },
+    {
+      name: 'api chat created by appApiKey without outLinkUid -> apikey default namespace (never bare tmbId)',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        source: ChatSourceEnum.api,
+        publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+      },
+      apiKeyDoc: { _id: apiKeyId, type: ApiKeyTypeEnum.app, appId },
+      expectedSandboxUserId: resolveAppSandboxUserId({ type: 'appApiKey', appId, apiKeyId })
+    },
+    {
+      name: 'api chat whose key was deleted without outLinkUid -> apikey default namespace (never bare tmbId)',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        source: ChatSourceEnum.api,
+        publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+      },
+      apiKeyDoc: null,
+      expectedSandboxUserId: resolveAppSandboxUserId({ type: 'appApiKey', appId, apiKeyId })
+    },
+    {
+      name: 'api chat created by personalApiKey with outLinkUid -> apikey namespace',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        outLinkUid: 'cust-2',
+        source: ChatSourceEnum.api,
+        publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+      },
+      apiKeyDoc: { _id: apiKeyId, type: ApiKeyTypeEnum.personal },
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'personalApiKey',
+        tmbId: memberTmbId,
+        apiKeyId,
+        customUid: 'cust-2'
+      })
+    },
+    {
+      name: 'api chat created by personalApiKey without outLinkUid -> bare chat.tmbId',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        source: ChatSourceEnum.api,
+        publishSource: { type: ChatSourceEnum.api, id: apiKeyId }
+      },
+      apiKeyDoc: { _id: apiKeyId, type: ApiKeyTypeEnum.personal },
+      expectedSandboxUserId: memberTmbId
+    },
+    {
+      name: 'share chat with allowAnonymous=false and verified member (outLinkUid === tmbId) -> bare chat.tmbId',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        outLinkUid: memberTmbId,
+        source: ChatSourceEnum.share,
+        publishSource: { type: ChatSourceEnum.share, id: outLinkId }
+      },
+      outLinkDoc: { _id: outLinkId, allowAnonymous: false },
+      expectedSandboxUserId: memberTmbId
+    },
+    {
+      name: 'historical anonymous share chat after outLink switched to allowAnonymous=false -> share namespace (never creator tmbId)',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        outLinkUid: 'legacy-anon-visitor',
+        source: ChatSourceEnum.share,
+        publishSource: { type: ChatSourceEnum.share, id: outLinkId }
+      },
+      outLinkDoc: { _id: outLinkId, allowAnonymous: false },
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'share',
+        outLinkId,
+        outLinkUid: 'legacy-anon-visitor'
+      })
+    },
+    {
+      name: 'share chat with allowAnonymous omitted (legacy public) -> share namespace',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        outLinkUid: 'visitor-1',
+        source: ChatSourceEnum.share,
+        publishSource: { type: ChatSourceEnum.share, id: outLinkId }
+      },
+      outLinkDoc: { _id: outLinkId },
+      expectedSandboxUserId: resolveAppSandboxUserId({
+        type: 'share',
+        outLinkId,
+        outLinkUid: 'visitor-1'
+      })
+    },
+    {
+      name: 'mcpPublish anonymous chat -> channel namespace consistent with runtime',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        source: ChatSourceEnum.mcpPublish,
+        publishSource: { type: ChatSourceEnum.mcpPublish, id: outLinkId }
+      },
+      expectedSandboxUserId: resolveAppSandboxUserId({ type: 'channel', outLinkId })
+    },
+    {
+      name: 'mcpPublish authProxy chat with server metadata flag -> bare chat.tmbId',
+      chat: {
+        teamId: 'team-1',
+        tmbId: memberTmbId,
+        source: ChatSourceEnum.mcpPublish,
+        publishSource: { type: ChatSourceEnum.mcpPublish, id: outLinkId },
+        metadata: { [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true }
+      },
+      expectedSandboxUserId: memberTmbId
+    }
+  ])(
+    'restores external sandboxUserId during log inspection: $name',
+    async ({ chat, apiKeyDoc, outLinkDoc, expectedSandboxUserId }) => {
+      mockAuthAppResult({
+        teamId: 'team-1',
+        tmbId: '68ad85a7463006c963799a02',
+        appId,
+        permission: new AppPermission({ role: AppReadChatLogPerVal }),
+        authType: AuthUserTypeEnum.token
+      });
+      chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce(chat);
+      if (apiKeyDoc !== undefined) {
+        openApiRepoMocks.findByIdInTeam.mockResolvedValueOnce(apiKeyDoc);
+      }
+      if (outLinkDoc !== undefined) {
+        outLinkRepoMocks.findByIdInTeam.mockResolvedValueOnce(outLinkDoc);
+      }
+
+      const result = await authChatTargetCrud({
+        req: createNextHttpContext().req,
+        authToken: true,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'log-chat-1',
+        resolveSandboxUserId: true
+      });
+      expect(result.sandboxUserId).toBe(expectedSandboxUserId);
+    }
+  );
+
+  it('persists mcpPublishAuthProxy only via server systemMetadata and strips spoofed client metadata', () => {
+    expect(
+      mergeChatMetadata({
+        source: ChatSourceEnum.mcpPublish,
+        metadata: { [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true, custom: 'keep' }
+      })
+    ).toEqual({ custom: 'keep' });
+
+    expect(
+      mergeChatMetadata({
+        source: ChatSourceEnum.mcpPublish,
+        systemMetadata: { [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true }
+      })
+    ).toEqual({ [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true });
+
+    expect(
+      mergeChatMetadata({
+        source: ChatSourceEnum.online,
+        systemMetadata: { [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true }
+      })
+    ).toEqual({});
   });
 });

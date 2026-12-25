@@ -18,6 +18,7 @@ import {
   ShareOutLinkEditSchema
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 vi.mock('@fastgpt/service/support/permission/publish/authLink', () => ({
   authOutLinkValid: vi.fn()
@@ -91,19 +92,22 @@ describe('authOutLink', () => {
     resetDalRepoOverrides(teamMemberRepoOverrides);
   });
 
-  it('keeps anonymous links accessible without a login', async () => {
+  it('keeps anonymous links accessible without a login even when login headers are present', async () => {
     const result = await authOutLink({
       shareId: 'share-id',
       outLinkUid: 'raw-uid',
-      req: {} as any
+      req: createNextHttpContext({ headers: { cookie: 'fastgpt_token=forged-or-member-session' } })
+        .req
     });
 
+    expect(parseHeaderCert).not.toHaveBeenCalled();
     expect(authAppByTmbId).not.toHaveBeenCalled();
     expect(authOutLinkInit).toHaveBeenCalledWith({
       outLinkUid: 'raw-uid',
       tokenUrl: undefined
     });
     expect(result.uid).toBe('verified-uid');
+    expect(result.hasVerifiedMember).toBe(false);
   });
 
   it('rejects an empty external UID before loading or initializing the link', async () => {
@@ -179,6 +183,7 @@ describe('authOutLink', () => {
     });
 
     expect(result.uid).toBe('link-team-member-id');
+    expect(result.hasVerifiedMember).toBe(true);
     expect(authOutLinkInit).toHaveBeenCalledWith({
       outLinkUid: 'victim-member-id',
       tokenUrl: undefined

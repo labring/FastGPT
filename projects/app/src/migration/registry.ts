@@ -16,6 +16,10 @@ import { reconcileDatasetStorage } from './tasks/4190/20261213_reconcile_dataset
 import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup_invalid_models_and_init_issues';
 import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 import { backfillUserExternalAccounts } from './tasks/4190/20261203_backfill_user_external_accounts';
+import {
+  EXTERNAL_SANDBOX_PRINCIPAL_MIGRATION_ID,
+  migrateExternalSandboxPrincipals
+} from './tasks/4190/20261225_isolate_external_sandbox_principals';
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
   warn: (message: string, metadata?: Record<string, unknown>) => void;
@@ -250,6 +254,35 @@ export const systemMigrations = [
       }
     ],
     run: backfillUserExternalAccounts
+  },
+  {
+    id: EXTERNAL_SANDBOX_PRINCIPAL_MIGRATION_ID,
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    // 滚动升级期间旧节点仍可能写入裸 userId 或持有旧容器，须由管理员确认所有 App/Pro/Worker 节点升级重启后再手动执行。
+    manual: true,
+    nameKey: i18nT('system_migration:migrations.20261225_isolate_external_sandbox_principals.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261225_isolate_external_sandbox_principals.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261225_isolate_external_sandbox_principals.result'
+    ),
+    progressSteps: [
+      {
+        key: 'migrate',
+        labelKey: i18nT(
+          'system_migration:migrations.20261225_isolate_external_sandbox_principals.migrate'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261225_isolate_external_sandbox_principals.validation'
+        )
+      }
+    ],
+    run: migrateExternalSandboxPrincipals
   }
 ] as const satisfies readonly SystemMigration[];
 

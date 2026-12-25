@@ -63,6 +63,7 @@ export type RunAppChatCompletionsViaTransportParams = {
   teamId: string;
   tmbId: string;
   uid: string;
+  sandboxUserId?: string;
   runningAppId: string;
   versionId?: string;
   saveChatId: string;
@@ -127,6 +128,7 @@ export const runAppChatCompletionsViaTransport = async (
     teamId,
     tmbId,
     uid,
+    sandboxUserId,
     runningAppId,
     versionId,
     saveChatId,
@@ -260,6 +262,7 @@ export const runAppChatCompletionsViaTransport = async (
     ...(preparedRound.publishSource ? { publishSource: preparedRound.publishSource } : {}),
     ...(shareId ? { shareId } : {}),
     ...(outLinkUserId ? { outLinkUid: outLinkUserId } : {}),
+    ...(sandboxUserId ? { sandboxUserId } : {}),
     ...(apiKeyId ? { apiKeyId } : {}),
     variables: runtimeVariables,
     ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
