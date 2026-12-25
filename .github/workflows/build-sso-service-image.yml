@@ -195,9 +195,7 @@ jobs:
         run: |
           VERSION="${{ needs.validate-version.outputs.version }}"
           echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/fastgpt-sso-service:${VERSION}" >> $GITHUB_ENV
-          echo "Git_Latest=ghcr.io/${{ github.repository_owner }}/fastgpt-sso-service:latest" >> $GITHUB_ENV
           echo "Ali_Tag=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-sso-service:${VERSION}" >> $GITHUB_ENV
-          echo "Ali_Latest=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-sso-service:latest" >> $GITHUB_ENV
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests
@@ -220,14 +218,8 @@ jobs:
             exit 1
           fi
 
-          for TAG in "${Git_Tag}" "${Git_Latest}"; do
-            docker buildx imagetools create -t "$TAG" "${GHCR_SOURCES[@]}"
-            sleep 5
-          done
-          for TAG in "${Ali_Tag}" "${Ali_Latest}"; do
-            docker buildx imagetools create -t "$TAG" "${ALI_SOURCES[@]}"
-            sleep 5
-          done
+          docker buildx imagetools create -t "$Git_Tag" "${GHCR_SOURCES[@]}"
+          docker buildx imagetools create -t "$Ali_Tag" "${ALI_SOURCES[@]}"
 
           manifest="$(docker buildx imagetools inspect --raw "${Ali_Tag}")"
           jq -e '
