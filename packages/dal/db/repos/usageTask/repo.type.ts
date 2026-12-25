@@ -1,11 +1,11 @@
 import z from 'zod';
-import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   normalizeEntityId,
   EntityIdSchema,
   EntityIdStringSchema
 } from '@fastgpt/global/common/string/entityId';
 import {
+  isLegacyUsageItemType,
   SubmitUsageSchema,
   TrainingUsageTypeSchema,
   usageEvent,
@@ -18,7 +18,7 @@ const historicalTraining = z.object({
   ...usageMetrics,
   totalTokens: z.never().optional(),
   modelId: z.string().trim().min(1).transform(normalizeEntityId),
-  itemType: TrainingUsageTypeSchema.refine((type) => type <= UsageItemTypeEnum.training_imageParse)
+  itemType: TrainingUsageTypeSchema.refine(isLegacyUsageItemType)
 });
 export const StoredUsageSchema = z.union([
   SubmitUsageSchema,

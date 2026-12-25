@@ -156,6 +156,9 @@ export const PlatformUsageMeterSchema = z
     'Title requires usage'
   );
 
+/** 旧协议只覆盖已发布的 1–10 号训练和评测项，登记和结算沿用同一范围。 */
+export const isLegacyUsageItemType = (type: Item) => type <= Item.training_videoParse;
+
 const detail = z
   .object({
     usageCategory: none,
@@ -177,9 +180,8 @@ const detail = z
     'Invalid parent charge'
   )
   .refine(
-    // 已发布的 1–10 号训练和评测明细允许缺少模型。
     (row) =>
-      row.itemType === undefined || row.itemType <= Item.training_videoParse
+      row.itemType === undefined || isLegacyUsageItemType(row.itemType)
         ? !row.relatedObjectId && !row.relatedObjectType && row.modelId !== MULTIPLE_USAGE_MODELS
         : UsageMeterWriteSchema.safeParse(row).success,
     'Invalid usage meter'

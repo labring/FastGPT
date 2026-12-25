@@ -187,6 +187,19 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
     ).toBe(false);
   });
 
+  it('allows missing models for legacy media rows but not for new chat or agent charges', () => {
+    const row = { teamId: createEntityId(), usageId: createEntityId(), name: 'model', amount: 2 };
+    for (const itemType of [
+      UsageItemTypeEnum.training_audioParse,
+      UsageItemTypeEnum.training_videoParse
+    ]) {
+      expect(CreateUsageItemWriteSchema.parse({ ...row, itemType })).toEqual({ ...row, itemType });
+    }
+    for (const itemType of [UsageItemTypeEnum.chat, UsageItemTypeEnum.agentCall]) {
+      expect(CreateUsageItemWriteSchema.safeParse({ ...row, itemType }).success).toBe(false);
+    }
+  });
+
   it('declares native OceanBase utf8mb4_bin DDL and validates line-1 session / L0 SQL execution', async () => {
     expect(USAGE_ITEM_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `usage_items`');
     expect(USAGE_ITEM_OCEANBASE_DDL).toContain('KEY `fg_usage_items_usage_id` (`usage_id`, `_id`)');

@@ -1,4 +1,5 @@
 import {
+  isLegacyUsageItemType,
   UsageMeterWriteSchema,
   PlatformUsageMeterSchema
 } from '@fastgpt/global/support/wallet/usage/task';
@@ -139,9 +140,7 @@ const legacyItem = z.object({
   usageId: EntityIdStringSchema,
   name: z.string().min(1),
   amount: z.number().finite().default(0),
-  itemType: UsageItemTypeSchema.refine(
-    (type) => type <= UsageItemTypeEnum.evaluation_answerAccuracy
-  ).optional(),
+  itemType: UsageItemTypeSchema.refine(isLegacyUsageItemType).optional(),
   time: PersistedDateSchema.optional(),
   inputTokens: z.number().finite().optional(),
   outputTokens: z.number().finite().optional(),
