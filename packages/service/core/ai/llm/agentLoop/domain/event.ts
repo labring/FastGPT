@@ -95,6 +95,8 @@ export type AgentLoopEvent =
   | {
       type: 'tool_run_end';
       resumed?: boolean;
+      /** 恢复子工具时透传的原父模型响应分组 ID，供外层精确回填对应响应组。 */
+      modelResponseId?: string;
       internalOnly?: boolean;
       hideInUI?: boolean;
       call: ChatCompletionMessageToolCall;

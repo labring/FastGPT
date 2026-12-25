@@ -368,17 +368,29 @@ export const shouldAppendResumeInteractive = ({
   return !isSubmittedFormInteractive(matchedExistingCard);
 };
 
-/** 判断两个扁平交互卡片是否属于同一交互中断（优先比较 interruptId，Ask/Preview 补充比较 toolCallId）。 */
+const isProvisionalOrLegacyAskCard = (
+  card: Extract<ClientInteractiveCard, { type: 'agentAsk' | 'workflowBuilderPreview' }>
+) => !card.interruptId || card.interruptId === card.params.toolCallId;
+
+/** 判断两个扁平交互卡片是否属于同一交互中断（优先比较 interruptId，仅当至少一方为旧版/临时占位卡时按 toolCallId 兜底去重）。 */
 const areSameInteractive = (a: ClientInteractiveCard, b: ClientInteractiveCard) => {
   if (a.type !== b.type) return false;
   if (a.interruptId === b.interruptId) return true;
 
-  // Ask / Preview 在本地与服务端对账前可按同一 toolCallId 去重。
+  // 双方均持有不同正式 interruptId 时属于独立并行中断（如双 Agent 均发出 call_0），严禁按 toolCallId 误判同卡。
   if (isAgentAskInteractive(a) && isAgentAskInteractive(b)) {
-    return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
+    return (
+      Boolean(a.params.toolCallId) &&
+      a.params.toolCallId === b.params.toolCallId &&
+      (isProvisionalOrLegacyAskCard(a) || isProvisionalOrLegacyAskCard(b))
+    );
   }
   if (a.type === 'workflowBuilderPreview' && b.type === 'workflowBuilderPreview') {
-    return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
+    return (
+      Boolean(a.params.toolCallId) &&
+      a.params.toolCallId === b.params.toolCallId &&
+      (isProvisionalOrLegacyAskCard(a) || isProvisionalOrLegacyAskCard(b))
+    );
   }
 
   return false;

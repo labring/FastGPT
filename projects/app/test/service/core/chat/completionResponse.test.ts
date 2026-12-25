@@ -313,6 +313,93 @@ describe('formatCompletionResponseContent', () => {
     expect(JSON.stringify(v2Result)).not.toContain('parentToolCallId');
     expect(JSON.stringify(v2Result)).not.toContain('undeclared-extra-field');
 
+    // 并行双 call_0 工具与双直调 agentAsk(call_0) 在非流式 v1/v2 detail=true 保持精确归属且剥离 parentModelResponseId
+    const askArgs = JSON.stringify({
+      reason: 'Confirm',
+      blockerType: 'user_choice',
+      questions: [
+        {
+          question: 'Pick?',
+          options: [
+            { summary: 'Y', value: 'yes' },
+            { summary: 'N', value: 'no' }
+          ]
+        }
+      ]
+    });
+    const parallelValues: AIChatItemValueItemType[] = [
+      {
+        modelResponseId: 'resp-a',
+        toolCallIds: ['call_0'],
+        tools: [
+          {
+            id: 'call_0',
+            toolName: 'Sub',
+            toolAvatar: '',
+            functionName: 'sub_tool',
+            params: '{"branch":"A"}',
+            response: 'res-A'
+          }
+        ]
+      },
+      {
+        modelResponseId: 'resp-b',
+        toolCallIds: ['call_0'],
+        tools: [
+          {
+            id: 'call_0',
+            toolName: 'Sub',
+            toolAvatar: '',
+            functionName: 'sub_tool',
+            params: '{"branch":"B"}',
+            response: 'res-B'
+          }
+        ]
+      },
+      {
+        modelResponseId: 'resp-ask-a',
+        toolCallIds: ['call_0'],
+        interactive: {
+          type: 'agentAsk',
+          interruptId: 'int-ask-a',
+          parentModelResponseId: 'resp-ask-a',
+          status: 'pending',
+          params: { toolCallId: 'call_0', arguments: askArgs }
+        }
+      },
+      {
+        modelResponseId: 'resp-ask-b',
+        toolCallIds: ['call_0'],
+        interactive: {
+          type: 'agentAsk',
+          interruptId: 'int-ask-b',
+          parentModelResponseId: 'resp-ask-b',
+          status: 'pending',
+          params: { toolCallId: 'call_0', arguments: askArgs }
+        }
+      }
+    ];
+    for (const includeLegacyType of [false, true]) {
+      const formatted = formatCompletionResponseContent({
+        detail: true,
+        includeLegacyType,
+        responseContent: parallelValues
+      });
+      expect(Array.isArray(formatted)).toBe(true);
+      if (!Array.isArray(formatted)) throw new Error('expected detail array');
+      expect(formatted[0].tools?.[0]).toMatchObject({
+        params: '{"branch":"A"}',
+        response: 'res-A'
+      });
+      expect(formatted[1].tools?.[0]).toMatchObject({
+        params: '{"branch":"B"}',
+        response: 'res-B'
+      });
+      expect(formatted[2].interactive).toMatchObject({ interruptId: 'int-ask-a' });
+      expect(formatted[3].interactive).toMatchObject({ interruptId: 'int-ask-b' });
+      expect(JSON.stringify(formatted)).not.toContain('parentModelResponseId');
+    }
+
     const v1Result = formatCompletionResponseContent({
       detail: true,
       includeLegacyType: true,

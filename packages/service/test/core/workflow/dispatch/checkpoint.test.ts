@@ -1231,7 +1231,12 @@ describe('WorkflowCheckpoint runtime integration', () => {
       turn2.result.assistantResponses
         .flatMap((v) => v.toolResponses ?? [])
         .find((r) => r.id === 'call_sub_e2e')
-    ).toEqual({ id: 'call_sub_e2e', response: expectedAnswer, subAgentRef: expectedRef });
+    ).toEqual({
+      id: 'call_sub_e2e',
+      functionName: subAppId,
+      response: expectedAnswer,
+      subAgentRef: expectedRef
+    });
 
     const merged = mergeResumedAssistantValues({
       existing: turn1.result.assistantResponses,

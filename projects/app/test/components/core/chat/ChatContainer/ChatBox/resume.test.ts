@@ -16,6 +16,7 @@ import {
   shouldAppendResumeInteractive,
   waitForConflictRecoveryRecords
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/resume';
+import { applyChatStreamEvent } from '@/components/core/chat/ChatContainer/ChatBox/utils/streamValues';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
@@ -578,5 +579,55 @@ describe('resume interactive compatibility', () => {
       shouldRefreshRecords: false
     });
     expect(pendingHotIds.has(targetKey)).toBe(false);
+  });
+
+  it('keeps two parallel formal agentAsk(call_0) cards with distinct interruptIds while still deduping provisional call_0 placeholders', () => {
+    const mkAsk = (interruptId: string, question: string): ClientInteractiveCard => ({
+      type: 'agentAsk',
+      interruptId,
+      status: 'pending',
+      params: {
+        toolCallId: 'call_0',
+        arguments: JSON.stringify({
+          reason: question,
+          blockerType: 'user_choice',
+          questions: [
+            {
+              question,
+              options: [
+                { summary: 'Y', value: 'yes' },
+                { summary: 'N', value: 'no' }
+              ]
+            }
+          ]
+        })
+      }
+    });
+    const formalA = mkAsk('formal-ask-a', 'Confirm A?');
+    const formalB = mkAsk('formal-ask-b', 'Confirm B?');
+    const provisional = mkAsk('call_0', 'Confirm A?');
+
+    expect(
+      shouldAppendResumeInteractive({
+        existingValues: [{ interactive: formalA }],
+        incomingInteractive: formalB
+      })
+    ).toBe(true);
+    expect(
+      shouldAppendResumeInteractive({
+        existingValues: [{ interactive: provisional }],
+        incomingInteractive: formalA
+      })
+    ).toBe(false);
+
+    const afterA = applyChatStreamEvent([], {
+      event: SseResponseEventEnum.interactive,
+      interactive: formalA
+    });
+    const afterB = applyChatStreamEvent(afterA, {
+      event: SseResponseEventEnum.interactive,
+      interactive: formalB
+    });
+    expect(afterB.map((v) => v.interactive?.interruptId)).toEqual(['formal-ask-a', 'formal-ask-b']);
   });
 });

@@ -112,6 +112,8 @@ export const PendingInterruptEntrySchema = z.object({
   /** 产生该中断的来源节点名称（供前端多卡 Tab 与定位胶囊标识归属分支）。 */
   nodeName: z.string().optional(),
   parentToolCallId: z.string().optional(),
+  /** 产生直调交互（agentAsk / workflowBuilderPreview）的模型响应分组 ID，用于并行同 toolCallId 分支精确归属。 */
+  parentModelResponseId: z.string().optional(),
   prompt: InteractivePromptPayloadSchema
 });
 export type PendingInterruptEntry = z.infer<typeof PendingInterruptEntrySchema>;
