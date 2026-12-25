@@ -7,6 +7,7 @@ import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request/createLLMResponse';
 import { getAIApi } from '@fastgpt/service/core/ai/config';
+import { createLocalAIClient } from '@fastgpt/service/test/utils/localAIClient';
 import * as recordController from '@fastgpt/service/core/ai/record/controller';
 import { runAgentLoop } from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent/loop/base';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
@@ -84,11 +85,7 @@ beforeEach(async () => {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Failed to bind test server');
   const baseUrl = `http://127.0.0.1:${address.port}/v1`;
-  const actual = await vi.importActual<typeof import('@fastgpt/service/core/ai/config')>(
-    '@fastgpt/service/core/ai/config'
-  );
-  const client = actual.getAIApi({ userKey: { key: 'local-test', baseUrl }, timeout: 5000 });
-  localClient = { ...client, requestMeta: { baseUrl, usedUserOpenAIKey: false } };
+  localClient = createLocalAIClient(baseUrl);
   vi.mocked(getAIApi).mockReturnValue(localClient);
 });
 

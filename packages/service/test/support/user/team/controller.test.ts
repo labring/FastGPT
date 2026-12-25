@@ -29,6 +29,7 @@ import { checkTeamMemberLimit } from '@fastgpt/service/support/permission/teamLi
 import * as walletSubUtils from '@fastgpt/service/support/wallet/sub/utils';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { PRIVATE_URL_TEXT } from '@fastgpt/global/common/system/network';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
@@ -196,6 +197,26 @@ describe('createUserLoginTeam', () => {
 
 describe('updateTeam', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('rejects a restricted OpenAI address before checking the key or saving settings', async () => {
+    const config = await import('@fastgpt/service/core/ai/config');
+    const getAIApi = vi.spyOn(config, 'getAIApi').mockImplementation(() => {
+      throw new Error('Unexpected OpenAI request');
+    });
+    const update = vi.spyOn(MongoTeam, 'findByIdAndUpdate');
+
+    await expect(
+      updateTeam({
+        teamId: '507f1f77bcf86cd799439011',
+        openaiAccount: { key: 'user-key', baseUrl: 'http://127.0.0.1/v1' }
+      })
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      message: `openaiAccount.baseUrl: ${PRIVATE_URL_TEXT}`
+    });
+    expect(getAIApi).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
 
   it('clears the AI account without an empty $set', async () => {
     const team = await MongoTeam.create({

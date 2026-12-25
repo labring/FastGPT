@@ -35,6 +35,7 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', () => ({
 }));
 
 import { getAIApi } from '@fastgpt/service/core/ai/config';
+import { createLocalAIClient } from '@fastgpt/service/test/utils/localAIClient';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request/createLLMResponse';
 import { runAgentLoop } from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent/loop/base';
 import * as recordController from '@fastgpt/service/core/ai/record/controller';
@@ -328,14 +329,7 @@ beforeEach(async () => {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Local simulator did not bind TCP');
   baseUrl = `http://127.0.0.1:${address.port}/v1`;
-  const actual = await vi.importActual<typeof import('@fastgpt/service/core/ai/config')>(
-    '@fastgpt/service/core/ai/config'
-  );
-  const client = actual.getAIApi({ userKey: { key: 'local-test-key', baseUrl }, timeout: 5000 });
-  vi.mocked(getAIApi).mockReturnValue({
-    ...client,
-    requestMeta: { usedUserOpenAIKey: false, baseUrl }
-  });
+  vi.mocked(getAIApi).mockReturnValue(createLocalAIClient(baseUrl));
 });
 
 afterEach(async () => {

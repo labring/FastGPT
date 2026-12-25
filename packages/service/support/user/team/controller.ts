@@ -21,7 +21,8 @@ import { MongoMemberGroupModel } from '../../permission/memberGroup/memberGroupS
 import { mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
-import { getAIApi } from '../../../core/ai/config';
+import { checkUrlSafety } from '../../../common/system/utils';
+import { defaultUserOpenAIBaseUrl, getAIApi } from '../../../core/ai/config';
 import { createRootOrg } from '../../permission/org/controllers';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -303,10 +304,10 @@ export async function updateTeam({
   openaiAccount,
   externalWorkflowVariable
 }: UpdateTeamProps & { teamId: string }) {
-  // auth openai key
   if (openaiAccount?.key) {
-    const baseUrl = openaiAccount?.baseUrl || 'https://api.openai.com/v1';
-    openaiAccount.baseUrl = baseUrl;
+    const baseUrl = openaiAccount.baseUrl || defaultUserOpenAIBaseUrl;
+    await checkUrlSafety(baseUrl, 'openaiAccount.baseUrl');
+    openaiAccount = { ...openaiAccount, baseUrl };
 
     const { ai } = getAIApi({
       userKey: openaiAccount
