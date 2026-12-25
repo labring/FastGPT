@@ -561,10 +561,12 @@ export class MongoTeamSubscriptionRepository
     const opts = this.readOpts({ tx, useReadReplica });
     const size = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 500 });
     const filter: FilterQuery<TeamSubscriptionMongoDoc> = {
-      expiredTime: { $gt: PersistedDateSchema.parse(activeAfter) }
+      expiredTime: { $gt: PersistedDateSchema.parse(activeAfter) },
+      teamId: {
+        $type: 'objectId',
+        ...(afterTeamId === undefined ? {} : { $gt: this.oid(EntityIdSchema.parse(afterTeamId)) })
+      }
     };
-    if (afterTeamId !== undefined)
-      filter.teamId = { $gt: this.oid(EntityIdSchema.parse(afterTeamId)) };
     // 利用现有团队索引顺序，多读一行区分末尾单订阅和跨页多订阅。团队完整权益由处理时重新读取。
     const rows = await this.model
       .find(filter, { teamId: 1, type: 1, currentSubLevel: 1 }, opts)
@@ -575,8 +577,9 @@ export class MongoTeamSubscriptionRepository
     const items: { teamId: string; notifyDataset: boolean }[] = [];
     let nextCursor: string | undefined;
     for (let i = 0; i < Math.min(size, rows.length); ) {
-      const row = this.parseRow(rows[i], TeamSubscriptionCandidateReadSchema);
-      const teamId = row.teamId;
+      // 分页只解析团队标识。未知类型交给逐团队读取时严格校验并记录，不能挡住后续团队。
+      const row = rows[i];
+      const teamId = EntityIdSchema.parse(row.teamId);
       let end = i + 1;
       while (end < rows.length && String(rows[end].teamId) === teamId) end++;
       const notifyDataset = end - i > 1;

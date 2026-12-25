@@ -1162,6 +1162,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         table: TeamCollectionName,
         row: { _id: new Types.ObjectId(id), name: 'Alerts', ownerId: new Types.ObjectId(), ...data }
       });
+    expect(await repo.findPointNoticeById!({ id: 'invalid' })).toBeNull();
     await insert(id, { pointReminder: null, pointNotice: null });
     const deleted = createEntityId();
     await insert(deleted, { deleteTime: new Date() });
@@ -1206,6 +1207,10 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     disposedTx.dispose('aborted');
 
     try {
+      if (repo.findPointNoticeById)
+        await expect(
+          repo.findPointNoticeById({ id: 'invalid', tx: foreignDialectTx.session })
+        ).rejects.toThrow(/dialect mismatch/i);
       if (repo.savePointNotice) {
         await expect(
           repo.savePointNotice({

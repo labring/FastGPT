@@ -61,15 +61,14 @@ describeWithRedis('TeamPointCache Redis 7.2 integration', () => {
     });
   });
 
-  it('increments surplus with TTL and clears both keys together', async () => {
+  it('clears both keys together', async () => {
     const adapter = new RedisCacheAdapter({ getCommandClient: () => client });
     const cache = new TeamPointCache({ redis: adapter });
 
     await cache.set({ teamId, totalPoints: 100, surplusPoints: 40 });
-    await cache.incrementSurplus({ teamId, value: -5 });
     await expect(cache.get(teamId)).resolves.toEqual({
       totalPoints: 100,
-      surplusPoints: 35
+      surplusPoints: 40
     });
     await cache.clear(teamId);
     await expect(cache.get(teamId)).resolves.toBeUndefined();

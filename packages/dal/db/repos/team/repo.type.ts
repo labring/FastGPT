@@ -209,6 +209,7 @@ export const PointNoticeSchema = z.object({
   revision: z.string().min(1),
   lowCount: z.int().min(0).max(2),
   lastLowAt: z.number().optional(),
+  cycleAt: z.number().optional(),
   exhausted: z.boolean()
 });
 export type PointNotice = z.infer<typeof PointNoticeSchema>;

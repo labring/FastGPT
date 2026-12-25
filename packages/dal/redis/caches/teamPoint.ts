@@ -5,7 +5,6 @@ import type { RedisCacheLogger } from '../types';
 import { z } from 'zod';
 
 const TEAM_POINT_CACHE_TTL_MS = 60 * 1000;
-const TEAM_POINT_CACHE_TTL_SECONDS = 60;
 const TEAM_POINT_SURPLUS_KEY_PREFIX = 'cache:team_point_surplus:';
 const TEAM_POINT_TOTAL_KEY_PREFIX = 'cache:team_point_total:';
 const TeamPointCacheValueSchema = z
@@ -14,8 +13,10 @@ const TeamPointCacheValueSchema = z
   .transform(Number)
   .pipe(FiniteNumberSchema);
 
+type PointCacheRedis = Pick<RedisCacheAdapter, 'getPair' | 'setPair' | 'deleteMany'>;
+
 export type TeamPointCacheOptions = {
-  redis?: RedisCacheAdapter;
+  redis?: PointCacheRedis;
   logger?: RedisCacheLogger<'warn'>;
 };
 
@@ -32,11 +33,11 @@ const noopLogger: RedisCacheLogger<'warn'> = {
  * 团队积分双 key Cache。
  *
  * 两个积分值必须作为同一版本成对读取和刷新；Redis 只承担加速，读取异常或 partial hit
- * 返回 miss 让 wallet service 回源 Mongo。写入、增量和清理失败只记录 warning，不覆盖钱包主流程。
+ * 返回 miss 让 wallet service 回源 Mongo。写入和清理失败只记录 warning，不覆盖钱包主流程。
  */
 export class TeamPointCache {
   static readonly ttlMs = TEAM_POINT_CACHE_TTL_MS;
-  private readonly redis: RedisCacheAdapter;
+  private readonly redis: PointCacheRedis;
   private readonly logger: RedisCacheLogger<'warn'>;
 
   constructor({ redis = redisCacheAdapter, logger = noopLogger }: TeamPointCacheOptions = {}) {
@@ -110,27 +111,6 @@ export class TeamPointCache {
       });
     } catch (error) {
       this.logger.warn('Failed to set team point cache', { teamId, error });
-    }
-  }
-
-  /** 原子增加 surplus；0 增量不会创建或刷新 cache key。 */
-  async incrementSurplus({ teamId, value }: { teamId: string; value: number }) {
-    const parsedValue = this.parsePointInput(value, 'value');
-    if (parsedValue === undefined) return;
-    if (parsedValue === 0) return;
-
-    try {
-      await this.redis.incrementWithTtl({
-        key: this.getKeys(teamId).surplus,
-        increment: parsedValue,
-        ttlSeconds: TEAM_POINT_CACHE_TTL_SECONDS
-      });
-    } catch (error) {
-      this.logger.warn('Failed to increment team point cache', {
-        teamId,
-        value: parsedValue,
-        error
-      });
     }
   }
 

@@ -193,7 +193,7 @@ export const getPlansCanHideShareBrand = ({
 export const resetPointNotice = async (teamId: string, tx: DbSession) =>
   injectRepo(TeamRepoToken).savePointNotice?.({
     id: String(teamId),
-    notice: { revision: createEntityId(), lowCount: 0, exhausted: false },
+    notice: { revision: createEntityId(), lowCount: 0, exhausted: false, cycleAt: Date.now() },
     tx
   });
 
@@ -475,7 +475,10 @@ const getDefaultPointThreshold = (level: TeamSubscriptionDTO['currentSubLevel'])
   return 1000;
 };
 
-const isActivePlan = (plan: TeamSubscriptionDTO, now: number) =>
+export const isActivePlan = (
+  plan: Pick<TeamSubscriptionDTO, 'startTime' | 'expiredTime'>,
+  now: number
+) =>
   (!plan.startTime || plan.startTime.getTime() <= now) &&
   (!plan.expiredTime || plan.expiredTime.getTime() > now);
 
@@ -510,6 +513,7 @@ const readTeamPlanSnapshot = async ({
   hasRetriedFreePlanInit?: boolean;
 }): Promise<{
   status: TeamPlanStatusType;
+  latestPointStart: number;
   standardPlan?: TeamSubscriptionDTO;
   cacheable: boolean;
 }> => {
@@ -640,6 +644,14 @@ const readTeamPlanSnapshot = async ({
 
   return {
     cacheable,
+    // 使用额度与生效时间识别预约到账，包含两次扫描之间已经耗尽的来源。
+    latestPointStart: sources.reduce(
+      (latest, plan) =>
+        (plan.totalPoints ?? plan.surplusPoints ?? 0) > 0
+          ? Math.max(latest, plan.startTime?.getTime() ?? 0)
+          : latest,
+      0
+    ),
     standardPlan,
     status: {
       [SubTypeEnum.standard]: resolvedStandard,
@@ -658,8 +670,16 @@ const readTeamPlanSnapshot = async ({
 };
 
 /** 获取团队当前生效的套餐与合并后的资源额度。 */
-export const getTeamPlanStatus = async (params: { teamId: string }): Promise<TeamPlanStatusType> =>
-  (await readTeamPlanSnapshot(params)).status;
+export const getTeamPlanStatus = async ({
+  teamId,
+  includePointStart
+}: {
+  teamId: string;
+  includePointStart?: boolean;
+}): Promise<TeamPlanStatusType & { latestPointStart?: number }> => {
+  const { status, latestPointStart } = await readTeamPlanSnapshot({ teamId });
+  return includePointStart ? { ...status, latestPointStart } : status;
+};
 
 /* ===== Buffer controller ===== */
 export const teamPoint = {

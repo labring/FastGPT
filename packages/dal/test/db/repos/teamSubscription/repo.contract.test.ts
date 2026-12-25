@@ -2255,6 +2255,44 @@ describe.each(
     await expect(repo.findById({ id: badBrandOverrideId })).rejects.toThrow(DbRecordCorruptedError);
   });
 
+  it('pages past an unknown subscription without suppressing the next team’s capacity reminder', async () => {
+    if (ctx.dialect !== 'mongo') return;
+    const [a, b, c] = [createEntityId(), createEntityId(), createEntityId()].sort();
+    const activeAfter = new Date();
+    const expiredTime = new Date(activeAfter.getTime() + 86400000);
+    for (const [id, type] of [
+      [a, SubTypeEnum.standard],
+      [b, 'futurePlan'],
+      [c, SubTypeEnum.standard],
+      [c, SubTypeEnum.extraDatasetSize]
+    ]) {
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(id),
+          type,
+          expiredTime,
+          currentSubLevel: id === a ? StandardSubLevelEnum.basic : StandardSubLevelEnum.free
+        }
+      });
+    }
+    const list = repo.listReminderTeams!.bind(repo);
+    await expect(list({ activeAfter, limit: 3, afterTeamId: 'bad' })).rejects.toThrow(ZodError);
+    const last = { teamId: c, notifyDataset: true };
+    expect((await list({ activeAfter, limit: 5 })).items).toEqual([
+      { teamId: a, notifyDataset: false },
+      { teamId: b, notifyDataset: false },
+      last
+    ]);
+    const first = await list({ activeAfter, limit: 1, afterTeamId: a });
+    expect(first.nextCursor).toBe(b);
+    expect((await list({ activeAfter, limit: 1, afterTeamId: first.nextCursor })).items).toEqual([
+      last
+    ]);
+    await expect(repo.listByTeam({ teamId: b })).rejects.toThrow(DbRecordCorruptedError);
+  });
+
   it('deducts legacy decimal and double balances exactly, with rollback on a real shortfall', async () => {
     if (ctx.dialect !== 'mongo') return;
     const teamId = createEntityId();
@@ -2426,6 +2464,15 @@ describe.each(
         await expect(repo.hasPaidSubscription({ teamId: 'bad', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );
+        if (repo.listReminderTeams)
+          await expect(
+            repo.listReminderTeams({
+              activeAfter: new Date(),
+              afterTeamId: 'bad',
+              limit: 1,
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
         if (repo.listPointCandidates && repo.deductPointSources) {
           await expect(
             repo.listPointCandidates({ teamId: 'bad', now: new Date(), tx: badTx })
@@ -2621,6 +2668,20 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       );
       expect(candidates.hasCollscan).toBe(false);
       expect(candidates.hasStage('IXSCAN')).toBe(true);
+      const empty = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () =>
+          runInTransaction(
+            async (tx) => {
+              const result = await repo.listPointCandidates!({ teamId, now: future, tx });
+              expect(result?.plans).toEqual([]);
+            },
+            { repos: [TeamSubscriptionRepoToken] }
+          )
+      });
+      expect(empty.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
+      expect(empty.explain.hasCollscan).toBe(false);
       const debit = await captureAndExplainMongoQuery({
         model,
         method: 'updateOne',
