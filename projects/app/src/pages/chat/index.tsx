@@ -331,10 +331,10 @@ export async function getServerSideProps(context: any) {
       showFullText: chatQuoteReaderConfig?.showFullText ?? true,
       canDownloadSource: chatQuoteReaderConfig?.canDownloadSource ?? true,
       showWholeResponse: chatQuoteReaderConfig?.showWholeResponse ?? true,
-      // Layout 的强制成员名弹窗也会在聊天页打开，SSR 必须一并注入其翻译资源。
+      // 聊天页 SSR 需预加载 Layout 中强制成员名和充值弹窗的翻译。
       ...(await serviceSideProps({
         content: context,
-        ns: ['file', 'app', 'chat', 'workflow', 'login', 'user', 'account_team']
+        ns: ['file', 'app', 'chat', 'workflow', 'login', 'user', 'account_team', 'account_info']
       }))
     }
   };
