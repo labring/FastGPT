@@ -14,6 +14,7 @@ import {
   AIModelDeprecationConfigReadSchema,
   AIModelDisplayNameReadSchema,
   AIModelDomainReadSchema,
+  AIModelIdReadSchema,
   AIModelIdentifierReadSchema,
   AIModelIdentityReadSchema,
   AIModelIssueScanReadSchema,
@@ -336,6 +337,30 @@ export class MongoAIModelRepository
       })
       .lean();
     return docs.map((doc) => this.parseRow(doc, AIModelSortOrderReadSchema));
+  }
+
+  async listIdsBatchInScope({
+    scope,
+    limit,
+    tx
+  }: {
+    scope: AIModelScopeFilter;
+    limit: number;
+    tx?: DbSession;
+  }): Promise<string[]> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const parsedScope = AIModelScopeFilterSchema.parse(scope);
+    if (!Number.isInteger(limit) || limit <= 0) {
+      return [];
+    }
+    const docs = await this.model
+      .find(
+        this.buildScopeFilter(parsedScope),
+        { _id: 1 },
+        { ...readOpts, sort: { _id: 1 }, limit }
+      )
+      .lean();
+    return docs.map((doc) => this.parseRow(doc, AIModelIdReadSchema)._id);
   }
 
   async listSummariesByIdsInScope({

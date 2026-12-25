@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   REASONING_FIELD_MAPPING_CHANNEL_TYPES,
@@ -122,6 +123,33 @@ const assertChannelNameUnique = async ({
   }
 };
 
+/** 在成员渠道创建锁内从主库复核成员与所属团队均处于有效活跃状态。 */
+const assertActiveTeamMemberForChannel = async ({
+  teamId,
+  tmbId
+}: {
+  teamId?: string;
+  tmbId: string;
+}) => {
+  const activeMember = await injectRepo(TeamMemberRepoToken).findActiveOrPendingLeaveSessionById({
+    id: tmbId,
+    allowPendingLeave: false
+  });
+  if (
+    !activeMember ||
+    (teamId !== undefined && activeMember.teamId !== normalizeEntityId(String(teamId)))
+  ) {
+    throw new UserError(TeamErrEnum.userNotActive);
+  }
+  const teamActive = await injectRepo(TeamRepoToken).existsActiveById({
+    id: activeMember.teamId
+  });
+  if (!teamActive) {
+    throw new UserError(TeamErrEnum.userNotActive);
+  }
+  return activeMember;
+};
+
 /** 创建渠道；分组归属始终由当前会话成员推导，调用方不能传入 groupId。 */
 export const createChannel = async ({
   channelType,
@@ -156,24 +184,18 @@ export const createChannel = async ({
   };
   const executeCreate = async (assertValid?: () => void) => {
     if (channelType === 'team') {
-      // 锁内复核成员仍为有效活跃状态，阻断离职/删队提交后的在途渠道创建残留孤儿渠道。
-      const activeMember = await injectRepo(
-        TeamMemberRepoToken
-      ).findActiveOrPendingLeaveSessionById({
-        id: tmbId,
-        allowPendingLeave: false
-      });
-      if (
-        !activeMember ||
-        (teamId !== undefined && activeMember.teamId !== normalizeEntityId(String(teamId)))
-      ) {
-        throw new UserError(TeamErrEnum.userNotActive);
-      }
-      // 若该成员重新加入复用了历史 tmbId 且仍有未结案的离职清理待办，先就地排空旧渠道并结案再建新渠道。
+      // 1. 排空前先校验成员与团队活跃态，避免非活跃/注销中成员触碰 AI Proxy。
+      const activeMember = await assertActiveTeamMemberForChannel({ teamId, tmbId });
+      // 2. 若重入复用历史 tmbId 且仍有未结案的离职清理待办，先就地排空旧渠道并结案。
       await drainPendingMemberChannelCleanup({
         teamId: activeMember.teamId,
         tmbId: activeMember._id,
         assertValid
+      });
+      // 3. 排空完成后再次主库复核成员与团队活跃态，阻断步骤 1–2 期间提交的离职或删队后继续建新渠道。
+      await assertActiveTeamMemberForChannel({
+        teamId: activeMember.teamId,
+        tmbId: activeMember._id
       });
       const maxChannelsPerMember =
         getSystemInstanceConfig().resource.teamModel.maxChannelsPerMember;

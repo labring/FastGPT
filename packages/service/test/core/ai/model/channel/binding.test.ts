@@ -46,6 +46,7 @@ import {
   updateModel
 } from '@fastgpt/service/core/ai/model/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -76,9 +77,14 @@ describe('channel binding write serialization', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    const teamRepo = injectRepo(TeamRepoToken);
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     const defaultTeamId = '60000000000000000000000b';
-    await teamMemberRepo.deleteByTeam({ teamId: defaultTeamId });
+    await Promise.all([
+      teamRepo.deleteById({ id: defaultTeamId }),
+      teamMemberRepo.deleteByTeam({ teamId: defaultTeamId })
+    ]);
+    await teamRepo.create({ data: { _id: defaultTeamId, name: 'Binding Test Team' } });
     await teamMemberRepo.create({
       data: {
         _id: TMB_ID,

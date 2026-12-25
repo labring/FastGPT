@@ -414,6 +414,12 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
             issues: expect.arrayContaining([expect.objectContaining({ path: ['teamId'] })])
           });
           await expect(
+            repo.hasPendingChannelCleanup!({ scope: invalidTeamScope, groupId: groupA })
+          ).rejects.toMatchObject({
+            name: 'ZodError',
+            issues: expect.arrayContaining([expect.objectContaining({ path: ['teamId'] })])
+          });
+          await expect(
             repo.acknowledgeChannelCleanups!({ scope: invalidTeamScope, groupIds: [groupA] })
           ).rejects.toMatchObject({
             name: 'ZodError',
@@ -438,6 +444,18 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           ]);
           expect((await repo.listPendingChannelCleanups!(teamScope)).sort()).toEqual(
             [groupA, groupB, groupDollar].sort()
+          );
+          expect(
+            await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: ` ${groupA} ` })
+          ).toBe(true);
+          expect(
+            await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: groupDollar })
+          ).toBe(true);
+          expect(
+            await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: otherGroup })
+          ).toBe(false);
+          expect(await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: '   ' })).toBe(
+            false
           );
 
           // 4. 事务内并发首次 upsert 应通过冲突重试收敛，且事务回滚不留脏记录
@@ -515,6 +533,18 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           expect((await repo.listPendingChannelCleanups!(teamScope)).sort()).toEqual(
             [groupA, groupB, groupDollar].sort()
           );
+          expect(
+            await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: ` ${groupA} ` })
+          ).toBe(true);
+          expect(
+            await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: groupDollar })
+          ).toBe(true);
+          expect(
+            await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: otherGroup })
+          ).toBe(false);
+          expect(await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: '   ' })).toBe(
+            false
+          );
 
           await repo.acknowledgeChannelCleanups!({ scope: teamScope, groupIds: [] });
           await repo.acknowledgeChannelCleanups!({
@@ -526,6 +556,9 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
 
           await repo.acknowledgeChannelCleanups!({ scope: teamScope, groupIds: [groupB] });
           expect(await repo.listPendingChannelCleanups!(teamScope)).toEqual([]);
+          expect(await repo.hasPendingChannelCleanup!({ scope: teamScope, groupId: groupB })).toBe(
+            false
+          );
 
           const rawModel = getDbRuntime('mongo').bindMongoModel<
             AIModelCatalogMongoDoc,
@@ -573,6 +606,12 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
             }
           });
           expect(await repo.listPendingChannelCleanups!(corruptScope)).toEqual([]);
+          expect(
+            await repo.hasPendingChannelCleanup!({
+              scope: corruptScope,
+              groupId: 'corrupt-scalar'
+            })
+          ).toBe(false);
           await repo.acknowledgeChannelCleanups!({
             scope: corruptScope,
             groupIds: ['corrupt-scalar']
@@ -1451,6 +1490,21 @@ describe('AIModelCatalogRepository linearizable barrier, legacy index upgrade, e
       });
       expect(pendingCleanupPlan.hasCollscan).toBe(false);
       expect(pendingCleanupPlan.usesIndex('fg_ai_model_catalog_pending_cleanup')).toBe(true);
+
+      const { explain: hasPendingPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () =>
+          repo.hasPendingChannelCleanup!({
+            scope: { scope: ModelScopeEnum.team, teamId },
+            groupId: pendingGroupId
+          })
+      });
+      expect(hasPendingPlan.hasCollscan).toBe(false);
+      expect(
+        hasPendingPlan.usesIndex('scope_1_teamId_1') ||
+          hasPendingPlan.usesIndex('fg_ai_model_catalog_pending_cleanup')
+      ).toBe(true);
 
       const { explain: ackCleanupPlan } = await captureAndExplainMongoQuery({
         model,

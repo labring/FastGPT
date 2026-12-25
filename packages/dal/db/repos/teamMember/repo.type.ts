@@ -562,6 +562,19 @@ export type TeamMemberRepository = {
     params: { teamId: string; status?: TeamMemberStatusEnum } & DbReadOptions
   ) => Promise<string[]>;
 
+  /**
+   * 按团队与 `_id` 升序稳定游标分页列举成员主键（仅投影 `_id`，覆盖全部状态）。
+   * - 非法 `teamId` / `afterId` 或非正整数 `limit` 返回 `{ items: [] }`；
+   * - `nextCursor` 取本页实际扫描到的末行 `_id`，确保跨页续跑不因坏行中断；
+   * - 过渡期可选以保持 OceanBase 零改动兼容。
+   */
+  listIdPageByTeam?: (
+    params: { teamId: string; afterId?: string; limit: number } & DbReadOptions
+  ) => Promise<{
+    items: string[];
+    nextCursor?: string;
+  }>;
+
   /** 按团队列举成员用户 ID（仅投影 `_id`/`userId`，可选按单个状态过滤）。 */
   listUserIdsByTeam: (
     params: { teamId: string; status?: TeamMemberStatusEnum } & DbReadOptions

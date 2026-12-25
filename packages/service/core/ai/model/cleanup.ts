@@ -7,6 +7,8 @@ import {
   type AIModelCatalogScope
 } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   aiproxyChannelCleanupMQService,
@@ -16,6 +18,7 @@ import { getModelIssueScanTiming } from '@fastgpt/dal/redis/bullmq/services/mode
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { aiProxyClient } from '../../../thirdProvider/aiproxy/client';
 import { tolerateNotFound } from '../../../thirdProvider/aiproxy/error';
@@ -33,6 +36,20 @@ const TEAM_MODEL_CLEANUP_BATCH_SIZE = 200;
 const CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE = 200;
 const CHANNEL_CLEANUP_ENQUEUE_CONCURRENCY = 5;
 
+/** 判断 AI Proxy 渠道 `created_at` 是否确认早于截断点（兼容 10 位秒级与 13 位毫秒级，秒级对齐整秒保守处理）。 */
+const isChannelCreatedBeforeCutoff = (
+  rawCreatedAt: number | undefined,
+  cutoffMs: number
+): boolean => {
+  if (typeof rawCreatedAt !== 'number' || !Number.isFinite(rawCreatedAt) || rawCreatedAt <= 0) {
+    return false;
+  }
+  if (rawCreatedAt < 1e12) {
+    return rawCreatedAt * 1000 < Math.floor(cutoffMs / 1000) * 1000;
+  }
+  return rawCreatedAt < cutoffMs;
+};
+
 const enqueueAiproxyChannelCleanup = async (data: AiproxyChannelCleanupJobData): Promise<void> => {
   try {
     await aiproxyChannelCleanupMQService.addJob(data);
@@ -43,6 +60,56 @@ const enqueueAiproxyChannelCleanup = async (data: AiproxyChannelCleanupJobData):
       groupId: data.groupId
     });
   }
+};
+
+const isPendingChannelCleanup = async ({
+  scope,
+  groupId
+}: {
+  scope: AIModelCatalogScope;
+  groupId: string;
+}): Promise<boolean> => {
+  const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+  if (catalogRepo.hasPendingChannelCleanup) {
+    return catalogRepo.hasPendingChannelCleanup({ scope, groupId });
+  }
+  const pending = (await catalogRepo.listPendingChannelCleanups?.(scope)) ?? [];
+  return pending.includes(groupId);
+};
+
+/**
+ * 解析成员分组清理的时间截断点（仅在滚动升级混跑或重入场景生效）：
+ * - 若成员已离职/不存在或团队已删/标记删除，返回 `undefined`（清空该分组下全部渠道）；
+ * - 若成员已重入恢复 `active` 且所属团队活跃，返回成员 `updateTime`（回落 `createTime`）作为截断点，
+ *   仅删除确认早于该时间点的历史旧渠道，保留重入后（含滚动升级旧实例）新建渠道。
+ */
+const resolveMemberRejoinCutoffMs = async ({
+  scope,
+  groupId
+}: {
+  scope: AIModelCatalogScope;
+  groupId: string;
+}): Promise<number | undefined> => {
+  if (scope.scope !== ModelScopeEnum.team) return undefined;
+  const memberTmbId = parseTmbIdFromGroupId(groupId);
+  if (!memberTmbId) return undefined;
+
+  const [member, teamActive] = await Promise.all([
+    injectRepo(TeamMemberRepoToken).findByTeamAndId({
+      teamId: scope.teamId,
+      id: memberTmbId
+    }),
+    injectRepo(TeamRepoToken).existsActiveById({ id: scope.teamId })
+  ]);
+  if (!teamActive || member?.status !== TeamMemberStatusEnum.active) {
+    return undefined;
+  }
+  const updateMs = member.updateTime?.getTime();
+  if (updateMs !== undefined && Number.isFinite(updateMs) && updateMs > 0) {
+    return updateMs;
+  }
+  const createMs = member.createTime.getTime();
+  return Number.isFinite(createMs) && createMs > 0 ? createMs : 0;
 };
 
 /**
@@ -64,31 +131,41 @@ export const deleteModelRecords = async (modelIds: string[], tx: DbSession) => {
 };
 
 /**
- * 幂等清空指定 AI Proxy 分组下的全部渠道，直至重查确认为空：
+ * 幂等清空指定 AI Proxy 分组下的目标渠道，直至重查确认无残留：
  * - 未配置 AI Proxy 时直接返回 0；
- * - 有界循环（最多 20 轮）：每轮先 `tolerateNotFound(() => listAll(), [])`，空则确认清空退出；
- * - 非空则按每批 100 条调用 `batchDelete`，并在下一轮重查确认；
- * - 任一 AI Proxy 错误或达最大轮次仍有残留均抛出异常，绝不误结案。
+ * - 有界循环（最多 20 轮）：每轮先 `tolerateNotFound(() => listAll(), [])`，无待删渠道则确认退出；
+ * - 提供 `createdBeforeMs` 时仅删除 `created_at < createdBeforeMs` 的历史旧渠道，保守保留重入后新建渠道；
+ * - 按每批 100 条调用 `batchDelete`，并在下一轮重查确认；任一错误或达最大轮次仍有残留均抛错，绝不误结案。
  */
 export const deleteAiproxyGroupChannels = async (
   groupId: string,
-  assertValid?: () => void
+  options?: {
+    assertValid?: () => void;
+    createdBeforeMs?: number;
+  }
 ): Promise<number> => {
   if (!getAiProxyBaseUrl()) return 0;
   const normalizedGroupId = groupId.trim();
   if (!normalizedGroupId) return 0;
 
+  const { assertValid, createdBeforeMs } = options ?? {};
   const client = aiProxyClient.group(normalizedGroupId).channels;
   let deletedCount = 0;
 
   for (let round = 0; round < MAX_AIPROXY_CLEANUP_ROUNDS; round += 1) {
     assertValid?.();
     const channels = (await tolerateNotFound(() => client.listAll(), [])) ?? [];
-    if (channels.length === 0) {
+    const targetChannels =
+      createdBeforeMs === undefined
+        ? channels
+        : channels.filter((channel) =>
+            isChannelCreatedBeforeCutoff(channel.created_at, createdBeforeMs)
+          );
+    if (targetChannels.length === 0) {
       return deletedCount;
     }
 
-    const channelIds = Array.from(new Set(channels.map((channel) => channel.id)));
+    const channelIds = Array.from(new Set(targetChannels.map((channel) => channel.id)));
     for (let offset = 0; offset < channelIds.length; offset += AIPROXY_CHANNEL_DELETE_BATCH_SIZE) {
       assertValid?.();
       const batchIds = channelIds.slice(offset, offset + AIPROXY_CHANNEL_DELETE_BATCH_SIZE);
@@ -103,9 +180,10 @@ export const deleteAiproxyGroupChannels = async (
 };
 
 /**
- * 在成员渠道创建锁保护内核验 outbox 并排空指定分组：
- * - 若 outbox 中已无该分组（例如已由先前任务或成员重新加入前的就地排空结案），直接幂等返回 0，绝不误删新渠道；
- * - 确认仍在待办后删除远端渠道并结案 outbox。
+ * 在成员渠道创建锁保护下按单分组存在性核验 outbox 并排空目标渠道：
+ * - 使用 `hasPendingChannelCleanup` 仅查目标分组，不反序列化整队 outbox 数组；
+ * - 若该成员已重入且团队活跃，仅清早于重入时间的旧渠道并结案，保留重入后新建渠道（含滚动升级场景）；
+ * - 若成员仍离职/已删或团队已注销，清空分组全部渠道并结案。
  */
 const drainPendingChannelCleanupLocked = async ({
   scope,
@@ -120,16 +198,21 @@ const drainPendingChannelCleanupLocked = async ({
   if (!normalizedGroupId) return 0;
 
   const parsedScope = AIModelCatalogScopeSchema.parse(scope);
-  const catalogRepo = injectRepo(AIModelCatalogRepoToken);
-  const pending = (await catalogRepo.listPendingChannelCleanups?.(parsedScope)) ?? [];
-  if (!pending.includes(normalizedGroupId)) {
+  if (!(await isPendingChannelCleanup({ scope: parsedScope, groupId: normalizedGroupId }))) {
     return 0;
   }
 
   assertValid?.();
-  const deletedCount = await deleteAiproxyGroupChannels(normalizedGroupId, assertValid);
+  const createdBeforeMs = await resolveMemberRejoinCutoffMs({
+    scope: parsedScope,
+    groupId: normalizedGroupId
+  });
+  const deletedCount = await deleteAiproxyGroupChannels(normalizedGroupId, {
+    assertValid,
+    createdBeforeMs
+  });
   assertValid?.();
-  await catalogRepo.acknowledgeChannelCleanups?.({
+  await injectRepo(AIModelCatalogRepoToken).acknowledgeChannelCleanups?.({
     scope: parsedScope,
     groupIds: [normalizedGroupId]
   });
@@ -138,7 +221,7 @@ const drainPendingChannelCleanupLocked = async ({
 
 /**
  * 供团队成员新建渠道在 `withMemberChannelCreateLock` 锁内调用：
- * 若重新加入复用 `tmbId` 的成员仍存在历史未结案的离职清理待办，先就地清空旧渠道并结案 outbox，
+ * 若重入复用 `tmbId` 的成员存在未结案的离职清理待办，先就地清空历史旧渠道并结案 outbox，
  * 避免新渠道创建后被延迟到达的旧清理任务误删。
  */
 export const drainPendingMemberChannelCleanup = async ({
@@ -294,16 +377,18 @@ export const deleteMemberTeamModelsInTx = async ({
 };
 
 /**
- * 团队注销前按有界分批事务清理全部团队模型，并在删除 `team_members` 之前持久化全部成员 AI Proxy 分组清理意图：
- * - 模型每批 200 条复用 `runModelTransaction` 原子提交（软删 + ACL + 探测记录 + 修订号），失败批次完整回滚可重试；
- * - 成员分组按 200 条分批持久化 outbox，随后以 `pLimit(5)` fire-and-forget 异步唤醒队列，不阻塞删队团队锁。
+ * 团队注销前按有界分批事务清理全部团队模型，并在删除 `team_members` 之前按游标逐页持久化全部成员 AI Proxy 分组：
+ * - 每轮（含最终确认空轮）均经 `runModelTransaction` 与 `createModel`/`createModelsFromTemplates` 共用目录串行化，
+ *   并按 `listIdsBatchInScope(limit: 200)` 真分页读取，绝不重复全拉剩余模型；
+ * - 成员按 `listIdPageByTeam(limit: 200)` 游标逐页读取，每页立即落 outbox 并以 `pLimit(5)` fire-and-forget 异步唤醒队列。
  */
 export const cleanupTeamModelsForDeletedTeam = async ({
   teamId,
   memberTmbIds
 }: {
   teamId: string;
-  memberTmbIds: readonly string[];
+  /** 可选显式成员 ID 列表；缺省时通过 `TeamMemberRepoToken.listIdPageByTeam` 按 200 条游标分页流式读取。 */
+  memberTmbIds?: readonly string[];
 }): Promise<{ deletedModelIds: string[]; groupIds: string[] }> => {
   const normalizedTeamId = normalizeEntityId(String(teamId));
   const teamScope = { scope: ModelScopeEnum.team, teamId: normalizedTeamId } as const;
@@ -311,15 +396,16 @@ export const cleanupTeamModelsForDeletedTeam = async ({
   const deletedModelIds: string[] = [];
 
   while (true) {
-    // 预检仍有活跃模型后再开启目录事务，避免 0 模型团队或末批收尾空增修订号。
-    const remaining = await aiModelRepo.listSortOrdersInScope({ scope: teamScope });
-    if (remaining.length === 0) {
-      break;
-    }
-
     const batchIds = await runModelTransaction(teamScope, async (tx) => {
-      const txModels = await aiModelRepo.listSortOrdersInScope({ scope: teamScope, tx });
-      const ids = txModels.slice(0, TEAM_MODEL_CLEANUP_BATCH_SIZE).map((item) => item._id);
+      const ids = aiModelRepo.listIdsBatchInScope
+        ? await aiModelRepo.listIdsBatchInScope({
+            scope: teamScope,
+            limit: TEAM_MODEL_CLEANUP_BATCH_SIZE,
+            tx
+          })
+        : (await aiModelRepo.listSortOrdersInScope({ scope: teamScope, tx }))
+            .slice(0, TEAM_MODEL_CLEANUP_BATCH_SIZE)
+            .map((item) => item._id);
       if (ids.length === 0) {
         return [];
       }
@@ -333,30 +419,32 @@ export const cleanupTeamModelsForDeletedTeam = async ({
   }
   invalidateTeamModelCatalog(normalizedTeamId);
 
-  const groupIds = Array.from(
-    new Set(
-      memberTmbIds
-        .map((id) => String(id).trim())
-        .filter((id) => id.length > 0)
-        .map((id) => getMemberGroupId(id))
-    )
-  );
-
   const catalogRepo = injectRepo(AIModelCatalogRepoToken);
-  if (catalogRepo.appendPendingChannelCleanups && groupIds.length > 0) {
-    for (let offset = 0; offset < groupIds.length; offset += CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE) {
-      const batchGroupIds = groupIds.slice(offset, offset + CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE);
+  const limit = pLimit(CHANNEL_CLEANUP_ENQUEUE_CONCURRENCY);
+  const seenGroupIds = new Set<string>();
+  const groupIds: string[] = [];
+
+  const persistAndScheduleGroupBatch = async (rawTmbIds: readonly string[]) => {
+    const batchGroupIds: string[] = [];
+    for (const rawId of rawTmbIds) {
+      const trimmed = String(rawId).trim();
+      if (!trimmed) continue;
+      const groupId = getMemberGroupId(trimmed);
+      if (seenGroupIds.has(groupId)) continue;
+      seenGroupIds.add(groupId);
+      batchGroupIds.push(groupId);
+    }
+    if (batchGroupIds.length === 0) return;
+
+    groupIds.push(...batchGroupIds);
+    if (catalogRepo.appendPendingChannelCleanups) {
       await catalogRepo.appendPendingChannelCleanups({
         scope: teamScope,
         groupIds: batchGroupIds
       });
     }
-  }
-
-  if (groupIds.length > 0) {
-    const limit = pLimit(CHANNEL_CLEANUP_ENQUEUE_CONCURRENCY);
     void Promise.allSettled(
-      groupIds.map((groupId) =>
+      batchGroupIds.map((groupId) =>
         limit(() =>
           enqueueAiproxyChannelCleanup({
             scope: teamScope,
@@ -365,6 +453,48 @@ export const cleanupTeamModelsForDeletedTeam = async ({
         )
       )
     );
+  };
+
+  if (memberTmbIds !== undefined) {
+    for (
+      let offset = 0;
+      offset < memberTmbIds.length;
+      offset += CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE
+    ) {
+      await persistAndScheduleGroupBatch(
+        memberTmbIds.slice(offset, offset + CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE)
+      );
+    }
+  } else {
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    if (teamMemberRepo.listIdPageByTeam) {
+      let afterId: string | undefined;
+      while (true) {
+        const page = await teamMemberRepo.listIdPageByTeam({
+          teamId: normalizedTeamId,
+          afterId,
+          limit: CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE
+        });
+        if (page.items.length > 0) {
+          await persistAndScheduleGroupBatch(page.items);
+        }
+        if (!page.nextCursor) {
+          break;
+        }
+        afterId = page.nextCursor;
+      }
+    } else {
+      const allMemberIds = await teamMemberRepo.listIdsByTeam({ teamId: normalizedTeamId });
+      for (
+        let offset = 0;
+        offset < allMemberIds.length;
+        offset += CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE
+      ) {
+        await persistAndScheduleGroupBatch(
+          allMemberIds.slice(offset, offset + CHANNEL_CLEANUP_OUTBOX_BATCH_SIZE)
+        );
+      }
+    }
   }
 
   return { deletedModelIds, groupIds };

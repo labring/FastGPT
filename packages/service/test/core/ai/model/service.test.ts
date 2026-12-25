@@ -3,6 +3,7 @@ import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
@@ -859,7 +860,12 @@ describe('team model writes', () => {
 
   beforeEach(async () => {
     await clearAIModelCollections();
-    await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId });
+    const teamRepo = injectRepo(TeamRepoToken);
+    await Promise.all([
+      teamRepo.deleteById({ id: teamId }),
+      injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId })
+    ]);
+    await teamRepo.create({ data: { _id: teamId, name: 'Team Model Test Team' } });
     await seedActiveMember(tmbId);
     clearTeamModelCatalogCache();
   });

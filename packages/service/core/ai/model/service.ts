@@ -5,6 +5,7 @@ import type {
   AIModelSummaryDTO
 } from '@fastgpt/dal/db/repos/aiModel/repo.type';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -101,7 +102,7 @@ const assertTeamModelQuota = ({
   }
 };
 
-/** 事务内复核操作成员仍属于目标团队且处于活跃态，阻断离职/删队提交后的在途模型创建落库。 */
+/** 事务内复核操作成员与所属团队均处于活跃状态，阻断离职或团队标记注销后的在途模型创建落库。 */
 const assertActiveTeamModelOwnerInTx = async ({
   filter,
   tx
@@ -116,6 +117,13 @@ const assertActiveTeamModelOwnerInTx = async ({
     tx
   });
   if (!activeId) {
+    throw new UserError(TeamErrEnum.userNotActive);
+  }
+  const teamActive = await injectRepo(TeamRepoToken).existsActiveById({
+    id: filter.teamId,
+    tx
+  });
+  if (!teamActive) {
     throw new UserError(TeamErrEnum.userNotActive);
   }
 };

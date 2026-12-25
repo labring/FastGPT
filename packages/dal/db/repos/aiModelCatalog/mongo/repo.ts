@@ -319,6 +319,37 @@ export class MongoAIModelCatalogRepository
       .pendingChannelCleanups;
   }
 
+  async hasPendingChannelCleanup({
+    scope,
+    groupId
+  }: {
+    scope: AIModelCatalogScope;
+    groupId: string;
+  }): Promise<boolean> {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    const parsedScope = AIModelCatalogScopeSchema.parse(scope);
+    const normalizedGroupId = groupId.trim();
+    if (normalizedGroupId.length === 0) {
+      return false;
+    }
+
+    const filter = this.buildScopeFilter(parsedScope);
+    const doc = await this.model
+      .findOne(
+        {
+          ...filter,
+          pendingChannelCleanups: { $type: 'array', $in: [normalizedGroupId] }
+        },
+        { _id: 1 },
+        {
+          ...readOpts,
+          readConcern: { level: 'majority' }
+        }
+      )
+      .lean();
+    return doc !== null;
+  }
+
   async acknowledgeChannelCleanups({
     scope,
     groupIds,

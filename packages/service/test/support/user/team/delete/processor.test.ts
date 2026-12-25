@@ -199,14 +199,16 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
   };
 });
 
-import { teamDeleteProcessor } from '@fastgpt/service/support/user/team/delete/processor';
+import {
+  teamDeleteProcessor,
+  type TeamDeleteProcessorJob
+} from '@fastgpt/service/support/user/team/delete/processor';
 
-const createJob = (attemptsMade: number, teamId = 'team-1') =>
-  ({
-    data: { teamId },
-    attemptsMade,
-    opts: { attempts: 10 }
-  }) as Parameters<typeof teamDeleteProcessor>[0];
+const createJob = (attemptsMade: number, teamId = 'team-1'): TeamDeleteProcessorJob => ({
+  data: { teamId },
+  attemptsMade,
+  opts: { attempts: 10 }
+});
 
 describe('teamDeleteProcessor failure logging', () => {
   beforeEach(() => {
@@ -398,7 +400,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
 
     expect(await injectRepo(MemberGroupRepoToken).listIdsByTeam({ teamId })).toEqual([]);
     expect(
@@ -443,7 +445,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
 
     expect(mocks.existsTeamById).toHaveBeenCalledWith({ id: teamId });
     expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId });
@@ -470,7 +472,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
     expect(mocks.deleteTrainingPauseByTeam).not.toHaveBeenCalled();
     expect(mocks.findTrainingPauseState).not.toHaveBeenCalled();
 
@@ -487,7 +489,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
     expect(mocks.deleteTrainingPauseByTeam).toHaveBeenCalledWith(
       expect.objectContaining({ teamId })
     );

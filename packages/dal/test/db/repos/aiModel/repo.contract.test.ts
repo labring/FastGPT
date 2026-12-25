@@ -2168,6 +2168,70 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
       expect(teamListPlan.hasCollscan).toBe(false);
       expect(teamListPlan.usesIndex('scope_1_teamId_1_model_1')).toBe(true);
 
+      // listIdsBatchInScope：有界分批读取未删除模型 ID、拒绝外方言 tx 与非法 teamId、命中团队索引
+      const foreignObTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      try {
+        await expect(
+          repo.listIdsBatchInScope!({
+            scope: { scope: ModelScopeEnum.team, teamId },
+            limit: 0,
+            tx: foreignObTx.session
+          })
+        ).rejects.toThrow(DbConfigurationError);
+      } finally {
+        foreignObTx.dispose();
+      }
+      await expect(
+        repo.listIdsBatchInScope!({
+          scope: { scope: ModelScopeEnum.team, teamId: 'bad-team-id' },
+          limit: 2
+        })
+      ).rejects.toMatchObject({
+        name: 'ZodError',
+        issues: expect.arrayContaining([expect.objectContaining({ path: ['teamId'] })])
+      });
+      expect(
+        await repo.listIdsBatchInScope!({
+          scope: { scope: ModelScopeEnum.team, teamId },
+          limit: 0
+        })
+      ).toEqual([]);
+
+      let firstBatchIds: string[] = [];
+      const { explain: batchIdsPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          firstBatchIds = await repo.listIdsBatchInScope!({
+            scope: { scope: ModelScopeEnum.team, teamId },
+            limit: 2
+          });
+        }
+      });
+      expect(firstBatchIds).toHaveLength(2);
+      expect(firstBatchIds).toEqual([...firstBatchIds].sort());
+      expect(batchIdsPlan.hasCollscan).toBe(false);
+      expect(batchIdsPlan.usesIndex('scope_1_teamId_1_model_1')).toBe(true);
+
+      // 软删除首批后再读剩余批次，确认跳过软删除且最终为空
+      await repo.softDeleteByIds({ modelIds: firstBatchIds });
+      const secondBatchIds = await repo.listIdsBatchInScope!({
+        scope: { scope: ModelScopeEnum.team, teamId },
+        limit: 10
+      });
+      expect(secondBatchIds.every((id) => !firstBatchIds.includes(id))).toBe(true);
+      await repo.softDeleteByIds({ modelIds: secondBatchIds });
+      expect(
+        await repo.listIdsBatchInScope!({
+          scope: { scope: ModelScopeEnum.team, teamId },
+          limit: 10
+        })
+      ).toEqual([]);
+
       const { explain: memberExistsPlan } = await captureAndExplainMongoQuery({
         model,
         method: 'findOne',

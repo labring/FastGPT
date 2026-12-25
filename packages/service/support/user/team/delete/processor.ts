@@ -38,7 +38,14 @@ import { withTeamLock } from '../../lock';
 
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
 
-export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
+export type TeamDeleteProcessorJob = Pick<
+  Parameters<Processor<TeamDeleteJobData>>[0],
+  'data' | 'attemptsMade'
+> & {
+  opts: { attempts?: number };
+};
+
+export const teamDeleteProcessor = async (job: TeamDeleteProcessorJob): Promise<void> =>
   withTeamLock(job.data.teamId, async () => {
     const { teamId } = job.data;
     const startTime = Date.now();
@@ -133,17 +140,11 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 清理团队模型权限缓存
       await clearMemberModelsCache({ teamId: normalizedTeamId });
 
-      // 7. 清理团队模型并持久化待清理的 AI Proxy 分组，再删除成员 session 和成员信息
-      const teamMemberRepo = injectRepo(TeamMemberRepoToken);
-      const [memberTmbIds, memberUserIds] = await Promise.all([
-        teamMemberRepo.listIdsByTeam({ teamId: normalizedTeamId }),
-        teamMemberRepo.listUserIdsByTeam({ teamId: normalizedTeamId })
-      ]);
+      // 7. 清理团队模型并按游标分页持久化待清理的 AI Proxy 分组，再删除成员 session 和成员信息
+      await cleanupTeamModelsForDeletedTeam({ teamId: normalizedTeamId });
 
-      await cleanupTeamModelsForDeletedTeam({
-        teamId: normalizedTeamId,
-        memberTmbIds
-      });
+      const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+      const memberUserIds = await teamMemberRepo.listUserIdsByTeam({ teamId: normalizedTeamId });
 
       // 删除所有成员的 session
       await Promise.all(memberUserIds.map((memberUserId) => delUserAllSession(memberUserId)));

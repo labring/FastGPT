@@ -129,6 +129,12 @@ export type AIModelCatalogRepository = {
   /** 从主节点读取指定作用域下待清理的 AI Proxy 分组 ID 列表。 */
   listPendingChannelCleanups?: (scope: AIModelCatalogScope) => Promise<string[]>;
 
+  /** 从主节点判断单个 AI Proxy 分组 ID 是否处于目标作用域的待清理 outbox 中（仅投影 `_id`，不拉取整队数组）。 */
+  hasPendingChannelCleanup?: (params: {
+    scope: AIModelCatalogScope;
+    groupId: string;
+  }) => Promise<boolean>;
+
   /** 确认已清空的 AI Proxy 分组 ID；数组为空时自动移除字段以释放部分索引（支持可选事务透传）。 */
   acknowledgeChannelCleanups?: (params: {
     scope: AIModelCatalogScope;

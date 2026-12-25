@@ -3,6 +3,7 @@ import { DbError, DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/error
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -90,13 +91,16 @@ const findMemberCacheDoc = (targetTeamId = teamId, targetTmbId = tmbId) =>
   getTmpDataCollection().findOne({ dataId: getMemberCacheDataId(targetTeamId, targetTmbId) });
 
 beforeEach(async () => {
+  const teamRepo = injectRepo(TeamRepoToken);
   const teamMemberRepo = injectRepo(TeamMemberRepoToken);
   await Promise.all([
     clearAIModelCollections(),
     clearResourcePermissionCollection(),
     clearTmpDataCollection(),
+    teamRepo.deleteById({ id: teamId }),
     teamMemberRepo.deleteByTeam({ teamId })
   ]);
+  await teamRepo.create({ data: { _id: teamId, name: 'Auth Test Team' } });
   await teamMemberRepo.createMany({
     items: [
       { _id: tmbId, teamId, userId: createEntityId(), status: TeamMemberStatusEnum.active },
@@ -278,6 +282,7 @@ describe('authModels', () => {
   it('rejects foreign team models even for root or a misplaced ACL', async () => {
     const foreignTeamId = createEntityId();
     const foreignTmbId = createEntityId();
+    await injectRepo(TeamRepoToken).create({ data: { _id: foreignTeamId, name: 'Foreign Team' } });
     await injectRepo(TeamMemberRepoToken).create({
       data: {
         _id: foreignTmbId,
@@ -470,6 +475,7 @@ describe('authModels', () => {
     const tmbBId = createEntityId();
     const otherTmbBId = createEntityId();
     const actorB = { ...actor, teamId: teamBId, tmbId: tmbBId };
+    await injectRepo(TeamRepoToken).create({ data: { _id: teamBId, name: 'Team B' } });
     await injectRepo(TeamMemberRepoToken).create({
       data: {
         _id: otherTmbBId,
