@@ -274,6 +274,69 @@ describe.each(backends)('DatasetQaTrainingRepository contract ($name)', (backend
     expect(await repo.count({ teamId, datasetId })).toBe(0);
   });
 
+  it('keeps systemPageRange on unchanged retry, clears it only when q changes, and keeps user metadata', async () => {
+    const repo = injectRepo(DatasetQaTrainingRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+
+    const [task] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: '第二页的问题',
+          chunkIndex: 1,
+          systemPageRange: { pageStart: 2, pageEnd: 2 },
+          dataMetadata: { pageStart: 42 }
+        }
+      ]
+    });
+    expect(task.systemPageRange).toEqual({ pageStart: 2, pageEnd: 2 });
+
+    await repo.markFailed({ teamId, datasetId, collectionId, id: task._id, errorMsg: 'boom' });
+
+    // 异常列表原样确认（q 原样提交、clearPageRange=false）：保留页码与用户 metadata
+    expect(
+      await repo.retryMany({
+        teamId,
+        datasetId,
+        collectionId,
+        taskId: task._id,
+        edit: { q: '第二页的问题' }
+      })
+    ).toBe(1);
+    let detail = await repo.findById({
+      id: task._id,
+      scope: { teamId, datasetId, collectionId }
+    });
+    expect(detail?.systemPageRange).toEqual({ pageStart: 2, pageEnd: 2 });
+    expect(detail?.dataMetadata).toEqual({ pageStart: 42 });
+
+    // 改文（clearPageRange=true）：只清系统页码，用户同名 metadata 保留
+    await repo.markFailed({ teamId, datasetId, collectionId, id: task._id, errorMsg: 'boom2' });
+    expect(
+      await repo.retryMany({
+        teamId,
+        datasetId,
+        collectionId,
+        taskId: task._id,
+        edit: { q: '改过的问题' },
+        clearPageRange: true
+      })
+    ).toBe(1);
+    detail = await repo.findById({
+      id: task._id,
+      scope: { teamId, datasetId, collectionId }
+    });
+    expect(detail?.q).toBe('改过的问题');
+    expect(detail?.systemPageRange).toBeUndefined();
+    expect(detail?.dataMetadata).toEqual({ pageStart: 42 });
+  });
+
   it('omits undefined default keys on create and readback while preserving explicit empty dataMetadata objects', async () => {
     const repo = injectRepo(DatasetQaTrainingRepoToken);
     const teamId = createEntityId();

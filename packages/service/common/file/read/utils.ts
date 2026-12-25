@@ -12,6 +12,7 @@ import { useTextinServer } from '../../../thirdProvider/textin';
 import { useSomarkServer } from '../../../thirdProvider/somark';
 import { parseFromSangfor, useSangforParse } from '../../../thirdProvider/sangfor';
 import { requestMultipartDocumentParse } from './customPdf';
+import { mapPageBoundariesAfterTransform } from '../../../core/dataset/pageRange';
 import { readRawContentFromBuffer, readRawContentFromSource } from '../../../worker/function';
 import { getLogger, LogCategories } from '../../logger';
 import { getImageBuffer } from '../image/utils';
@@ -61,7 +62,9 @@ export const readFileContentByBuffer = async ({
   };
   /** 注入后由上层工作流归集增强解析费用；未注入时保持原有的独立落账行为。 */
   onPdfParseUsage?: (usage: ChatNodeUsageType) => void;
-}): Promise<Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata'>> =>
+}): Promise<
+  Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata' | 'pageBoundaries'>
+> =>
   readFileContent({
     teamId,
     tmbId,
@@ -110,7 +113,9 @@ export const readFileContentBySource = async ({
   /** 置 true 时忽略 sangfor 外部解析路由（结构化导入等需要内置解析产物的链路使用）。 */
   forceSystemParse?: boolean;
   signal?: AbortSignal;
-}): Promise<Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata'>> =>
+}): Promise<
+  Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata' | 'pageBoundaries'>
+> =>
   readFileContent({
     teamId,
     tmbId,
@@ -163,7 +168,9 @@ const readFileContent = async ({
   onPdfParseUsage?: (usage: ChatNodeUsageType) => void;
   forceSystemParse?: boolean;
   signal?: AbortSignal;
-}): Promise<Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata'>> => {
+}): Promise<
+  Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata' | 'pageBoundaries'>
+> => {
   if (!initialBuffer && !source) {
     throw new Error('File content or source is required');
   }
@@ -301,7 +308,13 @@ const readFileContent = async ({
 
     return {
       rawText: text,
-      formatText: text
+      formatText: text,
+      // parseMarkdownImages 会改写文本 → 边界需映射到清洗后的 text，映射不了就丢弃
+      pageBoundaries: mapPageBoundariesAfterTransform({
+        before: response.markdown,
+        after: text,
+        boundaries: response.page_boundaries
+      })
     };
   };
   const parsePdfFromSomark = async (): Promise<ReadFileResponse> => {
@@ -397,7 +410,7 @@ const readFileContent = async ({
   // Sangfor service
   const parseDocumentFromSangfor = async (): Promise<ReadFileResponse> => {
     const { buffer, extension: materializedExtension } = await getMaterializedFile();
-    const { text, pages } = await parseFromSangfor({
+    const { text, pages, pageBoundaries } = await parseFromSangfor({
       fileBuffer: buffer,
       extension: materializedExtension,
       imageKeyOptions,
@@ -408,7 +421,8 @@ const readFileContent = async ({
 
     return {
       rawText: text,
-      formatText: text
+      formatText: text,
+      ...(pageBoundaries ? { pageBoundaries } : {})
     };
   };
   // Custom read file service
@@ -474,6 +488,7 @@ const readFileContent = async ({
   return {
     rawText: getFormatText ? formatText || rawText : rawText,
     tableInfo,
-    ...(sourceMetadata ? { sourceMetadata } : {})
+    ...(sourceMetadata ? { sourceMetadata } : {}),
+    ...(parseResult.pageBoundaries ? { pageBoundaries: parseResult.pageBoundaries } : {})
   };
 };

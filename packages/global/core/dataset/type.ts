@@ -38,6 +38,10 @@ import { PermissionSchema } from '../../support/permission/controller';
 import { IntSchema, NumSchema } from '../../common/zod';
 import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../common/zod/enum';
 import { LOGO_ICON } from '../../common/system/constants';
+import {
+  DatasetCollectionSystemPageInfoSchema,
+  type DatasetCollectionSystemPageInfo
+} from './pageRange';
 
 /* ===== Tag Type ===== */
 /** 标签类型枚举 */
@@ -394,7 +398,8 @@ export const DatasetCollectionTrainingSchema = z.object({
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional(),
-      pendingHashRawText: z.string().optional()
+      pendingHashRawText: z.string().optional(),
+      pendingSystemPageInfo: DatasetCollectionSystemPageInfoSchema.nullable().optional()
     })
     .optional(),
   usageId: ObjectIdSchema,
@@ -406,7 +411,7 @@ export const DatasetCollectionTrainingSchema = z.object({
 /** 集合解析任务激活载荷（临时 S3 原文键、待提交标题、原地替换清旧标记），跨 DAL/Service/Worker 共享单一来源。 */
 export type DatasetCollectionParsePayload = Pick<
   NonNullable<z.infer<typeof DatasetCollectionTrainingSchema>['parse']>,
-  'rawTextS3Key' | 'pendingName' | 'clearBeforePromote'
+  'rawTextS3Key' | 'pendingName' | 'clearBeforePromote' | 'pendingSystemPageInfo'
 > & { retrainSettings?: z.infer<typeof DatasetRetrainSettingsSchema> };
 
 export const DatasetCollectionSchema = ChunkSettingsReadSchema.omit({
@@ -464,6 +469,8 @@ export const DatasetCollectionSchema = ChunkSettingsReadSchema.omit({
 });
 export type DatasetCollectionSchemaType = z.infer<typeof DatasetCollectionSchema> & {
   training?: z.infer<typeof DatasetCollectionTrainingSchema>;
+  /** DAL 内部字段；不属于用户自定义 metadata 或公开 API 输入。 */
+  systemPageInfo?: DatasetCollectionSystemPageInfo;
 };
 
 export const DatasetCollectionTagsSchema = z.object({

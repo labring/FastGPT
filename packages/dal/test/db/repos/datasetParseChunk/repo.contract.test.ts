@@ -259,6 +259,44 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
     ).toHaveLength(1);
   });
 
+  it('round-trips systemPageRange through createMany and listBatchForPromotion', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const createdAt = new Date();
+
+    const count = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-page-range',
+          seq: 0,
+          q: 'paged chunk',
+          chunkIndex: 0,
+          indexStatus: DatasetDataIndexStageEnum.auto,
+          systemPageRange: { pageStart: 2, pageEnd: 3 },
+          createdAt
+        }
+      ]
+    });
+    expect(count).toBe(1);
+
+    const page = await repo.listBatchForPromotion({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'run-page-range',
+      limit: 10
+    });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]?.systemPageRange).toEqual({ pageStart: 2, pageEnd: 3 });
+  });
+
   it('supports paginated deleteBatchByParseRun and scoped deleteBatchByScope without wiping on empty scope', async () => {
     const repo = injectRepo(DatasetParseChunkRepoToken);
     const teamId = createEntityId();

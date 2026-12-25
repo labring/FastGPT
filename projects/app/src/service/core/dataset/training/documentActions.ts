@@ -170,6 +170,9 @@ const retryDocumentTrainingItems = async ({
       // 额度暂停时异常列表也包含尚未执行的分块和 QA；以事务内的暂停状态决定是否接受编辑。
       const editingWhilePaused =
         !!editFields && isDatasetTrainingPausedStatus(collection.training.status);
+      // 表单「确认」会把当前 q 原样提交（editFields.q 总是存在）：只有内容真的变了才清系统页码，
+      // 原样确认 / 只改序号都必须保留原有定位。
+      let editableSnapshot: { q: string; a?: string } | undefined;
       if (
         editFields &&
         (editFields.q !== undefined || editFields.a !== undefined || imageUploadKeys?.length)
@@ -194,6 +197,11 @@ const retryDocumentTrainingItems = async ({
             tx
           }));
         if (current) {
+          const snapshot = current as { q?: string; a?: string };
+          editableSnapshot = {
+            q: snapshot.q ?? '',
+            ...(snapshot.a !== undefined ? { a: snapshot.a } : {})
+          };
           await persistChunkImageReferences({
             teamId: String(teamId),
             datasetId: String(datasetId),
@@ -204,6 +212,18 @@ const retryDocumentTrainingItems = async ({
           });
         }
       }
+      // QA 分支只写 q / chunkIndex（不写 a）：QA 是否清页码只看 q 是否真的变了；
+      // 普通 / 图片分块写 q 和 a，任一实际变化才清。
+      const qChanged =
+        !!editFields &&
+        !!editableSnapshot &&
+        editFields.q !== undefined &&
+        editFields.q !== editableSnapshot.q;
+      const dataContentChanged =
+        !!editFields &&
+        !!editableSnapshot &&
+        (qChanged ||
+          (editFields.a !== undefined && editFields.a !== (editableSnapshot.a ?? '')));
       const suppliedImageTextCount = editFields?.q
         ? await datasetDataRepo.advanceImageParseWithEdit({
             teamId: String(teamId),
@@ -212,6 +232,7 @@ const retryDocumentTrainingItems = async ({
             taskId: String(taskId!),
             onlyWithError: !editingWhilePaused,
             edit: editFields,
+            clearPageRange: dataContentChanged,
             nextStatus: collection.autoIndexes
               ? DatasetDataIndexStageEnum.auto
               : DatasetDataIndexStageEnum.index,
@@ -230,6 +251,7 @@ const retryDocumentTrainingItems = async ({
             taskId: String(taskId!),
             onlyWithError: !editingWhilePaused,
             edit: editFields,
+            clearPageRange: dataContentChanged,
             tx
           });
         }
@@ -252,7 +274,8 @@ const retryDocumentTrainingItems = async ({
           edit: {
             ...(editFields.q !== undefined && { q: editFields.q }),
             ...(editFields.chunkIndex !== undefined && { chunkIndex: editFields.chunkIndex })
-          }
+          },
+          clearPageRange: qChanged
         }),
         tx
       });

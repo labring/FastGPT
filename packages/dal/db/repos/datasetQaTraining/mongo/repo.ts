@@ -28,6 +28,7 @@ const DATASET_QA_TRAINING_PROJECTION = {
   q: 1,
   chunkIndex: 1,
   dataMetadata: 1,
+  systemPageRange: 1,
   status: 1,
   errorMsg: 1,
   createTime: 1,
@@ -294,6 +295,7 @@ export class MongoDatasetQaTrainingRepository
         q: parsed.q ?? '',
         chunkIndex: parsed.chunkIndex ?? 0,
         ...(parsed.dataMetadata !== undefined && { dataMetadata: parsed.dataMetadata }),
+        ...(parsed.systemPageRange !== undefined && { systemPageRange: parsed.systemPageRange }),
         status: parsed.status ?? 'active',
         ...(parsed.errorMsg !== undefined && { errorMsg: parsed.errorMsg })
       };
@@ -345,6 +347,7 @@ export class MongoDatasetQaTrainingRepository
     taskId,
     includeActive = false,
     edit,
+    clearPageRange = false,
     tx
   }: {
     teamId: string;
@@ -353,6 +356,7 @@ export class MongoDatasetQaTrainingRepository
     taskId?: string;
     includeActive?: boolean;
     edit?: { q?: string; chunkIndex?: number };
+    clearPageRange?: boolean;
     tx?: DbSession;
   }): Promise<number> {
     const txOpts = this.txOpts(tx);
@@ -373,7 +377,11 @@ export class MongoDatasetQaTrainingRepository
           ...(edit?.q !== undefined && { q: edit.q }),
           ...(edit?.chunkIndex !== undefined && { chunkIndex: edit.chunkIndex })
         },
-        $unset: { errorMsg: '' }
+        // 调用方按「q 实际是否变化」传 clearPageRange（原样确认/只改序号保留页码定位）。
+        $unset: {
+          errorMsg: '',
+          ...(clearPageRange ? { systemPageRange: '' } : {})
+        }
       },
       txOpts
     );

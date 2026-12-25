@@ -7358,6 +7358,10 @@ export type DatasetsDataDetailRes = {
   isOwner: boolean;
   /** 自定义元数据 */
   metadata?: Record<string, unknown>;
+  /** 原始文件起始页码，无值为 null */
+  pageStart?: number | null;
+  /** 原始文件结束页码，无值为 null */
+  pageEnd?: number | null;
 };
 
 /** 获取数据列表 请求参数（POST /core/dataset/data/v2/list） */
@@ -7414,6 +7418,10 @@ export type DatasetsDataListRes = {
     indexErrorMsg?: string;
     /** 是否已更新 */
     updated?: boolean;
+    /** 原始文件起始页码，无值为 null */
+    pageStart?: number | null;
+    /** 原始文件结束页码，无值为 null */
+    pageEnd?: number | null;
   }>;
 };
 

@@ -90,6 +90,7 @@ export class DatasetQaTrainingService {
     taskId?: string;
     includeActive?: boolean;
     edit?: { q?: string; chunkIndex?: number };
+    clearPageRange?: boolean;
     tx?: DbSession;
   }) {
     return this.repo.retryMany(params);

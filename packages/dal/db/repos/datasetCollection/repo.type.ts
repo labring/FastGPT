@@ -24,6 +24,10 @@ import {
   type DatasetCollectionParsePayload,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
+import {
+  DatasetCollectionSystemPageInfoSchema,
+  type DatasetCollectionSystemPageInfo
+} from '@fastgpt/global/core/dataset/pageRange';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -114,7 +118,8 @@ export const DatasetCollectionTrainingReadSchema = z.object({
       parseRunId: optionalNullToUndefined(z.string().min(1)),
       stagedCount: optionalNullToUndefined(z.number().int().nonnegative()),
       nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative()),
-      pendingHashRawText: optionalNullToUndefined(z.string())
+      pendingHashRawText: optionalNullToUndefined(z.string()),
+      pendingSystemPageInfo: DatasetCollectionSystemPageInfoSchema.nullable().optional()
     })
   ),
   usageId: EntityIdSchema,
@@ -139,7 +144,8 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional(),
-      pendingHashRawText: z.string().optional()
+      pendingHashRawText: z.string().optional(),
+      pendingSystemPageInfo: DatasetCollectionSystemPageInfoSchema.nullable().optional()
     })
     .optional(),
   usageId: EntityIdStringSchema,
@@ -184,6 +190,7 @@ export const DatasetCollectionReadSchema = z.object({
   rawTextLength: optionalNullToUndefined(z.number()),
   hashRawText: optionalNullToUndefined(z.string()),
   parseIncomplete: optionalNullToUndefined(z.boolean()),
+  systemPageInfo: optionalNullToUndefined(DatasetCollectionSystemPageInfoSchema),
 
   metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
   forbid: optionalNullToUndefined(z.boolean()),
@@ -1421,6 +1428,7 @@ export type DatasetCollectionRepository = {
         stagedCount?: number;
         nextPromoteSeq?: number;
         pendingHashRawText?: string;
+        pendingSystemPageInfo?: DatasetCollectionSystemPageInfo | null;
       } & DatasetCollectionParsePayload)
     | null
   >;
@@ -1479,6 +1487,7 @@ export type DatasetCollectionRepository = {
         rawTextLength?: number;
         hashRawText?: string;
         updateTime?: Date;
+        systemPageInfo?: DatasetCollectionSystemPageInfo | null;
       };
     } & DbWriteOptions
   ) => Promise<boolean>;
@@ -1498,6 +1507,7 @@ export type DatasetCollectionRepository = {
       parseRunId: string;
       completeParse?: boolean;
       hashRawText?: string;
+      systemPageInfo?: DatasetCollectionSystemPageInfo | null;
     } & DbWriteOptions
   ) => Promise<boolean>;
   /** 在每页转正事务内原子推进已连续搬运序号，防止缺页或并发乱序推进。 */
@@ -1530,6 +1540,7 @@ export type DatasetCollectionRepository = {
         rawTextLength?: number;
         hashRawText?: string;
         updateTime?: Date;
+        systemPageInfo?: DatasetCollectionSystemPageInfo | null;
       };
     } & DbWriteOptions
   ) => Promise<boolean>;
