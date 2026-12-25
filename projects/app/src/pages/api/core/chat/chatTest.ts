@@ -61,7 +61,10 @@ import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow'
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
-import { hydrateClientWorkflowSecrets } from '@fastgpt/service/core/app/tool/secretConfig';
+import {
+  containsMaskedSecretValue,
+  hydrateClientWorkflowSecrets
+} from '@fastgpt/service/core/app/tool/secretConfig';
 import { mergeChatRequestVariables } from '@fastgpt/service/core/chat/utils';
 import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
 
@@ -104,12 +107,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       appId,
       per: WritePermissionVal
     });
-    const draftWorkflow = await getAppDraftWorkflow(app._id, app);
+    let draftWorkflowPromise: ReturnType<typeof getAppDraftWorkflow> | undefined;
+    const loadDraftWorkflow = () => {
+      if (!draftWorkflowPromise) {
+        draftWorkflowPromise = getAppDraftWorkflow(app._id, app);
+      }
+      return draftWorkflowPromise;
+    };
+    const needsDraftForSecrets =
+      containsMaskedSecretValue(nodes) || containsMaskedSecretValue(chatConfig);
+    const draftWorkflow = needsDraftForSecrets ? await loadDraftWorkflow() : undefined;
     hydrateClientWorkflowSecrets({
       nodes,
-      previousNodes: draftWorkflow.nodes,
+      previousNodes: draftWorkflow?.nodes,
       chatConfig,
-      previousChatConfig: draftWorkflow.chatConfig
+      previousChatConfig: draftWorkflow?.chatConfig
     });
 
     const [resources] = await Promise.all([
@@ -123,7 +135,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }),
       assertNodesTeamSecretAccess({
         nodes,
-        previousNodes: draftWorkflow.nodes,
+        loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
         teamId: String(app.teamId),
         tmbId
       })
