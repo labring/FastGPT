@@ -75,7 +75,6 @@ const TEAM_SELECT_COLUMNS = [
   'openai_account',
   'external_workflow_variables',
   'notification_account',
-  'notification_account_is_null',
   'meta',
   'wecom_corp_id',
   'wecom_corp_id_uk',
@@ -127,15 +126,6 @@ export class OceanBaseTeamRepository
     throw error;
   }
 
-  private mapNotificationAccount(
-    row: Pick<TeamOceanBaseRow, 'notification_account' | 'notification_account_is_null'>
-  ) {
-    if (row.notification_account !== null) {
-      return row.notification_account;
-    }
-    return row.notification_account_is_null === 1 ? null : undefined;
-  }
-
   private mapMeta(row: TeamOceanBaseRow): unknown {
     const rawMeta = parseOceanBaseJsonColumn(row.meta);
     const hasScalarWecom =
@@ -182,7 +172,7 @@ export class OceanBaseTeamRepository
       balance: toNullableFiniteNumber(row.balance),
       openaiAccount: parseOceanBaseJsonColumn(row.openai_account),
       externalWorkflowVariables: parseOceanBaseJsonColumn(row.external_workflow_variables),
-      notificationAccount: this.mapNotificationAccount(row),
+      notificationAccount: row.notification_account ?? undefined,
       meta: this.mapMeta(row),
       deleteTime: row.delete_time ?? undefined
     };
@@ -298,7 +288,6 @@ export class OceanBaseTeamRepository
           ? JSON.stringify(parsed.externalWorkflowVariables)
           : null,
       notification_account: parsed.notificationAccount ?? null,
-      notification_account_is_null: 0,
       meta: parsed.meta !== undefined ? JSON.stringify(parsed.meta) : null,
       wecom_corp_id: wecomCorpId,
       wecom_corp_id_uk: wecomCorpIdUk,
@@ -713,7 +702,7 @@ export class OceanBaseTeamRepository
 
     const row = await executor
       .selectFrom(TeamTableName)
-      .select(['_id', 'owner_id', 'name', 'notification_account', 'notification_account_is_null'])
+      .select(['_id', 'owner_id', 'name', 'notification_account'])
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 
@@ -723,7 +712,7 @@ export class OceanBaseTeamRepository
             _id: row._id,
             ownerId: row.owner_id ?? undefined,
             name: row.name ?? undefined,
-            notificationAccount: this.mapNotificationAccount(row)
+            notificationAccount: row.notification_account ?? undefined
           }
         : undefined,
       TeamInformTargetReadSchema
@@ -743,7 +732,7 @@ export class OceanBaseTeamRepository
 
     const row = await executor
       .selectFrom(TeamTableName)
-      .select(['_id', 'owner_id', 'name', 'notification_account', 'notification_account_is_null'])
+      .select(['_id', 'owner_id', 'name', 'notification_account'])
       .where('_id', '=', normalizedId)
       .where('delete_time', 'is', null)
       .executeTakeFirst();
@@ -754,7 +743,7 @@ export class OceanBaseTeamRepository
             _id: row._id,
             ownerId: row.owner_id ?? undefined,
             name: row.name ?? undefined,
-            notificationAccount: this.mapNotificationAccount(row)
+            notificationAccount: row.notification_account ?? undefined
           }
         : undefined,
       TeamInformTargetReadSchema
@@ -859,7 +848,7 @@ export class OceanBaseTeamRepository
 
     let query = executor
       .selectFrom(TeamTableName)
-      .select(['_id', 'owner_id', 'name', 'notification_account', 'notification_account_is_null'])
+      .select(['_id', 'owner_id', 'name', 'notification_account'])
       .where('delete_time', 'is', null)
       .where('_id', '<=', normalizedUpperId);
 
@@ -880,7 +869,7 @@ export class OceanBaseTeamRepository
           _id: row._id,
           ownerId: row.owner_id ?? undefined,
           name: row.name ?? undefined,
-          notificationAccount: this.mapNotificationAccount(row)
+          notificationAccount: row.notification_account ?? undefined
         })),
         TeamInformTargetReadSchema
       ),
@@ -1420,8 +1409,7 @@ export class OceanBaseTeamRepository
       await executor
         .updateTable(TeamTableName)
         .set({
-          notification_account: sqlOceanBaseUtf8Bin(notificationAccount),
-          notification_account_is_null: 0
+          notification_account: sqlOceanBaseUtf8Bin(notificationAccount)
         })
         .where('_id', '=', normalizedId)
         .execute();
@@ -1466,8 +1454,7 @@ export class OceanBaseTeamRepository
       const res = await executor
         .updateTable(TeamTableName)
         .set({
-          notification_account: sqlOceanBaseUtf8Bin(notificationAccount),
-          notification_account_is_null: 0
+          notification_account: sqlOceanBaseUtf8Bin(notificationAccount)
         })
         .where('_id', '=', existing._id)
         .executeTakeFirst();
@@ -1532,7 +1519,6 @@ export class OceanBaseTeamRepository
       .updateTable(TeamTableName)
       .set({
         notification_account: '',
-        notification_account_is_null: 0,
         openai_account: null,
         external_workflow_variables: null,
         meta: null,

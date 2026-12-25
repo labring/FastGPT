@@ -9,13 +9,11 @@ export type TeamMemberOceanBaseRow = {
   name_sort_key: Buffer | null;
   is_set_member_name: number | null;
   status: string | null;
-  status_is_null: number;
   forbidden_before_pending_leave: number | null;
   create_time: Date | null;
   update_time: Date | null;
   last_switch_time: Date | null;
   role: string | null;
-  role_is_null: number;
 };
 
 export type TeamMemberDatabase = {
@@ -30,7 +28,7 @@ export type TeamMemberDatabase = {
  *   忽略尾随空格导致的分页乱序（同时免疫 `NO_BACKSLASH_ESCAPES`），并覆盖 `buildPinyinNameSortKey` 607B 最坏长度至 MongoDB 1024B 索引键上限；
  * - `name` 对齐 `users.username` 与 Mongo（无 255 字符上限），使用 `MEDIUMTEXT` 承载长 SSO 用户名回退名；
  * - 建立 `fg_tmb_team_status_sort` 覆盖分桶分页与排序，`fg_tmb_user_team` 保障 `(user_id, team_id)` 唯一性；
- * - 提取 `status_is_null` 与 `role_is_null` 标量标志位，精确保留 `status`/`role` 显式 `null` 与字段缺失 `undefined` 的三态契约。
+ * - 按方案 A 两态语义，`status` 与 `role` 直接存储字符串或 `NULL`，读侧 `NULL` 归约为 `undefined`。
  */
 export const TEAM_MEMBER_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`team_members\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -41,13 +39,11 @@ export const TEAM_MEMBER_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`team_memb
   \`name_sort_key\` VARBINARY(1024) NULL,
   \`is_set_member_name\` TINYINT(1) NULL,
   \`status\` VARCHAR(32) NULL,
-  \`status_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`forbidden_before_pending_leave\` TINYINT(1) NULL,
   \`create_time\` DATETIME(3) NULL,
   \`update_time\` DATETIME(3) NULL,
   \`last_switch_time\` DATETIME(3) NULL,
   \`role\` VARCHAR(32) NULL,
-  \`role_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tmb_user_team\` (\`user_id\`, \`team_id\`),
   KEY \`fg_tmb_team_id\` (\`team_id\`, \`_id\`),

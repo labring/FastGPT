@@ -106,7 +106,6 @@ describe.each(backends)(
                 owner_id: ownerId,
                 avatar: corruptedAvatar ? null : (avatar ?? null),
                 create_time: createTime ?? null,
-                notification_account_is_null: 0,
                 wecom_corp_id_uk: `missing:${_id}`,
                 delete_time: deleteTime ?? null
               }
@@ -474,7 +473,6 @@ describe.each(backends)(
                 owner_id: userId,
                 avatar: null,
                 create_time: new Date('2026-01-01T00:00:00.000Z'),
-                notification_account_is_null: 0,
                 wecom_corp_id_uk: `missing:${corruptPinnedId}`,
                 delete_time: null
               }
@@ -649,7 +647,6 @@ describe.each(backends)(
           openai_account: null,
           external_workflow_variables: null,
           notification_account: null,
-          notification_account_is_null: 0,
           meta: null,
           wecom_corp_id: null,
           wecom_corp_id_uk: `missing:${id}`,
@@ -670,14 +667,12 @@ describe.each(backends)(
         name_sort_key: Buffer.from(`0:member-${i}`, 'utf8'),
         is_set_member_name: 1,
         status: TeamMemberStatusEnum.active,
-        status_is_null: 0,
         forbidden_before_pending_leave: null,
         create_time: new Date(baseTime.getTime() + i * 1000),
         update_time: null,
         last_switch_time:
           i < 3 || (i >= 6 && i < 9) ? new Date(baseTime.getTime() + (i + 1) * 1000) : null,
-        role: i < 6 ? 'owner' : 'visitor',
-        role_is_null: 0
+        role: i < 6 ? 'owner' : 'visitor'
       }));
       await obDb.insertInto(TeamMemberTableName).values(noiseMembers).execute();
       await sql.raw(`ANALYZE TABLE \`${TeamTableName}\`, \`${TeamMemberTableName}\``).execute(obDb);
