@@ -7,6 +7,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
+  DbTransactionConflictError,
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -723,6 +724,73 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           });
           expect(await repo.listPendingChannelCleanups!(existingNoFieldScope)).toEqual([
             { groupId: groupA, createdAt: t1 }
+          ]);
+
+          // 6c. DAL §4.2：活跃事务内 insertOne 命中 { scope, teamId } 唯一键冲突时严禁发起任何无 session 回查，
+          // 必须立即抛出 DbTransactionConflictError 交由外层 runInTransaction 重开事务收敛。
+          const racedTxTeamId = createEntityId();
+          const racedTxScope = { scope: ModelScopeEnum.team, teamId: racedTxTeamId } as const;
+          const originalInsertOne = rawModel.collection.insertOne.bind(rawModel.collection);
+          let injectedRace = false;
+          let conflictErrors = 0;
+          const insertSpy = vi
+            .spyOn(rawModel.collection, 'insertOne')
+            .mockImplementation(async (doc, options) => {
+              if (!injectedRace && options?.session) {
+                injectedRace = true;
+                // 在同一会话内先写入相同 (scope, teamId) 触发真实 MongoDB E11000（code=11000），
+                // 确保精确命中 isUniqueConflictOnFields 分支而非 WriteConflict(112)。
+                await originalInsertOne(
+                  {
+                    scope: ModelScopeEnum.team,
+                    teamId: new Types.ObjectId(racedTxTeamId),
+                    defaultModelIds: {},
+                    catalogRevision: 0,
+                    pendingChannelCleanups: [{ groupId: groupB, createdAt: t1 }]
+                  },
+                  options
+                );
+              }
+              return originalInsertOne(doc, options);
+            });
+          const findOneSpy = vi.spyOn(rawModel, 'findOne');
+          try {
+            await runInTransaction(
+              async (tx) => {
+                try {
+                  await repo.appendPendingChannelCleanups!({
+                    scope: racedTxScope,
+                    entries: [{ groupId: groupA, createdAt: t2 }],
+                    tx
+                  });
+                } catch (err) {
+                  if (err instanceof DbTransactionConflictError) {
+                    conflictErrors += 1;
+                  }
+                  throw err;
+                }
+              },
+              { repos: [AIModelCatalogRepoToken] }
+            );
+            expect(injectedRace).toBe(true);
+            expect(conflictErrors).toBe(1);
+            const outOfSessionFindOnes = findOneSpy.mock.calls.filter((call) => {
+              const args: readonly unknown[] = call;
+              const options = args[2];
+              return !(
+                typeof options === 'object' &&
+                options !== null &&
+                'session' in options &&
+                Boolean(options.session)
+              );
+            });
+            expect(outOfSessionFindOnes).toHaveLength(0);
+          } finally {
+            insertSpy.mockRestore();
+            findOneSpy.mockRestore();
+          }
+          expect(await repo.listPendingChannelCleanups!(racedTxScope)).toEqual([
+            { groupId: groupA, createdAt: t2 }
           ]);
         });
       }

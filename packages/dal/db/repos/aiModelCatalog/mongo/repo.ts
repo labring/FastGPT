@@ -427,28 +427,15 @@ export class MongoAIModelCatalogRepository
         return;
       } catch (error) {
         if (this.isUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
-          // 无事务主库复核：若并发竞态落库的文档已损坏，立即抛 DbRecordCorruptedError，绝不误走瞬态重试。
-          const racedDoc = await this.model
-            .findOne(
-              filter,
-              { _id: 1, pendingChannelCleanups: 1 },
-              {
-                ...this.readOpts({ forcePrimary: true }),
-                readConcern: { level: 'majority' }
-              }
-            )
-            .lean();
-          if (racedDoc !== null) {
-            this.parseRow(racedDoc, AIModelCatalogPendingChannelCleanupsReadSchema);
-          }
-
-          // 活跃事务命中 E11000 后服务端已中止该事务，必须转抛可重试事务冲突交由外层 runInTransaction 重开事务。
+          // DAL §4.2：活跃事务命中 E11000 后服务端已中止该事务，严禁脱离会话回查，
+          // 直接转抛 DbTransactionConflictError 交由外层 runInTransaction 重开事务进入新快照的受保护更新/校验。
           if (inActiveTx) {
             throw new DbTransactionConflictError(
               error,
               `${this.tableName} concurrent pendingChannelCleanups upsert conflict inside transaction`
             );
           }
+          // 非事务下直接重跑下一轮：由路径 1 合并合法记录或路径 2 检出损坏结构，无需重复回查。
           if (attempt + 1 < maxAttempts) {
             continue;
           }

@@ -90,6 +90,10 @@ export type TransferTeamMemberResourcesParams = {
   fromTmbId: string;
   /** 目标接收成员 ID；不传时默认转移给当前团队活跃所有者。 */
   toTmbId?: string;
+  /**
+   * 可选外部事务；外传时本函数不重复获取非重入的 `withMemberChannelCreateLock(fromTmbId)`，
+   * 外部编排层须在外层按 `withTeamLock(teamId) → withMemberChannelCreateLock(fromTmbId) → runInTransaction` 覆盖到提交完毕。
+   */
   tx?: DbSession;
 };
 
@@ -260,8 +264,7 @@ export async function transferTeamMemberResources({
     await deleteMemberTeamModelsInTx({
       teamId: normalizedTeamId,
       tmbId: sourceTmbId,
-      tx: activeTx,
-      advanceCutoffAfterCommit: tx !== undefined
+      tx: activeTx
     });
 
     // 6. 处理资源 ACL：非 owner 接收人需读取组/组织继承主体避免覆盖降级；集合 ACL 按 _id 游标分批加锁就地合并/清理，保留外部托管集合。
@@ -405,13 +408,10 @@ export async function transferTeamMemberResources({
     };
   };
 
-  // 与成员渠道创建锁（内层）串行化：锁序为 withTeamLock(teamId) -> withMemberChannelCreateLock(sourceTmbId)，
-  // 确保先于离职发起的在途 createChannel 完成并释放锁后，才记录不可变离职截止时间戳。
+  // 统一锁序：withTeamLock(teamId) → withMemberChannelCreateLock(sourceTmbId) → runInTransaction。
+  // 外传 tx 时由外层事务编排方持成员创建锁覆盖到提交完毕，此处不重复加锁；自开事务时由本函数持锁覆盖整笔事务直至提交。
   if (tx !== undefined) {
-    return withMemberChannelCreateLock({
-      tmbId: sourceTmbId,
-      fn: () => execute(tx)
-    });
+    return execute(tx);
   }
   return withMemberChannelCreateLock({
     tmbId: sourceTmbId,

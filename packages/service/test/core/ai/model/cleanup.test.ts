@@ -23,6 +23,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import * as aiConfig from '@fastgpt/service/core/ai/config';
+import { withMemberChannelCreateLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { createChannel } from '@fastgpt/service/core/ai/model/channel/service';
 import {
   cleanupTeamModelsForDeletedTeam,
@@ -1210,14 +1211,17 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
     await expect(deleteAiproxyGroupChannels(stuckGroupId)).resolves.toBe(0);
   });
 
-  it('serializes transferTeamMemberResources (both self-managed tx and external tx) with in-flight createChannel so late channel 902 is deleted after rejoin while post-rejoin 903 survives, and rolls back post-create orphan (T6)', async () => {
+  it('serializes member leave (self-managed tx and outer-locked external tx) with in-flight createChannel so old channel is deleted after rejoin while post-rejoin channel survives even when afterCommit enqueue fails (T6)', async () => {
     const catalogRepo = injectRepo(AIModelCatalogRepoToken);
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     const originalGroup = aiProxyClient.group.bind(aiProxyClient);
 
-    // 场景 A（无外部 tx）与场景 B（外传 tx，覆盖 Pro removeUserFromTeam）：
-    // 暂停 createChannel 在 AI Proxy create 回调中 -> 并发发起离职 -> 离职等待建渠完成后写入 createdAt -> 重邀恢复 -> Worker 删 902 留 903
-    for (const useExternalTx of [false, true] as const) {
+    // 场景 A（无外部 tx，由 transferTeamMemberResources 持锁覆盖至提交）与场景 B（外传 tx，由外层编排持 withMemberChannelCreateLock 覆盖至提交）：
+    // 暂停 createChannel 在 AI Proxy create 回调中 -> 并发发起离职（且模拟 afterCommit 入队失败）-> 离职等待建渠完成后写入 createdAt -> 重邀恢复 -> Worker 删旧留新
+    for (const { useOuterLockedExternalTx, oldId, newId } of [
+      { useOuterLockedExternalTx: false, oldId: 902, newId: 903 },
+      { useOuterLockedExternalTx: true, oldId: 905, newId: 906 }
+    ] as const) {
       vi.restoreAllMocks();
       const {
         owner,
@@ -1230,7 +1234,7 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
       const channels: AiproxyGroupChannel[] = [];
       const enteredCreate = Promise.withResolvers<void>();
       const releaseCreate = Promise.withResolvers<void>();
-      let channel902CreatedAt = 0;
+      let oldChannelCreatedAt = 0;
 
       vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
         const base = originalGroup(gid);
@@ -1243,9 +1247,9 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
             create: vi.fn(async () => {
               enteredCreate.resolve();
               await releaseCreate.promise;
-              channel902CreatedAt = Date.now();
-              channels.push(createFakeChannel(902, groupId, channel902CreatedAt));
-              return { id: 902 };
+              oldChannelCreatedAt = Date.now();
+              channels.push(createFakeChannel(oldId, groupId, oldChannelCreatedAt));
+              return { id: oldId };
             }),
             batchDelete: vi.fn(async (ids: number[]) => {
               const idSet = new Set(ids);
@@ -1265,31 +1269,35 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
         channelType: 'team',
         teamId,
         tmbId: member.tmbId,
-        channelData: { name: 'in-flight-902', type: 1, key: 'sk-902', models: [] }
+        channelData: { name: `in-flight-${oldId}`, type: 1, key: `sk-${oldId}`, models: [] }
       });
       await enteredCreate.promise;
 
       let leaveResolved = false;
       const leavePromise = (async () => {
-        if (useExternalTx) {
-          await runInTransaction(
-            async (tx) => {
-              await transferTeamMemberResources({
-                teamId,
-                fromTmbId: member.tmbId,
-                toTmbId: owner.tmbId,
-                tx
-              });
-              await teamMemberRepo.updateStatusByTeamAndId({
-                teamId,
-                id: member.tmbId,
-                status: TeamMemberStatusEnum.leave,
-                updateTime: new Date(),
-                tx
-              });
-            },
-            { repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS }
-          );
+        if (useOuterLockedExternalTx) {
+          await withMemberChannelCreateLock({
+            tmbId: member.tmbId,
+            fn: () =>
+              runInTransaction(
+                async (tx) => {
+                  await transferTeamMemberResources({
+                    teamId,
+                    fromTmbId: member.tmbId,
+                    toTmbId: owner.tmbId,
+                    tx
+                  });
+                  await teamMemberRepo.updateStatusByTeamAndId({
+                    teamId,
+                    id: member.tmbId,
+                    status: TeamMemberStatusEnum.leave,
+                    updateTime: new Date(),
+                    tx
+                  });
+                },
+                { repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS }
+              )
+          });
         } else {
           await transferTeamMemberResources({
             teamId,
@@ -1312,14 +1320,14 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
       expect(await catalogRepo.getPendingChannelCleanup!({ scope: teamScope, groupId })).toBeNull();
 
       releaseCreate.resolve();
-      await expect(createPromise).resolves.toEqual({ id: 902 });
+      await expect(createPromise).resolves.toEqual({ id: oldId });
       await leavePromise;
 
       const entry = await catalogRepo.getPendingChannelCleanup!({ scope: teamScope, groupId });
       expect(entry).not.toBeNull();
-      expect(entry!.createdAt).toBeGreaterThanOrEqual(channel902CreatedAt);
+      expect(entry!.createdAt).toBeGreaterThanOrEqual(oldChannelCreatedAt);
 
-      // 重邀复用同一 tmbId 恢复 active，并模拟重邀后新建渠道 903（时间戳严格晚于离职截止时间）
+      // 重邀复用同一 tmbId 恢复 active，并模拟重邀后新建渠道（时间戳严格晚于离职截止时间）
       await teamMemberRepo.upsertActiveMemberOnInvitation({
         teamId,
         userId: member.userId,
@@ -1327,63 +1335,13 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
         nameSortKey: '0:r:rejoined',
         isSetMemberName: true
       });
-      channels.push(createFakeChannel(903, groupId, entry!.createdAt + 1_000));
+      channels.push(createFakeChannel(newId, groupId, entry!.createdAt + 1_000));
 
-      // 执行延迟到达的清理任务：902 必须被删、903 完好保留、待办结案
+      // 执行延迟到达的清理任务：旧渠道必须被删、重邀新渠道完好保留、待办结案
       await expect(executeAiproxyChannelCleanupJob({ scope: teamScope, groupId })).resolves.toBe(1);
-      expect(channels.map((ch) => ch.id)).toEqual([903]);
+      expect(channels.map((ch) => ch.id)).toEqual([newId]);
       expect(await catalogRepo.getPendingChannelCleanup!({ scope: teamScope, groupId })).toBeNull();
     }
-
-    // 场景 C：外部离职事务在 client.create 期间提交后，createChannel 释放锁前的 post-create 复核拦截并回滚刚创建的孤儿渠道 904
-    vi.restoreAllMocks();
-    const {
-      owner: ownerC,
-      members: [memberC]
-    } = await getFakeUsers(1);
-    const teamIdC = ownerC.teamId;
-    const groupIdC = getMemberGroupId(memberC.tmbId);
-    const channelsC: AiproxyGroupChannel[] = [];
-    const batchDeleteSpyC = vi.fn(async (ids: number[]) => {
-      const idSet = new Set(ids);
-      for (let i = channelsC.length - 1; i >= 0; i -= 1) {
-        if (idSet.has(channelsC[i]!.id)) channelsC.splice(i, 1);
-      }
-    });
-    vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
-      const base = originalGroup(gid);
-      return {
-        ...base,
-        channels: {
-          ...base.channels,
-          list: vi.fn(async () => ({ channels: [], total: 0 })),
-          listAll: vi.fn(async () => [...channelsC]),
-          create: vi.fn(async () => {
-            channelsC.push(createFakeChannel(904, groupIdC, Date.now()));
-            // 模拟外部离职事务在 client.create 返回前提交了 leave 状态
-            await teamMemberRepo.updateStatusByTeamAndId({
-              teamId: teamIdC,
-              id: memberC.tmbId,
-              status: TeamMemberStatusEnum.leave,
-              updateTime: new Date()
-            });
-            return { id: 904 };
-          }),
-          batchDelete: batchDeleteSpyC
-        }
-      };
-    });
-
-    await expect(
-      createChannel({
-        channelType: 'team',
-        teamId: teamIdC,
-        tmbId: memberC.tmbId,
-        channelData: { name: 'orphan-904', type: 1, key: 'sk-904', models: [] }
-      })
-    ).rejects.toThrow(TeamErrEnum.userNotActive);
-    expect(batchDeleteSpyC).toHaveBeenCalledWith([904]);
-    expect(channelsC).toEqual([]);
   });
 
   it('isolates a corrupted catalog doc across recovery rounds so healthy teams keep recovering, and still aborts immediately on lease loss during read failure (T5)', async () => {

@@ -271,23 +271,6 @@ export const executeAiproxyChannelCleanupJob = async ({
   });
 };
 
-/** 供渠道创建后主库复核使用：判断指定团队成员当前是否存在未结案的 AI Proxy 清理待办。 */
-export const hasPendingMemberChannelCleanup = async ({
-  teamId,
-  tmbId
-}: {
-  teamId: string;
-  tmbId: string;
-}): Promise<boolean> => {
-  const normalizedTeamId = normalizeEntityId(String(teamId));
-  const groupId = getMemberGroupId(tmbId);
-  const entry = await getPendingChannelCleanupEntry({
-    scope: { scope: ModelScopeEnum.team, teamId: normalizedTeamId },
-    groupId
-  });
-  return entry !== null;
-};
-
 /** 启动 AI Proxy 渠道清理 BullMQ Worker。 */
 export const initAiproxyChannelCleanupWorker = () =>
   aiproxyChannelCleanupMQService.getWorker(async (job) => {
@@ -330,49 +313,9 @@ export const recoverAiproxyChannelCleanups = async (assertValid: () => void) => 
 };
 
 /**
- * 外传事务提交后的短临界区补偿：在 `withMemberChannelCreateLock` 锁内主库复核成员仍非活跃时，
- * 单调推进 `pendingChannelCleanups.createdAt` 后再入队，关闭「外传 tx 返回 → 提交」微窗口内
- * 刚完成建渠的在途请求；若成员已重邀恢复活跃则不推进截止时间，避免误删重邀后新渠道。
- */
-const advanceCutoffAndEnqueueAfterExternalTxCommit = async ({
-  teamScope,
-  tmbId,
-  groupId
-}: {
-  teamScope: Extract<AIModelCatalogScope, { scope: ModelScopeEnum.team }>;
-  tmbId: string;
-  groupId: string;
-}): Promise<void> => {
-  try {
-    await withMemberChannelCreateLock({
-      tmbId,
-      fn: async () => {
-        if (!(await isActiveMemberInActiveTeam({ scope: teamScope, groupId }))) {
-          await injectRepo(AIModelCatalogRepoToken).appendPendingChannelCleanups?.({
-            scope: teamScope,
-            entries: [{ groupId, createdAt: Date.now() }]
-          });
-        }
-      }
-    });
-  } catch (error) {
-    getLogger(LogCategories.INFRA.QUEUE).warn(
-      'AI Proxy channel cleanup post-commit cutoff advance skipped',
-      { error, scope: teamScope, groupId }
-    );
-  }
-  await enqueueAiproxyChannelCleanup({
-    scope: teamScope,
-    groupId
-  });
-};
-
-/**
  * 成员离职事务内清理其个人私有团队模型，同步登记模型失效扫描与 AI Proxy 分组清理意图：
- * - 调用方必须在外层通过 `withMemberChannelCreateLock({ tmbId })` 与 `createChannel` 串行化
- *   （本函数内不重复加锁以避免非重入锁死锁）；
- * - 外传 `tx` 入口可传 `advanceCutoffAfterCommit: true`，在提交后异步 fire-and-forget 回调内
- *   补一次短锁推进截止时间（仅当成员仍非活跃），关闭外部事务返回到提交之间的微窗口；
+ * - 调用方（或外层事务编排层）必须在事务外通过 `withMemberChannelCreateLock({ tmbId })`
+ *   覆盖至事务提交完毕，与 `createChannel` 串行化（本函数内不重复加锁以避免非重入锁死锁）；
  * - 即使该成员在数据库中仅有 0 个模型，仍登记其 AI Proxy 分组及不可变 `createdAt`，防止孤立渠道残留；
  * - 事务回滚时模型软删、失效扫描与渠道清理 outbox 一起回滚，不触发 `afterCommit`；
  * - 提交后 `afterCommit` 回调同步返回 `void`（fire-and-forget），绝不阻塞后续登出等回调。
@@ -380,13 +323,11 @@ const advanceCutoffAndEnqueueAfterExternalTxCommit = async ({
 export const deleteMemberTeamModelsInTx = async ({
   teamId,
   tmbId,
-  tx,
-  advanceCutoffAfterCommit = false
+  tx
 }: {
   teamId: string;
   tmbId: string;
   tx: DbSession;
-  advanceCutoffAfterCommit?: boolean;
 }): Promise<{ deletedModelIds: string[]; groupId: string }> => {
   const normalizedTeamId = normalizeEntityId(String(teamId));
   const normalizedTmbId = normalizeEntityId(String(tmbId));
@@ -441,14 +382,6 @@ export const deleteMemberTeamModelsInTx = async ({
     tx
   });
   tx.afterCommit(() => {
-    if (advanceCutoffAfterCommit) {
-      void advanceCutoffAndEnqueueAfterExternalTxCommit({
-        teamScope,
-        tmbId: normalizedTmbId,
-        groupId
-      });
-      return;
-    }
     void enqueueAiproxyChannelCleanup({
       scope: teamScope,
       groupId

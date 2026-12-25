@@ -2,6 +2,7 @@ import {
   isRedisLeaseError,
   LeaseCache,
   RedisLeaseAcquireError,
+  RedisLeaseLostError,
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches/lease';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -40,6 +41,8 @@ const runChannelLease = async <T>({
   logMeta: Record<string, unknown>;
   fn: (context: RedisLeaseContext) => Promise<T>;
 }): Promise<T> => {
+  let fnError: unknown;
+  let hasFnError = false;
   try {
     return await channelWriteLease.withConcurrency({
       key,
@@ -47,9 +50,22 @@ const runChannelLease = async <T>({
       concurrency: 1,
       ttlMs,
       waitTimeoutMs,
-      fn
+      fn: async (context) => {
+        try {
+          return await fn(context);
+        } catch (error) {
+          // 仅本锁的 RedisLeaseLostError（如 assertValid 触发）走下方本锁错误归一化；
+          // 内层业务或嵌套其他锁抛出的错误（含无关 RedisLeaseUnavailableError）原样透传，绝不误改写为 channelWriteBusy。
+          if (!(error instanceof RedisLeaseLostError && error.message.includes(key))) {
+            fnError = error;
+            hasFnError = true;
+          }
+          throw error;
+        }
+      }
     });
   } catch (error) {
+    if (hasFnError && error === fnError) throw error;
     if (!isRedisLeaseError(error)) throw error;
 
     // 避免把内部 Redis 锁键和成员 ID 透传给前端；Redis 故障保留 500 与服务不可用码，并发争用归一为 409。
