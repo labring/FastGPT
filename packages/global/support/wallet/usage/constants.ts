@@ -260,6 +260,8 @@ export const chargeLabels = {
 
 export const usageTimeFormat = 'YYYY/MM/DD HH:mm:ss';
 
+export const usageTypeSeparator = '-';
+
 export const formatUsageType = (
   {
     usageCategory,
@@ -275,7 +277,7 @@ export const formatUsageType = (
   if (!usageCategory) return translate(getUsageSourceLabel(source));
   const label = translate(usageLabels[usageCategory]);
   return usageScene && usageScene !== usageCategory
-    ? [label, translate(usageLabels[usageScene])].join(' / ')
+    ? [label, translate(usageLabels[usageScene])].join(usageTypeSeparator)
     : label;
 };
 

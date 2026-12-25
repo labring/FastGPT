@@ -15,6 +15,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 import type { UsageFilterController } from './useUsageFilterController';
 import UsageExportButton, { usageColumns } from './UsageExportButton';
+import { formatUsageObject } from './usageObject';
 import { UsageMember } from './UsageMember';
 
 const UsageDetail = dynamic(() => import('./UsageDetail'));
@@ -88,7 +89,11 @@ const UsageTableList = ({
       </Flex>
       <FixedTableContainer
         maxH="none"
-        sx={{ '& th, & td': { px: 3 }, '& th': { textTransform: 'none' } }}
+        sx={{
+          '& [data-fixed-table-body-content]': { w: '100%' },
+          '& th': { textTransform: 'none', whiteSpace: 'normal', py: 1, h: '40px' },
+          '& td': { whiteSpace: 'normal', overflowWrap: 'anywhere' }
+        }}
         ref={scrollContainerRef}
         {...accountContentScrollStyles}
         mt={3}
@@ -100,60 +105,56 @@ const UsageTableList = ({
         }
         h={['60dvh', 0]}
       >
-        <Table>
+        <Table layout="fixed" minW="1080px">
           <Thead>
             <Tr>
-              {usageColumns.map((key) => (
-                <Th key={key}>{t(key)}</Th>
+              {usageColumns.map((key, index) => (
+                <Th key={key} w={index === 0 ? '240px' : undefined}>
+                  {t(key)}
+                </Th>
               ))}
-              <Th></Th>
+              <Th>{t('common:Operation')}</Th>
             </Tr>
           </Thead>
           <Tbody fontSize={'sm'}>
-            {usages.map((item) => (
-              <Tr key={item.id}>
-                <Td>{dayjs(item.time).format(usageTimeFormat)}</Td>
-                <Td>
-                  <UsageMember member={item.sourceMember} />
-                </Td>
-                <Td>{formatUsageType(item, t)}</Td>
-                <Td maxW={'400px'}>
-                  <MyTooltip
-                    label={
-                      item.relatedObjectName || (item.relatedObjectType ? '—' : t(item.appName))
-                    }
-                    showOnlyWhenOverflow
-                  >
-                    <Box className="textEllipsis">
-                      {item.relatedObjectName ||
-                        (item.relatedObjectType ? '—' : t(item.appName)) ||
-                        '—'}
-                    </Box>
-                  </MyTooltip>
-                </Td>
-                <Td>{item.totalTokens?.toLocaleString() ?? '—'}</Td>
-                <Td>{formatNumber(item.totalPoints) || 0}</Td>
-                <Td>
-                  <Button
-                    size={'sm'}
-                    variant={'whitePrimary'}
-                    isLoading={loadingId === item.id}
-                    isDisabled={!!loadingId}
-                    onClick={async () => {
-                      setLoadingId(item.id);
-                      try {
-                        const usage = await controller.fetchDetail(item.id);
-                        if (usage) setUsageDetail({ query: controller.queryKey, usage });
-                      } finally {
-                        setLoadingId(undefined);
-                      }
-                    }}
-                  >
-                    {t('account_usage:details')}
-                  </Button>
-                </Td>
-              </Tr>
-            ))}
+            {usages.map((item) => {
+              const objectName = formatUsageObject(item, t);
+              return (
+                <Tr key={item.id}>
+                  <Td>{dayjs(item.time).format(usageTimeFormat)}</Td>
+                  <Td>
+                    <UsageMember member={item.sourceMember} />
+                  </Td>
+                  <Td>{formatUsageType(item, t)}</Td>
+                  <Td>
+                    <MyTooltip label={objectName} showOnlyWhenOverflow>
+                      <Box className="textEllipsis">{objectName}</Box>
+                    </MyTooltip>
+                  </Td>
+                  <Td>{item.totalTokens?.toLocaleString() ?? '—'}</Td>
+                  <Td>{formatNumber(item.totalPoints) || 0}</Td>
+                  <Td>
+                    <Button
+                      size={'sm'}
+                      variant={'whitePrimary'}
+                      isLoading={loadingId === item.id}
+                      isDisabled={!!loadingId}
+                      onClick={async () => {
+                        setLoadingId(item.id);
+                        try {
+                          const usage = await controller.fetchDetail(item.id);
+                          if (usage) setUsageDetail({ query: controller.queryKey, usage });
+                        } finally {
+                          setLoadingId(undefined);
+                        }
+                      }}
+                    >
+                      {t('account_usage:details')}
+                    </Button>
+                  </Td>
+                </Tr>
+              );
+            })}
           </Tbody>
         </Table>
         {!isLoading && usages.length === 0 && (

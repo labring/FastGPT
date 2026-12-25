@@ -10,7 +10,9 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
 import UsageDetail from '@/pageComponents/account/usage/UsageDetail';
 
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key })
+  useSafeTranslation: () => ({
+    t: (key: string) => (key === 'account_usage:model_unavailable' ? '模型不可用' : key)
+  })
 }));
 // 仅去掉弹窗 Portal 和成员信息依赖，明细表格及列选择逻辑执行真实组件。
 vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
@@ -27,7 +29,7 @@ const renderTable = (
   const usage: UsageListItemResponseType = {
     id: '68ad85a7463006c963799a07',
     time: new Date('2026-11-12T00:00:00Z'),
-    appName: 'Voice input',
+    appName: 'support.wallet.usage.Whisper',
     source,
     totalPoints: list.reduce((sum, item) => sum + item.amount, 0),
     list,
@@ -46,6 +48,7 @@ const renderTable = (
     const text = (selector: string) =>
       Array.from(dom.window.document.querySelectorAll(selector), (element) => element.textContent);
     return {
+      fields: text('dt'),
       headers: text('thead th'),
       cells: text('tbody td'),
       bodyText: dom.window.document.body.textContent ?? ''
@@ -55,16 +58,60 @@ const renderTable = (
   }
 };
 
+it('keeps all summary fields and aligns optional charge columns across rows', () => {
+  const { fields, headers, cells, bodyText } = renderTable([
+    { moduleName: 'First', amount: 0, model: 'M', inputTokens: 0, cacheCreationTokens: 2 },
+    { moduleName: 'Second', amount: 1, outputTokens: 3, cacheReadTokens: 1, totalTokens: 8 }
+  ]);
+  expect(bodyText).toContain('common:support.wallet.usage.Whisper');
+  expect(fields).toEqual([
+    'account_usage:record_id:',
+    'account_usage:user_type:',
+    'account_usage:related_object:',
+    'account_usage:source:',
+    'account_usage:token_length:',
+    'account_usage:points_value:'
+  ]);
+  expect(headers).toEqual([
+    'common:Name',
+    'account_usage:ai_model',
+    'account_usage:input_token_length',
+    'account_usage:output_token_length',
+    'common:model.cache_read_price',
+    'common:model.cache_creation_price',
+    'account_usage:token',
+    'account_usage:points_value'
+  ]);
+  expect(cells).toEqual([
+    'First',
+    'M',
+    '0',
+    '—',
+    '—',
+    '2',
+    '—',
+    '0',
+    'Second',
+    '—',
+    '—',
+    '3',
+    '1',
+    '—',
+    '8',
+    '1'
+  ]);
+});
+
 describe('UsageDetail STT quantities', () => {
   it.each([
-    { quantity: { totalTokens: 77 }, header: 'account_usage:token_length', value: '77' },
-    { quantity: { totalTokens: 0 }, header: 'account_usage:token_length', value: '0' },
+    { quantity: { totalTokens: 77 }, header: 'account_usage:token', value: '77' },
+    { quantity: { totalTokens: 0 }, header: 'account_usage:token', value: '0' },
     { quantity: { duration: 3 }, header: 'account_usage:duration_seconds', value: '3' },
     { quantity: { duration: 0 }, header: 'account_usage:duration_seconds', value: '0' },
-    { quantity: { tokens: 77 }, header: 'account_usage:token_length', value: '77' }
+    { quantity: { tokens: 77 }, header: 'account_usage:token', value: '77' }
   ])('shows only the stored quantity column for $quantity', ({ quantity, header, value }) => {
     const { headers, cells } = renderTable([{ moduleName: 'STT', amount: 1.25, ...quantity }]);
-    expect(headers).toEqual(['account_usage:charge_item', header, 'account_usage:total_points']);
+    expect(headers).toEqual(['common:Name', header, 'account_usage:points_value']);
     expect(cells).toEqual(['STT', value, '1.25']);
   });
 
@@ -78,17 +125,17 @@ describe('UsageDetail STT quantities', () => {
     (quantities) => {
       const { headers, cells } = renderTable([{ moduleName: 'STT', amount: 0, ...quantities }]);
       expect(headers).toEqual([
-        'account_usage:charge_item',
-        'account_usage:token_length',
+        'common:Name',
         'account_usage:input_token_length',
         'account_usage:output_token_length',
-        'account_usage:total_points'
+        'account_usage:token',
+        'account_usage:points_value'
       ]);
       expect(cells).toEqual([
         'STT',
-        String(quantities.inputTokens + quantities.outputTokens),
         String(quantities.inputTokens),
         String(quantities.outputTokens),
+        String(quantities.inputTokens + quantities.outputTokens),
         '0'
       ]);
     }
@@ -100,13 +147,21 @@ describe('UsageDetail STT quantities', () => {
       { moduleName: 'Duration STT', amount: 0, duration: 0 }
     ]);
     expect(headers).toEqual([
-      'account_usage:charge_item',
-      'account_usage:token_length',
+      'common:Name',
+      'account_usage:token',
       'account_usage:duration_seconds',
-      'account_usage:total_points'
+      'account_usage:points_value'
     ]);
     expect(cells).toEqual(['Old STT', '77', '—', '1.25', 'Duration STT', '—', '0', '0']);
   });
+});
+
+it('translates the unavailable model marker and preserves a model name', () => {
+  const { cells } = renderTable([
+    { moduleName: 'Deleted', amount: 0, model: 'account_usage:model_unavailable' },
+    { moduleName: 'Current', amount: 0, model: 'M' }
+  ]);
+  expect(cells).toEqual(['Deleted', '模型不可用', '0', 'Current', 'M', '0']);
 });
 
 it('uses translated charge names and does not invent a total for partial aggregated directions', () => {
@@ -121,7 +176,7 @@ it('uses translated charge names and does not invent a total for partial aggrega
       outputTokens: 2
     }
   ]);
-  expect(headers).not.toContain('account_usage:token_length');
+  expect(headers).not.toContain('account_usage:token');
   expect(cells).toEqual([
     'account_usage:charge_workflowSummary',
     'account_usage:multiple_models',
@@ -138,23 +193,23 @@ describe('UsageDetail cache token columns', () => {
       { moduleName: 'No cache', amount: 1 }
     ]);
     expect(headers).toEqual([
-      'account_usage:charge_item',
-      'account_usage:cache_read_token_length',
-      'account_usage:cache_creation_token_length',
-      'account_usage:total_points'
+      'common:Name',
+      'common:model.cache_read_price',
+      'common:model.cache_creation_price',
+      'account_usage:points_value'
     ]);
     expect(cells).toEqual(['Historical zero', '0', '0', '0', 'No cache', '—', '—', '1']);
   });
 
   it.each([
-    ['cacheReadTokens', 'account_usage:cache_read_token_length'],
-    ['cacheCreationTokens', 'account_usage:cache_creation_token_length']
+    ['cacheReadTokens', 'common:model.cache_read_price'],
+    ['cacheCreationTokens', 'common:model.cache_creation_price']
   ] as const)('shows %s including zero when the other counter is absent', (key, header) => {
     const { headers, cells } = renderTable([
       { moduleName: 'Cached', amount: 1, [key]: 128 },
       { moduleName: 'Uncached', amount: 2, [key]: 0 }
     ]);
-    expect(headers).toEqual(['account_usage:charge_item', header, 'account_usage:total_points']);
+    expect(headers).toEqual(['common:Name', header, 'account_usage:points_value']);
     expect(cells).toEqual(['Cached', '128', '1', 'Uncached', '0', '2']);
   });
 

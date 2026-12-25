@@ -3,7 +3,6 @@ import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { Flex, Box, Button, useDisclosure } from '@chakra-ui/react';
-import { channelLabels, usageChannels } from '@fastgpt/global/support/wallet/usage/constants';
 import type { UsageFilterParams } from '@/pageComponents/account/usage/type';
 import DateRangePicker, {
   type DateRangeType
@@ -13,10 +12,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
-import {
-  createMultiSelectFilter,
-  SingleSelectFilter
-} from '@fastgpt/web/components/common/TagFilter';
+import { createMultiSelectFilter } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import { useRouter } from 'next/router';
 import dynamic from 'next/dynamic';
 import {
@@ -57,12 +53,11 @@ const UsageTable = () => {
   const [usageCategory, setUsageCategory] = useState<UsageFilterParams['usageCategory']>();
   const [sceneFilter, setSceneFilter] =
     useState<UsageFilterParams['sceneFilter']>(createMultiSelectFilter());
-  const [sourceChannel, setSourceChannel] = useState<UsageFilterParams['sourceChannel']>();
   const [projectName, setProjectName] = useState<string>('');
   const [inputValue] = useState('');
   const filterParams = useMemo(
-    () => ({ dateRange, usageCategory, sourceChannel, sceneFilter, projectName, unit }),
-    [dateRange, projectName, usageCategory, sourceChannel, sceneFilter, unit]
+    () => ({ dateRange, usageCategory, sceneFilter, projectName, unit }),
+    [dateRange, projectName, usageCategory, sceneFilter, unit]
   );
   const controller = useUsageFilterController({
     teamId: userInfo?.team.teamId,
@@ -72,17 +67,15 @@ const UsageTable = () => {
 
   const hasActiveSubjectFilter =
     controller.canManageMembers && controller.subjectFilter.ids.length > 0;
-  const hasActiveSourceFilter = Boolean(usageCategory || sourceChannel);
-  const hasActiveFilters = hasActiveSubjectFilter || hasActiveSourceFilter;
+  const hasActiveFilters = hasActiveSubjectFilter || !!usageCategory;
 
-  // 仅清空主体、类型与来源筛选项，保留用户当前选择的时间范围。
+  // 仅清空主体与类型筛选项，保留用户当前选择的时间范围。
   const clearFilters = useMemoizedFn(() => {
     if (hasActiveSubjectFilter) {
       controller.clear();
     }
-    if (hasActiveSourceFilter) {
+    if (usageCategory) {
       setUsageCategory(undefined);
-      setSourceChannel(undefined);
       setSceneFilter(createMultiSelectFilter());
     }
   });
@@ -137,18 +130,9 @@ const UsageTable = () => {
             setSceneFilter(selection);
           }}
         />
-        <SingleSelectFilter<UsageFilterParams['sourceChannel']>
-          title={t('account_usage:source')}
-          value={sourceChannel}
-          options={[
-            { value: undefined, label: t('common:All') },
-            ...usageChannels.map((value) => ({ value, label: t(channelLabels[value]) }))
-          ]}
-          onChange={setSourceChannel}
-        />
       </Flex>
     ),
-    [t, dateRange, controller, usageCategory, sourceChannel, sceneFilter]
+    [t, dateRange, controller, usageCategory, sceneFilter]
   );
 
   useEffect(() => {

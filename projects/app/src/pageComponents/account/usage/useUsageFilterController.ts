@@ -74,7 +74,6 @@ export const useUsageFilterController = ({
       dateEnd: formatToISOWithTimezone(range.to),
       usageCategory: filters.usageCategory,
       usageScenes: toMultiSelectFilterQuery(filters.sceneFilter),
-      sourceChannel: filters.sourceChannel,
       projectName: filters.projectName
     };
   }, [filters]);
