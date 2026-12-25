@@ -17,12 +17,13 @@ import {
 } from '../../../parse';
 import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import type { DbRuntime } from '../../../runtime';
-import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateTeamSubscriptionWriteSchema,
   DEFAULT_TEAM_SUBSCRIPTION_PAGE_LIMIT,
   MAX_TEAM_SUBSCRIPTION_PAGE_LIMIT,
   TEAM_SUBSCRIPTION_NUMERIC_FIELDS,
+  TeamPointCandidateReadSchema,
   TeamSubscriptionExpiredTrackReadSchema,
   TeamSubscriptionExpireSoonReadSchema,
   TeamSubscriptionFreeExpireReadSchema,
@@ -719,6 +720,69 @@ export class MongoTeamSubscriptionRepository
         .lean()
     );
     return updated !== null;
+  }
+
+  async listPointCandidates({ teamId, tx }: { teamId: string; tx: DbSession }) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
+    const teamOid = this.tryOid(teamId);
+    if (!teamOid) return [];
+    const docs = await this.model
+      .find(
+        { teamId: teamOid, type: { $in: [SubTypeEnum.standard, SubTypeEnum.extraPoints] } },
+        {
+          _id: 1,
+          teamId: 1,
+          type: 1,
+          currentSubLevel: 1,
+          startTime: 1,
+          expiredTime: 1,
+          surplusPoints: 1
+        },
+        opts
+      )
+      .lean();
+    return docs.map((doc) =>
+      this.parseRow(normalizeRawSubscriptionDoc(doc), TeamPointCandidateReadSchema)
+    );
+  }
+
+  async deductPointSources({
+    teamId,
+    deductions,
+    tx
+  }: {
+    teamId: string;
+    deductions: readonly { id: string; amount: number }[];
+    tx: DbSession;
+  }): Promise<void> {
+    const opts = this.txOpts(tx);
+    if (!this.isInActiveTransaction(opts))
+      throw new Error('Point deductions require a transaction');
+    if (!deductions.length) return;
+    const teamOid = this.tryOid(teamId);
+    if (!teamOid) throw new Error('Invalid team ID');
+    const operations = deductions.map(({ id, amount }) => {
+      const _id = this.tryOid(id);
+      if (!_id || !Number.isFinite(amount) || amount <= 0)
+        throw new Error('Invalid point deduction');
+      return {
+        updateOne: {
+          filter: {
+            _id,
+            teamId: teamOid,
+            type: { $in: [SubTypeEnum.standard, SubTypeEnum.extraPoints] },
+            surplusPoints: { $gte: amount }
+          },
+          update: { $inc: { surplusPoints: -amount } }
+        }
+      };
+    });
+    const { filter, update } = operations[0].updateOne;
+    const result =
+      operations.length === 1
+        ? await this.model.updateOne(filter, update, opts)
+        : await this.model.bulkWrite(operations, opts);
+    if (result.matchedCount !== operations.length) throw new Error('Point deduction mismatch');
   }
 
   async incrementEarliestAvailablePoints({

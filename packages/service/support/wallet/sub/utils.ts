@@ -347,7 +347,14 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   standardConstants?: TeamStandardSubPlanItemType;
   resolvedStandard?: TeamPlanStandardType;
 } => {
-  const teamStandardPlans = getCurrentStandardPlans(plans, now);
+  return resolveStandardPlanDetails(getCurrentStandardPlans(plans, now), standardPlans, now);
+};
+
+const resolveStandardPlanDetails = <T extends TeamSubPlanRecord>(
+  teamStandardPlans: T[],
+  standardPlans: StandSubPlanLevelMapType | undefined,
+  now: number
+) => {
   const standardPlan = teamStandardPlans[0];
   const standardLevel = standardPlan?.currentSubLevel;
   const standardConstants = standardLevel
@@ -444,6 +451,32 @@ const getDefaultPointThreshold = (level: TeamSubscriptionDTO['currentSubLevel'])
   return 1000;
 };
 
+const isActivePlan = (plan: TeamSubscriptionDTO, now: number) =>
+  (!plan.startTime || plan.startTime.getTime() <= now) &&
+  (!plan.expiredTime || plan.expiredTime.getTime() > now);
+
+/** 展示与结算共用同一主套餐和到期顺序。过期免费版只保留给懒重置，不能参与扣费。 */
+export const getTeamPointPlans = (plans: TeamSubscriptionDTO[], now = Date.now()) => {
+  const teamStandardPlans = getCurrentStandardPlans(
+    plans.filter(
+      (plan) => plan.currentSubLevel === StandardSubLevelEnum.free || isActivePlan(plan, now)
+    ),
+    now
+  );
+  const standard = teamStandardPlans[0];
+  const current = standard && isActivePlan(standard, now) ? standard : undefined;
+  const sources = plans.filter(
+    (plan) => plan.type === SubTypeEnum.extraPoints && isActivePlan(plan, now)
+  );
+  if (current) sources.push(current);
+  sources.sort(
+    (a, b) =>
+      (a.expiredTime?.getTime() ?? Infinity) - (b.expiredTime?.getTime() ?? Infinity) ||
+      a._id.localeCompare(b._id)
+  );
+  return { teamStandardPlans, current, sources };
+};
+
 /** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
 const readTeamPlanSnapshot = async ({
   teamId,
@@ -467,23 +500,14 @@ const readTeamPlanSnapshot = async ({
 
   /* Get all standardPlans and active standardPlan */
   const now = Date.now();
-  const isActive = (plan: TeamSubscriptionDTO) =>
-    (!plan.startTime || plan.startTime.getTime() <= now) &&
-    (!plan.expiredTime || plan.expiredTime.getTime() > now);
-  // 到期清理任务有延迟，免费套餐仍需进入下方懒重置逻辑。
-  const { teamStandardPlans, standardPlan, standardConstants, resolvedStandard } =
-    resolveTeamStandardPlan({
-      plans: plans.filter(
-        (plan) => plan.currentSubLevel === StandardSubLevelEnum.free || isActive(plan)
-      ),
-      standardPlans,
-      now
-    });
-  const extraDatasetSize = plans.filter(
-    (plan) => plan.type === SubTypeEnum.extraDatasetSize && isActive(plan)
+  const { teamStandardPlans, current, sources } = getTeamPointPlans(plans, now);
+  const { standardPlan, standardConstants, resolvedStandard } = resolveStandardPlanDetails(
+    teamStandardPlans,
+    standardPlans,
+    now
   );
-  const extraPoints = plans.filter(
-    (plan) => plan.type === SubTypeEnum.extraPoints && isActive(plan)
+  const extraDatasetSize = plans.filter(
+    (plan) => plan.type === SubTypeEnum.extraDatasetSize && isActivePlan(plan, now)
   );
 
   // Free user, first login after expiration. The free subscription plan will be reset
@@ -520,8 +544,6 @@ const readTeamPlanSnapshot = async ({
       (plan.type !== SubTypeEnum.standard ||
         (plan.currentSubLevel && plan.currentSubLevel !== StandardSubLevelEnum.free))
   );
-  const current = standardPlan && isActive(standardPlan) ? standardPlan : undefined;
-  const sources = current ? [current, ...extraPoints] : extraPoints;
   const totalPoints = standardPlans
     ? normalizeUnlimitedValue(sources.reduce((sum, plan) => sum + (plan.totalPoints ?? 0), 0))
     : null;
@@ -535,23 +557,18 @@ const readTeamPlanSnapshot = async ({
   const pointSources =
     surplusPoints === null
       ? []
-      : sources
-          .flatMap((plan) => {
-            if (!plan.surplusPoints || plan.surplusPoints <= 0) return [];
-            return [
-              {
-                id: plan._id,
-                standard: plan.type === SubTypeEnum.standard,
-                remaining: plan.surplusPoints,
-                total: plan.totalPoints ?? plan.surplusPoints,
-                expiresAt: plan.expiredTime?.getTime()
-              }
-            ];
-          })
-          .sort(
-            (a, b) =>
-              (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity) || a.id.localeCompare(b.id)
-          );
+      : sources.flatMap((plan) => {
+          if (!plan.surplusPoints || plan.surplusPoints <= 0) return [];
+          return [
+            {
+              id: plan._id,
+              standard: plan.type === SubTypeEnum.standard,
+              remaining: plan.surplusPoints,
+              total: plan.totalPoints ?? plan.surplusPoints,
+              expiresAt: plan.expiredTime?.getTime()
+            }
+          ];
+        });
   const defaultPointThreshold = paid
     ? getDefaultPointThreshold(current?.currentSubLevel)
     : undefined;

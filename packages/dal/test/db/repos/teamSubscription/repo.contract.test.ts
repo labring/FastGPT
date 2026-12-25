@@ -2239,6 +2239,48 @@ describe.each(
     await expect(repo.findById({ id: badBrandOverrideId })).rejects.toThrow(DbRecordCorruptedError);
   });
 
+  it('rolls back the entire deduction if a later source is short or belongs to another team', async () => {
+    if (!repo.deductPointSources || !repo.listPointCandidates) return;
+    const teamId = createEntityId();
+    const create = (id: string) =>
+      repo.create({
+        data: {
+          teamId: id,
+          type: SubTypeEnum.extraPoints,
+          surplusPoints: 5,
+          expiredTime: new Date(Date.now() + 86400_000)
+        }
+      });
+    const first = await create(teamId);
+    const second = await create(teamId);
+    const other = await create(createEntityId());
+    const deduct = repo.deductPointSources.bind(repo);
+    const read = repo.listPointCandidates.bind(repo);
+    for (const { id, amount } of [
+      { id: second._id, amount: 6 },
+      { id: other._id, amount: 1 }
+    ]) {
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            expect(await read({ teamId, tx })).toHaveLength(2);
+            await deduct({
+              teamId,
+              tx,
+              deductions: [
+                { id: first._id, amount: 5 },
+                { id, amount }
+              ]
+            });
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        )
+      ).rejects.toThrow('Point deduction mismatch');
+      expect((await repo.findById({ id: first._id }))?.surplusPoints).toBe(5);
+      expect((await repo.findById({ id }))?.surplusPoints).toBe(5);
+    }
+  });
+
   it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation across all methods', async () => {
     const teamId = createEntityId();
     const now = new Date();

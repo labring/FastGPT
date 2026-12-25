@@ -10,7 +10,7 @@ import {
 } from '@fastgpt/global/support/wallet/sub/constants';
 import { StandardSubLevelReadSchema } from '@fastgpt/global/support/wallet/sub/type';
 import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 管理端套餐分页列表默认每页条数。 */
 export const DEFAULT_TEAM_SUBSCRIPTION_PAGE_LIMIT = 20;
@@ -171,6 +171,16 @@ export const TeamSubscriptionReadSchema = TeamSubscriptionBaseReadSchema.transfo
   })
 );
 export type TeamSubscriptionDTO = z.infer<typeof TeamSubscriptionReadSchema>;
+
+export const TeamPointCandidateReadSchema = TeamSubscriptionBaseReadSchema.pick({
+  _id: true,
+  teamId: true,
+  type: true,
+  currentSubLevel: true,
+  startTime: true,
+  expiredTime: true,
+  surplusPoints: true
+});
 
 /** 过期套餐清理埋点窄投影读契约（仅包含埋点消费的 7 个基础字段；查询条件限定 `expiredTime <= before`，故必为有效日期）。 */
 export const TeamSubscriptionExpiredTrackReadSchema = TeamSubscriptionBaseReadSchema.pick({
@@ -422,6 +432,19 @@ export type TeamSubscriptionRepository = {
       data: UpdateTeamSubscriptionWriteInput;
     } & DbWriteOptions
   ) => Promise<boolean>;
+
+  /** 结算事务专用的标准套餐和积分包窄投影。保留已耗尽记录，区分无订阅和无余量。 */
+  listPointCandidates?: (params: {
+    teamId: string;
+    tx: DbSession;
+  }) => Promise<TeamSubscriptionDTO[]>;
+
+  /** 在同一事务中扣减指定来源。任一来源失配必须中止整笔结算。 */
+  deductPointSources?: (params: {
+    teamId: string;
+    deductions: readonly { id: string; amount: number }[];
+    tx: DbSession;
+  }) => Promise<void>;
 
   /**
    * 原子扣减/增加最早到期且有可用余额（`surplusPoints >= 0`）的指定标准套餐或额外积分包。
