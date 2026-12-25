@@ -103,5 +103,10 @@
   "migrations.20261203_backfill_user_external_accounts.description": "启动后在后台独立分批扫描存量外部认证用户（微信、GitHub、Google、Microsoft 及可明确归属的 SaaS 企业微信），按历史规则与当前实例配置回填至 user_external_accounts 绑定表；不改写原 username，支持断点续跑、跳过通用 SSO 与无权威标签的企微前缀交由登录或同步自动补齐，并在结束后全量校验绑定完整性。",
   "migrations.20261203_backfill_user_external_accounts.users": "回填外部身份绑定",
   "migrations.20261203_backfill_user_external_accounts.validation": "校验外部身份绑定完整性",
-  "migrations.20261203_backfill_user_external_accounts.result": "已扫描 {{scannedCount}} 个用户，回填 {{backfilledCount}} 条外部身份绑定，跳过 {{skippedAmbiguousWecomCount}} 个待登录或同步自动识别的企微前缀账号。"
+  "migrations.20261203_backfill_user_external_accounts.result": "已扫描 {{scannedCount}} 个用户，回填 {{backfilledCount}} 条外部身份绑定，跳过 {{skippedAmbiguousWecomCount}} 个待登录或同步自动识别的企微前缀账号。",
+  "migrations.20261225_isolate_external_sandbox_principals.name": "迁移存量站外沙盒至隔离命名空间",
+  "migrations.20261225_isolate_external_sandbox_principals.description": "请先确认所有 App、Pro 及 Worker 节点均已升级至新版并完成重启、旧版本写入已退出后再手动执行。任务按稳定游标扫描存量站外 App 沙盒（不修改站内成员 24 位 ID 沙盒），先确保旧沙盒安全归档（运行中或已停止实例逐条先冷归档），若目标隔离命名空间已有迁移窗口期新建的同身份沙盒则会先完整删除新实例再迁入旧沙盒并保留既有 S3 归档；无法唯一反推来源的记录保守跳过，可安全重复执行。",
+  "migrations.20261225_isolate_external_sandbox_principals.migrate": "迁移存量站外沙盒命名空间",
+  "migrations.20261225_isolate_external_sandbox_principals.validation": "校验已迁移沙盒命名空间",
+  "migrations.20261225_isolate_external_sandbox_principals.result": "已扫描 {{scannedCount}} 个存量站外沙盒：直接迁移已归档实例 {{migratedCount}} 个，先归档再迁移热态实例 {{archivedThenMigratedCount}} 个，替换窗口期冲突新沙盒 {{replacedConflictCount}} 个，保守跳过无法解析或已删记录 {{skippedCount}} 个。"
 }
