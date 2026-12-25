@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
 import { getRedisRuntime, FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
+import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
 import { StreamResumeCache } from '@fastgpt/dal/redis/lease/chat/streamResume';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
@@ -1452,7 +1453,8 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
   });
 
   const startMuxResume = (
-    authOverrides: Partial<Awaited<ReturnType<typeof authChatTargetCrud>>> = {}
+    authOverrides: Partial<Awaited<ReturnType<typeof authChatTargetCrud>>> = {},
+    headers: Record<string, string> = {}
   ) => {
     vi.mocked(authChatTargetCrud).mockResolvedValueOnce(createMuxAuthResult(authOverrides));
     const liveReady = Promise.withResolvers<void>();
@@ -1460,7 +1462,7 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
     const promise = invokeStreamingHandler(
       { teamId, appId, chatId },
       {
-        headers: { accept: 'text/event-stream' },
+        headers: { accept: 'text/event-stream', ...headers },
         onWrite: (chunk) => {
           if (chunk.includes(liveMarker)) {
             liveReady.resolve();
@@ -1629,6 +1631,61 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
     expect(body).toContain('event: flowResponses\n');
     expect(body).not.toContain('moderationRecords');
     expect(body.indexOf('event: flowResponses')).toBeLessThan(body.indexOf('data: [DONE]'));
+  });
+
+  it('translates flow responses and live node errors by request language in resume stream', async () => {
+    const depthKey = 'common:api_error.workflow_depth_limit';
+    const zhCommon = (await generatedLoaders['zh-CN'].common()).default as Record<string, string>;
+    const zhDepth = zhCommon['api_error.workflow_depth_limit'];
+    const runId = 'run-translate-flow';
+    const epoch = 1;
+    const writer = new WorkflowStreamWriter({ runId, epoch, batchIntervalMs: 0 });
+
+    let generating = true;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () =>
+      generating
+        ? { status: ChatGenerateStatusEnum.generating, token: 'tok-translate', runId, epoch }
+        : { status: ChatGenerateStatusEnum.done }
+    );
+    vi.mocked(getChatItemResponseData).mockResolvedValueOnce([
+      {
+        id: 'node-1',
+        nodeId: 'n1',
+        moduleName: 'App Module',
+        moduleType: FlowNodeTypeEnum.appModule,
+        errorText: depthKey
+      } as Awaited<ReturnType<typeof getChatItemResponseData>>[number]
+    ]);
+
+    await writer.emitStarted();
+    writer.writeSse({
+      event: 'flowNodeResponse',
+      data: JSON.stringify({
+        id: 'node-live',
+        nodeId: 'n-live',
+        moduleName: 'App Module',
+        moduleType: FlowNodeTypeEnum.appModule,
+        errorText: depthKey
+      }),
+      immediate: true
+    });
+    await writer.flush();
+
+    const resume = startMuxResume({ canWrite: true }, { cookie: 'NEXT_LOCALE=zh-CN' });
+    await resume.liveReady;
+
+    generating = false;
+    await writer.finish({
+      status: 'completed',
+      doneEvent: 'answer',
+      shouldBackfillFlowResponses: true,
+      responseChatItemId: 'resp-translate-1'
+    });
+
+    const { chunks } = await resume.promise;
+    const body = chunks.join('');
+    expect(body).toContain(zhDepth);
+    expect(body).not.toContain(depthKey);
   });
 
   it('sanitizes terminal error frames through sseErrRes instead of leaking raw error text', async () => {

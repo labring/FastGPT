@@ -13,6 +13,7 @@ import {
   SseResponseEventEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { stripModerationRecordsFromNodeResponses } from '@fastgpt/global/core/chat/utils';
+import { translateWorkflowSseData, translateWorkflowSseRaw } from '../workflow/responseI18n';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.RESUME);
 
@@ -180,7 +181,8 @@ const writeRedisStreamFields = ({
   if (isResponseClosed(res)) return;
 
   if (fields.raw !== undefined) {
-    const payload = canReadModerationRecords ? fields.raw : filterRawNodeResponse(fields.raw);
+    const translatedRaw = translateWorkflowSseRaw({ raw: fields.raw, res });
+    const payload = canReadModerationRecords ? translatedRaw : filterRawNodeResponse(translatedRaw);
     res.write(payload);
     return;
   }
@@ -189,12 +191,17 @@ const writeRedisStreamFields = ({
   if (fields.event) {
     chunk += `event: ${fields.event}\n`;
   }
-  const data =
+  const rawData =
     !canReadModerationRecords &&
     fields.event === SseResponseEventEnum.flowNodeResponse &&
     fields.data
       ? filterFieldNodeResponse(fields.data)
       : (fields.data ?? '');
+  const data = translateWorkflowSseData({
+    event: fields.event,
+    data: rawData,
+    res
+  });
   chunk += `data: ${data}\n\n`;
   res.write(chunk);
 };

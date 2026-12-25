@@ -1,7 +1,10 @@
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
+import { createApiI18n } from '@fastgpt/service/common/i18n/request';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import type { NextApiResponse } from 'next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
@@ -255,5 +258,42 @@ describe('getResData handler', () => {
     const res = await callHandler();
     expect(res[0].error).toBe('内容包含敏感信息，已拦截');
     expect(res[0].moderationRecords).toBeUndefined();
+  });
+
+  it('translates workflow node errorText for the HTTP request language without mutating stored data', async () => {
+    const depthKey = 'common:api_error.workflow_depth_limit';
+    const zhCommon = (await generatedLoaders['zh-CN'].common()).default as Record<string, string>;
+    const zhDepth = zhCommon['api_error.workflow_depth_limit'];
+    const stored = [
+      {
+        id: 'root',
+        nodeId: 'root',
+        errorText: depthKey,
+        childrenResponses: [{ id: 'child', nodeId: 'child', errorText: depthKey }]
+      }
+    ];
+    mockChatItem({ obj: ChatRoleEnum.AI });
+    mocks.getChatItemResponseData.mockResolvedValue(stored);
+
+    const res = {} as NextApiResponse;
+    const withI18n = createApiI18n(generatedLoaders);
+    const translated = await withI18n(
+      {
+        req: { headers: { cookie: 'NEXT_LOCALE=zh-CN' } } as any,
+        res: res as any
+      },
+      () =>
+        handler(
+          {
+            query: { appId, chatId, dataId },
+            headers: { cookie: 'NEXT_LOCALE=zh-CN' }
+          } as ApiRequestProps,
+          res
+        )
+    );
+
+    expect(translated[0].errorText).toBe(zhDepth);
+    expect(translated[0].childrenResponses?.[0]?.errorText).toBe(zhDepth);
+    expect(stored[0].errorText).toBe(depthKey);
   });
 });

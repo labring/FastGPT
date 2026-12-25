@@ -57,6 +57,7 @@ import { getChatItemValueType } from '@/service/core/chat/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
+import { translateWorkflowSseData } from '@fastgpt/service/core/workflow/responseI18n';
 
 const completedChatPageSize = 10;
 const resumeUnavailablePollIntervalMs = 3000;
@@ -69,7 +70,10 @@ const isResponseClosed = (res: NextApiResponse) =>
 
 const writeSseEvent = (res: NextApiResponse, event: string | undefined, data: string): boolean => {
   if (isResponseClosed(res)) return true;
-  const chunk = event ? `event: ${event}\ndata: ${data}\n\n` : `data: ${data}\n\n`;
+  const translatedData = translateWorkflowSseData({ event, data, res });
+  const chunk = event
+    ? `event: ${event}\ndata: ${translatedData}\n\n`
+    : `data: ${translatedData}\n\n`;
   return res.write(chunk) !== false;
 };
 
