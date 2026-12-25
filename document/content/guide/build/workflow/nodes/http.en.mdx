@@ -110,11 +110,15 @@ When referencing a `string` in the Body, wrap it in quotes: `"{{string}}"`.
 
 ### Extracting Return Values
 
-FastGPT lets you define multiple outputs, each with a rule for extracting a value from the API response. Use `JSONPath` syntax to select the values you need.
+For each custom output, set `key` to a JSONPath that selects a value from the response. For example, `$.data.list[0].name` selects the first item's name.
 
-See the [JSONPath-Plus syntax reference](https://github.com/JSONPath-Plus/JSONPath?tab=readme-ov-file).
+<Alert context="info">
 
-> For security reasons, the HTTP node only supports path selection syntax (property access, array indexing, wildcard `*`, slicing, recursive descent `..`, etc.) and **does not** support script or filter expression evaluation (`[?(...)]`, `[(...)]`). For conditional filtering or transformation, pass the raw response to a downstream Code node.
+The HTTP Request node supports basic JSONPath syntax for selecting fields and array elements, including wildcards (`[*]`), slices (`[:1]`), and recursive descent (`..`).
+
+**Filter expressions `[?(...)]` and script expressions `[(...)]` are not supported.** To filter items by age, for example, extract the array with `$.data.list` and pass it to a [Code Run node](/en/guide/build/workflow/nodes/sandbox-v2).
+
+</Alert>
 
 <Tabs items={['API response example','Extraction example']}>
   <Tab value="API response example" >
@@ -162,11 +166,7 @@ See the [JSONPath-Plus syntax reference](https://github.com/JSONPath-Plus/JSONPa
   </Tab>
 </Tabs>
 
-Configure the `key` to extract values from FastGPT's parsed format, following standard JavaScript object access rules. For example:
-
-1. To get the `message` content, set the `key` to `message`.
-2. To get the user's name, set the `key` to `data.user.name`.
-3. To get the second element in the list, set the `key` to `data.list[1]`. If you select string as the output type, it will automatically return the JSON string `[ { "test": 22 } ]`.
+You can omit the leading `$.` when selecting a field. For example, `data.user.name` and `$.data.user.name` both return `"xxx"` in the example above. If you set `key` to `data.list[1]` and select **String** as the output type, the node returns the second item as a JSON string, `[{"test":22}]`.
 
 ### Node Output Ports
 
