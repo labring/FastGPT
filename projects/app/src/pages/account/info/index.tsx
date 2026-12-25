@@ -30,7 +30,8 @@ import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constan
 import { formatTime2YMD } from '@fastgpt/global/common/string/time';
 import { getExtraPlanCardRoute } from '@/web/support/wallet/sub/constants';
 import StandardPlanContentList from '@/components/support/wallet/StandardPlanContentList';
-import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
+import PointsUsage from '@/pageComponents/account/info/PointsUsage';
+import { DatasetUsage, OverflowLabel, UsageBar } from '@/components/support/wallet/ResourceAmount';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
@@ -498,61 +499,9 @@ const PlanUsage = () => {
       : getStandardPlanLabel(standardLevel, subPlans?.standard);
   const standardPlan = teamPlanStatus?.standard;
 
-  const isFreeTeam = useMemo(() => {
-    if (!teamPlanStatus || !teamPlanStatus?.standard) return false;
-    const hasExtraDatasetSize =
-      teamPlanStatus.datasetMaxSize !== null &&
-      teamPlanStatus.datasetMaxSize > teamPlanStatus.standard.maxDatasetSize;
-    const hasExtraPoints =
-      teamPlanStatus.totalPoints !== null &&
-      teamPlanStatus.standard.totalPoints !== null &&
-      teamPlanStatus.totalPoints > teamPlanStatus.standard.totalPoints;
-    if (
-      teamPlanStatus?.standard?.currentSubLevel === StandardSubLevelEnum.free &&
-      !hasExtraDatasetSize &&
-      !hasExtraPoints
-    ) {
-      return true;
-    }
-    return false;
-  }, [teamPlanStatus]);
-
-  const datasetIndexUsageMap = useMemo(() => {
-    if (!teamPlanStatus) {
-      return {
-        total: t('account_info:unlimited'),
-        rate: 0
-      };
-    }
-
-    const rate = teamPlanStatus.datasetMaxSize
-      ? (teamPlanStatus.usedDatasetIndexSize / teamPlanStatus.datasetMaxSize) * 100
-      : 0;
-
-    return {
-      total: teamPlanStatus.datasetMaxSize ?? t('account_info:unlimited'),
-      rate
-    };
-  }, [t, teamPlanStatus]);
-
-  const aiPointsUsageMap = useMemo(() => {
-    if (!teamPlanStatus) {
-      return {
-        total: t('account_info:unlimited'),
-        rate: 0
-      };
-    }
-
-    const rate =
-      teamPlanStatus.totalPoints && teamPlanStatus.usedPoints !== null
-        ? (teamPlanStatus.usedPoints / teamPlanStatus.totalPoints) * 100
-        : 0;
-
-    return {
-      total: teamPlanStatus.totalPoints ?? t('account_info:unlimited'),
-      rate
-    };
-  }, [t, teamPlanStatus]);
+  const [showBenefits, setShowBenefits] = useState(false);
+  const isFreeTeam =
+    standardLevel === StandardSubLevelEnum.free && !teamPlanStatus?.defaultPointThreshold;
 
   const limitData = useMemo(() => {
     if (!teamPlanStatus) {
@@ -563,21 +512,17 @@ const PlanUsage = () => {
       {
         label: t('account_info:member_amount'),
         value: teamPlanStatus.usedMember,
-        max: teamPlanStatus?.standard?.maxTeamMember ?? t('account_info:unlimited'),
-        rate: (teamPlanStatus.usedMember / (teamPlanStatus?.standard?.maxTeamMember || 1)) * 100
+        max: teamPlanStatus?.standard?.maxTeamMember ?? t('account_info:unlimited')
       },
       {
         label: t('account_info:app_amount'),
         value: teamPlanStatus.usedAppAmount,
-        max: teamPlanStatus?.standard?.maxAppAmount ?? t('account_info:unlimited'),
-        rate: (teamPlanStatus.usedAppAmount / (teamPlanStatus?.standard?.maxAppAmount || 1)) * 100
+        max: teamPlanStatus?.standard?.maxAppAmount ?? t('account_info:unlimited')
       },
       {
         label: t('account_info:dataset_amount'),
         value: teamPlanStatus.usedDatasetSize,
-        max: teamPlanStatus?.standard?.maxDatasetAmount ?? t('account_info:unlimited'),
-        rate:
-          (teamPlanStatus.usedDatasetSize / (teamPlanStatus?.standard?.maxDatasetAmount || 1)) * 100
+        max: teamPlanStatus?.standard?.maxDatasetAmount ?? t('account_info:unlimited')
       }
     ];
 
@@ -585,18 +530,14 @@ const PlanUsage = () => {
       data.push({
         label: t('account_info:app_registration_count'),
         value: teamPlanStatus.usedRegistrationCount || 0,
-        max: teamPlanStatus.standard.appRegistrationCount,
-        rate:
-          ((teamPlanStatus.usedRegistrationCount || 0) /
-            teamPlanStatus.standard.appRegistrationCount) *
-          100
+        max: teamPlanStatus.standard.appRegistrationCount
       });
     }
 
     return data;
   }, [t, teamPlanStatus]);
 
-  return standardPlan ? (
+  return standardPlan && teamPlanStatus ? (
     <Box mt={[6, 0]}>
       <Flex h={['auto', '30px']} flexDirection={['column', 'row']}>
         <Flex as={'h2'} alignItems={'center'} {...accountTitleTextStyles}>
@@ -663,7 +604,7 @@ const PlanUsage = () => {
             {t('account_info:upgrade_package')}
           </Button>
         </Flex>
-        <Box px={[5, 7]} pb={[3, 6]}>
+        <Box px={[5, 7]} pb={2}>
           {isFreeTeam && (
             <Box mt="2" color={'#485264'} fontSize="sm">
               {t('account_info:account_knowledge_base_cleanup_warning')}
@@ -679,14 +620,32 @@ const PlanUsage = () => {
           )}
         </Box>
 
-        <Box py={3} borderTopWidth={'1px'} borderTopColor={'borderColor.base'}>
-          <Box py={[0, 3]} px={[5, 7]} overflow={'auto'}>
-            <StandardPlanContentList
-              level={standardPlan.currentSubLevel}
-              mode={'month'}
-              standplan={standardPlan}
-            />
-          </Box>
+        <Box px={[5, 7]} pb={5}>
+          <Button
+            variant="link"
+            size="sm"
+            color="primary.600"
+            aria-expanded={showBenefits}
+            rightIcon={
+              <MyIcon
+                name="common/rightArrowLight"
+                w={3}
+                transform={showBenefits ? 'rotate(90deg)' : undefined}
+              />
+            }
+            onClick={() => setShowBenefits(!showBenefits)}
+          >
+            {showBenefits ? t('account_info:hide_benefits') : t('account_info:view_benefits')}
+          </Button>
+          {showBenefits && (
+            <Box pt={4} overflow="auto">
+              <StandardPlanContentList
+                level={standardPlan.currentSubLevel}
+                mode="month"
+                standplan={standardPlan}
+              />
+            </Box>
+          )}
         </Box>
       </Box>
       <Box
@@ -695,7 +654,7 @@ const PlanUsage = () => {
         borderWidth={'1px'}
         borderColor={'borderColor.low'}
         borderRadius={'md'}
-        px={[5, 10]}
+        px={[5, 7]}
         pt={4}
         pb={[4, 7]}
       >
@@ -704,13 +663,13 @@ const PlanUsage = () => {
             <Box fontSize={'md'} fontWeight={'bold'} color={'myGray.900'}>
               {t('account_info:resource_usage')}
             </Box>
-            <Box ml={1} display={['none', 'block']} fontSize={'xs'} color={'myGray.500'}>
-              {t('account_info:standard_package_and_extra_resource_package')}
-            </Box>
           </Flex>
           <Link
             href={getWebReqUrl(getExtraPlanCardRoute())}
-            transform={'translateX(15px)'}
+            borderWidth="1px"
+            borderRadius="sm"
+            px={2}
+            py={1}
             display={'flex'}
             alignItems={'center'}
             color={'primary.600'}
@@ -721,50 +680,9 @@ const PlanUsage = () => {
             <MyIcon ml={1} name={'common/rightArrowLight'} w={'12px'} />
           </Link>
         </Flex>
-        <Box width={'100%'} mt={5} fontSize={'sm'}>
-          <Flex alignItems={'center'} mb={2}>
-            <Box fontSize={'16px'} fontWeight={'medium'} color={'myGray.900'} mr={1}>
-              {t('common:support.wallet.subscription.AI points usage')}
-            </Box>
-            <QuestionTip label={t('account_info:ai_points_usage_tip')} />
-            <Box ml={4} fontSize={'14px'} fontWeight={'medium'} color={'myGray.600'}>
-              {teamPlanStatus?.usedPoints === null
-                ? t('account_info:unlimited')
-                : Math.round(teamPlanStatus?.usedPoints ?? 0)}{' '}
-              / {aiPointsUsageMap.total}
-            </Box>
-          </Flex>
-          <Flex h={2} w={'full'} p={0.5} bg={'primary.50'} borderRadius={'md'}>
-            <Box
-              borderRadius={'sm'}
-              transition="width 0.3s"
-              w={`${aiPointsUsageMap.rate}%`}
-              bg={`${aiPointsUsageMap.rate < 50 ? 'primary' : aiPointsUsageMap.rate < 80 ? 'yellow' : 'red'}.500`}
-            />
-          </Flex>
-        </Box>
-
-        <Box mt="6" width={'100%'} fontSize={'sm'}>
-          <Flex gap={4} alignItems={'center'} mb={2}>
-            <Box fontSize={'16px'} fontWeight={'medium'} color={'myGray.900'}>
-              {t('common:support.user.team.Dataset usage')}
-            </Box>
-            <Box fontSize={'14px'} fontWeight={'medium'} color={'myGray.600'}>
-              {Math.round(teamPlanStatus?.usedDatasetIndexSize || 0)} / {datasetIndexUsageMap.total}
-            </Box>
-          </Flex>
-          <Flex h={2} w={'full'} p={0.5} bg={'primary.50'} borderRadius={'md'}>
-            <Box
-              borderRadius={'sm'}
-              transition="width 0.3s"
-              w={`${datasetIndexUsageMap.rate}%`}
-              bg={`${datasetIndexUsageMap.rate < 50 ? 'primary' : datasetIndexUsageMap.rate < 80 ? 'yellow' : 'red'}.500`}
-            />
-          </Flex>
-        </Box>
-
-        <MyDivider />
-
+        <PointsUsage status={teamPlanStatus} />
+        <MyDivider my={5} />
+        <DatasetUsage status={teamPlanStatus} />
         {limitData.map((item) => {
           const isAppRegistration = item.label === t('account_info:app_registration_count');
 
@@ -777,18 +695,16 @@ const PlanUsage = () => {
               width={'100%'}
               fontSize={'sm'}
             >
-              <Flex gap={4} alignItems={'center'} mb={2}>
-                <Box fontSize={'16px'} fontWeight={'medium'} color={'myGray.900'}>
+              <Flex gap={2} wrap="wrap" alignItems={'center'} mb={2}>
+                <Box fontWeight={'medium'} color={'myGray.600'}>
                   {item.label}
                 </Box>
-                <Box fontSize={'14px'} fontWeight={'medium'} color={'myGray.600'}>
-                  {item.value}/{item.max}
-                </Box>
+                {typeof item.max === 'number' && item.value > item.max && <OverflowLabel />}
                 {isAppRegistration && subPlans?.appRegistrationUrl && (
                   <Link
                     href={subPlans?.appRegistrationUrl}
                     target="_blank"
-                    ml={'auto'}
+                    ml={1}
                     display={'flex'}
                     alignItems={'center'}
                     color={'primary.600'}
@@ -799,15 +715,11 @@ const PlanUsage = () => {
                     <MyIcon ml={1} name={'common/rightArrowLight'} w={'12px'} />
                   </Link>
                 )}
+                <Box ms="auto" fontWeight="medium">
+                  {item.value}/{item.max}
+                </Box>
               </Flex>
-              <Flex h={2} w={'full'} p={0.5} bg={'primary.50'} borderRadius={'md'}>
-                <Box
-                  borderRadius={'sm'}
-                  transition="width 0.3s"
-                  w={`${Math.min(item.rate, 100)}%`}
-                  bg={`${item.rate < 50 ? 'green' : item.rate < 80 ? 'yellow' : 'red'}.500`}
-                />
-              </Flex>
+              <UsageBar value={item.value} total={typeof item.max === 'number' ? item.max : null} />
             </Box>
           );
         })}

@@ -5,6 +5,7 @@ import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
 import { getTeamPlanEntitlements } from '@fastgpt/service/support/wallet/sub/service';
 import { NextAPI } from '@/service/middleware/entry';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
@@ -46,8 +47,10 @@ async function handler(
         allowAccountCancellation: true
       });
 
+      const teamRepo = injectRepo(TeamRepoToken);
       const [
         planStatus,
+        team,
         usedMember,
         usedAppAmount,
         usedDatasetSize,
@@ -57,6 +60,7 @@ async function handler(
         getTeamPlanStatus({
           teamId
         }),
+        teamRepo.findPointNoticeById?.({ id: teamId, useReadReplica: false }),
         countEffectiveTeamMembers(teamId),
         injectRepo(AppRepoToken).count({
           teamId: String(teamId),
@@ -72,6 +76,12 @@ async function handler(
 
       return {
         ...planStatus,
+        pointReminder:
+          !team ||
+          planStatus.defaultPointThreshold === undefined ||
+          planStatus.remainingPoints === null
+            ? undefined
+            : (team.pointReminder ?? 'default'),
         standard: planStatus.standard && {
           ...planStatus.standard,
           currentSubLevel: getClientPlanLevel(planStatus.standard.currentSubLevel, levelFormat),

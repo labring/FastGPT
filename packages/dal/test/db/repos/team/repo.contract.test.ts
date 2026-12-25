@@ -1154,6 +1154,39 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     expect(pageAfterSkipped.nextCursor).toBe(namedAfter);
   });
 
+  it('isolates point settings, rejects stale revisions and ignores deleted teams', async () => {
+    if (ctx.dialect !== 'mongo') return;
+    const id = createEntityId();
+    const insert = async (id: string, data: Record<string, unknown>) =>
+      ctx.insertRawRow({
+        table: TeamCollectionName,
+        row: { _id: new Types.ObjectId(id), name: 'Alerts', ownerId: new Types.ObjectId(), ...data }
+      });
+    expect(await repo.findPointNoticeById!({ id: 'invalid' })).toBeNull();
+    await insert(id, { pointReminder: null, pointNotice: null });
+    const deleted = createEntityId();
+    await insert(deleted, { deleteTime: new Date() });
+    const legacy = createEntityId();
+    await insert(legacy, { pointReminder: 'future', pointNotice: { revision: 123 } });
+    expect(await repo.findActiveInformTargetById({ id: legacy })).toMatchObject({ name: 'Alerts' });
+    expect(await repo.findPointNoticeById!({ id: legacy })).toMatchObject({ pointReminder: 'off' });
+    expect(await repo.findPointNoticeById!({ id })).toEqual({});
+    const notice = { revision: 'first', lowCount: 0, exhausted: false };
+    expect(await repo.savePointNotice!({ id, expectedRevision: null, notice })).toBe(true);
+    expect(await repo.savePointNotice!({ id, expectedRevision: null, notice })).toBe(false);
+    expect(
+      await repo.savePointNotice!({
+        id,
+        expectedRevision: 'first',
+        notice: { ...notice, revision: 'next' }
+      })
+    ).toBe(true);
+    expect(await repo.savePointNotice!({ id, expectedRevision: 'first', notice })).toBe(false);
+    expect((await repo.findPointNoticeById!({ id }))?.pointNotice?.revision).toBe('next');
+    expect(await repo.findPointNoticeById!({ id: deleted })).toBeNull();
+    expect(await repo.savePointNotice!({ id: deleted, notice })).toBe(false);
+  });
+
   it('rejects foreign or disposed DbSession across early-return and write paths', async () => {
     const team = await repo.create({ data: { name: 'Tx Guard Team', ownerId: createEntityId() } });
     const foreignDialectTx = createManagedDbSession({
@@ -1174,6 +1207,19 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     disposedTx.dispose('aborted');
 
     try {
+      if (repo.findPointNoticeById)
+        await expect(
+          repo.findPointNoticeById({ id: 'invalid', tx: foreignDialectTx.session })
+        ).rejects.toThrow(/dialect mismatch/i);
+      if (repo.savePointNotice) {
+        await expect(
+          repo.savePointNotice({
+            id: 'invalid',
+            notice: { revision: 'cycle', lowCount: 0, exhausted: false },
+            tx: foreignDialectTx.session
+          })
+        ).rejects.toThrow(/dialect mismatch/i);
+      }
       await expect(repo.findById({ id: team._id, tx: foreignDialectTx.session })).rejects.toThrow(
         /dialect mismatch/i
       );
@@ -1548,6 +1594,24 @@ describe('TeamRepository explain, legacy index upgrade & readConcern', () => {
         }
       });
 
+      const reminderId = createEntityId();
+      const reminder = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => repo.findPointNoticeById!({ id: reminderId })
+      });
+      expect(reminder.explain.usesIndex('_id_')).toBe(true);
+      const save = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          repo.savePointNotice!({
+            id: reminderId,
+            expectedRevision: null,
+            notice: { revision: 'new', lowCount: 0, exhausted: false }
+          })
+      });
+      expect(save.explain.usesIndex('_id_')).toBe(true);
       const byWecomExplain = await captureAndExplainMongoQuery({
         model,
         method: 'findOne',

@@ -453,7 +453,7 @@ const CommercialSettingComponent = () => {
           >
             <SimpleGrid columns={[1, 2]} spacing={5}>
               <AdminFormItem
-                label={t('admin:low_balance_alert_chinese_template')}
+                label={t('account_info:point_empty_sms_template')}
                 labelRight={<SmsTemplateExampleButton templateKey="lackOfPoints" />}
               >
                 <Input
@@ -465,28 +465,14 @@ const CommercialSettingComponent = () => {
                 />
               </AdminFormItem>
               <AdminFormItem
-                label={t('admin:points_thirty_percent_remain_template')}
-                labelRight={<SmsTemplateExampleButton templateKey="pointsThirtyPercentRemain" />}
+                label={t('account_info:point_sms_template')}
+                labelRight={<SmsTemplateExampleButton templateKey="pointsLow" />}
               >
                 <Input
                   isInvalid={Boolean(
-                    form.getFieldState('billingNotify.pointsThirtyPercentRemain.zh', form.formState)
-                      .error
+                    form.getFieldState('billingNotify.pointsLow.zh', form.formState).error
                   )}
-                  {...register('billingNotify.pointsThirtyPercentRemain.zh')}
-                  placeholder="SMS_xxx"
-                />
-              </AdminFormItem>
-              <AdminFormItem
-                label={t('admin:points_running_out_chinese_template')}
-                labelRight={<SmsTemplateExampleButton templateKey="pointsTenPercentRemain" />}
-              >
-                <Input
-                  isInvalid={Boolean(
-                    form.getFieldState('billingNotify.pointsTenPercentRemain.zh', form.formState)
-                      .error
-                  )}
-                  {...register('billingNotify.pointsTenPercentRemain.zh')}
+                  {...register('billingNotify.pointsLow.zh')}
                   placeholder="SMS_xxx"
                 />
               </AdminFormItem>

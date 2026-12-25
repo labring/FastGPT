@@ -17,12 +17,13 @@ import {
 } from '../../../parse';
 import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import type { DbRuntime } from '../../../runtime';
-import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateTeamSubscriptionWriteSchema,
   DEFAULT_TEAM_SUBSCRIPTION_PAGE_LIMIT,
   MAX_TEAM_SUBSCRIPTION_PAGE_LIMIT,
   TEAM_SUBSCRIPTION_NUMERIC_FIELDS,
+  TeamPointCandidateReadSchema,
   TeamSubscriptionExpiredTrackReadSchema,
   TeamSubscriptionExpireSoonReadSchema,
   TeamSubscriptionFreeExpireReadSchema,
@@ -36,6 +37,7 @@ import {
   TeamSubscriptionTypeSchema,
   UpdateTeamSubscriptionWriteSchema,
   type CreateTeamSubscriptionWriteInput,
+  type TeamPointDeduction,
   type TeamSubscriptionDTO,
   type TeamSubscriptionExpiredTrackDTO,
   type TeamSubscriptionExpireSoonDTO,
@@ -541,6 +543,55 @@ export class MongoTeamSubscriptionRepository
     return this.parseList(docs, TeamSubscriptionFreeExpireReadSchema);
   }
 
+  async listReminderTeams({
+    activeAfter,
+    afterTeamId,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    activeAfter: Date;
+    afterTeamId?: string;
+    limit: number;
+  } & DbReadOptions) {
+    const opts = this.readOpts({ tx, useReadReplica });
+    const size = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 500 });
+    const filter: FilterQuery<TeamSubscriptionMongoDoc> = {
+      expiredTime: { $gt: PersistedDateSchema.parse(activeAfter) },
+      teamId: {
+        $type: 'objectId',
+        ...(afterTeamId === undefined ? {} : { $gt: this.oid(EntityIdSchema.parse(afterTeamId)) })
+      }
+    };
+    // 利用现有团队索引顺序，多读一行区分末尾单订阅和跨页多订阅。团队完整权益由处理时重新读取。
+    const rows = await this.model
+      .find(filter, { teamId: 1, type: 1, currentSubLevel: 1 }, opts)
+      .hint({ teamId: 1, type: 1, expiredTime: -1 })
+      .sort({ teamId: 1 })
+      .limit(size + 1)
+      .lean();
+    const items: { teamId: string; notifyDataset: boolean }[] = [];
+    let nextCursor: string | undefined;
+    for (let i = 0; i < Math.min(size, rows.length); ) {
+      // 分页只解析团队标识。未知类型交给逐团队读取时严格校验并记录，不能挡住后续团队。
+      const row = rows[i];
+      const teamId = EntityIdSchema.parse(row.teamId);
+      let end = i + 1;
+      while (end < rows.length && String(rows[end].teamId) === teamId) end++;
+      const notifyDataset = end - i > 1;
+      if (
+        notifyDataset ||
+        row.type !== SubTypeEnum.standard ||
+        (row.currentSubLevel && row.currentSubLevel !== StandardSubLevelEnum.free)
+      ) {
+        items.push({ teamId, notifyDataset });
+      }
+      if (rows.length > size) nextCursor = teamId;
+      i = end;
+    }
+    return { items, nextCursor };
+  }
+
   async listTeamIdsWithMultipleActivePlans({
     activeAfter,
     tx,
@@ -655,13 +706,7 @@ export class MongoTeamSubscriptionRepository
       {
         $set: {
           ...setFields,
-          surplusPoints: {
-            $cond: [
-              { $lt: [{ $ifNull: ['$surplusPoints', 0] }, 0] },
-              { $add: ['$surplusPoints', validGrantPoints] },
-              validGrantPoints
-            ]
-          }
+          surplusPoints: validGrantPoints
         }
       }
     ];
@@ -713,6 +758,136 @@ export class MongoTeamSubscriptionRepository
         .lean()
     );
     return updated !== null;
+  }
+
+  async listPointCandidates({ teamId, now, tx }: { teamId: string; now: Date; tx: DbSession }) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
+    const teamOid = this.tryOid(teamId);
+    if (!teamOid) return null;
+    const at = PersistedDateSchema.parse(now);
+    const pageSize = 100;
+    // 标准套餐必须一起选档（包括已用尽的付费档），其后按实际消费顺序取积分包。无到期时间的旧包最后扣。
+    const docs = await this.model
+      .aggregate<TeamSubscriptionMongoDoc>(
+        [
+          {
+            $match: {
+              teamId: teamOid,
+              $or: [
+                { type: SubTypeEnum.standard },
+                { type: SubTypeEnum.extraPoints, surplusPoints: { $gt: 0 } }
+              ],
+              $and: [
+                { $or: [{ startTime: null }, { startTime: { $lte: at } }] },
+                { $or: [{ expiredTime: null }, { expiredTime: { $gt: at } }] }
+              ]
+            }
+          },
+          {
+            $project: {
+              teamId: 1,
+              type: 1,
+              currentSubLevel: 1,
+              startTime: 1,
+              expiredTime: 1,
+              surplusPoints: 1,
+              expires: { $ifNull: ['$expiredTime', new Date(8640000000000000)] }
+            }
+          },
+          { $sort: { type: -1, expires: 1, _id: 1 } },
+          { $limit: pageSize + 1 }
+        ],
+        opts
+      )
+      .exec();
+    if (!docs.length) {
+      const existing = await this.model
+        .findOne(
+          { teamId: teamOid, type: { $in: [SubTypeEnum.standard, SubTypeEnum.extraPoints] } },
+          { _id: 1 },
+          opts
+        )
+        .lean();
+      if (!existing) return null;
+    }
+    const plans = docs.map((doc) => ({
+      ...this.parseRow(normalizeRawSubscriptionDoc(doc), TeamPointCandidateReadSchema),
+      exactPoints: doc.surplusPoints?.toString()
+    }));
+    const next = plans[pageSize];
+    if (next?.type === SubTypeEnum.standard) throw new Error('Too many standard subscriptions');
+    return { plans, nextSourceId: next?._id };
+  }
+
+  async deductPointSources({
+    teamId,
+    deductions,
+    tx
+  }: {
+    teamId: string;
+    deductions: readonly TeamPointDeduction[];
+    tx: DbSession;
+  }): Promise<void> {
+    const opts = this.txOpts(tx);
+    if (!this.isInActiveTransaction(opts))
+      throw new Error('Point deductions require a transaction');
+    if (!deductions.length) return;
+    if (deductions.length > 100) throw new Error('Point deduction batch too large');
+    const teamOid = this.tryOid(teamId);
+    if (!teamOid) throw new Error('Invalid team ID');
+    const operations = deductions.map(({ id, amount, overdraftFrom }, index) => {
+      const _id = this.tryOid(id);
+      if (
+        !_id ||
+        !Number.isFinite(Number(amount)) ||
+        Number(amount) <= 0 ||
+        (overdraftFrom !== undefined && index !== deductions.length - 1)
+      )
+        throw new Error('Invalid point deduction');
+      // 双精度值经十进制文本转换，避免直接转 Decimal 时 Mongo 只取 15 位有效数字。
+      const balance = { $toDecimal: { $toString: '$surplusPoints' } };
+      const debit = { $toDecimal: amount };
+      const rest = { $subtract: [balance, debit] };
+      return {
+        updateOne: {
+          filter: {
+            _id,
+            teamId: teamOid,
+            type: { $in: [SubTypeEnum.standard, SubTypeEnum.extraPoints] },
+            // 超扣的分摊策略由结算层判断。原始余量变化、已耗尽或普通扣款不足时中止事务。
+            $expr:
+              overdraftFrom !== undefined
+                ? {
+                    $and: [
+                      { $gt: [balance, 0] },
+                      { $lt: [rest, 0] },
+                      { $eq: [balance, { $toDecimal: overdraftFrom }] }
+                    ]
+                  }
+                : { $gte: [balance, debit] }
+          },
+          update: [
+            {
+              $set: {
+                surplusPoints: {
+                  $cond: [
+                    { $eq: [{ $type: '$surplusPoints' }, 'decimal'] },
+                    rest,
+                    { $toDouble: rest }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      };
+    });
+    const { filter, update } = operations[0].updateOne;
+    const result =
+      operations.length === 1
+        ? await this.model.updateOne(filter, update, opts)
+        : await this.model.bulkWrite(operations, opts);
+    if (result.matchedCount !== operations.length) throw new Error('Point deduction mismatch');
   }
 
   async incrementEarliestAvailablePoints({

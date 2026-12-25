@@ -1,3 +1,4 @@
+import { serviceSideProps } from '@/web/common/i18n/utils';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/web/common/i18n/utils', () => ({
@@ -6,7 +7,7 @@ vi.mock('@/web/common/i18n/utils', () => ({
 
 let getServerSideProps: typeof import('@/pages/chat/index').getServerSideProps;
 beforeAll(async () => {
-  // 只验证实际 SSR 入口的会话恢复决策，不装载聊天编辑器和窗口组件。
+  // 验证实际 SSR 入口，不装载聊天编辑器和窗口组件。
   for (const name of [
     '@/components/common/NextHead',
     '@/components/PageContainer',
@@ -44,7 +45,14 @@ beforeAll(async () => {
   ({ getServerSideProps } = await import('@/pages/chat/index'));
 });
 
-describe('chat page session recovery bootstrap', () => {
+describe('chat page SSR bootstrap', () => {
+  it('直接访问聊天页时预加载全局充值弹窗的翻译', async () => {
+    await getServerSideProps({ query: {}, req: { cookies: {} } });
+    expect(serviceSideProps).toHaveBeenCalledWith(
+      expect.objectContaining({ ns: expect.arrayContaining(['account_info']) })
+    );
+  });
+
   it.each([
     { cookies: { fastgpt_access_token: 'at.user:device.1.1.secret' }, recover: true },
     { cookies: { fastgpt_token: 'legacy' }, recover: false },

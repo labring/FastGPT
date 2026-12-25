@@ -276,7 +276,45 @@ export const TeamPlanStandardSchema = z.object({
 
 export type TeamPlanStandardType = z.infer<typeof TeamPlanStandardSchema>;
 
+export const PointReminderSchema = z
+  .union([z.literal('default'), z.literal('off'), z.int().min(1).max(100000)])
+  .meta({
+    description: '团队积分提醒，默认、关闭或自定义积分阈值',
+    example: 1500
+  });
+export type PointReminder = z.infer<typeof PointReminderSchema>;
+
 export const TeamPlanStatusSchema = z.object({
+  remainingPoints: z.number().nonnegative().nullable().optional().meta({
+    description: '各生效来源可用积分之和，单位为积分。null 表示不限制，缺省表示旧版未返回',
+    example: 2800
+  }),
+  defaultPointThreshold: z
+    .number()
+    .optional()
+    .meta({ description: '有未过期付费套餐时返回默认提醒积分数', example: 200 }),
+  pointSources: z
+    .array(
+      z.object({
+        id: z.string().meta({ description: '套餐订阅 ID', example: '507f1f77bcf86cd799439011' }),
+        standard: z
+          .boolean()
+          .meta({ description: '是否为主套餐，false 表示额外积分包', example: true }),
+        remaining: z.number().meta({ description: '该来源剩余积分数', example: 2800 }),
+        total: z
+          .number()
+          .meta({ description: '该来源总积分数，历史记录无总量时取剩余积分', example: 3000 }),
+        expiresAt: z.number().optional().meta({
+          description: '到期时间戳，单位为毫秒。历史记录无到期时间时缺省',
+          example: 1893456000000
+        })
+      })
+    )
+    .optional()
+    .meta({
+      description: '按到期时间排列的可用积分来源，无可用来源时为空数组，旧版可缺省',
+      example: []
+    }),
   [SubTypeEnum.standard]: TeamPlanStandardSchema.optional(),
   totalPoints: z.number().nullable(),
   usedPoints: z.number().nullable(),
@@ -285,6 +323,7 @@ export const TeamPlanStatusSchema = z.object({
 export type TeamPlanStatusType = z.infer<typeof TeamPlanStatusSchema>;
 
 export const ClientTeamPlanStatusSchema = TeamPlanStatusSchema.extend({
+  pointReminder: PointReminderSchema.optional(),
   usedMember: z.int(),
   usedAppAmount: z.int(),
   usedDatasetSize: z.int(),

@@ -151,6 +151,16 @@ describe('checkTeamAIPoints', () => {
     });
   });
 
+  it('积分总量很大时仍按未舍入的微小正余量放行', async () => {
+    getTestInstanceConfig().commercial.subPlans = { standard: {} };
+    vi.spyOn(walletUtils.teamPoint, 'getTeamPoints').mockResolvedValue({
+      totalPoints: 1e9,
+      usedPoints: 1e9,
+      surplusPoints: 0.00000001
+    });
+    await expect(checkTeamAIPoints(mockTeamId)).resolves.toBeDefined();
+  });
+
   it('积分额度为 null 时不限制', async () => {
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {

@@ -750,6 +750,9 @@ importers:
       axios:
         specifier: 'catalog:'
         version: 1.21.1
+      bignumber.js:
+        specifier: ^9.3.1
+        version: 9.3.1
       chalk:
         specifier: 'catalog:'
         version: 5.6.2
@@ -1209,6 +1212,9 @@ importers:
       axios:
         specifier: 'catalog:'
         version: 1.21.1
+      bignumber.js:
+        specifier: ^9.3.1
+        version: 9.3.1
       bufferutil:
         specifier: ^4.1.0
         version: 4.1.0

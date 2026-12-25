@@ -10,7 +10,7 @@ import {
 } from '@fastgpt/global/support/wallet/sub/constants';
 import { StandardSubLevelReadSchema } from '@fastgpt/global/support/wallet/sub/type';
 import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 管理端套餐分页列表默认每页条数。 */
 export const DEFAULT_TEAM_SUBSCRIPTION_PAGE_LIMIT = 20;
@@ -172,6 +172,16 @@ export const TeamSubscriptionReadSchema = TeamSubscriptionBaseReadSchema.transfo
 );
 export type TeamSubscriptionDTO = z.infer<typeof TeamSubscriptionReadSchema>;
 
+export const TeamPointCandidateReadSchema = TeamSubscriptionBaseReadSchema.pick({
+  _id: true,
+  teamId: true,
+  type: true,
+  currentSubLevel: true,
+  startTime: true,
+  expiredTime: true,
+  surplusPoints: true
+});
+
 /** 过期套餐清理埋点窄投影读契约（仅包含埋点消费的 7 个基础字段；查询条件限定 `expiredTime <= before`，故必为有效日期）。 */
 export const TeamSubscriptionExpiredTrackReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
@@ -314,6 +324,9 @@ export const UpdateTeamSubscriptionWriteSchema = TeamSubscriptionMutableFieldsWr
 });
 export type UpdateTeamSubscriptionWriteInput = z.input<typeof UpdateTeamSubscriptionWriteSchema>;
 
+// 以十进制文本传递扣款额。仅末笔可超扣，须同时匹配分摊时读到的正余量。
+export type TeamPointDeduction = { id: string; amount: string; overdraftFrom?: string };
+
 export type TeamSubscriptionRepository = {
   findById: (params: { id: string } & DbReadOptions) => Promise<TeamSubscriptionDTO | null>;
 
@@ -382,6 +395,11 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionFreeExpireDTO[]>;
 
+  /** 按团队游标读取未过期订阅，返回单个付费订阅或多个订阅的团队。 */
+  listReminderTeams?: (
+    params: { activeAfter: Date; afterTeamId?: string; limit: number } & DbReadOptions
+  ) => Promise<{ items: { teamId: string; notifyDataset: boolean }[]; nextCursor?: string }>;
+
   listTeamIdsWithMultipleActivePlans: (
     params: {
       activeAfter: Date;
@@ -401,8 +419,7 @@ export type TeamSubscriptionRepository = {
 
   /**
    * 仅当记录仍为免费标准套餐且 `expiredTime` 等于 `expectedExpiredTime` 时原子更新。
-   * - `grantPoints` 会在数据库端原子结转负余额（`surplusPoints < 0 ? surplusPoints + grantPoints : grantPoints`），
-   *   避免缺失字段、历史 Decimal128 精度差异及并发透支扣费被旧快照覆盖；
+   * - 新周期全额发放 `grantPoints`，已耗尽的套餐不重复抵扣超额消费。
    * - `id` 非法、无有效更新字段或已被并发重置/变更时返回 `false`；
    * - 条件命中时返回 `true`（同值写入语义与 `updateById` 一致）；
    * - 过渡期暂设为可选（待独立 OceanBase 适配 PR 接入后收紧为必填）。
@@ -422,6 +439,19 @@ export type TeamSubscriptionRepository = {
       data: UpdateTeamSubscriptionWriteInput;
     } & DbWriteOptions
   ) => Promise<boolean>;
+
+  /** 仅结算使用。null 表示无订阅，空列表表示没有可扣来源。末行可能是下一批积分包，不能越过它提前扣主套餐。 */
+  listPointCandidates?: (params: { teamId: string; now: Date; tx: DbSession }) => Promise<{
+    plans: (TeamSubscriptionDTO & { exactPoints?: string })[];
+    nextSourceId?: string;
+  } | null>;
+
+  /** 在同一事务中扣减指定来源。任一来源失配必须中止整笔结算。 */
+  deductPointSources?: (params: {
+    teamId: string;
+    deductions: readonly TeamPointDeduction[];
+    tx: DbSession;
+  }) => Promise<void>;
 
   /**
    * 原子扣减/增加最早到期且有可用余额（`surplusPoints >= 0`）的指定标准套餐或额外积分包。

@@ -15,6 +15,9 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateTeamWriteSchema,
+  PointNoticeSchema,
+  TeamPointNoticeReadSchema,
+  type PointNotice,
   DEFAULT_TEAM_PAGE_LIMIT,
   MAX_TEAM_PAGE_LIMIT,
   TeamAdminPageItemReadSchema,
@@ -443,6 +446,41 @@ export class MongoTeamRepository
       .findOne({ _id: idOid }, TEAM_EXTERNAL_PROVIDER_PROJECTION, readOpts)
       .lean();
     return this.parseNullable(doc, TeamExternalProviderReadSchema);
+  }
+
+  async findPointNoticeById({ id, tx, useReadReplica }: { id: string } & DbReadOptions) {
+    const opts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
+    const oid = this.tryOid(id);
+    if (!oid) return null;
+    const doc = await this.model
+      .findOne({ _id: oid, deleteTime: null }, { _id: 0, pointReminder: 1, pointNotice: 1 }, opts)
+      .lean();
+    return this.parseNullable(doc, TeamPointNoticeReadSchema);
+  }
+
+  async savePointNotice({
+    id,
+    notice,
+    expectedRevision,
+    tx
+  }: {
+    id: string;
+    notice: PointNotice;
+    expectedRevision?: string | null;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const oid = this.tryOid(id);
+    if (!oid) return false;
+    const result = await this.model.updateOne(
+      {
+        _id: oid,
+        deleteTime: null,
+        ...(expectedRevision !== undefined ? { 'pointNotice.revision': expectedRevision } : {})
+      },
+      { $set: { pointNotice: PointNoticeSchema.parse(notice) } },
+      txOpts
+    );
+    return result.matchedCount > 0;
   }
 
   async findInformTargetById({
@@ -924,6 +962,9 @@ export class MongoTeamRepository
       setFields.avatar = parsed.avatar;
     }
 
+    if (parsed.pointReminder !== undefined) {
+      setFields.pointReminder = parsed.pointReminder;
+    }
     if (parsed.openaiAccount === null) {
       unsetFields.openaiAccount = 1;
     } else if (parsed.openaiAccount !== undefined) {

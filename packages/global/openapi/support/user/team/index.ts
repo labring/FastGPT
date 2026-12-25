@@ -196,7 +196,8 @@ export const TeamPath: OpenAPIPath = {
   '/support/user/team/update': {
     put: {
       summary: '更新团队信息',
-      description: '更新团队名称、头像、域名、第三方账号（OpenAI）及外部工作流变量',
+      description:
+        '团队管理员或所有者更新积分提醒、名称、头像、第三方账号（OpenAI）及外部工作流变量',
       tags: [DevApiTagsMap.teamManage],
       requestBody: {
         content: {

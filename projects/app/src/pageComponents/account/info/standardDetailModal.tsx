@@ -2,6 +2,8 @@ import {
   getStandardPlanLabel,
   getStandardPlanConfigLevel
 } from '@fastgpt/global/support/wallet/sub/utils';
+import { formatIndexCount } from '@/components/support/wallet/formatResourceAmount';
+import { PointAmount } from '@/components/support/wallet/ResourceAmount';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo } from 'react';
 import { ModalBody, Table, Thead, Tbody, Tr, Th, Td, HStack, Box, Flex } from '@chakra-ui/react';
@@ -122,11 +124,28 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                           {status && <StatusTag status={status} />}
                         </Flex>
                       </Td>
-                      <Td>{datasetSize ? `${datasetSize + t('account_info:group')}` : '-'}</Td>
                       <Td>
-                        {totalPoints
-                          ? `${Math.round(totalPoints - surplusPoints)} / ${totalPoints} ${t('account_info:ai_points_calculation_standard')}`
-                          : '-'}
+                        {datasetSize ? (
+                          <>
+                            {formatIndexCount(datasetSize)}
+                            {t('account_info:group')}
+                          </>
+                        ) : (
+                          '-'
+                        )}
+                      </Td>
+                      <Td>
+                        {totalPoints ? (
+                          <>
+                            <PointAmount
+                              value={Math.max(0, totalPoints - Math.max(0, surplusPoints))}
+                              total={totalPoints}
+                            />{' '}
+                            {t('account_info:ai_points_calculation_standard')}
+                          </>
+                        ) : (
+                          '-'
+                        )}
                       </Td>
                       <Td color={'myGray.600'}>{startTime ? formatTime2YMDHM(startTime) : '-'}</Td>
                       <Td color={'myGray.600'}>

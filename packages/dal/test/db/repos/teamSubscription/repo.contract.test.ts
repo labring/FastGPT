@@ -22,6 +22,7 @@ import {
 } from '../../../../db/repos/teamSubscription/oceanbase/table';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import {
+  type TeamPointDeduction,
   CreateTeamSubscriptionWriteSchema,
   UpdateTeamSubscriptionWriteSchema
 } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
@@ -551,6 +552,30 @@ describe.each(
       activeAfter: new Date(now)
     });
     expect(multiActiveTeams).toEqual([team2]);
+    if (ctx.dialect === 'mongo') {
+      const read = async () => {
+        const teams: string[] = [];
+        let afterTeamId: string | undefined;
+        do {
+          const page = await repo.listReminderTeams!({
+            activeAfter: new Date(now),
+            afterTeamId,
+            limit: 2
+          });
+          for (const item of page.items) {
+            expect(item.notifyDataset).toBe(item.teamId === team2);
+            teams.push(item.teamId);
+          }
+          afterTeamId = page.nextCursor;
+        } while (afterTeamId);
+        return teams;
+      };
+      const ids = await read();
+      expect(ids).toContain(tiedLatestPlan.teamId);
+      expect(ids).not.toContain(team1);
+      expect(ids).toEqual([...new Set(ids)].sort());
+      expect(await read()).toEqual(ids);
+    }
 
     // 3. listExpiringSoon（未来 0~8 天内的非免费套餐）
     const expiringSoon = await repo.listExpiringSoon({
@@ -684,7 +709,7 @@ describe.each(
       ).toBe(false);
       expect((await repo.findById({ id: freeSub._id }))?.surplusPoints).toBe(470);
 
-      // 缺失 surplusPoints 的旧记录在重置前若发生透支扣费（-30），数据库端原子结转必须得到 470 而非覆盖为 500
+      // 缺失 surplusPoints 的旧记录在重置前若发生透支扣费（-30），新周期不追扣上期超额
       const missingSurplusTeam = createEntityId();
       const missingSurplusSub = await repo.create({
         data: {
@@ -711,9 +736,9 @@ describe.each(
           data: { expiredTime: nextExpired, totalPoints: 500 }
         })
       ).toBe(true);
-      expect((await repo.findById({ id: missingSurplusSub._id }))?.surplusPoints).toBe(470);
+      expect((await repo.findById({ id: missingSurplusSub._id }))?.surplusPoints).toBe(500);
 
-      // Mongo 历史 Decimal128('0.1') 与 Decimal128('-30') 余额可直接命中并正确结转，不因 JS 浮点归一化失配
+      // Mongo 历史 Decimal128('0.1') 与 Decimal128('-30') 余量均重置为新周期额度，不因 JS 浮点归一化失配
       if (ctx.dialect === 'mongo') {
         const decPosId = createEntityId();
         const decNegId = createEntityId();
@@ -761,7 +786,7 @@ describe.each(
             data: { expiredTime: nextExpired, totalPoints: 500 }
           })
         ).toBe(true);
-        expect((await repo.findById({ id: decNegId }))?.surplusPoints).toBe(470);
+        expect((await repo.findById({ id: decNegId }))?.surplusPoints).toBe(500);
       }
 
       expect(
@@ -2231,6 +2256,150 @@ describe.each(
     await expect(repo.findById({ id: badBrandOverrideId })).rejects.toThrow(DbRecordCorruptedError);
   });
 
+  it('pages past an unknown subscription without suppressing the next team’s capacity reminder', async () => {
+    if (ctx.dialect !== 'mongo') return;
+    const [a, b, c] = [createEntityId(), createEntityId(), createEntityId()].sort();
+    const activeAfter = new Date();
+    const expiredTime = new Date(activeAfter.getTime() + 86400000);
+    for (const [id, type] of [
+      [a, SubTypeEnum.standard],
+      [b, 'futurePlan'],
+      [c, SubTypeEnum.standard],
+      [c, SubTypeEnum.extraDatasetSize]
+    ]) {
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(id),
+          type,
+          expiredTime,
+          currentSubLevel: id === a ? StandardSubLevelEnum.basic : StandardSubLevelEnum.free
+        }
+      });
+    }
+    const list = repo.listReminderTeams!.bind(repo);
+    await expect(list({ activeAfter, limit: 3, afterTeamId: 'bad' })).rejects.toThrow(ZodError);
+    const last = { teamId: c, notifyDataset: true };
+    expect((await list({ activeAfter, limit: 5 })).items).toEqual([
+      { teamId: a, notifyDataset: false },
+      { teamId: b, notifyDataset: false },
+      last
+    ]);
+    const first = await list({ activeAfter, limit: 1, afterTeamId: a });
+    expect(first.nextCursor).toBe(b);
+    expect((await list({ activeAfter, limit: 1, afterTeamId: first.nextCursor })).items).toEqual([
+      last
+    ]);
+    await expect(repo.listByTeam({ teamId: b })).rejects.toThrow(DbRecordCorruptedError);
+  });
+
+  it('deducts legacy decimal and double balances exactly, with rollback on a real shortfall', async () => {
+    if (ctx.dialect !== 'mongo') return;
+    const teamId = createEntityId();
+    const ids = [createEntityId(), createEntityId(), createEntityId()];
+    for (const [index, id] of ids.entries())
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: new Types.ObjectId(id),
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.extraPoints,
+          expiredTime: null,
+          surplusPoints: index === 2 ? 0.3 : Types.Decimal128.fromString('0.1')
+        }
+      });
+    const charge = (deductions: TeamPointDeduction[]) =>
+      runInTransaction((tx) => repo.deductPointSources!({ teamId, tx, deductions }), {
+        repos: [TeamSubscriptionRepoToken]
+      });
+    await runInTransaction(
+      async (tx) => {
+        expect(await repo.listPointCandidates!({ teamId: 'bad', now: new Date(), tx })).toBeNull();
+        const page = await repo.listPointCandidates!({ teamId, now: new Date(), tx });
+        expect(page?.plans.map((plan) => plan.exactPoints)).toEqual(['0.1', '0.1', '0.3']);
+        await repo.deductPointSources!({ teamId, tx, deductions: [] });
+        await expect(
+          repo.deductPointSources!({ teamId: 'bad', tx, deductions: [{ id: ids[1], amount: '1' }] })
+        ).rejects.toThrow('Invalid team ID');
+        await expect(
+          repo.deductPointSources!({ teamId, tx, deductions: [{ id: 'bad', amount: '1' }] })
+        ).rejects.toThrow('Invalid point deduction');
+      },
+      { repos: [TeamSubscriptionRepoToken] }
+    );
+    await charge([{ id: ids[0], amount: '0.1' }]);
+    await expect(
+      charge([
+        { id: ids[2], amount: '0.2' },
+        { id: ids[1], amount: '0.10000000000000002' }
+      ])
+    ).rejects.toThrow('Point deduction mismatch');
+    expect((await repo.findById({ id: ids[2] }))?.surplusPoints).toBe(0.3);
+    await charge([
+      { id: ids[1], amount: '0.1' },
+      { id: ids[2], amount: '0.2' }
+    ]);
+    expect(
+      await Promise.all(ids.map(async (id) => (await repo.findById({ id }))?.surplusPoints))
+    ).toEqual([0, 0, 0.1]);
+    const last = { id: ids[2], amount: '150.1', overdraftFrom: '0.1' };
+    await expect(charge([last, { id: ids[0], amount: '1' }])).rejects.toThrow(
+      'Invalid point deduction'
+    );
+    await expect(charge([{ ...last, overdraftFrom: '0.09' }])).rejects.toThrow(
+      'Point deduction mismatch'
+    );
+    await expect(charge([{ ...last, id: ids[0], overdraftFrom: '0' }])).rejects.toThrow(
+      'Point deduction mismatch'
+    );
+    await charge([last]);
+    expect((await repo.findById({ id: ids[2] }))?.surplusPoints).toBe(-150);
+    await expect(charge([last])).rejects.toThrow('Point deduction mismatch');
+  });
+
+  it('rolls back the entire deduction if a later source is short or belongs to another team', async () => {
+    if (!repo.deductPointSources || !repo.listPointCandidates) return;
+    const teamId = createEntityId();
+    const create = (id: string) =>
+      repo.create({
+        data: {
+          teamId: id,
+          type: SubTypeEnum.extraPoints,
+          surplusPoints: 5,
+          expiredTime: new Date(Date.now() + 86400_000)
+        }
+      });
+    const first = await create(teamId);
+    const second = await create(teamId);
+    const other = await create(createEntityId());
+    const deduct = repo.deductPointSources.bind(repo);
+    const read = repo.listPointCandidates.bind(repo);
+    for (const { id, amount } of [
+      { id: second._id, amount: '6' },
+      { id: other._id, amount: '1' }
+    ]) {
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            expect((await read({ teamId, now: new Date(), tx }))?.plans).toHaveLength(2);
+            await deduct({
+              teamId,
+              tx,
+              deductions: [
+                { id: first._id, amount: '5' },
+                { id, amount }
+              ]
+            });
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        )
+      ).rejects.toThrow('Point deduction mismatch');
+      expect((await repo.findById({ id: first._id }))?.surplusPoints).toBe(5);
+      expect((await repo.findById({ id }))?.surplusPoints).toBe(5);
+    }
+  });
+
   it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation across all methods', async () => {
     const teamId = createEntityId();
     const now = new Date();
@@ -2301,6 +2470,23 @@ describe.each(
         await expect(repo.hasPaidSubscription({ teamId: 'bad', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );
+        if (repo.listReminderTeams)
+          await expect(
+            repo.listReminderTeams({
+              activeAfter: new Date(),
+              afterTeamId: 'bad',
+              limit: 1,
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        if (repo.listPointCandidates && repo.deductPointSources) {
+          await expect(
+            repo.listPointCandidates({ teamId: 'bad', now: new Date(), tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deductPointSources({ teamId: 'bad', tx: badTx, deductions: [] })
+          ).rejects.toThrow(DbConfigurationError);
+        }
         if (repo.resetExpiredFreePlanById) {
           await expect(
             repo.resetExpiredFreePlanById({
@@ -2464,6 +2650,59 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
         }
       });
 
+      for (const afterTeamId of [undefined, teamId]) {
+        const page = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.listReminderTeams!({ activeAfter: new Date(now), afterTeamId, limit: 2 })
+        });
+        expect(page.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
+        expect(page.explain.hasCollscan).toBe(false);
+      }
+      const aggregate = vi.spyOn(model, 'aggregate');
+      await runInTransaction(
+        async (tx) => {
+          await repo.listPointCandidates!({ teamId, now: new Date(now), tx });
+        },
+        { repos: [TeamSubscriptionRepoToken] }
+      );
+      const pipeline = aggregate.mock.lastCall?.[0];
+      aggregate.mockRestore();
+      if (!pipeline) throw new Error('Missing point source pipeline');
+      const candidates = inspectMongoExplainResult(
+        await model.aggregate(pipeline).explain('executionStats')
+      );
+      expect(candidates.hasCollscan).toBe(false);
+      expect(candidates.hasStage('IXSCAN')).toBe(true);
+      const empty = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () =>
+          runInTransaction(
+            async (tx) => {
+              const result = await repo.listPointCandidates!({ teamId, now: future, tx });
+              expect(result?.plans).toEqual([]);
+            },
+            { repos: [TeamSubscriptionRepoToken] }
+          )
+      });
+      expect(empty.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
+      expect(empty.explain.hasCollscan).toBe(false);
+      const debit = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          runInTransaction(
+            (tx) =>
+              repo.deductPointSources!({
+                teamId,
+                tx,
+                deductions: [{ id: standard._id, amount: '0.1' }]
+              }),
+            { repos: [TeamSubscriptionRepoToken] }
+          )
+      });
+      expect(debit.explain.hasCollscan).toBe(false);
       const byLevelExplain = await captureAndExplainMongoQuery({
         model,
         method: 'findOne',

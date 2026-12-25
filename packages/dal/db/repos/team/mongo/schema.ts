@@ -1,3 +1,5 @@
+import type { PointReminder } from '@fastgpt/global/support/wallet/sub/type';
+import type { PointNotice } from '../repo.type';
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
@@ -20,6 +22,8 @@ export type TeamMongoDoc = {
     baseUrl?: string | null;
   } | null;
   externalWorkflowVariables?: Record<string, unknown> | null;
+  pointReminder?: PointReminder;
+  pointNotice?: PointNotice;
   notificationAccount?: string | null;
   meta?: Record<string, unknown> | null;
   deleteTime?: Date | null;
@@ -62,6 +66,8 @@ const TeamMongoSchema = new Schema(
       type: Object,
       default: {}
     },
+    pointReminder: Schema.Types.Mixed,
+    pointNotice: Object,
     notificationAccount: {
       type: String,
       required: false
