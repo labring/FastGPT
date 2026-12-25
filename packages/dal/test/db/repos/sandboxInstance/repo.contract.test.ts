@@ -96,7 +96,11 @@ describe('SandboxInstanceRepository OceanBase DDL, L0 SQL & dialect registration
       'KEY `fg_sb_v3_ws_claim` (`workspace_claim_name`)'
     );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
-      '`has_extra_volume_claims` TINYINT(1) GENERATED ALWAYS AS ('
+      '`has_extra_volume_claims` TINYINT(1) NOT NULL DEFAULT 1'
+    );
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).not.toContain('JSON_EXTRACT');
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).not.toContain(
+      '`has_extra_volume_claims` TINYINT(1) GENERATED ALWAYS AS'
     );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
       'KEY `fg_sb_v3_extra_claims` (`has_extra_volume_claims`)'
@@ -354,6 +358,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       Object.hasOwn(doc, 'storage') && doc.storage !== undefined && doc.storage !== null;
     const hasLimit = Object.hasOwn(doc, 'limit') && doc.limit !== undefined && doc.limit !== null;
     const hasImage = Object.hasOwn(doc, 'image') && doc.image !== undefined && doc.image !== null;
+    const workspaceClaimName = extractRawWorkspaceClaim(doc.storage);
     return {
       _id: typeof doc._id === 'string' ? doc._id : createEntityId(),
       provider: typeof doc.provider === 'string' ? doc.provider : SANDBOX_PROVIDER,
@@ -368,7 +373,11 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         doc.createdAt === null ? null : doc.createdAt instanceof Date ? doc.createdAt : new Date(),
       limit_json: hasLimit ? JSON.stringify(doc.limit) : null,
       storage_json: hasStorage ? JSON.stringify(doc.storage) : null,
-      workspace_claim_name: extractRawWorkspaceClaim(doc.storage),
+      workspace_claim_name: workspaceClaimName,
+      has_extra_volume_claims:
+        doc.hasExtraVolumeClaims === 0 || doc.hasExtraVolumeClaims === 1
+          ? doc.hasExtraVolumeClaims
+          : sql<number>`DEFAULT`,
       team_id: doc.teamId === null ? null : typeof doc.teamId === 'string' ? doc.teamId : null,
       image: hasImage ? JSON.stringify(doc.image) : null,
       version_id: typeof doc.versionId === 'string' ? doc.versionId : null,
@@ -2104,7 +2113,8 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         status:
           i % 2 === 0 ? SandboxInstanceStatusEnum.archived : SandboxInstanceStatusEnum.running,
         lastActiveAt: new Date(Date.UTC(2026, 4, 2, 0, 0, i % 60)),
-        createdAt: now
+        createdAt: now,
+        hasExtraVolumeClaims: 0
       })
     );
     await obDb.insertInto(SandboxInstanceTableName).values(noiseRows).execute();
@@ -2192,74 +2202,363 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(claimPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
   });
 
-  it('computes has_extra_volume_claims accurately across regular, null, and heterogeneous storage shapes on SeekDB', async () => {
+  it('maintains writable has_extra_volume_claims across repository writes, unsets, raw DEFAULT 1 fallback, and heterogeneous storage shapes on SeekDB', async () => {
     if (backend.dialect !== 'oceanbase') return;
     const obDb = getObExecutor();
     const now = new Date('2026-06-01T00:00:00.000Z');
-    const cases: Array<{
+
+    const readVolumeColumns = async (sandboxId: string) => {
+      const row = await obDb
+        .selectFrom(SandboxInstanceTableName)
+        .select(['workspace_claim_name', 'has_extra_volume_claims'])
+        .where('sandbox_id', '=', sandboxId)
+        .executeTakeFirstOrThrow();
+      return {
+        workspaceClaimName: row.workspace_claim_name,
+        hasExtra: Number(row.has_extra_volume_claims)
+      };
+    };
+
+    // 1. 原始 SQL 省略 has_extra_volume_claims 时依赖 DEFAULT 1 fail-safe 保守纳入回退扫描，绝不漏掉活跃 PVC
+    const defaultId = createEntityId();
+    const defaultSandboxId = `sb-default-extra-${defaultId}`;
+    await sql`
+      INSERT INTO \`agent_sandbox_instances_v3\` (
+        \`_id\`, \`provider\`, \`sandbox_id\`, \`source_type\`, \`source_id\`, \`user_id\`,
+        \`status\`, \`last_active_at\`, \`created_at\`, \`storage_json\`, \`workspace_claim_name\`, \`team_id\`
+      ) VALUES (
+        ${defaultId}, ${SANDBOX_PROVIDER}, ${defaultSandboxId}, ${ChatSourceTypeEnum.app},
+        ${`src-default-${defaultId}`}, ${`user-default-${defaultId}`},
+        ${SandboxInstanceStatusEnum.stopped}, ${now}, ${now},
+        ${JSON.stringify([{ volumes: [{ name: 'workspace', claimName: 'claim-default-omitted' }] }])},
+        ${null}, 'team-extra-flag'
+      )
+    `.execute(obDb);
+    expect(await readVolumeColumns(defaultSandboxId)).toEqual({
+      workspaceClaimName: null,
+      hasExtra: 1
+    });
+    expect(
+      await repo.findExistingVolumeClaimNames({ claimNames: ['claim-default-omitted'] })
+    ).toEqual(['claim-default-omitted']);
+
+    // 2. createProvisioning 写时维护覆盖空值、标准单卷、多卷、非 workspace、尾空格与纯空格
+    const provisionCases: Array<{
       label: string;
-      storage: unknown;
-      workspaceClaimName: string | null;
-      expected: number;
+      storage?: {
+        volumes?: Array<{ name: string; claimName?: string; mountPath: string }>;
+        mountPath?: string;
+      };
+      expectedWorkspaceClaim: string | null;
+      expectedHasExtra: number;
     }> = [
-      { label: 'null-storage', storage: null, workspaceClaimName: null, expected: 0 },
-      { label: 'empty-obj', storage: {}, workspaceClaimName: null, expected: 0 },
+      { label: 'no-storage', expectedWorkspaceClaim: null, expectedHasExtra: 0 },
+      { label: 'empty-obj', storage: {}, expectedWorkspaceClaim: null, expectedHasExtra: 0 },
       {
-        label: 'volumes-null',
-        storage: { volumes: null },
-        workspaceClaimName: null,
-        expected: 0
+        label: 'volumes-empty',
+        storage: { volumes: [] },
+        expectedWorkspaceClaim: null,
+        expectedHasExtra: 0
       },
-      { label: 'volumes-empty', storage: { volumes: [] }, workspaceClaimName: null, expected: 0 },
       {
         label: 'ws-missing-claim',
         storage: { volumes: [{ name: 'workspace', mountPath: '/workspace' }] },
-        workspaceClaimName: null,
-        expected: 0
-      },
-      {
-        label: 'ws-null-claim',
-        storage: { volumes: [{ name: 'workspace', claimName: null }] },
-        workspaceClaimName: null,
-        expected: 0
+        expectedWorkspaceClaim: null,
+        expectedHasExtra: 0
       },
       {
         label: 'ws-empty-claim',
-        storage: { volumes: [{ name: 'workspace', claimName: '' }] },
-        workspaceClaimName: null,
-        expected: 0
+        storage: { volumes: [{ name: 'workspace', claimName: '', mountPath: '/workspace' }] },
+        expectedWorkspaceClaim: null,
+        expectedHasExtra: 0
+      },
+      {
+        label: 'ws-single-match',
+        storage: {
+          volumes: [{ name: 'workspace', claimName: 'claim-prov-std-1', mountPath: '/workspace' }]
+        },
+        expectedWorkspaceClaim: 'claim-prov-std-1',
+        expectedHasExtra: 0
+      },
+      {
+        label: 'ws-space-only-claim',
+        storage: { volumes: [{ name: 'workspace', claimName: ' ', mountPath: '/workspace' }] },
+        expectedWorkspaceClaim: ' ',
+        expectedHasExtra: 0
+      },
+      {
+        label: 'ws-trailing-space-claim',
+        storage: {
+          volumes: [{ name: 'workspace', claimName: 'claim-create-pad ', mountPath: '/workspace' }]
+        },
+        expectedWorkspaceClaim: 'claim-create-pad ',
+        expectedHasExtra: 0
+      },
+      {
+        label: 'ws-name-trailing-space',
+        storage: {
+          volumes: [{ name: 'workspace ', claimName: 'claim-prov-ws-pad', mountPath: '/workspace' }]
+        },
+        expectedWorkspaceClaim: null,
+        expectedHasExtra: 1
+      },
+      {
+        label: 'multi-volume',
+        storage: {
+          volumes: [
+            { name: 'workspace', claimName: 'claim-prov-multi-1', mountPath: '/workspace' },
+            { name: 'cache', claimName: 'claim-prov-multi-2', mountPath: '/cache' }
+          ]
+        },
+        expectedWorkspaceClaim: 'claim-prov-multi-1',
+        expectedHasExtra: 1
+      },
+      {
+        label: 'non-workspace-volume',
+        storage: {
+          volumes: [{ name: 'data', claimName: 'claim-prov-data-1', mountPath: '/data' }]
+        },
+        expectedWorkspaceClaim: null,
+        expectedHasExtra: 1
+      }
+    ];
+    for (const item of provisionCases) {
+      const identity = nextIdentity(`prov-flag-${item.label}`);
+      const created = await repo.createProvisioning({
+        data: {
+          ...identity,
+          sourceType: ChatSourceTypeEnum.app,
+          teamId: 'team-extra-flag',
+          ...(item.storage !== undefined ? { storage: item.storage } : {})
+        }
+      });
+      expect(created.created, `label=${item.label}`).toBe(true);
+      expect(await readVolumeColumns(identity.sandboxId), `label=${item.label}`).toEqual({
+        workspaceClaimName: item.expectedWorkspaceClaim,
+        hasExtra: item.expectedHasExtra
+      });
+    }
+    expect(
+      await repo.findExistingVolumeClaimNames({
+        claimNames: [
+          ' ',
+          'claim-create-pad ',
+          'claim-create-pad',
+          'claim-prov-ws-pad',
+          'claim-prov-multi-1',
+          'claim-prov-multi-2',
+          'claim-prov-data-1'
+        ]
+      })
+    ).toEqual(
+      expect.arrayContaining([
+        ' ',
+        'claim-create-pad ',
+        'claim-prov-ws-pad',
+        'claim-prov-multi-1',
+        'claim-prov-multi-2',
+        'claim-prov-data-1'
+      ])
+    );
+    expect(await repo.findExistingVolumeClaimNames({ claimNames: ['claim-create-pad'] })).toEqual(
+      []
+    );
+
+    // 3. claimOperation / advanceOperation / completeOperation（含 unset storage.volumes / mountPath / set 覆盖）同步维护
+    const transitionIdentity = nextIdentity('tr-init');
+    const transitionProv = await repo.createProvisioning({
+      data: {
+        ...transitionIdentity,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-extra-flag',
+        storage: {
+          volumes: [{ name: 'workspace', claimName: 'claim-tr-init', mountPath: '/workspace' }]
+        }
+      }
+    });
+    expect(transitionProv.created).toBe(true);
+    const transitionTarget = await repo.completeOperation({
+      resource: transitionProv.instance!,
+      operationId: transitionProv.instance!.operation!.id,
+      fromStatus: SandboxInstanceStatusEnum.provisioning,
+      status: SandboxInstanceStatusEnum.running
+    });
+    expect(transitionTarget).not.toBeNull();
+    expect(await readVolumeColumns(transitionTarget!.sandboxId)).toEqual({
+      workspaceClaimName: 'claim-tr-init',
+      hasExtra: 0
+    });
+    const claimedMulti = await repo.claimOperation({
+      resource: transitionTarget!,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop,
+      set: {
+        storage: {
+          volumes: [
+            { name: 'workspace', claimName: 'claim-tr-ws' },
+            { name: 'data', claimName: 'claim-tr-extra' }
+          ],
+          mountPath: '/workspace'
+        }
+      }
+    });
+    expect(claimedMulti).not.toBeNull();
+    expect(await readVolumeColumns(transitionTarget!.sandboxId)).toEqual({
+      workspaceClaimName: 'claim-tr-ws',
+      hasExtra: 1
+    });
+    const advancedStd = await repo.advanceOperation({
+      resource: claimedMulti!,
+      operationId: claimedMulti!.operation!.id,
+      status: SandboxInstanceStatusEnum.stopping,
+      phase: 'stdBack',
+      set: {
+        storage: {
+          volumes: [{ name: 'workspace', claimName: 'claim-tr-std-back' }],
+          mountPath: '/workspace'
+        }
+      }
+    });
+    expect(advancedStd).not.toBeNull();
+    expect(await readVolumeColumns(transitionTarget!.sandboxId)).toEqual({
+      workspaceClaimName: 'claim-tr-std-back',
+      hasExtra: 0
+    });
+    const advancedDataOnly = await repo.advanceOperation({
+      resource: advancedStd!,
+      operationId: advancedStd!.operation!.id,
+      status: SandboxInstanceStatusEnum.stopping,
+      phase: 'dataOnly',
+      set: {
+        storage: {
+          volumes: [{ name: 'data', claimName: 'claim-tr-data-only' }],
+          mountPath: '/workspace'
+        }
+      }
+    });
+    expect(advancedDataOnly).not.toBeNull();
+    expect(await readVolumeColumns(transitionTarget!.sandboxId)).toEqual({
+      workspaceClaimName: null,
+      hasExtra: 1
+    });
+    // 仅 unset storage.mountPath 不应改变 volumes 或 has_extra_volume_claims
+    const afterUnsetMount = await repo.completeOperation({
+      resource: advancedDataOnly!,
+      operationId: advancedDataOnly!.operation!.id,
+      fromStatus: SandboxInstanceStatusEnum.stopping,
+      status: SandboxInstanceStatusEnum.stopped,
+      unset: ['storage.mountPath']
+    });
+    expect(afterUnsetMount).not.toBeNull();
+    expect(await readVolumeColumns(transitionTarget!.sandboxId)).toEqual({
+      workspaceClaimName: null,
+      hasExtra: 1
+    });
+    // unset storage.volumes 在 OBJECT 行上清零 workspace_claim_name 与 has_extra_volume_claims
+    const reclaimObj = await repo.claimOperation({
+      resource: afterUnsetMount!,
+      status: SandboxInstanceStatusEnum.archiving,
+      type: SandboxOperationTypeEnum.archive
+    });
+    const afterUnsetVolumes = await repo.completeOperation({
+      resource: reclaimObj!,
+      operationId: reclaimObj!.operation!.id,
+      fromStatus: SandboxInstanceStatusEnum.archiving,
+      status: SandboxInstanceStatusEnum.archived,
+      unset: ['storage.volumes', 'storage.mountPath']
+    });
+    expect(afterUnsetVolumes).not.toBeNull();
+    expect(await readVolumeColumns(transitionTarget!.sandboxId)).toEqual({
+      workspaceClaimName: null,
+      hasExtra: 0
+    });
+    // 同轮同时传 set.storage 与 unset: ['storage.volumes'] 时以 set.storage 为准，保持 has_extra_volume_claims = 1
+    const reclaimOverride = await repo.claimOperation({
+      resource: afterUnsetVolumes!,
+      status: SandboxInstanceStatusEnum.restoring,
+      type: SandboxOperationTypeEnum.restore
+    });
+    const afterOverride = await repo.completeOperation({
+      resource: reclaimOverride!,
+      operationId: reclaimOverride!.operation!.id,
+      fromStatus: SandboxInstanceStatusEnum.restoring,
+      status: SandboxInstanceStatusEnum.stopped,
+      set: {
+        storage: {
+          volumes: [{ name: 'data', claimName: 'claim-tr-override' }]
+        }
+      },
+      unset: ['storage.volumes']
+    });
+    expect(afterOverride).not.toBeNull();
+    expect(await readVolumeColumns(transitionTarget!.sandboxId)).toEqual({
+      workspaceClaimName: null,
+      hasExtra: 1
+    });
+    expect(await repo.findExistingVolumeClaimNames({ claimNames: ['claim-tr-override'] })).toEqual([
+      'claim-tr-override'
+    ]);
+
+    // 非 OBJECT（数组）历史 storage_json 执行 unset storage.volumes 时 JSON_REMOVE 不生效，has_extra_volume_claims 必须保持 1
+    const arrayTarget = await seedRunning({
+      teamId: 'team-extra-flag',
+      storage: [{ volumes: [{ name: 'workspace', claimName: 'claim-arr-keep-on-unset' }] }]
+    });
+    const claimedArray = await repo.claimOperation({
+      resource: arrayTarget,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop
+    });
+    const afterArrayUnset = await repo.completeOperation({
+      resource: claimedArray!,
+      operationId: claimedArray!.operation!.id,
+      fromStatus: SandboxInstanceStatusEnum.stopping,
+      status: SandboxInstanceStatusEnum.stopped,
+      unset: ['storage.volumes']
+    });
+    expect(afterArrayUnset).not.toBeNull();
+    expect(await readVolumeColumns(arrayTarget.sandboxId)).toEqual({
+      workspaceClaimName: null,
+      hasExtra: 1
+    });
+    expect(
+      await repo.findExistingVolumeClaimNames({ claimNames: ['claim-arr-keep-on-unset'] })
+    ).toEqual(['claim-arr-keep-on-unset']);
+
+    // 4. 异构历史形态经原始插入省略 has_extra_volume_claims 时依赖 DEFAULT 1 fail-safe，并直接校验 PVC 命中/排除结果
+    // （合法写形态已由步骤 2 的 repo.createProvisioning 覆盖，此处不再在测试内复制标记计算逻辑。）
+    const rawHeterogeneousCases: Array<{
+      label: string;
+      storage: unknown;
+      workspaceClaimName: string | null;
+    }> = [
+      { label: 'volumes-null', storage: { volumes: null }, workspaceClaimName: null },
+      {
+        label: 'ws-null-claim',
+        storage: { volumes: [{ name: 'workspace', claimName: null }] },
+        workspaceClaimName: null
       },
       {
         label: 'ws-single-match',
         storage: {
           volumes: [{ name: 'workspace', claimName: 'claim-std-1', mountPath: '/workspace' }]
         },
-        workspaceClaimName: 'claim-std-1',
-        expected: 0
-      },
-      {
-        label: 'ws-space-only-claim',
-        storage: { volumes: [{ name: 'workspace', claimName: ' ' }] },
-        workspaceClaimName: null,
-        expected: 1
+        workspaceClaimName: 'claim-std-1'
       },
       {
         label: 'ws-trailing-space-mismatch',
         storage: { volumes: [{ name: 'workspace', claimName: 'claim-pad ' }] },
-        workspaceClaimName: 'claim-pad',
-        expected: 1
+        workspaceClaimName: 'claim-pad'
       },
       {
         label: 'ws-null-col-mismatch',
         storage: { volumes: [{ name: 'workspace', claimName: 'claim-missing-col' }] },
-        workspaceClaimName: null,
-        expected: 1
+        workspaceClaimName: null
       },
       {
         label: 'ws-name-trailing-space',
         storage: { volumes: [{ name: 'workspace ', claimName: 'claim-ws-pad' }] },
-        workspaceClaimName: 'claim-ws-pad',
-        expected: 1
+        workspaceClaimName: 'claim-ws-pad'
       },
       {
         label: 'multi-volume',
@@ -2269,37 +2568,42 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
             { name: 'cache', claimName: 'claim-multi-2' }
           ]
         },
-        workspaceClaimName: 'claim-multi-1',
-        expected: 1
+        workspaceClaimName: 'claim-multi-1'
       },
       {
         label: 'non-workspace-volume',
         storage: { volumes: [{ name: 'data', claimName: 'claim-data-1' }] },
-        workspaceClaimName: null,
-        expected: 1
+        workspaceClaimName: null
       },
       {
         label: 'single-object-volumes',
         storage: { volumes: { name: 'workspace', claimName: 'claim-obj-1' } },
-        workspaceClaimName: 'claim-obj-1',
-        expected: 1
+        workspaceClaimName: 'claim-obj-1'
       },
       {
         label: 'array-claim-name',
         storage: { volumes: [{ name: 'workspace', claimName: ['claim-arr-1'] }] },
-        workspaceClaimName: null,
-        expected: 1
+        workspaceClaimName: null
+      },
+      {
+        label: 'nested-object-claim-name',
+        storage: { volumes: [{ name: 'workspace', claimName: { nested: 'claim-obj-nested' } }] },
+        workspaceClaimName: null
+      },
+      {
+        label: 'nested-array-volumes',
+        storage: { volumes: [[{ name: 'workspace', claimName: 'claim-nested-arr-1' }]] },
+        workspaceClaimName: null
       },
       {
         label: 'array-storage',
         storage: [{ volumes: [{ name: 'workspace', claimName: 'claim-arr-storage-1' }] }],
-        workspaceClaimName: null,
-        expected: 1
+        workspaceClaimName: null
       }
     ];
 
     const idByLabel = new Map<string, string>();
-    for (const item of cases) {
+    for (const item of rawHeterogeneousCases) {
       const id = createEntityId();
       idByLabel.set(item.label, id);
       await obDb
@@ -2317,7 +2621,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
             lastActiveAt: now,
             createdAt: now
           }),
-          storage_json: item.storage === null ? null : JSON.stringify(item.storage),
+          storage_json: JSON.stringify(item.storage),
           workspace_claim_name: item.workspaceClaimName
         })
         .execute();
@@ -2326,20 +2630,48 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     const rows = await obDb
       .selectFrom(SandboxInstanceTableName)
       .select(['_id', 'has_extra_volume_claims'])
-      .where('team_id', '=', 'team-extra-flag')
+      .where('_id', 'in', Array.from(idByLabel.values()))
       .execute();
     const flagById = new Map(rows.map((row) => [row._id, Number(row.has_extra_volume_claims)]));
 
-    for (const item of cases) {
+    for (const item of rawHeterogeneousCases) {
       const id = idByLabel.get(item.label)!;
-      expect(flagById.get(id), `case=${item.label}`).toBe(item.expected);
+      expect(flagById.get(id), `case=${item.label}`).toBe(1);
     }
 
-    // 确认尾空格异构行经 has_extra_volume_claims = 1 仍可被精确检索且不会误命中去空格名称。
-    expect(await repo.findExistingVolumeClaimNames({ claimNames: ['claim-pad '] })).toEqual([
-      'claim-pad '
-    ]);
-    expect(await repo.findExistingVolumeClaimNames({ claimNames: ['claim-pad'] })).toEqual([]);
+    // 确认全部异构 PVC 名称精确命中，且去空格名称与嵌套对象非字符串值不会被误命中。
+    const foundHeterogeneousClaims = await repo.findExistingVolumeClaimNames({
+      claimNames: [
+        'claim-std-1',
+        'claim-pad ',
+        'claim-pad',
+        'claim-missing-col',
+        'claim-ws-pad',
+        'claim-multi-1',
+        'claim-multi-2',
+        'claim-data-1',
+        'claim-obj-1',
+        'claim-arr-1',
+        'claim-obj-nested',
+        'claim-nested-arr-1',
+        'claim-arr-storage-1'
+      ]
+    });
+    expect(foundHeterogeneousClaims.sort()).toEqual(
+      [
+        'claim-arr-1',
+        'claim-arr-storage-1',
+        'claim-data-1',
+        'claim-missing-col',
+        'claim-multi-1',
+        'claim-multi-2',
+        'claim-nested-arr-1',
+        'claim-obj-1',
+        'claim-pad ',
+        'claim-std-1',
+        'claim-ws-pad'
+      ].sort()
+    );
   });
 
   it('counts and lists empty legacy image object {} as outdated, bounds matchedUserIds parameters, preserves NO_BACKSLASH_ESCAPES LIKE, and roundtrips >64KiB operation_error', async () => {
@@ -2454,13 +2786,26 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     if (backend.dialect === 'oceanbase') {
       const scalarSpecialClaim = 'pvc\\scalar_100%_!';
       const arraySpecialClaim = 'pvc\\array_100%_!';
-      const scalarClaimRow = await seedRunning({
-        teamId: 'team-no-backslash',
-        sourceId: 'src\\slash_100%_!',
-        storage: {
-          volumes: [{ name: 'workspace', claimName: scalarSpecialClaim, mountPath: '/workspace' }]
+      const scalarIdentity = nextIdentity('no-backslash-scalar');
+      const scalarProv = await repo.createProvisioning({
+        data: {
+          ...scalarIdentity,
+          sourceId: 'src\\slash_100%_!',
+          sourceType: ChatSourceTypeEnum.app,
+          teamId: 'team-no-backslash',
+          storage: {
+            volumes: [{ name: 'workspace', claimName: scalarSpecialClaim, mountPath: '/workspace' }]
+          }
         }
       });
+      expect(scalarProv.created).toBe(true);
+      const scalarClaimRow = await repo.completeOperation({
+        resource: scalarProv.instance!,
+        operationId: scalarProv.instance!.operation!.id,
+        fromStatus: SandboxInstanceStatusEnum.provisioning,
+        status: SandboxInstanceStatusEnum.running
+      });
+      expect(scalarClaimRow).not.toBeNull();
       const arrayClaimRow = await seedRunning({
         teamId: 'team-no-backslash',
         sourceId: 'src-array-claim',
@@ -2476,12 +2821,12 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       const flagRows = await obDb
         .selectFrom(SandboxInstanceTableName)
         .select(['sandbox_id', 'has_extra_volume_claims'])
-        .where('sandbox_id', 'in', [scalarClaimRow.sandboxId, arrayClaimRow.sandboxId])
+        .where('sandbox_id', 'in', [scalarClaimRow!.sandboxId, arrayClaimRow.sandboxId])
         .execute();
       const flagBySandbox = new Map(
         flagRows.map((row) => [row.sandbox_id, Number(row.has_extra_volume_claims)])
       );
-      expect(flagBySandbox.get(scalarClaimRow.sandboxId)).toBe(0);
+      expect(flagBySandbox.get(scalarClaimRow!.sandboxId)).toBe(0);
       expect(flagBySandbox.get(arrayClaimRow.sandboxId)).toBe(1);
 
       await obDb.connection().execute(async (conn) => {
@@ -2524,7 +2869,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
             tx: session.session
           });
           expect(specialKwPage.total).toBe(1);
-          expect(specialKwPage.list[0]?.sandboxId).toBe(scalarClaimRow.sandboxId);
+          expect(specialKwPage.list[0]?.sandboxId).toBe(scalarClaimRow!.sandboxId);
 
           const slashPage = await repo.findOpsInstancesPage({
             matchedUserIds: [slashUser],

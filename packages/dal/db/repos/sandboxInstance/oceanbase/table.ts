@@ -17,7 +17,7 @@ export type SandboxInstanceOceanBaseRow = {
   limit_json: unknown;
   storage_json: unknown;
   workspace_claim_name: string | null;
-  has_extra_volume_claims: Generated<number>;
+  has_extra_volume_claims: number;
   team_id: string | null;
   image: unknown;
   version_id: string | null;
@@ -43,7 +43,8 @@ export type SandboxInstanceDatabase = {
  * - `user_id` 放宽至 `VARCHAR(1024)` 对齐会话 API `customUid` 上限，配合定长 `user_id_hash` 生成列
  *   （SHA-256 64 字符）承载组合唯一键 `fg_sb_v3_source_unique` 以满足键长上限并避免截断；
  * - 状态机过渡态四信号按标量 `operation_*` 列展平，支持单条原子 CAS 与超时/心跳扫描；
- * - `workspace_claim_name` 冗余标量列配合 `has_extra_volume_claims` 生成列与 `storage_json`，
+ * - `workspace_claim_name` 冗余标量列配合可写 `has_extra_volume_claims` 标量列（仓储层写时维护，
+ *   原始直插缺失时 `DEFAULT 1` fail-safe 保守纳入回退扫描）与 `storage_json`，
  *   将常规单卷点查（`fg_sb_v3_ws_claim`）与异构/多卷回退扫（`fg_sb_v3_extra_claims`）拆分索引化，
  *   保持多卷与单对象历史存储形态 1:1 等价匹配。
  */
@@ -62,7 +63,7 @@ export const SANDBOX_INSTANCE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agen
   \`limit_json\` JSON NULL,
   \`storage_json\` JSON NULL,
   \`workspace_claim_name\` VARCHAR(255) NULL,
-  \`has_extra_volume_claims\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`storage_json\` IS NULL THEN 0 WHEN JSON_TYPE(\`storage_json\`) = 'OBJECT' AND (JSON_EXTRACT(\`storage_json\`, '$.volumes') IS NULL OR JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'NULL' OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'ARRAY' AND JSON_LENGTH(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 0) OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'ARRAY' AND JSON_LENGTH(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 1 AND JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0]')) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].name')) = 'STRING' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].name')) AS BINARY) = CAST('workspace' AS BINARY) AND (JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName') IS NULL OR JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) = 'NULL' OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) = 'STRING' AND (CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) AS BINARY) = CAST('' AS BINARY) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) AS BINARY) = CAST(\`workspace_claim_name\` AS BINARY)))))) THEN 0 ELSE 1 END) STORED NOT NULL,
+  \`has_extra_volume_claims\` TINYINT(1) NOT NULL DEFAULT 1,
   \`team_id\` VARCHAR(128) NULL,
   \`image\` JSON NULL,
   \`version_id\` VARCHAR(128) NULL,

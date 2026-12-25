@@ -178,6 +178,45 @@ type SandboxCheckpointColumns = UpdateObject<
   typeof SandboxInstanceTableName
 >;
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
+/**
+ * 计算 `storage` 是否包含无法仅靠 `workspace_claim_name` 精确覆盖的持久卷引用（返回 `0 | 1`）。
+ * 与原 `has_extra_volume_claims` 生成列及 MongoDB 点路径查询语义完全对称：
+ * 仅当 `storage` 为空，或为对象且 `volumes` 缺省/`null`/空数组/单个 `name === 'workspace'` 且
+ * `claimName` 为缺省/`null`/`''`/精确等于 `workspaceClaimName`（区分尾空格与大小写）的对象时返回 `0`，其余返回 `1`。
+ */
+const computeHasExtraVolumeClaims = (
+  storage: unknown,
+  workspaceClaimName: string | null
+): 0 | 1 => {
+  if (storage === undefined || storage === null) return 0;
+  if (!isPlainRecord(storage)) return 1;
+
+  const volumes = Object.hasOwn(storage, 'volumes') ? storage.volumes : undefined;
+  if (volumes === undefined || volumes === null) return 0;
+  if (!Array.isArray(volumes)) return 1;
+  if (volumes.length === 0) return 0;
+  if (volumes.length !== 1) return 1;
+
+  const first = volumes[0];
+  if (!isPlainRecord(first)) return 1;
+  const volumeName = Object.hasOwn(first, 'name') ? first.name : undefined;
+  if (volumeName !== SANDBOX_WORKSPACE_VOLUME_NAME) return 1;
+
+  const claimName = Object.hasOwn(first, 'claimName') ? first.claimName : undefined;
+  if (claimName === undefined || claimName === null || claimName === '') return 0;
+  if (
+    typeof claimName === 'string' &&
+    workspaceClaimName !== null &&
+    claimName === workspaceClaimName
+  ) {
+    return 0;
+  }
+  return 1;
+};
+
 const buildCheckpointUpdateColumns = (
   patch?: SandboxCheckpointPatch
 ): {
@@ -191,8 +230,10 @@ const buildCheckpointUpdateColumns = (
   const columns: SandboxCheckpointColumns = {};
   if (parsed.storage !== undefined) {
     const stripped = stripCheckpointStorage(parsed.storage);
+    const workspaceClaimName = extractWorkspaceClaimNameFromStorage(stripped);
     columns.storage_json = JSON.stringify(stripped);
-    columns.workspace_claim_name = extractWorkspaceClaimNameFromStorage(stripped);
+    columns.workspace_claim_name = workspaceClaimName;
+    columns.has_extra_volume_claims = computeHasExtraVolumeClaims(stripped, workspaceClaimName);
   }
   if (parsed.image !== undefined) {
     columns.image = JSON.stringify(parsed.image);
@@ -234,9 +275,12 @@ const applyUnsetColumns = ({
   const removeMountPath = unsetSet.has('storage.mountPath');
   if (removeVolumes && removeMountPath) {
     columns.workspace_claim_name = null;
+    // 先于 storage_json 更新判定：NULL 或 OBJECT 移除 volumes 后无残留卷引用置 0，非 OBJECT 原样保留故保持 1。
+    columns.has_extra_volume_claims = sql<number>`CASE WHEN storage_json IS NULL OR JSON_TYPE(storage_json) = 'OBJECT' THEN 0 ELSE 1 END`;
     columns.storage_json = sql`CASE WHEN storage_json IS NOT NULL AND JSON_TYPE(storage_json) = 'OBJECT' THEN JSON_REMOVE(storage_json, '$.volumes', '$.mountPath') ELSE storage_json END`;
   } else if (removeVolumes) {
     columns.workspace_claim_name = null;
+    columns.has_extra_volume_claims = sql<number>`CASE WHEN storage_json IS NULL OR JSON_TYPE(storage_json) = 'OBJECT' THEN 0 ELSE 1 END`;
     columns.storage_json = sql`CASE WHEN storage_json IS NOT NULL AND JSON_TYPE(storage_json) = 'OBJECT' THEN JSON_REMOVE(storage_json, '$.volumes') ELSE storage_json END`;
   } else if (removeMountPath) {
     columns.storage_json = sql`CASE WHEN storage_json IS NOT NULL AND JSON_TYPE(storage_json) = 'OBJECT' THEN JSON_REMOVE(storage_json, '$.mountPath') ELSE storage_json END`;
@@ -494,6 +538,7 @@ export class OceanBaseSandboxInstanceRepository
     const strippedStorage =
       parsed.storage !== undefined ? stripCheckpointStorage(parsed.storage) : undefined;
     const workspaceClaimName = extractWorkspaceClaimNameFromStorage(strippedStorage);
+    const hasExtraVolumeClaims = computeHasExtraVolumeClaims(strippedStorage, workspaceClaimName);
 
     assertSandboxLifecycleInvariant({
       status: SandboxInstanceStatusEnum.provisioning,
@@ -519,6 +564,7 @@ export class OceanBaseSandboxInstanceRepository
               limit_json: parsed.limit !== undefined ? JSON.stringify(parsed.limit) : null,
               storage_json: strippedStorage !== undefined ? JSON.stringify(strippedStorage) : null,
               workspace_claim_name: workspaceClaimName,
+              has_extra_volume_claims: hasExtraVolumeClaims,
               team_id: parsed.teamId,
               image: parsed.image !== undefined ? JSON.stringify(parsed.image) : null,
               version_id: parsed.versionId ?? null,
