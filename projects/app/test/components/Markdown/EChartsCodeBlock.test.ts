@@ -171,20 +171,65 @@ describe('EChartsCodeBlock', () => {
     vi.unstubAllGlobals();
   });
 
+  const renderChart = async (code: string) => {
+    const { default: EChartsCodeBlock } =
+      await import('@/components/Markdown/components/EChartsCodeBlock');
+    await act(async () => {
+      root.render(React.createElement(EChartsCodeBlock, { code }));
+      await flushMicrotasks();
+    });
+  };
+
   it('renders a standard 2D chart without waiting for or failing on echarts-gl', async () => {
     loaderState.glMode = 'reject';
     registerGlMock();
-    const { default: FreshEChartsCodeBlock } =
-      await import('@/components/Markdown/components/EChartsCodeBlock');
-
-    await act(async () => {
-      root.render(React.createElement(FreshEChartsCodeBlock, { code: BAR_2D_CODE }));
-      await flushMicrotasks();
-    });
+    await renderChart(BAR_2D_CODE);
 
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
+    expect(loaderState.setOption.mock.calls[0][0]).not.toHaveProperty('tooltip');
+    expect(loaderState.init).toHaveBeenCalledWith(expect.anything(), undefined);
     expect(loaderState.events).toEqual(['echarts:init', 'echarts:setOption']);
     expect(container.querySelector('[data-testid="echarts-error-card"]')).toBeNull();
+  });
+
+  it('keeps text formatting and uses richText for a chart with an item tooltip', async () => {
+    const tooltip = { trigger: 'item', formatter: '{b}: {c} ms', renderMode: 'html' };
+    await renderChart(JSON.stringify({ tooltip, series: [{ type: 'pie', data: [120, 200] }] }));
+
+    expect(loaderState.setOption).toHaveBeenCalledWith(
+      expect.objectContaining({ tooltip: { ...tooltip, renderMode: 'richText' } })
+    );
+  });
+
+  it('keeps richText across base, timeline and responsive tooltip options', async () => {
+    const code = JSON.stringify({
+      baseOption: {
+        timeline: { data: [0, 1] },
+        tooltip: { trigger: 'item' },
+        series: [{ type: 'pie', data: [120, 200] }]
+      },
+      options: [{ tooltip: { show: false } }, { tooltip: [{ renderMode: 'auto' }] }],
+      media: [
+        { query: { maxWidth: 480 }, option: { tooltip: { renderMode: 'html' } } },
+        { option: { tooltip: {} } }
+      ]
+    });
+
+    await renderChart(code);
+
+    const rich = { renderMode: 'richText' };
+    expect(loaderState.setOption.mock.calls[0][0]).toMatchObject({
+      baseOption: { tooltip: { trigger: 'item', ...rich } },
+      options: [{ tooltip: { show: false, ...rich } }, { tooltip: [rich] }],
+      media: [{ option: { tooltip: rich } }, { option: { tooltip: rich } }]
+    });
+  });
+
+  it('shows the error card for nested tooltip arrays', async () => {
+    await renderChart("{ tooltip: [[{}]], series: [{ type: 'pie', data: [120] }] }");
+
+    expect(container.querySelector('[data-testid="echarts-error-card"]')).not.toBeNull();
+    expect(loaderState.setOption).not.toHaveBeenCalled();
   });
 
   it('waits for echarts-gl registration before initializing a 3D chart', async () => {
@@ -216,6 +261,9 @@ describe('EChartsCodeBlock', () => {
       'echarts:init',
       'echarts:setOption'
     ]);
+    expect(loaderState.init).toHaveBeenCalledWith(expect.anything(), {
+      tooltip: { formatter: '{b} {c}' }
+    });
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="echarts-error-card"]')).toBeNull();
   });

@@ -62,29 +62,16 @@ const hasGlInSingleOption = (option: Record<string, unknown>): boolean => {
   );
 };
 
-const requiresEChartsGl = (option: Record<string, unknown>): boolean => {
-  if (hasGlInSingleOption(option)) {
-    return true;
-  }
-  if (isRecord(option.baseOption) && hasGlInSingleOption(option.baseOption)) {
-    return true;
-  }
-  if (
-    Array.isArray(option.options) &&
-    option.options.some((item) => isRecord(item) && hasGlInSingleOption(item))
-  ) {
-    return true;
-  }
-  if (
-    Array.isArray(option.media) &&
-    option.media.some(
-      (entry) => isRecord(entry) && isRecord(entry.option) && hasGlInSingleOption(entry.option)
-    )
-  ) {
-    return true;
-  }
-  return false;
-};
+// ECharts 会分别合并基础配置、时间轴帧和响应式配置，三者共用相同的渲染规则。
+const getChartOptions = (option: Record<string, unknown>) =>
+  [
+    option,
+    option.baseOption,
+    ...(isRecord(option.options) ? Object.values(option.options) : []),
+    ...(Array.isArray(option.media)
+      ? option.media.map((entry) => (isRecord(entry) ? entry.option : undefined))
+      : [])
+  ].filter(isRecord);
 
 const EChartsCodeBlock = ({ code }: { code: string }) => {
   const { t } = useTranslation();
@@ -102,16 +89,22 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
     }
 
     try {
-      const userOption = json5.parse(trimmed);
-      if (!userOption || typeof userOption !== 'object') {
-        return null;
-      }
-      // 关闭 ECharts 内部自带的 toolbox 工具栏，由外部统一 Chakra UI 操作栏接管
-      return {
-        ...userOption,
-        toolbox: {
-          show: false
+      const userOption: unknown = json5.parse(trimmed);
+      if (!isRecord(userOption)) return null;
+
+      const options = getChartOptions(userOption);
+      // 只调整已声明的提示框，保留触发方式、文本模板和关闭状态。
+      for (const { tooltip } of options) {
+        for (const item of Array.isArray(tooltip) ? tooltip : [tooltip]) {
+          if (Array.isArray(item)) return null;
+          if (isRecord(item)) item.renderMode = 'richText';
         }
+      }
+
+      return {
+        requiresGl: options.some(hasGlInSingleOption),
+        // 工具栏由外部 Chakra UI 操作栏接管
+        option: { ...userOption, toolbox: { show: false } }
       };
     } catch {
       // 流式输出期间中间语法不完整属于正常现象，静默返回 null 进入占位态，避免触发控制台或 Dev Overlay 报错
@@ -125,7 +118,7 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
     let isMounted = true;
     // 普通二维图仅依赖 echarts 核心，避免被 GL 扩展慢加载或 chunk 失败拖垮；
     // 仅三维/GL 配置等待 echarts-gl 完成组件注册后再 init/setOption，消除首帧空白竞态。
-    const loadECharts = requiresEChartsGl(parsedOption)
+    const loadECharts = parsedOption.requiresGl
       ? Promise.all([
           import('echarts'),
           // @ts-expect-error echarts-gl 未提供类型声明
@@ -142,8 +135,10 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
           if (eChart.current) {
             eChart.current.dispose();
           }
-          eChart.current = module.init(chartRef.current);
-          eChart.current.setOption(parsedOption);
+          // echarts-gl 默认拼接 HTML，使用主题提供文本默认值，显式 formatter 仍优先。
+          const theme = parsedOption.requiresGl ? { tooltip: { formatter: '{b} {c}' } } : undefined;
+          eChart.current = module.init(chartRef.current, theme);
+          eChart.current.setOption(parsedOption.option);
           // 初始化完成后立即根据容器真实宽度自适应拉满
           eChart.current.resize();
           setHasRenderError(false);
