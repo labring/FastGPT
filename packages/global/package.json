@@ -17,7 +17,7 @@
     "ajv": "catalog:",
     "archiver": "^8.0.0",
     "axios": "catalog:",
-    "cron-parser": "^4.9.0",
+    "cron-parser": "^5.10.1",
     "dayjs": "catalog:",
     "encoding": "^0.1.13",
     "ipaddr.js": "catalog:",
