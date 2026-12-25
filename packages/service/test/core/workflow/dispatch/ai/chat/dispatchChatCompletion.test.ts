@@ -411,63 +411,71 @@ describe('dispatchChatCompletion media file inputs', () => {
     };
   };
 
-  it('关闭角标时，跨分片的引用不会回到最终答案、节点输出和本轮历史', async () => {
-    fixture.useRealFileFlow = true;
-    fixture.useRealDatasetCite = true;
-    const cite = '[0123456789abcdef01234567](CITE)';
-    const visible: string[] = [];
-    requestMock.mockImplementationOnce(async ({ body, onStreaming }) => {
-      const result = await createStreamResponse({
-        body,
-        response: (async function* () {
-          for (const content of ['参考', cite.slice(0, 10), cite.slice(10), '资料']) {
-            yield { choices: [{ delta: { content } }] };
+  const cite = '[0123456789abcdef01234567](CITE)';
+  const media =
+    '<video data-cite-ids="0123456789abcdef01234567"></video><audio data-cite-ids="abcdef0123456789abcdef01"></audio>';
+
+  it.each([true, false])(
+    '关闭角标时，分片、最终答案、节点输出和本轮历史按调用方设置 %s 保留媒体',
+    async (retain) => {
+      fixture.useRealFileFlow = true;
+      fixture.useRealDatasetCite = true;
+      const visible: string[] = [];
+      requestMock.mockImplementationOnce(async ({ body, onStreaming }) => {
+        const result = await createStreamResponse({
+          body,
+          response: (async function* () {
+            for (const content of `参考${cite}资料${media}`) {
+              yield { choices: [{ delta: { content } }] };
+            }
+          })(),
+          onStreaming: ({ text }) => {
+            visible.push(text);
+            return onStreaming({ text });
           }
-        })(),
-        onStreaming: ({ text }) => {
-          visible.push(text);
-          return onStreaming({ text });
-        }
+        });
+        return {
+          ...result,
+          completeMessages: [
+            { role: 'assistant', content: '上轮' + cite },
+            { role: 'user', content: '问题' },
+            { role: 'assistant', content: result.answerText }
+          ],
+          requestId: 'req',
+          usage: { inputTokens: 1, outputTokens: 1 }
+        };
       });
-      return {
-        ...result,
-        completeMessages: [
-          { role: 'assistant', content: '上轮' + cite },
-          { role: 'user', content: '问题' },
-          { role: 'assistant', content: result.answerText }
-        ],
-        requestId: 'req',
-        usage: { inputTokens: 1, outputTokens: 1 }
-      };
-    });
-    const props = createMediaChatProps({
-      bindFileUrlInput: false,
-      params: { quoteQA: [], aiChatQuoteSettings: { replyLanguage: '中文', showCite: false } }
-    });
-    const result = await runInTestWorkflowContext(() =>
-      dispatchChatCompletion({ ...props, stream: true })
-    );
-    expect(visible.join('')).toBe('参考资料');
-    expect(result[DispatchNodeResponseKeyEnum.answerText]).toBe('参考资料');
-    expect(result.data?.answerText).toBe('参考资料');
-    expect(result.data?.history.map(({ value }) => value[0].text?.content)).toEqual([
-      '上轮' + cite,
-      '问题',
-      '参考资料'
-    ]);
-  });
+      const props = createMediaChatProps({
+        bindFileUrlInput: false,
+        params: { quoteQA: [], aiChatQuoteSettings: { replyLanguage: '中文', showCite: false } }
+      });
+      const result = await runInTestWorkflowContext(() =>
+        dispatchChatCompletion({ ...props, stream: true, retainDatasetCite: retain })
+      );
+      const expected = '参考资料' + (retain ? media : '');
+      expect(visible.join('')).toBe(expected);
+      expect(result[DispatchNodeResponseKeyEnum.answerText]).toBe(expected);
+      expect(result.data?.answerText).toBe(expected);
+      expect(result[DispatchNodeResponseKeyEnum.toolResponse]).toBe(expected);
+      expect(result.data?.history.map(({ value }) => value[0].text?.content)).toEqual([
+        '上轮' + cite,
+        '问题',
+        expected
+      ]);
+    }
+  );
 
   it.each([
     { showCite: true, retain: true, expected: true },
     { showCite: false, retain: true, expected: false },
     { showCite: true, retain: false, expected: false },
+    { showCite: false, retain: false, expected: false },
     { showCite: false, retain: true, expected: true, legacy: true }
   ])(
     '角标开关 $showCite、调用方设置 $retain 和旧节点兼容（%#）',
     async ({ showCite, retain, expected, legacy }) => {
       fixture.useRealFileFlow = true;
       fixture.useRealDatasetCite = true;
-      const cite = '[0123456789abcdef01234567](CITE)';
       requestMock.mockClear().mockImplementationOnce(async ({ body }) => ({
         ...(await createCompleteResponse({
           body,
@@ -481,7 +489,11 @@ describe('dispatchChatCompletion media file inputs', () => {
                 index: 0,
                 finish_reason: 'stop',
                 logprobs: null,
-                message: { role: 'assistant', content: '联系客户服务' + cite, refusal: null }
+                message: {
+                  role: 'assistant',
+                  content: '联系客户服务' + cite + media,
+                  refusal: null
+                }
               }
             ]
           }
@@ -524,7 +536,7 @@ describe('dispatchChatCompletion media file inputs', () => {
       expect(requestMock).toHaveBeenCalledTimes(1);
       const body = requestMock.mock.calls[0][0].body;
       expect(result[DispatchNodeResponseKeyEnum.answerText]).toBe(
-        '联系客户服务' + (expected ? cite : '')
+        '联系客户服务' + (expected ? cite : '') + (retain ? media : '')
       );
       const outbound = await loadRequestMessages(body);
       if (legacy) {

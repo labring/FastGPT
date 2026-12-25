@@ -1,7 +1,11 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ServerConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import type { LLMModelDataType, AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import type { CompletionFinishReason, LLMCompletionUsage } from '@fastgpt/global/core/ai/llm/type';
+import type {
+  CompletionFinishReason,
+  DatasetCiteMode,
+  LLMCompletionUsage
+} from '@fastgpt/global/core/ai/llm/type';
 import { getLLMDefaultUsage, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { createMediaCiteTagStreamFilter } from '@fastgpt/global/core/dataset/mediaCitation';
 import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
@@ -204,7 +208,7 @@ const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: numbe
 /**
  * 流式知识库引用（`<video data-cite-ids="...">` / `<audio data-cite-ids="...">` 与 `[objectId](CITE)`）统一过滤器，
  * 供普通流（`parseLLMStreamResponse`）与 prompt 工具流（`stream.ts`）在可见正文阶段共用。
- * 每次先剥离媒体引用标签，再过滤行内引用，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
+ * 按调用方权限处理媒体引用，再过滤行内角标，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
  */
 export const createDatasetCiteStreamFilter = () => {
   const mediaCiteFilter = createMediaCiteTagStreamFilter();
@@ -217,33 +221,33 @@ export const createDatasetCiteStreamFilter = () => {
     isStreamEnd = false
   }: {
     text: string;
-    retainDatasetCite?: boolean;
+    retainDatasetCite?: DatasetCiteMode;
     isStreamEnd?: boolean;
   }): string => {
-    if (retainDatasetCite) {
+    if (retainDatasetCite === true) {
       return text;
     }
 
     const mediaStripped = mediaCiteFilter.feed({
       text,
-      retainDatasetCite,
+      retainDatasetCite: retainDatasetCite === 'mediaOnly',
       isStreamEnd
     });
 
     const combined = citeBuffer + mediaStripped;
     if (isStreamEnd) {
       citeBuffer = ''; // 清空缓冲区，避免重复输出
-      return removeDatasetCiteText(combined, false);
+      return removeDatasetCiteText(combined, retainDatasetCite);
     }
 
     const candidateStart = findIncompleteDatasetCiteStart(combined, maxCiteBufferLength);
     if (candidateStart === -1) {
       citeBuffer = '';
-      return removeDatasetCiteText(combined, false);
+      return removeDatasetCiteText(combined, retainDatasetCite);
     }
 
     citeBuffer = combined.slice(candidateStart);
-    return removeDatasetCiteText(combined.slice(0, candidateStart), false);
+    return removeDatasetCiteText(combined.slice(0, candidateStart), retainDatasetCite);
   };
 
   return { feed };
@@ -286,7 +290,7 @@ export const parseLLMStreamResponse = () => {
       usage?: LLMCompletionUsage | null;
     };
     parseThinkTag?: boolean;
-    retainDatasetCite?: boolean;
+    retainDatasetCite?: DatasetCiteMode;
     isStreamClosed?: boolean;
   }): {
     error?: any;

@@ -94,7 +94,8 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
         ? AiChatQuoteSettingsSchema.parse(aiChatQuoteSettings)
         : undefined;
 
-    const retainCite = retainDatasetCite && quoteSettings?.showCite !== false;
+    // 调用方控制全部引用，节点只能隐藏行内角标。
+    const citeMode = retainDatasetCite && (quoteSettings?.showCite === false ? 'mediaOnly' : true);
     const [datasetCiteData, userFiles] = await Promise.all([
       getDatasetCiteData({
         quoteQA,
@@ -190,7 +191,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
           type: aiChatResponseFormat,
           json_schema: aiChatJsonSchema
         },
-        retainDatasetCite: retainCite,
+        retainDatasetCite: citeMode,
         useVision: aiChatVision,
         useAudio: aiChatAudio,
         useVideo: aiChatVideo,
@@ -253,7 +254,9 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
 
     // 流式解析只过滤推送的分片。新节点的最终回复和本轮历史也要遵循同一角标设置。
     const answerText =
-      quoteSettings && !retainCite ? removeDatasetCiteText(rawAnswerText, false) : rawAnswerText;
+      quoteSettings && citeMode !== true
+        ? removeDatasetCiteText(rawAnswerText, citeMode)
+        : rawAnswerText;
     const last = completeMessages.at(-1);
     if (answerText !== rawAnswerText && last?.role === 'assistant') {
       last.content = answerText;

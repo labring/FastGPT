@@ -10,7 +10,7 @@
 
 例如，选择英文，关闭角标，填写「先给出结论，再分点说明。」并确认。再次打开时保留这三项选择。接入知识库后，本轮 `User` 消息的[固定提示词](../../../../packages/global/core/ai/prompt/AIChat.ts)含有「使用英文回答。」和这条补充规则。知识库内容仍在 `<Cites>` 内，用户问题仍在 `</system-reminder>` 后。未接入知识库时保持问题原样。问题和引用均为空时不插入固定提示词，保留纯附件请求和空输入检查。
 
-[调度](../../../../packages/service/core/workflow/dispatch/ai/chat/dispatchChatCompletion.ts)同时遵守调用方的 `retainDatasetCite`。任一处关闭角标，流式和非流式响应都会过滤平台引用标记，例如 `[0123456789abcdef01234567](CITE)`。开关不影响知识库检索和音视频片段嵌入。悬停或聚焦角标旁的问号可查看来源示意图。开启时能否生成有效角标取决于模型。
+[调度](../../../../packages/service/core/workflow/dispatch/ai/chat/dispatchChatCompletion.ts)同时遵守调用方的 `retainDatasetCite`。任一处关闭角标，流式和非流式响应都会过滤平台引用标记，例如 `[0123456789abcdef01234567](CITE)`。节点开关不影响知识库检索和音视频片段嵌入。调用方设置 `retainDatasetCite: false` 时同时过滤角标和音视频引用标签。悬停或聚焦角标旁的问号可查看来源示意图。开启时能否生成有效角标取决于模型。
 
 ## 保存与兼容
 
