@@ -48,7 +48,7 @@
     "joplin-turndown-plugin-gfm": "^1.0.12",
     "ipaddr.js": "catalog:",
     "json5": "catalog:",
-    "jsonpath-plus": "^10.3.0",
+    "jsonpath-plus": "^11.3.0",
     "jsonrepair": "^3.0.0",
     "jsonwebtoken": "catalog:",
     "jszip": "^3.10.1",
