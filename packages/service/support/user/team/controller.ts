@@ -29,7 +29,8 @@ import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
-import { getAIApi } from '../../../core/ai/config';
+import { checkUrlSafety } from '../../../common/system/utils';
+import { defaultUserOpenAIBaseUrl, getAIApi } from '../../../core/ai/config';
 import { createTeamDefaultGroup } from '../../permission/memberGroup/teamDefaultGroup';
 import { getTmbPermission } from '../../permission/controller';
 import { createRootOrg } from '../../permission/org/controllers';
@@ -280,10 +281,10 @@ export async function updateTeam({
   openaiAccount,
   externalWorkflowVariable
 }: UpdateTeamProps & { teamId: string }) {
-  // auth openai key
   if (openaiAccount?.key) {
-    const baseUrl = openaiAccount?.baseUrl || 'https://api.openai.com/v1';
-    openaiAccount.baseUrl = baseUrl;
+    const baseUrl = openaiAccount.baseUrl || defaultUserOpenAIBaseUrl;
+    await checkUrlSafety(baseUrl, 'openaiAccount.baseUrl');
+    openaiAccount = { ...openaiAccount, baseUrl };
 
     const { ai } = getAIApi({
       userKey: openaiAccount

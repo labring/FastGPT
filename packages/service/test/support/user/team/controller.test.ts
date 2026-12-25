@@ -14,6 +14,7 @@ import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { findOneResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { PRIVATE_URL_TEXT } from '@fastgpt/global/common/system/network';
 import {
   TeamMemberCollectionName,
   TeamMemberRoleEnum,
@@ -263,6 +264,27 @@ describe('updateTeam', () => {
     resetDalRepoOverrides(teamRepoOverrides);
     resetDalRepoOverrides(userRepoOverrides);
     vi.restoreAllMocks();
+  });
+
+  it('rejects a restricted OpenAI address before checking the key or saving settings', async () => {
+    const config = await import('@fastgpt/service/core/ai/config');
+    const getAIApi = vi.spyOn(config, 'getAIApi').mockImplementation(() => {
+      throw new Error('Unexpected OpenAI request');
+    });
+    const update = vi.fn();
+    teamRepoOverrides.updateSettingsAndReturnPreviousAvatarById = update;
+
+    await expect(
+      updateTeam({
+        teamId: '507f1f77bcf86cd799439011',
+        openaiAccount: { key: 'user-key', baseUrl: 'http://127.0.0.1/v1' }
+      })
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      message: `openaiAccount.baseUrl: ${PRIVATE_URL_TEXT}`
+    });
+    expect(getAIApi).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('clears the AI account without an empty $set', async () => {
