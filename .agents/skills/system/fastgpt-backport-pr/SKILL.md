@@ -134,6 +134,8 @@ git ls-remote --exit-code --heads upstream "refs/heads/${target_branch}"
 
 ### 在 main 侧编辑和验证
 
+- 安全修复遵循[版本文档的统一表述](../../doc/fastgpt-release-docs/SKILL.md#安全修复统一表述)。同一版本跨批次只写一次「修复安全问题。」和「Fixed security issues.」。两页已有对应条目且无其他变化时，不创建文档 PR。
+
 - 从最新 `upstream/main` 创建唯一的 `codex/` 文档分支和独立 worktree，保存 `docs_base_sha`；不得从维护分支创建文档分支、把维护分支合并到 main，或在维护分支中暂存、提交这些文档改动。
 - 只补充本批已成功推送的回补内容，以目标维护分支最终实现为事实依据；按该版本页面既有章节、领域标签和编号归并用户可感知的变化，合并同类条目并去重，不扩大为整理整个 main 的版本变更。涉及配置、迁移或兼容性的回补同步更新升级指南；不臆造发布日期或镜像 tag。
 - 读取当前仓库的 `.agents/skills/doc/i18n/SKILL.md`，按其共享翻译规范和术语库同步英文页面；检查同目录 `meta.json` / `meta.en.json`，仅在需要时更新导航，保持页面引用、条目和进行中状态一致。
@@ -143,7 +145,7 @@ git ls-remote --exit-code --heads upstream "refs/heads/${target_branch}"
 
 - 即使维护分支已包含代码，也要检查版本说明。已有完整说明时不创建空提交或 PR。
 - 本地校验通过后，确认 `docs_base_sha..HEAD` 仅包含本批中英文版本页、必要导航及对应生成元数据，记录 `docs_head_sha=$(git rev-parse HEAD)`。
-- 推送文档分支，向已核实的上游仓库创建以 `main` 为目标的非草稿 PR。已有本任务、同版本、同目标的开放文档 PR 时复用并更新。正文关联源 PR、维护分支、实际回补提交和验证结果。
+- 推送文档分支，向已核实的上游仓库创建以 `main` 为目标的非草稿 PR。已有本任务、同版本、同目标的开放文档 PR 时复用并更新。正文关联维护分支和验证结果。普通改动附源 PR 和回补提交，安全修复在文档 PR 标题和正文中也只用统一表述，不附相关链接、提交或测试细节。
 - 仅对本批文档 PR，创建或更新后核对上游仓库、目标分支、完整 diff 和远端 head 与已验证提交一致，立即执行 squash 合并。使用 GitHub 连接器的 `expected_head_sha` 或 `gh pr merge "$docs_pr_url" --squash --match-head-commit "$docs_head_sha"` 锁定提交。跳过 PR 跟进流程，不等 CI、自动审核或人工批准，不启用延迟合并。
 - 核实 PR 已合入且合并提交位于 `upstream/main`。若远端提交变化、混入其他改动或平台拒绝合并，保留现场并报告具体原因，不绕过仓库保护。文档任一步骤受阻时单独说明已完成的代码回补，不回退维护分支或将版本文档推到该分支。
 
