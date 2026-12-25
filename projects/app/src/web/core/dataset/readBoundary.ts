@@ -44,7 +44,8 @@ import {
 } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import type {
   DatasetDataIndexResponse,
-  GetDatasetDataListResponse
+  GetDatasetDataListResponse,
+  GetQuoteDataResponse
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { SearchDatasetResponse } from '@fastgpt/global/openapi/core/dataset/search/api';
 import type {
@@ -343,6 +344,21 @@ export const normalizeTrainingErrorGroup = (
       type: DatasetCollectionTypeReadSchema.parse(validCollection.type)
     },
     items: normalizeArrayResponse(valid.items, normalizeTrainingErrorItem)
+  };
+};
+
+/** 归一化单条引用详情响应（对所属集合类型执行读边界降级）。 */
+export const normalizeQuoteDataResponse = (
+  response: GetQuoteDataResponse
+): GetQuoteDataResponse => {
+  const valid = assertResponseObject(response, 'dataset quote data');
+  const validCollection = assertResponseObject(valid.collection, 'dataset quote collection');
+  return {
+    ...valid,
+    collection: {
+      ...validCollection,
+      type: DatasetCollectionTypeReadSchema.parse(validCollection.type)
+    }
   };
 };
 

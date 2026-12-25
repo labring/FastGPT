@@ -4,6 +4,7 @@ import { ObjectIdSchema } from '../../../../common/type/mongo';
 import {
   DatasetCollectionDataProcessModeWriteSchema,
   DatasetCollectionSchema,
+  DatasetCollectionTypeReadSchema,
   DatasetDataIndexItemReadSchema,
   DatasetDataIndexItemSchema,
   DatasetDataIndexStatusReadSchema,
@@ -208,6 +209,51 @@ export const GetQuoteDataBodySchema = GetQuoteDataBodyRawSchema.transform(
 export type GetQuoteDataBody = z.infer<typeof GetQuoteDataBodyRawSchema>;
 export type GetQuoteDataRuntimeBody = z.infer<typeof GetQuoteDataBodySchema>;
 
+export const QuoteDataCollectionSchema = z.object({
+  _id: DatasetCollectionSchema.shape._id.meta({
+    example: '68ad85a7463006c963799a06',
+    description: '集合 ID'
+  }),
+  datasetId: DatasetCollectionSchema.shape.datasetId.meta({
+    example: '68ad85a7463006c963799a09',
+    description: '数据集 ID'
+  }),
+  name: DatasetCollectionSchema.shape.name.meta({
+    example: 'FastGPT 介绍.md',
+    description: '集合名称'
+  }),
+  type: DatasetCollectionTypeReadSchema.meta({
+    example: 'file',
+    description: '集合类型'
+  }),
+  fileId: DatasetCollectionSchema.shape.fileId.meta({
+    example: 'dataset/68ad85a7463006c963799a09/file.pdf',
+    description:
+      '文件 ID（对话鉴权模式下仅在允许下载原文 canDownloadSource 时返回；知识库直调读权限模式下按集合已有字段返回）'
+  }),
+  rawLink: DatasetCollectionSchema.shape.rawLink.meta({
+    example: 'https://doc.fastgpt.cn',
+    description:
+      '原始链接（对话鉴权模式下仅在允许下载原文 canDownloadSource 时返回；知识库直调读权限模式下按集合已有字段返回）'
+  }),
+  externalFileId: DatasetCollectionSchema.shape.externalFileId.meta({
+    example: 'ext-file-123',
+    description:
+      '外部文件 ID（对话鉴权模式下仅在允许下载原文 canDownloadSource 时返回；知识库直调读权限模式下按集合已有字段返回）'
+  }),
+  externalFileUrl: DatasetCollectionSchema.shape.externalFileUrl.meta({
+    example: 'https://example.com/files/doc.pdf',
+    description:
+      '外部文件 URL（对话鉴权模式下仅在允许下载原文 canDownloadSource 时返回；知识库直调读权限模式下按集合已有字段返回）'
+  }),
+  apiFileId: DatasetCollectionSchema.shape.apiFileId.meta({
+    example: 'api-file-123',
+    description:
+      'API 文件 ID（对话鉴权模式下仅在允许下载原文 canDownloadSource 时返回；知识库直调读权限模式下按集合已有字段返回）'
+  })
+});
+export type QuoteDataCollection = z.infer<typeof QuoteDataCollectionSchema>;
+
 export const GetQuoteDataResponseSchema = z.object({
   q: z.string().meta({
     example: '什么是 FastGPT？',
@@ -217,8 +263,9 @@ export const GetQuoteDataResponseSchema = z.object({
     example: 'FastGPT 是一个 AI Agent 构建平台',
     description: '回答/补充文本'
   }),
-  collection: DatasetCollectionSchema.meta({
-    description: '所属集合信息'
+  collection: QuoteDataCollectionSchema.meta({
+    description:
+      '所属集合最小展示信息（来源字段在对话鉴权模式下受 canDownloadSource 门控，知识库直调读权限模式下按集合已有字段返回）'
   })
 });
 export type GetQuoteDataResponse = z.infer<typeof GetQuoteDataResponseSchema>;
