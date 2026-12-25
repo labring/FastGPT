@@ -420,24 +420,30 @@ const ChatContextProvider = ({
   const isCurrentHistoryTarget = (target: typeof historyTargetParams, memberId: typeof tmbId) =>
     target === historyTargetParamsRef.current && memberId === tmbId;
   const { runAsync: clearHistories, loading: isClearingHistory } = useRequest(
-    async (target: typeof historyTargetParams, memberId: typeof tmbId) => {
+    async (
+      target: typeof historyTargetParams,
+      memberId: typeof tmbId,
+      appId: typeof historyAppId
+    ) => {
       const result = await delClearChatHistories(target);
-      if (memberId && historyAppId) clearChatInputDrafts({ tmbId: memberId, appId: historyAppId });
+      if (memberId && appId) clearChatInputDrafts({ tmbId: memberId, appId });
       return result;
     },
     {
-      onSuccess(_, params) {
-        if (!isCurrentHistoryTarget(...params)) return;
+      onSuccess(_, [target, memberId]) {
+        if (!isCurrentHistoryTarget(target, memberId)) return;
         removeHistories('all');
         setPendingState({ target: historyTargetParams, items: [] });
         pendingMissedPollsRef.current.clear();
       },
-      onFinally(params) {
-        if (isCurrentHistoryTarget(...params)) onChangeChatId();
+      onFinally([target, memberId]) {
+        if (isCurrentHistoryTarget(target, memberId)) onChangeChatId();
       }
     }
   );
-  const onClearHistories = useMemoizedFn(() => clearHistories(historyTargetParams, tmbId));
+  const onClearHistories = useMemoizedFn(() =>
+    clearHistories(historyTargetParams, tmbId, historyAppId)
+  );
 
   const onUpdateHistoryTitle = useCallback(
     ({ chatId, newTitle }: { chatId: string; newTitle: string }) => {

@@ -93,7 +93,7 @@ function useScrollPaginationImpl<P, T, C, R>(
   api: (params: any, controller: AbortController) => Promise<any>,
   {
     params,
-    pageSize = PaginationDefaultPageSize,
+    pageSize,
     refreshDeps = [],
     disabled = false,
     manual = false,
@@ -181,9 +181,13 @@ function useScrollPaginationImpl<P, T, C, R>(
       const request = list.run(
         async (controller) => {
           if (mode === 'offset') {
+            const resolvedPageSize = pageSize ?? PaginationDefaultPageSize;
             const read = (start: number) =>
               withRequestAbortController(controller, () =>
-                api(Object.assign({}, params, { offset: start, pageSize }), controller)
+                api(
+                  Object.assign({}, params, { offset: start, pageSize: resolvedPageSize }),
+                  controller
+                )
               );
             let result = await read(offset);
             // 重新聚焦后按原始位置复核已加载范围，所有页成功后一起提交。
@@ -199,10 +203,12 @@ function useScrollPaginationImpl<P, T, C, R>(
             }
             return { mode: 'offset' as const, result };
           }
-          const cursorParams =
-            cursor === undefined || cursor === null
-              ? Object.assign({}, params)
-              : Object.assign({}, params, { cursor });
+          const cursorParams = Object.assign(
+            {},
+            params,
+            pageSize !== undefined ? { pageSize } : undefined,
+            cursor !== undefined && cursor !== null ? { cursor } : undefined
+          );
           const result = await withRequestAbortController(controller, () =>
             api(cursorParams, controller)
           );

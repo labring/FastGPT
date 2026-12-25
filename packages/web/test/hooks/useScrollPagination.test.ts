@@ -366,10 +366,14 @@ describe('useScrollPagination', () => {
 
   const renderLogs = async (
     root: Root,
-    api: () => Promise<CursorPaginationResponse<string, string>>
+    api: () => Promise<CursorPaginationResponse<string, string>>,
+    options?: { pageSize?: number }
   ) => {
     const useLogs = () =>
-      useScrollPagination<Record<string, never>, string, string>(api, { mode: 'cursor' });
+      useScrollPagination<Record<string, never>, string, string>(api, {
+        mode: 'cursor',
+        ...options
+      });
     let state: ReturnType<typeof useLogs>;
     function Logs() {
       const current = useLogs();
@@ -381,6 +385,25 @@ describe('useScrollPagination', () => {
     await act(async () => root.render(React.createElement(Logs)));
     return () => state;
   };
+
+  it('forwards explicit pageSize in cursor mode across initial and next pages', async () => {
+    const root = createRoot(document.createElement('div'));
+    const api = vi
+      .fn()
+      .mockResolvedValueOnce({ list: ['a'], nextCursor: 'abc' })
+      .mockResolvedValueOnce({ list: ['b'] });
+    try {
+      const state = await renderLogs(root, api, { pageSize: 50 });
+      await act(async () => {
+        await state().loadMore();
+      });
+      expect(api.mock.calls[0][0]).toEqual({ pageSize: 50 });
+      expect(api.mock.calls[1][0]).toEqual({ pageSize: 50, cursor: 'abc' });
+      expect(state().data).toEqual(['a', 'b']);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 
   it('continues from the server cursor after a deletion and stops after clearing all rows', async () => {
     const root = createRoot(document.createElement('div'));

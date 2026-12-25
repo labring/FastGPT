@@ -136,6 +136,7 @@ export function useLinkedScroll<
     previousQuery.current = queryKey;
     if (changed) {
       itemRefs.current.clear();
+      setResponse(undefined);
       commit({ list: [], prevCursor: null, nextCursor: null });
     }
     void loadInitData({ refresh: changed });
