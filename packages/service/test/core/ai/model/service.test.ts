@@ -3,6 +3,9 @@ import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
@@ -843,8 +846,21 @@ describe('team model writes', () => {
     config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
   };
 
+  const seedActiveMember = async (memberId: string, targetTeamId = teamId) => {
+    await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        _id: memberId,
+        teamId: targetTeamId,
+        userId: createEntityId(),
+        status: TeamMemberStatusEnum.active
+      }
+    });
+  };
+
   beforeEach(async () => {
     await clearAIModelCollections();
+    await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId });
+    await seedActiveMember(tmbId);
     clearTeamModelCatalogCache();
   });
 
@@ -962,6 +978,7 @@ describe('team model writes', () => {
         modelData: { ...draft, model: 'second' }
       });
       const otherTmbId = new Types.ObjectId().toString();
+      await seedActiveMember(otherTmbId);
       const other = await createModel({
         ...owner,
         tmbId: otherTmbId,
@@ -994,9 +1011,11 @@ describe('team model writes', () => {
 
     it('rolls back a batch that includes another member model', async () => {
       const own = await createModel({ ...owner, modelData: draft });
+      const otherTmbId = new Types.ObjectId().toString();
+      await seedActiveMember(otherTmbId);
       const other = await createModel({
         ...owner,
-        tmbId: new Types.ObjectId().toString(),
+        tmbId: otherTmbId,
         modelData: draft
       });
       await expect(
@@ -1211,10 +1230,12 @@ describe('team model writes', () => {
       await expect(
         createModel({ ...owner, modelData: { ...draft, model: 'm-3' } })
       ).rejects.toThrow(ModelErrEnum.teamModelLimitExceeded);
+      const quotaOtherTmbId = new Types.ObjectId().toString();
+      await seedActiveMember(quotaOtherTmbId);
       await expect(
         createModel({
           ...owner,
-          tmbId: new Types.ObjectId().toString(),
+          tmbId: quotaOtherTmbId,
           modelData: { ...draft, model: 'other-member-1' }
         })
       ).resolves.toMatchObject({ modelId: expect.any(String) });

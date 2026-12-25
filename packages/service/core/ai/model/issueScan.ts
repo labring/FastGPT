@@ -79,7 +79,7 @@ const getScanOutbox = (scope: ModelCatalogScope) => {
 };
 
 /** 单个目录投递失败不影响已提交的模型变更，其登记留给统一补建任务。 */
-const deliverModelIssueScans = (context: ModelCatalogScope) =>
+export const deliverModelIssueScans = (context: ModelCatalogScope) =>
   modelIssueScanMQService.deliverPending(context, getScanOutbox(context)).catch((error) => {
     getLogger(LogCategories.INFRA.QUEUE).warn('Model issue scan delivery pending', {
       error,

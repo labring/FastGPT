@@ -201,9 +201,9 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
 
 import { teamDeleteProcessor } from '@fastgpt/service/support/user/team/delete/processor';
 
-const createJob = (attemptsMade: number) =>
+const createJob = (attemptsMade: number, teamId = 'team-1') =>
   ({
-    data: { teamId: 'team-1' },
+    data: { teamId },
     attemptsMade,
     opts: { attempts: 10 }
   }) as Parameters<typeof teamDeleteProcessor>[0];
@@ -763,11 +763,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.countDatasets.mockResolvedValueOnce(0);
     mocks.hasPending.mockResolvedValueOnce(false);
 
-    await teamDeleteProcessor({
-      data: { teamId: deletedTeamId },
-      attemptsMade: 0,
-      opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    await teamDeleteProcessor(createJob(0, deletedTeamId));
 
     expect(
       await getTmpData({
@@ -864,11 +860,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.countSkills.mockResolvedValueOnce(0);
     mocks.hasPending.mockResolvedValueOnce(false);
 
-    await teamDeleteProcessor({
-      data: { teamId: deletedTeamId },
-      attemptsMade: 0,
-      opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    await teamDeleteProcessor(createJob(0, deletedTeamId));
 
     // 成员表已清空，但待清理分组已在删除成员前持久化进 outbox
     expect(await teamMemberRepo.listIdsByTeam({ teamId: deletedTeamId })).toEqual([]);

@@ -1,9 +1,13 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   REASONING_FIELD_MAPPING_CHANNEL_TYPES,
   CHAT_UPSTREAM_PROTOCOL_CHANNEL_TYPES,
   type ChannelConfig
 } from '@fastgpt/global/core/ai/model/channel';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { aiProxyClient } from '../../../../thirdProvider/aiproxy/client';
 import { isAiproxyNotImplementedError } from '../../../../thirdProvider/aiproxy/error';
@@ -25,6 +29,7 @@ import { getChannelsAffectedModels } from './association';
 import { assertChannelCollectionCapacity } from './binding';
 import { getModelProviderMetadata } from '../provider/controller';
 import { diffChannelUpdateAudit, writeScopedModelAudit, type ModelAuditActor } from '../audit';
+import { drainPendingMemberChannelCleanup } from '../cleanup';
 
 const getCachedChannelTypeMetas = () => getCachedTypeMetas(() => aiProxyClient.getTypeMetas());
 
@@ -120,11 +125,13 @@ const assertChannelNameUnique = async ({
 /** 创建渠道；分组归属始终由当前会话成员推导，调用方不能传入 groupId。 */
 export const createChannel = async ({
   channelType,
+  teamId,
   tmbId,
   channelData,
   audit
 }: {
   channelType: ChannelType;
+  teamId?: string;
   tmbId: string;
   channelData: ChannelConfig;
   audit?: ModelAuditActor;
@@ -149,6 +156,25 @@ export const createChannel = async ({
   };
   const executeCreate = async (assertValid?: () => void) => {
     if (channelType === 'team') {
+      // 锁内复核成员仍为有效活跃状态，阻断离职/删队提交后的在途渠道创建残留孤儿渠道。
+      const activeMember = await injectRepo(
+        TeamMemberRepoToken
+      ).findActiveOrPendingLeaveSessionById({
+        id: tmbId,
+        allowPendingLeave: false
+      });
+      if (
+        !activeMember ||
+        (teamId !== undefined && activeMember.teamId !== normalizeEntityId(String(teamId)))
+      ) {
+        throw new UserError(TeamErrEnum.userNotActive);
+      }
+      // 若该成员重新加入复用了历史 tmbId 且仍有未结案的离职清理待办，先就地排空旧渠道并结案再建新渠道。
+      await drainPendingMemberChannelCleanup({
+        teamId: activeMember.teamId,
+        tmbId: activeMember._id,
+        assertValid
+      });
       const maxChannelsPerMember =
         getSystemInstanceConfig().resource.teamModel.maxChannelsPerMember;
       // perPage=1 仅获取 total，无需拉取全量渠道。

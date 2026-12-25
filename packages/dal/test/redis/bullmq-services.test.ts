@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import {
   AiproxyChannelCleanupMQService,
   aiproxyChannelCleanupMQService
@@ -302,7 +303,7 @@ describe('BullMQ business services', () => {
 
     await expect(
       service.addJob({
-        scope: { scope: 'team', teamId: '68EE0BD23D17260B7829B138' },
+        scope: { scope: ModelScopeEnum.team, teamId: '68EE0BD23D17260B7829B138' },
         groupId: ` ${groupId} `
       })
     ).resolves.toEqual({ id: 'job-cleanup' });
@@ -322,7 +323,7 @@ describe('BullMQ business services', () => {
     expect(queue.add).toHaveBeenCalledWith(
       'cleanup_aiproxy_channel_group',
       {
-        scope: { scope: 'team', teamId: '68ee0bd23d17260b7829b138' },
+        scope: { scope: ModelScopeEnum.team, teamId: '68ee0bd23d17260b7829b138' },
         groupId
       },
       { jobId: expectedJobId }

@@ -1,25 +1,21 @@
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  AIModelCatalogScopeSchema,
+  type AIModelCatalogScope
+} from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { addOrRequeueFailedJob } from '../job-recovery';
 import { QueueNames } from '../names';
 import { defaultJobOptions, defaultWorkerOptions } from '../options';
 import type { Processor, Queue, Worker } from '../types';
 
-export type AiproxyChannelCleanupScope = { scope: 'system' } | { scope: 'team'; teamId: string };
-
 export type AiproxyChannelCleanupJobData = {
-  scope: AiproxyChannelCleanupScope;
+  scope: AIModelCatalogScope;
   groupId: string;
 };
 
 const aiproxyChannelCleanupQueueOptions = {
   defaultJobOptions
 };
-
-const normalizeCleanupScope = (scope: AiproxyChannelCleanupScope): AiproxyChannelCleanupScope =>
-  scope.scope === 'system'
-    ? { scope: 'system' }
-    : { scope: 'team', teamId: normalizeEntityId(String(scope.teamId)) };
 
 const getCleanupJobId = (groupId: string) => `aiproxy-cleanup-${encodeURIComponent(groupId)}`;
 
@@ -53,7 +49,7 @@ export class AiproxyChannelCleanupMQService {
   addJob(data: AiproxyChannelCleanupJobData) {
     const groupId = data.groupId.trim();
     const normalizedData: AiproxyChannelCleanupJobData = {
-      scope: normalizeCleanupScope(data.scope),
+      scope: AIModelCatalogScopeSchema.parse(data.scope),
       groupId
     };
     return addOrRequeueFailedJob({

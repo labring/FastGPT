@@ -3,12 +3,14 @@ import { DbError, DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/error
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
@@ -88,11 +90,19 @@ const findMemberCacheDoc = (targetTeamId = teamId, targetTmbId = tmbId) =>
   getTmpDataCollection().findOne({ dataId: getMemberCacheDataId(targetTeamId, targetTmbId) });
 
 beforeEach(async () => {
+  const teamMemberRepo = injectRepo(TeamMemberRepoToken);
   await Promise.all([
     clearAIModelCollections(),
     clearResourcePermissionCollection(),
-    clearTmpDataCollection()
+    clearTmpDataCollection(),
+    teamMemberRepo.deleteByTeam({ teamId })
   ]);
+  await teamMemberRepo.createMany({
+    items: [
+      { _id: tmbId, teamId, userId: createEntityId(), status: TeamMemberStatusEnum.active },
+      { _id: otherTmbId, teamId, userId: createEntityId(), status: TeamMemberStatusEnum.active }
+    ]
+  });
   publishSystemModelHandle(undefined);
   clearTeamModelCatalogCache();
 });
@@ -267,7 +277,21 @@ describe('authModels', () => {
   });
   it('rejects foreign team models even for root or a misplaced ACL', async () => {
     const foreignTeamId = createEntityId();
-    const created = await createModel({ ...owner, teamId: foreignTeamId, modelData: draft });
+    const foreignTmbId = createEntityId();
+    await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        _id: foreignTmbId,
+        teamId: foreignTeamId,
+        userId: createEntityId(),
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    const created = await createModel({
+      ...owner,
+      teamId: foreignTeamId,
+      tmbId: foreignTmbId,
+      modelData: draft
+    });
     await grant(created.modelId, tmbId);
     const modelIds = await getModelIds(foreignTeamId);
     expect(await authModels({ actor: rootActor, modelIds, action: 'use' })).toEqual(modelIds);
@@ -446,6 +470,14 @@ describe('authModels', () => {
     const tmbBId = createEntityId();
     const otherTmbBId = createEntityId();
     const actorB = { ...actor, teamId: teamBId, tmbId: tmbBId };
+    await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        _id: otherTmbBId,
+        teamId: teamBId,
+        userId: createEntityId(),
+        status: TeamMemberStatusEnum.active
+      }
+    });
 
     const modelA = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
     const modelB = await createModel({

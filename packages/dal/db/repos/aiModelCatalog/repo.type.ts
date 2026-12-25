@@ -79,6 +79,30 @@ export const PendingModelIssueScanSchema = z.object({
 });
 export type PendingModelIssueScan = z.infer<typeof PendingModelIssueScanSchema>;
 
+/** 待清理 AI Proxy 分组窄读视图（隔离无关字段，历史非数组脏值降级为空数组并过滤空白项）。 */
+export const AIModelCatalogPendingChannelCleanupsReadSchema = z.object({
+  _id: EntityIdSchema,
+  pendingChannelCleanups: z
+    .unknown()
+    .optional()
+    .transform((value): string[] =>
+      Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        : []
+    )
+});
+
+/** 存在待清理 AI Proxy 分组的目录作用域窄读视图（校验作用域并规整 `teamId` 为小写 24-hex）。 */
+export const AIModelCatalogScopeReadSchema = z.discriminatedUnion('scope', [
+  z.object({
+    scope: z.literal(ModelScopeEnum.system)
+  }),
+  z.object({
+    scope: z.literal(ModelScopeEnum.team),
+    teamId: EntityIdSchema
+  })
+]);
+
 export type AIModelCatalogRepository = {
   /** 在事务或独立写中原子递增目标作用域的目录修订号（不存在时自动初始化 `defaultModelIds: {}`）。 */
   incrementRevision: (params: { scope: AIModelCatalogScope; tx?: DbSession }) => Promise<number>;
@@ -105,10 +129,11 @@ export type AIModelCatalogRepository = {
   /** 从主节点读取指定作用域下待清理的 AI Proxy 分组 ID 列表。 */
   listPendingChannelCleanups?: (scope: AIModelCatalogScope) => Promise<string[]>;
 
-  /** 确认已清空的 AI Proxy 分组 ID；数组为空时自动移除字段以释放部分索引。 */
+  /** 确认已清空的 AI Proxy 分组 ID；数组为空时自动移除字段以释放部分索引（支持可选事务透传）。 */
   acknowledgeChannelCleanups?: (params: {
     scope: AIModelCatalogScope;
     groupIds: readonly string[];
+    tx?: DbSession;
   }) => Promise<void>;
 
   /** 遍历当前存在待清理 AI Proxy 分组的目录作用域（命中部分索引）。 */

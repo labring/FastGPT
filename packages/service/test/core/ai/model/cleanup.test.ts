@@ -8,7 +8,9 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   aiproxyChannelCleanupMQService,
   type AiproxyChannelCleanupJobData
-} from '@fastgpt/dal/redis/bullmq';
+} from '@fastgpt/dal/redis/bullmq/services/aiproxyChannelCleanup';
+import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
@@ -16,7 +18,9 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import * as aiConfig from '@fastgpt/service/core/ai/config';
+import { createChannel } from '@fastgpt/service/core/ai/model/channel/service';
 import {
   cleanupTeamModelsForDeletedTeam,
   deleteAiproxyGroupChannels,
@@ -24,11 +28,14 @@ import {
   executeAiproxyChannelCleanupJob,
   recoverAiproxyChannelCleanups
 } from '@fastgpt/service/core/ai/model/cleanup';
+import { createModel, createModelsFromTemplates } from '@fastgpt/service/core/ai/model/service';
+import * as templateModule from '@fastgpt/service/core/ai/model/template';
 import { aiProxyClient } from '@fastgpt/service/thirdProvider/aiproxy/client';
 import { getMemberGroupId } from '@fastgpt/service/thirdProvider/aiproxy/group';
 import type { AiproxyGroupChannel } from '@fastgpt/service/thirdProvider/aiproxy/type';
 import { getFakeUsers } from '@test/datas/users';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createFakeChannel = (id: number, groupId: string): AiproxyGroupChannel => ({
   id,
@@ -42,6 +49,10 @@ const createFakeChannel = (id: number, groupId: string): AiproxyGroupChannel => 
 });
 
 describe('team model & AI Proxy channel cleanup outbox', () => {
+  beforeEach(() => {
+    global.systemInstanceConfig = createDefaultInstanceConfig();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -205,7 +216,7 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
     ).toHaveLength(1);
     expect(otherModel._id).toBeDefined();
 
-    // outbox 已包含全部成员分组，且首次入队已触发
+    // outbox 已包含全部成员分组
     const pendingAfterDelete = await catalogRepo.listPendingChannelCleanups!(teamScope);
     expect(pendingAfterDelete).toEqual(expect.arrayContaining([groupA, groupB]));
 
@@ -214,11 +225,11 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
       if (gid === groupA) continue;
       const expectedDeleted = gid === groupB ? 2 : 0;
       await expect(
-        executeAiproxyChannelCleanupJob({ scope: { scope: 'team', teamId }, groupId: gid })
+        executeAiproxyChannelCleanupJob({ scope: teamScope, groupId: gid })
       ).resolves.toBe(expectedDeleted);
     }
     await expect(
-      executeAiproxyChannelCleanupJob({ scope: { scope: 'team', teamId }, groupId: groupA })
+      executeAiproxyChannelCleanupJob({ scope: teamScope, groupId: groupA })
     ).rejects.toThrow('AI Proxy temporarily unavailable (503)');
 
     // 失败后 outbox 仅保留未清空的 groupA，已清空的其他分组均已结案
@@ -231,7 +242,7 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
     const assertValid = vi.fn();
     await recoverAiproxyChannelCleanups(assertValid);
     expect(assertValid).toHaveBeenCalled();
-    expect(enqueuedJobs).toEqual([{ scope: { scope: 'team', teamId }, groupId: groupA }]);
+    expect(enqueuedJobs).toEqual([{ scope: teamScope, groupId: groupA }]);
 
     // 3) 远端恢复后重试执行 groupA：按 100 + 20 分批清空、二次复查确认为空并结案 outbox
     await expect(executeAiproxyChannelCleanupJob(enqueuedJobs[0]!)).resolves.toBe(120);
@@ -239,6 +250,9 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
     expect(channelsByGroup.get(groupA)).toEqual([]);
     expect(channelsByGroup.get(otherGroup)).toHaveLength(2);
     expect(await catalogRepo.listPendingChannelCleanups!(teamScope)).toEqual([]);
+
+    // 4) 已结案任务再次重复投递应为幂等空操作，不触发任何上游调用
+    await expect(executeAiproxyChannelCleanupJob(enqueuedJobs[0]!)).resolves.toBe(0);
 
     const scopesRemaining = await Array.fromAsync(
       catalogRepo.iterateScopesWithPendingChannelCleanups!()
@@ -248,7 +262,7 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
     ).toBe(false);
   });
 
-  it('rolls back model deletion and outbox without enqueueing or touching AI Proxy when leave transaction aborts', async () => {
+  it('rolls back model deletion, issue scan, and outbox without enqueueing or touching AI Proxy when leave transaction aborts', async () => {
     const {
       owner,
       members: [leaving]
@@ -266,7 +280,8 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
         name: 'Rollback Private Model',
         scope: ModelScopeEnum.team,
         teamId,
-        tmbId: leaving.tmbId
+        tmbId: leaving.tmbId,
+        isActive: true
       }
     });
 
@@ -301,11 +316,12 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
       })
     ).not.toBeNull();
     expect(await catalogRepo.listPendingChannelCleanups!(teamScope)).toEqual([]);
+    expect(await catalogRepo.listPendingIssueScans(teamScope)).toEqual([]);
     expect(addJobSpy).not.toHaveBeenCalled();
     expect(groupSpy).not.toHaveBeenCalled();
   });
 
-  it('persists outbox for a leaving member with 0 models and recovers when afterCommit enqueue fails', async () => {
+  it('persists outbox for a leaving member with 0 models, does not block subsequent afterCommit callbacks (T11), and recovers when enqueue fails', async () => {
     const {
       owner,
       members: [leaving]
@@ -337,21 +353,26 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
       };
     });
 
-    // afterCommit 首次投递失败（模拟 Redis 抖动），事务仍应提交且 outbox 留档
+    // T11：挂起中的 BullMQ 入队绝不阻塞后续 afterCommit（如 removeUserFromTeam 的 delUserAllSession）
     const originalAddJob = aiproxyChannelCleanupMQService.addJob.bind(
       aiproxyChannelCleanupMQService
     );
+    const enqueueDeferred = Promise.withResolvers<Awaited<ReturnType<typeof originalAddJob>>>();
     const addJobSpy = vi
       .spyOn(aiproxyChannelCleanupMQService, 'addJob')
-      .mockRejectedValueOnce(new Error('redis temporarily down'));
+      .mockImplementationOnce(() => enqueueDeferred.promise);
+    const nextAfterCommitSpy = vi.fn();
 
     const txResult = await runInTransaction(
-      async (tx) =>
-        deleteMemberTeamModelsInTx({
+      async (tx) => {
+        const result = await deleteMemberTeamModelsInTx({
           teamId,
           tmbId: leaving.tmbId,
           tx
-        }),
+        });
+        tx.afterCommit(nextAfterCommitSpy);
+        return result;
+      },
       {
         repos: [
           AIModelRepoToken,
@@ -362,11 +383,16 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
       }
     );
 
+    // 即使 addJob 尚未 resolve，事务与后续 afterCommit 回调均已立即完成
     expect(txResult).toEqual({ deletedModelIds: [], groupId });
+    expect(nextAfterCommitSpy).toHaveBeenCalledTimes(1);
     expect(addJobSpy).toHaveBeenCalledTimes(1);
     expect(await catalogRepo.listPendingChannelCleanups!(teamScope)).toEqual([groupId]);
 
-    // Redis 恢复后由定时恢复任务补建，Worker 执行后彻底清空并结案
+    // 让首次入队以失败结束（模拟 Redis 抖动），再由定时恢复任务补建并结案
+    enqueueDeferred.reject(new Error('redis temporarily down'));
+    await new Promise((resolve) => setImmediate(resolve));
+
     const recoveredJobs: AiproxyChannelCleanupJobData[] = [];
     addJobSpy.mockImplementation(async (data) => {
       recoveredJobs.push(data);
@@ -374,44 +400,375 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
     });
 
     await recoverAiproxyChannelCleanups(vi.fn());
-    expect(recoveredJobs).toEqual([{ scope: { scope: 'team', teamId }, groupId }]);
+    expect(recoveredJobs).toEqual([{ scope: teamScope, groupId }]);
 
     await expect(executeAiproxyChannelCleanupJob(recoveredJobs[0]!)).resolves.toBe(2);
     expect(remainingChannels).toEqual([]);
     expect(await catalogRepo.listPendingChannelCleanups!(teamScope)).toEqual([]);
   });
 
-  it('returns 0 when AI Proxy is unconfigured, throws without acknowledging if cleanup never converges, chunks >200 groups, and stops recovery when lease expires', async () => {
+  it('registers pendingIssueScans and triggers scan delivery when leaving member deletes active private models (T9)', async () => {
+    const {
+      owner,
+      members: [leaving]
+    } = await getFakeUsers(1);
+    const teamId = owner.teamId;
+    const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+
+    const activePrivateModel = await aiModelRepo.create({
+      data: {
+        model: `leave-issue-scan-${Date.now()}`,
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        name: 'Active Private Model',
+        scope: ModelScopeEnum.team,
+        teamId,
+        tmbId: leaving.tmbId,
+        isActive: true
+      }
+    });
+    const inactivePrivateModel = await aiModelRepo.create({
+      data: {
+        model: `leave-inactive-${Date.now()}`,
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        name: 'Inactive Private Model',
+        scope: ModelScopeEnum.team,
+        teamId,
+        tmbId: leaving.tmbId,
+        isActive: false
+      }
+    });
+
+    const deliverSpy = vi
+      .spyOn(modelIssueScanMQService, 'deliverPending')
+      .mockResolvedValue(undefined);
+
+    await runInTransaction(
+      async (tx) => {
+        await deleteMemberTeamModelsInTx({
+          teamId,
+          tmbId: leaving.tmbId,
+          tx
+        });
+      },
+      {
+        repos: [
+          AIModelRepoToken,
+          AIModelCatalogRepoToken,
+          ResourcePermissionRepoToken,
+          ModelStatusProbeRecordRepoToken
+        ]
+      }
+    );
+
+    const revision = await catalogRepo.readRevision({ scope: teamScope });
+    const pendingScans = await catalogRepo.listPendingIssueScans(teamScope);
+    expect(pendingScans).toHaveLength(1);
+    expect(pendingScans[0]?.revision).toBe(revision);
+    expect(pendingScans[0]?.changes).toEqual(
+      expect.arrayContaining([
+        {
+          modelId: activePrivateModel._id,
+          modelScope: ModelScopeEnum.team,
+          revision,
+          initialStatus: 'active',
+          nextStatus: 'invalid'
+        },
+        {
+          modelId: inactivePrivateModel._id,
+          modelScope: ModelScopeEnum.team,
+          revision,
+          initialStatus: 'disabled',
+          nextStatus: 'invalid'
+        }
+      ])
+    );
+    expect(deliverSpy).toHaveBeenCalledWith(teamScope, expect.anything());
+  });
+
+  it('drains stale pending cleanup before creating new channel for rejoined member reusing tmbId so delayed old job never deletes new channel (T5)', async () => {
+    const {
+      owner,
+      members: [member]
+    } = await getFakeUsers(1);
+    const teamId = owner.teamId;
+    const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
+    const groupId = getMemberGroupId(member.tmbId);
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+
+    // 1. 成员历史离职留下了渠道 901 和尚未执行的 outbox 待办，随后成员重新加入复用同一 tmbId（当前为 active）
+    await catalogRepo.appendPendingChannelCleanups!({
+      scope: teamScope,
+      groupIds: [groupId]
+    });
+
+    const channels: AiproxyGroupChannel[] = [createFakeChannel(901, groupId)];
+    const originalGroup = aiProxyClient.group.bind(aiProxyClient);
+    const listAllMock = vi.fn(async () => [...channels]);
+    const listMock = vi.fn(async () => ({
+      channels: channels.slice(0, 1),
+      total: channels.length
+    }));
+    const batchDeleteMock = vi.fn(async (ids: number[]) => {
+      const idSet = new Set(ids);
+      for (let i = channels.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(channels[i]!.id)) channels.splice(i, 1);
+      }
+    });
+    const createMock = vi.fn(async (data: { name: string }) => {
+      const created = createFakeChannel(902, groupId);
+      created.name = data.name;
+      channels.push(created);
+      return { id: 902 };
+    });
+    vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+      const base = originalGroup(gid);
+      return {
+        ...base,
+        channels: {
+          ...base.channels,
+          list: listMock,
+          listAll: listAllMock,
+          batchDelete: batchDeleteMock,
+          create: createMock
+        }
+      };
+    });
+
+    // 2. 重新加入的成员创建新渠道 902：锁内必须先排空旧渠道 901 并结案 outbox，再创建 902
+    const created = await createChannel({
+      channelType: 'team',
+      teamId,
+      tmbId: member.tmbId,
+      channelData: {
+        name: 'rejoined-channel',
+        type: 1,
+        key: 'sk-rejoined',
+        models: ['gpt-4o-mini']
+      }
+    });
+    expect(created).toEqual({ id: 902 });
+    expect(channels.map((ch) => ch.id)).toEqual([902]);
+    expect(await catalogRepo.listPendingChannelCleanups!(teamScope)).toEqual([]);
+
+    // 3. 延迟到达的旧离职清理任务执行时，查见 outbox 已空直接幂等退出，绝不误删新渠道 902
+    batchDeleteMock.mockClear();
+    await expect(executeAiproxyChannelCleanupJob({ scope: teamScope, groupId })).resolves.toBe(0);
+    expect(batchDeleteMock).not.toHaveBeenCalled();
+    expect(channels.map((ch) => ch.id)).toEqual([902]);
+  });
+
+  it('rejects in-flight team channel and model creation after member leaves or is deleted (T7 & T10)', async () => {
+    const {
+      owner,
+      members: [leaving]
+    } = await getFakeUsers(1);
+    const teamId = owner.teamId;
+    const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+
+    // 将成员置为离职状态
+    await teamMemberRepo.updateStatusByTeamAndId({
+      teamId,
+      id: leaving.tmbId,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
+
+    const createChannelSpy = vi.fn();
+    const originalGroup = aiProxyClient.group.bind(aiProxyClient);
+    vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+      const base = originalGroup(gid);
+      return {
+        ...base,
+        channels: {
+          ...base.channels,
+          create: createChannelSpy
+        }
+      };
+    });
+
+    // T7：离职成员在途创建渠道被锁内拦截，绝不触发上游 create
+    await expect(
+      createChannel({
+        channelType: 'team',
+        teamId,
+        tmbId: leaving.tmbId,
+        channelData: {
+          name: 'late-channel',
+          type: 1,
+          key: 'sk-late',
+          models: []
+        }
+      })
+    ).rejects.toThrow(TeamErrEnum.userNotActive);
+    expect(createChannelSpy).not.toHaveBeenCalled();
+
+    // T10：离职成员在途创建模型与模板安装均在事务内中止，0 模型落库且目录修订号不变
+    const draftModel = {
+      scope: ModelScopeEnum.team,
+      type: ModelTypeEnum.llm as const,
+      provider: 'OpenAI',
+      model: 'late-private-model',
+      name: 'Late Private Model',
+      isActive: true,
+      config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
+    };
+    const revisionBefore = await catalogRepo.readRevision({ scope: teamScope });
+    await expect(
+      createModel({
+        channelType: 'team',
+        teamId,
+        tmbId: leaving.tmbId,
+        modelData: draftModel
+      })
+    ).rejects.toThrow(TeamErrEnum.userNotActive);
+
+    vi.spyOn(templateModule, 'refreshModelTemplates').mockResolvedValue([draftModel]);
+    await expect(
+      createModelsFromTemplates({
+        channelType: 'team',
+        teamId,
+        tmbId: leaving.tmbId,
+        templates: [{ type: draftModel.type, model: draftModel.model }]
+      })
+    ).rejects.toThrow(TeamErrEnum.userNotActive);
+
+    expect(await aiModelRepo.listSortOrdersInScope({ scope: teamScope })).toEqual([]);
+    expect(await catalogRepo.readRevision({ scope: teamScope })).toBe(revisionBefore);
+  });
+
+  it('rolls back batched team model cleanup transaction when probe deletion fails and recovers completely on rerun (T6)', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+    const probeRepo = injectRepo(ModelStatusProbeRecordRepoToken);
+
+    const model = await aiModelRepo.create({
+      data: {
+        model: `tx-rollback-probe-${Date.now()}`,
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        name: 'Probe Rollback Model',
+        scope: ModelScopeEnum.team,
+        teamId,
+        tmbId
+      }
+    });
+    const now = new Date();
+    await probeRepo.create({
+      data: {
+        modelId: model._id,
+        name: model.name,
+        model: model.model,
+        provider: model.provider,
+        type: ModelTypeEnum.llm,
+        status: ModelStatusProbeStatusEnum.green,
+        latencyMs: 50,
+        attempts: 1,
+        startedAt: now,
+        requestStartedAt: now,
+        requestEndedAt: now
+      }
+    });
+
+    const probeInstance = resolveRepoInstance(ModelStatusProbeRecordRepoToken);
+    const deleteProbeSpy = vi
+      .spyOn(probeInstance, 'deleteByModelIds')
+      .mockRejectedValueOnce(new Error('probe delete transient failure'));
+
+    // 首次执行探测记录删除失败：整批事务回滚，模型仍为活跃状态、探测记录仍在、修订号未递增
+    await expect(
+      cleanupTeamModelsForDeletedTeam({ teamId, memberTmbIds: [tmbId] })
+    ).rejects.toThrow('probe delete transient failure');
+    expect(await aiModelRepo.listSortOrdersInScope({ scope: teamScope })).toHaveLength(1);
+    expect(await catalogRepo.readRevision({ scope: teamScope })).toBe(0);
+    expect(
+      await probeRepo.findLatestStatusByModelId({
+        modelId: model._id,
+        minRequestEndedAt: new Date(now.getTime() - 60_000)
+      })
+    ).not.toBeNull();
+
+    // 重跑恢复：模型、探测记录原子清空，修订号递增，outbox 持久化
+    deleteProbeSpy.mockRestore();
+    const rerun = await cleanupTeamModelsForDeletedTeam({ teamId, memberTmbIds: [tmbId] });
+    expect(rerun.deletedModelIds).toEqual([model._id]);
+    expect(await aiModelRepo.listSortOrdersInScope({ scope: teamScope })).toEqual([]);
+    expect(await catalogRepo.readRevision({ scope: teamScope })).toBe(1);
+    expect(
+      await probeRepo.findLatestStatusByModelId({
+        modelId: model._id,
+        minRequestEndedAt: new Date(now.getTime() - 60_000)
+      })
+    ).toBeNull();
+    expect(await catalogRepo.listPendingChannelCleanups!(teamScope)).toEqual([
+      getMemberGroupId(tmbId)
+    ]);
+  });
+
+  it('bounds enqueue concurrency (T8), chunks >200 outbox groups, stops recovery on lease expiry, rejects non-converging cleanup, and returns 0 without AI Proxy', async () => {
     const teamId = createEntityId();
     const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
     const catalogRepo = injectRepo(AIModelCatalogRepoToken);
     const stuckGroupId = getMemberGroupId(createEntityId());
 
-    // 1. 超过 200 个成员分组应按 200 分批持久化，且部分入队失败不阻断整体流程
+    // 1. T8：205 个成员分组按 200+5 分批持久化；fire-and-forget 唤醒受 pLimit(5) 并发限制且不阻塞返回
     const manyTmbIds = Array.from({ length: 205 }, () => createEntityId());
     const catalogInstance = resolveRepoInstance(AIModelCatalogRepoToken);
     const appendSpy = vi.spyOn(catalogInstance, 'appendPendingChannelCleanups');
     const originalAddJob = aiproxyChannelCleanupMQService.addJob.bind(
       aiproxyChannelCleanupMQService
     );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let completedEnqueues = 0;
+    const allEnqueuesSettled = Promise.withResolvers<void>();
     const addJobSpy = vi
       .spyOn(aiproxyChannelCleanupMQService, 'addJob')
-      .mockRejectedValueOnce(new Error('enqueue failed once'))
-      .mockImplementation((data) => originalAddJob(data));
+      .mockImplementation(async (data) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          if (completedEnqueues === 0) {
+            throw new Error('enqueue failed once');
+          }
+          return await originalAddJob(data);
+        } finally {
+          inFlight -= 1;
+          completedEnqueues += 1;
+          if (completedEnqueues >= 205) {
+            allEnqueuesSettled.resolve();
+          }
+        }
+      });
 
     const bulkResult = await cleanupTeamModelsForDeletedTeam({
       teamId,
       memberTmbIds: manyTmbIds
     });
+    // fire-and-forget：返回时 outbox 已落库，但后台入队仍在有界并发推进中
     expect(bulkResult.groupIds).toHaveLength(205);
     expect(appendSpy).toHaveBeenCalledTimes(2);
     expect(appendSpy.mock.calls[0]?.[0].groupIds).toHaveLength(200);
     expect(appendSpy.mock.calls[1]?.[0].groupIds).toHaveLength(5);
     expect(await catalogRepo.listPendingChannelCleanups!(teamScope)).toHaveLength(205);
+    expect(completedEnqueues).toBeLessThan(205);
+
+    await allEnqueuesSettled.promise;
     expect(addJobSpy).toHaveBeenCalledTimes(205);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
 
     // 2. recoverAiproxyChannelCleanups 遇到租约失效（assertValid 抛错）立即中止
-    addJobSpy.mockClear();
+    addJobSpy.mockReset().mockImplementation((data) => originalAddJob(data));
     let ticks = 0;
     await expect(
       recoverAiproxyChannelCleanups(() => {
@@ -443,7 +800,7 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
 
     await expect(
       executeAiproxyChannelCleanupJob({
-        scope: { scope: 'team', teamId },
+        scope: teamScope,
         groupId: stuckGroupId
       })
     ).rejects.toThrow(

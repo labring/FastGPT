@@ -14,7 +14,9 @@ import type { DbReadOptions, DbSession } from '../../../types';
 import {
   AIModelCatalogDefaultsReadSchema,
   AIModelCatalogDomainReadSchema,
+  AIModelCatalogPendingChannelCleanupsReadSchema,
   AIModelCatalogRevisionReadSchema,
+  AIModelCatalogScopeReadSchema,
   AIModelCatalogScopeSchema,
   PendingModelIssueScanSchema,
   UpsertSystemDefaultModelIdsWriteSchema,
@@ -303,29 +305,30 @@ export class MongoAIModelCatalogRepository
     const catalog = await this.model
       .findOne(
         filter,
-        { pendingChannelCleanups: 1 },
+        { _id: 1, pendingChannelCleanups: 1 },
         {
           ...readOpts,
           readConcern: { level: 'majority' }
         }
       )
       .lean();
-    if (!Array.isArray(catalog?.pendingChannelCleanups)) {
+    if (catalog === null) {
       return [];
     }
-    return catalog.pendingChannelCleanups.filter(
-      (groupId): groupId is string => typeof groupId === 'string' && groupId.length > 0
-    );
+    return this.parseRow(catalog, AIModelCatalogPendingChannelCleanupsReadSchema)
+      .pendingChannelCleanups;
   }
 
   async acknowledgeChannelCleanups({
     scope,
-    groupIds
+    groupIds,
+    tx
   }: {
     scope: AIModelCatalogScope;
     groupIds: readonly string[];
+    tx?: DbSession;
   }): Promise<void> {
-    const txOpts = this.txOpts();
+    const txOpts = this.txOpts(tx);
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
     const uniqueGroupIds = Array.from(
       new Set(groupIds.map((id) => id.trim()).filter((id) => id.length > 0))
@@ -335,6 +338,7 @@ export class MongoAIModelCatalogRepository
     }
 
     const filter = this.buildScopeFilter(parsedScope);
+    const inActiveTx = this.isInActiveTransaction(txOpts);
     await this.model.updateOne(
       {
         ...filter,
@@ -368,7 +372,10 @@ export class MongoAIModelCatalogRepository
           }
         }
       ],
-      { ...txOpts, writeConcern: { w: 'majority' } }
+      {
+        ...txOpts,
+        ...(!inActiveTx ? { writeConcern: { w: 'majority' as const } } : {})
+      }
     );
   }
 
@@ -386,11 +393,10 @@ export class MongoAIModelCatalogRepository
       .lean()
       .cursor({ batchSize: 100 });
     try {
-      for await (const { scope, teamId } of cursor) {
-        if (scope === ModelScopeEnum.system) {
-          yield { scope };
-        } else if (teamId) {
-          yield { scope, teamId: String(teamId) };
+      for await (const doc of cursor) {
+        const parsed = AIModelCatalogScopeReadSchema.safeParse(doc);
+        if (parsed.success) {
+          yield parsed.data;
         }
       }
     } finally {

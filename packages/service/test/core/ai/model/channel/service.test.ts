@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
@@ -165,9 +169,19 @@ describe('getChannelTypeMetas', () => {
 });
 
 describe('channel service', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     global.systemInstanceConfig = createDefaultInstanceConfig();
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    await teamMemberRepo.deleteByTeam({ teamId: TEAM_ID });
+    await teamMemberRepo.create({
+      data: {
+        _id: TMB_ID,
+        teamId: TEAM_ID,
+        userId: createEntityId(),
+        status: TeamMemberStatusEnum.active
+      }
+    });
     mocks.group.list.mockResolvedValue({ channels: [], total: 0 });
     mocks.group.listAll.mockResolvedValue([]);
     mocks.group.batchUpdateStatus.mockImplementation(async (ids: number[]) => ({
