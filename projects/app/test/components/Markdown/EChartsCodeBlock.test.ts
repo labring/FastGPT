@@ -292,19 +292,28 @@ describe('EChartsCodeBlock', () => {
 
   it.each([
     { tooltip: [2], lines: ['amount: 5'] },
-    { tooltip: [2, 0], lines: ['amount: 5', 'x: 1'] }
+    { tooltip: [2, 0], lines: ['amount: 5', 'x: 1'] },
+    { tooltip: [4, 5, 6], lines: ['date: 2026/01/01 15:04:22', 'total: 12,500', 'missing: -'] }
   ])('shows only the selected GL dimensions in order ($tooltip)', async ({ tooltip, lines }) => {
     const { formatGlTooltip } = await import('@/components/Markdown/utils/echartsTooltip');
-    const values = [[1, 2, 5, 9876]];
+    const values = [[1, 2, 5, 9876, '2026-01-01 15:04:22', 12500, null]];
     const dimensions = echarts.helper.createDimensions(values, {
-      dimensionsDefine: ['x', 'y', 'amount', 'extra'],
+      dimensionsDefine: [
+        'x',
+        'y',
+        'amount',
+        'extra',
+        { name: 'date', type: 'time' },
+        'total',
+        'missing'
+      ],
       coordDimensions: ['x', 'y', 'z'],
       encodeDefine: { tooltip }
     });
     const data = new echarts.List(dimensions, new echarts.Model({ name: 'Sales' }));
     data.initData(values);
 
-    expect(formatGlTooltip(data, 0)).toBe(['Sales', ...lines].join('\n'));
+    expect(formatGlTooltip(echarts, { data, index: 0 })).toBe(['Sales', ...lines].join('\n'));
   });
 
   it('waits for echarts-gl registration before initializing a 3D chart', async () => {
