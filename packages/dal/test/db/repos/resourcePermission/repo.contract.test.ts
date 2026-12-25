@@ -1573,13 +1573,15 @@ describe.each(
       },
       { repos: [ResourcePermissionRepoToken] }
     );
-    expect(
-      await repo.findByResource({
-        teamId: nullTrackTeamId,
-        resourceType: PerResourceTypeEnum.team
-      })
-    ).toHaveLength(1);
+    const afterReplace = await repo.findByResource({
+      teamId: nullTrackTeamId,
+      resourceType: PerResourceTypeEnum.team
+    });
+    expect(afterReplace).toHaveLength(1);
+    expect(afterReplace[0]?.permission).toBe(WriteRoleVal);
+    expect(afterReplace[0]?.resourceId).toBeUndefined();
     if (ctx.dialect === 'oceanbase') {
+      expect(Object.hasOwn(afterReplace[0]!, 'resourceId')).toBe(false);
       expect(
         await repo.findByTeam({
           teamId: nullTrackTeamId,
