@@ -15,23 +15,15 @@ const ModelReferenceListModal = ({
   title,
   resourceType,
   list,
-  isLoading,
-  isLoadingMore,
-  isEmpty,
   hiddenCount = 0,
   scrollProps,
-  onRetry,
   onClose
 }: {
   title: string;
   resourceType: 'app' | 'dataset';
   list: ModelImpactResourcesResponse['list'];
-  isLoading: boolean;
-  isLoadingMore: boolean;
-  isEmpty: boolean;
   hiddenCount?: number;
   scrollProps: ScrollProps;
-  onRetry?: () => void;
   onClose: () => void;
 }) => {
   const { t } = useSafeTranslation();
@@ -45,7 +37,7 @@ const ModelReferenceListModal = ({
       aria-label={title}
       size={'md'}
       isCentered
-      isLoading={isLoading}
+      isLoading={scrollProps.isInitialLoading}
       onClose={onClose}
       borderRadius={'semilg'}
       headerStyles={{ px: [4, 8] }}
@@ -152,7 +144,7 @@ const ModelReferenceListModal = ({
             ))}
           </Tbody>
         </Table>
-        {isEmpty && hiddenCount === 0 && (
+        {scrollProps.isEmpty && hiddenCount === 0 && (
           <Text py={4} textAlign={'center'} color={'myGray.500'}>
             {t('config_model:dashboard_no_data')}
           </Text>
@@ -162,18 +154,10 @@ const ModelReferenceListModal = ({
             {t('common:related_apps_hidden', { count: hiddenCount })}
           </Text>
         )}
-        {isLoadingMore && (
+        {scrollProps.isLoadingMore && (
           <Text role={'status'} py={2} textAlign={'center'} fontSize={'xs'} color={'myGray.500'}>
             {t('common:is_requesting')}
           </Text>
-        )}
-        {onRetry && (
-          <Flex role={'alert'} py={4} align={'center'} justify={'center'} gap={2}>
-            <Text>{t('common:request_error')}</Text>
-            <Button size={'xs'} variant={'whiteBase'} onClick={onRetry}>
-              {t('config_model:retry')}
-            </Button>
-          </Flex>
         )}
       </ScrollList>
     </MyModal>

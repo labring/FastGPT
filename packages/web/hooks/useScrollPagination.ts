@@ -29,7 +29,6 @@ type RefreshTiming =
 
 type CommonScrollOptions<P, T, R> = RefreshTiming & {
   params?: P;
-  scrollLoadType?: 'top' | 'bottom';
   pageSize?: number;
   refreshDeps?: unknown[];
   disabled?: boolean;
@@ -107,7 +106,6 @@ function useScrollPaginationImpl<P, T, C, R>(
     debounceWait,
     initialPage,
     mode = 'offset',
-    scrollLoadType,
     onSuccess
   }: CommonScrollOptions<P, T, R> & {
     mode?: 'offset' | 'cursor';
@@ -310,9 +308,15 @@ function useScrollPaginationImpl<P, T, C, R>(
     const removed = current.length - next.length;
     if (update === 'all' || removed > 0) {
       reset();
-      consumedOffsetRef.current =
-        update === 'all' ? 0 : Math.max(0, consumedOffsetRef.current - removed);
-      setTotal(update === 'all' ? 0 : Math.max(0, getTotal() - removed));
+      if (mode === 'offset') {
+        consumedOffsetRef.current =
+          update === 'all' ? 0 : Math.max(0, consumedOffsetRef.current - removed);
+        setTotal(update === 'all' ? 0 : Math.max(0, getTotal() - removed));
+      } else if (update === 'all') {
+        // 局部删除不改变服务端游标，只有清空全部才终止续页。
+        nextCursorRef.current = undefined;
+        setHasMore(false);
+      }
     }
     // 组内删除可能只更新行内容。未命中时保留列表引用，避免中断当前结果的后台刷新。
     if (removed || next.some((row, index) => row !== current[index])) setData(next);
@@ -348,7 +352,6 @@ function useScrollPaginationImpl<P, T, C, R>(
   const isLoadingMore = isLoading && !isInitialLoading;
   const isEmpty = !error && loaded && !data.length && !hasMore && !isLoading;
   const scrollProps = {
-    scrollLoadType,
     disabled,
     hasMore,
     isInitialLoading,

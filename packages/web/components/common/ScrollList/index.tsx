@@ -30,7 +30,6 @@ export type ScrollProps = {
   EmptyTip?: ReactNode;
   showNoMoreTip?: boolean;
   showPaginationTip?: boolean;
-  scrollLoadType?: 'top' | 'bottom';
   linked?: {
     prev: Direction;
     next: Direction;
@@ -54,7 +53,6 @@ export default function ScrollList({
   EmptyTip,
   showNoMoreTip = true,
   showPaginationTip = true,
-  scrollLoadType = 'bottom',
   linked,
   children,
   ...props
@@ -68,7 +66,7 @@ export default function ScrollList({
     if (linked && !linked.prev.loading) linked.restoreAnchor();
   }, [linked, children]);
 
-  const check = useMemoizedFn((auto = false) => {
+  const check = useMemoizedFn(() => {
     const node = ref.current;
     if (!node || disabled || isInitialLoading || (linked && error)) return;
     const { scrollTop, scrollHeight, clientHeight } = node;
@@ -77,14 +75,9 @@ export default function ScrollList({
       const { prev, next } = linked;
       if (bottom <= 200 && next.hasMore && !next.loading && !next.error) next.load();
       if (scrollTop <= 200 && prev.hasMore && !prev.loading && !prev.error) prev.load();
-    } else if (
-      clientHeight > 0 &&
-      hasMore &&
-      !isLoadingMore &&
-      !error &&
-      (scrollLoadType === 'top' ? !auto && scrollTop < 100 : bottom <= 100)
-    )
+    } else if (clientHeight > 0 && hasMore && !isLoadingMore && !error && bottom <= 100) {
       loadMore?.();
+    }
   });
   const { run: scheduleLinked } = useDebounceFn(() => check(), { wait: 200 });
   const { run: checkScroll } = useThrottleFn(() => check(), { wait: 50 });
@@ -92,7 +85,7 @@ export default function ScrollList({
     target: ref,
     passive: true
   });
-  const autoLoad = useMemoizedFn(() => (linked ? scheduleLinked() : check(true)));
+  const autoLoad = linked ? scheduleLinked : check;
   useEffect(() => {
     if (!ref.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(autoLoad);
@@ -116,7 +109,14 @@ export default function ScrollList({
     if (!error && !loading && !hasMore && !showNoMoreTip) return null;
     if (linked && !error && (!loading || !showLoading)) return null;
     return (
-      <Box textAlign="center" flexShrink={0} color="blackAlpha.500" fontSize="xs" pt={2}>
+      <Box
+        role={error ? 'alert' : undefined}
+        textAlign="center"
+        flexShrink={0}
+        color="blackAlpha.500"
+        fontSize="xs"
+        pt={2}
+      >
         {loading ? (
           t('common:is_requesting')
         ) : error || hasMore ? (
@@ -154,10 +154,10 @@ export default function ScrollList({
       flexDirection={linked ? undefined : 'column'}
       {...props}
     >
-      {linked ? hint(linked.prev, linked.showPrevLoading) : scrollLoadType === 'top' && footer}
+      {linked && hint(linked.prev, linked.showPrevLoading)}
       {linked && error && retry && hint({ loading: false, error, load: retry, hasMore: true })}
       <ScrollContainerContext.Provider value={ref}>{children}</ScrollContainerContext.Provider>
-      {linked ? hint(linked.next) : scrollLoadType === 'bottom' && footer}
+      {linked ? hint(linked.next) : footer}
       {isEmpty && EmptyTip}
     </Box>
   );

@@ -15,33 +15,28 @@ const RelatedDatasetAppsModal = ({
 }) => {
   const { t } = useSafeTranslation();
   const [hiddenCount, setHiddenCount] = useState(0);
-  const { data, isEmpty, isInitialLoading, isLoadingMore, error, scrollProps } =
-    useScrollPagination(
-      async (params: GetReferencedAppsQuery, cancelToken) => {
-        const result = await getReferencedApps(params, cancelToken);
-        if (!cancelToken?.signal.aborted) setHiddenCount(result.hiddenCount);
-        return {
-          list: result.list.map(({ _id, ...app }) => ({ id: _id, ...app })),
-          total: result.total ?? result.list.length
-        };
-      },
-      {
-        params: { resourceType: 'dataset' as const, resourceId: datasetId },
-        showErrorToast: false
-      }
-    );
+  const { data, scrollProps } = useScrollPagination(
+    async (params: GetReferencedAppsQuery, cancelToken) => {
+      const result = await getReferencedApps(params, cancelToken);
+      if (!cancelToken?.signal.aborted) setHiddenCount(result.hiddenCount);
+      return {
+        list: result.list.map(({ _id, ...app }) => ({ id: _id, ...app })),
+        total: result.total ?? result.list.length
+      };
+    },
+    {
+      params: { resourceType: 'dataset' as const, resourceId: datasetId },
+      showErrorToast: false
+    }
+  );
 
   return (
     <ModelReferenceListModal
       title={t('config_model:personal_related_apps')}
       resourceType={'app'}
       list={data}
-      isLoading={isInitialLoading}
-      isLoadingMore={isLoadingMore}
-      isEmpty={isEmpty}
       hiddenCount={hiddenCount}
       scrollProps={scrollProps}
-      onRetry={error ? scrollProps.retry : undefined}
       onClose={onClose}
     />
   );

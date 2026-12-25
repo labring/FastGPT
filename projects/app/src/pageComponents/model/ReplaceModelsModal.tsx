@@ -885,11 +885,10 @@ const ModelImpactResourcesModal = ({
   onClose
 }: ImpactResourceSelection & { onClose: () => void }) => {
   const { t } = useSafeTranslation();
-  const { data, total, isEmpty, isInitialLoading, isLoadingMore, error, scrollProps } =
-    useScrollPagination(getModelImpactResources, {
-      params: { modelId, resourceType },
-      showErrorToast: false
-    });
+  const { data, total, isEmpty, scrollProps } = useScrollPagination(getModelImpactResources, {
+    params: { modelId, resourceType },
+    showErrorToast: false
+  });
   const title = t(impactCountText[resourceType], {
     count: data.length > 0 || isEmpty ? total : count
   });
@@ -898,11 +897,7 @@ const ModelImpactResourcesModal = ({
       title={title}
       resourceType={resourceType}
       list={data}
-      isLoading={isInitialLoading}
-      isLoadingMore={isLoadingMore}
-      isEmpty={isEmpty}
       scrollProps={scrollProps}
-      onRetry={error ? scrollProps.retry : undefined}
       onClose={onClose}
     />
   );

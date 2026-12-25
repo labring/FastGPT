@@ -3,7 +3,11 @@
 import React, { useEffect, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PaginationType, PaginationResponseType } from '@fastgpt/global/openapi/api';
+import type {
+  CursorPaginationResponse,
+  PaginationType,
+  PaginationResponseType
+} from '@fastgpt/global/openapi/api';
 import { useScrollPagination } from '../../hooks/useScrollPagination';
 import ScrollList, { type ScrollProps } from '../../components/common/ScrollList';
 import MyBox from '../../components/common/MyBox';
@@ -33,6 +37,7 @@ vi.mock('@chakra-ui/react', () => ({
         {
           ref,
           id: props.id,
+          role: props.role,
           onScroll: props.onScroll,
           onClick: props.onClick,
           'data-testid': props['data-testid'],
@@ -73,7 +78,6 @@ type HarnessProps = {
   disabled?: boolean;
   debounceWait?: number;
   initialPage?: ListResponse;
-  scrollLoadType?: 'top' | 'bottom';
 };
 
 const MemoScrollConsumer = React.memo(function MemoScrollConsumer({
@@ -106,7 +110,6 @@ const Harness = ({
   disabled = false,
   debounceWait,
   initialPage,
-  scrollLoadType = 'bottom',
   scrollDataProps: extraScrollListProps
 }: HarnessProps) => {
   const state = useScrollPagination(api, {
@@ -120,7 +123,6 @@ const Harness = ({
     debounceWait,
     initialPage,
     manual: !!initialPage,
-    scrollLoadType,
     refreshByIds: refreshApi ? { getId: (item) => item.split(':')[0], api: refreshApi } : undefined
   });
 
@@ -362,6 +364,59 @@ describe('useScrollPagination', () => {
     }
   });
 
+  const renderLogs = async (
+    root: Root,
+    api: () => Promise<CursorPaginationResponse<string, string>>
+  ) => {
+    const useLogs = () =>
+      useScrollPagination<Record<string, never>, string, string>(api, { mode: 'cursor' });
+    let state: ReturnType<typeof useLogs>;
+    function Logs() {
+      const current = useLogs();
+      useEffect(() => {
+        state = current;
+      });
+      return null;
+    }
+    await act(async () => root.render(React.createElement(Logs)));
+    return () => state;
+  };
+
+  it('continues from the server cursor after a deletion and stops after clearing all rows', async () => {
+    const root = createRoot(document.createElement('div'));
+    const api = vi
+      .fn()
+      .mockResolvedValueOnce({ list: ['a', 'b'], nextCursor: 'abc' })
+      .mockResolvedValueOnce({ list: ['c'], nextCursor: 'def' })
+      .mockResolvedValueOnce({ list: ['new'] });
+    try {
+      const state = await renderLogs(root, api);
+      await act(async () => {
+        state().removeFromPage((rows) => rows.slice(1));
+      });
+      expect(state().hasMore).toBe(true);
+      await act(async () => {
+        await state().loadMore();
+      });
+      expect(api.mock.calls[1][0]).toEqual({ cursor: 'abc' });
+      expect(state().data).toEqual(['b', 'c']);
+      await act(async () => {
+        state().removeFromPage('all');
+        await state().loadMore();
+      });
+      expect(state().data).toEqual([]);
+      expect(state().hasMore).toBe(false);
+      expect(api).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await state().refreshList();
+      });
+      expect(api.mock.calls[2][0]).toEqual({});
+      expect(state().data).toEqual(['new']);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('omits the initial cursor and retries a failed page at the same cursor', async () => {
     const root = createRoot(document.createElement('div'));
     const api = vi
@@ -369,40 +424,24 @@ describe('useScrollPagination', () => {
       .mockResolvedValueOnce({ list: ['a'], nextCursor: 'abc' })
       .mockRejectedValueOnce(new Error('failed'))
       .mockResolvedValueOnce({ list: ['b'] });
-    let state!: {
-      loadMore: () => Promise<unknown>;
-      error: Error | null;
-      data: string[];
-      hasMore: boolean;
-      scrollProps: { retry: () => Promise<unknown> };
-    };
-    function Logs() {
-      const current = useScrollPagination<Record<string, never>, string, string>(api, {
-        mode: 'cursor'
-      });
-      useEffect(() => {
-        state = current;
-      });
-      return null;
-    }
-    await act(async () => root.render(React.createElement(Logs)));
+    const state = await renderLogs(root, api);
     await act(async () => {
-      await state.loadMore();
+      await state().loadMore();
     });
-    expect(state.error?.message).toBe('failed');
+    expect(state().error?.message).toBe('failed');
     await act(async () => {
-      await state.scrollProps.retry();
+      await state().scrollProps.retry();
     });
     await act(async () => {
-      await state.loadMore();
+      await state().loadMore();
     });
     expect(api.mock.calls.map(([position]) => position)).toEqual([
       {},
       { cursor: 'abc' },
       { cursor: 'abc' }
     ]);
-    expect(state.data).toEqual(['a', 'b']);
-    expect(state.hasMore).toBe(false);
+    expect(state().data).toEqual(['a', 'b']);
+    expect(state().hasMore).toBe(false);
     await act(async () => root.unmount());
   });
 
@@ -583,22 +622,35 @@ describe('useScrollPagination', () => {
       scrollHeight: { value: 180, configurable: true },
       clientHeight: { value: 200, configurable: true }
     });
-    await act(async () => {
-      scroller.scrollTop = 0;
-      scroller.dispatchEvent(new Event('scroll'));
-    });
-    expect(requests).toHaveLength(3);
-    expect(requests[2].params.offset).toBe(2);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        scroller.scrollTop = 0;
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+      expect(requests).toHaveLength(3);
+      expect(requests[2].params.offset).toBe(2);
 
-    // 追加分页失败不触发 memo 消费方重渲染 ScrollList，后续滚动仍需暂停自动重试。
-    await act(async () => requests[2].reject(new Error('page 2 failed')));
-    expect(onState.mock.lastCall?.[0].error?.message).toBe('page 2 failed');
-
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      scroller.dispatchEvent(new Event('scroll'));
-    });
+      // 隐藏常规分页提示时，续页失败仍暂停自动加载，只允许用户显式重试。
+      await act(async () => requests[2].reject(new Error('page 2 failed')));
+      expect(onState.mock.lastCall?.[0].error?.message).toBe('page 2 failed');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+        scroller.dispatchEvent(new Event('scroll'));
+        await vi.advanceTimersByTimeAsync(50);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(requests).toHaveLength(3);
+    expect(scroller.querySelectorAll('button')).toHaveLength(1);
+    const retry = scroller.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toBe('common:refresh');
+    await act(async () => retry?.click());
+    expect(requests[3].params.offset).toBe(2);
+    await act(async () => requests[3].resolve({ list: ['three', 'four'], total: 4 }));
+    expect(scroller.querySelector('[role="alert"]')).toBeNull();
+    expect(onState.mock.lastCall?.[0].data).toEqual(['one', 'two', 'three', 'four']);
     await act(async () => root.unmount());
   });
 
@@ -792,17 +844,51 @@ describe('useScrollPagination 自动补页', () => {
     await act(async () => root.unmount());
   });
 
-  it.each(['hidden', 'disabled', 'top'] as const)('%s 列表不自动补页', async (mode) => {
+  it('单向列表滚到顶部不加载，触底后按服务端顺序追加', async () => {
+    const { api, requests } = createDeferredApi();
+    const root = createRoot(document.createElement('div'));
+    const ref = React.createRef<HTMLDivElement>();
+    const onState = vi.fn<HarnessProps['onState']>();
+    vi.useFakeTimers();
+    try {
+      await renderHarness(root, {
+        query: 'down',
+        api,
+        onState,
+        scrollDataProps: { scrollContainerRef: ref }
+      });
+      const scroller = ref.current!;
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 200 },
+        scrollHeight: { value: 600 }
+      });
+      await act(async () => requests[0].resolve({ list: ['one'], total: 2 }));
+      await act(async () => {
+        scroller.dispatchEvent(new Event('scroll'));
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(requests).toHaveLength(1);
+      await act(async () => {
+        scroller.scrollTop = 400;
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+      expect(requests[1].params.offset).toBe(1);
+      await act(async () => requests[1].resolve({ list: ['two'], total: 2 }));
+      expect(onState.mock.lastCall?.[0].data).toEqual(['one', 'two']);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['hidden', 'disabled'] as const)('%s 列表不自动补页', async (mode) => {
     const { api, requests } = createDeferredApi();
     const host = document.createElement('div');
     const root = createRoot(host);
     const props: HarnessProps = {
       query: mode,
       api,
-      onState: vi.fn(),
-      scrollLoadType: mode === 'top' ? 'top' : 'bottom',
-      // 向上加载需要传入 ref，以便沿用原有的滚动锚点恢复。
-      scrollDataProps: { scrollContainerRef: React.createRef<HTMLDivElement>() }
+      onState: vi.fn()
     };
     await renderHarness(root, props);
     const scroller = host.querySelector<HTMLDivElement>('[data-testid="scroll-data"]')!;

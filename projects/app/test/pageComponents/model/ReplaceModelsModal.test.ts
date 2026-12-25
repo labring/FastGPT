@@ -408,6 +408,27 @@ describe('ReplaceModelsModal', () => {
     expect(postReplaceModelReferences).not.toHaveBeenCalled();
   });
 
+  it('offers one retry for failed impact resources and removes the alert on success', async () => {
+    vi.mocked(getModelImpactResources)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({
+        total: 1,
+        list: [{ id: '68ad85a7463006c963799a05', name: 'Affected' }]
+      });
+    await render();
+    await click('config_model:replace_app_count');
+
+    const list = container.querySelector('table')!.parentElement!;
+    expect(list.querySelectorAll('button')).toHaveLength(1);
+    expect(list.querySelector('[role="alert"]')?.textContent).toContain('common:load_failed');
+    await click('common:refresh');
+    expect(vi.mocked(getModelImpactResources).mock.calls.map(([params]) => params.offset)).toEqual([
+      0, 0
+    ]);
+    expect(list.textContent).toContain('Affected');
+    expect(list.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('shows resource-specific columns without a manual load more control', async () => {
     const impact = getSummary(['upcoming-1']);
     impact.items[0].datasetCount = 1;
