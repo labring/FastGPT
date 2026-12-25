@@ -1,6 +1,7 @@
 import { Box, Button, Flex, HStack } from '@chakra-ui/react';
 import Avatar from '../../../common/Avatar';
 import MyBox from '../../../common/MyBox';
+import MyTooltip from '../../../common/MyTooltip';
 import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { useTranslation } from 'next-i18next';
 import MyIcon from '../../../common/Icon';
@@ -97,6 +98,7 @@ const ToolCard = ({
     isTeamPluginSource(item.source) &&
     item.teamInstallStatus === 'installed' &&
     !!onDelete;
+  const authorText = `by ${item.author || systemTitle || 'FastGPT'}`;
 
   useEffect(() => {
     if (displayTags.length === 0) return;
@@ -373,17 +375,28 @@ const ToolCard = ({
 
       <Flex
         w={'full'}
-        h={isMarketplaceVariant ? '30px' : undefined}
+        h={isMarketplaceVariant ? '30px' : '32px'}
+        mt={isMarketplaceVariant ? undefined : 1}
+        flexShrink={0}
+        gap={2}
         fontSize={isMarketplaceVariant ? '12px' : 'mini'}
         lineHeight={isMarketplaceVariant ? '18px' : undefined}
         alignItems={'end'}
         justifyContent={'space-between'}
       >
-        <Box
-          className="author-info"
-          color={isMarketplaceVariant ? '#667085' : 'myGray.500'}
-          mt={isMarketplaceVariant ? undefined : 3}
-        >{`by ${item.author || systemTitle || 'FastGPT'}`}</Box>
+        <MyTooltip label={authorText} showOnlyWhenOverflow>
+          <Box
+            className="author-info"
+            color={isMarketplaceVariant ? '#667085' : 'myGray.500'}
+            flex={'1 1 auto'}
+            minW={0}
+            overflow={'hidden'}
+            textOverflow={'ellipsis'}
+            whiteSpace={'nowrap'}
+          >
+            {authorText}
+          </Box>
+        </MyTooltip>
         {/*TODO: when statistics is ready*/}
         {/*<Flex flexDirection={'row'} gap={1} className="download-count" color={'myGray.500'} mt={3}>
           <MyIcon name="common/downloadLine" />
@@ -394,7 +407,7 @@ const ToolCard = ({
               : `${(item.downloadCount / 1000).toFixed(1)}k`}
         </Flex>*/}
 
-        <Flex gap={2} alignItems={'center'} ml={'auto'}>
+        <Flex gap={2} alignItems={'center'} ml={'auto'} flexShrink={0}>
           {showMarketplaceUninstallButton ? (
             <Button
               className="install-button"
