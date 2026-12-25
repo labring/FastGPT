@@ -13,6 +13,10 @@ import {
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { presignVariablesFileUrls } from '@fastgpt/service/core/chat/utils';
+import {
+  stripChatConfigSecretsForPreview,
+  stripClientSecretInputs
+} from '@fastgpt/service/core/app/tool/secretConfig';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
@@ -108,17 +112,22 @@ async function handler(req: NextApiRequest): Promise<InitChatResponseType> {
       };
     })();
     const isAppChat = sourceType === ChatSourceTypeEnum.app;
-    const pluginInputs = isAppChat
+    const rawPluginInputs = isAppChat
       ? (chat?.pluginInputs ??
         nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput)?.inputs ??
         [])
       : [];
+    const pluginInputs = stripClientSecretInputs({
+      inputs: rawPluginInputs,
+      flowNodeType: FlowNodeTypeEnum.pluginInput
+    });
     const variables = isAppChat
       ? await presignVariablesFileUrls({
           variables: chat?.variables,
           variableConfig: appChatConfig.variables
         })
       : {};
+    const safeAppChatConfig = stripChatConfigSecretsForPreview(appChatConfig);
 
     return InitChatResponseSchema.parse({
       chatId,
@@ -132,7 +141,7 @@ async function handler(req: NextApiRequest): Promise<InitChatResponseType> {
         : chat?.hasBeenRead,
       app: {
         ...appInfo,
-        chatConfig: appChatConfig,
+        chatConfig: safeAppChatConfig,
         chatModels: isAppChat
           ? await getChatModelNameListByModules(nodes, { teamId: String(teamId) })
           : [],

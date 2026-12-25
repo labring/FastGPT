@@ -1,10 +1,12 @@
 import z from 'zod';
+import { SecretMaskedValue } from './constants';
 import {
   CompatibleSecretValueSchema,
   SecretValueParseSchema,
   type ReferenceValue,
   type SecretValueType,
-  SecretValueTypeSchema
+  SecretValueTypeSchema,
+  type StoreSecretValueType
 } from './type';
 
 export type SecretValueReferenceResolver = (ref: ReferenceValue) => unknown;
@@ -48,6 +50,37 @@ export const getSecretCipherValue = (value: unknown): string | undefined => {
 export const getSecretReferenceValue = (value: unknown): ReferenceValue | undefined => {
   const secretValue = parseSecretValue(value);
   return secretValue && 'ref' in secretValue ? secretValue.ref : undefined;
+};
+
+/** 判断凭据值是否为面向客户端的脱敏占位标记。 */
+export const isMaskedSecretValue = (value: unknown): boolean =>
+  getSecretCipherValue(value) === SecretMaskedValue;
+
+/** 判断凭据值是否携带真实（非空且非占位）密文。 */
+export const isRawSecretCipherValue = (value: unknown): boolean => {
+  const cipher = getSecretCipherValue(value);
+  return cipher !== undefined && cipher !== '' && cipher !== SecretMaskedValue;
+};
+
+/** 将单个凭据脱敏为前端编辑态可识别的占位标记；引用与未配置项保持原语义。 */
+export const maskSecretValue = (value: unknown): unknown => {
+  const secretValue = parseSecretValue(value);
+  if (!secretValue) return value;
+  if ('ref' in secretValue) return secretValue;
+  return isSecretValueConfigured(secretValue) ? { secret: SecretMaskedValue } : { value: '' };
+};
+
+/** 将凭据表中的所有已配置静态凭据脱敏为占位标记，禁止向客户端输出真实密文或明文。 */
+export const maskStoreSecretValue = (
+  storeSecret: StoreSecretValueType = {}
+): StoreSecretValueType => {
+  return Object.fromEntries(
+    Object.entries(storeSecret).map(([key, value]) => {
+      const masked = maskSecretValue(value);
+      const parsed = parseSecretValue(masked);
+      return [key, parsed ?? { value: '' }];
+    })
+  );
 };
 
 /** 两个凭据编辑器共用引用摘要；历史引用数组保持逐项展示，非法值显示为空。 */

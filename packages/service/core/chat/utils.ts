@@ -8,7 +8,10 @@ import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { maskSecretValue } from '@fastgpt/global/common/secret/utils';
+import { resolveClientSecretValue } from '../../common/secret/utils';
 
 type ChatFileValueWithPreview = Partial<UserChatItemFileItemType>;
 type ChatFilePreviewUrlGetter = (key: string, filename?: string) => Promise<string | undefined>;
@@ -157,7 +160,9 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
             value:
               input.type === FlowNodeInputTypeEnum.fileSelect
                 ? await addPreviewUrlToValue(input.value)
-                : input.value
+                : input.type === FlowNodeInputTypeEnum.password
+                  ? maskSecretValue(input.value)
+                  : input.value
           }))
         )
       }
@@ -226,6 +231,12 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
               const renderTypeList = Array.isArray(input.renderTypeList)
                 ? input.renderTypeList
                 : undefined;
+              if (renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
+                return {
+                  ...input,
+                  value: maskSecretValue(input.value)
+                };
+              }
               if (!renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) {
                 return { ...input };
               }
@@ -273,6 +284,10 @@ export const presignVariablesFileUrls = async ({
 
   await Promise.all(
     variableConfig.map(async (item) => {
+      if (item.type === VariableInputEnum.password && Object.hasOwn(cloneVars, item.key)) {
+        cloneVars[item.key] = maskSecretValue(cloneVars[item.key]);
+        return;
+      }
       if (item.type === VariableInputEnum.file) {
         const files = formatFileValueList(variables[item.key]);
         cloneVars[item.key] = await Promise.all(
@@ -292,4 +307,48 @@ export const presignVariablesFileUrls = async ({
   );
 
   return cloneVars;
+};
+
+/**
+ * 合并会话历史变量与本次请求变量：
+ * - 拒绝客户端在密码变量或密码插件入参中直接提交真实密文；
+ * - 收到密码占位标记时回填该会话库中保存的真实密文，防止覆盖为空。
+ */
+export const mergeChatRequestVariables = ({
+  storedVariables,
+  incomingVariables,
+  variableConfig,
+  pluginInputs
+}: {
+  storedVariables?: Record<string, any>;
+  incomingVariables?: Record<string, any>;
+  variableConfig?: VariableItemType[];
+  pluginInputs?: Pick<FlowNodeInputItemType, 'key' | 'renderTypeList'>[];
+}): Record<string, any> => {
+  const passwordKeys = new Set<string>([
+    ...(variableConfig ?? [])
+      .filter((item) => item.type === VariableInputEnum.password)
+      .map((item) => item.key),
+    ...(pluginInputs ?? [])
+      .filter((input) => input.renderTypeList?.includes(FlowNodeInputTypeEnum.password))
+      .map((input) => input.key)
+  ]);
+
+  const sanitizedIncoming: Record<string, any> = { ...(incomingVariables ?? {}) };
+  passwordKeys.forEach((key) => {
+    if (!Object.hasOwn(sanitizedIncoming, key)) return;
+    const { resolved } = resolveClientSecretValue({
+      value: sanitizedIncoming[key],
+      previousValue: storedVariables?.[key],
+      onUnresolvedMask: 'clear'
+    });
+    sanitizedIncoming[key] = resolved;
+  });
+
+  if (!storedVariables) return sanitizedIncoming;
+
+  return {
+    ...storedVariables,
+    ...sanitizedIncoming
+  };
 };

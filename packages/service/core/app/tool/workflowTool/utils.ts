@@ -1,6 +1,7 @@
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { decryptSecretValue, encryptSecretValue } from '../../../../common/secret/utils';
+import { isSecretValueConfigured, parseSecretValue } from '@fastgpt/global/common/secret/utils';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import {
   FlowNodeInputTypeEnum,
@@ -43,7 +44,21 @@ export const updateWorkflowToolInputByVariables = ({
             const inputValue = Object.hasOwn(variables, input.key)
               ? variables[input.key]
               : undefined;
+            const isPasswordInput = input.renderTypeList.includes(FlowNodeInputTypeEnum.password);
+            const hasConfiguredPasswordInput =
+              isPasswordInput &&
+              inputValue !== undefined &&
+              inputValue !== '' &&
+              !(parseSecretValue(inputValue) && !isSecretValueConfigured(inputValue));
+
             if (inputFormat === 'json') {
+              if (isPasswordInput) {
+                const effectiveValue = hasConfiguredPasswordInput ? inputValue : configuredValue;
+                return {
+                  ...input,
+                  value: decryptSecretValue(effectiveValue)
+                };
+              }
               return {
                 ...input,
                 value: inputValue === undefined ? configuredValue : inputValue
@@ -52,8 +67,10 @@ export const updateWorkflowToolInputByVariables = ({
 
             const parseValue = (() => {
               try {
-                if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-                  return decryptSecretValue(inputValue);
+                if (isPasswordInput) {
+                  return decryptSecretValue(
+                    hasConfiguredPasswordInput ? inputValue : configuredValue
+                  );
                 }
                 if (
                   typeof inputValue !== 'string' ||
@@ -71,7 +88,7 @@ export const updateWorkflowToolInputByVariables = ({
 
             return {
               ...input,
-              value: parseValue ?? configuredValue
+              value: isPasswordInput ? parseValue : (parseValue ?? configuredValue)
             };
           })
         }

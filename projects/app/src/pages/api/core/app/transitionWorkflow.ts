@@ -56,7 +56,8 @@ async function handler(
       referenceSnapshots: draftWorkflow.referenceSnapshots,
       teamId,
       tmbId,
-      isRoot
+      isRoot,
+      allowPersistedSecrets: true
     });
 
     return TransitionWorkflowResponseSchema.parse({ id: newAppId });

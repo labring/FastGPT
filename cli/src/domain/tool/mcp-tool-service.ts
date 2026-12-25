@@ -406,6 +406,7 @@ export function createMcpToolService(): McpToolService {
               method: 'POST',
               path: '/core/app/mcpTools/getTools',
               body: GetMcpToolsBodySchema.parse({
+                appId: validatedQuery.appId,
                 url: targetUrl,
                 ...(effectiveHeaderSecret !== undefined
                   ? { headerSecret: effectiveHeaderSecret }
@@ -560,6 +561,7 @@ export function createMcpToolService(): McpToolService {
           : undefined);
 
       const validatedBody = RunMcpToolBodySchema.parse({
+        ...(appId ? { appId } : {}),
         url: resolvedUrl,
         toolName,
         params: input.params ?? {},

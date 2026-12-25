@@ -10,7 +10,10 @@ import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/
 import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/app/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { updateAppPublishedVersion } from '@fastgpt/service/core/app/version/controller';
+import {
+  getAppLatestVersion,
+  updateAppPublishedVersion
+} from '@fastgpt/service/core/app/version/controller';
 import {
   UpdateMcpToolsBodySchema,
   UpdateMcpToolsResponseSchema,
@@ -18,7 +21,16 @@ import {
   type UpdateMcpToolsResponseType
 } from '@fastgpt/global/openapi/core/app/mcpTools/api';
 import { assertMCPUrlNotInternal } from '@fastgpt/service/core/app/mcp';
-import { encodeMcpToolSetNodesForStorage } from '@fastgpt/service/core/app/jsonSchemaStorage';
+import {
+  decodeMcpToolSetNodesFromStorage,
+  encodeMcpToolSetNodesForStorage
+} from '@fastgpt/service/core/app/jsonSchemaStorage';
+import { isMaskedSecretValue } from '@fastgpt/global/common/secret/utils';
+import {
+  assertMcpCredentialTargetUnchanged,
+  parseSavedMcpToolSetSecretConfig,
+  resolveClientHeaderSecret
+} from '@fastgpt/service/core/app/tool/secretConfig';
 
 async function handler(
   req: ApiRequestProps<UpdateMcpToolsBodyType>
@@ -33,7 +45,28 @@ async function handler(
 
   await assertMCPUrlNotInternal(url);
 
-  const formatedHeaderAuth = storeSecretValue(headerSecret);
+  const hasMaskedHeaderSecret = Boolean(
+    headerSecret && Object.values(headerSecret).some(isMaskedSecretValue)
+  );
+  const savedToolSet = hasMaskedHeaderSecret
+    ? await getAppLatestVersion(app._id, app).then((version) => {
+        const decodedNodes = decodeMcpToolSetNodesFromStorage(version.nodes);
+        return parseSavedMcpToolSetSecretConfig(decodedNodes[0]?.toolConfig?.mcpToolSet);
+      })
+    : undefined;
+  const { resolved: hydratedHeaderSecret, usedStoredSecret } = resolveClientHeaderSecret({
+    headerSecret,
+    previousHeaderSecret: savedToolSet?.headerSecret,
+    onUnresolvedMask: 'clear'
+  });
+  if (usedStoredSecret && savedToolSet?.url.trim()) {
+    assertMcpCredentialTargetUnchanged({
+      savedUrl: savedToolSet.url,
+      targetUrl: url
+    });
+  }
+
+  const formatedHeaderAuth = storeSecretValue(hydratedHeaderSecret);
 
   // create tool set node
   const toolSetRuntimeNode = getMCPToolSetRuntimeNode({

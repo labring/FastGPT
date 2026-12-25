@@ -61,6 +61,8 @@ import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow'
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import { hydrateClientWorkflowSecrets } from '@fastgpt/service/core/app/tool/secretConfig';
+import { mergeChatRequestVariables } from '@fastgpt/service/core/chat/utils';
 import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -102,6 +104,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       appId,
       per: WritePermissionVal
     });
+    const draftWorkflow = await getAppDraftWorkflow(app._id, app);
+    hydrateClientWorkflowSecrets({
+      nodes,
+      previousNodes: draftWorkflow.nodes,
+      chatConfig,
+      previousChatConfig: draftWorkflow.chatConfig
+    });
+
     const [resources] = await Promise.all([
       prepareAppWorkflowResources({
         appId,
@@ -113,7 +123,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }),
       assertNodesTeamSecretAccess({
         nodes,
-        loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
+        previousNodes: draftWorkflow.nodes,
         teamId: String(app.teamId),
         tmbId
       })
@@ -183,13 +193,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       })
     ]);
 
-    // 把旧的历史变量值写入
-    if (chatDetail?.variables) {
-      variables = {
-        ...chatDetail.variables,
-        ...variables
-      };
-    }
+    // 把旧的历史变量值写入，同时拒绝客户端直接提交密码密文并回填脱敏占位。
+    variables = mergeChatRequestVariables({
+      storedVariables: chatDetail?.variables,
+      incomingVariables: variables,
+      variableConfig: chatConfig?.variables,
+      pluginInputs: isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined
+    });
 
     const newHistories = concatHistories(histories, chatMessages);
     const entryVariables = variables;

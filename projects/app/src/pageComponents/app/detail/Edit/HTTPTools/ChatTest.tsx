@@ -37,6 +37,7 @@ const ChatTest = ({
   customHeaders: Record<string, string>;
 }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v.appId);
 
   const [outputState, setOutputState] = useState<{
     tool?: HttpToolConfigType;
@@ -61,6 +62,8 @@ const ChatTest = ({
     async (data: Record<string, any>) => {
       if (!currentTool) return;
       return postRunHTTPTool({
+        ...(appId ? { appId } : {}),
+        toolName: currentTool.name,
         apiSchemaStr,
         baseUrl,
         params: data,

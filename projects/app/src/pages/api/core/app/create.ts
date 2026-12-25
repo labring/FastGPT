@@ -71,6 +71,7 @@ import { getAppFolderTree, validateParentFolderType } from '@fastgpt/service/cor
 
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import { hydrateClientWorkflowSecrets } from '@fastgpt/service/core/app/tool/secretConfig';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 async function handler(req: ApiRequestProps<CreateAppBodyType>) {
@@ -167,7 +168,8 @@ const formatAppWorkflowForSave = async ({
   teamId,
   tmbId,
   isRoot,
-  appType
+  appType,
+  allowPersistedSecrets = false
 }: {
   appType?: AppTypeEnum;
   nodes?: unknown[];
@@ -178,6 +180,8 @@ const formatAppWorkflowForSave = async ({
   teamId: string;
   tmbId: string;
   isRoot?: boolean;
+  /** 仅服务端内部复制/原地转换允许直接保留数据库中的已加密密文；客户端新建必须拦截密文。 */
+  allowPersistedSecrets?: boolean;
 }) => {
   const workflow = normalizeAppWorkflowForWrite(
     {
@@ -201,6 +205,12 @@ const formatAppWorkflowForSave = async ({
     defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
     modelReferencePolicy: 'fallback'
   });
+  if (!allowPersistedSecrets) {
+    hydrateClientWorkflowSecrets({
+      nodes: workflow.nodes,
+      chatConfig: workflow.chatConfig
+    });
+  }
   await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId, tmbId });
   await assertNodesTeamSecretAccess({
     nodes: workflow.nodes,
@@ -234,7 +244,8 @@ export const onCreateApp = async ({
   templateId,
   inheritPermission,
   isRoot,
-  copyAvatar = false
+  copyAvatar = false,
+  allowPersistedSecrets = false
 }: {
   parentId?: ParentIdType;
   name?: string;
@@ -256,6 +267,8 @@ export const onCreateApp = async ({
   isRoot?: boolean;
   /** 为复制/转换新建复用源头像时开启：S3 头像锁外带 TTL 预拷，旧版 Mongo 头像留在事务内拷贝。 */
   copyAvatar?: boolean;
+  /** 仅服务端内部来源（复制/转换/工具集创建）可透传已加密密文；客户端新建默认拒绝密文。 */
+  allowPersistedSecrets?: boolean;
 }) => {
   const quotaResource = getAppQuotaResource(type);
   const isFolder = quotaResource === 'appFolder';
@@ -288,7 +301,8 @@ export const onCreateApp = async ({
           referenceSnapshots,
           teamId,
           tmbId,
-          isRoot
+          isRoot,
+          allowPersistedSecrets
         });
         // 新建、导入或复制应用时，仅将操作人有权限读取的资源写入初始快照，无权限或不存在的资源不阻断创建。
         const resources = await filterAuthorizedAppResources({
@@ -523,7 +537,8 @@ export const onUpdateAppWorkflow = async ({
     referenceSnapshots,
     teamId,
     tmbId,
-    isRoot
+    isRoot,
+    allowPersistedSecrets: true
   });
 
   const previousVersion = await getAppDraftVersion(appId, tx);

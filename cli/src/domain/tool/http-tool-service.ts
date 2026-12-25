@@ -828,6 +828,8 @@ export function createHttpToolService(): HttpToolService {
       const resolvedStaticBody = input.staticBody ?? matchedTool?.staticBody;
 
       const validatedBody = RunHttpToolBodySchema.parse({
+        ...(appId ? { appId } : {}),
+        ...(matchedTool?.name ? { toolName: matchedTool.name } : {}),
         baseUrl: resolvedBaseUrl,
         toolPath: resolvedToolPath,
         method: resolvedMethod,
