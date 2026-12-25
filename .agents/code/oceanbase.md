@@ -88,18 +88,29 @@
      2. 需高频局部原子更新、状态位流转、计数器增减（`col = col + ?`）或 CAS 抢占；
      3. 数组随运行**无上限增长**（如对话明细、审计流水、无限追加成员/分块记录——必须拆独立关系表，严禁塞入单行 `JSON` 数组）；
      4. 需跨行执行 `SUM` / `COUNT` / `AVG` / `GROUP BY` 聚合统计。
-2. **字符集、主键、命名与列宽红线**
+2. **字符集、主键、命名、类型与列宽红线**
    - 每张表强制以 `DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;` 结尾，严禁使用 `_ci` 排序规则。
    - 表名与物理列名统一 `snake_case`（在 `mapRow` 内收口 `snake_case ↔ camelCase` 映射）。
-   - 实体主表及带独立 `_id` 的子表主键固定 `\`_id\` VARCHAR(24) NOT NULL`（存 24 位小写 Hex `EntityId`，严禁改用 `BIGINT AUTO_INCREMENT`）；纯关联 ER 子表（如 `openapi_key_tags`）允许使用复合自然主键（如 `PRIMARY KEY (\`key_id\`, \`tag_id\`)`）；纯 24-hex 外键用 `VARCHAR(24)`，历史上允许写入非 24-hex 业务标识的列（如 `'root'`、内置模型/插件 key、外部渠道 ID）按业务真实上界定宽（`VARCHAR(64)` / `VARCHAR(128)`）。
+   - 实体主表及带独立 `_id` 的子表主键固定 `\`_id\` VARCHAR(24) NOT NULL`（存 24 位小写 Hex `EntityId`，严禁改用 `BIGINT AUTO_INCREMENT`）；例外：静态迁移任务状态表 `system_migration_states` 因主键为非 24-hex 静态迁移标识字符串，固定采用 `\`_id\` VARBINARY(764) NOT NULL`（覆盖 `VARCHAR(191)` utf8mb4 满字节上界，按原始 UTF-8 字节区分尾空格并免疫 `NO_BACKSLASH_ESCAPES`），普通业务实体主表不得援引此例外。纯关联 ER 子表（如 `openapi_key_tags`）允许使用复合自然主键（如 `PRIMARY KEY (\`key_id\`, \`tag_id\`)`）；纯 24-hex 外键用 `VARCHAR(24)`，历史上允许写入非 24-hex 业务标识的列（如 `'root'`、内置模型/插件 key、外部渠道 ID）按业务真实上界定宽（`VARCHAR(64)` / `VARCHAR(128)`）。
    - 时间列统一 `DATETIME(3)`（毫秒精度，配合连接池 `timezone: 'Z'`），严禁无精度的 `DATETIME` 或 `TIMESTAMP`。
    - 业务 Schema 未设长度上限的通用消息、日志、堆栈或正文列，初始 DDL 直接选用 `MEDIUMTEXT`（16MB），严禁使用 `TEXT`（64KB UTF-8 仅约 21K 汉字）。
-3. **索引命名、最左前缀、可空列哨兵与 `NO-PAD` 精确键**
+   - **积分、金额与数值列保持 `DOUBLE`**：积分、余额、费用、金额及通用数值列（如 `total_points`、`surplus_points`、`usage_points`、`balance`、`amount`、`price`、`paid_amount`、`*_cost`）与 MongoDB / JS IEEE-754 `number` 及 `repo.type.ts` 契约一致，统一保持 `DOUBLE`；**严禁**擅自改为 `DECIMAL`（避免返回类型字符串化、浮点边界与聚合语义漂移及跨库契约不兼容）。确需定点十进制语义须另立需求评审与跨库契约变更。
+   - **排序派生列 `name_sort_key` 必须双写**：承载名称/姓名排序的 `name_sort_key` 列（如 `team_members`、`dataset_collections`，采用 `VARBINARY(N)` 按原始 UTF-8 `NO-PAD` 字节序对齐 MongoDB 排序），在**全部**新建、改名及批量更新名称的写路径中必须同步双写 `name_sort_key`（新建按契约必填或落默认排序键，改名/批量更新严禁只改 `name` 漏写 `name_sort_key`），且对外 `ReadSchema` 投影不得透出内部 `nameSortKey`。
+   - **BLOB 字符串排查须显式 `CAST(col AS CHAR)`**：对 `MEDIUMBLOB` / `LONGBLOB` / `VARBINARY` 存储的原始 UTF-8 文本列，在运维 SQL、实库对账或测试排查中查看/检索可读字符串时须显式使用 `CAST(col AS CHAR)`（配合连接 `utf8mb4` 字符集），避免驱动输出二进制/十六进制导致误判；业务 SQL 的精确等值匹配与唯一约束复验仍须保持原始字节比较（`Buffer` / `sqlOceanBaseBinary`），严禁将 `CAST(col AS CHAR)` 套在索引等值键列的 `WHERE` 条件上破坏 `NO-PAD` 语义或失效索引。
+3. **索引命名、简洁 DDL、可空列哨兵与 `NO-PAD` 精确键**
    - 除 `PRIMARY KEY` 外，托管索引统一显式命名为 `fg_<table_short>_<purpose>[_vN]` 且 **≤ 63 ASCII 字节**。
    - 围绕真实读写与分页查询设计复合索引前缀（多租户表优先以 `team_id` 为前导列，列表分页覆盖过滤列 + 排序列 + `_id` 副键）；公网未鉴权入口或按业务 key 点查（如 `domain_key`）即使表行数少也必须建对应 `fg_` 索引，严禁以「小表」豁免 `TABLE FULL SCAN`；ER 拆表 `EXISTS` / 关联子查询须将外层时间/租户过滤同步下推进子查询；全文检索按需使用 `FULLTEXT KEY ... WITH PARSER ik`（中文/混合）或 `space`；不堆砌已被复合索引最左前缀覆盖的冗余单列索引；直接写命中复合索引的标准 `ORDER BY`，严禁破坏索引的 `CASE WHEN` 排序体操。
+   - **零逻辑差异下的简洁 DDL 取舍**：在对外契约、唯一性、精确匹配、大小写敏感性与并发互斥语义**零差异**的前提下，允许适度退步非关键路径或低频查询性能以换取更简洁的 DDL（仍须满足 §5.1 执行计划与并发测试门禁）：
+     - **去复杂 `JSON_EXTRACT` / 低频派生列**：避免为低频过滤或边缘管理查询在多层 `CASE` / `JSON_EXTRACT` / `JSON_LENGTH` 表达式上维护生成派生列，优先在查询侧直接读取原列或由应用层筛选；
+     - **非唯一部分索引退化复合 B-tree**：MongoDB 的非唯一部分索引（`partialFilterExpression`）在 OceanBase 无需为剔除少数状态/软删行构造复杂生成列，优先退化为包含筛选列的标准复合 B-tree 索引；
+     - **低频父行条件唯一可改 `FOR UPDATE`**：仅限低频且存在天然父行可串行化的场景（如同一父资源下的草稿/自动保存唯一行），可用事务内按一致顺序锁定父行（`this.selectForUpdate({ ..., skipLocked: false })`，因默认 `skipLocked: true` 竞争时可能返回空集；须确认取得父行后再检查、写入子行）替代复杂的条件唯一生成列，并补并发竞态测试证明互斥不退化；**严禁**移除或弱化全局/高频跨行 `UNIQUE KEY`（如主键、身份唯一键、幂等键、分布式锁）；
+     - **唯一生成列优先 `STORED`**：确实需要保留的唯一约束生成列（含 `SHA2(..., 256)` 哈希唯一列与条件唯一列）优先选用 `STORED` 而非 `VIRTUAL`，降低 OceanBase/SeekDB 不同版本在虚拟生成列唯一索引维护与执行计划上的兼容风险。
    - **唯一索引可空列哨兵**：SQL 中 `UNIQUE KEY` 对 `NULL` 判定 `NULL != NULL`。凡参与唯一约束的可空业务列或软删列，严禁直接放入 `UNIQUE KEY`——必须用非空哨兵值（如 `NOT NULL DEFAULT ''`、未删除标记 `0` 或 `GENERATED ALWAYS AS (IFNULL(...)) STORED`）承载，并在 `mapRow` 无损还原 `undefined`。
    - **严禁新增三态哨兵列（`fastgpt/no-ob-null-sentinel-columns` 棘轮）**：区分 `undefined` 与 `null` 不得落盘为物理哨兵列。主仓与 Pro 的 `**/oceanbase/table.ts` 禁止在 `CREATE TABLE` DDL 或行类型中新增匹配 `/_is_null$/`、`/^explicit_null_mask$/`、`/^null_fields$/`、`/_set$/`、`/^indexes_state$/` 的列名。存量 13 个文件（主仓 12 + Pro 1）登记在 `packages/dal/oceanbaseNullSentinelAllowlist.mjs`（只缩不扩，严禁新增条目；仅当某域清理完毕后删除对应路径）。`scripts/eslint/diff.mjs`（`pnpm lint:diff`）对比基线与当前白名单：拒绝任何新增/回加及非静态改写，并对移出白名单的文件按整文件执行本规则（不受 changed-lines 过滤影响）。规则作用域锁定 `**/oceanbase/table.ts`（单文件逐域可收缩），不将聚合文件 `oceanbase/migrations/registry.ts` 纳入白名单——调整 `table.ts` 时须同步原地精简 `migrations/registry.ts` 初始建表 DDL（`schema-drift-guard` 保障表名/DDL 合规与建表幂等，列级一致性当前由 PR 审查与实库对账保障），GA 前禁写 `DROP COLUMN` 迁移。
-   - **`NO-PAD` 精确键列**：`utf8mb4_bin` 遵循 `PAD SPACE`（`'id ' = 'id'`）。对**未 trim 且参与唯一约束或精确等值/安全过滤的业务字符串键**（如 `order_id`、`link_id`、`domain_key`、`request_id`、`resource_id`、`unified_credit_code`），严禁直接建 `VARCHAR utf8mb4_bin` 唯一键——应采用 `VARBINARY(N)`（配合 `Buffer.from(v, 'utf8')` 绑定；超长无界串用 `SHA2(col, 256)` 哈希索引 + `sqlOceanBaseBinary` 二次复验），一次性同时解决尾空格冲突与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍。
+   - **`NO-PAD` 精确键列与禁双列 `*_key` 影子**：`utf8mb4_bin` 遵循 `PAD SPACE`（`'id ' = 'id'`）。对**未 trim 且参与唯一约束或精确等值/安全过滤的业务字符串键**，严禁直接建 `VARCHAR utf8mb4_bin` 唯一键，须按长度边界选型（一次性解决尾空格冲突与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍）：
+     - **有界键直用 `VARBINARY(N)`**：须按各表写入契约及索引字节预算判断；仅当契约存在明确字符长度上限且满字节不超索引上限时，直接将原列定义为 `VARBINARY(N)`（`N` 按 UTF-8 最坏 4 字节/字符核算并满足索引键长度上限），配合 `Buffer.from(v, 'utf8')` 绑定；改动存量列前须核对无依赖 `utf8mb4` 排序规则的大小写不敏感 `LIKE` 或按字符数 `CHAR_LENGTH` 查询（确需时显式 `CONVERT(col USING utf8mb4)`）；
+     - **无界键用 `MEDIUMTEXT` / `MEDIUMBLOB` + `SHA2(..., 256)` 原列复验**：契约无长度上限或满字节超索引上限的键列（如 `pays.order_id`、`team_invitation_links.link_id`、`team_enterprise_auths.unified_credit_code`、`team_enterprise_auth_tasks.unified_credit_code`），主列采用 `MEDIUMTEXT` 或 `MEDIUMBLOB`（原始字节精确存储优先 `MEDIUMBLOB`，避免 64KB 截断），另配 `CHAR(64) GENERATED ALWAYS AS (SHA2(col, 256)) STORED` 哈希列承载索引定位/唯一约束（可空列仍遵循上方唯一索引可空列哨兵规则）；**读写删始终叠加原列精确字节复验**（`MEDIUMBLOB` 直接等值比较 `Buffer`，`MEDIUMTEXT` 叠加 `CAST(col AS BINARY) = ${sqlOceanBaseBinary(...)}`），防理论哈希碰撞、`PAD SPACE` 与 `NO_BACKSLASH_ESCAPES` 失配；
+     - **严禁双列 `*_key` 影子**：不得在保留 `VARCHAR` 原列的同时再冗余一个 `GENERATED ALWAYS AS (CAST(col AS BINARY)) STORED` 的 `*_key` 影子生成列（如 `plugin_id` + `plugin_id_key`）；有界键直接把原列设为 `VARBINARY(N)`，无界键走上述 `MEDIUMTEXT` / `MEDIUMBLOB` + `SHA2(..., 256)` 方案，禁止维护重复字节镜像列。
 4. **静态字面量、注册归属与二次幂等**
    - `table.ts` 仅导出纯类型、表名常量与静态字面量 `CREATE TABLE IF NOT EXISTS` DDL（无模板插值，供 `schemaGuard` 静态解析），模块导入期零连库与建表副作用。
    - 开源表登记 `packages/dal/db/repos/registry.ts`（`coreOceanBaseDdls`），Pro 专属表落 `pro/admin/src/dal/db/repos/<domain>/oceanbase/` 并登记 `pro/admin/src/dal/db/repos/registry.ts`（`proOceanBaseDdls`，严禁 `@fastgpt/dal` 反向依赖或混入 Pro 表），同步登记版本化迁移 `oceanbase/migrations/registry.ts`；确认 `table.ts` 与迁移 `up` 建表一致、二次执行 100% 幂等。
