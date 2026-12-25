@@ -29,7 +29,10 @@ import {
   findDatasetDataDocs,
   insertDatasetDataDoc
 } from '@test/utils/datasetDataFixture';
-import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
+import {
+  appendDatasetIndexTraining,
+  appendDatasetQaTraining
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import {
@@ -185,6 +188,10 @@ it.skipIf(!redisUrl)(
       const appendInput = {
         ...input,
         teamPoints: { totalPoints: 100, usedPoints: 0 },
+        observedTrainingPause: {
+          status: 'paused_unpaid' as const,
+          pausedAt: paused.training.pausedAt
+        },
         data: [{ q: 'New chunk after balance refresh' }]
       };
       const rollback = new Error('Append transaction interrupted');
@@ -582,6 +589,138 @@ it.skipIf(!redisUrl)(
       vi.mocked(checkDatasetIndexLimit).mockImplementation((params) =>
         teamLimitMocks.originalCheckDatasetIndexLimit!(params)
       );
+      await redis.close();
+    }
+  }
+);
+
+it.skipIf(!redisUrl).each(['index', 'qa', 'image'] as const)(
+  'keeps collection paused_unpaid and preserves points cache on %s append when pause changed after pre-read',
+  async (kind) => {
+    const redis = await openTrainingQueue(redisUrl);
+    const cache = new TeamPointCache();
+    try {
+      const { scope, root } = await createDatasetCollectionFixture();
+      const { llm, embedding } = getModelTestDefaults();
+      if (!llm || !embedding) throw new Error('Default test models are not initialized');
+      const input = { ...scope, vectorModelId: embedding.modelId, agentModelId: llm.modelId };
+      await appendDatasetIndexTraining({ ...input, data: [{ q: 'Initial chunk' }] });
+      const pausedAt = new Date('2026-12-22T04:05:06.789Z');
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(scope.collectionId) },
+        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': pausedAt } }
+      );
+      const cachedPoints = { totalPoints: 100, surplusPoints: 0 };
+      await cache.set({ teamId: scope.teamId, ...cachedPoints });
+
+      if (kind === 'image') {
+        const nextPausedAt = new Date(pausedAt.getTime() + 1000);
+        const { commercial } = getTestInstanceConfig();
+        const previousSubPlans = commercial.subPlans;
+        commercial.subPlans = { standard: {} };
+        const vlm = {
+          ...llm,
+          modelId: '507f1f77bcf86cd799439026',
+          model: 'append-paused-document-vlm',
+          name: 'append-paused-document-vlm',
+          config: { ...llm.config, vision: true }
+        };
+        addModelTestModel(vlm);
+        await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+          teamId: scope.teamId,
+          datasetId: scope.datasetId,
+          vectorModelId: embedding.modelId
+        });
+        await injectRepo(DatasetRepoToken).updateConfigById({
+          id: scope.datasetId,
+          data: { agentModelId: llm.modelId, vlmModelId: vlm.modelId }
+        });
+        await injectRepo(TeamSubscriptionRepoToken).updateFirstStandardPlanByTeam({
+          teamId: scope.teamId,
+          data: { surplusPoints: 100 }
+        });
+        const directory = await mkdtemp(join(tmpdir(), 'fastgpt-paused-image-race-'));
+        const filename = 'image.png';
+        const path = join(directory, filename);
+        const buffer = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+          'base64'
+        );
+        const parse = vi.spyOn(multer, 'resolveMultipleFormData').mockResolvedValueOnce({
+          data: { collectionId: scope.collectionId },
+          fileMetadata: [
+            {
+              fieldname: 'file',
+              originalname: filename,
+              encoding: '7bit',
+              mimetype: 'image/png',
+              size: buffer.length,
+              destination: directory,
+              filename,
+              path,
+              buffer,
+              stream: Readable.from(buffer)
+            }
+          ]
+        });
+        const upload = vi
+          .spyOn(s3Utils, 'uploadImage2S3Bucket')
+          .mockImplementationOnce(async (_bucket, { uploadKey }) => {
+            // 模拟 assertDatasetCollectionWritableDuringSync 预读旧暂停身份并查完余额后，写事务前并发进入新暂停轮次并写入欠费缓存。
+            await cache.set({ teamId: scope.teamId, ...cachedPoints });
+            await getDatasetCollectionsRaw().updateOne(
+              { _id: new Types.ObjectId(scope.collectionId) },
+              { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': nextPausedAt } }
+            );
+            return uploadKey;
+          });
+        try {
+          await writeFile(path, buffer);
+          expect(await Call(insertImagesHandler, { auth: root })).toMatchObject({ code: 200 });
+        } finally {
+          commercial.subPlans = previousSubPlans;
+          parse.mockRestore();
+          upload.mockRestore();
+          await rm(directory, { recursive: true, force: true });
+        }
+        const after = await injectRepo(DatasetCollectionRepoToken).findById({
+          id: scope.collectionId
+        });
+        expect(after?.training?.status).toBe('paused_unpaid');
+        expect(after?.training?.pausedAt?.getTime()).toBe(nextPausedAt.getTime());
+        expect(await cache.get(scope.teamId)).toEqual(cachedPoints);
+        return;
+      }
+
+      const appendCommon = {
+        ...input,
+        teamPoints: { totalPoints: 100, usedPoints: 0 },
+        observedTrainingPause: {
+          status: 'paused_unpaid' as const,
+          pausedAt: new Date(pausedAt.getTime() - 1000)
+        }
+      };
+      if (kind === 'qa') {
+        await appendDatasetQaTraining({
+          ...appendCommon,
+          agentModel: llm,
+          data: [{ q: 'New QA chunk' }]
+        });
+      } else {
+        await appendDatasetIndexTraining({
+          ...appendCommon,
+          agentModel: llm,
+          data: [{ q: 'New index chunk' }]
+        });
+      }
+
+      const after = await injectRepo(DatasetCollectionRepoToken).findById({
+        id: scope.collectionId
+      });
+      expect(after?.training?.status).toBe('paused_unpaid');
+      expect(after?.training?.pausedAt?.getTime()).toBe(pausedAt.getTime());
+      expect(await cache.get(scope.teamId)).toEqual(cachedPoints);
+    } finally {
       await redis.close();
     }
   }

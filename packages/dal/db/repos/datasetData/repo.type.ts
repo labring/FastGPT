@@ -595,8 +595,23 @@ export const CreateDatasetDataWriteSchema = z.object({
   imageDescMap: StringRecordSchema.optional(),
   metadata: PlainRecordSchema.optional(),
   history: z.array(DatasetDataHistoryWriteSchema).optional(),
-  indexes: z.array(DatasetDataIndexItemWriteSchema).optional(),
-  draftIndexes: z.array(DatasetDataDraftIndexWriteSchema).optional(),
+  // 创建契约对齐 Mongo Schema required 约束：正式索引 dataId/text 与草稿 text 长度至少为 1；
+  // 仅收紧创建路径，保留现有更新路径（DatasetDataIndexItemWriteSchema / DatasetDataDraftIndexWriteSchema）行为。
+  indexes: z
+    .array(
+      DatasetDataIndexItemWriteSchema.extend({
+        dataId: z.string().min(1),
+        text: z.string().min(1)
+      })
+    )
+    .optional(),
+  draftIndexes: z
+    .array(
+      DatasetDataDraftIndexWriteSchema.extend({
+        text: z.string().min(1)
+      })
+    )
+    .optional(),
   createTime: PersistedDateSchema.optional(),
   updateTime: PersistedDateSchema.optional(),
   chunkIndex: z.number().optional(),

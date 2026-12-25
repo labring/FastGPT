@@ -22,6 +22,7 @@ export const TeamStandardSubPlanItemSchema = z.object({
   maxDatasetSize: z.int(),
 
   requestsPerMinute: z.int().optional(), // QPM
+  teamModelRequestsPerMinute: z.int().nonnegative().optional(), // 团队模型 QPM，0 或未配置表示不支持使用团队模型
   appRegistrationCount: z.int().optional(), // 应用备案数量
   chatHistoryStoreDuration: z.int(), // 历史记录保留天数
   websiteSyncPerDataset: z.int().optional(), // 站点同步最大页面
@@ -104,6 +105,7 @@ const TeamStandardSubPlanItemInputSchema = TeamStandardSubPlanItemSchema.extend(
   maxDatasetAmount: IntSchema,
   maxDatasetSize: IntSchema,
   requestsPerMinute: configOptionalIntegerInputSchema,
+  teamModelRequestsPerMinute: configOptionalIntegerInputSchema,
   appRegistrationCount: configOptionalIntegerInputSchema,
   chatHistoryStoreDuration: IntSchema,
   websiteSyncPerDataset: configOptionalIntegerInputSchema,
@@ -182,7 +184,8 @@ export const StandardSubLevelReadSchema = fallbackEnum(StandardSubLevelEnum);
 export type StandardSubLevelReadType = z.infer<typeof StandardSubLevelReadSchema>;
 
 export const StandardSubLevelWriteSchema = strictEnum(StandardSubLevelEnum, {
-  reason: '标准订阅套餐与账单写操作必须指定受支持的套餐等级，不得将空值或未知等级默认降级为可发放套餐'
+  reason:
+    '标准订阅套餐与账单写操作必须指定受支持的套餐等级，不得将空值或未知等级默认降级为可发放套餐'
 });
 /** 仅标准套餐或历史记录按需附带的等级读契约：未知值、空串与 null 统一回退为 `undefined`。 */
 export const OptionalStandardSubLevelReadSchema = optionalFallbackEnum(StandardSubLevelEnum);
@@ -229,6 +232,7 @@ export const TeamSubSchema = z.object({
 
   // 定制版特有属性
   requestsPerMinute: z.int().nullish(),
+  teamModelRequestsPerMinute: z.int().nonnegative().nullish(),
   chatHistoryStoreDuration: z.int().nullish(),
   maxDatasetSize: z.int().nullish(),
   websiteSyncPerDataset: z.int().nullish(),

@@ -1,6 +1,6 @@
 # DAL 设计规范
 
-本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线。涉及 OceanBase 时另按 [OceanBase 规范](./oceanbase.md) §0 核对 MongoDB 改动范围与双引擎契约，按 §5 执行专项验证。
+本文约束主仓和 Pro 的数据访问层及其调用方。纯重构须保持存量数据、索引、投影、查询顺序、事务边界、错误及返回值语义，旧缺陷另行修复。涉及 OceanBase 时按 [OceanBase 规范](./oceanbase.md) §0 核对改动范围与双引擎契约，按 §5 验证。
 
 - 架构决策与演进路线见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)、Redis/BullMQ 合同见 [Data Access Layer 设计](../design/common/dal/data-access-layer.md)；本文只写「必须怎么做」。
 - `fastgpt/dal-db-kernel-redlines`、`fastgpt/dal-db-repo-redlines`、`fastgpt/dal-contract-purity` 与 `privateBoundary.mjs` 已强制的语法和导入红线不在此重复。
@@ -8,12 +8,12 @@
 
 按改动查阅：[核心不变量](#0-核心不变量) · [分层](#1-分层与职责边界) · [契约](#2-仓储契约repotypets) · [Mongo 实现](#3-mongo-仓储实现) · [事务与并发](#4-事务并发与副作用) · [历史数据](#5-历史数据兼容) · [修复类 PR](#6-修复类-dal-pr) · [测试](#7-测试要求) · [速查清单](#8-评审速查清单)。
 
-## Phase 1B 过渡期边界
+## PR 分工
 
-**普通 PR 不改 OceanBase。** 主仓和 Pro 的新功能、缺陷修复、重构等均按此规则执行。无论仓储是否已适配，同一需求中的 OceanBase 改动都须另开 PR。
+主仓与 Pro 的普通 PR 都不改 OceanBase。仓储首次接入和后续适配均由独立流水线提交 PR。
 
-- **普通 PR** 可修改业务逻辑、数据库无关的共享契约、MongoDB 实现及相应测试。新增集合或只读视图可仅注册 MongoDB，无需修改 `PENDING_OCEANBASE_REPOS`。共享契约变更须保持现有实现可编译、已有功能可用。若无法独立合入，拆分兼容步骤并说明合入顺序，不得跳过检查或在普通 PR 中补写 OceanBase。
-- **独立 OceanBase PR** 负责 OceanBase 实现、SQL、表结构与索引、迁移、方言注册及专项测试。按 [OceanBase §0](./oceanbase.md#0-mongodb-改动范围与双引擎契约) 核对标签限制和双引擎契约。仅调用已有方法且不改变仓储行为时，无需另开 PR。
+- **普通 PR** 可修改业务、共享契约、MongoDB 实现及相应测试。新增仓储可先仅注册 MongoDB。保持现有实现可编译、已有功能可用。同一事务不能混用仅支持 MongoDB 和已切至 OceanBase 的仓储。无法独立合入时拆分兼容步骤，说明合入顺序。
+- **OceanBase 流水线 PR** 关联来源变更，按 [OceanBase §0](./oceanbase.md#0-mongodb-改动范围与双引擎契约) 补齐实现与双库验证，不修改 MongoDB。仅调用已有方法且未改变仓储行为时，无需适配。
 
 例如，给已有双库实现的仓储增加游标分页，普通 PR 验证 MongoDB 分页结果及首页、续页执行计划。独立适配 PR 再对拍双库结果并验证 SeekDB 首页、续页执行计划。两者都须遵守 DAL 边界和批量操作规范。
 

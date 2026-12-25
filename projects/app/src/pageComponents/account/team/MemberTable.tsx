@@ -5,6 +5,7 @@ import {
   Button,
   Flex,
   HStack,
+  IconButton,
   Table,
   Tbody,
   Td,
@@ -217,6 +218,9 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
       onSuccess: (newName: string) => {
         return putUpdateMemberNameByManager(tmbId, newName).then(() => {
           onRefreshMembers();
+          if (tmbId === userInfo?.team.tmbId) {
+            void initUserInfo();
+          }
         });
       },
       onError: (_err) => {
@@ -455,74 +459,116 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                     </VStack>
                   </Td>
                   <Td>
-                    {userInfo?.team.permission.hasManagePer &&
-                      member.role !== TeamMemberRoleEnum.owner &&
-                      member.tmbId !== userInfo?.team.tmbId &&
-                      (member.status === TeamMemberStatusEnum.active ? (
-                        <HStack>
-                          <MyIconButton
-                            icon={'edit'}
-                            size="1rem"
-                            hoverColor={'blue.500'}
-                            onClick={() => handleEditMemberName(member.tmbId, member.memberName)}
-                          />
-                          {(!member.permission?.hasManagePer ||
-                            userInfo?.team.permission.isOwner) &&
-                            (isSyncMode ? (
-                              <PopoverConfirm
-                                Trigger={
-                                  <Box>
-                                    <MyIconButton
-                                      icon={'common/trash'}
-                                      hoverColor={'red.500'}
-                                      hoverBg="red.50"
-                                      size={'1rem'}
-                                    />
-                                  </Box>
-                                }
-                                type="delete"
-                                content={t('account_team:forbidden_tip', {
-                                  username: member.memberName
-                                })}
-                                onConfirm={() => onForbidMember(member.tmbId)}
-                              />
-                            ) : (
-                              <MyIconButton
-                                icon={'common/trash'}
-                                hoverColor={'red.500'}
-                                hoverBg="red.50"
-                                size={'1rem'}
+                    {(() => {
+                      if (!userInfo?.team.permission.hasManagePer) return null;
+
+                      const isSelf = member.tmbId === userInfo?.team.tmbId;
+                      const isOwnerMember = member.role === TeamMemberRoleEnum.owner;
+                      const isTargetRoot = member.username === 'root';
+                      const canEditMemberName =
+                        !isSyncMode &&
+                        member.status === TeamMemberStatusEnum.active &&
+                        (isSelf ||
+                          userInfo?.username === 'root' ||
+                          (!isOwnerMember && !isTargetRoot));
+                      const canManageLifecycle = !isOwnerMember && !isSelf;
+                      const canRemoveOrForbid =
+                        canManageLifecycle &&
+                        member.status === TeamMemberStatusEnum.active &&
+                        (!member.permission?.hasManagePer || userInfo?.team.permission.isOwner);
+                      const canRestore =
+                        canManageLifecycle &&
+                        isSyncMode &&
+                        member.status === TeamMemberStatusEnum.forbidden;
+
+                      if (canEditMemberName || canRemoveOrForbid) {
+                        return (
+                          <HStack>
+                            {canEditMemberName && (
+                              <IconButton
+                                aria-label={t('account_team:change_member_name')}
+                                icon={<MyIcon name={'edit'} w="1rem" h="1rem" />}
+                                variant="ghost"
+                                size="xs"
+                                minW="auto"
+                                h="auto"
+                                p={1}
+                                color="myGray.500"
+                                _hover={{ bg: 'myGray.05', color: 'blue.500' }}
+                                _focusVisible={{
+                                  outline: '2px solid',
+                                  outlineColor: 'primary.500',
+                                  outlineOffset: '1px'
+                                }}
                                 onClick={() =>
-                                  setTransferLeaveState({
-                                    mode: 'remove',
-                                    member: {
-                                      tmbId: member.tmbId,
-                                      memberName: member.memberName,
-                                      avatar: member.avatar
-                                    }
-                                  })
+                                  handleEditMemberName(member.tmbId, member.memberName)
                                 }
                               />
-                            ))}
-                        </HStack>
-                      ) : isSyncMode && member.status === TeamMemberStatusEnum.forbidden ? (
-                        <PopoverConfirm
-                          Trigger={
-                            <Box display={'inline-block'}>
-                              <MyIconButton
-                                icon={'common/confirm/restoreTip'}
-                                size={'1rem'}
-                                hoverColor={'primary.500'}
-                              />
-                            </Box>
-                          }
-                          type="info"
-                          content={t('account_team:restore_tip', {
-                            username: member.memberName
-                          })}
-                          onConfirm={() => onRestore(member.tmbId)}
-                        />
-                      ) : null)}
+                            )}
+                            {canRemoveOrForbid &&
+                              (isSyncMode ? (
+                                <PopoverConfirm
+                                  Trigger={
+                                    <Box>
+                                      <MyIconButton
+                                        icon={'common/trash'}
+                                        hoverColor={'red.500'}
+                                        hoverBg="red.50"
+                                        size={'1rem'}
+                                      />
+                                    </Box>
+                                  }
+                                  type="delete"
+                                  content={t('account_team:forbidden_tip', {
+                                    username: member.memberName
+                                  })}
+                                  onConfirm={() => onForbidMember(member.tmbId)}
+                                />
+                              ) : (
+                                <MyIconButton
+                                  icon={'common/trash'}
+                                  hoverColor={'red.500'}
+                                  hoverBg="red.50"
+                                  size={'1rem'}
+                                  onClick={() =>
+                                    setTransferLeaveState({
+                                      mode: 'remove',
+                                      member: {
+                                        tmbId: member.tmbId,
+                                        memberName: member.memberName,
+                                        avatar: member.avatar
+                                      }
+                                    })
+                                  }
+                                />
+                              ))}
+                          </HStack>
+                        );
+                      }
+
+                      if (canRestore) {
+                        return (
+                          <PopoverConfirm
+                            Trigger={
+                              <Box display={'inline-block'}>
+                                <MyIconButton
+                                  icon={'common/confirm/restoreTip'}
+                                  size={'1rem'}
+                                  hoverColor={'primary.500'}
+                                />
+                              </Box>
+                            }
+                            type="info"
+                            content={t('account_team:restore_tip', {
+                              username: member.memberName
+                            })}
+                            onConfirm={() => onRestore(member.tmbId)}
+                          />
+                        );
+                      }
+
+                      return null;
+                    })()}
                   </Td>
                 </Tr>
               ))}

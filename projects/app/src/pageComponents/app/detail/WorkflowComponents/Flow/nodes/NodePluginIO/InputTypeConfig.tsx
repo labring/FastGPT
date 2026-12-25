@@ -325,7 +325,7 @@ const InputTypeConfig = ({
   }, [inputType]);
 
   const showMaxLenInput = useMemo(() => {
-    const list = [FlowNodeInputTypeEnum.input];
+    const list = [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.textarea];
     return list.includes(inputType as FlowNodeInputTypeEnum);
   }, [inputType]);
 
@@ -338,6 +338,7 @@ const InputTypeConfig = ({
     if (isOptionInput) return false;
     const map = {
       [FlowNodeInputTypeEnum.input]: true,
+      [FlowNodeInputTypeEnum.textarea]: true,
       [FlowNodeInputTypeEnum.JSONEditor]: true,
       [FlowNodeInputTypeEnum.numberInput]: true,
       [FlowNodeInputTypeEnum.switch]: true,
@@ -671,6 +672,7 @@ const InputTypeConfig = ({
                 />
               )}
               {((inputType === FlowNodeInputTypeEnum.input && !isVariableTextInput) ||
+                inputType === FlowNodeInputTypeEnum.textarea ||
                 (isDynamicValueTypeInput &&
                   (valueType === WorkflowIOValueTypeEnum.string ||
                     valueType === WorkflowIOValueTypeEnum.any))) && (

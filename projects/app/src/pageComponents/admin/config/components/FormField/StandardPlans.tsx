@@ -217,7 +217,8 @@ const StandardPlans = ({
       return getColumnFeatures({
         plan: value[level],
         t,
-        showShareBrand: feConfigs.show_outlink_brand
+        showShareBrand: feConfigs.show_outlink_brand,
+        showTeamModel: feConfigs.enable_team_model
       });
     };
 
@@ -246,7 +247,7 @@ const StandardPlans = ({
       ),
       features: featureRows
     };
-  }, [value, t, levels, feConfigs.show_outlink_brand]);
+  }, [value, t, levels, feConfigs.show_outlink_brand, feConfigs.enable_team_model]);
 
   return (
     <>

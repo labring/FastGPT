@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import type { GetVectorsRateLimitWaiter } from '@fastgpt/service/core/ai/embedding';
 
 /**
  * Mock embedding generation utilities for testing
@@ -98,6 +99,7 @@ export const mockGetVectors = vi.fn(
     model: any;
     inputs: { type: 'text' | 'image'; input: string }[];
     type?: string;
+    waitForRateLimit?: GetVectorsRateLimitWaiter;
   }): Promise<{ tokens: number; vectors: number[][] }> => {
     const texts = inputs.map((input) => input.input);
     return createMockVectorsResponse(texts);

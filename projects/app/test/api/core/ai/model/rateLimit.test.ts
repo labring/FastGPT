@@ -23,7 +23,15 @@ const mocks = vi.hoisted(() => ({
   resolveChannelObservabilityScope: vi.fn(),
   resolveChannelForOperation: vi.fn(),
   testModelConnection: vi.fn(),
-  replaceTeamModelReferences: vi.fn()
+  replaceTeamModelReferences: vi.fn(),
+  createChannel: vi.fn(),
+  updateChannelStatus: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/core/ai/model/channel/service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/channel/service')>()),
+  createChannel: mocks.createChannel,
+  updateChannelStatus: mocks.updateChannelStatus
 }));
 
 vi.mock('@fastgpt/service/core/ai/model/channel/observability', async (importOriginal) => ({
@@ -46,7 +54,9 @@ vi.mock('@/service/core/ai/model/references/replace', async (importOriginal) => 
   replaceTeamModelReferences: mocks.replaceTeamModelReferences
 }));
 
+import createChannelApi from '@/pages/api/core/ai/model/channel/create';
 import getChannelLogsApi from '@/pages/api/core/ai/model/channel/logs';
+import updateChannelStatusApi from '@/pages/api/core/ai/model/channel/status';
 import replaceReferencesApi from '@/pages/api/core/ai/model/references/replace';
 import testModelApi from '@/pages/api/core/ai/model/test';
 
@@ -70,6 +80,8 @@ describe('model management API member-level rate limits', () => {
     mocks.resolveChannelForOperation.mockResolvedValue({ id: 1 });
     mocks.testModelConnection.mockResolvedValue(undefined);
     mocks.replaceTeamModelReferences.mockResolvedValue({ completed: true });
+    mocks.createChannel.mockResolvedValue({ id: 99 });
+    mocks.updateChannelStatus.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -194,5 +206,110 @@ describe('model management API member-level rate limits', () => {
     const nextWindow = await testInstalledModel();
     expect(nextWindow.code).toBe(200);
     expect(mocks.testModelConnection).toHaveBeenCalledTimes(6);
+  });
+
+  it('blocks team channel creation and model testing when commercial plan lacks teamModelRequestsPerMinute while keeping disable and log reads available', async () => {
+    const { owner } = await getFakeUsers(1);
+    const basePlan = {
+      price: 0,
+      totalPoints: 100,
+      maxTeamMember: 5,
+      maxAppAmount: 10,
+      maxDatasetAmount: 10,
+      maxDatasetSize: 100,
+      chatHistoryStoreDuration: 30,
+      requestsPerMinute: 60
+    };
+    getTestInstanceConfig().commercial.subPlans = {
+      standard: {
+        free: { ...basePlan, teamModelRequestsPerMinute: 0 }
+      }
+    };
+
+    const createBlocked = await Call(createChannelApi, {
+      auth: owner,
+      method: 'POST',
+      body: {
+        channelType: 'team',
+        name: 'Team OpenAI',
+        type: 1,
+        key: 'sk-test',
+        models: ['gpt-4o-mini']
+      }
+    });
+    expect(createBlocked.error).toBe(ModelErrEnum.teamModelNotSupport);
+    expect(mocks.createChannel).not.toHaveBeenCalled();
+
+    const enableBlocked = await Call(updateChannelStatusApi, {
+      auth: owner,
+      method: 'POST',
+      body: { id: 1, status: 1, channelType: 'team' }
+    });
+    expect(enableBlocked.error).toBe(ModelErrEnum.teamModelNotSupport);
+
+    // 团队模型草稿探活与已安装模型探活在 0 配额时必须被拒绝，且不得执行探活。
+    const teamDraftTestBody = {
+      channelType: 'team',
+      channelId: 1,
+      modelData: {
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        model: 'gpt-4o-mini',
+        name: 'Team GPT-4o Mini',
+        scope: ModelScopeEnum.team,
+        isActive: true,
+        config: { maxContext: 16000, maxResponse: 4000, quoteMaxToken: 8000 }
+      }
+    };
+    const testBlocked = await Call(testModelApi, {
+      auth: owner,
+      method: 'POST',
+      body: teamDraftTestBody
+    });
+    expect(testBlocked.error).toBe(ModelErrEnum.teamModelNotSupport);
+    expect(mocks.testModelConnection).not.toHaveBeenCalled();
+
+    // 降级后仍允许停用渠道与查看日志，便于清理旧资源。
+    const disableAllowed = await Call(updateChannelStatusApi, {
+      auth: owner,
+      method: 'POST',
+      body: { id: 1, status: 2, channelType: 'team' }
+    });
+    expect(disableAllowed.code).toBe(200);
+
+    const logsAllowed = await Call(getChannelLogsApi, {
+      auth: owner,
+      method: 'GET',
+      query: { ...logsQueryBase, channelType: 'team' }
+    });
+    expect(logsAllowed.code).toBe(200);
+
+    // 套餐开启 teamModelRequestsPerMinute 后立即放行创建与模型探活。
+    getTestInstanceConfig().commercial.subPlans = {
+      standard: {
+        free: { ...basePlan, teamModelRequestsPerMinute: 60 }
+      }
+    };
+    const createAllowed = await Call(createChannelApi, {
+      auth: owner,
+      method: 'POST',
+      body: {
+        channelType: 'team',
+        name: 'Team OpenAI',
+        type: 1,
+        key: 'sk-test',
+        models: ['gpt-4o-mini']
+      }
+    });
+    expect(createAllowed.code).toBe(200);
+    expect(mocks.createChannel).toHaveBeenCalledTimes(1);
+
+    const testAllowed = await Call(testModelApi, {
+      auth: owner,
+      method: 'POST',
+      body: teamDraftTestBody
+    });
+    expect(testAllowed.code).toBe(200);
+    expect(mocks.testModelConnection).toHaveBeenCalledTimes(1);
   });
 });

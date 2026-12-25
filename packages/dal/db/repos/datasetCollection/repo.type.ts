@@ -24,7 +24,7 @@ import {
   type DatasetCollectionParsePayload,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
-import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 文档训练轮次状态写契约枚举（驱动 Worker 领取、暂停与恢复状态机，不可静默降级）。 */
@@ -232,6 +232,145 @@ export const DatasetCollectionIdDatasetReadSchema = DatasetCollectionReadSchema.
   datasetId: true
 });
 export type DatasetCollectionIdDatasetDTO = z.infer<typeof DatasetCollectionIdDatasetReadSchema>;
+
+export type DatasetCollectionTrainingPageDTO = {
+  collectionId: string;
+  datasetId: string;
+  /** 未提交暂存批次且 `training.parse.status === 'active'`，团队暂停可直接原地暂停。 */
+  parseActive: boolean;
+};
+
+/** 团队训练暂停决定版本号（每次登记/替换单调递增）。 */
+export const DatasetTrainingPauseVersionSchema = z.number().int().nonnegative();
+
+/** 团队额度暂停训练决策：按团队持久化单条带版本的决定，供分页、恢复与 Worker 共同校验。 */
+export const DatasetTrainingPauseSchema = z.object({
+  status: DatasetCollectionTrainingPausedStatusSchema,
+  pausedAt: PersistedDateSchema,
+  version: DatasetTrainingPauseVersionSchema
+});
+export type DatasetTrainingPause = z.infer<typeof DatasetTrainingPauseSchema>;
+
+/** 团队暂停决定完整状态（含清除后保留的版本与门禁版本，供恢复版本绑定与团队清理）。 */
+export const DatasetTrainingPauseStateSchema = z
+  .object({
+    status: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema),
+    pausedAt: optionalNullToUndefined(PersistedDateSchema),
+    version: DatasetTrainingPauseVersionSchema,
+    gateVersion: DatasetTrainingPauseVersionSchema
+  })
+  .transform(({ version, gateVersion, ...optional }) => ({
+    version,
+    gateVersion,
+    ...omitUndefinedFields(optional)
+  }));
+export type DatasetTrainingPauseState = z.infer<typeof DatasetTrainingPauseStateSchema>;
+
+/** 团队暂停恢复扫描窄读模型。 */
+export const DatasetTrainingPauseTeamRowSchema = z.object({
+  teamId: EntityIdSchema
+});
+
+/** 暂停决定身份（精确匹配每轮决定，防止旧分页或旧恢复跨过终止/替换）。 */
+export type DatasetTrainingPauseIdentity = {
+  teamId: string;
+  status: DatasetCollectionTrainingPausedStatus;
+  pausedAt: Date;
+  version: number;
+};
+
+/** OceanBase 有界编排与团队暂停协调契约（编译期由 `OceanBaseDatasetCollectionRepository` 完整实现）。 */
+export type DatasetCollectionTrainingOrchestrationOperations = {
+  /** 按集合暂停身份守卫更新训练状态；`resume && resumeFrom` 时仅身份一致才恢复。 */
+  bumpTrainingWithPauseGuard: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      resume?: boolean;
+      resumeFrom?: DatasetCollectionTrainingPauseIdentity;
+      activateParse?: boolean;
+      parsePayload?: DatasetCollectionParsePayload;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /**
+   * 按有界集合 ID 批次撤销活跃训练提交权（清空 `runId`/`runningItems`、递增 `revision`）。
+   * 仅更新仍持有 `runId` 或 `runningItems` 的活跃未删除集合，保证重放幂等；超 500 条抛 `RangeError`。
+   */
+  revokeActiveTrainingCollections: (
+    params: { teamId: string; collectionIds: readonly string[] } & DbWriteOptions
+  ) => Promise<number>;
+  /** 校验当前执行权并原子暂停触发集合，返回所属知识库 ID；失权或已恢复返回 null。 */
+  pauseOwnedTrainingRunWithDatasetId: (
+    params: {
+      teamId: string;
+      collectionId: string;
+      runId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<string | null>;
+  /**
+   * 按 `_id` 升序游标分页读取团队活跃训练集合（`deleteTime: null`）；`datasetIds` 超 500 条抛 `RangeError`。
+   * `includeParsing = false`（默认）排除已提交暂存批次（存在 `parseRunId`）的转正集合。
+   */
+  listActiveTeamTrainingPageForOrchestration: (
+    params: {
+      teamId: string;
+      afterId?: string;
+      limit: number;
+      datasetIds?: readonly string[];
+      includeParsing?: boolean;
+    } & DbReadOptions
+  ) => Promise<{
+    items: DatasetCollectionTrainingPageDTO[];
+    nextCursor?: string;
+  }>;
+  /** 按有界集合 ID 批次原地暂停本团队活跃训练集合（排除 `parseRunId`）；超 500 条抛 `RangeError`。 */
+  pauseTeamTrainingCollectionsForOrchestration: (
+    params: {
+      teamId: string;
+      collectionIds: readonly string[];
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  /** 原子登记/替换团队暂停决定（单行 upsert，`version` 单调递增）；非法 ID 返回 null。 */
+  setTeamTrainingPause: (
+    params: {
+      teamId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<DatasetTrainingPause | null>;
+  /** 按精确身份（`status + pausedAt + version`）清除暂停决定；仅命中本轮决定返回 true。 */
+  clearTrainingPause: (params: DatasetTrainingPauseIdentity & DbWriteOptions) => Promise<boolean>;
+  /** 按精确身份条件递增 `gateVersion`，与恢复终止/新暂停替换串行化。 */
+  touchTeamTrainingPause: (
+    params: DatasetTrainingPauseIdentity & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 按版本号条件递增 `gateVersion`，供恢复批次与并发新暂停/替换争用同一行。 */
+  touchTeamTrainingPauseVersion: (
+    params: {
+      teamId: string;
+      version: number;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 主库读取当前活跃暂停决定；无决定或非法 ID 返回 undefined。 */
+  findTeamTrainingPause: (
+    params: { teamId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingPause | undefined>;
+  /** 主库读取完整暂停状态（含清除后保留的 `version` / `gateVersion`）。 */
+  findTeamTrainingPauseState: (
+    params: { teamId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingPauseState | undefined>;
+  /** 主库游标扫描仍持有活跃暂停决定的不同团队 ID（按 `status, team_id` 升序）。 */
+  iterateTrainingPauseTeamIds: (options?: Pick<DbReadOptions, 'tx'>) => AsyncGenerator<string>;
+  /** Worker 提交前门禁写锁：无活跃暂停决定时条件创建/递增 `gateVersion`。 */
+  lockTrainingGate: (params: { teamId: string } & DbWriteOptions) => Promise<boolean>;
+  /** 按团队主键幂等删除暂停决定记录（含已清除但保留版本的行）；非法 ID 返回 0。 */
+  deleteTrainingPauseByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
+};
 
 /** 集合主键 + 父级引用窄 Read Schema。 */
 export const DatasetCollectionIdParentReadSchema = DatasetCollectionReadSchema.pick({
@@ -615,6 +754,12 @@ export const DatasetCollectionTrainingAdmissionReadSchema = DatasetCollectionRea
 export type DatasetCollectionTrainingAdmissionDTO = z.infer<
   typeof DatasetCollectionTrainingAdmissionReadSchema
 >;
+
+/** 集合准入前观察到的暂停身份；普通追加仅在核额前观察到同一暂停且写入时仍匹配时恢复。 */
+export type DatasetCollectionTrainingPauseIdentity = {
+  status: DatasetCollectionTrainingPausedStatus;
+  pausedAt?: Date;
+};
 
 /** 文档训练对账初始读取窄 Read Schema。 */
 export const DatasetCollectionReconcileReadSchema = DatasetCollectionReadSchema.pick({

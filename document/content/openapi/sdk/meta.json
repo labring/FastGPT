@@ -1,4 +1,4 @@
 {
   "title": "官方 SDK",
-  "pages": ["typescript", "python", "go", "java"]
+  "pages": ["migration", "typescript", "python", "go", "java"]
 }

@@ -16,6 +16,7 @@ import ReplaceModelsModal, {
   loadModelReferenceStatus
 } from '@/pageComponents/model/ReplaceModelsModal';
 import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
+import { getTeamPlanEntitlements } from '@/web/support/user/team/api';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 
 const ModelProvider = () => {
@@ -34,8 +35,57 @@ const ModelProvider = () => {
   );
   const teamId = userInfo?.team?.teamId;
   const tmbId = userInfo?.team?.tmbId;
+  const [teamModelEntitlement, setTeamModelEntitlement] = useState<{
+    teamId: string;
+    canUseTeamModel?: boolean;
+  }>();
   const [replaceSession, setReplaceSession] = useState<{ teamId: string; tmbId?: string }>();
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
+
+  // 开启团队模型时向服务端读取当前团队权威准入权益，避免前端从缺失字段推断许可或沿用旧团队状态。
+  useEffect(() => {
+    if (!initd || !feConfigs.isPlus || !feConfigs.enable_team_model || !teamId) return;
+
+    let active = true;
+    void getTeamPlanEntitlements()
+      .then((result) => {
+        if (!active) return;
+        const canUseTeamModel =
+          result && result.scope === 'entitlements' && typeof result.canUseTeamModel === 'boolean'
+            ? result.canUseTeamModel
+            : undefined;
+        setTeamModelEntitlement({ teamId, canUseTeamModel });
+      })
+      .catch(() => {
+        if (active) {
+          setTeamModelEntitlement({ teamId, canUseTeamModel: undefined });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [feConfigs.enable_team_model, feConfigs.isPlus, initd, teamId]);
+
+  const isEntitlementSettled = Boolean(teamId && teamModelEntitlement?.teamId === teamId);
+  const isWaitingTeamModelEntitlement = Boolean(
+    initd && feConfigs.isPlus && feConfigs.enable_team_model && (!teamId || !isEntitlementSettled)
+  );
+  // 商业套餐下以服务端有效权益为准，查询失败时按 fail-closed 隐藏管理页签。
+  const showTeamModelManagement = Boolean(
+    initd &&
+    feConfigs.isPlus &&
+    feConfigs.enable_team_model &&
+    isEntitlementSettled &&
+    teamModelEntitlement?.canUseTeamModel === true
+  );
+  // 仅在系统初始化及当前团队权益明确判定禁用时清理 URL，冷启动等待或查询失败不破坏原始链接。
+  const isTeamModelExplicitlyDisabled = Boolean(
+    initd &&
+    feConfigs.isPlus &&
+    (!feConfigs.enable_team_model ||
+      (isEntitlementSettled && teamModelEntitlement?.canUseTeamModel === false))
+  );
   const referenceStatusQuery = useModelQuery({
     enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
     // 有意不监听目录变更，避免手工启停/编辑模型时高频触发全团队 exists 扫描；仅在页面进入与替换提交后刷新。
@@ -95,18 +145,33 @@ const ModelProvider = () => {
     void router.replace('/account/info');
   }, [feConfigs.isPlus, initd, router]);
 
+  useEffect(() => {
+    if (!router.isReady || !isTeamModelExplicitlyDisabled) return;
+    if (router.query?.modelTab === undefined) return;
+
+    const { modelTab: _removedTab, ...restQuery } = router.query;
+    void router.replace(
+      {
+        pathname: router.pathname,
+        query: restQuery
+      },
+      undefined,
+      { shallow: true }
+    );
+  }, [isTeamModelExplicitlyDisabled, router]);
+
   if (replaceSession && (replaceSession.teamId !== teamId || replaceSession.tmbId !== tmbId)) {
     setReplaceSession(undefined);
   }
 
-  if (!initd || !feConfigs.isPlus) {
+  if (!initd || !feConfigs.isPlus || isWaitingTeamModelEntitlement) {
     return <AccountContainer isLoading>{null}</AccountContainer>;
   }
 
   return (
     <AccountContainer>
       <Flex {...accountPageRootStyles} flexDirection={'column'}>
-        {!feConfigs.enable_team_model && (
+        {!showTeamModelManagement && (
           <Flex
             display={['none', 'flex']}
             h={'64px'}
@@ -129,7 +194,7 @@ const ModelProvider = () => {
           py={6}
           pt={[4, 6]}
         >
-          {feConfigs.enable_team_model ? (
+          {showTeamModelManagement ? (
             <ModelManagementContainer
               channelType="team"
               scrollPositionKey="account-model-tabs"

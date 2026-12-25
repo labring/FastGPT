@@ -726,6 +726,17 @@ export const DatasetRebuildRowSchema = z.object({
 });
 type RebuildScope = { teamId: string; datasetId: string };
 
+/** OceanBase 有界训练编排的知识库删除互斥写锁能力（仅 OceanBase 绑定实例，MongoDB 为 `undefined`）。 */
+export type DatasetTrainingCommitLockOperations = {
+  /**
+   * 训练提交/暂停决定前的知识库删除互斥写锁，仅当知识库未删除时递增 `collectionPermissionVersion` 并返回 true。
+   * 不限制 `rebuildTask`；非法 ID 或 `deleteTime` 非空返回 false。
+   */
+  lockForTrainingCommit: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
+  ) => Promise<boolean>;
+};
+
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
 export type DatasetRepository = {
   /** 主库扫描未删除且停滞至少指定毫秒数的任务，无序、无事务。 */

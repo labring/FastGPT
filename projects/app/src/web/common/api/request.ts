@@ -5,7 +5,6 @@ import axios, {
   type AxiosProgressEvent
 } from 'axios';
 import { clearToken } from '@/web/support/user/auth';
-import { TOKEN_ERROR_CODE } from '@fastgpt/global/common/error/errorCode';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { useSystemStore } from '../system/useSystemStore';
 import { getWebReqUrl, subRoute } from '@fastgpt/web/common/system/utils';
@@ -22,7 +21,10 @@ import {
   isSessionLoginResponse
 } from '@fastgpt/web/common/auth/session/request';
 import { SESSION_CONTEXT_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
-import { SessionRequestContextChangedError } from '@fastgpt/web/common/auth/session/coordinator';
+import {
+  isSessionInvalid,
+  SessionRequestContextChangedError
+} from '@fastgpt/web/common/auth/session/coordinator';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE
@@ -188,7 +190,7 @@ function checkRes(data: ResponseDataType) {
 /**
  * 响应错误
  */
-function responseError(err: any) {
+function responseError(err: any, usesBrowserSession = true) {
   if (err instanceof SessionRequestContextChangedError)
     return Promise.reject(new ToastHandledError('Ignore request from an old session context'));
   console.log('error->', 'Request failed', err);
@@ -211,8 +213,8 @@ function responseError(err: any) {
     return Promise.reject(data);
   }
 
-  // Token error
-  if (data?.code in TOKEN_ERROR_CODE) {
+  // 只有当前浏览器会话明确失效才清理登录态，其他凭据和业务错误交给调用方。
+  if (usesBrowserSession && data?.code === 401 && isSessionInvalid(data.statusText)) {
     if (isLogoutInProgress()) {
       return Promise.reject(new ToastHandledError('Ignore auth errors during logout'));
     }
@@ -338,15 +340,13 @@ function request({
       .then((res) => checkRes(res.data));
   };
 
+  const usesBrowserSession = shouldCoordinateSession(url, {
+    headers: config.headers,
+    data,
+    origin: typeof window === 'undefined' ? undefined : window.location.origin
+  });
   const perform = async () => {
-    if (
-      !shouldCoordinateSession(url, {
-        headers: config.headers,
-        data,
-        origin: typeof window === 'undefined' ? undefined : window.location.origin
-      })
-    )
-      return send();
+    if (!usesBrowserSession) return send();
     const snapshot = await browserSession.beforeRequest({
       initialize: /\/(?:tokenLogin|whoami)$/.test(url),
       signal: cancelToken?.signal ?? abortSignal
@@ -368,7 +368,7 @@ function request({
     }
   };
   const requestPromise = perform()
-    .catch((err) => responseError(err))
+    .catch((err) => responseError(err, usesBrowserSession))
     .finally(() => {
       requestFinish({ signId, url });
       if (

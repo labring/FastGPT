@@ -1,8 +1,7 @@
 ---
 title: V4.18.4
 description: FastGPT V4.18.4 adds variable clearing, improves Workflow scheduling and document parsing, and fixes streamed answers, citations, and chat feedback permissions.
-upgradeTags:
-  - In dev
+releaseTime: '2026-12-23'
 ---
 
 ## Important notes
@@ -25,11 +24,19 @@ If your model requests rely on automatic retries, check `RETRY_TIMES` in AI Prox
 
 If you use scripts to manage models in bulk, pace requests according to the groups in item 13 under **Improvements**. If you receive HTTP 429, wait one second before retrying. Model calls in regular chats do not count toward these limits.
 
-If you deploy from source, build App and its Workers from the same version. For Pro, also build the matching version of Admin and its Workers. Upgrade or roll back each service together with its Workers. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. Website sync in Pro requires the matching version of the core HTML parser. You can upgrade without migrating data or rebuilding Dataset indexes.
+If you deploy from source, build App and its Workers from the same version. For Pro, also build the matching version of Admin and its Workers. Upgrade or roll back each service together with its Workers. Website sync in Pro requires the matching version of the core HTML parser. You can upgrade without migrating data or rebuilding Dataset indexes.
+
+Token-counting Workers in App and Pro Admin use the Wasm tokenizer by default. The Pro Admin image build fails if `tiktoken_wasm_bg.wasm` is missing from the Worker directory. If a Worker can’t load the Wasm tokenizer at runtime, it automatically falls back to the JavaScript tokenizer.
 
 The upgrade leaves existing Dataset content unchanged. When you sync a website again or reimport a file, links with spaces in their URLs and tables with invalid column spans may produce different Markdown.
 
 ### Image updates
+
+- Update the fastgpt-app (FastGPT main service) image tag to v4.18.4.
+
+### Upgrade scripts
+
+This release adds no migration tasks. You don’t need to rerun migrations completed in V4.18.3. The chat and log publish source backfill and legacy MongoDB index cleanup still run automatically in the background. The `MONGO_DEPRECATE_INDEX` setting controls index cleanup. To migrate Dataset document training tasks, follow the original upgrade guide and start the migration manually. You can resume an interrupted migration from its checkpoint.
 
 ## 🚀 New features
 
@@ -39,7 +46,7 @@ The upgrade leaves existing Dataset content unchanged. When you sync a website a
 
 1. **[System & operations]** Improved throughput for the chat and log publish source backfill migration (`20261104_backfill_chat_publish_source`) and deduplicated unchanged failed-record snapshot writes in the migration runner: switched to single-pass range reads, async prefetch pipelining, a bounded outlink cache, and sharded concurrent writes while keeping seamless checkpoint resumption from V4.18.3.
 2. **[Workflows & Agents]** When parallel branches join, the Workflow waits for every upstream branch to finish or be skipped. Notifications inside a loop can run on each iteration. A node that joins branches outside the loop reads only the final iteration's output. To keep earlier results, collect them in a variable inside the loop.
-3. **[Workflows & Agents]** The editor and the publishing API now apply the same Workflow checks. You can save an incomplete draft. Before publishing again, fix automatic loops with no exit, unreachable upstream dependencies, and any inputs that point to missing variables, including optional inputs. Menus can still return to a previous step when each iteration waits for a user selection.
+3. **[Workflows & Agents]** The editor and the publishing API now apply the same Workflow checks. You can save an incomplete draft. Before publishing again, fix automatic loops with no exit, unreachable upstream dependencies, and any inputs that point to missing variables, including optional inputs. Menus can still return to a previous step when each iteration waits for a user selection. The AI builder in Pro also checks whether you can publish the Workflow. If scheduling fails, the home page chat displays an error and the evaluation marks the item as failed without scoring a partial answer.
 4. **[Datasets & files]** DOCX parsing now uploads embedded images in parallel to reduce wait times for image-heavy documents while keeping each image in its original position.
 5. **[Datasets & files]** For PDFs smaller than 10 MiB, the first Doc2x status check now runs 1 second after upload instead of 5 seconds. Rate limits and temporary network errors trigger longer waits between retries.
 6. **[Models & billing]** During reranking, FastGPT skips token counting for documents known to fit the token budget and counts tokens in batches for the rest. Workers use the Wasm tokenizer by default. Operators can track queue and execution times by task source.
@@ -49,7 +56,7 @@ The upgrade leaves existing Dataset content unchanged. When you sync a website a
 10. **[Workflows & Agents]** Each Workflow request can run up to 10 tasks at a time by default. Nested parallel branches, loops, sub-apps, and Agents share this limit within a request. Raising **Parallel Node Concurrency Limit** above 10 also raises the limit per request. If you set it to 3, each Parallel node can run up to 3 branches at a time while the request limit stays at 10. Agent model and tool timings exclude queue time.
 11. **[Datasets & files]** During continuous indexing, each chunking Worker now restarts after 10,000 tasks instead of 100. This reduces how often Workers reload the tokenizer vocabulary. Chunking rules and concurrency limits stay the same.
 12. **[Datasets & files]** Web content extraction now processes links and media URLs in a single pass. Pro website sync parses each page once and discovers links before cleaning up the content, so it still finds pages linked only through icons.
-13. **[Models & billing]** Model management requests now have separate rate limits for each team member, including system administrators. Import previews, provider log lists, log details, and monitoring queries share a limit of 2 requests per second. Bulk model imports and bulk replacements of team model references share a separate limit of 2 requests per second. Connectivity tests for draft and installed models share a limit of 5 requests per second. The batch test dialog queues tests automatically, including retries for individual models.
+13. **[Models & billing]** Model management requests now have separate rate limits for each team member, including system administrators. Import previews, provider log lists, log details, and monitoring queries share a limit of 2 requests per second. Bulk model imports and bulk replacements of team model references share a separate limit of 2 requests per second. Connectivity tests for draft and installed models share a limit of 5 requests per second. The batch test dialog queues both batch tests and individual retests. If you reach the per-member limit, the dialog waits for the next window and retries only the blocked tests once. It doesn’t retry requests that the model provider rate-limits.
 14. **[Datasets & files]** FastGPT now cleans text in chunks and streams reads and writes to the raw text cache. This reduces peak memory use when parsing large TXT and Markdown files. Some files may queue when available memory is low.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
@@ -99,3 +106,4 @@ We tested improvement 14 in a Node.js 24 container with 4 CPU cores and 8 GiB of
 18. **[Workflows & Agents]** Cleared length or numeric limits in legacy **Form input** nodes no longer prevent you from republishing a Workflow or cause an imported Workflow to be saved only as a draft. Valid values such as `0` are preserved.
 19. **[Workflows & Agents]** Node details for form inputs, variable updates, Workflow tools, and sub-apps now mask only fields marked as passwords. Other fields keep their original values even if they match a password. Explicit Workflow outputs stay unchanged.
 20. **[Workflows & Agents]** Password-type global variables now preserve numeric strings and text such as `true` exactly as entered. The system encrypts passwords when saving or syncing variables, including passwords converted from non-text values.
+21. **[Workflows & Agents]** If the model requests the same Tools in the same order with identical arguments for 5 consecutive rounds without replying, the Agent prompts it on the next round to answer from existing results or change the calls. If the model repeats the batch, the Agent stops before running it and reports an error. Calls with different arguments can proceed even when the arguments have the same length.

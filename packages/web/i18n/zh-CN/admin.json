@@ -619,7 +619,10 @@
   "application_private_key_content_paste_the_full_pem_text": "应用私钥内容，完整粘贴 PEM 文本",
   "app_type": "应用类型",
   "start_time": "开始时间",
+  "account_settings": "账号设置",
   "enable_account_cancellation": "开放账号注销",
+  "allow_member_edit_name": "开放成员修改成员名",
+  "allow_member_edit_name_tip": "关闭后，成员在完成首次设置或由外部系统写入成员名后，无法在前台自行修改，仅团队管理员或 owner 可修改。",
   "enable_email_self_registration": "允许邮箱注册账号",
   "invoice_management": "开票管理",
   "current_access_domain": "当前访问域名",
@@ -1104,7 +1107,6 @@
   "navbar_item_url_placeholder": "跳转链接",
   "navbar_item_name_required": "侧边项名不能为空",
   "navbar_item_url_required": "跳转链接不能为空",
-  "account_cancellation": "账号注销",
   "email_notification_config": "邮箱 SMTP 服务",
   "aliyun_sms_credentials": "阿里云短信服务",
   "storage_external_endpoint_tip": "用户可直接访问的对象存储地址。使用 MinIO 的重定向访问模式时必须填写。",
@@ -1628,5 +1630,7 @@
   "password_unavailable_sso_tip": "当前已开启「禁止 SSO 用户使用密码」，该账号属于 SSO 账号，无法设置或修改平台密码。如需恢复，请在「用户设置 - 自定义用户系统配置」中关闭该开关。",
   "invoice_post_notify_email_failed": "发票已保存，但邮件通知发送失败，请勿重复提交并核对邮件发送记录",
   "invoice_post_notify_wecom_failed": "发票已保存，但企微开票状态同步失败（订单：{{orderIds}}），请勿重复提交并核对企微渠道",
-  "invoice_post_notify_both_failed": "发票已保存，但企微开票状态同步失败（订单：{{orderIds}}）且邮件通知发送失败，请勿重复提交并核对上述渠道"
+  "invoice_post_notify_both_failed": "发票已保存，但企微开票状态同步失败（订单：{{orderIds}}）且邮件通知发送失败，请勿重复提交并核对上述渠道",
+  "team_model_requests_per_minute": "团队模型 QPM",
+  "team_model_qpm_placeholder": "留空或 0 表示不支持"
 }

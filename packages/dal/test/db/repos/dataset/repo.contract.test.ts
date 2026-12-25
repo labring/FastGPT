@@ -1,9 +1,9 @@
-import { sql } from 'kysely';
+import { sql, type Insertable } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChunkSettingModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import {
@@ -13,12 +13,16 @@ import {
 } from '@fastgpt/dal/db/oceanbase/base';
 import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import { OceanBaseDatasetRepository } from '../../../../db/repos/dataset/oceanbase/repo';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetRepoToken,
+  DatasetTrainingCommitLockRepoToken
+} from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
+  assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMockOceanBaseKysely,
@@ -3647,5 +3651,253 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
     expect(mockOb.queries.some((q) => q.sql.includes('parent_id') && /\blike\b/i.test(q.sql))).toBe(
       true
     );
+  });
+});
+
+describe.each(backends)('DatasetTrainingCommitLockRepoToken contract ($name)', (backend) => {
+  let ctx!: ContractBackendContext;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  it('reuses existsActive identically across engines, binds OceanBase-only commit lock, and uses PRIMARY index', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const tmbId = createEntityId();
+    const now = new Date('2026-12-22T00:00:00.000Z');
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const active = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 'active-gate',
+        intro: ''
+      }
+    });
+    const rebuilding = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 'rebuilding-gate',
+        intro: ''
+      }
+    });
+    const deleted = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: 'deleted-gate',
+        intro: ''
+      }
+    });
+    await datasetRepo.markDeleted({ teamId, datasetIds: [deleted._id] });
+
+    // 双引擎共用 existsActive 主库判断：未命中、跨团队、已删除或非法 ID 均返回 false，外方言 tx 抛错。
+    expect(await datasetRepo.existsActive({ id: active._id, teamId, useReadReplica: false })).toBe(
+      true
+    );
+    expect(
+      await datasetRepo.existsActive({ id: rebuilding._id, teamId, useReadReplica: false })
+    ).toBe(true);
+    expect(await datasetRepo.existsActive({ id: deleted._id, teamId, useReadReplica: false })).toBe(
+      false
+    );
+    expect(
+      await datasetRepo.existsActive({ id: active._id, teamId: otherTeamId, useReadReplica: false })
+    ).toBe(false);
+    expect(
+      await datasetRepo.existsActive({ id: createEntityId(), teamId, useReadReplica: false })
+    ).toBe(false);
+    expect(
+      await datasetRepo.existsActive({ id: active._id, teamId: 'bad', useReadReplica: false })
+    ).toBe(false);
+
+    const foreignTx = createManagedDbSession({
+      dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        datasetRepo.existsActive({
+          id: active._id,
+          teamId: 'bad',
+          useReadReplica: false,
+          tx: foreignTx.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignTx.dispose('aborted');
+    }
+
+    const commitLockBinding = resolveRepoInstance(DatasetTrainingCommitLockRepoToken);
+    if (backend.dialect === 'mongo') {
+      expect(commitLockBinding.lock).toBeUndefined();
+      return;
+    }
+
+    const commitLock = commitLockBinding.lock;
+    expect(commitLock).toBe(resolveRepoInstance(DatasetRepoToken));
+    if (!commitLock) throw new Error('Expected OceanBase dataset commit lock');
+
+    const executor = getOceanBaseExecutor<DatasetDatabase>({
+      datasource: 'main',
+      useReadReplica: false
+    });
+    await executor
+      .updateTable(DatasetTableName)
+      .set({
+        rebuild_task_run_id: Buffer.from(createEntityId(), 'utf8'),
+        rebuild_task_json: JSON.stringify({ kind: 'embedding' })
+      })
+      .where('_id', '=', rebuilding._id)
+      .execute();
+
+    expect(await commitLock.lockForTrainingCommit({ teamId, datasetId: active._id })).toBe(true);
+    expect(await commitLock.lockForTrainingCommit({ teamId, datasetId: rebuilding._id })).toBe(
+      true
+    );
+    expect(await commitLock.lockForTrainingCommit({ teamId, datasetId: deleted._id })).toBe(false);
+    expect(
+      await commitLock.lockForTrainingCommit({ teamId: otherTeamId, datasetId: active._id })
+    ).toBe(false);
+    expect(await commitLock.lockForTrainingCommit({ teamId: 'bad', datasetId: active._id })).toBe(
+      false
+    );
+
+    const wrongTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        commitLock.lockForTrainingCommit({
+          teamId: 'bad',
+          datasetId: active._id,
+          tx: wrongTx.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      wrongTx.dispose('aborted');
+    }
+
+    // 铺同租户非命中 + 多租户噪声并 ANALYZE TABLE，校验两条 SQL 均精确命中 PRIMARY 且无全扫。
+    const noiseRows: Array<Insertable<DatasetDatabase[typeof DatasetTableName]>> = [];
+    for (let i = 0; i < 450; i += 1) {
+      const id = createEntityId();
+      const rowTeamId = i < 150 ? teamId : createEntityId();
+      noiseRows.push({
+        _id: id,
+        parent_id: null,
+        ancestor_ids_json: JSON.stringify([]),
+        user_id: null,
+        team_id: rowTeamId,
+        tmb_id: tmbId,
+        type: DatasetTypeEnum.dataset,
+        avatar: '',
+        name: `noise-${i}`,
+        intro: '',
+        create_time: now,
+        update_time: now,
+        vector_model: null,
+        vector_model_id: null,
+        agent_model: null,
+        agent_model_id: null,
+        vlm_model: null,
+        vlm_model_id: null,
+        model_issues_json: null,
+        website_config_json: null,
+        website_rebuild_pending: null,
+        chunk_settings_json: null,
+        sangfor_file_parse_config_json: null,
+        inherit_permission: 1,
+        collection_permission_enabled: 0,
+        collection_permission_task_enable: null,
+        collection_permission_task_run_id: null,
+        collection_permission_task_step: null,
+        collection_permission_task_json: null,
+        collection_permission_task_updated_at: null,
+        collection_permission_version: 0,
+        rebuild_task_json: null,
+        rebuild_task_run_id: null,
+        rebuild_task_step: null,
+        rebuild_task_updated_at: null,
+        sync_scope_version: 0,
+        vector_data_json: null,
+        api_dataset_server_json: null,
+        delete_time: i % 5 === 0 ? now : null,
+        auto_sync: null,
+        next_sync_at: null,
+        sync_all: 0,
+        external_read_url: null,
+        default_permission: null,
+        api_server_json: null,
+        feishu_server_json: null,
+        yuque_server_json: null,
+        dingtalk_server_json: null
+      });
+    }
+    for (let offset = 0; offset < noiseRows.length; offset += 150) {
+      await executor
+        .insertInto(DatasetTableName)
+        .values(noiseRows.slice(offset, offset + 150))
+        .execute();
+    }
+    await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
+
+    const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+      executor,
+      repoToken: DatasetRepoToken
+    });
+    const readPlans = await assertOceanBaseExplainEntries({
+      captured: await captureNonTx(() =>
+        datasetRepo.existsActive({ id: active._id, teamId, useReadReplica: false })
+      ),
+      explainQueries,
+      rules: [
+        {
+          sqlPrefix: 'select',
+          scans: [{ table: DatasetTableName, index: 'PRIMARY' }],
+          label: 'existsActive'
+        }
+      ],
+      label: 'existsActive'
+    });
+    for (const entry of readPlans) {
+      expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+    }
+    const lockPlans = await assertOceanBaseExplainEntries({
+      captured: await captureRolledBackTx((tx) =>
+        commitLock.lockForTrainingCommit({ teamId, datasetId: active._id, tx })
+      ),
+      explainQueries,
+      rules: [
+        {
+          sqlPrefix: 'update',
+          scans: [{ table: DatasetTableName, index: 'PRIMARY' }],
+          label: 'lockForTrainingCommit'
+        }
+      ],
+      label: 'lockForTrainingCommit'
+    });
+    for (const entry of lockPlans) {
+      expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+    }
   });
 });

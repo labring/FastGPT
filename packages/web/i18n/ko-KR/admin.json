@@ -619,7 +619,10 @@
   "application_private_key_content_paste_the_full_pem_text": "애플리케이션 개인키 내용, PEM 텍스트 전체를 붙여넣으세요",
   "app_type": "앱 유형",
   "start_time": "시작 시간",
+  "account_settings": "계정 설정",
   "enable_account_cancellation": "계정 탈퇴 허용",
+  "allow_member_edit_name": "멤버의 멤버명 수정 허용",
+  "allow_member_edit_name_tip": "비활성화하면 멤버가 최초 설정을 완료하거나 외부 시스템에서 멤버명이 기록된 후에는 직접 수정할 수 없으며, 팀 관리자 또는 owner만 수정할 수 있습니다.",
   "enable_email_self_registration": "이메일 계정 가입 허용",
   "invoice_management": "청구서 관리",
   "current_access_domain": "현재 접속 도메인",
@@ -1104,7 +1107,6 @@
   "navbar_item_url_placeholder": "이동 링크",
   "navbar_item_name_required": "사이드바 항목 이름은 필수입니다",
   "navbar_item_url_required": "이동 링크는 필수입니다",
-  "account_cancellation": "계정 탈퇴",
   "email_notification_config": "SMTP 이메일 서비스",
   "aliyun_sms_credentials": "Alibaba Cloud SMS 서비스",
   "storage_external_endpoint_tip": "사용자가 직접 접근할 수 있는 객체 스토리지 주소입니다. MinIO 리디렉션 액세스 모드에서 필수입니다.",
@@ -1628,5 +1630,7 @@
   "password_unavailable_sso_tip": "'SSO 사용자 비밀번호 사용 금지'가 활성화되어 있어 이 SSO 계정은 플랫폼 비밀번호를 설정하거나 변경할 수 없습니다. 복구하려면 '사용자 설정 - 사용자 정의 사용자 시스템 설정'에서 해당 스위치를 끄세요.",
   "invoice_post_notify_email_failed": "청구서가 저장되었으나 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 이메일 발송 채널을 확인해 주세요.",
   "invoice_post_notify_wecom_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화에 실패했습니다(주문: {{orderIds}}). 중복 제출하지 말고 WeCom 채널을 확인해 주세요.",
-  "invoice_post_notify_both_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화(주문: {{orderIds}}) 및 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 두 채널을 모두 확인해 주세요."
+  "invoice_post_notify_both_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화(주문: {{orderIds}}) 및 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 두 채널을 모두 확인해 주세요.",
+  "team_model_requests_per_minute": "팀 모델 QPM",
+  "team_model_qpm_placeholder": "비우거나 0이면 미지원"
 }

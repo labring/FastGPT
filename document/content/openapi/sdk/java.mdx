@@ -8,6 +8,12 @@ import { Alert } from '@/components/docs/Alert';
 
 <ApiReferenceNotice />
 
+<Alert context="info">
+
+当前已发布正式版 **`0.1.0`** 适用于 FastGPT `v4.18.x`；配套 FastGPT `v4.19.0` 的 **`0.2.0`** 破坏性更新说明与迁移指南请见 [版本说明与升级迁移](/openapi/sdk/migration)。
+
+</Alert>
+
 **版本适配：Java 17 LTS 及以上，对应 FastGPT System OpenAPI。**
 
 `io.github.fastgpt-apps:fastgpt-sdk`（Java 包名 `cn.fastgpt.sdk.*`）是 FastGPT 官方维护的 Java SDK。运行时基于 JDK 17 标准库 `java.net.http.HttpClient`，仅依赖单一编译期（`api`）传递依赖 `com.fasterxml.jackson.core:jackson-databind`（`2.18.3`），同时提供同步客户端 `FastGPTClient` 与基于 `CompletableFuture` 的异步客户端 `FastGPTAsyncClient`。模型与服务树由 System OpenAPI IR 确定性生成，覆盖 47 个 System OpenAPI 接口与双模态流式对话。

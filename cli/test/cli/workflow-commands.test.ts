@@ -606,6 +606,8 @@ describe('Workflow CLI commands', () => {
             'add',
             '--key',
             'region',
+            '--type',
+            'textarea',
             '--value-type',
             'string',
             '--required'
@@ -614,6 +616,11 @@ describe('Workflow CLI commands', () => {
         })
       ).exitCode
     ).toBe(0);
+    const addedVarList = await exec({ args: ['workflow-build', 'variable', 'list'], cwd: dir });
+    expect(addedVarList.exitCode).toBe(0);
+    expect(JSON.parse(addedVarList.stdout).data).toContainEqual(
+      expect.objectContaining({ key: 'region', type: 'input', valueType: 'string' })
+    );
     expect(
       (
         await exec({
@@ -623,6 +630,8 @@ describe('Workflow CLI commands', () => {
             'update',
             '--key',
             'region',
+            '--type',
+            'textarea',
             '--optional',
             '--label',
             'Region'
@@ -631,6 +640,17 @@ describe('Workflow CLI commands', () => {
         })
       ).exitCode
     ).toBe(0);
+    const updatedVarList = await exec({ args: ['workflow-build', 'variable', 'list'], cwd: dir });
+    expect(updatedVarList.exitCode).toBe(0);
+    expect(JSON.parse(updatedVarList.stdout).data).toContainEqual(
+      expect.objectContaining({
+        key: 'region',
+        label: 'Region',
+        type: 'input',
+        valueType: 'string',
+        required: false
+      })
+    );
     expect(
       (await exec({ args: ['workflow-build', 'variable', 'remove', '--key', 'region'], cwd: dir }))
         .exitCode

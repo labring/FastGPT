@@ -55,8 +55,9 @@ FastGPT 是使用 pnpm workspaces 的 AI Agent 构建平台。开发环境按根
 | 触发条件 | 必查项 |
 | --- | --- |
 | API 路由 | 按 [API 开发规范](./.agents/skills/system/api-development/SKILL.md)同步合约与 OpenAPI，执行[审查检查清单](./.agents/skills/system/api-development/SKILL.md#审查检查清单)。错误分类见[请求入参错误设计](./.agents/design/api/zod-request-parse-error-handling.md) |
-| `packages/dal/db/**`、`pro/admin/src/dal/**`，或 Service/编排层开启事务、注入仓储 | 先识别 [DAL 核心不变量](./.agents/code/dal.md#0-核心不变量)，按规范执行并逐条核对[评审速查清单](./.agents/code/dal.md#8-评审速查清单)。存量迁移另按 [multi-db-repo-refactor](./.agents/skills/system/multi-db-repo-refactor/SKILL.md) 保持 1:1 行为等价 |
-| OceanBase 仓储、DDL 或迁移 | 按 [OceanBase 规范](./.agents/code/oceanbase.md) §0 核对当前标签、MongoDB 改动范围与双引擎契约，按 §5.2 判断是否触发专项审查 |
+| 新增资源或调整资源鉴权、协作者、继承、所有权 | 按[资源权限设计规范](./.agents/code/permission.md)确定授权方式，核对受影响的读写入口和权限变更结果 |
+| `packages/dal/db/**`、`pro/admin/src/dal/**`，或 Service/编排层开启事务、注入仓储 | 先识别 [DAL 核心不变量](./.agents/code/dal.md#0-核心不变量)，按规范执行并逐条核对[评审速查清单](./.agents/code/dal.md#8-评审速查清单) |
+| OceanBase 仓储、DDL 或迁移 | 按 [OceanBase 规范](./.agents/code/oceanbase.md) §0 核对 PR 分工、MongoDB 改动范围与双引擎契约，按 §5.2 判断是否触发专项审查 |
 | 批量读写、级联删除、全量同步或重建 | 按[批量操作选型](./.agents/code/design-principles.md#批量操作选型)核算单次请求的下游规模、原子生效范围和中断后的接管方，即使只传一个父 ID |
 | 持久化结构、配置默认值、公开 API/SDK 或跨仓共享能力 | 查[契约兼容与跨仓联动](./.agents/code/syntax.md#契约兼容与跨仓联动)。设计文档或 PR 写明存量、滚动升级、回滚影响与升级动作。升级文档与部署模板由版本发布时统一更新 |
 | 新增或修改自动升级任务 | 执行[系统迁移规范](./.agents/skills/system/system-migration-development/SKILL.md) |
@@ -65,7 +66,7 @@ FastGPT 是使用 pnpm workspaces 的 AI Agent 构建平台。开发环境按根
 ### 数据库与索引规范
 
 - [ ] 新建或迁移 DAL 集合使用 `@fastgpt/dal/db/mongo/collection` 的 `defineMongoCollection`，传原生 `Schema` 与显式 `indexes`。存量未迁移 Schema 用 `defineIndex`，禁止隐式索引。
-- [ ] 普通 PR 不改 OceanBase。首次接入和后续适配均按 [DAL 过渡期边界](./.agents/code/dal.md#phase-1b-过渡期边界) 另开 PR。OceanBase 在 `oceanbase/table.ts` 声明行类型与原生 `CREATE TABLE IF NOT EXISTS ... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;` DDL。
+- [ ] 普通 PR 不改 OceanBase。首次接入和后续适配均按 [DAL 提交边界](./.agents/code/dal.md#pr-分工) 由独立流水线提交 PR。OceanBase 在 `oceanbase/table.ts` 声明行类型与原生 `CREATE TABLE IF NOT EXISTS ... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;` DDL。
 - [ ] OceanBase 托管索引与新增 Mongo 索引统一为 `fg_<table_short>_<purpose>[_vN]`（≤ 63 ASCII 字节）。存量无前缀的 Mongo 索引冻结，严禁在 `schema.ts` 新增 `deprecated: true` 永久墓碑。
 - [ ] Mongo 启动同步仅异步增补，绝不自动删索引。删除或变更属性按两版本收缩，N 版移除旧声明及查询依赖，N+1 版在 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/` 新增统一清理迁移。复用 `createMongoIndexCleanupMigration` / `dropManagedMongoIndexIfExists` 精确匹配名称、键和选项，遵循 `MONGO_DEPRECATE_INDEX`，保留客户 DBA 自建及来源不明的索引。见[多库仓储架构](./.agents/design/common/dal/multi-db-repository-architecture.md)与[索引同步设计](./.agents/design/common/mongo-index-sync-strategy.md)。
 

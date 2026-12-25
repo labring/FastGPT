@@ -76,6 +76,7 @@ const AccountCancellationConfigSchema = z.strictObject({
 export const AuthConfigSchema = z.strictObject({
   openApiKeyMaxCount: positiveInteger(100),
   passwordExpiredMonth: z.number().int().positive().nullable().default(null),
+  allowMemberEditName: z.boolean().default(true),
   // 已弃用：历史团队模式字段，现由 Pro TEAM_MODE 环境变量控制，保留字段标记弃用（不再开放配置写入）。
   teamMode: FastGPTTeamModeSchema.default('single').meta({
     deprecated: true,

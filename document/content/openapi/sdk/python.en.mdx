@@ -8,6 +8,12 @@ import { Alert } from '@/components/docs/Alert';
 
 <ApiReferenceNotice language="en" />
 
+<Alert context="info">
+
+The current GA release **`0.1.0`** targets FastGPT `v4.18.x`. For the **`0.2.0`** breaking changes and migration guide accompanying FastGPT `v4.19.0`, see [Releases & Migration](/en/openapi/sdk/migration).
+
+</Alert>
+
 **Compatibility: Python >= 3.10 for FastGPT System OpenAPI.**
 
 `fastgpt-sdk` (import package `fastgpt_sdk`) is the official Python SDK for FastGPT System OpenAPI. Built on `httpx` and Pydantic v2, it provides matching synchronous (`FastGPT`) and asynchronous (`AsyncFastGPT`) clients deterministically generated from the System OpenAPI IR across 47 endpoints: chat completions, SSE streaming, interactive Workflow resumption, Datasets and Collections, App logs, and model catalogs.

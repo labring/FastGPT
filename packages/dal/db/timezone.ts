@@ -25,7 +25,7 @@ const assertValidTimezoneDate = (value: Date, label: string): void => {
 };
 
 const MIN_DATETIME_UTC_SEC = getYearStartUtcSec(MIN_TIMEZONE_YEAR);
-const MAX_DATETIME_UTC_SEC = Date.UTC(MAX_TIMEZONE_YEAR, 11, 31, 23, 59, 59) / 1000;
+const MAX_DATETIME_UTC_SEC = getYearStartUtcSec(MAX_TIMEZONE_YEAR + 1) - 1;
 
 /** 数据库无关的已解析时区规格（固定偏移直接走算术偏移，IANA 时区按活跃年份有界探测切换点）。 */
 export type DbTimezoneSpec =

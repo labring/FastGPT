@@ -26,6 +26,7 @@ export type TeamSubscriptionMongoDoc = {
   maxDataset?: number | null;
 
   requestsPerMinute?: number | null;
+  teamModelRequestsPerMinute?: number | null;
   chatHistoryStoreDuration?: number | null;
   maxDatasetSize?: number | null;
   websiteSyncPerDataset?: number | null;
@@ -90,6 +91,7 @@ const TeamSubscriptionMongoSchema = new Schema<TeamSubscriptionMongoDoc>(
 
     // custom level configurations
     requestsPerMinute: Number,
+    teamModelRequestsPerMinute: Number,
     chatHistoryStoreDuration: Number,
     maxDatasetSize: Number,
     websiteSyncPerDataset: Number,

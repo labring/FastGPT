@@ -67,7 +67,11 @@ const InvitationLinkBaseShape = {
 export const AcceptInvitationWithMemberNameBodySchema = z
   .object({
     linkId: InvitationLinkIdSchema,
-    memberName: TeamMemberNameSchema.meta({ description: '目标团队成员名', example: '张三' })
+    memberName: TeamMemberNameSchema.optional().meta({
+      description:
+        '目标团队成员名；当关闭「开放成员修改成员名」且当前所在团队已设置成员名时可省略，由服务端自动复用',
+      example: '张三'
+    })
   })
   .meta({ example: { linkId: 'V1StGXR8_Z5jdHi6B-myT', memberName: '张三' } });
 export type AcceptInvitationWithMemberNameBodyType = z.infer<
@@ -150,7 +154,12 @@ export const GetInvitationLinkInfoResponseSchema = z
     teamAvatar: z.string().nullish().meta({ description: '团队头像' }),
     teamName: z.string().meta({ description: '团队名称' }),
     creatorMemberName: z.string().optional().meta({ description: '邀请链接创建者成员名' }),
-    alreadyJoined: z.boolean().meta({ description: '当前用户是否已经加入该团队' })
+    alreadyJoined: z.boolean().meta({ description: '当前用户是否已经加入该团队' }),
+    reusedMemberName: z.string().optional().meta({
+      example: '张三',
+      description:
+        '当关闭「开放成员修改成员名」且当前所在团队已设置成员名时返回将自动复用的成员名，前端据此跳过手动输入'
+    })
   })
   .meta({ description: '有效邀请链接详情' });
 export type GetInvitationLinkInfoResponseType = z.infer<typeof GetInvitationLinkInfoResponseSchema>;

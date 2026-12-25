@@ -10,6 +10,7 @@ import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
@@ -20,7 +21,11 @@ import {
   SubModeEnum,
   SubTypeEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
-import type { TeamPlanStandardType } from '@fastgpt/global/support/wallet/sub/type';
+import type {
+  TeamPlanStandardType,
+  TeamPlanStatusType,
+  TeamStandardSubPlanItemType
+} from '@fastgpt/global/support/wallet/sub/type';
 
 const {
   appRepoOverrides,
@@ -81,6 +86,7 @@ const [
     checkDatasetIndexLimit,
     checkTeamDatasetLimit,
     checkTeamDatasetSyncPermission,
+    checkTeamModelPlanPermission,
     checkTeamSandboxPermission,
     getAppQuotaResource,
     withTeamResourceQuotaLock
@@ -1128,6 +1134,80 @@ describe('checkTeamSandboxPermission', () => {
     vi.spyOn(walletUtils, 'getTeamStandPlan').mockResolvedValue(mockStandard as any);
 
     await expect(checkTeamSandboxPermission(mockTeamId)).resolves.toBeUndefined();
+  });
+});
+
+describe('checkTeamModelPlanPermission', () => {
+  const basePlanTemplate: TeamStandardSubPlanItemType = {
+    price: 0,
+    totalPoints: 100,
+    maxTeamMember: 5,
+    maxAppAmount: 10,
+    maxDatasetAmount: 10,
+    maxDatasetSize: 100,
+    chatHistoryStoreDuration: 30
+  };
+  const makeTeamPlanStatus = (teamModelRequestsPerMinute?: number): TeamPlanStatusType => ({
+    standard: {
+      _id: '507f1f77bcf86cd799439015',
+      teamId: mockTeamId,
+      type: SubTypeEnum.standard,
+      currentMode: SubModeEnum.month,
+      nextMode: SubModeEnum.month,
+      currentSubLevel: StandardSubLevelEnum.basic,
+      nextSubLevel: StandardSubLevelEnum.basic,
+      totalPoints: 100,
+      surplusPoints: 100,
+      currentExtraDatasetSize: 0,
+      maxTeamMember: 5,
+      maxAppAmount: 10,
+      maxDatasetAmount: 10,
+      maxDatasetSize: 100,
+      chatHistoryStoreDuration: 30,
+      ...(teamModelRequestsPerMinute !== undefined ? { teamModelRequestsPerMinute } : {})
+    },
+    totalPoints: 100,
+    usedPoints: 0,
+    datasetMaxSize: 100
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getTestInstanceConfig().commercial.subPlans = undefined;
+  });
+
+  it('当实例套餐配置 standard 不存在时直接放行', async () => {
+    const getTeamPlanStatusSpy = vi.spyOn(walletUtils, 'getTeamPlanStatus');
+
+    await expect(checkTeamModelPlanPermission(mockTeamId)).resolves.toBeUndefined();
+    expect(getTeamPlanStatusSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 0])(
+    '当 teamModelRequestsPerMinute 为 %s 时拒绝并抛出 teamModelNotSupport',
+    async (limit) => {
+      getTestInstanceConfig().commercial.subPlans = {
+        standard: {
+          [StandardSubLevelEnum.basic]: basePlanTemplate
+        }
+      };
+      vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue(makeTeamPlanStatus(limit));
+
+      await expect(checkTeamModelPlanPermission(mockTeamId)).rejects.toBe(
+        ModelErrEnum.teamModelNotSupport
+      );
+    }
+  );
+
+  it('当 teamModelRequestsPerMinute 为正整数时正常通过', async () => {
+    getTestInstanceConfig().commercial.subPlans = {
+      standard: {
+        [StandardSubLevelEnum.basic]: basePlanTemplate
+      }
+    };
+    vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue(makeTeamPlanStatus(60));
+
+    await expect(checkTeamModelPlanPermission(mockTeamId)).resolves.toBeUndefined();
   });
 });
 

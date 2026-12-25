@@ -619,7 +619,10 @@
   "application_private_key_content_paste_the_full_pem_text": "Application private key content; paste the full PEM text",
   "app_type": "App Type",
   "start_time": "Start Time",
+  "account_settings": "Account Settings",
   "enable_account_cancellation": "Enable Account Cancellation",
+  "allow_member_edit_name": "Allow Members to Edit Member Name",
+  "allow_member_edit_name_tip": "When disabled, once a member completes initial setup or receives a member name from an external system, they can no longer edit it themselves; only team admins or the owner can modify it.",
   "enable_email_self_registration": "Allow Email Registration",
   "invoice_management": "Invoice Management",
   "current_access_domain": "Current Access Domain",
@@ -1104,7 +1107,6 @@
   "navbar_item_url_placeholder": "Target link",
   "navbar_item_name_required": "Sidebar item name is required",
   "navbar_item_url_required": "Target link is required",
-  "account_cancellation": "Account Cancellation",
   "email_notification_config": "SMTP Email Service",
   "aliyun_sms_credentials": "Alibaba Cloud SMS Service",
   "storage_external_endpoint_tip": "Object storage address that users can access directly. Required for MinIO in redirect access mode.",
@@ -1628,5 +1630,7 @@
   "password_unavailable_sso_tip": "Disable password login for SSO users is enabled. This SSO account cannot set or change a platform password. To re-enable it, turn off this setting in User Settings - Custom User System.",
   "invoice_post_notify_email_failed": "Invoice saved, but sending the email notification failed. Do not resubmit; please check the email delivery channel.",
   "invoice_post_notify_wecom_failed": "Invoice saved, but syncing WeCom invoice status failed (orders: {{orderIds}}). Do not resubmit; please check the WeCom channel.",
-  "invoice_post_notify_both_failed": "Invoice saved, but syncing WeCom invoice status failed (orders: {{orderIds}}) and sending the email notification failed. Do not resubmit; please check both channels."
+  "invoice_post_notify_both_failed": "Invoice saved, but syncing WeCom invoice status failed (orders: {{orderIds}}) and sending the email notification failed. Do not resubmit; please check both channels.",
+  "team_model_requests_per_minute": "Team Model QPM",
+  "team_model_qpm_placeholder": "Empty or 0 disables"
 }

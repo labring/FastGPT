@@ -8,6 +8,12 @@ import { Alert } from '@/components/docs/Alert';
 
 <ApiReferenceNotice language="en" />
 
+<Alert context="info">
+
+The current GA release **`0.1.0`** targets FastGPT `v4.18.x`. For the **`0.2.0`** breaking changes and migration guide accompanying FastGPT `v4.19.0`, see [Releases & Migration](/en/openapi/sdk/migration).
+
+</Alert>
+
 **Compatibility: Go 1.24 or later for FastGPT System OpenAPI.**
 
 `github.com/fastgpt-apps/fastgpt-go` (`package fastgpt`) is the official Go SDK for FastGPT System OpenAPI. Built with **zero third-party dependencies** purely on the Go 1.24 standard library (`net/http`, `encoding/json`, `iter.Seq2`, `context.AfterFunc`, `log/slog`), its models and service tree are deterministically generated from the System OpenAPI IR and cover all 47 System OpenAPI operations plus dual-mode chat streaming.

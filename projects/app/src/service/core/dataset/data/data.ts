@@ -24,6 +24,7 @@ import type {
   CreateDatasetDataPropsType
 } from '@fastgpt/global/core/dataset/type';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { GetVectorsRateLimitWaiter } from '@fastgpt/service/core/ai/embedding';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
@@ -89,6 +90,7 @@ type UpdateDatasetDataByIndexesProps = Omit<UpdateDatasetDataPropsType, 'indexes
   imageIndex?: boolean;
   /** 重建索引时忽略文本相同判断，确保切换 embedding model 后重新生成向量。 */
   forceRebuild?: boolean;
+  waitForRateLimit?: GetVectorsRateLimitWaiter;
 };
 
 type UpdateDatasetDataSystemIndexesProps = Omit<
@@ -107,6 +109,7 @@ type RebuildDatasetDataIndexesProps = {
   recordUsage?: RecordVectorUsage;
   /** 仅同义词重建允许复用输入未变化的向量；模型切换必须全量生成。 */
   diffSynonym?: boolean;
+  waitForRateLimit?: GetVectorsRateLimitWaiter;
 };
 
 /*
@@ -355,7 +358,8 @@ export class DatasetDataOperation {
     imageDescMap,
     imageUploadKeys,
     recordUsage,
-    commit
+    commit,
+    waitForRateLimit
   }: UpdateDatasetDataByIndexesProps) {
     const embModel = model;
 
@@ -421,7 +425,8 @@ export class DatasetDataOperation {
       teamId,
       datasetId,
       collectionId,
-      transformText: synonymContext?.transformText
+      transformText: synonymContext?.transformText,
+      waitForRateLimit
     });
     const newIndexes = this.indexOperation.getWritablePatchIndexes(patchResult);
     const hasUpdateS3Ttl =
@@ -531,7 +536,8 @@ export class DatasetDataOperation {
     dataId,
     commit,
     recordUsage,
-    diffSynonym = false
+    diffSynonym = false,
+    waitForRateLimit
   }: RebuildDatasetDataIndexesProps) {
     // 1. 读取已存索引快照，保留 updateTime 用于提交时检查并发修改。
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
@@ -610,7 +616,8 @@ export class DatasetDataOperation {
       teamId,
       datasetId,
       collectionId,
-      transformText: synonymContext?.transformText
+      transformText: synonymContext?.transformText,
+      waitForRateLimit
     });
 
     // 6. 汇总最终索引。

@@ -79,7 +79,7 @@ fastgpt doctor
 
 ## Core capabilities
 
-FastGPT CLI uses domain-driven design (DDD) and a concise command structure:
+FastGPT CLI groups commands by task. For example, use `fastgpt dataset` to manage and search Datasets and `fastgpt chat` to start a chat or view chat history.
 
 | Category               | Example commands                                                                                                                                      | Description                                                                                                                                  |
 | :--------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -99,6 +99,12 @@ The API returns `prevCursor` and `nextCursor`, which the CLI copies unchanged in
 Use `dataId` for message operations such as reading response details. A message's `id` is a deprecated compatibility alias.
 
 `chat run` has a default HTTP timeout of 300000 milliseconds, configurable with `--timeout`. A timeout does not stop the App, and failed generation requests are not retried automatically. `chat stop` returns as soon as the stop signal is written, without waiting for background cleanup. Use each command's `--help` for its full parameter list.
+
+### How can Codex learn the FastGPT Workflow format?
+
+You do not need a separate Skill. After installing a version of the FastGPT CLI that supports `workflow-build skills`, ask Codex to run `fastgpt workflow-build skills --format text`. It reads the bundled Workflow guide and lists the available reference IDs.
+
+For example, to learn how to plan a batch of changes, run `fastgpt workflow-build skills changesets-and-plans --format text`. Both commands work offline without signing in. They do not create, modify, or publish a Workflow.
 
 ---
 

@@ -40,5 +40,6 @@
   "yes": "Yes",
   "no": "No",
   "yuan": "¥{{amount}}",
-  "bill.not_need_invoice": "Balance payments are not eligible for invoices"
+  "bill.not_need_invoice": "Balance payments are not eligible for invoices",
+  "team_model_requests_per_minute": "Team Model QPM"
 }

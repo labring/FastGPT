@@ -165,28 +165,35 @@ pnpm gen:theme-typings && pnpm run build:sdks && pnpm run build:workflow-package
 
 ## 代码结构说明
 
-### nextjs
+### Next.js
 
-FastGPT 使用了 Next.js 的 Pages Router 作为框架。为了区分前后端代码，`packages/` 下划分为 `global`、`service`、`web` 三个子目录，分别对应前后端共用、后端专用和前端专用代码。
+FastGPT 主应用使用 Next.js Pages Router，API 路由位于 `projects/app/src/pages/api/`。
 
-### monorepo
+### Monorepo
 
 FastGPT 采用 pnpm workspace 方式构建 monorepo 项目，主要分为两个部分：
 
 - projects/ - 应用项目，`app` 为 FastGPT 主项目，另有 code-sandbox、mcp_server、marketplace 等服务（商业版管理与 Agent Sandbox 配套服务如 `agent-sandbox`、`agent-sandbox-proxy`、`fastgpt-ide-agent`、`volume-manager` 位于 `pro/` 子模块）
 - packages/ - 子模块
   - global - 共用代码，通常是放一些前后端都能执行的函数、类型声明、常量。
-  - service - 服务端代码
+  - service - 服务端业务规则与业务编排
+  - dal - 数据访问层，封装数据库仓储和 Redis 访问
   - web - 前端代码
-  - dal、next、workflow-cli、workflow-core - 其他共享子包
+  - next、workflow-cli、workflow-core - 其他共享子包
 
-### 领域驱动模式（DDD）
+<span id="领域驱动模式ddd" />
 
-FastGPT 在代码模块划分时，按 DDD 的思想进行划分，主要分为以下几个领域：
+### 服务端分层与模块划分
 
-- core - 核心功能（知识库，工作流，应用，对话）
-- support - 支撑功能（用户体系，计费，鉴权等）
-- common - 基础功能（日志管理，文件读写等）
+FastGPT 服务端采用分层架构，借鉴洋葱架构（Onion Architecture）的依赖倒置原则，将业务规则与数据库实现隔离。业务层通过 `packages/dal` 公开的仓储契约访问数据，具体数据库实现封装在 DAL 内。
+
+API 层负责鉴权和参数校验。只涉及一个业务对象时，API 直接调用对应的业务服务。涉及多个业务对象时，编排层协调各个服务，并将协作所需的操作函数注入业务服务。
+
+`packages/global` 和 `packages/service` 内的目录按功能划分。
+
+- `core` 包含知识库、工作流、应用和对话等核心功能。
+- `support` 包含用户管理、计费和权限管理等支撑功能。
+- `common` 提供日志、文件读写等通用能力。
 
 <details>
 <summary>代码结构说明</summary>

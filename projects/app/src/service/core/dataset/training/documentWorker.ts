@@ -7,8 +7,14 @@ import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import {
+  DatasetRepoToken,
+  DatasetTrainingCommitLockRepoToken
+} from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  DatasetCollectionRepoToken,
+  DatasetCollectionTrainingOrchestrationRepoToken
+} from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
@@ -24,7 +30,10 @@ import {
 } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
+import {
+  getModelErrorRetryDelayMs,
+  isNonRetryableModelError
+} from '@fastgpt/global/common/error/model';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
@@ -64,6 +73,7 @@ import {
   onSystemInstanceConfigSnapshot
 } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
+import type { GetVectorsRateLimitWaiter } from '@fastgpt/service/core/ai/embedding';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
@@ -79,6 +89,7 @@ import {
 } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   claimDatasetTrainingRun,
+  findDatasetTrainingGate,
   isPreparingDocument,
   cleanupDatasetParseChunksByRun,
   clearDatasetTrainingProgress,
@@ -126,6 +137,9 @@ const trainingPageSize = 128;
 const MAX_PROMOTION_UNKNOWN_OUTCOME_RETRIES = 3;
 /** 流式 CSV 暂存期间每累计该条数即提前复核一次团队容量，超限时尽早中止流并回收已写页。 */
 const STREAM_CSV_CAPACITY_CHECK_INTERVAL = 10_000;
+const MAX_TRAINING_RATE_LIMIT_WAIT_MS = 65_000;
+const TRAINING_RATE_LIMIT_POLL_MS = 2_000;
+const MAX_TRAINING_RATE_LIMIT_RETRIES_PER_CHUNK = 5;
 
 class DocumentTrainingRunLostError extends Error {}
 class DocumentTrainingCommitError extends Error {}
@@ -169,12 +183,13 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   if (!collection?.training) return;
 
   const scope = getWorkScope(collection);
-  const dataset = await injectRepo(DatasetRepoToken).existsActive({
-    id: String(collection.datasetId),
+  const datasetGate = await findDatasetTrainingGate({
     teamId: String(collection.teamId),
-    useReadReplica: false
+    datasetId: String(collection.datasetId)
   });
-  if (!dataset || (await isPreparingDocument(scope))) return;
+  if (!datasetGate?.active || (datasetGate.trainingPause && !collection.training.parse?.parseRunId))
+    return;
+  if (await isPreparingDocument(scope)) return;
 
   // 事务前快照同义词开关，使 runnable 判定、repos 声明与回调内清理共用同一值，防 TOCTOU 漂移。
   const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
@@ -216,6 +231,15 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
         tx
       });
       if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
+      if (injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded) {
+        const gate = await findDatasetTrainingGate({
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
+          tx
+        });
+        if (!gate?.active) return false;
+        if (gate.trainingPause && !locked.training.parse?.parseRunId) return false;
+      }
 
       if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
         return true;
@@ -463,6 +487,7 @@ async function clearExistingCollectionDataForPromotion(
 
       try {
         const step = await writeWhileOwned(
+          scope,
           ownership,
           async (tx) => {
             const qaDeleted = await datasetQaTrainingService.deleteMany({
@@ -563,7 +588,8 @@ async function clearExistingCollectionDataForPromotion(
             DatasetQaTrainingRepoToken,
             DatasetDataRepoToken,
             VectorTaskRepoToken
-          ]
+          ],
+          { allowPausedByCommittedParse: true }
         );
 
         if (!step) return 'stopped';
@@ -634,6 +660,7 @@ async function executeCommittedParseLanding(
     });
     const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
     await writeWhileOwned(
+      scope,
       ownership,
       async (tx) => {
         const failed = await datasetCollectionRepo.failTrainingParse({
@@ -660,7 +687,8 @@ async function executeCommittedParseLanding(
         });
         return true;
       },
-      [DatasetCollectionRepoToken]
+      [DatasetCollectionRepoToken],
+      { allowPausedByCommittedParse: true }
     );
     return false;
   }
@@ -749,6 +777,7 @@ async function promoteStagedParseChunks(
           ...(hasPromoteDataS3Ttl ? [S3TtlRepoToken] : [])
         ];
         const committed = await writeWhileOwned(
+          scope,
           ownership,
           async (tx) => {
             if (pageTarget === 'qa') {
@@ -838,7 +867,8 @@ async function promoteStagedParseChunks(
             }
             return true;
           },
-          promoteRepos
+          promoteRepos,
+          { allowPausedByCommittedParse: true }
         );
 
         if (!committed) return false;
@@ -905,6 +935,7 @@ async function processParse(
   );
   if (!settings.success) {
     return writeWhileOwned(
+      scope,
       ownership,
       (tx) => markFailed(i18nT('dataset:retrain_invalid_settings'), tx),
       [DatasetCollectionRepoToken]
@@ -960,6 +991,7 @@ async function processParse(
   // 无需解析来源（如 virtual 集合）直接结束解析阶段。
   if (!prepared) {
     const committed = await writeWhileOwned(
+      scope,
       ownership,
       async (tx) => {
         const ok = await datasetCollectionRepo.completeTrainingParse({
@@ -1130,6 +1162,7 @@ async function processParse(
         // 空结果（空文件或全部被长度过滤掉）：普通新建直接关闭解析；原地更新仍须提交 parseRunId 进入 clearing 清空旧分块。
         if (stagedCount === 0 && !clearBeforePromote) {
           const completed = await writeWhileOwned(
+            scope,
             ownership,
             async (tx) => {
               const ok = await datasetCollectionRepo.completeTrainingParse({
@@ -1156,6 +1189,7 @@ async function processParse(
         try {
           stagingCommitted = Boolean(
             await writeWhileOwned(
+              scope,
               ownership,
               async (tx) => {
                 const committed = await datasetCollectionRepo.commitTrainingParseStaging({
@@ -1241,6 +1275,7 @@ async function processParse(
             });
             const errorMsg = getErrText(error, 'Dataset parse training failed');
             await writeWhileOwned(
+              scope,
               ownership,
               (tx) =>
                 datasetCollectionRepo.failTrainingParse({
@@ -1337,6 +1372,7 @@ async function processQa(context: DocumentTrainingContext) {
       (chunk) => Boolean(chunk.imageId) && isS3ObjectKey(chunk.imageId, 'dataset')
     );
     await writeWhileOwned(
+      scope,
       ownership,
       async (tx) => {
         const deletedCount = await datasetQaTrainingService.deleteOne({
@@ -1421,6 +1457,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     if (!claims.length) return batch;
 
     const claimed = await writeWhileOwned(
+      scope,
       ownership,
       (tx) => markDatasetTrainingRebuildBatchRunning({ scope, claims }, tx),
       [DatasetCollectionRepoToken, DatasetDataRepoToken]
@@ -1537,6 +1574,7 @@ async function processIndexes(context: DocumentTrainingContext) {
       };
 
       const transitioned = await writeWhileOwned(
+        scope,
         ownership,
         (tx) =>
           datasetDataRepo.advanceRunnableWorkItemStage({
@@ -1559,6 +1597,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     const status = item.indexStatus;
     const diffSynonym = isDatasetDataSynonymRebuild(status);
     const rebuildModel = isDatasetDataModelRebuild(status);
+    let localRateLimitExhausted = false;
     await runItem(context, {
       stage: diffSynonym
         ? TrainingModeEnum.rebuildSynonym
@@ -1566,7 +1605,9 @@ async function processIndexes(context: DocumentTrainingContext) {
           ? TrainingModeEnum.rebuildIndex
           : TrainingModeEnum.index,
       itemId: String(item._id),
+      shouldStopRetry: () => localRateLimitExhausted,
       run: async () => {
+        localRateLimitExhausted = false;
         const modelHandle = await getTeamModelHandle({ teamId });
         const model = modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding'
@@ -1583,6 +1624,7 @@ async function processIndexes(context: DocumentTrainingContext) {
           writeRepos: readonly DialectAwareRepoToken[] = []
         ) => {
           const committed = await writeWhileOwned(
+            scope,
             ownership,
             async (tx) => {
               if (
@@ -1606,13 +1648,17 @@ async function processIndexes(context: DocumentTrainingContext) {
           });
           if (!committed) throw new DocumentTrainingRunLostError();
         };
+        const waitForRateLimit = createChunkRateLimitWaiter(ownership, () => {
+          localRateLimitExhausted = true;
+        });
         if (rebuildModel || diffSynonym) {
           return rebuildDatasetDataIndexes({
             recordUsage,
             dataId: String(item._id),
             model,
             diffSynonym,
-            commit
+            commit,
+            waitForRateLimit
           });
         }
         if (item.draftIndexes?.some((idx) => idx.type === UNKNOWN_ENUM_VALUE)) {
@@ -1639,7 +1685,8 @@ async function processIndexes(context: DocumentTrainingContext) {
           imageIndex: collection.imageIndex,
           indexSize: item.trainingIndexSize || getMaxIndexSize(model),
           indexPrefix: collection.indexPrefixTitle ? `# ${collection.name}` : undefined,
-          commit
+          commit,
+          waitForRateLimit
         });
       },
       markFailed
@@ -1705,17 +1752,19 @@ async function clearBatchProgress({ ownership, pendingProgressCleanup }: Documen
 
 /** 处理单项业务重试、失败标记与欠费暂停。 */
 async function runItem<T>(
-  { ownership, teamId, pendingProgressCleanup }: DocumentTrainingContext,
+  { ownership, teamId, pendingProgressCleanup, scope }: DocumentTrainingContext,
   {
     stage,
     itemId,
     run,
+    shouldStopRetry,
     markFailed,
     skipOnFailure
   }: {
     stage: TrainingModeEnum;
     itemId: string;
     run: () => Promise<T>;
+    shouldStopRetry?: () => boolean;
   } & (
     | {
         markFailed: (errorMsg: string, tx: DbSession) => Promise<boolean>;
@@ -1761,14 +1810,28 @@ async function runItem<T>(
         // 提交故障触发 Job 退避重试，业务调用重试耗尽才标记该条分块错误。
         if (error instanceof DocumentTrainingCommitError) throw error.cause;
         if (await pauseOnQuotaError({ ownership, teamId, error })) return;
+        // 限流等待期间若失去 runId 或队列被暂停，应直接退出而非误标分块失败。
+        if (
+          !(await stillOwnsRun(ownership)) ||
+          (await datasetTrainingMQService.getQueue().isPaused())
+        ) {
+          return;
+        }
+        const retryDelayMs = getModelErrorRetryDelayMs(error);
         if (
           attempt < 2 &&
+          // 仅当本次调用的本地 QPM 分批等待器确实耗尽时才停止重放，保留上游 429 的退避重试语义。
+          !shouldStopRetry?.() &&
           // 物理行可能已写入。保留 writing 并标记分块失败，等待恢复，不能再次调用模型和插入。
           !(error instanceof VectorInsertOutcomeUnknownError) &&
           !getDatasetParseQuotaErrorCode(error) &&
           !isNonRetryableModelError(error)
         ) {
-          await delay(500);
+          if (retryDelayMs !== undefined) {
+            if (!(await waitForRateLimitWindow({ ownership, retryAfterMs: retryDelayMs }))) return;
+          } else {
+            await delay(500);
+          }
           continue;
         }
 
@@ -1789,7 +1852,7 @@ async function runItem<T>(
           logger.error('Document training item failed', itemLogPayload);
         }
         const errorMsg = getErrText(error, `Dataset ${stage} training failed`);
-        await writeWhileOwned(ownership, (tx) => markFailed(errorMsg, tx), [
+        await writeWhileOwned(scope, ownership, (tx) => markFailed(errorMsg, tx), [
           DatasetCollectionRepoToken,
           DatasetDataRepoToken,
           DatasetQaTrainingRepoToken
@@ -1800,7 +1863,7 @@ async function runItem<T>(
   }
 }
 
-/** 命中积分不足或解析入口容量满时，在单事务内原子暂停当前集合及同团队其余可执行集合。 */
+/** 命中积分不足或解析入口容量满时，短事务登记团队暂停决定并暂停当前集合，提交后分批暂停其余可执行集合。 */
 async function pauseOnQuotaError({
   ownership,
   teamId,
@@ -1827,10 +1890,25 @@ async function pauseOnQuotaError({
 }
 
 async function canStartWork(
-  { ownership, teamId }: DocumentTrainingContext,
+  { ownership, teamId, scope }: DocumentTrainingContext,
   { checkDatasetCapacity = false }: { checkDatasetCapacity?: boolean } = {}
 ) {
   if (!(await stillOwnsRun(ownership))) return false;
+  if (injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded) {
+    // OceanBase 模式下知识库被标记删除或处于团队暂停窗口时，不再开始新工作（已提交暂存转正仍由提交守卫豁免）。
+    const datasetGate = await findDatasetTrainingGate({
+      teamId: String(teamId),
+      datasetId: String(scope.datasetId)
+    });
+    if (!datasetGate?.active) return false;
+    if (datasetGate.trainingPause) {
+      const parseState = await injectRepo(DatasetCollectionRepoToken).findActiveTrainingParseState({
+        collectionId: String(ownership.collectionId),
+        runId: ownership.runId
+      });
+      if (!parseState?.parseRunId) return false;
+    }
+  }
   try {
     if (checkDatasetCapacity) {
       await checkDatasetIndexLimit({ teamId, insertLen: 1 });
@@ -1853,15 +1931,105 @@ function stillOwnsRun(ownership: DatasetTrainingRun) {
   });
 }
 
+export function runDatasetTrainingCommitTx<T>({
+  scope,
+  ownership,
+  write,
+  repos,
+  allowPausedByCommittedParse = false
+}: {
+  scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>;
+  ownership: DatasetTrainingRun;
+  write: (tx: DbSession) => Promise<T>;
+  repos: readonly DialectAwareRepoToken[];
+  allowPausedByCommittedParse?: boolean;
+}) {
+  const bounded = injectRepo(DatasetCollectionTrainingOrchestrationRepoToken).bounded;
+  const commitLock = injectRepo(DatasetTrainingCommitLockRepoToken).lock;
+  const txRepos = bounded ? [...new Set([DatasetRepoToken, ...repos])] : repos;
+  return runInTransaction(async (tx) => {
+    // 全局统一锁序：dataset -> datasetCollection -> dataset_training_pauses，避免与追加/暂停反向加锁触发 1213。
+    if (
+      bounded &&
+      commitLock &&
+      !(await commitLock.lockForTrainingCommit({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        tx
+      }))
+    ) {
+      return false;
+    }
+    // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
+    if (!(await lockDatasetTrainingRun(ownership, tx))) return false;
+    // 仅已提交暂存批次转正传入 allowPausedByCommittedParse 跳过团队暂停门禁。
+    if (
+      bounded &&
+      !allowPausedByCommittedParse &&
+      !(await bounded.lockTrainingGate({
+        teamId: String(scope.teamId),
+        tx
+      }))
+    ) {
+      return false;
+    }
+    return write(tx);
+  }, withMongoCommitTimeout(txRepos));
+}
+
+/** 按限流剩余窗口分段等待，期间持续核验 runId 归属与队列暂停状态，避免阻塞取消或停机。 */
+async function waitForRateLimitWindow({
+  ownership,
+  retryAfterMs
+}: {
+  ownership: DatasetTrainingRun;
+  retryAfterMs: number;
+}): Promise<boolean> {
+  const boundedWaitMs = Math.min(
+    Math.max(1000, Math.ceil(retryAfterMs)),
+    MAX_TRAINING_RATE_LIMIT_WAIT_MS
+  );
+  let remainingMs = boundedWaitMs;
+
+  while (remainingMs > 0) {
+    if (
+      !(await stillOwnsRun(ownership)) ||
+      (await datasetTrainingMQService.getQueue().isPaused())
+    ) {
+      return false;
+    }
+    const sliceMs = Math.min(remainingMs, TRAINING_RATE_LIMIT_POLL_MS);
+    await delay(sliceMs);
+    remainingMs -= sliceMs;
+  }
+
+  return (await stillOwnsRun(ownership)) && !(await datasetTrainingMQService.getQueue().isPaused());
+}
+
+const createChunkRateLimitWaiter =
+  (ownership: DatasetTrainingRun, onExhausted: () => void): GetVectorsRateLimitWaiter =>
+  async ({ retryAfterMs, attempt }) => {
+    if (attempt >= MAX_TRAINING_RATE_LIMIT_RETRIES_PER_CHUNK) {
+      onExhausted();
+      return false;
+    }
+    return waitForRateLimitWindow({ ownership, retryAfterMs });
+  };
+
 function writeWhileOwned<T>(
+  scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>,
   ownership: DatasetTrainingRun,
   write: (tx: DbSession) => Promise<T>,
-  repos: readonly DialectAwareRepoToken[]
+  repos: readonly DialectAwareRepoToken[],
+  { allowPausedByCommittedParse = false }: { allowPausedByCommittedParse?: boolean } = {}
 ) {
-  return runInTransaction(async (tx) => {
-    // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
-    return (await lockDatasetTrainingRun(ownership, tx)) && (await write(tx));
-  }, withMongoCommitTimeout(repos));
+  return runDatasetTrainingCommitTx({
+    scope,
+    ownership,
+    write,
+    repos,
+    allowPausedByCommittedParse
+  });
 }
 
 async function getSynonymVersion({ teamId, scope }: DocumentTrainingContext) {

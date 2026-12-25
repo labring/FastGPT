@@ -18,7 +18,11 @@ async function handler(req: ApiRequestProps<CreateModelBody>): Promise<CreateMod
   }).body;
   const resolvedType = resolveChannelType({ channelType, scope: modelData.scope });
 
-  const { userId, tmbId, teamId } = await authModelScope({ req, channelType: resolvedType });
+  const { userId, tmbId, teamId } = await authModelScope({
+    req,
+    channelType: resolvedType,
+    requirePlanSupport: true
+  });
 
   const createResult = await createModel({
     modelData,

@@ -1,0 +1,560 @@
+---
+title: 版本说明与升级迁移
+description: FastGPT 官方四语言 SDK（TypeScript、Python、Go、Java）版本发布记录、服务端版本兼容矩阵，以及从 0.1.0 升级至 0.2.0 的交互式分步迁移指南。
+sidebarTag: v0.2
+---
+
+import { Alert } from '@/components/docs/Alert';
+import { Steps, Step } from 'fumadocs-ui/components/steps';
+
+本次 `0.2.0` 的破坏性变更**主要影响「工作流人机交互卡片」和「拉取含交互卡的对话历史」两类场景**。绝大多数只使用普通对话、知识库检索或模型管理接口的项目，升级服务端至 `v4.19.0+` 后直接升级 SDK 并跑通类型检查即可（若 TypeScript 代码对返回枚举做了穷举判断或映射表查表，需补充处理新增的 `'unknown'` 分支）。本指南适用于官方四语言 SDK：TypeScript（`@fastgpt/sdk`）、Python（`fastgpt-sdk`）、Go（`github.com/fastgpt-apps/fastgpt-go`）与 Java（`io.github.fastgpt-apps:fastgpt-sdk`）。
+
+**为什么值得升级到 `0.2.0`**：
+
+- **彻底告别多层解包**：服务端将嵌套工作流、循环与工具内的交互统一展平，不再需要维护 `unwrap*` 解包逻辑。
+- **不再误判历史卡片**：`isPending` 改为只对真正等待用户操作的卡片返回 `true`，并原生支持 `agentAsk` 与 `workflowBuilderPreview`。
+- **防止交互串轮**：交互回复支持透传 `interruptId`，避免多轮或并发交互时提交到过期断点。
+
+<Alert context="info">
+
+**发版节奏说明**：SDK **`0.2.0` 将随 FastGPT `v4.19.0` 正式版同步发布**。在此之前，各包管理器上的最新正式包仍为 **`0.1.0`**（适配 FastGPT `v4.18.x`）。服务端仍在 `v4.18.x` 时请保持锁定 `0.1.0`，待 `v4.19.0` 发布后再同步升级。
+
+</Alert>
+
+## 快速判断是否受影响
+
+在升级前，用 10 秒对照以下 4 条场景：
+
+1. **服务端仍停留在 `v4.18.x`** → **先不要升 `0.2.0`，继续锁定 `0.1.0`**。
+2. **使用 Python SDK 拉取含交互卡片的对话历史（`chat.records.list_by_anchor`）** → **服务端升级到 `v4.19.0` 时必须同步升级 SDK 到 `0.2.0`**（跨版本会直接触发 Pydantic 数据校验报错）。
+3. **代码中直接读取历史记录里的交互卡片字段**（包括旧的运行态内部字段，或表单里的 `valueType` / `listInputType` / `listReference` / `customPdfParse`）→ **按步骤 4 清理，改用公开的 `type`、`list` 等字段展示表单**。
+4. **代码中用到了 `unwrap*`、嵌套交互类型、`isPending` 或 `paymentPause.continue`** → **按下方步骤 2–4 完成代码迁移**。
+
+以上 4 条均未命中？等 `v4.19.0` 与 `0.2.0` 正式发布后，直接按步骤 1 升级依赖并运行类型检查确认即可（对返回枚举做穷举判断或查表的调用方请同步兼容 `'unknown'` 值）。
+
+## FastGPT 服务端与 SDK 版本兼容矩阵
+
+| 服务端版本       | 推荐 SDK    | 状态与原则            |
+| ---------------- | ----------- | --------------------- |
+| **`v4.18.x`**    | **`0.1.0`** | 已冻结，仅锁定使用    |
+| **`>= v4.19.0`** | **`0.2.0`** | 随 `v4.19.0` 同步升级 |
+
+- **切勿跨版本混用**：`v4.18.x` 服务端搭配 `0.2.0`，或 `>= v4.19.0` 服务端继续使用 `0.1.0`，Python 调用 `chat.records.list_by_anchor`（含交互卡片）都会直接抛出 Pydantic `ValidationError`（缺失必填字段或遇到新增枚举值）。同时，`0.2.0` 无法识别 `v4.18.x` 的嵌套交互卡片（会降级为 `unknown`），`0.1.0` 也会把 `v4.19.0` 的历史卡片误判为挂起且无法识别 `agentAsk` / `workflowBuilderPreview`、无法透传 `interruptId`。
+- **生产灰度升级提醒**：`0.1.0` 已冻结（仅保留锁版本使用，不再发布 `0.1.x` 更新或功能回移植）。灰度或滚动升级期间，请保证 SDK 请求路由到版本匹配的服务端实例，或先完成服务端切流再同步升级 SDK。
+
+## AI Coding Agent 一键迁移
+
+本页提供纯净 Markdown 版本（`https://doc.fastgpt.cn/openapi/sdk/migration.md`，站内路径 `/openapi/sdk/migration.md`）。在 **Cursor**、**Claude Code** 或 **Codex** 中直接复制发送以下 Prompt，让 AI 先扫描并列出清单、经你确认后再修改代码：
+
+```text
+请先完整阅读 FastGPT SDK 0.1.0 → 0.2.0 迁移指南：
+https://doc.fastgpt.cn/openapi/sdk/migration.md
+
+然后按以下顺序协助我迁移当前仓库：
+1. 扫描项目中使用的 FastGPT 官方 SDK（TypeScript / Python / Go / Java）及受影响调用位置。
+2. 先与我确认目标 FastGPT 服务端版本：若仍停留在 v4.18.x，仅锁定 SDK 0.1.0 并停止；若为 >= v4.19.0，先列出受影响文件与改造清单供我确认。
+3. 经我确认后，按迁移指南完成代码改动（并视发布状态升级依赖版本），最后运行对应语言的类型检查与单元测试验证通过。
+```
+
+## 从 `0.1.0` 迁移到 `0.2.0`
+
+下方 4 个步骤的语言页签已开启全局同步与本地记忆：在任意一步选择你的语言后，其余步骤会自动切换并保持选择。
+
+<Steps>
+
+<Step>
+
+### 步骤 1：升级 SDK 依赖至 `0.2.0`（确认服务端 `>= v4.19.0`）
+
+请确认服务端已升级至 `v4.19.0+` 后，直接复制下方命令或配置升级依赖（**`0.2.0` 将随 `v4.19.0` 正式版同步发布**）。
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```bash
+# FastGPT >= v4.19.0（待 0.2.0 随 v4.19.0 同步发布后执行）
+npm install @fastgpt/sdk@0.2.0
+# 或使用 pnpm：pnpm add @fastgpt/sdk@0.2.0
+```
+
+</Tab>
+<Tab value="Python">
+
+```bash
+# FastGPT >= v4.19.0（待 0.2.0 随 v4.19.0 同步发布后执行）
+pip install "fastgpt-sdk>=0.2.0,<0.3.0"
+# 或使用 uv：uv add "fastgpt-sdk>=0.2.0,<0.3.0"
+```
+
+</Tab>
+<Tab value="Go">
+
+```bash
+# FastGPT >= v4.19.0（待 0.2.0 随 v4.19.0 同步发布后执行）
+go get github.com/fastgpt-apps/fastgpt-go@v0.2.0
+```
+
+</Tab>
+<Tab value="Java">
+
+```kotlin
+// build.gradle.kts（FastGPT >= v4.19.0，待 0.2.0 随 v4.19.0 同步发布后升级）
+dependencies {
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.2.0")
+}
+```
+
+```xml
+<!-- pom.xml（FastGPT >= v4.19.0，待 0.2.0 随 v4.19.0 同步发布后升级） -->
+<dependency>
+  <groupId>io.github.fastgpt-apps</groupId>
+  <artifactId>fastgpt-sdk</artifactId>
+  <version>0.2.0</version>
+</dependency>
+```
+
+</Tab>
+</Tabs>
+
+**服务端仍在 `v4.18.x`？** 请继续锁定 `0.1.0`：`npm install --save-exact @fastgpt/sdk@0.1.0`、`pip install "fastgpt-sdk==0.1.0"`、`go get github.com/fastgpt-apps/fastgpt-go@v0.1.0`，Java Gradle / Maven 保持版本 `0.1.0`。
+
+</Step>
+
+<Step>
+
+### 步骤 2：移除 `unwrap*` 与嵌套交互判断，直接消费扁平卡片
+
+以下 3 步使用红色（`-`）标出需移除的旧代码、绿色（`+`）标出新版代码；整块复制后删去红行即可，或交由上方 AI Prompt 自动完成。
+
+自 `v4.19.0` 起，服务端直接输出 5 种扁平卡片（`userSelect`、`userInput`、`paymentPause`、`agentAsk`、`workflowBuilderPreview`），不再下发嵌套包装对象。删除 `unwrap*` 和嵌套分支后，直接消费 `extract` 返回的卡片，并按需处理 `agentAsk` 与 `workflowBuilderPreview`。
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```ts
+import {
+  extractInteractive,
+  unwrapInteractive, // [!code --]
+  type NestedInteractivePayload, // [!code --]
+  isUserSelectInteractive, // [!code ++]
+  isAgentAskInteractive, // [!code ++]
+  isWorkflowBuilderPreviewInteractive // [!code ++]
+} from '@fastgpt/sdk/interactive';
+
+const raw = userClient.chat.interactive.extract(completion); // [!code --]
+const prompt = raw ? userClient.chat.interactive.unwrap(raw) : null; // [!code --]
+const prompt = extractInteractive(completion); // [!code ++]
+
+if (isUserSelectInteractive(prompt)) {
+  console.log(prompt.params.userSelectOptions);
+}
+// [!code ++:6]
+if (isAgentAskInteractive(prompt)) {
+  console.log('Agent ask:', prompt.params.toolCallId, prompt.params.arguments);
+}
+if (isWorkflowBuilderPreviewInteractive(prompt)) {
+  console.log('Workflow preview:', prompt.params.toolCallId, prompt.params.arguments);
+}
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+from fastgpt_sdk.interactive import (
+    extract_interactive,
+    unwrap_interactive,  # [!code --]
+    NestedInteractivePayload,  # [!code --]
+    is_user_select_interactive,  # [!code ++]
+    is_agent_ask_interactive,  # [!code ++]
+    is_workflow_builder_preview_interactive,  # [!code ++]
+)
+
+raw = user_client.chat.interactive.extract(completion)  # [!code --]
+prompt = user_client.chat.interactive.unwrap(raw) if raw else None  # [!code --]
+prompt = extract_interactive(completion)  # [!code ++]
+
+if is_user_select_interactive(prompt):
+    print(prompt.params.user_select_options)
+elif is_agent_ask_interactive(prompt):  # [!code ++]
+    print("Agent ask:", prompt.params.tool_call_id, prompt.params.arguments)  # [!code ++]
+elif is_workflow_builder_preview_interactive(prompt):  # [!code ++]
+    print("Workflow preview:", prompt.params.tool_call_id, prompt.params.arguments)  # [!code ++]
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+raw := userClient.Chat.Interactive.ExtractInteractive(completion) // [!code --]
+prompt := userClient.Chat.Interactive.UnwrapInteractive(raw) // [!code --]
+prompt := userClient.Chat.Interactive.ExtractInteractive(completion) // [!code ++]
+
+switch {
+case prompt == nil:
+	return
+case prompt.Type == fastgpt.InteractiveTypeChildrenInteractive: // [!code --]
+	// 已移除：嵌套交互由服务端直接展平 // [!code --]
+case fastgpt.IsUserSelectInteractive(prompt):
+	fmt.Println(prompt.UserSelect.UserSelectOptions)
+case fastgpt.IsAgentAskInteractive(prompt): // [!code ++]
+	fmt.Println("Agent ask:", prompt.AgentAsk.ToolCallID, prompt.AgentAsk.Arguments) // [!code ++]
+case fastgpt.IsWorkflowBuilderPreviewInteractive(prompt): // [!code ++]
+	fmt.Println("Workflow preview:", prompt.WorkflowBuilderPreview.ToolCallID) // [!code ++]
+}
+```
+
+</Tab>
+<Tab value="Java">
+
+```java
+import cn.fastgpt.sdk.interactive.InteractivePayload;
+
+InteractivePayload raw = client.chat().interactive().extractInteractive(summary); // [!code --]
+if (raw != null && raw.type().isNestedWrapper()) { // [!code --]
+  raw = client.chat().interactive().unwrapInteractive(raw); // [!code --]
+} // [!code --]
+InteractivePayload prompt = client.chat().interactive().extractInteractive(summary); // [!code ++]
+
+if (prompt == null) {
+  return;
+}
+if (prompt.isUserSelect()) {
+  System.out.println(prompt.userSelect().userSelectOptions());
+} else if (prompt.isAgentAsk()) { // [!code ++]
+  System.out.println(prompt.agentAsk().toolCallId() + ": " + prompt.agentAsk().arguments()); // [!code ++]
+} else if (prompt.isWorkflowBuilderPreview()) { // [!code ++]
+  System.out.println(prompt.workflowBuilderPreview().toolCallId()); // [!code ++]
+} // [!code ++]
+```
+
+</Tab>
+</Tabs>
+
+</Step>
+
+<Step>
+
+### 步骤 3：按顶层 `status`（`isPending`）判断挂起，并在回复时透传 `interruptId`
+
+`0.2.0` 中 `isPending` 仅对仍待用户操作的卡片（顶层 `status` 缺省或为 `pending`）返回 `true`，已提交、已过期或未知状态的卡片一律返回 `false`。建议将已弃用的 `userInput.params.submitted` 改用顶层 `status`，并在回复时透传 `interruptId`——交互回复助手（`replyUserSelect*` / `replyUserForm*`）会自动省略空白 `interruptId`，而**直接调用 `chat.completionsV2` / `completionsV2Stream` 会原样发送空字符串 `""` 并触发服务端校验失败**，直接调用方须自行省略空值。
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```ts
+const prompt = userClient.chat.interactive.extract(summary);
+
+// 0.1.0 只要提取到交互卡即返回 true；0.2.0 仅 status 缺省或为 'pending' 时返回 true
+if (prompt && userClient.chat.interactive.isPending(prompt)) {
+  if (prompt.type === 'userSelect') {
+    await userClient.chat.interactive.replyUserSelect({
+      chatId: 'chat_001',
+      value: prompt.params.userSelectOptions[0]!.value,
+      interruptId: prompt.interruptId // [!code ++]
+    });
+  } else if (prompt.type === 'userInput') {
+    const alreadySubmitted = prompt.params.submitted === true; // [!code --]
+    const alreadySubmitted = prompt.status === 'submitted'; // [!code ++]
+    if (!alreadySubmitted) {
+      await userClient.chat.interactive.replyUserForm({
+        chatId: 'chat_001',
+        values: { project: 'FastGPT' },
+        interruptId: prompt.interruptId // [!code ++]
+      });
+    }
+  }
+}
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+prompt = user_client.chat.interactive.extract(summary)
+
+# 0.1.0 只要提取到交互卡即返回 True；0.2.0 仅 status 为 None 或 "pending" 时返回 True
+if prompt is not None and user_client.chat.interactive.is_pending(prompt):
+    if prompt.type == "userSelect":
+        user_client.chat.interactive.reply_user_select(
+            chat_id="chat_001",
+            value=prompt.params.user_select_options[0].value,
+            interrupt_id=prompt.interrupt_id,  # [!code ++]
+        )
+    elif prompt.type == "userInput":
+        already_submitted = prompt.params.submitted is True  # [!code --]
+        already_submitted = prompt.status == "submitted"  # [!code ++]
+        if not already_submitted:
+            user_client.chat.interactive.reply_user_form(
+                chat_id="chat_001",
+                values={"project": "FastGPT"},
+                interrupt_id=prompt.interrupt_id,  # [!code ++]
+            )
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+prompt := userClient.Chat.Interactive.ExtractInteractive(summary)
+
+// 0.1.0 只要非 nil 即返回 true；0.2.0 仅 Status 为空或 InteractiveCardStatusPending 时返回 true
+if userClient.Chat.Interactive.IsInteractivePending(prompt) {
+	switch {
+	case fastgpt.IsUserSelectInteractive(prompt):
+		_, err = userClient.Chat.Interactive.ReplyUserSelect(ctx, fastgpt.ReplyUserSelectParams{
+			ChatID:      "chat_001",
+			Value:       prompt.UserSelect.UserSelectOptions[0].Value,
+			InterruptID: prompt.InterruptID, // [!code ++]
+		})
+	case fastgpt.IsUserInputInteractive(prompt):
+		alreadySubmitted := prompt.UserInput.Submitted != nil && *prompt.UserInput.Submitted // [!code --]
+		alreadySubmitted := prompt.Status == fastgpt.InteractiveCardStatusSubmitted // [!code ++]
+		if !alreadySubmitted {
+			_, err = userClient.Chat.Interactive.ReplyUserForm(ctx, fastgpt.ReplyUserFormParams{
+				ChatID:      "chat_001",
+				Values:      map[string]any{"project": "FastGPT"},
+				InterruptID: prompt.InterruptID, // [!code ++]
+			})
+		}
+	}
+}
+```
+
+</Tab>
+<Tab value="Java">
+
+```java
+import cn.fastgpt.sdk.interactive.InteractiveCardStatus;
+import cn.fastgpt.sdk.interactive.ReplyUserFormParams;
+import cn.fastgpt.sdk.interactive.ReplyUserSelectParams;
+import java.util.Map;
+
+var prompt = client.chat().interactive().extractInteractive(summary);
+
+// 0.1.0 仅判断非 null；0.2.0 仅 status == null 或 PENDING 时 isPending() 返回 true
+if (prompt != null && prompt.isPending()) {
+  if (prompt.isUserSelect()) {
+    client.chat().interactive().replyUserSelect(
+        ReplyUserSelectParams.builder()
+            .chatId("chat_001")
+            .value(prompt.userSelect().userSelectOptions().get(0).value())
+            .interruptId(prompt.interruptId()) // [!code ++]
+            .build());
+  } else if (prompt.isUserInput()) {
+    boolean alreadySubmitted = Boolean.TRUE.equals(prompt.userInput().submitted()); // [!code --]
+    boolean alreadySubmitted = prompt.status() == InteractiveCardStatus.SUBMITTED; // [!code ++]
+    if (!alreadySubmitted) {
+      client.chat().interactive().replyUserForm(
+          ReplyUserFormParams.builder()
+              .chatId("chat_001")
+              .values(Map.of("project", "FastGPT"))
+              .interruptId(prompt.interruptId()) // [!code ++]
+              .build());
+    }
+  }
+}
+```
+
+</Tab>
+</Tabs>
+
+</Step>
+
+<Step>
+
+### 步骤 4：清理 `paymentPause.continue` 与历史记录内部运行态字段
+
+移除 `paymentPause.params.continue`（Java 的 `PaymentPauseParams` 构造方法由 2 个参数精简为 1 个参数，仅保留 `description`），并清理历史记录交互模型中已删除的内部运行态字段与 `userInput.params.inputForm[]` 内部字段（`valueType`、`listInputType`、`listReference`、`customPdfParse`，改用公开的 `type`、`list`、`label`、`required` 展示表单）。建议统一通过 `extract` 助手读取历史消息中的交互卡片。
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```ts
+import { extractInteractive, isPaymentPauseInteractive } from '@fastgpt/sdk/interactive';
+
+// 1. 清理 paymentPause.params.continue
+if (isPaymentPauseInteractive(prompt)) {
+  const canContinue = prompt.params.continue; // [!code --]
+  const canContinue = prompt.status === undefined || prompt.status === 'pending'; // [!code ++]
+  console.log(prompt.params.description, canContinue);
+}
+
+// 2. 清理历史记录内部运行态字段（改读顶层 interruptId / status）
+const page = await userClient.chat.records.listByAnchor({ chatId: 'chat_001' });
+for (const item of page.list) {
+  if (item.obj !== 'AI') continue;
+  for (const part of item.value) {
+    if (!('interactive' in part) || !part.interactive) continue;
+    console.log(part.interactive.interactiveId, part.interactive.entryNodeIds); // [!code --]
+    const card = extractInteractive(part.interactive); // [!code ++]
+    console.log(card?.interruptId, card?.status); // [!code ++]
+  }
+}
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+# [!code --:3]
+from fastgpt_sdk.generated.models import (
+    ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant8,
+)
+# [!code ++:5]
+from fastgpt_sdk.interactive import (
+    extract_interactive,
+    is_agent_ask_interactive,
+    is_payment_pause_interactive,
+)
+
+# 1. 清理 paymentPause.params.continue_
+if is_payment_pause_interactive(prompt):
+    can_continue = prompt.params.continue_  # [!code --]
+    can_continue = prompt.status in (None, "pending")  # [!code ++]
+    print(prompt.params.description, can_continue)
+
+# 2. 历史记录交互模型已移除 Variant3..6，并将 Variant7/8/9 重编号为 Variant3/4/5
+# （paymentPause -> Variant3，agentAsk -> Variant4，workflowBuilderPreview -> Variant5）
+# 建议改用 extract_interactive + 类型守卫，并移除 entry_node_ids / memory_edges 等旧字段读取
+page = user_client.chat.records.list_by_anchor(chat_id="chat_001")
+for item in page.list:
+    for part in getattr(item, "value", []):
+        raw_card = getattr(part, "interactive", None)
+        if raw_card is None:
+            continue
+        if isinstance(raw_card, ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant8):  # [!code --]
+            print(raw_card.interactive_id, raw_card.entry_node_ids)  # [!code --]
+        card = extract_interactive(raw_card)  # [!code ++]
+        if is_agent_ask_interactive(card):  # [!code ++]
+            print(card.interrupt_id, card.status, card.params.tool_call_id)  # [!code ++]
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+// 1. 清理 PaymentPauseInteractiveParams.Continue
+if fastgpt.IsPaymentPauseInteractive(prompt) {
+	canContinue := prompt.PaymentPause.Continue != nil && *prompt.PaymentPause.Continue // [!code --]
+	canContinue := prompt.Status == "" || prompt.Status == fastgpt.InteractiveCardStatusPending // [!code ++]
+	fmt.Println(prompt.PaymentPause.Description, canContinue)
+}
+
+// 2. 清理历史记录中的嵌套变体与内部运行态字段
+page, err := userClient.Chat.Records.ListByAnchor(ctx, fastgpt.ChatRecordsListByAnchorParams{
+	ChatID: fastgpt.String("chat_001"),
+})
+if err == nil {
+	for _, item := range page.List {
+		ai, ok := item.AsAI()
+		if !ok {
+			continue
+		}
+		for _, part := range ai.Value {
+			if part.Interactive == nil {
+				continue
+			}
+			_, _ = part.Interactive.AsChildrenInteractive() // [!code --]
+			fmt.Println(part.Interactive.InteractiveID) // [!code --]
+			fmt.Println(part.Interactive.InterruptID, part.Interactive.Status) // [!code ++]
+		}
+	}
+}
+```
+
+</Tab>
+<Tab value="Java">
+
+```java
+import cn.fastgpt.sdk.interactive.ChatInteractiveHelper;
+import cn.fastgpt.sdk.interactive.InteractiveCardStatus;
+import cn.fastgpt.sdk.interactive.InteractivePayload;
+
+// 1. PaymentPauseParams 构造方法由 2 个参数精简为 1 个参数（移除 continueRun()）
+var pause = new InteractivePayload.PaymentPauseParams("Insufficient balance", true); // [!code --]
+Boolean canContinue = pause.continueRun(); // [!code --]
+var pause = new InteractivePayload.PaymentPauseParams("Insufficient balance"); // [!code ++]
+boolean canContinue = prompt.status() == null || prompt.status() == InteractiveCardStatus.PENDING; // [!code ++]
+
+// 2. 历史记录交互卡片不再包含内部运行态字段与嵌套变体类，推荐通过 extract 读取
+var card = ChatInteractiveHelper.extract(historyInteractive.rawJson()); // [!code ++]
+if (card != null) { // [!code ++]
+  System.out.println(card.interruptId() + " / " + card.status()); // [!code ++]
+} // [!code ++]
+```
+
+</Tab>
+</Tabs>
+
+</Step>
+
+</Steps>
+
+## 升级后快速验证（3 步）
+
+1. **编译与类型检查通过**：运行项目对应的 `tsc` / `mypy` / `go build` / `mvn compile`（或 `gradle compileJava`）与单元测试，确认已无旧符号引用报错。
+2. **抽测历史交互会话**：对一条包含交互卡片的历史对话调用 `chat.records.listByAnchor`（Python 为 `list_by_anchor`），确认解析无报错且历史表单展示正常。
+3. **抽测一次交互恢复**：对来自 SSE 流式事件或对话历史的待处理卡片完成一次选择或表单回复，确认请求携带了卡片的 `interruptId`（非流式 `completionsV2` 返回的卡片本身不含 `interruptId`，回复助手省略该字段属正常行为）；提交后重新拉取该卡片，确认 `isPending` 返回 `false`。
+
+---
+
+## v0.2.0
+
+**配套服务端**：`FastGPT >= v4.19.0` ｜ **发布状态**：随 `FastGPT v4.19.0` 正式版四语言同步发布。
+
+### Breaking Changes
+
+1. **移除 4 类嵌套交互卡片变体及全语言 `unwrap*` 解包入口**（服务端统一输出 5 种扁平卡片：`userSelect`、`userInput`、`paymentPause`、`agentAsk`、`workflowBuilderPreview`）：
+   - **TypeScript**：移除 `unwrapInteractive`、`ChatInteractiveHelper.unwrap()`、`NestedInteractiveWrapperType`、`NestedInteractivePayload`；`InteractivePayload` 移除嵌套分支。
+   - **Python**：移除 `unwrap_interactive`、`ChatInteractiveHelper.unwrap()`、`AsyncChatInteractiveHelper.unwrap()`、`NestedInteractiveWrapperType`、`NestedInteractiveParams`、`NestedInteractivePayload`；内部 `_parse_interactive_payload` 移除 `max_depth`。
+   - **Go**：移除 `UnwrapInteractive`、`(*InteractiveService).UnwrapInteractive`、`InteractiveTypeChildrenInteractive`、`InteractiveTypeToolChildrenInteractive`、`InteractiveTypeLoopInteractive`、`InteractiveTypeLoopRunInteractive`、`NestedInteractiveParams` 与 `InteractivePayload.Nested`。
+   - **Java**：移除 `ChatInteractiveHelper.unwrapInteractive()`、`AsyncChatInteractiveHelper.unwrapInteractive()`、`InteractivePayload.unwrap()`、`InteractiveType.isNestedWrapper()`、`InteractiveType.{CHILDREN,TOOL_CHILDREN,LOOP,LOOP_RUN}_INTERACTIVE`、`InteractivePayload.NestedParams` 与 `InteractivePayload.nested()`。
+2. **移除 `paymentPause.params.continue`**：
+   - TypeScript `PaymentPauseInteractivePayload.params.continue`、Python `PaymentPauseInteractiveParams.continue_`、Go `PaymentPauseInteractiveParams.Continue` 均已移除；Java `InteractivePayload.PaymentPauseParams` 构造方法由 2 个参数 `(String description, Boolean continueRun)` 精简为 1 个参数 `(String description)`。
+3. **`isPending` 行为变更**：
+   - 仅当顶层 `status` 缺省（非流式响应）或等于 `pending` 时返回 `true`，已提交（`submitted`）、已过期（`expired`）或未知状态一律返回 `false`。
+   - 涉及入口：TypeScript `isInteractivePending` / `chat.interactive.isPending`；Python `is_interactive_pending` / `is_pending`；Go `IsInteractivePending`；Java `ChatInteractiveHelper.isPending` / `isInteractivePending` 与新增的 `InteractivePayload.isPending()`。
+4. **`ChatRecordsListByAnchorRes` 交互模型重构**：
+   - 四语言生成模型移除内部运行态字段（`entryNodeIds`、`interactiveId`、`nodeResponseId`、`memoryEdges`、`nodeOutputs`、`skipNodeQueue`、`usageId`）、4 个嵌套变体，以及 `userInput.params.inputForm[]` 的 `valueType`、`listInputType`、`listReference`、`customPdfParse`（表单展示请改用公开的 `type`、`list` 等字段），并要求 5 种扁平卡片携带顶层 `interruptId` 与 `status`（`pending` / `submitted` / `expired`）。
+   - **Python 特别注意**：生成变体类由 `ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1..9` 缩减为 `Variant1..5`（移除 `Variant3..6`，并将 `paymentPause` / `agentAsk` / `workflowBuilderPreview` 由旧 `Variant7` / `Variant8` / `Variant9` 重编号为 `Variant3` / `Variant4` / `Variant5`），建议改用 `fastgpt_sdk.interactive.extract_interactive`。
+5. **与 `FastGPT v4.18.x` 不兼容**：详见上方 [FastGPT 服务端与 SDK 版本兼容矩阵](#fastgpt-服务端与-sdk-版本兼容矩阵)，`v4.18.x` 部署请保持锁定 `0.1.0`。
+
+### 无需修改的兼容项
+
+- `userInput.params.submitted` 保留为 `@deprecated` 只读字段（服务端会自动为非待处理的历史表单补上只读的 `submitted: true`），可在主迁移完成后逐步替换为顶层 `status`。
+- Go `InteractivePayload.Params` 与 Java `InteractivePayload.params()` 通用参数视图在新版扁平卡片上继续可用。
+- Java `ReplyUserSelectParams` / `ReplyUserFormParams` 的 Builder 与公开 getter 保持兼容，仅新增可选 `.interruptId(String)`。
+- TypeScript `quote.score` 保持数组兼容封装。
+
+### Deprecated
+
+- `userInput.params.submitted`：四语言均标注 `@deprecated`，请改用顶层 `status`。
+- `ChatCompletionsV2` 请求中的 `messages[].interactive`：标注 `@deprecated`，服务端已忽略。
+- `DatasetsDetailRes` 与 `ModelsCatalogRes` 中的 `censor` 字段标注 `@deprecated`。
+
+### New Features
+
+- 新增扁平交互卡片类型 `agentAsk`、`workflowBuilderPreview` 与全语言类型定义及守卫：TypeScript（`AgentAskInteractivePayload`、`WorkflowBuilderPreviewInteractivePayload`、`InteractiveToolParams`、`InteractiveCardMeta`、`isAgentAskInteractive`、`isWorkflowBuilderPreviewInteractive`）、Python（`AgentAskInteractivePayload`、`WorkflowBuilderPreviewInteractivePayload`、`InteractiveToolParams`、`InteractiveCardMeta`、`is_agent_ask_interactive`、`is_workflow_builder_preview_interactive`）、Go（`InteractiveTypeAgentAsk`、`InteractiveTypeWorkflowBuilderPreview`、`InteractiveToolParams`、`IsAgentAskInteractive`、`IsWorkflowBuilderPreviewInteractive`）、Java（`InteractiveType.AGENT_ASK`、`InteractiveType.WORKFLOW_BUILDER_PREVIEW`、`InteractiveToolParams`、`agentAsk()`、`workflowBuilderPreview()`、`isAgentAsk()`、`isWorkflowBuilderPreview()`）。
+- `replyUserSelect*`、`replyUserForm*` 与 `completionsV2` 新增可选 `interruptId` 参数：交互回复助手（`replyUserSelect*` / `replyUserForm*`）会自动省略空白字符串；直接调用 `chat.completionsV2` / `completionsV2Stream` 不会自动省略空值，调用方须自行省略空字符串 `""`。
+- 新增 `InteractiveCardStatus` 状态类型（`pending` / `submitted` / `expired`；Java 另提供 `UNKNOWN` 兜底枚举与 `rawStatus()`）。
+- OpenAPI 生成模型同步新增 `subAgentRef`、`mcp_publish`、`autoRerankStatus`、`parseIncomplete`，并为读侧枚举补充 `'unknown'` 向前兼容值。
+
+### Fixes
+
+- 修复 Go SDK 传输层构造请求字段映射时容量相加可能触发整数溢出告警的问题。
+
+<Alert context="info">
+
+**未发布源码用户附注**：仅曾直接拉取仓库未发布 `main` 分支源码的用户注意——该过渡期存在过的 `interruptAction` 请求字段已移除（已发布的 `0.1.0` 从未包含此字段）。
+
+</Alert>
+
+---
+
+## v0.1.0
+
+**配套服务端**：`FastGPT v4.18.x` ｜ **维护状态**：已冻结（仅保留锁版本使用，不再发布更新）。
+
+- FastGPT 官方四语言 SDK 首个正式版本，覆盖 47 个 System OpenAPI 接口，提供同步/异步客户端、SSE 流式对话、工作流人机交互助手、自动分页、统一错误体系与密钥脱敏钩子。
+- 面向 `v4.18.x` 历史嵌套交互契约，支持 `unwrap*` 嵌套交互解包。

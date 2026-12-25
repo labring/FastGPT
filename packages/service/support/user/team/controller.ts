@@ -23,6 +23,7 @@ import {
   TeamMemberStatusEnum,
   effectiveTeamMemberStatuses
 } from '@fastgpt/global/support/user/team/constant';
+import { normalizeExternalTeamMemberName } from '@fastgpt/global/support/user/team/memberName';
 import { type TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -44,11 +45,7 @@ import { buildTeamMemberNameSortKey } from './sortKey';
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
 
 /** 根据登录用户名生成与多团队默认团队一致的团队名称。 */
-export const getUserDefaultTeamName = (username: string) => {
-  const splitUsername = username.split('-');
-  const formatUsername = splitUsername.length > 1 ? splitUsername.slice(1).join('-') : username;
-  return `${formatUsername.slice(0, 10)} Team`;
-};
+export const getUserDefaultTeamName = (username: string) => `${username.slice(0, 10)} Team`;
 
 async function buildTeamTmbItem(
   tmb: TeamMemberSessionInfoDTO | null,
@@ -189,15 +186,15 @@ export async function createUserLoginTeam({
     },
     tx
   });
-  const resolvedName = memberName ?? username;
+  const validMemberName = normalizeExternalTeamMemberName(memberName);
+  const resolvedName = validMemberName ?? normalizeExternalTeamMemberName(username) ?? 'Member';
   const tmb = await injectRepo(TeamMemberRepoToken).create({
     data: {
       teamId: String(team._id),
       userId: String(userId),
       name: resolvedName,
       nameSortKey: buildTeamMemberNameSortKey(resolvedName),
-      // 登录兜底建队创建的是 owner，owner 不强制补齐成员名，回落写也记为已设置
-      isSetMemberName: true,
+      isSetMemberName: Boolean(validMemberName),
       role: TeamMemberRoleEnum.owner,
       status: TeamMemberStatusEnum.active,
       avatar: memberAvatar ?? LOGO_ICON

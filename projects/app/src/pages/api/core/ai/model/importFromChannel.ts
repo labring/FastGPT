@@ -23,7 +23,8 @@ async function handler(
   const { userId, teamId, tmbId } = await authModelScope({
     req,
     channelType: body.channelType,
-    rateLimitPolicy: MemberRateLimitPolicy.ModelManageMutate
+    rateLimitPolicy: MemberRateLimitPolicy.ModelManageMutate,
+    requirePlanSupport: true
   });
   const result = await importFromChannel({
     ...body,

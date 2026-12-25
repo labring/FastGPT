@@ -283,6 +283,9 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
   } as const;
 
   const isSyncMember = getIsMemberSyncMode(feConfigs);
+  const canEditMemberName =
+    !isSyncMember &&
+    (feConfigs?.allowMemberEditName !== false || userInfo?.team?.isSetMemberName === false);
   const memberDisplayName = userInfo?.team?.memberName;
   return (
     <Box>
@@ -399,7 +402,7 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
             <Button
               {...actionButtonStyles}
               variant={'whitePrimary'}
-              isDisabled={isSyncMember}
+              isDisabled={!canEditMemberName}
               onClick={onOpenMemberName}
             >
               {t('account_info:change')}
@@ -450,7 +453,7 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
         <UpdatePswModal onClose={onCloseUpdatePsw} onSuccess={onCloseUpdatePsw} />
       )}
       {isOpenUpdateContact && <UpdateContact onClose={onCloseUpdateContact} mode="contact" />}
-      {isOpenMemberName && (
+      {canEditMemberName && isOpenMemberName && (
         <MemberNameModal
           memberName={memberDisplayName || 'Member'}
           onClose={onCloseMemberName}

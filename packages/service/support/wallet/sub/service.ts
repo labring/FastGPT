@@ -7,7 +7,12 @@ import type {
 import { getFileUploadLimits, type FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { getPlansCanHideShareBrand, getStandardPlanConfig, resolveTeamStandardPlan } from './utils';
+import {
+  getPlansCanHideShareBrand,
+  getStandardPlanConfig,
+  resolveTeamModelQPMLimitFromPlans,
+  resolveTeamStandardPlan
+} from './utils';
 
 export type TeamSubscriptionServiceDeps = {
   teamSubscriptionRepo?: TeamSubscriptionRepository;
@@ -63,6 +68,24 @@ export class TeamSubscriptionService {
   }
 
   /**
+   * 一次主库读取同时计算当前团队的品牌隐藏与团队模型准入权益（纯只读不写库）。
+   * 团队模型准入复用 `resolveTeamModelQPMLimitFromPlans`，与管理端和推理链路保持同一口径。
+   */
+  async getTeamPlanEntitlements(
+    teamId: string
+  ): Promise<{ canHideShareBrand: boolean; canUseTeamModel: boolean }> {
+    const plans = await this.findTeamStandardPlans(teamId);
+    const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
+    const now = Date.now();
+    const teamModelLimit = resolveTeamModelQPMLimitFromPlans({ plans, standardPlans, now });
+
+    return {
+      canHideShareBrand: getPlansCanHideShareBrand({ plans, standardPlans, now }),
+      canUseTeamModel: teamModelLimit === undefined || teamModelLimit > 0
+    };
+  }
+
+  /**
    * 按应用/资源所属团队的套餐与系统配置解析有效文件上传限制（供外链初始化与预签名共用）。
    * 复用 `resolveTeamStandardPlan` 与 `getTeamPlanStatus` 保持单一判定口径且纯只读不写库：
    * 仅当团队尚无任何标准订阅记录时等效回退免费套餐配置；已有订阅但对应等级配置已移除时统一回退系统上限。
@@ -96,6 +119,12 @@ export const findActiveTeamStandardPlans = (teamId: string): Promise<TeamSubscri
 /** 使用有效订阅和实时套餐配置判断隐藏品牌权益；读取异常交由调用方处理。 */
 export const getTeamCanHideShareBrand = (teamId: string): Promise<boolean> =>
   teamSubscriptionService.getTeamCanHideShareBrand(teamId);
+
+/** 纯只读获取当前团队品牌隐藏与团队模型准入权益（主库强一致）。 */
+export const getTeamPlanEntitlements = (
+  teamId: string
+): Promise<{ canHideShareBrand: boolean; canUseTeamModel: boolean }> =>
+  teamSubscriptionService.getTeamPlanEntitlements(teamId);
 
 /**
  * 按应用/资源所属团队的套餐与系统配置解析有效文件上传限制（供外链初始化与预签名共用）。

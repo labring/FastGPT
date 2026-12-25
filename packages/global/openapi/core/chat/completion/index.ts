@@ -54,6 +54,7 @@ const userSelectInteractiveRequestExample = {
   stream: true,
   detail: true,
   chatId: '22222231',
+  interruptId: 'interrupt-select-1',
   messages: [{ role: 'user', content: 'Confirm' }]
 };
 
@@ -61,6 +62,7 @@ const userInputInteractiveRequestExample = {
   stream: true,
   detail: true,
   chatId: '22231',
+  interruptId: 'interrupt-input-1',
   messages: [
     {
       role: 'user',
@@ -143,13 +145,14 @@ export const ChatCompletionPath: OpenAPIPath = {
               },
               interactiveUserSelect: {
                 summary: '交互节点-用户选择 继续运行',
-                description: '直接传递选择结果作为 user message 的 content',
+                description:
+                  '直接传递选择结果作为 user message 的 content；可选透传 interruptId 以精确校验目标交互断点',
                 value: userSelectInteractiveRequestExample
               },
               interactiveUserInput: {
                 summary: '交互节点-表单输入 继续运行',
                 description:
-                  '将表单输入内容以对象形式序列化成字符串，作为 user message 的 content。对象 key 对应表单 key',
+                  '将表单输入内容以对象形式序列化成字符串，作为 user message 的 content（对象 key 对应表单 key）；可选透传 interruptId 以精确校验目标交互断点',
                 value: userInputInteractiveRequestExample
               }
             }
@@ -246,13 +249,14 @@ Share 调用沿用相同的逐条事件协议，但会先按分享配置过滤�
               },
               interactiveUserSelect: {
                 summary: '交互节点-用户选择 继续运行',
-                description: '直接传递选择结果作为 user message 的 content',
+                description:
+                  '直接传递选择结果作为 user message 的 content；可选透传 interruptId 以精确校验目标交互断点',
                 value: userSelectInteractiveRequestExample
               },
               interactiveUserInput: {
                 summary: '交互节点-表单输入 继续运行',
                 description:
-                  '将表单输入内容以对象形式序列化成字符串，作为 user message 的 content。对象 key 对应表单 key',
+                  '将表单输入内容以对象形式序列化成字符串，作为 user message 的 content（对象 key 对应表单 key）；可选透传 interruptId 以精确校验目标交互断点',
                 value: userInputInteractiveRequestExample
               }
             }

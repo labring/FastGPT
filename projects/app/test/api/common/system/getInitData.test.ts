@@ -35,6 +35,16 @@ const originalShowRunDetail = serviceEnv.AUXILIARY_GENERATION_SHOW_RUN_DETAIL;
 const originalProUrl = serviceEnv.PRO_URL;
 const originalShowGit = appEnv.SHOW_GIT;
 
+const setShowRunDetail = (value: typeof serviceEnv.AUXILIARY_GENERATION_SHOW_RUN_DETAIL) => {
+  Reflect.set(serviceEnv, 'AUXILIARY_GENERATION_SHOW_RUN_DETAIL', value);
+};
+const setProUrl = (value: typeof serviceEnv.PRO_URL) => {
+  Reflect.set(serviceEnv, 'PRO_URL', value);
+};
+const setShowGit = (value: typeof appEnv.SHOW_GIT) => {
+  Reflect.set(appEnv, 'SHOW_GIT', value);
+};
+
 // 公开字段和值只维护一份；精确响应断言同时验证保留值和顶层、嵌套字段过滤。
 const publicConfig = {
   systemTitle: 'Custom FastGPT',
@@ -107,9 +117,9 @@ describe('getInitData anonymous configuration filtering', () => {
     originalSsoHandler = global.getSsoConfiguredHandler;
     global.getSsoConfiguredHandler = () => true;
     vi.clearAllMocks();
-    serviceEnv.AUXILIARY_GENERATION_SHOW_RUN_DETAIL = false;
-    serviceEnv.PRO_URL = undefined;
-    appEnv.SHOW_GIT = false;
+    setShowRunDetail(false);
+    setProUrl(undefined);
+    setShowGit(false);
     global.systemInitBufferId = 'config-1';
     global.systemVersion = '4.17.3';
     getSystemInstanceConfig().proEnv.ssoUrl = 'https://sso.internal.example.com';
@@ -145,9 +155,9 @@ describe('getInitData anonymous configuration filtering', () => {
 
   afterEach(() => {
     global.getSsoConfiguredHandler = originalSsoHandler;
-    serviceEnv.AUXILIARY_GENERATION_SHOW_RUN_DETAIL = originalShowRunDetail;
-    serviceEnv.PRO_URL = originalProUrl;
-    appEnv.SHOW_GIT = originalShowGit;
+    setShowRunDetail(originalShowRunDetail);
+    setProUrl(originalProUrl);
+    setShowGit(originalShowGit);
     vi.restoreAllMocks();
   });
 
@@ -173,7 +183,7 @@ describe('getInitData anonymous configuration filtering', () => {
   it.each([false, true])(
     'returns environment detail switch %s only to members regardless of stored config',
     async (enabled) => {
-      serviceEnv.AUXILIARY_GENERATION_SHOW_RUN_DETAIL = enabled;
+      setShowRunDetail(enabled);
       global.feConfigs.showAuxiliaryGenerationRunDetail = !enabled;
       const originalConfig = structuredClone(global.feConfigs);
       for (const bufferId of [undefined, 'config-1']) {
@@ -214,7 +224,7 @@ describe('getInitData anonymous configuration filtering', () => {
   });
 
   it('uses fresh Pro capabilities on authenticated requests, including cache hits', async () => {
-    serviceEnv.PRO_URL = 'http://127.0.0.1:3001';
+    setProUrl('http://127.0.0.1:3001');
     const capabilities = {
       show_workorder: false,
       show_enterprise_auth: true,
@@ -256,11 +266,11 @@ describe('getInitData anonymous configuration filtering', () => {
   });
 
   it('does not request Pro for anonymous sessions or a community deployment', async () => {
-    serviceEnv.PRO_URL = 'http://127.0.0.1:3001';
+    setProUrl('http://127.0.0.1:3001');
     await Call(handler, { headers: {} });
     expect(postHealth).not.toHaveBeenCalled();
 
-    serviceEnv.PRO_URL = undefined;
+    setProUrl(undefined);
     global.feConfigs.show_git = true;
     const response = await Call(handler, { auth, headers: {} });
     expect(response.data.feConfigs.show_git).toBe(true);
@@ -270,8 +280,8 @@ describe('getInitData anonymous configuration filtering', () => {
   it.each([false, true])(
     'uses App SHOW_GIT=%s without an active license or reachable Pro',
     async (enabled) => {
-      serviceEnv.PRO_URL = 'https://pro.example.com';
-      appEnv.SHOW_GIT = enabled;
+      setProUrl('https://pro.example.com');
+      setShowGit(enabled);
       global.feConfigs.isPlus = false;
       global.feConfigs.show_git = !enabled;
       vi.mocked(postHealth).mockRejectedValue(new Error('unavailable'));
@@ -306,7 +316,7 @@ describe('getInitData anonymous configuration filtering', () => {
     },
     { name: 'missing authentication', response: { data: 'success' } }
   ])('disables all Pro display capabilities on $name', async ({ failure, response }) => {
-    serviceEnv.PRO_URL = 'http://127.0.0.1:3001';
+    setProUrl('http://127.0.0.1:3001');
     Object.assign(global.feConfigs, {
       show_git: true,
       show_workorder: true,
@@ -637,7 +647,7 @@ describe('getInitData anonymous configuration filtering', () => {
   it('omits invalid public plans without changing the stored configuration', async () => {
     const config = getSystemInstanceConfig();
     const previous = config.commercial.subPlans;
-    serviceEnv.PRO_URL = 'http://127.0.0.1:3001';
+    setProUrl('http://127.0.0.1:3001');
     const invalid = { extraDatasetSize: { price: Number.NaN } };
     config.commercial.subPlans = invalid;
     try {
@@ -662,7 +672,7 @@ describe('getInitData anonymous configuration filtering', () => {
   });
 
   it('snapshots feConfigs, subPlans and bufferId atomically when config rotates during async auth', async () => {
-    serviceEnv.PRO_URL = 'https://pro.example.com';
+    setProUrl('https://pro.example.com');
     global.systemInitBufferId = 'config-v1';
     global.feConfigs = { ...global.feConfigs, systemTitle: 'Old Title' };
     getSystemInstanceConfig().commercial.subPlans = { extraDatasetSize: { price: 4 } };
@@ -738,4 +748,19 @@ describe('getInitData anonymous configuration filtering', () => {
       expect(parsed.data.feConfigs?.register_method).toEqual(['email', 'phone', 'sync']);
     }
   });
+
+  it.each([true, false])(
+    'hides allowMemberEditName=%s from anonymous getInitData and exposes it to authenticated sessions',
+    async (allowMemberEditName) => {
+      global.feConfigs = { ...global.feConfigs, allowMemberEditName };
+
+      const anonymous = await Call(handler, { headers: {} });
+      expect(anonymous.code).toBe(200);
+      expect(anonymous.data.feConfigs).not.toHaveProperty('allowMemberEditName');
+
+      const authenticated = await Call(handler, { auth, headers: {} });
+      expect(authenticated.code).toBe(200);
+      expect(authenticated.data.feConfigs?.allowMemberEditName).toBe(allowMemberEditName);
+    }
+  );
 });

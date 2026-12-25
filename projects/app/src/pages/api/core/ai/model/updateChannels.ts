@@ -21,7 +21,12 @@ async function handler(req: ApiRequestProps<UpdateModelChannelsBody>): Promise<v
   const {
     actor: { userId, teamId, tmbId },
     models: [model]
-  } = await authModelConfig({ req, modelIds: [modelId], channelType });
+  } = await authModelConfig({
+    req,
+    modelIds: [modelId],
+    channelType,
+    requirePlanSupport: (addChannelIds?.length ?? 0) > 0
+  });
 
   await updateModelChannelBindings({
     model: model.model,

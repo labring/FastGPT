@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import type {
   TeamSubscriptionDTO,
@@ -48,6 +49,12 @@ type TeamSubPlanRecord = Omit<
 /** 将非有限套餐数值归一化为 null，统一表示无限或不限制。 */
 const normalizeUnlimitedValue = (value?: number | null): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+const normalizeTeamModelQPMLimit = (value?: number | null): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
+const normalizeTeamModelOverride = (value?: number | null): number | null =>
+  value === null || value === undefined ? null : normalizeTeamModelQPMLimit(value);
 
 export const getStandardPlansConfig = () => {
   return getSystemInstanceConfig().commercial.subPlans?.standard;
@@ -131,6 +138,8 @@ export const buildStandardPlan = (
   maxAppAmount: standard?.maxApp ?? standardConstants.maxAppAmount,
   maxDatasetAmount: standard?.maxDataset ?? standardConstants.maxDatasetAmount,
   requestsPerMinute: standard?.requestsPerMinute ?? standardConstants.requestsPerMinute,
+  teamModelRequestsPerMinute:
+    standard?.teamModelRequestsPerMinute ?? standardConstants.teamModelRequestsPerMinute,
   chatHistoryStoreDuration:
     standard?.chatHistoryStoreDuration ?? standardConstants.chatHistoryStoreDuration,
   maxDatasetSize: standard?.maxDatasetSize ?? standardConstants.maxDatasetSize,
@@ -177,10 +186,16 @@ export const getPlansCanHideShareBrand = ({
 export const initTeamFreePlan = async ({
   teamId,
   isWecomTeam = false,
+  expectedExpiredTime,
+  createOnlyIfMissing = false,
   tx
 }: {
   teamId: string;
   isWecomTeam?: boolean;
+  /** 仅用于懒重置并发防重：传入观察到的旧 `expiredTime`，仅首个匹配更新会在数据库端原子结转负余额并重置周期。 */
+  expectedExpiredTime?: Date;
+  /** 仅用于缺失套餐时的懒初始化：若已被并发创建，直接返回现有记录而不覆盖积分。 */
+  createOnlyIfMissing?: boolean;
   tx?: DbSession;
 }) => {
   const normalizedTeamId = String(teamId);
@@ -211,6 +226,7 @@ export const initTeamFreePlan = async ({
         maxApp: config.maxAppAmount,
         maxDataset: config.maxDatasetAmount,
         requestsPerMinute: config.requestsPerMinute,
+        teamModelRequestsPerMinute: config.teamModelRequestsPerMinute,
         chatHistoryStoreDuration: config.chatHistoryStoreDuration,
         maxDatasetSize: config.maxDatasetSize,
         websiteSyncPerDataset: config.websiteSyncPerDataset,
@@ -225,12 +241,12 @@ export const initTeamFreePlan = async ({
 
   // Reset one month free plan
   if (freePlan) {
+    if (createOnlyIfMissing) {
+      return freePlan;
+    }
+
     const now = new Date();
-    const nextSurplusPoints =
-      freePlan.surplusPoints && freePlan.surplusPoints < 0
-        ? freePlan.surplusPoints + freePoints
-        : freePoints;
-    const resetPatch = {
+    const baseResetPatch = {
       currentMode: SubModeEnum.month,
       nextMode: SubModeEnum.month,
       startTime: now,
@@ -240,12 +256,40 @@ export const initTeamFreePlan = async ({
       nextSubLevel: StandardSubLevelEnum.free,
 
       totalPoints: freePoints,
-      surplusPoints: nextSurplusPoints,
 
       // Apply basic plan config for wecom, but with limited points and dataset size
       ...(specialConfig ?? {})
     };
 
+    if (expectedExpiredTime !== undefined && teamSubRepo.resetExpiredFreePlanById) {
+      const updated = await teamSubRepo.resetExpiredFreePlanById({
+        id: freePlan._id,
+        expectedExpiredTime,
+        grantPoints: freePoints,
+        data: baseResetPatch,
+        tx
+      });
+      if (!updated) {
+        return freePlan;
+      }
+      return {
+        ...freePlan,
+        ...baseResetPatch,
+        surplusPoints:
+          freePlan.surplusPoints && freePlan.surplusPoints < 0
+            ? freePlan.surplusPoints + freePoints
+            : freePoints
+      };
+    }
+
+    const nextSurplusPoints =
+      freePlan.surplusPoints && freePlan.surplusPoints < 0
+        ? freePlan.surplusPoints + freePoints
+        : freePoints;
+    const resetPatch = {
+      ...baseResetPatch,
+      surplusPoints: nextSurplusPoints
+    };
     await teamSubRepo.updateById({
       id: freePlan._id,
       data: resetPatch,
@@ -258,24 +302,32 @@ export const initTeamFreePlan = async ({
   }
 
   const now = new Date();
-  const created = await teamSubRepo.create({
-    data: {
-      teamId: normalizedTeamId,
-      type: SubTypeEnum.standard,
-      currentMode: SubModeEnum.month,
-      nextMode: SubModeEnum.month,
-      startTime: now,
-      expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
+  let created;
+  try {
+    created = await teamSubRepo.create({
+      data: {
+        teamId: normalizedTeamId,
+        type: SubTypeEnum.standard,
+        currentMode: SubModeEnum.month,
+        nextMode: SubModeEnum.month,
+        startTime: now,
+        expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
 
-      currentSubLevel: StandardSubLevelEnum.free,
-      nextSubLevel: StandardSubLevelEnum.free,
+        currentSubLevel: StandardSubLevelEnum.free,
+        nextSubLevel: StandardSubLevelEnum.free,
 
-      totalPoints: freePoints,
-      surplusPoints: freePoints,
-      ...(specialConfig ?? {})
-    },
-    tx
-  });
+        totalPoints: freePoints,
+        surplusPoints: freePoints,
+        ...(specialConfig ?? {})
+      },
+      tx
+    });
+  } catch (error) {
+    if (createOnlyIfMissing && isDbUniqueConflictError(error)) {
+      return [];
+    }
+    throw error;
+  }
   return [created];
 };
 
@@ -332,6 +384,38 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
 };
 
 /**
+ * 团队模型套餐配额单一判定入口（供管理端、前端 entitlements 与推理链路保持同一口径）：
+ * - 未开启商业套餐（`standardPlans` 缺失）：返回 `undefined`（放行且不做套餐级限流）；
+ * - 商业套餐已开启：仅无任何标准订阅记录时等效回退免费版模板；已有免费订阅（含到期等待续期）
+ *   会由 `initTeamFreePlan` 保留其团队覆盖，故直接复用与模板合并后的结果；已知等级模板被移除时返回 `0`。
+ */
+export const resolveTeamModelQPMLimitFromPlans = ({
+  plans,
+  standardPlans = getStandardPlansConfig(),
+  now = Date.now()
+}: {
+  plans: TeamSubPlanRecord[];
+  standardPlans?: StandSubPlanLevelMapType;
+  now?: number;
+}): number | undefined => {
+  if (!standardPlans) return undefined;
+
+  const { teamStandardPlans, resolvedStandard } = resolveTeamStandardPlan({
+    plans,
+    standardPlans,
+    now
+  });
+
+  if (teamStandardPlans.length === 0) {
+    return normalizeTeamModelQPMLimit(
+      standardPlans[StandardSubLevelEnum.free]?.teamModelRequestsPerMinute
+    );
+  }
+
+  return normalizeTeamModelQPMLimit(resolvedStandard?.teamModelRequestsPerMinute);
+};
+
+/**
  * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式传入 `readPreference`（如主库读）或 `tx`。
  */
 export const getTeamStandPlan = async ({
@@ -358,10 +442,16 @@ export const getTeamStandPlan = async ({
 
 /** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
 const readTeamPlanSnapshot = async ({
-  teamId
+  teamId,
+  hasRetriedFreePlanInit = false
 }: {
   teamId: string;
-}): Promise<{ status: TeamPlanStatusType; cacheable: boolean }> => {
+  hasRetriedFreePlanInit?: boolean;
+}): Promise<{
+  status: TeamPlanStatusType;
+  standardPlan?: TeamSubscriptionDTO;
+  cacheable: boolean;
+}> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 
@@ -380,16 +470,29 @@ const readTeamPlanSnapshot = async ({
   const extraPoints = plans.filter((plan) => plan.type === SubTypeEnum.extraPoints);
 
   // Free user, first login after expiration. The free subscription plan will be reset
-  if (
-    (standardPlan &&
-      standardPlan.expiredTime &&
-      standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
-      dayjs(standardPlan.expiredTime).isBefore(new Date())) ||
-    teamStandardPlans.length === 0
-  ) {
+  if (teamStandardPlans.length === 0) {
+    if (hasRetriedFreePlanInit) {
+      throw new Error(`Failed to initialize free standard plan for team ${teamId}`);
+    }
     logger.info('Initializing free standard plan', { teamId });
-    await initTeamFreePlan({ teamId });
-    return readTeamPlanSnapshot({ teamId });
+    await initTeamFreePlan({ teamId, createOnlyIfMissing: true });
+    return readTeamPlanSnapshot({ teamId, hasRetriedFreePlanInit: true });
+  }
+  if (
+    standardPlan &&
+    standardPlan.expiredTime &&
+    standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
+    dayjs(standardPlan.expiredTime).isBefore(new Date())
+  ) {
+    if (hasRetriedFreePlanInit) {
+      throw new Error(`Failed to reset expired free standard plan for team ${teamId}`);
+    }
+    logger.info('Initializing free standard plan', { teamId });
+    await initTeamFreePlan({
+      teamId,
+      expectedExpiredTime: standardPlan.expiredTime
+    });
+    return readTeamPlanSnapshot({ teamId, hasRetriedFreePlanInit: true });
   }
 
   const totalPoints = standardPlans
@@ -438,6 +541,7 @@ const readTeamPlanSnapshot = async ({
 
   return {
     cacheable,
+    standardPlan,
     status: {
       [SubTypeEnum.standard]: resolvedStandard,
       totalPoints,
@@ -522,8 +626,73 @@ export const teamQPM = {
   setCachedTeamQPMLimit: async (teamId: string, limit: number): Promise<void> => {
     await teamQpmCache.setCachedLimit({ teamId, limit });
   },
+  /**
+   * 获取团队模型 QPM 上限：
+   * - 未开启商业套餐（`subPlans.standard` 缺失）：返回 `undefined`（放行且不做套餐级限流）。
+   * - 已开启商业套餐但有效套餐未配置、模板缺失或为 0：返回 `0`（表示当前套餐不支持使用团队模型）。
+   * - 已开启商业套餐且配置正整数：返回每分钟限流上限。
+   * 缓存仅保存团队订阅侧的 `{ level, override }`，读时实时叠加当前全局模板，确保模板双向切换立即生效。
+   */
+  getTeamModelQPMLimit: async (teamId: string): Promise<number | undefined> => {
+    const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
+    if (!standardPlans) {
+      return undefined;
+    }
+
+    try {
+      const cached = await teamQpmCache.getCachedTeamModelPlan(teamId);
+      if (cached !== null) {
+        const standardConstants = getRuntimeStandardPlanConfig({
+          plans: standardPlans,
+          level: cached.level
+        });
+        if (!standardConstants) return 0;
+        return normalizeTeamModelQPMLimit(
+          cached.override ?? standardConstants.teamModelRequestsPerMinute
+        );
+      }
+    } catch (error) {
+      // Redis 读取故障时回源数据库，避免因缓存异常跳过套餐开关校验。
+      logger.warn('Failed to read team model QPM cache, falling back to database', {
+        teamId,
+        error
+      });
+    }
+
+    const {
+      status: teamPlanStatus,
+      standardPlan,
+      cacheable
+    } = await readTeamPlanSnapshot({
+      teamId
+    });
+    const limit = normalizeTeamModelQPMLimit(
+      teamPlanStatus[SubTypeEnum.standard]?.teamModelRequestsPerMinute
+    );
+
+    if (
+      cacheable &&
+      standardPlan?.currentSubLevel &&
+      standardPlan.currentSubLevel !== UNKNOWN_ENUM_VALUE
+    ) {
+      await teamQpmCache
+        .setCachedTeamModelPlan({
+          teamId,
+          level: standardPlan.currentSubLevel,
+          override: normalizeTeamModelOverride(standardPlan.teamModelRequestsPerMinute)
+        })
+        .catch((error) => {
+          logger.warn('Failed to write team model QPM cache', { teamId, limit, error });
+        });
+    }
+
+    return limit;
+  },
   clearTeamQPMLimitCache: async (teamId: string): Promise<void> => {
-    await teamQpmCache.clearCachedLimit(teamId);
+    await Promise.all([
+      teamQpmCache.clearCachedLimit(teamId),
+      teamQpmCache.clearCachedTeamModelLimit(teamId)
+    ]);
   }
 };
 

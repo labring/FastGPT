@@ -104,6 +104,7 @@ A ChangeSet represents them with `variable.add`, `variable.update`, and `variabl
 - `number` defaults to `numberInput`.
 - `boolean` defaults to `switch`.
 - `arrayString` defaults to `multipleSelect`.
+- Both single-line and multi-line text global variables use `type: "input"` with `valueType: "string"`. Do not use legacy `textarea` for new variables (`input` already supports multi-line text).
 - Other compatible text values default to `input`.
 - CLI alias `external` maps to the stored custom variable type.
 

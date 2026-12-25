@@ -12,6 +12,7 @@ export const CouponTypeReadSchema = fallbackEnum(CouponTypeEnum);
 
 export const CustomSubConfigSchema = z.object({
   requestsPerMinute: z.number(),
+  teamModelRequestsPerMinute: z.number().int().min(0).optional(),
   maxTeamMember: z.number(),
   maxAppAmount: z.number(),
   maxDatasetAmount: z.number(),
@@ -37,6 +38,7 @@ const PartialCustomSubConfigObjectSchema = CustomSubConfigSchema.partial();
 export const PartialCustomSubConfigSchema = z
   .object({
     requestsPerMinute: CustomSubConfigSchema.shape.requestsPerMinute.nullish(),
+    teamModelRequestsPerMinute: CustomSubConfigSchema.shape.teamModelRequestsPerMinute.nullish(),
     maxTeamMember: CustomSubConfigSchema.shape.maxTeamMember.nullish(),
     maxAppAmount: CustomSubConfigSchema.shape.maxAppAmount.nullish(),
     maxDatasetAmount: CustomSubConfigSchema.shape.maxDatasetAmount.nullish(),

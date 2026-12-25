@@ -7,6 +7,7 @@ import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import type { DatasetCollectionTrainingOrchestrationOperations } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -48,6 +49,12 @@ const mocks = vi.hoisted(() => ({
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
   hasPending: vi.fn<() => Promise<boolean>>(),
   deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
+  deleteTrainingPauseByTeam:
+    vi.fn<DatasetCollectionTrainingOrchestrationOperations['deleteTrainingPauseByTeam']>(),
+  findTrainingPauseState:
+    vi.fn<DatasetCollectionTrainingOrchestrationOperations['findTeamTrainingPauseState']>(),
+  canRunOceanBasePauseRecovery: false,
+  finalTxDialect: 'mongo' as 'mongo' | 'oceanbase',
   countApps: vi.fn<AppRepository['count']>(),
   countDatasets: vi.fn<DatasetRepository['count']>(),
   countSkills: vi.fn<AgentSkillRepository['countByTeam']>(),
@@ -140,11 +147,32 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
         return { deleteByTeam: mocks.deleteTeamDiscountCouponByTeam };
       }
       if (token.name === 'UsageTaskRepository') return { hasPending: mocks.hasPending };
+      if (token.name === 'DatasetCollectionTrainingOrchestrationRepository') {
+        return {
+          bounded: mocks.canRunOceanBasePauseRecovery
+            ? {
+                deleteTrainingPauseByTeam: mocks.deleteTrainingPauseByTeam,
+                findTeamTrainingPauseState: mocks.findTrainingPauseState
+              }
+            : undefined
+        };
+      }
       if (token.name === 'TeamSubscriptionRepository') {
         return { deleteByTeam: mocks.deleteTeamSubscriptionByTeam };
       }
       return actual.injectRepo(token);
     }
+  };
+});
+
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    resolveTransactionDialect: (repos: Parameters<typeof actual.resolveTransactionDialect>[0]) =>
+      mocks.finalTxDialect === 'oceanbase' && repos.length > 0
+        ? 'oceanbase'
+        : actual.resolveTransactionDialect(repos)
   };
 });
 
@@ -191,6 +219,8 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteTeamDiscountCouponByTeam.mockResolvedValue(0);
     mocks.hasPending.mockResolvedValue(false);
     mocks.deleteTeamSubscriptionByTeam.mockResolvedValue(0);
+    mocks.deleteTrainingPauseByTeam.mockResolvedValue(0);
+    mocks.findTrainingPauseState.mockResolvedValue(undefined);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
     mocks.countSkills.mockResolvedValue(0);
@@ -415,6 +445,69 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(
       await connectionMongo.connection.collection('teams').findOne({ _id: teamObjectId })
     ).toBeNull();
+  });
+
+  it('skips OceanBase training pause cleanup in Mongo mode and cleans/verifies in OceanBase mode', async () => {
+    const teamId = new Types.ObjectId().toHexString();
+    mocks.countApps.mockResolvedValue(0);
+    mocks.countDatasets.mockResolvedValue(0);
+    mocks.countSkills.mockResolvedValue(0);
+
+    mocks.canRunOceanBasePauseRecovery = false;
+    mocks.finalTxDialect = 'mongo';
+    await teamDeleteProcessor({
+      data: { teamId },
+      attemptsMade: 0,
+      opts: { attempts: 10 }
+    } as Parameters<typeof teamDeleteProcessor>[0]);
+    expect(mocks.deleteTrainingPauseByTeam).not.toHaveBeenCalled();
+    expect(mocks.findTrainingPauseState).not.toHaveBeenCalled();
+
+    mocks.canRunOceanBasePauseRecovery = true;
+    mocks.finalTxDialect = 'oceanbase';
+    mocks.deleteTrainingPauseByTeam.mockResolvedValueOnce(1);
+    mocks.findTrainingPauseState.mockResolvedValueOnce(undefined);
+    onTestFinished(() => {
+      mocks.canRunOceanBasePauseRecovery = false;
+      mocks.finalTxDialect = 'mongo';
+    });
+
+    await teamDeleteProcessor({
+      data: { teamId },
+      attemptsMade: 0,
+      opts: { attempts: 10 }
+    } as Parameters<typeof teamDeleteProcessor>[0]);
+    expect(mocks.deleteTrainingPauseByTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ teamId })
+    );
+    expect(mocks.findTrainingPauseState).toHaveBeenCalledWith(expect.objectContaining({ teamId }));
+  });
+
+  it('aborts final team deletion and keeps retry path when OceanBase training pause cleanup fails or leaves state', async () => {
+    mocks.canRunOceanBasePauseRecovery = true;
+    mocks.finalTxDialect = 'oceanbase';
+    onTestFinished(() => {
+      mocks.canRunOceanBasePauseRecovery = false;
+      mocks.finalTxDialect = 'mongo';
+    });
+
+    const error = new Error('pause cleanup failed');
+    mocks.countApps.mockResolvedValue(0);
+    mocks.countDatasets.mockResolvedValue(0);
+    mocks.countSkills.mockResolvedValue(0);
+    mocks.deleteTrainingPauseByTeam.mockRejectedValueOnce(error);
+    const job = createJob(0);
+    job.data.teamId = new Types.ObjectId().toHexString();
+
+    await expect(teamDeleteProcessor(job)).rejects.toThrow(error);
+    expect(mocks.deleteTeamById).not.toHaveBeenCalled();
+
+    mocks.deleteTrainingPauseByTeam.mockResolvedValueOnce(0);
+    mocks.findTrainingPauseState.mockResolvedValueOnce({ version: 1, gateVersion: 0 });
+    await expect(teamDeleteProcessor(job)).rejects.toThrow(
+      `Failed to clean dataset training pause state for team ${job.data.teamId}`
+    );
+    expect(mocks.deleteTeamById).not.toHaveBeenCalled();
   });
 
   it('deleteTeamAllSkills soft-deletes team skills in bounded batches and only enqueues roots after commit', async () => {

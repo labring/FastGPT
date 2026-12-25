@@ -24,7 +24,13 @@ import {
   isDbUniqueConflictError,
   withUniqueConflict as wrapUniqueConflict
 } from '../errors';
-import { assertValidTtlMs } from '../parse';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
+import {
+  assertValidTtlMs,
+  clampQueryLimit,
+  clampQueryOffset,
+  isQueryOffsetOutOfRange
+} from '../parse';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../runtime';
 import {
   buildDbTimezoneChunks,
@@ -137,13 +143,25 @@ export const sqlOceanBaseVarbinaryIn = (
   return branches.length === 1 ? branches[0]! : sql<SqlBool>`(${sql.join(branches, sql` OR `)})`;
 };
 
-/** 将 OceanBase `VARBINARY` 列返回的 `Buffer` 按 UTF-8 解码为字符串；透传 `undefined`、`null` 与非二进制值。 */
-export const parseOceanBaseUtf8Binary = (raw: unknown): unknown => {
+/**
+ * 将 OceanBase `VARBINARY` 列返回的 `Buffer` 按 UTF-8 解码为字符串；透传 `undefined`、`null` 与非二进制值。
+ * 对 `Buffer | string` 与可空组合返回窄重载，避免调用方重复强转。
+ */
+export function parseOceanBaseUtf8Binary(raw: Buffer | string): string;
+export function parseOceanBaseUtf8Binary(raw: null): null;
+export function parseOceanBaseUtf8Binary(raw: undefined): undefined;
+export function parseOceanBaseUtf8Binary(raw: Buffer | string | null): string | null;
+export function parseOceanBaseUtf8Binary(raw: Buffer | string | undefined): string | undefined;
+export function parseOceanBaseUtf8Binary(
+  raw: Buffer | string | null | undefined
+): string | null | undefined;
+export function parseOceanBaseUtf8Binary(raw: unknown): unknown;
+export function parseOceanBaseUtf8Binary(raw: unknown): unknown {
   if (raw === undefined || raw === null) {
     return raw;
   }
   return Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
-};
+}
 
 /**
  * 按 `*_is_null` 哨兵列还原 OceanBase 可空字符串三态（`undefined` 缺失 / `null` 显式空值 / `string`），
@@ -1506,6 +1524,72 @@ export abstract class OceanBaseRepositoryBase<
   /** 安全规范化合法 24-hex 实体 ID，非法输入返回 `null`。 */
   protected tryNormalizeId(id: string): string | null {
     return isValidEntityId(id) ? normalizeEntityId(id) : null;
+  }
+
+  /**
+   * 解析可选 24-hex 实体 ID：`undefined` 视为未传（`{ valid: true }`），
+   * 其余非合法值（含空串）返回 `{ valid: false }` 供调用方短路空结果。
+   */
+  protected parseOptionalEntityId(value?: string): { valid: true; id?: string } | { valid: false } {
+    if (value === undefined) {
+      return { valid: true };
+    }
+    const normalized = this.tryNormalizeId(value);
+    if (normalized === null) {
+      return { valid: false };
+    }
+    return { valid: true, id: normalized };
+  }
+
+  /**
+   * 先执行 `COUNT(*)` 并在空集、越界或 `OFFSET+LIMIT` 超出安全整数上界时短路，
+   * 规避 SeekDB INT64 溢出及多余联表扫描；调用方须先在首行调用 `this.readDb({ tx, useReadReplica })`。
+   */
+  protected async runPagedCountAndSelect<TRow>({
+    countQuery,
+    buildPageQuery,
+    offset,
+    limit,
+    defaultLimit = 20,
+    maxLimit = PaginationPageSizeLimit
+  }: {
+    countQuery: () => Promise<{ count: string | number | bigint } | undefined>;
+    buildPageQuery: (params: { offset: number; limit: number }) => Promise<TRow[]>;
+    offset: number;
+    limit: number;
+    defaultLimit?: number;
+    maxLimit?: number;
+  }): Promise<{ rows: TRow[]; total: number }> {
+    if (
+      !Number.isInteger(defaultLimit) ||
+      defaultLimit < 1 ||
+      !Number.isInteger(maxLimit) ||
+      maxLimit < 1 ||
+      defaultLimit > maxLimit
+    ) {
+      throw new RangeError(
+        `runPagedCountAndSelect requires positive integers with defaultLimit <= maxLimit, got defaultLimit=${defaultLimit}, maxLimit=${maxLimit}`
+      );
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
+    const countRow = await countQuery();
+    const rawCount = countRow?.count ?? 0;
+    const parsedCount =
+      typeof rawCount === 'bigint' ? Number(rawCount) : parseOceanBaseIntegerColumn(rawCount);
+    if (typeof parsedCount !== 'number' || !Number.isSafeInteger(parsedCount) || parsedCount < 0) {
+      throw new RangeError(
+        `runPagedCountAndSelect expected non-negative safe integer count, got ${String(rawCount)}`
+      );
+    }
+    const total = parsedCount;
+    if (total === 0 || safeOffset >= total || isQueryOffsetOutOfRange(safeOffset, safeLimit)) {
+      return { rows: [], total };
+    }
+
+    const rows = await buildPageQuery({ offset: safeOffset, limit: safeLimit });
+    return { rows, total };
   }
 
   /**
