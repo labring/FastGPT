@@ -416,27 +416,28 @@ const ChatContextProvider = ({
     }
   );
 
-  const { runAsync: onClearHistories, loading: isClearingHistory } = useRequest(
-    async () => {
-      const scope = tmbId && historyAppId ? { tmbId, appId: historyAppId } : undefined;
-      const result = await delClearChatHistories({
-        ...historyTargetParams
-      });
-      if (scope) clearChatInputDrafts(scope);
+  // 站内切换复用同一个 Provider。草稿按发起身份清理，界面只接收当前目标的结果。
+  const isCurrentHistoryTarget = (target: typeof historyTargetParams, memberId: typeof tmbId) =>
+    target === historyTargetParamsRef.current && memberId === tmbId;
+  const { runAsync: clearHistories, loading: isClearingHistory } = useRequest(
+    async (target: typeof historyTargetParams, memberId: typeof tmbId) => {
+      const result = await delClearChatHistories(target);
+      if (memberId && historyAppId) clearChatInputDrafts({ tmbId: memberId, appId: historyAppId });
       return result;
     },
     {
-      refreshDeps: [historyTargetParams],
-      onSuccess() {
+      onSuccess(_, params) {
+        if (!isCurrentHistoryTarget(...params)) return;
         removeHistories('all');
         setPendingState({ target: historyTargetParams, items: [] });
         pendingMissedPollsRef.current.clear();
       },
-      onFinally() {
-        onChangeChatId();
+      onFinally(params) {
+        if (isCurrentHistoryTarget(...params)) onChangeChatId();
       }
     }
   );
+  const onClearHistories = useMemoizedFn(() => clearHistories(historyTargetParams, tmbId));
 
   const onUpdateHistoryTitle = useCallback(
     ({ chatId, newTitle }: { chatId: string; newTitle: string }) => {
