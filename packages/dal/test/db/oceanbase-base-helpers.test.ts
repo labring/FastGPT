@@ -3032,16 +3032,6 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       sql: '(`code` = ? OR `code` IN (?, ?))',
       parameters: [Buffer.alloc(0), Buffer.from('a', 'utf8'), Buffer.from('b\\c ', 'utf8')]
     });
-    expect(
-      sqlOceanBaseVarbinaryIn(sql`CAST(LOWER(${sql.ref('code')}) AS BINARY)`, [
-        '',
-        'a',
-        'b\\c '
-      ]).compile(db)
-    ).toMatchObject({
-      sql: '(CAST(LOWER(`code`) AS BINARY) = ? OR CAST(LOWER(`code`) AS BINARY) IN (?, ?))',
-      parameters: [Buffer.alloc(0), Buffer.from('a', 'utf8'), Buffer.from('b\\c ', 'utf8')]
-    });
     expect(() => sqlOceanBaseVarbinaryIn('bad col', ['a'])).toThrow(RangeError);
   });
 

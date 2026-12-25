@@ -111,15 +111,14 @@ export const sqlOceanBaseVarbinaryEq = (column: string, value: string): RawBuild
 };
 
 /**
- * 构造 `VARBINARY` 列（或自定义 `RawBuilder` 表达式，如 `CAST(LOWER(col) AS BINARY)`）的精确 `IN` 谓词，
- * 兼容 SeekDB `IN (X'', ...)` 漏匹配空字节串 `X''` 的已知行为：
- * 将 `''` 拆为可命中索引的 `lhs = X''`（`Buffer.alloc(0)`），非空值按 UTF-8 `Buffer` 十六进制字面量走 `=` / `IN (...)`。
+ * 构造 `VARBINARY` 列的精确 `IN` 谓词，兼容 SeekDB `IN (X'', ...)` 漏匹配空字节串 `X''` 的已知行为：
+ * 将 `''` 拆为可命中索引的 `col = X''`（`Buffer.alloc(0)`），非空值按 UTF-8 `Buffer` 十六进制字面量走 `=` / `IN (...)`。
  */
 export const sqlOceanBaseVarbinaryIn = (
-  column: string | RawBuilder<unknown>,
+  column: string,
   values: readonly string[]
 ): RawBuilder<SqlBool> => {
-  const lhs = resolveOceanBaseColumnExpr(column, 'VARBINARY IN column');
+  const safeCol = sql.ref(assertOceanBaseIdentifier(column, 'VARBINARY IN column'));
   const nonEmptyBuffers: Buffer[] = [];
   let hasEmpty = false;
   for (const value of values) {
@@ -134,12 +133,12 @@ export const sqlOceanBaseVarbinaryIn = (
   }
   const branches: RawBuilder<SqlBool>[] = [];
   if (hasEmpty) {
-    branches.push(sql<SqlBool>`${lhs} = ${Buffer.alloc(0)}`);
+    branches.push(sql<SqlBool>`${safeCol} = ${Buffer.alloc(0)}`);
   }
   if (nonEmptyBuffers.length === 1) {
-    branches.push(sql<SqlBool>`${lhs} = ${nonEmptyBuffers[0]!}`);
+    branches.push(sql<SqlBool>`${safeCol} = ${nonEmptyBuffers[0]!}`);
   } else if (nonEmptyBuffers.length > 1) {
-    branches.push(sql<SqlBool>`${lhs} IN (${sql.join(nonEmptyBuffers)})`);
+    branches.push(sql<SqlBool>`${safeCol} IN (${sql.join(nonEmptyBuffers)})`);
   }
   return branches.length === 1 ? branches[0]! : sql<SqlBool>`(${sql.join(branches, sql` OR `)})`;
 };

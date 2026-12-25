@@ -1,4 +1,4 @@
-import type { ColumnType, Selectable } from 'kysely';
+import type { ColumnType, Generated, Selectable } from 'kysely';
 
 export const DatasetTableName = 'datasets';
 export const DatasetAncestorTableName = 'dataset_ancestors';
@@ -18,11 +18,15 @@ export type DatasetOceanBaseRow = {
   update_time: Date | null;
   vector_model: string | null;
   vector_model_id: string | null;
+  vector_model_id_lower: Generated<Buffer | null>;
   agent_model: string | null;
   agent_model_id: string | null;
+  agent_model_id_lower: Generated<Buffer | null>;
   vlm_model: string | null;
   vlm_model_id: string | null;
+  vlm_model_id_lower: Generated<Buffer | null>;
   model_issues_json: ColumnType<unknown, string | null, string | null>;
+  has_model_issues: Generated<number>;
   website_config_json: ColumnType<unknown, string | null, string | null>;
   website_rebuild_pending: number | null;
   chunk_settings_json: ColumnType<unknown, string | null, string | null>;
@@ -43,6 +47,7 @@ export type DatasetOceanBaseRow = {
   vector_data_json: ColumnType<unknown, string | null, string | null>;
   api_dataset_server_json: ColumnType<unknown, string | null, string | null>;
   delete_time: Date | null;
+  is_deleted: Generated<number>;
   auto_sync: number | null;
   next_sync_at: Date | null;
   sync_all: number | null;
@@ -73,8 +78,10 @@ export type DatasetDatabase = {
  *
  * - 显式声明 `utf8mb4_bin` 保持与 MongoDB 一致的区分大小写等值比较与 24-hex 字典序；
  * - 无长度上限文本字段统一采用 `MEDIUMTEXT`，时间列统一采用毫秒精度 `DATETIME(3)`；
- * - 低频模型反查与异常巡检直接通过 `CAST(LOWER(col) AS BINARY)` 与 `JSON_TYPE`/`JSON_LENGTH` 过滤，
- *   不维护冗余 `*_model_id_lower`、`has_model_issues`、`is_deleted` 生成列；软删与任务扫表直接走 `delete_time` 复合索引；
+ * - 保留 `vector/agent/vlm_model_id_lower`、`has_model_issues`、`is_deleted` 生成列及对应索引，
+ *   保障删除恢复首页（`fg_ds_del_id`）、系统模型全局巡检（`fg_ds_has_issues_id` 与单列 `fg_ds_*_model_l`）、
+ *   团队异常候选列表（`fg_ds_team_model_issues`）及权限/重建任务扫表（防止 `delete_time IS NULL` 误劫持任务索引）
+ *   稳定命中预期索引范围扫描；
  * - 权限切换与索引重建任务以标量条件列（runId MEDIUMBLOB / step BIGINT）配合 JSON 载荷保存，兼容无上界字符串契约并避免 CAS 失配；
  * - `ancestor_ids_json` 完整区分非文件夹 `NULL` 与根目录 `[]`，跨祖先反查走 `dataset_ancestors` ER 子表。
  */
@@ -93,11 +100,15 @@ export const DATASET_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datasets\` (
   \`update_time\` DATETIME(3) NULL,
   \`vector_model\` VARCHAR(255) NULL,
   \`vector_model_id\` VARCHAR(512) NULL,
+  \`vector_model_id_lower\` VARBINARY(2048) GENERATED ALWAYS AS (CAST(LOWER(\`vector_model_id\`) AS BINARY)) STORED,
   \`agent_model\` VARCHAR(255) NULL,
   \`agent_model_id\` VARCHAR(512) NULL,
+  \`agent_model_id_lower\` VARBINARY(2048) GENERATED ALWAYS AS (CAST(LOWER(\`agent_model_id\`) AS BINARY)) STORED,
   \`vlm_model\` VARCHAR(255) NULL,
   \`vlm_model_id\` VARCHAR(512) NULL,
+  \`vlm_model_id_lower\` VARBINARY(2048) GENERATED ALWAYS AS (CAST(LOWER(\`vlm_model_id\`) AS BINARY)) STORED,
   \`model_issues_json\` JSON NULL,
+  \`has_model_issues\` TINYINT(1) GENERATED ALWAYS AS (IF(JSON_TYPE(\`model_issues_json\`) = 'ARRAY' AND JSON_LENGTH(\`model_issues_json\`) > 0, 1, 0)) STORED,
   \`website_config_json\` JSON NULL,
   \`website_rebuild_pending\` TINYINT(1) NULL,
   \`chunk_settings_json\` JSON NULL,
@@ -118,6 +129,7 @@ export const DATASET_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datasets\` (
   \`vector_data_json\` JSON NULL,
   \`api_dataset_server_json\` JSON NULL,
   \`delete_time\` DATETIME(3) NULL,
+  \`is_deleted\` TINYINT(1) GENERATED ALWAYS AS (IF(\`delete_time\` IS NOT NULL, 1, 0)) STORED,
   \`auto_sync\` TINYINT(1) NULL,
   \`next_sync_at\` DATETIME(3) NULL,
   \`sync_all\` TINYINT(1) NULL DEFAULT 0,
@@ -130,12 +142,17 @@ export const DATASET_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datasets\` (
   PRIMARY KEY (\`_id\`),
   KEY \`fg_ds_team_del_utime\` (\`team_id\`, \`delete_time\`, \`update_time\`, \`_id\`),
   KEY \`fg_ds_team_del_parent\` (\`team_id\`, \`delete_time\`, \`parent_id\`, \`_id\`),
+  KEY \`fg_ds_team_model_issues\` (\`team_id\`, \`has_model_issues\`, \`delete_time\`, \`update_time\`, \`_id\`),
+  KEY \`fg_ds_has_issues_id\` (\`has_model_issues\`, \`_id\`),
   KEY \`fg_ds_team_tmb\` (\`team_id\`, \`tmb_id\`, \`_id\`),
   KEY \`fg_ds_team_type_id\` (\`team_id\`, \`type\`, \`_id\`),
-  KEY \`fg_ds_del_id\` (\`delete_time\`, \`_id\`),
-  KEY \`fg_ds_perm_task_upd\` (\`delete_time\`, \`collection_permission_task_updated_at\`, \`_id\`),
-  KEY \`fg_ds_rebuild_task_upd\` (\`delete_time\`, \`rebuild_task_updated_at\`, \`_id\`),
-  KEY \`fg_ds_autosync\` (\`auto_sync\`, \`delete_time\`, \`_id\`)
+  KEY \`fg_ds_del_id\` (\`is_deleted\`, \`delete_time\`, \`_id\`),
+  KEY \`fg_ds_perm_task_upd\` (\`is_deleted\`, \`collection_permission_task_updated_at\`, \`_id\`),
+  KEY \`fg_ds_rebuild_task_upd\` (\`is_deleted\`, \`rebuild_task_updated_at\`, \`_id\`),
+  KEY \`fg_ds_autosync\` (\`auto_sync\`, \`delete_time\`, \`_id\`),
+  KEY \`fg_ds_vec_model_l\` (\`vector_model_id_lower\`, \`_id\`),
+  KEY \`fg_ds_agent_model_l\` (\`agent_model_id_lower\`, \`_id\`),
+  KEY \`fg_ds_vlm_model_l\` (\`vlm_model_id_lower\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 /**

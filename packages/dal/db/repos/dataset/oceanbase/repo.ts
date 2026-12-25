@@ -418,11 +418,16 @@ const buildModelSlotCasSql = (
   }
 };
 
-// 已精简 *_model_id_lower 与 has_model_issues 生成列，统一按原表达式下推并复用 sqlOceanBaseVarbinaryIn 保持 NO-PAD 与 NO_BACKSLASH_ESCAPES 语义。
+// model_id_lower 生成列为 VARBINARY(2048)；按小写去重字符串传入 sqlOceanBaseVarbinaryIn 以区分尾空格、免疫 NO_BACKSLASH_ESCAPES，并规避 SeekDB IN (X'', ...) 漏匹配。
 const normalizeLowerModelIds = (modelIds: readonly string[]): string[] =>
   Array.from(new Set(modelIds.map((id) => id.toLowerCase())));
 
-const DATASET_HAS_MODEL_ISSUES_SQL = sql<SqlBool>`JSON_TYPE(${sql.ref('model_issues_json')}) = 'ARRAY' AND JSON_LENGTH(${sql.ref('model_issues_json')}) > 0`;
+const MODEL_LOWER_COLUMNS = [
+  'vector_model_id_lower',
+  'agent_model_id_lower',
+  'vlm_model_id_lower'
+] as const;
+type DatasetLowerModelColumn = (typeof MODEL_LOWER_COLUMNS)[number];
 
 const intersectOptionalIds = (
   left: readonly string[] | undefined,
@@ -1280,8 +1285,8 @@ export class OceanBaseDatasetRepository
       let query = executor
         .selectFrom(DatasetTableName)
         .select(['_id', 'team_id', 'parent_id', 'delete_time'])
-        // 走 fg_ds_del_id (delete_time, _id) 索引范围扫描，确保首屏（NULL,MAX ; MAX,MAX）与续页均无 SORT / 全扫。
-        .where('delete_time', 'is not', null)
+        // 使用 is_deleted 生成列等值定位 fg_ds_del_id (is_deleted, delete_time, _id)，确保首屏与续页在 SeekDB/OB 上均走索引范围扫描。
+        .where('is_deleted', '=', 1)
         .orderBy('delete_time', 'asc')
         .orderBy('_id', 'asc')
         .limit(DELETION_ROOT_BATCH_SIZE);
@@ -1325,6 +1330,7 @@ export class OceanBaseDatasetRepository
           .selectFrom(DatasetTableName)
           .select(['_id', 'team_id'])
           .where('_id', 'in', parentIds)
+          // 故意使用 delete_time IS NOT NULL 而非 is_deleted = 1，防止 CBO 误选 fg_ds_del_id 而放弃 PRIMARY TABLE GET。
           .where('delete_time', 'is not', null)
           .execute();
         for (const parentRow of parentRows) {
@@ -3291,6 +3297,7 @@ export class OceanBaseDatasetRepository
           'collection_permission_task_json',
           'collection_permission_task_updated_at'
         ])
+        .where('is_deleted', '=', 0)
         .where('delete_time', 'is', null)
         .where('collection_permission_task_updated_at', 'is not', null)
         .where('collection_permission_task_updated_at', '<=', before)
@@ -3408,6 +3415,7 @@ export class OceanBaseDatasetRepository
       let query = executor
         .selectFrom(DatasetTableName)
         .select(['_id', 'team_id', 'rebuild_task_json', 'rebuild_task_updated_at'])
+        .where('is_deleted', '=', 0)
         .where('delete_time', 'is', null)
         .where('rebuild_task_updated_at', 'is not', null)
         .where('rebuild_task_updated_at', '<=', before)
@@ -3564,7 +3572,7 @@ export class OceanBaseDatasetRepository
     if (vectorModelId) {
       query = isValidEntityId(vectorModelId)
         ? query.where(
-            sql<SqlBool>`(vector_model_id IS NULL OR CAST(LOWER(vector_model_id) AS BINARY) = ${sqlOceanBaseBinary(
+            sql<SqlBool>`(vector_model_id IS NULL OR vector_model_id_lower = ${sqlOceanBaseBinary(
               vectorModelId.toLowerCase()
             )})`
           )
@@ -3886,47 +3894,50 @@ export class OceanBaseDatasetRepository
   }: {
     lowerModelIds: readonly string[];
     pageSize?: number;
-    fetchPage: (chunk: string[], afterId: string | undefined, pageSize: number) => Promise<TRow[]>;
+    fetchPage: (params: {
+      column: DatasetLowerModelColumn;
+      chunk: string[];
+      afterId: string | undefined;
+      pageSize: number;
+    }) => Promise<TRow[]>;
   }): AsyncGenerator<TRow> {
     const chunks = chunkOceanBaseByParamBudget({
       items: lowerModelIds,
-      estimateParams: () => 3,
+      estimateParams: () => 1,
       maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
     });
     if (chunks.length === 0) {
       return;
     }
-    if (chunks.length === 1) {
-      const chunk = chunks[0]!;
-      let cursor: string | undefined;
-      while (true) {
-        const rows = await fetchPage(chunk, cursor, pageSize);
-        if (rows.length === 0) break;
-        cursor = rows[rows.length - 1]!._id;
-        yield* rows;
-        if (rows.length < pageSize) break;
-      }
-      return;
-    }
 
-    // 多分片 k-way 有界归并：按 _id 升序流式输出并实时去重，避免把全量命中行缓存在内存中。
+    // 按单个 *_model_id_lower 列拆分流并做 k-way 有界归并：避免 3 列 OR 在集中命中下被 CBO 退化为 TABLE FULL SCAN，
+    // 同时保持每条查询 <= 1500 模型参数并按 _id 升序流式去重。
     type StreamState = {
+      column: DatasetLowerModelColumn;
       chunk: string[];
       cursor: string | undefined;
       buffer: TRow[];
       idx: number;
       done: boolean;
     };
-    const streams: StreamState[] = chunks.map((chunk) => ({
-      chunk,
-      cursor: undefined,
-      buffer: [],
-      idx: 0,
-      done: false
-    }));
+    const streams: StreamState[] = MODEL_LOWER_COLUMNS.flatMap((column) =>
+      chunks.map((chunk) => ({
+        column,
+        chunk,
+        cursor: undefined,
+        buffer: [],
+        idx: 0,
+        done: false
+      }))
+    );
     const refill = async (s: StreamState): Promise<void> => {
       if (s.done || s.idx < s.buffer.length) return;
-      const rows = await fetchPage(s.chunk, s.cursor, pageSize);
+      const rows = await fetchPage({
+        column: s.column,
+        chunk: s.chunk,
+        afterId: s.cursor,
+        pageSize
+      });
       if (rows.length === 0) {
         s.done = true;
         return;
@@ -3944,7 +3955,12 @@ export class OceanBaseDatasetRepository
     }
 
     let lastYieldedId: string | undefined;
+    let pendingRefill: StreamState | undefined;
     while (true) {
+      if (pendingRefill !== undefined) {
+        await refill(pendingRefill);
+        pendingRefill = undefined;
+      }
       let minStream: StreamState | undefined;
       for (const s of streams) {
         if (s.idx >= s.buffer.length) continue;
@@ -3959,7 +3975,7 @@ export class OceanBaseDatasetRepository
       if (minStream === undefined) break;
       const row = minStream.buffer[minStream.idx++]!;
       if (minStream.idx >= minStream.buffer.length && !minStream.done) {
-        await refill(minStream);
+        pendingRefill = minStream;
       }
       if (lastYieldedId !== undefined && row._id === lastYieldedId) {
         continue;
@@ -3994,29 +4010,14 @@ export class OceanBaseDatasetRepository
       void sortById;
       for await (const raw of this.iterateByModelChunksPaged({
         lowerModelIds,
-        fetchPage: (chunk, afterId, pageSize) => {
+        fetchPage: ({ column, chunk, afterId, pageSize }) => {
           let query = executor
             .selectFrom(DatasetTableName)
             .select(MODEL_REF_COLUMNS)
             .where('team_id', '=', normalizedTeamId)
             .where('delete_time', 'is', null)
             .where('type', '!=', DatasetTypeEnum.folder)
-            .where((eb) =>
-              eb.or([
-                sqlOceanBaseVarbinaryIn(
-                  sql`CAST(LOWER(${sql.ref('vector_model_id')}) AS BINARY)`,
-                  chunk
-                ),
-                sqlOceanBaseVarbinaryIn(
-                  sql`CAST(LOWER(${sql.ref('agent_model_id')}) AS BINARY)`,
-                  chunk
-                ),
-                sqlOceanBaseVarbinaryIn(
-                  sql`CAST(LOWER(${sql.ref('vlm_model_id')}) AS BINARY)`,
-                  chunk
-                )
-              ])
-            )
+            .where(sqlOceanBaseVarbinaryIn(column, chunk))
             .orderBy('_id', 'asc')
             .limit(pageSize);
           if (afterId !== undefined) {
@@ -4079,29 +4080,14 @@ export class OceanBaseDatasetRepository
       }
       for await (const raw of this.iterateByModelChunksPaged({
         lowerModelIds,
-        fetchPage: (chunk, afterId, pageSize) => {
+        fetchPage: ({ column, chunk, afterId, pageSize }) => {
           let query = executor
             .selectFrom(DatasetTableName)
             .select(MODEL_REPLACEMENT_COLUMNS)
             .where('team_id', '=', normalizedTeamId)
             .where('delete_time', 'is', null)
             .where('type', '!=', DatasetTypeEnum.folder)
-            .where((eb) =>
-              eb.or([
-                sqlOceanBaseVarbinaryIn(
-                  sql`CAST(LOWER(${sql.ref('vector_model_id')}) AS BINARY)`,
-                  chunk
-                ),
-                sqlOceanBaseVarbinaryIn(
-                  sql`CAST(LOWER(${sql.ref('agent_model_id')}) AS BINARY)`,
-                  chunk
-                ),
-                sqlOceanBaseVarbinaryIn(
-                  sql`CAST(LOWER(${sql.ref('vlm_model_id')}) AS BINARY)`,
-                  chunk
-                )
-              ])
-            )
+            .where(sqlOceanBaseVarbinaryIn(column, chunk))
             .orderBy('_id', 'asc')
             .limit(pageSize);
           if (afterId !== undefined) {
@@ -4234,7 +4220,7 @@ export class OceanBaseDatasetRepository
       .selectFrom(DatasetTableName)
       .select(MODEL_ISSUE_CANDIDATE_COLUMNS)
       .where('team_id', '=', validTeamId)
-      .where(DATASET_HAS_MODEL_ISSUES_SQL)
+      .where('has_model_issues', '=', 1)
       .where('delete_time', 'is', null)
       .where('type', '!=', DatasetTypeEnum.folder)
       .orderBy('update_time', 'desc')
@@ -4283,7 +4269,7 @@ export class OceanBaseDatasetRepository
         .select(MODEL_ISSUE_SCAN_COLUMNS)
         .where('delete_time', 'is', null)
         .where('type', '!=', DatasetTypeEnum.folder);
-      // 无 teamId 的全局调用为低频回退路径（scanIssues 恒传 teamId），当前走 fg_ds_del_id；新增全平台调用前须评估索引。
+      // 系统模型变更时 scanIssues 传 teamId=undefined 执行全局巡检：existingOnly=true 走 fg_ds_has_issues_id，existingOnly=false 按单列走 fg_ds_*_model_l。
       if (validTeamId !== undefined) {
         q = q.where('team_id', '=', validTeamId);
       }
@@ -4307,7 +4293,7 @@ export class OceanBaseDatasetRepository
     const collectExistingOnly = async (): Promise<ModelIssueScanRawRow[]> => {
       if (effectiveLimit !== undefined && effectiveLimit <= MODEL_SCAN_BATCH_SIZE) {
         return buildBase()
-          .where(DATASET_HAS_MODEL_ISSUES_SQL)
+          .where('has_model_issues', '=', 1)
           .where(
             sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(${sql.ref('model_issues_json')}, '$[*].modelId'), ${sqlOceanBaseJson([...modelIds])})`
           )
@@ -4323,7 +4309,7 @@ export class OceanBaseDatasetRepository
             ? MODEL_SCAN_BATCH_SIZE
             : Math.min(MODEL_SCAN_BATCH_SIZE, effectiveLimit - out.length);
         const batch = await buildBase(cursor)
-          .where(DATASET_HAS_MODEL_ISSUES_SQL)
+          .where('has_model_issues', '=', 1)
           .where(
             sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(${sql.ref('model_issues_json')}, '$[*].modelId'), ${sqlOceanBaseJson([...modelIds])})`
           )
@@ -4351,24 +4337,9 @@ export class OceanBaseDatasetRepository
           for await (const row of this.iterateByModelChunksPaged({
             lowerModelIds,
             pageSize,
-            fetchPage: (chunk, afterId, size) =>
+            fetchPage: ({ column, chunk, afterId, pageSize: size }) =>
               buildBase(afterId)
-                .where((eb) =>
-                  eb.or([
-                    sqlOceanBaseVarbinaryIn(
-                      sql`CAST(LOWER(${sql.ref('vector_model_id')}) AS BINARY)`,
-                      chunk
-                    ),
-                    sqlOceanBaseVarbinaryIn(
-                      sql`CAST(LOWER(${sql.ref('agent_model_id')}) AS BINARY)`,
-                      chunk
-                    ),
-                    sqlOceanBaseVarbinaryIn(
-                      sql`CAST(LOWER(${sql.ref('vlm_model_id')}) AS BINARY)`,
-                      chunk
-                    )
-                  ])
-                )
+                .where(sqlOceanBaseVarbinaryIn(column, chunk))
                 .orderBy('_id', 'asc')
                 .limit(size)
                 .execute()

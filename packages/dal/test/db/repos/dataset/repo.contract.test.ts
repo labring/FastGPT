@@ -2268,9 +2268,9 @@ describe.each(obBackends)(
         })
       ).toEqual([]);
 
-      // 5. 大规模 modelIds 参数预算分片（> 1,500 params）
+      // 5. 大规模 modelIds 参数预算分片（> 1,500 params；单列 estimateParams=1 需 >1500 项才触发多片归并）
       const manyModelIds = [
-        ...Array.from({ length: 600 }, (_, i) => `NoiseModel-${i}`),
+        ...Array.from({ length: 1501 }, (_, i) => `NoiseModel-${i}`),
         'vecmodel-case'
       ];
       const scanMany = await repo.findModelIssueScanPage({
@@ -2708,30 +2708,52 @@ describe.each(obBackends)(
       await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
       await sql.raw(`ANALYZE TABLE \`${DatasetAncestorTableName}\``).execute(executor);
 
-      // 校验精简后的 datasets 物理列与类型（无冗余派生生成列，run_id 为 MEDIUMBLOB）。
+      // 校验 datasets 物理列与类型（保留删除恢复与全局模型巡检依赖的生成列，任务 run_id 收窄为 MEDIUMBLOB）。
       const columnMeta = await sql<{ Field: string; Type: string }>`
         SHOW COLUMNS FROM \`${sql.raw(DatasetTableName)}\`
       `.execute(executor);
       const typeByField = new Map(
         columnMeta.rows.map((row) => [row.Field, row.Type.toLowerCase()])
       );
-      expect(typeByField.has('vector_model_id_lower')).toBe(false);
-      expect(typeByField.has('agent_model_id_lower')).toBe(false);
-      expect(typeByField.has('vlm_model_id_lower')).toBe(false);
-      expect(typeByField.has('has_model_issues')).toBe(false);
-      expect(typeByField.has('is_deleted')).toBe(false);
+      expect(typeByField.has('vector_model_id_lower')).toBe(true);
+      expect(typeByField.has('agent_model_id_lower')).toBe(true);
+      expect(typeByField.has('vlm_model_id_lower')).toBe(true);
+      expect(typeByField.has('has_model_issues')).toBe(true);
+      expect(typeByField.has('is_deleted')).toBe(true);
       expect(typeByField.get('collection_permission_task_run_id')).toBe('mediumblob');
       expect(typeByField.get('rebuild_task_run_id')).toBe('mediumblob');
 
-      const indexMeta = await sql<{ Key_name: string }>`
+      const indexMeta = await sql<{ Key_name: string; Column_name: string; Seq_in_index: number }>`
         SHOW INDEX FROM \`${sql.raw(DatasetTableName)}\`
       `.execute(executor);
-      const indexNames = new Set(indexMeta.rows.map((row) => row.Key_name));
-      expect(indexNames.has('fg_ds_team_model_issues')).toBe(false);
-      expect(indexNames.has('fg_ds_has_issues_id')).toBe(false);
-      expect(indexNames.has('fg_ds_vec_model_l')).toBe(false);
-      expect(indexNames.has('fg_ds_agent_model_l')).toBe(false);
-      expect(indexNames.has('fg_ds_vlm_model_l')).toBe(false);
+      const indexCols = new Map<string, string[]>();
+      for (const row of indexMeta.rows) {
+        const list = indexCols.get(row.Key_name) ?? [];
+        list[row.Seq_in_index - 1] = row.Column_name;
+        indexCols.set(row.Key_name, list);
+      }
+      expect(indexCols.get('fg_ds_team_model_issues')).toEqual([
+        'team_id',
+        'has_model_issues',
+        'delete_time',
+        'update_time',
+        '_id'
+      ]);
+      expect(indexCols.get('fg_ds_has_issues_id')).toEqual(['has_model_issues', '_id']);
+      expect(indexCols.get('fg_ds_vec_model_l')).toEqual(['vector_model_id_lower', '_id']);
+      expect(indexCols.get('fg_ds_agent_model_l')).toEqual(['agent_model_id_lower', '_id']);
+      expect(indexCols.get('fg_ds_vlm_model_l')).toEqual(['vlm_model_id_lower', '_id']);
+      expect(indexCols.get('fg_ds_del_id')).toEqual(['is_deleted', 'delete_time', '_id']);
+      expect(indexCols.get('fg_ds_perm_task_upd')).toEqual([
+        'is_deleted',
+        'collection_permission_task_updated_at',
+        '_id'
+      ]);
+      expect(indexCols.get('fg_ds_rebuild_task_upd')).toEqual([
+        'is_deleted',
+        'rebuild_task_updated_at',
+        '_id'
+      ]);
 
       const dsPkPattern = /TABLE GET\s*\|\s*datasets\s*\|/;
       const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
@@ -2782,7 +2804,7 @@ describe.each(obBackends)(
         },
         {
           name: 'listModelIssueCandidates',
-          expectedIndex: /fg_ds_team_type_id|fg_ds_team_del_utime|fg_ds_team_del_parent/,
+          expectedIndex: /fg_ds_team_model_issues/,
           run: async () => {
             const result = await repo.listModelIssueCandidates({ teamId });
             expect(result.map((row) => row._id)).toContain(issueExplainDataset._id);
@@ -2790,7 +2812,7 @@ describe.each(obBackends)(
         },
         {
           name: 'findModelIssueScanPage(existingOnly=true)',
-          expectedIndex: /fg_ds_team_type_id|fg_ds_team_del_utime|fg_ds_team_del_parent/,
+          expectedIndex: /fg_ds_team_model_issues|fg_ds_has_issues_id|fg_ds_team_type_id/,
           run: async () => {
             const result = await repo.findModelIssueScanPage({
               teamId,
@@ -2803,37 +2825,40 @@ describe.each(obBackends)(
         },
         {
           name: 'findModelIssueScanPage(existingOnly=true, global)',
-          expectedIndex: /fg_ds_del_id/,
+          expectedIndex: /fg_ds_has_issues_id/,
           run: async () => {
             const result = await repo.findModelIssueScanPage({
               modelIds: ['AgentModel-Explain'],
               existingOnly: true,
-              limit: 10
+              limit: 200
             });
             expect(result.map((row) => row._id)).toEqual([issueExplainDataset._id]);
           }
         },
         {
           name: 'findModelIssueScanPage(existingOnly=false, small team)',
-          expectedIndex: /fg_ds_team_del_utime|fg_ds_team_del_parent|fg_ds_team_type_id/,
+          expectedIndex:
+            /fg_ds_(?:vec|agent|vlm)_model_l|fg_ds_team_del_utime|fg_ds_team_del_parent|fg_ds_team_type_id/,
+          minQueries: 3,
           run: async () => {
             const result = await repo.findModelIssueScanPage({
               teamId,
               modelIds: ['VecModel-Case'],
               existingOnly: false,
-              limit: 10
+              limit: 200
             });
             expect(result.map((row) => row._id)).toEqual([kb._id]);
           }
         },
         {
           name: 'findModelIssueScanPage(existingOnly=false, global high-selectivity)',
-          expectedIndex: /fg_ds_del_id/,
+          expectedIndex: /fg_ds_(?:vec|agent|vlm)_model_l/,
+          minQueries: 3,
           run: async () => {
             const result = await repo.findModelIssueScanPage({
               modelIds: ['VecModel-Case'],
               existingOnly: false,
-              limit: 10
+              limit: 200
             });
             expect(result.map((row) => row._id)).toEqual([kb._id]);
           }
@@ -3156,12 +3181,12 @@ describe.each(obBackends)(
       const delExplains = await explainQueries(delCaptured);
       const firstPageExplains = delExplains.filter(
         (e) =>
-          e.sql.includes('`delete_time` is not null') &&
+          e.sql.includes('`is_deleted` =') &&
           !e.sql.includes('`delete_time` >=') &&
           !e.sql.includes('`_id` in')
       );
       const nextPageExplains = delExplains.filter(
-        (e) => e.sql.includes('`delete_time` is not null') && e.sql.includes('`delete_time` >=')
+        (e) => e.sql.includes('`is_deleted` =') && e.sql.includes('`delete_time` >=')
       );
       const parentProbeExplains = delExplains.filter(
         (e) => e.sql.includes('`_id` in') && e.sql.includes('`delete_time` is not null')
@@ -3323,6 +3348,397 @@ describe.each(obBackends)(
       });
       const expectedVisibleIds = [grantedApiDs._id, ...ordinaryRows.map((r) => r._id)].sort();
       expect(linksResult.map((r) => r._id).sort()).toEqual(expectedVisibleIds);
+
+      // 回归系统模型全局巡检与模型迭代器：追加 50 租户 × 60 = 3,000 条更大 _id 的无关噪声行（使目标行位于噪声之前，
+      // 防止续页因表尾仅剩 5 行误命中 PRIMARY），按生产 LIMIT 200 验证稀疏、集中、多模型 IN 及跨槽去重/懒预取。
+      const sparseIssueModel = `sparse-issue-${createEntityId()}`;
+      const sparseRefModel = `sparse-ref-${createEntityId()}`;
+      const concModel = `conc-model-${createEntityId()}`;
+      const dedupModel = `dedup-model-${createEntityId()}`;
+      const concTeamId = createEntityId();
+      const dedupTeamId = createEntityId();
+      // 使用较早时间戳前缀（合法 24-hex ObjectId）构造目标行，确保与后续 3,000 条新租户噪声行落在不同 _id 直方图桶中，
+      // 真实复现生产跨时间分布下的续页选择性（避免同秒生成导致 OB 直方图误估范围而偏离二级索引）。
+      const olderEntityId = () => `60000000${createEntityId().slice(8)}`;
+      const sparseIssueIds: string[] = [];
+      const sparseRefIds: string[] = [];
+      const concIds: string[] = [];
+      const scanFixtureRows: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < 2; i += 1) {
+        const id = olderEntityId();
+        sparseIssueIds.push(id);
+        scanFixtureRows.push({
+          _id: id,
+          team_id: createEntityId(),
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: `sparse-issue-${i}`,
+          agent_model_id: sparseIssueModel,
+          model_issues_json: JSON.stringify([
+            { slot: 'agent', modelId: sparseIssueModel, status: 'invalid' }
+          ]),
+          delete_time: null
+        });
+      }
+      const sparseRefSlots: Array<'vector_model_id' | 'agent_model_id' | 'vlm_model_id'> = [
+        'vector_model_id',
+        'agent_model_id',
+        'vlm_model_id'
+      ];
+      for (const [i, slot] of sparseRefSlots.entries()) {
+        const id = olderEntityId();
+        sparseRefIds.push(id);
+        scanFixtureRows.push({
+          _id: id,
+          team_id: createEntityId(),
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: `sparse-ref-${i}`,
+          [slot]: sparseRefModel,
+          delete_time: null
+        });
+      }
+      for (let i = 0; i < 205; i += 1) {
+        const id = olderEntityId();
+        concIds.push(id);
+        scanFixtureRows.push({
+          _id: id,
+          team_id: concTeamId,
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: `conc-scan-${i}`,
+          agent_model_id: concModel,
+          model_issues_json: JSON.stringify([
+            { slot: 'agent', modelId: concModel, status: 'invalid' }
+          ]),
+          delete_time: null
+        });
+      }
+      const dedupId = olderEntityId();
+      scanFixtureRows.push({
+        _id: dedupId,
+        team_id: dedupTeamId,
+        tmb_id: tmbId,
+        type: DatasetTypeEnum.dataset,
+        name: 'cross-slot-dedup',
+        vector_model_id: dedupModel,
+        agent_model_id: dedupModel,
+        delete_time: null
+      });
+      const tailNoiseRows: Array<Record<string, unknown>> = [];
+      for (let t = 0; t < 50; t += 1) {
+        const tailTeamId = createEntityId();
+        const tailTmbId = createEntityId();
+        for (let i = 0; i < 60; i += 1) {
+          tailNoiseRows.push({
+            _id: createEntityId(),
+            team_id: tailTeamId,
+            tmb_id: tailTmbId,
+            type: DatasetTypeEnum.dataset,
+            name: `tail-noise-${t}-${i}`,
+            vector_model_id: `tail-vec-${t}-${i}`,
+            agent_model_id: `tail-agt-${t}-${i}`,
+            vlm_model_id: null,
+            model_issues_json: null,
+            delete_time: null
+          });
+        }
+      }
+      for (const batchSource of [scanFixtureRows, tailNoiseRows]) {
+        for (let i = 0; i < batchSource.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+          await executor
+            .insertInto(DatasetTableName)
+            .values(batchSource.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) as any)
+            .execute();
+        }
+      }
+      await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
+      sparseIssueIds.sort();
+      sparseRefIds.sort();
+      concIds.sort();
+      expect(String(tailNoiseRows[0]!._id) > concIds[concIds.length - 1]!).toBe(true);
+
+      const assertLimit200AndIndex = async ({
+        label,
+        expectedIndex,
+        minQueries,
+        exactQueries,
+        requireContinuation,
+        run
+      }: {
+        label: string;
+        expectedIndex: RegExp;
+        minQueries?: number;
+        exactQueries?: number;
+        requireContinuation: boolean;
+        run: () => Promise<void>;
+      }) => {
+        const captured = await captureNonTx(run);
+        if (exactQueries !== undefined) {
+          expect(captured.length, label).toBe(exactQueries);
+        } else {
+          expect(captured.length, label).toBeGreaterThanOrEqual(minQueries ?? 1);
+        }
+        expect(
+          captured.every(
+            (q) =>
+              /\blimit\s+200\b/i.test(q.sql) ||
+              (/\blimit\s+\?/i.test(q.sql) && q.parameters[q.parameters.length - 1] === 200)
+          ),
+          `${label}: expected LIMIT 200 on all queries`
+        ).toBe(true);
+        if (requireContinuation) {
+          expect(
+            captured.some((q) => /`_id`\s*>\s*/i.test(q.sql)),
+            `${label}: expected continuation query with _id > ?`
+          ).toBe(true);
+        }
+        const explains = await explainQueries(captured);
+        for (const explain of explains) {
+          expect(explain.plan, `${label}: ${explain.sql}`).not.toContain('TABLE FULL SCAN');
+          expect(explain.plan, `${label}: ${explain.sql}`).toMatch(expectedIndex);
+        }
+      };
+
+      const globalModelIndexPattern = /fg_ds_(?:vec|agent|vlm)_model_l/;
+      const teamOrModelIndexPattern =
+        /fg_ds_(?:vec|agent|vlm)_model_l|fg_ds_team_del_utime|fg_ds_team_del_parent|fg_ds_team_type_id/;
+
+      // 全局 existingOnly=true：稀疏与集中首页及续页（LIMIT 200）均走 fg_ds_has_issues_id。
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=true sparse p1',
+        expectedIndex: /fg_ds_has_issues_id/,
+        minQueries: 1,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: [sparseIssueModel],
+            existingOnly: true,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(sparseIssueIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=true sparse p2',
+        expectedIndex: /fg_ds_has_issues_id/,
+        minQueries: 1,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            afterDatasetId: sparseIssueIds[0],
+            modelIds: [sparseIssueModel],
+            existingOnly: true,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual([sparseIssueIds[1]]);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=true concentrated p1+p2',
+        expectedIndex: /fg_ds_has_issues_id/,
+        minQueries: 2,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: [concModel],
+            existingOnly: true,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(concIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=true concentrated explicit p2',
+        expectedIndex: /fg_ds_has_issues_id/,
+        minQueries: 1,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            afterDatasetId: concIds[199],
+            modelIds: [concModel],
+            existingOnly: true,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(concIds.slice(200));
+        }
+      });
+
+      // 全局 existingOnly=false：稀疏（跨三槽）、集中（205 命中）、多模型 IN 及 limit=200 懒预取均按单列走 fg_ds_*_model_l。
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false sparse p1',
+        expectedIndex: globalModelIndexPattern,
+        minQueries: 3,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: [sparseRefModel],
+            existingOnly: false,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(sparseRefIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false sparse p2',
+        expectedIndex: globalModelIndexPattern,
+        minQueries: 3,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            afterDatasetId: sparseRefIds[0],
+            modelIds: [sparseRefModel],
+            existingOnly: false,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(sparseRefIds.slice(1));
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false concentrated p1+p2',
+        expectedIndex: globalModelIndexPattern,
+        minQueries: 4,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: [concModel],
+            existingOnly: false,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(concIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false concentrated limit=200 lazy refill',
+        expectedIndex: globalModelIndexPattern,
+        exactQueries: 3,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: [concModel],
+            existingOnly: false,
+            limit: 200
+          });
+          expect(rows.map((r) => r._id)).toEqual(concIds.slice(0, 200));
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false concentrated explicit p2',
+        expectedIndex: globalModelIndexPattern,
+        minQueries: 3,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            afterDatasetId: concIds[199],
+            modelIds: [concModel],
+            existingOnly: false,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual(concIds.slice(200));
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false multi-model IN p1+p2',
+        expectedIndex: globalModelIndexPattern,
+        minQueries: 4,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: [sparseRefModel, concModel],
+            existingOnly: false,
+            limit: 500
+          });
+          expect(rows.map((r) => r._id)).toEqual([...sparseRefIds, ...concIds].sort());
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'global existingOnly=false cross-slot dedup',
+        expectedIndex: globalModelIndexPattern,
+        exactQueries: 3,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await repo.findModelIssueScanPage({
+            modelIds: [dedupModel],
+            existingOnly: false,
+            limit: 200
+          });
+          expect(rows.map((r) => r._id)).toEqual([dedupId]);
+        }
+      });
+
+      // 两个模型迭代器（iterateModelReferences / iterateModelReplacementRows）：首页、续页（LIMIT 200）与跨槽去重无全扫。
+      await assertLimit200AndIndex({
+        label: 'iterateModelReferences concentrated p1+p2',
+        expectedIndex: teamOrModelIndexPattern,
+        minQueries: 4,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReferences({ teamId: concTeamId, modelIds: [concModel] })
+          );
+          expect(rows.map((r) => r._id)).toEqual(concIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'iterateModelReplacementRows concentrated p1+p2',
+        expectedIndex: teamOrModelIndexPattern,
+        minQueries: 4,
+        requireContinuation: true,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReplacementRows({ teamId: concTeamId, modelIds: [concModel] })
+          );
+          expect(rows.map((r) => r._id)).toEqual(concIds);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'iterateModelReferences sparse',
+        expectedIndex: teamOrModelIndexPattern,
+        exactQueries: 3,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReferences({ teamId, modelIds: ['VecModel-Case'] })
+          );
+          expect(rows.map((r) => r._id)).toEqual([kb._id]);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'iterateModelReplacementRows sparse',
+        expectedIndex: teamOrModelIndexPattern,
+        exactQueries: 3,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReplacementRows({ teamId, modelIds: ['VecModel-Case'] })
+          );
+          expect(rows.map((r) => r._id)).toEqual([kb._id]);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'iterateModelReferences cross-slot dedup',
+        expectedIndex: teamOrModelIndexPattern,
+        exactQueries: 3,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReferences({ teamId: dedupTeamId, modelIds: [dedupModel] })
+          );
+          expect(rows.map((r) => r._id)).toEqual([dedupId]);
+        }
+      });
+      await assertLimit200AndIndex({
+        label: 'iterateModelReplacementRows cross-slot dedup',
+        expectedIndex: teamOrModelIndexPattern,
+        exactQueries: 3,
+        requireContinuation: false,
+        run: async () => {
+          const rows = await Array.fromAsync(
+            repo.iterateModelReplacementRows({ teamId: dedupTeamId, modelIds: [dedupModel] })
+          );
+          expect(rows.map((r) => r._id)).toEqual([dedupId]);
+        }
+      });
     }, 240_000);
 
     it('matches Mongo limit semantics for findModelIssueScanPage (0=all, -1=1) and pages model iterators', async () => {
