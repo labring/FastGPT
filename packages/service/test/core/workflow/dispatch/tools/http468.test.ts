@@ -350,6 +350,43 @@ describe('dispatchHttp468Request JSONPath output extraction', () => {
     });
   });
 
+  it('returns array for slice syntax with start/step/negative index and scalar for colon keys', async () => {
+    axiosMock.mockResolvedValue({
+      data: {
+        list: ['a', 'b', 'c'],
+        meta: { 'a:b': 'colon-val', '0:1': 'numeric-colon-val' }
+      }
+    });
+
+    const props = buildProps(ContentTypes.json);
+    props.node.outputs = [
+      { id: 's1', key: '$.list[0:1]' },
+      { id: 's2', key: '$.list[-1:]' },
+      { id: 's3', key: '$.list[1:2:1]' },
+      { id: 's4', key: '$.list[::2]' },
+      { id: 's5', key: '$.list[:]' },
+      { id: 's6', key: '$.list[0:]' },
+      { id: 'k1', key: "$.meta['a:b']" },
+      { id: 'k2', key: "$.meta['0:1']" },
+      { id: 'k3', key: '$.list[0]' }
+    ];
+
+    const result = await dispatchHttp468Request(props);
+
+    expect(result).not.toHaveProperty('rawError');
+    expect(result.data).toMatchObject({
+      '$.list[0:1]': ['a'],
+      '$.list[-1:]': ['c'],
+      '$.list[1:2:1]': ['b'],
+      '$.list[::2]': ['a', 'c'],
+      '$.list[:]': ['a', 'b', 'c'],
+      '$.list[0:]': ['a', 'b', 'c'],
+      "$.meta['a:b']": 'colon-val',
+      "$.meta['0:1']": 'numeric-colon-val',
+      '$.list[0]': 'a'
+    });
+  });
+
   it.each([
     { label: 'filter expression', key: '$.items[?(@.id == 1)]' },
     { label: 'script expression', key: '$.items[(@.length - 1)]' },
