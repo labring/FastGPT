@@ -267,14 +267,16 @@ const getWorkflowCommandMux = (): WorkflowCommandMux => {
   return holder.mux;
 };
 
-type HotChannelCheckpointRepo = Pick<
-  ChatCheckpointRepository,
-  | 'findActiveRunByChat'
-  | 'initActiveRun'
-  | 'registerActiveRunInterrupt'
-  | 'ackQueuedAnswers'
-  | 'trySealActiveRun'
-  | 'clearActiveRun'
+type HotChannelCheckpointRepo = Partial<
+  Pick<
+    ChatCheckpointRepository,
+    | 'findActiveRunByChat'
+    | 'initActiveRun'
+    | 'registerActiveRunInterrupt'
+    | 'ackQueuedAnswers'
+    | 'trySealActiveRun'
+    | 'clearActiveRun'
+  >
 >;
 
 /**
@@ -305,7 +307,27 @@ export const createWorkflowHotInterruptController = async ({
 }): Promise<WorkflowHotInterruptController | undefined> => {
   if (!enabled || !runId || !chatId) return undefined;
 
-  const checkpointRepo = providedCheckpointRepo ?? injectRepo(ChatCheckpointRepoToken);
+  const rawCheckpointRepo = providedCheckpointRepo ?? injectRepo(ChatCheckpointRepoToken);
+  if (
+    !rawCheckpointRepo.findActiveRunByChat ||
+    !rawCheckpointRepo.initActiveRun ||
+    !rawCheckpointRepo.registerActiveRunInterrupt ||
+    !rawCheckpointRepo.ackQueuedAnswers ||
+    !rawCheckpointRepo.trySealActiveRun ||
+    !rawCheckpointRepo.clearActiveRun
+  ) {
+    // 当前数据库方言尚未适配热中断收件箱时优雅降级为冷暂停模式。
+    return undefined;
+  }
+  const checkpointRepo = {
+    findActiveRunByChat: rawCheckpointRepo.findActiveRunByChat.bind(rawCheckpointRepo),
+    initActiveRun: rawCheckpointRepo.initActiveRun.bind(rawCheckpointRepo),
+    registerActiveRunInterrupt:
+      rawCheckpointRepo.registerActiveRunInterrupt.bind(rawCheckpointRepo),
+    ackQueuedAnswers: rawCheckpointRepo.ackQueuedAnswers.bind(rawCheckpointRepo),
+    trySealActiveRun: rawCheckpointRepo.trySealActiveRun.bind(rawCheckpointRepo),
+    clearActiveRun: rawCheckpointRepo.clearActiveRun.bind(rawCheckpointRepo)
+  };
   const mux = providedMux ?? getWorkflowCommandMux();
 
   const scope = { sourceType, sourceId, chatId };

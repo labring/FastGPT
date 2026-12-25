@@ -5,7 +5,9 @@ import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/consta
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { decryptSecretValue, encryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import {
+  applyInteractiveAnswerToPersistedCard,
   buildClientInteractiveCardFromInterrupt,
   buildPersistedInteractiveCardFromInterrupt,
   buildTailInteractiveSealPatches,
@@ -695,5 +697,57 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     });
     expect(degradedComplete[0].value[0]).toEqual({});
     expect(degradedComplete[0].value[1]).toEqual({ text: { content: 'Valid sibling text' } });
+  });
+
+  it('encrypts password answers via decryptSecretValue while preserving workflow secret refs', () => {
+    const encryptedExisting = encryptSecretValue({ value: 'existing-secret' });
+    const refWrapper = { ref: ['start', 'apiKey'] };
+    const updated = applyInteractiveAnswerToPersistedCard({
+      card: {
+        type: 'userInput',
+        interruptId: 'int-pw',
+        status: 'pending',
+        params: {
+          description: 'Secrets',
+          inputForm: [
+            { type: FlowNodeInputTypeEnum.password, key: 'plain', label: 'Plain', required: true },
+            {
+              type: FlowNodeInputTypeEnum.password,
+              key: 'wrapped',
+              label: 'Wrapped',
+              required: true
+            },
+            {
+              type: FlowNodeInputTypeEnum.password,
+              key: 'cipher',
+              label: 'Cipher',
+              required: true
+            },
+            { type: FlowNodeInputTypeEnum.password, key: 'refField', label: 'Ref', required: true }
+          ]
+        }
+      },
+      payload: {
+        plain: 'plain-pass',
+        wrapped: { value: 'wrapped-pass' },
+        cipher: encryptedExisting,
+        refField: refWrapper
+      }
+    });
+
+    if (updated.type !== 'userInput') {
+      throw new Error('Expected userInput card');
+    }
+    expect(updated.status).toBe('submitted');
+    const byKey = Object.fromEntries(
+      updated.params.inputForm.map((item) => [item.key, item.value])
+    );
+    expect(byKey.plain).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(byKey.plain)).toBe('plain-pass');
+    expect(byKey.wrapped).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(byKey.wrapped)).toBe('wrapped-pass');
+    expect(byKey.cipher).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(byKey.cipher)).toBe('existing-secret');
+    expect(byKey.refField).toEqual(refWrapper);
   });
 });

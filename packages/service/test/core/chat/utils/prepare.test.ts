@@ -12,6 +12,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { hasChatCheckpointActiveRunMethods } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -686,6 +687,9 @@ describe('prepare chat round', () => {
   it('rejects explicit, implicit, and activeRun-shell resumes when lease cannot be acquired while preserving in-flight queued hot answers', async () => {
     const chatId = 'redis-down-resume-guard';
     const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+    if (!hasChatCheckpointActiveRunMethods(checkpointRepo)) {
+      throw new Error('Expected chatCheckpointRepo with activeRun methods');
+    }
     const baseScope = { sourceType: ChatSourceTypeEnum.app, sourceId: testAppId, chatId };
     const makeSelect = (id: string, node: string) => ({
       interruptId: id,

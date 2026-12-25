@@ -223,116 +223,122 @@ async function handler(
       }
     };
 
-    // 1. 热冷双模原子路由：活跃运行态优先检查 DB `chat_checkpoints.activeRun` 持久化收件箱。
+    // 1. 热冷双模原子路由：仅当当前方言仓储实现热中断收件箱时走活跃收件箱，否则优雅降级冷恢复。
     const activeLease = await readStrictLeaseState();
     if (activeLease.status === ChatGenerateStatusEnum.generating && activeLease.runId) {
-      let activeRun: ChatCheckpointActiveRun | undefined;
-      const initialActiveRun = await checkpointRepo.findActiveRunByChat({
-        ...chatSource,
-        chatId,
-        teamId
-      });
-      if (initialActiveRun?.runId === activeLease.runId) {
-        activeRun = initialActiveRun;
+      const findActiveRunByChat = checkpointRepo.findActiveRunByChat?.bind(checkpointRepo);
+      const enqueueActiveRunAnswers = checkpointRepo.enqueueActiveRunAnswers?.bind(checkpointRepo);
+      if (!findActiveRunByChat || !enqueueActiveRunAnswers) {
+        await waitForLeaseRelease(activeLease.runId);
       } else {
-        // 可能命中 Worker 冷恢复刚启动（尚未 initActiveRun）或刚封口落库交接窗口，有界等待直至明确分支。
-        const deadline = Date.now() + HANDOFF_WAIT_MAX_MS;
-        while (Date.now() < deadline) {
-          await delay(HANDOFF_WAIT_STEP_MS);
-          const [nextLease, nextActiveRun] = await Promise.all([
-            readStrictLeaseState(),
-            checkpointRepo.findActiveRunByChat({
-              ...chatSource,
-              chatId,
-              teamId
-            })
-          ]);
-          if (
-            nextLease.status !== ChatGenerateStatusEnum.generating ||
-            nextLease.runId !== activeLease.runId
-          ) {
-            break;
-          }
-          if (nextActiveRun?.runId === activeLease.runId) {
-            activeRun = nextActiveRun;
-            break;
-          }
-        }
-      }
-
-      if (activeRun) {
-        const normalizedHotAnswers = matchAndValidateInterruptAnswers({
-          entries: activeRun.activeInterrupts,
-          answers,
-          requireSubmitMode: true
-        }).map(({ entry, payload }) => ({
-          interruptId: entry.interruptId,
-          ...(payload !== undefined ? { payload } : {})
-        }));
-
-        const hotAuthorizedFiles = exportAuthorizedManifest({
-          interruptAnswers: normalizedHotAnswers,
-          scope: { ...chatSource, uid, chatId }
-        });
-        const hotAuthorizedObjectKeys = new Set(
-          hotAuthorizedFiles
-            .filter((item) => item.sourceType === 'chatObject')
-            .map((item) => item.objectKey)
-        );
-        const sanitizedHotAnswers = stripPrivateFileUrlsForTransport(
-          normalizedHotAnswers,
-          hotAuthorizedObjectKeys
-        );
-        const hotModerationUserContent = formatInterruptAnswersAsUserContent(sanitizedHotAnswers);
-
-        try {
-          await checkEntryModeration({
-            query: hotModerationUserContent.value,
-            variables,
-            context: {
-              teamId,
-              tmbId: String(tmbId),
-              appId: runningAppId,
-              chatId,
-              requestId:
-                typeof req.headers['x-request-id'] === 'string'
-                  ? req.headers['x-request-id']
-                  : undefined
-            }
-          });
-        } catch (error) {
-          if (error instanceof UserError && isModerationBlockErrorMessage(error.message)) {
-            throw new ChatEntryModerationError(error.message);
-          }
-          throw error;
-        }
-
-        const enqueueRes = await checkpointRepo.enqueueActiveRunAnswers({
+        let activeRun: ChatCheckpointActiveRun | undefined;
+        const initialActiveRun = await findActiveRunByChat({
           ...chatSource,
           chatId,
-          runId: activeLease.runId,
-          answers: sanitizedHotAnswers
+          teamId
         });
+        if (initialActiveRun?.runId === activeLease.runId) {
+          activeRun = initialActiveRun;
+        } else {
+          // 可能命中 Worker 冷恢复刚启动（尚未 initActiveRun）或刚封口落库交接窗口，有界等待直至明确分支。
+          const deadline = Date.now() + HANDOFF_WAIT_MAX_MS;
+          while (Date.now() < deadline) {
+            await delay(HANDOFF_WAIT_STEP_MS);
+            const [nextLease, nextActiveRun] = await Promise.all([
+              readStrictLeaseState(),
+              findActiveRunByChat({
+                ...chatSource,
+                chatId,
+                teamId
+              })
+            ]);
+            if (
+              nextLease.status !== ChatGenerateStatusEnum.generating ||
+              nextLease.runId !== activeLease.runId
+            ) {
+              break;
+            }
+            if (nextActiveRun?.runId === activeLease.runId) {
+              activeRun = nextActiveRun;
+              break;
+            }
+          }
+        }
 
-        if (enqueueRes.status === 'accepted') {
-          void notifyWorkflowCommandWake(activeLease.runId);
-          return SubmitChatInterruptResponseSchema.parse({
-            runId: activeLease.runId,
-            epoch: activeLease.epoch ?? 1,
-            streamMode: 'existing',
-            acceptedInterruptIds: enqueueRes.acceptedInterruptIds
+        if (activeRun) {
+          const normalizedHotAnswers = matchAndValidateInterruptAnswers({
+            entries: activeRun.activeInterrupts,
+            answers,
+            requireSubmitMode: true
+          }).map(({ entry, payload }) => ({
+            interruptId: entry.interruptId,
+            ...(payload !== undefined ? { payload } : {})
+          }));
+
+          const hotAuthorizedFiles = exportAuthorizedManifest({
+            interruptAnswers: normalizedHotAnswers,
+            scope: { ...chatSource, uid, chatId }
           });
-        }
+          const hotAuthorizedObjectKeys = new Set(
+            hotAuthorizedFiles
+              .filter((item) => item.sourceType === 'chatObject')
+              .map((item) => item.objectKey)
+          );
+          const sanitizedHotAnswers = stripPrivateFileUrlsForTransport(
+            normalizedHotAnswers,
+            hotAuthorizedObjectKeys
+          );
+          const hotModerationUserContent = formatInterruptAnswersAsUserContent(sanitizedHotAnswers);
 
-        if (
-          enqueueRes.status === 'already_submitted' ||
-          enqueueRes.status === 'invalid_interrupt'
-        ) {
-          throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-        }
+          try {
+            await checkEntryModeration({
+              query: hotModerationUserContent.value,
+              variables,
+              context: {
+                teamId,
+                tmbId: String(tmbId),
+                appId: runningAppId,
+                chatId,
+                requestId:
+                  typeof req.headers['x-request-id'] === 'string'
+                    ? req.headers['x-request-id']
+                    : undefined
+              }
+            });
+          } catch (error) {
+            if (error instanceof UserError && isModerationBlockErrorMessage(error.message)) {
+              throw new ChatEntryModerationError(error.message);
+            }
+            throw error;
+          }
 
-        // enqueue 返回 not_running：Worker 在校验/审核期间刚完成 DB 封口，等待释租后无缝转入冷恢复。
-        await waitForLeaseRelease(activeLease.runId);
+          const enqueueRes = await enqueueActiveRunAnswers({
+            ...chatSource,
+            chatId,
+            runId: activeLease.runId,
+            answers: sanitizedHotAnswers
+          });
+
+          if (enqueueRes.status === 'accepted') {
+            void notifyWorkflowCommandWake(activeLease.runId);
+            return SubmitChatInterruptResponseSchema.parse({
+              runId: activeLease.runId,
+              epoch: activeLease.epoch ?? 1,
+              streamMode: 'existing',
+              acceptedInterruptIds: enqueueRes.acceptedInterruptIds
+            });
+          }
+
+          if (
+            enqueueRes.status === 'already_submitted' ||
+            enqueueRes.status === 'invalid_interrupt'
+          ) {
+            throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+          }
+
+          // enqueue 返回 not_running：Worker 在校验/审核期间刚完成 DB 封口，等待释租后无缝转入冷恢复。
+          await waitForLeaseRelease(activeLease.runId);
+        }
       }
     }
 

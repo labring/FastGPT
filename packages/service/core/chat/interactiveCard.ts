@@ -7,7 +7,7 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { anyValueDecrypt, encryptSecretValue } from '../../common/secret/utils';
+import { decryptSecretValue, encryptSecretValue } from '../../common/secret/utils';
 import { isAuthorizedChatFileS3Key, parseChatFileS3Key } from '../../common/s3/sources/chat/key';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { normalizeChatFileStoreValues } from './fileStoreValue';
@@ -320,7 +320,7 @@ export const applyInteractiveAnswerToPersistedCard = ({
           if (itemValue === undefined) return item;
 
           if (item.type === FlowNodeInputTypeEnum.password) {
-            const decryptedVal = anyValueDecrypt(itemValue);
+            const decryptedVal = decryptSecretValue(itemValue);
             if (typeof decryptedVal === 'string') {
               return {
                 ...item,

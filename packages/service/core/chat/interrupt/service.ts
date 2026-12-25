@@ -178,7 +178,7 @@ export const cancelChatActiveInterrupts = async ({
     triggeredStop = true;
     if (leaseState.runId) {
       await injectRepo(ChatCheckpointRepoToken)
-        .clearActiveRun({
+        .clearActiveRun?.({
           ...chatSource,
           chatId,
           runId: leaseState.runId
