@@ -9,6 +9,9 @@ on:
     tags:
       - 'v*'
 
+env:
+  DOCKER_HUB_NAME: ${{ secrets.DOCKER_HUB_NAME }}
+
 jobs:
   build-fastgpt-images:
     permissions:
@@ -151,6 +154,7 @@ jobs:
           username: ${{ secrets.FASTGPT_ALI_IMAGE_USER }}
           password: ${{ secrets.FASTGPT_ALI_IMAGE_PSW }}
       - name: Login to Docker Hub
+        if: ${{ env.DOCKER_HUB_NAME != '' }}
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_HUB_NAME }}
@@ -175,20 +179,14 @@ jobs:
 
       - name: Set image name and tag
         run: |
-          if [[ "${{ github.ref_name }}" == "main" ]]; then
-            echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-            echo "Git_Latest=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-            echo "Ali_Tag=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-            echo "Ali_Latest=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-            echo "Docker_Hub_Tag=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-            echo "Docker_Hub_Latest=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-          else
-            echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:${{ github.ref_name }}" >> $GITHUB_ENV
-            echo "Git_Latest=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-            echo "Ali_Tag=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/${{ matrix.sub_routes.repo }}:${{ github.ref_name }}" >> $GITHUB_ENV
-            echo "Ali_Latest=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-            echo "Docker_Hub_Tag=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:${{ github.ref_name }}" >> $GITHUB_ENV
-            echo "Docker_Hub_Latest=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
+          if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
+            echo "::error::Expected a release tag starting with v"
+            exit 1
+          fi
+          echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:${GITHUB_REF_NAME}" >> $GITHUB_ENV
+          echo "Ali_Tag=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/${{ matrix.sub_routes.repo }}:${GITHUB_REF_NAME}" >> $GITHUB_ENV
+          if [[ -n "$DOCKER_HUB_NAME" ]]; then
+            echo "Docker_Hub_Tag=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:${GITHUB_REF_NAME}" >> $GITHUB_ENV
           fi
 
       - name: Create manifest list and push
@@ -212,14 +210,11 @@ jobs:
             exit 1
           fi
 
-          for TAG in "${Git_Tag}" "${Git_Latest}" "${Docker_Hub_Tag}" "${Docker_Hub_Latest}"; do
-            docker buildx imagetools create -t "$TAG" "${GHCR_SOURCES[@]}"
-            sleep 5
-          done
-          for TAG in "${Ali_Tag}" "${Ali_Latest}"; do
-            docker buildx imagetools create -t "$TAG" "${ALI_SOURCES[@]}"
-            sleep 5
-          done
+          docker buildx imagetools create -t "$Git_Tag" "${GHCR_SOURCES[@]}"
+          if [[ -n "$DOCKER_HUB_NAME" ]]; then
+            docker buildx imagetools create -t "$Docker_Hub_Tag" "${GHCR_SOURCES[@]}"
+          fi
+          docker buildx imagetools create -t "$Ali_Tag" "${ALI_SOURCES[@]}"
 
           manifest="$(docker buildx imagetools inspect --raw "${Ali_Tag}")"
           jq -e '
