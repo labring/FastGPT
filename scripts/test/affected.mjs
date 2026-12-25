@@ -613,6 +613,7 @@ const LINT_DIFF_CONFIG_PREFIXES = [
   'scripts/eslint',
   'packages/dal/privateBoundary.mjs',
   'packages/dal/contractPurity.mjs',
+  'packages/dal/oceanbaseNullSentinelAllowlist.mjs',
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',

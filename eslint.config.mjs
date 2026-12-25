@@ -5,6 +5,7 @@ import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
 import { fastgptEslintPlugin } from './scripts/eslint/fastgptPlugin.mjs';
 import { DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS } from './packages/dal/privateBoundary.mjs';
+import { OCEANBASE_NULL_SENTINEL_ALLOWLIST } from './packages/dal/oceanbaseNullSentinelAllowlist.mjs';
 
 // 枚举分组规则集中在来源分类模块；业务代码只消费语义化判断。
 const groupedChatSourceComparisonsSelector =
@@ -413,6 +414,17 @@ export default defineConfig([
       '@typescript-eslint/no-explicit-any': 'error',
       'fastgpt/no-dal-root-zod-unknown': 'error',
       'no-restricted-syntax': ['error', ...DAL_DB_REPO_SYNTAX_REDLINES]
+    }
+  },
+  {
+    name: 'fastgpt/no-ob-null-sentinel-columns',
+    files: [
+      'packages/dal/db/repos/**/oceanbase/table.ts',
+      'pro/admin/src/dal/db/repos/**/oceanbase/table.ts'
+    ],
+    ignores: [...OCEANBASE_NULL_SENTINEL_ALLOWLIST],
+    rules: {
+      'fastgpt/no-ob-null-sentinel-columns': 'error'
     }
   },
   {

@@ -1,6 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import type { ESLint } from 'eslint';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,46 +9,16 @@ import {
   parseUnifiedDiffAddedLines,
   runDiffLint
 } from '../../scripts/eslint/diff.mjs';
+import { createTempGitRepoManager, initGitRepo } from './tempGitRepo';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const ROOT_ESLINT_CONFIG = path.join(REPO_ROOT, 'eslint.config.mjs');
 
-const runGit = (args: string[], cwd: string) =>
-  execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'Test',
-      GIT_COMMITTER_EMAIL: 'test@example.com'
-    }
-  }).trim();
-
-const writeRepoFile = (repoDir: string, relPath: string, content: string) => {
-  const fullPath = path.join(repoDir, relPath);
-  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-  fs.writeFileSync(fullPath, content, 'utf8');
-};
-
 describe('scripts/eslint/diff', () => {
-  const tempDirs: string[] = [];
-
-  const createTempGitRepo = () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-eslint-diff-'));
-    tempDirs.push(dir);
-    runGit(['init', '-q'], dir);
-    runGit(['config', 'user.name', 'Test'], dir);
-    runGit(['config', 'user.email', 'test@example.com'], dir);
-    runGit(['config', 'commit.gpgSign', 'false'], dir);
-    return dir;
-  };
+  const tempRepos = createTempGitRepoManager('fastgpt-eslint-diff-');
 
   afterEach(() => {
-    for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    tempRepos.cleanup();
   });
 
   it('parses added/modified line numbers across hunks and keeps pure-deletion files with empty sets', () => {
@@ -232,12 +200,11 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches multi-line $lookup conflict regardless of whether pipeline or localField is added in diff', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/lookup.ts';
 
     // 顺序 1：已有 localField/foreignField，增量仅新增 pipeline 行
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const stage = {',
@@ -251,11 +218,9 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init lookup with localField'], repoDir);
+    repo.commitAll('init lookup with localField');
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const stage = {',
@@ -272,7 +237,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const addPipelineResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(addPipelineResult.errorCount).toBe(1);
@@ -284,8 +249,7 @@ describe('scripts/eslint/diff', () => {
     ]);
 
     // 顺序 2：已有 pipeline，增量仅新增 localField 行
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const stage = {',
@@ -298,11 +262,9 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init lookup with pipeline'], repoDir);
+    repo.commitAll('init lookup with pipeline');
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const stage = {',
@@ -318,7 +280,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const addLocalFieldResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(addLocalFieldResult.errorCount).toBe(1);
@@ -331,28 +293,25 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('still parses pure-deletion files to catch fatal syntax errors while ignoring untouched legacy warnings', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/global/core/demo/sample.ts';
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       ['export var legacyVar = 1;', 'export const ok = () => {', '  return 42;', '};', ''].join(
         '\n'
       )
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init'], repoDir);
+    repo.commitAll('init');
 
     // 纯删除末尾闭合行，制造致命 Parsing error
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       ['export var legacyVar = 1;', 'export const ok = () => {', '  return 42;', ''].join('\n')
     );
 
     const brokenResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(brokenResult.checkedFiles).toHaveLength(1);
@@ -360,14 +319,13 @@ describe('scripts/eslint/diff', () => {
     expect(brokenResult.filteredResults[0]?.messages[0]?.fatal).toBe(true);
 
     // 纯删除有效行后语法仍合法：未改动的 legacyVar 不应阻塞
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       ['export var legacyVar = 1;', 'export const ok = () => {', '};', ''].join('\n')
     );
 
     const validDeletionResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(validDeletionResult.checkedFiles).toHaveLength(1);
@@ -375,21 +333,19 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('lints staged index blobs for --staged and target commit blobs for explicit --head', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/global/core/demo/probe.ts';
 
-    writeRepoFile(repoDir, relPath, 'export const probe = 1;\n');
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'base clean'], repoDir);
-    const baseSha = runGit(['rev-parse', 'HEAD'], repoDir);
+    repo.write(relPath, 'export const probe = 1;\n');
+    const baseSha = repo.commitAll('base clean');
 
     // 部分暂存：索引里暂存违规 var，但工作区改回合法 const
-    writeRepoFile(repoDir, relPath, 'export var stagedProbe = 42;\n');
-    runGit(['add', relPath], repoDir);
-    writeRepoFile(repoDir, relPath, 'export const stagedProbe = 42;\n');
+    repo.write(relPath, 'export var stagedProbe = 42;\n');
+    repo.git(['add', relPath]);
+    repo.write(relPath, 'export const stagedProbe = 42;\n');
 
     const stagedViolation = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       staged: true
     });
@@ -402,28 +358,25 @@ describe('scripts/eslint/diff', () => {
     ]);
 
     // 反向场景：索引合法、工作区违规，--staged 必须只看索引并通过
-    runGit(['add', relPath], repoDir);
-    writeRepoFile(repoDir, relPath, 'export var dirtyWorkingTree = 99;\n');
+    repo.git(['add', relPath]);
+    repo.write(relPath, 'export var dirtyWorkingTree = 99;\n');
 
     const stagedClean = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       staged: true
     });
     expect(stagedClean.errorCount).toBe(0);
 
     // 显式 --base + --head：提交 B 有违规，随后提交 C 修复且工作区干净，检查 base..B 必须检出 B 的违规
-    writeRepoFile(repoDir, relPath, 'export var revProbe = 7;\n');
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'bad commit B'], repoDir);
-    const badHeadSha = runGit(['rev-parse', 'HEAD'], repoDir);
+    repo.write(relPath, 'export var revProbe = 7;\n');
+    const badHeadSha = repo.commitAll('bad commit B');
 
-    writeRepoFile(repoDir, relPath, 'export const revProbe = 7;\n');
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'fixed commit C'], repoDir);
+    repo.write(relPath, 'export const revProbe = 7;\n');
+    repo.commitAll('fixed commit C');
 
     const revisionResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: badHeadSha
@@ -438,11 +391,10 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches non-null assertion added only on the final line of a multi-line optional chain', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'projects/app/src/service/demo/chain.ts';
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const pick = (getHandle: () => { getItems: () => { ok: boolean }[] } | undefined) => {',
@@ -454,12 +406,10 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init multiline optional chain'], repoDir);
+    repo.commitAll('init multiline optional chain');
 
     // 仅在第 4 行末尾新增 `!`（第 2–3 行未改动），增量门禁必须命中跨行诊断
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const pick = (getHandle: () => { getItems: () => { ok: boolean }[] } | undefined) => {',
@@ -473,7 +423,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(result.errorCount).toBe(1);
@@ -487,11 +437,10 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches newly added blanket eslint-disable and @ts-ignore in diff while ignoring untouched legacy ones', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/directives.ts';
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         '// @ts-ignore',
@@ -505,12 +454,10 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init legacy suppressions'], repoDir);
+    repo.commitAll('init legacy suppressions');
 
     // 增量仅新增一行 /* eslint-disable */ 与一行 // @ts-ignore，旧行保持不动
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         '// @ts-ignore',
@@ -528,7 +475,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(result.errorCount).toBe(2);
@@ -545,7 +492,7 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches adding export on first line of a cross-line >2-param function while ignoring body-only edits to legacy multi-param exports', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/exportedMaxParams.ts';
 
     const baseLines = [
@@ -564,17 +511,16 @@ describe('scripts/eslint/diff', () => {
       'export const useFormat = () => format("x", 1, true);',
       ''
     ];
-    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init legacy multi-param functions'], repoDir);
+    repo.write(relPath, baseLines.join('\n'));
+    repo.commitAll('init legacy multi-param functions');
 
     // 1. 仅修改存量多参导出函数内部实现行，不应被未改动的旧签名阻塞
     const bodyOnlyLines = [...baseLines];
     bodyOnlyLines[5] = '  const prefix = `${a}-${b}`;';
-    writeRepoFile(repoDir, relPath, bodyOnlyLines.join('\n'));
+    repo.write(relPath, bodyOnlyLines.join('\n'));
 
     const bodyEditResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(bodyEditResult.errorCount).toBe(0);
@@ -582,10 +528,10 @@ describe('scripts/eslint/diff', () => {
     // 2. 仅给跨行 `const format =\n  (a, b, c) => ...` 第一行加 `export`，必须命中 lint:diff
     const exportedCrossLine = [...bodyOnlyLines];
     exportedCrossLine[8] = 'export const format =';
-    writeRepoFile(repoDir, relPath, exportedCrossLine.join('\n'));
+    repo.write(relPath, exportedCrossLine.join('\n'));
 
     const crossLineResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(crossLineResult.errorCount).toBe(1);
@@ -599,11 +545,10 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches indirect export { fn } of a legacy 3-param internal function in diff', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/exportedMaxParamsIndirect.ts';
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'function internalHelper(a: number, b: number, c: number) {',
@@ -613,11 +558,9 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init internal helper'], repoDir);
+    repo.commitAll('init internal helper');
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'function internalHelper(a: number, b: number, c: number) {',
@@ -630,7 +573,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(result.errorCount).toBe(1);
@@ -643,7 +586,7 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches adding variable alias export (export const normalize = format) in diff while ignoring body-only edits', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/exportedMaxParamsAlias.ts';
 
     const baseLines = [
@@ -654,16 +597,15 @@ describe('scripts/eslint/diff', () => {
       'export const useFormat = () => format("x", 1, true);',
       ''
     ];
-    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init internal multi-param arrow'], repoDir);
+    repo.write(relPath, baseLines.join('\n'));
+    repo.commitAll('init internal multi-param arrow');
 
     // 1. 仅新增别名导出行 `export const normalize = format;`，必须命中 lint:diff
     const withAliasLines = [...baseLines.slice(0, -1), 'export const normalize = format;', ''];
-    writeRepoFile(repoDir, relPath, withAliasLines.join('\n'));
+    repo.write(relPath, withAliasLines.join('\n'));
 
     const addAliasResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(addAliasResult.errorCount).toBe(1);
@@ -675,21 +617,20 @@ describe('scripts/eslint/diff', () => {
     ]);
 
     // 2. 将别名导出纳入基线后，仅修改原函数体内部行，不应误报
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'add alias export'], repoDir);
+    repo.commitAll('add alias export');
     const bodyEditedLines = [...withAliasLines];
     bodyEditedLines[1] = '  const sep = ":";';
-    writeRepoFile(repoDir, relPath, bodyEditedLines.join('\n'));
+    repo.write(relPath, bodyEditedLines.join('\n'));
 
     const bodyEditResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(bodyEditResult.errorCount).toBe(0);
   });
 
   it('catches retargeting a local exported alias from a 2-param fn to a 3-param fn in diff', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/exportedMaxParamsRetargetAlias.ts';
 
     const baseLines = [
@@ -700,17 +641,16 @@ describe('scripts/eslint/diff', () => {
       'export { normalize };',
       ''
     ];
-    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init exported alias pointing to 2-param fn'], repoDir);
+    repo.write(relPath, baseLines.join('\n'));
+    repo.commitAll('init exported alias pointing to 2-param fn');
 
     // 仅将 `const normalize = pair;` 改为 `const normalize = format;`，函数定义行与 `export { normalize };` 均未改
     const retargetedLines = [...baseLines];
     retargetedLines[2] = 'const normalize = format;';
-    writeRepoFile(repoDir, relPath, retargetedLines.join('\n'));
+    repo.write(relPath, retargetedLines.join('\n'));
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(result.errorCount).toBe(1);
@@ -723,7 +663,7 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('decouples multi-line t(getKey(arg) as any) from inner arg edits while catching newly added or modified cast lines', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'projects/app/src/pageComponents/demo/i18nCast.tsx';
 
     const baseLines = [
@@ -739,17 +679,16 @@ describe('scripts/eslint/diff', () => {
       '  );',
       ''
     ];
-    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init legacy multiline t as any'], repoDir);
+    repo.write(relPath, baseLines.join('\n'));
+    repo.commitAll('init legacy multiline t as any');
 
     // 仅修改 getKey 内部参数行（第 8 行），未触碰第 9 行 `as any`，不应被误报
     const innerArgEditedLines = [...baseLines];
     innerArgEditedLines[7] = '      arg.trim()';
-    writeRepoFile(repoDir, relPath, innerArgEditedLines.join('\n'));
+    repo.write(relPath, innerArgEditedLines.join('\n'));
 
     const innerEditResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(innerEditResult.errorCount).toBe(0);
@@ -757,10 +696,10 @@ describe('scripts/eslint/diff', () => {
     // 修改 `as any` 所在行（第 9 行）或新增一行带 `as any` 的调用，必须精准命中
     const castLineEditedLines = [...innerArgEditedLines];
     castLineEditedLines[8] = '    ) as ParseKeys';
-    writeRepoFile(repoDir, relPath, castLineEditedLines.join('\n'));
+    repo.write(relPath, castLineEditedLines.join('\n'));
 
     const castEditResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(castEditResult.errorCount).toBe(1);
@@ -774,10 +713,9 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches newly added inner as any on a multi-line chained cast even when outer <ParseKeys> is untouched', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const chainedRelPath = 'packages/web/components/demo/chainedI18nCast.ts';
-    writeRepoFile(
-      repoDir,
+    repo.write(
       chainedRelPath,
       [
         'export const renderChained = (t: (k: ParseKeys) => string, key: string) =>',
@@ -787,11 +725,9 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', chainedRelPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init legacy multiline angle cast'], repoDir);
+    repo.commitAll('init legacy multiline angle cast');
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       chainedRelPath,
       [
         'export const renderChained = (t: (k: ParseKeys) => string, key: string) =>',
@@ -803,7 +739,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const chainedDiffResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     const noTAsAnyMessages =
@@ -820,11 +756,10 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('narrows JSON.parse(...) as T location to the assertion span so editing inner argument lines does not trigger legacy casts', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/jsonParseSpan.ts';
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'type Payload = { id: string };',
@@ -835,12 +770,10 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init legacy multiline JSON.parse cast'], repoDir);
+    repo.commitAll('init legacy multiline JSON.parse cast');
 
     // 仅修改多行 JSON.parse 内部入参行，不触碰 as Payload 行 -> 0 error
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'type Payload = { id: string };',
@@ -853,14 +786,13 @@ describe('scripts/eslint/diff', () => {
     );
 
     const innerArgEditResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(innerArgEditResult.errorCount).toBe(0);
 
     // 新增或修改 `as T` 所在行 -> 精确命中报错
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'type Payload = { id: string };',
@@ -874,7 +806,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const castLineEditResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(castLineEditResult.errorCount).toBe(1);
@@ -888,11 +820,10 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('catches newly inserted intermediate as unknown cast in multi-line double cast diff', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/doubleCastSpan.ts';
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const castValue = (v: string | number) =>',
@@ -902,11 +833,9 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init valid single cast'], repoDir);
+    repo.commitAll('init valid single cast');
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'export const castValue = (v: string | number) =>',
@@ -918,7 +847,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(result.errorCount).toBe(1);
@@ -932,12 +861,11 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('attributes multi-line unsafe casts by discrete trigger lines without false positives on middle args or false negatives on callee edits', async () => {
-    const repoDir = createTempGitRepo();
+    const repo = tempRepos.createRepo();
     const relPath = 'packages/service/core/demo/discreteTrigger.ts';
 
     // 方向 ①：(<unknown>\n  JSON.parse(\n    raw\n  )\n) as Payload 仅改中间实参行 -> 0 error
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'type Payload = { id: string };',
@@ -950,11 +878,9 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init multiline angle+as double cast'], repoDir);
+    repo.commitAll('init multiline angle+as double cast');
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'type Payload = { id: string };',
@@ -969,14 +895,13 @@ describe('scripts/eslint/diff', () => {
     );
 
     const middleArgEditResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(middleArgEditResult.errorCount).toBe(0);
 
     // 方向 ②：decode(\n  raw\n) as Payload 仅把第 1 行 decode( 改成 JSON.parse( -> 精确命中 1 次报错
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'type Payload = { id: string };',
@@ -988,11 +913,9 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', relPath], repoDir);
-    runGit(['commit', '-q', '-m', 'init valid decode cast'], repoDir);
+    repo.commitAll('init valid decode cast');
 
-    writeRepoFile(
-      repoDir,
+    repo.write(
       relPath,
       [
         'type Payload = { id: string };',
@@ -1006,7 +929,7 @@ describe('scripts/eslint/diff', () => {
     );
 
     const calleeSwapResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
     expect(calleeSwapResult.errorCount).toBe(1);
@@ -1020,27 +943,17 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('lints a nested pro sub-repository against root ESLint config and formats redacted summaries without leaking paths', async () => {
-    const outerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-eslint-subrepo-'));
-    tempDirs.push(outerRoot);
-    const proDir = path.join(outerRoot, 'pro');
-    fs.mkdirSync(proDir, { recursive: true });
-    runGit(['init', '-q'], proDir);
-    runGit(['config', 'user.name', 'Test'], proDir);
-    runGit(['config', 'user.email', 'test@example.com'], proDir);
-    runGit(['config', 'commit.gpgSign', 'false'], proDir);
+    const outer = tempRepos.createDir('fastgpt-eslint-subrepo-');
+    const pro = initGitRepo(path.join(outer.dir, 'pro'));
 
     const subRelPath = 'browser-sandbox/src/tools/secretTool.ts';
-    writeRepoFile(
-      proDir,
+    pro.write(
       subRelPath,
       ['export var legacyUntouched = 1;', 'export const ok = 2;', ''].join('\n')
     );
-    runGit(['add', subRelPath], proDir);
-    runGit(['commit', '-q', '-m', 'base'], proDir);
-    const baseSha = runGit(['rev-parse', 'HEAD'], proDir);
+    const baseSha = pro.commitAll('base');
 
-    writeRepoFile(
-      proDir,
+    pro.write(
       subRelPath,
       [
         "import z from 'zod';",
@@ -1049,13 +962,11 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', subRelPath], proDir);
-    runGit(['commit', '-q', '-m', 'add raw enum in pro subpackage'], proDir);
-    const headSha = runGit(['rev-parse', 'HEAD'], proDir);
+    const headSha = pro.commitAll('add raw enum in pro subpackage');
 
     const result = await runDiffLint({
-      repoRoot: proDir,
-      eslintCwd: outerRoot,
+      repoRoot: pro.dir,
+      eslintCwd: outer.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: headSha
@@ -1071,8 +982,7 @@ describe('scripts/eslint/diff', () => {
     ]);
 
     // 指针回退场景：将干净的新提交回退到含裸 z.enum 的祖先提交，twoDot 模式必须检出恢复的违规（三点 diff 会漏检）。
-    writeRepoFile(
-      proDir,
+    pro.write(
       subRelPath,
       [
         "import { strictEnum } from '@fastgpt/global/common/zod/enum';",
@@ -1081,13 +991,11 @@ describe('scripts/eslint/diff', () => {
         ''
       ].join('\n')
     );
-    runGit(['add', subRelPath], proDir);
-    runGit(['commit', '-q', '-m', 'migrate enum in pro subpackage'], proDir);
-    const cleanHeadSha = runGit(['rev-parse', 'HEAD'], proDir);
+    const cleanHeadSha = pro.commitAll('migrate enum in pro subpackage');
 
     const rollbackTwoDotResult = await runDiffLint({
-      repoRoot: proDir,
-      eslintCwd: outerRoot,
+      repoRoot: pro.dir,
+      eslintCwd: outer.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: cleanHeadSha,
       head: headSha,
@@ -1115,18 +1023,11 @@ describe('scripts/eslint/diff', () => {
   });
 
   it('redacts stdout and stderr on ESLint rule crashes and git errors when --redact-paths is enabled', () => {
-    const outerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-eslint-redact-crash-'));
-    tempDirs.push(outerRoot);
-    const proDir = path.join(outerRoot, 'pro');
-    fs.mkdirSync(proDir, { recursive: true });
-    runGit(['init', '-q'], proDir);
-    runGit(['config', 'user.name', 'Test'], proDir);
-    runGit(['config', 'user.email', 'test@example.com'], proDir);
-    runGit(['config', 'commit.gpgSign', 'false'], proDir);
+    const outer = tempRepos.createDir('fastgpt-eslint-redact-crash-');
+    const pro = initGitRepo(path.join(outer.dir, 'pro'));
 
     // 构造一个必定抛异常的自定义 flat config，验证 ESLint 附带文件路径的错误堆栈不会泄露到公开 stdout/stderr。
-    writeRepoFile(
-      outerRoot,
+    outer.write(
       'eslint.config.mjs',
       [
         'export default [{',
@@ -1145,15 +1046,11 @@ describe('scripts/eslint/diff', () => {
     );
 
     const secretPath = 'private-subpkg/src/secretFile.ts';
-    writeRepoFile(proDir, secretPath, 'export const a = 1;\n');
-    runGit(['add', secretPath], proDir);
-    runGit(['commit', '-q', '-m', 'base'], proDir);
-    const baseSha = runGit(['rev-parse', 'HEAD'], proDir);
+    pro.write(secretPath, 'export const a = 1;\n');
+    const baseSha = pro.commitAll('base');
 
-    writeRepoFile(proDir, secretPath, 'export const a = 2;\n');
-    runGit(['add', secretPath], proDir);
-    runGit(['commit', '-q', '-m', 'head'], proDir);
-    const headSha = runGit(['rev-parse', 'HEAD'], proDir);
+    pro.write(secretPath, 'export const a = 2;\n');
+    const headSha = pro.commitAll('head');
 
     const diffScript = path.join(REPO_ROOT, 'scripts/eslint/diff.mjs');
     const crashRun = spawnSync(
@@ -1169,7 +1066,7 @@ describe('scripts/eslint/diff', () => {
         headSha,
         '--redact-paths'
       ],
-      { cwd: outerRoot, encoding: 'utf8' }
+      { cwd: outer.dir, encoding: 'utf8' }
     );
     expect(crashRun.status).toBe(1);
     expect(`${crashRun.stdout}\n${crashRun.stderr}`).not.toContain('private-subpkg');
@@ -1190,7 +1087,7 @@ describe('scripts/eslint/diff', () => {
         headSha,
         '--redact-paths'
       ],
-      { cwd: outerRoot, encoding: 'utf8' }
+      { cwd: outer.dir, encoding: 'utf8' }
     );
     expect(gitFailRun.status).toBe(1);
     expect(`${gitFailRun.stdout}\n${gitFailRun.stderr}`).not.toContain('fatal:');

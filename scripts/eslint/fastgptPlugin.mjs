@@ -12,6 +12,7 @@ import { createNoParallelTxSessionRule } from './noParallelTxSession.mjs';
 import { noDirectS3DeleteRule } from './noDirectS3Delete.mjs';
 import { noS3IoInTransactionRule } from './noS3IoInTransaction.mjs';
 import { noRawZodEnumRule } from './noRawZodEnum.mjs';
+import { noObNullSentinelColumnsRule } from './noObNullSentinelColumns.mjs';
 
 const repoRequire = createRequire(import.meta.url);
 const eslintRequire = createRequire(fs.realpathSync(repoRequire.resolve('eslint/package.json')));
@@ -1756,6 +1757,7 @@ export const fastgptEslintPlugin = {
     'exported-max-params': exportedMaxParamsRule,
     'no-t-as-any': noTAsAnyRule,
     'no-unsafe-type-assertion': noUnsafeTypeAssertionRule,
-    'no-raw-zod-enum': noRawZodEnumRule
+    'no-raw-zod-enum': noRawZodEnumRule,
+    'no-ob-null-sentinel-columns': noObNullSentinelColumnsRule
   }
 };

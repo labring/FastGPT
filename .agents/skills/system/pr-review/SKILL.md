@@ -101,7 +101,7 @@ git -C "$WORKTREE" submodule update --init --recursive -- pro
    - **FastGPT 专属坑点（按改动触发核对）**：
      - **权限与安全**：追踪 `teamId`/用户/API key 可信来源，批量/子资源/文件分别鉴权，拒绝前不产生写入/扣费/队列副作用；Mongo 查询不透传不可信操作符；`select: false` 不代替脱敏，不把完整对话或用户输入写入日志/遥测；核对新增/修改的关键写操作（资源生命周期、权限/协作者、系统/安全/计费配置等）是否按[代码规范 · 关键操作须考虑审计记录](../../../code/syntax.md#权限凭据与输入安全)接入结构化审计——明确关键操作漏接且未说明取舍的列 `必须修复`，非关键或存在产品取舍不确定性的归入 `讨论项`（或 `needs_human`）由用户确认。
      - **查询与数据**：投影过滤 `content`/`vectorData`/`fileContent` 等大字段；高频查询结合复合索引前缀评估，不因缺单列索引断言全表扫描；S3 读写与删除按[对象存储与事务一致性规范](../../../code/syntax.md#对象存储s3与数据库事务一致性)隔离事务边界。
-     - **OceanBase 适配**。按 [统一规范](../../../code/oceanbase.md) §0.1 核对 PR 目标及主仓、Pro 的实际差异。普通 PR 混入适配列为 `必须修复`，要求拆分。不得因仓储已适配而要求普通 PR 同步修改 OceanBase 或补双库验证。按 §5.2 确定专项范围，按 §5.3 定级。
+     - **OceanBase 适配**。按 [统一规范](../../../code/oceanbase.md) §0.1 核对 PR 目标及主仓、Pro 的实际差异。普通 PR 混入适配列为 `必须修复`，要求拆分。不得因仓储已适配而要求普通 PR 同步修改 OceanBase 或补双库验证。按 §0.3/§3.3 核对全新私有化部署不做 Mongo → OB 迁移、GA 前原地精简 DDL（禁写 `DROP COLUMN` 迁移）、方案 A 两态边界例外（写入 Patch 保持三态，存储/读侧允许 `undefined` 与 `null` 归并两态）及 `fastgpt/no-ob-null-sentinel-columns` 白名单棘轮（`packages/dal/oceanbaseNullSentinelAllowlist.mjs` 只缩不扩，严禁新增三态哨兵列）。按 §5.2 确定专项范围，按 §5.3 定级。
      - **错误与日志**：API/worker 外层已兜底时不要求 service 层层 try-catch；独立异步任务不能仅写 `void promise` 而丢失 rejection；日志按 [Logger 规范](../../../design/common/logger/index.md) 传 Error 对象与上下文并控高频等级。
      - **前端与 i18n**：样式优先 Chakra UI props 与 `styles/theme.ts`；用户可见文案用 `t`、服务端用 `i18nT`，**每个 key 必须以完整静态字面量注册**（禁止模板拼接、变量或三元表达式拼出 key，防清理脚本误删和裸显；从已静态注册的映射中运行时选取完整 key 属允许路径，见[i18n 文案](../../../code/syntax.md#i18n-文案)），核对各语言包齐全。
      - **契约与产物**：常规业务 PR 不因未附带手工维护的静态 OpenAPI/翻译生成产物判违规；也不因未修改升级文档（`document/content/self-host/upgrading/`）或 Compose/Helm 模板判违规，二者由版本发布时统一更新，只要求 PR 描述或设计文档写明兼容影响与升级动作（破坏性变更未写明仍按兼容性阻断）；PR 主动修改这类文档或模板时，核对其与代码行为一致，修改 Compose 模板时确认 `node deploy/init.mjs` 仍能正常生成部署文件；API 入参错误边界见 [Zod 请求入参错误处理设计](../../../design/api/zod-request-parse-error-handling.md)。
@@ -156,7 +156,7 @@ base {BASE_SHA} · head {HEAD_SHA} · merge-base {MERGE_BASE} · pro {两端 SHA
 ## 验证与摘要
 - **方案与代码收敛**：{设计判断、职责归属、是否防膨胀/无补丁叠加；复审时附本轮 prev_head..head 净增删 +A/-D 与收敛性判断}
 - **质量、规范与 Pro**：{附 rg 检索词与命中对照的查重结果、机械绕法/遗留残骸排查、已知规范红线核对与 pro submodule 一致性}
-- **OceanBase 接入专项审核**：{仅命中专项时逐项写结论，证据交叉引用。⓪ PR 目标、主仓与 Pro 的 MongoDB 差异、目录与原语查重、架构收敛 ① 契约与最终结果 ② 表结构、索引、DDL 注册及幂等 ③ 事务、运行时、TTL、迁移、物理隔离与方言收尾 ④ 双引擎契约、对抗用例、逐域执行计划与守卫}
+- **OceanBase 接入专项审核**：{仅命中专项时逐项写结论，证据交叉引用。⓪ PR 目标、主仓与 Pro 的 MongoDB 差异、不做 Mongo→OB 迁移/两态边界、目录与原语查重、架构收敛 ① 契约与最终结果（含写入 Patch 三态 vs 存储/读侧两态） ② 表结构、索引、三态哨兵列禁增与白名单棘轮（只缩不扩）、GA 前禁写 `DROP COLUMN` 迁移、DDL 注册及幂等 ③ 事务、运行时、TTL、迁移、物理隔离与方言收尾 ④ 双引擎契约、对抗用例、逐域执行计划与守卫}
 - **验证与缺口**：{需求→测试、实测结果与缺口。DAL 按 dal.md §7 记录可复查的执行环境、命令、选中范围、通过与跳过数，注明复用来源或补跑原因}
 ```
 

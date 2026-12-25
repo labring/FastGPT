@@ -3,7 +3,7 @@
 本文是 FastGPT **OceanBase（4.3+ / SeekDB，MySQL 兼容模式，`mysql2` + `Kysely`）** 领域仓储**开发改造与 PR 审查（一审、二审、推前自检）共用的唯一规范**，与 [DAL 设计规范](./dal.md)（核心五不变量与 Mongo 实现）互补，对抗性实库探测明细见 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md)。
 
 - 架构背景与边界见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)；
-- 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫，本文不重复罗列其已拦截项。
+- 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫；三态哨兵列棘轮由 `fastgpt/no-ob-null-sentinel-columns` 与 `packages/dal/oceanbaseNullSentinelAllowlist.mjs` 守卫，本文不重复罗列其已拦截项。
 
 ---
 
@@ -17,6 +17,11 @@
    - 相同业务输入下，核对返回 DTO（字段集合、`null` / `undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、持久化结果、筛选、计数、分页及错误契约（含非法 ID、空结果与唯一冲突）。上层 Service / API 不感知方言。
    - 优先使用各引擎原生能力。允许物理建模、查询、分片、锁与事务步骤、未约定决胜键的平局顺序等实现差异。常规回收与强时效按 [DAL §3.6](./dal.md#36-复用基类原语保持有界) 区分。
    - 共用断言只检查结果和契约。方言细节单独验证，禁止仅为统一实现过程而修改 MongoDB 或判 `必须修复`。
+
+3. **全新私有化部署边界与方案 A 两态例外（不做 Mongo → OB 迁移）**
+   - OceanBase 后端仅面向**全新私有化部署**，不提供存量 MongoDB → OceanBase 的在线或离线数据迁移。
+   - **GA 前原地精简 DDL，禁写 `DROP COLUMN` 迁移**：在 OceanBase GA（正式发布）前，调整未发布的 `oceanbase/table.ts` 列结构（含清理存量三态哨兵列）时直接原地修改 `table.ts` 与 `oceanbase/migrations/registry.ts` 的初始建表 DDL，**严禁**新增 `ALTER TABLE ... DROP COLUMN` 版本化迁移脚本；GA 发布后再按 §4.6 执行向前兼容（Expand-Contract）版本化迁移。
+   - **方案 A 两态边界例外**：在 OceanBase 存储与读侧，允许将历史缺失（`undefined`）与显式空值（`null`）统一归并为同一 SQL `NULL` / 两态语义（与有效零值 `0`、`false`、`''` 区分）；不得为了 1:1 复刻 MongoDB 的 `undefined` vs `null` 差异而引入额外的三态哨兵列。写入 Patch 语义仍须严格区分三态（见 [代码规范 · 空值、缺省与增量更新语义](./syntax.md#空值缺省与增量更新语义)）。
 
 ---
 
@@ -93,6 +98,7 @@
    - 除 `PRIMARY KEY` 外，托管索引统一显式命名为 `fg_<table_short>_<purpose>[_vN]` 且 **≤ 63 ASCII 字节**。
    - 围绕真实读写与分页查询设计复合索引前缀（多租户表优先以 `team_id` 为前导列，列表分页覆盖过滤列 + 排序列 + `_id` 副键）；公网未鉴权入口或按业务 key 点查（如 `domain_key`）即使表行数少也必须建对应 `fg_` 索引，严禁以「小表」豁免 `TABLE FULL SCAN`；ER 拆表 `EXISTS` / 关联子查询须将外层时间/租户过滤同步下推进子查询；全文检索按需使用 `FULLTEXT KEY ... WITH PARSER ik`（中文/混合）或 `space`；不堆砌已被复合索引最左前缀覆盖的冗余单列索引；直接写命中复合索引的标准 `ORDER BY`，严禁破坏索引的 `CASE WHEN` 排序体操。
    - **唯一索引可空列哨兵**：SQL 中 `UNIQUE KEY` 对 `NULL` 判定 `NULL != NULL`。凡参与唯一约束的可空业务列或软删列，严禁直接放入 `UNIQUE KEY`——必须用非空哨兵值（如 `NOT NULL DEFAULT ''`、未删除标记 `0` 或 `GENERATED ALWAYS AS (IFNULL(...)) STORED`）承载，并在 `mapRow` 无损还原 `undefined`。
+   - **严禁新增三态哨兵列（`fastgpt/no-ob-null-sentinel-columns` 棘轮）**：区分 `undefined` 与 `null` 不得落盘为物理哨兵列。主仓与 Pro 的 `**/oceanbase/table.ts` 禁止在 `CREATE TABLE` DDL 或行类型中新增匹配 `/_is_null$/`、`/^explicit_null_mask$/`、`/^null_fields$/`、`/_set$/`、`/^indexes_state$/` 的列名。存量 13 个文件（主仓 12 + Pro 1）登记在 `packages/dal/oceanbaseNullSentinelAllowlist.mjs`（只缩不扩，严禁新增条目；仅当某域清理完毕后删除对应路径）。`scripts/eslint/diff.mjs`（`pnpm lint:diff`）对比基线与当前白名单：拒绝任何新增/回加及非静态改写，并对移出白名单的文件按整文件执行本规则（不受 changed-lines 过滤影响）。规则作用域锁定 `**/oceanbase/table.ts`（单文件逐域可收缩），不将聚合文件 `oceanbase/migrations/registry.ts` 纳入白名单——调整 `table.ts` 时须同步原地精简 `migrations/registry.ts` 初始建表 DDL（`schema-drift-guard` 保障表名/DDL 合规与建表幂等，列级一致性当前由 PR 审查与实库对账保障），GA 前禁写 `DROP COLUMN` 迁移。
    - **`NO-PAD` 精确键列**：`utf8mb4_bin` 遵循 `PAD SPACE`（`'id ' = 'id'`）。对**未 trim 且参与唯一约束或精确等值/安全过滤的业务字符串键**（如 `order_id`、`link_id`、`domain_key`、`request_id`、`resource_id`、`unified_credit_code`），严禁直接建 `VARCHAR utf8mb4_bin` 唯一键——应采用 `VARBINARY(N)`（配合 `Buffer.from(v, 'utf8')` 绑定；超长无界串用 `SHA2(col, 256)` 哈希索引 + `sqlOceanBaseBinary` 二次复验），一次性同时解决尾空格冲突与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍。
 4. **静态字面量、注册归属与二次幂等**
    - `table.ts` 仅导出纯类型、表名常量与静态字面量 `CREATE TABLE IF NOT EXISTS` DDL（无模板插值，供 `schemaGuard` 静态解析），模块导入期零连库与建表副作用。
@@ -174,7 +180,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 4. **连接池拓扑、停机闭环、脱敏、版本化迁移与物理隔离**
    - `datasource: 'log'` 严格遵循 `logMode`（`shared` 复用主池，`separate` 路由独立 `logWriteUrl` 且禁与 `main` 混用同一 `tx`）；维持 `ob_query_timeout`/`ob_trx_timeout`；观测日志仅上报 `table`/`operation`/`durationMs`，**严禁打印 `query.parameters` 明文**。
    - **后台调度器停机闭环（DAL I5）**：清理/巡检调度器在 `trigger()` 入口检查 `runtime.getState() !== 'open'`（`'closing'` 态静默短路），并将 `stop()` 注册至 `dalRuntime.ts` 的 `beforeShutdownHooks`。
-   - **版本化 DDL 迁移**：已合入 OB 表改结构须在 `packages/dal/db/oceanbase/migrations/` 提供向前兼容（Expand-Contract）版本化迁移脚本（Redis 租约锁 + `_fg_migrations` 账本，二次幂等，滚动升级期禁删列或破坏性缩窄列宽）。
+   - **版本化 DDL 迁移**：GA 后已发布 OB 表改结构须在 `packages/dal/db/oceanbase/migrations/` 提供向前兼容（Expand-Contract）版本化迁移脚本（Redis 租约锁 + `_fg_migrations` 账本，二次幂等，滚动升级期禁删列或破坏性缩窄列宽）。GA 前清理/精简未发布表结构（如移除三态哨兵列）按 §0.3 原地修改初始建表 DDL，禁写 `DROP COLUMN` 迁移。
    - **向量库物理隔离与范围外**：业务 DAL Repository 与 `VectorController`（`packages/service/common/vectorDB/oceanbase`）在连接池、表定义与事务边界上 100% 隔离；`dataset_image`（GridFS 只读空降级）与 `projects/marketplace/**` 不纳入主仓 OceanBase 建表。
    - **事务方言收尾**。按 [DAL §4.2](./dal.md#42-事务体可重放i3) 核对同事务的全部仓储、动态裁剪与外传 `tx` 路径，全部适配后移除临时方言和过时的 `*_TX_REPOS`。
 
