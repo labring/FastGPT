@@ -1185,7 +1185,6 @@ describe('update collection syncChildren', () => {
                   collection_permission_task_updated_at: null,
                   collection_permission_version: 0,
                   model_issues_json: null,
-                  has_model_issues: 0,
                   rebuild_task_json: null,
                   rebuild_task_run_id: null,
                   rebuild_task_step: null,

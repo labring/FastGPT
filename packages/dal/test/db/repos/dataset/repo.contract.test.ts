@@ -1176,6 +1176,14 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
         modelIssues: [{ modelId: plainModelId, slot: 'embedding', status: 'invalid' }]
       }
     });
+    const emptyModelDs = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Empty Model DS',
+        agentModelId: ''
+      }
+    });
 
     const refsSlash = await Array.fromAsync(
       repo.iterateModelReferences({ teamId, modelIds: [slashModelId] })
@@ -1186,9 +1194,14 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     const refsPlainSpace = await Array.fromAsync(
       repo.iterateModelReferences({ teamId, modelIds: ['plain '] })
     );
+    // 空字符串与非空值混合查询时，SeekDB `IN (X'', ...)` 会漏匹配空字节串，必须命中 emptyModelDs 与 plainDs。
+    const refsEmptyMixed = await Array.fromAsync(
+      repo.iterateModelReferences({ teamId, modelIds: ['', 'plain'] })
+    );
     expect(refsSlash.map((r) => r._id)).toEqual([slashDs._id]);
     expect(refsPlain.map((r) => r._id)).toEqual([plainDs._id]);
     expect(refsPlainSpace).toEqual([]);
+    expect(refsEmptyMixed.map((r) => r._id).sort()).toEqual([emptyModelDs._id, plainDs._id].sort());
 
     const replSlash = await Array.fromAsync(
       repo.iterateModelReplacementRows({ teamId, modelIds: [slashModelId] })
@@ -1199,9 +1212,13 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     const replPlainSpace = await Array.fromAsync(
       repo.iterateModelReplacementRows({ teamId, modelIds: ['plain '] })
     );
+    const replEmptyMixed = await Array.fromAsync(
+      repo.iterateModelReplacementRows({ teamId, modelIds: ['', 'plain'] })
+    );
     expect(replSlash.map((r) => r._id)).toEqual([slashDs._id]);
     expect(replPlain.map((r) => r._id)).toEqual([plainDs._id]);
     expect(replPlainSpace).toEqual([]);
+    expect(replEmptyMixed.map((r) => r._id).sort()).toEqual([emptyModelDs._id, plainDs._id].sort());
 
     const scanAllSlash = await repo.findModelIssueScanPage({
       teamId,
@@ -1221,9 +1238,18 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       existingOnly: false,
       limit: 10
     });
+    const scanAllEmptyMixed = await repo.findModelIssueScanPage({
+      teamId,
+      modelIds: ['', 'plain'],
+      existingOnly: false,
+      limit: 10
+    });
     expect(scanAllSlash.map((r) => r._id)).toEqual([slashDs._id]);
     expect(scanAllPlain.map((r) => r._id)).toEqual([plainDs._id]);
     expect(scanAllPlainSpace).toEqual([]);
+    expect(scanAllEmptyMixed.map((r) => r._id).sort()).toEqual(
+      [emptyModelDs._id, plainDs._id].sort()
+    );
 
     const scanExistingSlash = await repo.findModelIssueScanPage({
       teamId,
@@ -2673,6 +2699,21 @@ describe.each(obBackends)(
       await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
       await sql.raw(`ANALYZE TABLE \`${DatasetAncestorTableName}\``).execute(executor);
 
+      // 校验精简后的 datasets 物理列与类型（无冗余派生生成列，run_id 为 MEDIUMBLOB）。
+      const columnMeta = await sql<{ Field: string; Type: string }>`
+        SHOW COLUMNS FROM \`${sql.raw(DatasetTableName)}\`
+      `.execute(executor);
+      const typeByField = new Map(
+        columnMeta.rows.map((row) => [row.Field, row.Type.toLowerCase()])
+      );
+      expect(typeByField.has('vector_model_id_lower')).toBe(false);
+      expect(typeByField.has('agent_model_id_lower')).toBe(false);
+      expect(typeByField.has('vlm_model_id_lower')).toBe(false);
+      expect(typeByField.has('has_model_issues')).toBe(false);
+      expect(typeByField.has('is_deleted')).toBe(false);
+      expect(typeByField.get('collection_permission_task_run_id')).toBe('mediumblob');
+      expect(typeByField.get('rebuild_task_run_id')).toBe('mediumblob');
+
       const dsPkPattern = /TABLE GET\s*\|\s*datasets\s*\|/;
       const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
         executor,
@@ -2721,8 +2762,16 @@ describe.each(obBackends)(
           }
         },
         {
+          name: 'listModelIssueCandidates',
+          expectedIndex: /fg_ds_team_type_id|fg_ds_team_del_utime|fg_ds_team_del_parent/,
+          run: async () => {
+            const result = await repo.listModelIssueCandidates({ teamId });
+            expect(result.map((row) => row._id)).toContain(issueExplainDataset._id);
+          }
+        },
+        {
           name: 'findModelIssueScanPage(existingOnly=true)',
-          expectedIndex: /fg_ds_team_model_issues|fg_ds_has_issues_id/,
+          expectedIndex: /fg_ds_team_type_id|fg_ds_team_del_utime|fg_ds_team_del_parent/,
           run: async () => {
             const result = await repo.findModelIssueScanPage({
               teamId,
@@ -2734,9 +2783,20 @@ describe.each(obBackends)(
           }
         },
         {
+          name: 'findModelIssueScanPage(existingOnly=true, global)',
+          expectedIndex: /fg_ds_del_id/,
+          run: async () => {
+            const result = await repo.findModelIssueScanPage({
+              modelIds: ['AgentModel-Explain'],
+              existingOnly: true,
+              limit: 10
+            });
+            expect(result.map((row) => row._id)).toEqual([issueExplainDataset._id]);
+          }
+        },
+        {
           name: 'findModelIssueScanPage(existingOnly=false, small team)',
-          expectedIndex:
-            /fg_ds_team_del_utime|fg_ds_vec_model_l|fg_ds_agent_model_l|fg_ds_vlm_model_l/,
+          expectedIndex: /fg_ds_team_del_utime|fg_ds_team_del_parent|fg_ds_team_type_id/,
           run: async () => {
             const result = await repo.findModelIssueScanPage({
               teamId,
@@ -2749,7 +2809,7 @@ describe.each(obBackends)(
         },
         {
           name: 'findModelIssueScanPage(existingOnly=false, global high-selectivity)',
-          expectedIndex: /fg_ds_vec_model_l|fg_ds_agent_model_l|fg_ds_vlm_model_l/,
+          expectedIndex: /fg_ds_del_id/,
           run: async () => {
             const result = await repo.findModelIssueScanPage({
               modelIds: ['VecModel-Case'],
@@ -3076,10 +3136,13 @@ describe.each(obBackends)(
       const delCaptured = await captureNonTx(() => Array.fromAsync(repo.iterateDeletionRoots()));
       const delExplains = await explainQueries(delCaptured);
       const firstPageExplains = delExplains.filter(
-        (e) => e.sql.includes('`is_deleted`') && !e.sql.includes('`delete_time` >=')
+        (e) =>
+          e.sql.includes('`delete_time` is not null') &&
+          !e.sql.includes('`delete_time` >=') &&
+          !e.sql.includes('`_id` in')
       );
       const nextPageExplains = delExplains.filter(
-        (e) => e.sql.includes('`is_deleted`') && e.sql.includes('`delete_time` >=')
+        (e) => e.sql.includes('`delete_time` is not null') && e.sql.includes('`delete_time` >=')
       );
       const parentProbeExplains = delExplains.filter(
         (e) => e.sql.includes('`_id` in') && e.sql.includes('`delete_time` is not null')

@@ -212,7 +212,6 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       vlm_model: null,
       vlm_model_id: null,
       model_issues_json: null,
-      has_model_issues: 0,
       website_config_json: null,
       website_rebuild_pending: null,
       chunk_settings_json: null,
