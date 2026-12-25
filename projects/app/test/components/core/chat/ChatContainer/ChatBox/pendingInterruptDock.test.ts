@@ -10,6 +10,10 @@ import {
   getActivePendingInteractiveState,
   type DockInteractiveCard
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
+import {
+  createInterruptSessionState,
+  executeInterruptSubmit
+} from '@/components/core/chat/ChatContainer/ChatBox/utils/stop';
 import PendingInterruptDock from '@/components/core/chat/ChatContainer/ChatBox/Input/PendingInterruptDock';
 
 type FormControlCapture = {
@@ -637,7 +641,7 @@ describe('PendingInterruptDock', () => {
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
   });
 
-  it('resets Dock scroll container scrollTop to 0 when switching activeInterruptId and deduplicates same-frame userSelect double clicks', async () => {
+  it('resets Dock scroll container scrollTop to 0 when switching activeInterruptId and delegates duplicate-click locking to shared submit entry and disabled props', async () => {
     const selectA: Extract<DockInteractiveCard, { type: 'userSelect' }> = {
       type: 'userSelect',
       interruptId: 'int-sel-a',
@@ -658,15 +662,40 @@ describe('PendingInterruptDock', () => {
         userSelectOptions: [{ key: 'opt-2', value: 'No' }]
       }
     };
-    const onSubmitCard = vi.fn();
-    const renderDock = async (activeInterruptId: string) => {
+    const session = createInterruptSessionState<string>();
+    const submitDeferred = Promise.withResolvers<{
+      streamMode: 'existing' | 'attach';
+      acceptedInterruptIds: string[];
+    }>();
+    const submitApi = vi.fn(() => submitDeferred.promise);
+    const onSubmitCard = vi.fn((answer: { interruptId: string; payload?: unknown }) =>
+      executeInterruptSubmit({
+        session,
+        isSessionActive: () => true,
+        answerId: answer.interruptId,
+        submit: submitApi,
+        isStreamActive: () => false,
+        isRoundPending: () => false,
+        isChatTest: false,
+        draftPromptInput: String(answer.payload ?? ''),
+        onAccepted: vi.fn(),
+        onRefreshRecords: vi.fn(async () => undefined),
+        onAttachStream: vi.fn(() => true),
+        onSendPrompt: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const renderDockWithProps = async (
+      activeInterruptId: string,
+      submittingIds: ReadonlySet<string> = new Set<string>()
+    ) => {
       await act(async () => {
         root.render(
           React.createElement(PendingInterruptDock, {
             cards: [selectA, selectB],
             activeInterruptId,
             onSelectInterruptId: vi.fn(),
-            submittingIds: new Set<string>(),
+            submittingIds,
             isCancelling: false,
             onSubmitCard,
             onSubmitAgentAsk: vi.fn(),
@@ -676,24 +705,30 @@ describe('PendingInterruptDock', () => {
       });
     };
 
-    await renderDock('int-sel-a');
+    await renderDockWithProps('int-sel-a');
     const scrollBox = container.querySelector<HTMLDivElement>('[data-overflow-y="auto"]');
     expect(scrollBox).not.toBeNull();
     scrollBox!.scrollTop = 180;
     expect(scrollBox!.scrollTop).toBe(180);
 
     // 切换卡签后滚动条自动归零
-    await renderDock('int-sel-b');
+    await renderDockWithProps('int-sel-b');
     expect(scrollBox!.scrollTop).toBe(0);
 
-    // 同一渲染帧内双击选项按钮仅触发一次 onSubmitCard
+    // 同一渲染帧内双击选项按钮，由公共提交入口单一锁同步拦截，仅发 1 次底层请求
     const optBtn = container.querySelector<HTMLButtonElement>('button[data-option="No"]');
     expect(optBtn).not.toBeNull();
     await act(async () => {
       optBtn!.click();
       optBtn!.click();
     });
-    expect(onSubmitCard).toHaveBeenCalledTimes(1);
-    expect(onSubmitCard).toHaveBeenCalledWith({ interruptId: 'int-sel-b', payload: 'No' });
+    expect(submitApi).toHaveBeenCalledTimes(1);
+
+    // Dock 本身仅消费 submittingIds 禁用态 props
+    await renderDockWithProps('int-sel-b', new Set(['int-sel-b']));
+    expect(container.querySelector<HTMLButtonElement>('button[data-option="No"]')?.disabled).toBe(
+      true
+    );
+    submitDeferred.resolve({ streamMode: 'attach', acceptedInterruptIds: ['int-sel-b'] });
   });
 });

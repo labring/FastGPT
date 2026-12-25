@@ -757,16 +757,84 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(normalizedPayload.empty).toEqual({ value: '' });
     expect(normalizedPayload.count).toBe(0);
     expect(normalizedPayload.flag).toBe(false);
+    expect(normalizedPayload.withDefault).toBe('preset');
     expect(normalizedPayload.note).toBe('visible-note');
 
-    // 外发审核文本剔除全部密码字段（既不泄明文也不发密文），保留非密码字段
+    // 外发审核文本剔除全部密码字段（既不泄明文也不发密文），保留非密码字段（含补齐后的 defaultValue）
     const moderationText = formatInterruptAnswersText(
       [{ entry: formEntry, payload: normalizedPayload }],
       { omitPasswordFields: true }
     );
-    expect(moderationText).toBe(JSON.stringify({ count: 0, flag: false, note: 'visible-note' }));
+    expect(moderationText).toBe(
+      JSON.stringify({ count: 0, flag: false, note: 'visible-note', withDefault: 'preset' })
+    );
     expect(moderationText).not.toContain('plain-pass');
     expect(moderationText).not.toContain('secret');
+
+    // #5054579517：对象与兼容 JSON 字符串表单经同一 prompt.type 管道过滤密码字段，输出完全一致；不可解析字符串 fail-closed 返回空串
+    const objectPreview = formatInterruptAnswersText(
+      [
+        {
+          entry: formEntry,
+          payload: {
+            plain: 'plain-pass',
+            wrapped: { value: 'wrapped-pass' },
+            note: 'visible-note'
+          }
+        }
+      ],
+      { omitPasswordFields: true }
+    );
+    const jsonStringPreview = formatInterruptAnswersText(
+      [
+        {
+          entry: formEntry,
+          payload: JSON.stringify({
+            plain: 'plain-pass',
+            wrapped: { value: 'wrapped-pass' },
+            note: 'visible-note'
+          })
+        }
+      ],
+      { omitPasswordFields: true }
+    );
+    expect(jsonStringPreview).toBe(objectPreview);
+    expect(jsonStringPreview).toBe(JSON.stringify({ note: 'visible-note' }));
+    expect(jsonStringPreview).not.toContain('plain-pass');
+    expect(jsonStringPreview).not.toContain('wrapped-pass');
+    expect(
+      formatInterruptAnswersText([{ entry: formEntry, payload: '{"plain":"leak-raw"' }], {
+        omitPasswordFields: true
+      })
+    ).toBe('');
+
+    // #5054579519：必填 fileSelect 传入残缺文件项归一化清洗为 [] 后必须 400 拒绝
+    const requiredFileEntry = {
+      ...formEntry,
+      interruptId: 'int-req-file',
+      prompt: {
+        type: 'userInput' as const,
+        params: {
+          description: 'Upload required',
+          inputForm: [
+            {
+              type: FlowNodeInputTypeEnum.fileSelect,
+              key: 'attachments',
+              label: 'Attachments',
+              required: true
+            }
+          ]
+        }
+      }
+    };
+    expect(() =>
+      normalizeAndValidateInterruptAnswer({
+        entry: requiredFileEntry,
+        payload: {
+          attachments: [{ name: 'missing-url-and-key.pdf' }, { name: 'blank', url: '  ' }]
+        }
+      })
+    ).toThrow('Required interactive form field is missing: attachments');
 
     const updated = applyInteractiveAnswerToPersistedCard({
       card: {

@@ -729,7 +729,48 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
           teamId: params.teamId,
           interruptId: params.interruptId,
           interruptAnswers: params.interruptAnswers,
-          appVersionId: params.appVersionId
+          appVersionId: params.appVersionId,
+          // 持租期间检测到版本漂移时，仅按该旧断点精确身份（aiChatItemDataId + appVersionId + version + activeRun:null）
+          // 条件作废旧断点与旧卡片，绝不删改并发新版本轮次的断点或热运行状态。
+          onVersionMismatch: async (staleCheckpoint) => {
+            if (
+              staleCheckpoint.activeRun ||
+              !lease.getLeaseValue() ||
+              lease.leaseLostSignal.aborted
+            ) {
+              return;
+            }
+            await runInTransaction(
+              async (tx) => {
+                if (lease.leaseLostSignal.aborted) return;
+                const deletedCount = await chatCheckpointService.deleteByChat({
+                  sourceType: params.sourceType,
+                  sourceId: params.sourceId,
+                  chatId,
+                  aiChatItemDataId: staleCheckpoint.aiChatItemDataId,
+                  ...(staleCheckpoint.pendingInterrupts[0]?.interruptId
+                    ? { interruptId: staleCheckpoint.pendingInterrupts[0].interruptId }
+                    : {}),
+                  appVersionId: staleCheckpoint.appVersionId,
+                  version: staleCheckpoint.version ?? 0,
+                  requireNoActiveRun: true,
+                  tx
+                });
+                if (deletedCount === 0) return;
+                await updateChatItemInteractiveCardStatus({
+                  sourceType: params.sourceType,
+                  sourceId: params.sourceId,
+                  chatId,
+                  aiChatItemDataId: staleCheckpoint.aiChatItemDataId,
+                  interruptIds: staleCheckpoint.pendingInterrupts.map((entry) => entry.interruptId),
+                  fromStatus: 'pending',
+                  toStatus: 'expired',
+                  tx
+                });
+              },
+              { repos: [ChatCheckpointRepoToken, ChatItemRepoToken] }
+            );
+          }
         })
       : ({ kind: 'none' } as const);
 

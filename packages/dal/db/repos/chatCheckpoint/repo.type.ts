@@ -134,12 +134,15 @@ export type ChatCheckpointRepository = {
     }
   ) => Promise<ChatCheckpointDomainDTO>;
 
-  /** 物理删除单个会话下的活跃断点；传入 aiChatItemDataId / interruptId 时执行单条原子 CAS 过滤。 */
+  /** 物理删除单个会话下的活跃断点；传入 aiChatItemDataId / interruptId / appVersionId / version / requireNoActiveRun 时执行单条原子 CAS 过滤。 */
   deleteByChat: (
     params: ChatCheckpointScope &
       DbWriteOptions & {
         aiChatItemDataId?: string;
         interruptId?: string;
+        appVersionId?: string;
+        version?: number;
+        requireNoActiveRun?: boolean;
       }
   ) => Promise<number>;
 

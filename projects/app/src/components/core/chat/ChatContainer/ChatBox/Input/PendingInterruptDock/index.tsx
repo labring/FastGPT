@@ -146,7 +146,6 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
   const formIdPrefix = useId();
   const [formFileStates, setFormFileStates] = useState<Record<string, FormFileState>>({});
   const scrollBodyRef = useRef<HTMLDivElement>(null);
-  const submittingSelectIdsRef = useRef<Set<string>>(new Set());
 
   const handleRequestCancelAll = useCallback(() => {
     if (!onCancelAll || isCancelling || isSuspended) return;
@@ -187,14 +186,6 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
       scrollBodyRef.current.scrollTop = 0;
     }
   }, [activeWorkflowInterruptId]);
-
-  useEffect(() => {
-    for (const id of submittingSelectIdsRef.current) {
-      if (!submittingIds.has(id)) {
-        submittingSelectIdsRef.current.delete(id);
-      }
-    }
-  }, [submittingIds]);
 
   const formCards = useMemo(
     () =>
@@ -388,26 +379,13 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
             hideDescription
             isDisabled={isActiveSubmitting || isCancelling || isSuspended}
             onSelect={(value) => {
-              if (
-                isSuspended ||
-                isCancelling ||
-                isActiveSubmitting ||
-                submittingSelectIdsRef.current.has(activeCard.interruptId)
-              ) {
+              if (isSuspended || isCancelling || isActiveSubmitting) {
                 return;
               }
-              submittingSelectIdsRef.current.add(activeCard.interruptId);
-              const pendingSubmit = onSubmitCard({
+              void onSubmitCard({
                 interruptId: activeCard.interruptId,
                 payload: value
               });
-              void Promise.resolve(pendingSubmit)
-                .catch(() => undefined)
-                .finally(() => {
-                  if (!submittingIds.has(activeCard.interruptId)) {
-                    submittingSelectIdsRef.current.delete(activeCard.interruptId);
-                  }
-                });
             }}
           />
         )}

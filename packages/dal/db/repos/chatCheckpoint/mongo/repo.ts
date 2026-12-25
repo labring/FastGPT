@@ -265,11 +265,17 @@ export class MongoChatCheckpointRepository
     chatId,
     aiChatItemDataId,
     interruptId,
+    appVersionId,
+    version,
+    requireNoActiveRun,
     tx
   }: ChatCheckpointScope &
     DbWriteOptions & {
       aiChatItemDataId?: string;
       interruptId?: string;
+      appVersionId?: string;
+      version?: number;
+      requireNoActiveRun?: boolean;
     }): Promise<number> {
     const txOpts = this.txOpts(tx);
     const sourceOid = this.tryOid(sourceId);
@@ -282,7 +288,10 @@ export class MongoChatCheckpointRepository
         sourceId: sourceOid,
         chatId,
         ...(aiChatItemDataId ? { aiChatItemDataId } : {}),
-        ...(interruptId ? { 'pendingInterrupts.interruptId': interruptId } : {})
+        ...(interruptId ? { 'pendingInterrupts.interruptId': interruptId } : {}),
+        ...(appVersionId ? { appVersionId } : {}),
+        ...(version !== undefined ? buildVersionFilter(version) : {}),
+        ...(requireNoActiveRun ? { activeRun: null } : {})
       },
       txOpts
     );

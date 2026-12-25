@@ -241,6 +241,7 @@ const isUserInputRequiredValuePresent = (
     return false;
   }
   if (formItem.type === FlowNodeInputTypeEnum.password) {
+    if (getSecretCipherValue(value)) return true;
     if (typeof value === 'string') return value.length > 0;
     const secretVal = parseSecretValue(value);
     return Boolean(secretVal && 'value' in secretVal && secretVal.value.length > 0);
@@ -285,49 +286,70 @@ export const normalizeAndValidateInterruptAnswer = ({
       throw new UserConfigError('Interactive form answer payload is required');
     }
 
-    const fileSelectKeys = new Set(
-      entry.prompt.params.inputForm
-        .filter((item) => item.type === FlowNodeInputTypeEnum.fileSelect)
-        .map((item) => item.key)
-    );
     const normalizedRecord: Record<string, unknown> = { ...rawRecord };
+
+    // 单一流水线：先补入允许的 defaultValue -> 统一执行字段归一化 -> 对归一化最终值做必填校验并交付下游。
+    for (const formItem of entry.prompt.params.inputForm) {
+      const hasProvidedValue =
+        Object.hasOwn(normalizedRecord, formItem.key) &&
+        normalizedRecord[formItem.key] !== undefined;
+      if (hasProvidedValue || formItem.defaultValue === undefined) continue;
+      if (
+        formItem.type === FlowNodeInputTypeEnum.fileSelect &&
+        !Array.isArray(formItem.defaultValue)
+      ) {
+        continue;
+      }
+      normalizedRecord[formItem.key] = formItem.defaultValue;
+    }
+
+    for (const formItem of entry.prompt.params.inputForm) {
+      const fieldKey = formItem.key;
+      const fieldVal = normalizedRecord[fieldKey];
+      if (formItem.type === FlowNodeInputTypeEnum.fileSelect) {
+        if (Array.isArray(fieldVal)) {
+          normalizedRecord[fieldKey] = normalizeChatFileStoreValues(
+            fieldVal.map((item) => {
+              if (typeof item === 'string') return { url: item.trim() };
+              if (isPlainRecord(item)) {
+                return {
+                  ...item,
+                  ...(typeof item.url === 'string' ? { url: item.url.trim() } : {}),
+                  ...(typeof item.key === 'string' ? { key: item.key.trim() } : {})
+                };
+              }
+              return item;
+            })
+          );
+        }
+        continue;
+      }
+      if (formItem.type === FlowNodeInputTypeEnum.password) {
+        if (fieldVal === undefined) continue;
+        if (fieldVal === null) {
+          normalizedRecord[fieldKey] = encryptSecretValue({ value: '' });
+          continue;
+        }
+        if (typeof fieldVal === 'string') {
+          normalizedRecord[fieldKey] = encryptSecretValue({ value: fieldVal });
+          continue;
+        }
+        // 前端 SecretValueInput 提交 `{ value: string }`；严格拒绝 `{ secret }` 与 `{ ref }` 防止密文预言机与密钥引用穿透。
+        const secretValue = parseSecretValue(fieldVal);
+        if (!secretValue || !('value' in secretValue)) {
+          throw new UserConfigError(`Invalid password field payload: ${fieldKey}`);
+        }
+        normalizedRecord[fieldKey] = encryptSecretValue(secretValue);
+      }
+    }
 
     for (const formItem of entry.prompt.params.inputForm) {
       if (!formItem.required) continue;
-      const effectiveVal = Object.hasOwn(rawRecord, formItem.key)
-        ? rawRecord[formItem.key]
-        : formItem.defaultValue;
-      if (!isUserInputRequiredValuePresent(formItem, effectiveVal)) {
+      if (!isUserInputRequiredValuePresent(formItem, normalizedRecord[formItem.key])) {
         throw new UserConfigError(`Required interactive form field is missing: ${formItem.key}`);
       }
     }
 
-    for (const fieldKey of fileSelectKeys) {
-      const fieldVal = normalizedRecord[fieldKey];
-      if (Array.isArray(fieldVal)) {
-        normalizedRecord[fieldKey] = normalizeChatFileStoreValues(
-          fieldVal.map((item) => (typeof item === 'string' ? { url: item } : item))
-        );
-      }
-    }
-    for (const fieldKey of getUserInputPasswordKeys(entry)) {
-      const fieldVal = normalizedRecord[fieldKey];
-      if (fieldVal === undefined) continue;
-      if (fieldVal === null) {
-        normalizedRecord[fieldKey] = encryptSecretValue({ value: '' });
-        continue;
-      }
-      if (typeof fieldVal === 'string') {
-        normalizedRecord[fieldKey] = encryptSecretValue({ value: fieldVal });
-        continue;
-      }
-      // 前端 SecretValueInput 提交 `{ value: string }`；严格拒绝 `{ secret }` 与 `{ ref }` 防止密文预言机与密钥引用穿透。
-      const secretValue = parseSecretValue(fieldVal);
-      if (!secretValue || !('value' in secretValue)) {
-        throw new UserConfigError(`Invalid password field payload: ${fieldKey}`);
-      }
-      normalizedRecord[fieldKey] = encryptSecretValue(secretValue);
-    }
     return { normalizedPayload: normalizedRecord };
   }
 
@@ -352,31 +374,54 @@ export const formatInterruptAnswersText = (
     entry?: PendingInterruptEntry;
   })[],
   options?: { omitPasswordFields?: boolean }
-): string =>
-  answers
+): string => {
+  const serializeRecord = (
+    record: Record<string, unknown>,
+    entry?: PendingInterruptEntry
+  ): string => {
+    let payloadForText: Record<string, unknown> = record;
+    if (options?.omitPasswordFields) {
+      const passwordKeys = getUserInputPasswordKeys(entry);
+      const filteredEntries = Object.entries(record).filter(
+        ([key, val]) => !passwordKeys.has(key) && !(isPlainRecord(val) && parseSecretValue(val))
+      );
+      if (filteredEntries.length === 0) return '';
+      if (filteredEntries.length !== Object.keys(record).length) {
+        payloadForText = Object.fromEntries(filteredEntries);
+      }
+    }
+    try {
+      return JSON.stringify(payloadForText);
+    } catch {
+      return String(payloadForText);
+    }
+  };
+
+  return answers
     .map((item) => {
       if (item.payload === undefined || item.payload === null) return '';
+
+      // 与执行校验共用按 prompt.type 解析口径：userInput 统一将对象或 JSON 字符串解析为记录，
+      // 不可解析时 fail-closed 返回空串，绝不将未过滤 JSON 原文泄入分享 hookUrl 或审核。
+      if (item.entry?.prompt.type === 'userInput') {
+        const parsedRecord = parseRecordPayload(item.payload);
+        return parsedRecord ? serializeRecord(parsedRecord, item.entry) : '';
+      }
+
       const plainText = unwrapCompatSelectPayload(item.payload);
       if (plainText !== undefined) return plainText;
-      let payloadForText: unknown = item.payload;
-      if (options?.omitPasswordFields && isPlainRecord(item.payload)) {
-        const passwordKeys = getUserInputPasswordKeys(item.entry);
-        const filteredEntries = Object.entries(item.payload).filter(
-          ([key, val]) => !passwordKeys.has(key) && !(isPlainRecord(val) && parseSecretValue(val))
-        );
-        if (filteredEntries.length === 0) return '';
-        if (filteredEntries.length !== Object.keys(item.payload).length) {
-          payloadForText = Object.fromEntries(filteredEntries);
-        }
+      if (isPlainRecord(item.payload)) {
+        return serializeRecord(item.payload, item.entry);
       }
       try {
-        return JSON.stringify(payloadForText);
+        return JSON.stringify(item.payload);
       } catch {
-        return String(payloadForText);
+        return String(item.payload);
       }
     })
     .filter((part) => part.length > 0)
     .join('\n');
+};
 
 /**
  * 从已落盘（或待落盘）AI 消息的 `submitted` 表单卡片中，仅提取 `fileSelect` 字段下经校验归属的聊天 S3 文件 key，

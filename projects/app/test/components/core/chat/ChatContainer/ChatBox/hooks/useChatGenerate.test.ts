@@ -650,7 +650,9 @@ describe('useChatGenerate.sendPrompt', () => {
       };
       const originalAi = structuredClone(sourceAi);
       await act(async () => setRecords([sourceAi]));
-      await act(async () => generate.sendPrompt({ select, interactive }));
+      await act(async () => {
+        void generate.sendPrompt({ select, interactive });
+      });
       expect(records.map(({ obj }) => obj)).toEqual([
         ChatRoleEnum.AI,
         ChatRoleEnum.Human,

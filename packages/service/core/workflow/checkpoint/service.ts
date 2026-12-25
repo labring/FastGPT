@@ -120,6 +120,7 @@ export class ChatCheckpointService {
     interruptId,
     interruptAnswers,
     appVersionId,
+    onVersionMismatch,
     tx
   }: ChatCheckpointScope &
     DbReadOptions & {
@@ -127,6 +128,8 @@ export class ChatCheckpointService {
       interruptId?: string;
       interruptAnswers?: readonly WorkflowInterruptAnswerItem[];
       appVersionId?: string;
+      /** 可选：显式恢复命中版本漂移时在抛错前按精确旧断点快照执行条件失效清理。 */
+      onVersionMismatch?: (checkpoint: ChatCheckpointDomainDTO) => Promise<void>;
     }): Promise<ResolveChatCheckpointResult> {
     const active = await this.findByChat({
       sourceType,
@@ -154,6 +157,7 @@ export class ChatCheckpointService {
       if (!normalizedInterruptId && !hasExplicitAnswers) {
         return { kind: 'none' };
       }
+      await onVersionMismatch?.(active);
       throw new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR);
     }
 
@@ -227,12 +231,15 @@ export class ChatCheckpointService {
     });
   }
 
-  /** 物理删除单个会话下的活跃断点；传入 aiChatItemDataId / interruptId 时由底层执行单条原子 CAS 过滤。 */
+  /** 物理删除单个会话下的活跃断点；传入 aiChatItemDataId / interruptId / appVersionId / version / requireNoActiveRun 时由底层执行单条原子 CAS 过滤。 */
   async deleteByChat(
     params: ChatCheckpointScope &
       DbWriteOptions & {
         aiChatItemDataId?: string;
         interruptId?: string;
+        appVersionId?: string;
+        version?: number;
+        requireNoActiveRun?: boolean;
       }
   ): Promise<number> {
     return this.checkpointRepo.deleteByChat(params);

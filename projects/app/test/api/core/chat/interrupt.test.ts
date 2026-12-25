@@ -1157,18 +1157,10 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
 
     // 2. 外链 shareId 鉴权后回调 resolveQuestion：
     // 先校验 chat 存在性、publishSource 与 outLinkUid，再查 checkpoint 剥离 password；
-    // 同时模拟真实 authOutLinkChatStart 返回 authType=token 且外链已交接（outLink.tmbId !== chat.tmbId），合法访客须放行。
+    // 同时模拟真实 authOutLinkChatStart 返回 authType=token 且外链已交接（outLink.tmbId !== chat.tmbId），合法访客须放行；
+    // 对象与 JSON 字符串形态输出完全一致脱敏预览，不可解析字符串 fail-closed 返回空串。
     const sharePublishSource = { type: ChatSourceEnum.share, id: 'outlink-doc-1' } as const;
-    let capturedQuestion = '';
-    mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce({
-      _id: createEntityId(),
-      teamId,
-      tmbId: otherTmbId,
-      outLinkUid: 'share-uid-1',
-      source: ChatSourceEnum.share,
-      publishSource: sharePublishSource
-    });
-    mocks.findCheckpointByChat.mockResolvedValueOnce({
+    const sharePwCheckpoint = {
       _id: createEntityId(),
       teamId,
       sourceType: ChatSourceTypeEnum.app,
@@ -1180,11 +1172,11 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
         {
           interruptId: 'int-share-pw',
           scopePath: 'root/formPw',
-          priority: 1,
+          priority: 1 as const,
           rootEntryNodeId: 'formPw',
           sourceNodeId: 'formPw',
           prompt: {
-            type: 'userInput',
+            type: 'userInput' as const,
             params: {
               description: 'Secret form',
               inputForm: [
@@ -1213,62 +1205,221 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       ],
       createdAt: new Date(),
       updatedAt: new Date()
-    });
-    mocks.authShareChatRequest.mockImplementationOnce(async (params) => {
-      capturedQuestion = await params.resolveQuestion?.({
-        appId,
+    };
+    const runSharePwPreview = async (
+      payload: unknown,
+      opts: { runId?: string; rejectAuth?: boolean } = {}
+    ) => {
+      let question = 'unset';
+      mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce({
+        _id: createEntityId(),
         teamId,
-        publishSource: sharePublishSource,
+        tmbId: otherTmbId,
         outLinkUid: 'share-uid-1',
-        hasVerifiedMember: false
+        source: ChatSourceEnum.share,
+        publishSource: sharePublishSource
       });
-      return {
-        teamId,
-        tmbId,
-        app: { _id: appId, type: AppTypeEnum.workflow },
-        // 真实场景：外链交接后 outLink.tmbId (tmbId) !== chat.tmbId (otherTmbId)，且 authOutLinkChatStart 返回 authType=token
-        chat: {
-          chatId: 'chat-share-pw',
-          tmbId: otherTmbId,
+      mocks.findCheckpointByChat.mockResolvedValueOnce(sharePwCheckpoint);
+      mocks.authShareChatRequest.mockImplementationOnce(async (params) => {
+        question = await params.resolveQuestion?.({
+          appId,
+          teamId,
+          publishSource: sharePublishSource,
           outLinkUid: 'share-uid-1',
-          source: ChatSourceEnum.share,
-          publishSource: sharePublishSource
-        },
-        showCite: true,
-        authType: AuthUserTypeEnum.token,
-        uid: 'share-uid-1',
-        sourceName: 'Share',
-        publishSource: sharePublishSource,
-        responseAllData: false,
-        canReadModerationRecords: false,
-        hasVerifiedMember: false,
-        showRunningStatus: false
-      };
-    });
-    mocks.preChatRound.mockResolvedValueOnce(
-      makePreparedRound({ chatId: 'chat-share-pw', runId: 'run-share-pw' })
-    );
-    const shareRes = await submitHandler(
-      createReq({
+          hasVerifiedMember: false
+        });
+        if (opts.rejectAuth) throw ChatErrEnum.unAuthChat;
+        return {
+          teamId,
+          tmbId,
+          app: { _id: appId, type: AppTypeEnum.workflow },
+          // 真实场景：外链交接后 outLink.tmbId (tmbId) !== chat.tmbId (otherTmbId)，且 authOutLinkChatStart 返回 authType=token
+          chat: {
+            chatId: 'chat-share-pw',
+            tmbId: otherTmbId,
+            outLinkUid: 'share-uid-1',
+            source: ChatSourceEnum.share,
+            publishSource: sharePublishSource
+          },
+          showCite: true,
+          authType: AuthUserTypeEnum.token,
+          uid: 'share-uid-1',
+          sourceName: 'Share',
+          publishSource: sharePublishSource,
+          responseAllData: false,
+          canReadModerationRecords: false,
+          hasVerifiedMember: false,
+          showRunningStatus: false
+        };
+      });
+      if (!opts.rejectAuth) {
+        mocks.preChatRound.mockResolvedValueOnce(
+          makePreparedRound({ chatId: 'chat-share-pw', runId: opts.runId ?? 'run-share-pw' })
+        );
+      }
+      const req = createReq({
         outLinkAuthData: { shareId: 'share-1', outLinkUid: 'share-uid-1' },
         chatId: 'chat-share-pw',
+        answers: [{ interruptId: 'int-share-pw', payload }]
+      });
+      if (opts.rejectAuth) {
+        await expect(submitHandler(req, createRes())).rejects.toBe(ChatErrEnum.unAuthChat);
+        return { question, res: undefined };
+      }
+      const res = await submitHandler(req, createRes());
+      return { question, res };
+    };
+
+    const secretPayloadObj = {
+      secretToken: 'plain-secret-123',
+      secretObj: { value: 'obj-secret-456' },
+      publicNote: 'visible-note'
+    };
+    const objPreview = await runSharePwPreview(secretPayloadObj, { runId: 'run-share-pw' });
+    expect(objPreview.res).toMatchObject({ runId: 'run-share-pw', streamMode: 'attach' });
+    expect(objPreview.question).toContain('visible-note');
+    expect(objPreview.question).not.toContain('plain-secret-123');
+    expect(objPreview.question).not.toContain('obj-secret-456');
+
+    const strPreview = await runSharePwPreview(JSON.stringify(secretPayloadObj), {
+      runId: 'run-share-pw-str'
+    });
+    expect(strPreview.question).toBe(objPreview.question);
+    expect(strPreview.question).not.toContain('plain-secret-123');
+    expect(strPreview.question).not.toContain('obj-secret-456');
+
+    const invalidPreview = await runSharePwPreview('{"secretToken":"leak-raw"', {
+      rejectAuth: true
+    });
+    expect(invalidPreview.question).toBe('');
+
+    // #5054579519：热提交在入队前拒绝归一化为空的必填 fileSelect，并将补齐后的 defaultValue 写入收件箱
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-hot-form-val',
+      epoch: 1
+    });
+    const hotFormEntry = {
+      interruptId: 'int-hot-form-val',
+      scopePath: 'root/formHot',
+      priority: 1 as const,
+      rootEntryNodeId: 'formHot',
+      sourceNodeId: 'formHot',
+      prompt: {
+        type: 'userInput' as const,
+        params: {
+          description: 'Hot form',
+          inputForm: [
+            {
+              type: FlowNodeInputTypeEnum.input,
+              key: 'name',
+              label: 'Name',
+              required: true,
+              defaultValue: 'Alice'
+            },
+            {
+              type: FlowNodeInputTypeEnum.fileSelect,
+              key: 'docs',
+              label: 'Docs',
+              required: true
+            }
+          ]
+        }
+      }
+    };
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-hot-form-val',
+      activeInterrupts: [hotFormEntry],
+      consumedInterruptIds: [],
+      queuedAnswers: []
+    });
+    mocks.enqueueActiveRunAnswers.mockClear();
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-hot-form-val',
+          answers: [
+            {
+              interruptId: 'int-hot-form-val',
+              payload: { docs: [{ name: 'missing-url.pdf' }] }
+            }
+          ]
+        }),
+        createRes()
+      )
+    ).rejects.toThrow('Required interactive form field is missing: docs');
+    expect(mocks.enqueueActiveRunAnswers).not.toHaveBeenCalled();
+
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-hot-form-val',
+      epoch: 1
+    });
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-hot-form-val',
+      activeInterrupts: [hotFormEntry],
+      consumedInterruptIds: [],
+      queuedAnswers: []
+    });
+    mocks.enqueueActiveRunAnswers.mockResolvedValueOnce({
+      status: 'accepted',
+      acceptedInterruptIds: ['int-hot-form-val'],
+      runId: 'run-hot-form-val'
+    });
+    await submitHandler(
+      createReq({
+        appId,
+        chatId: 'chat-hot-form-val',
         answers: [
           {
-            interruptId: 'int-share-pw',
-            payload: {
-              secretToken: 'plain-secret-123',
-              secretObj: { value: 'obj-secret-456' },
-              publicNote: 'visible-note'
-            }
+            interruptId: 'int-hot-form-val',
+            payload: { docs: [{ name: 'ok.pdf', url: 'https://example.com/ok.pdf' }] }
           }
         ]
       }),
       createRes()
     );
-    expect(shareRes).toMatchObject({ runId: 'run-share-pw', streamMode: 'attach' });
-    expect(capturedQuestion).toContain('visible-note');
-    expect(capturedQuestion).not.toContain('plain-secret-123');
-    expect(capturedQuestion).not.toContain('obj-secret-456');
+    expect(mocks.enqueueActiveRunAnswers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'run-hot-form-val',
+        answers: [
+          expect.objectContaining({
+            interruptId: 'int-hot-form-val',
+            payload: expect.objectContaining({ name: 'Alice' })
+          })
+        ]
+      })
+    );
+
+    // #5054579512：迟到旧卡提交命中在途 v2 热运行时仅报过期，绝不停止 run-v2 或清空收件箱
+    mocks.setAgentRuntimeStop.mockClear();
+    mocks.clearActiveRun.mockClear();
+    mocks.enqueueActiveRunAnswers.mockClear();
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-v2',
+      epoch: 2
+    });
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-v2',
+      activeInterrupts: [makeSelectEntry('int-v2')],
+      consumedInterruptIds: [],
+      queuedAnswers: []
+    });
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-v2-hot',
+          answers: [{ interruptId: 'int-v1-stale', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).rejects.toThrow(ChatErrEnum.chatInterruptExpired);
+    expect(mocks.setAgentRuntimeStop).not.toHaveBeenCalled();
+    expect(mocks.clearActiveRun).not.toHaveBeenCalled();
+    expect(mocks.enqueueActiveRunAnswers).not.toHaveBeenCalled();
 
     // 未鉴权 chatId（不同 publishSource / 不同 outLinkUid）绝不得查询主库 checkpoint 或泄露原始答案
     mocks.findCheckpointByChat.mockClear();

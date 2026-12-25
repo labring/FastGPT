@@ -2058,4 +2058,111 @@ describe('prepare chat round', () => {
     });
     expect(secondSealed).toEqual([]);
   });
+
+  it('expires only the exact version-mismatched stale checkpoint under lease CAS without touching newer v2 cold checkpoints or active runs', async () => {
+    const chatId = `chat-ver-cas-${createEntityId()}`;
+    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: testAppId, chatId };
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    const seedRound = async (ver: string, dataId: string, interruptId: string, nodeId: string) => {
+      const prompt = {
+        type: 'userSelect' as const,
+        params: { description: ver, userSelectOptions: [{ key: 'k1', value: 'Yes' }] }
+      };
+      await insertChatItemDoc({
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        appId: testAppId,
+        chatId,
+        dataId,
+        obj: ChatRoleEnum.AI,
+        value: [{ interactive: { ...prompt, interruptId, status: 'pending' } }]
+      });
+      return chatCheckpointService.saveSuspendedCheckpoint({
+        ...scope,
+        teamId: testTeamId,
+        aiChatItemDataId: dataId,
+        appVersionId: ver,
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId,
+            scopePath: `root/${nodeId}`,
+            priority: 1,
+            rootEntryNodeId: nodeId,
+            sourceNodeId: nodeId,
+            prompt
+          }
+        ]
+      });
+    };
+    const submitStaleV1 = () =>
+      preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            appVersionId: 'ver-2',
+            interruptAnswers: [{ interruptId: 'int-v1', payload: 'Yes' }],
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+
+    // 1. 库内为 v1 旧冷断点，收到 v2 显式恢复请求：服务端持租事务内精确作废 v1 断点与旧卡，再抛 versionChanged
+    const v1Checkpoint = await seedRound('ver-1', 'ai-v1', 'int-v1', 'sel1');
+    await expect(submitStaleV1()).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
+    expect(await chatCheckpointService.findByChat(scope)).toBeNull();
+    const expiredV1Ai = await findOneChatItemDoc({ appId: testAppId, chatId, dataId: 'ai-v1' });
+    expect(expiredV1Ai?.obj === ChatRoleEnum.AI && expiredV1Ai.value[0]?.interactive?.status).toBe(
+      'expired'
+    );
+
+    // 2. 同一会话随后开启 v2 新冷断点：迟到 v1 提交返回 expired 且绝不删改 int-v2；带 v1 CAS 条件的删除同样返回 0
+    await seedRound('ver-2', 'ai-v2', 'int-v2', 'sel2');
+    await expect(submitStaleV1()).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    expect(
+      await chatCheckpointService.deleteByChat({
+        ...scope,
+        aiChatItemDataId: v1Checkpoint.aiChatItemDataId,
+        interruptId: 'int-v1',
+        appVersionId: 'ver-1',
+        version: v1Checkpoint.version ?? 0,
+        requireNoActiveRun: true
+      })
+    ).toBe(0);
+    const intactV2Checkpoint = await chatCheckpointService.findByChat(scope);
+    expect(intactV2Checkpoint?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+      'int-v2'
+    ]);
+    const intactV2Ai = await findOneChatItemDoc({ appId: testAppId, chatId, dataId: 'ai-v2' });
+    expect(intactV2Ai?.obj === ChatRoleEnum.AI && intactV2Ai.value[0]?.interactive?.status).toBe(
+      'pending'
+    );
+
+    // 3. 同一断点存在在途 activeRun 时，requireNoActiveRun=true 原子保护绝不误删在途收件箱
+    const ckptRepo = injectRepo(ChatCheckpointRepoToken);
+    await ckptRepo.initActiveRun?.({
+      ...scope,
+      teamId: testTeamId,
+      aiChatItemDataId: 'ai-v2',
+      appVersionId: 'ver-2',
+      runId: 'run-v2',
+      initialActiveEntries: intactV2Checkpoint?.pendingInterrupts ?? []
+    });
+    expect(
+      await chatCheckpointService.deleteByChat({
+        ...scope,
+        aiChatItemDataId: 'ai-v2',
+        appVersionId: 'ver-2',
+        requireNoActiveRun: true
+      })
+    ).toBe(0);
+    expect((await ckptRepo.findActiveRunByChat?.(scope))?.runId).toBe('run-v2');
+  });
 });

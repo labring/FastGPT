@@ -55,7 +55,7 @@ export type SendPromptFnType = (
     /** 异步取消未决交互前已提前捕获的输入快照，避免等待期间用户补充编辑被误清。 */
     submittedInput?: ChatInputSubmission;
   }
-) => void;
+) => Promise<void> | void;
 
 export type ChatGenerateStatusChangePayload = {
   sourceTarget: ChatSourceTarget;

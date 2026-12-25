@@ -7,7 +7,10 @@ import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { createTestVariableContext, createTestWorkflowDispatch } from '../context/fixtures';
 import { dispatchFormInput as dispatchFormInputWithoutContext } from '@fastgpt/service/core/workflow/dispatch/interactive/formInput';
@@ -18,6 +21,8 @@ import {
   type UserInputFormItemType
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+import { matchAndValidateInterruptAnswers } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 
 const createFormInputResumeContext = (
   nodeId: string,
@@ -627,6 +632,112 @@ describe('dispatchFormInput', () => {
     expect(interactive.params.inputForm[0].max).toBe(0);
     expect(interactive.params.inputForm[2].maxLength).toBeUndefined();
     expect(interactive.params.inputForm[3].minLength).toBeUndefined();
+  });
+
+  it('propagates validated defaultValue into formInputResult via real checkpoint matching and rejects malformed fileSelect before dispatch', async () => {
+    const inputForm: UserInputFormItemType[] = [
+      {
+        type: FlowNodeInputTypeEnum.input,
+        key: 'name',
+        label: 'Name',
+        required: true,
+        defaultValue: 'Alice'
+      },
+      { type: FlowNodeInputTypeEnum.numberInput, key: 'count', label: 'Count', required: true },
+      { type: FlowNodeInputTypeEnum.switch, key: 'flag', label: 'Flag', required: true },
+      { type: FlowNodeInputTypeEnum.fileSelect, key: 'docs', label: 'Docs', required: true }
+    ];
+    const interruptEntry = {
+      interruptId: 'int-form-default',
+      scopePath: 'root',
+      rootEntryNodeId: 'form-default',
+      sourceNodeId: 'form-default',
+      priority: 1 as const,
+      prompt: { type: 'userInput' as const, params: { description: 'Fill', inputForm } }
+    };
+    const match = (payload: Record<string, unknown>) =>
+      matchAndValidateInterruptAnswers({
+        entries: [interruptEntry],
+        answers: [{ interruptId: 'int-form-default', payload }],
+        requireSubmitMode: true
+      });
+
+    // 残缺 fileSelect 项清洗为 [] 后在入队/派发前被 400 UserConfigError 拒绝
+    expect(() => match({ count: 0, flag: false, docs: [{ name: 'only-name.pdf' }] })).toThrow(
+      UserConfigError
+    );
+
+    // 省略带 defaultValue 的必填字段 name，校验通过且默认值 + 0 + false 一并交付下游 formInputResult
+    const checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: { scopes: {}, pendingInterrupts: [interruptEntry] },
+      answeringInterrupts: match({
+        count: 0,
+        flag: false,
+        docs: [{ name: 'ok.pdf', url: 'https://example.com/ok.pdf' }]
+      })
+    });
+    const node = {
+      nodeId: 'form-default',
+      name: 'Form Default',
+      flowNodeType: FlowNodeTypeEnum.formInput,
+      isEntry: true,
+      inputs: [],
+      outputs: []
+    };
+    const valueTypeByInput = {
+      [FlowNodeInputTypeEnum.numberInput]: WorkflowIOValueTypeEnum.number,
+      [FlowNodeInputTypeEnum.switch]: WorkflowIOValueTypeEnum.boolean,
+      [FlowNodeInputTypeEnum.fileSelect]: WorkflowIOValueTypeEnum.arrayString
+    } as const;
+    const resumed = await dispatchFormInput({
+      timezone: 'UTC',
+      externalProvider: {},
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        name: 'App'
+      },
+      runningUserInfo: {
+        username: 'u',
+        teamName: 't',
+        memberName: 'u',
+        contact: '',
+        teamId: 'team-1',
+        tmbId: 'tmb-1'
+      },
+      uid: 'u1',
+      chatId: 'c1',
+      responseChatItemId: 'ai1',
+      stream: false,
+      histories: [],
+      runtimeNodes: [node],
+      runtimeNodesMap: new Map([[node.nodeId, node]]),
+      runtimeEdges: [],
+      node,
+      usagePush: () => undefined,
+      nodeSummary: { llmInputTokens: 0, llmOutputTokens: 0, mergeNodeSummary: () => undefined },
+      params: {
+        [NodeInputKeyEnum.description]: 'Fill',
+        [NodeInputKeyEnum.userInputForms]: inputForm.map((item) => ({
+          ...item,
+          valueType:
+            valueTypeByInput[item.type as keyof typeof valueTypeByInput] ??
+            WorkflowIOValueTypeEnum.string
+        }))
+      },
+      query: [],
+      checkpointContext
+    });
+
+    expect(resumed.data?.[NodeOutputKeyEnum.formInputResult]).toEqual({
+      name: 'Alice',
+      count: 0,
+      flag: false,
+      docs: ['https://example.com/ok.pdf']
+    });
+    expect(resumed.data?.name).toBe('Alice');
   });
 });
 

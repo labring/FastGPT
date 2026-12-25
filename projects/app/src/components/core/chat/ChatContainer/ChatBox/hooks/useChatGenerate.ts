@@ -493,7 +493,7 @@ export const useChatGenerate = ({
       // 变量校验可能异步完成，发送快照必须在点击时固定，避免期间编辑的内容被清掉。
       const submission =
         submittedInput ?? (clearInput ? captureSubmittedInput({ text, files }) : undefined);
-      variablesForm.handleSubmit(
+      return variablesForm.handleSubmit(
         async ({ variables = {} }) => {
           if (!onStartChat) return;
           if (

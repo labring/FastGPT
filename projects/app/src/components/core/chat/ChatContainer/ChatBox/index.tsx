@@ -215,11 +215,13 @@ const ChatBox = ({
   const [submittingInterruptIds, setSubmittingInterruptIds] = useState<Set<string>>(
     () => new Set()
   );
-  const submittingInterruptIdsRef = useRef<Set<string>>(new Set());
   const [activeInterruptSelection, setActiveInterruptSelection] =
     useState<ActiveInterruptSelection>({ interruptId: '', cardIds: [] });
   const [isCancellingInterrupts, setIsCancellingInterrupts] = useState(false);
   const interruptSessionRef = useRef(createInterruptSessionState<ChatBoxInputType>());
+  const syncSubmittingInterruptIds = useMemoizedFn(() => {
+    setSubmittingInterruptIds(new Set(interruptSessionRef.current.submittingIds));
+  });
   const pendingAttachIdsRef = useRef<Map<string, Set<string>>>(new Map());
   const pendingHotIdsRef = useRef<Map<string, Set<string>>>(new Map());
   const {
@@ -353,12 +355,8 @@ const ChatBox = ({
         activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
       const clearSubmitting = () => {
         if (!isStillActive()) return;
-        unlockIds.forEach((id) => submittingInterruptIdsRef.current.delete(id));
-        setSubmittingInterruptIds((prev) => {
-          const next = new Set(prev);
-          unlockIds.forEach((id) => next.delete(id));
-          return next;
-        });
+        unlockIds.forEach((id) => interruptSessionRef.current.submittingIds.delete(id));
+        syncSubmittingInterruptIds();
       };
 
       if (!isStillActive()) return;
@@ -556,10 +554,9 @@ const ChatBox = ({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on chat switch
     setQuestionGuide([]);
     setChatGeneratingConflict(undefined);
-    submittingInterruptIdsRef.current.clear();
-    setSubmittingInterruptIds(new Set());
     setActiveInterruptSelection({ interruptId: '', cardIds: [] });
     invalidateInterruptSession(interruptSession, { resetCancelling: true });
+    setSubmittingInterruptIds(new Set());
     setIsCancellingInterrupts(false);
     pendingAttachIdsRef.current.clear();
     pendingHotIdsRef.current.clear();
@@ -650,6 +647,7 @@ const ChatBox = ({
       session: interruptSessionRef.current,
       isSessionActive,
       onCancellingChange: setIsCancellingInterrupts,
+      onSyncSubmitting: syncSubmittingInterruptIds,
       run: async (isStaleStop) => {
         await requestStopAndAbortClient({
           requestStop: () =>
@@ -667,8 +665,6 @@ const ChatBox = ({
         const targetKey = `${targetSourceKey}:${targetChatId}`;
         pendingAttachIdsRef.current.delete(targetKey);
         pendingHotIdsRef.current.delete(targetKey);
-        submittingInterruptIdsRef.current.clear();
-        setSubmittingInterruptIds(new Set());
         setActiveInterruptSelection({ interruptId: '', cardIds: [] });
 
         if (!targetChatId) {
@@ -779,7 +775,7 @@ const ChatBox = ({
     if (
       hasPendingPaymentPause ||
       interruptSessionRef.current.isCancelling ||
-      submittingInterruptIdsRef.current.has(answer.interruptId)
+      interruptSessionRef.current.submittingIds.has(answer.interruptId)
     ) {
       return;
     }
@@ -814,17 +810,13 @@ const ChatBox = ({
     };
 
     // 首页对话（chatHome）、非 App 源与编辑器草稿静止冷态（chatTest）均不走已发布 App 断点提交接口，
-    // 直接沿用原对话入口 sendPrompt。
-    if (
+    // 直接沿用原对话入口 sendPrompt，但共享同一套同步提交锁避免同帧重入。
+    const useDirectSendPrompt =
       chatType === ChatTypeEnum.home ||
       sourceTarget.sourceType !== ChatSourceTypeEnum.app ||
-      (chatType === ChatTypeEnum.test && !isRoundPending)
-    ) {
-      sendPrompt(draftPromptInput);
-      return;
-    }
+      (chatType === ChatTypeEnum.test && !isRoundPendingRef.current);
 
-    if (!chatId) return;
+    if (!useDirectSendPrompt && !chatId) return;
 
     const submitTarget =
       outLinkAuthData?.shareId && outLinkAuthData?.outLinkUid
@@ -836,17 +828,11 @@ const ChatBox = ({
     const isSessionActive = () =>
       activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
 
-    submittingInterruptIdsRef.current.add(answerId);
-    setSubmittingInterruptIds((prev) => {
-      const next = new Set(prev);
-      next.add(answerId);
-      return next;
-    });
-
     await executeInterruptSubmit({
       session: interruptSessionRef.current,
       isSessionActive,
       answerId,
+      useDirectSendPrompt,
       submit: () =>
         postSubmitChatInterrupt({
           ...submitTarget,
@@ -872,16 +858,6 @@ const ChatBox = ({
         targetRef.set(targetKey, existingSet);
       },
       onRefreshRecords: () => refreshChatRecords(),
-      onExpireVersionChanged: async () => {
-        await postCancelChatInterrupt({
-          ...chatAuthTarget,
-          chatId: targetChatId
-        }).catch(() => undefined);
-        const refreshed = await refreshChatRecords().catch(() => undefined);
-        if (isSessionActive() && (!refreshed || refreshed.length === 0)) {
-          setChatRecords(expirePendingInterruptsInHistories(chatRecordsRef.current ?? chatRecords));
-        }
-      },
       onAttachStream: () => attachInterruptStream(),
       onSendPrompt: (input) => sendPrompt(input),
       onError: (error) => {
@@ -892,15 +868,7 @@ const ChatBox = ({
           isClosable: true
         });
       },
-      onClearSubmitting: () => {
-        submittingInterruptIdsRef.current.delete(answerId);
-        setSubmittingInterruptIds((prev) => {
-          if (!prev.has(answerId)) return prev;
-          const next = new Set(prev);
-          next.delete(answerId);
-          return next;
-        });
-      }
+      onSyncSubmitting: syncSubmittingInterruptIds
     });
   });
 
@@ -909,6 +877,7 @@ const ChatBox = ({
     if (session.isCancelling) return;
     if (!chatId) {
       invalidateInterruptSession(session);
+      syncSubmittingInterruptIds();
       setActiveInterruptSelection({ interruptId: '', cardIds: [] });
       setChatRecords(expirePendingInterruptsInHistories(chatRecordsRef.current ?? chatRecords));
       return;
@@ -929,6 +898,7 @@ const ChatBox = ({
       session,
       isSessionActive,
       onCancellingChange: setIsCancellingInterrupts,
+      onSyncSubmitting: syncSubmittingInterruptIds,
       run: async (isStaleCancel) => {
         try {
           // 复用标准停止收尾器：静止冷态 0ms 直通，热态等待在途 SSE 排空并兜底 abort，杜绝晚到帧倒灌或幽灵重开 Dock。
@@ -946,8 +916,6 @@ const ChatBox = ({
           const targetKey = `${targetSourceKey}:${targetChatId}`;
           pendingAttachIdsRef.current.delete(targetKey);
           pendingHotIdsRef.current.delete(targetKey);
-          submittingInterruptIdsRef.current.clear();
-          setSubmittingInterruptIds(new Set());
           setActiveInterruptSelection({ interruptId: '', cardIds: [] });
 
           const refreshedRecords = await refreshChatRecords().catch(() => undefined);
@@ -1087,10 +1055,9 @@ const ChatBox = ({
     restartChat() {
       abortRequest('leave');
       subAgentStreamStore.reset();
-      submittingInterruptIdsRef.current.clear();
-      setSubmittingInterruptIds(new Set());
       setActiveInterruptSelection({ interruptId: '', cardIds: [] });
       invalidateInterruptSession(interruptSessionRef.current, { resetCancelling: true });
+      syncSubmittingInterruptIds();
       setIsCancellingInterrupts(false);
       pendingAttachIdsRef.current.clear();
       pendingHotIdsRef.current.clear();
