@@ -52,7 +52,7 @@ export const seedTestTeamMember = async (
   } = {}
 ): Promise<SeededTestTeamMember> => {
   const {
-    username = `test_user_${createEntityId().slice(0, 12)}`,
+    username = `test_user_${createEntityId()}`,
     password = '123456',
     teamId,
     teamName = username,
@@ -132,7 +132,7 @@ export const seedTestApp = async (params: {
   const {
     teamId,
     tmbId,
-    name = `test_app_${createEntityId().slice(0, 8)}`,
+    name = `test_app_${createEntityId()}`,
     type = AppTypeEnum.simple,
     version = 'v2',
     parentId,
@@ -177,8 +177,8 @@ export const seedTestDatasetAndCollection = async (params: {
   const {
     teamId,
     tmbId,
-    datasetName = `test_dataset_${createEntityId().slice(0, 8)}`,
-    collectionName = `test_collection_${createEntityId().slice(0, 8)}`,
+    datasetName = `test_dataset_${createEntityId()}`,
+    collectionName = `test_collection_${createEntityId()}`,
     collectionType = DatasetCollectionTypeEnum.file,
     tx
   } = params;

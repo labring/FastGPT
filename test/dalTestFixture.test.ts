@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AppRegistrationRepoToken } from '@fastgpt/dal/db/repos/appRegistration/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -8,6 +9,7 @@ import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getActiveTestDbDialect, insertActiveTestRawRow } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { Types } from '@fastgpt/service/common/mongo';
 import {
   seedTestApp,
   seedTestDatasetAndCollection,
@@ -19,6 +21,7 @@ describe('root dual-dialect test infra (globalSetup + setup + dalTestFixture)', 
     process.env.FASTGPT_TEST_DB_DIALECT?.trim() === 'oceanbase' ? 'oceanbase' : 'mongo';
   let leakedAppId = '';
   let leakedTeamId = '';
+  let leakedRawRegistrationId = '';
 
   it('activates the requested dialect without ambient cross-dialect fallback', () => {
     expect(getActiveTestDbDialect()).toBe(expectedDialect);
@@ -34,6 +37,13 @@ describe('root dual-dialect test infra (globalSetup + setup + dalTestFixture)', 
   it('seeds team member, app, dataset, and collection via Repo tokens and supports real rollback + afterCommit', async () => {
     const member = await seedTestTeamMember();
     leakedTeamId = member.teamId;
+
+    // 同一测试同一秒内连续调用不得因 ID 截断撞 users.username 唯一键。
+    const teammate = await seedTestTeamMember({ teamId: member.teamId });
+    const otherTenantMember = await seedTestTeamMember();
+    expect(new Set([member.username, teammate.username, otherTenantMember.username]).size).toBe(3);
+    expect(teammate.teamId).toBe(member.teamId);
+    expect(otherTenantMember.teamId).not.toBe(member.teamId);
 
     const app = await seedTestApp({ teamId: member.teamId, tmbId: member.tmbId, name: 'Seed App' });
     leakedAppId = app._id;
@@ -128,14 +138,15 @@ describe('root dual-dialect test infra (globalSetup + setup + dalTestFixture)', 
 
     // 验证 insertActiveTestRawRow 兼容双引擎并纳入用例后脏清理。
     const rawId = createEntityId();
+    leakedRawRegistrationId = rawId;
     const rawTime = new Date('2026-01-01T00:00:00.000Z');
     await insertActiveTestRawRow({
       mongo: {
         collection: 'app_registrations',
         doc: {
-          _id: rawId,
-          teamId: member.teamId,
-          tmbId: member.tmbId,
+          _id: new Types.ObjectId(rawId),
+          teamId: new Types.ObjectId(member.teamId),
+          tmbId: new Types.ObjectId(member.tmbId),
           createdAt: rawTime
         }
       },
@@ -149,14 +160,27 @@ describe('root dual-dialect test infra (globalSetup + setup + dalTestFixture)', 
         }
       }
     });
+    expect(
+      await injectRepo(AppRegistrationRepoToken).findById({
+        teamId: member.teamId,
+        id: rawId
+      })
+    ).toBeTruthy();
   }, 90_000);
 
   it('cleans seeded records from the previous test case automatically', async () => {
     expect(leakedAppId).toBeTruthy();
+    expect(leakedRawRegistrationId).toBeTruthy();
     expect(
       await injectRepo(AppRepoToken).findActiveById({
         teamId: leakedTeamId,
         id: leakedAppId
+      })
+    ).toBeNull();
+    expect(
+      await injectRepo(AppRegistrationRepoToken).findById({
+        teamId: leakedTeamId,
+        id: leakedRawRegistrationId
       })
     ).toBeNull();
   });

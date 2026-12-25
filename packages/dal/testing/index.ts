@@ -4030,7 +4030,6 @@ const TEST_SUITE_CREATE_TABLE_RE =
   /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
 const TEST_SUITE_SQL_COMMENTS_AND_STRINGS_RE =
   /'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|--[^\n]*/g;
-const TEST_SUITE_SQL_COMMENTS_ONLY_RE = /\/\*[\s\S]*?\*\/|--[^\n]*/g;
 const TEST_SUITE_TABLE_REF_RE =
   /\b(?:FROM|JOIN|INTO|UPDATE|TABLE|DESCRIBE|DESC)\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
 const TEST_SUITE_CLAUSE_STOP_RE =
@@ -4049,18 +4048,12 @@ const TEST_SUITE_MUTATING_KEYWORDS = new Set([
 const stripSqlCommentsAndStrings = (sqlText: string): string =>
   sqlText.replace(TEST_SUITE_SQL_COMMENTS_AND_STRINGS_RE, ' ');
 
-const stripSqlCommentsKeepingQuoted = (sqlText: string): string =>
-  sqlText.replace(TEST_SUITE_SQL_COMMENTS_ONLY_RE, ' ');
-
 const buildOceanBaseDdlMap = (ddls: readonly string[]): Map<string, string[]> => {
   const map = new Map<string, string[]>();
   for (const ddl of ddls) {
     const trimmed = ddl.trim();
     if (trimmed.length === 0) continue;
-    const masked = stripSqlCommentsKeepingQuoted(trimmed).replace(
-      /'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"/g,
-      ' '
-    );
+    const masked = stripSqlCommentsAndStrings(trimmed);
     for (const match of masked.matchAll(TEST_SUITE_CREATE_TABLE_RE)) {
       const tableName = match[1] ?? match[2];
       if (!tableName) continue;
@@ -4541,27 +4534,29 @@ export const createOceanBaseTestSuite = async ({
         const executor = db.getExecutor();
         if (!wrappedExecutors.has(executor)) {
           wrappedExecutors.add(executor);
-          restorers.push(
-            patchOceanBaseSuiteExecutor(executor, async (compiledQuery) => {
-              const stripped = stripSqlCommentsAndStrings(compiledQuery.sql);
-              const referenced = extractReferencedOceanBaseTables(stripped, knownTables);
-              if (referenced.length > 0) {
-                await ensureTables(referenced, physicalDs);
-              }
-              if (cleaningDepth === 0) {
-                const mutation = analyzeOceanBaseMutation(compiledQuery.sql, knownTables);
-                if (mutation.mutating) {
-                  if (mutation.tables.length > 0) {
-                    for (const table of mutation.tables) {
-                      dirtyByDs[physicalDs].add(table);
-                    }
-                  } else {
-                    needsFullCleanupByDs[physicalDs] = true;
+          const restore = patchOceanBaseSuiteExecutor(executor, async (compiledQuery) => {
+            const stripped = stripSqlCommentsAndStrings(compiledQuery.sql);
+            const referenced = extractReferencedOceanBaseTables(stripped, knownTables);
+            if (referenced.length > 0) {
+              await ensureTables(referenced, physicalDs);
+            }
+            if (cleaningDepth === 0) {
+              const mutation = analyzeOceanBaseMutation(compiledQuery.sql, knownTables);
+              if (mutation.mutating) {
+                if (mutation.tables.length > 0) {
+                  for (const table of mutation.tables) {
+                    dirtyByDs[physicalDs].add(table);
                   }
+                } else {
+                  needsFullCleanupByDs[physicalDs] = true;
                 }
               }
-            })
-          );
+            }
+          });
+          // 仅持有池级执行器的恢复句柄，避免高频事务测试滞留已关闭的 trx 实例直至 afterAll。
+          if (args.nativeTx === undefined) {
+            restorers.push(restore);
+          }
         }
         return db;
       };
@@ -4627,17 +4622,12 @@ export const createOceanBaseTestSuite = async ({
       const physicalDs = resolvePhysicalDs(datasource);
       await ensureTables([table], physicalDs);
       const targetDb = runtimeDeps.oceanBaseExecutorResolver({ datasource: physicalDs });
-      cleaningDepth += 1;
-      try {
-        await targetDb.insertInto(table).values(row).execute();
-      } finally {
-        cleaningDepth -= 1;
-      }
       if (knownTables.has(table)) {
         dirtyByDs[physicalDs].add(table);
       } else {
         needsFullCleanupByDs[physicalDs] = true;
       }
+      await targetDb.insertInto(table).values(row).execute();
     };
 
     let closePromise: Promise<void> | undefined;

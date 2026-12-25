@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { escapeOceanBaseLikePattern } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { runInTransaction, unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
 import {
@@ -19,6 +20,7 @@ const REQUIRE_OB = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
 
 const TABLE_A = '_fg_test_dialect_a';
 const TABLE_B = '_fg_test_dialect_b';
+const TABLE_C = '_fg_test_dialect_c';
 const TABLE_DDL_A = `CREATE TABLE IF NOT EXISTS \`${TABLE_A}\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`name\` VARCHAR(128) NOT NULL,
@@ -30,6 +32,12 @@ const TABLE_DDL_B = `CREATE TABLE IF NOT EXISTS \`${TABLE_B}\` (
   \`tag\` VARCHAR(128) NOT NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_td_b_tag\` (\`tag\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+const TABLE_DDL_C = `CREATE TABLE IF NOT EXISTS \`${TABLE_C}\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`label\` VARCHAR(128) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_td_c_label\` (\`label\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 describe('resolveTestDbDialectConfig', () => {
@@ -182,7 +190,7 @@ describe('OceanBase test suite lifecycle (live OB)', () => {
       suite = await createOceanBaseTestSuite({
         uri: LIVE_OB_URI,
         dbPrefix: provisioned.dbPrefix,
-        ddls: [TABLE_DDL_A, TABLE_DDL_B]
+        ddls: [TABLE_DDL_A, TABLE_DDL_B, TABLE_DDL_C]
       });
 
       // 1. 纯 OceanBase 运行态绝不挂载 fallbackMongo。
@@ -198,6 +206,15 @@ describe('OceanBase test suite lifecycle (live OB)', () => {
       const readEmpty = await db.selectFrom(TABLE_A).selectAll().execute();
       expect(readEmpty).toEqual([]);
       expect(suite.getCreatedTables()).toEqual([TABLE_A]);
+      expect(suite.getDirtyTables()).toEqual([]);
+
+      // 2b. stream() 首次访问未建表时同样走惰性建表且不误标脏表。
+      const emptyStreamRows: unknown[] = [];
+      for await (const row of db.selectFrom(TABLE_C).selectAll().stream()) {
+        emptyStreamRows.push(row);
+      }
+      expect(emptyStreamRows).toEqual([]);
+      expect(suite.getCreatedTables().sort()).toEqual([TABLE_A, TABLE_C]);
       expect(suite.getDirtyTables()).toEqual([]);
 
       // 3. 事务内首次访问尚未创建的 TABLE_B 时，惰性建表走独立非事务连接，回滚不会隐式提交。
@@ -222,7 +239,7 @@ describe('OceanBase test suite lifecycle (live OB)', () => {
         })
       ).rejects.toThrow('force-rollback');
 
-      expect(suite.getCreatedTables().sort()).toEqual([TABLE_A, TABLE_B]);
+      expect(suite.getCreatedTables().sort()).toEqual([TABLE_A, TABLE_B, TABLE_C]);
       const afterRollback = await db.selectFrom(TABLE_B).selectAll().execute();
       expect(afterRollback).toEqual([]);
 
@@ -260,7 +277,7 @@ describe('OceanBase test suite lifecycle (live OB)', () => {
       await provisioned.teardown();
       const [remaining] = await adminPool.query(
         "SELECT SCHEMA_NAME AS schema_name FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ? OR SCHEMA_NAME LIKE ? ESCAPE '!'",
-        [siblingDbName, `${provisioned.dbPrefix.replace(/[!%_]/g, '!$&')}!_%`]
+        [siblingDbName, `${escapeOceanBaseLikePattern(`${provisioned.dbPrefix}_`)}%`]
       );
       const remainingNames = (Array.isArray(remaining) ? remaining : []).map((row) =>
         String((row as { schema_name?: unknown }).schema_name ?? '')
