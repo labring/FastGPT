@@ -129,6 +129,65 @@ describe('ChatCheckpointRepository Mongo index guard', () => {
       });
       expect(activeRunCapture.explain).toMatchObject({ hasCollscan: false, hasSort: false });
       expect(activeRunCapture.explain.usesIndex('fg_chat_ckpt_chat_u')).toBe(true);
+
+      // 非事务预读与热通道 CAS 均必须显式强制读主库，防止 secondaryPreferred 副本延迟破坏线性化栅栏
+      const findOneSpy = vi.spyOn(model, 'findOne');
+      try {
+        const readScope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'explain-chat' };
+        const intEntry = sampleInterrupt({ interruptId: 'int-primary-1' });
+        const checkPrimary = async (label: string, fn: () => Promise<unknown>) => {
+          findOneSpy.mockClear();
+          await fn();
+          expect(findOneSpy, label).toHaveBeenCalled();
+          for (const call of findOneSpy.mock.calls) {
+            expect(Array.from<unknown>(call)[2], label).toMatchObject({
+              readPreference: 'primary'
+            });
+          }
+        };
+        await checkPrimary('findByChat', () => repo.findByChat(readScope));
+        await checkPrimary('findActiveRunByChat', () => repo.findActiveRunByChat!(readScope));
+        await checkPrimary('registerActiveRunInterrupt', () =>
+          repo.registerActiveRunInterrupt!({
+            teamId: createEntityId(),
+            ...readScope,
+            aiChatItemDataId: 'ai-1',
+            runId: 'run-primary',
+            entry: intEntry,
+            now: T1
+          })
+        );
+        await checkPrimary('enqueueActiveRunAnswers', () =>
+          repo.enqueueActiveRunAnswers!({
+            ...readScope,
+            runId: 'run-primary',
+            answers: [{ interruptId: 'int-primary-1', payload: 'A' }],
+            now: T1
+          })
+        );
+        await checkPrimary('ackQueuedAnswers', () =>
+          repo.ackQueuedAnswers!({
+            ...readScope,
+            runId: 'run-primary',
+            interruptIds: ['int-primary-1'],
+            now: T1
+          })
+        );
+        await checkPrimary('trySealActiveRun', () =>
+          repo.trySealActiveRun!({ ...readScope, runId: 'run-primary', now: T1 })
+        );
+        await checkPrimary('clearActiveRun', () =>
+          repo.clearActiveRun!({ ...readScope, runId: 'run-primary', now: T1 })
+        );
+
+        findOneSpy.mockClear();
+        await repo.findActiveRunByChat!({ ...readScope, useReadReplica: true });
+        expect(Array.from<unknown>(findOneSpy.mock.calls[0] ?? [])[2]).toMatchObject({
+          readPreference: 'secondaryPreferred'
+        });
+      } finally {
+        findOneSpy.mockRestore();
+      }
     } finally {
       await harness.close();
     }

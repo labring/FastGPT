@@ -15,6 +15,8 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 const mocks = vi.hoisted(() => ({
@@ -568,6 +570,67 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     expect(mocks.notifyWorkflowCommandWake).toHaveBeenCalledWith('run-hot-live');
     expect(mocks.preChatRound).not.toHaveBeenCalled();
     expect(mocks.enqueue).not.toHaveBeenCalled();
+
+    // 热路径包含 password 表单字段：入库 queuedAnswers 必须加密无明文，外发 checkEntryModeration 不含明文与密文
+    mocks.checkEntryModeration.mockClear();
+    mocks.enqueueActiveRunAnswers.mockClear();
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-hot-pw',
+      epoch: 1
+    });
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-hot-pw',
+      activeInterrupts: [
+        {
+          interruptId: 'int-hot-pw',
+          scopePath: 'root/formPw',
+          priority: 1 as const,
+          rootEntryNodeId: 'formPw',
+          sourceNodeId: 'formPw',
+          prompt: {
+            type: 'userInput' as const,
+            params: {
+              description: 'Credentials',
+              inputForm: [
+                {
+                  type: FlowNodeInputTypeEnum.password,
+                  key: 'apiKey',
+                  label: 'API Key',
+                  required: true
+                },
+                { type: FlowNodeInputTypeEnum.input, key: 'note', label: 'Note', required: false }
+              ]
+            }
+          }
+        }
+      ],
+      consumedInterruptIds: [],
+      queuedAnswers: []
+    });
+    mocks.enqueueActiveRunAnswers.mockResolvedValueOnce({
+      status: 'accepted',
+      acceptedInterruptIds: ['int-hot-pw'],
+      runId: 'run-hot-pw'
+    });
+
+    await submitHandler(
+      createReq({
+        appId,
+        chatId: 'chat-hot-pw',
+        answers: [{ interruptId: 'int-hot-pw', payload: { apiKey: 'sk-super-secret', note: 'hi' } }]
+      }),
+      createRes()
+    );
+
+    const moderationArg = JSON.stringify(mocks.checkEntryModeration.mock.calls[0]?.[0]?.query);
+    expect(moderationArg).toContain('hi');
+    expect(moderationArg).not.toContain('sk-super-secret');
+    expect(moderationArg).not.toContain('"secret"');
+    const enqueuedPayload = mocks.enqueueActiveRunAnswers.mock.calls[0]?.[0]?.answers?.[0]?.payload;
+    expect(JSON.stringify(enqueuedPayload)).not.toContain('sk-super-secret');
+    expect(enqueuedPayload?.apiKey).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(enqueuedPayload?.apiKey)).toBe('sk-super-secret');
   });
 
   it('waits out DB seal handoff window and falls back seamlessly to cold resume (streamMode=attach)', async () => {

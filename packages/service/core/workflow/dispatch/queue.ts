@@ -25,7 +25,10 @@ import {
   filterWorkflowEdges,
   valueTypeFormat
 } from '@fastgpt/global/core/workflow/runtime/utils';
-import { hasVisibleAIChatValueContent } from '@fastgpt/global/core/chat/adapt';
+import {
+  hasVisibleAIChatValueContent,
+  mergeResumedAssistantValues
+} from '@fastgpt/global/core/chat/adapt';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import type {
   DagCursor,
@@ -1858,7 +1861,18 @@ export class WorkflowQueue {
 
       // Histories store
       if (assistantResponses) {
-        this.chatAssistantResponse = this.chatAssistantResponse.concat(assistantResponses);
+        // 仅在包含工具回执或交互卡片时按恢复语义合并，避免跨节点/跨步复用同 tool.id（如 call_0）的新 tools[] 误覆盖既有工具。
+        const shouldMergeResumed =
+          this.chatAssistantResponse.length > 0 &&
+          assistantResponses.some(
+            (item) => Boolean(item.toolResponses?.length) || Boolean(item.interactive?.interruptId)
+          );
+        this.chatAssistantResponse = shouldMergeResumed
+          ? mergeResumedAssistantValues({
+              existing: this.chatAssistantResponse,
+              incoming: assistantResponses
+            })
+          : this.chatAssistantResponse.concat(assistantResponses);
       } else {
         // 用户可能在正文开始前停止工作流；reasoning-only 也要落历史，避免刷新后丢失。
         if (answerText || reasoningText) {

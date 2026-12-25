@@ -4,6 +4,7 @@ import type {
   ChatItemProjectedDTO
 } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { parseSecretValue } from '@fastgpt/global/common/secret/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -171,6 +172,15 @@ const parseRecordPayload = (payload: unknown): Record<string, unknown> | undefin
   return undefined;
 };
 
+const getUserInputPasswordKeys = (entry?: PendingInterruptEntry): Set<string> =>
+  entry?.prompt.type === 'userInput'
+    ? new Set(
+        entry.prompt.params.inputForm
+          .filter((item) => item.type === FlowNodeInputTypeEnum.password)
+          .map((item) => item.key)
+      )
+    : new Set();
+
 export const normalizeAndValidateInterruptAnswer = ({
   entry,
   payload
@@ -210,6 +220,23 @@ export const normalizeAndValidateInterruptAnswer = ({
         );
       }
     }
+    for (const fieldKey of getUserInputPasswordKeys(entry)) {
+      const fieldVal = normalizedRecord[fieldKey];
+      if (fieldVal === undefined) continue;
+      if (fieldVal === null) {
+        normalizedRecord[fieldKey] = encryptSecretValue({ value: '' });
+        continue;
+      }
+      if (typeof fieldVal === 'string') {
+        normalizedRecord[fieldKey] = encryptSecretValue({ value: fieldVal });
+        continue;
+      }
+      const secretValue = parseSecretValue(fieldVal);
+      if (!secretValue) {
+        throw new UserError(`Invalid password field payload: ${fieldKey}`);
+      }
+      normalizedRecord[fieldKey] = encryptSecretValue(secretValue);
+    }
     return { normalizedPayload: normalizedRecord };
   }
 
@@ -230,17 +257,31 @@ export const normalizeAndValidateInterruptAnswer = ({
  * 多条回答按行拼接以便审核覆盖所有提交内容。
  */
 export const formatInterruptAnswersText = (
-  answers: readonly Pick<WorkflowInterruptAnswerItem, 'payload'>[]
+  answers: readonly (Pick<WorkflowInterruptAnswerItem, 'payload'> & {
+    entry?: PendingInterruptEntry;
+  })[],
+  options?: { omitPasswordFields?: boolean }
 ): string =>
   answers
     .map((item) => {
       if (item.payload === undefined || item.payload === null) return '';
       const plainText = unwrapCompatSelectPayload(item.payload);
       if (plainText !== undefined) return plainText;
+      let payloadForText: unknown = item.payload;
+      if (options?.omitPasswordFields && isPlainRecord(item.payload)) {
+        const passwordKeys = getUserInputPasswordKeys(item.entry);
+        if (passwordKeys.size > 0) {
+          const filtered = Object.fromEntries(
+            Object.entries(item.payload).filter(([key]) => !passwordKeys.has(key))
+          );
+          if (Object.keys(filtered).length === 0) return '';
+          payloadForText = filtered;
+        }
+      }
       try {
-        return JSON.stringify(item.payload);
+        return JSON.stringify(payloadForText);
       } catch {
-        return String(item.payload);
+        return String(payloadForText);
       }
     })
     .filter((part) => part.length > 0)

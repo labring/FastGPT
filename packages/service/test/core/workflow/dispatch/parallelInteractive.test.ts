@@ -1368,6 +1368,188 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       capturedCheckpointCtx?.forkScope('leaf2').consumeLeafInterrupt('userInput', 'leaf2');
       expect(subStreamSse.filter(isSubmittedInteractiveEvent)).toHaveLength(1);
       expect(subRun.result.hotAnsweredInterrupts).toHaveLength(1);
+
+      // 5. 同轮热唤醒合并 toolResponses 回填首波 tools[]（含 response 与 subAgentRef）且不残留 hideInUI 孤立项；
+      //    冷恢复首波 tools[] 不在内存时，未匹配 toolResponses 原样透传交由 updateInteractiveChat 合并
+      const toolHot = await createInMemoryHotInterruptController();
+      const toolEarlyReady = Promise.withResolvers<void>();
+      const toolSiblingStarted = Promise.withResolvers<void>();
+      const toolSiblingGate = Promise.withResolvers<void>();
+      let toolPhase = 0;
+
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowSibling') {
+          toolSiblingStarted.resolve();
+          await toolSiblingGate.promise;
+          return origToolParams(props);
+        }
+        if (props.node.nodeId === 'containerA') {
+          toolPhase += 1;
+          if (toolPhase === 1) {
+            return {
+              [DispatchNodeResponseKeyEnum.assistantResponses]: [
+                {
+                  tools: [
+                    {
+                      id: 'tc-hot-1',
+                      toolName: 'SubAppTool',
+                      toolAvatar: '',
+                      functionName: 'subApp',
+                      params: '{"q":"hi"}',
+                      response: ''
+                    }
+                  ]
+                }
+              ],
+              [DispatchNodeResponseKeyEnum.interactive]: {
+                type: 'suspended',
+                pendingInterrupts: [
+                  {
+                    interruptId: 'tool-hot-int-1',
+                    scopePath: 'root/containerA/leaf',
+                    priority: 1,
+                    rootEntryNodeId: 'containerA',
+                    sourceNodeId: 'leaf',
+                    parentToolCallId: 'tc-hot-1',
+                    prompt: { type: 'userInput', params: { description: 'Sub', inputForm: [] } }
+                  }
+                ]
+              }
+            };
+          }
+          getWorkflowContext()
+            .checkpointContext?.forkScope('leaf')
+            .consumeLeafInterrupt('userInput', 'leaf');
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: [
+              {
+                hideInUI: true,
+                toolResponses: [
+                  {
+                    id: 'tc-hot-1',
+                    response: 'sub-tool-finished',
+                    subAgentRef: { childNodeId: 'sub-1', name: 'SubAgent', avatar: '' }
+                  }
+                ]
+              },
+              { text: { content: 'Agent final reply' } }
+            ]
+          };
+        }
+        return origToolParams(props);
+      });
+
+      const toolHotRunPromise = runGraph({
+        nodes: structuredClone(nestedNodes),
+        edges: structuredClone(nestedEdges),
+        overrides: {
+          hotInterruptController: toolHot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            if (payload.event === SseResponseEventEnum.interactive) toolEarlyReady.resolve();
+          })
+        }
+      });
+      await Promise.all([toolSiblingStarted.promise, toolEarlyReady.promise]);
+      toolHot.submitAnswers([{ interruptId: 'tool-hot-int-1', payload: { ok: true } }]);
+      await vi.waitFor(() => expect(toolPhase).toBe(2));
+      toolSiblingGate.resolve();
+      const toolHotRun = await toolHotRunPromise;
+
+      const mergedToolEntry = toolHotRun.result.assistantResponses.find((v) =>
+        v.tools?.some((t) => t.id === 'tc-hot-1')
+      );
+      expect(mergedToolEntry?.tools?.[0]).toMatchObject({
+        id: 'tc-hot-1',
+        response: 'sub-tool-finished',
+        subAgentRef: { childNodeId: 'sub-1', name: 'SubAgent', avatar: '' }
+      });
+      expect(toolHotRun.result.assistantResponses.some((v) => v.toolResponses?.length)).toBe(false);
+      expect(
+        toolHotRun.result.assistantResponses.some((v) => v.text?.content === 'Agent final reply')
+      ).toBe(true);
+
+      // 冷恢复场景：首波 tools[] 不在当前内存，二波未匹配 toolResponses 原样保留
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowSibling') {
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: [{ text: { content: 'sibling-ok' } }]
+          };
+        }
+        if (props.node.nodeId === 'containerA') {
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: [
+              {
+                hideInUI: true,
+                toolResponses: [{ id: 'tc-cold-only', response: 'cold-tool-result' }]
+              }
+            ]
+          };
+        }
+        return origToolParams(props);
+      });
+      const coldToolRun = await runGraph({
+        nodes: structuredClone(nestedNodes),
+        edges: structuredClone(nestedEdges)
+      });
+      expect(
+        coldToolRun.result.assistantResponses.some((v) =>
+          v.toolResponses?.some((r) => r.id === 'tc-cold-only' && r.response === 'cold-tool-result')
+        )
+      ).toBe(true);
+
+      // 跨节点新步 tools[] 复用 call_0 时直接追加，绝不覆盖已完成兄弟工具
+      toolParamsSpy.mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowSibling') {
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: [
+              {
+                tools: [
+                  {
+                    id: 'call_0',
+                    toolName: 'Weather',
+                    toolAvatar: '',
+                    functionName: 'weather',
+                    params: '{}',
+                    response: 'Sunny'
+                  }
+                ]
+              }
+            ]
+          };
+        }
+        if (props.node.nodeId === 'containerA') {
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: [
+              {
+                tools: [
+                  {
+                    id: 'call_0',
+                    toolName: 'Stock',
+                    toolAvatar: '',
+                    functionName: 'stock',
+                    params: '{}',
+                    response: '$200'
+                  }
+                ]
+              }
+            ]
+          };
+        }
+        return origToolParams(props);
+      });
+      const reusedCallIdRun = await runGraph({
+        nodes: structuredClone(nestedNodes),
+        edges: structuredClone(nestedEdges)
+      });
+      const call0Tools = reusedCallIdRun.result.assistantResponses
+        .flatMap((v) => v.tools ?? [])
+        .filter((t) => t.id === 'call_0')
+        .map((t) => ({ name: t.functionName, response: t.response }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      expect(call0Tools).toEqual([
+        { name: 'stock', response: '$200' },
+        { name: 'weather', response: 'Sunny' }
+      ]);
     } finally {
       toolParamsSpy.mockRestore();
       pointsSpy.mockRestore();

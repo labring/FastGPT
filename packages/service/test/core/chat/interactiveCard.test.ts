@@ -4,6 +4,7 @@ import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { decryptSecretValue, encryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import {
@@ -11,6 +12,8 @@ import {
   buildClientInteractiveCardFromInterrupt,
   buildPersistedInteractiveCardFromInterrupt,
   buildTailInteractiveSealPatches,
+  formatInterruptAnswersText,
+  normalizeAndValidateInterruptAnswer,
   normalizeChatItemsInteractive,
   normalizeCompleteProjectedChatItems,
   parseHistoricalCompleteChatItem,
@@ -699,9 +702,62 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(degradedComplete[0].value[1]).toEqual({ text: { content: 'Valid sibling text' } });
   });
 
-  it('encrypts password answers via decryptSecretValue while preserving workflow secret refs', () => {
+  it('encrypts password answers in normalizeAndValidateInterruptAnswer and applyInteractiveAnswerToPersistedCard without double-encrypting secrets or leaking to moderation text', () => {
     const encryptedExisting = encryptSecretValue({ value: 'existing-secret' });
     const refWrapper = { ref: ['start', 'apiKey'] };
+    const passwordForm = [
+      { type: FlowNodeInputTypeEnum.password, key: 'plain', label: 'Plain', required: true },
+      { type: FlowNodeInputTypeEnum.password, key: 'wrapped', label: 'Wrapped', required: true },
+      { type: FlowNodeInputTypeEnum.password, key: 'empty', label: 'Empty', required: false },
+      { type: FlowNodeInputTypeEnum.password, key: 'cipher', label: 'Cipher', required: true },
+      { type: FlowNodeInputTypeEnum.password, key: 'refField', label: 'Ref', required: true },
+      { type: FlowNodeInputTypeEnum.input, key: 'note', label: 'Note', required: false }
+    ];
+    const formEntry = {
+      interruptId: 'int-pw',
+      scopePath: 'root/form1',
+      priority: 1 as const,
+      rootEntryNodeId: 'form1',
+      sourceNodeId: 'form1',
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: 'Secrets', inputForm: passwordForm }
+      }
+    };
+
+    const { normalizedPayload } = normalizeAndValidateInterruptAnswer({
+      entry: formEntry,
+      payload: {
+        plain: 'plain-pass',
+        wrapped: { value: 'wrapped-pass' },
+        empty: '',
+        cipher: encryptedExisting,
+        refField: refWrapper,
+        note: 'visible-note'
+      }
+    });
+    if (!isPlainRecord(normalizedPayload)) {
+      throw new Error('Expected plain record payload');
+    }
+    expect(normalizedPayload.plain).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(normalizedPayload.plain)).toBe('plain-pass');
+    expect(normalizedPayload.wrapped).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(normalizedPayload.wrapped)).toBe('wrapped-pass');
+    expect(normalizedPayload.empty).toEqual({ value: '' });
+    // 已有密文与引用原样透传，绝不二次加密
+    expect(normalizedPayload.cipher).toEqual(encryptedExisting);
+    expect(normalizedPayload.refField).toEqual(refWrapper);
+    expect(normalizedPayload.note).toBe('visible-note');
+
+    // 外发审核文本剔除全部密码字段（既不泄明文也不发密文），保留非密码字段
+    const moderationText = formatInterruptAnswersText(
+      [{ entry: formEntry, payload: normalizedPayload }],
+      { omitPasswordFields: true }
+    );
+    expect(moderationText).toBe(JSON.stringify({ note: 'visible-note' }));
+    expect(moderationText).not.toContain('plain-pass');
+    expect(moderationText).not.toContain('secret');
+
     const updated = applyInteractiveAnswerToPersistedCard({
       card: {
         type: 'userInput',
@@ -709,30 +765,10 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
         status: 'pending',
         params: {
           description: 'Secrets',
-          inputForm: [
-            { type: FlowNodeInputTypeEnum.password, key: 'plain', label: 'Plain', required: true },
-            {
-              type: FlowNodeInputTypeEnum.password,
-              key: 'wrapped',
-              label: 'Wrapped',
-              required: true
-            },
-            {
-              type: FlowNodeInputTypeEnum.password,
-              key: 'cipher',
-              label: 'Cipher',
-              required: true
-            },
-            { type: FlowNodeInputTypeEnum.password, key: 'refField', label: 'Ref', required: true }
-          ]
+          inputForm: passwordForm
         }
       },
-      payload: {
-        plain: 'plain-pass',
-        wrapped: { value: 'wrapped-pass' },
-        cipher: encryptedExisting,
-        refField: refWrapper
-      }
+      payload: normalizedPayload
     });
 
     if (updated.type !== 'userInput') {
@@ -746,8 +782,24 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(decryptSecretValue(byKey.plain)).toBe('plain-pass');
     expect(byKey.wrapped).toMatchObject({ secret: expect.any(String) });
     expect(decryptSecretValue(byKey.wrapped)).toBe('wrapped-pass');
+    expect(byKey.empty).toEqual({ value: '' });
     expect(byKey.cipher).toMatchObject({ secret: expect.any(String) });
     expect(decryptSecretValue(byKey.cipher)).toBe('existing-secret');
     expect(byKey.refField).toEqual(refWrapper);
+
+    // 密码字段 Fail-Closed：null 归为空凭据，数字/布尔/数组/非法对象直接抛 UserError 拒绝
+    const nullNorm = normalizeAndValidateInterruptAnswer({
+      entry: formEntry,
+      payload: { plain: null, note: 'ok' }
+    });
+    expect(nullNorm.normalizedPayload).toEqual({ plain: { value: '' }, note: 'ok' });
+    for (const badPassword of [123456, true, ['x'], { token: 'sk-leak' }]) {
+      expect(() =>
+        normalizeAndValidateInterruptAnswer({
+          entry: formEntry,
+          payload: { plain: badPassword }
+        })
+      ).toThrow('Invalid password field payload: plain');
+    }
   });
 });

@@ -9,6 +9,7 @@ import {
   ChatEntryModerationError,
   ChatGeneratingConflictError
 } from '@fastgpt/global/core/chat/error';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
@@ -1851,6 +1852,130 @@ describe('prepare chat round', () => {
         chatId
       });
       expect(leaseState.status).toBe(ChatGenerateStatusEnum.done);
+
+      // 冷恢复密码字段脱敏：即使 userContent 含私有文件 URL 被剥离或 v1/v2 messages 格式不同，审核均绝不泄露明文/密文密码
+      await chatCheckpointService.saveSuspendedCheckpoint({
+        teamId: testTeamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        aiChatItemDataId: aiDataId,
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId: 'int-form-1',
+            scopePath: 'root/f1',
+            priority: 1,
+            rootEntryNodeId: 'f1',
+            sourceNodeId: 'f1',
+            prompt: {
+              type: 'userInput',
+              params: {
+                description: 'Form 1',
+                inputForm: [
+                  {
+                    type: FlowNodeInputTypeEnum.password,
+                    key: 'apiKey',
+                    label: 'API Key',
+                    required: true
+                  },
+                  {
+                    type: FlowNodeInputTypeEnum.fileSelect,
+                    key: 'docs',
+                    label: 'Docs',
+                    required: false
+                  },
+                  { type: FlowNodeInputTypeEnum.input, key: 'note', label: 'Note', required: false }
+                ]
+              }
+            }
+          },
+          {
+            interruptId: 'int-form-2',
+            scopePath: 'root/f2',
+            priority: 1,
+            rootEntryNodeId: 'f2',
+            sourceNodeId: 'f2',
+            prompt: { type: 'userInput', params: { description: 'Form 2', inputForm: [] } }
+          }
+        ]
+      });
+
+      const capturedQueries: string[] = [];
+      moderationSpy.mockReset();
+      moderationSpy.mockImplementation(async ({ query }) => {
+        capturedQueries.push(JSON.stringify(query ?? []));
+      });
+
+      // 场景 A：submit.ts 私有文件 URL 被置空导致 userContent 文本与原始 interruptAnswers 不等
+      const roundA = await preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            userContent: {
+              obj: ChatRoleEnum.Human,
+              value: [
+                {
+                  text: {
+                    content: JSON.stringify({
+                      apiKey: 'sk-cold-secret-1',
+                      docs: [{ key: 'chat/a/b/c/f.pdf', url: '' }],
+                      note: 'safe-file-note'
+                    })
+                  }
+                }
+              ]
+            },
+            interruptAnswers: [
+              {
+                interruptId: 'int-form-1',
+                payload: {
+                  apiKey: 'sk-cold-secret-1',
+                  docs: [{ key: 'chat/a/b/c/f.pdf', url: 'https://s3.internal/signed?sig=1' }],
+                  note: 'safe-file-note'
+                }
+              }
+            ]
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+      await roundA.releaseGenerationLease?.();
+      expect(capturedQueries[0]).toContain('safe-file-note');
+      expect(capturedQueries[0]).not.toContain('sk-cold-secret-1');
+      expect(capturedQueries[0]).not.toContain('"secret"');
+
+      // 场景 B：v1/v2 completions 多卡携带键序/空白不同的 messages 文本
+      const roundB = await preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            userContent: {
+              obj: ChatRoleEnum.Human,
+              value: [
+                {
+                  text: {
+                    content: '{ "note": "safe-v2-note", "apiKey": "sk-cold-secret-2" }'
+                  }
+                }
+              ]
+            },
+            interruptAnswers: [
+              {
+                interruptId: 'int-form-1',
+                payload: { apiKey: 'sk-cold-secret-2', note: 'safe-v2-note' }
+              },
+              { interruptId: 'int-form-2', payload: { note: 'second-card-note' } }
+            ]
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+      await roundB.releaseGenerationLease?.();
+      expect(capturedQueries[1]).toContain('safe-v2-note');
+      expect(capturedQueries[1]).toContain('second-card-note');
+      expect(capturedQueries[1]).not.toContain('sk-cold-secret-2');
+      expect(capturedQueries[1]).not.toContain('"secret"');
     } finally {
       moderationSpy.mockRestore();
     }

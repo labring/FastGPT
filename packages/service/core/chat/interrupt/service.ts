@@ -7,7 +7,10 @@ import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { delay, isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatGenerateStatusEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
-import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type {
+  PendingInterruptEntry,
+  WorkflowInterruptAnswerItem
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import { chatCheckpointService } from '../../workflow/checkpoint/service';
 import { getChatGenerationLeaseState, tryStartChatGenerationLease } from '../generationLease';
 import { formatInterruptAnswersText } from '../interactiveCard';
@@ -27,13 +30,17 @@ const CANCEL_LEASE_WAIT_STEP_MS = 100;
  * 多条回答按行拼接以便审核覆盖所有提交内容。
  */
 export const formatInterruptAnswersAsUserContent = (
-  answers: readonly WorkflowInterruptAnswerItem[]
+  answers: readonly (Partial<Pick<WorkflowInterruptAnswerItem, 'interruptId'>> &
+    Pick<WorkflowInterruptAnswerItem, 'payload'> & {
+      entry?: PendingInterruptEntry;
+    })[],
+  options?: { omitPasswordFields?: boolean }
 ): UserChatItemType => ({
   obj: ChatRoleEnum.Human,
   value: [
     {
       text: {
-        content: formatInterruptAnswersText(answers)
+        content: formatInterruptAnswersText(answers, options)
       }
     }
   ]

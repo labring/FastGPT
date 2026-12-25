@@ -580,7 +580,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
 
   const runEntryModerationWithStop = async (
     moderationResponseChatItemId: string,
-    answeringInterrupts?: readonly AnsweringInterruptInput[]
+    answeringInterrupts?: readonly AnsweringInterruptInput[],
+    isSubmitResume = false
   ): Promise<{ stopped: boolean }> => {
     const entryStopController = await createChatStopController({
       sourceType: params.sourceType,
@@ -589,18 +590,23 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     });
     let stopped = false;
     try {
-      // 当本轮以结构化 interruptAnswers 恢复时，确保整批全部答卷（而不仅是 messages 末条文本）均纳入入口审核。
-      const structuredAnswerText = (() => {
-        const structuredItems = answeringInterrupts?.filter((item) => item.isStructuredAnswer);
-        if (structuredItems && structuredItems.length > 0) {
-          return formatInterruptAnswersText(structuredItems);
-        }
-        if (params.interruptAnswers && params.interruptAnswers.length > 0) {
-          return formatInterruptAnswersText(params.interruptAnswers);
-        }
-        return '';
-      })();
+      // 当本轮以结构化 interruptAnswers 恢复时，确保整批全部答卷（剔除密码字段避免明文/密文外发审核）均纳入入口审核。
+      const structuredItems = answeringInterrupts?.filter((item) => item.isStructuredAnswer);
+      const structuredAnswerText =
+        structuredItems && structuredItems.length > 0
+          ? formatInterruptAnswersText(structuredItems, { omitPasswordFields: true })
+          : params.interruptAnswers && params.interruptAnswers.length > 0
+            ? formatInterruptAnswersText(params.interruptAnswers)
+            : '';
       const moderationQuery = (() => {
+        // submit 续跑的权威输入即结构化答卷（不落库新 Human 文本）：直接剥离原始 text 项，仅保留非 text 项 + 脱敏后的答卷文本，
+        // 避免私有文件 URL 脱敏或 v1/v2 messages 格式差异导致明文密码泄入审核。
+        if (isSubmitResume && structuredItems && structuredItems.length > 0) {
+          const nonTextValues = params.userContent.value.filter((item) => !item.text);
+          return structuredAnswerText
+            ? [...nonTextValues, { text: { content: structuredAnswerText } }]
+            : nonTextValues;
+        }
         if (!structuredAnswerText) return params.userContent.value;
         const alreadyCovered = params.userContent.value.some(
           (item) => item.text?.content === structuredAnswerText
@@ -821,7 +827,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
 
       const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
         previousAiItem.dataId,
-        answeringInterrupts
+        answeringInterrupts,
+        true
       );
       if (stoppedDuringEntryModeration) {
         await closeStoppedCheckpointInTx();

@@ -266,11 +266,12 @@ async function handler(
         }
 
         if (activeRun) {
-          const normalizedHotAnswers = matchAndValidateInterruptAnswers({
+          const matchedHotAnswers = matchAndValidateInterruptAnswers({
             entries: activeRun.activeInterrupts,
             answers,
             requireSubmitMode: true
-          }).map(({ entry, payload }) => ({
+          });
+          const normalizedHotAnswers = matchedHotAnswers.map(({ entry, payload }) => ({
             interruptId: entry.interruptId,
             ...(payload !== undefined ? { payload } : {})
           }));
@@ -288,7 +289,13 @@ async function handler(
             normalizedHotAnswers,
             hotAuthorizedObjectKeys
           );
-          const hotModerationUserContent = formatInterruptAnswersAsUserContent(sanitizedHotAnswers);
+          const hotModerationUserContent = formatInterruptAnswersAsUserContent(
+            sanitizedHotAnswers.map((item, idx) => ({
+              ...item,
+              entry: matchedHotAnswers[idx]?.entry
+            })),
+            { omitPasswordFields: true }
+          );
 
           try {
             await checkEntryModeration({
