@@ -375,6 +375,105 @@ describe('ChatCheckpointService', () => {
       kind: 'none'
     });
 
+    // Reverse timing (#5054845266):
+    // 1) Explicit interrupt ID not in active checkpoint must fail with expired BEFORE version check / onVersionMismatch
+    const v2Checkpoint = makeCheckpoint({
+      appVersionId: 'ver-2',
+      pendingInterrupts: [biz2]
+    });
+    const onVersionMismatch = vi.fn().mockResolvedValue(undefined);
+    const resolveAuthoritative = vi.fn().mockResolvedValue('ver-2');
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(v2Checkpoint);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptAnswers: [{ interruptId: 'biz-1', payload: 'V1' }],
+        appVersionId: 'ver-1',
+        resolveAuthoritativeAppVersionId: resolveAuthoritative,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
+    expect(resolveAuthoritative).not.toHaveBeenCalled();
+    expect(onVersionMismatch).not.toHaveBeenCalled();
+
+    // 2) Caller holds stale snapshot ver-1 while authoritative published version equals checkpoint ver-2:
+    //    both explicit hit (biz-2) and plain new message reject without calling onVersionMismatch or returning none
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(v2Checkpoint);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptAnswers: [{ interruptId: 'biz-2', payload: 'V1' }],
+        appVersionId: 'ver-1',
+        resolveAuthoritativeAppVersionId: resolveAuthoritative,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+    expect(resolveAuthoritative).toHaveBeenCalledTimes(1);
+    expect(onVersionMismatch).not.toHaveBeenCalled();
+
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(v2Checkpoint);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        appVersionId: 'ver-1',
+        resolveAuthoritativeAppVersionId: resolveAuthoritative,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+    expect(onVersionMismatch).not.toHaveBeenCalled();
+
+    // 3) Forward drift confirmed by authoritative ver-2 triggers onVersionMismatch for matched biz-1
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptAnswers: [{ interruptId: 'biz-1', payload: 'V1' }],
+        appVersionId: 'ver-2',
+        resolveAuthoritativeAppVersionId: resolveAuthoritative,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+    expect(onVersionMismatch).toHaveBeenCalledExactlyOnceWith(versioned);
+
+    // 4) Fail-Closed when authoritative lookup returns undefined: neither explicit nor plain new message cleans checkpoint
+    onVersionMismatch.mockClear();
+    const resolveMissing = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptAnswers: [{ interruptId: 'biz-1', payload: 'V1' }],
+        appVersionId: 'ver-2',
+        resolveAuthoritativeAppVersionId: resolveMissing,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+    expect(onVersionMismatch).not.toHaveBeenCalled();
+
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        appVersionId: 'ver-2',
+        resolveAuthoritativeAppVersionId: resolveMissing,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+
+    // 5) Three-version drift (caller=ver-1 / active=ver-2 / authoritative=ver-3):
+    //    plain new message carrying stale ver-1 must NOT clear checkpoint or proceed with stale snapshot
+    const resolveV3 = vi.fn().mockResolvedValue('ver-3');
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(v2Checkpoint);
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        appVersionId: 'ver-1',
+        resolveAuthoritativeAppVersionId: resolveV3,
+        onVersionMismatch
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+    expect(onVersionMismatch).not.toHaveBeenCalled();
+
     vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
     expect(
       await service.resolveForResume({ ...scope, interruptId: 'biz-1', appVersionId: 'ver-1' })

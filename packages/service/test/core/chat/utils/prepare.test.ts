@@ -12,6 +12,7 @@ import {
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
@@ -2060,12 +2061,28 @@ describe('prepare chat round', () => {
   });
 
   it('expires only the exact version-mismatched stale checkpoint under lease CAS without touching newer v2 cold checkpoints or active runs', async () => {
+    const casAppId = createEntityId();
+    const ver1Id = createEntityId();
+    const ver2Id = createEntityId();
     const chatId = `chat-ver-cas-${createEntityId()}`;
-    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: testAppId, chatId };
+    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: casAppId, chatId };
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    await appVersionRepo.create({
+      data: { id: ver1Id, tmbId: testTmbId, appId: casAppId, isPublish: true }
+    });
+    await appVersionRepo.create({
+      data: { id: ver2Id, tmbId: testTmbId, appId: casAppId, isPublish: true }
+    });
+    await insertAppDoc({
+      _id: casAppId,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      publishedVersionId: ver2Id
+    });
     await insertChatDoc({
       teamId: testTeamId,
       tmbId: testTmbId,
-      appId: testAppId,
+      appId: casAppId,
       chatId,
       source: ChatSourceEnum.online
     });
@@ -2077,7 +2094,7 @@ describe('prepare chat round', () => {
       await insertChatItemDoc({
         teamId: testTeamId,
         tmbId: testTmbId,
-        appId: testAppId,
+        appId: casAppId,
         chatId,
         dataId,
         obj: ChatRoleEnum.AI,
@@ -2106,32 +2123,32 @@ describe('prepare chat round', () => {
         createPreChatRoundParams(
           {
             chatId,
-            appVersionId: 'ver-2',
+            appVersionId: ver2Id,
             interruptAnswers: [{ interruptId: 'int-v1', payload: 'Yes' }],
             userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] }
           },
-          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          { appId: casAppId, teamId: testTeamId, tmbId: testTmbId }
         )
       );
 
     // 1. 库内为 v1 旧冷断点，收到 v2 显式恢复请求：服务端持租事务内精确作废 v1 断点与旧卡，再抛 versionChanged
-    const v1Checkpoint = await seedRound('ver-1', 'ai-v1', 'int-v1', 'sel1');
+    const v1Checkpoint = await seedRound(ver1Id, 'ai-v1', 'int-v1', 'sel1');
     await expect(submitStaleV1()).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
     expect(await chatCheckpointService.findByChat(scope)).toBeNull();
-    const expiredV1Ai = await findOneChatItemDoc({ appId: testAppId, chatId, dataId: 'ai-v1' });
+    const expiredV1Ai = await findOneChatItemDoc({ appId: casAppId, chatId, dataId: 'ai-v1' });
     expect(expiredV1Ai?.obj === ChatRoleEnum.AI && expiredV1Ai.value[0]?.interactive?.status).toBe(
       'expired'
     );
 
     // 2. 同一会话随后开启 v2 新冷断点：迟到 v1 提交返回 expired 且绝不删改 int-v2；带 v1 CAS 条件的删除同样返回 0
-    await seedRound('ver-2', 'ai-v2', 'int-v2', 'sel2');
+    await seedRound(ver2Id, 'ai-v2', 'int-v2', 'sel2');
     await expect(submitStaleV1()).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
     expect(
       await chatCheckpointService.deleteByChat({
         ...scope,
         aiChatItemDataId: v1Checkpoint.aiChatItemDataId,
         interruptId: 'int-v1',
-        appVersionId: 'ver-1',
+        appVersionId: ver1Id,
         version: v1Checkpoint.version ?? 0,
         requireNoActiveRun: true
       })
@@ -2140,7 +2157,7 @@ describe('prepare chat round', () => {
     expect(intactV2Checkpoint?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
       'int-v2'
     ]);
-    const intactV2Ai = await findOneChatItemDoc({ appId: testAppId, chatId, dataId: 'ai-v2' });
+    const intactV2Ai = await findOneChatItemDoc({ appId: casAppId, chatId, dataId: 'ai-v2' });
     expect(intactV2Ai?.obj === ChatRoleEnum.AI && intactV2Ai.value[0]?.interactive?.status).toBe(
       'pending'
     );
@@ -2151,7 +2168,7 @@ describe('prepare chat round', () => {
       ...scope,
       teamId: testTeamId,
       aiChatItemDataId: 'ai-v2',
-      appVersionId: 'ver-2',
+      appVersionId: ver2Id,
       runId: 'run-v2',
       initialActiveEntries: intactV2Checkpoint?.pendingInterrupts ?? []
     });
@@ -2159,10 +2176,165 @@ describe('prepare chat round', () => {
       await chatCheckpointService.deleteByChat({
         ...scope,
         aiChatItemDataId: 'ai-v2',
-        appVersionId: 'ver-2',
+        appVersionId: ver2Id,
         requireNoActiveRun: true
       })
     ).toBe(0);
     expect((await ckptRepo.findActiveRunByChat?.(scope))?.runId).toBe('run-v2');
+  });
+
+  it('protects newer v2 checkpoint from stale ver-1 request snapshots under reverse timing (explicit mismatch, explicit match, and plain new message)', async () => {
+    const verAppId = createEntityId();
+    const ver1Id = createEntityId();
+    const ver2Id = createEntityId();
+    const chatId = `chat-rev-ver-${createEntityId()}`;
+    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: verAppId, chatId };
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    await appVersionRepo.create({
+      data: { id: ver1Id, tmbId: testTmbId, appId: verAppId, isPublish: true }
+    });
+    await appVersionRepo.create({
+      data: { id: ver2Id, tmbId: testTmbId, appId: verAppId, isPublish: true }
+    });
+    await insertAppDoc({
+      _id: verAppId,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      publishedVersionId: ver2Id
+    });
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: verAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    const promptV2 = {
+      type: 'userSelect' as const,
+      params: { description: 'v2', userSelectOptions: [{ key: 'k1', value: 'Yes' }] }
+    };
+    await insertChatItemDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: verAppId,
+      chatId,
+      dataId: 'ai-v2',
+      obj: ChatRoleEnum.AI,
+      value: [{ interactive: { ...promptV2, interruptId: 'int-v2', status: 'pending' } }]
+    });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      ...scope,
+      teamId: testTeamId,
+      aiChatItemDataId: 'ai-v2',
+      appVersionId: ver2Id,
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-v2',
+          scopePath: 'root/sel2',
+          priority: 1,
+          rootEntryNodeId: 'sel2',
+          sourceNodeId: 'sel2',
+          prompt: promptV2
+        }
+      ]
+    });
+
+    const deleteSpy = vi.spyOn(chatCheckpointService, 'deleteByChat');
+    const callRound = (overrides: Partial<PreChatRoundParams>) =>
+      preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] },
+            ...overrides
+          },
+          { appId: verAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+
+    try {
+      // ① 请求 A 携带 int-v1 + 旧快照 ver-1，库里已是 ver-2（int-v2）：直接报 expired、0 删除、int-v2 保持 pending
+      await expect(
+        callRound({
+          appVersionId: ver1Id,
+          interruptAnswers: [{ interruptId: 'int-v1', payload: 'Yes' }]
+        })
+      ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      expect(deleteSpy).not.toHaveBeenCalled();
+
+      // ② 请求携带 int-v2 + 旧快照 ver-1（权威正式版本已是 ver-2），以及普通新消息带旧快照 ver-1：均零误删、零误过期
+      await expect(
+        callRound({
+          appVersionId: ver1Id,
+          interruptAnswers: [{ interruptId: 'int-v2', payload: 'Yes' }]
+        })
+      ).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
+      await expect(callRound({ appVersionId: ver1Id })).rejects.toThrow(
+        ChatErrEnum.chatInterruptVersionChanged
+      );
+      expect(deleteSpy).not.toHaveBeenCalled();
+
+      const intactCkpt = await chatCheckpointService.findByChat(scope);
+      expect(intactCkpt?.appVersionId).toBe(ver2Id);
+      expect(intactCkpt?.pendingInterrupts.map((e) => e.interruptId)).toEqual(['int-v2']);
+      const intactAi = await findOneChatItemDoc({ appId: verAppId, chatId, dataId: 'ai-v2' });
+      expect(intactAi?.obj === ChatRoleEnum.AI && intactAi.value[0]?.interactive?.status).toBe(
+        'pending'
+      );
+
+      // 请求 B 携带权威 ver-2 提交 int-v2 正常续跑
+      const resumed = await callRound({
+        appVersionId: ver2Id,
+        interruptAnswers: [{ interruptId: 'int-v2', payload: 'Yes' }]
+      });
+      await resumed.releaseGenerationLease?.();
+      expect(resumed.answeringInterrupt?.interruptId).toBe('int-v2');
+
+      // ③ 正向场景：库里确为旧 ver-1 断点、权威版本已升 ver-2，提交 int-v1 正确条件删旧断点并置 expired
+      await insertChatItemDoc({
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        appId: verAppId,
+        chatId,
+        dataId: 'ai-v1-old',
+        obj: ChatRoleEnum.AI,
+        value: [{ interactive: { ...promptV2, interruptId: 'int-v1-old', status: 'pending' } }]
+      });
+      await chatCheckpointService.saveSuspendedCheckpoint({
+        ...scope,
+        teamId: testTeamId,
+        aiChatItemDataId: 'ai-v1-old',
+        appVersionId: ver1Id,
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId: 'int-v1-old',
+            scopePath: 'root/sel1',
+            priority: 1,
+            rootEntryNodeId: 'sel1',
+            sourceNodeId: 'sel1',
+            prompt: promptV2
+          }
+        ]
+      });
+      await expect(
+        callRound({
+          appVersionId: ver2Id,
+          interruptAnswers: [{ interruptId: 'int-v1-old', payload: 'Yes' }]
+        })
+      ).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
+      expect(await chatCheckpointService.findByChat(scope)).toBeNull();
+      const expiredOldAi = await findOneChatItemDoc({
+        appId: verAppId,
+        chatId,
+        dataId: 'ai-v1-old'
+      });
+      expect(
+        expiredOldAi?.obj === ChatRoleEnum.AI && expiredOldAi.value[0]?.interactive?.status
+      ).toBe('expired');
+    } finally {
+      deleteSpy.mockRestore();
+    }
   });
 });

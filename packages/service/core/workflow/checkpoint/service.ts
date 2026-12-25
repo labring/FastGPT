@@ -120,6 +120,7 @@ export class ChatCheckpointService {
     interruptId,
     interruptAnswers,
     appVersionId,
+    resolveAuthoritativeAppVersionId,
     onVersionMismatch,
     tx
   }: ChatCheckpointScope &
@@ -128,7 +129,9 @@ export class ChatCheckpointService {
       interruptId?: string;
       interruptAnswers?: readonly WorkflowInterruptAnswerItem[];
       appVersionId?: string;
-      /** 可选：显式恢复命中版本漂移时在抛错前按精确旧断点快照执行条件失效清理。 */
+      /** 可选：仅在检测到版本漂移时按需回查权威最新正式版本 ID，防调用方旧快照误判新断点过期。 */
+      resolveAuthoritativeAppVersionId?: () => Promise<string | undefined>;
+      /** 可选：显式恢复确认命中已过期版本断点时在抛错前按精确旧断点快照执行条件失效清理。 */
       onVersionMismatch?: (checkpoint: ChatCheckpointDomainDTO) => Promise<void>;
     }): Promise<ResolveChatCheckpointResult> {
     const active = await this.findByChat({
@@ -148,13 +151,43 @@ export class ChatCheckpointService {
       return { kind: 'none' };
     }
 
+    // 1. 显式传入中断 ID 时必须先校验全部 ID 归属于当前断点：
+    //    未命中直接拒收零写入，避免迟到旧请求（携带旧快照 ver-1 + int-v1）误触发新断点 ver-2 的版本漂移清理。
+    if (hasExplicitAnswers && interruptAnswers) {
+      const pendingIds = new Set(active.pendingInterrupts.map((entry) => entry.interruptId));
+      const seenIds = new Set<string>();
+      for (const answer of interruptAnswers) {
+        const targetId = answer.interruptId.trim();
+        if (!targetId || seenIds.has(targetId) || !pendingIds.has(targetId)) {
+          throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+        }
+        seenIds.add(targetId);
+      }
+    } else if (
+      normalizedInterruptId &&
+      !active.pendingInterrupts.some((entry) => entry.interruptId === normalizedInterruptId)
+    ) {
+      throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    }
+
+    // 2. 仅当断点版本与请求快照不一致时按需核实权威当前发布版本（正常匹配路径零额外开销）：
+    //    - 区分「未传回调（兼容非 App 源/单测）」与「已传回调查空（Fail-Closed）」：查空或断点版本等于权威最新版本时严禁清理断点；
+    //    - 普通新消息仅在调用方快照已对齐权威最新版本时才放行作废旧断点，防止三版本漂移（caller=v1/active=v2/auth=v3）误放行旧快照。
     const hasVersionMismatch = Boolean(
       active.appVersionId && appVersionId && active.appVersionId !== appVersionId
     );
     if (hasVersionMismatch) {
-      // 普通新消息请求（未显式指定 interruptId/interruptAnswers）遇到应用发版漂移时，
-      // 自动作废陈旧断点并按新版本开启新对话，避免固定 chatId 被旧断点永久锁死。
+      const authoritativeAppVersionId = resolveAuthoritativeAppVersionId
+        ? (await resolveAuthoritativeAppVersionId())?.trim() || undefined
+        : appVersionId;
+
+      if (!authoritativeAppVersionId || active.appVersionId === authoritativeAppVersionId) {
+        throw new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR);
+      }
       if (!normalizedInterruptId && !hasExplicitAnswers) {
+        if (appVersionId !== authoritativeAppVersionId) {
+          throw new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR);
+        }
         return { kind: 'none' };
       }
       await onVersionMismatch?.(active);
@@ -231,16 +264,9 @@ export class ChatCheckpointService {
     });
   }
 
-  /** 物理删除单个会话下的活跃断点；传入 aiChatItemDataId / interruptId / appVersionId / version / requireNoActiveRun 时由底层执行单条原子 CAS 过滤。 */
+  /** 物理删除单个会话下的活跃断点；条件过滤参数复用仓储契约单一声明。 */
   async deleteByChat(
-    params: ChatCheckpointScope &
-      DbWriteOptions & {
-        aiChatItemDataId?: string;
-        interruptId?: string;
-        appVersionId?: string;
-        version?: number;
-        requireNoActiveRun?: boolean;
-      }
+    params: Parameters<ChatCheckpointRepository['deleteByChat']>[0]
   ): Promise<number> {
     return this.checkpointRepo.deleteByChat(params);
   }
