@@ -1,6 +1,5 @@
 import BigNumber from 'bignumber.js';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -189,11 +188,11 @@ export const getPlansCanHideShareBrand = ({
   );
 };
 
-/** 积分实际到账时在同一事务开启新周期，旧扫描按版本失效。 */
+/** 仅在充值或兑换成功的事务中调用一次，旧扫描按版本失效。 */
 export const resetPointNotice = async (teamId: string, tx: DbSession) =>
   injectRepo(TeamRepoToken).savePointNotice?.({
     id: String(teamId),
-    notice: { revision: createEntityId(), lowCount: 0, exhausted: false, observedAt: Date.now() },
+    notice: { revision: createEntityId(), lowCount: 0, exhausted: false },
     tx
   });
 
@@ -253,17 +252,6 @@ export const initTeamFreePlan = async ({
     return null;
   })();
 
-  const grant = async <T>(write: (session: DbSession) => Promise<T>) => {
-    const apply = async (session: DbSession) => {
-      const changed = await write(session);
-      if (changed && freePoints > 0) await resetPointNotice(normalizedTeamId, session);
-      return changed;
-    };
-    return tx
-      ? apply(tx)
-      : runInTransaction(apply, { repos: [TeamSubscriptionRepoToken, TeamRepoToken] });
-  };
-
   // Reset one month free plan
   if (freePlan) {
     if (createOnlyIfMissing) {
@@ -287,16 +275,13 @@ export const initTeamFreePlan = async ({
     };
 
     if (expectedExpiredTime !== undefined && teamSubRepo.resetExpiredFreePlanById) {
-      const reset = teamSubRepo.resetExpiredFreePlanById;
-      const updated = await grant((tx) =>
-        reset({
-          id: freePlan._id,
-          expectedExpiredTime,
-          grantPoints: freePoints,
-          data: baseResetPatch,
-          tx
-        })
-      );
+      const updated = await teamSubRepo.resetExpiredFreePlanById({
+        id: freePlan._id,
+        expectedExpiredTime,
+        grantPoints: freePoints,
+        data: baseResetPatch,
+        tx
+      });
       if (!updated) {
         return freePlan;
       }
@@ -311,14 +296,11 @@ export const initTeamFreePlan = async ({
       ...baseResetPatch,
       surplusPoints: freePoints
     };
-    const updated = await grant((tx) =>
-      teamSubRepo.updateById({
-        id: freePlan._id,
-        data: resetPatch,
-        tx
-      })
-    );
-    if (!updated) return freePlan;
+    await teamSubRepo.updateById({
+      id: freePlan._id,
+      data: resetPatch,
+      tx
+    });
     return {
       ...freePlan,
       ...resetPatch
@@ -328,26 +310,24 @@ export const initTeamFreePlan = async ({
   const now = new Date();
   let created;
   try {
-    created = await grant((tx) =>
-      teamSubRepo.create({
-        data: {
-          teamId: normalizedTeamId,
-          type: SubTypeEnum.standard,
-          currentMode: SubModeEnum.month,
-          nextMode: SubModeEnum.month,
-          startTime: now,
-          expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
+    created = await teamSubRepo.create({
+      data: {
+        teamId: normalizedTeamId,
+        type: SubTypeEnum.standard,
+        currentMode: SubModeEnum.month,
+        nextMode: SubModeEnum.month,
+        startTime: now,
+        expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
 
-          currentSubLevel: StandardSubLevelEnum.free,
-          nextSubLevel: StandardSubLevelEnum.free,
+        currentSubLevel: StandardSubLevelEnum.free,
+        nextSubLevel: StandardSubLevelEnum.free,
 
-          totalPoints: freePoints,
-          surplusPoints: freePoints,
-          ...(specialConfig ?? {})
-        },
-        tx
-      })
-    );
+        totalPoints: freePoints,
+        surplusPoints: freePoints,
+        ...(specialConfig ?? {})
+      },
+      tx
+    });
   } catch (error) {
     if (createOnlyIfMissing && isDbUniqueConflictError(error)) {
       return [];
@@ -475,10 +455,7 @@ const getDefaultPointThreshold = (level: TeamSubscriptionDTO['currentSubLevel'])
   return 1000;
 };
 
-export const isActivePlan = (
-  plan: Pick<TeamSubscriptionDTO, 'startTime' | 'expiredTime'>,
-  now: number
-) =>
+const isActivePlan = (plan: TeamSubscriptionDTO, now: number) =>
   (!plan.startTime || plan.startTime.getTime() <= now) &&
   (!plan.expiredTime || plan.expiredTime.getTime() > now);
 
@@ -504,9 +481,6 @@ export const getTeamPointPlans = <T extends TeamSubscriptionDTO>(plans: T[], now
   return { teamStandardPlans, current, sources };
 };
 
-/** 仅供提醒任务比较两次积分快照，不属于对外套餐状态。 */
-export type PointTiming = { observedAt: number; latestStart: number };
-
 /** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
 const readTeamPlanSnapshot = async ({
   teamId,
@@ -516,7 +490,6 @@ const readTeamPlanSnapshot = async ({
   hasRetriedFreePlanInit?: boolean;
 }): Promise<{
   status: TeamPlanStatusType;
-  pointTiming: PointTiming;
   standardPlan?: TeamSubscriptionDTO;
   cacheable: boolean;
 }> => {
@@ -647,17 +620,6 @@ const readTeamPlanSnapshot = async ({
 
   return {
     cacheable,
-    // 使用额度与生效时间识别预约到账，包含两次扫描之间已经耗尽的来源。
-    pointTiming: {
-      observedAt: now,
-      latestStart: sources.reduce(
-        (latest, plan) =>
-          (plan.totalPoints ?? plan.surplusPoints ?? 0) > 0
-            ? Math.max(latest, plan.startTime?.getTime() ?? 0)
-            : latest,
-        0
-      )
-    },
     standardPlan,
     status: {
       [SubTypeEnum.standard]: resolvedStandard,
@@ -676,16 +638,8 @@ const readTeamPlanSnapshot = async ({
 };
 
 /** 获取团队当前生效的套餐与合并后的资源额度。 */
-export const getTeamPlanStatus = async ({
-  teamId,
-  includePointTiming
-}: {
-  teamId: string;
-  includePointTiming?: boolean;
-}): Promise<TeamPlanStatusType & { pointTiming?: PointTiming }> => {
-  const { status, pointTiming } = await readTeamPlanSnapshot({ teamId });
-  return includePointTiming ? { ...status, pointTiming } : status;
-};
+export const getTeamPlanStatus = async (params: { teamId: string }): Promise<TeamPlanStatusType> =>
+  (await readTeamPlanSnapshot(params)).status;
 
 /* ===== Buffer controller ===== */
 export const teamPoint = {

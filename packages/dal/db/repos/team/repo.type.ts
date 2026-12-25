@@ -209,7 +209,6 @@ export const PointNoticeSchema = z.object({
   revision: z.string().min(1),
   lowCount: z.int().min(0).max(2),
   lastLowAt: z.number().optional(),
-  observedAt: z.number().optional(),
   exhausted: z.boolean()
 });
 export type PointNotice = z.infer<typeof PointNoticeSchema>;
@@ -349,7 +348,7 @@ export type TeamRepository = {
     params: { id: string } & DbReadOptions
   ) => Promise<TeamPointNoticeDTO | null>;
 
-  /** 条件更新提醒状态，防止旧扫描覆盖到账后的新周期。 */
+  /** 条件更新提醒状态，防止旧扫描覆盖充值或兑换后的新状态。 */
   savePointNotice?: (
     params: { id: string; notice: PointNotice; expectedRevision?: string | null } & DbWriteOptions
   ) => Promise<boolean>;
