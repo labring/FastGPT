@@ -221,24 +221,7 @@ describe('EChartsCodeBlock', () => {
     );
   });
 
-  it('formats time axis labels before substituting multiple series as text', async () => {
-    await renderChart(`{
-      useUTC: true,
-      tooltip: { trigger: 'axis', formatter: '{yyyy}-{MM}-{dd} {a0}: {c0} / {a1}: {c1}' },
-      xAxis: { type: 'time' }, yAxis: {},
-      series: [{type:'line', data: [[0, 12]]}, {type:'line', data: [[0, 78]]}]
-    }`);
-    const { formatter } = loaderState.setOption.mock.calls[0][0].tooltip;
-    const axis = { axisType: 'xAxis.time', axisValue: 0, $vars: ['seriesName', 'name', 'value'] };
-    expect(
-      formatter([
-        { ...axis, seriesName: 'A&B', value: 12 },
-        { ...axis, seriesName: 'C<D', value: 78 }
-      ])
-    ).toBe('1970-01-01 A&B: 12 / C<D: 78');
-  });
-
-  it('formats time with the active media and timeline settings on the same chart', async () => {
+  it('formats multi-series time labels after media and timeline changes', async () => {
     const chart = echarts.init(null, undefined, {
       renderer: 'svg',
       ssr: true,
@@ -248,22 +231,30 @@ describe('EChartsCodeBlock', () => {
     loaderState.init.mockReturnValueOnce(chart);
     loaderState.use.mockImplementationOnce(echarts.use);
     const { time } = await import('echarts');
+    const pattern = '{yyyy}-{MM}-{dd} {HH}:{mm}';
+    const template = `${pattern} {a0}: {c0} / {a1}: {c1}`;
     await renderChart(`{
       baseOption: {
         animation: false, useUTC: false, timeline: { axisType: 'category', data: ['A', 'B'] },
-        tooltip: { trigger: 'axis', formatter: '{HH}:{mm}' },
-        xAxis: { type: 'time' }, yAxis: {}, series: [{ type: 'line', data: [[0, 12]] }]
+        tooltip: { trigger: 'axis', formatter: '${template}' },
+        xAxis: { type: 'time' }, yAxis: {},
+        series: [{ type: 'line', data: [[0, 12]] }, { type: 'line', data: [[0, 78]] }]
       },
       options: [{ useUTC: false }, { useUTC: true }],
       media: [{ query: { maxWidth: 480 }, option: { useUTC: true } },
               { query: { minWidth: 481 }, option: { useUTC: false } }]
     }`);
     const { formatter } = loaderState.setOption.mock.calls[0][0].baseOption.tooltip;
+    const axis = { axisType: 'xAxis.time', axisValue: 0, $vars: ['seriesName', 'name', 'value'] };
     const checkTime = (utc: boolean) => {
-      const text = formatter([{ axisType: 'xAxis.time', axisValue: 0, $vars: [] }]);
-      expect(text).toBe(echarts.time.format(0, '{HH}:{mm}', utc));
+      const text = formatter([
+        { ...axis, seriesName: 'A&B', value: 12 },
+        { ...axis, seriesName: 'C<D', value: 78 }
+      ]);
+      const date = utc ? '1970-01-01 00:00' : echarts.time.format(0, pattern, false);
+      expect(text).toBe(`${date} A&B: 12 / C<D: 78`);
       // 在本地时区为 UTC 的环境下，两个结果相同，仍需核对实际传入的时区。
-      expect(time.format).toHaveBeenLastCalledWith(0, '{HH}:{mm}', utc);
+      expect(time.format).toHaveBeenLastCalledWith(0, template, utc);
     };
     checkTime(false);
     chart.resize({ width: 400 });
