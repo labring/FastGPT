@@ -4,7 +4,15 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { CreateOpenApiWriteSchema } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
+import {
+  ManagePermissionVal,
+  OwnerPermissionVal,
+  ReadPermissionVal,
+  WritePermissionVal
+} from '@fastgpt/global/support/permission/constant';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -263,6 +271,57 @@ describe('application API key boundaries', () => {
     expect(String(authenticated.app._id)).toBe(authenticated.appId);
     await updateOneAppDoc({ filter: { _id: appId }, update: { $set: { deleteTime: new Date() } } });
     await expect(getAppByApiKey(cert)).rejects.toBeDefined();
+  });
+
+  it('enforces authApp read/readChatLog vs write/manage/owner boundaries for persisted app keys', async () => {
+    const { owner, appId } = await fixture();
+    await createOpenApiKey({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: ApiKeyTypeEnum.app,
+      appId,
+      apiKey: 'fixture-owner-app',
+      name: 'Owner Created App Key'
+    });
+    const { parseHeaderCert: mocked } =
+      await import('@fastgpt/service/support/permission/auth/common');
+    const { authApp } = await import('@fastgpt/service/support/permission/app/auth');
+
+    // 无论应用 Key 的创建者是普通成员还是应用 Owner，均仅授予读与日志权限，拒绝写/管理/所有者权限。
+    for (const apiKey of ['fixture-app', 'fixture-owner-app']) {
+      const cert = await parseHeaderCert({
+        req: createNextHttpContext({ headers: { authorization: `Bearer ${apiKey}` } }).req,
+        authAppApiKey: true
+      });
+
+      for (const per of [ReadPermissionVal, AppReadChatLogPerVal]) {
+        vi.mocked(mocked).mockResolvedValueOnce(cert);
+        const result = await authApp({
+          req: createNextHttpContext().req,
+          authAppApiKey: true,
+          appId: new Types.ObjectId().toString(),
+          per
+        });
+        expect(result.appId).toBe(appId);
+        expect(result.permission.hasReadPer).toBe(true);
+        expect(result.permission.hasReadChatLogPer).toBe(true);
+        expect(result.permission.hasWritePer).toBe(false);
+        expect(result.permission.hasManagePer).toBe(false);
+        expect(result.permission.isOwner).toBe(false);
+      }
+
+      for (const per of [WritePermissionVal, ManagePermissionVal, OwnerPermissionVal]) {
+        vi.mocked(mocked).mockResolvedValueOnce(cert);
+        await expect(
+          authApp({
+            req: createNextHttpContext().req,
+            authAppApiKey: true,
+            appId,
+            per
+          })
+        ).rejects.toBe(AppErrEnum.unAuthApp);
+      }
+    }
   });
   it('application chat access spans authors; draft/editor authentication remains opt-out', async () => {
     const { member, owner, appId } = await fixture();
