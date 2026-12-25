@@ -164,6 +164,30 @@ describe('CreateAppBodySchema', () => {
       defaultPrompt: 'ping'
     });
 
+    // 存量 v4 表达式（含重复周日 0,7、全覆盖 */1 与 1-7）重新保存仍合法，v5 专有语法（H/LW）写入拒绝以保障回滚兼容。
+    for (const legacyCron of ['0 9 */1 * 1-5', '0 9 1 * 1-7', '0 9 * * 0,7']) {
+      expect(
+        AppChatConfigInputSchema.safeParse({
+          scheduledTriggerConfig: {
+            cronString: legacyCron,
+            timezone: 'UTC',
+            defaultPrompt: ''
+          }
+        }).success
+      ).toBe(true);
+    }
+    for (const v5OnlyCron of ['0 H * * *', '0 9 LW * *', '@annually']) {
+      expect(
+        AppChatConfigInputSchema.safeParse({
+          scheduledTriggerConfig: {
+            cronString: v5OnlyCron,
+            timezone: 'UTC',
+            defaultPrompt: ''
+          }
+        }).success
+      ).toBe(false);
+    }
+
     // 历史已落库版本读取仍需容忍脏表达式，避免详情页与版本历史读取报错。
     expect(
       OpenAPIAppChatConfigSchema.safeParse({

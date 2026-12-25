@@ -486,6 +486,49 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(afterSibling!.scheduledTriggerNextTime!.getTime()).toBeGreaterThan(Date.now());
   });
 
+  it('preserves v4 nextTime advancement during due scan for legacy wildcard and duplicate-Sunday crons', async () => {
+    await deleteAppDocs({});
+    const dueTime = new Date('2026-12-25T09:00:00.000Z');
+    const stepDomApp = createBaseAppDoc({
+      name: 'Legacy Step DOM App',
+      scheduledTriggerConfig: { cronString: '0 9 */1 * 1-5', timezone: 'UTC', defaultPrompt: '' },
+      scheduledTriggerNextTime: dueTime
+    });
+    const fullDowApp = createBaseAppDoc({
+      name: 'Legacy Full DOW App',
+      scheduledTriggerConfig: { cronString: '0 9 1 * 1-7', timezone: 'UTC', defaultPrompt: '' },
+      scheduledTriggerNextTime: dueTime
+    });
+    const dualSundayApp = createBaseAppDoc({
+      name: 'Legacy Dual Sunday App',
+      scheduledTriggerConfig: { cronString: '0 9 * * 0,7', timezone: 'UTC', defaultPrompt: '' },
+      scheduledTriggerNextTime: dueTime
+    });
+    await connectionMongo.connection
+      .collection(APP_COLLECTION_NAME)
+      .insertMany([stepDomApp, fullDowApp, dualSundayApp]);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-25T10:00:00.000Z'));
+      await getScheduleTriggerApp();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(mockQueue.add).toHaveBeenCalledTimes(3);
+    const [afterStepDom, afterFullDow, afterDualSunday] = await Promise.all([
+      findAppById(stepDomApp._id),
+      findAppById(fullDowApp._id),
+      findAppById(dualSundayApp._id)
+    ]);
+    expect(afterStepDom?.scheduledTriggerNextTime?.toISOString()).toBe('2026-12-28T09:00:00.000Z');
+    expect(afterFullDow?.scheduledTriggerNextTime?.toISOString()).toBe('2027-01-01T09:00:00.000Z');
+    expect(afterDualSunday?.scheduledTriggerNextTime?.toISOString()).toBe(
+      '2026-12-27T09:00:00.000Z'
+    );
+  });
+
   it('runScheduledTriggerApp saves AI content, releases lease, and does not rewrite scheduledTriggerNextTime', async () => {
     const updateNextTimeSpy = vi.fn().mockResolvedValue(true);
     appRepoOverrides.updateScheduledTriggerNextTime = updateNextTimeSpy;

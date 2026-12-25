@@ -249,6 +249,48 @@ describe('parseCronNextTime', () => {
     expect(parseCronNextTime({ cronString: '0 0 * * *', timezone: 'Invalid/Zone' })).toBeNull();
     expect(parseCronNextTime({ cronString: '0 0 * * *', timezone: '' })).toBeNull();
   });
+
+  it('preserves v4 scheduling semantics under fixed clock and rejects v5-only syntax and DoS expansion', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-25T10:00:00.000Z'));
+
+      expect(parseCronNextTime({ cronString: '0 9 * * 1-5', timezone: 'UTC' })?.toISOString()).toBe(
+        '2026-12-28T09:00:00.000Z'
+      );
+      expect(
+        parseCronNextTime({ cronString: '0 9 */1 * 1-5', timezone: 'UTC' })?.toISOString()
+      ).toBe('2026-12-28T09:00:00.000Z');
+      expect(
+        parseCronNextTime({ cronString: '0 9 1-31 * 1-5', timezone: 'UTC' })?.toISOString()
+      ).toBe('2026-12-28T09:00:00.000Z');
+      expect(parseCronNextTime({ cronString: '0 9 1 * 1-7', timezone: 'UTC' })?.toISOString()).toBe(
+        '2027-01-01T09:00:00.000Z'
+      );
+      expect(parseCronNextTime({ cronString: '0 9 1 * */1', timezone: 'UTC' })?.toISOString()).toBe(
+        '2027-01-01T09:00:00.000Z'
+      );
+      expect(parseCronNextTime({ cronString: '0 9 * * 0,7', timezone: 'UTC' })?.toISOString()).toBe(
+        '2026-12-27T09:00:00.000Z'
+      );
+      expect(
+        parseCronNextTime({ cronString: '0 9 1-3,2-5 * *', timezone: 'UTC' })?.toISOString()
+      ).toBe('2027-01-01T09:00:00.000Z');
+
+      // 拒绝 v5 专有语法（回滚/旧实例兼容）与超长/超量展开（GHSA-r9w7-75q6-r884）
+      expect(parseCronNextTime({ cronString: '0 H * * *', timezone: 'UTC' })).toBeNull();
+      expect(parseCronNextTime({ cronString: '0 9 LW * *', timezone: 'UTC' })).toBeNull();
+      expect(parseCronNextTime({ cronString: '@annually', timezone: 'UTC' })).toBeNull();
+      expect(parseCronNextTime({ cronString: '0 ? * * *', timezone: 'UTC' })).toBeNull();
+      expect(
+        parseCronNextTime({ cronString: `${'*,'.repeat(10)}* * * * *`, timezone: 'UTC' })
+      ).toBeNull();
+      expect(cronParser2Fields('0 H * * *')).toBeNull();
+      expect(cronParser2Fields('0 9 * * 0,7')?.dayOfWeek).toEqual([0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('getNextTimeByCronStringAndTimezone', () => {
