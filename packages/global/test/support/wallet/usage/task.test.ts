@@ -118,6 +118,26 @@ describe('usage event contracts', () => {
     expect(create('debug', 'app', Item.training_imageIndex)).toBe(false);
   });
 
+  it.each([Item.training_audioParse, Item.training_videoParse])(
+    'accepts legacy media item %i and restricts its aggregation to training',
+    (itemType) => {
+      const event = { teamId: id, eventId: id, usageId: id, occurredAt: new Date() };
+      const media = { itemType, amount: 0, moduleName: 'media' };
+      expect(
+        SubmitUsageSchema.safeParse({ ...event, detailMode: 'append', items: [media] }).success
+      ).toBe(true);
+      const aggregate = (type: Item) =>
+        SubmitUsageSchema.safeParse({
+          ...event,
+          detailMode: 'aggregate',
+          items: [{ itemType: type, amount: 0, modelId: 'model' }]
+        }).success;
+      expect(aggregate(itemType)).toBe(true);
+      expect(aggregate(Item.chat)).toBe(false);
+      expect(aggregate(Item.agentCall)).toBe(false);
+    }
+  );
+
   it('uses per-call totals and preserves explicit zero', () => {
     expect(sumUsageTokens([{}, { inputTokens: 0 }, { outputTokens: 0 }])).toBeUndefined();
     expect(sumUsageTokens([{}, { inputTokens: 0, itemType: Item.embedding }])).toBe(0);

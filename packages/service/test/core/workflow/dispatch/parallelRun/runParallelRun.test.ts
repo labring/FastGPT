@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
   createTestWorkflowDispatch,
@@ -311,7 +312,12 @@ describe('dispatchParallelRun', () => {
 
     expect(runWorkflowMock).toHaveBeenCalledTimes(1);
     expect(props.usagePush).toHaveBeenCalledWith([
-      { moduleName: 'ParallelRun-0', summaryId: expect.any(String), itemType: 25, totalPoints: 2 }
+      {
+        moduleName: 'ParallelRun-0',
+        summaryId: expect.any(String),
+        itemType: UsageItemTypeEnum.workflowSummary,
+        totalPoints: 2
+      }
     ]);
     expect(result.data?.[NodeOutputKeyEnum.parallelStatus]).toBe(ParallelRunStatusEnum.failed);
     expect(result.data?.[NodeOutputKeyEnum.parallelFullResults]).toMatchObject([

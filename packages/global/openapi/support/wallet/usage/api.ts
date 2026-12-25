@@ -8,7 +8,7 @@ import {
   UsageChannelReadSchema,
   UsageSceneReadSchema
 } from '../../../../support/wallet/usage/origin';
-import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '../../../../support/wallet/usage/constants';
 import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
 import {
   OffsetPaginationParamsSchema,
@@ -60,7 +60,10 @@ const UsageFilterSchema = UsageCommonFiltersSchema.extend({
 
 const UsageItemSchema = z
   .object({
-    itemType: IntSchema.optional().meta({ description: '计量用途编号', example: 9 }),
+    itemType: IntSchema.optional().meta({
+      description: '计量用途编号',
+      example: UsageItemTypeEnum.chat
+    }),
     chargeItem: z.string().optional().meta({ description: '标准扣费项键', example: 'chat' }),
     relatedObjectType: UsageObjectReadSchema.meta({
       description: '实际调用的对象类型',
@@ -155,7 +158,7 @@ export const GetUsageBodySchema = createPaginationSchema({
     example: true
   }),
   usageId: ObjectIdSchema.optional().meta({
-    description: '按当前团队与成员权限展开指定主单，与 summaryOnly=true 互斥',
+    description: '按当前团队与成员权限一次返回同一快照的主单和明细，与 summaryOnly=true 互斥',
     example: '68ee0bd23d17260b7829b139'
   })
 })

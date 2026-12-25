@@ -68,9 +68,9 @@ export const TrainingUsageTypeSchema = z.literal([
   Item.training_autoIndex,
   Item.training_imageIndex,
   Item.training_paragraph,
+  Item.training_imageParse,
   Item.training_audioParse,
-  Item.training_videoParse,
-  Item.training_imageParse
+  Item.training_videoParse
 ]);
 const evaluation = z.literal([Item.evaluation_generateAnswer, Item.evaluation_answerAccuracy]);
 
@@ -177,8 +177,9 @@ const detail = z
     'Invalid parent charge'
   )
   .refine(
+    // 已发布的 1–10 号训练和评测明细允许缺少模型。
     (row) =>
-      row.itemType === undefined || row.itemType <= Item.evaluation_answerAccuracy
+      row.itemType === undefined || row.itemType <= Item.training_videoParse
         ? !row.relatedObjectId && !row.relatedObjectType && row.modelId !== MULTIPLE_USAGE_MODELS
         : UsageMeterWriteSchema.safeParse(row).success,
     'Invalid usage meter'

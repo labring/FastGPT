@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
@@ -154,7 +155,7 @@ describe('dispatchRunAppNode', () => {
     expect(usagePush).toHaveBeenCalledWith([
       {
         appId: 'child-app-id',
-        itemType: 23,
+        itemType: UsageItemTypeEnum.appCall,
         summaryId: expect.any(String),
         moduleName: 'Child App',
         totalPoints: 10

@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import UsageDetail from '@/pageComponents/account/usage/UsageDetail';
 
@@ -164,13 +164,29 @@ it('translates the unavailable model marker and preserves a model name', () => {
   expect(cells).toEqual(['Deleted', '模型不可用', '0', 'Current', 'M', '0']);
 });
 
+it('displays distinct charge labels for media parsing, chat and agent calls', () => {
+  const { cells } = renderTable(
+    ['training_audioParse', 'training_videoParse', 'chat', 'agentCall'].map((chargeItem) => ({
+      chargeItem,
+      moduleName: 'Model',
+      amount: 0
+    }))
+  );
+  expect(cells.filter((_, index) => index % 2 === 0)).toEqual([
+    'account_usage:audio_parse',
+    'account_usage:video_parse',
+    'account_usage:charge_chat',
+    'account_usage:charge_agentCall'
+  ]);
+});
+
 it('uses translated charge names and does not invent a total for partial aggregated directions', () => {
   const { cells, headers } = renderTable([
     {
       moduleName: 'User node-1',
       amount: 0,
       chargeItem: 'workflowSummary',
-      itemType: 25,
+      itemType: UsageItemTypeEnum.workflowSummary,
       modelId: '__multiple__',
       inputTokens: 8,
       outputTokens: 2

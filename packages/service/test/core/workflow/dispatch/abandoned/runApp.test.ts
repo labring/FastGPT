@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
@@ -199,7 +200,7 @@ describe('abandoned dispatchAppRequest', () => {
       {
         moduleName: 'child',
         appId: 'child-app',
-        itemType: 23,
+        itemType: UsageItemTypeEnum.appCall,
         summaryId: expect.any(String),
         totalPoints: 5
       }

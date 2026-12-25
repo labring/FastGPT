@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
       }
     }
   },
+  detail: vi.fn(),
   latestController: undefined as UsageFilterController | undefined,
   latestDateSuccess: undefined as ((range: DateRangeType) => void) | undefined
 }));
@@ -44,7 +45,10 @@ vi.mock('next/router', () => ({
   useRouter: () => ({ query: {}, replace: vi.fn(), pathname: '/account/usage' })
 }));
 vi.mock('next/dynamic', () => ({
-  default: () => () => null
+  default: () => (props: unknown) => {
+    mocks.detail(props);
+    return null;
+  }
 }));
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
@@ -196,6 +200,35 @@ describe('UsageTableList', () => {
     vi.useRealTimers();
     container.remove();
     vi.unstubAllGlobals();
+  });
+
+  it('opens details with one request and uses the returned order instead of the stale summary', async () => {
+    const summary = {
+      id: '68ee0bd23d17260b7829b139',
+      time: new Date(),
+      source: UNKNOWN_ENUM_VALUE,
+      totalPoints: 0,
+      totalTokens: 0,
+      list: []
+    };
+    const detail = {
+      ...summary,
+      totalPoints: 1,
+      totalTokens: 5,
+      list: [{ moduleName: 'Chat', amount: 1, totalTokens: 5 }]
+    };
+    const page = { total: 1, context: contextFor() };
+    mocks.getUserUsages.mockResolvedValue({ ...page, list: [summary] });
+    await renderPage();
+    expect(mocks.getUserUsages).toHaveBeenCalledWith(
+      expect.objectContaining({ summaryOnly: true })
+    );
+    mocks.getUserUsages.mockClear().mockResolvedValue({ ...page, list: [detail] });
+    await clickOption('account_usage:details');
+    expect(mocks.getUserUsages).toHaveBeenCalledTimes(1);
+    expect(mocks.getUserUsages.mock.calls[0][0].usageId).toBe(summary.id);
+    expect(mocks.getUserUsages.mock.calls[0][0].summaryOnly).not.toBe(true);
+    expect(mocks.detail).toHaveBeenCalledWith(expect.objectContaining({ usage: detail }));
   });
 
   it('limits scenes to one category and falls back to the full category on last deselection', async () => {

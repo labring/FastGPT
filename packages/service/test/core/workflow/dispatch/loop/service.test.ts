@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { describe, it, expect, vi } from 'vitest';
 import { getNestedEndOutputValue } from '@fastgpt/service/core/workflow/dispatch/loop/service';
 import {
@@ -192,7 +193,7 @@ describe('loop/service', () => {
       ).toBe(15);
       expect(usagePush).toHaveBeenCalledExactlyOnceWith([
         {
-          itemType: 25,
+          itemType: UsageItemTypeEnum.workflowSummary,
           summaryId: expect.any(String),
           moduleName: 'loop-3',
           totalPoints: 15,
