@@ -25,7 +25,7 @@
   "application_call": "Uygulama çağrısı",
   "assigned_reply": "Belirli yanıt",
   "auth_tmb_id": "Kullanıcı yetkilendirmesi",
-  "auth_tmb_id_tip": "Açıldığında uygulama dışarıya yayınlandığında, veri kümeleri kullanıcının o veri kümesine izni olup olmadığına göre de filtrelenir.\nKapalıysa yapılandırılan veri kümelerinde izin filtresi olmadan doğrudan arama yapılır.",
+  "auth_tmb_id_tip": "Açıldığında uygulama dışarıya yayınlandığında, sonuçlar doğrulanmış ekip üyesinin veri kümesi ve dosya izinlerine göre filtrelenir. Anonim paylaşım bağlantıları, bot kanalları, uygulama kapsamlı API anahtarları ve tek uygulamalı MCP bağlantılarında doğrulanmış üye kimliği olmadığından boş sonuç döner.\nKapalıysa yapılandırılan veri kümelerinde izin filtresi olmadan doğrudan arama yapılır.",
   "auto_align": "Otomatik hizala",
   "can_not_loop": "Bu düğüm iç içe döngüyü desteklemiyor",
   "can_not_parallel": "Bu düğüm paralel çalıştırma düğümünde kullanılamaz",

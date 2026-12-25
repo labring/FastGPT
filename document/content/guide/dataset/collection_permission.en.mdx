@@ -1,9 +1,10 @@
 ---
-title: "Collection Permission Control"
+title: 'Collection Permission Control'
 description: Master enabling independent collection permissions, directory inheritance trees, collaborator roles, and cross-team data isolation.
 ---
 
 {/* Preserve incoming bookmarks for reorganized sections. */}
+
 <span id="terminology" />
 <span id="overview" />
 <span id="enabling-and-disabling" />
@@ -23,11 +24,11 @@ Collection-level permissions are a commercial capability. They control individua
 
 ## Terminology Mapping
 
-| Concept | UI and Documentation Term | Description |
-| --- | --- | --- |
-| `dataset` | Knowledge base | Resource type `dataset` in the permission model; knowledge base Read permission is the prerequisite gate for accessing any internal collection |
-| `collection` | File / Folder / Collection ("dataset" in modal descriptions) | A single file or folder inside a knowledge base, represented as resource type `collection` |
-| Collection permission | Dataset permission configuration / File-level permission | Fine-grained collaborator access control for individual files and folders inside a knowledge base |
+| Concept               | UI and Documentation Term                                    | Description                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dataset`             | Knowledge base                                               | Resource type `dataset` in the permission model; knowledge base Read permission is the prerequisite gate for accessing any internal collection |
+| `collection`          | File / Folder / Collection ("dataset" in modal descriptions) | A single file or folder inside a knowledge base, represented as resource type `collection`                                                     |
+| Collection permission | Dataset permission configuration / File-level permission     | Fine-grained collaborator access control for individual files and folders inside a knowledge base                                              |
 
 ## Permission Inheritance
 
@@ -46,18 +47,19 @@ The knowledge base information panel provides a disable action. Disabling delete
 ## Step 2: Configure Collaborators
 
 Open collaborator settings for a single file or folder from any of three equivalent entry points:
+
 1. Knowledge base file list → target row's `···` menu → **Permission**;
 2. Right information panel after opening a file → **Collaborator**;
 3. Right information panel after entering a folder → **Collaborator**.
 
 Choose Member, Organization, or Group and assign roles:
 
-| Role | Scope |
-|---|---|
-| Read permission | View the current file or folder (collection) content |
-| Write permission | Modify the current collection's content (sync / adjust training params) |
-| Administrator | Manage the current collection's metadata and collaborator permissions |
-| Owner (Creator) | Hold collection ownership; deletion and ownership transfer require this role |
+| Role             | Scope                                                                        |
+| ---------------- | ---------------------------------------------------------------------------- |
+| Read permission  | View the current file or folder (collection) content                         |
+| Write permission | Modify the current collection's content (sync / adjust training params)      |
+| Administrator    | Manage the current collection's metadata and collaborator permissions        |
+| Owner (Creator)  | Hold collection ownership; deletion and ownership transfer require this role |
 
 Renaming, disabling, or otherwise changing the knowledge base or collection itself requires Administrator permission; Write permission allows changing collection content, including synchronization and training parameters. Saving in the collaborator modal applies the list shown in the modal, so keep the existing owner entry. Modifying inherited grants may require confirming a switch to independent permissions. Restoring inheritance retains grants unique to that collection and synchronizes its subtree.
 
@@ -71,20 +73,20 @@ Renaming, disabling, or otherwise changing the knowledge base or collection itse
 
 ### Permission Requirements by Operation
 
-| Operation | Required Permissions and Rules |
-| --- | --- |
-| **View file list / details** | Knowledge base `Read permission` + file `Read permission`; lists filter and paginate by readable files, and parent folders appear as navigation entries when a member only has access to child files |
-| **Modify collection content (sync / training params / chunks)** | File `Write permission` |
-| **Modify collection metadata (rename / tags / disabled state)** | File `Administrator` permission |
-| **Move file / folder** | `Administrator` on both source and destination, plus team dataset creation permission when moving between root and a folder; `Administrator` on the file is also required if metadata is updated in the same request |
-| **Configure collaborators / restore inheritance** | File `Administrator` permission, with collection permissions enabled on the knowledge base |
-| **Delete file / folder** | Collection `Owner` only; batch deletion skips items owned by other members with a notice |
-| **Collection ownership transfer** | Collection `Owner` only; transfers ownership to another member in the same team and cascades to child folders |
-| **Knowledge base ownership transfer** | Cascades ownership of all files and folders in the knowledge base held by the previous owner |
+| Operation                                                       | Required Permissions and Rules                                                                                                                                                                                       |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **View file list / details**                                    | Knowledge base `Read permission` + file `Read permission`; lists filter and paginate by readable files, and parent folders appear as navigation entries when a member only has access to child files                 |
+| **Modify collection content (sync / training params / chunks)** | File `Write permission`                                                                                                                                                                                              |
+| **Modify collection metadata (rename / tags / disabled state)** | File `Administrator` permission                                                                                                                                                                                      |
+| **Move file / folder**                                          | `Administrator` on both source and destination, plus team dataset creation permission when moving between root and a folder; `Administrator` on the file is also required if metadata is updated in the same request |
+| **Configure collaborators / restore inheritance**               | File `Administrator` permission, with collection permissions enabled on the knowledge base                                                                                                                           |
+| **Delete file / folder**                                        | Collection `Owner` only; batch deletion skips items owned by other members with a notice                                                                                                                             |
+| **Collection ownership transfer**                               | Collection `Owner` only; transfers ownership to another member in the same team and cascades to child folders                                                                                                        |
+| **Knowledge base ownership transfer**                           | Cascades ownership of all files and folders in the knowledge base held by the previous owner                                                                                                                         |
 
 ## Step 3: Verify Retrieval Identity and File Access
 
-1. **Member-authenticated retrieval**: Search tests and application search with **Auth member** enabled compute readable collections for the current member and intersect them with metadata filters.
+1. **Member-authenticated retrieval**: Search tests and application search with **Auth member** enabled compute readable collections for the verified team member and intersect them with metadata filters. This applies only to requests with a verified member identity (such as workspace chat, share links with **Allow anonymous access** disabled, or personal API keys). Anonymous share links, bot channels, app-scoped API keys, and single-app MCP publish endpoints have no verified member identity and fail closed (returning empty results) instead of falling back to the publisher or team owner's permissions.
 2. **Application-selected knowledge**: When **Auth member** is disabled, retrieval follows application access settings and skips member-specific collection filtering. To enforce per-member document access, enable **Auth member** (commercial edition) in the application's Dataset section, to the right of **Select Dataset** on the Dataset Search node, or on the Agent node.
 3. **Special identities**: Team owners (the account that created the team, shown as **Owner** under **Account → Team → Members**) and the system `root` account in self-hosted deployments have elevated access. Team administrators (members granted **Admin** permission under **Account → Team → Permission**) still follow resource collaborator permissions.
 4. **Source file links**: Download and preview links use the storage service's authorization and signing rules. Signed links can grant access to their holders until expiry; handle them as sensitive credentials.

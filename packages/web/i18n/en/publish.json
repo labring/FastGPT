@@ -89,5 +89,8 @@
   "mcp_tool_name_placeholder": "English name recommended",
   "mcp_tool_description": "Tool description",
   "mcp_tool_description_placeholder": "Describe what this tool does and when to use it",
-  "mcp_usage_way": "MCP usage"
+  "mcp_usage_way": "MCP usage",
+  "allow_anonymous": "Allow anonymous access",
+  "allow_anonymous_tips": "When enabled, visitors can access without signing in. When disabled, only signed-in team members with read access to this App can use it, evaluated with their own member permissions.",
+  "allow_anonymous_auth_tmb_warning": "This App enables Dataset \"Auth member\". Anonymous visitors have no verified member identity and will receive empty retrieval results. Turn off anonymous access to enforce per-member Dataset permissions."
 }

@@ -237,6 +237,7 @@ export type OutLinkEditType<T extends OutlinkAppType = undefined> = {
   showSkillReferences?: OutLinkSchemaType<T>['showSkillReferences'];
   showFullText?: OutLinkSchemaType<T>['showFullText'];
   canDownloadSource?: OutLinkSchemaType<T>['canDownloadSource'];
+  allowAnonymous?: OutLinkSchemaType<T>['allowAnonymous'];
   // response when request
   immediateResponse?: string;
   // response when error or other situation

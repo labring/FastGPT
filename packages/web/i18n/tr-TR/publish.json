@@ -88,5 +88,8 @@
   "mcp_tool_name_placeholder": "İngilizce ad önerilir",
   "mcp_tool_description": "Araç açıklaması",
   "mcp_tool_description_placeholder": "Bu aracın ne yaptığını ve ne zaman kullanılacağını açıklayın",
-  "mcp_usage_way": "MCP kullanımı"
+  "mcp_usage_way": "MCP kullanımı",
+  "allow_anonymous": "Anonim erişime izin ver",
+  "allow_anonymous_tips": "Açıldığında ziyaretçiler oturum açmadan erişebilir. Kapatıldığında yalnızca bu uygulamada okuma iznine sahip oturum açmış ekip üyeleri kendi üye izinleriyle erişebilir.",
+  "allow_anonymous_auth_tmb_warning": "Bu uygulamada veri kümesi \"Üye yetkilendirmesi\" açık. Anonim ziyaretçilerin doğrulanmış üye kimliği olmadığı için arama sonuçları boş döner. Üye bazlı erişim denetimi için anonim erişimi kapatın."
 }
