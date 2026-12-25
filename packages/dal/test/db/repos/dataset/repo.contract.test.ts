@@ -1184,6 +1184,14 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
         agentModelId: ''
       }
     });
+    const spaceModelDs = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Space Model DS',
+        agentModelId: ' '
+      }
+    });
 
     const refsSlash = await Array.fromAsync(
       repo.iterateModelReferences({ teamId, modelIds: [slashModelId] })
@@ -1194,7 +1202,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     const refsPlainSpace = await Array.fromAsync(
       repo.iterateModelReferences({ teamId, modelIds: ['plain '] })
     );
-    // 空字符串与非空值混合查询时，SeekDB `IN (X'', ...)` 会漏匹配空字节串，必须命中 emptyModelDs 与 plainDs。
+    // 空字符串与非空值混合查询时，SeekDB `IN (X'', ...)` 会漏匹配空字节串，必须命中 emptyModelDs 与 plainDs，且不误匹配纯空格。
     const refsEmptyMixed = await Array.fromAsync(
       repo.iterateModelReferences({ teamId, modelIds: ['', 'plain'] })
     );
@@ -1202,6 +1210,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(refsPlain.map((r) => r._id)).toEqual([plainDs._id]);
     expect(refsPlainSpace).toEqual([]);
     expect(refsEmptyMixed.map((r) => r._id).sort()).toEqual([emptyModelDs._id, plainDs._id].sort());
+    expect(refsEmptyMixed.map((r) => r._id)).not.toContain(spaceModelDs._id);
 
     const replSlash = await Array.fromAsync(
       repo.iterateModelReplacementRows({ teamId, modelIds: [slashModelId] })
@@ -2714,6 +2723,16 @@ describe.each(obBackends)(
       expect(typeByField.get('collection_permission_task_run_id')).toBe('mediumblob');
       expect(typeByField.get('rebuild_task_run_id')).toBe('mediumblob');
 
+      const indexMeta = await sql<{ Key_name: string }>`
+        SHOW INDEX FROM \`${sql.raw(DatasetTableName)}\`
+      `.execute(executor);
+      const indexNames = new Set(indexMeta.rows.map((row) => row.Key_name));
+      expect(indexNames.has('fg_ds_team_model_issues')).toBe(false);
+      expect(indexNames.has('fg_ds_has_issues_id')).toBe(false);
+      expect(indexNames.has('fg_ds_vec_model_l')).toBe(false);
+      expect(indexNames.has('fg_ds_agent_model_l')).toBe(false);
+      expect(indexNames.has('fg_ds_vlm_model_l')).toBe(false);
+
       const dsPkPattern = /TABLE GET\s*\|\s*datasets\s*\|/;
       const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
         executor,
@@ -3594,6 +3613,15 @@ describe.each(obBackends)(
               },
               tx
             });
+            const emptyCreated = await escRepo.create({
+              data: {
+                teamId: escTeamId,
+                tmbId: ownerTmbId,
+                name: 'empty-model-ds',
+                agentModelId: ''
+              },
+              tx
+            });
             const reloaded = await escRepo.findById({ id: created._id, teamId: escTeamId, tx });
             expect(reloaded?.name).toBe(escName);
             expect(reloaded?.intro).toBe(escIntro);
@@ -3621,6 +3649,16 @@ describe.each(obBackends)(
               escRepo.iterateModelReferences({ teamId: escTeamId, modelIds: [escModelId], tx })
             );
             expect(refsSlash.map((r) => r._id)).toEqual([created._id]);
+            const refsEmptySlashMixed = await Array.fromAsync(
+              escRepo.iterateModelReferences({
+                teamId: escTeamId,
+                modelIds: ['', escModelId, 'plain'],
+                tx
+              })
+            );
+            expect(refsEmptySlashMixed.map((r) => r._id).sort()).toEqual(
+              [created._id, plainCreated._id, emptyCreated._id].sort()
+            );
             const refsPlainSpace = await Array.fromAsync(
               escRepo.iterateModelReferences({ teamId: escTeamId, modelIds: ['plain '], tx })
             );

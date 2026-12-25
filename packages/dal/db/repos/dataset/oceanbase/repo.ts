@@ -31,7 +31,8 @@ import {
   sqlOceanBaseBinary,
   sqlOceanBaseJson,
   sqlOceanBaseNullableUtf8Bin,
-  sqlOceanBaseUtf8Bin
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
 import {
   clampQueryOffset,
@@ -417,41 +418,11 @@ const buildModelSlotCasSql = (
   }
 };
 
-// 已精简 *_model_id_lower 与 has_model_issues 生成列，统一按原表达式下推并保持 UTF-8 Buffer NO-PAD 与 NO_BACKSLASH_ESCAPES 语义。
-const normalizeLowerModelIds = (modelIds: readonly string[]): Buffer[] =>
-  Array.from(new Set(modelIds.map((id) => id.toLowerCase()))).map((id) => Buffer.from(id, 'utf8'));
+// 已精简 *_model_id_lower 与 has_model_issues 生成列，统一按原表达式下推并复用 sqlOceanBaseVarbinaryIn 保持 NO-PAD 与 NO_BACKSLASH_ESCAPES 语义。
+const normalizeLowerModelIds = (modelIds: readonly string[]): string[] =>
+  Array.from(new Set(modelIds.map((id) => id.toLowerCase())));
 
 const DATASET_HAS_MODEL_ISSUES_SQL = sql<SqlBool>`JSON_TYPE(${sql.ref('model_issues_json')}) = 'ARRAY' AND JSON_LENGTH(${sql.ref('model_issues_json')}) > 0`;
-
-// 拆分空串为 `= X''` 以规避 SeekDB `IN (X'', ...)` 漏匹配空字节串，其余保持 Buffer 十六进制字面量绑定。
-const buildModelIdLowerInSql = (
-  column: 'vector_model_id' | 'agent_model_id' | 'vlm_model_id',
-  values: readonly Buffer[]
-): RawBuilder<SqlBool> => {
-  const colExpr = sql`CAST(LOWER(${sql.ref(column)}) AS BINARY)`;
-  const nonEmpty: Buffer[] = [];
-  let hasEmpty = false;
-  for (const value of values) {
-    if (value.length === 0) {
-      hasEmpty = true;
-    } else {
-      nonEmpty.push(value);
-    }
-  }
-  if (!hasEmpty && nonEmpty.length === 0) {
-    return sql<SqlBool>`1 = 0`;
-  }
-  const branches: RawBuilder<SqlBool>[] = [];
-  if (hasEmpty) {
-    branches.push(sql<SqlBool>`${colExpr} = ${Buffer.alloc(0)}`);
-  }
-  if (nonEmpty.length === 1) {
-    branches.push(sql<SqlBool>`${colExpr} = ${nonEmpty[0]!}`);
-  } else if (nonEmpty.length > 1) {
-    branches.push(sql<SqlBool>`${colExpr} IN (${sql.join(nonEmpty)})`);
-  }
-  return branches.length === 1 ? branches[0]! : sql<SqlBool>`(${sql.join(branches, sql` OR `)})`;
-};
 
 const intersectOptionalIds = (
   left: readonly string[] | undefined,
@@ -3913,9 +3884,9 @@ export class OceanBaseDatasetRepository
     pageSize = MODEL_SCAN_BATCH_SIZE,
     fetchPage
   }: {
-    lowerModelIds: readonly Buffer[];
+    lowerModelIds: readonly string[];
     pageSize?: number;
-    fetchPage: (chunk: Buffer[], afterId: string | undefined, pageSize: number) => Promise<TRow[]>;
+    fetchPage: (chunk: string[], afterId: string | undefined, pageSize: number) => Promise<TRow[]>;
   }): AsyncGenerator<TRow> {
     const chunks = chunkOceanBaseByParamBudget({
       items: lowerModelIds,
@@ -3940,7 +3911,7 @@ export class OceanBaseDatasetRepository
 
     // 多分片 k-way 有界归并：按 _id 升序流式输出并实时去重，避免把全量命中行缓存在内存中。
     type StreamState = {
-      chunk: Buffer[];
+      chunk: string[];
       cursor: string | undefined;
       buffer: TRow[];
       idx: number;
@@ -4032,9 +4003,18 @@ export class OceanBaseDatasetRepository
             .where('type', '!=', DatasetTypeEnum.folder)
             .where((eb) =>
               eb.or([
-                buildModelIdLowerInSql('vector_model_id', chunk),
-                buildModelIdLowerInSql('agent_model_id', chunk),
-                buildModelIdLowerInSql('vlm_model_id', chunk)
+                sqlOceanBaseVarbinaryIn(
+                  sql`CAST(LOWER(${sql.ref('vector_model_id')}) AS BINARY)`,
+                  chunk
+                ),
+                sqlOceanBaseVarbinaryIn(
+                  sql`CAST(LOWER(${sql.ref('agent_model_id')}) AS BINARY)`,
+                  chunk
+                ),
+                sqlOceanBaseVarbinaryIn(
+                  sql`CAST(LOWER(${sql.ref('vlm_model_id')}) AS BINARY)`,
+                  chunk
+                )
               ])
             )
             .orderBy('_id', 'asc')
@@ -4108,9 +4088,18 @@ export class OceanBaseDatasetRepository
             .where('type', '!=', DatasetTypeEnum.folder)
             .where((eb) =>
               eb.or([
-                buildModelIdLowerInSql('vector_model_id', chunk),
-                buildModelIdLowerInSql('agent_model_id', chunk),
-                buildModelIdLowerInSql('vlm_model_id', chunk)
+                sqlOceanBaseVarbinaryIn(
+                  sql`CAST(LOWER(${sql.ref('vector_model_id')}) AS BINARY)`,
+                  chunk
+                ),
+                sqlOceanBaseVarbinaryIn(
+                  sql`CAST(LOWER(${sql.ref('agent_model_id')}) AS BINARY)`,
+                  chunk
+                ),
+                sqlOceanBaseVarbinaryIn(
+                  sql`CAST(LOWER(${sql.ref('vlm_model_id')}) AS BINARY)`,
+                  chunk
+                )
               ])
             )
             .orderBy('_id', 'asc')
@@ -4294,6 +4283,7 @@ export class OceanBaseDatasetRepository
         .select(MODEL_ISSUE_SCAN_COLUMNS)
         .where('delete_time', 'is', null)
         .where('type', '!=', DatasetTypeEnum.folder);
+      // 无 teamId 的全局调用为低频回退路径（scanIssues 恒传 teamId），当前走 fg_ds_del_id；新增全平台调用前须评估索引。
       if (validTeamId !== undefined) {
         q = q.where('team_id', '=', validTeamId);
       }
@@ -4365,9 +4355,18 @@ export class OceanBaseDatasetRepository
               buildBase(afterId)
                 .where((eb) =>
                   eb.or([
-                    buildModelIdLowerInSql('vector_model_id', chunk),
-                    buildModelIdLowerInSql('agent_model_id', chunk),
-                    buildModelIdLowerInSql('vlm_model_id', chunk)
+                    sqlOceanBaseVarbinaryIn(
+                      sql`CAST(LOWER(${sql.ref('vector_model_id')}) AS BINARY)`,
+                      chunk
+                    ),
+                    sqlOceanBaseVarbinaryIn(
+                      sql`CAST(LOWER(${sql.ref('agent_model_id')}) AS BINARY)`,
+                      chunk
+                    ),
+                    sqlOceanBaseVarbinaryIn(
+                      sql`CAST(LOWER(${sql.ref('vlm_model_id')}) AS BINARY)`,
+                      chunk
+                    )
                   ])
                 )
                 .orderBy('_id', 'asc')
