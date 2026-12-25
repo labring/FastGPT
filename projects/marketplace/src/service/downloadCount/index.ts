@@ -21,6 +21,7 @@ declare global {
       }>
     | undefined;
   var __batchTimer: NodeJS.Timeout | undefined;
+  var __batchWriteInFlight: boolean | undefined;
 }
 
 // Initialize global cache if not exists
@@ -32,8 +33,7 @@ if (!global.__downloadCache) {
 const startBatchTimer = () => {
   // Batch update to database
   const batchUpdate = async () => {
-    // Take the pending records before awaiting the write, so downloads recorded
-    // while bulkWrite is in flight go to a fresh cache and start the next batch.
+    // 写库前切换缓存，让后续下载独立排入下一批，避免旧批完成时清掉新记录。
     const records = global.__downloadCache!;
     global.__downloadCache = [];
     global.__batchTimer = undefined;
@@ -75,15 +75,24 @@ const startBatchTimer = () => {
       }
     }));
 
+    global.__batchWriteInFlight = true;
     try {
       await MongoDownloadCount.bulkWrite(bulkOps);
       logger.info(`Batch update download counts: ${bulkOps.length} items`);
     } catch (error) {
       logger.error('Batch update download counts failed', { error });
+    } finally {
+      // 成功或失败都释放写入名额；写入期间积压在缓存中的下载由这里发起下一次调度。
+      global.__batchWriteInFlight = false;
+      if (global.__downloadCache!.length > 0) {
+        startBatchTimer();
+      }
     }
   };
 
-  if (global.__batchTimer) {
+  // 进程内最多一批写入在途：已有定时器或写入未结束时不再新建调度，
+  // 新下载先留在缓存中，等在途写入结束后再统一排入下一批。
+  if (global.__batchTimer || global.__batchWriteInFlight) {
     return;
   }
 
