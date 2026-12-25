@@ -27,13 +27,13 @@ const configMocks = vi.hoisted(() => ({
 const providerMocks = vi.hoisted(() => ({ preloadModelProviders: vi.fn() }));
 const channelMocks = vi.hoisted(() => ({
   syncModelNameInChannels: vi.fn(),
-  updateModelChannelBindings: vi.fn()
+  appendModelsToChannels: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/ai/model/channel/binding', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/channel/binding')>()),
   syncModelNameInChannels: channelMocks.syncModelNameInChannels,
-  updateModelChannelBindings: channelMocks.updateModelChannelBindings
+  appendModelsToChannels: channelMocks.appendModelsToChannels
 }));
 
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => {
@@ -128,7 +128,9 @@ describe('admin settings model create/update api', () => {
       global.ModelProviderRawCache = [];
     });
     channelMocks.syncModelNameInChannels.mockReset().mockResolvedValue(undefined);
-    channelMocks.updateModelChannelBindings.mockReset().mockResolvedValue(undefined);
+    channelMocks.appendModelsToChannels
+      .mockReset()
+      .mockResolvedValue({ addedModelsByChannel: [], failures: [] });
     // 丢弃 fixture 目录，配置鉴权从数据库目录快照读取模型。
     publishSystemModelHandle(undefined);
     clearTeamModelCatalogCache();

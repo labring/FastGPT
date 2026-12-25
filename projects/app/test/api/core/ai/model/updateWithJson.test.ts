@@ -32,7 +32,7 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal)
 vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   syncModelNameInChannels: vi.fn().mockResolvedValue(undefined),
   removeModelsFromChannels: vi.fn().mockResolvedValue(undefined),
-  updateModelChannelBindings: vi.fn().mockResolvedValue(undefined)
+  appendModelsToChannels: vi.fn().mockResolvedValue({ addedModelsByChannel: [], failures: [] })
 }));
 
 import updateWithJsonApi from '@/pages/api/core/ai/model/updateWithJson';
