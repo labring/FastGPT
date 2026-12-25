@@ -981,7 +981,6 @@ describe('update collection syncChildren', () => {
       team_id: authTeamId,
       resource_type: PerResourceTypeEnum.dataset,
       resource_id: String(dataset._id),
-      resource_id_is_null: 0,
       resource_name: '',
       collaborator_type: 'tmb',
       collaborator_id: String(owner.tmbId),

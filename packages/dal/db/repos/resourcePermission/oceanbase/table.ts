@@ -9,7 +9,6 @@ export type ResourcePermissionOceanBaseRow = {
   team_id: string;
   resource_type: string;
   resource_id: Buffer | string;
-  resource_id_is_null: number;
   resource_name: Buffer | string;
   resource_unique_name: GeneratedAlways<Buffer | string>;
   collaborator_type: string;
@@ -32,8 +31,8 @@ export type ResourcePermissionDatabase = {
  * - `resource_unique_name` 存储生成列在 `resource_id` 非空时收敛为空字节串 `UNHEX('')`，
  *   使已回填稳定 `resource_id` 且保留历史 `resource_name` 快照的行与新写入行按 `(team_id, resource_type, resource_id, collaborator_type, collaborator_id)` 唯一，
  *   同时保留仅含 `resource_name` 的历史行与团队级空键的唯一区分语义及 `resource_name` 回读快照；
- * - `resource_id_is_null` 区分团队级历史显式 `null`（`upsertCollaborator` 首次插入）与字段缺失（`replaceTeam`），
- *   不纳入唯一键，确保两态共享同一唯一约束槽位并保持 `findByTeam` 与 Mongo `$exists` 语义一致；
+ * - 方案 A 两态边界（见 `oceanbase.md §0.3`）：团队级缺失与显式 `null` 统一落空字节串哨兵 `''`，不另设三态哨兵列，
+ *   `findByTeam` 仅依据 `resource_id` 与 `resource_name` 字节长度区分资源级/历史模型行与团队级行；
  * - `resource_id` 取 `VARBINARY(512)`、`resource_name` 取 `VARBINARY(1020)`（覆盖原 128/255 字符 UTF-8 上界），
  *   兼容历史非 24-hex 模型键并保持 `NO-PAD` 逐字节唯一与 `NO_BACKSLASH_ESCAPES` 反斜杠无损；
  * - `permission` 取 `BIGINT` 无损承载非负安全整数权限位（含 > 32 位存量值）及 SQL 按位过滤。
@@ -43,7 +42,6 @@ export const RESOURCE_PERMISSION_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`r
   \`team_id\` VARCHAR(24) NOT NULL,
   \`resource_type\` VARCHAR(32) NOT NULL,
   \`resource_id\` VARBINARY(512) NOT NULL DEFAULT '',
-  \`resource_id_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`resource_name\` VARBINARY(1020) NOT NULL DEFAULT '',
   \`resource_unique_name\` VARBINARY(1020) GENERATED ALWAYS AS (IF(LENGTH(\`resource_id\`) > 0, UNHEX(''), \`resource_name\`)) STORED NOT NULL,
   \`collaborator_type\` VARCHAR(16) NOT NULL,

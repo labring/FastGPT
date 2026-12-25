@@ -1509,7 +1509,8 @@ describe.each(
     });
     expect(await repo.deleteByResource({ teamId, resourceType: PerResourceTypeEnum.team })).toBe(1);
 
-    // 1b. 保留显式 null（首次 upsertCollaborator 省略 resourceId）与缺失字段（replaceTeam）在 findByTeam 中的差异
+    // 1b. 团队级 upsertCollaborator 与 replaceTeam 共享同一唯一约束槽位；
+    // OceanBase 采用方案 A 两态（统一落空字节串哨兵，findByTeam 返回空），Mongo 历史显式 null 差异见下方 Mongo 单测。
     const nullTrackTeamId = createEntityId();
     const nullTrackTmbId = createEntityId();
     await repo.upsertCollaborator({
@@ -1518,40 +1519,50 @@ describe.each(
       collaborator: { tmbId: nullTrackTmbId },
       permission: ReadRoleVal
     });
-    const afterFirstUpsertByTeam = await repo.findByTeam({
+    const afterFirstUpsert = await repo.findByResource({
       teamId: nullTrackTeamId,
       resourceType: PerResourceTypeEnum.team
     });
-    expect(afterFirstUpsertByTeam).toHaveLength(1);
-    expect(afterFirstUpsertByTeam[0]).toMatchObject({
+    expect(afterFirstUpsert).toHaveLength(1);
+    expect(afterFirstUpsert[0]).toMatchObject({
       teamId: nullTrackTeamId,
       resourceType: PerResourceTypeEnum.team,
       tmbId: nullTrackTmbId,
       permission: ReadRoleVal
     });
-    expect(afterFirstUpsertByTeam[0]?.resourceId).toBeUndefined();
-    expect(
-      await repo.findByResource({
-        teamId: nullTrackTeamId,
-        resourceType: PerResourceTypeEnum.team
-      })
-    ).toHaveLength(1);
+    expect(afterFirstUpsert[0]?.resourceId).toBeUndefined();
+    if (ctx.dialect === 'oceanbase') {
+      expect(Object.hasOwn(afterFirstUpsert[0]!, 'resourceId')).toBe(false);
+      expect(
+        await repo.findByTeam({
+          teamId: nullTrackTeamId,
+          resourceType: PerResourceTypeEnum.team
+        })
+      ).toEqual([]);
+    }
 
-    // 再次对显式 null 行 upsert 仍保持 findByTeam 可见并更新权限
     await repo.upsertCollaborator({
       teamId: nullTrackTeamId,
       resourceType: PerResourceTypeEnum.team,
       collaborator: { tmbId: nullTrackTmbId },
       permission: WriteRoleVal
     });
-    const afterSecondUpsertByTeam = await repo.findByTeam({
+    const afterSecondUpsert = await repo.findByResource({
       teamId: nullTrackTeamId,
       resourceType: PerResourceTypeEnum.team
     });
-    expect(afterSecondUpsertByTeam).toHaveLength(1);
-    expect(afterSecondUpsertByTeam[0]?.permission).toBe(WriteRoleVal);
+    expect(afterSecondUpsert).toHaveLength(1);
+    expect(afterSecondUpsert[0]?.permission).toBe(WriteRoleVal);
+    if (ctx.dialect === 'oceanbase') {
+      expect(Object.hasOwn(afterSecondUpsert[0]!, 'resourceId')).toBe(false);
+      expect(
+        await repo.findByTeam({
+          teamId: nullTrackTeamId,
+          resourceType: PerResourceTypeEnum.team
+        })
+      ).toEqual([]);
+    }
 
-    // replaceTeam 重建为缺失 resourceId 态：findByTeam 归 0，findByResource 仍返回 1 行
     await runInTransaction(
       async (tx) => {
         await repo.replaceTeam({
@@ -1563,32 +1574,26 @@ describe.each(
       { repos: [ResourcePermissionRepoToken] }
     );
     expect(
-      await repo.findByTeam({
+      await repo.findByResource({
         teamId: nullTrackTeamId,
         resourceType: PerResourceTypeEnum.team
       })
-    ).toEqual([]);
-    const afterReplaceByResource = await repo.findByResource({
-      teamId: nullTrackTeamId,
-      resourceType: PerResourceTypeEnum.team
-    });
-    expect(afterReplaceByResource).toHaveLength(1);
-    expect(afterReplaceByResource[0]?.permission).toBe(WriteRoleVal);
-    expect(afterReplaceByResource[0]?.resourceId).toBeUndefined();
+    ).toHaveLength(1);
+    if (ctx.dialect === 'oceanbase') {
+      expect(
+        await repo.findByTeam({
+          teamId: nullTrackTeamId,
+          resourceType: PerResourceTypeEnum.team
+        })
+      ).toEqual([]);
+    }
 
-    // 对 replaceTeam 已存在的缺失态行再次 upsert（省略 resourceId）：保留缺失态且权限更新
     await repo.upsertCollaborator({
       teamId: nullTrackTeamId,
       resourceType: PerResourceTypeEnum.team,
       collaborator: { tmbId: nullTrackTmbId },
       permission: ManageRoleVal
     });
-    expect(
-      await repo.findByTeam({
-        teamId: nullTrackTeamId,
-        resourceType: PerResourceTypeEnum.team
-      })
-    ).toEqual([]);
     const afterUpsertOnReplace = await repo.findByResource({
       teamId: nullTrackTeamId,
       resourceType: PerResourceTypeEnum.team
@@ -1596,9 +1601,15 @@ describe.each(
     expect(afterUpsertOnReplace).toHaveLength(1);
     expect(afterUpsertOnReplace[0]?.permission).toBe(ManageRoleVal);
     expect(afterUpsertOnReplace[0]?.resourceId).toBeUndefined();
-    expect(Object.hasOwn(afterUpsertOnReplace[0]!, 'resourceId')).toBe(
-      Object.hasOwn(afterReplaceByResource[0]!, 'resourceId')
-    );
+    if (ctx.dialect === 'oceanbase') {
+      expect(Object.hasOwn(afterUpsertOnReplace[0]!, 'resourceId')).toBe(false);
+      expect(
+        await repo.findByTeam({
+          teamId: nullTrackTeamId,
+          resourceType: PerResourceTypeEnum.team
+        })
+      ).toEqual([]);
+    }
 
     // 2. patchResources 幂等相同 permission 更新（验证 CLIENT_FOUND_ROWS / matchedCount）及跨 1000 分片事务回滚
     const bulkIds = Array.from({ length: 1002 }, () => createEntityId());
@@ -2027,7 +2038,6 @@ describe.each(
             team_id: teamId,
             resource_type: PerResourceTypeEnum.model,
             resource_id: Buffer.from(resourceId ?? '', 'utf8'),
-            resource_id_is_null: 0,
             resource_name: Buffer.from(resourceName ?? '', 'utf8'),
             collaborator_type: 'tmb',
             collaborator_id: targetTmbId,
@@ -2179,7 +2189,6 @@ describe.each(
                   team_id: teamId,
                   resource_type: PerResourceTypeEnum.model,
                   resource_id: Buffer.alloc(0),
-                  resource_id_is_null: 0,
                   resource_name: Buffer.from('legacy\\model', 'utf8'),
                   collaborator_type: 'tmb',
                   collaborator_id: backslashTmbId,
@@ -2190,7 +2199,6 @@ describe.each(
                   team_id: teamId,
                   resource_type: PerResourceTypeEnum.model,
                   resource_id: Buffer.from('model\\key', 'utf8'),
-                  resource_id_is_null: 0,
                   resource_name: Buffer.alloc(0),
                   collaborator_type: 'tmb',
                   collaborator_id: backslashTmbId,
@@ -2270,7 +2278,6 @@ describe.each(
             team_id: teamId,
             resource_type: PerResourceTypeEnum.model,
             resource_id: Buffer.from(resourceId, 'utf8'),
-            resource_id_is_null: 0,
             resource_name: Buffer.from('legacy-a', 'utf8'),
             collaborator_type: 'tmb',
             collaborator_id: tmbId,
@@ -2990,6 +2997,106 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
     }
   });
 
+  it('preserves explicit null (first upsertCollaborator) vs missing resourceId (replaceTeam) in findByTeam on Mongo', async () => {
+    const harness: MongoTestHarness = await createMongoTestHarness({
+      collections: [resourcePermissionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(ResourcePermissionRepoToken);
+      const nullTrackTeamId = createEntityId();
+      const nullTrackTmbId = createEntityId();
+      await repo.upsertCollaborator({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team,
+        collaborator: { tmbId: nullTrackTmbId },
+        permission: ReadRoleVal
+      });
+      const afterFirstUpsertByTeam = await repo.findByTeam({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team
+      });
+      expect(afterFirstUpsertByTeam).toHaveLength(1);
+      expect(afterFirstUpsertByTeam[0]).toMatchObject({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team,
+        tmbId: nullTrackTmbId,
+        permission: ReadRoleVal
+      });
+      expect(afterFirstUpsertByTeam[0]?.resourceId).toBeUndefined();
+      expect(
+        await repo.findByResource({
+          teamId: nullTrackTeamId,
+          resourceType: PerResourceTypeEnum.team
+        })
+      ).toHaveLength(1);
+
+      // 再次对显式 null 行 upsert 仍保持 findByTeam 可见并更新权限
+      await repo.upsertCollaborator({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team,
+        collaborator: { tmbId: nullTrackTmbId },
+        permission: WriteRoleVal
+      });
+      const afterSecondUpsertByTeam = await repo.findByTeam({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team
+      });
+      expect(afterSecondUpsertByTeam).toHaveLength(1);
+      expect(afterSecondUpsertByTeam[0]?.permission).toBe(WriteRoleVal);
+
+      // replaceTeam 重建为缺失 resourceId 态：findByTeam 归 0，findByResource 仍返回 1 行
+      await runInTransaction(
+        async (tx) => {
+          await repo.replaceTeam({
+            teamId: nullTrackTeamId,
+            collaborators: [{ tmbId: nullTrackTmbId, permission: WriteRoleVal }],
+            tx
+          });
+        },
+        { repos: [ResourcePermissionRepoToken] }
+      );
+      expect(
+        await repo.findByTeam({
+          teamId: nullTrackTeamId,
+          resourceType: PerResourceTypeEnum.team
+        })
+      ).toEqual([]);
+      const afterReplaceByResource = await repo.findByResource({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team
+      });
+      expect(afterReplaceByResource).toHaveLength(1);
+      expect(afterReplaceByResource[0]?.permission).toBe(WriteRoleVal);
+      expect(afterReplaceByResource[0]?.resourceId).toBeUndefined();
+
+      // 对 replaceTeam 已存在的缺失态行再次 upsert（省略 resourceId）：保留缺失态且权限更新
+      await repo.upsertCollaborator({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team,
+        collaborator: { tmbId: nullTrackTmbId },
+        permission: ManageRoleVal
+      });
+      expect(
+        await repo.findByTeam({
+          teamId: nullTrackTeamId,
+          resourceType: PerResourceTypeEnum.team
+        })
+      ).toEqual([]);
+      const afterUpsertOnReplace = await repo.findByResource({
+        teamId: nullTrackTeamId,
+        resourceType: PerResourceTypeEnum.team
+      });
+      expect(afterUpsertOnReplace).toHaveLength(1);
+      expect(afterUpsertOnReplace[0]?.permission).toBe(ManageRoleVal);
+      expect(afterUpsertOnReplace[0]?.resourceId).toBeUndefined();
+      expect(Object.hasOwn(afterUpsertOnReplace[0]!, 'resourceId')).toBe(
+        Object.hasOwn(afterReplaceByResource[0]!, 'resourceId')
+      );
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('converges concurrent team upsertCollaborator E11000 outside tx, maps to DbTransactionConflictError inside tx, and updates legacy missing resourceId rows', async () => {
     const harness: MongoTestHarness = await createMongoTestHarness({
       collections: [resourcePermissionMongoCollection]
@@ -3268,9 +3375,7 @@ describe('ResourcePermissionRepository OceanBase DDL, legacy tolerance, conflict
     expect(RESOURCE_PERMISSION_OCEANBASE_DDL).toContain(
       "`resource_id` VARBINARY(512) NOT NULL DEFAULT ''"
     );
-    expect(RESOURCE_PERMISSION_OCEANBASE_DDL).toContain(
-      '`resource_id_is_null` TINYINT(1) NOT NULL DEFAULT 0'
-    );
+    expect(RESOURCE_PERMISSION_OCEANBASE_DDL).not.toContain('resource_id_is_null');
     expect(RESOURCE_PERMISSION_OCEANBASE_DDL).toContain(
       "`resource_name` VARBINARY(1020) NOT NULL DEFAULT ''"
     );
@@ -4178,7 +4283,6 @@ describe('ResourcePermissionRepository OceanBase DDL, legacy tolerance, conflict
       team_id: teamId,
       resource_type: PerResourceTypeEnum.app,
       resource_id: resourceId,
-      resource_id_is_null: 0,
       resource_name: '',
       collaborator_type: 'tmb',
       collaborator_id: tmbId
