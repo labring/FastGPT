@@ -7,7 +7,7 @@ import React, {
   useState,
   useContext
 } from 'react';
-import type { ECharts } from 'echarts';
+import type { ECharts, TooltipComponentFormatterCallbackParams } from 'echarts';
 import { Box, HStack, IconButton, Skeleton } from '@chakra-ui/react';
 import json5 from 'json5';
 import { useTranslation } from 'next-i18next';
@@ -15,6 +15,7 @@ import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { MarkdownRendererRuntimeContext } from '../utils/runtimeContext';
+import { enableGlTooltips, glSeriesWithHtmlTooltip } from '../utils/echartsTooltip';
 import CodeBlockErrorCard from './CodeBlockErrorCard';
 
 const ECHARTS_GL_OPTION_KEYS = [
@@ -28,14 +29,8 @@ const ECHARTS_GL_OPTION_KEYS = [
   'maptalks3D'
 ] as const;
 
-// 仅替换 echarts-gl 共用 HTML 默认模板的系列，保留二维图表的多系列轴提示。
-const GL_SERIES_WITH_HTML_TOOLTIP = ['bar3D', 'line3D', 'scatter3D', 'surface', 'map3D'];
-const GL_TOOLTIP_THEME = Object.fromEntries(
-  GL_SERIES_WITH_HTML_TOOLTIP.map((type) => [type, { tooltip: { formatter: '{b} {c}' } }])
-);
-
 const ECHARTS_GL_SERIES_TYPES = new Set([
-  ...GL_SERIES_WITH_HTML_TOOLTIP,
+  ...glSeriesWithHtmlTooltip,
   'lines3D',
   'polygons3D',
   'scatterGL',
@@ -75,6 +70,53 @@ const getChartOptions = (option: Record<string, unknown>) =>
       : [])
   ].filter(isRecord);
 
+/** 仅处理新解析的图表、系列和数据项提示，保留 dataset 中同名的业务字段。 */
+const prepareTooltips = (
+  { format, time }: typeof import('echarts'),
+  options: Record<string, unknown>[]
+) => {
+  const root = options[0];
+  const useUTC = (isRecord(root.baseOption) ? root.baseOption : root).useUTC === true;
+
+  // 与 ECharts 字符串模板保持相同的时间轴和多系列替换顺序，画布直接使用原字符。
+  const asText = (template: string) => (params: TooltipComponentFormatterCallbackParams) => {
+    const first = Array.isArray(params) ? params[0] : params;
+    const pattern =
+      first &&
+      'axisType' in first &&
+      typeof first.axisType === 'string' &&
+      first.axisType.includes('time') &&
+      'axisValue' in first
+        ? time.format(first.axisValue, template, useUTC)
+        : template;
+    return format.formatTpl(pattern, params, false);
+  };
+
+  const prepare = (owner: unknown, allowShorthand = false) => {
+    if (!isRecord(owner) || !('tooltip' in owner)) return;
+    const { tooltip } = owner;
+    if (allowShorthand && typeof tooltip === 'string') {
+      owner.tooltip = { renderMode: 'richText', formatter: asText(tooltip) };
+      return;
+    }
+    for (const item of Array.isArray(tooltip) ? tooltip : [tooltip]) {
+      if (Array.isArray(item)) throw new Error('Invalid tooltip array');
+      if (!isRecord(item)) continue;
+      item.renderMode = 'richText';
+      if (typeof item.formatter === 'string') item.formatter = asText(item.formatter);
+    }
+  };
+
+  for (const option of options) {
+    prepare(option);
+    for (const series of Array.isArray(option.series) ? option.series : [option.series]) {
+      if (!isRecord(series)) continue;
+      prepare(series, true);
+      if (Array.isArray(series.data)) series.data.forEach((point) => prepare(point, true));
+    }
+  }
+};
+
 const EChartsCodeBlock = ({ code }: { code: string }) => {
   const { t } = useTranslation();
   const { copyData } = useCopyData();
@@ -95,22 +137,9 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
       if (!isRecord(userOption)) return null;
 
       const options = getChartOptions(userOption);
-      let hasFormatter = false;
-      // 只调整已声明的提示框，保留触发方式、文本模板和关闭状态。
-      for (const { tooltip } of options) {
-        for (const item of Array.isArray(tooltip) ? tooltip : [tooltip]) {
-          if (Array.isArray(item)) return null;
-          if (!isRecord(item)) continue;
-          item.renderMode = 'richText';
-          if (typeof item.formatter === 'string') hasFormatter = true;
-        }
-      }
-
-      const requiresGl = options.some(hasGlInSingleOption);
       return {
-        requiresGl,
-        // 系列级 formatter 优先级高于图表级，已有文本模板时交给图表自行处理。
-        theme: requiresGl && !hasFormatter ? GL_TOOLTIP_THEME : undefined,
+        requiresGl: options.some(hasGlInSingleOption),
+        options,
         // 工具栏由外部 Chakra UI 操作栏接管
         option: { ...userOption, toolbox: { show: false } }
       };
@@ -143,7 +172,9 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
           if (eChart.current) {
             eChart.current.dispose();
           }
-          eChart.current = module.init(chartRef.current, parsedOption.theme);
+          prepareTooltips(module, parsedOption.options);
+          eChart.current = module.init(chartRef.current);
+          if (parsedOption.requiresGl) enableGlTooltips(module, eChart.current);
           eChart.current.setOption(parsedOption.option);
           // 初始化完成后立即根据容器真实宽度自适应拉满
           eChart.current.resize();

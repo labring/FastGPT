@@ -61,11 +61,14 @@ vi.mock('@/components/Markdown/components/CodeBlockErrorCard', () => ({
     React.createElement('div', { 'data-testid': 'echarts-error-card' }, title)
 }));
 
+const echarts = await vi.importActual<typeof import('echarts')>('echarts');
 vi.mock('echarts', () => ({
+  ...echarts,
   init: (...args: unknown[]) => {
     loaderState.events.push('echarts:init');
     loaderState.init(...args);
     return {
+      getZr: () => ({}),
       setOption: (...optArgs: unknown[]) => {
         loaderState.events.push('echarts:setOption');
         loaderState.setOption(...optArgs);
@@ -193,18 +196,37 @@ describe('EChartsCodeBlock', () => {
 
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
     expect(loaderState.setOption.mock.calls[0][0]).not.toHaveProperty('tooltip');
-    expect(loaderState.init).toHaveBeenCalledWith(expect.anything(), undefined);
     expect(loaderState.events).toEqual(['echarts:init', 'echarts:setOption']);
     expect(container.querySelector('[data-testid="echarts-error-card"]')).toBeNull();
   });
 
-  it('keeps text formatting and uses richText for a chart with an item tooltip', async () => {
+  it('preserves original characters in item tooltip text', async () => {
     const tooltip = { trigger: 'item', formatter: '{b}: {c} ms', renderMode: 'html' };
-    await renderChart(JSON.stringify({ tooltip, series: [{ type: 'pie', data: [120, 200] }] }));
+    const point = { name: 'R&D', value: 120 };
+    await renderChart(JSON.stringify({ tooltip, series: [{ type: 'pie', data: [point] }] }));
 
-    expect(loaderState.setOption).toHaveBeenCalledWith(
-      expect.objectContaining({ tooltip: { ...tooltip, renderMode: 'richText' } })
+    const actual = loaderState.setOption.mock.calls[0][0].tooltip;
+    expect(actual).toMatchObject({ trigger: 'item', renderMode: 'richText' });
+    expect(actual.formatter({ ...point, $vars: ['seriesName', 'name', 'value'] })).toBe(
+      'R&D: 120 ms'
     );
+  });
+
+  it('formats time axis labels before substituting multiple series as text', async () => {
+    await renderChart(`{
+      useUTC: true,
+      tooltip: { trigger: 'axis', formatter: '{yyyy}-{MM}-{dd} {a0}: {c0} / {a1}: {c1}' },
+      xAxis: { type: 'time' }, yAxis: {},
+      series: [{type:'line', data: [[0, 12]]}, {type:'line', data: [[0, 78]]}]
+    }`);
+    const { formatter } = loaderState.setOption.mock.calls[0][0].tooltip;
+    const axis = { axisType: 'xAxis.time', axisValue: 0, $vars: ['seriesName', 'name', 'value'] };
+    expect(
+      formatter([
+        { ...axis, seriesName: 'A&B', value: 12 },
+        { ...axis, seriesName: 'C<D', value: 78 }
+      ])
+    ).toBe('1970-01-01 A&B: 12 / C<D: 78');
   });
 
   it('keeps richText across base, timeline and responsive tooltip options', async () => {
@@ -231,6 +253,22 @@ describe('EChartsCodeBlock', () => {
     });
   });
 
+  it('keeps series and data item templates as text without rewriting dataset columns', async () => {
+    const series = {
+      type: 'pie',
+      tooltip: { formatter: 'Series {b}' },
+      data: [{ name: 'R&D', value: 120, tooltip: 'Point {b}' }]
+    };
+    const dataset = { source: [{ tooltip: 'Column' }] };
+    await renderChart(JSON.stringify({ tooltip: {}, series, dataset }));
+
+    const actual = loaderState.setOption.mock.calls[0][0];
+    const point = { ...series.data[0], $vars: ['seriesName', 'name', 'value'] };
+    expect(actual.series.tooltip.formatter(point)).toBe('Series R&D');
+    expect(actual.series.data[0].tooltip.formatter(point)).toBe('Point R&D');
+    expect(actual.dataset).toEqual(dataset);
+  });
+
   it('shows the error card for nested tooltip arrays', async () => {
     await renderChart("{ tooltip: [[{}]], series: [{ type: 'pie', data: [120] }] }");
 
@@ -246,10 +284,27 @@ describe('EChartsCodeBlock', () => {
       series: [{ type: 'surface', data: [] }]
     }`);
 
-    expect(loaderState.init).toHaveBeenCalledWith(expect.anything(), undefined);
-    expect(loaderState.setOption.mock.calls[0][0]).toMatchObject({
-      tooltip: { formatter: 'Point {c}', renderMode: 'richText' }
+    const { formatter } = loaderState.setOption.mock.calls[0][0].tooltip;
+    expect(formatter({ value: [1, 2, 5], $vars: ['seriesName', 'name', 'value'] })).toBe(
+      'Point 1,2,5'
+    );
+  });
+
+  it.each([
+    { tooltip: [2], lines: ['amount: 5'] },
+    { tooltip: [2, 0], lines: ['amount: 5', 'x: 1'] }
+  ])('shows only the selected GL dimensions in order ($tooltip)', async ({ tooltip, lines }) => {
+    const { formatGlTooltip } = await import('@/components/Markdown/utils/echartsTooltip');
+    const values = [[1, 2, 5, 9876]];
+    const dimensions = echarts.helper.createDimensions(values, {
+      dimensionsDefine: ['x', 'y', 'amount', 'extra'],
+      coordDimensions: ['x', 'y', 'z'],
+      encodeDefine: { tooltip }
     });
+    const data = new echarts.List(dimensions, new echarts.Model({ name: 'Sales' }));
+    data.initData(values);
+
+    expect(formatGlTooltip(data, 0)).toBe(['Sales', ...lines].join('\n'));
   });
 
   it('waits for echarts-gl registration before initializing a 3D chart', async () => {
@@ -281,9 +336,7 @@ describe('EChartsCodeBlock', () => {
       'echarts:init',
       'echarts:setOption'
     ]);
-    const theme = loaderState.init.mock.calls[0][1];
-    expect(theme).toMatchObject({ bar3D: { tooltip: { formatter: '{b} {c}' } } });
-    expect(theme).not.toHaveProperty('tooltip');
+    expect(loaderState.init.mock.calls[0][1]).toBeUndefined();
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="echarts-error-card"]')).toBeNull();
   });
@@ -347,7 +400,7 @@ describe('EChartsCodeBlock', () => {
       'echarts:setOption'
     ]);
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
-    expect(loaderState.init.mock.calls[0][1]).not.toHaveProperty('tooltip');
+    expect(loaderState.init.mock.calls[0][1]).toBeUndefined();
     expect(loaderState.setOption.mock.calls[0][0].baseOption.tooltip).toEqual({
       trigger: 'axis',
       renderMode: 'richText'
