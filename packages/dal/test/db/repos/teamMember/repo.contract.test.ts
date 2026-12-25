@@ -692,7 +692,6 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: adminNormalUserId,
               name: 'Admin Owner',
               role: TeamMemberRoleEnum.owner,
-              role_is_null: 0,
               status: TeamMemberStatusEnum.active
             }
           }
@@ -718,7 +717,6 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: adminWaitingUserId,
               name: 'Legacy Waiting',
               role: 'member',
-              role_is_null: 0,
               status: LEGACY_TEAM_MEMBER_WAITING_STATUS
             }
           }
@@ -746,7 +744,6 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               name: null,
               avatar: null,
               role: null,
-              role_is_null: 1,
               status: 'legacy_unknown_status'
             }
           }
@@ -771,7 +768,6 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: adminMissingRoleUserId,
               name: 'Missing Role',
               role: null,
-              role_is_null: 0,
               status: TeamMemberStatusEnum.active
             }
           }
@@ -803,7 +799,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
           _id: adminUnknownTmbId,
           teamId: adminInspectTeamId,
           userId: adminUnknownUserId,
-          role: null,
+          ...(ctx.dialect === 'mongo' ? { role: null } : {}),
           status: 'legacy_unknown_status'
         },
         {
@@ -817,7 +813,12 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     const missingRoleRow = adminMemberships.find((m) => m._id === adminMissingRoleTmbId);
     const nullRoleRow = adminMemberships.find((m) => m._id === adminUnknownTmbId);
     expect(missingRoleRow?.role).toBeUndefined();
-    expect(nullRoleRow?.role).toBeNull();
+    if (ctx.dialect === 'mongo') {
+      expect(nullRoleRow?.role).toBeNull();
+    } else {
+      // OceanBase 方案 A 两态语义：SQL NULL 归约为 undefined。
+      expect(nullRoleRow?.role).toBeUndefined();
+    }
 
     // 确认业务枚举读模型 listByTeam 保留未知 status 为 'unknown'（不折叠为 undefined 避免下游误判为缺省 active），非 enum role 降级为 undefined
     const standardList = await repo.listByTeam({ teamId: adminInspectTeamId });
@@ -1412,12 +1413,14 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     }
   });
 
-  it('preserves tri-state team member status (missing undefined vs explicit null -> unknown) across detail, summary, list, and update readback', async () => {
+  it('preserves missing status as undefined across detail, summary, list, and update readback (explicit null -> unknown on Mongo only)', async () => {
     const teamId = createEntityId();
     const missingUserId = createEntityId();
     const missingTmbId = createEntityId();
     const nullUserId = createEntityId();
     const nullTmbId = createEntityId();
+    // Mongo 保留缺失(undefined)与显式 null('unknown')三态差异；OceanBase 方案 A 统一将 SQL NULL 归约为 undefined。
+    const expectedNullStatus = ctx.dialect === 'mongo' ? UNKNOWN_ENUM_VALUE : undefined;
 
     await ctx.insertRawRow(
       ctx.dialect === 'mongo'
@@ -1439,8 +1442,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: missingUserId,
               name: 'Missing Status Member',
               name_sort_key: Buffer.from('0:m:missing', 'utf8'),
-              status: null,
-              status_is_null: 0
+              status: null
             }
           }
     );
@@ -1465,18 +1467,17 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: nullUserId,
               name: 'Explicit Null Status Member',
               name_sort_key: Buffer.from('0:e:null', 'utf8'),
-              status: null,
-              status_is_null: 1
+              status: null
             }
           }
     );
 
     // 1. 详情回读
     expect((await repo.findFirstByUser({ userId: missingUserId }))?.status).toBeUndefined();
-    expect((await repo.findFirstByUser({ userId: nullUserId }))?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect((await repo.findFirstByUser({ userId: nullUserId }))?.status).toBe(expectedNullStatus);
     expect((await repo.findByTeamAndId({ teamId, id: missingTmbId }))?.status).toBeUndefined();
     expect((await repo.findByTeamAndId({ teamId, id: nullTmbId }))?.status).toBe(
-      UNKNOWN_ENUM_VALUE
+      expectedNullStatus
     );
 
     // 2. 状态摘要
@@ -1484,37 +1485,37 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       (await repo.findStatusByTeamAndId({ teamId, id: missingTmbId }))?.status
     ).toBeUndefined();
     expect((await repo.findStatusByTeamAndId({ teamId, id: nullTmbId }))?.status).toBe(
-      UNKNOWN_ENUM_VALUE
+      expectedNullStatus
     );
     expect(
       (await repo.findStatusByTeamAndUser({ teamId, userId: missingUserId }))?.status
     ).toBeUndefined();
     expect((await repo.findStatusByTeamAndUser({ teamId, userId: nullUserId }))?.status).toBe(
-      UNKNOWN_ENUM_VALUE
+      expectedNullStatus
     );
 
     // 3. 列表、关系摘要、同步态、分页与审计展示页
     const listRows = await repo.listByTeam({ teamId });
     expect(listRows.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
-    expect(listRows.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(listRows.find((r) => r._id === nullTmbId)?.status).toBe(expectedNullStatus);
 
     const memberships = await repo.listMembershipsByTeamIds({ teamIds: [teamId] });
     expect(memberships.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
-    expect(memberships.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(memberships.find((r) => r._id === nullTmbId)?.status).toBe(expectedNullStatus);
 
     const syncStates = await repo.listSyncStatesByTeam({ teamId });
     expect(syncStates.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
-    expect(syncStates.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(syncStates.find((r) => r._id === nullTmbId)?.status).toBe(expectedNullStatus);
 
     const page = await repo.findPage({ teamId, offset: 0, pageSize: 10 });
     expect(page.members.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
-    expect(page.members.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(page.members.find((r) => r._id === nullTmbId)?.status).toBe(expectedNullStatus);
 
     const auditPage = await repo.findUsageFilterPageByTeam({ teamId, offset: 0, pageSize: 10 });
     expect(auditPage.list.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
-    expect(auditPage.list.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(auditPage.list.find((r) => r._id === nullTmbId)?.status).toBe(expectedNullStatus);
 
-    // 4. 更新状态后回读（应将 status_is_null 归零并还原为 active）
+    // 4. 更新状态后回读（还原为 active）
     expect(
       await repo.updateStatusByTeamAndId({
         teamId,
@@ -1906,13 +1907,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       name_sort_key: Buffer.from(`0:member-${String(i).padStart(4, '0')}`, 'utf8'),
       is_set_member_name: 1,
       status: i % 4 === 0 ? TeamMemberStatusEnum.active : TeamMemberStatusEnum.forbidden,
-      status_is_null: 0,
       forbidden_before_pending_leave: null,
       create_time: new Date(baseTime.getTime() + i * 1000),
       update_time: null,
       last_switch_time: i === 0 ? new Date(baseTime.getTime() + 99999) : null,
-      role: i === 0 ? TeamMemberRoleEnum.owner : null,
-      role_is_null: i === 0 ? 0 : 1
+      role: i === 0 ? TeamMemberRoleEnum.owner : null
     }));
     for (let offset = 0; offset < noiseRows.length; offset += 200) {
       await obDb

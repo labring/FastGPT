@@ -220,10 +220,8 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           _id: legacyId,
           username: 'legacy-no-status',
           status: null,
-          status_is_null: 0,
           language: 'ja-JP',
-          create_time: new Date('2026-12-01T00:00:00.000Z'),
-          contact_is_null: 0
+          create_time: new Date('2026-12-01T00:00:00.000Z')
         }
       });
       await ctx.insertRawRow({
@@ -232,9 +230,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           _id: nullContactId,
           username: 'null-contact@example.com',
           status: UserStatusEnum.active,
-          status_is_null: 0,
           contact: null,
-          contact_is_null: 1,
           create_time: new Date('2026-12-02T00:00:00.000Z')
         }
       });
@@ -244,11 +240,9 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           _id: dirtyId,
           username: 'dirty-tags@example.com',
           status: 'legacy_unknown_status',
-          status_is_null: 0,
           tags: JSON.stringify(['wecom', 'unknown_tag', 42]),
           fastgpt_sem: JSON.stringify({ visitor_id: 'v-ok', extraBad: 123 }),
           contact: null,
-          contact_is_null: 0,
           language: null,
           timezone: null
         }
@@ -289,13 +283,22 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ]);
     expect(Object.hasOwn(legacyAdminPage.list[0]!, 'status')).toBe(false);
 
-    // 显式保留 contact: null 与省略 contact 的三态区别
-    expect((await repo.findDetailById({ id: nullContactId }))?.contact).toBeNull();
-    expect(await repo.findContactById({ id: nullContactId })).toEqual({
-      _id: nullContactId,
-      username: 'null-contact@example.com',
-      contact: null
-    });
+    // Mongo 保留显式 contact: null 与省略 undefined 三态差异；OceanBase 方案 A 将 SQL NULL 归约为 undefined。
+    if (ctx.dialect === 'mongo') {
+      expect((await repo.findDetailById({ id: nullContactId }))?.contact).toBeNull();
+      expect(await repo.findContactById({ id: nullContactId })).toEqual({
+        _id: nullContactId,
+        username: 'null-contact@example.com',
+        contact: null
+      });
+    } else {
+      expect((await repo.findDetailById({ id: nullContactId }))?.contact).toBeUndefined();
+      expect(await repo.findContactById({ id: nullContactId })).toEqual({
+        _id: nullContactId,
+        username: 'null-contact@example.com',
+        contact: undefined
+      });
+    }
 
     // 历史脏字段按字段降级，绝不丢行或抛 DbRecordCorruptedError；显式无效 status 归一为 'unknown' 而非 undefined
     expect(await repo.existsByUsername({ username: 'dirty-tags@example.com' })).toBe(true);
@@ -326,37 +329,26 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ]);
     expect(Object.hasOwn(dirtyAdminPage.list[0]!, 'createTime')).toBe(false);
 
-    // 原子补齐缺失 status 为 inactive（显式 null 与未知枚举不可被当作缺失补齐）
-    const nullStatusLegacyId = createEntityId();
-    await ctx.insertRawRow(
-      ctx.dialect === 'mongo'
-        ? {
-            table: UserCollectionName,
-            row: {
-              _id: new Types.ObjectId(nullStatusLegacyId),
-              username: 'legacy-null-status',
-              status: null
-            }
-          }
-        : {
-            table: UserTableName,
-            row: {
-              _id: nullStatusLegacyId,
-              username: 'legacy-null-status',
-              status: null,
-              status_is_null: 1,
-              contact_is_null: 0
-            }
-          }
-    );
+    // 原子补齐缺失 status 为 inactive（显式 null 与缺失的差异仅保留 Mongo 单侧；OceanBase 方案 A 仅留 status IS NULL）
     expect((await repo.findIdentityStatusById({ id: legacyId }))?.status).toBeUndefined();
-    expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
-      UNKNOWN_ENUM_VALUE
-    );
-    expect(await repo.markInactiveIfStatusMissing({ id: nullStatusLegacyId })).toBe(false);
-    expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
-      UNKNOWN_ENUM_VALUE
-    );
+    if (ctx.dialect === 'mongo') {
+      const nullStatusLegacyId = createEntityId();
+      await ctx.insertRawRow({
+        table: UserCollectionName,
+        row: {
+          _id: new Types.ObjectId(nullStatusLegacyId),
+          username: 'legacy-null-status',
+          status: null
+        }
+      });
+      expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
+        UNKNOWN_ENUM_VALUE
+      );
+      expect(await repo.markInactiveIfStatusMissing({ id: nullStatusLegacyId })).toBe(false);
+      expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
+        UNKNOWN_ENUM_VALUE
+      );
+    }
     expect(await repo.markInactiveIfStatusMissing({ id: dirtyId })).toBe(false);
     expect(await repo.markInactiveIfStatusMissing({ id: legacyId })).toBe(true);
     expect(await repo.markInactiveIfStatusMissing({ id: legacyId })).toBe(false);
@@ -422,7 +414,12 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       id: target._id,
       data: { status: UserStatusEnum.forbidden, contact: null }
     });
-    expect((await repo.findContactById({ id: target._id }))?.contact).toBeNull();
+    if (ctx.dialect === 'mongo') {
+      expect((await repo.findContactById({ id: target._id }))?.contact).toBeNull();
+    } else {
+      // OceanBase 方案 A：写入 contact: null 清空为 SQL NULL，读侧归约为 undefined。
+      expect((await repo.findContactById({ id: target._id }))?.contact).toBeUndefined();
+    }
 
     // forbidden 账号不能经 excludeStatus: forbidden 的改密通道重新激活
     expect(
@@ -479,9 +476,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
               _id: unknownStatusId,
               username: 'guard-unknown-status@example.com',
               password: hashUserPasswordForStorage(psw1),
-              status: 'future_locked',
-              status_is_null: 0,
-              contact_is_null: 0
+              status: 'future_locked'
             }
           }
     );
@@ -501,34 +496,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
               _id: missingStatusId,
               username: 'guard-missing-status@example.com',
               password: hashUserPasswordForStorage(psw1),
-              status: null,
-              status_is_null: 0,
-              contact_is_null: 0
-            }
-          }
-    );
-
-    const nullStatusId = createEntityId();
-    await ctx.insertRawRow(
-      ctx.dialect === 'mongo'
-        ? {
-            table: UserCollectionName,
-            row: {
-              _id: new Types.ObjectId(nullStatusId),
-              username: 'guard-null-status@example.com',
-              password: hashUserPasswordForStorage(psw1),
               status: null
-            }
-          }
-        : {
-            table: UserTableName,
-            row: {
-              _id: nullStatusId,
-              username: 'guard-null-status@example.com',
-              password: hashUserPasswordForStorage(psw1),
-              status: null,
-              status_is_null: 1,
-              contact_is_null: 0
             }
           }
     );
@@ -546,18 +514,31 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       UNKNOWN_ENUM_VALUE
     );
 
-    expect(
-      await repo.updatePasswordWithStatusGuard({
-        id: nullStatusId,
-        password: psw2,
-        passwordUpdateTime: new Date(),
-        excludeStatus: UserStatusEnum.forbidden,
-        nextStatus: UserStatusEnum.active
-      })
-    ).toBe(false);
-    expect((await repo.findIdentityStatusById({ id: nullStatusId }))?.status).toBe(
-      UNKNOWN_ENUM_VALUE
-    );
+    if (ctx.dialect === 'mongo') {
+      const nullStatusId = createEntityId();
+      await ctx.insertRawRow({
+        table: UserCollectionName,
+        row: {
+          _id: new Types.ObjectId(nullStatusId),
+          username: 'guard-null-status@example.com',
+          password: hashUserPasswordForStorage(psw1),
+          status: null
+        }
+      });
+
+      expect(
+        await repo.updatePasswordWithStatusGuard({
+          id: nullStatusId,
+          password: psw2,
+          passwordUpdateTime: new Date(),
+          excludeStatus: UserStatusEnum.forbidden,
+          nextStatus: UserStatusEnum.active
+        })
+      ).toBe(false);
+      expect((await repo.findIdentityStatusById({ id: nullStatusId }))?.status).toBe(
+        UNKNOWN_ENUM_VALUE
+      );
+    }
 
     expect(
       await repo.updatePasswordWithStatusGuard({
@@ -885,7 +866,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     const noiseRows = Array.from({ length: 150 }, (_, i) => ({
       _id: createEntityId(),
       status: i % 5 === 0 ? UserStatusEnum.forbidden : UserStatusEnum.active,
-      status_is_null: 0,
       username: `noise-user-${i}`,
       password: null,
       password_update_time: null,
@@ -897,7 +877,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       fastgpt_sem: null,
       phone_prefix: null,
       contact: null,
-      contact_is_null: 0,
       tags: '[]',
       meta: null,
       wecom_license_activated: null,

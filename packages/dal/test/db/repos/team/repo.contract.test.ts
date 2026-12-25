@@ -330,7 +330,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               name: null,
               owner_id: ownerId,
               balance: 1200,
-              notification_account_is_null: 0,
               wecom_corp_id_uk: `missing:${corruptedDeletedTeamId}`,
               delete_time: new Date('2026-04-02T00:00:00.000Z')
             }
@@ -369,7 +368,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
                 baseUrl: 'https://dirty.example.invalid/v1'
               }),
               external_workflow_variables: JSON.stringify({ ENV: 'dirty' }),
-              notification_account_is_null: 0,
               wecom_corp_id_uk: `missing:${dirtyTeamId}`
             }
           }
@@ -407,7 +405,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
                 baseUrl: 'https://missing-name.example.invalid/v1'
               }),
               external_workflow_variables: JSON.stringify({ ENV: 'legacy' }),
-              notification_account_is_null: 0,
               wecom_corp_id_uk: `missing:${missingNameProviderTeamId}`
             }
           }
@@ -428,32 +425,9 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       externalWorkflowVariables: { ENV: 'dirty' }
     });
 
-    // 保留显式 notificationAccount: null 与字段缺省 undefined 的三态语义
-    const nullNotifyTeamId = createEntityId();
+    // 历史显式 notificationAccount: null 与字段缺省 undefined 的三态语义仅保留 Mongo 单侧；
+    // OceanBase 按方案 A 两态语义统一将 SQL NULL 归约为 undefined。
     const omittedNotifyTeamId = createEntityId();
-    await ctx.insertRawRow(
-      ctx.dialect === 'mongo'
-        ? {
-            table: TeamCollectionName,
-            row: {
-              _id: new Types.ObjectId(nullNotifyTeamId),
-              name: 'Null Notify Team',
-              ownerId: new Types.ObjectId(ownerId),
-              notificationAccount: null
-            }
-          }
-        : {
-            table: TeamTableName,
-            row: {
-              _id: nullNotifyTeamId,
-              name: 'Null Notify Team',
-              owner_id: ownerId,
-              notification_account: null,
-              notification_account_is_null: 1,
-              wecom_corp_id_uk: `missing:${nullNotifyTeamId}`
-            }
-          }
-    );
     await ctx.insertRawRow(
       ctx.dialect === 'mongo'
         ? {
@@ -471,19 +445,31 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               name: 'Omitted Notify Team',
               owner_id: ownerId,
               notification_account: null,
-              notification_account_is_null: 0,
               wecom_corp_id_uk: `missing:${omittedNotifyTeamId}`
             }
           }
     );
-    expect((await repo.findById({ id: nullNotifyTeamId }))?.notificationAccount).toBeNull();
-    expect(
-      (await repo.findInformTargetById({ id: nullNotifyTeamId }))?.notificationAccount
-    ).toBeNull();
     expect((await repo.findById({ id: omittedNotifyTeamId }))?.notificationAccount).toBeUndefined();
     expect(
       (await repo.findInformTargetById({ id: omittedNotifyTeamId }))?.notificationAccount
     ).toBeUndefined();
+
+    if (ctx.dialect === 'mongo') {
+      const nullNotifyTeamId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamCollectionName,
+        row: {
+          _id: new Types.ObjectId(nullNotifyTeamId),
+          name: 'Null Notify Team',
+          ownerId: new Types.ObjectId(ownerId),
+          notificationAccount: null
+        }
+      });
+      expect((await repo.findById({ id: nullNotifyTeamId }))?.notificationAccount).toBeNull();
+      expect(
+        (await repo.findInformTargetById({ id: nullNotifyTeamId }))?.notificationAccount
+      ).toBeNull();
+    }
   });
 
   it('supports owner queries, keyset scan, chunked batch reads, and admin pagination', async () => {
@@ -653,7 +639,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
                     name: index === 502 ? null : `Bulk Team ${index}`,
                     avatar: null,
                     owner_id: ownerId,
-                    notification_account_is_null: 0,
                     wecom_corp_id_uk: `missing:${id}`
                   }
                 }
@@ -1054,7 +1039,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               _id: missing1,
               name: null,
               owner_id: ownerId,
-              notification_account_is_null: 0,
               wecom_corp_id_uk: `missing:${missing1}`
             }
           }
@@ -1076,7 +1060,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               name: null,
               owner_id: ownerId,
               notification_account: 'missing-name@example.com',
-              notification_account_is_null: 0,
               wecom_corp_id_uk: `missing:${missing2}`
             }
           }
@@ -1283,7 +1266,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         openai_account: null,
         external_workflow_variables: null,
         notification_account: 'notify@example.com',
-        notification_account_is_null: 0,
         meta: null,
         wecom_corp_id: i === 0 ? targetCorpId : null,
         wecom_corp_id_uk: i === 0 ? `val:${'a'.repeat(64)}` : `missing:${id}`,
