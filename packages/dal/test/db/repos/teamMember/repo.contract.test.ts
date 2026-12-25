@@ -2074,13 +2074,29 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         const strictMode =
           originalMode.length > 0 ? `${originalMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES';
 
+        let defaultId = '';
         let singleId = '';
         let batchId = '';
         let invitedId = '';
         let rootId = '';
+        let userRenameId = '';
+
+        const invitedUserId = createEntityId();
+        const rootUserId = createEntityId();
+        const userRenameUserId = createEntityId();
 
         await sql`SET SESSION sql_mode = ${strictMode}`.execute(obDb);
         try {
+          const defaultCreated = await repo.create({
+            data: {
+              teamId,
+              userId: createEntityId(),
+              status: TeamMemberStatusEnum.active
+            },
+            tx
+          });
+          defaultId = defaultCreated._id;
+
           const single = await repo.create({
             data: {
               teamId,
@@ -2111,17 +2127,35 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
 
           const invited = await repo.upsertActiveMemberOnInvitation({
             teamId,
-            userId: createEntityId(),
+            userId: invitedUserId,
+            name: `${specialName}-invite-init`,
+            nameSortKey: `${specialSortKey}-invite-init`,
+            isSetMemberName: false,
+            tx
+          });
+          invitedId = invited._id;
+          const invitedInitRow = await obDb
+            .selectFrom(TeamMemberTableName)
+            .select(['name', 'name_sort_key'])
+            .where('_id', '=', invitedId)
+            .executeTakeFirstOrThrow();
+          expect(invitedInitRow.name).toBe(`${specialName}-invite-init`);
+          expect(invitedInitRow.name_sort_key).toEqual(
+            Buffer.from(`${specialSortKey}-invite-init`, 'utf8')
+          );
+          // 再次邀请已存在成员（走 existing 更新分支）也必须同步双写 name 与 name_sort_key
+          await repo.upsertActiveMemberOnInvitation({
+            teamId,
+            userId: invitedUserId,
             name: `${specialName}-invite`,
             nameSortKey: `${specialSortKey}-invite`,
             isSetMemberName: true,
             tx
           });
-          invitedId = invited._id;
 
           const root = await repo.upsertRootMember({
             teamId,
-            userId: createEntityId(),
+            userId: rootUserId,
             isOwner: true,
             lastSwitchTime: new Date('2026-01-01T00:00:00.000Z'),
             nameSortKey: `${specialSortKey}-root`,
@@ -2129,6 +2163,28 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
             tx
           });
           rootId = root._id;
+          // 再次 upsert 已存在 root 成员不改写 name，也不得覆盖已有 name_sort_key
+          await repo.upsertRootMember({
+            teamId,
+            userId: rootUserId,
+            isOwner: true,
+            lastSwitchTime: new Date('2026-01-02T00:00:00.000Z'),
+            nameSortKey: `${specialSortKey}-root-ignored`,
+            avatar: `${specialAvatar}-root-ignored`,
+            tx
+          });
+
+          const userRenameTarget = await repo.create({
+            data: {
+              teamId,
+              userId: userRenameUserId,
+              name: `${specialName}-before-user-upd`,
+              nameSortKey: `${specialSortKey}-before-user-upd`,
+              status: TeamMemberStatusEnum.active
+            },
+            tx
+          });
+          userRenameId = userRenameTarget._id;
 
           await repo.updateNameById({
             id: singleId,
@@ -2150,11 +2206,27 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
             isSetMemberName: true,
             tx
           });
+          await repo.updateNameByUserId({
+            userId: userRenameUserId,
+            name: `${specialName}-user-upd`,
+            nameSortKey: `${specialSortKey}-user-upd`,
+            isSetMemberName: true,
+            updateTime: new Date('2026-01-03T00:00:00.000Z'),
+            tx
+          });
         } finally {
           await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
         }
 
         // 恢复默认 sql_mode 后从库重读原始落库值，避免仅校验内存返回 DTO
+        const defaultRow = await obDb
+          .selectFrom(TeamMemberTableName)
+          .select(['name', 'name_sort_key'])
+          .where('_id', '=', defaultId)
+          .executeTakeFirstOrThrow();
+        expect(defaultRow.name).toBe('Member');
+        expect(defaultRow.name_sort_key).toEqual(Buffer.from('0:m:1:member', 'utf8'));
+
         const singleRow = await obDb
           .selectFrom(TeamMemberTableName)
           .select(['name', 'name_sort_key', 'avatar'])
@@ -2189,6 +2261,16 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         expect(rootRow.name).toBe('root');
         expect(rootRow.name_sort_key).toEqual(Buffer.from(`${specialSortKey}-root`, 'utf8'));
         expect(rootRow.avatar).toBe(`${specialAvatar}-root`);
+
+        const userRenameRow = await obDb
+          .selectFrom(TeamMemberTableName)
+          .select(['name', 'name_sort_key'])
+          .where('_id', '=', userRenameId)
+          .executeTakeFirstOrThrow();
+        expect(userRenameRow.name).toBe(`${specialName}-user-upd`);
+        expect(userRenameRow.name_sort_key).toEqual(
+          Buffer.from(`${specialSortKey}-user-upd`, 'utf8')
+        );
       },
       { repos: [TeamMemberRepoToken] }
     );
