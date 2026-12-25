@@ -1,3 +1,5 @@
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { Types } from 'mongoose';
 import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
@@ -31,6 +33,10 @@ import {
 } from '@fastgpt/service/core/ai/model/cleanup';
 import { createModel, createModelsFromTemplates } from '@fastgpt/service/core/ai/model/service';
 import * as templateModule from '@fastgpt/service/core/ai/model/template';
+import {
+  TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
+  transferTeamMemberResources
+} from '@fastgpt/service/support/user/team/transfer';
 import { aiProxyClient } from '@fastgpt/service/thirdProvider/aiproxy/client';
 import { getMemberGroupId } from '@fastgpt/service/thirdProvider/aiproxy/group';
 import type { AiproxyGroupChannel } from '@fastgpt/service/thirdProvider/aiproxy/type';
@@ -1202,5 +1208,257 @@ describe('team model & AI Proxy channel cleanup outbox', () => {
     // 4. 未配置 AIPROXY_API_ENDPOINT 时返回 0，不访问上游
     vi.spyOn(aiConfig, 'getAiProxyBaseUrl').mockReturnValueOnce(undefined);
     await expect(deleteAiproxyGroupChannels(stuckGroupId)).resolves.toBe(0);
+  });
+
+  it('serializes transferTeamMemberResources (both self-managed tx and external tx) with in-flight createChannel so late channel 902 is deleted after rejoin while post-rejoin 903 survives, and rolls back post-create orphan (T6)', async () => {
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const originalGroup = aiProxyClient.group.bind(aiProxyClient);
+
+    // 场景 A（无外部 tx）与场景 B（外传 tx，覆盖 Pro removeUserFromTeam）：
+    // 暂停 createChannel 在 AI Proxy create 回调中 -> 并发发起离职 -> 离职等待建渠完成后写入 createdAt -> 重邀恢复 -> Worker 删 902 留 903
+    for (const useExternalTx of [false, true] as const) {
+      vi.restoreAllMocks();
+      const {
+        owner,
+        members: [member]
+      } = await getFakeUsers(1);
+      const teamId = owner.teamId;
+      const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
+      const groupId = getMemberGroupId(member.tmbId);
+
+      const channels: AiproxyGroupChannel[] = [];
+      const enteredCreate = Promise.withResolvers<void>();
+      const releaseCreate = Promise.withResolvers<void>();
+      let channel902CreatedAt = 0;
+
+      vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+        const base = originalGroup(gid);
+        return {
+          ...base,
+          channels: {
+            ...base.channels,
+            list: vi.fn(async () => ({ channels: [], total: 0 })),
+            listAll: vi.fn(async () => [...channels]),
+            create: vi.fn(async () => {
+              enteredCreate.resolve();
+              await releaseCreate.promise;
+              channel902CreatedAt = Date.now();
+              channels.push(createFakeChannel(902, groupId, channel902CreatedAt));
+              return { id: 902 };
+            }),
+            batchDelete: vi.fn(async (ids: number[]) => {
+              const idSet = new Set(ids);
+              for (let i = channels.length - 1; i >= 0; i -= 1) {
+                if (idSet.has(channels[i]!.id)) channels.splice(i, 1);
+              }
+            })
+          }
+        };
+      });
+      // 模拟首次入队失败，将实际清理延后到重邀后的 Worker 执行
+      vi.spyOn(aiproxyChannelCleanupMQService, 'addJob').mockRejectedValue(
+        new Error('redis down during leave')
+      );
+
+      const createPromise = createChannel({
+        channelType: 'team',
+        teamId,
+        tmbId: member.tmbId,
+        channelData: { name: 'in-flight-902', type: 1, key: 'sk-902', models: [] }
+      });
+      await enteredCreate.promise;
+
+      let leaveResolved = false;
+      const leavePromise = (async () => {
+        if (useExternalTx) {
+          await runInTransaction(
+            async (tx) => {
+              await transferTeamMemberResources({
+                teamId,
+                fromTmbId: member.tmbId,
+                toTmbId: owner.tmbId,
+                tx
+              });
+              await teamMemberRepo.updateStatusByTeamAndId({
+                teamId,
+                id: member.tmbId,
+                status: TeamMemberStatusEnum.leave,
+                updateTime: new Date(),
+                tx
+              });
+            },
+            { repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS }
+          );
+        } else {
+          await transferTeamMemberResources({
+            teamId,
+            fromTmbId: member.tmbId,
+            toTmbId: owner.tmbId
+          });
+          await teamMemberRepo.updateStatusByTeamAndId({
+            teamId,
+            id: member.tmbId,
+            status: TeamMemberStatusEnum.leave,
+            updateTime: new Date()
+          });
+        }
+        leaveResolved = true;
+      })();
+
+      // 给离职协程若干事件循环让其竞争成员创建锁：锁未释放前离职绝不能提前落库 createdAt
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(leaveResolved).toBe(false);
+      expect(await catalogRepo.getPendingChannelCleanup!({ scope: teamScope, groupId })).toBeNull();
+
+      releaseCreate.resolve();
+      await expect(createPromise).resolves.toEqual({ id: 902 });
+      await leavePromise;
+
+      const entry = await catalogRepo.getPendingChannelCleanup!({ scope: teamScope, groupId });
+      expect(entry).not.toBeNull();
+      expect(entry!.createdAt).toBeGreaterThanOrEqual(channel902CreatedAt);
+
+      // 重邀复用同一 tmbId 恢复 active，并模拟重邀后新建渠道 903（时间戳严格晚于离职截止时间）
+      await teamMemberRepo.upsertActiveMemberOnInvitation({
+        teamId,
+        userId: member.userId,
+        name: 'Rejoined Member',
+        nameSortKey: '0:r:rejoined',
+        isSetMemberName: true
+      });
+      channels.push(createFakeChannel(903, groupId, entry!.createdAt + 1_000));
+
+      // 执行延迟到达的清理任务：902 必须被删、903 完好保留、待办结案
+      await expect(executeAiproxyChannelCleanupJob({ scope: teamScope, groupId })).resolves.toBe(1);
+      expect(channels.map((ch) => ch.id)).toEqual([903]);
+      expect(await catalogRepo.getPendingChannelCleanup!({ scope: teamScope, groupId })).toBeNull();
+    }
+
+    // 场景 C：外部离职事务在 client.create 期间提交后，createChannel 释放锁前的 post-create 复核拦截并回滚刚创建的孤儿渠道 904
+    vi.restoreAllMocks();
+    const {
+      owner: ownerC,
+      members: [memberC]
+    } = await getFakeUsers(1);
+    const teamIdC = ownerC.teamId;
+    const groupIdC = getMemberGroupId(memberC.tmbId);
+    const channelsC: AiproxyGroupChannel[] = [];
+    const batchDeleteSpyC = vi.fn(async (ids: number[]) => {
+      const idSet = new Set(ids);
+      for (let i = channelsC.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(channelsC[i]!.id)) channelsC.splice(i, 1);
+      }
+    });
+    vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+      const base = originalGroup(gid);
+      return {
+        ...base,
+        channels: {
+          ...base.channels,
+          list: vi.fn(async () => ({ channels: [], total: 0 })),
+          listAll: vi.fn(async () => [...channelsC]),
+          create: vi.fn(async () => {
+            channelsC.push(createFakeChannel(904, groupIdC, Date.now()));
+            // 模拟外部离职事务在 client.create 返回前提交了 leave 状态
+            await teamMemberRepo.updateStatusByTeamAndId({
+              teamId: teamIdC,
+              id: memberC.tmbId,
+              status: TeamMemberStatusEnum.leave,
+              updateTime: new Date()
+            });
+            return { id: 904 };
+          }),
+          batchDelete: batchDeleteSpyC
+        }
+      };
+    });
+
+    await expect(
+      createChannel({
+        channelType: 'team',
+        teamId: teamIdC,
+        tmbId: memberC.tmbId,
+        channelData: { name: 'orphan-904', type: 1, key: 'sk-904', models: [] }
+      })
+    ).rejects.toThrow(TeamErrEnum.userNotActive);
+    expect(batchDeleteSpyC).toHaveBeenCalledWith([904]);
+    expect(channelsC).toEqual([]);
+  });
+
+  it('isolates a corrupted catalog doc across recovery rounds so healthy teams keep recovering, and still aborts immediately on lease loss during read failure (T5)', async () => {
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+    const corruptTeamId = createEntityId();
+    const healthyTeamId = createEntityId();
+    const corruptScope = { scope: ModelScopeEnum.team, teamId: corruptTeamId } as const;
+    const healthyScope = { scope: ModelScopeEnum.team, teamId: healthyTeamId } as const;
+    const corruptGroupId = getMemberGroupId(createEntityId());
+    const healthyGroupId = getMemberGroupId(createEntityId());
+    const nowMs = Date.now();
+
+    await catalogRepo.appendPendingChannelCleanups!({
+      scope: corruptScope,
+      entries: [{ groupId: corruptGroupId, createdAt: nowMs }]
+    });
+    await catalogRepo.appendPendingChannelCleanups!({
+      scope: healthyScope,
+      entries: [{ groupId: healthyGroupId, createdAt: nowMs }]
+    });
+
+    // 篡改首项目录文档的 pendingChannelCleanups 为单对象（模拟损坏记录）
+    const corruptedSingleObject = { groupId: corruptGroupId, createdAt: nowMs };
+    await connectionMongo.connection
+      .collection('ai_default_models')
+      .updateOne(
+        { scope: ModelScopeEnum.team, teamId: new Types.ObjectId(corruptTeamId) },
+        { $set: { pendingChannelCleanups: corruptedSingleObject } }
+      );
+
+    const enqueued: AiproxyChannelCleanupJobData[] = [];
+    const originalAddJob = aiproxyChannelCleanupMQService.addJob.bind(
+      aiproxyChannelCleanupMQService
+    );
+    vi.spyOn(aiproxyChannelCleanupMQService, 'addJob').mockImplementation(async (data) => {
+      enqueued.push(data);
+      return originalAddJob(data);
+    });
+
+    // 连续两轮恢复：损坏目录均被隔离告警而不抛错，正常团队两轮均稳定补投，且损坏原值未被改写
+    await expect(recoverAiproxyChannelCleanups(vi.fn())).resolves.toBeUndefined();
+    await expect(recoverAiproxyChannelCleanups(vi.fn())).resolves.toBeUndefined();
+    expect(enqueued.filter((job) => job.groupId === healthyGroupId)).toHaveLength(2);
+    expect(enqueued.filter((job) => job.groupId === corruptGroupId)).toHaveLength(0);
+
+    const rawCorruptDoc = await connectionMongo.connection
+      .collection('ai_default_models')
+      .findOne({ scope: ModelScopeEnum.team, teamId: new Types.ObjectId(corruptTeamId) });
+    expect(rawCorruptDoc?.pendingChannelCleanups).toEqual(corruptedSingleObject);
+
+    // 读库异常期间若租约已失效，catch 内 assertValid() 必须立即向上抛出，绝不继续处理后续正常团队
+    enqueued.length = 0;
+    const catalogInstance = resolveRepoInstance(AIModelCatalogRepoToken);
+    let leaseLost = false;
+    vi.spyOn(catalogInstance, 'iterateScopesWithPendingChannelCleanups').mockImplementation(
+      async function* () {
+        yield corruptScope;
+        yield healthyScope;
+      }
+    );
+    const originalList = catalogInstance.listPendingChannelCleanups!.bind(catalogInstance);
+    vi.spyOn(catalogInstance, 'listPendingChannelCleanups').mockImplementation(async (scope) => {
+      if (scope.scope === ModelScopeEnum.team && scope.teamId === corruptTeamId) {
+        leaseLost = true;
+      }
+      return originalList(scope);
+    });
+
+    await expect(
+      recoverAiproxyChannelCleanups(() => {
+        if (leaseLost) {
+          throw new Error('recovery lease lost during corrupted read');
+        }
+      })
+    ).rejects.toThrow('recovery lease lost during corrupted read');
+    expect(enqueued).toEqual([]);
   });
 });

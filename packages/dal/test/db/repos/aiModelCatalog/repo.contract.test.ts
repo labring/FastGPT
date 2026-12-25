@@ -643,38 +643,87 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           expect(remainingScopes).toEqual(expect.arrayContaining([systemScope, otherTeamScope]));
           expect(remainingScopes).toHaveLength(2);
 
-          // 6. 损坏的非数组历史值：list 严格按契约 fail-fast，acknowledge 不静默覆写非数组字段
-          const corruptTeamId = createEntityId();
-          const corruptScope = { scope: ModelScopeEnum.team, teamId: corruptTeamId } as const;
-          await ctx.insertRawRow({
-            table: AI_MODEL_CATALOG_COLLECTION_NAME,
-            row: {
-              _id: new Types.ObjectId(),
-              scope: ModelScopeEnum.team,
-              teamId: new Types.ObjectId(corruptTeamId),
-              defaultModelIds: {},
-              catalogRevision: 0,
-              pendingChannelCleanups: 'corrupt-scalar'
+          // 6. 损坏结构写保护与只读失败：单对象、null、标量、含非法元素的数组均拒绝覆写（事务内外均抛 DbRecordCorruptedError 且原值零字节改动）
+          const corruptCases: Array<{ label: string; value: unknown }> = [
+            { label: 'single-object', value: { groupId: 'fastgpt:tmb:orig', createdAt: t1 } },
+            { label: 'null', value: null },
+            { label: 'scalar', value: 'corrupt-scalar' },
+            {
+              label: 'malformed-array-element',
+              value: [{ groupId: 'fastgpt:tmb:orig', createdAt: 1.5 }]
             }
-          });
-          await expect(repo.listPendingChannelCleanups!(corruptScope)).rejects.toThrow(
-            DbRecordCorruptedError
-          );
-          expect(
-            await repo.getPendingChannelCleanup!({
-              scope: corruptScope,
-              groupId: 'corrupt-scalar'
-            })
-          ).toBeNull();
-          await repo.acknowledgeChannelCleanups!({
-            scope: corruptScope,
-            entries: [{ groupId: 'corrupt-scalar', maxCreatedAt: t1 }]
-          });
-          const rawCorruptDoc = await rawModel.collection.findOne({
+          ];
+          for (const { value: corruptValue } of corruptCases) {
+            const corruptTeamId = createEntityId();
+            const corruptScope = { scope: ModelScopeEnum.team, teamId: corruptTeamId } as const;
+            await ctx.insertRawRow({
+              table: AI_MODEL_CATALOG_COLLECTION_NAME,
+              row: {
+                _id: new Types.ObjectId(),
+                scope: ModelScopeEnum.team,
+                teamId: new Types.ObjectId(corruptTeamId),
+                defaultModelIds: {},
+                catalogRevision: 0,
+                pendingChannelCleanups: corruptValue
+              }
+            });
+
+            await expect(repo.listPendingChannelCleanups!(corruptScope)).rejects.toThrow(
+              DbRecordCorruptedError
+            );
+            await expect(
+              repo.appendPendingChannelCleanups!({
+                scope: corruptScope,
+                entries: [{ groupId: groupA, createdAt: t2 }]
+              })
+            ).rejects.toMatchObject({ code: 'DB_RECORD_CORRUPTED' });
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  await repo.appendPendingChannelCleanups!({
+                    scope: corruptScope,
+                    entries: [{ groupId: groupA, createdAt: t2 }],
+                    tx
+                  });
+                },
+                { repos: [AIModelCatalogRepoToken] }
+              )
+            ).rejects.toMatchObject({ code: 'DB_RECORD_CORRUPTED' });
+
+            if (!Array.isArray(corruptValue)) {
+              expect(
+                await repo.getPendingChannelCleanup!({
+                  scope: corruptScope,
+                  groupId: 'fastgpt:tmb:orig'
+                })
+              ).toBeNull();
+              await repo.acknowledgeChannelCleanups!({
+                scope: corruptScope,
+                entries: [{ groupId: 'fastgpt:tmb:orig', maxCreatedAt: t2 }]
+              });
+            }
+
+            const rawCorruptDoc = await rawModel.collection.findOne({
+              scope: ModelScopeEnum.team,
+              teamId: new Types.ObjectId(corruptTeamId)
+            });
+            expect(rawCorruptDoc?.pendingChannelCleanups).toEqual(corruptValue);
+          }
+
+          // 6b. 存量文档缺省 pendingChannelCleanups 字段（$exists: false）可正常初始化并合并
+          const existingNoFieldTeamId = createEntityId();
+          const existingNoFieldScope = {
             scope: ModelScopeEnum.team,
-            teamId: new Types.ObjectId(corruptTeamId)
+            teamId: existingNoFieldTeamId
+          } as const;
+          await repo.incrementRevision({ scope: existingNoFieldScope });
+          await repo.appendPendingChannelCleanups!({
+            scope: existingNoFieldScope,
+            entries: [{ groupId: groupA, createdAt: t1 }]
           });
-          expect(rawCorruptDoc?.pendingChannelCleanups).toBe('corrupt-scalar');
+          expect(await repo.listPendingChannelCleanups!(existingNoFieldScope)).toEqual([
+            { groupId: groupA, createdAt: t1 }
+          ]);
         });
       }
 

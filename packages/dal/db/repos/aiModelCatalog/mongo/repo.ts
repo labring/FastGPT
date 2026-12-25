@@ -58,6 +58,45 @@ const sanitizeDefaultModelIds = (defaults: ModelDefaultIds): ModelDefaultIds =>
     Object.entries(defaults).filter(([, value]) => value !== undefined)
   ) as ModelDefaultIds;
 
+/**
+ * 写保护表达式：仅允许 `pendingChannelCleanups` 为合法 `PendingChannelCleanup[]` 数组时执行合并，
+ * 严禁将 `null`、单对象、标量或含损坏元素的数组静默视为空数组覆盖。
+ */
+const VALID_PENDING_CHANNEL_CLEANUPS_EXPR = {
+  $cond: {
+    if: { $isArray: '$pendingChannelCleanups' },
+    then: {
+      $allElementsTrue: {
+        $map: {
+          input: '$pendingChannelCleanups',
+          as: 'item',
+          in: {
+            $cond: {
+              if: {
+                $and: [
+                  { $eq: [{ $type: '$$item' }, 'object'] },
+                  { $eq: [{ $type: '$$item.groupId' }, 'string'] },
+                  { $isNumber: '$$item.createdAt' }
+                ]
+              },
+              then: {
+                $and: [
+                  { $gt: [{ $strLenCP: { $trim: { input: '$$item.groupId' } } }, 0] },
+                  { $gt: ['$$item.createdAt', 0] },
+                  { $lte: ['$$item.createdAt', Number.MAX_SAFE_INTEGER] },
+                  { $eq: [{ $trunc: ['$$item.createdAt', 0] }, '$$item.createdAt'] }
+                ]
+              },
+              else: false
+            }
+          }
+        }
+      }
+    },
+    else: false
+  }
+};
+
 /** AIModelCatalog 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoAIModelCatalogRepository
   extends MongoRepositoryBase<AIModelCatalogMongoDoc, typeof AIModelCatalogDomainReadSchema>
@@ -269,10 +308,19 @@ export class MongoAIModelCatalogRepository
     const inActiveTx = this.isInActiveTransaction(txOpts);
     const maxAttempts = inActiveTx ? 1 : DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS;
 
+    const readOptsForCheck = this.readOpts({ tx, forcePrimary: true });
+
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
-        await this.model.updateOne(
-          filter,
+        // 1. 非 upsert 写保护更新：仅在字段缺省或为合法 PendingChannelCleanup[] 数组时合并，绝不覆写损坏文档。
+        const updateResult = await this.model.updateOne(
+          {
+            ...filter,
+            $or: [
+              { pendingChannelCleanups: { $exists: false } },
+              { $expr: VALID_PENDING_CHANNEL_CLEANUPS_EXPR }
+            ]
+          },
           [
             {
               $set: {
@@ -281,13 +329,7 @@ export class MongoAIModelCatalogRepository
                 pendingChannelCleanups: {
                   $let: {
                     vars: {
-                      existing: {
-                        $cond: [
-                          { $isArray: '$pendingChannelCleanups' },
-                          '$pendingChannelCleanups',
-                          []
-                        ]
-                      },
+                      existing: { $ifNull: ['$pendingChannelCleanups', []] },
                       incoming: { $literal: dedupedEntries },
                       incomingIds: { $literal: incomingGroupIds }
                     },
@@ -339,13 +381,67 @@ export class MongoAIModelCatalogRepository
           ],
           {
             ...txOpts,
-            upsert: true,
+            ...(!inActiveTx ? { writeConcern: { w: 'majority' as const } } : {})
+          }
+        );
+        if (updateResult.matchedCount > 0) {
+          return;
+        }
+
+        // 2. 未命中时复核文档是否已存在：若存在则必然是 pendingChannelCleanups 结构损坏，立即抛 DbRecordCorruptedError。
+        const existingDoc = await this.model
+          .findOne(
+            filter,
+            { _id: 1, pendingChannelCleanups: 1 },
+            {
+              ...readOptsForCheck,
+              ...(!inActiveTx ? { readConcern: { level: 'majority' as const } } : {})
+            }
+          )
+          .lean();
+        if (existingDoc !== null) {
+          this.parseRow(existingDoc, AIModelCatalogPendingChannelCleanupsReadSchema);
+          // 并发写入刚刚把文档修复或改写为合法结构：下一轮重试走路径 1 合并。
+          if (!inActiveTx && attempt + 1 < maxAttempts) {
+            continue;
+          }
+          throw new DbTransactionConflictError(
+            undefined,
+            `${this.tableName} pendingChannelCleanups concurrent state change`
+          );
+        }
+
+        // 3. 文档确实不存在时原子插入（受唯一索引保护，永不覆写已存在文档）。
+        await this.model.collection.insertOne(
+          {
+            ...filter,
+            defaultModelIds: {},
+            catalogRevision: 0,
+            pendingChannelCleanups: dedupedEntries
+          },
+          {
+            ...txOpts,
             ...(!inActiveTx ? { writeConcern: { w: 'majority' as const } } : {})
           }
         );
         return;
       } catch (error) {
         if (this.isUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
+          // 无事务主库复核：若并发竞态落库的文档已损坏，立即抛 DbRecordCorruptedError，绝不误走瞬态重试。
+          const racedDoc = await this.model
+            .findOne(
+              filter,
+              { _id: 1, pendingChannelCleanups: 1 },
+              {
+                ...this.readOpts({ forcePrimary: true }),
+                readConcern: { level: 'majority' }
+              }
+            )
+            .lean();
+          if (racedDoc !== null) {
+            this.parseRow(racedDoc, AIModelCatalogPendingChannelCleanupsReadSchema);
+          }
+
           // 活跃事务命中 E11000 后服务端已中止该事务，必须转抛可重试事务冲突交由外层 runInTransaction 重开事务。
           if (inActiveTx) {
             throw new DbTransactionConflictError(
@@ -412,7 +508,10 @@ export class MongoAIModelCatalogRepository
       .findOne(
         {
           ...filter,
-          pendingChannelCleanups: { $elemMatch: { groupId: normalizedGroupId } }
+          pendingChannelCleanups: {
+            $type: 'array',
+            $elemMatch: { groupId: normalizedGroupId }
+          }
         },
         {
           _id: 1,

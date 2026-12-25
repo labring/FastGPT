@@ -10,8 +10,12 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { getLogger, LogCategories } from '../../../../common/logger';
 import { aiProxyClient } from '../../../../thirdProvider/aiproxy/client';
-import { isAiproxyNotImplementedError } from '../../../../thirdProvider/aiproxy/error';
+import {
+  isAiproxyNotImplementedError,
+  tolerateNotFound
+} from '../../../../thirdProvider/aiproxy/error';
 import type {
   BatchChannelBody,
   UpdateChannelBody,
@@ -30,7 +34,7 @@ import { getChannelsAffectedModels } from './association';
 import { assertChannelCollectionCapacity } from './binding';
 import { getModelProviderMetadata } from '../provider/controller';
 import { diffChannelUpdateAudit, writeScopedModelAudit, type ModelAuditActor } from '../audit';
-import { drainPendingMemberChannelCleanup } from '../cleanup';
+import { drainPendingMemberChannelCleanup, hasPendingMemberChannelCleanup } from '../cleanup';
 
 const getCachedChannelTypeMetas = () => getCachedTypeMetas(() => aiProxyClient.getTypeMetas());
 
@@ -123,8 +127,8 @@ const assertChannelNameUnique = async ({
   }
 };
 
-/** 在成员渠道创建锁内从主库复核成员与所属团队均处于有效活跃状态。 */
-const assertActiveTeamMemberForChannel = async ({
+/** 在成员渠道创建锁内从主库查询成员与所属团队是否均处于有效活跃状态。 */
+const findActiveTeamMemberForChannel = async ({
   teamId,
   tmbId
 }: {
@@ -139,12 +143,24 @@ const assertActiveTeamMemberForChannel = async ({
     !activeMember ||
     (teamId !== undefined && activeMember.teamId !== normalizeEntityId(String(teamId)))
   ) {
-    throw new UserError(TeamErrEnum.userNotActive);
+    return null;
   }
   const teamActive = await injectRepo(TeamRepoToken).existsActiveById({
     id: activeMember.teamId
   });
-  if (!teamActive) {
+  return teamActive ? activeMember : null;
+};
+
+/** 在成员渠道创建锁内从主库复核成员与所属团队均处于有效活跃状态，不满足则抛 `userNotActive`。 */
+const assertActiveTeamMemberForChannel = async ({
+  teamId,
+  tmbId
+}: {
+  teamId?: string;
+  tmbId: string;
+}) => {
+  const activeMember = await findActiveTeamMemberForChannel({ teamId, tmbId });
+  if (!activeMember) {
     throw new UserError(TeamErrEnum.userNotActive);
   }
   return activeMember;
@@ -183,9 +199,10 @@ export const createChannel = async ({
     }
   };
   const executeCreate = async (assertValid?: () => void) => {
+    let activeMember: Awaited<ReturnType<typeof assertActiveTeamMemberForChannel>> | undefined;
     if (channelType === 'team') {
       // 1. 排空前先校验成员与团队活跃态，避免非活跃/注销中成员触碰 AI Proxy。
-      const activeMember = await assertActiveTeamMemberForChannel({ teamId, tmbId });
+      activeMember = await assertActiveTeamMemberForChannel({ teamId, tmbId });
       // 2. 若重入复用历史 tmbId 且仍有未结案的离职清理待办，先就地排空旧渠道并结案。
       await drainPendingMemberChannelCleanup({
         teamId: activeMember.teamId,
@@ -207,14 +224,48 @@ export const createChannel = async ({
     }
     await assertChannelNameUnique({ client, name: data.name });
     assertValid?.();
+    let createdChannel: Awaited<ReturnType<typeof client.create>>;
     try {
-      return await client.create(data);
+      createdChannel = await client.create(data);
     } catch (error) {
       if (isChannelNameConflictError(error)) {
         return Promise.reject(ModelErrEnum.channelNameConflict);
       }
       throw error;
     }
+
+    // 4. 释放成员创建锁前再做一次主库活跃态与待清理待办复核，关闭外部离职事务在 client.create 期间提交的微窗口。
+    if (channelType === 'team' && activeMember) {
+      const stillActive =
+        (await findActiveTeamMemberForChannel({
+          teamId: activeMember.teamId,
+          tmbId: activeMember._id
+        })) !== null;
+      const hasPendingCleanup = stillActive
+        ? await hasPendingMemberChannelCleanup({
+            teamId: activeMember.teamId,
+            tmbId: activeMember._id
+          })
+        : true;
+      if (!stillActive || hasPendingCleanup) {
+        try {
+          await tolerateNotFound(() => client.batchDelete([createdChannel.id]), undefined);
+        } catch (rollbackError) {
+          getLogger(LogCategories.MODULE.AI.MODEL).warn(
+            'Failed to rollback orphaned team channel after post-create check',
+            {
+              teamId: activeMember.teamId,
+              tmbId: activeMember._id,
+              channelId: createdChannel.id,
+              error: rollbackError
+            }
+          );
+        }
+        throw new UserError(TeamErrEnum.userNotActive);
+      }
+    }
+
+    return createdChannel;
   };
 
   const created =

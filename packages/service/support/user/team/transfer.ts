@@ -26,6 +26,7 @@ import type { CollaboratorIdType } from '@fastgpt/global/support/permission/coll
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
+import { withMemberChannelCreateLock } from '../../../core/ai/model/channel/lock';
 import { deleteMemberTeamModelsInTx } from '../../../core/ai/model/cleanup';
 import { transferMemberSkills } from '../../../core/ai/skill/manage/transfer';
 import { findActiveAppOwnersByIds, transferMemberApps } from '../../../core/app/mongo/appTransfer';
@@ -117,9 +118,9 @@ export async function transferTeamMemberResources({
   toTmbId,
   tx
 }: TransferTeamMemberResourcesParams): Promise<TransferTeamMemberResourcesResult> {
+  const sourceTmbId = normalizeEntityId(String(fromTmbId));
   const execute = async (activeTx: DbSession): Promise<TransferTeamMemberResourcesResult> => {
     const normalizedTeamId = normalizeEntityId(String(teamId));
-    const sourceTmbId = normalizeEntityId(String(fromTmbId));
     const normalizedToTmbId = toTmbId ? normalizeEntityId(String(toTmbId)) : undefined;
 
     // 1. 解析并校验接收人：显式指定时必须是同团队活跃成员，缺省时回退到团队活跃所有者。
@@ -259,7 +260,8 @@ export async function transferTeamMemberResources({
     await deleteMemberTeamModelsInTx({
       teamId: normalizedTeamId,
       tmbId: sourceTmbId,
-      tx: activeTx
+      tx: activeTx,
+      advanceCutoffAfterCommit: tx !== undefined
     });
 
     // 6. 处理资源 ACL：非 owner 接收人需读取组/组织继承主体避免覆盖降级；集合 ACL 按 _id 游标分批加锁就地合并/清理，保留外部托管集合。
@@ -403,13 +405,22 @@ export async function transferTeamMemberResources({
     };
   };
 
+  // 与成员渠道创建锁（内层）串行化：锁序为 withTeamLock(teamId) -> withMemberChannelCreateLock(sourceTmbId)，
+  // 确保先于离职发起的在途 createChannel 完成并释放锁后，才记录不可变离职截止时间戳。
   if (tx !== undefined) {
-    return execute(tx);
+    return withMemberChannelCreateLock({
+      tmbId: sourceTmbId,
+      fn: () => execute(tx)
+    });
   }
-  return runWithMemberModelsCacheBudgetRecovery(() =>
-    runInTransaction(execute, {
-      repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
-      timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
-    })
-  );
+  return withMemberChannelCreateLock({
+    tmbId: sourceTmbId,
+    fn: () =>
+      runWithMemberModelsCacheBudgetRecovery(() =>
+        runInTransaction(execute, {
+          repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
+          timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
+        })
+      )
+  });
 }
