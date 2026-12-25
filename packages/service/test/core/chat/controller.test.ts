@@ -20,7 +20,7 @@ import { getUser } from '@test/datas/users';
 import { insertAppDoc } from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   AIChatItemSchema,
   UserChatItemSchema,
@@ -386,7 +386,7 @@ describe('getChatItems', () => {
         getChatItems({ ...options, chatId: 'other-chat', nextId: cursor })
       ).rejects.toThrow('Next item not found');
       await expect(
-        getChatItems({ ...options, sourceId: String(new Types.ObjectId()), prevId: cursor })
+        getChatItems({ ...options, sourceId: createEntityId(), prevId: cursor })
       ).rejects.toThrow('Prev item not found');
       await updateOneChatItemDoc({ _id: items[1]._id }, { $set: { deleteTime: new Date() } });
       await expect(getChatItems({ ...options, initialId: cursor })).rejects.toThrow(

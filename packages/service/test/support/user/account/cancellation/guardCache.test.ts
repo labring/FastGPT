@@ -7,7 +7,7 @@ import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const { accountCancellationRepoOverrides, teamRepoOverrides } = vi.hoisted(
@@ -53,12 +53,7 @@ describe('assertCancellation Redis cache path', () => {
   let cacheSet: ReturnType<typeof vi.spyOn>;
   let cacheSetIfAbsent: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(async () => {
-    await Promise.all([
-      connectionMongo.connection.collection('account_cancellation').deleteMany({}),
-      connectionMongo.connection.collection('teams').deleteMany({})
-    ]);
-
+  beforeEach(() => {
     resetDalRepoOverrides(accountCancellationRepoOverrides);
     resetDalRepoOverrides(teamRepoOverrides);
     vi.restoreAllMocks();
@@ -70,7 +65,7 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('falls back to Mongo on an active team cache hit and rejects', async () => {
-    const ownerId = new Types.ObjectId();
+    const ownerId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Active team cache team',
@@ -97,11 +92,11 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('falls back on miss and caches the verified inactive state', async () => {
-    const userId = new Types.ObjectId();
+    const userId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Cache fallback team',
-        ownerId: new Types.ObjectId().toHexString()
+        ownerId: createEntityId()
       }
     });
     await expect(
@@ -115,11 +110,11 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('uses the inactive user cache without querying cancellation records', async () => {
-    const userId = new Types.ObjectId();
+    const userId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Inactive user cache team',
-        ownerId: new Types.ObjectId().toHexString()
+        ownerId: createEntityId()
       }
     });
     cacheGet.mockResolvedValue(false);
@@ -137,11 +132,11 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('falls back to Mongo on an active user cache hit and rejects', async () => {
-    const userId = new Types.ObjectId();
+    const userId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Active user cache team',
-        ownerId: new Types.ObjectId().toHexString()
+        ownerId: createEntityId()
       }
     });
     await realAccountCancellationRepo.create({
@@ -169,11 +164,11 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('caches an active member result before rejecting', async () => {
-    const userId = new Types.ObjectId();
+    const userId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Active member cancellation team',
-        ownerId: new Types.ObjectId().toHexString()
+        ownerId: createEntityId()
       }
     });
     await realAccountCancellationRepo.create({
@@ -193,11 +188,11 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('does not overwrite an active cache marker when Mongo no longer has a record', async () => {
-    const userId = new Types.ObjectId();
+    const userId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Stale active cache team',
-        ownerId: new Types.ObjectId().toHexString()
+        ownerId: createEntityId()
       }
     });
     cacheGet.mockImplementation(async (scope: 'team' | 'user') => scope === 'user');
@@ -211,8 +206,8 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('bypasses Redis inactive cache short-circuit and forwards tx when reading inside a transaction', async () => {
-    const ownerId = new Types.ObjectId();
-    const userId = new Types.ObjectId();
+    const ownerId = createEntityId();
+    const userId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Tx pending owner cancellation team',
@@ -261,8 +256,8 @@ describe('assertCancellation Redis cache path', () => {
   });
 
   it('skips cache lookup and cacheSetIfAbsent when tx is provided and no cancellation exists', async () => {
-    const ownerId = new Types.ObjectId();
-    const userId = new Types.ObjectId();
+    const ownerId = createEntityId();
+    const userId = createEntityId();
     const team = await realTeamRepo.create({
       data: {
         name: 'Tx clean team',

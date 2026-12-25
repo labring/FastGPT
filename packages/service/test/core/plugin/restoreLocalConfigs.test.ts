@@ -8,12 +8,7 @@ import type { SystemPluginToolRepository } from '@fastgpt/dal/db/repos/systemPlu
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
-import { connectionMongo } from '../../../common/mongo';
 import { resetDalRepoOverrides } from '../../utils/dalRepoMock';
-import {
-  findOneSystemModerationPluginDoc,
-  insertSystemModerationPluginDocs
-} from '@test/utils/systemModerationPluginFixture';
 
 const { moderationOverrides, systemToolOverrides } = vi.hoisted(
   (): {
@@ -47,15 +42,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 import { restoreLocalPluginConfigs } from '../../../core/plugin/restoreLocalConfigs';
 
 describe('restoreLocalPluginConfigs', () => {
-  afterEach(async () => {
+  afterEach(() => {
     resetDalRepoOverrides(moderationOverrides);
     resetDalRepoOverrides(systemToolOverrides);
-    await connectionMongo.connection.db?.collection('system_plugin_tools').deleteMany({
-      pluginId: { $regex: '^systemTool-restore' }
-    });
-    await connectionMongo.connection.db?.collection('system_moderation_plugins').deleteMany({
-      pluginId: { $regex: '^restore' }
-    });
   });
 
   it('restores only confirmed parent and child configs while retaining secrets', async () => {
@@ -79,12 +68,20 @@ describe('restoreLocalPluginConfigs', () => {
         status: PluginStatusEnum.Offline
       }
     });
-    await insertSystemModerationPluginDocs({
-      pluginId: 'restore.example',
-      source: 'system',
-      deleted: true,
-      enabled: false,
-      secretsVal: { key: 'encrypted-fixture' }
+    const moderationRepo = injectRepo(SystemModerationPluginRepoToken);
+    await moderationRepo.upsertConfig({
+      data: {
+        pluginId: 'restore.example',
+        source: 'system',
+        enabled: false,
+        secretsVal: { key: 'encrypted-fixture' }
+      }
+    });
+    await moderationRepo.softDelete({
+      data: {
+        pluginId: 'restore.example',
+        source: 'system'
+      }
     });
 
     await restoreLocalPluginConfigs({ pluginIds: ['restore.example'] });
@@ -101,7 +98,12 @@ describe('restoreLocalPluginConfigs', () => {
     expect(
       (await systemToolRepo.findByPluginId({ pluginId: 'systemTool-restoreXexample' }))?.status
     ).toBe(PluginStatusEnum.Offline);
-    expect(await findOneSystemModerationPluginDoc({ pluginId: 'restore.example' })).toMatchObject({
+    expect(
+      await moderationRepo.findByPluginAndSource({
+        pluginId: 'restore.example',
+        source: 'system'
+      })
+    ).toMatchObject({
       deleted: false,
       enabled: false,
       secretsVal: { key: 'encrypted-fixture' }
@@ -153,12 +155,20 @@ describe('restoreLocalPluginConfigs', () => {
   });
 
   it('rolls back moderation restoration when system tool restoration fails in shared transaction', async () => {
-    await insertSystemModerationPluginDocs({
-      pluginId: 'restore.rollback',
-      source: 'system',
-      deleted: true,
-      enabled: false,
-      secretsVal: { key: 'encrypted-fixture' }
+    const moderationRepo = injectRepo(SystemModerationPluginRepoToken);
+    await moderationRepo.upsertConfig({
+      data: {
+        pluginId: 'restore.rollback',
+        source: 'system',
+        enabled: false,
+        secretsVal: { key: 'encrypted-fixture' }
+      }
+    });
+    await moderationRepo.softDelete({
+      data: {
+        pluginId: 'restore.rollback',
+        source: 'system'
+      }
     });
 
     systemToolOverrides.restoreOfflineByPluginPrefixes = vi.fn<
@@ -171,7 +181,12 @@ describe('restoreLocalPluginConfigs', () => {
       'simulated system tool restore failure'
     );
 
-    expect(await findOneSystemModerationPluginDoc({ pluginId: 'restore.rollback' })).toMatchObject({
+    expect(
+      await moderationRepo.findByPluginAndSource({
+        pluginId: 'restore.rollback',
+        source: 'system'
+      })
+    ).toMatchObject({
       deleted: true,
       enabled: false,
       secretsVal: { key: 'encrypted-fixture' }

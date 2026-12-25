@@ -1,12 +1,13 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   getCollectionPermissionMap,
   getReadableCollectionIds,
   type CollectionPermissionItemType
 } from '@fastgpt/service/support/permission/collection/auth';
-import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { describe, expect, it } from 'vitest';
 
@@ -14,24 +15,22 @@ describe('collection permission batch resolution', () => {
   it('returns readable collection IDs and resolves their effective roles', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const datasetId = new Types.ObjectId();
-    const deniedCollectionId = new Types.ObjectId();
-    const groupCollectionId = new Types.ObjectId();
-    const groupId = String(new Types.ObjectId());
+    const datasetId = createEntityId();
+    const deniedCollectionId = createEntityId();
+    const groupCollectionId = createEntityId();
+    const groupId = createEntityId();
     const collections: CollectionPermissionItemType[] = [
       {
-        _id: String(deniedCollectionId),
-        teamId: users.owner.teamId,
-        datasetId: String(datasetId),
+        _id: deniedCollectionId,
+        datasetId,
         tmbId: users.owner.tmbId,
         parentId: null,
         inheritPermission: false,
         type: DatasetCollectionTypeEnum.file
       },
       {
-        _id: String(groupCollectionId),
-        teamId: users.owner.teamId,
-        datasetId: String(datasetId),
+        _id: groupCollectionId,
+        datasetId,
         tmbId: users.owner.tmbId,
         parentId: null,
         inheritPermission: false,
@@ -39,29 +38,23 @@ describe('collection permission batch resolution', () => {
       }
     ];
 
-    await insertResourcePermissionDocs([
-      {
-        resourceType: PerResourceTypeEnum.collection,
-        teamId: users.owner.teamId,
-        resourceId: String(deniedCollectionId),
-        tmbId: member.tmbId,
-        permission: ReadRoleVal
-      },
-      {
-        resourceType: PerResourceTypeEnum.collection,
-        teamId: users.owner.teamId,
-        resourceId: String(deniedCollectionId),
-        groupId,
-        permission: ReadRoleVal
-      },
-      {
-        resourceType: PerResourceTypeEnum.collection,
-        teamId: users.owner.teamId,
-        resourceId: String(groupCollectionId),
-        groupId,
-        permission: ReadRoleVal
-      }
-    ]);
+    await injectRepo(ResourcePermissionRepoToken).insertResources({
+      teamId: users.owner.teamId,
+      resourceType: PerResourceTypeEnum.collection,
+      resources: [
+        {
+          resourceId: deniedCollectionId,
+          collaborators: [
+            { tmbId: member.tmbId, permission: ReadRoleVal },
+            { groupId, permission: ReadRoleVal }
+          ]
+        },
+        {
+          resourceId: groupCollectionId,
+          collaborators: [{ groupId, permission: ReadRoleVal }]
+        }
+      ]
+    });
 
     const permissionMap = await getCollectionPermissionMap({
       collections,
@@ -70,8 +63,8 @@ describe('collection permission batch resolution', () => {
       groupIds: [groupId],
       orgIds: []
     });
-    expect(permissionMap.get(String(deniedCollectionId))).toBe(ReadRoleVal);
-    expect(permissionMap.get(String(groupCollectionId))).toBe(ReadRoleVal);
+    expect(permissionMap.get(deniedCollectionId)).toBe(ReadRoleVal);
+    expect(permissionMap.get(groupCollectionId)).toBe(ReadRoleVal);
 
     const readableIds = await getReadableCollectionIds({
       collections,
@@ -82,8 +75,6 @@ describe('collection permission batch resolution', () => {
       datasetPermission: ReadRoleVal,
       collectionPermissionEnabled: true
     });
-    expect(new Set(readableIds)).toEqual(
-      new Set([String(deniedCollectionId), String(groupCollectionId)])
-    );
+    expect(new Set(readableIds)).toEqual(new Set([deniedCollectionId, groupCollectionId]));
   });
 });

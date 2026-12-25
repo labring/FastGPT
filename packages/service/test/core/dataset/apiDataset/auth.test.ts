@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
@@ -140,7 +140,7 @@ describe('authApiFileImportChanges', () => {
   });
   it('本轮新目录归调用者所有，但仍要求源目录 manage', async () => {
     const { call, move, acl, source, target } = await fixture();
-    const plannedId = String(new Types.ObjectId());
+    const plannedId = createEntityId();
     await acl(String(source._id), ManageRoleVal);
     await expect(
       call({

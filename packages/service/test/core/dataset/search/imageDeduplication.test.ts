@@ -13,7 +13,7 @@ import type { SearchDatasetDataProps } from '@fastgpt/service/core/dataset/searc
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { insertDatasetDataDocs, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
 
@@ -70,8 +70,8 @@ type StoredCandidate = {
 
 /** 创建真实 Mongo 图片/文本块，沿实际默认搜索链路回查并输出预览。 */
 const arrangeSearch = async (candidates: StoredCandidate[]) => {
-  const teamId = new Types.ObjectId().toString();
-  const tmbId = new Types.ObjectId().toString();
+  const teamId = createEntityId();
+  const tmbId = createEntityId();
   const dataset = await injectRepo(DatasetRepoToken).create({
     data: {
       teamId,

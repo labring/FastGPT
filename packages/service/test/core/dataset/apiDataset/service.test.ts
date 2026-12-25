@@ -3,8 +3,8 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createMockOceanBaseKysely, getActiveTestDbDialect } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 
 const {
   actualRunInTransaction,
@@ -116,10 +116,10 @@ import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDat
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
 import { spyOnWithMongoCommitTimeout } from '@test/utils/dalTransactionSpy';
 
-/** 本地 collection 使用真实 ObjectId；别名只用于表达测试中的树关系。 */
+/** 本地 collection 使用规范化 24-hex EntityId；别名只用于表达测试中的树关系。 */
 const localIds = new Map<string, string>();
 const localId = (name: string): string => {
-  if (!localIds.has(name)) localIds.set(name, String(new Types.ObjectId()));
+  if (!localIds.has(name)) localIds.set(name, createEntityId());
   return localIds.get(name)!;
 };
 
@@ -406,12 +406,12 @@ describe('createApiDatasetCollection', () => {
 
     const result = await call({ apiFiles: files });
 
-    // 不再按 200 分批：一个事务、一次批量调用覆盖全部文件，且沿用仅提交阶段超时作用域
+    // 不再按 200 分批：一个事务、一次批量调用覆盖全部文件；MongoDB 额外沿用仅提交阶段超时作用域
     expect(mockRunInTransaction).toHaveBeenCalledTimes(1);
     expect(mockRunInTransaction).toHaveBeenCalledWith(expect.any(Function), {
       repos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
       timeoutMs: 5 * 60 * 1000,
-      timeoutScope: 'commit'
+      ...(getActiveTestDbDialect() === 'mongo' ? { timeoutScope: 'commit' } : {})
     });
     expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledTimes(1);
     expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledWith(
@@ -819,7 +819,7 @@ describe('createApiDatasetCollection', () => {
   it('dataset.syncAll 已为 true 但存在暂停目录时，整库导入仍校验 enableDatasetSyncAll 并在同一事务恢复', async () => {
     mockListApiCollectionsForImport.mockResolvedValue([
       {
-        _id: String(new Types.ObjectId()),
+        _id: createEntityId(),
         apiFileId: 'paused-dir',
         type: 'folder',
         syncChildren: false

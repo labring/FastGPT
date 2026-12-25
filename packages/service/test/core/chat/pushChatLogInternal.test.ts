@@ -1,7 +1,7 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import http from 'http';
 import os from 'os';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { insertChatDoc } from '@test/utils/chatFixture';
@@ -79,10 +79,10 @@ describe('pushChatLog 访问内网日志服务', () => {
       throw new Error('Invalid test server address');
     }
 
-    const appId = String(new Types.ObjectId());
+    const appId = createEntityId();
     const chatId = 'push-chat-log-internal-chat';
-    const teamId = String(new Types.ObjectId());
-    const tmbId = String(new Types.ObjectId());
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
     const [humanItem, aiItem] = await insertChatItemDocs([
       {
         teamId,

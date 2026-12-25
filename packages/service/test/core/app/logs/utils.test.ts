@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   buildAppChatLogFilter,
   buildAppChatLogSearchFilter,
@@ -12,7 +12,7 @@ import {
   GetAppChatLogsBodySchema,
   ExportChatLogsBodySchema
 } from '@fastgpt/global/openapi/core/app/log/api';
-import { insertChatDocs, insertRawChatDocs } from '@test/utils/chatFixture';
+import { insertChatDocs } from '@test/utils/chatFixture';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 describe('buildAppChatLogFilter', () => {
@@ -54,18 +54,18 @@ describe('buildAppChatLogFilter', () => {
   });
 
   it('matches only the selected field in MongoDB', async () => {
-    const appId = new Types.ObjectId();
-    const teamId = new Types.ObjectId();
-    const tmbId = new Types.ObjectId();
-    await insertRawChatDocs([
+    const appId = createEntityId();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    await insertChatDocs([
       {
         appId,
         teamId,
         tmbId,
         chatId: 'Ab.C',
         title: 'other',
-        sourceType: 'app',
-        source: 'api',
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.api,
         updateTime: new Date('2026-11-05')
       },
       {
@@ -74,8 +74,8 @@ describe('buildAppChatLogFilter', () => {
         tmbId,
         chatId: 'ab.c',
         title: 'Ab.C',
-        sourceType: 'app',
-        source: 'api',
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.api,
         updateTime: new Date('2026-11-05')
       },
       {
@@ -84,8 +84,8 @@ describe('buildAppChatLogFilter', () => {
         tmbId,
         chatId: 'Ab.C-extra',
         customTitle: 'ab.c',
-        sourceType: 'app',
-        source: 'api',
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.api,
         updateTime: new Date('2026-11-05')
       }
     ]);
@@ -159,13 +159,13 @@ describe('buildAppChatLogSearchFilter', () => {
   });
 
   it('preserves the date range and continues through tied timestamps with 51-row lookahead', async () => {
-    const appId = new Types.ObjectId();
-    const teamId = new Types.ObjectId();
-    const tmbId = new Types.ObjectId();
+    const appId = createEntityId();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
     const start = new Date('2026-11-01T00:00:00Z');
     const end = new Date('2026-11-01T00:00:10Z');
     const chats = Array.from({ length: 120 }, (_, index) => ({
-      _id: new Types.ObjectId(),
+      _id: createEntityId(),
       appId,
       teamId,
       tmbId,
@@ -198,7 +198,7 @@ describe('buildAppChatLogSearchFilter', () => {
       all.slice(100).map((item) => String(item._id))
     );
 
-    const outsideId = String(new Types.ObjectId());
+    const outsideId = createEntityId();
     expect(await after({ timestamp: start.getTime() - 1, id: outsideId })).toHaveLength(0);
     const beforeRange = await after({ timestamp: end.getTime() + 1000, id: outsideId });
     expect(beforeRange.map((item) => String(item._id))).toEqual(
@@ -210,7 +210,7 @@ describe('buildAppChatLogSearchFilter', () => {
 describe('getAppChatLogNextCursor', () => {
   it('uses the last returned row instead of the prefetched extra row', () => {
     const returned = Array.from({ length: 50 }, (_, index) => ({
-      _id: new Types.ObjectId().toString(),
+      _id: createEntityId(),
       updateTime: new Date(1_800_000_000_000 - index * 1000)
     }));
 

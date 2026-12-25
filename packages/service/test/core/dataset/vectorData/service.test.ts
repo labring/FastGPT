@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 const mocks = vi.hoisted(() => ({ count: vi.fn(), removeIndex: vi.fn(), provider: 'pg' }));
@@ -26,25 +26,26 @@ beforeEach(() => {
 
 describe('getDatasetVectorSearchData', () => {
   it('reads one metadata snapshot, deduplicates datasets and keeps counts outside Mongo', async () => {
-    const teamId = String(new Types.ObjectId());
+    const teamId = createEntityId();
     const datasetRepo = injectRepo(DatasetRepoToken);
     const datasets = await Promise.all(
       (['none', 'ready'] as const).map(async (pgIndex) => {
         const created = await datasetRepo.create({
           data: {
             teamId,
-            tmbId: String(new Types.ObjectId()),
+            tmbId: createEntityId(),
             name: pgIndex,
             type: DatasetTypeEnum.dataset
           }
         });
         if (pgIndex === 'ready') {
-          await connectionMongo.connection
-            .collection('datasets')
-            .updateOne(
-              { _id: new Types.ObjectId(created._id) },
-              { $set: { vectorData: { pgIndex, pgIndexCheckedAt: new Date() } } }
-            );
+          await datasetRepo.updateVectorIndexState({
+            teamId,
+            datasetId: created._id,
+            field: 'pgIndex',
+            state: pgIndex,
+            checkedAt: new Date()
+          });
         }
         return created;
       })
@@ -69,15 +70,9 @@ describe('getDatasetVectorSearchData', () => {
       { datasetId: datasetIds[0], rows: 50, pgIndex: 'none' }
     ]);
     expect(
-      (
-        await connectionMongo.connection
-          .collection('datasets')
-          .findOne({ _id: new Types.ObjectId(datasetIds[0]) })
-      )?.vectorData
+      (await datasetRepo.findActiveVectorData({ teamId, datasetId: datasetIds[0] }))?.vectorData
     ).toBeUndefined();
-    expect(
-      await getDatasetVectorSearchData({ teamId: String(new Types.ObjectId()), datasetIds })
-    ).toEqual([]);
+    expect(await getDatasetVectorSearchData({ teamId: createEntityId(), datasetIds })).toEqual([]);
   });
 
   it('skips empty scopes and other providers', async () => {
@@ -90,14 +85,14 @@ describe('getDatasetVectorSearchData', () => {
   });
 
   it('bounds concurrent cold counts to four', async () => {
-    const teamId = String(new Types.ObjectId());
+    const teamId = createEntityId();
     const datasetRepo = injectRepo(DatasetRepoToken);
     const datasets = await Promise.all(
       Array.from({ length: 9 }, () =>
         datasetRepo.create({
           data: {
             teamId,
-            tmbId: String(new Types.ObjectId()),
+            tmbId: createEntityId(),
             name: 'vectors',
             type: DatasetTypeEnum.dataset
           }
@@ -122,11 +117,11 @@ describe('getDatasetVectorSearchData', () => {
   });
 
   it('normalizes uppercase 24-hex teamId and datasetIds when loading vector routing data', async () => {
-    const teamId = String(new Types.ObjectId());
+    const teamId = createEntityId();
     const dataset = await injectRepo(DatasetRepoToken).create({
       data: {
         teamId,
-        tmbId: String(new Types.ObjectId()),
+        tmbId: createEntityId(),
         name: 'hex-case',
         type: DatasetTypeEnum.dataset
       }
