@@ -211,7 +211,7 @@ export const runHTTPTool = async ({
 
     const { data } = await axios({
       method: method.toUpperCase(),
-      baseURL: fullBaseUrl,
+      baseURL: fullBaseUrl || undefined,
       url: request.toolPath,
       headers,
       data: request.body,

@@ -3,10 +3,12 @@ import { getOpenTelemetrySink } from '@fastgpt-sdk/otel/logger';
 import { isServerConfigError } from '@fastgpt/global/common/error/utils';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
+import type { InternalAxiosRequestConfig } from 'axios';
 import http from 'http';
 import https from 'https';
 import net from 'net';
 import os from 'os';
+import type { Duplex } from 'node:stream';
 import dnsCallback from 'node:dns';
 import dns from 'dns/promises';
 import tls from 'node:tls';
@@ -441,6 +443,198 @@ describe('axios.ts', () => {
       }
     });
 
+    it('应该拒绝不同 baseURL 形态（undefined / 空字符串 / 合法 URL）下的直连 DNS rebinding', async () => {
+      clearProxyEnv();
+      getTestInstanceConfig().security.checkInternalIp = false;
+
+      vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
+      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('No AAAA records'));
+      vi.spyOn(dns, 'lookup').mockImplementation(
+        async () => [{ address: '127.0.0.1', family: 4 }] as any
+      );
+
+      let receivedRequests = 0;
+      const protectedServer = await listen((_req, res) => {
+        receivedRequests += 1;
+        res.end('FASTGPT-INTERNAL-CANARY');
+      });
+      const protectedPort = getServerPort(protectedServer);
+
+      try {
+        const instance = createProxyAxios();
+        const cases: Array<{ baseURL: string | undefined; url: string }> = [
+          {
+            baseURL: undefined,
+            url: `http://rebind-fastgpt.test:${protectedPort}/secret`
+          },
+          {
+            baseURL: '',
+            url: `http://rebind-fastgpt.test:${protectedPort}/secret`
+          },
+          {
+            baseURL: `http://rebind-fastgpt.test:${protectedPort}`,
+            url: '/secret'
+          }
+        ];
+
+        for (const testCase of cases) {
+          await expect(
+            instance.request({
+              method: 'GET',
+              baseURL: testCase.baseURL,
+              url: testCase.url
+            })
+          ).rejects.toThrow(PRIVATE_URL_TEXT);
+        }
+
+        expect(receivedRequests).toBe(0);
+      } finally {
+        await closeServer(protectedServer);
+      }
+    });
+
+    it('空字符串 baseURL 应继续执行 validateUrl、SSRF 预检与 302 重定向防护', async () => {
+      clearProxyEnv();
+      getTestInstanceConfig().security.checkInternalIp = false;
+
+      const adapter = vi.fn().mockResolvedValue({
+        data: {},
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: {}
+      });
+      const instance = createProxyAxios({ adapter });
+
+      await expect(
+        instance.request({
+          method: 'GET',
+          baseURL: '',
+          url: 'http://169.254.169.254/latest/meta-data/'
+        })
+      ).rejects.toThrow(PRIVATE_URL_TEXT);
+
+      const policyConfig: SafeAxiosRequestConfig = {
+        method: 'GET',
+        baseURL: '',
+        url: 'https://blocked.example.com/opaque',
+        __safeAxios: { validateUrl: (url) => new URL(url).hostname === 'allowed.example.com' }
+      };
+      await expect(instance.request(policyConfig)).rejects.toThrow('Invalid file URL domain');
+      expect(adapter).not.toHaveBeenCalled();
+
+      const carrierHost = getReachablePrivateHost();
+      if (!carrierHost) {
+        return;
+      }
+
+      const protectedServer = await listen((_req, res) => {
+        res.end('INTERNAL-ONLY-RESPONSE');
+      });
+      const protectedPort = getServerPort(protectedServer);
+      const redirectServer = await listen((_req, res) => {
+        res.statusCode = 302;
+        res.setHeader('Location', `http://127.0.0.1:${protectedPort}/latest/meta-data/`);
+        res.end('redirect');
+      }, '0.0.0.0');
+      const redirectPort = getServerPort(redirectServer);
+
+      try {
+        const redirectInstance = createProxyAxios();
+        await expect(
+          redirectInstance.request({
+            method: 'GET',
+            baseURL: '',
+            url: `http://${carrierHost}:${redirectPort}/fetch`
+          })
+        ).rejects.toThrow(PRIVATE_URL_TEXT);
+      } finally {
+        await closeServer(redirectServer);
+        await closeServer(protectedServer);
+      }
+    });
+
+    it('非法 URL、协议相对路径、非 HTTP(S) 协议、socketPath 及 allowAbsoluteUrls=false 冲突均应 fail-closed', async () => {
+      clearProxyEnv();
+      getTestInstanceConfig().security.checkInternalIp = false;
+
+      vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
+      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('No AAAA records'));
+      vi.spyOn(dns, 'lookup').mockImplementation(
+        async () => [{ address: '127.0.0.1', family: 4 }] as any
+      );
+
+      const adapter = vi.fn().mockResolvedValue({
+        data: {},
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: {}
+      });
+      const instance = createProxyAxios({ adapter });
+
+      // 缺失或非法 baseURL + 相对路径
+      await expect(instance.request({ method: 'GET', url: '/admin' })).rejects.toThrow(
+        'Invalid request URL'
+      );
+      await expect(instance.request({ method: 'GET', baseURL: '', url: '/admin' })).rejects.toThrow(
+        'Invalid request URL'
+      );
+      await expect(
+        instance.request({ method: 'GET', baseURL: 'not-a-url', url: '/admin' })
+      ).rejects.toThrow('Invalid request URL');
+
+      // 协议相对路径不继承 baseURL，直接 fail-closed 拦截
+      await expect(
+        instance.request({
+          method: 'GET',
+          baseURL: 'https://safe.example.com',
+          url: '//169.254.169.254/latest/meta-data/'
+        })
+      ).rejects.toThrow('Invalid request URL');
+
+      // 非法 baseURL 搭配绝对 URL（axios 会忽略 baseURL）仍须走完整 SSRF 与 DNS pinning
+      await expect(
+        instance.request({
+          method: 'GET',
+          baseURL: 'not-a-url',
+          url: 'http://rebind-fastgpt.test/secret'
+        })
+      ).rejects.toThrow(PRIVATE_URL_TEXT);
+
+      // allowAbsoluteUrls=false 时按 axios 规则拼接 baseURL，不能误校验 url 里的公网域名
+      await expect(
+        instance.request({
+          method: 'GET',
+          baseURL: 'http://127.0.0.1',
+          url: 'https://public.example.com/ok',
+          allowAbsoluteUrls: false
+        })
+      ).rejects.toThrow(PRIVATE_URL_TEXT);
+
+      // 非 HTTP(S) 协议
+      await expect(instance.request({ method: 'GET', url: 'file:///etc/passwd' })).rejects.toThrow(
+        'Unsupported request protocol: file:'
+      );
+      await expect(
+        instance.request({ method: 'GET', url: 'ftp://example.com/file' })
+      ).rejects.toThrow('Unsupported request protocol: ftp:');
+      await expect(
+        instance.request({ method: 'GET', url: 'data:text/plain,hello' })
+      ).rejects.toThrow('Unsupported request protocol: data:');
+
+      // socketPath 绕过网络与 DNS 校验
+      await expect(
+        instance.request({
+          method: 'GET',
+          url: 'https://example.com/containers/json',
+          socketPath: '/var/run/docker.sock'
+        })
+      ).rejects.toThrow('Unsupported request socketPath');
+
+      expect(adapter).not.toHaveBeenCalled();
+    });
+
     it('应该拒绝 checkInternalIp=false 时直连路径预检后重绑定到 IPv6 link-local 的地址', async () => {
       clearProxyEnv();
       getTestInstanceConfig().security.checkInternalIp = false;
@@ -605,7 +799,7 @@ describe('axios.ts', () => {
 
       const lookupSpy = vi.spyOn(dns, 'lookup').mockRejectedValue(new Error('DNS unavailable'));
       let capturedAgent: http.Agent | undefined;
-      const adapter = vi.fn(async (config: SafeAxiosRequestConfig) => {
+      const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
         capturedAgent = config.httpAgent;
         return {
           data: { ok: true },
@@ -800,7 +994,7 @@ describe('axios.ts', () => {
       );
       const targetPort = getServerPort(selfSignedTarget);
 
-      const connectSockets = new Set<net.Socket>();
+      const connectSockets = new Set<Duplex>();
       const connectProxyAuth: (string | undefined)[] = [];
       const httpProxy = await listen((_req, res) => {
         res.statusCode = 405;
@@ -1507,7 +1701,7 @@ describe('axios.ts', () => {
       );
       const targetPort = getServerPort(target);
 
-      const connectSockets = new Set<net.Socket>();
+      const connectSockets = new Set<Duplex>();
       const connectAuthorities: string[] = [];
       const proxy = await listen((_req, res) => {
         res.statusCode = 405;
