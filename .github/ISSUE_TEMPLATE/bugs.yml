@@ -1,0 +1,30 @@
+name: 问题反馈
+description: 详细描述你遇到的问题及复现步骤
+type: Bug
+body:
+  - type: checkboxes
+    attributes:
+      label: 例行检查
+      options:
+        - label: 我已确认目前没有类似 Issue
+        - label: 我已完整查看过项目 README 和[项目文档](https://doc.fastgpt.cn/zh-CN/guide/getting-started)
+        - label: 我使用了自己的 key，并确认该 key 可正常使用
+        - label: 我愿意跟进此 Issue，协助测试和提供反馈
+        - label: 我理解项目维护者精力有限，不遵循规则的 Issue 可能会被忽略或直接关闭
+  - type: input
+    attributes:
+      label: 你的版本
+      placeholder: 公有云版本，或私有部署版本及具体版本号
+  - type: textarea
+    attributes:
+      label: 问题描述
+      description: 可附相关日志和配置，请先移除密钥及其他敏感信息。
+  - type: textarea
+    attributes:
+      label: 复现步骤
+  - type: textarea
+    attributes:
+      label: 预期结果
+  - type: textarea
+    attributes:
+      label: 相关截图

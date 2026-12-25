@@ -1,0 +1,22 @@
+name: 功能请求
+description: 详细描述你期望的功能和应用场景
+type: Feature
+body:
+  - type: checkboxes
+    attributes:
+      label: 例行检查
+      options:
+        - label: 我已确认目前没有类似功能请求
+        - label: 我已确认已升级到最新版本
+        - label: 我已完整查看过项目 README，确认现有版本无法满足需求
+        - label: 我愿意跟进此功能请求，协助测试和提供反馈
+        - label: 我理解项目维护者精力有限，不遵循规则的功能请求可能会被忽略或直接关闭
+  - type: textarea
+    attributes:
+      label: 功能描述
+  - type: textarea
+    attributes:
+      label: 应用场景
+  - type: textarea
+    attributes:
+      label: 相关示例

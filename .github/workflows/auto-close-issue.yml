@@ -18,7 +18,8 @@ jobs:
           persist-credentials: false
 
       - name: Mark and Close Stale Issues (No PR Handling)
-        uses: actions/stale@v9
+        # 固定到支持 exempt-issue-types 的上游提交（actions/stale#1294）。
+        uses: actions/stale@f01e4de246b63ca61ade396a5e07fb9737262869
         with:
           operations-per-run: 10000
 
@@ -37,8 +38,8 @@ jobs:
           stale-issue-label: 'stale'
           close-issue-label: 'auto-closed'
 
-          # 核心修改：添加features标签到豁免列表，排除该标签的Issue
-          exempt-issue-labels: 'critical, wontstale, in-progress, feature, good feature, documentation'
+          exempt-issue-types: 'Feature, Enhancement'
+          exempt-issue-labels: 'critical, wontstale, in-progress, documentation'
           exempt-milestones: true
 
           # 禁用PR所有处理，保持PR状态不变
