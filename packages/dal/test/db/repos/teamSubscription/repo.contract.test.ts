@@ -22,6 +22,7 @@ import {
 } from '../../../../db/repos/teamSubscription/oceanbase/table';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import {
+  type TeamPointDeduction,
   CreateTeamSubscriptionWriteSchema,
   UpdateTeamSubscriptionWriteSchema
 } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
@@ -2308,7 +2309,7 @@ describe.each(
           surplusPoints: index === 2 ? 0.3 : Types.Decimal128.fromString('0.1')
         }
       });
-    const charge = (deductions: { id: string; amount: string; allowOverdraft?: true }[]) =>
+    const charge = (deductions: TeamPointDeduction[]) =>
       runInTransaction((tx) => repo.deductPointSources!({ teamId, tx, deductions }), {
         repos: [TeamSubscriptionRepoToken]
       });
@@ -2342,14 +2343,19 @@ describe.each(
     expect(
       await Promise.all(ids.map(async (id) => (await repo.findById({ id }))?.surplusPoints))
     ).toEqual([0, 0, 0.1]);
-    await expect(
-      charge([{ id: ids[2], amount: '100.10001', allowOverdraft: true }])
-    ).rejects.toThrow('Point deduction mismatch');
-    await charge([{ id: ids[2], amount: '100.1', allowOverdraft: true }]);
-    expect((await repo.findById({ id: ids[2] }))?.surplusPoints).toBe(-100);
-    await expect(charge([{ id: ids[0], amount: '1', allowOverdraft: true }])).rejects.toThrow(
+    const last = { id: ids[2], amount: '150.1', overdraftFrom: '0.1' };
+    await expect(charge([last, { id: ids[0], amount: '1' }])).rejects.toThrow(
+      'Invalid point deduction'
+    );
+    await expect(charge([{ ...last, overdraftFrom: '0.09' }])).rejects.toThrow(
       'Point deduction mismatch'
     );
+    await expect(charge([{ ...last, id: ids[0], overdraftFrom: '0' }])).rejects.toThrow(
+      'Point deduction mismatch'
+    );
+    await charge([last]);
+    expect((await repo.findById({ id: ids[2] }))?.surplusPoints).toBe(-150);
+    await expect(charge([last])).rejects.toThrow('Point deduction mismatch');
   });
 
   it('rolls back the entire deduction if a later source is short or belongs to another team', async () => {

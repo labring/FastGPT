@@ -1,9 +1,6 @@
 import { i18nT } from '../../../common/i18n/utils';
 import { BillTypeEnum } from '../bill/constants';
 
-/** 当前来源用尽后，缺口不超过此积分数就由当前来源超扣。 */
-export const POINT_OVERDRAFT_LIMIT = 100;
-
 export enum SubTypeEnum {
   standard = 'standard',
   extraDatasetSize = 'extraDatasetSize',

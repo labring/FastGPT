@@ -193,7 +193,7 @@ export const getPlansCanHideShareBrand = ({
 export const resetPointNotice = async (teamId: string, tx: DbSession) =>
   injectRepo(TeamRepoToken).savePointNotice?.({
     id: String(teamId),
-    notice: { revision: createEntityId(), lowCount: 0, exhausted: false, cycleAt: Date.now() },
+    notice: { revision: createEntityId(), lowCount: 0, exhausted: false, observedAt: Date.now() },
     tx
   });
 
@@ -504,6 +504,9 @@ export const getTeamPointPlans = <T extends TeamSubscriptionDTO>(plans: T[], now
   return { teamStandardPlans, current, sources };
 };
 
+/** 仅供提醒任务比较两次积分快照，不属于对外套餐状态。 */
+export type PointTiming = { observedAt: number; latestStart: number };
+
 /** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
 const readTeamPlanSnapshot = async ({
   teamId,
@@ -513,7 +516,7 @@ const readTeamPlanSnapshot = async ({
   hasRetriedFreePlanInit?: boolean;
 }): Promise<{
   status: TeamPlanStatusType;
-  latestPointStart: number;
+  pointTiming: PointTiming;
   standardPlan?: TeamSubscriptionDTO;
   cacheable: boolean;
 }> => {
@@ -645,13 +648,16 @@ const readTeamPlanSnapshot = async ({
   return {
     cacheable,
     // 使用额度与生效时间识别预约到账，包含两次扫描之间已经耗尽的来源。
-    latestPointStart: sources.reduce(
-      (latest, plan) =>
-        (plan.totalPoints ?? plan.surplusPoints ?? 0) > 0
-          ? Math.max(latest, plan.startTime?.getTime() ?? 0)
-          : latest,
-      0
-    ),
+    pointTiming: {
+      observedAt: now,
+      latestStart: sources.reduce(
+        (latest, plan) =>
+          (plan.totalPoints ?? plan.surplusPoints ?? 0) > 0
+            ? Math.max(latest, plan.startTime?.getTime() ?? 0)
+            : latest,
+        0
+      )
+    },
     standardPlan,
     status: {
       [SubTypeEnum.standard]: resolvedStandard,
@@ -672,13 +678,13 @@ const readTeamPlanSnapshot = async ({
 /** 获取团队当前生效的套餐与合并后的资源额度。 */
 export const getTeamPlanStatus = async ({
   teamId,
-  includePointStart
+  includePointTiming
 }: {
   teamId: string;
-  includePointStart?: boolean;
-}): Promise<TeamPlanStatusType & { latestPointStart?: number }> => {
-  const { status, latestPointStart } = await readTeamPlanSnapshot({ teamId });
-  return includePointStart ? { ...status, latestPointStart } : status;
+  includePointTiming?: boolean;
+}): Promise<TeamPlanStatusType & { pointTiming?: PointTiming }> => {
+  const { status, pointTiming } = await readTeamPlanSnapshot({ teamId });
+  return includePointTiming ? { ...status, pointTiming } : status;
 };
 
 /* ===== Buffer controller ===== */

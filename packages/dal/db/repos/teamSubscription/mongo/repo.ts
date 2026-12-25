@@ -1,11 +1,7 @@
 import type { FilterQuery, PipelineStage, ProjectionType } from 'mongoose';
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
-import {
-  POINT_OVERDRAFT_LIMIT,
-  StandardSubLevelEnum,
-  SubTypeEnum
-} from '@fastgpt/global/support/wallet/sub/constants';
+import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
   buildEqOrInFilter,
@@ -839,13 +835,13 @@ export class MongoTeamSubscriptionRepository
     if (deductions.length > 100) throw new Error('Point deduction batch too large');
     const teamOid = this.tryOid(teamId);
     if (!teamOid) throw new Error('Invalid team ID');
-    const operations = deductions.map(({ id, amount, allowOverdraft }, index) => {
+    const operations = deductions.map(({ id, amount, overdraftFrom }, index) => {
       const _id = this.tryOid(id);
       if (
         !_id ||
         !Number.isFinite(Number(amount)) ||
         Number(amount) <= 0 ||
-        (allowOverdraft && index !== deductions.length - 1)
+        (overdraftFrom !== undefined && index !== deductions.length - 1)
       )
         throw new Error('Invalid point deduction');
       // 双精度值经十进制文本转换，避免直接转 Decimal 时 Mongo 只取 15 位有效数字。
@@ -858,16 +854,17 @@ export class MongoTeamSubscriptionRepository
             _id,
             teamId: teamOid,
             type: { $in: [SubTypeEnum.standard, SubTypeEnum.extraPoints] },
-            // 仅显式允许的末笔可超扣，已耗尽、负数或实际缺口超限时仍然回滚。
-            $expr: allowOverdraft
-              ? {
-                  $and: [
-                    { $gt: [balance, 0] },
-                    { $lt: [rest, 0] },
-                    { $gte: [rest, -POINT_OVERDRAFT_LIMIT] }
-                  ]
-                }
-              : { $gte: [balance, debit] }
+            // 超扣的分摊策略由结算层判断。原始余量变化、已耗尽或普通扣款不足时中止事务。
+            $expr:
+              overdraftFrom !== undefined
+                ? {
+                    $and: [
+                      { $gt: [balance, 0] },
+                      { $lt: [rest, 0] },
+                      { $eq: [balance, { $toDecimal: overdraftFrom }] }
+                    ]
+                  }
+                : { $gte: [balance, debit] }
           },
           update: [
             {

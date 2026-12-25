@@ -324,8 +324,8 @@ export const UpdateTeamSubscriptionWriteSchema = TeamSubscriptionMutableFieldsWr
 });
 export type UpdateTeamSubscriptionWriteInput = z.input<typeof UpdateTeamSubscriptionWriteSchema>;
 
-// 以十进制文本传递实际扣款额，只有本批最后一条允许显式超扣。
-export type TeamPointDeduction = { id: string; amount: string; allowOverdraft?: true };
+// 以十进制文本传递扣款额。仅末笔可超扣，须同时匹配分摊时读到的正余量。
+export type TeamPointDeduction = { id: string; amount: string; overdraftFrom?: string };
 
 export type TeamSubscriptionRepository = {
   findById: (params: { id: string } & DbReadOptions) => Promise<TeamSubscriptionDTO | null>;
