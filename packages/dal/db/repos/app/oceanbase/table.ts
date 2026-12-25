@@ -15,10 +15,8 @@ export type AppOceanBaseRow = {
   version: string | null;
   avatar: string | null;
   intro: string | null;
-  intro_is_null: number;
   template_id: string | null;
   update_time: Date | null;
-  update_time_is_null: number;
   create_time: Date | null;
   modules_json: ColumnType<unknown, string | null | undefined, string | null>;
   edges_json: ColumnType<unknown, string | null | undefined, string | null>;
@@ -26,12 +24,9 @@ export type AppOceanBaseRow = {
   resource_refs_json: ColumnType<unknown, string | null | undefined, string | null>;
   plugin_data_json: ColumnType<unknown, string | null | undefined, string | null>;
   scheduled_trigger_config_json: ColumnType<unknown, string | null | undefined, string | null>;
-  has_scheduled_trigger_config: Generated<number>;
   scheduled_trigger_next_time: Date | null;
   published_version_id: string | null;
-  is_published: Generated<number>;
   model_issues_json: ColumnType<unknown, string | null | undefined, string | null>;
-  has_model_issues: Generated<number>;
   inherit_permission: number | null;
   favourite: number | null;
   quick: number | null;
@@ -42,7 +37,6 @@ export type AppOceanBaseRow = {
   default_permission: number | null;
   inited: number | null;
   delete_time: Date | null;
-  is_deleted: Generated<number>;
 };
 
 export type AppSelectableRow = Selectable<AppOceanBaseRow>;
@@ -74,8 +68,9 @@ export type AppDatabase = {
  * `apps` 主表的 OceanBase（4.3+ / SeekDB MySQL 兼容模式）原生建表 DDL。
  *
  * - `name`/`avatar`/`intro`/`template_id` 采用 `MEDIUMTEXT NULL` 防无上限文本截断（并兼容历史缺省 `name` 脏行）；
- * - `intro_is_null` / `update_time_is_null` 精确保留 `null` 与 `undefined`（缺失）三态语义；
- * - `has_scheduled_trigger_config` / `has_model_issues` / `is_published` 生成列等价模拟 MongoDB 部分索引前缀与非空等值范围；
+ * - 方案 A 两态边界（见 `oceanbase.md §0.3`）：`intro` 与 `update_time` 直接以 SQL `NULL` 归并缺失/显式空值（读侧输出 `undefined`），不设 `*_is_null` 哨兵列；
+ * - 通过原生复合索引 `fg_app_team_del_pub_id`、`fg_app_sched_due`、`fg_app_del_id`、`fg_app_del_pub_id_type` 与 SQL 过滤覆盖发布/定时/软删/模型异常查询；
+ * - 保留 `pin_rank` / `pin_sort_time` 存储生成列支撑置顶核心分页（`fg_app_team_pin_sort_id` 零 `TOP-N SORT`）；
  * - `utf8mb4_bin` 保证与 MongoDB 一致的区分大小写等值与 24-hex 字典序语义。
  */
 export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
@@ -89,10 +84,8 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   \`version\` VARCHAR(32) NULL,
   \`avatar\` MEDIUMTEXT NULL,
   \`intro\` MEDIUMTEXT NULL,
-  \`intro_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`template_id\` MEDIUMTEXT NULL,
   \`update_time\` DATETIME(3) NULL,
-  \`update_time_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`create_time\` DATETIME(3) NULL,
   \`modules_json\` JSON NULL,
   \`edges_json\` JSON NULL,
@@ -100,12 +93,9 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   \`resource_refs_json\` JSON NULL,
   \`plugin_data_json\` JSON NULL,
   \`scheduled_trigger_config_json\` JSON NULL,
-  \`has_scheduled_trigger_config\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`scheduled_trigger_config_json\` IS NOT NULL THEN 1 ELSE 0 END) STORED,
   \`scheduled_trigger_next_time\` DATETIME(3) NULL,
   \`published_version_id\` VARCHAR(24) NULL,
-  \`is_published\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`published_version_id\` IS NOT NULL THEN 1 ELSE 0 END) STORED,
   \`model_issues_json\` JSON NULL,
-  \`has_model_issues\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`model_issues_json\` IS NOT NULL AND JSON_TYPE(\`model_issues_json\`) = 'ARRAY' AND JSON_LENGTH(\`model_issues_json\`) > 0 THEN 1 ELSE 0 END) STORED,
   \`inherit_permission\` TINYINT(1) NULL,
   \`favourite\` TINYINT(1) NULL,
   \`quick\` TINYINT(1) NULL,
@@ -116,20 +106,18 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   \`default_permission\` INT NULL,
   \`inited\` TINYINT(1) NULL,
   \`delete_time\` DATETIME(3) NULL,
-  \`is_deleted\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`delete_time\` IS NOT NULL THEN 1 ELSE 0 END) STORED,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_app_team_update_id\` (\`team_id\`, \`delete_time\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_team_create_id\` (\`team_id\`, \`delete_time\`, \`create_time\`, \`_id\`),
   KEY \`fg_app_team_pin_sort_id\` (\`team_id\`, \`delete_time\`, \`pin_rank\`, \`pin_sort_time\`, \`_id\`),
   KEY \`fg_app_team_type_del_id\` (\`team_id\`, \`type\`, \`delete_time\`, \`_id\`),
   KEY \`fg_app_team_parent_del_id\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
-  KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`is_published\`, \`_id\`),
-  KEY \`fg_app_model_issues\` (\`team_id\`, \`delete_time\`, \`has_model_issues\`, \`type\`, \`update_time\`, \`_id\`),
-  KEY \`fg_app_sched_due\` (\`has_scheduled_trigger_config\`, \`scheduled_trigger_next_time\`, \`_id\`),
+  KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`published_version_id\`, \`_id\`),
+  KEY \`fg_app_sched_due\` (\`scheduled_trigger_next_time\`, \`_id\`),
   KEY \`fg_app_type_update_id\` (\`type\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_team_tmb_id\` (\`team_id\`, \`tmb_id\`, \`_id\`),
-  KEY \`fg_app_del_id\` (\`is_deleted\`, \`_id\`, \`team_id\`, \`parent_id\`),
-  KEY \`fg_app_del_pub_id_type\` (\`is_deleted\`, \`is_published\`, \`_id\`, \`type\`)
+  KEY \`fg_app_del_id\` (\`delete_time\`, \`_id\`, \`team_id\`, \`parent_id\`),
+  KEY \`fg_app_del_pub_id_type\` (\`delete_time\`, \`_id\`, \`published_version_id\`, \`type\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 /**
