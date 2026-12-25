@@ -51,6 +51,11 @@ export const authChatCompletionHeaderRequest = async ({
     app: AppEntityType;
     isRoot?: boolean;
     apiKeyType?: ApiKeyTypeEnum;
+    chat?: {
+      tmbId?: string;
+      publishSource?: { type?: string };
+      source?: string;
+    } | null;
     isTestChat: boolean;
     canWrite: boolean;
   }
@@ -170,6 +175,7 @@ export const authChatCompletionHeaderRequest = async ({
     hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app,
     isRoot,
     apiKeyType,
+    chat,
     isTestChat: isTestChatRecord(chat),
     canWrite: permission.hasWritePer
   };
@@ -182,18 +188,31 @@ export const authChatCompletionHeaderRequest = async ({
 export const authShareChatRequest = async ({
   chatId,
   requestedSourceId,
+  resolveQuestion,
   req,
   ...data
 }: AuthOutLinkChatProps & {
   shareId: string;
   chatId?: string;
   requestedSourceId?: string;
+  resolveQuestion?: (ctx: {
+    appId: string;
+    teamId: string;
+    publishSource: { type: ChatSourceEnum.share; id: string };
+    outLinkUid: string;
+    hasVerifiedMember: boolean;
+  }) => Promise<string>;
   req: NextApiRequest;
 }): Promise<
   Omit<AuthResponseType, 'app'> & {
     app: AppEntityType;
     isRoot?: boolean;
     apiKeyType?: ApiKeyTypeEnum;
+    chat?: {
+      tmbId?: string;
+      publishSource?: { type?: string };
+      source?: string;
+    } | null;
     isTestChat: boolean;
     canWrite: boolean;
   }
@@ -211,7 +230,7 @@ export const authShareChatRequest = async ({
     uid,
     publishSource,
     sourceName
-  } = await authOutLinkChatStart({ ...data, req });
+  } = await authOutLinkChatStart({ ...data, resolveQuestion, req });
 
   if (requestedSourceId && requestedSourceId !== String(appId)) {
     return Promise.reject(ChatErrEnum.unAuthChat);
@@ -254,6 +273,7 @@ export const authShareChatRequest = async ({
     isAnonymousVisitor: !hasVerifiedMember,
     showRunningStatus,
     showSkillReferences,
+    chat,
     isTestChat: isTestChatRecord(chat),
     canWrite: false
   };

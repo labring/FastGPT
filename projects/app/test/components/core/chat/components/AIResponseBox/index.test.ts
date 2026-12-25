@@ -44,6 +44,18 @@ vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children),
   Flex: ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', null, children),
+  Collapse: ({
+    in: isOpen,
+    unmountOnExit,
+    children
+  }: {
+    in?: boolean;
+    unmountOnExit?: boolean;
+    children?: React.ReactNode;
+  }) =>
+    !isOpen && unmountOnExit
+      ? null
+      : React.createElement('div', { 'data-collapse': String(Boolean(isOpen)) }, children),
   Button: ({
     children,
     onClick,
@@ -106,17 +118,27 @@ vi.mock('@fastgpt/web/components/common/Icon', () => ({
   default: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name })
 }));
 vi.mock('@/components/core/chat/components/AIResponseBox/InteractiveCard', () => ({
-  default: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement('section', { 'data-card': 'interactive' }, children)
+  default: ({ children, title }: { children?: React.ReactNode; title?: string }) =>
+    React.createElement(
+      'section',
+      { 'data-card': 'interactive', 'data-title': title ?? '' },
+      children
+    )
 }));
 vi.mock('@/components/core/chat/components/Interactive/InteractiveChoiceCollapse', () => ({
-  ChoiceCollapseToggleButton: () => null,
+  ChoiceCollapseToggleButton: () =>
+    React.createElement('button', { type: 'button', 'data-secondary-collapse': 'true' }, 'toggle'),
   SelectedAnswerText: ({ answer }: { answer: string }) =>
     React.createElement('span', { 'data-selected': answer }, answer),
-  useInteractiveChoiceCollapse: () => ({
-    isOptionsExpanded: true,
-    selectedAnswerPlacement: 'none',
-    shouldShowOptions: true,
+  useInteractiveChoiceCollapse: ({
+    defaultCollapsed
+  }: {
+    isSelected: boolean;
+    defaultCollapsed?: boolean;
+  }) => ({
+    isOptionsExpanded: !defaultCollapsed,
+    selectedAnswerPlacement: defaultCollapsed ? 'below-description' : 'none',
+    shouldShowOptions: !defaultCollapsed,
     collapseOptions: vi.fn(),
     toggleOptionsExpanded: vi.fn()
   })
@@ -433,12 +455,18 @@ describe('AIResponseBox interactive history compatibility', () => {
           toggleBtn?.click();
         });
         expect(toggleBtn?.getAttribute('aria-expanded')).toBe('true');
-        expect(rootEl.querySelector('[data-card="interactive"]')).not.toBeNull();
+        expect(rootEl.querySelector('[data-collapse="true"]')).not.toBeNull();
+        const expandedCard = rootEl.querySelector('[data-card="interactive"]');
+        expect(expandedCard).not.toBeNull();
+        // #11②: 气泡行已展示节点名，展开只读卡片内部 hideTitle 且禁用 userSelect 二级折叠按钮
+        expect(expandedCard?.getAttribute('data-title')).toBe('');
+        expect(rootEl.querySelector('[data-secondary-collapse="true"]')).toBeNull();
 
         await act(async () => {
           toggleBtn?.click();
         });
         expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(rootEl.querySelector('[data-collapse="true"]')).toBeNull();
         expect(rootEl.querySelector('[data-card="interactive"]')).toBeNull();
       }
     } finally {

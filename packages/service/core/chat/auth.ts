@@ -93,6 +93,55 @@ export const assertTestChatWriteAccess = ({
   }
 };
 
+/**
+ * 校验交互写入口（interrupt/submit、interrupt/cancel、v2/chat/stop）的会话操作归属：
+ * 1. 未发布调试会话（chatTest）仅允许直接登录态且具备写权限的成员；
+ * 2. 登录成员与个人 API Key 不得仅凭只读日志权限（ReadChatLog）跨人代写他人会话（isRoot 除外）；
+ * 3. App API Key 仅允许操作 `api` 渠道会话，严禁跨渠道操作 `online`/`share`/`feishu` 等非 `api` 会话。
+ */
+export const assertChatInterruptWriteAccess = ({
+  chat,
+  isTestChat,
+  authType,
+  apiKeyType,
+  tmbId,
+  isRoot,
+  isProxy,
+  canWrite
+}: {
+  chat?: {
+    tmbId?: string;
+    publishSource?: { type?: string };
+    source?: string;
+  } | null;
+  isTestChat?: boolean;
+  authType?: string;
+  apiKeyType?: ApiKeyTypeEnum;
+  tmbId: string;
+  isRoot?: boolean;
+  isProxy?: boolean;
+  canWrite: boolean;
+}): void => {
+  assertTestChatWriteAccess({
+    isTestChat: Boolean(isTestChat || isTestChatRecord(chat)),
+    authType,
+    isProxy,
+    canWrite
+  });
+  if (!chat) return;
+  if (authType === AuthUserTypeEnum.outLink) return;
+  if (apiKeyType === ApiKeyTypeEnum.app) {
+    const effectiveSource = chat.publishSource?.type ?? chat.source;
+    if (effectiveSource && effectiveSource !== ChatSourceEnum.api) {
+      throw ChatErrEnum.unAuthChat;
+    }
+    return;
+  }
+  if (!isRoot && (!chat.tmbId || String(chat.tmbId) !== String(tmbId))) {
+    throw ChatErrEnum.unAuthChat;
+  }
+};
+
 /** 校验实际记录的归属；先查记录再检查，避免把无权访问的 chatId 当成新会话。 */
 export const assertChatAccess = ({
   chat,

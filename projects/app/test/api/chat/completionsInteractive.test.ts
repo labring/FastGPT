@@ -11,10 +11,7 @@ import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
-import {
-  chatCheckpointService,
-  WORKFLOW_INTERRUPT_EXPIRED_ERROR
-} from '@fastgpt/service/core/workflow/checkpoint/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { insertChatDoc } from '@test/utils/chatFixture';
@@ -373,7 +370,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       })
     ).toBeNull();
 
-    // 显式传入已过期 interruptId 时在路由层直接返回 UserError，绝不调用 dispatchWorkFlow
+    // 显式传入已过期 interruptId 时在路由层直接返回标准化 ChatErrEnum.chatInterruptExpired（504003），绝不调用 dispatchWorkFlow
     workflowMocks.dispatchWorkFlow.mockClear();
     const staleJson = await callJsonRoute(v2Handler, '/api/v2/chat/completions', {
       chatId,
@@ -383,7 +380,10 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       messages: [{ role: 'user', content: 'A' }]
     });
     expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
-    expect(staleJson.message).toBe(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    expect(staleJson.statusText).toBe(ChatErrEnum.chatInterruptExpired);
+    expect(staleJson.code).toBe(504003);
+    expect(typeof staleJson.message).toBe('string');
+    expect(staleJson.message.length).toBeGreaterThan(0);
   });
 
   it.each(versions)(

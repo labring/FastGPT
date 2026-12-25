@@ -5,6 +5,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import type { ChatCheckpointActiveRun } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
+import { assertChatPublishSource } from '@fastgpt/service/core/chat/publishSource/utils';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
@@ -33,7 +35,7 @@ import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
-import { assertTestChatWriteAccess, isTestChatRecord } from '@fastgpt/service/core/chat/auth';
+import { assertChatInterruptWriteAccess, isTestChatRecord } from '@fastgpt/service/core/chat/auth';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import {
   createGenerationLeaseReleaser,
@@ -41,6 +43,7 @@ import {
 } from '@fastgpt/service/core/chat/generationLease';
 import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import { setStreamResumeUnavailableState } from '@fastgpt/service/core/chat/resume';
+import { shouldWorkflowStop } from '@fastgpt/service/core/chat/stop';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
 import { checkEntryModeration } from '@fastgpt/service/core/plugin/moderation/entry';
 import {
@@ -142,6 +145,7 @@ async function handler(
       hasVerifiedMember,
       isAnonymousVisitor,
       showRunningStatus,
+      chat: authChat,
       isTestChat,
       canWrite
     } = await (async () => {
@@ -155,7 +159,63 @@ async function handler(
           outLinkUid,
           chatId,
           requestedSourceId,
-          question: synthesizedUserContent.value[0]?.text?.content || JSON.stringify(variables)
+          question: '',
+          // 仅在过期/配额/QPM 校验通过且配置 hookUrl 时按需执行：
+          // 先核验 chat 存在性、teamId、publishSource 及 outLinkUid 归属，未通过直接拒绝或 fail-closed 返回空串，
+          // 严禁拿未鉴权 chatId 查主库断点或将敏感答案拼入 question 外发 /shareAuth/start。
+          resolveQuestion: async ({
+            appId: verifiedAppId,
+            teamId: verifiedTeamId,
+            publishSource: verifiedPublishSource,
+            outLinkUid: verifiedOutLinkUid,
+            hasVerifiedMember: verifiedMember
+          }) => {
+            if (requestedSourceId && requestedSourceId !== verifiedAppId) {
+              throw ChatErrEnum.unAuthChat;
+            }
+            const existingChat = await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: verifiedAppId,
+              chatId
+            });
+            if (!existingChat) {
+              return '';
+            }
+            if (String(existingChat.teamId) !== verifiedTeamId) {
+              throw ChatErrEnum.unAuthChat;
+            }
+            assertChatPublishSource({
+              previous: existingChat.publishSource,
+              current: verifiedPublishSource
+            });
+            if (existingChat.outLinkUid !== verifiedOutLinkUid) {
+              if (verifiedMember) {
+                throw ChatErrEnum.unAuthChat;
+              }
+              return '';
+            }
+            const checkpoint = await injectRepo(ChatCheckpointRepoToken).findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: verifiedAppId,
+              chatId,
+              teamId: verifiedTeamId
+            });
+            const entriesById = new Map(
+              [
+                ...(checkpoint?.pendingInterrupts ?? []),
+                ...(checkpoint?.activeRun?.activeInterrupts ?? [])
+              ].map((entry) => [entry.interruptId, entry] as const)
+            );
+            const safeMatchedAnswers = previewSanitizedAnswers.flatMap((answer) => {
+              const entry = entriesById.get(answer.interruptId.trim());
+              return entry ? [{ ...answer, entry }] : [];
+            });
+            return (
+              formatInterruptAnswersAsUserContent(safeMatchedAnswers, {
+                omitPasswordFields: true
+              }).value[0]?.text?.content || ''
+            );
+          }
         });
       }
 
@@ -168,10 +228,14 @@ async function handler(
       });
     })();
 
-    // 副作用前 Fail-Fast：未发布调试会话（chatTest）必须与 chatTest.ts 对齐，仅允许登录态且具备写权限的成员操作。
-    assertTestChatWriteAccess({
+    // 副作用前 Fail-Fast：校验未发布调试会话写权限、禁止 ReadChatLog 跨人代写或 App API Key 跨渠道操作非 api 会话。
+    assertChatInterruptWriteAccess({
+      chat: authChat,
       isTestChat: Boolean(isTestChat),
-      authType,
+      authType: shareId ? AuthUserTypeEnum.outLink : authType,
+      apiKeyType,
+      tmbId: String(tmbId),
+      isRoot: Boolean(isRoot),
       isProxy: Boolean(authProxy),
       canWrite: Boolean(canWrite)
     });
@@ -317,6 +381,11 @@ async function handler(
               throw new ChatEntryModerationError(error.message);
             }
             throw error;
+          }
+
+          // 写入热收件箱前再次确认当前轮次未被主动停止，杜绝与 /api/v2/chat/stop 并发时假成功返 200 后丢答案。
+          if (await shouldWorkflowStop({ ...chatSource, chatId })) {
+            throw ChatErrEnum.chatIsGenerating;
           }
 
           const enqueueRes = await enqueueActiveRunAnswers({

@@ -4,8 +4,8 @@ import type {
   ChatItemProjectedDTO
 } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { parseSecretValue } from '@fastgpt/global/common/secret/utils';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { getSecretCipherValue, parseSecretValue } from '@fastgpt/global/common/secret/utils';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { decryptSecretValue, encryptSecretValue } from '../../common/secret/utils';
@@ -44,6 +44,8 @@ import {
 
 const MAX_LEGACY_INTERACTIVE_DEPTH = 100;
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
+/** 出站历史/SSE 密码字段脱敏占位：保留 `{ secret }` 结构以保活前端 `isConfigured` 展示，绝不泄露真实密文。 */
+const MASKED_INTERACTIVE_SECRET_PLACEHOLDER = '__masked__';
 
 const LEGACY_CHILD_WRAPPER_TYPES = new Set([
   'childrenInteractive',
@@ -87,25 +89,67 @@ const extractLegacyParentToolCallId = (wrapper: Record<string, unknown>): string
   return undefined;
 };
 
-/** 为面向客户端的已结束 userInput 卡片派生只读兼容字段 `params.submitted: true`（数据库不双写）。 */
+const hasUnmaskedPasswordSecret = (card: Record<string, unknown>): boolean => {
+  if (card.type !== 'userInput' || !isPlainRecord(card.params)) return false;
+  if (!Array.isArray(card.params.inputForm)) return false;
+  return card.params.inputForm.some((item) => {
+    if (!isPlainRecord(item) || item.type !== FlowNodeInputTypeEnum.password) return false;
+    const cipher = getSecretCipherValue(item.value);
+    if (cipher && cipher !== MASKED_INTERACTIVE_SECRET_PLACEHOLDER) return true;
+    const secretVal = parseSecretValue(item.value);
+    if (secretVal && 'value' in secretVal && secretVal.value !== '') return true;
+    return typeof item.value === 'string' && item.value !== '';
+  });
+};
+
+const maskPasswordFormValuesForClient = <T extends ClientInteractiveCard>(card: T): T => {
+  if (card.type !== 'userInput' || !hasUnmaskedPasswordSecret(card as Record<string, unknown>)) {
+    return card;
+  }
+  return {
+    ...card,
+    params: {
+      ...card.params,
+      inputForm: card.params.inputForm.map((item) => {
+        if (item.type !== FlowNodeInputTypeEnum.password) return item;
+        const cipher = getSecretCipherValue(item.value);
+        if (cipher && cipher !== MASKED_INTERACTIVE_SECRET_PLACEHOLDER) {
+          return { ...item, value: { secret: MASKED_INTERACTIVE_SECRET_PLACEHOLDER } };
+        }
+        const secretVal = parseSecretValue(item.value);
+        if (secretVal && 'value' in secretVal && secretVal.value !== '') {
+          return { ...item, value: { secret: MASKED_INTERACTIVE_SECRET_PLACEHOLDER } };
+        }
+        if (typeof item.value === 'string' && item.value !== '') {
+          return { ...item, value: { secret: MASKED_INTERACTIVE_SECRET_PLACEHOLDER } };
+        }
+        return item;
+      })
+    }
+  };
+};
+
+/** 为面向客户端的已结束 userInput 卡片派生只读兼容字段 `params.submitted: true` 并剥离密码真实密文（数据库不双写）。 */
 const deriveClientInteractiveCompatFields = (
   card: ClientInteractiveCard
 ): ClientInteractiveCard => {
   if (card.type !== 'userInput') return card;
-  if (card.status === 'pending') {
-    if (!Object.hasOwn(card.params, 'submitted')) return card;
-    const { submitted: _omitted, ...params } = card.params;
-    return { ...card, params };
+  const maskedCard = maskPasswordFormValuesForClient(card);
+  if (maskedCard.status === 'pending') {
+    if (!Object.hasOwn(maskedCard.params, 'submitted')) return maskedCard;
+    const { submitted: _omitted, ...params } = maskedCard.params;
+    return { ...maskedCard, params };
   }
-  return card.params.submitted === true
-    ? card
-    : { ...card, params: { ...card.params, submitted: true } };
+  return maskedCard.params.submitted === true
+    ? maskedCard
+    : { ...maskedCard, params: { ...maskedCard.params, submitted: true } };
 };
 
 const needsClientInteractiveProjection = (card: unknown): boolean =>
   isPlainRecord(card) &&
   (Object.hasOwn(card, 'parentToolCallId') ||
     Object.hasOwn(card, 'parentModelResponseId') ||
+    hasUnmaskedPasswordSecret(card) ||
     (card.type === 'userInput' &&
       (card.status === 'pending'
         ? isPlainRecord(card.params) && Object.hasOwn(card.params, 'submitted')
@@ -183,6 +227,35 @@ const getUserInputPasswordKeys = (entry?: PendingInterruptEntry): Set<string> =>
       )
     : new Set();
 
+const isUserInputRequiredValuePresent = (
+  formItem: Extract<ClientInteractiveCard, { type: 'userInput' }>['params']['inputForm'][number],
+  value: unknown
+): boolean => {
+  if (value === undefined || value === null) return false;
+  if (formItem.type === FlowNodeInputTypeEnum.switch) {
+    return typeof value === 'boolean';
+  }
+  if (formItem.type === FlowNodeInputTypeEnum.numberInput) {
+    if (typeof value === 'number') return Number.isFinite(value);
+    if (typeof value === 'string') return value.trim().length > 0 && Number.isFinite(Number(value));
+    return false;
+  }
+  if (formItem.type === FlowNodeInputTypeEnum.password) {
+    if (typeof value === 'string') return value.length > 0;
+    const secretVal = parseSecretValue(value);
+    return Boolean(secretVal && 'value' in secretVal && secretVal.value.length > 0);
+  }
+  if (
+    formItem.type === FlowNodeInputTypeEnum.fileSelect ||
+    formItem.type === FlowNodeInputTypeEnum.multipleSelect
+  ) {
+    return Array.isArray(value) && value.length > 0;
+  }
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+};
+
 export const normalizeAndValidateInterruptAnswer = ({
   entry,
   payload
@@ -197,7 +270,11 @@ export const normalizeAndValidateInterruptAnswer = ({
   if (entry.prompt.type === 'userSelect') {
     const selected = unwrapCompatSelectPayload(payload);
     if (!selected || selected.trim().length === 0) {
-      throw new UserError('Interactive selection answer payload is required');
+      throw new UserConfigError('Interactive selection answer payload is required');
+    }
+    const validOptions = entry.prompt.params.userSelectOptions;
+    if (validOptions.length > 0 && !validOptions.some((option) => option.value === selected)) {
+      throw new UserConfigError('Interactive selection answer is not in available options');
     }
     return { normalizedPayload: selected };
   }
@@ -205,7 +282,7 @@ export const normalizeAndValidateInterruptAnswer = ({
   if (entry.prompt.type === 'userInput') {
     const rawRecord = parseRecordPayload(payload);
     if (!rawRecord) {
-      throw new UserError('Interactive form answer payload is required');
+      throw new UserConfigError('Interactive form answer payload is required');
     }
 
     const fileSelectKeys = new Set(
@@ -214,6 +291,17 @@ export const normalizeAndValidateInterruptAnswer = ({
         .map((item) => item.key)
     );
     const normalizedRecord: Record<string, unknown> = { ...rawRecord };
+
+    for (const formItem of entry.prompt.params.inputForm) {
+      if (!formItem.required) continue;
+      const effectiveVal = Object.hasOwn(rawRecord, formItem.key)
+        ? rawRecord[formItem.key]
+        : formItem.defaultValue;
+      if (!isUserInputRequiredValuePresent(formItem, effectiveVal)) {
+        throw new UserConfigError(`Required interactive form field is missing: ${formItem.key}`);
+      }
+    }
+
     for (const fieldKey of fileSelectKeys) {
       const fieldVal = normalizedRecord[fieldKey];
       if (Array.isArray(fieldVal)) {
@@ -233,9 +321,10 @@ export const normalizeAndValidateInterruptAnswer = ({
         normalizedRecord[fieldKey] = encryptSecretValue({ value: fieldVal });
         continue;
       }
+      // 前端 SecretValueInput 提交 `{ value: string }`；严格拒绝 `{ secret }` 与 `{ ref }` 防止密文预言机与密钥引用穿透。
       const secretValue = parseSecretValue(fieldVal);
-      if (!secretValue) {
-        throw new UserError(`Invalid password field payload: ${fieldKey}`);
+      if (!secretValue || !('value' in secretValue)) {
+        throw new UserConfigError(`Invalid password field payload: ${fieldKey}`);
       }
       normalizedRecord[fieldKey] = encryptSecretValue(secretValue);
     }
@@ -248,7 +337,7 @@ export const normalizeAndValidateInterruptAnswer = ({
     (typeof payload === 'string' && payload.trim().length === 0) ||
     (isPlainRecord(payload) && Object.keys(payload).length === 0)
   ) {
-    throw new UserError('Interactive answer payload is required');
+    throw new UserConfigError('Interactive answer payload is required');
   }
   return { normalizedPayload: payload };
 };
@@ -272,12 +361,12 @@ export const formatInterruptAnswersText = (
       let payloadForText: unknown = item.payload;
       if (options?.omitPasswordFields && isPlainRecord(item.payload)) {
         const passwordKeys = getUserInputPasswordKeys(item.entry);
-        if (passwordKeys.size > 0) {
-          const filtered = Object.fromEntries(
-            Object.entries(item.payload).filter(([key]) => !passwordKeys.has(key))
-          );
-          if (Object.keys(filtered).length === 0) return '';
-          payloadForText = filtered;
+        const filteredEntries = Object.entries(item.payload).filter(
+          ([key, val]) => !passwordKeys.has(key) && !(isPlainRecord(val) && parseSecretValue(val))
+        );
+        if (filteredEntries.length === 0) return '';
+        if (filteredEntries.length !== Object.keys(item.payload).length) {
+          payloadForText = Object.fromEntries(filteredEntries);
         }
       }
       try {
@@ -438,6 +527,58 @@ export const stripInternalInteractiveFields = <
     };
   });
 
+/**
+ * 将尾消息中已无活跃断点（既不在 `pendingInterrupts` 也不在 `activeRun.activeInterrupts`）的僵尸 `pending` 卡片
+ * 在读边界收敛为 `expired`（保持纯只读投影，绝不误杀运行中热早推卡片）。
+ */
+export const reconcileTailPendingInteractiveCards = <
+  T extends ChatItemMiniType | HistoricalChatItemType | HistoricalChatItemWithResponsesType
+>({
+  histories,
+  hasMoreNext,
+  activeInterruptIds
+}: {
+  histories: readonly T[];
+  hasMoreNext: boolean;
+  activeInterruptIds: ReadonlySet<string>;
+}): T[] => {
+  if (hasMoreNext || histories.length === 0) return [...histories];
+  const lastIndex = histories.length - 1;
+  const lastItem = histories[lastIndex];
+  if (lastItem.obj !== ChatRoleEnum.AI || !Array.isArray(lastItem.value)) {
+    return [...histories];
+  }
+  const hasStalePending = lastItem.value.some(
+    (entry) =>
+      !entry.displayOnly &&
+      entry.interactive?.status === 'pending' &&
+      !activeInterruptIds.has(entry.interactive.interruptId)
+  );
+  if (!hasStalePending) return [...histories];
+
+  const nextList = [...histories];
+  nextList[lastIndex] = {
+    ...lastItem,
+    value: lastItem.value.map((entry) => {
+      if (
+        entry.displayOnly ||
+        entry.interactive?.status !== 'pending' ||
+        activeInterruptIds.has(entry.interactive.interruptId)
+      ) {
+        return entry;
+      }
+      return {
+        ...entry,
+        interactive: deriveClientInteractiveCompatFields({
+          ...entry.interactive,
+          status: 'expired'
+        })
+      };
+    })
+  };
+  return nextList;
+};
+
 export type ToClientInteractiveCardContext = {
   chatItemDataId?: string;
   valueIndex?: number;
@@ -473,13 +614,14 @@ export function toClientInteractiveCard(
     return undefined;
   }
 
-  // 1. 已是 4.19 扁平卡片格式：直接通过目标 Schema 校验（新格式写入前已完成归一化，无需再清洗旧编辑器字段）。
+  // 1. 已是 4.19 扁平卡片格式：先清洗可能残留的旧数值空串脏字段（如 maxLength: ""），再经目标 Schema 校验。
   if (
     typeof rawInteractive.interruptId === 'string' &&
     typeof rawInteractive.status === 'string' &&
     typeof rawInteractive.type === 'string' &&
     !LEGACY_CHILD_WRAPPER_TYPES.has(rawInteractive.type)
   ) {
+    const normalizedFlat = normalizeUserInputLeaf(rawInteractive);
     const isStaleCard =
       context.hasMoreNext ||
       (context.isTailMessage !== undefined
@@ -490,10 +632,10 @@ export function toClientInteractiveCard(
     ): TCard => (isStaleCard && card.status === 'pending' ? { ...card, status: 'expired' } : card);
 
     if (context.keepInternalFields) {
-      const parsed = PersistedInteractiveCardSchema.safeParse(rawInteractive);
+      const parsed = PersistedInteractiveCardSchema.safeParse(normalizedFlat);
       return parsed.success ? expireIfNonTail(parsed.data) : undefined;
     }
-    const parsed = ClientInteractiveCardSchema.safeParse(rawInteractive);
+    const parsed = ClientInteractiveCardSchema.safeParse(normalizedFlat);
     return parsed.success
       ? deriveClientInteractiveCompatFields(expireIfNonTail(parsed.data))
       : undefined;

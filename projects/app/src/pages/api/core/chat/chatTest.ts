@@ -17,6 +17,8 @@ import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { isTestChatRecord } from '@fastgpt/service/core/chat/auth';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import {
   ChatRoleEnum,
@@ -109,6 +111,26 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       appId,
       per: WritePermissionVal
     });
+    const chatSource = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: String(app._id)
+    };
+    if (chatId) {
+      const existingChat = await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
+        ...chatSource,
+        chatId
+      });
+      if (
+        existingChat &&
+        (String(existingChat.teamId) !== String(teamId) ||
+          !isTestChatRecord(existingChat) ||
+          !existingChat.tmbId ||
+          String(existingChat.tmbId) !== String(tmbId))
+      ) {
+        throw ChatErrEnum.unAuthChat;
+      }
+    }
+
     const [resources] = await Promise.all([
       prepareAppWorkflowResources({
         appId,
@@ -175,10 +197,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     // 获取历史记录
     const limit = getMaxHistoryLimitFromNodes(nodes);
-    const chatSource = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: String(app._id)
-    };
     const [{ histories }, chatDetail] = await Promise.all([
       getChatItems({
         ...chatSource,
@@ -507,6 +525,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         preparedRound,
         error: err
       });
+    }
+    if (err === ChatErrEnum.unAuthChat && !res.headersSent) {
+      jsonRes(res, { error: err });
+      return;
     }
     if (isWorkflowServiceUnavailableError(err) && !res.headersSent) {
       jsonRes(res, { code: 503, error: err });

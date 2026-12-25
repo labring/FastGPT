@@ -297,7 +297,14 @@ const hasQueryInteractiveCard = (item?: ChatItemMiniType): boolean => {
 const getInteractiveChainStartIndex = (histories: ChatItemMiniType[] = []) => {
   const lastIndex = histories.length - 1;
   if (lastIndex < 0) return -1;
-  if (!hasPendingInteractiveCard(histories[lastIndex])) return -1;
+  // query 续跑在入队前由 prepareChatRound 将目标卡片由 pending 置为 submitted，
+  // 此时末条 AI 消息仍属于正在恢复的未完结交互链（尚无后续回复轮次），需一并纳入链起点判定。
+  if (
+    !hasPendingInteractiveCard(histories[lastIndex]) &&
+    !hasQueryInteractiveCard(histories[lastIndex])
+  ) {
+    return -1;
+  }
 
   let startIndex = lastIndex;
   for (let index = lastIndex - 1; index >= 0; index--) {

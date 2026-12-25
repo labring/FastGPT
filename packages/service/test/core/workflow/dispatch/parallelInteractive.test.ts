@@ -18,7 +18,8 @@ import { mergeResumedAssistantValues } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
-import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
+import { removeUnfinishedInteractiveHistories } from '@fastgpt/service/core/workflow/dispatch/utils';
+import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import { attachClientInteractiveCard } from '@fastgpt/global/core/workflow/runtime/utils';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
@@ -1888,5 +1889,170 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     } finally {
       toolParamsSpy.mockRestore();
     }
+  });
+
+  it('serializes 12-way concurrent early-push interrupt registrations without CAS drops and cleans up activeRun immediately on stop', async () => {
+    let activeWriters = 0;
+    let maxConcurrentWriters = 0;
+    const registeredIds: string[] = [];
+
+    const fakeRepo = {
+      findActiveRunByChat: vi.fn(async () => null),
+      initActiveRun: vi.fn(async () => undefined),
+      registerActiveRunInterrupt: vi.fn(async ({ entry }: { entry: PendingInterruptEntry }) => {
+        activeWriters += 1;
+        maxConcurrentWriters = Math.max(maxConcurrentWriters, activeWriters);
+        await new Promise((r) => setTimeout(r, 2));
+        registeredIds.push(entry.interruptId);
+        activeWriters -= 1;
+        return true;
+      }),
+      ackQueuedAnswers: vi.fn(async () => 0),
+      trySealActiveRun: vi.fn(async () => ({ status: 'sealed' as const })),
+      clearActiveRun: vi.fn(async () => undefined)
+    };
+    const fakeMux = {
+      subscribe: vi.fn(async () => async () => undefined)
+    };
+
+    const controller = (await createWorkflowHotInterruptController({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '507f1f77bcf86cd799439011',
+      chatId: 'chat-12-way',
+      teamId: '507f1f77bcf86cd799439012',
+      runId: 'run-12-way',
+      aiChatItemDataId: 'ai-12-way',
+      checkpointRepo: fakeRepo,
+      mux: fakeMux
+    }))!;
+    expect(controller).toBeDefined();
+
+    const entries = Array.from({ length: 12 }, (_, idx) => ({
+      interruptId: `int-fanout-${idx}`,
+      scopePath: `root/node-${idx}`,
+      priority: 1 as const,
+      rootEntryNodeId: `node-${idx}`,
+      sourceNodeId: `node-${idx}`,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: `Pick ${idx}`, userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+      }
+    }));
+
+    const results = await Promise.all(
+      entries.map((entry) => controller.registerActiveInterrupt(entry))
+    );
+    expect(results.every(Boolean)).toBe(true);
+    expect(maxConcurrentWriters).toBe(1);
+    expect(registeredIds).toHaveLength(12);
+
+    // 停流/取消中断时，queue 退出前主动清理 activeRun
+    const cleanupSpy = vi.spyOn(controller, 'cleanup');
+    const stopController = new AbortController();
+    stopController.abort();
+    const stopGraph = makeDiamondInteractiveGraph();
+    await runGraph({
+      nodes: structuredClone(stopGraph.nodes),
+      edges: structuredClone(stopGraph.edges),
+      overrides: {
+        hotInterruptController: controller,
+        stopSignal: stopController.signal
+      }
+    });
+    expect(cleanupSpy).toHaveBeenCalled();
+    expect(fakeRepo.clearActiveRun).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 'chat-12-way', runId: 'run-12-way' })
+    );
+
+    // #5a 瞬态失败重试与 registerChain 栅栏：首次 clearActiveRun 失败不置 sealed=true，二次 cleanup() 仍重试并成功后幂等；
+    // cleanup()/tryBeginClosing() 调 DB 前等待在途 registerActiveInterrupt 完成。
+    const regStarted = Promise.withResolvers<void>();
+    const regRelease = Promise.withResolvers<void>();
+    const retryEvents: string[] = [];
+    let clearAttempts = 0;
+    const retryRepo = {
+      findActiveRunByChat: vi.fn(async () => null),
+      initActiveRun: vi.fn(async () => undefined),
+      registerActiveRunInterrupt: vi.fn(async () => {
+        retryEvents.push('register:start');
+        regStarted.resolve();
+        await regRelease.promise;
+        retryEvents.push('register:end');
+        return true;
+      }),
+      ackQueuedAnswers: vi.fn(async () => 0),
+      trySealActiveRun: vi.fn(async () => ({ status: 'sealed' as const })),
+      clearActiveRun: vi.fn(async () => {
+        clearAttempts += 1;
+        retryEvents.push(`clear:${clearAttempts}`);
+        if (clearAttempts === 1) {
+          throw new Error('transient DB timeout');
+        }
+      })
+    };
+    const retryController = (await createWorkflowHotInterruptController({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '507f1f77bcf86cd799439011',
+      chatId: 'chat-cleanup-retry',
+      teamId: '507f1f77bcf86cd799439012',
+      runId: 'run-cleanup-retry',
+      aiChatItemDataId: 'ai-cleanup-retry',
+      checkpointRepo: retryRepo,
+      mux: fakeMux
+    }))!;
+    const inFlightReg = retryController.registerActiveInterrupt(entries[0]);
+    await regStarted.promise;
+    const firstCleanup = retryController.cleanup();
+    await Promise.resolve();
+    expect(retryRepo.clearActiveRun).not.toHaveBeenCalled();
+    regRelease.resolve();
+    await Promise.all([inFlightReg, firstCleanup]);
+    expect(retryEvents).toEqual(['register:start', 'register:end', 'clear:1']);
+
+    await retryController.cleanup();
+    await retryController.cleanup();
+    expect(retryRepo.clearActiveRun).toHaveBeenCalledTimes(2);
+    expect(retryEvents).toEqual(['register:start', 'register:end', 'clear:1', 'clear:2']);
+
+    // #6b: prepareChatRound 在本轮执行前把尾条 AI 的 query 卡片翻转为 submitted 时，
+    // removeUnfinishedInteractiveHistories 仍完整裁掉这条刚恢复的交互链，防止污染下游 Agent C。
+    const priorHistory: ChatItemMiniType[] = [
+      { obj: ChatRoleEnum.Human, value: [{ text: { content: 'prior turn' } }] },
+      { obj: ChatRoleEnum.AI, value: [{ text: { content: 'prior answer' } }] }
+    ];
+    const submittedQueryChain: ChatItemMiniType[] = [
+      { obj: ChatRoleEnum.Human, value: [{ text: { content: 'start dual ask' } }] },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'agentAsk',
+              interruptId: 'int-ask-tail',
+              status: 'submitted',
+              params: {
+                toolCallId: 'call_0',
+                arguments: JSON.stringify({
+                  reason: 'Confirm',
+                  blockerType: 'user_choice',
+                  questions: [
+                    {
+                      question: 'Choose?',
+                      options: [
+                        { value: 'A', summary: 'A' },
+                        { value: 'B', summary: 'B' }
+                      ]
+                    }
+                  ]
+                })
+              }
+            }
+          }
+        ]
+      }
+    ];
+    expect(removeUnfinishedInteractiveHistories([...priorHistory, ...submittedQueryChain])).toEqual(
+      priorHistory
+    );
   });
 });

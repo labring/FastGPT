@@ -1,10 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
 import {
-  assertTestChatWriteAccess,
-  authChatTargetCrud,
-  isTestChatRecord
+  assertChatInterruptWriteAccess,
+  authChatTargetCrud
 } from '@fastgpt/service/core/chat/auth';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import {
@@ -31,9 +32,12 @@ async function handler(req: NextApiRequest, _res: NextApiResponse): Promise<Stop
     chatId,
     outLinkAuthData
   });
-  assertTestChatWriteAccess({
-    isTestChat: isTestChatRecord(authRes.chat),
+  assertChatInterruptWriteAccess({
+    chat: authRes.chat,
     authType: authRes.authType,
+    apiKeyType: authRes.apiKeyType,
+    tmbId: authRes.tmbId,
+    isRoot: authRes.isRoot,
     isProxy: authRes.isProxy,
     canWrite: authRes.canWrite
   });
@@ -46,13 +50,23 @@ async function handler(req: NextApiRequest, _res: NextApiResponse): Promise<Stop
     chatId
   });
 
-  // Stop API 只负责可靠写入停止标记；客户端收到确认后会主动断开当前流。
+  // Stop API 写入停止标记后同步尽力按 runId 清理热通道 activeRun，阻断停止瞬间并发热提交假成功返回 200。
   await setAgentRuntimeStop({
     sourceType,
     sourceId: resolvedSourceId,
     chatId,
     ...(leaseBeforeStop.runId ? { runId: leaseBeforeStop.runId } : {})
   });
+  if (leaseBeforeStop.status === ChatGenerateStatusEnum.generating && leaseBeforeStop.runId) {
+    await injectRepo(ChatCheckpointRepoToken)
+      .clearActiveRun?.({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        runId: leaseBeforeStop.runId
+      })
+      .catch(() => undefined);
+  }
 
   const leaseAfterStop = await getChatGenerationLeaseState({
     sourceType,

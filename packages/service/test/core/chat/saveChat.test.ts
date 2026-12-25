@@ -3398,5 +3398,123 @@ describe('saveChat', () => {
       // 已回填的隐藏 toolResponses 包装行不应再冗余落盘
       expect(parsedValue.some((v) => v.toolResponses?.length)).toBe(false);
     });
+
+    it('backfills hot-submitted AI_1 sibling card onto AI_1 and deduplicates it from AI_2 on query resume', async () => {
+      const chatId = 'chat-hot-cross-ai-backfill';
+      const ai1DataId = 'ai-turn-1';
+      const ai2DataId = 'ai-turn-2';
+      const selectCard: PersistedInteractiveCard = {
+        type: 'userSelect',
+        interruptId: 'int-sibling-select',
+        status: 'pending',
+        params: {
+          description: 'Approve?',
+          userSelectOptions: [{ key: 'y', value: 'Yes' }]
+        }
+      };
+      const askCard: PersistedInteractiveCard = {
+        type: 'agentAsk',
+        interruptId: 'int-query-ask',
+        status: 'submitted',
+        params: {
+          toolCallId: 'call_0',
+          arguments: JSON.stringify({
+            reason: 'Need city',
+            blockerType: 'user_choice',
+            questions: [
+              {
+                question: 'City?',
+                options: [
+                  { value: 'SH', summary: 'Shanghai' },
+                  { value: 'BJ', summary: 'Beijing' }
+                ]
+              }
+            ]
+          })
+        }
+      };
+
+      const siblingEntry: PendingInterruptEntry = {
+        interruptId: 'int-sibling-select',
+        scopePath: 'root/select1',
+        priority: 1,
+        rootEntryNodeId: 'select1',
+        sourceNodeId: 'select1',
+        prompt: {
+          type: 'userSelect',
+          params: selectCard.params
+        }
+      };
+      const { activeCheckpoint: baseCheckpoint } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: ai1DataId,
+        interruptId: 'int-query-ask',
+        prompt: {
+          type: 'agentAsk',
+          params: askCard.params
+        }
+      });
+      const activeCheckpoint = {
+        ...baseCheckpoint,
+        pendingInterrupts: [...baseCheckpoint.pendingInterrupts, siblingEntry]
+      };
+      await createAiChatItem(chatId, ai1DataId, [
+        { interactive: askCard },
+        { interactive: selectCard }
+      ]);
+
+      const submittedSiblingCard: PersistedInteractiveCard = {
+        ...selectCard,
+        status: 'submitted',
+        params: {
+          ...selectCard.params,
+          userSelectedVal: 'Yes'
+        }
+      };
+
+      await runPreparedRound(
+        createMockProps(
+          {
+            chatId,
+            activeCheckpoint,
+            aiContent: {
+              dataId: ai2DataId,
+              obj: ChatRoleEnum.AI,
+              value: [{ interactive: submittedSiblingCard }, { text: { content: 'All done' } }]
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+
+      const ai1Doc = await findOneChatItemDoc({
+        appId: testAppId,
+        chatId,
+        dataId: ai1DataId,
+        obj: ChatRoleEnum.AI
+      });
+      const ai2Doc = await findOneChatItemDoc({
+        appId: testAppId,
+        chatId,
+        dataId: ai2DataId,
+        obj: ChatRoleEnum.AI
+      });
+
+      const ai1Values = AIChatItemValueSchema.array().parse(ai1Doc?.value ?? []);
+      const ai2Values = AIChatItemValueSchema.array().parse(ai2Doc?.value ?? []);
+
+      const ai1Sibling = ai1Values.find(
+        (v) => v.interactive?.interruptId === 'int-sibling-select'
+      )?.interactive;
+      expect(ai1Sibling).toMatchObject({
+        interruptId: 'int-sibling-select',
+        status: 'submitted',
+        params: expect.objectContaining({ userSelectedVal: 'Yes' })
+      });
+      expect(ai2Values.some((v) => v.interactive?.interruptId === 'int-sibling-select')).toBe(
+        false
+      );
+      expect(ai2Values.some((v) => v.text?.content === 'All done')).toBe(true);
+    });
   });
 });

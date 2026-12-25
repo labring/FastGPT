@@ -10,7 +10,10 @@ import type {
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { rewriteHistoriesByInteractiveResponse } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 import RenderUserFormInteractive from '@/components/core/chat/components/AIResponseBox/RenderUserFormInteractive';
-import { FormInputComponent } from '@/components/core/chat/components/Interactive/InteractiveComponents';
+import {
+  FormInputComponent,
+  SelectOptionsComponent
+} from '@/components/core/chat/components/Interactive/InteractiveComponents';
 
 type CapturedFieldControl = {
   key: string;
@@ -43,8 +46,8 @@ vi.mock('next-i18next', () => ({
 
 vi.mock('@chakra-ui/react', async () => {
   const { createElement } = await import('react');
-  const Div = ({ children }: { children?: React.ReactNode }) =>
-    createElement('div', null, children);
+  const Div = ({ children, w, maxW }: { children?: React.ReactNode; w?: string; maxW?: string }) =>
+    createElement('div', { 'data-w': w, 'data-max-w': maxW }, children);
   return {
     Box: Div,
     Button: ({
@@ -864,5 +867,23 @@ describe('FormInputComponent special-character field keys', () => {
       notes: '',
       files: []
     });
+  });
+
+  it('renders SelectOptionsComponent with responsive full width instead of hardcoded 250px', async () => {
+    await act(async () => {
+      root.render(
+        React.createElement(SelectOptionsComponent, {
+          interactiveParams: {
+            description: 'Choose',
+            userSelectOptions: [{ key: 'k1', value: 'Long option label' }]
+          },
+          onSelect: vi.fn()
+        })
+      );
+    });
+    const widthBox = container.querySelector<HTMLDivElement>('[data-w]');
+    expect(widthBox?.getAttribute('data-w')).toBe('100%');
+    expect(widthBox?.getAttribute('data-max-w')).toBe('100%');
+    expect(container.innerHTML).not.toContain('250px');
   });
 });

@@ -2,7 +2,12 @@ import * as commonAuth from '@fastgpt/service/support/permission/auth/common';
 import * as chatIdentity from '@fastgpt/service/core/chat/identity';
 import { MarkChatReadBodySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { authChatTargetCrud, assertChatAccess } from '@fastgpt/service/core/chat/auth';
+import {
+  assertChatInterruptWriteAccess,
+  authChatTargetCrud,
+  assertChatAccess
+} from '@fastgpt/service/core/chat/auth';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import {
   AuthUserTypeEnum,
   ReadPermissionVal,
@@ -16,7 +21,7 @@ import { AppPermission } from '@fastgpt/global/support/permission/app/controller
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { ShareOutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const chatRepoMocks = vi.hoisted(() => ({
   findInitDetailBySourceChatId: vi.fn()
@@ -976,5 +981,57 @@ describe('assertChatAccess', () => {
     }
   ])('rejects records outside the authorized scope: $chat', (params) => {
     expect(() => assertChatAccess(params)).toThrow(ChatErrEnum.unAuthChat);
+  });
+});
+
+describe('assertChatInterruptWriteAccess', () => {
+  it.each([
+    { source: ChatSourceEnum.online },
+    { source: ChatSourceEnum.share, publishSource: { type: ChatSourceEnum.share } },
+    { source: ChatSourceEnum.feishu, publishSource: { type: ChatSourceEnum.feishu } },
+    { source: ChatSourceEnum.wecom, publishSource: { type: ChatSourceEnum.wecom } }
+  ])('rejects App API Key cross-channel write on non-api chat: %j', (chat) => {
+    expect(() =>
+      assertChatInterruptWriteAccess({
+        chat: { tmbId: 'other-tmb', ...chat },
+        authType: AuthUserTypeEnum.apikey,
+        apiKeyType: ApiKeyTypeEnum.app,
+        tmbId: 'key-owner',
+        isRoot: false,
+        canWrite: true
+      })
+    ).toThrow(ChatErrEnum.unAuthChat);
+  });
+
+  it('allows App API Key on api-channel and legacy sourceless chats, and exempts outLink authType', () => {
+    for (const chat of [
+      {
+        tmbId: 'other-tmb',
+        source: ChatSourceEnum.api,
+        publishSource: { type: ChatSourceEnum.api }
+      },
+      { tmbId: 'other-tmb' }
+    ]) {
+      expect(() =>
+        assertChatInterruptWriteAccess({
+          chat,
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.app,
+          tmbId: 'key-owner',
+          isRoot: false,
+          canWrite: true
+        })
+      ).not.toThrow();
+    }
+
+    expect(() =>
+      assertChatInterruptWriteAccess({
+        chat: { tmbId: 'previous-owner', source: ChatSourceEnum.share },
+        authType: AuthUserTypeEnum.outLink,
+        tmbId: 'new-owner',
+        isRoot: false,
+        canWrite: false
+      })
+    ).not.toThrow();
   });
 });

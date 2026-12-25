@@ -1,4 +1,4 @@
-import React, { useCallback, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Box, Button, Flex, useColorMode } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { parseAgentAskArguments } from '@fastgpt/global/core/ai/agent/utils';
@@ -145,6 +145,8 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
   const darkMode = useColorMode().colorMode === 'dark';
   const formIdPrefix = useId();
   const [formFileStates, setFormFileStates] = useState<Record<string, FormFileState>>({});
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const submittingSelectIdsRef = useRef<Set<string>>(new Set());
 
   const handleRequestCancelAll = useCallback(() => {
     if (!onCancelAll || isCancelling || isSuspended) return;
@@ -176,6 +178,24 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
     const idx = workflowCards.findIndex((card) => card.interruptId === activeInterruptId);
     return idx >= 0 ? idx : 0;
   }, [activeInterruptId, workflowCards]);
+  const activeWorkflowCard = workflowCards[activeIndex];
+  const activeWorkflowInterruptId = activeWorkflowCard?.interruptId ?? '';
+
+  // 切卡时将唯一内容滚动容器归零，避免上一张长表单的 scrollTop 残留在下一张卡片底部。
+  useEffect(() => {
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
+  }, [activeWorkflowInterruptId]);
+
+  useEffect(() => {
+    for (const id of submittingSelectIdsRef.current) {
+      if (!submittingIds.has(id)) {
+        submittingSelectIdsRef.current.delete(id);
+      }
+    }
+  }, [submittingIds]);
+
   const formCards = useMemo(
     () =>
       workflowCards.filter(
@@ -335,6 +355,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
       </Flex>
 
       <Box
+        ref={scrollBodyRef}
         flex={1}
         minH={0}
         px={1}
@@ -367,9 +388,26 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
             hideDescription
             isDisabled={isActiveSubmitting || isCancelling || isSuspended}
             onSelect={(value) => {
-              if (!isSuspended) {
-                void onSubmitCard({ interruptId: activeCard.interruptId, payload: value });
+              if (
+                isSuspended ||
+                isCancelling ||
+                isActiveSubmitting ||
+                submittingSelectIdsRef.current.has(activeCard.interruptId)
+              ) {
+                return;
               }
+              submittingSelectIdsRef.current.add(activeCard.interruptId);
+              const pendingSubmit = onSubmitCard({
+                interruptId: activeCard.interruptId,
+                payload: value
+              });
+              void Promise.resolve(pendingSubmit)
+                .catch(() => undefined)
+                .finally(() => {
+                  if (!submittingIds.has(activeCard.interruptId)) {
+                    submittingSelectIdsRef.current.delete(activeCard.interruptId);
+                  }
+                });
             }}
           />
         )}

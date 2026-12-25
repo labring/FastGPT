@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Button, Flex } from '@chakra-ui/react';
+import { Box, Button, Collapse, Flex } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -119,7 +119,9 @@ const BubbleInteractiveNode = React.memo(function BubbleInteractiveNode({
           color={'myGray.500'}
           flexShrink={0}
           transform={mode === 'submitted' && isExpanded ? 'rotate(90deg)' : undefined}
-          transition={mode === 'submitted' ? 'transform 0.15s ease' : undefined}
+          transition={
+            mode === 'submitted' ? 'transform 0.2s cubic-bezier(0.25, 0.1, 0.25, 1)' : undefined
+          }
         />
       )}
     </>
@@ -137,15 +139,19 @@ const BubbleInteractiveNode = React.memo(function BubbleInteractiveNode({
         >
           {rowContent}
         </Button>
-        {isExpanded && (
+        <Collapse in={isExpanded} animateOpacity unmountOnExit style={{ width: '100%' }}>
           <Box mt={2} maxW={'100%'}>
             {interactive.type === 'userSelect' ? (
-              <RenderUserSelectInteractive interactive={interactive} />
+              <RenderUserSelectInteractive interactive={interactive} hideTitle disableCollapse />
             ) : (
-              <RenderUserFormInteractive interactive={interactive} responseData={responseData} />
+              <RenderUserFormInteractive
+                interactive={interactive}
+                responseData={responseData}
+                hideTitle
+              />
             )}
           </Box>
-        )}
+        </Collapse>
       </Flex>
     );
   }

@@ -34,30 +34,25 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 }));
 
 vi.mock('@chakra-ui/react', async () => {
-  const { createElement } = await import('react');
-  const Box = ({
-    as,
-    id,
-    noValidate,
-    onSubmit,
-    children,
-    display,
-    maxH,
-    overflowY
-  }: {
-    as?: 'form' | 'div' | 'span';
-    id?: string;
-    noValidate?: boolean;
-    onSubmit?: React.FormEventHandler;
-    children?: React.ReactNode;
-    display?: string;
-    maxH?: string;
-    overflowY?: string;
-  }) => {
+  const { createElement, forwardRef } = await import('react');
+  const Box = forwardRef<
+    HTMLElement,
+    {
+      as?: 'form' | 'div' | 'span';
+      id?: string;
+      noValidate?: boolean;
+      onSubmit?: React.FormEventHandler;
+      children?: React.ReactNode;
+      display?: string;
+      maxH?: string;
+      overflowY?: string;
+    }
+  >(({ as, id, noValidate, onSubmit, children, display, maxH, overflowY }, ref) => {
     const tag = as === 'form' ? 'form' : as === 'span' ? 'span' : 'div';
     return createElement(
       tag,
       {
+        ref,
         id,
         noValidate,
         onSubmit,
@@ -67,7 +62,7 @@ vi.mock('@chakra-ui/react', async () => {
       },
       children
     );
-  };
+  });
 
   return {
     Box,
@@ -640,5 +635,65 @@ describe('PendingInterruptDock', () => {
     await renderWithRecords([makeAi([freshFormBClone], 'ai-3')]);
     await renderWithRecords([]);
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
+  });
+
+  it('resets Dock scroll container scrollTop to 0 when switching activeInterruptId and deduplicates same-frame userSelect double clicks', async () => {
+    const selectA: Extract<DockInteractiveCard, { type: 'userSelect' }> = {
+      type: 'userSelect',
+      interruptId: 'int-sel-a',
+      nodeName: '选择节点A',
+      status: 'pending',
+      params: {
+        description: 'Pick A',
+        userSelectOptions: [{ key: 'opt-1', value: 'Yes' }]
+      }
+    };
+    const selectB: Extract<DockInteractiveCard, { type: 'userSelect' }> = {
+      type: 'userSelect',
+      interruptId: 'int-sel-b',
+      nodeName: '选择节点B',
+      status: 'pending',
+      params: {
+        description: 'Pick B',
+        userSelectOptions: [{ key: 'opt-2', value: 'No' }]
+      }
+    };
+    const onSubmitCard = vi.fn();
+    const renderDock = async (activeInterruptId: string) => {
+      await act(async () => {
+        root.render(
+          React.createElement(PendingInterruptDock, {
+            cards: [selectA, selectB],
+            activeInterruptId,
+            onSelectInterruptId: vi.fn(),
+            submittingIds: new Set<string>(),
+            isCancelling: false,
+            onSubmitCard,
+            onSubmitAgentAsk: vi.fn(),
+            onCancelAll: vi.fn()
+          })
+        );
+      });
+    };
+
+    await renderDock('int-sel-a');
+    const scrollBox = container.querySelector<HTMLDivElement>('[data-overflow-y="auto"]');
+    expect(scrollBox).not.toBeNull();
+    scrollBox!.scrollTop = 180;
+    expect(scrollBox!.scrollTop).toBe(180);
+
+    // 切换卡签后滚动条自动归零
+    await renderDock('int-sel-b');
+    expect(scrollBox!.scrollTop).toBe(0);
+
+    // 同一渲染帧内双击选项按钮仅触发一次 onSubmitCard
+    const optBtn = container.querySelector<HTMLButtonElement>('button[data-option="No"]');
+    expect(optBtn).not.toBeNull();
+    await act(async () => {
+      optBtn!.click();
+      optBtn!.click();
+    });
+    expect(onSubmitCard).toHaveBeenCalledTimes(1);
+    expect(onSubmitCard).toHaveBeenCalledWith({ interruptId: 'int-sel-b', payload: 'No' });
   });
 });

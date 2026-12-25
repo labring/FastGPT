@@ -331,6 +331,8 @@
   "interactive.pill.replied": "Yanıtlandı",
   "interactive.pill.pending": "Yanıt bekliyor",
   "interactive.pill.skipped": "Atlandı",
+  "interactive.error.expired": "Bu etkileşimli istemin süresi doldu veya zaten gönderildi",
+  "interactive.error.version_changed": "Bu etkileşimli istem oluşturulduktan sonra iş akışı sürümü değişti",
   "view_all_citations": "Tümünü gör",
   "view_citations": "Alıntıları gör",
   "sandbox_connection_closed": "Sandbox bağlantısı kesildi",

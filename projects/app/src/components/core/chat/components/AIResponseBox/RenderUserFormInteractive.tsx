@@ -32,6 +32,7 @@ const getUniqueFormInputResult = (
 type RenderUserFormInteractiveProps = {
   interactive: Extract<ClientInteractiveCard, { type: 'userInput' }>;
   responseData?: ChatHistoryItemResType[];
+  hideTitle?: boolean;
 };
 
 /**
@@ -42,7 +43,8 @@ type RenderUserFormInteractiveProps = {
  */
 const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive({
   interactive,
-  responseData
+  responseData,
+  hideTitle = false
 }: RenderUserFormInteractiveProps) {
   const defaultValues = useMemo(
     () =>
@@ -57,7 +59,7 @@ const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive(
   return (
     <InteractiveCard>
       <Flex flexDirection={'column'} gap={2}>
-        {interactive.nodeName && (
+        {!hideTitle && interactive.nodeName && (
           <MyTooltip label={interactive.nodeName} showOnlyWhenOverflow>
             <Box
               fontSize={'md'}
