@@ -12,10 +12,11 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum,
   isSkipSaveChatId,
   NO_RECORD_CHAT_ID
 } from '@fastgpt/global/core/chat/constants';
-import type { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import {
   ChatEntryModerationError,
   ChatGeneratingConflictError
@@ -56,6 +57,7 @@ import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
   chatCheckpointService
 } from '../../workflow/checkpoint/service';
+import { getAppPublishedVersionId } from '../../app/version/controller';
 
 const resolvePreChatRoundChatId = (chatId?: string) =>
   chatId === NO_RECORD_CHAT_ID ? chatId : chatId || getNanoid(24);
@@ -790,7 +792,11 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
           interruptId: params.interruptId,
           interruptAnswers: params.interruptAnswers,
           appVersionId: params.appVersionId,
-          // 持租期间检测到版本漂移时，仅按该旧断点精确身份（aiChatItemDataId + appVersionId + version + activeRun:null）
+          resolveAuthoritativeAppVersionId:
+            params.sourceType === ChatSourceTypeEnum.app && params.source !== ChatSourceEnum.test
+              ? () => getAppPublishedVersionId({ appId: String(params.sourceId) })
+              : undefined,
+          // 持租期间确认断点落后于权威发布版本时，仅按该旧断点精确身份（aiChatItemDataId + appVersionId + version + activeRun:null）
           // 条件作废旧断点与旧卡片，绝不删改并发新版本轮次的断点或热运行状态。
           onVersionMismatch: async (staleCheckpoint) => {
             if (

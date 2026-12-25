@@ -2193,6 +2193,34 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       expect(aggregateExplain.hasCollscan).toBe(false);
       expect(aggregateExplain.usesIndex('fg_app_versions_latest')).toBe(true);
 
+      // useReadReplica: false 强制主库读（readPreference: 'primary'）
+      const findOneSpy = vi.spyOn(model, 'findOne');
+      try {
+        expect(
+          await repo.findIdByIdAndAppId({
+            id: newCreated._id,
+            appId: legacyAppId,
+            useReadReplica: false
+          })
+        ).toBe(newCreated._id);
+        expect(findOneSpy).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.anything(),
+          expect.objectContaining({ readPreference: 'primary' })
+        );
+        await repo.findLatestPublishedIdByAppId({
+          appId: legacyAppId,
+          useReadReplica: false
+        });
+        expect(findOneSpy).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.anything(),
+          expect.objectContaining({ readPreference: 'primary' })
+        );
+      } finally {
+        findOneSpy.mockRestore();
+      }
+
       const deletePlan = await captureAndExplainMongoQuery({
         model,
         method: 'deleteMany',

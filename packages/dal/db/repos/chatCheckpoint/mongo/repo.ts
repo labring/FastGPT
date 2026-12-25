@@ -269,14 +269,7 @@ export class MongoChatCheckpointRepository
     version,
     requireNoActiveRun,
     tx
-  }: ChatCheckpointScope &
-    DbWriteOptions & {
-      aiChatItemDataId?: string;
-      interruptId?: string;
-      appVersionId?: string;
-      version?: number;
-      requireNoActiveRun?: boolean;
-    }): Promise<number> {
+  }: Parameters<ChatCheckpointRepository['deleteByChat']>[0]): Promise<number> {
     const txOpts = this.txOpts(tx);
     const sourceOid = this.tryOid(sourceId);
     if (sourceOid === null || !chatId) {
