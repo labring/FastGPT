@@ -2,7 +2,7 @@ import { Schema, type Types } from 'mongoose';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
 import { defineMongoCollection } from '../../../mongo/collection';
-import type { PendingModelIssueScan } from '../repo.type';
+import type { PendingChannelCleanup, PendingModelIssueScan } from '../repo.type';
 
 /** 历史集合名保持不变，目录状态包含修订号与系统默认槽位。 */
 export const AI_MODEL_CATALOG_COLLECTION_NAME = 'ai_default_models' as const;
@@ -15,8 +15,8 @@ export type AIModelCatalogMongoDoc = {
   /** 与模型写入事务共同提交的目录修订号；历史数据按 0 处理。 */
   catalogRevision?: number;
   pendingIssueScans?: PendingModelIssueScan[];
-  /** 待清理的 AI Proxy 成员分组 ID 列表（outbox）；清空后移除字段以释放部分索引。 */
-  pendingChannelCleanups?: string[];
+  /** 待清理的 AI Proxy 成员分组记录列表（outbox，含不可变 `createdAt` 截止时间）；清空后移除字段以释放部分索引。 */
+  pendingChannelCleanups?: PendingChannelCleanup[];
 };
 
 const defaultModelIdsSchema = new Schema(
@@ -64,7 +64,15 @@ const aiModelCatalogSchema = new Schema<AIModelCatalogMongoDoc>({
     default: undefined
   },
   pendingChannelCleanups: {
-    type: [String],
+    type: [
+      new Schema(
+        {
+          groupId: { type: String, required: true },
+          createdAt: { type: Number, required: true }
+        },
+        { _id: false }
+      )
+    ],
     default: undefined
   },
   scope: {

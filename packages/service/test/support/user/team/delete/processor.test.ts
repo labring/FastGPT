@@ -883,7 +883,9 @@ describe('teamDeleteProcessor failure logging', () => {
           scope: ModelScopeEnum.team,
           teamId: deletedTeamId
         })
-      ).sort()
+      )
+        .map((entry) => entry.groupId)
+        .sort()
     ).toEqual([getMemberGroupId(memberA._id), getMemberGroupId(memberB._id)].sort());
 
     // 其他团队模型与 outbox 完全隔离

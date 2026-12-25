@@ -12,17 +12,21 @@ import { DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession } from '../../../types';
 import {
+  AcknowledgeChannelCleanupSchema,
   AIModelCatalogDefaultsReadSchema,
   AIModelCatalogDomainReadSchema,
   AIModelCatalogPendingChannelCleanupsReadSchema,
   AIModelCatalogRevisionReadSchema,
   AIModelCatalogScopeReadSchema,
   AIModelCatalogScopeSchema,
+  PendingChannelCleanupSchema,
   PendingModelIssueScanSchema,
   UpsertSystemDefaultModelIdsWriteSchema,
+  type AcknowledgeChannelCleanup,
   type AIModelCatalogDomainDTO,
   type AIModelCatalogRepository,
   type AIModelCatalogScope,
+  type PendingChannelCleanup,
   type PendingModelIssueScan,
   type UpsertSystemDefaultModelIdsWriteInput
 } from '../repo.type';
@@ -233,22 +237,32 @@ export class MongoAIModelCatalogRepository
 
   async appendPendingChannelCleanups({
     scope,
-    groupIds,
+    entries,
     tx
   }: {
     scope: AIModelCatalogScope;
-    groupIds: readonly string[];
+    entries: readonly PendingChannelCleanup[];
     tx?: DbSession;
   }): Promise<void> {
     const txOpts = this.txOpts(tx);
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
-    const uniqueGroupIds = Array.from(
-      new Set(groupIds.map((id) => id.trim()).filter((id) => id.length > 0))
-    );
-    if (uniqueGroupIds.length === 0) {
+    const mergedByGroupId = new Map<string, number>();
+    for (const rawEntry of entries) {
+      const parsedEntry = PendingChannelCleanupSchema.parse(rawEntry);
+      const prevCreatedAt = mergedByGroupId.get(parsedEntry.groupId);
+      if (prevCreatedAt === undefined || parsedEntry.createdAt > prevCreatedAt) {
+        mergedByGroupId.set(parsedEntry.groupId, parsedEntry.createdAt);
+      }
+    }
+    if (mergedByGroupId.size === 0) {
       return;
     }
 
+    const dedupedEntries: PendingChannelCleanup[] = Array.from(
+      mergedByGroupId.entries(),
+      ([groupId, createdAt]) => ({ groupId, createdAt })
+    );
+    const incomingGroupIds = dedupedEntries.map((item) => item.groupId);
     const filter = this.buildScopeFilter(parsedScope);
     const uniqueKeyFields =
       parsedScope.scope === ModelScopeEnum.system ? ['scope'] : ['scope', 'teamId'];
@@ -259,10 +273,70 @@ export class MongoAIModelCatalogRepository
       try {
         await this.model.updateOne(
           filter,
-          {
-            $addToSet: { pendingChannelCleanups: { $each: uniqueGroupIds } },
-            $setOnInsert: { defaultModelIds: {}, catalogRevision: 0 }
-          },
+          [
+            {
+              $set: {
+                defaultModelIds: { $ifNull: ['$defaultModelIds', {}] },
+                catalogRevision: { $ifNull: ['$catalogRevision', 0] },
+                pendingChannelCleanups: {
+                  $let: {
+                    vars: {
+                      existing: {
+                        $cond: [
+                          { $isArray: '$pendingChannelCleanups' },
+                          '$pendingChannelCleanups',
+                          []
+                        ]
+                      },
+                      incoming: { $literal: dedupedEntries },
+                      incomingIds: { $literal: incomingGroupIds }
+                    },
+                    in: {
+                      $concatArrays: [
+                        {
+                          $filter: {
+                            input: '$$existing',
+                            as: 'item',
+                            cond: {
+                              $not: [{ $in: ['$$item.groupId', '$$incomingIds'] }]
+                            }
+                          }
+                        },
+                        {
+                          $map: {
+                            input: '$$incoming',
+                            as: 'inc',
+                            in: {
+                              $let: {
+                                vars: {
+                                  matched: {
+                                    $filter: {
+                                      input: '$$existing',
+                                      as: 'ex',
+                                      cond: { $eq: ['$$ex.groupId', '$$inc.groupId'] }
+                                    }
+                                  }
+                                },
+                                in: {
+                                  groupId: '$$inc.groupId',
+                                  createdAt: {
+                                    $max: [
+                                      '$$inc.createdAt',
+                                      { $ifNull: [{ $max: '$$matched.createdAt' }, 0] }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          ],
           {
             ...txOpts,
             upsert: true,
@@ -299,7 +373,7 @@ export class MongoAIModelCatalogRepository
     );
   }
 
-  async listPendingChannelCleanups(scope: AIModelCatalogScope): Promise<string[]> {
+  async listPendingChannelCleanups(scope: AIModelCatalogScope): Promise<PendingChannelCleanup[]> {
     const readOpts = this.readOpts({ forcePrimary: true });
     const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
     const catalog = await this.model
@@ -319,18 +393,18 @@ export class MongoAIModelCatalogRepository
       .pendingChannelCleanups;
   }
 
-  async hasPendingChannelCleanup({
+  async getPendingChannelCleanup({
     scope,
     groupId
   }: {
     scope: AIModelCatalogScope;
     groupId: string;
-  }): Promise<boolean> {
+  }): Promise<PendingChannelCleanup | null> {
     const readOpts = this.readOpts({ forcePrimary: true });
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
     const normalizedGroupId = groupId.trim();
     if (normalizedGroupId.length === 0) {
-      return false;
+      return null;
     }
 
     const filter = this.buildScopeFilter(parsedScope);
@@ -338,42 +412,62 @@ export class MongoAIModelCatalogRepository
       .findOne(
         {
           ...filter,
-          pendingChannelCleanups: { $type: 'array', $in: [normalizedGroupId] }
+          pendingChannelCleanups: { $elemMatch: { groupId: normalizedGroupId } }
         },
-        { _id: 1 },
+        {
+          _id: 1,
+          pendingChannelCleanups: { $elemMatch: { groupId: normalizedGroupId } }
+        },
         {
           ...readOpts,
           readConcern: { level: 'majority' }
         }
       )
       .lean();
-    return doc !== null;
+    if (doc === null) {
+      return null;
+    }
+    const parsed = this.parseRow(doc, AIModelCatalogPendingChannelCleanupsReadSchema);
+    return parsed.pendingChannelCleanups[0] ?? null;
   }
 
   async acknowledgeChannelCleanups({
     scope,
-    groupIds,
+    entries,
     tx
   }: {
     scope: AIModelCatalogScope;
-    groupIds: readonly string[];
+    entries: readonly AcknowledgeChannelCleanup[];
     tx?: DbSession;
   }): Promise<void> {
     const txOpts = this.txOpts(tx);
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
-    const uniqueGroupIds = Array.from(
-      new Set(groupIds.map((id) => id.trim()).filter((id) => id.length > 0))
-    );
-    if (uniqueGroupIds.length === 0) {
+    const mergedByGroupId = new Map<string, number>();
+    for (const rawEntry of entries) {
+      const parsedEntry = AcknowledgeChannelCleanupSchema.parse(rawEntry);
+      const prevMax = mergedByGroupId.get(parsedEntry.groupId);
+      if (prevMax === undefined || parsedEntry.maxCreatedAt > prevMax) {
+        mergedByGroupId.set(parsedEntry.groupId, parsedEntry.maxCreatedAt);
+      }
+    }
+    if (mergedByGroupId.size === 0) {
       return;
     }
 
+    const dedupedAcks: AcknowledgeChannelCleanup[] = Array.from(
+      mergedByGroupId.entries(),
+      ([groupId, maxCreatedAt]) => ({ groupId, maxCreatedAt })
+    );
+    const ackGroupIds = dedupedAcks.map((item) => item.groupId);
     const filter = this.buildScopeFilter(parsedScope);
     const inActiveTx = this.isInActiveTransaction(txOpts);
     await this.model.updateOne(
       {
         ...filter,
-        pendingChannelCleanups: { $type: 'array', $in: uniqueGroupIds }
+        pendingChannelCleanups: {
+          $type: 'array',
+          $elemMatch: { groupId: { $in: ackGroupIds } }
+        }
       },
       [
         {
@@ -390,9 +484,24 @@ export class MongoAIModelCatalogRepository
                           []
                         ]
                       },
-                      as: 'groupId',
+                      as: 'item',
                       cond: {
-                        $not: [{ $in: ['$$groupId', { $literal: uniqueGroupIds }] }]
+                        $not: [
+                          {
+                            $anyElementTrue: {
+                              $map: {
+                                input: { $literal: dedupedAcks },
+                                as: 'ack',
+                                in: {
+                                  $and: [
+                                    { $eq: ['$$item.groupId', '$$ack.groupId'] },
+                                    { $lte: ['$$item.createdAt', '$$ack.maxCreatedAt'] }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        ]
                       }
                     }
                   }

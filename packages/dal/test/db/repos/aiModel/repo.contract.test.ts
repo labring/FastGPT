@@ -109,7 +109,7 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
     expect(pricingPath?.schema?.get('_id')).toBe(false);
     expect(pricingPath?.schema?.get('minimize')).toBe(false);
 
-    expect(aiModelMongoCollection.indexes).toHaveLength(3);
+    expect(aiModelMongoCollection.indexes).toHaveLength(4);
     expect(aiModelMongoCollection.indexes).toMatchObject([
       {
         key: { scope: 1, model: 1, deleteTime: 1 },
@@ -131,6 +131,13 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
         key: { scope: 1, teamId: 1, model: 1 },
         options: {
           partialFilterExpression: { scope: ModelScopeEnum.team }
+        }
+      },
+      {
+        key: { scope: 1, teamId: 1, _id: 1 },
+        options: {
+          name: 'fg_ai_model_team_active_id',
+          partialFilterExpression: { scope: ModelScopeEnum.team, deleteTime: null }
         }
       }
     ]);
@@ -2083,7 +2090,11 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
       const legacyModel = legacyConnection.model('ai_models', legacySchema);
       expect(legacyModel.collection.name).toBe(aiModelMongoCollection.name);
 
-      const replacementIndexes = ['fg_ai_model_member_name', 'fg_ai_model_system_name'];
+      const replacementIndexes = [
+        'fg_ai_model_member_name',
+        'fg_ai_model_system_name',
+        'fg_ai_model_team_active_id'
+      ];
       const { report } = await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: aiModelMongoCollection,
@@ -2166,9 +2177,12 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
           repo.listByScope({ scope: { scope: ModelScopeEnum.team, teamId }, sortBy: 'idDesc' })
       });
       expect(teamListPlan.hasCollscan).toBe(false);
-      expect(teamListPlan.usesIndex('scope_1_teamId_1_model_1')).toBe(true);
+      expect(
+        teamListPlan.usesIndex('fg_ai_model_team_active_id') ||
+          teamListPlan.usesIndex('scope_1_teamId_1_model_1')
+      ).toBe(true);
 
-      // listIdsBatchInScope：有界分批读取未删除模型 ID、拒绝外方言 tx 与非法 teamId、命中团队索引
+      // listIdsBatchInScope：401 条活跃模型 + 噪声模型实测，命中 fg_ai_model_team_active_id、无 COLLSCAN、无阻塞 SORT、每轮扫描数 <= limit
       const foreignObTx = createManagedDbSession({
         dialect: 'oceanbase',
         datasource: 'main',
@@ -2201,36 +2215,58 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
         })
       ).toEqual([]);
 
-      let firstBatchIds: string[] = [];
-      const { explain: batchIdsPlan } = await captureAndExplainMongoQuery({
-        model,
-        method: 'find',
-        run: async () => {
-          firstBatchIds = await repo.listIdsBatchInScope!({
-            scope: { scope: ModelScopeEnum.team, teamId },
-            limit: 2
-          });
-        }
+      const bulkTeamId = createEntityId();
+      const bulkTmbId = createEntityId();
+      await repo.createMany({
+        items: Array.from({ length: 401 }, (_, idx) =>
+          buildSystemLlmInput(`bulk-team-${idx}`, {
+            scope: ModelScopeEnum.team,
+            teamId: bulkTeamId,
+            tmbId: bulkTmbId
+          })
+        )
       });
-      expect(firstBatchIds).toHaveLength(2);
-      expect(firstBatchIds).toEqual([...firstBatchIds].sort());
-      expect(batchIdsPlan.hasCollscan).toBe(false);
-      expect(batchIdsPlan.usesIndex('scope_1_teamId_1_model_1')).toBe(true);
-
-      // 软删除首批后再读剩余批次，确认跳过软删除且最终为空
-      await repo.softDeleteByIds({ modelIds: firstBatchIds });
-      const secondBatchIds = await repo.listIdsBatchInScope!({
-        scope: { scope: ModelScopeEnum.team, teamId },
-        limit: 10
-      });
-      expect(secondBatchIds.every((id) => !firstBatchIds.includes(id))).toBe(true);
-      await repo.softDeleteByIds({ modelIds: secondBatchIds });
-      expect(
-        await repo.listIdsBatchInScope!({
-          scope: { scope: ModelScopeEnum.team, teamId },
-          limit: 10
+      // 噪声：目标团队已软删模型，不应计入扫描或返回
+      const deletedNoise = await repo.create({
+        data: buildSystemLlmInput('bulk-team-deleted-noise', {
+          scope: ModelScopeEnum.team,
+          teamId: bulkTeamId,
+          tmbId: bulkTmbId
         })
-      ).toEqual([]);
+      });
+      await repo.softDeleteByIds({ modelIds: [deletedNoise._id] });
+
+      const expectedBatchSizes = [200, 200, 1, 0] as const;
+      const seenBatchIds = new Set<string>();
+      for (const expectedSize of expectedBatchSizes) {
+        let batchIds: string[] = [];
+        const { explain: batchPlan } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: async () => {
+            batchIds = await repo.listIdsBatchInScope!({
+              scope: { scope: ModelScopeEnum.team, teamId: bulkTeamId },
+              limit: 200
+            });
+          }
+        });
+        expect(batchIds).toHaveLength(expectedSize);
+        expect(batchIds).toEqual([...batchIds].sort());
+        for (const id of batchIds) {
+          expect(seenBatchIds.has(id)).toBe(false);
+          seenBatchIds.add(id);
+        }
+        expect(batchPlan.hasCollscan).toBe(false);
+        expect(batchPlan.hasSort).toBe(false);
+        expect(batchPlan.usesIndex('fg_ai_model_team_active_id')).toBe(true);
+        expect(batchPlan.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(
+          expectedSize
+        );
+        if (batchIds.length > 0) {
+          await repo.softDeleteByIds({ modelIds: batchIds });
+        }
+      }
+      expect(seenBatchIds.size).toBe(401);
 
       const { explain: memberExistsPlan } = await captureAndExplainMongoQuery({
         model,

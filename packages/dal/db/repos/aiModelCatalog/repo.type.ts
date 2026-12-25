@@ -79,17 +79,24 @@ export const PendingModelIssueScanSchema = z.object({
 });
 export type PendingModelIssueScan = z.infer<typeof PendingModelIssueScanSchema>;
 
-/** 待清理 AI Proxy 分组窄读视图（隔离无关字段，历史非数组脏值降级为空数组并过滤空白项）。 */
+/** 单条待清理 AI Proxy 分组记录：绑定离职/删队登记当刻的不可变毫秒时间戳。 */
+export const PendingChannelCleanupSchema = z.object({
+  groupId: z.string().trim().min(1),
+  createdAt: z.number().int().positive()
+});
+export type PendingChannelCleanup = z.infer<typeof PendingChannelCleanupSchema>;
+
+/** 结案待清理 AI Proxy 分组条件：仅当库中 `createdAt <= maxCreatedAt` 时才移除，避免抹掉更新的二次离职待办。 */
+export const AcknowledgeChannelCleanupSchema = z.object({
+  groupId: z.string().trim().min(1),
+  maxCreatedAt: z.number().int().positive()
+});
+export type AcknowledgeChannelCleanup = z.infer<typeof AcknowledgeChannelCleanupSchema>;
+
+/** 待清理 AI Proxy 分组窄读视图（严格校验对象结构，隔离无关字段）。 */
 export const AIModelCatalogPendingChannelCleanupsReadSchema = z.object({
   _id: EntityIdSchema,
-  pendingChannelCleanups: z
-    .unknown()
-    .optional()
-    .transform((value): string[] =>
-      Array.isArray(value)
-        ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-        : []
-    )
+  pendingChannelCleanups: z.array(PendingChannelCleanupSchema).optional().default([])
 });
 
 /** 存在待清理 AI Proxy 分组的目录作用域窄读视图（校验作用域并规整 `teamId` 为小写 24-hex）。 */
@@ -119,26 +126,26 @@ export type AIModelCatalogRepository = {
   }) => Promise<void>;
   iterateScopesWithPendingIssueScans: () => AsyncIterable<AIModelCatalogScope>;
 
-  /** 在事务或独立写中登记待清理的 AI Proxy 分组 ID（幂等去重并支持并发 upsert；过渡期可选以保持 OceanBase 零改动兼容）。 */
+  /** 在事务或独立写中登记待清理的 AI Proxy 分组及不可变截止时间（同 `groupId` 去重并单调保留最大 `createdAt`；过渡期可选以保持 OceanBase 零改动兼容）。 */
   appendPendingChannelCleanups?: (params: {
     scope: AIModelCatalogScope;
-    groupIds: readonly string[];
+    entries: readonly PendingChannelCleanup[];
     tx?: DbSession;
   }) => Promise<void>;
 
-  /** 从主节点读取指定作用域下待清理的 AI Proxy 分组 ID 列表。 */
-  listPendingChannelCleanups?: (scope: AIModelCatalogScope) => Promise<string[]>;
+  /** 从主节点读取指定作用域下待清理的 AI Proxy 分组记录列表。 */
+  listPendingChannelCleanups?: (scope: AIModelCatalogScope) => Promise<PendingChannelCleanup[]>;
 
-  /** 从主节点判断单个 AI Proxy 分组 ID 是否处于目标作用域的待清理 outbox 中（仅投影 `_id`，不拉取整队数组）。 */
-  hasPendingChannelCleanup?: (params: {
+  /** 从主节点按单分组窄投影读取目标 AI Proxy 分组的待清理记录（仅返回匹配条目，不反序列化整队数组）。 */
+  getPendingChannelCleanup?: (params: {
     scope: AIModelCatalogScope;
     groupId: string;
-  }) => Promise<boolean>;
+  }) => Promise<PendingChannelCleanup | null>;
 
-  /** 确认已清空的 AI Proxy 分组 ID；数组为空时自动移除字段以释放部分索引（支持可选事务透传）。 */
+  /** 按 `createdAt <= maxCreatedAt` 条件确认已清空的 AI Proxy 分组；数组为空时自动移除字段以释放部分索引（支持可选事务透传）。 */
   acknowledgeChannelCleanups?: (params: {
     scope: AIModelCatalogScope;
-    groupIds: readonly string[];
+    entries: readonly AcknowledgeChannelCleanup[];
     tx?: DbSession;
   }) => Promise<void>;
 

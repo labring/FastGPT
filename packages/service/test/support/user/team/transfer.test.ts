@@ -1029,12 +1029,18 @@ describe('transferTeamMemberResources', () => {
       })
     ).toBe(ReadPermissionVal);
 
-    // 同事务已将离职成员的 AI Proxy 分组写入 outbox
-    expect(
-      await catalogRepo.listPendingChannelCleanups!({
-        scope: ModelScopeEnum.team,
-        teamId
-      })
-    ).toContain(getMemberGroupId(leaving.tmbId));
+    // 同事务已将离职成员的 AI Proxy 分组及不可变时间戳写入 outbox
+    const pendingCleanups = await catalogRepo.listPendingChannelCleanups!({
+      scope: ModelScopeEnum.team,
+      teamId
+    });
+    expect(pendingCleanups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          groupId: getMemberGroupId(leaving.tmbId),
+          createdAt: expect.any(Number)
+        })
+      ])
+    );
   });
 });
