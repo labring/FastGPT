@@ -735,12 +735,13 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         throw ChatErrEnum.chatIsGenerating;
       }
       if (shouldResolveCheckpoint) {
-        const activeRun = await injectRepo(ChatCheckpointRepoToken).findActiveRunByChat({
-          sourceType: params.sourceType,
-          sourceId: String(params.sourceId),
-          chatId,
-          teamId: params.teamId
-        });
+        const activeRun =
+          (await injectRepo(ChatCheckpointRepoToken).findActiveRunByChat?.({
+            sourceType: params.sourceType,
+            sourceId: String(params.sourceId),
+            chatId,
+            teamId: params.teamId
+          })) ?? null;
         if (activeRun) {
           throw ChatErrEnum.chatIsGenerating;
         }

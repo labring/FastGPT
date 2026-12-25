@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   findActiveRunByChat: vi.fn(),
   enqueueActiveRunAnswers: vi.fn(),
   clearActiveRun: vi.fn(),
+  hotChannelRepoEnabled: true,
   findCheckpointByChat: vi.fn(),
   deleteCheckpointByChat: vi.fn(),
   findChatItemByDataId: vi.fn(),
@@ -108,11 +109,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
         return { findInitDetailBySourceChatId: mocks.findInitDetailBySourceChatId };
       }
       if (token === ChatCheckpointRepoToken) {
-        return {
-          findActiveRunByChat: mocks.findActiveRunByChat,
-          enqueueActiveRunAnswers: mocks.enqueueActiveRunAnswers,
-          clearActiveRun: mocks.clearActiveRun
-        };
+        return mocks.hotChannelRepoEnabled
+          ? {
+              findActiveRunByChat: mocks.findActiveRunByChat,
+              enqueueActiveRunAnswers: mocks.enqueueActiveRunAnswers,
+              clearActiveRun: mocks.clearActiveRun
+            }
+          : {};
       }
       if (token === ChatItemRepoToken) {
         return {
@@ -272,6 +275,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     mocks.checkEntryModeration.mockResolvedValue(undefined);
     mocks.enqueueActiveRunAnswers.mockResolvedValue({ status: 'not_running' });
     mocks.clearActiveRun.mockResolvedValue(undefined);
+    mocks.hotChannelRepoEnabled = true;
     mocks.findCheckpointByChat.mockResolvedValue(null);
     mocks.deleteCheckpointByChat.mockResolvedValue(0);
     mocks.findChatItemByDataId.mockResolvedValue(null);
@@ -611,6 +615,55 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       expect(mocks.preChatRound).toHaveBeenCalledTimes(1);
       expect(mocks.enqueue).toHaveBeenCalledTimes(1);
       expect(handoffGenerationLease).toHaveBeenCalledTimes(1);
+
+      // 未实现可选热通道方法的方言仓储：submit 等待释租并无缝降级冷恢复，cancel 跳过可选 clearActiveRun 不抛错
+      mocks.hotChannelRepoEnabled = false;
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-cold-dialect',
+          epoch: 1
+        })
+        .mockResolvedValueOnce({ status: ChatGenerateStatusEnum.done });
+      mocks.preChatRound.mockResolvedValueOnce(
+        makePreparedRound({
+          chatId: 'chat-cold-dialect',
+          runId: 'run-cold-dialect-resumed',
+          handoffGenerationLease,
+          answeringInterrupt: closingEntry,
+          answeringInterrupts: [{ entry: closingEntry, payload: 'Yes', isStructuredAnswer: true }]
+        })
+      );
+      const coldPending = submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-cold-dialect',
+          answers: [{ interruptId: 'int-closing-1', payload: 'Yes' }]
+        }),
+        createRes()
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await coldPending).toEqual({
+        runId: 'run-cold-dialect-resumed',
+        epoch: 1,
+        streamMode: 'attach',
+        acceptedInterruptIds: ['int-closing-1']
+      });
+
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-cold-stop'
+        })
+        .mockResolvedValueOnce({ status: ChatGenerateStatusEnum.done });
+      const coldCancelPending = mocks.realCancelChatActiveInterrupts!({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'chat-cold-dialect',
+        teamId
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await coldCancelPending).toEqual({ cancelled: true, expiredInterruptIds: [] });
     } finally {
       vi.useRealTimers();
     }

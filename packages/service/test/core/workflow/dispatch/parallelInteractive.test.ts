@@ -830,6 +830,23 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       chatId: baseMeta.chatId,
       runId: 'run-seal-fail'
     });
+
+    // 4) 未实现热中断可选方法的方言仓储（如 OceanBase 冷态模式）自动返回 undefined 并平稳走冷暂停
+    const coldOnlyController = await createWorkflowHotInterruptController({
+      ...baseMeta,
+      runId: 'run-cold-dialect',
+      checkpointRepo: {},
+      mux: okMux
+    });
+    expect(coldOnlyController).toBeUndefined();
+    const coldOnlyRun = await runGraph({
+      nodes: structuredClone(nodes),
+      edges: structuredClone(edges),
+      overrides: { hotInterruptController: coldOnlyController }
+    });
+    expect(
+      coldOnlyRun.result.workflowSuspendResult?.pendingInterrupts.map((i) => i.sourceNodeId).sort()
+    ).toEqual(['formA', 'selectB']);
   });
 
   it('does not leak sibling query payload into a structured form branch missing its own payload', async () => {
