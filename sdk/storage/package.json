@@ -63,7 +63,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1113.0",
     "ali-oss": "^6.23.0",
     "cos-nodejs-sdk-v5": "^3.0.0",
-    "es-toolkit": "^1.43.0",
+    "es-toolkit": "^1.53.1",
     "minio": "catalog:"
   },
   "devDependencies": {
