@@ -499,7 +499,7 @@ export const syncCollection = async (
   })();
   const apiFileUpdateTime = apiFileDetail?.updateTime;
 
-  // 预筛前读取最新快照：命中与未命中路径共用同一份，事务内仍会复核重训状态。
+  // 预筛命中与未命中路径各自在收敛前读取最新快照，事务内仍会复核重训状态。
   const readSyncTarget = async (tx?: DbSession) => {
     const doc = await collectionRepo.findById({ id: collectionId, teamId, tx });
     if (!doc) throw DatasetErrEnum.unExistCollection;
@@ -508,7 +508,6 @@ export const syncCollection = async (
     }
     return doc;
   };
-  const currentSnapshot = await readSyncTarget();
 
   if (
     canSkipApiFileContentSync({
@@ -517,19 +516,48 @@ export const syncCollection = async (
       remoteUpdateTime: apiFileUpdateTime
     })
   ) {
-    // 详情已拿到远端名称：命中跳过时也要完成改名，仍然不读正文
-    const renameTo =
-      apiFileDetail?.name && collection.name !== apiFileDetail.name
-        ? apiFileDetail.name
-        : undefined;
-    if (renameTo !== undefined) {
-      await updateApiFileCollectionSyncMetadata({
-        collectionId: String(collection._id),
-        name: renameTo
-      });
-      return DatasetCollectionSyncResultEnum.success;
+    const latestSnapshot = await readSyncTarget();
+    if (
+      canSkipApiFileContentSync({
+        collection: latestSnapshot,
+        apiDatasetServer: dataset.apiDatasetServer,
+        remoteUpdateTime: apiFileUpdateTime
+      })
+    ) {
+      // 详情已拿到远端名称：命中跳过时也要完成改名，仍然不读正文
+      const renameTo =
+        apiFileDetail?.name && latestSnapshot.name !== apiFileDetail.name
+          ? apiFileDetail.name
+          : undefined;
+      if (renameTo === undefined) {
+        return DatasetCollectionSyncResultEnum.sameRaw;
+      }
+      const renamed = await runInTransaction(
+        async (tx) => {
+          const latest = await readSyncTarget(tx);
+          if (
+            !canSkipApiFileContentSync({
+              collection: latest,
+              apiDatasetServer: dataset.apiDatasetServer,
+              remoteUpdateTime: apiFileUpdateTime
+            })
+          ) {
+            return false;
+          }
+          if (latest.name === renameTo) return true;
+          await updateApiFileCollectionSyncMetadata({
+            collectionId,
+            name: renameTo,
+            tx
+          });
+          return true;
+        },
+        withMongoCommitTimeout([DatasetCollectionRepoToken])
+      );
+      if (renamed) {
+        return DatasetCollectionSyncResultEnum.success;
+      }
     }
-    return DatasetCollectionSyncResultEnum.sameRaw;
   }
 
   // 来源身份只能取自本次同步的 dataset 快照：同步途中改配置时，旧任务写出的标记仍属于旧来源，
@@ -581,6 +609,8 @@ export const syncCollection = async (
     return DatasetCollectionSyncResultEnum.failed;
   }
 
+  // 拉正文期间也可能启动手动重训；先读下载后的权威快照，避免按旧快照直接改名或回填。
+  const currentSnapshot = await readSyncTarget();
   const hashRawText = hashStr(rawText);
 
   // 只有正文已成功索引（有 hashRawText）且与本次正文一致时才推进远端时间，
@@ -594,11 +624,15 @@ export const syncCollection = async (
       : undefined;
 
   // 仅更新标题与已确认的远端时间标记（无正文重建时共用）。
-  const updateTitleIfChanged = async (
-    latest: DatasetCollectionDTO,
-    tx?: DbSession,
-    apiFileUpdateTime?: ApiFileUpdateTimeState
-  ): Promise<DatasetCollectionSyncResultEnum> => {
+  const updateTitleIfChanged = async ({
+    latest,
+    tx,
+    apiFileUpdateTime
+  }: {
+    latest: DatasetCollectionDTO;
+    tx?: DbSession;
+    apiFileUpdateTime?: ApiFileUpdateTimeState;
+  }): Promise<DatasetCollectionSyncResultEnum> => {
     const renameTo = title && latest.name !== title ? title : undefined;
     if (renameTo === undefined && apiFileUpdateTime === undefined) {
       return DatasetCollectionSyncResultEnum.sameRaw;
@@ -625,7 +659,11 @@ export const syncCollection = async (
       // 已提交 active 批次且库中 hashRawText 已匹配当前正文：正在清旧/转正的正是这份正文，无需返回 409 或撤销，按 sameRaw 处理改名即可。
       if (existingParse.parseRunId && existingParse.status === 'active') {
         return {
-          result: await updateTitleIfChanged(latest, tx, confirmedApiFileUpdateTime(latest)),
+          result: await updateTitleIfChanged({
+            latest,
+            tx,
+            apiFileUpdateTime: confirmedApiFileUpdateTime(latest)
+          }),
           needsWakeup: false
         };
       }
@@ -659,7 +697,11 @@ export const syncCollection = async (
     }
 
     return {
-      result: await updateTitleIfChanged(latest, tx, confirmedApiFileUpdateTime(latest)),
+      result: await updateTitleIfChanged({
+        latest,
+        tx,
+        apiFileUpdateTime: confirmedApiFileUpdateTime(latest)
+      }),
       needsWakeup
     };
   };
@@ -685,20 +727,12 @@ export const syncCollection = async (
   // 预取正文期间也可能启动手动重训。事务内再读时同样不能按正文哈希撤销新的分块策略。
   // 0) 首次异步导入已被 Worker 领取（有 training.runId 且未提交）：直接按 sameRaw 收敛（仅处理改名），不上传新原文也不撤销执行权。
   if (isClaimedInitialParseInProgress(currentSnapshot)) {
-    return updateTitleIfChanged(currentSnapshot);
+    return updateTitleIfChanged({ latest: currentSnapshot });
   }
 
   // 1) 最新正文与已完整落地正文（或在途同正文 active 批次）一致：无需重新解析或清旧；若存在未提交过期替换（如 A -> B -> A），原子撤销并回收临时原文。
   if (hasMatchedContent(currentSnapshot)) {
-    if (
-      !currentSnapshot.training?.parse ||
-      (currentSnapshot.training.parse.parseRunId &&
-        currentSnapshot.training.parse.status === 'active')
-    ) {
-      return (await applyMatchedLandedContent(currentSnapshot)).result;
-    }
-
-    const revertOutcome = await runInTransaction(
+    const matchedOutcome = await runInTransaction(
       async (tx) => {
         const latest = await readSyncTarget(tx);
         if (!hasMatchedContent(latest)) return null;
@@ -711,11 +745,11 @@ export const syncCollection = async (
         S3TtlRepoToken
       ])
     );
-    if (revertOutcome) {
-      if (revertOutcome.needsWakeup) {
+    if (matchedOutcome) {
+      if (matchedOutcome.needsWakeup) {
         await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
       }
-      return revertOutcome.result;
+      return matchedOutcome.result;
     }
   }
 
@@ -750,7 +784,7 @@ export const syncCollection = async (
         // 上传临时正文期间若首次解析已被 Worker 领取，回收本次临时文件并直接按 sameRaw 处理改名，不抢断执行权。
         if (isClaimedInitialParseInProgress(latest)) {
           await scheduleParseRawTextDeletion({ key: rawTextS3Key, datasetId, tx });
-          return { result: await updateTitleIfChanged(latest, tx), needsWakeup: false };
+          return { result: await updateTitleIfChanged({ latest, tx }), needsWakeup: false };
         }
         // 上传临时正文期间若 Worker 恰好落地或提交了相同正文，回收本次临时文件并走统一同正文分支。
         if (hasMatchedContent(latest)) {

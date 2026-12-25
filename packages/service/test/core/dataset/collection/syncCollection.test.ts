@@ -79,6 +79,7 @@ const makeCollection = (
     apiDatasetServer?: ApiDatasetServerType;
     metadata?: Record<string, unknown>;
     hashRawText?: string;
+    parseIncomplete?: boolean;
     name?: string;
     type?: DatasetCollectionTypeEnum;
   } = {}
@@ -96,6 +97,9 @@ const makeCollection = (
   name: overrides.name ?? 'Doc',
   // 显式 undefined 必须保留：用例要模拟「从未解析成功、没有 hash」的正文
   hashRawText: 'hashRawText' in overrides ? overrides.hashRawText : hashStr(rawText),
+  ...(overrides.parseIncomplete !== undefined
+    ? { parseIncomplete: overrides.parseIncomplete }
+    : {}),
   metadata: overrides.metadata ?? {},
   dataset: {
     _id: ids.dataset,
@@ -117,6 +121,7 @@ const seedCollection = async (
   overrides: {
     metadata?: Record<string, unknown>;
     hashRawText?: string;
+    parseIncomplete?: boolean;
     training?: DatasetCollectionTrainingDTO;
   } = {}
 ) => {
@@ -164,10 +169,9 @@ describe('syncCollection updateTime 预筛', () => {
     await seedCollection({ metadata: pairedMetadata() });
 
     await expect(
-      syncCollection(
-        makeCollection({ metadata: pairedMetadata() }),
-        { apiFileUpdateTime: remoteTime }
-      )
+      syncCollection(makeCollection({ metadata: pairedMetadata() }), {
+        apiFileUpdateTime: remoteTime
+      })
     ).resolves.toBe(DatasetCollectionSyncResultEnum.sameRaw);
     expect(mocks.read).not.toHaveBeenCalled();
   });
@@ -185,6 +189,22 @@ describe('syncCollection updateTime 预筛', () => {
     const stored = await readStored();
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(remoteTime);
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(sourceKey);
+  });
+
+  it('parseIncomplete 为 true 时即使时间与 hash 已确认也不命中预筛', async () => {
+    const metadata = pairedMetadata();
+    await seedCollection({ metadata, parseIncomplete: true });
+
+    await expect(
+      syncCollection(makeCollection({ metadata, parseIncomplete: true }), {
+        apiFileUpdateTime: remoteTime
+      })
+    ).resolves.toBe(DatasetCollectionSyncResultEnum.success);
+
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureTraining).toHaveBeenCalledTimes(1);
+    const stored = await readStored();
+    expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBeUndefined();
   });
 
   it('没有 hashRawText 时重新提交解析且不推进时间，下一轮仍会重新拉正文', async () => {
@@ -231,10 +251,9 @@ describe('syncCollection updateTime 预筛', () => {
     mocks.read.mockResolvedValue({ title: 'Doc', rawText: 'changed raw text' });
 
     await expect(
-      syncCollection(
-        makeCollection({ metadata: { ...pairedMetadata(), other: 'keep' } }),
-        { useRemoteDetail: false }
-      )
+      syncCollection(makeCollection({ metadata: { ...pairedMetadata(), other: 'keep' } }), {
+        useRemoteDetail: false
+      })
     ).resolves.toBe(DatasetCollectionSyncResultEnum.success);
 
     const stored = await readStored();
@@ -250,16 +269,18 @@ describe('syncCollection updateTime 预筛', () => {
     mocks.read.mockResolvedValue({ title: 'Doc', rawText: changed });
 
     await expect(
-      syncCollection(
-        makeCollection({ metadata: { ...pairedMetadata(), other: 'keep' } }),
-        { apiFileUpdateTime: nextTime }
-      )
+      syncCollection(makeCollection({ metadata: { ...pairedMetadata(), other: 'keep' } }), {
+        apiFileUpdateTime: nextTime
+      })
     ).resolves.toBe(DatasetCollectionSyncResultEnum.success);
 
     // 模拟 Worker 完成重解析并落地新正文 hash
     await connectionMongo.connection
       .collection('dataset_collections')
-      .updateOne({ _id: new Types.ObjectId(ids.collection) }, { $set: { hashRawText: hashStr(changed) } });
+      .updateOne(
+        { _id: new Types.ObjectId(ids.collection) },
+        { $set: { hashRawText: hashStr(changed) } }
+      );
     const landed = await readStored();
 
     await expect(
@@ -345,11 +366,9 @@ describe('syncCollection 手动同步时间来源', () => {
       .mockResolvedValue({ success: true, data: { updateTime: remoteTime } });
     mocks.getApiRequest.mockResolvedValue({ getFileDetail });
 
-    await expect(
-      syncCollection(
-        makeCollection({ metadata: pairedMetadata() })
-      )
-    ).resolves.toBe(DatasetCollectionSyncResultEnum.sameRaw);
+    await expect(syncCollection(makeCollection({ metadata: pairedMetadata() }))).resolves.toBe(
+      DatasetCollectionSyncResultEnum.sameRaw
+    );
     expect(getFileDetail).toHaveBeenCalledWith({ apiFileId: 'doc' });
     expect(mocks.read).not.toHaveBeenCalled();
   });
@@ -362,11 +381,9 @@ describe('syncCollection 手动同步时间来源', () => {
     });
     mocks.getApiRequest.mockResolvedValue({ getFileDetail });
 
-    await expect(
-      syncCollection(
-        makeCollection({ metadata: pairedMetadata() })
-      )
-    ).resolves.toBe(DatasetCollectionSyncResultEnum.success);
+    await expect(syncCollection(makeCollection({ metadata: pairedMetadata() }))).resolves.toBe(
+      DatasetCollectionSyncResultEnum.success
+    );
     expect(mocks.read).not.toHaveBeenCalled();
     const stored = await readStored();
     expect(stored?.name).toBe('Renamed');
@@ -382,11 +399,9 @@ describe('syncCollection 手动同步时间来源', () => {
     });
     mocks.getApiRequest.mockResolvedValue({ getFileDetail });
 
-    await expect(
-      syncCollection(
-        makeCollection({ metadata: pairedMetadata() })
-      )
-    ).resolves.toBe(DatasetCollectionSyncResultEnum.sameRaw);
+    await expect(syncCollection(makeCollection({ metadata: pairedMetadata() }))).resolves.toBe(
+      DatasetCollectionSyncResultEnum.sameRaw
+    );
     expect(mocks.read).not.toHaveBeenCalled();
   });
 
@@ -457,6 +472,66 @@ describe('syncCollection 预筛命中前校验重训状态', () => {
     expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
   });
 
+  it('下载正文期间提交重训时返回 409 且不写入', async () => {
+    await seedCollection();
+    mocks.read.mockImplementation(async () => {
+      await connectionMongo.connection
+        .collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(ids.collection) },
+          { $set: { training: pendingTraining } }
+        );
+      return { title: 'RenamedDuringRace', rawText };
+    });
+
+    await expect(
+      syncCollection(makeCollection(), { apiFileUpdateTime: remoteTime })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureTraining).not.toHaveBeenCalled();
+    const stored = await readStored();
+    expect(stored?.name).toBe('Doc');
+    expect(stored?.metadata ?? {}).toEqual({});
+    expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
+  });
+
+  it('下载后快照与同正文写入之间提交重训时返回 409 且不写入', async () => {
+    await seedCollection();
+    mocks.read.mockResolvedValue({ title: 'Renamed', rawText });
+    const repoInstance = resolveRepoInstance(DatasetCollectionRepoToken);
+    const originalFindById = repoInstance.findById.bind(repoInstance);
+    let findByIdCalls = 0;
+    const findByIdSpy = vi.spyOn(repoInstance, 'findById').mockImplementation(async (params) => {
+      findByIdCalls += 1;
+      const snapshot = await originalFindById(params);
+      if (findByIdCalls === 1) {
+        await connectionMongo.connection
+          .collection('dataset_collections')
+          .updateOne(
+            { _id: new Types.ObjectId(ids.collection) },
+            { $set: { training: pendingTraining } }
+          );
+      }
+      return snapshot;
+    });
+
+    try {
+      await expect(
+        syncCollection(makeCollection(), { apiFileUpdateTime: remoteTime })
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(findByIdSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      findByIdSpy.mockRestore();
+    }
+
+    expect(mocks.ensureTraining).not.toHaveBeenCalled();
+    const stored = await readStored();
+    expect(stored?.name).toBe('Doc');
+    expect(stored?.metadata ?? {}).toEqual({});
+    expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
+  });
+
   it('重训状态只读取一次最新快照，409 时不拉正文也不写入', async () => {
     const metadata = pairedMetadata();
     await seedCollection({ metadata, training: pendingTraining });
@@ -476,5 +551,87 @@ describe('syncCollection 预筛命中前校验重训状态', () => {
     expect(stored?.name).toBe('Doc');
     expect(stored?.metadata).toEqual(metadata);
     expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
+  });
+
+  it('预筛命中后在事务复查中发现重训，返回 409 且不改名', async () => {
+    const metadata = pairedMetadata();
+    await seedCollection({ metadata });
+    const staleSnapshot = await readStored();
+    if (!staleSnapshot) throw new Error('seed missing');
+    await connectionMongo.connection
+      .collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(ids.collection) },
+        { $set: { training: pendingTraining } }
+      );
+    const getFileDetail = vi.fn().mockResolvedValue({
+      success: true,
+      data: { updateTime: remoteTime, name: 'Renamed' }
+    });
+    mocks.getApiRequest.mockResolvedValue({ getFileDetail });
+    const repoInstance = resolveRepoInstance(DatasetCollectionRepoToken);
+    const originalFindById = repoInstance.findById.bind(repoInstance);
+    let findByIdCalls = 0;
+    const findByIdSpy = vi.spyOn(repoInstance, 'findById').mockImplementation(async (params) => {
+      findByIdCalls += 1;
+      if (findByIdCalls === 1) return staleSnapshot;
+      return originalFindById(params);
+    });
+
+    try {
+      await expect(syncCollection(makeCollection({ metadata }))).rejects.toMatchObject({
+        statusCode: 409
+      });
+      expect(findByIdSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      findByIdSpy.mockRestore();
+    }
+
+    expect(mocks.read).not.toHaveBeenCalled();
+    const stored = await readStored();
+    expect(stored?.name).toBe('Doc');
+    expect(stored?.metadata).toEqual(metadata);
+    expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
+  });
+
+  it('预筛命中后在事务复查中不再满足条件，回退正文校验并跳过改名', async () => {
+    const metadata = pairedMetadata();
+    await seedCollection({ metadata });
+    const staleSnapshot = await readStored();
+    if (!staleSnapshot) throw new Error('seed missing');
+    await connectionMongo.connection
+      .collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(ids.collection) },
+        { $set: { parseIncomplete: true } }
+      );
+    const getFileDetail = vi.fn().mockResolvedValue({
+      success: true,
+      data: { updateTime: remoteTime, name: 'Renamed' }
+    });
+    mocks.getApiRequest.mockResolvedValue({ getFileDetail });
+    const repoInstance = resolveRepoInstance(DatasetCollectionRepoToken);
+    const originalFindById = repoInstance.findById.bind(repoInstance);
+    let findByIdCalls = 0;
+    const findByIdSpy = vi.spyOn(repoInstance, 'findById').mockImplementation(async (params) => {
+      findByIdCalls += 1;
+      if (findByIdCalls === 1) return staleSnapshot;
+      return originalFindById(params);
+    });
+
+    try {
+      await expect(syncCollection(makeCollection({ metadata }))).resolves.toBe(
+        DatasetCollectionSyncResultEnum.success
+      );
+      expect(findByIdSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      findByIdSpy.mockRestore();
+    }
+
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureTraining).toHaveBeenCalledTimes(1);
+    const stored = await readStored();
+    expect(stored?.name).toBe('Doc');
+    expect(stored?.metadata).toEqual({});
   });
 });

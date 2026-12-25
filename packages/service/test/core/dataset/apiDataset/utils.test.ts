@@ -556,6 +556,7 @@ describe('updateTime prefilter', () => {
     expect(canSkip({ apiDatasetServer: undefined })).toBe(false);
     expect(canSkip({ apiDatasetServer: { yuqueServer: { userId: 'u' } } })).toBe(false);
     expect(canSkip({ collection: syncable({ hashRawText: undefined }) })).toBe(false);
+    expect(canSkip({ collection: syncable({ parseIncomplete: true }) })).toBe(false);
     expect(canSkip({ collection: syncable({ metadata: {} }) })).toBe(false);
     expect(
       canSkip({
