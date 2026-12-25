@@ -56,8 +56,6 @@ const DATASET_QA_TRAININGS_TABLE = 'dataset_qa_trainings' as const;
 const DATASET_DATAS_TABLE = 'dataset_datas' as const;
 const DATASET_DATA_INDEXES_TABLE = 'dataset_data_indexes' as const;
 
-// 与 datasetData/oceanbase/table.ts 的 DATASET_DATA_INDEXES_STATE.array 保持一致（避免跨私有边界导入）。
-const DATASET_DATA_INDEXES_STATE_ARRAY = 2;
 const COLLECTION_GROUP_BATCH_SIZE = 200;
 const ITEM_MERGE_DEFAULT_BATCH_SIZE = 64;
 const ITEM_MERGE_MAX_BATCH_SIZE = 200;
@@ -129,7 +127,6 @@ type DatasetDataViewRow = {
   index_status: string | null;
   index_error: number | null;
   index_error_msg: string | null;
-  indexes_state: number;
   training_index_size: number | null;
 };
 
@@ -1307,14 +1304,13 @@ export class OceanBaseDatasetTrainingErrorRepository
         .leftJoin(`${DATASET_DATA_INDEXES_TABLE} as idx`, (join) =>
           join
             .onRef('idx.dataset_data_id', '=', 'd._id')
-            // 仅在 draft_indexes 为 SQL NULL 或 JSON null 且主表标记持有数组时读取子索引，匹配 Mongo $ifNull 语义。
+            // 仅在 draft_indexes 为 SQL NULL 或 JSON null 时读取子索引，匹配 Mongo $ifNull 语义（子表 0 行统一返回 []）。
             .on((eb) =>
               eb.or([
                 eb('d.draft_indexes', 'is', null),
                 sql<SqlBool>`JSON_TYPE(${sql.ref('d.draft_indexes')}) = 'NULL'`
               ])
             )
-            .on('d.indexes_state', '=', DATASET_DATA_INDEXES_STATE_ARRAY)
         )
         .select([
           'd._id',
@@ -1335,7 +1331,6 @@ export class OceanBaseDatasetTrainingErrorRepository
           sql<string | null>`JSON_TYPE(${sql.ref('d.draft_indexes')})`.as(
             'draft_indexes_json_type'
           ),
-          'd.indexes_state',
           'd.chunk_index',
           'd.index_status',
           'd.index_error',
