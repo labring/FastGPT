@@ -16530,10 +16530,12 @@
                           ],
                           "additionalProperties": false
                         },
-                        "description": "上下文预览"
+                        "description": "上下文预览",
+                        "deprecated": true
                       },
                       "required": false,
-                      "description": "上下文预览"
+                      "description": "上下文预览",
+                      "deprecated": true
                     },
                     {
                       "name": "finishReason",
@@ -17820,6 +17822,7 @@
                 "loadCustomFeedbacks",
                 "type",
                 "includeDeleted",
+                "responseDetailMode",
                 "pageNum",
                 "customUid",
                 "authProxy"
@@ -17898,6 +17901,16 @@
                     },
                     "required": false,
                     "description": "是否包含已删除的记录"
+                  },
+                  {
+                    "name": "responseDetailMode",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["preview", "full"],
+                      "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+                    },
+                    "required": false,
+                    "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
                   },
                   {
                     "name": "pageNum",
@@ -18013,6 +18026,7 @@
                 "loadCustomFeedbacks",
                 "type",
                 "includeDeleted",
+                "responseDetailMode",
                 "customUid",
                 "authProxy",
                 "pageSize",
@@ -18075,6 +18089,16 @@
                     },
                     "required": false,
                     "description": "是否包含已删除的记录"
+                  },
+                  {
+                    "name": "responseDetailMode",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["preview", "full"],
+                      "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+                    },
+                    "required": false,
+                    "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
                   },
                   {
                     "name": "customUid",
@@ -24347,10 +24371,12 @@
                                             ],
                                             "additionalProperties": false
                                           },
-                                          "description": "上下文预览"
+                                          "description": "上下文预览",
+                                          "deprecated": true
                                         },
                                         "required": false,
-                                        "description": "上下文预览"
+                                        "description": "上下文预览",
+                                        "deprecated": true
                                       },
                                       {
                                         "name": "finishReason",
@@ -27005,6 +27031,28 @@
                 },
                 "required": true,
                 "description": "继承权限"
+              },
+              {
+                "name": "collectionPermissionTask",
+                "schema": {
+                  "kind": "object",
+                  "properties": [
+                    {
+                      "name": "enable",
+                      "schema": {
+                        "kind": "primitive",
+                        "type": "boolean",
+                        "description": "正在开启文档权限，false 表示正在清理"
+                      },
+                      "required": true,
+                      "description": "正在开启文档权限，false 表示正在清理"
+                    }
+                  ],
+                  "additionalProperties": false,
+                  "description": "文档权限切换中，仅公开方向"
+                },
+                "required": false,
+                "description": "文档权限切换中，仅公开方向"
               },
               {
                 "name": "collectionPermissionEnabled",
@@ -33697,6 +33745,28 @@
                           },
                           "required": true,
                           "description": "继承权限"
+                        },
+                        {
+                          "name": "collectionPermissionTask",
+                          "schema": {
+                            "kind": "object",
+                            "properties": [
+                              {
+                                "name": "enable",
+                                "schema": {
+                                  "kind": "primitive",
+                                  "type": "boolean",
+                                  "description": "正在开启文档权限，false 表示正在清理"
+                                },
+                                "required": true,
+                                "description": "正在开启文档权限，false 表示正在清理"
+                              }
+                            ],
+                            "additionalProperties": false,
+                            "description": "文档权限切换中，仅公开方向"
+                          },
+                          "required": false,
+                          "description": "文档权限切换中，仅公开方向"
                         },
                         {
                           "name": "collectionPermissionEnabled",
@@ -55700,10 +55770,12 @@
                   ],
                   "additionalProperties": false
                 },
-                "description": "上下文预览"
+                "description": "上下文预览",
+                "deprecated": true
               },
               "required": false,
-              "description": "上下文预览"
+              "description": "上下文预览",
+              "deprecated": true
             },
             {
               "name": "finishReason",
@@ -56990,6 +57062,7 @@
         "loadCustomFeedbacks",
         "type",
         "includeDeleted",
+        "responseDetailMode",
         "pageNum",
         "customUid",
         "authProxy"
@@ -57068,6 +57141,16 @@
             },
             "required": false,
             "description": "是否包含已删除的记录"
+          },
+          {
+            "name": "responseDetailMode",
+            "schema": {
+              "kind": "enum",
+              "values": ["preview", "full"],
+              "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+            },
+            "required": false,
+            "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
           },
           {
             "name": "pageNum",
@@ -57183,6 +57266,7 @@
         "loadCustomFeedbacks",
         "type",
         "includeDeleted",
+        "responseDetailMode",
         "customUid",
         "authProxy",
         "pageSize",
@@ -57245,6 +57329,16 @@
             },
             "required": false,
             "description": "是否包含已删除的记录"
+          },
+          {
+            "name": "responseDetailMode",
+            "schema": {
+              "kind": "enum",
+              "values": ["preview", "full"],
+              "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+            },
+            "required": false,
+            "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
           },
           {
             "name": "customUid",
@@ -63496,10 +63590,12 @@
                                     ],
                                     "additionalProperties": false
                                   },
-                                  "description": "上下文预览"
+                                  "description": "上下文预览",
+                                  "deprecated": true
                                 },
                                 "required": false,
-                                "description": "上下文预览"
+                                "description": "上下文预览",
+                                "deprecated": true
                               },
                               {
                                 "name": "finishReason",
@@ -67734,6 +67830,28 @@
                   "description": "继承权限"
                 },
                 {
+                  "name": "collectionPermissionTask",
+                  "schema": {
+                    "kind": "object",
+                    "properties": [
+                      {
+                        "name": "enable",
+                        "schema": {
+                          "kind": "primitive",
+                          "type": "boolean",
+                          "description": "正在开启文档权限，false 表示正在清理"
+                        },
+                        "required": true,
+                        "description": "正在开启文档权限，false 表示正在清理"
+                      }
+                    ],
+                    "additionalProperties": false,
+                    "description": "文档权限切换中，仅公开方向"
+                  },
+                  "required": false,
+                  "description": "文档权限切换中，仅公开方向"
+                },
+                {
                   "name": "collectionPermissionEnabled",
                   "schema": {
                     "kind": "primitive",
@@ -71397,6 +71515,28 @@
             },
             "required": true,
             "description": "继承权限"
+          },
+          {
+            "name": "collectionPermissionTask",
+            "schema": {
+              "kind": "object",
+              "properties": [
+                {
+                  "name": "enable",
+                  "schema": {
+                    "kind": "primitive",
+                    "type": "boolean",
+                    "description": "正在开启文档权限，false 表示正在清理"
+                  },
+                  "required": true,
+                  "description": "正在开启文档权限，false 表示正在清理"
+                }
+              ],
+              "additionalProperties": false,
+              "description": "文档权限切换中，仅公开方向"
+            },
+            "required": false,
+            "description": "文档权限切换中，仅公开方向"
           },
           {
             "name": "collectionPermissionEnabled",

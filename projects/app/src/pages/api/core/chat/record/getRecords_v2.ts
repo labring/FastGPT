@@ -22,13 +22,14 @@ import {
 } from '@fastgpt/global/core/chat/utils';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { sanitizeOutLinkError } from '@fastgpt/service/core/workflow/transport/errors';
 import {
   GetRecordsV2BodySchema,
   GetRecordsV2ResponseSchema,
   type GetRecordsV2ResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 
-async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> {
+export async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> {
   const {
     customUid,
     authProxy,
@@ -42,6 +43,7 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
     nextId,
     prevId,
     includeDeleted = false,
+    responseDetailMode,
     outLinkAuthData
   } = parseApiInput({ req, bodySchema: GetRecordsV2BodySchema }).body;
 
@@ -71,104 +73,99 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
   const resolvedSourceType = authRes.sourceType;
   const resolvedSourceId = authRes.sourceId;
 
-  const appType =
-    resolvedSourceType === ChatSourceTypeEnum.app
-      ? await injectRepo(AppRepoToken).findTypeById({ id: resolvedSourceId })
-      : null;
-
-  if (resolvedSourceType === ChatSourceTypeEnum.app && !appType) {
-    return Promise.reject(AppErrEnum.unExist);
-  }
-  const isPlugin = appType === AppTypeEnum.workflowTool;
   const isOutLink = authRes.authType === GetChatTypeEnum.outLink;
 
-  const commonField =
-    'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg';
-  const fieldMap = {
-    [GetChatTypeEnum.normal]: loadCustomFeedbacks
-      ? (`${commonField} customFeedbacks isFeedbackRead deleteTime` as const)
-      : commonField,
-    [GetChatTypeEnum.outLink]: commonField,
-    [GetChatTypeEnum.home]: commonField
-  } as const;
+  try {
+    const appType =
+      resolvedSourceType === ChatSourceTypeEnum.app
+        ? await injectRepo(AppRepoToken).findTypeById({ id: resolvedSourceId })
+        : null;
 
-  const result = await getChatItems({
-    includeDeleted,
-    sourceType: resolvedSourceType,
-    sourceId: resolvedSourceId,
-    chatId,
-    field: fieldMap[type],
-    limit: pageSize,
-    initialId,
-    prevId,
-    nextId,
-    completeRound: true,
-    nodeResponseMode: isPlugin ? 'full' : 'preview'
-  });
+    if (resolvedSourceType === ChatSourceTypeEnum.app && !appType) {
+      return Promise.reject(AppErrEnum.unExist);
+    }
+    const isPlugin = appType === AppTypeEnum.workflowTool;
+    const isPluginFullMode = isPlugin && responseDetailMode !== 'preview';
 
-  result.histories = stripInternalInteractiveFields(result.histories);
+    const commonField =
+      'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg';
+    const fieldMap = {
+      [GetChatTypeEnum.normal]: loadCustomFeedbacks
+        ? (`${commonField} customFeedbacks isFeedbackRead deleteTime` as const)
+        : commonField,
+      [GetChatTypeEnum.outLink]: commonField,
+      [GetChatTypeEnum.home]: commonField
+    } as const;
 
-  // Presign file urls
-  result.histories = await addPreviewUrlToChatItems({
-    histories: result.histories,
-    type: isPlugin ? 'workflowTool' : 'chatFlow'
-  });
-
-  // Remove important information
-  if (isOutLink && appType !== AppTypeEnum.workflowTool) {
-    result.histories = result.histories.map((rawItem) => {
-      if (rawItem.obj !== ChatRoleEnum.AI) return rawItem;
-
-      const item = sanitizeOutLinkChatHistoryItem(rawItem, authRes.showCite);
-      if (authRes.showRunningStatus === false) {
-        item.value = item.value.filter(
-          (v) =>
-            v.text?.content ||
-            v.reasoning?.content ||
-            v.interactive ||
-            v.plan ||
-            // 不返回 tool 和 skill
-            (!v.tools && !v.skills)
-        );
-      } else if (authRes.showSkillReferences === false) {
-        item.value = item.value.filter((v) => !v.skills);
-      }
-      return item;
+    const result = await getChatItems({
+      includeDeleted,
+      sourceType: resolvedSourceType,
+      sourceId: resolvedSourceId,
+      chatId,
+      field: fieldMap[type],
+      limit: pageSize,
+      initialId,
+      prevId,
+      nextId,
+      completeRound: true,
+      nodeResponseMode: isPluginFullMode ? 'full' : 'preview'
     });
-  } else if (authRes.canWrite === false) {
-    result.histories.forEach((item) => {
-      if (item.obj === ChatRoleEnum.AI && item.responseData) {
-        item.responseData = stripModerationRecordsFromNodeResponses(item.responseData);
-      }
+
+    result.histories = stripInternalInteractiveFields(result.histories);
+
+    // Presign file urls
+    result.histories = await addPreviewUrlToChatItems({
+      histories: result.histories,
+      type: isPlugin ? 'workflowTool' : 'chatFlow'
     });
+
+    // Remove important information
+    if (isOutLink) {
+      result.histories = result.histories.map((rawItem) =>
+        sanitizeOutLinkChatHistoryItem(rawItem, {
+          showCite: authRes.showCite,
+          isPlugin,
+          showRunningStatus: authRes.showRunningStatus,
+          showSkillReferences: authRes.showSkillReferences
+        })
+      );
+    } else if (authRes.canWrite === false) {
+      result.histories.forEach((item) => {
+        if (item.obj === ChatRoleEnum.AI && item.responseData) {
+          item.responseData = stripModerationRecordsFromNodeResponses(item.responseData);
+        }
+      });
+    }
+    if (!authRes.showCite) {
+      result.histories.forEach((item) => {
+        if (item.obj === ChatRoleEnum.AI) {
+          item.value = removeAIResponseCite(item.value, false);
+        }
+      });
+    }
+
+    const list = isPluginFullMode
+      ? result.histories
+      : transformPreviewHistories(result.histories, authRes.showCite);
+    const first = list[0];
+    const last = list.at(-1);
+
+    return GetRecordsV2ResponseSchema.parse({
+      list: list.map((item) => ({
+        ...item,
+        // 已弃用的兼容别名；聊天业务使用 dataId，旧客户端暂时继续接收 id。
+        id: item.dataId!
+      })),
+      total: result.total,
+      hasMorePrev: result.hasMorePrev,
+      hasMoreNext: result.hasMoreNext,
+      // 分页结果已补齐轮次边界，游标只需携带 dataId，角色由翻页方向确定。
+      prevCursor: result.hasMorePrev && first ? first.dataId : null,
+      nextCursor: result.hasMoreNext && last ? last.dataId : null
+    });
+  } catch (error) {
+    throw isOutLink ? sanitizeOutLinkError(error) : error;
   }
-  if (!authRes.showCite) {
-    result.histories.forEach((item) => {
-      if (item.obj === ChatRoleEnum.AI) {
-        item.value = removeAIResponseCite(item.value, false);
-      }
-    });
-  }
-
-  const list = isPlugin
-    ? result.histories
-    : transformPreviewHistories(result.histories, authRes.showCite);
-  const first = list[0];
-  const last = list.at(-1);
-
-  return GetRecordsV2ResponseSchema.parse({
-    list: list.map((item) => ({
-      ...item,
-      // 已弃用的兼容别名；聊天业务使用 dataId，旧客户端暂时继续接收 id。
-      id: item.dataId!
-    })),
-    total: result.total,
-    hasMorePrev: result.hasMorePrev,
-    hasMoreNext: result.hasMoreNext,
-    // 分页结果已补齐轮次边界，游标只需携带 dataId，角色由翻页方向确定。
-    prevCursor: result.hasMorePrev && first ? first.dataId : null,
-    nextCursor: result.hasMoreNext && last ? last.dataId : null
-  });
 }
 
 export default NextAPI(handler);

@@ -22,6 +22,8 @@ export type ChatSubagentItemMongoDoc = {
   createdAt: Date;
   input: unknown;
   steps: unknown;
+  /** 超阈值子 Agent `{ input, steps }` 直卸 S3 的对象键指针（外置时库内 `input`/`steps` 为 `[]`）。 */
+  offloadKey?: string;
 };
 
 const ChatSubagentItemMongoSchema = new Schema(
@@ -38,7 +40,8 @@ const ChatSubagentItemMongoSchema = new Schema(
     status: { type: String, enum: [...SUB_AGENT_RUN_STATUS_VALUES], required: true },
     createdAt: { type: Date, required: true },
     input: { type: Schema.Types.Mixed, required: true },
-    steps: { type: Schema.Types.Mixed, required: true }
+    steps: { type: Schema.Types.Mixed, required: true },
+    offloadKey: { type: String, default: undefined }
   },
   { minimize: false, timestamps: false, versionKey: false }
 );

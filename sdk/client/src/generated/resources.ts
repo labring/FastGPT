@@ -447,6 +447,7 @@ const CHAT_RECORDS_LIST_SPEC: OperationSpec = {
     'loadCustomFeedbacks',
     'type',
     'includeDeleted',
+    'responseDetailMode',
     'pageNum',
     'customUid',
     'authProxy'
@@ -469,6 +470,7 @@ const CHAT_RECORDS_LIST_BY_ANCHOR_SPEC: OperationSpec = {
     'loadCustomFeedbacks',
     'type',
     'includeDeleted',
+    'responseDetailMode',
     'customUid',
     'authProxy',
     'pageSize',

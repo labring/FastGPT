@@ -16,6 +16,7 @@ import {
   type SubAgentRunStatus
 } from '@fastgpt/global/core/chat/constants';
 import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { hydrateSubagentRuns } from '../../../../../../chat/offload';
 
 /** Tool 模式 chatAgent 对外暴露的可选续跑入参名。 */
 export const RESUME_AGENT_ID_PARAM_KEY = 'resumeAgentId';
@@ -137,17 +138,24 @@ const runsToHistories = (runs: readonly ChatSubagentRunRead[]): ChatItemMiniType
     { obj: ChatRoleEnum.AI, value: run.steps }
   ]);
 
-const querySubSessionRuns = (
-  repo: ChatSubagentItemRepository,
-  scope: SubAgentRootScope,
-  subSessionId: string
-) =>
+const querySubSessionRuns = ({
+  repo,
+  scope,
+  subSessionId,
+  beforeRunSeq
+}: {
+  repo: ChatSubagentItemRepository;
+  scope: SubAgentRootScope;
+  subSessionId: string;
+  beforeRunSeq?: number;
+}) =>
   repo.findRunsBySubSession({
     teamId: scope.teamId,
     rootSourceType: scope.sourceType,
     rootSourceId: scope.sourceId,
     rootChatId: scope.chatId,
-    subSessionId
+    subSessionId,
+    ...(beforeRunSeq !== undefined ? { beforeRunSeq } : {})
   });
 
 /**
@@ -179,7 +187,7 @@ export const resolveSubAgentSessionForRun = async ({
   }
   const subSessionId = parsedId.data;
 
-  const runs = await querySubSessionRuns(repo, scope, subSessionId);
+  const runs = await querySubSessionRuns({ repo, scope, subSessionId });
   if (runs.length === 0) {
     return fail(
       `Sub-agent "${subSessionId}" was not found or does not belong to the current conversation. Omit resumeAgentId to start a new sub-agent.`
@@ -198,9 +206,14 @@ export const resolveSubAgentSessionForRun = async ({
     );
   }
 
+  const hydratedRuns = await hydrateSubagentRuns({
+    runs: validRuns,
+    sourceType: scope.sourceType,
+    sourceId: scope.sourceId
+  });
   const runSeq = runs[runs.length - 1].runSeq + 1;
   const parentRunSeq = validRuns[validRuns.length - 1].runSeq;
-  return { ok: true, subSessionId, runSeq, parentRunSeq, histories: runsToHistories(validRuns) };
+  return { ok: true, subSessionId, runSeq, parentRunSeq, histories: runsToHistories(hydratedRuns) };
 };
 
 /**
@@ -224,7 +237,7 @@ export const loadSubAgentPriorHistories = async ({
 }): Promise<ChatItemMiniType[]> => {
   if (beforeRunSeq <= 1) return [];
 
-  const runs = await querySubSessionRuns(repo, scope, subSessionId);
+  const runs = await querySubSessionRuns({ repo, scope, subSessionId, beforeRunSeq });
   const priorRuns = runs.filter((run) => run.runSeq < beforeRunSeq);
   if (priorRuns.length === 0 || priorRuns[0].targetAppId !== normalizeEntityId(targetAppId)) {
     return [];
@@ -235,5 +248,10 @@ export const loadSubAgentPriorHistories = async ({
     runs: priorRuns,
     targetParentRunSeq: parentRunSeq
   });
-  return runsToHistories(validRuns);
+  const hydratedRuns = await hydrateSubagentRuns({
+    runs: validRuns,
+    sourceType: scope.sourceType,
+    sourceId: scope.sourceId
+  });
+  return runsToHistories(hydratedRuns);
 };

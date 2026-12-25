@@ -1093,7 +1093,7 @@ class ChatRecordsGetResponseDataResItem(FastGPTResponseModel):
     max_token: float | None = Field(default=None, validation_alias=AliasChoices("max_token", "maxToken"), serialization_alias="maxToken", description="最大 token")
     quote_list: list[ChatRecordsGetResponseDataResItemQuoteListItem] | None = Field(default=None, validation_alias=AliasChoices("quote_list", "quoteList"), serialization_alias="quoteList", description="知识库引用列表")
     reasoning_text: str | None = Field(default=None, validation_alias=AliasChoices("reasoning_text", "reasoningText"), serialization_alias="reasoningText", description="思考文本")
-    history_preview: list[ChatRecordsGetResponseDataResItemHistoryPreviewItem] | None = Field(default=None, validation_alias=AliasChoices("history_preview", "historyPreview"), serialization_alias="historyPreview", description="上下文预览")
+    history_preview: list[ChatRecordsGetResponseDataResItemHistoryPreviewItem] | None = Field(default=None, validation_alias=AliasChoices("history_preview", "historyPreview"), serialization_alias="historyPreview", description="上下文预览", deprecated=True)
     finish_reason: None | Literal["error", "close", "abnormal_close", "stop", "length", "tool_calls", "content_filter", "function_call"] = Field(default=None, validation_alias=AliasChoices("finish_reason", "finishReason"), serialization_alias="finishReason", description="模型完成原因")
     embedding_model: str | None = Field(default=None, validation_alias=AliasChoices("embedding_model", "embeddingModel"), serialization_alias="embeddingModel", description="嵌入模型")
     embedding_tokens: float | None = Field(default=None, validation_alias=AliasChoices("embedding_tokens", "embeddingTokens"), serialization_alias="embeddingTokens", description="嵌入 token")
@@ -1171,6 +1171,7 @@ class ChatRecordsListReq(FastGPTRequestModel):
     load_custom_feedbacks: bool | None = Field(default=None, validation_alias=AliasChoices("load_custom_feedbacks", "loadCustomFeedbacks"), serialization_alias="loadCustomFeedbacks", description="是否加载自定义反馈")
     type: Literal["normal", "outLink", "home"] | None = Field(default=None, description="获取类型，影响数据过滤规则")
     include_deleted: bool | None = Field(default=None, validation_alias=AliasChoices("include_deleted", "includeDeleted"), serialization_alias="includeDeleted", description="是否包含已删除的记录")
+    response_detail_mode: Literal["preview", "full"] | None = Field(default=None, validation_alias=AliasChoices("response_detail_mode", "responseDetailMode"), serialization_alias="responseDetailMode", description="响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）")
     page_num: int | None = Field(default=None, validation_alias=AliasChoices("page_num", "pageNum"), serialization_alias="pageNum", description="页码，从 1 开始；传入 offset 时忽略")
     custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
@@ -1189,6 +1190,7 @@ class ChatRecordsListByAnchorReq(FastGPTRequestModel):
     load_custom_feedbacks: bool | None = Field(default=None, validation_alias=AliasChoices("load_custom_feedbacks", "loadCustomFeedbacks"), serialization_alias="loadCustomFeedbacks", description="是否加载自定义反馈")
     type: Literal["normal", "outLink", "home"] | None = Field(default=None, description="获取类型，影响数据过滤规则")
     include_deleted: bool | None = Field(default=None, validation_alias=AliasChoices("include_deleted", "includeDeleted"), serialization_alias="includeDeleted", description="是否包含已删除的记录")
+    response_detail_mode: Literal["preview", "full"] | None = Field(default=None, validation_alias=AliasChoices("response_detail_mode", "responseDetailMode"), serialization_alias="responseDetailMode", description="响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）")
     custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
     page_size: int | None = Field(default=None, validation_alias=AliasChoices("page_size", "pageSize"), serialization_alias="pageSize", description="每页参考消息条数，默认 20，最多 500；为补齐轮次边界，实际返回条数可能略超")
@@ -1933,6 +1935,11 @@ class DatasetsCollectionsDetailResTagsItemVariant1(FastGPTResponseModel):
 DatasetsCollectionsDetailResTagsItem: TypeAlias = str | DatasetsCollectionsDetailResTagsItemVariant1
 
 
+class DatasetsCollectionsDetailResDatasetCollectionPermissionTask(FastGPTResponseModel):
+    """文档权限切换中，仅公开方向"""
+    enable: bool = Field(description="正在开启文档权限，false 表示正在清理")
+
+
 class DatasetsCollectionsDetailResDatasetWebsiteConfig(FastGPTResponseModel):
     """网站配置"""
     url: str = Field(description="网站 URL")
@@ -2050,6 +2057,7 @@ class DatasetsCollectionsDetailResDataset(FastGPTResponseModel):
     create_time: str = Field(validation_alias=AliasChoices("create_time", "createTime"), serialization_alias="createTime", description="创建时间")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     inherit_permission: bool = Field(validation_alias=AliasChoices("inherit_permission", "inheritPermission"), serialization_alias="inheritPermission", description="继承权限")
+    collection_permission_task: DatasetsCollectionsDetailResDatasetCollectionPermissionTask | None = Field(default=None, validation_alias=AliasChoices("collection_permission_task", "collectionPermissionTask"), serialization_alias="collectionPermissionTask", description="文档权限切换中，仅公开方向")
     collection_permission_enabled: bool | None = Field(default=None, validation_alias=AliasChoices("collection_permission_enabled", "collectionPermissionEnabled"), serialization_alias="collectionPermissionEnabled", description="collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）")
     avatar: str = Field(description="头像")
     name: str = Field(description="名称")
@@ -2580,6 +2588,7 @@ class DatasetsDetailRes(FastGPTResponseModel):
     tmb_id: str = Field(validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="团队成员 ID")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     inherit_permission: bool = Field(validation_alias=AliasChoices("inherit_permission", "inheritPermission"), serialization_alias="inheritPermission", description="继承权限")
+    collection_permission_task: DatasetsCollectionsDetailResDatasetCollectionPermissionTask | None = Field(default=None, validation_alias=AliasChoices("collection_permission_task", "collectionPermissionTask"), serialization_alias="collectionPermissionTask", description="文档权限切换中，仅公开方向")
     collection_permission_enabled: bool | None = Field(default=None, validation_alias=AliasChoices("collection_permission_enabled", "collectionPermissionEnabled"), serialization_alias="collectionPermissionEnabled", description="collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）")
     avatar: str = Field(description="头像")
     name: str = Field(description="名称")

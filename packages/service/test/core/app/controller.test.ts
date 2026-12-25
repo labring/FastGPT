@@ -55,6 +55,7 @@ const mocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn<() => Promise<void>>(),
   scheduleChatFilesDeletionByPrefix: vi.fn(),
   scheduleToolOutputSpillDeletionByPrefix: vi.fn(),
+  scheduleChatResponseOffloadDeletionByPrefix: vi.fn(),
   removeImageByPath: vi.fn<() => Promise<void>>(),
   removeEvaluationJob: vi.fn<(evalId: string) => Promise<void>>()
 }));
@@ -70,6 +71,11 @@ vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
 vi.mock('@fastgpt/service/common/s3/sources/toolOutputSpill', () => ({
   getS3ToolOutputSpillSource: () => ({
     scheduleDeletionByPrefix: mocks.scheduleToolOutputSpillDeletionByPrefix
+  })
+}));
+vi.mock('@fastgpt/service/common/s3/sources/chatResponseOffload', () => ({
+  getS3ChatResponseOffloadSource: () => ({
+    scheduleDeletionByPrefix: mocks.scheduleChatResponseOffloadDeletionByPrefix
   })
 }));
 vi.mock('@fastgpt/service/common/file/image/controller', () => ({
@@ -208,6 +214,7 @@ describe('deleteAppDataProcessor', () => {
         tx: expect.anything()
       });
       expect(mocks.scheduleToolOutputSpillDeletionByPrefix).toHaveBeenCalledTimes(3);
+      expect(mocks.scheduleChatResponseOffloadDeletionByPrefix).toHaveBeenCalledTimes(3);
     }
   );
 

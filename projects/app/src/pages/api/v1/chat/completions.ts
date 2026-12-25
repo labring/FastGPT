@@ -49,7 +49,10 @@ import { getIpFromRequest } from '@fastgpt/service/common/geo';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
-import { isWorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
+import {
+  isWorkflowServiceUnavailableError,
+  sanitizeOutLinkError
+} from '@fastgpt/service/core/workflow/transport/errors';
 import {
   assertWorkflowInputWithinTransportLimit,
   settleUnstartedPreparedRound,
@@ -417,25 +420,26 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         error: err
       });
     }
-    if (isWorkflowServiceUnavailableError(err) && !res.headersSent) {
+    const visibleErr = shareId ? sanitizeOutLinkError(err) : err;
+    if (isWorkflowServiceUnavailableError(visibleErr) && !res.headersSent) {
       await releaseGenerationLeaseOnce();
       jsonRes(res, {
         code: 503,
-        error: err
+        error: visibleErr
       });
       return;
     }
     if (stream) {
       if (streamResponseContext) {
-        streamResponseContext.writeStreamError(err);
+        streamResponseContext.writeStreamError(visibleErr);
       } else {
-        sseErrRes(res, err);
+        sseErrRes(res, visibleErr);
       }
     } else {
       await releaseGenerationLeaseOnce();
       jsonRes(res, {
         code: 500,
-        error: err
+        error: visibleErr
       });
     }
   } finally {
@@ -509,8 +513,8 @@ const authShareChat = async ({
     apikey: '',
     authType,
     canReadModerationRecords: false,
-    // 工作流工具的分享运行需要把完整节点链路返回给运行面板；普通对话仍按公开字段过滤。
-    responseAllData: app.type === AppTypeEnum.workflowTool,
+    // 外链请求绝不放行 responseAllData；工作流工具经 filterOutLinkPluginNodeResponseData 裁剪。
+    responseAllData: false,
     showCite,
     outLinkUserId: uid,
     hasVerifiedMember,

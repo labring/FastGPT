@@ -48,6 +48,9 @@ public final class DatasetsDetailRes {
   @JsonProperty("inheritPermission")
   private Boolean inheritPermission;
 
+  @JsonProperty("collectionPermissionTask")
+  private DatasetsDetailResCollectionPermissionTask collectionPermissionTask;
+
   @JsonProperty("collectionPermissionEnabled")
   private Boolean collectionPermissionEnabled;
 
@@ -204,6 +207,14 @@ public final class DatasetsDetailRes {
   @JsonProperty("inheritPermission")
   public Boolean inheritPermission() {
     return inheritPermission;
+  }
+
+  /**
+   * 文档权限切换中，仅公开方向
+   */
+  @JsonProperty("collectionPermissionTask")
+  public DatasetsDetailResCollectionPermissionTask collectionPermissionTask() {
+    return collectionPermissionTask;
   }
 
   /**
@@ -471,6 +482,39 @@ public final class DatasetsDetailRes {
   @JsonAnyGetter
   public Map<String, Object> additionalProperties() {
     return Collections.unmodifiableMap(additionalProperties);
+  }
+
+  /**
+   * 文档权限切换中，仅公开方向
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResCollectionPermissionTask {
+    @JsonProperty("enable")
+    private Boolean enable;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResCollectionPermissionTask() {}
+
+    /**
+     * 正在开启文档权限，false 表示正在清理
+     */
+    @JsonProperty("enable")
+    public Boolean enable() {
+      return enable;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
   }
 
   /**

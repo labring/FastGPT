@@ -2,6 +2,7 @@ import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
   filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
   isToolExecutionResponse
 } from '@fastgpt/global/core/chat/utils';
 import {
@@ -103,6 +104,8 @@ export const createWorkflowEntryNodeResponseSink = (
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    isOutLink?: boolean;
+    isPlugin?: boolean;
   } & (
       | { writer: WorkflowNodeResponseWriter }
       | { output: WorkflowNodeResponseOutputLike }
@@ -291,23 +294,31 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
+  private readonly isOutLink: boolean;
+  private readonly isPlugin: boolean;
   private closed = false;
 
   constructor({
     writer,
     apiVersion,
     responseAllData = true,
-    responseDetail = true
+    responseDetail = true,
+    isOutLink = false,
+    isPlugin = false
   }: {
     writer: WorkflowNodeResponseWriter;
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    isOutLink?: boolean;
+    isPlugin?: boolean;
   }) {
     this.writer = writer;
     this.apiVersion = apiVersion;
     this.responseAllData = responseAllData;
     this.responseDetail = responseDetail;
+    this.isOutLink = isOutLink;
+    this.isPlugin = isPlugin;
   }
 
   /** 接收一批同一调度步骤产生的响应，保持 writer 的批量写入顺序并发布可见响应。 */
@@ -338,12 +349,19 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       }
 
       const responsesToEmit = targetResponses.filter((_, index) => inputs[index]?.emit !== false);
-      const visibleResponses = this.responseAllData
-        ? responsesToEmit
-        : filterNodeResponseTreeData({
-            nodeResponses: responsesToEmit,
-            responseDetail: this.responseDetail
-          });
+      const visibleResponses =
+        this.isOutLink && this.isPlugin
+          ? filterOutLinkPluginNodeResponseData({
+              nodeResponses: responsesToEmit,
+              responseDetail: this.responseDetail
+            })
+          : this.responseAllData && !this.isOutLink
+            ? responsesToEmit
+            : filterNodeResponseTreeData({
+                nodeResponses: responsesToEmit,
+                responseDetail: this.responseDetail,
+                isOutLink: this.isOutLink
+              });
 
       visibleResponses.forEach((response) => {
         workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));

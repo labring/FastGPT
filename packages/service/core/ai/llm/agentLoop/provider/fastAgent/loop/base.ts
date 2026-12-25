@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../../../../chat/nodeResponseStorage';
 import { workflowScheduleMessages } from '../../../../../../workflow/dispatch/schedule/messages';
 import type { AgentLoopPause, AgentLoopPausedTool } from '../../../domain/result';
 import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
@@ -482,6 +483,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       }
       return { result: race.value };
     } catch (error) {
+      if (isUnrecoverableWorkflowPersistenceError(error)) throw error;
       const errText = getErrText(error);
       if (isModerationBlockErrorMessage(errText)) {
         return {

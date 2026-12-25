@@ -25,6 +25,7 @@ import {
   composeChatItemResponseData,
   normalizeChatItemResponsePreviewData
 } from './nodeResponseStorage';
+import { hydrateNodeResponseRows } from './offload';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
 import { normalizeChatItemsInteractive, parseHistoricalCompleteChatItem } from './interactiveCard';
@@ -638,15 +639,38 @@ export async function getChatItems({
     }
 
     const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
-    const rows = await chatItemResponseRepo.listByChatItemDataIds({
+    if (shouldReadNodeResponse === 'preview') {
+      const previewRows = await chatItemResponseRepo.listByChatItemDataIds({
+        sourceType,
+        sourceId,
+        chatId,
+        chatItemDataIds,
+        mode: 'preview'
+      });
+      const responsesMap = new Map<string, ChatHistoryItemResType[]>();
+      previewRows.forEach((row) => {
+        if (!row.data) return;
+        const list = responsesMap.get(row.chatItemDataId) ?? [];
+        list.push(normalizeChatItemResponsePreviewData(row.data));
+        responsesMap.set(row.chatItemDataId, list);
+      });
+      return responsesMap;
+    }
+
+    const rawFullRows = await chatItemResponseRepo.listByChatItemDataIds({
       sourceType,
       sourceId,
       chatId,
       chatItemDataIds,
-      mode: shouldReadNodeResponse
+      mode: 'full'
     });
-    const grouped = new Map<string, typeof rows>();
-    rows.forEach((row) => {
+    const fullRows = await hydrateNodeResponseRows({
+      rows: rawFullRows,
+      sourceType,
+      sourceId
+    });
+    const grouped = new Map<string, typeof fullRows>();
+    fullRows.forEach((row) => {
       const list = grouped.get(row.chatItemDataId) ?? [];
       list.push(row);
       grouped.set(row.chatItemDataId, list);
@@ -654,14 +678,7 @@ export async function getChatItems({
 
     const responsesMap = new Map<string, ChatHistoryItemResType[]>();
     grouped.forEach((itemRows, dataId) => {
-      responsesMap.set(
-        dataId,
-        shouldReadNodeResponse === 'preview'
-          ? itemRows.flatMap((row) =>
-              row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []
-            )
-          : composeChatItemResponseData({ rows: itemRows })
-      );
+      responsesMap.set(dataId, composeChatItemResponseData({ rows: itemRows }));
     });
     return responsesMap;
   };

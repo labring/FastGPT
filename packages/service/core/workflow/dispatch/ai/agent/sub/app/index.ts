@@ -5,6 +5,11 @@ import z from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { getS3ChatResponseOffloadSource } from '../../../../../../../common/s3/sources/chatResponseOffload';
+import { offloadSubagentRunPayload } from '../../../../../../chat/offload';
 import { appData2FlowNodeIO } from '@fastgpt/global/common/app/workflow';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -553,25 +558,53 @@ export const dispatchSubAgentTool = async (
           settled = true;
           try {
             if (!shouldCommit) return;
-            await injectRepo(ChatSubagentItemRepoToken).insertRun({
-              run: {
-                teamId: subAgentScope!.teamId,
-                subSessionId: subSessionId!,
-                targetAppId,
-                rootSourceType: subAgentScope!.sourceType,
-                rootSourceId: subAgentScope!.sourceId,
-                rootChatId: subAgentScope!.chatId,
-                rootChatItemDataId: subAgentScope!.responseChatItemId,
-                runSeq: runSeq!,
-                // 线性续跑（parentRunSeq === runSeq - 1）省略落盘，仅在回退分叉时持久化 parentRunSeq。
-                ...(parentRunSeq !== undefined && parentRunSeq !== runSeq! - 1
-                  ? { parentRunSeq }
-                  : {}),
-                status,
-                input: freshQuery,
-                steps: mergedSteps
-              }
-            });
+            const rowId = createEntityId();
+            const subagentRepo = injectRepo(ChatSubagentItemRepoToken);
+            const supportsOffload =
+              typeof subagentRepo.deleteBySourceWithOffloadKeys === 'function';
+            const offloaded = supportsOffload
+              ? await offloadSubagentRunPayload({
+                  rowId,
+                  sourceType: subAgentScope!.sourceType,
+                  sourceId: subAgentScope!.sourceId,
+                  input: freshQuery,
+                  steps: mergedSteps
+                })
+              : { input: freshQuery, steps: mergedSteps, offloadKey: undefined };
+            const runData = {
+              _id: rowId,
+              teamId: subAgentScope!.teamId,
+              subSessionId: subSessionId!,
+              targetAppId,
+              rootSourceType: subAgentScope!.sourceType,
+              rootSourceId: subAgentScope!.sourceId,
+              rootChatId: subAgentScope!.chatId,
+              rootChatItemDataId: subAgentScope!.responseChatItemId,
+              runSeq: runSeq!,
+              // 线性续跑（parentRunSeq === runSeq - 1）省略落盘，仅在回退分叉时持久化 parentRunSeq。
+              ...(parentRunSeq !== undefined && parentRunSeq !== runSeq! - 1
+                ? { parentRunSeq }
+                : {}),
+              status,
+              input: offloaded.input,
+              steps: offloaded.steps,
+              ...(offloaded.offloadKey ? { offloadKey: offloaded.offloadKey } : {})
+            };
+            if (offloaded.offloadKey) {
+              const offloadKey = offloaded.offloadKey;
+              await runInTransaction(
+                async (tx) => {
+                  await subagentRepo.insertRun({ run: runData, tx });
+                  await getS3ChatResponseOffloadSource().confirmPersisted({
+                    keys: [offloadKey],
+                    tx
+                  });
+                },
+                { repos: [ChatSubagentItemRepoToken, S3TtlRepoToken] }
+              );
+            } else {
+              await subagentRepo.insertRun({ run: runData });
+            }
           } catch (error) {
             if (isDbUniqueConflictError(error)) {
               const conflict = reject(

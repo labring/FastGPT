@@ -31,11 +31,13 @@ import {
  * get detail responseData by dataId, chat target and chatId
  */
 export const getChatResData = async (
-  data: GetResDataQueryType
+  data: GetResDataQueryType,
+  config?: { cancelToken?: AbortController }
 ): Promise<ChatHistoryItemResType[]> => {
   const response = await GET<ChatHistoryItemResType[]>({
     url: `/core/chat/record/getResData`,
-    params: toChatAuthQueryInput(data)
+    params: toChatAuthQueryInput(data),
+    ...(config ? { config } : {})
   });
   return normalizeArrayResponse(response, (item) =>
     normalizeChatHistoryItemRes(assertResponseObject(item, 'chat response'))

@@ -1,6 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import {
+  isDbDocumentTooLargeError,
+  isDbTransactionOutcomeUnknownError
+} from '@fastgpt/dal/db/errors';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
   ChatItemResponseReadQuoteListSchema,
@@ -18,6 +23,7 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   ChatHistoryItemResSchema,
+  ChatResponseOffloadSlotSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -38,12 +44,57 @@ import {
   stripNodeResponseChildTotalPoints,
   type MergedSparseNodeResponseItem
 } from '@fastgpt/global/core/chat/utils/mergeNode';
+import {
+  ApiHttpError,
+  CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE
+} from '../../common/http/apiError';
 import { getLogger, LogCategories } from '../../common/logger';
+import { getS3ChatResponseOffloadSource } from '../../common/s3/sources/chatResponseOffload';
+import { hydrateNodeResponseRows, offloadNodeResponseItems } from './offload';
 import { buildChatSourceWriteFields, type ChatSourceParams } from './source';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 // 常规写入失败后最多重试 3 次；仍失败再进入瘦身 fallback，避免异常详情阻断主流程。
 const NODE_RESPONSE_WRITE_RETRY_TIMES = 3;
+
+const collectPluginOffloadKeysInNode = ({
+  node,
+  registered,
+  out
+}: {
+  node: ChatHistoryItemResType;
+  registered: ReadonlySet<string>;
+  out: Set<string>;
+}) => {
+  if (node.pluginOutput && typeof node.pluginOutput === 'object') {
+    const parsed = ChatResponseOffloadSlotSchema.safeParse(node.pluginOutput);
+    if (parsed.success && registered.has(parsed.data.__offload.key)) {
+      out.add(parsed.data.__offload.key);
+    }
+  }
+  for (const field of childrenResponseFields) {
+    const list = node[field];
+    if (Array.isArray(list)) {
+      for (const child of list) collectPluginOffloadKeysInNode({ node: child, registered, out });
+    }
+  }
+};
+
+/** 权威节点响应（如 pluginOutput）无法持久化时的不可恢复 503 异常，严禁被外层工作流吞错降级。 */
+export class WorkflowPersistenceFatalError extends ApiHttpError {
+  constructor(message = CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE) {
+    super(503, message);
+    this.name = 'WorkflowPersistenceFatalError';
+  }
+}
+
+export const isUnrecoverableWorkflowPersistenceError = (error: unknown): boolean =>
+  error instanceof WorkflowPersistenceFatalError ||
+  (typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'WorkflowPersistenceFatalError') ||
+  isDbTransactionOutcomeUnknownError(error);
 
 type ChatItemResponseBase = {
   teamId: string;
@@ -78,10 +129,17 @@ type ChatItemResponseStorageRowWithId = ChatItemResponseStorageRow & {
   _id: string;
 };
 
+type PreparedChatItemResponseWriteInput = CreateChatItemResponseWriteInput & {
+  _id: string;
+};
+
 /**
  * writer 只依赖仓储的 `createMany`，单测可直接注入轻量桩，无需耦合底层数据库驱动。
  */
-export type ChatItemResponseWriterRepo = Pick<ChatItemResponseRepository, 'createMany'>;
+export type ChatItemResponseWriterRepo = Pick<
+  ChatItemResponseRepository,
+  'createMany' | 'deleteBySourceWithOffloadKeys' | 'exceedsWriteRowSizeLimit'
+>;
 
 // 新运行链路里 response.id 必有；getNanoid 只是兜底测试或异常输入，确保 DB row 可唯一定位。
 const getResponseId = (response: ChatHistoryItemResType) => response.id || getNanoid();
@@ -148,11 +206,19 @@ const keepNumber = (
   }
 };
 
+const hasAuthoritativePluginOutputInNode = (node: ChatHistoryItemResType): boolean => {
+  if (node.pluginOutput !== undefined) return true;
+  return childrenResponseFields.some((field) => {
+    const list = node[field];
+    return Array.isArray(list) && list.some(hasAuthoritativePluginOutputInNode);
+  });
+};
+
 /**
  * 构造失败 fallback row。
  *
  * 如果完整 response 因字段异常、对象过大、不可序列化等原因连续写入失败，最后会只保留
- * 展示连续性所需的关键字段：节点身份、名称、类型、父子关系、运行时间和消耗信息。
+ * 展示连续性所需的关键字段（以及顶层或嵌套子节点中的权威 `pluginOutput`）。
  */
 const slimNodeResponseData = (response: ChatHistoryItemResType): ChatHistoryItemResType => {
   const source = response as Record<string, unknown>;
@@ -183,15 +249,18 @@ const slimNodeResponseData = (response: ChatHistoryItemResType): ChatHistoryItem
     'toolCallOutputTokens'
   ];
   numberKeys.forEach((key) => keepNumber(data, source, key));
+  if (response.pluginOutput !== undefined) {
+    data.pluginOutput = response.pluginOutput;
+  }
+  for (const field of childrenResponseFields) {
+    const list = response[field];
+    if (Array.isArray(list) && list.some(hasAuthoritativePluginOutputInNode)) {
+      data[field] = list.map(slimNodeResponseData);
+    }
+  }
 
   return data as ChatHistoryItemResType;
 };
-
-const slimRowsForFallback = <T extends ChatItemResponseStorageRow>(rows: T[]): T[] =>
-  rows.map((row) => ({
-    ...row,
-    data: slimNodeResponseData(row.data)
-  }));
 
 /**
  * 将 child 响应整理成一棵可递归统计的树。
@@ -471,13 +540,15 @@ export const getChatItemResponseData = async ({
   sourceId,
   chatId,
   chatItemDataId,
-  fallbackResponseData
+  fallbackResponseData,
+  strict = false
 }: {
   sourceType: ChatSourceParams['sourceType'];
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
   fallbackResponseData?: ChatHistoryItemResType[];
+  strict?: boolean;
 }) => {
   const rows = await getChatItemResponseRows({
     sourceType,
@@ -486,11 +557,21 @@ export const getChatItemResponseData = async ({
     chatItemDataId
   });
 
+  if (rows.length > 0) {
+    const hydratedRows = await hydrateNodeResponseRows({
+      rows,
+      sourceType,
+      sourceId,
+      strict
+    });
+    return composeChatItemResponseData({ rows: hydratedRows });
+  }
+
   /**
    * 新数据优先来自 chat_item_responses 平铺表；如果调用方传入旧链路的内存/内联详情，
    * 只有在独立表没有 rows 时才回退，避免新数据被空旧字段或空 flowResponses 覆盖。
    */
-  return rows.length > 0 ? composeChatItemResponseData({ rows }) : fallbackResponseData || [];
+  return fallbackResponseData || [];
 };
 
 export const getChatItemResponseRows = async ({
@@ -548,6 +629,7 @@ export class WorkflowNodeResponseWriter {
   // 子 workflow 可能共享同一个 writer，并发 record 必须串行化，才能保证写入顺序稳定。
   private writeQueue = Promise.resolve();
   private failedFlushCount = 0;
+  private fatalError: unknown;
   private closed = false;
   constructor({
     repo,
@@ -599,6 +681,12 @@ export class WorkflowNodeResponseWriter {
     this.flatResponseRows.push(...rows);
   }
 
+  private latchFatalError(error: unknown) {
+    if (this.fatalError === undefined && isUnrecoverableWorkflowPersistenceError(error)) {
+      this.fatalError = error;
+    }
+  }
+
   /**
    * 记录一批 nodeResponse。
    *
@@ -607,6 +695,9 @@ export class WorkflowNodeResponseWriter {
    * 返回值与请求内保留的完整 row data 一致。
    */
   async record(nodeResponses?: ChatHistoryItemResType[]) {
+    if (this.fatalError !== undefined) {
+      throw this.fatalError;
+    }
     if (this.closed || !nodeResponses?.length) {
       return [];
     }
@@ -615,6 +706,7 @@ export class WorkflowNodeResponseWriter {
       nodeResponses
     });
     await this.enqueue(async () => {
+      if (this.fatalError !== undefined) throw this.fatalError;
       if (this.closed) return;
       this.buffer.push(...rows);
       this.retainFlatRows(rows);
@@ -656,7 +748,7 @@ export class WorkflowNodeResponseWriter {
     row: ChatItemResponseStorageRowWithId,
     data: CreateChatItemResponseWriteInput['data'],
     time: Date
-  ): CreateChatItemResponseWriteInput {
+  ): PreparedChatItemResponseWriteInput {
     return {
       _id: row._id,
       teamId: row.teamId,
@@ -678,18 +770,13 @@ export class WorkflowNodeResponseWriter {
   private prepareNonTxWriteBatch(
     rows: ChatItemResponseStorageRowWithId[],
     time: Date
-  ): {
-    items: CreateChatItemResponseWriteInput[];
-    fallbackRows: ChatItemResponseStorageRowWithId[];
-  } {
-    const items: CreateChatItemResponseWriteInput[] = [];
-    const fallbackRows: ChatItemResponseStorageRowWithId[] = [];
+  ): PreparedChatItemResponseWriteInput[] {
+    const items: PreparedChatItemResponseWriteInput[] = [];
 
     for (const row of slimRowsQuoteListForStorage(rows)) {
       const parsed = ChatItemResponseWriteDataSchema.safeParse(row.data);
       if (parsed.success) {
         items.push(this.buildWriteItem(row, parsed.data, time));
-        fallbackRows.push(row);
         continue;
       }
 
@@ -705,7 +792,6 @@ export class WorkflowNodeResponseWriter {
           }
         );
         items.push(this.buildWriteItem(row, slimParsed.data, time));
-        fallbackRows.push({ ...row, data: slimmedData });
       } else {
         logger.error(
           'Workflow node response failed write contract validation even after slimming; dropping invalid row',
@@ -716,10 +802,15 @@ export class WorkflowNodeResponseWriter {
             id: row.data.id
           }
         );
+        if (hasAuthoritativePluginOutputInNode(row.data)) {
+          const fatal = new WorkflowPersistenceFatalError();
+          this.latchFatalError(fatal);
+          throw fatal;
+        }
       }
     }
 
-    return { items, fallbackRows };
+    return items;
   }
 
   /**
@@ -759,32 +850,66 @@ export class WorkflowNodeResponseWriter {
     }
 
     // 确定性写契约校验前移到存储重试循环之外，避免单条非法行导致整批重试 3 次后丢失同批合法行详情与引用。
-    const { items, fallbackRows } = this.prepareNonTxWriteBatch(rowsWithIds, time);
+    const items = this.prepareNonTxWriteBatch(rowsWithIds, time);
     if (items.length === 0) {
       return false;
     }
 
-    let lastError: unknown;
+    const writeRepo = this.getWriteRepo();
+    // 与删除侧对称的运行时能力门控：未支持外置键级联清理的仓储（如既有 OceanBase）保持内联落库，杜绝孤儿与数据损坏。
+    const supportsOffload = typeof writeRepo.deleteBySourceWithOffloadKeys === 'function';
+    const { items: offloadedItems, uploadedKeys } = supportsOffload
+      ? await offloadNodeResponseItems({
+          items,
+          sourceType: this.base.sourceType,
+          sourceId: String(this.base.sourceId)
+        })
+      : { items, uploadedKeys: [] };
 
+    const primary = offloadedItems.some(
+      (item) => writeRepo.exceedsWriteRowSizeLimit?.(item) === true
+    )
+      ? this.partitionWritableRows({ writeRepo, rawItems: items, offloadedItems, mode: 'rowLevel' })
+      : {
+          items: offloadedItems,
+          rawItems: items,
+          offloadKeys: uploadedKeys,
+          hasUnpersistableAuthoritative: false
+        };
+    const throwOversizedAuth = () =>
+      this.failAuthoritativeWrite({
+        originalError: new Error('Row exceeds write size limit'),
+        rowCount: items.length
+      });
+    if (primary.items.length === 0) {
+      if (primary.hasUnpersistableAuthoritative) throwOversizedAuth();
+      return false;
+    }
+
+    let lastError: unknown;
+    let persisted = false;
     for (let retry = 1; retry <= NODE_RESPONSE_WRITE_RETRY_TIMES; retry++) {
       try {
-        await this.getWriteRepo().createMany({
-          items,
-          ...(retry > 1 ? { ignoreDuplicateIds: true } : {})
+        await this.executeWriteBatch({
+          writeRepo,
+          items: primary.items,
+          offloadKeys: primary.offloadKeys,
+          ignoreDuplicateIds: retry > 1
         });
         if (retry > 1) {
           logger.info('Workflow node responses flushed after retry', {
             retry,
-            rowCount: items.length
+            rowCount: primary.items.length
           });
         }
-        return true;
+        persisted = true;
+        break;
       } catch (error) {
         if (isDbTransactionOutcomeUnknownError(error)) {
           logger.error('Workflow node response flush outcome is unknown; refusing to retry', {
             error,
             retry,
-            rowCount: items.length
+            rowCount: primary.items.length
           });
           throw error;
         }
@@ -793,43 +918,245 @@ export class WorkflowNodeResponseWriter {
           error,
           retry,
           maxRetry: NODE_RESPONSE_WRITE_RETRY_TIMES,
-          rowCount: items.length
+          rowCount: primary.items.length
         });
+        if (isDbDocumentTooLargeError(error)) {
+          return this.recoverConfirmedRollback({
+            writeRepo,
+            rawItems: primary.rawItems,
+            offloadedItems: primary.items,
+            mode: 'slim',
+            originalError: error,
+            hasUnpersistableAuthoritative: primary.hasUnpersistableAuthoritative
+          });
+        }
       }
     }
 
-    const fallbackItems = slimRowsForFallback(fallbackRows).map((row) =>
-      this.buildWriteItem(row, ChatItemResponseWriteDataSchema.parse(row.data), time)
+    if (persisted) {
+      if (primary.hasUnpersistableAuthoritative) throwOversizedAuth();
+      return primary.items.length === items.length;
+    }
+
+    return this.recoverConfirmedRollback({
+      writeRepo,
+      rawItems: primary.rawItems,
+      offloadedItems: primary.items,
+      mode: primary.offloadKeys.length > 0 ? 'inlineRaw' : 'slim',
+      originalError: lastError,
+      hasUnpersistableAuthoritative: primary.hasUnpersistableAuthoritative
+    });
+  }
+
+  private failAuthoritativeWrite(meta: {
+    originalError: unknown;
+    rowCount: number;
+    error?: unknown;
+  }): never {
+    logger.error(
+      'Failed to persist authoritative workflow node response even after fallback',
+      meta
     );
+    const fatal = new WorkflowPersistenceFatalError();
+    this.latchFatalError(fatal);
+    throw fatal;
+  }
+
+  /** 统一单一写库入口：仅对本批实际引用的 `offloadKeys` 开事务原子落库并转正 TTL，遇提交结果未知立即锁存重抛。 */
+  private async executeWriteBatch({
+    writeRepo,
+    items,
+    offloadKeys,
+    ignoreDuplicateIds = false
+  }: {
+    writeRepo: ChatItemResponseWriterRepo;
+    items: PreparedChatItemResponseWriteInput[];
+    offloadKeys: readonly string[];
+    ignoreDuplicateIds?: boolean;
+  }): Promise<void> {
     try {
-      await this.getWriteRepo().createMany({
-        items: fallbackItems,
-        ignoreDuplicateIds: true
-      });
-      logger.error('Workflow node responses flushed with slim fallback rows', {
-        error: lastError,
-        rowCount: fallbackItems.length
-      });
-      return true;
+      if (offloadKeys.length > 0) {
+        await runInTransaction(
+          async (tx) => {
+            await writeRepo.createMany({ items, tx });
+            await getS3ChatResponseOffloadSource().confirmPersisted({ keys: offloadKeys, tx });
+          },
+          { repos: [ChatItemResponseRepoToken, S3TtlRepoToken] }
+        );
+      } else {
+        await writeRepo.createMany({
+          items,
+          ...(ignoreDuplicateIds ? { ignoreDuplicateIds: true } : {})
+        });
+      }
     } catch (error) {
       if (isDbTransactionOutcomeUnknownError(error)) {
-        logger.error(
-          'Slim workflow node response fallback outcome is unknown; refusing to drop rows',
-          {
-            error,
-            originalError: lastError,
-            rowCount: fallbackItems.length
-          }
-        );
-        throw error;
+        this.latchFatalError(error);
       }
-      logger.error('Failed to flush slim workflow node response fallback rows, dropping rows', {
-        error,
-        originalError: lastError,
-        rowCount: fallbackItems.length
-      });
-      return false;
+      throw error;
     }
+  }
+
+  private resolveRecoverableRow({
+    writeRepo,
+    rawItem,
+    offloadedItem,
+    mode
+  }: {
+    writeRepo: ChatItemResponseWriterRepo;
+    rawItem: PreparedChatItemResponseWriteInput;
+    offloadedItem: PreparedChatItemResponseWriteInput;
+    mode: 'rowLevel' | 'inlineRaw' | 'slim';
+  }): { item?: PreparedChatItemResponseWriteInput; keys: string[] } {
+    const fits = (candidate: PreparedChatItemResponseWriteInput) =>
+      writeRepo.exceedsWriteRowSizeLimit?.(candidate) !== true;
+
+    if (
+      mode === 'rowLevel' &&
+      fits(offloadedItem) &&
+      ChatItemResponseWriteDataSchema.safeParse(offloadedItem.data).success
+    ) {
+      return { item: offloadedItem, keys: [...(offloadedItem.offloadKeys ?? [])] };
+    }
+    if (mode === 'inlineRaw' && fits(rawItem)) {
+      return { item: rawItem, keys: [] };
+    }
+
+    const slimRaw = ChatItemResponseWriteDataSchema.safeParse(slimNodeResponseData(rawItem.data));
+    const slimRawItem = slimRaw.success
+      ? { ...rawItem, data: slimRaw.data, offloadKeys: undefined }
+      : undefined;
+    if (slimRawItem && fits(slimRawItem)) {
+      return { item: slimRawItem, keys: [] };
+    }
+
+    if (mode !== 'inlineRaw' && offloadedItem.offloadKeys?.length) {
+      const slimOff = ChatItemResponseWriteDataSchema.safeParse(
+        slimNodeResponseData(offloadedItem.data)
+      );
+      if (slimOff.success) {
+        const refKeys = new Set<string>();
+        collectPluginOffloadKeysInNode({
+          node: slimOff.data,
+          registered: new Set(offloadedItem.offloadKeys),
+          out: refKeys
+        });
+        const keys = Array.from(refKeys);
+        const slimOffItem: PreparedChatItemResponseWriteInput = {
+          ...offloadedItem,
+          data: slimOff.data,
+          offloadKeys: keys.length > 0 ? keys : undefined
+        };
+        if (fits(slimOffItem)) return { item: slimOffItem, keys };
+      }
+    }
+    return { keys: [] };
+  }
+
+  private partitionWritableRows({
+    writeRepo,
+    rawItems,
+    offloadedItems,
+    mode
+  }: {
+    writeRepo: ChatItemResponseWriterRepo;
+    rawItems: PreparedChatItemResponseWriteInput[];
+    offloadedItems: PreparedChatItemResponseWriteInput[];
+    mode: 'rowLevel' | 'inlineRaw' | 'slim';
+  }) {
+    const items: PreparedChatItemResponseWriteInput[] = [];
+    const survivingRawItems: PreparedChatItemResponseWriteInput[] = [];
+    const referencedKeys = new Set<string>();
+    let hasUnpersistableAuthoritative = false;
+
+    for (let i = 0; i < rawItems.length; i++) {
+      const resolved = this.resolveRecoverableRow({
+        writeRepo,
+        rawItem: rawItems[i],
+        offloadedItem: offloadedItems[i] ?? rawItems[i],
+        mode
+      });
+      if (resolved.item) {
+        items.push(resolved.item);
+        survivingRawItems.push(rawItems[i]);
+        resolved.keys.forEach((k) => referencedKeys.add(k));
+      } else if (hasAuthoritativePluginOutputInNode(rawItems[i].data)) {
+        hasUnpersistableAuthoritative = true;
+      }
+    }
+
+    return {
+      items,
+      rawItems: survivingRawItems,
+      offloadKeys: Array.from(referencedKeys),
+      hasUnpersistableAuthoritative
+    };
+  }
+
+  /**
+   * 确定回滚单次批量恢复（严禁逐行循环写库，系统故障总调用恒 <= 4）：
+   * - `inlineRaw`：外置事务回滚（如 TTL 转正失败）时用外置前原值无损内联落库（自动剔除不可内联超限行）；
+   * - `slim`：非超限通用写入失败执行单次瘦身批兜底。
+   */
+  private async recoverConfirmedRollback({
+    writeRepo,
+    rawItems,
+    offloadedItems,
+    mode,
+    originalError,
+    hasUnpersistableAuthoritative = false
+  }: {
+    writeRepo: ChatItemResponseWriterRepo;
+    rawItems: PreparedChatItemResponseWriteInput[];
+    offloadedItems: PreparedChatItemResponseWriteInput[];
+    mode: 'inlineRaw' | 'slim';
+    originalError: unknown;
+    hasUnpersistableAuthoritative?: boolean;
+  }): Promise<boolean> {
+    const filtered = this.partitionWritableRows({
+      writeRepo,
+      rawItems,
+      offloadedItems,
+      mode
+    });
+    const unpersistableAuth =
+      hasUnpersistableAuthoritative || filtered.hasUnpersistableAuthoritative;
+
+    if (filtered.items.length > 0) {
+      try {
+        await this.executeWriteBatch({
+          writeRepo,
+          items: filtered.items,
+          offloadKeys: filtered.offloadKeys,
+          ignoreDuplicateIds: true
+        });
+      } catch (error) {
+        if (isDbTransactionOutcomeUnknownError(error)) throw error;
+        if (
+          unpersistableAuth ||
+          rawItems.some((it) => hasAuthoritativePluginOutputInNode(it.data))
+        ) {
+          this.failAuthoritativeWrite({ originalError, rowCount: rawItems.length, error });
+        }
+        logger.error('Failed to flush slim workflow node response fallback rows, dropping rows', {
+          error,
+          originalError,
+          rowCount: filtered.items.length
+        });
+        return false;
+      }
+    }
+
+    if (unpersistableAuth) {
+      this.failAuthoritativeWrite({ originalError, rowCount: rawItems.length });
+    }
+    logger.warn('Workflow node responses recovered via single confirmed-rollback batch write', {
+      error: originalError,
+      mode,
+      rowCount: rawItems.length,
+      persistedCount: filtered.items.length
+    });
+    return filtered.items.length === rawItems.length;
   }
 
   /**
@@ -864,8 +1191,14 @@ export class WorkflowNodeResponseWriter {
    * 暴露给调用方在关键阶段主动落库；实际执行仍进入 writeQueue，避免和并发 record 交错。
    */
   async flush() {
+    if (this.fatalError !== undefined) {
+      throw this.fatalError;
+    }
     // 手动 flush 也进入同一个队列，避免和并发 record 交错。
-    await this.enqueue(() => this.flushBufferedRows());
+    await this.enqueue(async () => {
+      if (this.fatalError !== undefined) throw this.fatalError;
+      await this.flushBufferedRows();
+    });
   }
 
   /**
@@ -876,6 +1209,11 @@ export class WorkflowNodeResponseWriter {
    */
   async close() {
     await this.enqueue(async () => {
+      if (this.fatalError !== undefined) {
+        this.closed = true;
+        this.buffer = [];
+        throw this.fatalError;
+      }
       if (this.closed) return;
       try {
         // close 是 saveChat 前的最终检查：尽量把剩余 rows 写完。

@@ -317,7 +317,7 @@ export const dispatchTool = async ({
         response: JSON.stringify(projected.responseResult),
         ...(projected.content ? { content: projected.content } : {}),
         nodeResponse: getNodeResponse({
-          result
+          result: projected.responseResult
         }),
         usages: [
           {
@@ -382,14 +382,15 @@ export const dispatchTool = async ({
       const content = convertMcpToolContentToToolContent(
         (result as { content?: unknown } | undefined)?.content
       );
-      // 图片走 image_url part；文本里把 base64 换成占位。
-      const response = JSON.stringify(maskToolImagePayload(result));
+      // 图片走 image_url part；文本与节点详情均把 base64 换成占位，避免原图绕过脱敏进入 chat_item_responses。
+      const maskedResult = maskToolImagePayload(result);
+      const response = JSON.stringify(maskedResult);
       return {
         response,
         ...(content ? { content: [{ type: 'text' as const, text: response }, ...content] } : {}),
         ...(errorMessage !== undefined ? { errorMessage } : {}),
         nodeResponse: {
-          ...getNodeResponse({ result }),
+          ...getNodeResponse({ result: maskedResult }),
           ...(errorMessage !== undefined ? { errorText: errorMessage } : {})
         }
       };
@@ -468,7 +469,7 @@ export const dispatchTool = async ({
 
       return {
         nodeResponse: getNodeResponse({
-          result: data
+          result: responseData
         }),
         response: typeof responseData === 'object' ? JSON.stringify(responseData) : responseData,
         ...(content

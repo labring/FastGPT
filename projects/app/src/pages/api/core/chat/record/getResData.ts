@@ -1,17 +1,22 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
+  filterOutLinkPluginNodeResponseData,
   filterPublicNodeResponseData,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import { GetResDataQuerySchema } from '@fastgpt/global/openapi/core/chat/record/api';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { sanitizeOutLinkError } from '@fastgpt/service/core/workflow/transport/errors';
 
 export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResType[]> {
   const { customUid, authProxy, sourceType, sourceId, chatId, dataId, outLinkAuthData } =
@@ -35,13 +40,23 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
     outLinkAuthData
   });
   const resolvedSourceId = authRes.sourceId;
+  const isOutLink =
+    authRes.authType === AuthUserTypeEnum.outLink || Boolean(outLinkAuthData?.shareId);
+  const guardOutLink = <T>(promise: Promise<T>): Promise<T> =>
+    isOutLink
+      ? promise.catch((error) => {
+          throw sanitizeOutLinkError(error);
+        })
+      : promise;
 
-  const chatData = await injectRepo(ChatItemRepoToken).findAiInlineResponseByDataId({
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatId,
-    dataId
-  });
+  const chatData = await guardOutLink(
+    injectRepo(ChatItemRepoToken).findAiInlineResponseByDataId({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId,
+      dataId
+    })
+  );
 
   if (chatData?.obj !== ChatRoleEnum.AI) {
     return [];
@@ -49,20 +64,32 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
 
   // 新数据优先从独立表拼详情；旧数据如果只有 chat_items.responseData，则作为 fallback 返回。
   const hasInlineResponseData = Object.prototype.hasOwnProperty.call(chatData, 'responseData');
-  const flowResponses = await getChatItemResponseData({
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatId,
-    chatItemDataId: dataId,
-    fallbackResponseData: hasInlineResponseData
-      ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
-      : undefined
-  });
-  if (outLinkAuthData?.shareId) {
-    return filterPublicNodeResponseData({
-      responseDetail: authRes.showCite,
-      nodeRespones: flowResponses
-    });
+  const flowResponses = await guardOutLink(
+    getChatItemResponseData({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId,
+      chatItemDataId: dataId,
+      fallbackResponseData: hasInlineResponseData
+        ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
+        : undefined
+    })
+  );
+  if (isOutLink) {
+    const appType =
+      authRes.sourceType === ChatSourceTypeEnum.app
+        ? (authRes.app?.type ??
+          (await guardOutLink(injectRepo(AppRepoToken).findTypeById({ id: resolvedSourceId }))))
+        : null;
+    return appType === AppTypeEnum.workflowTool
+      ? filterOutLinkPluginNodeResponseData({
+          nodeResponses: flowResponses,
+          responseDetail: authRes.showCite
+        })
+      : filterPublicNodeResponseData({
+          responseDetail: authRes.showCite,
+          nodeRespones: flowResponses
+        });
   }
 
   return authRes.canWrite === false

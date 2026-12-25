@@ -34,6 +34,7 @@ import { createClientAbortTracker } from '../dispatch/utils/clientAbort';
 import { WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS } from '../stream/mux';
 import {
   isWorkflowServiceUnavailableError,
+  sanitizeOutLinkErrorMessage,
   WORKFLOW_INTERRUPTED_I18N_MESSAGE,
   WorkflowServiceUnavailableError
 } from './errors';
@@ -153,15 +154,21 @@ export const settleUnstartedPreparedRound = async ({
 /** 原 SSE 连接观察者超时（护栏 ③）收尾：未收终止帧绝不伪发 `[DONE]`，明确输出流截断或落库错误。 */
 export const writeZombieTimeoutStreamError = ({
   ctx,
-  recovery
+  recovery,
+  isOutLink = false
 }: {
   ctx?: Pick<WorkflowStreamResponseContext, 'writeStreamError'>;
   recovery: Awaited<ReturnType<typeof resolveZombieTimeoutRound>>;
+  isOutLink?: boolean;
 }): void => {
   if (recovery.status === 'committed') {
     ctx?.writeStreamError(
       recovery.aiItem.errorMsg
-        ? new Error(recovery.aiItem.errorMsg)
+        ? new Error(
+            isOutLink
+              ? sanitizeOutLinkErrorMessage(recovery.aiItem.errorMsg)
+              : recovery.aiItem.errorMsg
+          )
         : new WorkflowServiceUnavailableError({
             reason: 'stream_truncated',
             message:

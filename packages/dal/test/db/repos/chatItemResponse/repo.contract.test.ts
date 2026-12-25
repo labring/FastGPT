@@ -21,7 +21,11 @@ import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNod
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { sql } from 'kysely';
-import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbUniqueConflictError,
+  isDbDocumentTooLargeError
+} from '@fastgpt/dal/db/errors';
 import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, DbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -3032,6 +3036,291 @@ describe('ChatItemResponseRepository contract suite', () => {
           orderedQuotes.map((item) => item.id)
         );
       });
+
+      if (backend.dialect === 'mongo') {
+        it('persists offloadKeys and enforces active-tx lightweight deleteBySourceWithOffloadKeys', async () => {
+          const repo = injectRepo(ChatItemResponseRepoToken);
+          const teamId = createEntityId();
+          const sourceId = createEntityId();
+          const otherSourceId = createEntityId();
+          const row1Id = createEntityId();
+          const row2Id = createEntityId();
+          const keyA = `chat-response-offload/app/${sourceId}/response/${row1Id}_httpResult.json.gz`;
+          const keyB = `chat-response-offload/app/${sourceId}/response/${row2Id}_pluginOutput.json.gz`;
+          const kOther = `chat-response-offload/app/${otherSourceId}/response/other_httpResult.json.gz`;
+          const kKeep = `chat-response-offload/app/${sourceId}/response/keep_httpResult.json.gz`;
+          const kC1 = `chat-response-offload/app/${sourceId}/response/chunk1_httpResult.json.gz`;
+          const kC2 = `chat-response-offload/app/${sourceId}/response/chunk2_httpResult.json.gz`;
+          const mkItem = (p: {
+            _id?: string;
+            sid?: string;
+            cid: string;
+            did: string;
+            keys: string[];
+            data?: ReturnType<typeof makeNodeResponse>;
+          }) => ({
+            ...(p._id ? { _id: p._id } : {}),
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: p.sid ?? sourceId,
+            chatId: p.cid,
+            chatItemDataId: p.did,
+            data: p.data ?? makeNodeResponse({ id: p.did }),
+            offloadKeys: p.keys
+          });
+
+          // Pre-commit >limit target rows (5) + interference row (other sourceId) BEFORE tx so EXPLAIN sees real docs
+          await repo.createMany({
+            items: [
+              mkItem({
+                _id: row1Id,
+                cid: 'chat-offload-1',
+                did: 'ai-1',
+                keys: [keyA],
+                data: makeNodeResponse({
+                  id: 'n1',
+                  httpResult: { __offload: { key: keyA }, preview: 'p' }
+                })
+              }),
+              mkItem({
+                _id: row2Id,
+                cid: 'chat-offload-2',
+                did: 'ai-2',
+                keys: [keyB, keyA],
+                data: makeNodeResponse({
+                  id: 'n2',
+                  pluginOutput: { __offload: { key: keyB }, preview: 'p' }
+                })
+              }),
+              mkItem({ sid: otherSourceId, cid: 'chat-offload-1', did: 'ai-o', keys: [kOther] }),
+              mkItem({ cid: 'chat-keep', did: 'ai-keep', keys: [kKeep] }),
+              mkItem({ cid: 'chat-page-a', did: 'ai-pa', keys: [kC1] }),
+              mkItem({ cid: 'chat-chunk-501', did: 'ai-c501', keys: [kC2] })
+            ]
+          });
+
+          const [fullRow] = await repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'chat-offload-1',
+            chatItemDataIds: ['ai-1'],
+            mode: 'full'
+          });
+          expect(fullRow?.offloadKeys).toEqual([keyA]);
+
+          // Fail-closed: rejects non-active tx, foreign dialect tx, and invalid limit
+          const inactiveTx = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: { inTransaction: () => false }
+          }).session;
+          const foreignTx = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'main',
+            nativeTx: {}
+          }).session;
+          for (const badTx of [inactiveTx, foreignTx]) {
+            await expect(
+              repo.deleteBySourceWithOffloadKeys!({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId,
+                limit: 10,
+                tx: badTx
+              })
+            ).rejects.toThrow(DbConfigurationError);
+          }
+
+          await runInTransaction(
+            async (tx) => {
+              for (const badLimit of [0, 2001]) {
+                await expect(
+                  repo.deleteBySourceWithOffloadKeys!({
+                    sourceType: ChatSourceTypeEnum.app,
+                    sourceId,
+                    limit: badLimit,
+                    tx
+                  })
+                ).rejects.toThrow(RangeError);
+              }
+              expect(
+                await repo.deleteBySourceWithOffloadKeys!({
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: 'not-an-object-id',
+                  limit: 10,
+                  tx
+                })
+              ).toEqual({ deletedCount: 0, offloadKeys: [] });
+              expect(
+                await repo.deleteBySourceWithOffloadKeys!({
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId,
+                  chatIds: [],
+                  limit: 10,
+                  tx
+                })
+              ).toEqual({ deletedCount: 0, offloadKeys: [] });
+
+              const model = getDbRuntime('mongo').bindMongoModel<
+                ChatItemResponseMongoDoc,
+                import('mongoose').Model<ChatItemResponseMongoDoc>
+              >(chatItemResponseMongoCollection);
+              const target501 = [
+                'chat-offload-1',
+                ...Array.from({ length: 499 }, (_, i) => `chat-pad-${i}`),
+                'chat-chunk-501'
+              ];
+              const chunkDel = await repo.deleteBySourceWithOffloadKeys!({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId,
+                chatIds: target501,
+                limit: 10,
+                tx
+              });
+              expect(chunkDel.deletedCount).toBe(2);
+              expect(chunkDel.offloadKeys.sort()).toEqual([keyA, kC2].sort());
+
+              let p1Keys: string[] = [];
+              const { projection, explain: p1Explain } = await captureAndExplainMongoQuery({
+                model,
+                method: 'find',
+                run: async () => {
+                  const p1 = await repo.deleteBySourceWithOffloadKeys!({
+                    sourceType: ChatSourceTypeEnum.app,
+                    sourceId,
+                    limit: 2,
+                    tx
+                  });
+                  expect(p1.deletedCount).toBe(2);
+                  p1Keys = p1.offloadKeys;
+                }
+              });
+              expect(projection).toEqual({ _id: 1, offloadKeys: 1 });
+              expect(p1Explain.hasCollscan).toBe(false);
+              expect(p1Explain.hasSort).toBe(false);
+              expect(
+                p1Explain.usesIndex('appId_1_chatId_1_chatItemDataId_1__id_1') ||
+                  p1Explain.usesIndex('sourceType_1_appId_1_chatId_1_chatItemDataId_1__id_1')
+              ).toBe(true);
+              expect(p1Explain.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(2);
+              expect(p1Explain.explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(2);
+
+              const p2 = await repo.deleteBySourceWithOffloadKeys!({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId,
+                limit: 2,
+                tx
+              });
+              expect(p2.deletedCount).toBe(1);
+              expect([...new Set([...p1Keys, ...p2.offloadKeys])].sort()).toEqual(
+                [keyA, keyB, kC1, kKeep].sort()
+              );
+              expect(
+                await repo.listByChatItemDataIds({
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: otherSourceId,
+                  chatId: 'chat-offload-1',
+                  chatItemDataIds: ['ai-o'],
+                  tx
+                })
+              ).toHaveLength(1);
+            },
+            { repos: [ChatItemResponseRepoToken] }
+          );
+
+          const baseRow = {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'size-check',
+            chatItemDataId: 'ai-size',
+            data: { id: 'n1', nodeId: 'n1', moduleName: 'M', moduleType: FlowNodeTypeEnum.chatNode }
+          };
+          const payload1575MiB = 'p'.repeat(16_515_072);
+          const row1575MiB = {
+            ...baseRow,
+            data: {
+              ...baseRow.data,
+              moduleType: FlowNodeTypeEnum.pluginOutput,
+              pluginOutput: { val: payload1575MiB }
+            }
+          };
+          expect(repo.exceedsWriteRowSizeLimit?.(baseRow)).toBe(false);
+          expect(repo.exceedsWriteRowSizeLimit?.(row1575MiB)).toBe(false);
+          await repo.createMany({ items: [row1575MiB] });
+          const read1575 = await repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'size-check',
+            chatItemDataIds: ['ai-size']
+          });
+          expect(read1575).toHaveLength(1);
+          expect(read1575[0].data).toMatchObject({ pluginOutput: { val: payload1575MiB } });
+          const boundaryRow = {
+            _id: createEntityId(),
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'size-boundary',
+            chatItemDataId: 'ai-boundary',
+            time: new Date('2026-12-01T00:00:00.000Z'),
+            data: {
+              id: 'n-b',
+              nodeId: 'n-b',
+              moduleName: 'M',
+              moduleType: FlowNodeTypeEnum.chatNode,
+              textOutput: ''
+            }
+          };
+          const baseBoundaryBytes = mongo.BSON.calculateObjectSize(
+            {
+              _id: new Types.ObjectId(boundaryRow._id),
+              teamId: new Types.ObjectId(boundaryRow.teamId),
+              sourceType: boundaryRow.sourceType,
+              appId: new Types.ObjectId(boundaryRow.sourceId),
+              chatId: boundaryRow.chatId,
+              chatItemDataId: boundaryRow.chatItemDataId,
+              data: boundaryRow.data,
+              time: boundaryRow.time
+            },
+            { ignoreUndefined: false }
+          );
+          const maxMinus1Len = 16 * 1024 * 1024 - 1 - baseBoundaryBytes;
+          const rowExactMinus1 = {
+            ...boundaryRow,
+            data: { ...boundaryRow.data, textOutput: 'a'.repeat(maxMinus1Len) }
+          };
+          expect(repo.exceedsWriteRowSizeLimit?.(rowExactMinus1)).toBe(false);
+          expect(await repo.createMany({ items: [rowExactMinus1] })).toBe(1);
+          expect(
+            repo.exceedsWriteRowSizeLimit?.({
+              ...boundaryRow,
+              _id: createEntityId(),
+              data: { ...boundaryRow.data, textOutput: 'a'.repeat(maxMinus1Len + 1) }
+            })
+          ).toBe(true);
+          expect(
+            repo.exceedsWriteRowSizeLimit?.({
+              ...boundaryRow,
+              _id: createEntityId(),
+              data: {
+                ...boundaryRow.data,
+                textOutput: 'a'.repeat(maxMinus1Len - 4),
+                parentId: undefined,
+                model: undefined
+              }
+            })
+          ).toBe(true);
+          expect(
+            repo.exceedsWriteRowSizeLimit?.({
+              ...baseRow,
+              data: { ...baseRow.data, textOutput: 'x'.repeat(17 * 1024 * 1024) }
+            })
+          ).toBe(true);
+          expect(isDbDocumentTooLargeError({ code: 10334 })).toBe(true);
+          expect(isDbDocumentTooLargeError(new Error('BSONObjectTooLarge'))).toBe(true);
+          expect(isDbDocumentTooLargeError(new Error('connection reset'))).toBe(false);
+        });
+      }
 
       if (backend.dialect === 'oceanbase') {
         it('uses fg_cir_src_chat_data_id without sort or full scan on interleaved whole-source paged deletes', async () => {

@@ -19,7 +19,7 @@ import { removeAIResponseCite } from '@fastgpt/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import type { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { markProfileError } from '@fastgpt/service/common/profiling';
@@ -35,6 +35,8 @@ import {
 import type { WorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import {
   createErrorFromWorkflowTransportPayload,
+  sanitizeOutLinkError,
+  sanitizeOutLinkErrorMessage,
   WORKFLOW_INTERRUPTED_I18N_MESSAGE,
   WorkflowServiceUnavailableError
 } from '@fastgpt/service/core/workflow/transport/errors';
@@ -168,6 +170,8 @@ export const runAppChatCompletionsViaTransport = async (
     releaseGenerationLeaseOnce
   } = params;
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: runningAppId };
+  const isOutLink = authType === AuthUserTypeEnum.outLink || Boolean(shareId);
+  const toVisibleError = (error: unknown) => (isOutLink ? sanitizeOutLinkError(error) : error);
 
   const runId = preparedRound.runId || randomUUID();
   const epoch = preparedRound.epoch ?? 1;
@@ -314,7 +318,9 @@ export const runAppChatCompletionsViaTransport = async (
       responseData: rawFlowResponses,
       canReadModerationRecords,
       responseAllData,
-      responseDetail: showCite
+      responseDetail: showCite,
+      isOutLink,
+      isPlugin
     });
     const formattdResponse = formatCompletionResponseContent({
       responseContent: removeAIResponseCite(assistantResponses, jsonRetainDatasetCite),
@@ -323,10 +329,18 @@ export const runAppChatCompletionsViaTransport = async (
     });
     await releaseGenerationLeaseOnce();
 
+    const visibleFinalError =
+      isOutLink && finalError !== undefined && finalError !== null
+        ? sanitizeOutLinkErrorMessage(finalError)
+        : finalError;
+
     res.json({
       ...(detail ? { responseData: feResponseData, newVariables } : {}),
       title: generatedTitle,
-      error: typeof finalError === 'string' ? translateApiMessage(finalError, res) : finalError,
+      error:
+        typeof visibleFinalError === 'string'
+          ? translateApiMessage(visibleFinalError, res)
+          : visibleFinalError,
       id: saveChatId,
       model: '',
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 1 },
@@ -391,7 +405,9 @@ export const runAppChatCompletionsViaTransport = async (
       if (stream) {
         const ctx = await ensureStreamContext();
         if (terminal.status === 'error') {
-          ctx?.writeStreamError(createErrorFromWorkflowTransportPayload(terminal.error));
+          ctx?.writeStreamError(
+            toVisibleError(createErrorFromWorkflowTransportPayload(terminal.error))
+          );
           return;
         }
         if (terminal.truncated) {
@@ -414,7 +430,7 @@ export const runAppChatCompletionsViaTransport = async (
           } else {
             if (!result) {
               ctx?.writeStreamError(
-                resultFetchError ?? new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
+                toVisibleError(resultFetchError ?? new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE))
               );
               return;
             }
@@ -425,7 +441,9 @@ export const runAppChatCompletionsViaTransport = async (
             responseData: rawFlowResponses,
             canReadModerationRecords,
             responseAllData,
-            responseDetail: showCite
+            responseDetail: showCite,
+            isOutLink,
+            isPlugin
           });
           ctx?.responseWrite(
             workflowSseEvent.raw({
@@ -446,9 +464,11 @@ export const runAppChatCompletionsViaTransport = async (
 
       // 非流式 JSON 响应
       if (terminal.status === 'error' || result?.status === 'error') {
-        throw createErrorFromWorkflowTransportPayload(
-          result?.error ?? terminal.error,
-          result?.errorMessage || terminal.error?.message || 'Workflow failed'
+        throw toVisibleError(
+          createErrorFromWorkflowTransportPayload(
+            result?.error ?? terminal.error,
+            result?.errorMessage || terminal.error?.message || 'Workflow failed'
+          )
         );
       }
 
@@ -468,7 +488,11 @@ export const runAppChatCompletionsViaTransport = async (
           const value =
             aiItem?.obj === ChatRoleEnum.AI && Array.isArray(aiItem.value) ? aiItem.value : [];
           if (aiItem?.obj === ChatRoleEnum.AI && (value.length > 0 || aiItem.errorMsg)) {
-            if (aiItem.errorMsg && value.length === 0) throw new Error(aiItem.errorMsg);
+            if (aiItem.errorMsg && value.length === 0) {
+              throw new Error(
+                isOutLink ? sanitizeOutLinkErrorMessage(aiItem.errorMsg) : aiItem.errorMsg
+              );
+            }
             await writeJsonCompletion({
               assistantResponses: value as AIChatItemValueItemType[],
               rawFlowResponses
@@ -476,7 +500,7 @@ export const runAppChatCompletionsViaTransport = async (
             return;
           }
         }
-        throw resultFetchError ?? new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE);
+        throw toVisibleError(resultFetchError ?? new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
       }
 
       await writeJsonCompletion({
@@ -498,13 +522,20 @@ export const runAppChatCompletionsViaTransport = async (
       });
 
       if (stream) {
-        writeZombieTimeoutStreamError({ ctx: await ensureStreamContext(), recovery });
+        writeZombieTimeoutStreamError({ ctx: await ensureStreamContext(), recovery, isOutLink });
         return;
       }
 
       if (recovery.status === 'committed') {
         if (recovery.aiItem.errorMsg && recovery.aiItem.value.length === 0) {
-          jsonRes(res, { code: 500, error: new Error(recovery.aiItem.errorMsg) });
+          jsonRes(res, {
+            code: 500,
+            error: new Error(
+              isOutLink
+                ? sanitizeOutLinkErrorMessage(recovery.aiItem.errorMsg)
+                : recovery.aiItem.errorMsg
+            )
+          });
           return;
         }
         await writeJsonCompletion({

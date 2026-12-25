@@ -23,7 +23,7 @@ import {
   DispatchHistoryPreviewListReadSchema
 } from '@fastgpt/global/core/workflow/runtime/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 单批写入与 `$in` 查询/删除分片上限（供 `WorkflowNodeResponseWriter` 按单分片边界隔离重试）。 */
 export const CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE = 500;
@@ -279,6 +279,14 @@ export const ChatItemResponseWriteDataSchema: z.ZodType<
  * - `time` 兼容缺失/`null` 并复用 `PersistedDateSchema` 拒绝字符串等非 Date 脏值；
  * - 领域契约统一使用语义化 `sourceId`（MongoDB 物理集合原位保留历史列名 `appId`）。
  */
+const LooseOffloadKeysReadSchema = z
+  .array(z.unknown())
+  .transform((items) =>
+    items.filter((item): item is string => typeof item === 'string' && item.length > 0)
+  )
+  .optional()
+  .catch(undefined);
+
 const ChatItemResponseBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
@@ -287,26 +295,30 @@ const ChatItemResponseBaseReadSchema = z.object({
   chatId: z.string(),
   chatItemDataId: z.string(),
   data: optionalNullToUndefined(ChatItemResponseReadDataSchema),
+  offloadKeys: LooseOffloadKeysReadSchema,
   time: optionalNullToUndefined(PersistedDateSchema)
 });
 
 export const ChatItemResponseReadSchema = ChatItemResponseBaseReadSchema.transform(
-  ({ data, time, ...rest }) => ({
+  ({ data, offloadKeys, time, ...rest }) => ({
     ...rest,
     ...(data !== undefined ? { data } : {}),
+    ...(offloadKeys?.length ? { offloadKeys } : {}),
     ...(time !== undefined ? { time } : {})
   })
 );
 export type ChatItemResponseDTO = z.infer<typeof ChatItemResponseReadSchema>;
 
-/** 节点响应完整读取窄视图（`mode: 'full'` 仅消费 `_id`/`chatItemDataId` 与稀疏 `data`，隔离无关历史脏字段）。 */
+/** 节点响应完整读取窄视图（`mode: 'full'` 仅消费 `_id`/`chatItemDataId`/`data`/`offloadKeys`，隔离无关历史脏字段）。 */
 export const ChatItemResponseItemReadSchema = ChatItemResponseBaseReadSchema.pick({
   _id: true,
   chatItemDataId: true,
-  data: true
-}).transform(({ data, ...rest }) => ({
+  data: true,
+  offloadKeys: true
+}).transform(({ data, offloadKeys, ...rest }) => ({
   ...rest,
-  ...(data !== undefined ? { data } : {})
+  ...(data !== undefined ? { data } : {}),
+  ...(offloadKeys?.length ? { offloadKeys } : {})
 }));
 export type ChatItemResponseItemDTO = z.infer<typeof ChatItemResponseItemReadSchema>;
 
@@ -431,6 +443,7 @@ export const CreateChatItemResponseWriteSchema = z.object({
   chatId: ChatIdSchema.min(1),
   chatItemDataId: z.string().min(1),
   data: ChatItemResponseWriteDataSchema,
+  offloadKeys: z.array(z.string().min(1)).optional(),
   time: PersistedDateSchema.optional()
 });
 export type CreateChatItemResponseWriteInput = z.input<typeof CreateChatItemResponseWriteSchema>;
@@ -526,6 +539,21 @@ export type ChatItemResponseRepository = {
       chatIds?: readonly string[];
     } & DbWriteOptions
   ) => Promise<number>;
+
+  /** 可选单行写入体积预判（仅 Mongo 等存在单文档字节上限的引擎实现，超限时返回 `true`）。 */
+  exceedsWriteRowSizeLimit?: (item: CreateChatItemResponseWriteInput) => boolean;
+
+  /**
+   * 强事务分页删前轻量投影（仅选 `_id` 与 `offloadKeys`，不读 `data`）并同事务删除：
+   * 必须在活跃事务 `tx` 内调用；`chatIds: []` 严格 no-op；单批 `limit` 上限 2,000。
+   */
+  deleteBySourceWithOffloadKeys?: (
+    params: ChatItemResponseSourceScope & {
+      limit: number;
+      chatIds?: readonly string[];
+      tx: DbSession;
+    }
+  ) => Promise<{ deletedCount: number; offloadKeys: string[] }>;
 
   /** 在外链 `resetChat` 事务内将历史节点响应记录原子改绑至新的 `chatId`。 */
   rebindChatId: (

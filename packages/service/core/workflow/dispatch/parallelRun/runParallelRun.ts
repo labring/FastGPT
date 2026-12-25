@@ -7,7 +7,10 @@ import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/ru
 
 import { runWorkflow } from '..';
 import { getWorkflowMaxLoopTimes, getWorkflowParallelMaxConcurrency } from '../../constants';
-import { getNodeResponseChildResponseCount } from '../../../chat/nodeResponseStorage';
+import {
+  getNodeResponseChildResponseCount,
+  isUnrecoverableWorkflowPersistenceError
+} from '../../../chat/nodeResponseStorage';
 import {
   clampParallelConcurrency,
   clampParallelRetryTimes,
@@ -195,6 +198,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
 
           lastResult = taskResult;
         } catch (err) {
+          if (isUnrecoverableWorkflowPersistenceError(err)) throw err;
           if (isWorkflowStopping(workflowContext)) {
             return (
               lastResult ?? parseTaskError(index, i18nT('workflow:parallel_task_not_reach_end'))

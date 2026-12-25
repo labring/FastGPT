@@ -365,7 +365,7 @@ _CHAT_RECORDS_LIST_SPEC = OperationSpec(
     identity_carrier="body",
     path_params=(),
     query_params=(),
-    body_params=("offset", "appId", "pageSize", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "pageNum", "customUid", "authProxy"),
+    body_params=("offset", "appId", "pageSize", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "responseDetailMode", "pageNum", "customUid", "authProxy"),
 )
 
 _CHAT_RECORDS_LIST_BY_ANCHOR_SPEC = OperationSpec(
@@ -378,7 +378,7 @@ _CHAT_RECORDS_LIST_BY_ANCHOR_SPEC = OperationSpec(
     identity_carrier="body",
     path_params=(),
     query_params=(),
-    body_params=("appId", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "customUid", "authProxy", "pageSize", "anchor", "prevId", "nextId", "initialId"),
+    body_params=("appId", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "responseDetailMode", "customUid", "authProxy", "pageSize", "anchor", "prevId", "nextId", "initialId"),
 )
 
 _CHAT_STOP_SPEC = OperationSpec(
@@ -1552,6 +1552,7 @@ class ChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
@@ -1603,6 +1604,7 @@ class ChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
@@ -3995,6 +3997,7 @@ class WithRawResponseChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
@@ -4046,6 +4049,7 @@ class WithRawResponseChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
@@ -6385,6 +6389,7 @@ class AsyncChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
@@ -6436,6 +6441,7 @@ class AsyncChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
@@ -8828,6 +8834,7 @@ class AsyncWithRawResponseChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
@@ -8879,6 +8886,7 @@ class AsyncWithRawResponseChatRecordsResource:
         load_custom_feedbacks: bool | NotGiven = NOT_GIVEN,
         type: Literal["normal", "outLink", "home"] | NotGiven = NOT_GIVEN,
         include_deleted: bool | NotGiven = NOT_GIVEN,
+        response_detail_mode: Literal["preview", "full"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,

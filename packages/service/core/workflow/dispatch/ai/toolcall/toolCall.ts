@@ -1,7 +1,4 @@
-import type {
-  ChatCompletionMessageParam,
-  CompletionFinishReason
-} from '@fastgpt/global/core/ai/llm/type';
+import type { CompletionFinishReason } from '@fastgpt/global/core/ai/llm/type';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import type { DispatchToolModuleProps } from './type';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
@@ -42,7 +39,6 @@ type ResponseType = {
   cacheReadTokens: number;
   cacheCreationTokens: number;
   toolCallTotalPoints: number; // 每次 LLM 调用单独计价后的累计价格（用于梯度计费）
-  completeMessages: ChatCompletionMessageParam[];
   assistantResponses: AIChatItemValueItemType[];
   finish_reason: CompletionFinishReason;
   pausedToolCallId?: string;
@@ -233,7 +229,6 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     cacheReadTokens: outputSummary.cacheReadTokens,
     cacheCreationTokens: outputSummary.cacheCreationTokens,
     toolCallTotalPoints: outputSummary.llmTotalPoints,
-    completeMessages: outputSummary.completeMessages,
     assistantResponses: outputSummary.assistantResponses,
     finish_reason: outputSummary.finishReason,
     pausedToolCallId: toolWorkflowPendingInterrupts ? outputSummary.pause?.toolCallId : undefined,

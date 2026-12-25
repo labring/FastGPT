@@ -310,7 +310,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       const p = errRes('p1', { ...ok, childrenResponses: [errRes('err-5')] });
       expect((await child.publish([{ response: p }]))[0].childrenResponses).toBeUndefined();
     });
-    await sink.close();
+    await expect(sink.close()).rejects.toBe(unknownErr);
     expect([createMany.mock.calls.length, act.hasPublishedErrorResponse]).toEqual([1, true]);
     expect(sink.workflowRuntimeSummary).toMatchObject({ errorCount: 1, errorText: 'err' });
     const errIds = sse.mock.calls.flatMap(([e]) => (e.data?.errorText ? [e.data.id] : []));

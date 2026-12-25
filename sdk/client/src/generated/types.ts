@@ -4409,7 +4409,10 @@ export type ChatRecordsGetResponseDataRes = Array<{
   >;
   /** 思考文本 */
   reasoningText?: string;
-  /** 上下文预览 */
+  /**
+   * 上下文预览
+   * @deprecated
+   */
   historyPreview?: Array<{
     obj: 'System' | 'Human' | 'AI' | 'unknown';
     value: string;
@@ -4717,6 +4720,8 @@ export type ChatRecordsListReq = {
   type?: 'normal' | 'outLink' | 'home';
   /** 是否包含已删除的记录 */
   includeDeleted?: boolean;
+  /** 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为） */
+  responseDetailMode?: 'preview' | 'full';
   /** 页码，从 1 开始；传入 offset 时忽略 */
   pageNum?: number;
   /** 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。 */
@@ -4752,6 +4757,8 @@ export type ChatRecordsListByAnchorReq = {
   type?: 'normal' | 'outLink' | 'home';
   /** 是否包含已删除的记录 */
   includeDeleted?: boolean;
+  /** 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为） */
+  responseDetailMode?: 'preview' | 'full';
   /** 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。 */
   customUid?: string;
   authProxy?:
@@ -5898,7 +5905,10 @@ export type ChatRecordsListByAnchorRes = {
           >;
           /** 思考文本 */
           reasoningText?: string;
-          /** 上下文预览 */
+          /**
+           * 上下文预览
+           * @deprecated
+           */
           historyPreview?: Array<{
             obj: 'System' | 'Human' | 'AI' | 'unknown';
             value: string;
@@ -6751,6 +6761,11 @@ export type DatasetsCollectionsDetailRes = {
     updateTime: string;
     /** 继承权限 */
     inheritPermission: boolean;
+    /** 文档权限切换中，仅公开方向 */
+    collectionPermissionTask?: {
+      /** 正在开启文档权限，false 表示正在清理 */
+      enable: boolean;
+    };
     /** collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset） */
     collectionPermissionEnabled?: boolean;
     /** 头像 */
@@ -7536,6 +7551,11 @@ export type DatasetsDetailRes = {
   updateTime: string;
   /** 继承权限 */
   inheritPermission: boolean;
+  /** 文档权限切换中，仅公开方向 */
+  collectionPermissionTask?: {
+    /** 正在开启文档权限，false 表示正在清理 */
+    enable: boolean;
+  };
   /** collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset） */
   collectionPermissionEnabled?: boolean;
   /** 头像 */

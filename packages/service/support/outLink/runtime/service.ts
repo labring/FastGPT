@@ -2,6 +2,7 @@ import { translateApiMessage } from '../../../common/i18n/request';
 import { workflowScheduleMessages } from '../../../core/workflow/dispatch/schedule/messages';
 import { Readable } from 'node:stream';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
 import {
@@ -449,6 +450,10 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
       maxBytesPerFile: workflowFileLimits.maxBytesPerFile,
       chatConfig,
       stream: true,
+      responseAllData: false,
+      responseDetail: false,
+      isOutLink: true,
+      isPlugin: app.type === AppTypeEnum.workflowTool,
       workflowStreamResponse,
       runtimeEdges: storeEdges2RuntimeEdges(edges),
       runtimeNodes: storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes)),
