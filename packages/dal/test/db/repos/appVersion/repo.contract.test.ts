@@ -2230,29 +2230,59 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       const appId = createEntityId();
       const tmbId = createEntityId();
 
+      const assertDraftResourcesMatch = async (
+        draft: { appId: string; versionId: string },
+        candidates: ReadonlyArray<{
+          name: string;
+          resources: ReadonlyArray<{ type: 'model'; id: string }>;
+        }>
+      ) => {
+        const savedDraft = await repo.findByIdAndAppId({
+          id: draft.versionId,
+          appId: draft.appId
+        });
+        expect(savedDraft).not.toBeNull();
+        expect(savedDraft?.isAutoSave).toBe(true);
+        const matchedPayload = candidates.find(
+          (payload) => payload.name === savedDraft?.versionName
+        );
+        expect(matchedPayload).toBeDefined();
+        expect(savedDraft?.resources).toEqual(matchedPayload?.resources);
+
+        const resourceRows = await obDb
+          .selectFrom(AppVersionResourceTableName)
+          .select(['seq', 'resource_type', 'resource_id'])
+          .where('version_id', '=', draft.versionId)
+          .orderBy('seq', 'asc')
+          .execute();
+        expect(resourceRows).toEqual(
+          matchedPayload?.resources.map((item, seq) => ({
+            seq,
+            resource_type: item.type,
+            resource_id: item.id
+          }))
+        );
+      };
+
       // 1. 并发首次 upsertAutoSave 竞争 fg_av_autosave_uniq：严格仅产生 1 条草稿且无 DbUniqueConflictError 外抛
-      const [autoA, autoB] = await Promise.all([
-        repo.upsertAutoSave({
-          data: {
-            appId,
-            tmbId,
-            nodes: [makeNode('race-a')],
-            edges: [],
-            resources: [{ type: 'model', id: 'm-race-a' }],
-            versionName: 'race-a'
-          }
-        }),
-        repo.upsertAutoSave({
-          data: {
-            appId,
-            tmbId,
-            nodes: [makeNode('race-b')],
-            edges: [],
-            resources: [{ type: 'model', id: 'm-race-b' }],
-            versionName: 'race-b'
-          }
-        })
-      ]);
+      const racePayloads = [
+        { name: 'race-a', resources: [{ type: 'model' as const, id: 'm-race-a' }] },
+        { name: 'race-b', resources: [{ type: 'model' as const, id: 'm-race-b' }] }
+      ];
+      const [autoA, autoB] = await Promise.all(
+        racePayloads.map((payload) =>
+          repo.upsertAutoSave({
+            data: {
+              appId,
+              tmbId,
+              nodes: [makeNode(payload.name)],
+              edges: [],
+              resources: payload.resources,
+              versionName: payload.name
+            }
+          })
+        )
+      );
       expect(autoA._id).toBe(autoB._id);
       const autoCountRow = await obDb
         .selectFrom(AppVersionTableName)
@@ -2261,6 +2291,112 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         .where('is_auto_save', '=', 1)
         .executeTakeFirstOrThrow();
       expect(Number(autoCountRow.cnt)).toBe(1);
+      await assertDraftResourcesMatch({ appId, versionId: autoA._id }, racePayloads);
+
+      // 1b. 显式事务 4 路并发首次 upsertAutoSave（对齐 publish.ts / transitionWorkflow.ts）且与非自动保存版本共存
+      const txRaceAppId = createEntityId();
+      const nonAutoPub = await repo.create({
+        data: { appId: txRaceAppId, tmbId, isPublish: true, versionName: 'non-auto-pub' }
+      });
+      const nonAutoFalse = await repo.create({
+        data: { appId: txRaceAppId, tmbId, isAutoSave: false, versionName: 'non-auto-false' }
+      });
+      const txRacePayloads = [
+        {
+          name: 'tx-race-1',
+          resources: [
+            { type: 'model' as const, id: 'm-tx-1a' },
+            { type: 'model' as const, id: 'm-tx-1b' }
+          ]
+        },
+        {
+          name: 'tx-race-2',
+          resources: [
+            { type: 'model' as const, id: 'm-tx-2a' },
+            { type: 'model' as const, id: 'm-tx-2b' }
+          ]
+        },
+        {
+          name: 'tx-race-3',
+          resources: [
+            { type: 'model' as const, id: 'm-tx-3a' },
+            { type: 'model' as const, id: 'm-tx-3b' }
+          ]
+        },
+        {
+          name: 'tx-race-4',
+          resources: [
+            { type: 'model' as const, id: 'm-tx-4a' },
+            { type: 'model' as const, id: 'm-tx-4b' }
+          ]
+        }
+      ];
+      const committedHooks: string[] = [];
+      const txRaceResults = await Promise.all(
+        txRacePayloads.map((payload) =>
+          runInTransaction(
+            async (tx) => {
+              const saved = await repo.upsertAutoSave({
+                data: {
+                  appId: txRaceAppId,
+                  tmbId,
+                  nodes: [makeNode(payload.name)],
+                  edges: [],
+                  resources: payload.resources,
+                  versionName: payload.name
+                },
+                tx
+              });
+              tx.afterCommit(() => {
+                committedHooks.push(payload.name);
+              });
+              return saved;
+            },
+            { repos: [AppVersionRepoToken] }
+          )
+        )
+      );
+      expect(txRaceResults).toHaveLength(txRacePayloads.length);
+      const txRaceWinnerId = txRaceResults[0]?._id ?? '';
+      expect(txRaceWinnerId).not.toBe('');
+      expect(txRaceResults.every((item) => item._id === txRaceWinnerId)).toBe(true);
+      expect(committedHooks.sort()).toEqual(txRacePayloads.map((item) => item.name).sort());
+
+      const txRaceAutoCount = await obDb
+        .selectFrom(AppVersionTableName)
+        .select((eb) => eb.fn.countAll<string>().as('cnt'))
+        .where('app_id', '=', txRaceAppId)
+        .where('is_auto_save', '=', 1)
+        .executeTakeFirstOrThrow();
+      expect(Number(txRaceAutoCount.cnt)).toBe(1);
+      const txRaceTotalCount = await obDb
+        .selectFrom(AppVersionTableName)
+        .select((eb) => eb.fn.countAll<string>().as('cnt'))
+        .where('app_id', '=', txRaceAppId)
+        .executeTakeFirstOrThrow();
+      expect(Number(txRaceTotalCount.cnt)).toBe(3);
+      const loadedNonAutoPub = await repo.findByIdAndAppId({
+        id: nonAutoPub._id,
+        appId: txRaceAppId
+      });
+      expect(loadedNonAutoPub).toMatchObject({
+        versionName: 'non-auto-pub',
+        isPublish: true
+      });
+      expect(loadedNonAutoPub?.isAutoSave).toBeUndefined();
+      const loadedNonAutoFalse = await repo.findByIdAndAppId({
+        id: nonAutoFalse._id,
+        appId: txRaceAppId
+      });
+      expect(loadedNonAutoFalse).toMatchObject({
+        versionName: 'non-auto-false',
+        isAutoSave: false
+      });
+      expect(loadedNonAutoFalse?.isPublish).toBeUndefined();
+      await assertDraftResourcesMatch(
+        { appId: txRaceAppId, versionId: txRaceWinnerId },
+        txRacePayloads
+      );
 
       // 2. 80KB MEDIUMTEXT versionName & resourceId + PAD SPACE 尾空格精确区分 + 反斜杠原值匹配
       const longName = '版'.repeat(28_000); // > 80KB UTF-8
