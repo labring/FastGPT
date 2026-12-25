@@ -1,10 +1,9 @@
-import dnsCallback from 'node:dns';
-import dns from 'dns/promises';
 import http from 'http';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runHTTPTool } from '@fastgpt/service/core/app/http';
 import { PRIVATE_URL_TEXT } from '@fastgpt/service/common/system/utils';
+import { mockDnsRebinding } from '../../common/api/fixtures/dnsRebinding';
 
 const PROXY_ENV_KEYS = [
   'HTTP_PROXY',
@@ -73,30 +72,7 @@ describe('runHTTPTool real safe-axios SSRF protection', () => {
     clearProxyEnv();
     getTestInstanceConfig().security.checkInternalIp = false;
 
-    // 首轮预检返回公网地址以模拟通过 runHTTPTool 预检，建连阶段重绑定回 loopback。
-    // 同时 stub node:dns 回调版 lookup，确保即便绕过 safe axios 的 pinning 也会真实打向本地桩服务。
-    vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
-    vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('No AAAA records'));
-    vi.spyOn(dns, 'lookup').mockImplementation(
-      async () => [{ address: '127.0.0.1', family: 4 }] as any
-    );
-    vi.spyOn(dnsCallback, 'lookup').mockImplementation(((
-      _hostname: string,
-      optionsOrCallback: unknown,
-      maybeCallback?: (...args: unknown[]) => void
-    ) => {
-      const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback || {};
-      const callback =
-        typeof optionsOrCallback === 'function'
-          ? (optionsOrCallback as (...args: unknown[]) => void)
-          : maybeCallback;
-      if (!callback) return;
-      if ((options as { all?: boolean }).all) {
-        callback(null, [{ address: '127.0.0.1', family: 4 }]);
-        return;
-      }
-      callback(null, '127.0.0.1', 4);
-    }) as typeof dnsCallback.lookup);
+    mockDnsRebinding({ includeCallbackLookup: true });
 
     let receivedRequests = 0;
     const metadataServer = await listenLoopback((_req, res) => {

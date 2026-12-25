@@ -354,31 +354,6 @@ const createPinnedLookup =
 const shouldRedirect = (response: AxiosResponse): boolean =>
   REDIRECT_STATUS_CODES.has(response.status) && typeof response.headers.location === 'string';
 
-const ABSOLUTE_URL_PATTERN = /^([a-z][a-z\d+\-.]*:)?\/\//i;
-
-const combineRequestUrls = (baseURL: string, relativeURL?: string): string => {
-  if (!relativeURL) return baseURL;
-  return `${baseURL.replace(/\/+$/, '')}/${relativeURL.replace(/^\/+/, '')}`;
-};
-
-/**
- * 按 axios buildFullPath 语义合成待校验的请求目标字符串：
- * - 空字符串 baseURL 视为未配置，与 axios 一致；
- * - allowAbsoluteUrls === false 时强制拼接 baseURL，避免校验主机与实际出站主机分歧；
- * - 协议相对 URL（`//host/...`）不继承 baseURL，交由下游无 base 解析并 fail-closed 拦截。
- */
-const buildFullRequestPath = (config: AxiosRequestConfig): string => {
-  const requestedUrl = config.url ?? '';
-  const baseURL = config.baseURL;
-  const isRelativeUrl = !ABSOLUTE_URL_PATTERN.test(requestedUrl);
-
-  if (baseURL && (isRelativeUrl || config.allowAbsoluteUrls === false)) {
-    return combineRequestUrls(baseURL, requestedUrl);
-  }
-
-  return requestedUrl;
-};
-
 /** 严格解析绝对 HTTP(S) 请求 URL，非法地址或非 HTTP(S) 协议一律 fail-closed 拒绝。 */
 const parseSafeHttpUrl = (rawUrl: string): URL => {
   let parsedUrl: URL;
@@ -395,13 +370,29 @@ const parseSafeHttpUrl = (rawUrl: string): URL => {
   return parsedUrl;
 };
 
-/** 解析并校验 safe axios 单跳请求目标，同时阻止通过 socketPath 绕过网络与 DNS 校验。 */
+/**
+ * 解析并校验 safe axios 单跳请求目标：
+ * - 复用 Axios 公共 `getUri`（仅传 baseURL/url/allowAbsoluteUrls，避免重复序列化 params），
+ *   与底层 adapter 保持一致的空 baseURL、强制拼接及协议格式（如 `https:host` 缺 `//`）校验；
+ * - 阻止通过 `socketPath` 绕过网络与 DNS 校验，所有解析错误与非 HTTP(S) 协议统一 fail-closed 拒绝。
+ */
 const parseSafeRequestUrl = (config: AxiosRequestConfig): URL => {
   if (config.socketPath) {
     throw new Error('Unsupported request socketPath');
   }
 
-  return parseSafeHttpUrl(buildFullRequestPath(config));
+  let requestTarget: string;
+  try {
+    requestTarget = _.getUri({
+      baseURL: config.baseURL,
+      url: config.url,
+      allowAbsoluteUrls: config.allowAbsoluteUrls
+    });
+  } catch {
+    throw new Error('Invalid request URL');
+  }
+
+  return parseSafeHttpUrl(requestTarget || '');
 };
 
 /**

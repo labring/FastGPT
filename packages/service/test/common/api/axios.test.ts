@@ -20,6 +20,7 @@ import {
 } from '../../../common/api/axios';
 import { PRIVATE_URL_TEXT } from '../../../common/system/utils';
 import { getServiceAxiosMaxContentLength } from '../../../common/system/constants';
+import { mockDnsRebinding } from './fixtures/dnsRebinding';
 
 type AxiosRequestConfig = {
   timeout?: number;
@@ -446,12 +447,7 @@ describe('axios.ts', () => {
     it('应该拒绝不同 baseURL 形态（undefined / 空字符串 / 合法 URL）下的直连 DNS rebinding', async () => {
       clearProxyEnv();
       getTestInstanceConfig().security.checkInternalIp = false;
-
-      vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
-      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('No AAAA records'));
-      vi.spyOn(dns, 'lookup').mockImplementation(
-        async () => [{ address: '127.0.0.1', family: 4 }] as any
-      );
+      mockDnsRebinding();
 
       let receivedRequests = 0;
       const protectedServer = await listen((_req, res) => {
@@ -554,15 +550,10 @@ describe('axios.ts', () => {
       }
     });
 
-    it('非法 URL、协议相对路径、非 HTTP(S) 协议、socketPath 及 allowAbsoluteUrls=false 冲突均应 fail-closed', async () => {
+    it('非法 URL、畸形协议格式、协议相对路径、非 HTTP(S) 协议、socketPath 及 allowAbsoluteUrls=false 冲突均应 fail-closed', async () => {
       clearProxyEnv();
       getTestInstanceConfig().security.checkInternalIp = false;
-
-      vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
-      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('No AAAA records'));
-      vi.spyOn(dns, 'lookup').mockImplementation(
-        async () => [{ address: '127.0.0.1', family: 4 }] as any
-      );
+      mockDnsRebinding();
 
       const adapter = vi.fn().mockResolvedValue({
         data: {},
@@ -584,6 +575,31 @@ describe('axios.ts', () => {
         instance.request({ method: 'GET', baseURL: 'not-a-url', url: '/admin' })
       ).rejects.toThrow('Invalid request URL');
 
+      // 缺少 "//" 的畸形 HTTP(S) 协议 URL（与 Axios getUri 保持一致，在解析阶段即拒绝，不进入策略校验）
+      const validateUrlSpy = vi.fn(() => true);
+      const malformedConfigs: SafeAxiosRequestConfig[] = [
+        {
+          method: 'GET',
+          url: 'https:demo.example/hello',
+          __safeAxios: { validateUrl: validateUrlSpy }
+        },
+        {
+          method: 'GET',
+          baseURL: 'https:demo.example',
+          url: '/hello',
+          __safeAxios: { validateUrl: validateUrlSpy }
+        },
+        {
+          method: 'GET',
+          url: 'http:demo.example/hello',
+          __safeAxios: { validateUrl: validateUrlSpy }
+        }
+      ];
+      for (const malformedConfig of malformedConfigs) {
+        await expect(instance.request(malformedConfig)).rejects.toThrow('Invalid request URL');
+      }
+      expect(validateUrlSpy).not.toHaveBeenCalled();
+
       // 协议相对路径不继承 baseURL，直接 fail-closed 拦截
       await expect(
         instance.request({
@@ -602,12 +618,13 @@ describe('axios.ts', () => {
         })
       ).rejects.toThrow(PRIVATE_URL_TEXT);
 
-      // allowAbsoluteUrls=false 时按 axios 规则拼接 baseURL，不能误校验 url 里的公网域名
+      // allowAbsoluteUrls=false 时按 axios 规则拼接内网 baseURL 并拒绝；
+      // 绝对 URL 使用无需 DNS 的公网 IP 字面量，与 allowAbsoluteUrls=true 放行形成可区分对照。
       await expect(
         instance.request({
           method: 'GET',
           baseURL: 'http://127.0.0.1',
-          url: 'https://public.example.com/ok',
+          url: 'https://8.8.8.8/ok',
           allowAbsoluteUrls: false
         })
       ).rejects.toThrow(PRIVATE_URL_TEXT);
@@ -633,6 +650,16 @@ describe('axios.ts', () => {
       ).rejects.toThrow('Unsupported request socketPath');
 
       expect(adapter).not.toHaveBeenCalled();
+
+      // 对照：allowAbsoluteUrls=true 时忽略内网 baseURL、校验并放行公网绝对 IP URL
+      const allowedResponse = await instance.request({
+        method: 'GET',
+        baseURL: 'http://127.0.0.1',
+        url: 'https://8.8.8.8/ok',
+        allowAbsoluteUrls: true
+      });
+      expect(allowedResponse.status).toBe(200);
+      expect(adapter).toHaveBeenCalledTimes(1);
     });
 
     it('应该拒绝 checkInternalIp=false 时直连路径预检后重绑定到 IPv6 link-local 的地址', async () => {
