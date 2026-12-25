@@ -42,6 +42,7 @@ export type ScrollProps = {
 /** 分页提示和内容共用滚动节点，虚拟窗口与表格通过 scrollContainerRef 读取同一节点。 */
 export default function ScrollList({
   scrollContainerRef,
+  renderError,
   disabled,
   isInitialLoading,
   isLoadingMore,
@@ -56,7 +57,11 @@ export default function ScrollList({
   linked,
   children,
   ...props
-}: ScrollProps & BoxProps & { scrollContainerRef?: RefObject<HTMLDivElement> }) {
+}: ScrollProps &
+  BoxProps & {
+    scrollContainerRef?: RefObject<HTMLDivElement>;
+    renderError?: (retry: () => void) => ReactNode;
+  }) {
   const { t } = useTranslation();
   const inner = useRef<HTMLDivElement>(null);
   const ref = scrollContainerRef ?? inner;
@@ -108,6 +113,7 @@ export default function ScrollList({
   const hint = ({ loading, error, load, hasMore }: Direction, showLoading = true) => {
     if (!error && !loading && !hasMore && !showNoMoreTip) return null;
     if (linked && !error && (!loading || !showLoading)) return null;
+    if (error && renderError) return renderError(load);
     return (
       <Box
         role={error ? 'alert' : undefined}

@@ -51,6 +51,14 @@ const ModelReferenceListModal = ({
         borderRadius={'sm'}
         flexShrink={0}
         showPaginationTip={false}
+        renderError={(retry) => (
+          <Flex role={'alert'} py={4} align={'center'} justify={'center'} gap={2}>
+            <Text>{t('common:request_error')}</Text>
+            <Button size={'xs'} variant={'whiteBase'} onClick={retry}>
+              {t('config_model:retry')}
+            </Button>
+          </Flex>
+        )}
       >
         <Table
           variant={'unstyled'}
