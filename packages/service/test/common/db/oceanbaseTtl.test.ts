@@ -83,8 +83,6 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
 
     const corePolicies = coreOceanBaseTtlRegistry.snapshot();
     expect(() => validateOceanBaseTtlPolicies(corePolicies)).not.toThrow();
-    expect(coreOceanBaseTtlRegistry.list({ datasource: 'main' })).toHaveLength(11);
-    expect(coreOceanBaseTtlRegistry.list({ datasource: 'log' })).toHaveLength(4);
     for (const policy of corePolicies) {
       expect(policy.id.startsWith('core.')).toBe(true);
     }

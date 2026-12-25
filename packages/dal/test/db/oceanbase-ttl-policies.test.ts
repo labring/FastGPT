@@ -2,6 +2,7 @@ import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { queryOceanBaseServerTime } from '@fastgpt/dal/db/oceanbase/base';
 import { coreOceanBaseTtlRegistry } from '@fastgpt/dal/db/oceanbase/ttl/registry';
 import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';
 import {
@@ -9,12 +10,16 @@ import {
   validateOceanBaseTtlPolicies
 } from '@fastgpt/dal/db/oceanbase/ttl/types';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import type { DbDatasource } from '@fastgpt/dal/db/types';
 import {
-  assertOceanBasePlanNoFullTableScan,
+  assertOceanBaseExplainEntries,
+  createMockOceanBaseKysely,
   createOceanBaseTestHarness,
-  type OceanBaseExplainPlanEntry
+  withOceanBaseQueryInterceptor,
+  type OceanBaseExplainPlanRule
 } from '@fastgpt/dal/testing';
+import { extractOceanBaseCreateTableNames } from '@fastgpt/dal/testing/schemaGuard';
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
 const REQUIRE_OB = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
@@ -28,18 +33,14 @@ const DEADLINE_TABLES_WITH_GRACE = new Set(['system_timer_locks', 'tmp_datas', '
 const toSnakeCase = (value: string): string =>
   value.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
-const extractTableNameFromDdl = (ddl: string): string => {
-  const match = /CREATE TABLE IF NOT EXISTS `([^`]+)`/i.exec(ddl);
-  if (match === null || match[1] === undefined) {
-    throw new Error(`Unable to extract table name from DDL:\n${ddl}`);
-  }
-  return match[1];
-};
-
 const buildDdlMap = (ddls: readonly string[]): Map<string, string> => {
   const map = new Map<string, string>();
   for (const ddl of ddls) {
-    map.set(extractTableNameFromDdl(ddl), ddl);
+    const names = extractOceanBaseCreateTableNames(ddl);
+    if (names.length !== 1 || names[0] === undefined) {
+      throw new Error(`Expected exactly one table name in DDL, got ${JSON.stringify(names)}`);
+    }
+    map.set(names[0], ddl);
   }
   return map;
 };
@@ -57,19 +58,6 @@ const extractIndexedLeadingColumns = (ddl: string): Map<string, string[]> => {
     indexColumns.set(indexName, cols);
   }
   return indexColumns;
-};
-
-const extractPlanScans = (plan: string): Array<{ table: string; index: string }> => {
-  const scans: Array<{ table: string; index: string }> = [];
-  const lineRe =
-    /\|\s*\d+\s*\|[^|]*TABLE (?:RANGE SCAN|GET|FULL SCAN)\s*\|\s*([^|(]+?)(?:\(([^)]*)\))?\s*\|/gi;
-  for (const match of plan.matchAll(lineRe)) {
-    const table = (match[1] ?? '').trim();
-    const rawMeta = (match[2] ?? '').trim();
-    const index = rawMeta.length === 0 ? 'PRIMARY' : rawMeta.split(',')[0]!.trim();
-    scans.push({ table, index });
-  }
-  return scans;
 };
 
 const createInMemoryLeaseRunner = () => {
@@ -91,22 +79,186 @@ const createInMemoryLeaseRunner = () => {
   };
 };
 
-const captureExecutorQueries = async <T>(
-  executor: Kysely<any>,
+/** 拦截物理连接池的 `Kysely.getExecutor().executeQuery`（避免误拦截无效的 `db.executeQuery`）。 */
+const capturePoolQueries = async <T>(
+  db: Kysely<any>,
   run: () => Promise<T>
 ): Promise<{ result: T; queries: CompiledQuery[] }> => {
   const queries: CompiledQuery[] = [];
+  const executor = db.getExecutor();
   const originalExecuteQuery = executor.executeQuery.bind(executor);
-  executor.executeQuery = (async (compiledQuery: CompiledQuery) => {
+  const spy = vi.spyOn(executor, 'executeQuery').mockImplementation((compiledQuery, queryId) => {
     queries.push(compiledQuery);
-    return originalExecuteQuery(compiledQuery);
-  }) as Kysely<any>['executeQuery'];
+    return originalExecuteQuery(compiledQuery, queryId);
+  });
   try {
     const result = await run();
     return { result, queries };
   } finally {
-    executor.executeQuery = originalExecuteQuery;
+    spy.mockRestore();
   }
+};
+
+/** 先确认两个物理池均真实收到各自目标表查询，再校验零跨库访问（杜绝空数组循环静默放行）。 */
+const assertPoolIsolation = ({
+  mainQueries,
+  logQueries,
+  mainTables,
+  logTables
+}: {
+  mainQueries: readonly CompiledQuery[];
+  logQueries: readonly CompiledQuery[];
+  mainTables: readonly string[];
+  logTables: readonly string[];
+}): void => {
+  for (const table of mainTables) {
+    expect(
+      mainQueries.some((q) => q.sql.includes(`\`${table}\``)),
+      `Expected main pool to execute query on main table "${table}" (captured ${mainQueries.length} queries)`
+    ).toBe(true);
+  }
+  for (const table of logTables) {
+    expect(
+      logQueries.some((q) => q.sql.includes(`\`${table}\``)),
+      `Expected log pool to execute query on log table "${table}" (captured ${logQueries.length} queries)`
+    ).toBe(true);
+  }
+  for (const q of mainQueries) {
+    for (const table of logTables) {
+      expect(q.sql, `Main pool must not touch log table "${table}"`).not.toContain(`\`${table}\``);
+    }
+  }
+  for (const q of logQueries) {
+    for (const table of mainTables) {
+      expect(q.sql, `Log pool must not touch main table "${table}"`).not.toContain(`\`${table}\``);
+    }
+  }
+};
+
+const withNoBackslashEscapesConnection = async <T>(
+  db: Kysely<any>,
+  run: (conn: Kysely<any>) => Promise<T>
+): Promise<T> =>
+  db.connection().execute(async (conn) => {
+    const modeRows = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(conn);
+    const originalMode = modeRows.rows[0]?.mode ?? '';
+    const hasNoBackslashEscapes = originalMode
+      .split(',')
+      .map((item) => item.trim())
+      .includes('NO_BACKSLASH_ESCAPES');
+    const strictMode = hasNoBackslashEscapes
+      ? originalMode
+      : originalMode.length > 0
+        ? `${originalMode},NO_BACKSLASH_ESCAPES`
+        : 'NO_BACKSLASH_ESCAPES';
+    await sql`SET SESSION sql_mode = ${strictMode}`.execute(conn);
+    try {
+      return await run(conn);
+    } finally {
+      await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
+    }
+  });
+
+type CapturedTtlExplainRecord = {
+  kind:
+    | 'pass1_select'
+    | 'pass2_cursor_select'
+    | 'batch_delete'
+    | 'parent_lock_select'
+    | 'child_delete'
+    | 'child_probe_exists'
+    | 'parent_delete';
+  table: string;
+  query: CompiledQuery;
+  plan: string;
+  rowCount: number;
+  rule: OceanBaseExplainPlanRule;
+};
+
+const classifyCapturedCoreTtlQuery = ({
+  query,
+  fixtureByTable
+}: {
+  query: CompiledQuery;
+  fixtureByTable: ReadonlyMap<string, LivePolicyFixture>;
+}): {
+  kind: CapturedTtlExplainRecord['kind'];
+  table: string;
+  rule: OceanBaseExplainPlanRule;
+} | null => {
+  const sqlText = query.sql.trimStart();
+  const lowered = sqlText.toLowerCase();
+  if (lowered.includes('`ops_perf_event_resources`')) {
+    if (lowered.startsWith('delete ')) {
+      return {
+        kind: 'child_delete',
+        table: 'ops_perf_event_resources',
+        rule: {
+          label: 'ops_perf_event_resources:child_delete',
+          sqlPrefix: 'delete',
+          sqlIncludes: /limit\s+\?/i,
+          scans: [{ table: 'ops_perf_event_resources', index: 'fg_ops_perf_evt_res_uq' }]
+        }
+      };
+    }
+    if (lowered.startsWith('select ') && lowered.includes('`_ttl_exists`')) {
+      return {
+        kind: 'child_probe_exists',
+        table: 'ops_perf_event_resources',
+        rule: {
+          label: 'ops_perf_event_resources:child_probe_exists',
+          sqlPrefix: 'select',
+          sqlIncludes: /limit\s+1\b/i,
+          scans: [{ table: 'ops_perf_event_resources', index: 'fg_ops_perf_evt_res_uq' }]
+        }
+      };
+    }
+    throw new Error(`Unexpected SQL on ops_perf_event_resources: ${sqlText}`);
+  }
+
+  for (const [table, fixture] of fixtureByTable) {
+    if (!sqlText.includes(`\`${table}\``)) {
+      continue;
+    }
+    if (lowered.startsWith('select ') && lowered.includes('`_ttl_id`')) {
+      const isPass2 = lowered.includes(' or ');
+      return {
+        kind: isPass2 ? 'pass2_cursor_select' : 'pass1_select',
+        table,
+        rule: {
+          label: `${table}:${isPass2 ? 'pass2_cursor_select' : 'pass1_select'}`,
+          sqlPrefix: 'select',
+          scans: [{ table, index: fixture.expectedTtlIndex }]
+        }
+      };
+    }
+    if (lowered.startsWith('select ') && lowered.includes('for update')) {
+      return {
+        kind: 'parent_lock_select',
+        table,
+        rule: {
+          label: `${table}:parent_lock_select`,
+          sqlPrefix: 'select',
+          sqlIncludes: /for update/i,
+          scans: [{ table, index: 'PRIMARY' }]
+        }
+      };
+    }
+    if (lowered.startsWith('delete ')) {
+      const isCascadeParent = table === 'ops_perf_events';
+      return {
+        kind: isCascadeParent ? 'parent_delete' : 'batch_delete',
+        table,
+        rule: {
+          label: `${table}:${isCascadeParent ? 'parent_delete' : 'batch_delete'}`,
+          sqlPrefix: 'delete',
+          ...(isCascadeParent ? { sqlExcludes: new RegExp(`\`${fixture.timeColumn}\``, 'i') } : {}),
+          scans: [{ table, index: 'PRIMARY' }]
+        }
+      };
+    }
+  }
+  return null;
 };
 
 type SeedRowBuilder = (params: {
@@ -459,13 +611,31 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
       }));
     });
 
-    // Every core Mongo TTL collection must have an exact corresponding OB TTL policy.
+    // Every core Mongo TTL collection must have an exact corresponding OB TTL policy per datasource.
     expect(corePolicies.length).toBe(mongoTtlCollections.length);
     expect(corePolicies.map((p) => p.table).sort()).toEqual(
       MAIN_LOG_FIXTURES.map((f) => f.table).sort()
     );
-    expect(coreOceanBaseTtlRegistry.list({ datasource: 'main' })).toHaveLength(11);
-    expect(coreOceanBaseTtlRegistry.list({ datasource: 'log' })).toHaveLength(4);
+    const expectedMainTables = mongoTtlCollections
+      .filter(({ collection }) => collection.datasource === 'main')
+      .map(({ collection }) => collection.name)
+      .sort();
+    const expectedLogTables = mongoTtlCollections
+      .filter(({ collection }) => collection.datasource === 'log')
+      .map(({ collection }) => collection.name)
+      .sort();
+    expect(
+      coreOceanBaseTtlRegistry
+        .list({ datasource: 'main' })
+        .map((policy) => policy.table)
+        .sort()
+    ).toEqual(expectedMainTables);
+    expect(
+      coreOceanBaseTtlRegistry
+        .list({ datasource: 'log' })
+        .map((policy) => policy.table)
+        .sort()
+    ).toEqual(expectedLogTables);
 
     for (const { collection, index } of mongoTtlCollections) {
       const policy = coreOceanBaseTtlRegistry.get(`core.${collection.name}`);
@@ -545,7 +715,70 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
     ]);
   });
 
-  it('verifies all 15 core TTL policies (11 main + 4 log + ER child) against live OceanBase/SeekDB with EXPLAIN', async () => {
+  it('detects cross-pool routing leaks via physical executor capture and fails on misrouted log queries', async () => {
+    const serverNow = new Date('2026-12-25T10:00:00.000Z');
+    const policies = [
+      coreOceanBaseTtlRegistry.get('core.images')!,
+      coreOceanBaseTtlRegistry.get('core.llm_request_records')!
+    ];
+    const runWithResolver = async (routeLogToMain: boolean) => {
+      const { db: mainDb } = createMockOceanBaseKysely((query) =>
+        query.sql.includes('UTC_TIMESTAMP') ? { rows: [{ now_utc: serverNow }] } : { rows: [] }
+      );
+      const { db: logDb } = createMockOceanBaseKysely((query) =>
+        query.sql.includes('UTC_TIMESTAMP') ? { rows: [{ now_utc: serverNow }] } : { rows: [] }
+      );
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_main',
+        logWriteUrl: 'mysql://root@127.0.0.1:2882/fastgpt_log',
+        oceanBaseExecutorResolver: ({ datasource }) =>
+          !routeLogToMain && datasource === 'log' ? logDb : mainDb
+      });
+      const lease = createInMemoryLeaseRunner();
+      const capturedMain = await capturePoolQueries(mainDb, () =>
+        capturePoolQueries(logDb, () =>
+          runOceanBaseTtlCleanup({
+            scope: 'core',
+            policies,
+            leaseCache: lease.leaseCache
+          })
+        )
+      );
+      return {
+        mainQueries: capturedMain.queries,
+        logQueries: capturedMain.result.queries
+      };
+    };
+
+    // Normal separate routing: main receives 2 queries (UTC_TIMESTAMP + images), log receives 2.
+    const normal = await runWithResolver(false);
+    expect(normal.mainQueries).toHaveLength(2);
+    expect(normal.logQueries).toHaveLength(2);
+    assertPoolIsolation({
+      mainQueries: normal.mainQueries,
+      logQueries: normal.logQueries,
+      mainTables: ['images'],
+      logTables: ['llm_request_records']
+    });
+
+    await closeDbRuntime();
+
+    // Negative counter-example: forcing log queries onto main yields 4 main queries and must throw.
+    const misrouted = await runWithResolver(true);
+    expect(misrouted.mainQueries).toHaveLength(4);
+    expect(misrouted.logQueries).toHaveLength(0);
+    expect(() =>
+      assertPoolIsolation({
+        mainQueries: misrouted.mainQueries,
+        logQueries: misrouted.logQueries,
+        mainTables: ['images'],
+        logTables: ['llm_request_records']
+      })
+    ).toThrow(/llm_request_records/);
+  });
+
+  it('verifies core TTL policies and ER child against live OceanBase/SeekDB using captured real SQL EXPLAIN', async () => {
     if (REQUIRE_OB && LIVE_OB_URI.length === 0) {
       throw new Error(
         'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
@@ -556,11 +789,12 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
     }
 
     const ddlByTable = buildDdlMap(coreOceanBaseDdls);
+    const fixtureByTable = new Map(MAIN_LOG_FIXTURES.map((fixture) => [fixture.table, fixture]));
     const mainTables = MAIN_LOG_FIXTURES.filter((f) => f.datasource === 'main').map((f) => f.table);
-    const logTables = [
-      ...MAIN_LOG_FIXTURES.filter((f) => f.datasource === 'log').map((f) => f.table),
-      'ops_perf_event_resources'
-    ];
+    const logParentTables = MAIN_LOG_FIXTURES.filter((f) => f.datasource === 'log').map(
+      (f) => f.table
+    );
+    const logTables = [...logParentTables, 'ops_perf_event_resources'];
     const mainDdls = mainTables.map((t) => ddlByTable.get(t)!);
     const logDdls = logTables.map((t) => ddlByTable.get(t)!);
 
@@ -579,20 +813,18 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
       const dbFor = (datasource: 'main' | 'log') =>
         datasource === 'log' ? harness.logDb : harness.db;
 
-      // Read authoritative DB UTC clock once as our test reference.
-      const clockRes = await sql<{ now_utc: Date }>`SELECT UTC_TIMESTAMP(3) AS now_utc`.execute(
-        harness.db
-      );
-      const serverNow = new Date(clockRes.rows[0]!.now_utc);
+      // Read authoritative DB UTC clock once via shared base helper.
+      const serverNow = await queryOceanBaseServerTime(harness.db);
 
       // Seed every table with:
-      // - 4 expired rows (3 sharing the exact same millisecond to force cursor tie-break across batchSize=2)
+      // - 6 expired rows (1 older + 5 tied on the exact same millisecond so pass 1 caps after 2 rows
+      //   and pass 2 still executes a non-empty OR cursor continuation batch)
       // - 1 boundary row (inside grace/retention window -> must survive)
-      // - 12 active noise rows (for realistic optimizer selectivity)
+      // - 40 active noise rows (for realistic optimizer selectivity)
       // - 1 NULL time row for nullable tables (must survive; usage_tasks also gets a blocked NULL row)
       const expectedSurvivingIds = new Map<string, string[]>();
       const expiredParentEventIds: string[] = [];
-      const activeParentEventId = createEntityId();
+      const activeParentEventIds: string[] = [];
 
       for (const fixture of MAIN_LOG_FIXTURES) {
         const db = dbFor(fixture.datasource);
@@ -604,12 +836,14 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
 
         const rowsToInsert: Array<Record<string, unknown>> = [];
 
-        // Expired rows: 1 older + 3 tied on the same millisecond (forces pass-2 OR cursor continuation with batchSize=2).
+        // Expired rows: exp0 is strictly older so it is always in the first batch with the lowest tied _id.
         const expiredSpecs = [
           { tag: `${fixture.table}-exp0`, ts: olderExpiredTs },
           { tag: `${fixture.table}-exp1`, ts: expiredTs },
           { tag: `${fixture.table}-exp2`, ts: expiredTs },
-          { tag: `${fixture.table}-exp3`, ts: expiredTs }
+          { tag: `${fixture.table}-exp3`, ts: expiredTs },
+          { tag: `${fixture.table}-exp4`, ts: expiredTs },
+          { tag: `${fixture.table}-exp5`, ts: expiredTs }
         ];
         for (const spec of expiredSpecs) {
           const id = createEntityId();
@@ -630,10 +864,12 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
           })
         );
 
-        // Active noise rows (must survive).
+        // 40 active noise rows (must survive).
         for (let i = 0; i < 40; i += 1) {
-          const noiseId =
-            fixture.table === 'ops_perf_events' && i === 0 ? activeParentEventId : createEntityId();
+          const noiseId = createEntityId();
+          if (fixture.table === 'ops_perf_events') {
+            activeParentEventIds.push(noiseId);
+          }
           surviving.push(noiseId);
           const noiseTs = new Date(activeBaseTs.getTime() + i * 60_000);
           rowsToInsert.push(
@@ -674,10 +910,10 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
         expectedSurvivingIds.set(fixture.table, surviving.sort());
       }
 
-      // Seed ops_perf_event_resources in a single batch:
-      // - first expired parent gets 3 child rows (> batchSize=2, forcing multi-batch child cascade before parent delete)
+      // Seed ops_perf_event_resources:
+      // - expired parent #0 gets 3 child rows (> batchSize=2, forcing multi-batch child cascade + non-empty probe)
       // - remaining expired parents get 1 child each
-      // - active parent gets 2 child rows (must remain untouched)
+      // - noise rows spread across ALL 40 active parent rows (2 children each = 80 active children)
       const childRowsToInsert: Array<Record<string, unknown>> = [];
       for (const [idx, parentId] of expiredParentEventIds.entries()) {
         const childCount = idx === 0 ? 3 : 1;
@@ -693,24 +929,26 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
         }
       }
       const activeChildIds: string[] = [];
-      for (let c = 0; c < 2; c += 1) {
-        const childId = createEntityId();
-        activeChildIds.push(childId);
-        childRowsToInsert.push({
-          _id: childId,
-          event_id: activeParentEventId,
-          domain: 'dataset_search',
-          create_time: new Date(serverNow.getTime() - MS_PER_HOUR),
-          expire_at: new Date(serverNow.getTime() + MS_PER_DAY),
-          resource_id: Buffer.from(`act-res-${c}`, 'utf8')
-        });
+      for (const [parentIdx, activeParentId] of activeParentEventIds.entries()) {
+        for (let c = 0; c < 2; c += 1) {
+          const childId = createEntityId();
+          activeChildIds.push(childId);
+          childRowsToInsert.push({
+            _id: childId,
+            event_id: activeParentId,
+            domain: 'dataset_search',
+            create_time: new Date(serverNow.getTime() - MS_PER_HOUR),
+            expire_at: new Date(serverNow.getTime() + MS_PER_DAY),
+            resource_id: Buffer.from(`act-res-${parentIdx}-${c}`, 'utf8')
+          });
+        }
       }
       await harness.logDb
         .insertInto('ops_perf_event_resources')
         .values(childRowsToInsert)
         .execute();
 
-      // Analyze all main + log tables before EXPLAIN.
+      // Analyze all main + log tables (including ER child) before capturing real-SQL EXPLAIN.
       for (const table of mainTables) {
         await sql.raw(`ANALYZE TABLE \`${table}\``).execute(harness.db);
       }
@@ -718,141 +956,80 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
         await sql.raw(`ANALYZE TABLE \`${table}\``).execute(harness.logDb);
       }
 
-      // 1. Validate EXPLAIN for every policy's pass-1 SELECT, pass-2 OR cursor SELECT,
-      //    non-child DELETE, and ops_perf_event_resources child probe/DELETE on pinned connections
-      //    with NO_BACKSLASH_ESCAPES enabled and restored in finally!
-      const explainDatasourceFixtures = async (datasource: 'main' | 'log') => {
-        const db = dbFor(datasource);
-        const fixtures = MAIN_LOG_FIXTURES.filter((f) => f.datasource === datasource);
-        await db.connection().execute(async (conn) => {
-          const modeRows = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
-            conn
-          );
-          const originalMode = modeRows.rows[0]!.mode;
-          try {
-            await sql
-              .raw(`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`)
-              .execute(conn);
+      const runtime = getDbRuntime('oceanbase');
+      const capturedRecords: CapturedTtlExplainRecord[] = [];
+      const txDatasources: DbDatasource[] = [];
 
-            for (const fixture of fixtures) {
-              const policy = coreOceanBaseTtlRegistry.get(fixture.policyId)!;
-              const expiredTs = fixture.expiredTimestamp(serverNow);
-              const olderExpiredTs = new Date(expiredTs.getTime() - 60_000);
-              const cutoff = (() => {
-                if (policy.retention.mode === 'deadline') {
-                  return new Date(serverNow.getTime() - (policy.retention.graceMs ?? 0));
-                }
-                if (policy.retention.mode === 'fixed_retention') {
-                  return new Date(serverNow.getTime() - policy.retention.retentionMs);
-                }
-                throw new Error(`Unexpected dynamic retention mode for ${policy.id}`);
-              })();
-              const sampleIds = [createEntityId(), createEntityId()];
-
-              const queriesToExplain: Array<{
-                label: string;
-                query: CompiledQuery;
-                expectedTable: string;
-                expectedIndexes: readonly string[];
-              }> = [
-                {
-                  label: `${fixture.table}:pass1_select`,
-                  query:
-                    sql`SELECT ${sql.ref('_id')} AS \`_ttl_id\`, ${sql.ref(fixture.timeColumn)} AS \`_ttl_time\` FROM ${sql.table(fixture.table)} WHERE ${sql.ref(fixture.timeColumn)} <= ${cutoff} ORDER BY ${sql.ref(fixture.timeColumn)} ASC, ${sql.ref('_id')} ASC LIMIT 2`.compile(
-                      conn
-                    ),
-                  expectedTable: fixture.table,
-                  expectedIndexes: [fixture.expectedTtlIndex]
-                },
-                {
-                  label: `${fixture.table}:pass2_cursor_select`,
-                  query:
-                    sql`SELECT ${sql.ref('_id')} AS \`_ttl_id\`, ${sql.ref(fixture.timeColumn)} AS \`_ttl_time\` FROM ${sql.table(fixture.table)} WHERE ${sql.ref(fixture.timeColumn)} >= ${olderExpiredTs} AND ${sql.ref(fixture.timeColumn)} <= ${cutoff} AND (${sql.ref(fixture.timeColumn)} > ${olderExpiredTs} OR ${sql.ref('_id')} > ${sampleIds[0]!}) ORDER BY ${sql.ref(fixture.timeColumn)} ASC, ${sql.ref('_id')} ASC LIMIT 2`.compile(
-                      conn
-                    ),
-                  expectedTable: fixture.table,
-                  expectedIndexes: [fixture.expectedTtlIndex]
-                },
-                {
-                  label: `${fixture.table}:batch_delete`,
-                  query:
-                    sql`DELETE FROM ${sql.table(fixture.table)} WHERE ${sql.ref('_id')} IN (${sql.join(sampleIds)}) AND ${sql.ref(fixture.timeColumn)} <= ${cutoff}`.compile(
-                      conn
-                    ),
-                  expectedTable: fixture.table,
-                  expectedIndexes: ['PRIMARY']
-                }
-              ];
-
-              if (fixture.table === 'ops_perf_events') {
-                queriesToExplain.push(
-                  {
-                    label: 'ops_perf_event_resources:probe_exists',
-                    query:
-                      sql`SELECT 1 AS \`_ttl_exists\` FROM ${sql.table('ops_perf_event_resources')} WHERE ${sql.ref('event_id')} IN (${sql.join(expiredParentEventIds.slice(0, 2))}) LIMIT 1`.compile(
-                        conn
-                      ),
-                    expectedTable: 'ops_perf_event_resources',
-                    expectedIndexes: ['fg_ops_perf_evt_res_uq']
-                  },
-                  {
-                    label: 'ops_perf_event_resources:child_delete',
-                    query:
-                      sql`DELETE FROM ${sql.table('ops_perf_event_resources')} WHERE ${sql.ref('event_id')} IN (${sql.join(expiredParentEventIds.slice(0, 2))}) LIMIT 2`.compile(
-                        conn
-                      ),
-                    expectedTable: 'ops_perf_event_resources',
-                    expectedIndexes: ['fg_ops_perf_evt_res_uq']
-                  }
-                );
-              }
-
-              for (const item of queriesToExplain) {
-                const explainRes = await conn.executeQuery<Record<string, unknown>>(
-                  CompiledQuery.raw(`EXPLAIN ${item.query.sql}`, [...item.query.parameters])
-                );
-                const plan = explainRes.rows
-                  .map((row) => String(row['Query Plan'] ?? ''))
-                  .join('\n');
-                const entry: OceanBaseExplainPlanEntry = { sql: item.query.sql, plan };
-                assertOceanBasePlanNoFullTableScan(entry);
-                const scans = extractPlanScans(plan);
-                expect(
-                  scans.length,
-                  `${item.label} must contain scan operator:\n${plan}`
-                ).toBeGreaterThan(0);
-                expect(
-                  scans.some(
-                    (scan) =>
-                      scan.table === item.expectedTable && item.expectedIndexes.includes(scan.index)
-                  ),
-                  `${item.label} expected index ${item.expectedIndexes.join('|')} on ${item.expectedTable}, got ${JSON.stringify(scans)}\n${plan}`
-                ).toBe(true);
-              }
-            }
-          } finally {
-            await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
-          }
+      const runCapturedCleanup = async (maxBatchesPerRun: number) => {
+        const lease = createInMemoryLeaseRunner();
+        const originalGetTxRunner = runtime.getTransactionRunner.bind(runtime);
+        const txSpy = vi.spyOn(runtime, 'getTransactionRunner').mockImplementation(() => {
+          const runner = originalGetTxRunner();
+          return (opts) => {
+            txDatasources.push(opts.datasource ?? 'main');
+            return runner(opts);
+          };
         });
+        try {
+          const captured = await withNoBackslashEscapesConnection(harness.db, (mainExplainConn) =>
+            withNoBackslashEscapesConnection(harness.logDb, (logExplainConn) =>
+              capturePoolQueries(harness.db, () =>
+                capturePoolQueries(harness.logDb, () =>
+                  withOceanBaseQueryInterceptor({
+                    runtime,
+                    onQuery: async ({ query, execute }) => {
+                      const classified = classifyCapturedCoreTtlQuery({ query, fixtureByTable });
+                      let plan: string | undefined;
+                      if (classified !== null) {
+                        const explainConn = logTables.includes(classified.table)
+                          ? logExplainConn
+                          : mainExplainConn;
+                        // Run EXPLAIN before executing the statement so target rows still exist in the DB.
+                        const explainRes = await explainConn.executeQuery<Record<string, unknown>>(
+                          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+                        );
+                        plan = explainRes.rows
+                          .map((row) => String(row['Query Plan'] ?? ''))
+                          .join('\n');
+                      }
+                      const res = await execute();
+                      if (classified !== null && plan !== undefined) {
+                        capturedRecords.push({
+                          ...classified,
+                          query,
+                          plan,
+                          rowCount: res.rows.length
+                        });
+                      }
+                      return res;
+                    },
+                    run: () =>
+                      runOceanBaseTtlCleanup({
+                        scope: 'core',
+                        policies: coreOceanBaseTtlRegistry,
+                        now: serverNow,
+                        defaults: { batchSize: 2, maxBatchesPerRun },
+                        leaseCache: lease.leaseCache
+                      })
+                  })
+                )
+              )
+            )
+          );
+          const { result: logCaptured, queries: mainQueries } = captured;
+          const { result: report, queries: logQueries } = logCaptured;
+          return { report, mainQueries, logQueries, leaseKeys: lease.keys };
+        } finally {
+          txSpy.mockRestore();
+        }
       };
 
-      await explainDatasourceFixtures('main');
-      await explainDatasourceFixtures('log');
-
-      // 2. First pass capped at maxBatchesPerRun: 1 with batchSize: 2 verifies capping and separate main/log lease routing.
-      const leasePass1 = createInMemoryLeaseRunner();
-      const cappedReport = await runOceanBaseTtlCleanup({
-        scope: 'core',
-        policies: coreOceanBaseTtlRegistry,
-        now: serverNow,
-        defaults: { batchSize: 2, maxBatchesPerRun: 1 },
-        leaseCache: leasePass1.leaseCache
-      });
-
-      expect(leasePass1.keys).toEqual(['ob-ttl-cleanup:core:main', 'ob-ttl-cleanup:core:log']);
-      expect(cappedReport.logMode).toBe('separate');
-      expect(cappedReport.datasources).toHaveLength(2);
-      for (const ds of cappedReport.datasources) {
+      // 1. Pass 1 capped at maxBatchesPerRun: 1 verifies capping, separate routing, and non-empty child probe.
+      const pass1 = await runCapturedCleanup(1);
+      expect(pass1.leaseKeys).toEqual(['ob-ttl-cleanup:core:main', 'ob-ttl-cleanup:core:log']);
+      expect(pass1.report.logMode).toBe('separate');
+      expect(pass1.report.datasources).toHaveLength(2);
+      for (const ds of pass1.report.datasources) {
         for (const tbl of ds.tables) {
           expect(tbl.status, tbl.id).toBe('capped');
           expect(tbl.reachedBatchLimit, tbl.id).toBe(true);
@@ -860,38 +1037,84 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
           expect(tbl.errorMessage, tbl.id).toBeUndefined();
         }
       }
+      assertPoolIsolation({
+        mainQueries: pass1.mainQueries,
+        logQueries: pass1.logQueries,
+        mainTables,
+        logTables: logParentTables
+      });
 
-      // 3. Capture real cleanup queries on pass 2+ to confirm both main and log pools complete cleanly.
-      const leasePass2 = createInMemoryLeaseRunner();
-      const { result: finalReport, queries: mainQueries } = await captureExecutorQueries(
-        harness.db,
-        async () =>
-          runOceanBaseTtlCleanup({
-            scope: 'core',
-            policies: coreOceanBaseTtlRegistry,
-            now: serverNow,
-            defaults: { batchSize: 2, maxBatchesPerRun: 20 },
-            leaseCache: leasePass2.leaseCache
-          })
-      );
-
-      expect(leasePass2.keys).toEqual(['ob-ttl-cleanup:core:main', 'ob-ttl-cleanup:core:log']);
-      for (const ds of finalReport.datasources) {
+      // 2. Pass 2 completes cleanup (non-cascade tables still have 4 tied expired rows -> non-empty pass 2 cursor).
+      const pass2 = await runCapturedCleanup(20);
+      expect(pass2.leaseKeys).toEqual(['ob-ttl-cleanup:core:main', 'ob-ttl-cleanup:core:log']);
+      for (const ds of pass2.report.datasources) {
         for (const tbl of ds.tables) {
           expect(tbl.status, tbl.id).toBe('completed');
           expect(tbl.reachedBatchLimit, tbl.id).toBe(false);
           expect(tbl.errorMessage, tbl.id).toBeUndefined();
         }
       }
-      // Verify main DB never touched log tables.
-      for (const q of mainQueries) {
-        expect(q.sql).not.toContain('llm_request_records');
-        expect(q.sql).not.toContain('ops_perf_buckets');
-        expect(q.sql).not.toContain('ops_perf_events');
-        expect(q.sql).not.toContain('ops_events');
+      assertPoolIsolation({
+        mainQueries: pass2.mainQueries,
+        logQueries: pass2.logQueries,
+        mainTables,
+        logTables: logParentTables
+      });
+      // Only ops_perf_events (log datasource) uses child-table cascade transactions.
+      expect(txDatasources.length).toBeGreaterThan(0);
+      expect(txDatasources.every((ds) => ds === 'log')).toBe(true);
+
+      // 3. Validate every captured real SQL query (normal + tx executors) through assertOceanBaseExplainEntries.
+      expect(capturedRecords.length).toBeGreaterThan(0);
+      await assertOceanBaseExplainEntries({
+        label: 'core OceanBase TTL live queries',
+        captured: capturedRecords.map((record) => record.query),
+        explainQueries: async () =>
+          capturedRecords.map((record) => ({ sql: record.query.sql, plan: record.plan })),
+        rules: capturedRecords.map((record) => record.rule)
+      });
+
+      // 4. Verify every table executed non-empty pass1/pass2 cursor scans and actual delete/lock/probe statements.
+      for (const fixture of MAIN_LOG_FIXTURES) {
+        const records = capturedRecords.filter((record) => record.table === fixture.table);
+        expect(
+          records.some((r) => r.kind === 'pass1_select' && r.rowCount > 0),
+          `${fixture.table} must capture non-empty pass1_select`
+        ).toBe(true);
+        expect(
+          records.some((r) => r.kind === 'pass2_cursor_select' && r.rowCount > 0),
+          `${fixture.table} must capture non-empty pass2_cursor_select`
+        ).toBe(true);
+
+        if (fixture.table === 'ops_perf_events') {
+          expect(
+            records.some((r) => r.kind === 'parent_lock_select'),
+            'ops_perf_events must capture FOR UPDATE parent lock read'
+          ).toBe(true);
+          expect(
+            records.some((r) => r.kind === 'parent_delete'),
+            'ops_perf_events must capture parent DELETE by locked IDs'
+          ).toBe(true);
+          const childRecords = capturedRecords.filter(
+            (r) => r.table === 'ops_perf_event_resources'
+          );
+          expect(
+            childRecords.some((r) => r.kind === 'child_delete'),
+            'ops_perf_event_resources must capture bounded child DELETE'
+          ).toBe(true);
+          expect(
+            childRecords.some((r) => r.kind === 'child_probe_exists' && r.rowCount > 0),
+            'ops_perf_event_resources must capture non-empty remaining-children probe'
+          ).toBe(true);
+        } else {
+          expect(
+            records.some((r) => r.kind === 'batch_delete'),
+            `${fixture.table} must capture batch DELETE`
+          ).toBe(true);
+        }
       }
 
-      // 4. Verify exact surviving rows across ALL 15 parent tables + child table ops_perf_event_resources.
+      // 5. Verify exact surviving rows across ALL parent tables + all 80 active ER child rows.
       for (const fixture of MAIN_LOG_FIXTURES) {
         const db = dbFor(fixture.datasource);
         const rows = await db.selectFrom(fixture.table).select('_id').execute();
@@ -907,7 +1130,7 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
         .execute();
       expect(remainingChildren.map((r) => String(r._id)).sort()).toEqual(activeChildIds.sort());
 
-      // 5. Empty registry short-circuits with zero Redis lease or DB calls.
+      // 6. Empty registry short-circuits with zero Redis lease or DB calls.
       const emptyLease = createInMemoryLeaseRunner();
       const emptyReport = await runOceanBaseTtlCleanup({
         scope: 'core',
@@ -917,7 +1140,7 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
       expect(emptyReport.totalDeletedRows).toBe(0);
       expect(emptyLease.keys).toEqual([]);
 
-      // 6. Mongo mode rejects OceanBase TTL cleanup cleanly with DbConfigurationError.
+      // 7. Mongo mode rejects OceanBase TTL cleanup cleanly with DbConfigurationError.
       await closeDbRuntime();
       configureDbRuntime({
         dialect: 'mongo',
