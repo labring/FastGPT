@@ -9,7 +9,7 @@ import {
   type UpdateAppVersionResponseType
 } from '@fastgpt/global/openapi/core/app/version/api';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
-import { buildPaginationMeta, trimIfString } from '../../shared/input';
+import { buildPaginationMeta, parseOffsetPage, trimIfString } from '../../shared/input';
 import { createChangedResult, createDryRunResult, createSuccessResult } from '../../shared/result';
 import type { CliResult } from '../../shared/types';
 
@@ -45,11 +45,11 @@ export type AgentVersionService = {
 export function createAgentVersionService(): AgentVersionService {
   return {
     list: async ({ client, input }) => {
+      const pagination = parseOffsetPage(input);
       const validatedBody = AppVersionListBodySchema.parse({
         appId: trimIfString(input.appId),
         ...(input.isPublish !== undefined ? { isPublish: input.isPublish } : {}),
-        ...(input.page !== undefined ? { pageNum: input.page } : {}),
-        ...(input.pageSize !== undefined ? { pageSize: input.pageSize } : {})
+        ...pagination.request
       });
 
       const data = await client.request<AppVersionListResponseType>({
@@ -61,7 +61,7 @@ export function createAgentVersionService(): AgentVersionService {
       return createSuccessResult({
         data,
         meta: buildPaginationMeta({
-          validatedBody: validatedBody as Record<string, unknown>,
+          validatedBody: pagination.meta,
           total: data.total,
           count: data.list.length
         })

@@ -17,7 +17,6 @@ import {
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { FlowNodeTemplateTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import type { NodeTemplateListItemType } from '@fastgpt/global/core/workflow/type/node';
 import dynamic from 'next/dynamic';
 import type {
   SelectedAgentSkillItemType,
@@ -384,6 +383,7 @@ export const useSkillManager = ({
         },
         cancelToken
       );
+      cancelToken?.signal.throwIfAborted();
       response.list.forEach((item) => {
         if (isUnknownTeamAppTemplate(item)) {
           unknownTeamAppIds.current.add(item.id);
@@ -455,6 +455,7 @@ export const useSkillManager = ({
         },
         cancelToken
       );
+      cancelToken?.signal.throwIfAborted();
       return {
         list: cacheAgentSkillList(response.list),
         total: response.total
@@ -651,6 +652,7 @@ export const useSkillManager = ({
         },
         cancelToken
       );
+      cancelToken?.signal.throwIfAborted();
       return {
         list: cacheAgentSkillList(response.list),
         total: response.total

@@ -17,8 +17,7 @@ const mocks = vi.hoisted(() => ({
   putAdminSwitchTeam: vi.fn(),
   teamsData: [] as any[],
   adminTeamsData: [] as any[],
-  adminScrollData: (({ children }: { children: React.ReactNode }) =>
-    React.createElement('div', { 'data-testid': 'admin-scroll-data' }, children)) as any,
+  adminScrollProps: {},
   isAdminInitialLoading: false,
   lastScrollPaginationArgs: undefined as any,
   lastMySelectProps: undefined as any
@@ -61,7 +60,7 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
     mocks.lastScrollPaginationArgs = { api, options };
     return {
       data: mocks.adminTeamsData,
-      ScrollData: mocks.adminScrollData,
+      scrollProps: mocks.adminScrollProps,
       isInitialLoading: mocks.isAdminInitialLoading
     };
   }
@@ -130,20 +129,20 @@ describe('TeamSelector', () => {
         teamId: 't-4',
         teamName: 'Never Switched Team',
         avatar: '/d.png',
-        role: TeamMemberRoleEnum.member
+        role: undefined
       },
       {
         teamId: 't-3',
         teamName: 'Older Switched Team',
         avatar: '/c.png',
-        role: TeamMemberRoleEnum.member,
+        role: undefined,
         lastSwitchTime: '2026-04-17T08:00:00.000Z'
       },
       {
         teamId: 't-2',
         teamName: 'Shared Team',
         avatar: '/b.png',
-        role: TeamMemberRoleEnum.member,
+        role: undefined,
         lastSwitchTime: '2026-04-17T09:00:00.000Z'
       },
       { teamId: 't-1', teamName: 'Alice Team', avatar: '/a.png', role: TeamMemberRoleEnum.owner }
@@ -154,7 +153,7 @@ describe('TeamSelector', () => {
     expect(mocks.lastScrollPaginationArgs.options.disabled).toBe(true);
     expect(mocks.lastMySelectProps.isSearch).toBe(true);
     expect(mocks.lastMySelectProps.onSearchChange).toBeUndefined();
-    expect(mocks.lastMySelectProps.ScrollData).toBeUndefined();
+    expect(mocks.lastMySelectProps.scrollProps).toBeUndefined();
     expect(mocks.lastMySelectProps.list.map((item: any) => item.value)).toEqual([
       't-1',
       't-2',
@@ -220,7 +219,7 @@ describe('TeamSelector', () => {
     expect(mocks.lastScrollPaginationArgs.options.pageSize).toBe(30);
     expect(mocks.lastMySelectProps.isSearch).toBe(true);
     expect(typeof mocks.lastMySelectProps.onSearchChange).toBe('function');
-    expect(mocks.lastMySelectProps.ScrollData).toBe(mocks.adminScrollData);
+    expect(mocks.lastMySelectProps.scrollProps).toBe(mocks.adminScrollProps);
     // 自有团队置顶且带“我的团队”标签，未在列表中的当前切换团队紧随其后回显纯团队名
     expect(mocks.lastMySelectProps.list.map((item: any) => item.value)).toEqual([
       'root-team',

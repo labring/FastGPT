@@ -7,7 +7,11 @@ import {
   DatasetTrainingSchema,
   TrainingModeReadSchema
 } from '../../../../core/dataset/type';
-import { createPaginationSchema, PaginationResponseSchema } from '../../../api';
+import {
+  createPaginationSchema,
+  OffsetPaginationParamsSchema,
+  PaginationResponseSchema
+} from '../../../api';
 import { IntSchema } from '../../../../common/zod';
 
 /* ============================================================================
@@ -243,19 +247,17 @@ export const GetDatasetTrainingErrorBodySchema = createPaginationSchema({
     example: '68ad85a7463006c963799a06',
     description: '集合 ID。传入时只分页加载该集合内的异常 chunk'
   }),
-  itemOffset: IntSchema.max(DatasetTrainingErrorPaginationLimits.maxItemOffset)
+  itemPagination: OffsetPaginationParamsSchema.extend({
+    offset: IntSchema.max(DatasetTrainingErrorPaginationLimits.maxItemOffset)
+      .default(0)
+      .meta({ example: 5, description: '集合内异常记录偏移量' }),
+    pageSize: IntSchema.positive()
+      .max(DatasetTrainingErrorPaginationLimits.maxItemPageSize)
+      .default(DatasetTrainingErrorPaginationLimits.defaultItemPageSize)
+      .meta({ example: 5, description: '每个集合的异常记录条数' })
+  })
     .optional()
-    .meta({
-      example: 5,
-      description: `集合内异常 chunk 偏移量，用于加载更多，范围 [0, ${DatasetTrainingErrorPaginationLimits.maxItemOffset}]`
-    }),
-  itemPageSize: IntSchema.positive()
-    .max(DatasetTrainingErrorPaginationLimits.maxItemPageSize)
-    .optional()
-    .meta({
-      example: DatasetTrainingErrorPaginationLimits.defaultItemPageSize,
-      description: `每个集合返回的异常 chunk 数量，范围 [1, ${DatasetTrainingErrorPaginationLimits.maxItemPageSize}]`
-    })
+    .meta({ description: '指定集合时读取组内分页，集合列表只使用每组的 pageSize' })
 });
 export type GetDatasetTrainingErrorBody = z.infer<typeof GetDatasetTrainingErrorBodySchema>;
 

@@ -39,8 +39,7 @@ vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => ke
 vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
   useScrollPagination: () => ({
     data: mocks.candidates,
-    ScrollData: ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', null, children)
+    scrollProps: {}
   })
 }));
 vi.mock('@chakra-ui/react', () => {

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
@@ -109,12 +110,11 @@ const HistoryList = ({ onClose }: { onClose: () => void }) => {
   const [isEditing, setIsEditing] = useState(false);
 
   const {
-    ScrollData,
+    scrollProps,
     data: versionList,
     isInitialLoading,
     setData
   } = useScrollPagination(getSkillVersionList, {
-    pageSize: 20,
     params: { skillId }
   });
 
@@ -139,7 +139,8 @@ const HistoryList = ({ onClose }: { onClose: () => void }) => {
 
   return (
     <MyBox isLoading={isInitialLoading} position={'relative'} overflow={'hidden'} flex={1} minH={0}>
-      <ScrollData
+      <ScrollList
+        {...scrollProps}
         minH={0}
         px={0}
         pb={0}
@@ -274,7 +275,7 @@ const HistoryList = ({ onClose }: { onClose: () => void }) => {
             </Flex>
           ))}
         </Box>
-      </ScrollData>
+      </ScrollList>
     </MyBox>
   );
 };

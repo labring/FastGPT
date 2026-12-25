@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
@@ -77,12 +78,10 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
     isLoading: loadingLogs,
     total,
     pageSize,
-    Pagination
+    paginationProps
   } = usePagination(getOperationLogs, {
-    defaultPageSize: 20,
     pageSizeOptions: [20, 50, 100, 200],
     pageSizeCacheKey: 'account-team-audit',
-    refreshDeps: [searchParams],
     params: searchParams,
     scrollContainerRef
   });
@@ -161,7 +160,7 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
             <>
               {total > pageSize && (
                 <Flex flexShrink={0} mt={3} px={6} justifyContent={'center'}>
-                  <Pagination />
+                  <Pagination {...paginationProps} />
                 </Flex>
               )}
             </>

@@ -10,8 +10,16 @@ describe('useChatScroll', () => {
   let hooks: Record<string, ReturnType<typeof useChatScroll>>;
   let resizeObservers: Map<() => void, Set<Element>>;
 
-  const Harness = ({ id, mounted = true }: { id: string; mounted?: boolean }) => {
-    const scroll = useChatScroll();
+  const Harness = ({
+    id,
+    mounted = true,
+    hasMoreNext = false
+  }: {
+    id: string;
+    mounted?: boolean;
+    hasMoreNext?: boolean;
+  }) => {
+    const scroll = useChatScroll({ hasMoreNext });
     hooks[id] = scroll;
     return mounted ? React.createElement('div', { id, ref: scroll.ScrollContainerRef }) : null;
   };
@@ -222,6 +230,31 @@ describe('useChatScroll', () => {
       await advanceTime();
       expect(fixture.container.scrollTop).toBe(900);
       expect(fixture.scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 650, behavior: 'auto' });
+    });
+
+    it('滚到历史窗口底部时追加下一页不吸底，到达对话末尾后恢复跟随', async () => {
+      const render = (hasMoreNext: boolean) =>
+        act(async () => root.render(React.createElement(Harness, { id: 'chat', hasMoreNext })));
+      await render(true);
+      const { container, layout } = createFixture(document.querySelector<HTMLDivElement>('#chat')!);
+      const append = () =>
+        act(async () => {
+          layout.scrollHeight += 800;
+          container.append(document.createElement('div'));
+        });
+
+      await userScrollTo(container, 1600);
+      await append();
+      expect(container.scrollTop).toBe(1600);
+
+      await userScrollTo(container, 2400);
+      await render(false);
+      await append();
+      expect(container.scrollTop).toBe(2400);
+
+      await userScrollTo(container, 3200);
+      await append();
+      expect(container.scrollTop).toBe(4000);
     });
 
     it('keeps following ordinary streamed output and asynchronous height growth', async () => {

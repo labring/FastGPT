@@ -280,8 +280,6 @@
   "model_deprecation.done": "Bitti",
   "model_deprecation.no_history": "Henüz bildirim gönderim kaydı yok",
   "model_deprecation.create_success": "Kaldırma bildirimi oluşturuldu",
-  "model_deprecation.previous_page": "Önceki sayfa",
-  "model_deprecation.next_page": "Sonraki sayfa",
   "model_deprecation.actions": "İşlemler",
   "model_deprecation.retry": "Yeniden dene",
   "model_deprecation.recover": "Turu kurtar",

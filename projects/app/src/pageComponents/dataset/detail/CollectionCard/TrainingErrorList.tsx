@@ -1,16 +1,14 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import type { DatasetCollectionTypeRead } from '@fastgpt/global/core/dataset/type';
 import type {
-  GetDatasetTrainingErrorBody,
   GetTrainingDataDetailResponse,
-  GetTrainingErrorBody,
   TrainingErrorGroupType,
   TrainingErrorItemType,
   UpdateTrainingDataBody
 } from '@fastgpt/global/openapi/core/dataset/training/api';
 import type { Permission } from '@fastgpt/global/support/permission/controller';
-import type { PaginationResponseType } from '@fastgpt/global/openapi/api';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -20,12 +18,13 @@ import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useMemoizedFn, useScroll, useThrottleEffect } from 'ahooks';
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemoizedFn } from 'ahooks';
+import { useMemo, useRef, useState } from 'react';
 import RawSourceBox from '@/components/core/dataset/RawSourceBox';
 import {
   deleteTrainingData,
   getDatasetTrainingError,
+  getDatasetTrainingErrorItems,
   getTrainingDataDetail,
   getTrainingError,
   updateTrainingData
@@ -44,11 +43,6 @@ export type TrainingErrorScope =
   | { type: 'dataset'; datasetId: string };
 
 type TrainingErrorListItem = TrainingErrorItemType | TrainingErrorGroupType;
-type TrainingErrorListParams = GetTrainingErrorBody | GetDatasetTrainingErrorBody;
-type TrainingErrorListResponse = PaginationResponseType<TrainingErrorListItem>;
-type TrainingErrorRequestParams =
-  | Omit<GetTrainingErrorBody, 'pageNum' | 'offset' | 'pageSize'>
-  | Omit<GetDatasetTrainingErrorBody, 'pageNum' | 'offset' | 'pageSize'>;
 const datasetGroupItemPageSize = 5;
 
 const ErrorMessage = ({ errorMsg }: { errorMsg?: string }) => {
@@ -163,6 +157,61 @@ const ActionButtons = ({
   );
 };
 
+/** 每组拥有独立请求。删除使 errorCount 改变，按剩余明细重新建立起点并取消旧页。 */
+function GroupPageButton({
+  group,
+  datasetId,
+  onPage,
+  disabled
+}: {
+  group: TrainingErrorGroupType;
+  datasetId: string;
+  disabled: boolean;
+  onPage: (
+    group: TrainingErrorGroupType,
+    page: Awaited<ReturnType<typeof getDatasetTrainingErrorItems>>
+  ) => void;
+}) {
+  const { t } = useSafeTranslation();
+  const { loadMore, isLoading, hasMore } = useScrollPagination(
+    async (position, controller) => {
+      const page = await getDatasetTrainingErrorItems(
+        { ...position, datasetId, collectionId: String(group.collection.collectionId) },
+        controller
+      );
+      if (!controller.signal.aborted) onPage(group, page);
+      return page;
+    },
+    {
+      manual: true,
+      pageSize: datasetGroupItemPageSize,
+      initialPage: { list: group.items, total: group.errorCount }
+    }
+  );
+  if (!hasMore) return null;
+  return (
+    <Button
+      variant="ghost"
+      display="flex"
+      mx="auto"
+      mt={2.5}
+      h="20px"
+      minH="20px"
+      px={1.5}
+      minW={0}
+      fontSize="11px"
+      lineHeight="14px"
+      color="myGray.400"
+      isLoading={isLoading}
+      isDisabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => void loadMore()}
+    >
+      {t('common:request_more')}
+    </Button>
+  );
+}
+
 const TrainingErrorList = ({
   scope,
   permission,
@@ -195,47 +244,29 @@ const TrainingErrorList = ({
     content: t('dataset:training.cancel_media_rebuild_content')
   });
   const [editChunk, setEditChunk] = useState<GetTrainingDataDetailResponse>();
-  const collectionScrollRef = useRef<HTMLDivElement>(null);
-  const collectionAutoFillOffsetRef = useRef<number>();
   const datasetScrollRef = useRef<HTMLDivElement>(null);
-  const datasetAutoFillOffsetRef = useRef<number>();
-  const pendingDatasetScrollTopRef = useRef<number>();
-  const trainingErrorDataRef = useRef<TrainingErrorListItem[]>([]);
-  const latestFetchTotalRef = useRef(0);
-
-  const getErrorData = async (
-    data: TrainingErrorListParams
-  ): Promise<TrainingErrorListResponse> => {
-    const res =
-      scope.type === 'collection'
-        ? await getTrainingError(data as GetTrainingErrorBody)
-        : await getDatasetTrainingError(data as GetDatasetTrainingErrorBody);
-    latestFetchTotalRef.current = res.total;
-    return res;
-  };
-  const requestParams = useMemo(() => {
-    if (scope.type === 'collection') return { collectionId: scope.collectionId };
-    return { datasetId: scope.datasetId };
-  }, [scope]);
-
-  const { data, setData, setTotal, ScrollData, isLoading, isInitialLoading, total, fetchData } =
-    useScrollPagination<TrainingErrorListParams, TrainingErrorListResponse>(getErrorData, {
-      pageSize: 20,
-      params: (scope.type === 'dataset'
-        ? { ...requestParams, itemPageSize: datasetGroupItemPageSize }
-        : requestParams) as TrainingErrorRequestParams,
-      refreshDeps: [
-        scope.type,
-        scope.type === 'dataset' ? scope.datasetId : '',
-        scope.type === 'collection' ? scope.collectionId : ''
-      ],
-      showNoMoreTip: scope.type !== 'dataset',
-      EmptyTip: <EmptyTip text={t('dataset:training_error_empty')} />
-    });
-
-  useEffect(() => {
-    trainingErrorDataRef.current = data;
-  }, [data]);
+  const { data, setData, removeFromPage, scrollProps, isInitialLoading, total, refreshList } =
+    useScrollPagination<unknown, TrainingErrorListItem>(
+      (position, controller) =>
+        scope.type === 'collection'
+          ? getTrainingError({ ...position, collectionId: scope.collectionId }, controller)
+          : getDatasetTrainingError(
+              {
+                ...position,
+                datasetId: scope.datasetId,
+                itemPagination: { offset: 0, pageSize: datasetGroupItemPageSize }
+              },
+              controller
+            ),
+      {
+        refreshDeps: [
+          scope.type,
+          scope.type === 'collection' ? scope.collectionId : scope.datasetId
+        ],
+        showNoMoreTip: scope.type !== 'dataset',
+        EmptyTip: <EmptyTip text={t('dataset:training_error_empty')} />
+      }
+    );
 
   /**
    * 单条异常被删除、重试或编辑后都会离开异常列表，这里只修补当前列表。
@@ -245,65 +276,25 @@ const TrainingErrorList = ({
     ({ collectionId, dataId }: { collectionId?: string; dataId: string }) => {
       const targetCollectionId = collectionId ? String(collectionId) : undefined;
       const targetDataId = String(dataId);
-      const currentData = trainingErrorDataRef.current;
-
-      if (scope.type === 'collection') {
-        const nextData = (currentData as TrainingErrorItemType[]).filter(
-          (item) => String(item._id) !== targetDataId
-        );
-        const removedCount = currentData.length - nextData.length;
-        if (removedCount === 0) return;
-
-        trainingErrorDataRef.current = nextData;
-        setData(nextData);
-        setTotal((prev) => Math.max(prev - removedCount, 0));
-        return;
-      }
-
-      let removedGroupCount = 0;
-      let removedItemCount = 0;
-      const nextData = (currentData as TrainingErrorGroupType[]).reduce<TrainingErrorGroupType[]>(
-        (groups, group) => {
+      removeFromPage((rows) =>
+        rows.flatMap<TrainingErrorListItem>((row) => {
+          if (!('items' in row)) return String(row._id) === targetDataId ? [] : [row];
           if (
             targetCollectionId !== undefined &&
-            String(group.collection.collectionId) !== targetCollectionId
+            String(row.collection.collectionId) !== targetCollectionId
           ) {
-            groups.push(group);
-            return groups;
+            return [row];
           }
 
-          const nextItems = group.items.filter((item) => String(item._id) !== targetDataId);
-          const currentRemovedItemCount = group.items.length - nextItems.length;
-          if (currentRemovedItemCount === 0) {
-            groups.push(group);
-            return groups;
-          }
-
-          removedItemCount += currentRemovedItemCount;
-          const nextErrorCount = Math.max(group.errorCount - currentRemovedItemCount, 0);
-          if (nextErrorCount === 0) {
-            removedGroupCount += 1;
-            return groups;
-          }
-
-          groups.push({
-            ...group,
-            items: nextItems,
-            errorCount: nextErrorCount,
-            hasMoreItems: nextItems.length < nextErrorCount
-          });
-          return groups;
-        },
-        []
+          const items = row.items.filter((item) => String(item._id) !== targetDataId);
+          const removed = row.items.length - items.length;
+          if (!removed) return [row];
+          const errorCount = row.errorCount - removed;
+          return errorCount > 0
+            ? [{ ...row, items, errorCount, hasMoreItems: items.length < errorCount }]
+            : [];
+        })
       );
-
-      if (removedItemCount === 0) return;
-
-      trainingErrorDataRef.current = nextData;
-      setData(nextData);
-      if (removedGroupCount > 0) {
-        setTotal((prev) => Math.max(prev - removedGroupCount, 0));
-      }
     }
   );
 
@@ -348,63 +339,24 @@ const TrainingErrorList = ({
       }
     }
   );
-  const { runAsync: loadMoreGroupItems, loading: loadMoreGroupItemsLoading } = useRequest(
-    (group: TrainingErrorGroupType) => {
-      if (scope.type !== 'dataset') return Promise.reject('scope error');
-
-      return getDatasetTrainingError({
-        datasetId: scope.datasetId,
-        collectionId: String(group.collection.collectionId),
-        offset: 0,
-        pageSize: 1,
-        itemOffset: group.items.length,
-        itemPageSize: datasetGroupItemPageSize
-      });
-    },
-    {
-      manual: true,
-      onSuccess: (res, [group]) => {
-        const nextGroup = res.list[0] as TrainingErrorGroupType | undefined;
-        if (!nextGroup || nextGroup.items.length === 0) {
-          pendingDatasetScrollTopRef.current = undefined;
-          return;
-        }
-
-        const targetCollectionId = String(group.collection.collectionId);
-        setData((prev) => {
-          const nextData = prev.map((item) => {
-            if (!('items' in item)) return item;
-            if (String(item.collection.collectionId) !== targetCollectionId) return item;
-
-            const loadedItemIds = new Set(item.items.map((chunk) => String(chunk._id)));
-            const appendItems = nextGroup.items.filter(
-              (chunk) => !loadedItemIds.has(String(chunk._id))
-            );
-
-            return {
-              ...item,
-              items: [...item.items, ...appendItems],
-              errorCount: nextGroup.errorCount,
-              hasMoreItems: nextGroup.hasMoreItems
-            };
-          });
-          trainingErrorDataRef.current = nextData;
-          return nextData;
-        });
-        const scrollTop = pendingDatasetScrollTopRef.current;
-        pendingDatasetScrollTopRef.current = undefined;
-
-        if (scrollTop !== undefined) {
-          requestAnimationFrame(() => {
-            if (datasetScrollRef.current) {
-              datasetScrollRef.current.scrollTop = scrollTop;
-            }
-          });
-        }
-      },
-      onError: () => {
-        pendingDatasetScrollTopRef.current = undefined;
-      }
+  const appendGroupItems = useMemoizedFn(
+    (
+      group: TrainingErrorGroupType,
+      page: Awaited<ReturnType<typeof getDatasetTrainingErrorItems>>
+    ) => {
+      const id = group.collection.collectionId;
+      setData((rows) =>
+        rows.map((item) => {
+          if (!('items' in item) || item.collection.collectionId !== id) return item;
+          const existing = new Set(item.items.map((row) => String(row._id)));
+          return {
+            ...item,
+            items: [...item.items, ...page.list.filter((row) => !existing.has(String(row._id)))],
+            errorCount: page.total,
+            hasMoreItems: page.hasMore && page.list.length > 0
+          };
+        })
+      );
     }
   );
 
@@ -495,9 +447,9 @@ const TrainingErrorList = ({
       await updateData({
         collectionId: scope.collectionId
       });
-      collectionAutoFillOffsetRef.current = undefined;
+
       // 按服务端实际剩余异常刷新列表，不盲清空（避免额度受限或高版本未知异常仍滞留时展示为空）。
-      await fetchData({ init: true });
+      await refreshList();
       onRefresh?.();
       return;
     }
@@ -505,104 +457,11 @@ const TrainingErrorList = ({
     await updateData({
       datasetId: scope.datasetId
     });
-    datasetAutoFillOffsetRef.current = undefined;
-    pendingDatasetScrollTopRef.current = undefined;
-    await fetchData({ init: true });
+    const result = await refreshList();
     onRefresh?.();
-    if (latestFetchTotalRef.current === 0) {
-      onClose?.();
-    }
+    if (result && 'total' in result && result.total === 0) onClose?.();
   };
-  const captureDatasetScrollTop = () => {
-    if (scope.type !== 'dataset') return;
-
-    pendingDatasetScrollTopRef.current = datasetScrollRef.current?.scrollTop;
-  };
-  const handleLoadMoreMouseDown = (e: MouseEvent<HTMLButtonElement>) => {
-    /*
-      Chakra Button 在 isLoading 时会 disabled，若按钮先获得焦点，Modal 的 FocusLock
-      会在失焦后把焦点恢复到弹窗内其它按钮并带动内部滚动。鼠标点击加载更多不需要抢焦点。
-    */
-    e.preventDefault();
-    captureDatasetScrollTop();
-  };
-  const handleLoadMoreGroupItems = (group: TrainingErrorGroupType) => {
-    captureDatasetScrollTop();
-    loadMoreGroupItems(group);
-  };
-  const listLoading = isLoading;
-  // 操作按钮保持独立 loading，不遮罩列表；但操作进行中锁住滚动分页，避免 offset 和后端变更并发错位。
-  const listRequestLocked = isLoading || updateLoading || getDataLoading || deleteLoading;
-  const pageNoMore = data.length >= total;
-  const collectionScroll = useScroll(collectionScrollRef);
-  const loadMoreCollectionItems = useMemoizedFn(() => {
-    if (scope.type !== 'collection' || listRequestLocked || pageNoMore) return;
-
-    fetchData({ init: false, ScrollContainerRef: collectionScrollRef });
-  });
-  const loadMoreDatasetGroups = useMemoizedFn(() => {
-    if (scope.type !== 'dataset' || listRequestLocked || pageNoMore) return;
-
-    fetchData({ init: false, ScrollContainerRef: datasetScrollRef });
-  });
-
-  useThrottleEffect(
-    () => {
-      if (scope.type !== 'collection' || listRequestLocked || pageNoMore) return;
-
-      const scrollContainer = collectionScrollRef.current;
-      if (!scrollContainer || collectionItems.length === 0) return;
-
-      const { scrollTop, scrollHeight, clientHeight } = scrollContainer;
-      if (scrollTop + clientHeight >= scrollHeight - 100) {
-        loadMoreCollectionItems();
-      }
-    },
-    [collectionScroll],
-    { wait: 50 }
-  );
-
-  useEffect(() => {
-    if (scope.type !== 'collection') return;
-
-    if (collectionItems.length === 0) {
-      collectionAutoFillOffsetRef.current = undefined;
-      return;
-    }
-
-    if (listRequestLocked || pageNoMore) return;
-
-    const scrollContainer = collectionScrollRef.current;
-    if (!scrollContainer) return;
-
-    const { scrollHeight, clientHeight } = scrollContainer;
-    if (scrollHeight > clientHeight) return;
-    if (collectionAutoFillOffsetRef.current === collectionItems.length) return;
-
-    collectionAutoFillOffsetRef.current = collectionItems.length;
-    loadMoreCollectionItems();
-  }, [collectionItems.length, listRequestLocked, pageNoMore, loadMoreCollectionItems, scope.type]);
-
-  useEffect(() => {
-    if (scope.type !== 'dataset') return;
-
-    if (data.length === 0) {
-      datasetAutoFillOffsetRef.current = undefined;
-      return;
-    }
-
-    if (listRequestLocked || pageNoMore) return;
-
-    const scrollContainer = datasetScrollRef.current;
-    if (!scrollContainer) return;
-
-    const { scrollHeight, clientHeight } = scrollContainer;
-    if (scrollHeight > clientHeight) return;
-    if (datasetAutoFillOffsetRef.current === data.length) return;
-
-    datasetAutoFillOffsetRef.current = data.length;
-    loadMoreDatasetGroups();
-  }, [listRequestLocked, data.length, loadMoreDatasetGroups, pageNoMore, scope.type]);
+  const listRequestLocked = updateLoading || getDataLoading || deleteLoading;
 
   if (editChunk) {
     return (
@@ -628,7 +487,7 @@ const TrainingErrorList = ({
       {scope.type === 'collection' ? (
         <MyBox flex={'1 1 0'} minH={0} overflow={'hidden'} isLoading={isInitialLoading}>
           <FixedTableContainer
-            ref={collectionScrollRef}
+            scrollProps={{ ...scrollProps, disabled: listRequestLocked }}
             h="100%"
             maxH="none"
             fontSize={'12px'}
@@ -673,12 +532,6 @@ const TrainingErrorList = ({
                 ))}
               </Tbody>
             </Table>
-            {listLoading && collectionItems.length > 0 && (
-              <Box py={2} fontSize={'xs'} color={'myGray.400'} textAlign={'center'}>
-                {t('common:is_requesting')}
-              </Box>
-            )}
-            {total === 0 && !listLoading && <EmptyTip text={t('dataset:training_error_empty')} />}
           </FixedTableContainer>
         </MyBox>
       ) : (
@@ -689,7 +542,13 @@ const TrainingErrorList = ({
           flex={'1 1 0'}
           minH={0}
         >
-          <ScrollData h={'100%'} pr={1} ScrollContainerRef={datasetScrollRef}>
+          <ScrollList
+            {...scrollProps}
+            disabled={listRequestLocked}
+            h={'100%'}
+            pr={1}
+            scrollContainerRef={datasetScrollRef}
+          >
             <Flex flexDir={'column'} gap={4}>
               {datasetGroups.map((group, index) => (
                 <Box key={String(group.collection.collectionId)}>
@@ -753,33 +612,20 @@ const TrainingErrorList = ({
                         ))}
                       </Flex>
                       {group.hasMoreItems && (
-                        <Button
-                          variant={'ghost'}
-                          display={'flex'}
-                          mx={'auto'}
-                          mt={2.5}
-                          h={'20px'}
-                          minH={'20px'}
-                          px={1.5}
-                          minW={0}
-                          fontSize={'11px'}
-                          lineHeight={'14px'}
-                          color={'myGray.400'}
-                          _hover={{ bg: 'transparent', color: 'myGray.500' }}
-                          _active={{ bg: 'transparent' }}
-                          isLoading={loadMoreGroupItemsLoading}
-                          onMouseDown={handleLoadMoreMouseDown}
-                          onClick={() => handleLoadMoreGroupItems(group)}
-                        >
-                          {t('common:request_more')}
-                        </Button>
+                        <GroupPageButton
+                          key={group.errorCount}
+                          group={group}
+                          datasetId={scope.datasetId}
+                          onPage={appendGroupItems}
+                          disabled={listRequestLocked}
+                        />
                       )}
                     </Box>
                   </Box>
                 </Box>
               ))}
             </Flex>
-          </ScrollData>
+          </ScrollList>
         </MyBox>
       )}
 

@@ -1,4 +1,5 @@
 'use client';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useRef, useState } from 'react';
 import { Table, Thead, Tbody, Tr, Th, Td, Flex, Box, Button, HStack } from '@chakra-ui/react';
@@ -52,15 +53,10 @@ const TeamTable = () => {
   const {
     data: teams,
     isLoading,
-    Pagination,
-    total,
-    pageSize,
-    getData
+    paginationProps
   } = usePagination(getTeams, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'users-teams-list',
     params: searchParams,
-    refreshDeps: [searchParams],
     scrollContainerRef
   });
 
@@ -96,13 +92,7 @@ const TeamTable = () => {
         maxH={'none'}
         px={[4, 6]}
         py={6}
-        footer={
-          total > pageSize ? (
-            <Flex mt={3} justifyContent={'center'}>
-              <Pagination />
-            </Flex>
-          ) : undefined
-        }
+        footer={<PaginationFooter paginationProps={paginationProps} />}
       >
         <Table>
           <Thead>

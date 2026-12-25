@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, type BoxProps, Flex } from '@chakra-ui/react';
 import {
@@ -63,10 +64,8 @@ const SelectOneResource = ({
     onCurrentParentIdChange?.(currentParentId);
   }, [currentParentId, onCurrentParentIdChange]);
 
-  const { data, ScrollData, isInitialLoading } = useScrollPagination(server, {
-    pageSize: 20,
+  const { data, scrollProps, isInitialLoading } = useScrollPagination(server, {
     params: { parentId: currentParentId },
-    refreshDeps: [currentParentId],
     showNoMoreTip: false,
     EmptyTip: (
       <EmptyTip text={t('common:folder.empty')} flex={1} mt={0} py={0} justifyContent={'center'} />
@@ -155,7 +154,7 @@ const SelectOneResource = ({
         minH={0}
         maxH={maxH}
       >
-        <ScrollData h={isAutoHeight ? 'auto' : '100%'} maxH={maxH} pt={0.5}>
+        <ScrollList {...scrollProps} h={isAutoHeight ? 'auto' : '100%'} maxH={maxH} pt={0.5}>
           {data.map((item) => {
             const disabled = isItemDisabled(item);
             const selected = item.id === value;
@@ -206,7 +205,7 @@ const SelectOneResource = ({
               </Flex>
             );
           })}
-        </ScrollData>
+        </ScrollList>
       </MyBox>
     </Box>
   );

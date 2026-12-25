@@ -15,6 +15,8 @@ import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React from 'react';
+import { usePagination } from '@fastgpt/web/hooks/usePagination';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import {
   postListModelDeprecationFailures,
   postListModelDeprecationInforms,
@@ -24,7 +26,7 @@ import {
 } from '@/web/admin/system/inform/api';
 
 const formatDate = (date: string) => new Date(date).toLocaleDateString();
-const pageSize = 20;
+
 const historyColumns = [
   { key: 'models', width: '24%' },
   { key: 'plannedDate', width: '17%' },
@@ -68,13 +70,14 @@ const ModelDeprecationHistoryModal = ({
   onClose: () => void;
 }) => {
   const { t } = useSafeTranslation();
-  const [pageNum, setPageNum] = React.useState(1);
-  const { data, loading, runAsync } = useRequest(postListModelDeprecationInforms, {
-    manual: true
-  });
-  React.useEffect(() => {
-    void runAsync({ pageNum, pageSize });
-  }, [pageNum, runAsync]);
+  const {
+    data,
+    total,
+    pageSize,
+    isLoading: loading,
+    refresh,
+    paginationProps
+  } = usePagination(postListModelDeprecationInforms);
   const modelNames = React.useMemo(
     () => new Map(models.map((model) => [model.modelId, model.name || model.model])),
     [models]
@@ -111,25 +114,9 @@ const ModelDeprecationHistoryModal = ({
         }}
         bodyProps={{ flex: '1 1 0', minH: 0, overflow: 'auto' }}
         footer={
-          (data?.total ?? 0) > pageSize ? (
-            <Flex px={4} py={3} justifyContent={'flex-end'} gap={3} alignItems={'center'}>
-              <Button
-                variant={'whiteBase'}
-                size={'sm'}
-                isDisabled={pageNum <= 1}
-                onClick={() => setPageNum((value) => value - 1)}
-              >
-                {t('config_model:model_deprecation.previous_page')}
-              </Button>
-              <Box>{`${pageNum} / ${Math.ceil((data?.total ?? 0) / pageSize)}`}</Box>
-              <Button
-                variant={'whiteBase'}
-                size={'sm'}
-                isDisabled={pageNum * pageSize >= (data?.total ?? 0)}
-                onClick={() => setPageNum((value) => value + 1)}
-              >
-                {t('config_model:model_deprecation.next_page')}
-              </Button>
+          total > pageSize ? (
+            <Flex px={4} py={3} justifyContent="flex-end">
+              <Pagination {...paginationProps} />
             </Flex>
           ) : null
         }
@@ -165,7 +152,7 @@ const ModelDeprecationHistoryModal = ({
           </Table>
         )}
         renderBody={() =>
-          !loading && !data?.list.length ? (
+          !loading && !data.length ? (
             <Flex
               h={'calc(400px - 41px)'}
               alignItems={'center'}
@@ -189,13 +176,13 @@ const ModelDeprecationHistoryModal = ({
                     </Td>
                   </Tr>
                 ) : (
-                  data?.list.map((item) => (
+                  data.map((item) => (
                     <HistoryRow
                       key={item.id}
                       item={item}
                       modelNames={modelNames}
                       channelLabels={channelLabels}
-                      onRefresh={() => void runAsync({ pageNum, pageSize })}
+                      onRefresh={() => void refresh()}
                     />
                   ))
                 )}
@@ -448,20 +435,15 @@ const FailureModal = ({
   onClose: () => void;
 }) => {
   const { t } = useSafeTranslation();
-  const [pageNum, setPageNum] = React.useState(1);
-  const [items, setItems] = React.useState<
-    Awaited<ReturnType<typeof postListModelDeprecationFailures>>['list']
-  >([]);
-  const [total, setTotal] = React.useState<number>();
-  const { loading, runAsync } = useRequest(postListModelDeprecationFailures);
-
-  React.useEffect(() => {
-    void runAsync({ campaignId, runIndex, pageNum, pageSize }).then((data) => {
-      setItems(data.list);
-      setTotal(data.total);
-    });
-  }, [campaignId, runIndex, pageNum, runAsync]);
-
+  const {
+    data: items,
+    total,
+    pageSize,
+    isLoading: loading,
+    paginationProps
+  } = usePagination(postListModelDeprecationFailures, {
+    params: { campaignId, runIndex }
+  });
   return (
     <MyModal
       title={t('config_model:model_deprecation.failures_title', { count: total ?? 0 })}
@@ -481,27 +463,7 @@ const FailureModal = ({
       ) : (
         <JsonEditor value={JSON.stringify(items, null, 2)} readOnly defaultHeight={480} />
       )}
-      {!!total && total > pageSize && (
-        <Flex justifyContent={'center'} gap={3} mt={3} alignItems={'center'}>
-          <Button
-            size={'sm'}
-            variant={'whiteBase'}
-            isDisabled={pageNum <= 1}
-            onClick={() => setPageNum((value) => value - 1)}
-          >
-            {t('config_model:model_deprecation.previous_page')}
-          </Button>
-          <Box>{`${pageNum} / ${Math.ceil(total / pageSize)}`}</Box>
-          <Button
-            size={'sm'}
-            variant={'whiteBase'}
-            isDisabled={pageNum * pageSize >= total}
-            onClick={() => setPageNum((value) => value + 1)}
-          >
-            {t('config_model:model_deprecation.next_page')}
-          </Button>
-        </Flex>
-      )}
+      {total > pageSize && <Pagination {...paginationProps} />}
     </MyModal>
   );
 };

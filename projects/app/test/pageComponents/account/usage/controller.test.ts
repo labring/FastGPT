@@ -64,7 +64,7 @@ const normalizeSubjectFilter = (
 
 const optionsFor = (body: UsageFilterOptionsBody, manage = true): UsageFilterOptionsResponse => ({
   context: contextFor(normalizeSubjectFilter(body.subjectFilter), manage),
-  options: [],
+  list: [],
   total: 0,
   hasMore: false,
   breadcrumbs: []
@@ -166,7 +166,7 @@ describe('useUsageFilterController', () => {
     };
     mocks.options.mockImplementation(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
-      options: [
+      list: [
         {
           id: body.departmentDirectoryId ? a : b,
           name: body.departmentDirectoryId ? 'Sub Dept' : 'Root Dept',
@@ -235,7 +235,7 @@ describe('useUsageFilterController', () => {
     await act(async () => controller.navigate(a));
     mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
-      options: [{ id: b, name: 'Group B', status: TeamMemberStatusEnum.active }]
+      list: [{ id: b, name: 'Group B', status: TeamMemberStatusEnum.active }]
     }));
     await act(async () => controller.changeType('group'));
     await flush();
@@ -401,7 +401,7 @@ describe('useUsageFilterController', () => {
   it('browses, searches, navigates, appends options, and handles ORG_PATH_RESET in a single options call', async () => {
     mocks.options.mockImplementation(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
-      options: [{ id: a, name: 'Option A', status: TeamMemberStatusEnum.active }],
+      list: [{ id: a, name: 'Option A', status: TeamMemberStatusEnum.active }],
       total: 2,
       hasMore: body.intent === 'options' && (body.pagination?.offset ?? 0) === 0
     }));
@@ -424,7 +424,7 @@ describe('useUsageFilterController', () => {
         selectionChanged: true,
         resetPagination: true
       },
-      options: [{ id: b, name: 'Root Dept', status: TeamMemberStatusEnum.active }],
+      list: [{ id: b, name: 'Root Dept', status: TeamMemberStatusEnum.active }],
       total: 1,
       hasMore: false
     }));
@@ -437,6 +437,36 @@ describe('useUsageFilterController', () => {
       status: 'warning',
       title: 'account_usage:organization_updated'
     });
+  });
+
+  it('uses the new directory offset when ORG_PATH_RESET arrives during append', async () => {
+    await act(async () => controller.changeType('department'));
+    mocks.options.mockImplementation(async (body: UsageFilterOptionsBody) => ({
+      ...optionsFor(body),
+      list: [
+        { id: a, name: 'before' },
+        { id: b, name: 'after' }
+      ],
+      total: 4
+    }));
+    await act(async () => controller.open());
+    await flush();
+    mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
+      ...optionsFor(body),
+      context: {
+        ...contextFor(normalizeSubjectFilter(body.subjectFilter)),
+        notices: ['ORG_PATH_RESET'],
+        resetPagination: true
+      },
+      list: [{ id: b, name: 'root' }],
+      total: 3
+    }));
+    await act(async () => controller.loadMore());
+    await flush();
+    expect(mocks.options.mock.lastCall?.[0].pagination.offset).toBe(2);
+    expect(controller.options.map((item) => item.id)).toEqual([b]);
+    await act(async () => controller.loadMore());
+    expect(mocks.options.mock.lastCall?.[0].pagination.offset).toBe(1);
   });
 
   it('closes options and blocks management when permission is lost', async () => {

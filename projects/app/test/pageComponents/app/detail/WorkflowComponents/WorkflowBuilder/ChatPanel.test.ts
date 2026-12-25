@@ -116,7 +116,7 @@ vi.mock('@/web/core/chat/context/chatRecordContext', async () => {
           ChatRecordContext.Provider,
           {
             value: { chatRecords, setChatRecords, isChatRecordsLoaded: true }
-          },
+          } as React.ComponentProps<typeof ChatRecordContext.Provider>,
           children
         )
       );
@@ -234,13 +234,26 @@ describe('WorkflowBuilder ChatPanel session recovery', () => {
     };
     const appliedVersion = { ...version, appliedAt: '2026-10-19T01:00:00.000Z' };
     // 相同 checksum 可以出现在不同消息；只有指定 AI 消息的版本应被标记。
-    mocks.records = [ChatRoleEnum.Human, ChatRoleEnum.AI, ChatRoleEnum.AI].map((obj, index) => ({
-      id: `record-${index}`,
-      dataId: index === 0 ? 'response-1' : `response-${index}`,
-      obj,
-      status: ChatStatusEnum.finish,
-      value: [{ workflowBuilderVersion: version }]
-    }));
+    mocks.records = [
+      {
+        dataId: 'response-1',
+        obj: ChatRoleEnum.Human,
+        status: ChatStatusEnum.finish,
+        value: [{ text: { content: '生成版本' } }]
+      },
+      {
+        dataId: 'response-1',
+        obj: ChatRoleEnum.AI,
+        status: ChatStatusEnum.finish,
+        value: [{ workflowBuilderVersion: version }]
+      },
+      {
+        dataId: 'response-2',
+        obj: ChatRoleEnum.AI,
+        status: ChatStatusEnum.finish,
+        value: [{ workflowBuilderVersion: version }]
+      }
+    ];
     await render();
     const update = {
       appId: 'app-1',
@@ -290,7 +303,7 @@ describe('WorkflowBuilder ChatPanel session recovery', () => {
     expect(mocks.getChatHistories).toHaveBeenCalledExactlyOnceWith({
       appId: 'app-1',
       sourceType: 'workflowBuilder',
-      pageNum: 1,
+      offset: 0,
       pageSize: 1
     });
 

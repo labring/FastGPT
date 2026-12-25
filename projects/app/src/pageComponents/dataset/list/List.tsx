@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import { postChangeOwner, resumeInheritPer } from '@/web/core/dataset/api';
 import ReferencedAppsPopover from '@/pageComponents/dashboard/ReferencedAppsPopover';
@@ -33,7 +34,7 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import SideTag from './SideTag';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import {
   getResourceListDisplayTime,
@@ -57,7 +58,7 @@ function List() {
     onDelDataset,
     onUpdateDataset,
     myDatasets,
-    ScrollData,
+    scrollProps,
     isFetchingDatasets,
     isEmpty,
     folderDetail,
@@ -99,7 +100,7 @@ function List() {
   });
   const isInitialLoading = !isEmpty && formatDatasets.length === 0 && isFetchingDatasets;
 
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: formatDatasets,
     listKey: `${router.pathname}-${parentId || ''}-${searchKey}-${listFilters.type}-${listFilters.creator.mode}-${listFilters.creator.tmbIds.join(',')}-${listFilters.sort}-${columnCount}-${pageSize}-${isInitialLoading}-${isBatchMode}`,
     scrollContainerRef,
@@ -467,8 +468,9 @@ function List() {
   };
 
   return (
-    <ScrollData
-      ScrollContainerRef={scrollContainerRef}
+    <ScrollList
+      {...scrollProps}
+      scrollContainerRef={scrollContainerRef}
       h={'full'}
       minH={0}
       pr={folderDetail ? [3, 2] : [3, 6]}
@@ -542,15 +544,13 @@ function List() {
               postChangeOwner({
                 datasetId: editPerDataset._id,
                 ownerId: tmbId
-              }).then(() => loadMyDatasets({ silent: true, resourceId: editPerDataset._id }))
+              }).then(() => loadMyDatasets({ silent: true }))
             }
             hasParent={!!parentId}
-            refetchResource={() => loadMyDatasets({ silent: true, resourceId: editPerDataset._id })}
+            refetchResource={() => loadMyDatasets({ silent: true })}
             isInheritPermission={editPerDataset.inheritPermission}
             resumeInheritPermission={() =>
-              resumeInheritPer(editPerDataset._id).then(() =>
-                loadMyDatasets({ silent: true, resourceId: editPerDataset._id })
-              )
+              resumeInheritPer(editPerDataset._id).then(() => loadMyDatasets({ silent: true }))
             }
             avatar={editPerDataset.avatar}
             name={editPerDataset.name}
@@ -572,7 +572,7 @@ function List() {
         <ConfirmModal />
         <MoveConfirmModal />
       </>
-    </ScrollData>
+    </ScrollList>
   );
 }
 

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Flex, Tab, TabIndicator, TabList, Tabs } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
@@ -29,7 +30,7 @@ const MyApps = ({ hideMobileHeader = false, mobileSearchKey }: MyAppsProps) => {
   const { isPc } = useSystem();
   const { feConfigs } = useSystemStore();
 
-  const { paths, myApps, isFetchingApps, ScrollData, setSearchKey } = useContextSelector(
+  const { paths, myApps, isFetchingApps, scrollProps, setSearchKey } = useContextSelector(
     AppListContext,
     (v) => v
   );
@@ -194,9 +195,9 @@ const MyApps = ({ hideMobileHeader = false, mobileSearchKey }: MyAppsProps) => {
           </Flex>
 
           <MyBox flex={'1 0 0'} minH={0} isLoading={myApps.length === 0 && isFetchingApps}>
-            <ScrollData h={'full'} minH={0}>
+            <ScrollList {...scrollProps} h={'full'} minH={0}>
               <List appType={appType} />
-            </ScrollData>
+            </ScrollList>
           </MyBox>
         </Flex>
       </Flex>

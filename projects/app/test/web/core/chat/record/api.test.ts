@@ -8,6 +8,7 @@ import {
   getChatRecords,
   getChatResData,
   getCollectionQuote,
+  getCollectionQuotePage,
   getQuoteDataList
 } from '@/web/core/chat/record/api';
 import {
@@ -101,6 +102,7 @@ describe('getChatResData', () => {
 });
 
 describe('getChatRecords', () => {
+  const controller = new AbortController();
   it('keeps outlink auth as an object in the records body and normalizes unknown human file types', async () => {
     vi.mocked(POST).mockResolvedValueOnce({
       total: 2,
@@ -125,9 +127,13 @@ describe('getChatRecords', () => {
       ]
     });
     const body = { chatId, outLinkAuthData };
-    const result = await getChatRecords(body);
+    const result = await getChatRecords(body, controller);
 
-    expect(POST).toHaveBeenCalledWith({ url: '/core/chat/record/getRecords_v2', data: body });
+    expect(POST).toHaveBeenCalledWith({
+      url: '/core/chat/record/getRecords_v2',
+      data: body,
+      config: { cancelToken: controller }
+    });
     expect(GetRecordsV2BodySchema.safeParse(vi.mocked(POST).mock.calls[0][0].data).success).toBe(
       true
     );
@@ -159,6 +165,30 @@ describe('getQuoteDataList', () => {
 });
 
 describe('getCollectionQuote', () => {
+  const controller = new AbortController();
+  it('maps zero anchor and both quote cursors without changing the HTTP contract', async () => {
+    const params = { chatId, outLinkAuthData, chatItemDataId: 'answer', collectionId: appId };
+    vi.mocked(POST).mockResolvedValueOnce({
+      list: [
+        { id: 'a', anchor: 0, index: 2 },
+        { id: 'b', anchor: 3, index: 4 }
+      ],
+      hasMorePrev: true,
+      hasMoreNext: true
+    });
+    const result = await getCollectionQuotePage(
+      { params, position: { direction: 'initial', cursor: { id: 'a', anchor: 0 }, pageSize: 20 } },
+      controller
+    );
+    expect(POST).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ initialId: 'a', anchor: 0 }),
+        config: { cancelToken: controller }
+      })
+    );
+    expect(result.prevCursor).toEqual({ id: 'a', anchor: 0 });
+    expect(result.nextCursor).toEqual({ id: 'b', anchor: 3 });
+  });
   it('keeps outlink auth as an object in the collection quote body', async () => {
     const body = {
       chatId,
@@ -167,9 +197,13 @@ describe('getCollectionQuote', () => {
       collectionId: appId,
       pageSize: 20
     };
-    await getCollectionQuote(body);
+    await getCollectionQuote(body, controller);
 
-    expect(POST).toHaveBeenCalledWith({ url: '/core/chat/record/getCollectionQuote', data: body });
+    expect(POST).toHaveBeenCalledWith({
+      url: '/core/chat/record/getCollectionQuote',
+      data: body,
+      config: { cancelToken: controller }
+    });
     expect(
       GetCollectionQuoteBodySchema.safeParse(vi.mocked(POST).mock.calls[0][0].data).success
     ).toBe(true);

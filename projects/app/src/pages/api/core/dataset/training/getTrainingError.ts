@@ -1,6 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
+import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -13,11 +13,12 @@ import {
 import { datasetTrainingErrorService } from '@fastgpt/service/core/dataset/training/errorQuery';
 
 async function handler(req: ApiRequestProps): Promise<GetTrainingErrorResponse> {
-  const { collectionId } = parseApiInput({
+  const body = parseApiInput({
     req,
     bodySchema: GetTrainingErrorBodySchema
   }).body;
-  const { offset, pageSize } = parsePaginationRequest(req);
+  const { collectionId } = body;
+  const { offset, pageSize } = normalizePagination(body);
 
   const { collection } = await authDatasetCollection({
     req,

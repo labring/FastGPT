@@ -1,7 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { getDatasetTrainingErrorScope } from '@/service/core/dataset/training/errorScope';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
+import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import {
   authDataset,
   authDatasetCollection
@@ -20,18 +20,14 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 
 async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorResponse> {
-  const {
-    datasetId,
-    collectionId,
-    itemOffset = 0,
-    itemPageSize = DatasetTrainingErrorPaginationLimits.defaultItemPageSize
-  } = parseApiInput({
+  const body = parseApiInput({
     req,
     bodySchema: GetDatasetTrainingErrorBodySchema
   }).body;
-  const { offset, pageSize } = parsePaginationRequest(req);
-  const itemLimit = Math.min(itemPageSize, DatasetTrainingErrorPaginationLimits.maxItemPageSize);
-  const itemSkip = Math.min(itemOffset, DatasetTrainingErrorPaginationLimits.maxItemOffset);
+  const { datasetId, collectionId, itemPagination } = body;
+  const { offset, pageSize } = normalizePagination(body);
+  const itemLimit =
+    itemPagination?.pageSize ?? DatasetTrainingErrorPaginationLimits.defaultItemPageSize;
 
   const auth = await authDataset({
     req,
@@ -61,6 +57,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorRes
       });
     }
 
+    const itemSkip = itemPagination?.offset ?? 0;
     const { items, total: errorCount } = await datasetTrainingErrorService.getItemPage({
       scope: {
         teamId: collection.teamId,

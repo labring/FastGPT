@@ -39,12 +39,11 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   })
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock('@fastgpt/web/components/common/ScrollList', () => ({
+  default: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) =>
+    React.createElement('div', props, children)
+}));
 vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
-  const mkScroll = (testId: string) =>
-    function MockScroll({ children }: { children: React.ReactNode }) {
-      return React.createElement('div', { 'data-testid': testId }, children);
-    };
-  const [PendingScroll, MemberScroll] = [mkScroll('pending-scroll'), mkScroll('member-scroll')];
   return {
     useScrollPagination: (
       _api: unknown,
@@ -61,8 +60,13 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
           isEmpty: pendingTotal === 0 && pendingData.length === 0,
           error: null,
           isInitialLoading: false,
-          setData: setPendingData,
-          setTotal: setPendingTotal,
+          removeFromPage: (update: (rows: typeof pendingData) => typeof pendingData) => {
+            const data = update(pendingData);
+            const total = pendingTotal - (pendingData.length - data.length);
+            setPendingData(data);
+            setPendingTotal(total);
+            return { data, total };
+          },
           refreshList: () => {
             mocks.refreshPendingList();
             if (mocks.refreshNextMembers !== null) {
@@ -70,7 +74,7 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
               setPendingTotal(mocks.refreshNextMembers.length);
             }
           },
-          ScrollData: PendingScroll
+          scrollProps: { 'data-testid': 'pending-scroll' }
         };
       }
       const kw = String(options?.params?.searchKey ?? '')
@@ -81,7 +85,12 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
         : kw
           ? mocks.activeMembers.filter((m) => m.memberName.toLowerCase().includes(kw))
           : mocks.activeMembers;
-      return { data, total: data.length, isInitialLoading: false, ScrollData: MemberScroll };
+      return {
+        data,
+        total: data.length,
+        isInitialLoading: false,
+        scrollProps: { 'data-testid': 'member-scroll' }
+      };
     }
   };
 });

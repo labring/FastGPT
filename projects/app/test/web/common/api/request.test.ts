@@ -243,6 +243,29 @@ describe('request utils', () => {
     }
   });
 
+  it.each(['collections', 'histories'])('aborts %s at the transport', async (list) => {
+    const controller = new AbortController();
+    const spy = vi
+      .spyOn(instance, 'request')
+      .mockResolvedValue({ data: { code: 200, data: { total: 0, list: [] } } });
+    try {
+      const { withRequestAbortController } = await import('@fastgpt/web/hooks/usePaginatedRequest');
+      const { getDatasetCollections } = await import('@/web/core/dataset/api/collection');
+      const { getChatHistories } = await import('@/web/core/chat/history/api');
+      await withRequestAbortController(controller, async () =>
+        list === 'histories'
+          ? getChatHistories({ appId: 'app-1', offset: 0, pageSize: 20 })
+          : getDatasetCollections({ datasetId: 'd1', offset: 0, pageSize: 20 })
+      );
+      const signal = spy.mock.lastCall?.[0].signal;
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('preserves inclusive date boundaries and milliseconds in GET and POST requests', async () => {
     const start = new Date(2026, 10, 2, 0, 0, 0, 0);
     const end = new Date(2026, 10, 9, 23, 59, 59, 999);

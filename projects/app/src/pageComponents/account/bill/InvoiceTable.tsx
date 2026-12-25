@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -35,11 +36,10 @@ const InvoiceTable = () => {
   const {
     data: invoices,
     isLoading,
-    Pagination,
+    paginationProps,
     total,
     pageSize
   } = usePagination(getInvoiceRecords, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'account-bill-invoices',
     scrollContainerRef
   });
@@ -61,7 +61,7 @@ const InvoiceTable = () => {
           <>
             {total >= pageSize && (
               <Flex mt={3} justifyContent={'center'}>
-                <Pagination />
+                <Pagination {...paginationProps} />
               </Flex>
             )}
           </>

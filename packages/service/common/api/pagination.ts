@@ -1,4 +1,5 @@
 import {
+  PaginationPageSizeLimit,
   createPaginationSchema,
   PaginationPageSizeSchema,
   type PaginationType
@@ -33,7 +34,10 @@ export const normalizePagination = ({
  * pageSize 超过统一上限时自动截断，格式不正确时按入参错误返回 400。
  * 按统一的二选一 Schema 校验并过滤非选中定位字段，无效参数按入参错误返回 400。
  */
-export const parsePaginationRequest = (req: NodeApiRequest) => {
+export const parsePaginationRequest = (
+  req: NodeApiRequest,
+  maxPageSize = PaginationPageSizeLimit
+) => {
   const paginationKeys = ['pageSize', 'pageNum', 'offset'];
   const body = req.body || {};
   const query = req.query || {};
@@ -42,7 +46,11 @@ export const parsePaginationRequest = (req: NodeApiRequest) => {
   const pagination = fromBody
     ? parseApiInput({ req: input, bodySchema: PaginationRequestSchema }).body
     : parseApiInput({ req: input, querySchema: PaginationRequestSchema }).query;
-  return normalizePagination(pagination);
+  // 页码按接口实际返回的页大小定位，显式 offset 保持原值。
+  return normalizePagination({
+    ...pagination,
+    pageSize: Math.min(pagination.pageSize, maxPageSize)
+  });
 };
 
 /** 将结构化毫秒游标转换为领域查询所需的日期和规范化实体 ID。 */

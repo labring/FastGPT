@@ -36,8 +36,8 @@ describe('channel list requests', () => {
         relatedModelCount: 0
       })
     );
-    get.mockImplementation(async ({ params: { pageNum = 1, pageSize = 20 } = {} } = {}) => ({
-      list: channels.slice((pageNum - 1) * pageSize, pageNum * pageSize),
+    get.mockImplementation(async ({ params: { offset = 0, pageSize = 20 } = {} } = {}) => ({
+      list: channels.slice(offset, offset + pageSize),
       total: channels.length
     }));
 
@@ -50,8 +50,13 @@ describe('channel list requests', () => {
         .filter(([arg]) => arg?.url === '/core/ai/model/channel/list')
         .map(([arg]) => arg?.params)
     ).toEqual([
-      { channelType: 'team', search: 'matching', pageNum: 1, pageSize: PaginationPageSizeLimit },
-      { channelType: 'team', search: 'matching', pageNum: 2, pageSize: PaginationPageSizeLimit }
+      { channelType: 'team', search: 'matching', offset: 0, pageSize: PaginationPageSizeLimit },
+      {
+        channelType: 'team',
+        search: 'matching',
+        offset: PaginationPageSizeLimit,
+        pageSize: PaginationPageSizeLimit
+      }
     ]);
   });
 
@@ -61,9 +66,13 @@ describe('channel list requests', () => {
     expect(await getChannelList({ channelType: 'system' })).toEqual([]);
     expect(get).toHaveBeenCalledTimes(1);
 
-    const params = { channelType: 'system' as const, pageNum: 3, pageSize: 2 };
+    const params = { channelType: 'system' as const, offset: 4, pageSize: 2 };
+    expect(params).toEqual({ channelType: 'system', offset: 4, pageSize: 2 });
     expect(await getChannelPageList(params)).toEqual(empty);
-    expect(get).toHaveBeenLastCalledWith({ url: '/core/ai/model/channel/list', params });
+    expect(get).toHaveBeenLastCalledWith({
+      url: '/core/ai/model/channel/list',
+      params
+    });
   });
 
   it('normalizes unknown channel status and configured protocol at HTTP read boundary without fabricating omitted configs', async () => {
@@ -90,7 +99,7 @@ describe('channel list requests', () => {
       ]
     });
 
-    const page = await getChannelPageList({ channelType: 'system', pageNum: 1, pageSize: 20 });
+    const page = await getChannelPageList({ channelType: 'system', offset: 0, pageSize: 20 });
     expect(page.list[0]?.status).toBe(ChannelStatusEnum.ChannelStatusUnknown);
     expect(page.list[0]?.configs).toBeUndefined();
     expect(page.list[1]?.status).toBe(ChannelStatusEnum.ChannelStatusAutoDisabled);

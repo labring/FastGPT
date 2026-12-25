@@ -1,4 +1,5 @@
 'use client';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useMemo, useRef, useState } from 'react';
 import { Button, Table, Thead, Tbody, Tr, Th, Td, Flex, Box } from '@chakra-ui/react';
@@ -58,19 +59,15 @@ const UserTable = () => {
   const {
     data: users,
     isLoading,
-    Pagination,
-    total,
-    pageSize,
+    paginationProps,
     getData
   } = usePagination(getUsers, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'users-users-list',
     params: {
       ...searchParams,
       // 接口保留多选契约；单选“全部”时省略条件，其余转换为单元素数组。
       statuses: status ? [status] : undefined
     },
-    refreshDeps: [searchParams, status],
     scrollContainerRef
   });
 
@@ -118,13 +115,7 @@ const UserTable = () => {
         maxH={'none'}
         px={[4, 6]}
         py={6}
-        footer={
-          total > pageSize ? (
-            <Flex mt={3} justifyContent={'center'}>
-              <Pagination />
-            </Flex>
-          ) : undefined
-        }
+        footer={<PaginationFooter paginationProps={paginationProps} />}
       >
         <Table>
           <Thead>

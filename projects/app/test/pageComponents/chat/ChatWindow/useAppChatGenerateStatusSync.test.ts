@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { useContextSelector } from 'use-context-selector';
 import ChatContextProvider, { ChatContext } from '@/web/core/chat/context/chatContext';
-import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { useAppChatGenerateStatusSync } from '@/pageComponents/chat/ChatWindow/useAppChatGenerateStatusSync';
 import type { ChatGenerateStatusChangeHandler } from '@/components/core/chat/ChatContainer/ChatBox/type';
 
@@ -57,7 +56,8 @@ afterAll(() => {
 });
 
 describe('useAppChatGenerateStatusSync + ChatContextProvider', () => {
-  let ctx!: React.ContextType<typeof ChatContext>;
+  const useChat = () => useContextSelector(ChatContext, (v) => v);
+  let ctx!: ReturnType<typeof useChat>;
   let syncHandler!: ChatGenerateStatusChangeHandler;
 
   const renderTree = async (initialServerList: any[] = []) => {
@@ -72,7 +72,7 @@ describe('useAppChatGenerateStatusSync + ChatContextProvider', () => {
     root = createRoot(container);
 
     const Harness = () => {
-      ctx = useContextSelector(ChatContext, (v) => v);
+      ctx = useChat();
       syncHandler = useAppChatGenerateStatusSync();
       return null;
     };
@@ -82,16 +82,7 @@ describe('useAppChatGenerateStatusSync + ChatContextProvider', () => {
         React.createElement(
           ChatContextProvider,
           { params: { appId: 'app-1' } } as React.ComponentProps<typeof ChatContextProvider>,
-          React.createElement(
-            ChatItemContext.Provider,
-            {
-              value: {
-                ...(ChatItemContext as any)._currentValue,
-                chatBoxData: { title: '' }
-              }
-            },
-            React.createElement(Harness)
-          )
+          React.createElement(Harness)
         )
       );
       await Promise.resolve();

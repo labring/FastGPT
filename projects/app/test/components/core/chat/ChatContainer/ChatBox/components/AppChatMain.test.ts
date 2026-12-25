@@ -49,12 +49,22 @@ vi.mock('@/components/core/chat/ChatContainer/ChatBox/components/VariableInputFo
   default: () => React.createElement('input', { defaultValue: 'draft' })
 }));
 vi.mock('@/components/core/chat/ChatContainer/ChatBox/components/ChatRecordsList', () => ({
-  default: () => React.createElement('div', null, 'record')
+  default: ({ records }: React.ComponentProps<typeof AppChatMain>['recordsListProps']) =>
+    React.createElement('div', null, records.map((item) => item.dataId).join(' '))
 }));
 vi.mock('@/components/core/chat/QuickQuestionButton', () => ({ default: () => null }));
 
-type FetchRecords = NonNullable<React.ComponentProps<typeof ChatRecordContextProvider>['fetchFn']>;
-const params = { sourceType: ChatSourceTypeEnum.app, appId: 'app', chatId: 'chat' } as const;
+import { getChatRecords } from '@/web/core/chat/record/api';
+vi.mock('@/web/core/chat/record/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/web/core/chat/record/api')>()),
+  getChatRecords: vi.fn()
+}));
+type FetchRecords = typeof getChatRecords;
+const params = {
+  sourceType: ChatSourceTypeEnum.app,
+  appId: '68ad85a7463006c963799a05',
+  chatId: 'chat'
+} as const;
 const welcomeQuestions: string[] = [];
 const boxBodyProps = { id: 'history-viewport', maxW: '700px', mx: 'auto' };
 const noop = () => undefined;
@@ -101,10 +111,10 @@ describe('AppChatMain pagination through memo and chat context', () => {
       [chatRecords, itemRefs]
     );
     return React.createElement(AppChatMain, {
-      ScrollData: records.ScrollData,
+      scrollProps: records.scrollProps,
       ScrollContainerRef: scrollRef,
       isLoading: records.isInitialLoadingRecords,
-      paginationLoading: records.paginationLoading,
+
       welcomeQuestions,
       chatStarted: true,
       chatForm,
@@ -120,7 +130,7 @@ describe('AppChatMain pagination through memo and chat context', () => {
       root.render(
         React.createElement(ChatRecordContextProvider, {
           params,
-          fetchFn: fetchRecords,
+
           children: React.createElement(Harness)
         })
       );
@@ -131,6 +141,8 @@ describe('AppChatMain pagination through memo and chat context', () => {
       requests[0].resolve({
         list: [createRecord('record')],
         total: 1,
+        prevCursor: hasMorePrev ? 'record' : null,
+        nextCursor: hasMoreNext ? 'record' : null,
         hasMorePrev,
         hasMoreNext
       });
@@ -140,6 +152,7 @@ describe('AppChatMain pagination through memo and chat context', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.mocked(getChatRecords).mockImplementation(fetchRecords);
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
@@ -182,7 +195,7 @@ describe('AppChatMain pagination through memo and chat context', () => {
       const draft = container.querySelector('input')!;
       draft.value = 'unsaved draft';
       const originalRecords = records.chatRecords;
-      const originalComponent = records.ScrollData;
+
       await act(async () => {
         viewport.scrollTop = direction === 'prev' ? 0 : 800;
         viewport.dispatchEvent(new Event('scroll'));
@@ -190,22 +203,55 @@ describe('AppChatMain pagination through memo and chat context', () => {
       });
 
       expect(requests[1].params[direction === 'prev' ? 'prevId' : 'nextId']).toBe('record');
-      expect(records.paginationLoading[direction]).toBe(true);
+      expect(records.scrollProps.linked?.[direction].loading).toBe(true);
       expect(container.textContent).toContain('common:is_requesting');
       expect(container.querySelector('[data-loading-overlay]')).toBeNull();
 
       await act(async () => {
-        requests[1].resolve({ list: [], total: 1, hasMorePrev: false, hasMoreNext: false });
+        requests[1].resolve({
+          list: [],
+          total: 1,
+          prevCursor: null,
+          nextCursor: null,
+          hasMorePrev: false,
+          hasMoreNext: false
+        });
       });
       expect(records.chatRecords).toBe(originalRecords);
       expect(container.textContent).not.toContain('common:is_requesting');
-      expect(records.ScrollData).toBe(originalComponent);
+
       expect(scrollRef.current).toBe(viewport);
       expect(container.querySelector('input')).toBe(draft);
       expect(draft.value).toBe('unsaved draft');
       expect(viewport.scrollTop).toBe(direction === 'prev' ? 0 : 800);
     }
   );
+
+  it('聊天滚到顶部后等 Context 提交前一页，保持阅读位置且不连续请求', async () => {
+    const viewport = await render(true, false);
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 400 },
+      scrollHeight: {
+        get: () => (viewport.textContent?.includes('previous-record') ? 1600 : 800)
+      }
+    });
+
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(requests[1].params.prevId).toBe('record');
+    await act(async () => {
+      requests[1].resolve({
+        list: [createRecord('previous-record')],
+        total: 3,
+        prevCursor: 'previous-record',
+        nextCursor: null,
+        hasMorePrev: true,
+        hasMoreNext: false
+      });
+    });
+    expect(viewport.scrollTop).toBe(800);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(requests).toHaveLength(2);
+  });
 
   it('updates each direction while the other page is still pending', async () => {
     const viewport = await render(true, true);
@@ -215,7 +261,10 @@ describe('AppChatMain pagination through memo and chat context', () => {
     });
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(requests).toHaveLength(3);
-    expect(records.paginationLoading).toEqual({ prev: true, next: true });
+    expect({
+      prev: records.scrollProps.linked?.prev.loading,
+      next: records.scrollProps.linked?.next.loading
+    }).toEqual({ prev: true, next: true });
     expect(container.textContent?.match(/common:is_requesting/g)).toHaveLength(2);
 
     await act(async () => {
@@ -224,11 +273,16 @@ describe('AppChatMain pagination through memo and chat context', () => {
         ?.resolve({
           list: [createRecord('previous-record')],
           total: 1,
+          prevCursor: null,
+          nextCursor: null,
           hasMorePrev: false,
           hasMoreNext: true
         });
     });
-    expect(records.paginationLoading).toEqual({ prev: false, next: true });
+    expect({
+      prev: records.scrollProps.linked?.prev.loading,
+      next: records.scrollProps.linked?.next.loading
+    }).toEqual({ prev: false, next: true });
     expect(container.textContent?.match(/common:is_requesting/g)).toHaveLength(1);
 
     await act(async () => {
@@ -237,6 +291,8 @@ describe('AppChatMain pagination through memo and chat context', () => {
         ?.resolve({
           list: [createRecord('next-record')],
           total: 1,
+          prevCursor: null,
+          nextCursor: null,
           hasMorePrev: false,
           hasMoreNext: false
         });
@@ -247,7 +303,10 @@ describe('AppChatMain pagination through memo and chat context', () => {
       'next-record'
     ]);
     expect(records.chatRecords.every((record) => !Object.hasOwn(record, 'id'))).toBe(true);
-    expect(records.paginationLoading).toEqual({ prev: false, next: false });
+    expect({
+      prev: records.scrollProps.linked?.prev.loading,
+      next: records.scrollProps.linked?.next.loading
+    }).toEqual({ prev: false, next: false });
     await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(requests).toHaveLength(3);
     expect(container.textContent).not.toContain('common:is_requesting');

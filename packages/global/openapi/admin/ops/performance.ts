@@ -1,4 +1,5 @@
 import z from 'zod';
+import { OffsetPaginationParamsSchema, OffsetPaginationResponseSchema } from '../../api';
 import { IntSchema } from '../../../common/zod';
 import { fallbackEnum } from '../../../common/zod/enum';
 import { OPS_PERF_EVENT_RETENTION_DAYS } from '../../../common/opsPerf/constants';
@@ -187,7 +188,7 @@ export type GetDatasetSearchPerfResponse = z.infer<typeof GetDatasetSearchPerfRe
 
 /* ==================== 2. 知识库搜索单点明细列表接口 ==================== */
 
-export const GetDatasetSearchPerfEventsQuerySchema = z.object({
+export const GetDatasetSearchPerfEventsQuerySchema = OffsetPaginationParamsSchema.extend({
   rangeHours: IntSchema.min(1)
     .max(24 * 90)
     .default(24)
@@ -195,7 +196,6 @@ export const GetDatasetSearchPerfEventsQuerySchema = z.object({
       description: '查询时间范围（小时，按 UTC 整点与总览对齐，并受单点 7 天保留期截断）',
       example: 24
     }),
-  pageNum: IntSchema.min(1).default(1).meta({ description: '页码（1 起步）', example: 1 }),
   pageSize: IntSchema.min(1).max(100).default(20).meta({ description: '每页条数', example: 20 }),
   reason: OpsPerfEventReasonWriteSchema.optional().meta({
     description: '按留痕类型筛选：error/degraded/sample'
@@ -203,6 +203,9 @@ export const GetDatasetSearchPerfEventsQuerySchema = z.object({
   searchMode: DatasetSearchModeWriteSchema.optional().meta({ description: '按检索模式筛选' }),
   indexScale: DatasetIndexScaleWriteSchema.optional().meta({ description: '按索引规模分桶筛选' }),
   datasetId: z.string().trim().optional().meta({ description: '按知识库 ID 精确筛选' })
+}).refine(({ offset, pageSize }) => offset % pageSize === 0, {
+  path: ['offset'],
+  message: 'offset must be a multiple of pageSize'
 });
 export type GetDatasetSearchPerfEventsQuery = z.infer<typeof GetDatasetSearchPerfEventsQuerySchema>;
 
@@ -251,14 +254,9 @@ export const DatasetSearchPerfEventItemSchema = z.object({
 });
 export type DatasetSearchPerfEventItem = z.infer<typeof DatasetSearchPerfEventItemSchema>;
 
-export const GetDatasetSearchPerfEventsResponseSchema = z.object({
-  total: z
-    .number()
-    .int()
-    .nonnegative()
-    .meta({ description: '符合筛选条件的单点事件总数', example: 42 }),
-  list: z.array(DatasetSearchPerfEventItemSchema).meta({ description: '当前页单点排查记录列表' })
-});
+export const GetDatasetSearchPerfEventsResponseSchema = OffsetPaginationResponseSchema(
+  DatasetSearchPerfEventItemSchema
+);
 export type GetDatasetSearchPerfEventsResponse = z.infer<
   typeof GetDatasetSearchPerfEventsResponseSchema
 >;

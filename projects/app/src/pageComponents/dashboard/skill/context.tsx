@@ -1,3 +1,4 @@
+import type { ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import React, {
   type Dispatch,
   type ReactNode,
@@ -8,7 +9,7 @@ import React, {
 } from 'react';
 import { createContext } from 'use-context-selector';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { useScrollPagination, type ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import {
   getSkillListV2,
   getSkillFolderPath,
@@ -30,6 +31,7 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { buildFilterStorageKey } from '@/web/common/filter/storageKey';
 import {
   AppListFiltersStoreSchema,
+  getResourceRefreshOptions,
   defaultAppListFiltersStore,
   toListTmbIds,
   type ResourceListFilterType
@@ -63,7 +65,7 @@ type SkillListContextType = {
   isFetchingSkills: boolean;
   isEmpty: boolean;
   refreshSkills: (options?: { silent?: boolean; resourceId?: string }) => Promise<void>;
-  ScrollData: ScrollListType;
+  scrollProps: ScrollProps;
   searchKey: string;
   setSearchKey: Dispatch<SetStateAction<string>>;
   parentId: string | null;
@@ -100,7 +102,7 @@ export const SkillListContext = createContext<SkillListContextType>({
   refreshSkills: () => {
     throw new Error('Function not implemented.');
   },
-  ScrollData: () => <></>,
+  scrollProps: {},
   searchKey: '',
   setSearchKey: () => {
     throw new Error('Function not implemented.');
@@ -159,11 +161,12 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
   const { columnCount, pageSize } = useResponsiveGridPageSize(
     parentId ? { base: 1, sm: 2, md: 2, lg: 3 } : { base: 1, sm: 2, md: 2, lg: 3, xl: 4 }
   );
+  const sort = applyToolbarFilters ? listFilters.sort : undefined;
   const listParams = {
     source: 'mine' as const,
     withAppCount: true,
     searchKey,
-    ...(applyToolbarFilters ? { sort: listFilters.sort } : {}),
+    ...(sort ? { sort } : {}),
     ...(tmbIds !== undefined ? { tmbIds } : {})
   };
   /** 分页和 ID 查询复用相同的时间转换，避免局部同步后卡片收到字符串。 */
@@ -184,42 +187,41 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
     data: skills = [],
     isLoading: isFetchingSkills,
     isEmpty,
-    ScrollData,
-    fetchData,
-    refreshItems
+    scrollProps,
+    refreshList
   } = useScrollPagination(
-    ({ offset = 0, pageSize = 20 }, cancelToken) =>
-      fetchSkills(
-        { ...listParams, parentId, offset, pageSize: getGridRequestPageSize(pageSize, offset) },
-        cancelToken
-      ),
+    ({ offset = 0, pageSize = 20 }) =>
+      fetchSkills({
+        ...listParams,
+        parentId,
+        offset,
+        pageSize: getGridRequestPageSize(pageSize, offset)
+      }),
     {
       refreshByIds: {
         getId: (item) => item._id,
-        api: (skillIds, cancelToken) =>
-          fetchSkills({ ...listParams, skillIds }, cancelToken).then(({ list }) => list)
+        api: (skillIds) => fetchSkills({ ...listParams, skillIds }).then(({ list }) => list)
       },
       refreshDeps: [
+        userInfo?.team.teamId,
         searchKey,
         parentId,
-        applyToolbarFilters ? listFilters.sort : '',
+        sort,
         tmbIds === undefined ? 'none' : tmbIds.join(','),
         feConfigs.isPlus,
         isPc
       ],
       pageSize,
       showPaginationTip: false,
-      throttleWait: 500,
-      refreshOnWindowFocus: false
+      throttleWait: 500
     }
   );
-  /** 列表卡片（含文件夹）按 ID 同步；未指定 ID 的刷新从首屏重新分页。 */
   const refreshSkills = useCallback(
-    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) => {
-      if (resourceId) return refreshItems([resourceId]);
-      return fetchData({ init: true, silent });
-    },
-    [fetchData, refreshItems]
+    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) =>
+      refreshList(getResourceRefreshOptions({ silent, resourceId, searchKey, sort })).then(
+        () => undefined
+      ),
+    [refreshList, searchKey, sort]
   );
 
   // 加载面包屑路径（仅在文件夹内时请求）
@@ -403,7 +405,7 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
     isFetchingSkills,
     isEmpty,
     refreshSkills,
-    ScrollData,
+    scrollProps,
     searchKey,
     setSearchKey,
     parentId,

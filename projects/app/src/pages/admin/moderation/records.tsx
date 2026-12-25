@@ -1,4 +1,5 @@
 'use client';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 
 import React, { useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -45,28 +46,16 @@ const ModerationRecords = () => {
   const {
     data: records,
     isLoading,
-    Pagination,
+    paginationProps,
     total,
     getData
-  } = usePagination<Record<string, never>, ModerationRecordType>(
-    async ({ pageNum = 1, pageSize }) => {
-      const res = await postAdminGetModerationRecords({
-        stage: stageFilter === 'all' ? undefined : (stageFilter as ModerationStageEnum),
-        verdict: verdictFilter === 'all' ? undefined : verdictFilter,
-        offset: (pageNum - 1) * pageSize,
-        limit: pageSize
-      });
-
-      return {
-        total: res.total,
-        list: res.list
-      };
+  } = usePagination(postAdminGetModerationRecords, {
+    params: {
+      stage: stageFilter === 'all' ? undefined : (stageFilter as ModerationStageEnum),
+      verdict: verdictFilter === 'all' ? undefined : verdictFilter
     },
-    {
-      defaultPageSize: 20,
-      refreshDeps: [stageFilter, verdictFilter]
-    }
-  );
+    pageSizeOptions: [20, 50, 100]
+  });
 
   const renderUnknownBadge = () => (
     <Badge colorScheme="gray" variant="subtle" px={2} py={0.5} borderRadius={'md'} fontSize={'xs'}>
@@ -361,7 +350,7 @@ const ModerationRecords = () => {
 
           {/* 分页组件 */}
           <Box mt={4}>
-            <Pagination />
+            <Pagination {...paginationProps} />
           </Box>
         </Box>
       </Flex>

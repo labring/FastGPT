@@ -1,4 +1,5 @@
 import React, { act } from 'react';
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { JSDOM } from 'jsdom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,7 +17,8 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), delete: vi.fn(), send: vi.fn(), toast: vi.fn() }));
-vi.mock('@/web/core/chat/record/api', () => ({
+vi.mock('@/web/core/chat/record/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/web/core/chat/record/api')>()),
   getChatRecords: mocks.get,
   delChatRecordById: mocks.delete
 }));
@@ -54,6 +56,8 @@ const ai = (id: string): ChatSiteItemType => ({
 const page = (list: ChatSiteItemType[], hasMorePrev = false, hasMoreNext = false) => ({
   list,
   total: list.length,
+  prevCursor: hasMorePrev ? list[0].dataId : null,
+  nextCursor: hasMoreNext ? list.at(-1)?.dataId : null,
   hasMorePrev,
   hasMoreNext
 });
@@ -68,7 +72,9 @@ describe('chat record truncation with real pagination and record actions', () =>
     records = useContextSelector(ChatRecordContext, (value) => value);
     actions = useChatRecordActions({ sendPrompt: mocks.send });
     const scrollProps = { children: null };
-    return withScroll ? React.createElement(records.ScrollData, scrollProps) : null;
+    return withScroll
+      ? React.createElement(ScrollList, { ...records.scrollProps, ...scrollProps })
+      : null;
   };
   const render = async ({
     feedbackRecordId,
@@ -130,10 +136,19 @@ describe('chat record truncation with real pagination and record actions', () =>
       .mockResolvedValueOnce(page([], false, false))
       .mockResolvedValueOnce(page([], false, false));
     await render({ feedbackRecordId: 'round', withScroll: true });
-    expect(mocks.get).toHaveBeenCalledWith(expect.objectContaining({ initialId: 'round' }));
+    expect(mocks.get).toHaveBeenCalledWith(
+      expect.objectContaining({ initialId: 'round' }),
+      expect.any(AbortController)
+    );
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(mocks.get).toHaveBeenCalledWith(expect.objectContaining({ prevId: 'round' }));
-    expect(mocks.get).toHaveBeenCalledWith(expect.objectContaining({ nextId: 'round' }));
+    expect(mocks.get).toHaveBeenCalledWith(
+      expect.objectContaining({ prevId: 'round' }),
+      expect.any(AbortController)
+    );
+    expect(mocks.get).toHaveBeenCalledWith(
+      expect.objectContaining({ nextId: 'round' }),
+      expect.any(AbortController)
+    );
     expect(mocks.get.mock.calls.every(([input]) => !Object.hasOwn(input, 'role'))).toBe(true);
   });
 

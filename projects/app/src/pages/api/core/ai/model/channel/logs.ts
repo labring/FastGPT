@@ -20,7 +20,7 @@ async function handler(
   req: ApiRequestProps<Record<string, never>, GetChannelLogsQuery>
 ): Promise<GetChannelLogsResponse> {
   const query = parseApiInput({ req, querySchema: GetChannelLogsQuerySchema }).query;
-  const { channelType, channelId, ...filters } = query;
+  const { channelType, channelId, offset, ...filters } = query;
   const { tmbId } = await authModelScope({
     req,
     channelType,
@@ -32,7 +32,12 @@ async function handler(
     tmbId
   });
 
-  const result = await searchChannelLogs({ ...filters, channelId, groupId });
+  const result = await searchChannelLogs({
+    ...filters,
+    channelId,
+    groupId,
+    pageNum: offset / filters.pageSize + 1
+  });
   return GetChannelLogsResponseSchema.parse(result);
 }
 

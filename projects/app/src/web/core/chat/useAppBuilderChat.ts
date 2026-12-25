@@ -28,7 +28,7 @@ export const useAppBuilderChat = ({
   const scopeKey = `${sourceType}:${appId}:${tmbId}`;
   const { run, cancel, loading, error, params } = useRequest(
     async ({ appId }: { appId: string; scopeKey: string }) => {
-      const { list } = await getChatHistories({ appId, sourceType, pageNum: 1, pageSize: 1 });
+      const { list } = await getChatHistories({ appId, sourceType, offset: 0, pageSize: 1 });
       return list[0]?.chatId;
     },
     {

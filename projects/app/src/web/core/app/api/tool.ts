@@ -134,7 +134,9 @@ export const getTeamAppTemplatesV2 = async (
   const { parentId, parentType, searchKey, type, excludeAppId, ...pagination } = data;
 
   if (parentId) {
-    const resolvedParentType = parentType ?? (await getAppDetailById(parentId)).type;
+    const resolvedParentType =
+      parentType ?? (await getAppDetailById(parentId, { cancelToken })).type;
+    cancelToken?.signal.throwIfAborted();
     if (isToolSetAppType(resolvedParentType) && (!type || type.includes(resolvedParentType))) {
       return getToolSetListV2({ parentId, searchKey, ...pagination }, cancelToken);
     }

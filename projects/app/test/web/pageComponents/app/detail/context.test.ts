@@ -209,7 +209,9 @@ describe('AppContextProvider', () => {
       root.render(React.createElement(AppContextProvider, { openPublishedVersion: true }));
     try {
       await act(async () => render());
-      expect(mocks.getAppDetailById).toHaveBeenCalledExactlyOnceWith('app-1', 'published');
+      expect(mocks.getAppDetailById).toHaveBeenCalledExactlyOnceWith('app-1', {
+        version: 'published'
+      });
       expect(mocks.router.replace).not.toHaveBeenCalled();
 
       await act(async () => response.resolve({ _id: 'app-1', permission: { hasWritePer: true } }));

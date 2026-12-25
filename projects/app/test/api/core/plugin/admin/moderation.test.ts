@@ -597,7 +597,7 @@ describe('admin moderation records handler', () => {
           stage: ModerationStageEnum.entry,
           verdict: 'pass',
           offset: 0,
-          limit: 20
+          pageSize: 10
         }
       }),
       res
@@ -607,7 +607,7 @@ describe('admin moderation records handler', () => {
       stage: 'entry',
       verdict: 'pass',
       offset: 0,
-      limit: 20
+      limit: 10
     });
     expect(result.total).toBe(1);
     expect(result.list).toHaveLength(1);

@@ -146,9 +146,14 @@ describe('moderation admin OpenAPI contracts', () => {
         stage: 'entry',
         verdict: 'block',
         offset: 0,
-        limit: 10
+        pageSize: 10
       }).success
     ).toBe(true);
+    expect(GetModerationRecordsBodySchema.safeParse({ pageSize: 101 }).success).toBe(false);
+    expect(GetModerationRecordsResponseSchema.parse({ list: [], total: 5 })).toEqual({
+      list: [],
+      total: 5
+    });
   });
 
   it('splits policy read unknown sentinel from strict write validation while preserving missing defaults and omitted updates', () => {

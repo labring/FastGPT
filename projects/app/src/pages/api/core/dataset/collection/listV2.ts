@@ -30,6 +30,7 @@ import { getDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/tra
 import { getCollectionTrainingStatusFromCounts } from '@fastgpt/service/core/dataset/training/query';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
+  DatasetCollectionListPageSizeLimit,
   ListCollectionV2BodySchema,
   ListCollectionV2ResponseSchema,
   type ListCollectionV2ResponseType
@@ -157,7 +158,7 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
   } = body;
   const { pageSize, offset } = normalizePagination({
     ...body,
-    pageSize: Math.min(body.pageSize ?? 20, 100)
+    pageSize: Math.min(body.pageSize ?? 20, DatasetCollectionListPageSizeLimit)
   });
   const searchText = rawSearchText?.replace(/'/g, '');
 

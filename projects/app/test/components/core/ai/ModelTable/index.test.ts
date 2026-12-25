@@ -21,8 +21,8 @@ vi.mock('@/web/support/user/useUserStore', () => ({ useUserStore: () => ({}) }))
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
 }));
-vi.mock('@fastgpt/web/hooks/useVirtualList', () => ({
-  useStaticVirtualList: ({ data }: { data: unknown[] }) => ({
+vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
+  useVirtualListView: ({ data }: { data: unknown[] }) => ({
     virtualDataList: data.map((data, index) => ({ data, index })),
     topPlaceholderHeight: 0,
     bottomPlaceholderHeight: 0

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useCallback, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -21,7 +22,7 @@ import { useSkillSandboxOperationGuard } from '@/components/core/skill/useSkillS
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { getSkillDetail } from '@/web/core/skill/api';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 
 const ImportSkillModal = dynamic(() => import('@/pageComponents/dashboard/skill/ImportSkillModal'));
 const CreateSkillModal = dynamic(() => import('@/pageComponents/dashboard/skill/CreateSkillModal'));
@@ -110,12 +111,12 @@ const SkillSelectModal = ({
     paths,
     parentId,
     refreshSkillList,
-    ScrollData,
+    scrollProps,
     onEnterFolder,
     onUpdateParentId
   } = useSkillSelectData();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: skillList,
     listKey: `skill-select-${parentId}-${searchKey}`,
     scrollContainerRef,
@@ -271,7 +272,12 @@ const SkillSelectModal = ({
               w={'full'}
               minH={0}
             >
-              <ScrollData ScrollContainerRef={scrollContainerRef} flex={1} minH={0}>
+              <ScrollList
+                {...scrollProps}
+                scrollContainerRef={scrollContainerRef}
+                flex={1}
+                minH={0}
+              >
                 <Grid
                   ref={gridRef}
                   gridTemplateColumns={['minmax(0, 1fr)', 'repeat(2, minmax(0, 1fr))']}
@@ -308,7 +314,7 @@ const SkillSelectModal = ({
                     }
                   />
                 )}
-              </ScrollData>
+              </ScrollList>
             </MyBox>
           </>
         )}

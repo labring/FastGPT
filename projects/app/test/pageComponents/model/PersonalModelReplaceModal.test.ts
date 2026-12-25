@@ -1,5 +1,5 @@
 import { ChakraProvider } from '@chakra-ui/react';
-import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -89,7 +89,6 @@ vi.mock('next-i18next', () => ({
 let dom: JSDOM;
 let root: ReturnType<typeof createRoot>;
 let client: QueryClient;
-let reachListEnd: (() => void) | undefined;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -107,23 +106,6 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame);
   vi.stubGlobal('React', React);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal(
-    'IntersectionObserver',
-    class {
-      private endCallback?: () => void;
-      constructor(
-        private readonly onIntersection: (entries: { isIntersecting: boolean }[]) => void
-      ) {}
-      observe(element: Element) {
-        if (element.tagName !== 'DIV' || element.getAttribute('aria-hidden') !== 'true') return;
-        this.endCallback = () => this.onIntersection([{ isIntersecting: true }]);
-        reachListEnd = this.endCallback;
-      }
-      disconnect() {
-        if (reachListEnd === this.endCallback) reachListEnd = undefined;
-      }
-    }
-  );
   const container = dom.window.document.createElement('div');
   dom.window.document.body.appendChild(container);
   root = createRoot(container);
@@ -181,7 +163,7 @@ it('opens related apps only for an owned dataset with a positive count', async (
   const issue = { modelId: 'llm', slot: 'agent', status: 'disabled' } as const;
   vi.mocked(getModelIssues).mockResolvedValue({
     total: 3,
-    resources: [
+    list: [
       {
         id: owned,
         parentId: '695acdbc5555957b22815603',
@@ -287,7 +269,7 @@ const issuePage = ({
   issues
 }: Pick<ModelIssueResourceItem, 'id' | 'issues'>): GetModelIssuesResponse => ({
   total: 31,
-  resources: [{ id, name: id, type: 'dataset', issues }],
+  list: [{ id, name: id, type: 'dataset', issues }],
   models: [],
   embeddingDatasetCount: 0
 });
@@ -312,7 +294,7 @@ it('translates the version subtitle after publishing a partial app replacement',
   };
   const firstPage: GetModelIssuesResponse = {
     total: 1,
-    resources: [app],
+    list: [app],
     models: [],
     embeddingDatasetCount: 0
   };
@@ -320,7 +302,7 @@ it('translates the version subtitle after publishing a partial app replacement',
     .mockResolvedValueOnce(firstPage)
     .mockResolvedValue({
       ...firstPage,
-      resources: [
+      list: [
         { ...app, publishedVersionName: 'config_model:replace_modal_title', issues: [remaining] }
       ]
     });
@@ -389,8 +371,7 @@ it.each([false, true])(
   async (reuseEmptyPage) => {
     const embeddingIssue = { ...agentIssue, modelId: 'embedding', slot: 'embedding' } as const;
     const firstPage = { ...issuePage({ id: firstId, issues: [embeddingIssue] }), total: 1 };
-    const emptyPage = { ...firstPage, resources: [] };
-    const queryKey = ['modelIssues', 'team', 'dataset', 'list'];
+    const emptyPage = { ...firstPage, list: [] };
     vi.mocked(getModelIssues).mockResolvedValue(firstPage);
     vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
     vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
@@ -405,9 +386,7 @@ it.each([false, true])(
     const refresh = async (result: GetModelIssuesResponse) => {
       vi.mocked(getModelIssues).mockResolvedValue(result);
       await act(async () => {
-        await client.refetchQueries({ queryKey, exact: true });
-        // Flush the queued observer notification even when the empty page looks identical.
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        dom.window.dispatchEvent(new dom.window.Event('focus'));
       });
     };
     if (reuseEmptyPage) {
@@ -416,16 +395,8 @@ it.each([false, true])(
       expect(getButton(submitLabel).disabled).toBe(true);
     }
 
-    const previousResources =
-      client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.resources;
     await refresh({ ...emptyPage, total: 0 });
     await waitForModal(() => expect(dom.window.document.querySelector('section')).toBeNull());
-    if (reuseEmptyPage) {
-      expect(
-        client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.resources
-      ).toBe(previousResources);
-    }
-
     await act(async () => onConfirm());
     expect(postReplacePersonalModelReferences).not.toHaveBeenCalled();
     expect(getButton(submitLabel).disabled).toBe(true);
@@ -448,8 +419,8 @@ it.each([
       issues: [{ ...agentIssue, modelId: 'other-llm' }]
     });
     let currentFirstPage = firstPage;
-    vi.mocked(getModelIssues).mockImplementation(async ({ pageNum }) =>
-      pageNum === 1 ? currentFirstPage : secondPage
+    vi.mocked(getModelIssues).mockImplementation(async ({ offset }) =>
+      offset === 0 ? currentFirstPage : secondPage
     );
     vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
     vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
@@ -459,23 +430,25 @@ it.each([
     await click(getButton(selectLabel));
     expect(getModelIssues).toHaveBeenCalledTimes(1);
     expect(dom.window.document.body.textContent).not.toMatch(/personal_(next|prev)_page/);
-    expect(reachListEnd).toBeDefined();
-    await act(async () => reachListEnd?.());
+    await click(getButton('common:request_more'));
     await waitForModal(() =>
       expect(dom.window.document.querySelectorAll('section')).toHaveLength(2)
     );
     expect(dom.window.document.querySelector('section')?.textContent).toContain('replacement');
-    expect(getModelIssues).toHaveBeenLastCalledWith({
-      category: 'dataset',
-      pageNum: 2,
-      pageSize: 30,
-      withResourceDetails: true
-    });
+    expect(getModelIssues).toHaveBeenLastCalledWith(
+      {
+        category: 'dataset',
+        offset: firstPage.list.length,
+        pageSize: 30,
+        withResourceDetails: true
+      },
+      expect.any(AbortController)
+    );
     await click(getButton(selectLabel));
 
     currentFirstPage = issuePage({ id: firstId, issues: [issue] });
     await act(async () => {
-      await client.refetchQueries({ queryKey: ['modelIssues', 'team', 'dataset', 'list'] });
+      dom.window.dispatchEvent(new dom.window.Event('focus'));
     });
     await waitForModal(() => {
       expect(dom.window.document.querySelector('section')?.textContent).toContain(firstId);
@@ -519,7 +492,6 @@ it.each([
     expect(openConfirm).toHaveBeenCalledTimes(1);
     const [{ onConfirm }] = openConfirm.mock.calls[0];
 
-    const queryKey = ['modelIssues', 'team', 'dataset', 'list'];
     const refreshedPage = issuePage({
       id: firstId,
       issues: [{ ...embeddingIssue, status: UNKNOWN_ENUM_VALUE }, ...otherIssues]
@@ -527,7 +499,7 @@ it.each([
     const refresh = async (result: GetModelIssuesResponse) => {
       vi.mocked(getModelIssues).mockResolvedValue(result);
       await act(async () => {
-        await client.refetchQueries({ queryKey, exact: true });
+        dom.window.dispatchEvent(new dom.window.Event('focus'));
       });
     };
     await refresh(refreshedPage);

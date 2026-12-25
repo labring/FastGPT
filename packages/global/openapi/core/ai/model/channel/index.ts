@@ -33,7 +33,7 @@ export const ChannelPath: OpenAPIPath = {
     get: {
       summary: '渠道列表',
       description:
-        'team 返回当前登录成员本人渠道视图；root 带 channelType=system 时返回系统渠道视图。每条含关联模型数与可公开的聊天上游协议配置。',
+        'team 返回当前登录成员本人渠道视图；root 带 channelType=system 时返回系统渠道视图。每条含关联模型数与可公开的聊天上游协议配置。offset 必须为 pageSize 的整数倍，否则返回 400。',
       tags: [DevApiTagsMap.model],
       requestParams: { query: ListChannelsQuerySchema },
       responses: {
@@ -172,7 +172,7 @@ export const ChannelPath: OpenAPIPath = {
     get: {
       summary: '查询渠道调用日志',
       description:
-        'system 仅 root 查询全局系统渠道日志；team 查询当前登录成员私有 group-channel 日志。groupId 由服务端推导，channelId 会先校验归属。',
+        'system 仅 root 查询全局系统渠道日志；team 查询当前登录成员私有 group-channel 日志。groupId 由服务端推导，channelId 会先校验归属。offset 必须为 pageSize 的整数倍，否则返回 400。',
       tags: [DevApiTagsMap.model],
       requestParams: { query: GetChannelLogsQuerySchema },
       responses: {

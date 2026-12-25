@@ -121,7 +121,7 @@ describe('app marketplace api client read boundary', () => {
     });
 
     const response = await getMarketplaceTools({
-      pageNum: 1,
+      offset: 0,
       pageSize: 20,
       type: 'tool'
     });

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import { Box, Grid, IconButton, HStack, Checkbox } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
@@ -46,7 +47,7 @@ import ListCreateCard from '@/pageComponents/dashboard/ListCreateCard';
 import ResourceListCard from '@/pageComponents/dashboard/ResourceListCard';
 import SkillDashboardEmptyHero from '@/pageComponents/dashboard/skill/SkillDashboardEmptyHero';
 import { useFolderDrag } from '@/components/common/folder/useFolderDrag';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { getGridPageSize } from '@fastgpt/web/hooks/useResponsiveGridPageSize';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -80,7 +81,7 @@ const List = ({
     isEmpty,
     searchKey,
     setSearchKey,
-    ScrollData,
+    scrollProps,
     listFilters,
     columnCount,
     pageSize,
@@ -97,7 +98,7 @@ const List = ({
     isEmpty: v.isEmpty,
     searchKey: v.searchKey,
     setSearchKey: v.setSearchKey,
-    ScrollData: v.ScrollData,
+    scrollProps: v.scrollProps,
     listFilters: v.listFilters,
     columnCount: v.columnCount,
     pageSize: v.pageSize,
@@ -121,7 +122,7 @@ const List = ({
     applyToolbarFilters: isPc
   });
   const isInitialLoading = !isEmpty && skills.length === 0 && isFetchingSkills;
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: skills,
     listKey: `${router.pathname}-${parentId || ''}-${searchKey}-${listFilters.creator.mode}-${listFilters.creator.tmbIds.join(',')}-${listFilters.sort}-${columnCount}-${pageSize}-${isInitialLoading}-${isBatchMode}`,
     scrollContainerRef,
@@ -176,8 +177,8 @@ const List = ({
         description: data.intro
       }),
     {
-      onSuccess() {
-        refreshSkills();
+      onSuccess(_, [id]) {
+        refreshSkills({ silent: true, resourceId: id });
         setEditedSkill(undefined);
       },
       successToast: t('skill:edit_success'),
@@ -521,8 +522,9 @@ const List = ({
   };
 
   return (
-    <ScrollData
-      ScrollContainerRef={scrollContainerRef}
+    <ScrollList
+      {...scrollProps}
+      scrollContainerRef={scrollContainerRef}
       h={'full'}
       minH={0}
       pr={[3, 6]}
@@ -601,15 +603,13 @@ const List = ({
               postChangeSkillOwner({
                 skillId: selectedSkill._id,
                 ownerId: tmbId
-              }).then(() => refreshSkills({ silent: true, resourceId: selectedSkill._id }))
+              }).then(() => refreshSkills({ silent: true }))
             }
             hasParent={!!selectedSkill.parentId}
-            refetchResource={() => refreshSkills({ silent: true, resourceId: selectedSkill._id })}
+            refetchResource={() => refreshSkills({ silent: true })}
             isInheritPermission={selectedSkill.inheritPermission}
             resumeInheritPermission={() =>
-              resumeInheritPer(selectedSkill._id).then(() =>
-                refreshSkills({ silent: true, resourceId: selectedSkill._id })
-              )
+              resumeInheritPer(selectedSkill._id).then(() => refreshSkills({ silent: true }))
             }
             avatar={selectedSkill.avatar}
             name={selectedSkill.name}
@@ -629,7 +629,7 @@ const List = ({
           />
         )}
       </>
-    </ScrollData>
+    </ScrollList>
   );
 };
 

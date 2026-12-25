@@ -7,6 +7,7 @@ import z from 'zod';
 export const XlsxDownloadResponseSchema = z.string().meta({ format: 'binary' });
 export type XlsxDownloadResponseType = z.infer<typeof XlsxDownloadResponseSchema>;
 
+export const PaginationDefaultPageSize = 20;
 export const PaginationPageSizeLimit = 500;
 
 const paginationPresentation = {
@@ -17,11 +18,11 @@ const paginationPresentation = {
 export const PaginationPageSizeSchema = IntSchema.positive()
   .overwrite((value) => Math.min(value, PaginationPageSizeLimit))
   .max(PaginationPageSizeLimit)
-  .default(20)
+  .default(PaginationDefaultPageSize)
   .meta({
     ...paginationPresentation,
-    example: 20,
-    description: `每页条数，默认 20，最大 ${PaginationPageSizeLimit}，超出自动按 ${PaginationPageSizeLimit} 处理`
+    example: PaginationDefaultPageSize,
+    description: `每页条数，默认 ${PaginationDefaultPageSize}，最大 ${PaginationPageSizeLimit}，超出自动按 ${PaginationPageSizeLimit} 处理`
   });
 
 /** 缺省按第一页查询；保留可选类型，允许客户端省略该字段。 */
@@ -110,7 +111,65 @@ export type PaginationResponseType<T = any> = {
   list: T[];
 };
 
-/* 按 cursor 分页 */
+// 标准分页契约。已发布的页码与 ID 定位接口继续使用各自的兼容 Schema。
+export const OffsetPaginationParamsSchema = z.object({
+  offset: IntSchema.default(0).meta({ example: 0, description: '偏移量，从 0 开始' }),
+  pageSize: PaginationPageSizeSchema
+});
+export type OffsetPaginationParams = z.infer<typeof OffsetPaginationParamsSchema>;
+
+export const OffsetPaginationResponseSchema = <T extends z.ZodType>(item: T) =>
+  z.object({
+    list: z.array(item),
+    total: z.int().nonnegative().meta({ example: 42, description: '符合条件的记录总数' })
+  });
+export type OffsetPaginationResponse<T> = z.infer<
+  ReturnType<typeof OffsetPaginationResponseSchema<z.ZodType<T>>>
+>;
+
+export const CursorPaginationParamsSchema = <C extends z.ZodType>(cursor: C) =>
+  z.object({
+    cursor: cursor.optional(),
+    pageSize: PaginationPageSizeSchema.removeDefault().optional()
+  });
+export type CursorPaginationParams<C> = z.infer<
+  ReturnType<typeof CursorPaginationParamsSchema<z.ZodType<C>>>
+>;
+
+export const CursorPaginationResponseSchema = <T extends z.ZodType, C extends z.ZodType>(
+  item: T,
+  cursor: C
+) => z.object({ list: z.array(item), nextCursor: cursor.optional() });
+export type CursorPaginationResponse<T, C> = z.infer<
+  ReturnType<typeof CursorPaginationResponseSchema<z.ZodType<T>, z.ZodType<C>>>
+>;
+
+export const LinkedPaginationParamsSchema = <C extends z.ZodType>(cursor: C) => {
+  const pageSize = PaginationPageSizeSchema;
+  return z.discriminatedUnion('direction', [
+    z.object({ pageSize, direction: z.literal('initial'), cursor: cursor.optional() }),
+    z.object({ pageSize, direction: z.literal('prev'), cursor }),
+    z.object({ pageSize, direction: z.literal('next'), cursor })
+  ]);
+};
+export type LinkedPaginationParams<C> = z.infer<
+  ReturnType<typeof LinkedPaginationParamsSchema<z.ZodType<C>>>
+>;
+
+export const LinkedPaginationResponseSchema = <T extends z.ZodType, C extends z.ZodType>(
+  item: T,
+  cursor: C
+) =>
+  OffsetPaginationResponseSchema(item).extend({
+    total: z.int().nonnegative().optional(),
+    prevCursor: cursor.nullable(),
+    nextCursor: cursor.nullable()
+  });
+export type LinkedPaginationResponse<T, C> = z.infer<
+  ReturnType<typeof LinkedPaginationResponseSchema<z.ZodType<T>, z.ZodType<C>>>
+>;
+
+/* 兼容原有链式分页 HTTP 字段 */
 
 /**
  * 链式分页只有前翻、后翻、初始定位、默认页四种互斥模式。

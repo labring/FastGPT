@@ -1,4 +1,5 @@
 import {
+  DatasetCollectionListPageSizeLimit,
   DeleteCollectionBodySchema,
   GetCollectionDetailQuerySchema,
   ListCollectionV2BodySchema,
@@ -101,6 +102,12 @@ export function createDatasetCollectionService(): DatasetCollectionService {
 
       const validatedBody = ListCollectionV2BodySchema.parse(rawBody);
 
+      if (validatedBody.pageSize !== undefined) {
+        validatedBody.pageSize = Math.min(
+          validatedBody.pageSize,
+          DatasetCollectionListPageSizeLimit
+        );
+      }
       const res = await client.request<ListCollectionV2ResponseType>({
         method: 'POST',
         path: '/core/dataset/collection/listV2',
@@ -110,7 +117,7 @@ export function createDatasetCollectionService(): DatasetCollectionService {
       return createSuccessResult({
         data: res,
         meta: buildPaginationMeta({
-          validatedBody: validatedBody as Record<string, unknown>,
+          validatedBody,
           total: res.total,
           count: res.list.length
         })

@@ -212,7 +212,7 @@ describe('usage scope resolution', () => {
       expect(listDisplaysByIdsSpy).not.toHaveBeenCalled();
       expect(findDisplayPageByTeamSpy).not.toHaveBeenCalled();
       expect(
-        (await getUsageFilterOptions({ result, teamId: id(), offset: 0, pageSize: 10 })).options
+        (await getUsageFilterOptions({ result, teamId: id(), offset: 0, pageSize: 10 })).list
       ).toEqual([]);
     } finally {
       resetDalRepoOverrides(orgRepoOverrides);
@@ -297,7 +297,7 @@ describe('usage scope resolution', () => {
       offset: 50,
       pageSize: 10
     });
-    expect(rootOptions.options.map((item) => item.name)).toEqual(
+    expect(rootOptions.list.map((item) => item.name)).toEqual(
       expect.arrayContaining(['Parent', 'Empty'])
     );
   });
@@ -407,7 +407,7 @@ describe('usage scope resolution', () => {
       offset: 0,
       pageSize: 20
     });
-    expect(memberOptions.options.map((item) => item.status)).toEqual([
+    expect(memberOptions.list.map((item) => item.status)).toEqual([
       TeamMemberStatusEnum.active,
       TeamMemberStatusEnum.active,
       TeamMemberStatusEnum.leave,
@@ -425,7 +425,7 @@ describe('usage scope resolution', () => {
       offset: 0,
       pageSize: 50
     });
-    expect(deptOptions.options.map((item) => item.id).sort()).toEqual([aId, bId].sort());
+    expect(deptOptions.list.map((item) => item.id).sort()).toEqual([aId, bId].sort());
     expect(deptOptions.breadcrumbs.map((item) => item.name)).toEqual(['Team', 'Parent']);
     expect(
       (
@@ -436,7 +436,7 @@ describe('usage scope resolution', () => {
           pageSize: 50,
           searchKey: 'Empty'
         })
-      ).options
+      ).list
     ).toEqual([]);
 
     const memberGroupRepo = injectRepo(MemberGroupRepoToken);
@@ -457,7 +457,7 @@ describe('usage scope resolution', () => {
       offset: 0,
       pageSize: 1
     });
-    expect(first.options).toMatchObject([{ id: String(groups[0]._id), isDefault: true }]);
+    expect(first.list).toMatchObject([{ id: String(groups[0]._id), isDefault: true }]);
     expect(first).toMatchObject({ total: 2, hasMore: true });
   });
 
@@ -511,7 +511,7 @@ describe('usage scope resolution', () => {
     });
     expect(options.total).toBe(1);
     expect(options.hasMore).toBe(false);
-    expect(options.options).toMatchObject([
+    expect(options.list).toMatchObject([
       {
         id: legacyGroupHex,
         name: 'Legacy Bad Date Group',

@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { putUpdateOrgMembers } from '@/web/support/user/team/org/api';
 import { Box, Button, Flex, Grid, HStack, ModalBody, ModalFooter } from '@chakra-ui/react';
 import type { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
@@ -46,19 +47,16 @@ function OrgMemberManageContent({
 
   const {
     data: allMembers,
-    ScrollData: MemberScrollData,
+    scrollProps: memberScrollProps,
     isInitialLoading
   } = useScrollPagination(getTeamMembers, {
-    pageSize: 20,
     params: {
       withOrgs: true,
       withPermission: false,
-      status: 'active',
+      status: 'active' as const,
       searchKey
     },
-    throttleWait: 500,
-    debounceWait: 200,
-    refreshDeps: [searchKey]
+    debounceWait: 200
   });
 
   const [selected, setSelected] = useState<SelectedOrgMemberType[]>(() =>
@@ -142,7 +140,7 @@ function OrgMemberManageContent({
               flex={1}
               minH={0}
             >
-              <MemberScrollData>
+              <ScrollList {...memberScrollProps}>
                 {allMembers.map((member) => {
                   return (
                     <MemberItemCard
@@ -155,7 +153,7 @@ function OrgMemberManageContent({
                     />
                   );
                 })}
-              </MemberScrollData>
+              </ScrollList>
             </MyBox>
           </Flex>
           <Flex flexDirection="column" p="4" overflowY="auto" overflowX="hidden">

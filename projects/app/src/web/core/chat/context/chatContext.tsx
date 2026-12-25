@@ -1,3 +1,4 @@
+import type { ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useLatest, useMemoizedFn } from 'ahooks';
 import { useRouter } from 'next/router';
@@ -14,7 +15,7 @@ import { type ChatHistoryItemType } from '@fastgpt/global/core/chat/type';
 import { useDisclosure } from '@chakra-ui/react';
 import { useChatStore } from './useChatStore';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { useScrollPagination, type ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import type {
   GetHistoriesBodyType,
   UpdateHistoryBodyType
@@ -49,8 +50,8 @@ type ChatContextType = {
   syncHistoryStatus: (data: SyncHistoryStatusParams) => void;
   forbidLoadChat: React.MutableRefObject<boolean>;
   onChangeChatId: (chatId?: string, forbid?: boolean) => void;
-  loadHistories: (options?: { init?: boolean; silent?: boolean }) => void;
-  ScrollData: ScrollListType;
+  loadHistories: (options?: { silent?: boolean }) => void;
+  scrollProps: ScrollProps;
   onChangeAppId: (appId: string) => void;
   isLoading: boolean;
   isInitialLoading: boolean;
@@ -63,14 +64,10 @@ type ChatContextType = {
   同时还存放外部链接鉴权信息，不会在 chatTest 下使用
 */
 /** 无 Provider 时（如应用编排「调试」页）侧栏历史不存在，用空实现避免抛错 */
-const chatContextFallbackScrollData: ChatContextType['ScrollData'] = ({ children }) => (
-  <>{children}</>
-);
-
 export const ChatContext = createContext<ChatContextType>({
   histories: [],
   onUpdateHistoryTitle: () => {},
-  ScrollData: chatContextFallbackScrollData,
+  scrollProps: {},
   loadHistories: () => {},
   syncHistoryStatus: () => {},
   onUpdateHistory: () => {},
@@ -201,20 +198,18 @@ const ChatContextProvider = ({
   );
 
   const {
-    ScrollData,
+    scrollProps,
     isLoading: isPaginationLoading,
     isInitialLoading,
     setData: setServerHistories,
-    setTotal: setHistoriesTotal,
-    fetchData: loadHistories,
+    removeFromPage: removeHistories,
+    refreshList: loadHistories,
     data: serverHistories
   } = useScrollPagination(fetchChatHistories, {
-    pageSize: 20,
     params,
     // /chat without an appId is the app-picker entry. It still needs this
     // context for the picker UI, but must not query history with an empty ID.
     disabled,
-    refreshDeps: [params],
     showErrorToast: false,
     showNoMoreTip: false
   });
@@ -227,7 +222,7 @@ const ChatContextProvider = ({
     silentReloadScheduledRef.current = true;
     queueMicrotask(() => {
       silentReloadScheduledRef.current = false;
-      loadHistoriesRef.current?.({ init: true, silent: true });
+      loadHistoriesRef.current?.({ silent: true });
     });
   });
 
@@ -409,46 +404,54 @@ const ChatContextProvider = ({
     {
       onSuccess(data, params) {
         const chatId = params[0];
-        const hasDeletedServerHistory = (serverHistoriesRef.current ?? []).some(
-          (i) => i.chatId === chatId
-        );
-
-        setServerHistories((old) => old.filter((i) => i.chatId !== chatId));
+        removeHistories((rows) => rows.filter((i) => i.chatId !== chatId));
         setPendingState((prev) =>
           prev.target === historyTargetParams && prev.items.some((i) => i.chatId === chatId)
             ? { ...prev, items: prev.items.filter((i) => i.chatId !== chatId) }
             : prev
         );
         pendingMissedPollsRef.current.delete(chatId);
-        if (hasDeletedServerHistory) {
-          setHistoriesTotal((total) => Math.max(total - 1, 0));
-        }
       },
       refreshDeps: [historyTargetParams]
     }
   );
 
-  const { runAsync: onClearHistories, loading: isClearingHistory } = useRequest(
-    async () => {
-      const scope = tmbId && historyAppId ? { tmbId, appId: historyAppId } : undefined;
-      const result = await delClearChatHistories({
-        ...historyTargetParams
-      });
-      if (scope) clearChatInputDrafts(scope);
+  // 站内切换复用同一个 Provider。草稿按发起身份清理，界面只接收当前目标的结果。
+  const isCurrentHistoryTarget = ({
+    target,
+    memberId
+  }: {
+    target: typeof historyTargetParams;
+    memberId: typeof tmbId;
+  }) => target === historyTargetParamsRef.current && memberId === tmbId;
+  const { runAsync: clearHistories, loading: isClearingHistory } = useRequest(
+    async ({
+      target,
+      memberId,
+      appId
+    }: {
+      target: typeof historyTargetParams;
+      memberId: typeof tmbId;
+      appId: typeof historyAppId;
+    }) => {
+      const result = await delClearChatHistories(target);
+      if (memberId && appId) clearChatInputDrafts({ tmbId: memberId, appId });
       return result;
     },
     {
-      refreshDeps: [historyTargetParams],
-      onSuccess() {
-        setServerHistories([]);
+      onSuccess(_, [scope]) {
+        if (!isCurrentHistoryTarget(scope)) return;
+        removeHistories('all');
         setPendingState({ target: historyTargetParams, items: [] });
         pendingMissedPollsRef.current.clear();
-        setHistoriesTotal(0);
       },
-      onFinally() {
-        onChangeChatId();
+      onFinally([scope]) {
+        if (isCurrentHistoryTarget(scope)) onChangeChatId();
       }
     }
+  );
+  const onClearHistories = useMemoizedFn(() =>
+    clearHistories({ target: historyTargetParams, memberId: tmbId, appId: historyAppId })
   );
 
   const onUpdateHistoryTitle = useCallback(
@@ -482,7 +485,7 @@ const ChatContextProvider = ({
           };
         });
       }
-      loadHistories({ init: true, silent: true });
+      loadHistories({ silent: true });
     },
     [historyAppId, historyTargetParams, loadHistories, serverHistoriesRef, setServerHistories]
   );
@@ -634,7 +637,7 @@ const ChatContextProvider = ({
         }
         if (hasCompletedGenerating) {
           // 后台生成完成后静默刷新首屏历史，补齐服务端落库的真实标题与排序。
-          loadHistoriesRef.current?.({ init: true, silent: true });
+          loadHistoriesRef.current?.({ silent: true });
         }
       } catch {
         if (disposed) return;
@@ -691,13 +694,13 @@ const ChatContextProvider = ({
       isLoading,
       isInitialLoading,
       syncHistoryStatus,
-      ScrollData,
+      scrollProps,
       loadHistories,
       histories: displayHistories,
       onUpdateHistoryTitle
     }),
     [
-      ScrollData,
+      scrollProps,
       displayHistories,
       isLoading,
       isInitialLoading,

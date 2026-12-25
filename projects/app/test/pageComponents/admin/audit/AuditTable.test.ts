@@ -26,13 +26,16 @@ vi.mock('@/web/support/user/team/api', () => ({ getTeamMembers: mocks.getTeamMem
 vi.mock('@/web/support/user/useUserStore', () => ({ useUserStore: () => ({}) }));
 vi.mock('@/web/admin/system/audit/api', () => ({ getOperationLogs: vi.fn() }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock('@fastgpt/web/components/common/Pagination/Footer', () => ({
+  default: () => null
+}));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_api: unknown, options: { params: typeof mocks.auditParams }) => {
     mocks.auditParams = options.params;
     return {
       data: mocks.logs,
       isLoading: false,
-      Pagination: () => null,
+      paginationProps: {},
       total: mocks.total,
       pageSize: 20
     };
@@ -122,6 +125,7 @@ vi.mock('@/components/support/user/audit/AuditResourceLink', () => ({
     React.createElement('span', null, resource.name)
 }));
 vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
+  const { default: ScrollList } = await import('@fastgpt/web/components/common/ScrollList');
   const utils = await import('@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils');
   return {
     ...utils,
@@ -134,7 +138,7 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
       searchValue,
       onSearchChange,
       onOpen,
-      ListContainer
+      scrollProps
     }: MultiSelectFilterProps) =>
       React.createElement(
         'section',
@@ -152,8 +156,8 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
           readOnly: !onSearchChange
         }),
         React.createElement(
-          (ListContainer ?? 'div') as React.ElementType,
-          { 'data-testid': `${title}-members` },
+          (scrollProps ? ScrollList : 'div') as React.ElementType,
+          { ...scrollProps, 'data-testid': `${title}-members` },
           options.map((option) =>
             React.createElement(
               'button',

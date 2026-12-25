@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useState } from 'react';
 import { Box, Flex, HStack, Input, Button, useDisclosure } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -12,7 +13,6 @@ import {
   type TeamMemberReadItemType
 } from '@/web/support/user/team/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
-import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
 
 /** 选择新团队所有者，并在二次确认后提交转让、刷新成员权限。 */
@@ -29,19 +29,16 @@ export function TransferOwnershipModal({
   const [searchKey, setSearchKey] = useState('');
   const [selectedMember, setSelectedMember] = useState<TeamMemberReadItemType | null>(null);
 
-  const { data: members = [], ScrollData: MemberScrollData } = useScrollPagination<
-    any,
-    PaginationResponse<TeamMemberReadItemType>
-  >(getTeamMembers, {
-    pageSize: 20,
-    params: {
-      searchKey,
-      status: 'active'
-    },
-    refreshDeps: [searchKey],
-    debounceWait: 200,
-    throttleWait: 500
-  });
+  const { data: members = [], scrollProps: memberScrollProps } = useScrollPagination(
+    getTeamMembers,
+    {
+      params: {
+        searchKey,
+        status: 'active' as const
+      },
+      debounceWait: 200
+    }
+  );
 
   // 排除当前团队真实所有者；root 跨团队代管时允许选择任意其他活跃成员或将所有权转给 root 本人。
   const filteredMembers = members.filter((m) => m.role !== TeamMemberRoleEnum.owner);
@@ -158,7 +155,7 @@ export function TransferOwnershipModal({
             maxH="300px"
             overflow="auto"
           >
-            <MemberScrollData>
+            <ScrollList {...memberScrollProps}>
               {filteredMembers.map((item) => (
                 <Box
                   key={item.tmbId}
@@ -179,7 +176,7 @@ export function TransferOwnershipModal({
                   </Flex>
                 </Box>
               ))}
-            </MemberScrollData>
+            </ScrollList>
           </Flex>
         )}
       </Flex>

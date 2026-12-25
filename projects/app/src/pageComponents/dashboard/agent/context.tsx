@@ -1,8 +1,9 @@
+import type { ScrollProps } from '@fastgpt/web/components/common/ScrollList';
 import React, { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createContext } from 'use-context-selector';
 import { useRouter } from 'next/router';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { useScrollPagination, type ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { batchMoveApps, getAppDetailById, getMyAppsV2, putAppById } from '@/web/core/app/api';
 import type { SelectOneResourceServer } from '@/components/common/folder/SelectOneResource';
 import {
@@ -28,6 +29,7 @@ import { buildFilterStorageKey } from '@/web/common/filter/storageKey';
 import { getDashboardAppListScene, resolveDashboardAppListTypes } from './utils/appListTypes';
 import {
   AppListFiltersStoreSchema,
+  getResourceRefreshOptions,
   buildAppListRequest,
   defaultAppListFilters,
   defaultAppListFiltersStore,
@@ -52,7 +54,7 @@ type AppListContextType = {
   loadMyApps: (options?: { silent?: boolean; resourceId?: string }) => Promise<void>;
   isFetchingApps: boolean;
   isEmpty: boolean;
-  ScrollData: ScrollListType;
+  scrollProps: ScrollProps;
   folderDetail: AppDetailType | undefined | null;
   paths: ParentTreePathItemType[];
   onUpdateApp: (id: string, data: UpdateAppBodyType) => Promise<any>;
@@ -92,7 +94,7 @@ export const AppListContext = createContext<AppListContextType>({
   },
   isFetchingApps: false,
   isEmpty: false,
-  ScrollData: () => <></>,
+  scrollProps: {},
   folderDetail: undefined,
   paths: [],
   onUpdateApp: function (_id: string, _data: UpdateAppBodyType): Promise<any> {
@@ -212,27 +214,25 @@ const AppListContextProvider = ({
     data: myApps = [],
     isLoading: isFetchingApps,
     isEmpty,
-    ScrollData,
-    fetchData,
-    refreshItems
+    scrollProps,
+    refreshList
   } = useScrollPagination(
-    ({ offset = 0, pageSize = 20 }, cancelToken) =>
+    ({ offset = 0, pageSize = 20 }) =>
       getMyAppsV2(
         buildAppListRequest({
           ...listParams,
           parentId,
           offset,
           pageSize: getGridRequestPageSize(pageSize, offset)
-        }),
-        cancelToken
+        })
       ),
     {
       refreshByIds: {
         getId: (item) => item._id,
-        api: (appIds, cancelToken) =>
-          getMyAppsV2({ ...listParams, appIds }, cancelToken).then(({ list }) => list)
+        api: (appIds) => getMyAppsV2({ ...listParams, appIds }).then(({ list }) => list)
       },
       refreshDeps: [
+        teamId,
         searchKey,
         parentId,
         appType,
@@ -248,13 +248,12 @@ const AppListContextProvider = ({
       showPaginationTip
     }
   );
-  /** 列表卡片（含文件夹）按 ID 同步；侧栏权限变更等未指定 ID 的刷新从首屏重新分页。 */
   const loadMyApps = useCallback(
-    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) => {
-      if (resourceId) return refreshItems([resourceId]);
-      return fetchData({ init: true, silent });
-    },
-    [fetchData, refreshItems]
+    ({ silent = false, resourceId }: { silent?: boolean; resourceId?: string } = {}) =>
+      refreshList(getResourceRefreshOptions({ silent, resourceId, searchKey, sort })).then(
+        () => undefined
+      ),
+    [refreshList, searchKey, sort]
   );
 
   const { data: paths = [], runAsync: refetchPaths } = useRequest(
@@ -304,7 +303,11 @@ const AppListContextProvider = ({
       const refreshFolderDetail = canReadCurrentFolder
         ? refetchFolderDetail()
         : Promise.resolve(null);
-      await Promise.all([refreshFolderDetail, refetchPaths(), loadMyApps()]);
+      await Promise.all([
+        refreshFolderDetail,
+        refetchPaths(),
+        loadMyApps({ silent: true, resourceId: id })
+      ]);
       return res;
     })
   );
@@ -463,7 +466,7 @@ const AppListContextProvider = ({
     appType,
     myApps,
     loadMyApps,
-    ScrollData,
+    scrollProps,
     refetchFolderDetail,
     isFetchingApps,
     isEmpty,

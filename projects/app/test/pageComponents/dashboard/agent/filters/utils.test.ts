@@ -6,6 +6,7 @@ import {
   buildAppListRequest,
   defaultAppListFilters,
   getResourceListDisplayTime,
+  getResourceRefreshOptions,
   hasAppListActiveFilter,
   hasResourceListActiveFilter,
   resolveSceneListType,
@@ -13,6 +14,17 @@ import {
 } from '@/pageComponents/dashboard/agent/filters/utils';
 
 describe('app list filter helpers', () => {
+  it('rebuilds the visible range when a rename may change search membership', () => {
+    expect(
+      getResourceRefreshOptions({
+        resourceId: 'a',
+        silent: true,
+        searchKey: 'old',
+        sort: AppListSortEnum.createTimeDesc
+      })
+    ).toEqual({ silent: true, keepPages: true });
+  });
+
   it('matches the displayed card time to the selected sort field', () => {
     const createTime = new Date('2026-01-01T00:00:00.000Z');
     const updateTime = new Date('2026-02-01T00:00:00.000Z');

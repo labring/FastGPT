@@ -4,7 +4,12 @@ import { DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
 import { strictEnum } from '../../../../common/zod/enum';
 import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
 import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
-import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
+import {
+  OffsetPaginationParamsSchema,
+  OffsetPaginationResponseSchema,
+  PaginationResponseSchema,
+  createPaginationSchema
+} from '../../../api';
 import {
   UsageCommonFiltersSchema,
   UsageSubjectFilterSchema,
@@ -203,7 +208,7 @@ export const UsageFilterOptionsBodySchema = z.object({
   subjectFilter: UsageSubjectFilterSchema.meta({ description: '当前选择意图' }),
   expectedScope: UsageFilterScopeWriteSchema.default('team').meta({ description: '期望授权范围' }),
   searchKey: z.string().optional().meta({ description: '当前类型的搜索关键词' }),
-  pagination: createPaginationSchema().optional().meta({ description: '选项分页' }),
+  pagination: OffsetPaginationParamsSchema.optional().meta({ description: '选项分页' }),
   departmentDirectoryId: z
     .union([ObjectIdSchema, z.literal('')])
     .optional()
@@ -211,10 +216,10 @@ export const UsageFilterOptionsBodySchema = z.object({
 });
 export type UsageFilterOptionsBody = z.input<typeof UsageFilterOptionsBodySchema>;
 
-export const UsageFilterOptionsResponseSchema = z.object({
+export const UsageFilterOptionsResponseSchema = OffsetPaginationResponseSchema(
+  UsageFilterOptionSchema
+).extend({
   context: UsageFilterContextSchema.meta({ description: '最新筛选上下文' }),
-  options: z.array(UsageFilterOptionSchema).meta({ description: '当前页选项' }),
-  total: IntSchema.meta({ description: '匹配选项总数' }),
   hasMore: z.boolean().meta({ description: '是否还有下一页' }),
   departmentDirectory: z
     .object({

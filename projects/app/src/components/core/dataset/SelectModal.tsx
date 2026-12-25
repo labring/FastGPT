@@ -72,8 +72,7 @@ export function useDatasetSelect() {
     data: datasets,
     isLoading: isLoadingDatasets,
     total,
-    ScrollData,
-    fetchData,
+    scrollProps,
     refreshList
   } = useScrollPagination(getDatasetsV2, {
     params: {
@@ -81,8 +80,6 @@ export function useDatasetSelect() {
       searchKey,
       withAppCount: false
     },
-    pageSize: 20,
-    refreshDeps: [parentId, searchKey],
     throttleWait: 300
   });
 
@@ -107,8 +104,7 @@ export function useDatasetSelect() {
     paths,
     isFetching: isLoadingDatasets || isLoadingPaths,
     isLoadingDatasets,
-    ScrollData,
-    fetchData,
+    scrollProps,
     loadDatasets: refreshList
   };
 }

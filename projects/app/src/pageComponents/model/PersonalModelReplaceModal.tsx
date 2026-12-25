@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Box, Button, Flex, Grid, Text } from '@chakra-ui/react';
-import { useInfiniteQuery, useMutation, useQueries } from '@tanstack/react-query';
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
+import { useMutation, useQueries } from '@tanstack/react-query';
 import { useMemoizedFn } from 'ahooks';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -71,7 +73,7 @@ const PersonalModelReplaceModal = ({
   const [selection, setSelection] = useState<PersonalReplacementSelection>(() => new Map());
   const [failures, setFailures] = useState<ReplacePersonalModelReferencesResponse['failedItems']>();
   const [relatedDatasetId, setRelatedDatasetId] = useState<string>();
-  const endOfList = useRef<HTMLDivElement>(null);
+
   const { openConfirm, ConfirmModal } = useConfirm({
     title: t('common:action_confirm'),
     content: t('dataset:confirm_to_rebuild_embedding_tip'),
@@ -79,22 +81,29 @@ const PersonalModelReplaceModal = ({
   });
   const isDataset = category === 'dataset';
 
-  const issuesQuery = useInfiniteQuery({
-    queryKey: ['modelIssues', teamId, category, 'list'],
-    queryFn: ({ pageParam = 1 }) =>
-      getModelIssues({ category, pageNum: pageParam, pageSize, withResourceDetails: true }),
-    getNextPageParam: ({ resources, total }, pages) =>
-      resources.length > 0 && pages.length * pageSize < total ? pages.length + 1 : undefined
-  });
+  const { data, scrollProps, refreshList, isInitialLoading, isLoading, error } =
+    useScrollPagination(getModelIssues, {
+      pageSize,
+      params: { category, withResourceDetails: true },
+      refreshDeps: [teamId, category],
+      showErrorToast: false,
+      showNoMoreTip: false
+    });
   const replace = useMutation({ mutationFn: postReplacePersonalModelReferences });
   const [updatingList, setUpdatingList] = useState(false);
   const busy = replace.isLoading || updatingList;
-  const { data, hasNextPage, isError, isFetching, fetchNextPage } = issuesQuery;
-  const canSubmit = selection.size > 0 && !busy && !isError;
-  const resources = useMemo(() => {
-    const rows = data?.pages.flatMap((page) => page.resources) ?? [];
-    return [...new Map(rows.map((resource) => [resource.id, resource])).values()];
-  }, [data]);
+  const onFocus = useMemoizedFn(() => {
+    if (!busy && !isLoading) void refreshList({ silent: true, keepPages: true });
+  });
+  React.useEffect(() => {
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [onFocus]);
+  const canSubmit = selection.size > 0 && !busy && !error;
+  const resources = useMemo(
+    () => [...new Map(data.map((resource) => [resource.id, resource])).values()],
+    [data]
+  );
   const [previousData, setPreviousData] = useState<typeof data>();
 
   // 追加保留已加载行的选择，刷新后只提交当前列表仍提供的槽位。
@@ -118,20 +127,10 @@ const PersonalModelReplaceModal = ({
     }
   }
 
-  useEffect(() => {
-    const target = endOfList.current;
-    if (!target || !hasNextPage || busy || isFetching || isError) return;
-
-    // 每页落地后重新观察，确认底部仍在可视范围内才继续加载。
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting) void fetchNextPage({ cancelRefetch: false });
-    });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [busy, fetchNextPage, hasNextPage, isError, isFetching]);
-
   const appCounts = useQueries({
-    queries: (isDataset ? (data?.pages ?? []) : []).flatMap(({ resources }) => {
+    queries: Array.from({ length: isDataset ? Math.ceil(data.length / pageSize) : 0 }, (_, i) =>
+      data.slice(i * pageSize, (i + 1) * pageSize)
+    ).flatMap((resources) => {
       if (resources.length === 0) return [];
       const datasetIds = resources.map(({ id }) => id);
       return {
@@ -163,9 +162,8 @@ const PersonalModelReplaceModal = ({
         ...(result.error && { description: t(result.error) })
       });
       onReplaced();
-      const refreshed = await issuesQuery.refetch();
-      if (result.completed && !refreshed.isError && refreshed.data?.pages[0]?.total === 0)
-        onClose();
+      const refreshed = await refreshList();
+      if (result.completed && refreshed && 'total' in refreshed && refreshed.total === 0) onClose();
     } catch (error) {
       toast({
         status: 'error',
@@ -207,9 +205,16 @@ const PersonalModelReplaceModal = ({
         closeOnOverlayClick={false}
         closeOnEsc={!busy}
         onClose={busy ? undefined : onClose}
-        isLoading={issuesQuery.isLoading}
+        isLoading={isInitialLoading}
         headerStyles={{ px: [4, 8] }}
-        bodyStyles={{ px: [4, 8], pt: 0, pb: 0, overflow: 'auto' }}
+        bodyStyles={{
+          px: [4, 8],
+          pt: 0,
+          pb: 0,
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column'
+        }}
         footerStyles={{ align: 'center', flexWrap: 'wrap', pt: 6 }}
         footer={
           <>
@@ -251,83 +256,70 @@ const PersonalModelReplaceModal = ({
           </>
         }
       >
-        {isError && resources.length === 0 ? (
-          <Button variant={'link'} my={8} onClick={() => issuesQuery.refetch()}>
-            {t('config_model:replace_impact_retry')}
-          </Button>
-        ) : resources.length > 0 ? (
-          <>
-            <Box position={'sticky'} top={0} pt={6} zIndex={1} bg={'white'}>
-              <Grid
-                templateColumns={columns}
-                alignItems={'center'}
-                gap={3}
-                minH={'40px'}
-                px={3}
-                bg={'myGray.100'}
-                borderRadius={'md'}
-                color={'myGray.600'}
-                fontSize={'sm'}
-                fontWeight={'medium'}
-              >
-                <Text>{t('config_model:replace_source')}</Text>
-                <Text>{t('config_model:replace_target')}</Text>
-              </Grid>
-            </Box>
-            {resources.map((resource) => {
-              const selected = selection.get(resource.id);
-              return (
-                <ModelIssueResource
-                  key={resource.id}
-                  category={category}
-                  resource={resource}
-                  relatedCount={relatedCounts.get(resource.id)}
-                  onShowRelated={() => setRelatedDatasetId(resource.id)}
-                  selection={selected}
-                  disabled={busy || (!selected && selection.size >= maxPersonalReplacementItems)}
-                  failure={failures?.find(({ id }) => id === resource.id)?.reason}
-                  onSelect={(issue, to) =>
-                    setSelection((current) =>
-                      selectPersonalReplacement({
-                        selection: current,
-                        category,
-                        resourceId: resource.id,
-                        issue,
-                        to
-                      })
-                    )
-                  }
-                />
-              );
-            })}
-            {selection.size >= maxPersonalReplacementItems && (
-              <Text pt={3} color={'myGray.600'}>
-                {t('config_model:personal_selection_limit', { count: maxPersonalReplacementItems })}
-              </Text>
-            )}
-            {issuesQuery.isFetchingNextPage && (
-              <Text
-                role={'status'}
-                py={2}
-                textAlign={'center'}
-                fontSize={'xs'}
-                color={'myGray.500'}
-              >
-                {t('common:is_requesting')}
-              </Text>
-            )}
-            {isError && (
-              <Button variant={'link'} my={4} onClick={() => issuesQuery.refetch()}>
-                {t('config_model:replace_impact_retry')}
-              </Button>
-            )}
-            {hasNextPage && <div ref={endOfList} style={{ height: 1 }} aria-hidden />}
-          </>
-        ) : (
-          <Text py={8} textAlign={'center'} color={'myGray.500'}>
-            {t('config_model:replace_no_all_models')}
-          </Text>
-        )}
+        <ScrollList
+          {...scrollProps}
+          disabled={busy}
+          EmptyTip={
+            <Text py={8} textAlign="center" color="myGray.500">
+              {t('config_model:replace_no_all_models')}
+            </Text>
+          }
+        >
+          {resources.length > 0 && (
+            <>
+              <Box position={'sticky'} top={0} pt={6} zIndex={1} bg={'white'}>
+                <Grid
+                  templateColumns={columns}
+                  alignItems={'center'}
+                  gap={3}
+                  minH={'40px'}
+                  px={3}
+                  bg={'myGray.100'}
+                  borderRadius={'md'}
+                  color={'myGray.600'}
+                  fontSize={'sm'}
+                  fontWeight={'medium'}
+                >
+                  <Text>{t('config_model:replace_source')}</Text>
+                  <Text>{t('config_model:replace_target')}</Text>
+                </Grid>
+              </Box>
+              {resources.map((resource) => {
+                const selected = selection.get(resource.id);
+                return (
+                  <ModelIssueResource
+                    key={resource.id}
+                    category={category}
+                    resource={resource}
+                    relatedCount={relatedCounts.get(resource.id)}
+                    onShowRelated={() => setRelatedDatasetId(resource.id)}
+                    selection={selected}
+                    disabled={busy || (!selected && selection.size >= maxPersonalReplacementItems)}
+                    failure={failures?.find(({ id }) => id === resource.id)?.reason}
+                    onSelect={(issue, to) =>
+                      setSelection((current) =>
+                        selectPersonalReplacement({
+                          selection: current,
+                          category,
+                          resourceId: resource.id,
+                          issue,
+                          to
+                        })
+                      )
+                    }
+                  />
+                );
+              })}
+              {selection.size >= maxPersonalReplacementItems && (
+                <Text pt={3} color={'myGray.600'}>
+                  {t('config_model:personal_selection_limit', {
+                    count: maxPersonalReplacementItems
+                  })}
+                </Text>
+              )}
+            </>
+          )}
+        </ScrollList>
       </MyModal>
       <ConfirmModal />
       {relatedDatasetId && (

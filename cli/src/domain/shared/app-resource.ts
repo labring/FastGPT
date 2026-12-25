@@ -14,7 +14,7 @@ import {
 } from '@fastgpt/global/openapi/core/app/common/api';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
 import { CliArgumentError, CliNetworkError } from '../../shared/errors';
-import { buildPaginationMeta, trimIfString } from '../../shared/input';
+import { buildPaginationMeta, parseOffsetPage, trimIfString } from '../../shared/input';
 import { createChangedResult, createDryRunResult, createSuccessResult } from '../../shared/result';
 import type { CliResult } from '../../shared/types';
 
@@ -44,12 +44,12 @@ export async function listAppResources({
   types: readonly AppTypeEnum[];
   input: AppListInput;
 }): Promise<CliResult<ListAppV2ResponseType>> {
+  const pagination = parseOffsetPage(input);
   const validatedBody = ListAppV2BodySchema.parse({
     type: [...types],
     ...(input.searchKey !== undefined ? { searchKey: input.searchKey } : {}),
     ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
-    ...(input.page !== undefined ? { pageNum: input.page } : {}),
-    ...(input.pageSize !== undefined ? { pageSize: input.pageSize } : {})
+    ...pagination.request
   });
 
   const data = await client.request<ListAppV2ResponseType>({
@@ -61,7 +61,7 @@ export async function listAppResources({
   return createSuccessResult({
     data,
     meta: buildPaginationMeta({
-      validatedBody: validatedBody as Record<string, unknown>,
+      validatedBody: pagination.meta,
       total: data.total,
       count: data.list.length
     })

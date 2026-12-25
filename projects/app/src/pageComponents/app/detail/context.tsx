@@ -242,7 +242,7 @@ const AppContextProvider = ({
   const { loading: loadingApp, runAsync: reloadApp } = useRequest(
     () => {
       if (appId) {
-        return getAppDetailById(appId, openPublishedVersion ? 'published' : undefined);
+        return getAppDetailById(appId, { version: openPublishedVersion ? 'published' : undefined });
       }
       return Promise.resolve(defaultApp);
     },

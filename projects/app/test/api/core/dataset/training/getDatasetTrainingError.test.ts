@@ -266,7 +266,7 @@ describe('dataset training error list test', () => {
         datasetId: dataset._id,
         pageSize: 1,
         offset: 0,
-        itemPageSize: 1
+        itemPagination: { offset: 0, pageSize: 1 }
       }
     });
 
@@ -290,7 +290,7 @@ describe('dataset training error list test', () => {
         datasetId: dataset._id,
         pageSize: 1,
         offset: 1,
-        itemPageSize: 1
+        itemPagination: { offset: 0, pageSize: 1 }
       }
     });
 
@@ -313,8 +313,7 @@ describe('dataset training error list test', () => {
         collectionId: fileCollection._id,
         pageSize: 1,
         offset: 0,
-        itemOffset: 1,
-        itemPageSize: 1
+        itemPagination: { offset: 1, pageSize: 1 }
       }
     });
 
@@ -389,22 +388,24 @@ describe('dataset training error list test', () => {
 
   it.each([
     {
-      name: 'invalid itemOffset',
+      name: 'invalid itemPagination.offset',
       body: {
         datasetId: '507f1f77bcf86cd799439011',
         pageSize: 1,
         offset: 0,
-        itemOffset: 'not-a-number',
-        itemPageSize: 1
+        itemPagination: { offset: 'not-a-number', pageSize: 1 }
       }
     },
     {
-      name: 'oversized itemPageSize',
+      name: 'oversized itemPagination.pageSize',
       body: {
         datasetId: '507f1f77bcf86cd799439011',
         pageSize: 1,
         offset: 0,
-        itemPageSize: DatasetTrainingErrorPaginationLimits.maxItemPageSize + 1
+        itemPagination: {
+          offset: 0,
+          pageSize: DatasetTrainingErrorPaginationLimits.maxItemPageSize + 1
+        }
       }
     },
     {
@@ -413,7 +414,7 @@ describe('dataset training error list test', () => {
         datasetId: '507f1f77bcf86cd799439011',
         pageSize: 'not-a-number',
         offset: 0,
-        itemPageSize: 1
+        itemPagination: { offset: 0, pageSize: 1 }
       }
     }
   ])('should reject $name before querying Mongo', async ({ body }) => {

@@ -1,3 +1,4 @@
+vi.mock('next/router', () => ({ useRouter: () => ({ query: {} }) }));
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createPortal } from 'react-dom';
@@ -260,12 +261,15 @@ it.each([0, 2])(
       expect(running).toBeDefined();
       expect(rootElement.textContent).not.toContain(failureLabel);
       await act(async () => running?.click());
-      expect(mocks.listFailures).toHaveBeenCalledWith({
-        campaignId: 'plan',
-        runIndex: 0,
-        pageNum: 1,
-        pageSize: 20
-      });
+      expect(mocks.listFailures).toHaveBeenCalledWith(
+        {
+          campaignId: 'plan',
+          runIndex: 0,
+          offset: 0,
+          pageSize: 20
+        },
+        expect.any(AbortController)
+      );
 
       await act(async () => {
         root.render(renderHistoryRow([{ ...delivery, failureCount: 2 }]));

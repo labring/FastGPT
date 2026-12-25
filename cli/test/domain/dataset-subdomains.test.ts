@@ -26,6 +26,32 @@ describe('Dataset Subdomain Services (Collection & Data OpenAPI)', () => {
   const collectionService = createDatasetCollectionService();
   const dataService = createDatasetDataService();
 
+  it('uses each dataset endpoint’s effective page size for the second page and hasMore', async () => {
+    const client = createMockHttpClient({
+      request: async ({ path, body }) => {
+        const size = path === '/core/dataset/data/v2/list' ? 30 : 100;
+        expect(body).toMatchObject({ pageNum: 2, pageSize: size });
+        return { total: size * 2 + 1, list: Array.from({ length: size }, (_, id) => ({ id })) };
+      }
+    });
+    const data = await dataService.list({
+      client,
+      input: { collectionId: VALID_COLLECTION_ID, page: 2, pageSize: 50 }
+    });
+    expect(data.meta).toEqual({ page: 2, pageSize: 30, total: 61, count: 30, hasMore: true });
+    const collections = await collectionService.list({
+      client,
+      input: { datasetId: VALID_DATASET_ID, page: 2, pageSize: 200 }
+    });
+    expect(collections.meta).toEqual({
+      page: 2,
+      pageSize: 100,
+      total: 201,
+      count: 100,
+      hasMore: true
+    });
+  });
+
   it('DatasetCollectionService handles list, getDetail, create, createText, createLink, localFile multipart, update, and delete', async () => {
     let uploadedFormData: FormData | undefined;
 

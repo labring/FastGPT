@@ -68,7 +68,7 @@ export const useNodeTemplates = (context: NodeTemplateContext | null = null) => 
   const {
     data: teamTemplates,
     isInitialLoading: teamTemplatesIsLoading,
-    ScrollData: TeamScrollData
+    scrollProps: teamScrollProps
   } = useScrollPagination(getTeamAppTemplatesV2, {
     params: {
       parentId,
@@ -77,7 +77,6 @@ export const useNodeTemplates = (context: NodeTemplateContext | null = null) => 
       parentType: templateType === TemplateTypeEnum.myTools && parentId ? parentType : undefined,
       excludeAppId: appId
     },
-    pageSize: 20,
     disabled: !isTeamTemplate,
     refreshDeps: [isTeamTemplate, templateType, parentId, searchKey, appId]
   });
@@ -246,7 +245,7 @@ export const useNodeTemplates = (context: NodeTemplateContext | null = null) => 
     parentSource,
     templatesIsLoading: isTeamTemplate ? teamTemplatesIsLoading : templatesIsLoading,
     templates,
-    TeamScrollData: isTeamTemplate ? TeamScrollData : undefined,
+    teamScrollProps: isTeamTemplate ? teamScrollProps : undefined,
     onUpdateParentId,
     onUpdateTemplateType,
     searchKey,

@@ -189,6 +189,8 @@ export type FindOpsPerfEventsPageParams<D extends OpsPerfDomain = OpsPerfDomain>
   resourceId?: string;
   pageNum?: number;
   pageSize?: number;
+  offset?: number;
+  limit?: number;
   tx?: DbSession;
   useReadReplica?: boolean;
 };
@@ -198,6 +200,10 @@ export type OpsPerfEventRepository = {
     items: readonly CreateOpsPerfEventWriteInput[];
     tx?: DbSession;
   }) => Promise<void>;
+  /**
+   * 按创建时间和 ID 倒序读取，越界保留筛选总数。
+   * MongoDB 优先使用显式 offset 和 limit。双库共用的调用方暂时只传 pageNum 和 pageSize。
+   */
   findPage: <D extends OpsPerfDomain = OpsPerfDomain>(
     params: FindOpsPerfEventsPageParams<D>
   ) => Promise<{

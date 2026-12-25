@@ -71,12 +71,13 @@ vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
 }));
 vi.mock('@fastgpt/web/components/common/FixedTable', async () => {
   const React = await import('react');
+  const { default: ScrollList } = await import('@fastgpt/web/components/common/ScrollList');
   return {
     FixedTableContainer: React.forwardRef(function FixedTableContainer(
-      { children }: any,
+      { children, scrollProps }: any,
       ref: any
     ) {
-      return React.createElement('div', { ref }, children);
+      return React.createElement(ScrollList, { ...scrollProps, scrollContainerRef: ref }, children);
     })
   };
 });
@@ -429,8 +430,7 @@ describe('LogTable identity columns UI', () => {
   it('loads logs without a search term', async () => {
     await render();
     expect(searchAppChatLogs).toHaveBeenCalledWith(
-      expect.objectContaining({ chatSearch: '', searchType: 'title', cursor: undefined }),
-      expect.any(AbortController)
+      expect.objectContaining({ chatSearch: '', searchType: 'title' })
     );
     expect(container.querySelector('tbody')?.textContent).toContain('customer-42');
     expect(container.textContent).toContain('common:request_end');
@@ -489,6 +489,38 @@ describe('LogTable identity columns UI', () => {
       expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
     }
   );
+
+  it('keeps a confirmed read out of a pending unread-only page', async () => {
+    const first = getLogRows()[0];
+    const page = Promise.withResolvers<Awaited<ReturnType<typeof searchAppChatLogs>>>();
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find((item) => item.textContent === label);
+    vi.mocked(searchAppChatLogs).mockResolvedValue({
+      list: [first],
+      nextCursor: { timestamp: 1767312000000, id: 'page-2' }
+    });
+    vi.mocked(getFeedbackRecordIds).mockResolvedValue({ dataIds: ['a'], total: 1 });
+    await render();
+    await click(button('app:logs_keys_feedback'));
+    await click(button('app:logs_has_bad_feedback'));
+    await click(button('app:logs_unread_only'));
+    vi.mocked(searchAppChatLogs).mockReturnValueOnce(page.promise);
+    await click(button('common:request_more'));
+    await click(container.querySelector('tbody tr'));
+    savedFeedback.mockReturnValue([
+      { type: 'read', record: { dataId: 'a', userBadFeedback: 'bad' }, isRead: true }
+    ]);
+    await click(button('close-detail'));
+    expect(container.querySelector('tbody')?.textContent).not.toContain(first.title);
+    await act(async () =>
+      page.resolve({
+        list: [first, { ...first, _id: 'other', chatId: 'other', title: 'Still unread' }]
+      })
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain('Still unread');
+    expect(container.querySelector('tbody')?.textContent).not.toContain(first.title);
+  });
+
   it('keeps a deleted conversation out of an in-flight search page', async () => {
     const deletion = Promise.withResolvers<void>();
     const page = Promise.withResolvers<Awaited<ReturnType<typeof searchAppChatLogs>>>();
@@ -511,15 +543,13 @@ describe('LogTable identity columns UI', () => {
     localStorage.setItem('app_log_search_type_app-1', JSON.stringify('chatId'));
     await render();
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ searchType: 'chatId' }),
-      expect.any(AbortController)
+      expect.objectContaining({ searchType: 'chatId' })
     );
     await click(
       container.querySelector('button[aria-label="app:logs_search_chat_id_placeholder"]')
     );
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ searchType: 'chatId', chatSearch: 'needle' }),
-      expect.any(AbortController)
+      expect.objectContaining({ searchType: 'chatId', chatSearch: 'needle' })
     );
     await click(
       [...container.querySelectorAll('button')].find(
@@ -537,8 +567,7 @@ describe('LogTable identity columns UI', () => {
     await click(container.querySelector('button[aria-label="app:logs_search_type"]'));
     expect(JSON.parse(localStorage.getItem('app_log_search_type_app-1') || 'null')).toBe('chatId');
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ searchType: 'chatId', cursor: undefined }),
-      expect.any(AbortController)
+      expect.objectContaining({ searchType: 'chatId' })
     );
   });
 });

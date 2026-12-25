@@ -2,9 +2,12 @@ import type { ToolListBody, ToolListResponse } from '@/pages/api/tool/list';
 import type { ToolDetailResponse } from '@/pages/api/tool/detail';
 import type { ToolListResponse as ToolVersionListResponse } from '@/pages/api/tool/versions';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
+import { getCurrentRequestAbortController } from '@fastgpt/web/hooks/usePaginatedRequest';
 
-export const getMarketplaceTools = async (body: ToolListBody) => {
+export const getMarketplaceTools = async (body: ToolListBody, cancelToken?: AbortController) => {
+  const signal = (cancelToken ?? getCurrentRequestAbortController())?.signal;
   const res = await fetch('api/tool/list', {
+    signal,
     method: 'POST',
     body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json' }
@@ -35,10 +38,7 @@ export const getMarketplaceToolDetail = async ({
   return res.data as ToolDetailResponse;
 };
 
-export const getMarketplaceToolVersions = async (
-  toolId?: string,
-  type?: 'tool' | 'moderation'
-) => {
+export const getMarketplaceToolVersions = async (toolId?: string, type?: 'tool' | 'moderation') => {
   const params = new URLSearchParams();
   if (toolId) {
     params.set('toolId', toolId);

@@ -23,17 +23,15 @@ export const useSkillSelectData = () => {
     data: skillList,
     isLoading: isLoadingSkillList,
     total,
-    ScrollData,
+    scrollProps,
     refreshList: refreshSkillList
   } = useScrollPagination(getSkillListV2, {
     params: {
-      source: 'mine',
+      source: 'mine' as const,
       withAppCount: false,
       parentId,
       searchKey: searchKey || undefined
     },
-    pageSize: 20,
-    refreshDeps: [parentId, searchKey],
     throttleWait: 300
   });
 
@@ -63,7 +61,7 @@ export const useSkillSelectData = () => {
     skillList,
     total,
     isLoadingSkillList,
-    ScrollData,
+    scrollProps,
     searchKey,
     setSearchKey,
     paths,

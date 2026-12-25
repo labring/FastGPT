@@ -278,8 +278,6 @@
   "model_deprecation.done": "完成",
   "model_deprecation.no_history": "暂无通知发送记录",
   "model_deprecation.create_success": "下架通知已创建",
-  "model_deprecation.previous_page": "上一页",
-  "model_deprecation.next_page": "下一页",
   "model_deprecation.actions": "操作",
   "model_deprecation.retry": "重试",
   "model_deprecation.recover": "恢复轮次",

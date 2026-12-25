@@ -24,6 +24,7 @@ import {
   createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
+  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -1828,6 +1829,17 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
       expect(defaultExplain.explain.hasCollscan).toBe(false);
       expect(defaultExplain.explain.hasSort).toBe(false);
       expect(defaultExplain.explain.usesIndex('fg_ops_perf_evt_dom_ct_id')).toBe(true);
+      const nextExplain = inspectMongoExplainResult(
+        await boundModel
+          .find(defaultExplain.filter)
+          .sort({ createTime: -1, _id: -1 })
+          .skip(10)
+          .limit(10)
+          .explain('executionStats')
+      );
+      expect(nextExplain.hasCollscan).toBe(false);
+      expect(nextExplain.hasSort).toBe(false);
+      expect(nextExplain.usesIndex('fg_ops_perf_evt_dom_ct_id')).toBe(true);
 
       // 2b. 按 (domain, reason, createTime, _id) 过滤分页 -> fg_ops_perf_evt_dom_rsn_ct_id
       const reasonExplain = await captureAndExplainMongoQuery({
@@ -1902,6 +1914,16 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
       expect(allSameMsIds).toHaveLength(5);
       expect(new Set(allSameMsIds).size).toBe(5);
       expect(allSameMsIds).toEqual([...allSameMsIds].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)));
+
+      const query = { domain: 'dataset.embedding' as const, startTime: sameMsTime };
+      for (const offset of [0, 1, 2, 4, 5]) {
+        const page = await repo.findPage({ ...query, offset, limit: 2 });
+        expect(page.total).toBe(5);
+        expect(page.list.map((row) => row._id)).toEqual(allSameMsIds.slice(offset, offset + 2));
+      }
+      expect(
+        await repo.findPage({ ...query, pageNum: 2, pageSize: 3, offset: 0, limit: 2 })
+      ).toEqual(sameMsPage1);
     } finally {
       await harness.close();
     }

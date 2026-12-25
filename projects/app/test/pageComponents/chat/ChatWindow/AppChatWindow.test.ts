@@ -82,7 +82,7 @@ describe('AppChatWindow recently used refresh timing', () => {
       forbidLoadChat: { current: false },
       onChangeChatId: () => {},
       loadHistories: () => {},
-      ScrollData: () => React.createElement('div'),
+      scrollProps: {},
       onChangeAppId: () => {},
       isLoading: false,
       isInitialLoading: false,
@@ -118,14 +118,13 @@ describe('AppChatWindow recently used refresh timing', () => {
     const recordValue: ChatRecordValue = {
       isLoadingRecords: false,
       isInitialLoadingRecords: false,
-      paginationLoading: { prev: false, next: false },
       chatRecords: [],
       setChatRecords: () => {},
       refreshChatRecords: async () => [],
       truncateChatRecords: async () => [],
       isChatRecordsLoaded: true,
       totalRecordsCount: 0,
-      ScrollData: () => React.createElement('div'),
+      scrollProps: {},
       itemRefs: { current: new Map() }
     };
     /* eslint-disable react/no-children-prop -- Provider 的 children 为必填，显式传入以满足类型约束。 */

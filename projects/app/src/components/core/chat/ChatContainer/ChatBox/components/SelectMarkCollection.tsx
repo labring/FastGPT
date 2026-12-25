@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useRef } from 'react';
 import { useTheme, Button, Box, Card, Flex, Grid, ModalBody, ModalFooter } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -11,7 +12,7 @@ import SelectCollections from '@/web/core/dataset/components/SelectCollections';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/common/MyModal';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getDatasetDataItemById } from '@/web/core/dataset/api/data';
@@ -41,9 +42,9 @@ const SelectMarkCollection = ({
 }) => {
   const { t } = useSafeTranslation();
   const theme = useTheme();
-  const { paths, setParentId, datasets, isFetching, ScrollData, parentId } = useDatasetSelect();
+  const { paths, setParentId, datasets, isFetching, scrollProps, parentId } = useDatasetSelect();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: datasets,
     listKey: `mark-dataset-select-${parentId}`,
     scrollContainerRef,
@@ -130,7 +131,7 @@ const SelectMarkCollection = ({
           tips={t('common:core.chat.Select dataset Desc')}
         >
           {datasets.length === 0 && <EmptyTip text={t('chat:empty_directory')}></EmptyTip>}
-          <ScrollData ScrollContainerRef={scrollContainerRef} flex={1} minH={0}>
+          <ScrollList {...scrollProps} scrollContainerRef={scrollContainerRef} flex={1} minH={0}>
             <Grid
               ref={gridRef}
               display={'grid'}
@@ -175,7 +176,7 @@ const SelectMarkCollection = ({
                 </Card>
               ))}
             </Grid>
-          </ScrollData>
+          </ScrollList>
         </DatasetSelectModal>
       )}
 

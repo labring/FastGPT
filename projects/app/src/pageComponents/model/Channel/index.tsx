@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import {
   channelListItemToChannelInfo,
   deleteChannel,
@@ -88,15 +89,13 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
     isLoading: loadingChannelList,
     total,
     pageSize,
-    Pagination,
+    paginationProps,
     refresh
   } = usePagination(getChannelPageList, {
-    defaultPageSize: 20,
     params: {
       channelType,
       search: search.trim() || undefined
-    },
-    refreshDeps: [channelType, search]
+    }
   });
 
   const refreshChannelList = useCallback(() => {
@@ -561,7 +560,7 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
               />
             ) : total > pageSize ? (
               <Flex flexShrink={0} mt={3} px={6} justifyContent={'center'}>
-                <Pagination />
+                <Pagination {...paginationProps} />
               </Flex>
             ) : undefined
           }

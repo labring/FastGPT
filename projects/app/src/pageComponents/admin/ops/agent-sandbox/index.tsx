@@ -1,4 +1,5 @@
 'use client';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -214,17 +215,12 @@ export default function AgentSandboxOpsPage(): JSX.Element {
   const {
     data: instances,
     isLoading: listLoading,
-    error: listError,
-    Pagination,
-    total,
-    pageSize,
+    paginationProps,
     pageNum,
     getData: refreshList
   } = usePagination(getAgentSandboxOpsList, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'admin-ops-agent-sandbox-list',
     params: listParams,
-    refreshDeps: [listParams],
     scrollContainerRef,
     onChange: () => setNowMs(Date.now())
   });
@@ -233,11 +229,6 @@ export default function AgentSandboxOpsPage(): JSX.Element {
     pageNumRef.current = pageNum;
     detailTargetRef.current = detailTarget;
   }, [detailTarget, pageNum]);
-
-  useEffect(() => {
-    if (listLoading || listError || instances.length > 0 || pageNum <= 1 || total <= 0) return;
-    void refreshList(Math.min(Math.max(1, Math.ceil(total / pageSize)), pageNum - 1));
-  }, [instances.length, listError, listLoading, pageNum, pageSize, refreshList, total]);
 
   const updateArchiveWatches = useCallback(
     (updater: (prev: ArchiveRunWatch[]) => ArchiveRunWatch[]) => {
@@ -999,13 +990,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
               px={[4, 6]}
               pt={0}
               pb={4}
-              footer={
-                total > pageSize || pageNum > 1 ? (
-                  <Flex mt={3} justifyContent={'center'}>
-                    <Pagination />
-                  </Flex>
-                ) : undefined
-              }
+              footer={<PaginationFooter paginationProps={paginationProps} />}
             >
               <Table w={'100%'} minW={'840px'} sx={{ tableLayout: 'fixed' }}>
                 <Thead>

@@ -1,4 +1,5 @@
 'use client';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
 import {
@@ -63,15 +64,11 @@ const InvoiceManageTable = () => {
   const {
     data: invoices,
     isLoading,
-    Pagination,
-    total,
-    pageSize,
+    paginationProps,
     getData
   } = usePagination(getInvoiceList, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'users-invoice-list',
     params: searchParams,
-    refreshDeps: [searchParams],
     scrollContainerRef
   });
 
@@ -107,13 +104,7 @@ const InvoiceManageTable = () => {
         maxH={'none'}
         px={[4, 6]}
         py={6}
-        footer={
-          total > pageSize ? (
-            <Flex mt={3} justifyContent={'center'}>
-              <Pagination />
-            </Flex>
-          ) : undefined
-        }
+        footer={<PaginationFooter paginationProps={paginationProps} />}
       >
         <Table>
           <Thead>
@@ -296,7 +287,6 @@ function InvoiceDetailModal({
 }
 
 function LabelItem({ label, value }: { label: string; value?: string }) {
-  const { t } = useSafeTranslation();
   return (
     <Flex alignItems={'center'} justify={'space-between'}>
       <FormLabel flex={'0 0 120px'}>{label}</FormLabel>

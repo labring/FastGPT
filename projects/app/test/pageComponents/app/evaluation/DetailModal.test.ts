@@ -26,12 +26,13 @@ vi.mock('@/web/core/app/api/evaluation', () => ({
 }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock('@fastgpt/web/components/common/Pagination', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_fn: unknown, options?: { pollingInterval?: number }) => {
     mocks.pollingIntervals.push(options?.pollingInterval);
     return {
       data: mocks.items,
-      Pagination: () => null,
+      paginationProps: {},
       pageSize: 10,
       total: mocks.items.length,
       getData: mocks.getData

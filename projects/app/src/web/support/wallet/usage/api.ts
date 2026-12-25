@@ -83,7 +83,7 @@ export const getUsageFilterOptions = (body: UsageFilterOptionsBody, controller?:
     return {
       ...valid,
       context: normalizeUsageFilterContext(valid.context),
-      options: normalizeArrayResponse(valid.options, (option) =>
+      list: normalizeArrayResponse(valid.list, (option) =>
         normalizeSourceMember(option, 'usage filter option')
       )
     };

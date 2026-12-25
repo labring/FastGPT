@@ -1,10 +1,10 @@
-import { createElement, useCallback, useState } from 'react';
+import { createElement, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'next-i18next';
 import { useSelectFile } from '@/web/common/file/hooks/useSelectFile';
 import { readCsvRawText } from '@fastgpt/web/common/file/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { useVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import {
   delAllChatInputGuide,
@@ -19,7 +19,7 @@ const normalizeGuideTextList = (textList: string[]) =>
 
 /**
  * 封装输入引导词库弹窗的数据加载和写操作。
- * 列表增删改采用本地乐观更新，批量导入读取 CSV 第一列并去空白。
+ * 增删成功后重读首屏，编辑采用本地乐观更新，批量导入读取 CSV 第一列并去空白。
  */
 export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
   const { t } = useTranslation();
@@ -32,20 +32,22 @@ export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
   const [editDataId, setEditDataId] = useState<string>();
   const [searchKey, setSearchKey] = useState('');
 
-  const { scrollDataList, setData, setTotal, ScrollList, fetchData, scroll2Top } = useVirtualList(
-    getChatInputGuideList,
-    {
-      refreshDeps: [searchKey],
-      itemHeight: 48,
-      overscan: 20,
-      pageSize: 20,
-      params: {
-        appId,
-        searchKey
-      },
-      EmptyTip: createElement(EmptyTip, { text: t('app:chat_input_guide_lexicon_is_empty') })
-    }
-  );
+  const {
+    data: dataList,
+    scrollProps,
+    setData,
+    refreshList
+  } = useScrollPagination(getChatInputGuideList, {
+    params: {
+      appId,
+      searchKey
+    },
+    EmptyTip: createElement(EmptyTip, { text: t('app:chat_input_guide_lexicon_is_empty') })
+  });
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scroll2Top = useCallback(() => {
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+  }, []);
 
   const { run: createNewData, loading: isCreating } = useRequest(
     async (textList: string[]) => {
@@ -71,7 +73,7 @@ export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
             title: t('common:add_success')
           });
         }
-        fetchData({ init: true });
+        void refreshList();
       });
     },
     {
@@ -115,27 +117,19 @@ export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
     [appId, setData]
   );
 
-  const onDeleteData = useCallback(
-    (dataIdList: string[]) => {
-      if (dataIdList.length === 0) return;
-
-      setData((state) => state.filter((item) => !dataIdList.includes(item._id)));
-      setTotal((state) => Math.max(state - dataIdList.length, 0));
-      void delChatInputGuide({
-        appId,
-        dataIdList
-      });
+  const { run: remove } = useRequest(
+    async (dataIdList?: string[]) => {
+      if (dataIdList) await delChatInputGuide({ appId, dataIdList });
+      else await delAllChatInputGuide({ appId });
+      setSelectedRows([]);
+      await refreshList();
     },
-    [appId, setData, setTotal]
+    { errorToast: t('common:delete_failed') }
   );
-
-  const onDeleteAllData = useCallback(() => {
-    setData([]);
-    setTotal(0);
-    void delAllChatInputGuide({
-      appId
-    });
-  }, [appId, setData, setTotal]);
+  const onDeleteData = (ids: string[]) => {
+    if (ids.length) remove(ids);
+  };
+  const onDeleteAllData = () => remove();
 
   const onStartCreateData = useCallback(() => {
     setNewData('');
@@ -174,7 +168,8 @@ export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
 
   return {
     SelectFile,
-    ScrollList,
+    scrollProps,
+    scrollContainerRef,
     clearSelectedRows,
     createNewData,
     editDataId,
@@ -189,7 +184,7 @@ export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
     onStartCreateData,
     onStartEditData,
     onUpdateData,
-    scrollDataList,
+    dataList,
     searchKey,
     selectedRows,
     setSearchKey

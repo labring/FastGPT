@@ -17,7 +17,12 @@ import {
   ReplaceableModelTypeSchema,
   teamModelImpactStatuses
 } from '../../../../core/ai/model/issue';
-import { createPaginationSchema, PaginationResponseSchema } from '../../../api';
+import {
+  createPaginationSchema,
+  OffsetPaginationParamsSchema,
+  OffsetPaginationResponseSchema,
+  PaginationResponseSchema
+} from '../../../api';
 import { ModelProviderSchema } from './api';
 
 /* GET /api/core/ai/model/references/impact/{summary,exists}
@@ -228,7 +233,7 @@ const ModelIssueCategorySchema = strictEnum(['agent', 'tool', 'dataset'], {
 });
 export type ModelIssueCategory = z.infer<typeof ModelIssueCategorySchema>;
 
-export const GetModelIssuesQuerySchema = z.object({
+export const GetModelIssuesQuerySchema = OffsetPaginationParamsSchema.extend({
   category: ModelIssueCategorySchema.meta({
     example: 'agent',
     description: '查询类别：agent（应用与工作流）、tool（工作流插件）、dataset（知识库）'
@@ -247,7 +252,6 @@ export const GetModelIssuesQuerySchema = z.object({
     example: true,
     description: '补充当前页的应用发布版本名或知识库数据量'
   }),
-  pageNum: IntSchema.min(1).default(1).meta({ example: 1, description: '页码，从 1 开始' }),
   pageSize: IntSchema.min(1).max(100).default(50).meta({ example: 50, description: '每页资源数' })
 });
 export type GetModelIssuesQuery = z.infer<typeof GetModelIssuesQuerySchema>;
@@ -286,11 +290,9 @@ const ModelIssueResourceItemSchema = z.object({
 });
 export type ModelIssueResourceItem = z.infer<typeof ModelIssueResourceItemSchema>;
 
-export const GetModelIssuesResponseSchema = z.object({
-  total: IntSchema.meta({ example: 3, description: '当前筛选条件下可修改的问题资源总数' }),
-  resources: z.array(ModelIssueResourceItemSchema).meta({
-    description: '当前页可修改的问题资源，按更新时间倒序'
-  }),
+export const GetModelIssuesResponseSchema = OffsetPaginationResponseSchema(
+  ModelIssueResourceItemSchema
+).extend({
   models: z.array(ModelImpactItemSchema).meta({
     description: '当前类别全部可见问题资源的模型汇总'
   }),

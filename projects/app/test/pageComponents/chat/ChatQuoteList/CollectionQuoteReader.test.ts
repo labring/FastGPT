@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   downloadFetch: vi.fn(),
   getDatasetPermission: vi.fn(),
-  getCollectionQuote: vi.fn(),
+  getCollectionQuotePage: vi.fn(),
   handleRead: vi.fn(),
   getCollectionSourceAndOpen: vi.fn(),
   useLinkedScroll: vi.fn(),
@@ -45,7 +45,7 @@ vi.mock('@/web/core/dataset/api', () => ({
 }));
 
 vi.mock('@/web/core/chat/record/api', () => ({
-  getCollectionQuote: mocks.getCollectionQuote
+  getCollectionQuotePage: mocks.getCollectionQuotePage
 }));
 
 vi.mock('@/web/support/user/useUserStore', () => ({
@@ -93,8 +93,7 @@ vi.mock('@fastgpt/web/hooks/useLinkedScroll', () => ({
       dataList: mocks.dataList,
       isLoading: false,
       isInitialLoading: false,
-      ScrollData: ({ children }: { children?: React.ReactNode }) =>
-        React.createElement('div', {}, children),
+      scrollProps: {},
       itemRefs: { current: new Map() },
       loadInitData: vi.fn()
     };
@@ -453,7 +452,7 @@ describe('CollectionQuoteReader source action menu', () => {
 
     expect(mocks.useLinkedScroll).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        currentData: expect.objectContaining({
+        initialCursor: expect.objectContaining({
           id: quoteLower2,
           anchor: 1
         })

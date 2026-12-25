@@ -10,9 +10,8 @@ import {
 import { syncSelectedFilterValuesForRequest } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
+import { getTeamMembers } from '@/web/support/user/team/api';
 import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
-import type { PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
 
 type Props = {
@@ -67,22 +66,18 @@ const TeamMemberFilter = ({
 
   const {
     data: members = [],
-    ScrollData,
+    scrollProps,
     isInitialLoading,
     isEmpty,
     error,
     refreshList
-  } = useScrollPagination<any, PaginationResponse<TeamMemberReadItemType>>(getTeamMembers, {
-    pageSize: 20,
+  } = useScrollPagination(getTeamMembers, {
     disabled: !hasOpened,
-    ready: hasOpened,
     params: {
       searchKey,
-      ...(activeOnly ? { status: 'active' } : {}),
+      ...(activeOnly ? { status: 'active' as const } : {}),
       ...(currentFirst ? { currentFirst: true } : {})
     },
-    refreshDeps: [searchKey, activeOnly],
-    throttleWait: 500,
     debounceWait: 200,
     showNoMoreTip: false,
     EmptyTip: (
@@ -185,7 +180,7 @@ const TeamMemberFilter = ({
       onSearchChange={setSearchKey}
       filterLocal={false}
       onOpen={handleOpen}
-      ListContainer={ScrollData}
+      scrollProps={scrollProps}
       isLoading={isListLoading}
       listSize={'lg'}
       maxW={maxW}

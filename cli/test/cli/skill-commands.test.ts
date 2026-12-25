@@ -239,7 +239,7 @@ describe('Skill CLI Commands integration (cli/src/cli/commands/skill.ts)', () =>
     expect(JSON.parse(notFound.stderr).error.code).toBe('API_ERROR');
   });
 
-  it('passes page (not pageNum) on skill list, maps 514 on skill import to exit code 3, and hints skills for misuse', async () => {
+  it('keeps CLI page metadata for offset requests, maps 514 on import to exit code 3, and hints skills for misuse', async () => {
     const configDir = await makeTempDir();
     const zipFile = join(configDir, 'helper.zip');
     await writeFile(zipFile, Buffer.from([80, 75, 3, 4, 0, 0]));
@@ -265,7 +265,8 @@ describe('Skill CLI Commands integration (cli/src/cli/commands/skill.ts)', () =>
       fetchFn: async (input, init) => {
         const body =
           input instanceof Request ? await input.clone().json() : JSON.parse(String(init?.body));
-        expect(body.page).toBe(2);
+        expect(body.offset).toBe(5);
+        expect(body.page).toBeUndefined();
         expect(body.pageNum).toBeUndefined();
         expect(body.parentId).toBeUndefined();
         return jsonResp({ total: 12, list: [{ _id: OBJECT_ID_SKILL, name: 'helper' }] });

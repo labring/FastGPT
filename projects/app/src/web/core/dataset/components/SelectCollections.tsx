@@ -60,7 +60,7 @@ const SelectCollections = ({
         parentId,
         selectFolder: type === 'folder',
         simple: true,
-        pageNum: 1,
+        offset: 0,
         pageSize: 50
       }),
     {

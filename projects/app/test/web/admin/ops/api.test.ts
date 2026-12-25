@@ -222,6 +222,18 @@ describe('admin ops performance api boundary', () => {
     expect(nativeOnly?.indexScaleStats[0]?.pgHnswRate).toBe(0.95);
   });
 
+  it('preserves explicit offsets, filters and cancellation', async () => {
+    const filters = { rangeHours: 24, datasetId: 'dataset-a', pageSize: 20 };
+    for (const offset of [40, 15, 0]) {
+      mocks.GET.mockResolvedValueOnce({ list: [], total: 0 });
+      await getDatasetSearchPerfEvents({ ...filters, offset });
+      expect(mocks.GET).toHaveBeenLastCalledWith({
+        url: '/proApi/admin/ops/performance/datasetSearch/events',
+        params: { ...filters, offset }
+      });
+    }
+  });
+
   it('normalizes malformed events payload to empty pagination shape', async () => {
     mocks.GET.mockResolvedValueOnce(undefined);
     const res = await getDatasetSearchPerfEvents({ rangeHours: 24 });

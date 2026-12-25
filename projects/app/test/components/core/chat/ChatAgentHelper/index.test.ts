@@ -151,7 +151,7 @@ describe('ChatAgentHelper', () => {
     expect(mocks.getChatHistories).toHaveBeenCalledExactlyOnceWith({
       appId: 'app-1',
       sourceType: 'chatAgentHelper',
-      pageNum: 1,
+      offset: 0,
       pageSize: 1
     });
     expect(useChatStore.getState().appBuilderChatIdMap).toEqual({ 'app-1': 'server-chat' });

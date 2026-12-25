@@ -1,4 +1,5 @@
 'use client';
+import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import React, { useMemo, useRef, useState } from 'react';
 import { Table, Thead, Tbody, Tr, Th, Td, Flex, Box, HStack, Button } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -60,14 +61,10 @@ const DatasetTable = () => {
   const {
     data: datasets,
     isLoading,
-    Pagination,
-    total,
-    pageSize
+    paginationProps
   } = usePagination(getDatasets, {
-    defaultPageSize: 20,
     pageSizeCacheKey: 'admin-datasets-list',
     params: searchParams,
-    refreshDeps: [searchParams],
     scrollContainerRef
   });
 
@@ -109,13 +106,7 @@ const DatasetTable = () => {
           maxH={'none'}
           px={[4, 6]}
           py={6}
-          footer={
-            total > pageSize ? (
-              <Flex mt={3} justifyContent={'center'}>
-                <Pagination />
-              </Flex>
-            ) : undefined
-          }
+          footer={<PaginationFooter paginationProps={paginationProps} />}
         >
           <Table minW={'1100px'}>
             <Thead>

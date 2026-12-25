@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   getAppFolderPath: vi.fn(),
   getAppDetailById: vi.fn(),
   putAppById: vi.fn(),
-  fetchData: vi.fn(),
+  refreshList: vi.fn(),
   onClose: vi.fn(),
   filterStore: {} as Record<string, unknown>,
   setFilterStore: vi.fn()
@@ -33,9 +33,8 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
     data: [],
     isLoading: false,
     isEmpty: false,
-    ScrollData: ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', null, children),
-    fetchData: mocks.fetchData
+    scrollProps: {},
+    refreshList: mocks.refreshList
   })
 }));
 vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
@@ -135,7 +134,7 @@ describe('editing an app from a navigation-only folder', () => {
     ]);
     mocks.getAppDetailById.mockImplementation(() => new Promise(() => {}));
     mocks.putAppById.mockResolvedValue({});
-    mocks.fetchData.mockResolvedValue(undefined);
+    mocks.refreshList.mockResolvedValue(undefined);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -180,6 +179,7 @@ describe('editing an app from a navigation-only folder', () => {
     );
     expect(confirmButton?.getAttribute('data-loading')).toBe('false');
     expect(mocks.onClose).toHaveBeenCalledOnce();
+    expect(mocks.refreshList).toHaveBeenCalledExactlyOnceWith({ silent: true, keepPages: true });
     expect(mocks.getAppDetailById).not.toHaveBeenCalled();
   });
 });

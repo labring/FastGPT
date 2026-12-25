@@ -1,6 +1,6 @@
 import z from 'zod';
-import { PaginationPageSizeSchema, PaginationResponseSchema } from '../../../../api';
-import { IntSchema, NumSchema, queryArrayParam } from '../../../../../common/zod';
+import { OffsetPaginationParamsSchema, OffsetPaginationResponseSchema } from '../../../../api';
+import { IntSchema, queryArrayParam } from '../../../../../common/zod';
 import { strictEnum } from '../../../../../common/zod/enum';
 import {
   ChannelConfigSchema,
@@ -235,9 +235,12 @@ export const AffectedModelsResponseSchema = z.object({
 export type AffectedModelsResponse = z.infer<typeof AffectedModelsResponseSchema>;
 
 // ═══ GET /api/core/ai/model/channel/list ═══
-export const ListChannelsQuerySchema = z.object({
-  pageNum: NumSchema.optional().meta({ description: '页码，从 1 开始' }),
-  pageSize: PaginationPageSizeSchema.optional(),
+// AIProxy 只支持整页，禁止将非整页偏移静默向下取整。
+const channelPage = OffsetPaginationParamsSchema.refine(
+  ({ offset, pageSize }) => offset % pageSize === 0,
+  { path: ['offset'], message: 'offset must be a multiple of pageSize' }
+);
+export const ListChannelsQuerySchema = channelPage.safeExtend({
   search: z.string().optional().meta({ description: '模糊搜索关键字（名称、模型等）' }),
   channelType: ChannelTypeSchema.optional().meta({
     description: 'system=系统渠道（仅 root）；team=当前登录成员本人的私有渠道'
@@ -273,7 +276,7 @@ export const ChannelListItemSchema = z.object({
 });
 export type ChannelListItem = z.infer<typeof ChannelListItemSchema>;
 
-export const ListChannelsResponseSchema = PaginationResponseSchema(ChannelListItemSchema);
+export const ListChannelsResponseSchema = OffsetPaginationResponseSchema(ChannelListItemSchema);
 export type ListChannelsResponse = z.infer<typeof ListChannelsResponseSchema>;
 
 /* ============================================================================
@@ -327,7 +330,7 @@ export const ChannelObservabilityScopeSchema = ChannelTypeSchema.meta({
 });
 export type ChannelObservabilityScope = z.infer<typeof ChannelObservabilityScopeSchema>;
 
-export const GetChannelLogsQuerySchema = z.object({
+export const GetChannelLogsQuerySchema = channelPage.safeExtend({
   channelType: ChannelObservabilityScopeSchema,
   requestId: z.string().optional().meta({ example: 'req_xxx', description: '请求 ID' }),
   channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
@@ -347,9 +350,7 @@ export const GetChannelLogsQuerySchema = z.object({
   endTimestamp: IntSchema.meta({
     example: 1787673599999,
     description: '查询结束时间（Unix 毫秒）'
-  }),
-  pageNum: IntSchema.positive().optional().meta({ example: 1, description: '页码，从 1 开始' }),
-  pageSize: PaginationPageSizeSchema
+  })
 });
 export type GetChannelLogsQuery = z.infer<typeof GetChannelLogsQuerySchema>;
 
@@ -387,7 +388,8 @@ export const ChannelLogListItemSchema = z.object({
 });
 export type ChannelLogListItem = z.infer<typeof ChannelLogListItemSchema>;
 
-export const GetChannelLogsResponseSchema = PaginationResponseSchema(ChannelLogListItemSchema);
+export const GetChannelLogsResponseSchema =
+  OffsetPaginationResponseSchema(ChannelLogListItemSchema);
 export type GetChannelLogsResponse = z.infer<typeof GetChannelLogsResponseSchema>;
 
 /* ============================================================================

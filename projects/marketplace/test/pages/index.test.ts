@@ -147,17 +147,16 @@ vi.mock('@fastgpt/web/components/core/plugin/tool/ToolDetailDrawer', () => ({
     )
 }));
 
-vi.mock('@fastgpt/web/hooks/usePagination', () => ({
-  usePagination: () => ({
+vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
+  useScrollPagination: () => ({
     data: mockedTools,
     isLoading: false,
-    ScrollData: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement('div', null, children)
+    scrollProps: {}
   })
 }));
 
-vi.mock('@fastgpt/web/hooks/useVirtualGridList', () => ({
-  useVirtualGridList: ({ list }: { list: any[] }) => ({
+vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
+  useVirtualGridView: ({ list }: { list: any[] }) => ({
     gridRef: { current: null },
     renderVirtualGridItems: (renderItem: (item: any) => React.ReactNode) => list.map(renderItem)
   })

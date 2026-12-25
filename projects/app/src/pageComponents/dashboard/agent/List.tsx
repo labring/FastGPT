@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import { Box, Grid, IconButton, HStack, Flex, VStack, Checkbox } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
@@ -44,7 +45,7 @@ import { getResourceListDisplayTime, hasAppListActiveFilter } from './filters/ut
 import { useUserStore } from '@/web/support/user/useUserStore';
 import ListCreateCard from '@/pageComponents/dashboard/ListCreateCard';
 import ResourceListCard from '@/pageComponents/dashboard/ResourceListCard';
-import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { getGridPageSize } from '@fastgpt/web/hooks/useResponsiveGridPageSize';
 import ResourceCardSkeleton from '@/pageComponents/dashboard/ResourceCardSkeleton';
@@ -78,7 +79,7 @@ const List = () => {
 
   const {
     myApps,
-    ScrollData,
+    scrollProps,
     appType,
     loadMyApps,
     isFetchingApps,
@@ -110,7 +111,7 @@ const List = () => {
   const [editPerAppId, setEditPerAppId] = useState<string>();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isInitialLoading = !isEmpty && myApps.length === 0 && isFetchingApps;
-  const { gridRef, renderVirtualGridItems } = useVirtualGridList({
+  const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: myApps,
     listKey: `${router.pathname}-${appType}-${parentId || ''}-${searchKey}-${listFilters.type}-${listFilters.creator.mode}-${listFilters.creator.tmbIds.join(',')}-${listFilters.sort}-${columnCount}-${pageSize}-${isInitialLoading}-${isBatchMode}`,
     scrollContainerRef,
@@ -183,8 +184,7 @@ const List = () => {
   const { runAsync: onResumeInheritPermission } = useRequest(
     async (appId: string) => {
       await resumeInheritPer(appId);
-      // 保存期间可能切换目录或关闭弹窗，始终按发起操作时的 ID 同步。
-      await loadMyApps({ silent: true, resourceId: appId });
+      await loadMyApps({ silent: true });
     },
     {
       manual: true,
@@ -488,8 +488,9 @@ const List = () => {
   };
 
   return (
-    <ScrollData
-      ScrollContainerRef={scrollContainerRef}
+    <ScrollList
+      {...scrollProps}
+      scrollContainerRef={scrollContainerRef}
       h={'full'}
       minH={0}
       pr={folderDetail ? [3, 2] : [3, 6]}
@@ -552,9 +553,9 @@ const List = () => {
                 changeOwner({
                   appId: editPerApp._id,
                   ownerId: tmbId
-                }).then(() => loadMyApps({ silent: true, resourceId: editPerApp._id }))
+                }).then(() => loadMyApps({ silent: true }))
             })}
-            refetchResource={() => loadMyApps({ silent: true, resourceId: editPerApp._id })}
+            refetchResource={() => loadMyApps({ silent: true })}
             hasParent={Boolean(parentId)}
             resumeInheritPermission={() => onResumeInheritPermission(editPerApp._id)}
             isInheritPermission={editPerApp.inheritPermission}
@@ -577,7 +578,7 @@ const List = () => {
         )}
         <MoveConfirmModal />
       </>
-    </ScrollData>
+    </ScrollList>
   );
 };
 

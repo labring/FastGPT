@@ -1,3 +1,4 @@
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import { sortModelSelectorModels } from '@/components/Select/AIModelSelector.utils';
 import { getChannelList, getChannelLog, getLogDetail } from '@/web/core/ai/model/channel';
@@ -95,11 +96,9 @@ const ChannelLog = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
     return [{ label: t('common:All'), value: '' }, ...res];
   }, [availableModels, getModelProvider, i18n.language, t]);
 
-  const { data, isLoading, total, pageSize, Pagination } = usePagination(getChannelLog, {
-    defaultPageSize: 20,
+  const { data, isLoading, total, pageSize, paginationProps } = usePagination(getChannelLog, {
     pageSizeOptions: [20, 50, 100, 200],
     pageSizeCacheKey: 'config-model-channel-log',
-    refreshDeps: [filterProps, channelType],
     params: {
       channelType,
       requestId: filterProps.request_id,
@@ -287,7 +286,7 @@ const ChannelLog = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
             footer={
               total > pageSize ? (
                 <Flex flexShrink={0} mt={3} px={6} justifyContent={'center'}>
-                  <Pagination />
+                  <Pagination {...paginationProps} />
                 </Flex>
               ) : undefined
             }

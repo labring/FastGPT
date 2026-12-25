@@ -56,7 +56,10 @@ export const getPersonalModelIssues = async (
   const candidates =
     query.category === 'dataset'
       ? await injectRepo(DatasetRepoToken).listModelIssueCandidates({ teamId })
-      : await injectRepo(AppRepoToken).listModelIssueCandidates({ teamId, category: query.category });
+      : await injectRepo(AppRepoToken).listModelIssueCandidates({
+          teamId,
+          category: query.category
+        });
 
   const owned = new Set<string>();
   const other: Candidate[] = [];
@@ -118,7 +121,6 @@ export const getPersonalModelIssues = async (
 
   let total = 0;
   let embeddingDatasetCount = 0;
-  const firstIndex = (query.pageNum - 1) * query.pageSize;
   const page: { row: Candidate; issues: Issue[] }[] = [];
   const summary = new Map<string, { issue: Issue; count: number }>();
   const issuesSchema = (isDataset ? DatasetModelIssueSchema : AppModelIssueSchema).array();
@@ -159,12 +161,12 @@ export const getPersonalModelIssues = async (
         (!query.modelId || query.modelId === normalizeEntityId(issue.modelId))
     );
     if (matchingIssues.length === 0) continue;
-    if (total >= firstIndex && page.length < query.pageSize)
+    if (total >= query.offset && page.length < query.pageSize)
       page.push({ row, issues: matchingIssues });
     total++;
   }
 
-  if (summary.size === 0) return { total, resources: [], models: [], embeddingDatasetCount };
+  if (summary.size === 0) return { total, list: [], models: [], embeddingDatasetCount };
 
   const responseIssues = [
     ...Array.from(summary.values(), ({ issue }) => issue),
@@ -227,7 +229,7 @@ export const getPersonalModelIssues = async (
   return {
     total,
     embeddingDatasetCount,
-    resources: page.map(({ row, issues }) => ({
+    list: page.map(({ row, issues }) => ({
       id: String(row._id),
       name: row.name,
       avatar: row.avatar ?? undefined,

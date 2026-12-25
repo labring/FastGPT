@@ -31,7 +31,8 @@ import {
 } from '../../../../common/parentFolder/type';
 import {
   PaginationPageSizeLimit,
-  PaginationPageSizeSchema,
+  OffsetPaginationParamsSchema,
+  OffsetPaginationResponseSchema,
   createPaginationSchema,
   PaginationPageNumSchema
 } from '../../../api';
@@ -414,10 +415,8 @@ export const ExportSkillQuerySchema = z.object({
 });
 export type ExportSkillQuery = z.infer<typeof ExportSkillQuerySchema>;
 
-export const ListSkillVersionsBodySchema = z.object({
+export const ListSkillVersionsBodySchema = OffsetPaginationParamsSchema.extend({
   skillId: IdSchema,
-  pageNum: z.number().int().positive().optional().describe('页码，从 1 开始'),
-  pageSize: PaginationPageSizeSchema,
   isCurrent: z.boolean().optional().describe('筛选是否为当前版本')
 });
 export type ListSkillVersionsBody = z.infer<typeof ListSkillVersionsBodySchema>;
@@ -433,10 +432,9 @@ export const SkillVersionListItemSchema = z.object({
 });
 export type SkillVersionListItemType = z.infer<typeof SkillVersionListItemSchema>;
 
-export const ListSkillVersionsResponseSchema = z.object({
-  list: z.array(SkillVersionListItemSchema),
-  total: z.number()
-});
+export const ListSkillVersionsResponseSchema = OffsetPaginationResponseSchema(
+  SkillVersionListItemSchema
+);
 export type ListSkillVersionsResponse = z.infer<typeof ListSkillVersionsResponseSchema>;
 
 export const UpdateSkillVersionBodySchema = z.object({

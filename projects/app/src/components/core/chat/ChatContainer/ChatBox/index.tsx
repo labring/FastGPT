@@ -193,13 +193,14 @@ const ChatBox = ({
 
   const [questionGuides, setQuestionGuide] = useState<string[]>([]);
   const [expandedDeletedGroups, setExpandedDeletedGroups] = useState<Set<string>>(new Set());
+  const scrollProps = useContextSelector(ChatRecordContext, (v) => v.scrollProps);
   const {
     ScrollContainerRef,
     scrollToBottom,
     autoScrollToBottom,
     generatingScroll,
     isScrollToBottomButtonVisible
-  } = useChatScroll();
+  } = useChatScroll({ hasMoreNext: scrollProps.linked?.next.hasMore });
 
   const chatBoxData = useContextSelector(ChatItemContext, (v) => v.chatBoxData);
   const setChatBoxData = useContextSelector(ChatItemContext, (v) => v.setChatBoxData);
@@ -211,11 +212,9 @@ const ChatBox = ({
     ChatRecordContext,
     (v) => v.isInitialLoadingRecords
   );
-  const paginationLoading = useContextSelector(ChatRecordContext, (v) => v.paginationLoading);
   const chatRecords = useContextSelector(ChatRecordContext, (v) => v.chatRecords);
   const setChatRecords = useContextSelector(ChatRecordContext, (v) => v.setChatRecords);
   const isChatRecordsLoaded = useContextSelector(ChatRecordContext, (v) => v.isChatRecordsLoaded);
-  const ScrollData = useContextSelector(ChatRecordContext, (v) => v.ScrollData);
   const itemRefs = useContextSelector(ChatRecordContext, (v) => v.itemRefs);
 
   const sourceKey = useContextSelector(WorkflowRuntimeContext, (v) => v.sourceKey);
@@ -781,8 +780,7 @@ const ChatBox = ({
             <>
               <AppChatMain
                 isLoading={showInitialLoading && isInitialLoadingRecords}
-                paginationLoading={paginationLoading}
-                ScrollData={ScrollData}
+                scrollProps={scrollProps}
                 ScrollContainerRef={ScrollContainerRef}
                 welcomeText={welcomeText}
                 welcomeQuestions={resolvedFeatures.quickReplies ? welcomeQuestions : []}

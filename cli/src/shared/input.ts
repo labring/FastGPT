@@ -220,6 +220,16 @@ export async function resolveJsonObjectPayload(params: {
 const DEFAULT_PAGE_NUM = PaginationPageNumSchema.parse(undefined) ?? 1;
 const DEFAULT_PAGE_SIZE = PaginationPageSizeSchema.parse(undefined);
 
+/** 先按公共上限裁剪每页条数。HTTP 使用偏移，CLI 输出沿用用户选择的页码。 */
+export function parseOffsetPage(input: { page?: number; pageSize?: number }) {
+  const page = PaginationPageNumSchema.parse(input.page) ?? DEFAULT_PAGE_NUM;
+  const pageSize = PaginationPageSizeSchema.parse(input.pageSize);
+  return {
+    request: { offset: (page - 1) * pageSize, pageSize },
+    meta: { page, pageSize }
+  };
+}
+
 /**
  * 基于经过 Zod 校验与截断后的请求体生成统一的分页元数据（遵循 engineering-standards §4.4）。
  * 若为非分页分支（如按精确 ID 列表查询），返回 `{ total, count, hasMore: false }`。

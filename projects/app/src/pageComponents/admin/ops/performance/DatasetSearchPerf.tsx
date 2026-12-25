@@ -1,4 +1,5 @@
 'use client';
+import Pagination from '@fastgpt/web/components/common/Pagination';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -163,17 +164,15 @@ export default function DatasetSearchPerf(): JSX.Element {
   const {
     data: eventList,
     isLoading: eventsLoading,
-    Pagination: EventsPagination,
+    paginationProps,
     total: eventsTotal,
     pageSize: eventsPageSize,
     getData: refreshEvents
   } = usePagination(getDatasetSearchPerfEvents, {
-    defaultPageSize: 20,
     pageSizeOptions: [20, 50, 100],
     pageSizeCacheKey: 'admin-ops-perf-dataset-search-events',
     scrollContainerRef: eventsSectionRef,
-    params: eventQueryParams,
-    refreshDeps: [eventQueryParams]
+    params: eventQueryParams
   });
 
   const handleRefreshAll = () => {
@@ -1457,7 +1456,7 @@ export default function DatasetSearchPerf(): JSX.Element {
 
             {eventsTotal > eventsPageSize && (
               <Flex mt={4} justifyContent={'center'}>
-                <EventsPagination />
+                <Pagination {...paginationProps} />
               </Flex>
             )}
           </MyBox>

@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
 import { ChakraProvider } from '@chakra-ui/react';
+import { theme } from '@fastgpt/web/styles/theme';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
@@ -246,7 +247,7 @@ const Fixture = () => {
   });
   return React.createElement(
     ChakraProvider,
-    null,
+    { theme },
     React.createElement(ReplaceModelsModal, {
       statusQuery,
       onClose: callbacks.close,
@@ -406,6 +407,34 @@ describe('ReplaceModelsModal', () => {
     await click('config_model:replace_app_count');
     expect(container.querySelector('table')?.textContent).toContain('Production v3');
     expect(postReplaceModelReferences).not.toHaveBeenCalled();
+  });
+
+  it('offers one compact retry for failed impact resources and removes the alert on success', async () => {
+    vi.mocked(getModelImpactResources)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({
+        total: 1,
+        list: [{ id: '68ad85a7463006c963799a05', name: 'Affected' }]
+      });
+    await render();
+    await click('config_model:replace_app_count');
+
+    const list = container.querySelector('table')!.parentElement!;
+    expect(list.querySelectorAll('button')).toHaveLength(1);
+    expect(list.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    const alert = list.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain('common:request_error');
+    const retry = alert.querySelector('button')!;
+    expect(retry.textContent).toBe('config_model:retry');
+    const style = window.getComputedStyle(retry);
+    expect(style.height).toBe('24px');
+    expect(style.background).toBe('var(--chakra-colors-white)');
+    await click('config_model:retry');
+    expect(vi.mocked(getModelImpactResources).mock.calls.map(([params]) => params.offset)).toEqual([
+      0, 0
+    ]);
+    expect(list.textContent).toContain('Affected');
+    expect(list.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('shows resource-specific columns without a manual load more control', async () => {

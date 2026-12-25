@@ -1,3 +1,5 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
+import VirtualList from '@fastgpt/web/components/common/VirtualList';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { Box, Button, Checkbox, Flex } from '@chakra-ui/react';
 import React, { useCallback, useRef } from 'react';
@@ -259,7 +261,8 @@ const LexiconConfigModal = ({ appId, onClose }: { appId: string; onClose: () => 
   const { t } = useTranslation();
   const {
     SelectFile,
-    ScrollList,
+    scrollProps,
+    scrollContainerRef,
     clearSelectedRows,
     createNewData,
     editDataId,
@@ -273,7 +276,7 @@ const LexiconConfigModal = ({ appId, onClose }: { appId: string; onClose: () => 
     onStartCreateData,
     onStartEditData,
     onUpdateData,
-    scrollDataList,
+    dataList,
     searchKey,
     selectedRows,
     setSearchKey
@@ -316,7 +319,7 @@ const LexiconConfigModal = ({ appId, onClose }: { appId: string; onClose: () => 
         />
 
         {isCreatingNewData && (
-          <Box mt={5} ml={scrollDataList.length > 0 ? 7 : 0}>
+          <Box mt={5} ml={dataList.length > 0 ? 7 : 0}>
             <CommitInput
               placeholder={t('app:new_input_guide_lexicon')}
               onCommit={(text) => createNewData([text])}
@@ -325,21 +328,30 @@ const LexiconConfigModal = ({ appId, onClose }: { appId: string; onClose: () => 
         )}
       </Box>
 
-      <ScrollList px={8} pb={6} flex={'1 0 0'} fontSize={'sm'}>
-        {scrollDataList.map(({ data: item }) => (
-          <LexiconRow
-            key={item._id}
-            hasSelectedRows={hasSelectedRows}
-            isEditing={editDataId === item._id}
-            item={item}
-            searchKey={searchKey}
-            selected={selectedRows.includes(item._id)}
-            onDelete={(dataId) => onDeleteData([dataId])}
-            onEdit={onStartEditData}
-            onSelect={onSelectRow}
-            onUpdate={onUpdateData}
-          />
-        ))}
+      <ScrollList
+        {...scrollProps}
+        scrollContainerRef={scrollContainerRef}
+        px={8}
+        pb={6}
+        flex={'1 0 0'}
+        fontSize={'sm'}
+      >
+        <VirtualList data={dataList} itemHeight={48} overscan={20}>
+          {(item) => (
+            <LexiconRow
+              key={item._id}
+              hasSelectedRows={hasSelectedRows}
+              isEditing={editDataId === item._id}
+              item={item}
+              searchKey={searchKey}
+              selected={selectedRows.includes(item._id)}
+              onDelete={(dataId) => onDeleteData([dataId])}
+              onEdit={onStartEditData}
+              onSelect={onSelectRow}
+              onUpdate={onUpdateData}
+            />
+          )}
+        </VirtualList>
       </ScrollList>
 
       <SelectFile onSelect={onSelectFile} />

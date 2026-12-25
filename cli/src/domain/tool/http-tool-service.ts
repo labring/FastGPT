@@ -27,7 +27,12 @@ import {
 } from '@fastgpt/global/openapi/core/app/toolSet/api';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
 import { CliApiError, CliArgumentError } from '../../shared/errors';
-import { buildPaginationMeta, isPlainObject, trimIfString } from '../../shared/input';
+import {
+  buildPaginationMeta,
+  isPlainObject,
+  parseOffsetPage,
+  trimIfString
+} from '../../shared/input';
 import { createChangedResult, createDryRunResult, createSuccessResult } from '../../shared/result';
 import type { CliResult } from '../../shared/types';
 import {
@@ -292,11 +297,11 @@ export function createHttpToolService(): HttpToolService {
     },
 
     listChildren: async ({ client, input }) => {
+      const pagination = parseOffsetPage(input);
       const validatedBody = ListToolSetV2BodySchema.parse({
         parentId: trimIfString(input.appId),
         ...(input.searchKey !== undefined ? { searchKey: input.searchKey } : {}),
-        ...(input.page !== undefined ? { pageNum: input.page } : {}),
-        ...(input.pageSize !== undefined ? { pageSize: input.pageSize } : {})
+        ...pagination.request
       });
 
       const data = await client.request<ListToolSetV2ResponseType>({
@@ -308,7 +313,7 @@ export function createHttpToolService(): HttpToolService {
       return createSuccessResult({
         data,
         meta: buildPaginationMeta({
-          validatedBody: validatedBody as Record<string, unknown>,
+          validatedBody: pagination.meta,
           total: data.total,
           count: data.list.length
         })

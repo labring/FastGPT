@@ -1,3 +1,4 @@
+import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { putGroupChangeOwner } from '@/web/support/user/team/group/api';
 import { Box, Flex, HStack, Input, Button, useDisclosure, Checkbox } from '@chakra-ui/react';
 import Avatar from '@fastgpt/web/components/common/Avatar';
@@ -9,7 +10,6 @@ import { type MemberGroupListItemType } from '@fastgpt/global/support/permission
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { type Omit } from '@fastgpt/web/components/common/DndDrag';
 import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
-import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 
 export function ChangeOwnerModal({
@@ -25,19 +25,16 @@ export function ChangeOwnerModal({
 
   const [searchKey, setSearchKey] = React.useState('');
 
-  const { data: members = [], ScrollData: MemberScrollData } = useScrollPagination<
-    any,
-    PaginationResponse<TeamMemberReadItemType<{ withGroupRole: true }>>
-  >(getTeamMembers, {
-    pageSize: 20,
-    params: {
-      status: TeamMemberStatusEnum.active,
-      searchKey
-    },
-    refreshDeps: [searchKey],
-    debounceWait: 200,
-    throttleWait: 500
-  });
+  const { data: members = [], scrollProps: memberScrollProps } = useScrollPagination(
+    getTeamMembers,
+    {
+      params: {
+        status: TeamMemberStatusEnum.active,
+        searchKey
+      },
+      debounceWait: 200
+    }
+  );
   const activeMembers = members.filter((item) => item.status === TeamMemberStatusEnum.active);
 
   const {
@@ -131,7 +128,7 @@ export function ChangeOwnerModal({
             maxH={'300px'}
             overflow={'auto'}
           >
-            <MemberScrollData>
+            <ScrollList {...memberScrollProps}>
               {activeMembers.map((item) => (
                 <Box
                   key={item.tmbId}
@@ -152,7 +149,7 @@ export function ChangeOwnerModal({
                   </Flex>
                 </Box>
               ))}
-            </MemberScrollData>
+            </ScrollList>
           </Flex>
         )}
 

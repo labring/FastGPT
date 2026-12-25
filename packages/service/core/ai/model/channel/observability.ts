@@ -11,7 +11,8 @@ import { getAiproxyClientByGroupId } from './client';
 export const searchChannelLogs = ({
   groupId,
   ...params
-}: Omit<GetChannelLogsQuery, 'channelType'> & {
+}: Omit<GetChannelLogsQuery, 'channelType' | 'offset'> & {
+  pageNum: number;
   groupId?: string;
 }): Promise<GetChannelLogsResponse> => getAiproxyClientByGroupId(groupId).logs.search(params);
 

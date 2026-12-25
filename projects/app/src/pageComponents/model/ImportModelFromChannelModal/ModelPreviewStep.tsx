@@ -6,7 +6,6 @@ import {
   Spinner,
   Switch,
   Table,
-  Tbody,
   Td,
   Th,
   Thead,
@@ -45,7 +44,8 @@ import type { ListItemType } from '@fastgpt/web/components/common/MySelect/type'
 import { SingleSelectFilter } from '@fastgpt/web/components/common/TagFilter';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
+import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { enableMapSet, produce, type Draft } from 'immer';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getImportPreviewFromChannel, getModelTemplates } from '@/web/core/ai/model/api';
@@ -768,7 +768,7 @@ const ModelPreviewStep = ({
     topPlaceholderHeight,
     bottomPlaceholderHeight,
     scrollToTop
-  } = useStaticVirtualList({
+  } = useVirtualListView({
     data: filteredPreviewItems,
     itemHeight: 64.5,
     overscan: 8
@@ -916,12 +916,11 @@ const ModelPreviewStep = ({
                         <col style={{ width: '64px' }} />
                         <col style={{ width: '64px' }} />
                       </colgroup>
-                      <Tbody>
-                        {topPlaceholderHeight > 0 && (
-                          <Tr h={topPlaceholderHeight + 'px'} aria-hidden>
-                            <Td colSpan={6} h={topPlaceholderHeight + 'px'} p={0} border={0} />
-                          </Tr>
-                        )}
+                      <VirtualTableBody
+                        colSpan={6}
+                        topPlaceholderHeight={topPlaceholderHeight}
+                        bottomPlaceholderHeight={bottomPlaceholderHeight}
+                      >
                         {virtualDataList.map(({ data: row }) => (
                           <ModelPreviewRow
                             key={row.providerModelSlug}
@@ -934,12 +933,7 @@ const ModelPreviewStep = ({
                             onActiveChange={handleActiveChange}
                           />
                         ))}
-                        {bottomPlaceholderHeight > 0 && (
-                          <Tr h={bottomPlaceholderHeight + 'px'} aria-hidden>
-                            <Td colSpan={6} h={bottomPlaceholderHeight + 'px'} p={0} border={0} />
-                          </Tr>
-                        )}
-                      </Tbody>
+                      </VirtualTableBody>
                     </Table>
                   )}
                 />

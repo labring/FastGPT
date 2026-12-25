@@ -12,6 +12,7 @@ import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
 import { replaceS3KeysToPreviewUrls } from '@fastgpt/service/common/s3/utils/preview';
 import {
+  DatasetDataListPageSizeLimit,
   GetDatasetDataListBodySchema,
   GetDatasetDataListResponseSchema,
   type GetDatasetDataListResponse
@@ -31,9 +32,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
     req,
     bodySchema: GetDatasetDataListBodySchema
   }).body;
-  const { offset, pageSize: rawPageSize } = parsePaginationRequest(req);
-
-  const pageSize = Math.min(rawPageSize, 30);
+  const { offset, pageSize } = parsePaginationRequest(req, DatasetDataListPageSizeLimit);
 
   const { teamId, collection } = await authDatasetCollection({
     req,

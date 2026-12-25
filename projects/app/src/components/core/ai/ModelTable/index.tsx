@@ -6,7 +6,6 @@ import {
   HStack,
   ModalBody,
   Table,
-  Tbody,
   Td,
   Th,
   Thead,
@@ -26,7 +25,8 @@ import CopyBox from '@fastgpt/web/components/common/String/CopyBox';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
-import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
+import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
+import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type {
@@ -119,7 +119,7 @@ const ModelTable = ({
     topPlaceholderHeight,
     bottomPlaceholderHeight,
     scrollToTop
-  } = useStaticVirtualList({ data: modelList, itemHeight: modelRowHeight, overscan: 10 });
+  } = useVirtualListView({ data: modelList, itemHeight: modelRowHeight, overscan: 10 });
   useEffect(() => {
     scrollToTop();
   }, [modelType, provider, search, scrollToTop]);
@@ -186,12 +186,11 @@ const ModelTable = ({
         renderBody={() => (
           <Table w={'100%'} minW={tableMinW} sx={{ tableLayout: 'fixed' }}>
             {columnGroup}
-            <Tbody>
-              {topPlaceholderHeight > 0 && (
-                <Tr aria-hidden>
-                  <Td colSpan={tableColumnCount} h={`${topPlaceholderHeight}px`} p={0} border={0} />
-                </Tr>
-              )}
+            <VirtualTableBody
+              colSpan={tableColumnCount}
+              topPlaceholderHeight={topPlaceholderHeight}
+              bottomPlaceholderHeight={bottomPlaceholderHeight}
+            >
               {virtualDataList.map(({ data: item }) => (
                 <Tr
                   key={
@@ -269,17 +268,7 @@ const ModelTable = ({
                   <Td fontSize={'sm'}>{item.priceLabel}</Td>
                 </Tr>
               ))}
-              {bottomPlaceholderHeight > 0 && (
-                <Tr aria-hidden>
-                  <Td
-                    colSpan={tableColumnCount}
-                    h={`${bottomPlaceholderHeight}px`}
-                    p={0}
-                    border={0}
-                  />
-                </Tr>
-              )}
-            </Tbody>
+            </VirtualTableBody>
           </Table>
         )}
       />

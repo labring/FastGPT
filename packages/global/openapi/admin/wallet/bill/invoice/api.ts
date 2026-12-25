@@ -1,8 +1,8 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
-import { IntSchema, NumSchema, optionalEmptyToUndefined } from '../../../../../common/zod';
+import { NumSchema, optionalEmptyToUndefined } from '../../../../../common/zod';
 import { InvoiceStatusReadSchema } from '../../../../../support/wallet/bill/invoice/type';
-import { PaginationPageSizeSchema, PaginationResponseSchema } from '../../../../api';
+import { OffsetPaginationParamsSchema, OffsetPaginationResponseSchema } from '../../../../api';
 
 export const InvoiceItemSchema = z.object({
   _id: ObjectIdSchema.meta({ description: '发票ID' }),
@@ -26,9 +26,7 @@ export const InvoiceItemSchema = z.object({
 });
 export type InvoiceItemType = z.infer<typeof InvoiceItemSchema>;
 
-export const InvoiceListBodySchema = z.object({
-  pageNum: IntSchema.positive().optional().default(1).meta({ description: '页码' }),
-  pageSize: PaginationPageSizeSchema,
+export const InvoiceListBodySchema = OffsetPaginationParamsSchema.extend({
   username: z
     .string()
     .trim()
@@ -38,7 +36,7 @@ export const InvoiceListBodySchema = z.object({
   teamName: z.string().trim().max(100).optional().meta({ description: '团队名称（模糊匹配）' }),
   teamId: optionalEmptyToUndefined(ObjectIdSchema).meta({ description: '团队ID（精确匹配）' })
 });
-export const InvoiceListResponseSchema = PaginationResponseSchema(InvoiceItemSchema);
+export const InvoiceListResponseSchema = OffsetPaginationResponseSchema(InvoiceItemSchema);
 export type InvoiceListBodyType = z.infer<typeof InvoiceListBodySchema>;
 export type InvoiceListResponseType = z.infer<typeof InvoiceListResponseSchema>;
 

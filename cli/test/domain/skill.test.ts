@@ -26,7 +26,7 @@ function createMockHttpClient({
 describe('PlatformSkillService (cli/src/domain/skill/platform-skill-service.ts)', () => {
   const service = createPlatformSkillService();
 
-  it('lists skills using page field, omitting parentId unless explicitly specified, or direct skillIds', async () => {
+  it('sends offsets for skill pages and skips pagination for direct skillIds', async () => {
     const capturedBodies: any[] = [];
     const client = createMockHttpClient({
       requestHandler: async ({ method, path, body }) => {
@@ -48,23 +48,25 @@ describe('PlatformSkillService (cli/src/domain/skill/platform-skill-service.ts)'
     expect(capturedBodies[0]).toMatchObject({
       source: 'mine',
       searchKey: 'helper',
-      page: 2,
+      offset: 10,
       pageSize: 10
     });
     expect(capturedBodies[0]).not.toHaveProperty('parentId');
     expect(capturedBodies[0]).not.toHaveProperty('pageNum');
+    expect(capturedBodies[0]).not.toHaveProperty('page');
     expect(pageRes.meta).toEqual({ total: 25, page: 2, pageSize: 10, hasMore: true, count: 1 });
 
     await service.list({
       client,
       input: { parentId: null, page: 1, pageSize: 10 }
     });
-    expect(capturedBodies[1]).toMatchObject({ parentId: null, page: 1, pageSize: 10 });
+    expect(capturedBodies[1]).toMatchObject({ parentId: null, offset: 0, pageSize: 10 });
 
     const idRes = await service.list({
       client,
-      input: { skillIds: [OBJECT_ID_SKILL] }
+      input: { skillIds: [OBJECT_ID_SKILL], page: 2, pageSize: 10 }
     });
+    expect(capturedBodies[2]).toEqual({ skillIds: [OBJECT_ID_SKILL] });
     expect(idRes.meta).toEqual({ total: 25, count: 1, hasMore: false });
   });
 
@@ -258,8 +260,8 @@ describe('PlatformSkillService (cli/src/domain/skill/platform-skill-service.ts)'
     const client = createMockHttpClient({
       requestHandler: async ({ method, path, body, query }) => {
         if (path === '/core/ai/skill/listV2') {
-          expect(body.type).toBe('folder');
-          return { total: 1, list: [{ _id: OBJECT_ID_FOLDER, name: 'Dir', type: 'folder' }] };
+          expect(body).toEqual({ type: 'folder', source: 'mine', offset: 20, pageSize: 20 });
+          return { total: 21, list: [{ _id: OBJECT_ID_FOLDER, name: 'Dir', type: 'folder' }] };
         }
         if (path === '/core/ai/skill/folder/create') {
           expect(method).toBe('POST');
@@ -280,7 +282,8 @@ describe('PlatformSkillService (cli/src/domain/skill/platform-skill-service.ts)'
       }
     });
 
-    const listed = await service.listFolders({ client, input: { source: 'mine', page: 1 } });
+    const listed = await service.listFolders({ client, input: { source: 'mine', page: 2 } });
+    expect(listed.meta).toMatchObject({ page: 2, pageSize: 20 });
     expect(listed.data?.list).toHaveLength(1);
 
     const created = await service.createFolder({ client, input: { name: 'Dir' } });

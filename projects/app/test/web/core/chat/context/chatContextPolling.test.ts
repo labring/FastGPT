@@ -42,7 +42,7 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
         mocks.setHistories(update);
         setData(update);
       }, []);
-      const fetchData = React.useCallback(
+      const refreshList = React.useCallback(
         async (options?: { init?: boolean; silent?: boolean }) => {
           mocks.loadHistories(options);
           if (mocks.getHistories.getMockImplementation()) {
@@ -54,12 +54,12 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
       );
 
       return {
-        ScrollData: () => null,
+        scrollProps: {},
         isLoading: false,
         isInitialLoading: false,
         setData: setHistories,
-        setTotal: vi.fn(),
-        fetchData,
+        removeFromPage: vi.fn(),
+        refreshList,
         data
       };
     }
@@ -184,7 +184,7 @@ describe('chat history lease polling lifecycle', () => {
         await vi.advanceTimersByTimeAsync(5000);
       });
       expect(document.querySelector('output')?.textContent).toBe(`${ChatGenerateStatusEnum.done}`);
-      expect(mocks.loadHistories).toHaveBeenCalledWith({ init: true, silent: true });
+      expect(mocks.loadHistories).toHaveBeenCalledWith({ silent: true });
       const idleCalls = mocks.poll.mock.calls.length;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15000);
@@ -272,9 +272,10 @@ describe('chat history lease polling lifecycle', () => {
       total: 1
     });
 
-    let ctx!: React.ContextType<typeof ChatContext>;
+    const useChat = () => useContextSelector(ChatContext, (v) => v);
+    let ctx!: ReturnType<typeof useChat>;
     const Probe = () => {
-      ctx = useContextSelector(ChatContext, (v) => v);
+      ctx = useChat();
       return React.createElement(
         'output',
         null,
