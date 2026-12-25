@@ -366,13 +366,18 @@ describe('useScrollPagination', () => {
 
   const renderLogs = async (
     root: Root,
-    api: () => Promise<CursorPaginationResponse<string, string>>,
-    options?: { pageSize?: number }
+    {
+      api,
+      pageSize
+    }: {
+      api: () => Promise<CursorPaginationResponse<string, string>>;
+      pageSize?: number;
+    }
   ) => {
     const useLogs = () =>
       useScrollPagination<Record<string, never>, string, string>(api, {
         mode: 'cursor',
-        ...options
+        ...(pageSize !== undefined ? { pageSize } : {})
       });
     let state: ReturnType<typeof useLogs>;
     function Logs() {
@@ -393,7 +398,7 @@ describe('useScrollPagination', () => {
       .mockResolvedValueOnce({ list: ['a'], nextCursor: 'abc' })
       .mockResolvedValueOnce({ list: ['b'] });
     try {
-      const state = await renderLogs(root, api, { pageSize: 50 });
+      const state = await renderLogs(root, { api, pageSize: 50 });
       await act(async () => {
         await state().loadMore();
       });
@@ -413,7 +418,7 @@ describe('useScrollPagination', () => {
       .mockResolvedValueOnce({ list: ['c'], nextCursor: 'def' })
       .mockResolvedValueOnce({ list: ['new'] });
     try {
-      const state = await renderLogs(root, api);
+      const state = await renderLogs(root, { api });
       await act(async () => {
         state().removeFromPage((rows) => rows.slice(1));
       });
@@ -447,7 +452,7 @@ describe('useScrollPagination', () => {
       .mockResolvedValueOnce({ list: ['a'], nextCursor: 'abc' })
       .mockRejectedValueOnce(new Error('failed'))
       .mockResolvedValueOnce({ list: ['b'] });
-    const state = await renderLogs(root, api);
+    const state = await renderLogs(root, { api });
     await act(async () => {
       await state().loadMore();
     });

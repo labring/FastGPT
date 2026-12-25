@@ -587,6 +587,7 @@ describe('useLinkedScroll', () => {
     await resolve(0, 'first-record');
     await render('second');
     expect(state.dataList).toEqual([]);
+    expect(state.response).toBeUndefined();
     expect(requests).toHaveLength(2);
     await resolve(1, 'second-record');
     expect(state.dataList).toEqual([{ id: 'second-record' }]);
