@@ -14,7 +14,6 @@
  * 供根 `eslint.config.mjs` 的 `fastgpt/no-ob-null-sentinel-columns` 规则消费。
  */
 export const OCEANBASE_NULL_SENTINEL_ALLOWLIST = Object.freeze([
-  'packages/dal/db/repos/aiModel/oceanbase/table.ts',
   'packages/dal/db/repos/app/oceanbase/table.ts',
   'packages/dal/db/repos/chat/oceanbase/table.ts',
   'packages/dal/db/repos/chatItem/oceanbase/table.ts',
