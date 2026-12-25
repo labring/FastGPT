@@ -1,6 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import type { ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
+import type { ChatAuthCheckDTO, ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { parseHeaderCert } from '../../support/permission/auth/common';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { assertChatPublishSource } from './publishSource/utils';
@@ -65,7 +65,7 @@ type AuthChatTargetCrudResult = {
 
 /** 判断会话是否属于编辑器未发布调试（chatTest）会话（兼容 publishSource 与旧 source 字段）。 */
 export const isTestChatRecord = (
-  chat?: { publishSource?: { type?: string }; source?: string } | null
+  chat?: Pick<ChatAuthCheckDTO, 'publishSource' | 'source'> | null
 ): boolean =>
   Boolean(
     chat &&
@@ -109,11 +109,7 @@ export const assertChatInterruptWriteAccess = ({
   isProxy,
   canWrite
 }: {
-  chat?: {
-    tmbId?: string;
-    publishSource?: { type?: string };
-    source?: string;
-  } | null;
+  chat?: Pick<ChatAuthCheckDTO, 'tmbId' | 'publishSource' | 'source'> | null;
   isTestChat?: boolean;
   authType?: string;
   apiKeyType?: ApiKeyTypeEnum;

@@ -81,6 +81,17 @@ export const authOutLink = async ({
   };
 };
 
+/** 外链对话鉴权后延迟构造脱敏 question 的可信上下文（供 /shareAuth/start Hook 共用）。 */
+type OutLinkChatQuestionContext = {
+  appId: string;
+  teamId: string;
+  publishSource: { type: ChatSourceEnum.share; id: string };
+  outLinkUid: string;
+  hasVerifiedMember: boolean;
+};
+
+export type ResolveOutLinkChatQuestionFn = (ctx: OutLinkChatQuestionContext) => Promise<string>;
+
 /** 校验外链聊天请求并返回后续聊天鉴权所需的发布配置。 */
 export async function authOutLinkChatStart({
   shareId,
@@ -91,13 +102,7 @@ export async function authOutLinkChatStart({
 }: AuthOutLinkChatProps & {
   shareId: string;
   /** 可选：仅在过期/配额/QPM 校验通过且配置了 hookUrl 时，按可信外链上下文延迟构造脱敏 question。 */
-  resolveQuestion?: (ctx: {
-    appId: string;
-    teamId: string;
-    publishSource: { type: ChatSourceEnum.share; id: string };
-    outLinkUid: string;
-    hasVerifiedMember: boolean;
-  }) => Promise<string>;
+  resolveQuestion?: ResolveOutLinkChatQuestionFn;
   req: NodeHttpRequest;
 }) {
   // get outLink and app

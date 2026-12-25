@@ -7,6 +7,7 @@ import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatAuthCheckDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import {
@@ -15,7 +16,10 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { assertChatPublishSource } from '@fastgpt/service/core/chat/publishSource/utils';
-import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
+import {
+  authOutLinkChatStart,
+  type ResolveOutLinkChatQuestionFn
+} from '@fastgpt/service/support/permission/publish/authChat';
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -24,6 +28,15 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
+
+type ChatCompletionAuthResult = Omit<AuthResponseType, 'app'> & {
+  app: AppEntityType;
+  isRoot?: boolean;
+  apiKeyType?: ApiKeyTypeEnum;
+  chat?: ChatAuthCheckDTO | null;
+  isTestChat: boolean;
+  canWrite: boolean;
+};
 
 /**
  * 鉴权 Chat Completions 头部请求，并返回后续对话运行需要的应用、团队和成员上下文。
@@ -46,20 +59,7 @@ export const authChatCompletionHeaderRequest = async ({
   authProxy?: ChatAuthProxy;
   customUid?: string;
   showSkillReferences?: boolean;
-}): Promise<
-  Omit<AuthResponseType, 'app'> & {
-    app: AppEntityType;
-    isRoot?: boolean;
-    apiKeyType?: ApiKeyTypeEnum;
-    chat?: {
-      tmbId?: string;
-      publishSource?: { type?: string };
-      source?: string;
-    } | null;
-    isTestChat: boolean;
-    canWrite: boolean;
-  }
-> => {
+}): Promise<ChatCompletionAuthResult> => {
   const {
     legacyAppId,
     parsedAppId,
@@ -195,28 +195,9 @@ export const authShareChatRequest = async ({
   shareId: string;
   chatId?: string;
   requestedSourceId?: string;
-  resolveQuestion?: (ctx: {
-    appId: string;
-    teamId: string;
-    publishSource: { type: ChatSourceEnum.share; id: string };
-    outLinkUid: string;
-    hasVerifiedMember: boolean;
-  }) => Promise<string>;
+  resolveQuestion?: ResolveOutLinkChatQuestionFn;
   req: NextApiRequest;
-}): Promise<
-  Omit<AuthResponseType, 'app'> & {
-    app: AppEntityType;
-    isRoot?: boolean;
-    apiKeyType?: ApiKeyTypeEnum;
-    chat?: {
-      tmbId?: string;
-      publishSource?: { type?: string };
-      source?: string;
-    } | null;
-    isTestChat: boolean;
-    canWrite: boolean;
-  }
-> => {
+}): Promise<ChatCompletionAuthResult> => {
   const {
     teamId,
     tmbId,

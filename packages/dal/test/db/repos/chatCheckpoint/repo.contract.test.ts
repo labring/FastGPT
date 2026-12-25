@@ -1454,6 +1454,66 @@ describe('ChatCheckpointRepository contract', () => {
           });
           expect(updatedCold.activeRun).toBeUndefined();
           expect(updatedCold.pendingInterrupts.map((item) => item.interruptId)).toEqual(['int-c']);
+
+          // 5) deleteByChat 条件 CAS：appVersionId / version（含 0 兼容 null 与缺失）/ requireNoActiveRun
+          const casScope = (chatId: string) => ({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId
+          });
+
+          // ① appVersionId 失配不删、匹配删除
+          await insertRawCheckpoint('chat-cas-ver-id', { appVersionId: 'ver-1', version: 2 });
+          expect(
+            await repo.deleteByChat({ ...casScope('chat-cas-ver-id'), appVersionId: 'ver-2' })
+          ).toBe(0);
+          expect(await repo.findByChat(casScope('chat-cas-ver-id'))).not.toBeNull();
+          expect(
+            await repo.deleteByChat({ ...casScope('chat-cas-ver-id'), appVersionId: 'ver-1' })
+          ).toBe(1);
+          expect(await repo.findByChat(casScope('chat-cas-ver-id'))).toBeNull();
+
+          // ② version 失配不删；version: 0 精确匹配 null / 缺失 / 0（不删 version: 1）
+          await insertRawCheckpoint('chat-cas-v1', { version: 1 });
+          expect(await repo.deleteByChat({ ...casScope('chat-cas-v1'), version: 0 })).toBe(0);
+          expect(await repo.deleteByChat({ ...casScope('chat-cas-v1'), version: 2 })).toBe(0);
+          expect(await repo.deleteByChat({ ...casScope('chat-cas-v1'), version: 1 })).toBe(1);
+
+          for (const [cid, verField] of [
+            ['chat-cas-v-null', { version: null }],
+            ['chat-cas-v-missing', {}],
+            ['chat-cas-v-zero', { version: 0 }]
+          ] as const) {
+            await insertRawCheckpoint(cid, { ...verField });
+            expect(await repo.deleteByChat({ ...casScope(cid), version: 1 })).toBe(0);
+            expect(await repo.deleteByChat({ ...casScope(cid), version: 0 })).toBe(1);
+            expect(await repo.findByChat(casScope(cid))).toBeNull();
+          }
+
+          // ③ requireNoActiveRun: 拒绝含活跃 activeRun 文档，放行 activeRun: null / 缺失文档
+          await insertRawCheckpoint('chat-cas-active', {
+            version: 1,
+            activeRun: {
+              runId: 'run-cas-1',
+              activeInterrupts: [intA],
+              consumedInterruptIds: [],
+              queuedAnswers: []
+            }
+          });
+          expect(
+            await repo.deleteByChat({ ...casScope('chat-cas-active'), requireNoActiveRun: true })
+          ).toBe(0);
+          expect((await repo.findActiveRunByChat(casScope('chat-cas-active')))?.runId).toBe(
+            'run-cas-1'
+          );
+          for (const [cid, activeField] of [
+            ['chat-cas-no-run-null', { activeRun: null }],
+            ['chat-cas-no-run-missing', {}]
+          ] as const) {
+            await insertRawCheckpoint(cid, { ...activeField });
+            expect(await repo.deleteByChat({ ...casScope(cid), requireNoActiveRun: true })).toBe(1);
+            expect(await repo.findByChat(casScope(cid))).toBeNull();
+          }
         });
       }
     });
