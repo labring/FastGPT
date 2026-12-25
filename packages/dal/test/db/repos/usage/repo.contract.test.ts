@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
@@ -1931,9 +1932,19 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     } else {
       const obDb = getOceanBaseDb();
       const otherTeamId = createEntityId();
+      const claimableTrainingId = createEntityId();
       const olderNoiseTime = buildRecentDate(20);
       await repo.createMany({
         items: [
+          {
+            _id: claimableTrainingId,
+            teamId,
+            tmbId: tmbA,
+            source: UsageSourceEnum.training,
+            appName: 'Claimable Training Bill',
+            totalPoints: 0,
+            time: insideTime
+          },
           ...Array.from({ length: 20 }, () => ({
             teamId: otherTeamId,
             tmbId: createEntityId(),
@@ -2081,15 +2092,16 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         label: 'usage.aggregateAdminCostPoints'
       });
 
-      const claimCaptured = await captureRolledBackTx((tx) =>
-        repo.claimTrainingBill({
+      const claimCaptured = await captureRolledBackTx(async (tx) => {
+        const claimed = await repo.claimTrainingBill({
           teamId,
-          usageId: id1.toHexString(),
+          usageId: claimableTrainingId,
           datasetId: createEntityId(),
           trainingCollectionId: createEntityId(),
           tx
-        })
-      );
+        });
+        expect(claimed).toBe(true);
+      });
       await assertOceanBaseExplainEntries({
         captured: claimCaptured,
         explainQueries,
@@ -2755,6 +2767,175 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         numZeroId.toHexString(),
         numThreeId.toHexString()
       ]);
+    }
+  });
+
+  it('returns empty results for invalid teamId under valid session/window/all scope and rejects invalid usageId without partial bulk writes', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sampleTime = buildRecentDate(2, 'T12:00:00.000Z');
+    const dateStart = new Date(sampleTime.getTime() - 60_000);
+    const dateEnd = new Date(sampleTime.getTime() + 60_000);
+
+    const billId = createEntityId();
+    const trainingBillId = createEntityId();
+    await repo.createMany({
+      items: [
+        {
+          _id: billId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.api,
+          appName: 'Valid Bill',
+          totalPoints: 4,
+          time: sampleTime
+        },
+        {
+          _id: trainingBillId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.training,
+          appName: 'Valid Training',
+          totalPoints: 0,
+          time: sampleTime
+        }
+      ]
+    });
+
+    // 基线正例：确认有效团队在同会话/时间窗/scope: all 下确有数据，避免空表假通过
+    const validFilter = {
+      teamId,
+      scope: { kind: 'all' as const },
+      dateStart,
+      dateEnd
+    };
+    expect((await repo.findTeamPage(validFilter)).total).toBe(2);
+    expect((await repo.findTeamExportPage(validFilter)).items).toHaveLength(2);
+    expect(
+      await repo.aggregateTeamDashboardPoints({
+        ...validFilter,
+        timezone: 'UTC',
+        granularity: 'day'
+      })
+    ).toEqual([
+      { date: new Date(`${sampleTime.toISOString().slice(0, 10)}T00:00:00.000Z`), totalPoints: 4 }
+    ]);
+
+    // 有效会话、有效时间窗与 scope: all 下传入非法 teamId，列表、导出与看板均短路返回空结果（含显式事务会话）
+    const invalidTeamFilter = {
+      teamId: 'invalid-id',
+      scope: { kind: 'all' as const },
+      dateStart,
+      dateEnd
+    };
+    expect(await repo.findTeamPage(invalidTeamFilter)).toEqual({ total: 0, list: [] });
+    expect(await repo.findTeamExportPage(invalidTeamFilter)).toEqual({ items: [] });
+    expect(
+      await repo.aggregateTeamDashboardPoints({
+        ...invalidTeamFilter,
+        timezone: 'UTC',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    await runInTransaction(
+      async (tx) => {
+        expect(await repo.findTeamPage({ ...invalidTeamFilter, tx })).toEqual({
+          total: 0,
+          list: []
+        });
+        expect(await repo.findTeamExportPage({ ...invalidTeamFilter, tx })).toEqual({
+          items: []
+        });
+        expect(
+          await repo.aggregateTeamDashboardPoints({
+            ...invalidTeamFilter,
+            timezone: 'UTC',
+            granularity: 'day',
+            tx
+          })
+        ).toEqual([]);
+      },
+      { repos: [UsageRepoToken] }
+    );
+
+    // 认领、单笔与批量累加传入非法 usageId 必须在写入前抛 ZodError
+    const expectInvalidUsageIdError = async (run: () => Promise<unknown>) => {
+      let caught: unknown;
+      try {
+        await run();
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ZodError);
+      expect((caught as ZodError).issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: ['usageId'] })])
+      );
+    };
+
+    await expectInvalidUsageIdError(() =>
+      repo.claimTrainingBill({
+        teamId,
+        usageId: 'invalid-usage-id',
+        datasetId: createEntityId(),
+        trainingCollectionId: createEntityId()
+      })
+    );
+    await expectInvalidUsageIdError(() =>
+      repo.incrementPoints({
+        teamId,
+        usageId: 'invalid-usage-id',
+        totalPointsDelta: 5
+      })
+    );
+    await expectInvalidUsageIdError(() =>
+      repo.bulkIncrementPoints({
+        items: [
+          {
+            teamId,
+            usageId: billId,
+            totalPointsDelta: 5,
+            bumpVersion: true,
+            touchTime: true
+          },
+          {
+            teamId,
+            usageId: 'invalid-usage-id',
+            totalPointsDelta: 1
+          }
+        ]
+      })
+    );
+
+    // 核对批量首项合法账单与训练账单均未被部分写入
+    if (ctx.dialect === 'mongo') {
+      const [billDoc, trainingDoc] = await Promise.all([
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(billId) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(trainingBillId) })
+      ]);
+      expect(billDoc?.totalPoints).toBe(4);
+      expect(billDoc?.__v).toBe(0);
+      expect(billDoc?.time).toEqual(sampleTime);
+      expect(trainingDoc?.trainingCollectionId).toBeUndefined();
+      expect(trainingDoc?.time).toEqual(sampleTime);
+    } else {
+      const [billRow, trainingRow] = await Promise.all([
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', billId)
+          .executeTakeFirstOrThrow(),
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', trainingBillId)
+          .executeTakeFirstOrThrow()
+      ]);
+      expect(billRow.total_points).toBe(4);
+      expect(billRow.version).toBe(0);
+      expect(billRow.time).toEqual(sampleTime);
+      expect(trainingRow.training_collection_id).toBeNull();
+      expect(trainingRow.time).toEqual(sampleTime);
     }
   });
 
