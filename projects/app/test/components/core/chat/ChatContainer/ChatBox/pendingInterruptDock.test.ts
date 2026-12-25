@@ -514,7 +514,9 @@ describe('PendingInterruptDock', () => {
   });
 
   it('keeps userInput draft mounted across paymentPause takeover and resume, and unmounts cleanly on terminal status or chat switch', async () => {
-    const formCard = createFormCard('int-form-keep', '填报节点', 'fieldKeep', true);
+    const formCardA = createFormCard('int-form-a', '填报节点A', 'fieldA', true);
+    const formCardB = createFormCard('int-form-keep', '填报节点B', 'fieldKeep', true);
+    const resignedFormCardA = createFormCard('int-form-a-resigned', '填报节点A', 'fieldA', true);
     const payCard: Extract<ClientInteractiveCard, { type: 'paymentPause' }> = {
       type: 'paymentPause',
       interruptId: 'int-pay-keep',
@@ -524,11 +526,17 @@ describe('PendingInterruptDock', () => {
     const onSubmitCard = vi.fn();
 
     const renderWithRecords = async (
-      records: readonly (ChatItemObjItemType & { dataId?: string })[]
+      records: readonly (ChatItemObjItemType & { dataId?: string })[],
+      activeIdOverride?: string
     ) => {
       const state = getActivePendingInteractiveState(records);
       const canMount = state.mountedDockCards.length > 0;
       const isHidden = canMount && state.hasPendingPaymentPause;
+      const activeInterruptId =
+        activeIdOverride &&
+        state.mountedDockCards.some((card) => card.interruptId === activeIdOverride)
+          ? activeIdOverride
+          : (state.mountedDockCards[0]?.interruptId ?? '');
 
       await act(async () => {
         root.render(
@@ -548,7 +556,7 @@ describe('PendingInterruptDock', () => {
                   },
                   React.createElement(PendingInterruptDock, {
                     cards: state.mountedDockCards,
-                    activeInterruptId: state.mountedDockCards[0]?.interruptId ?? '',
+                    activeInterruptId,
                     onSelectInterruptId: vi.fn(),
                     submittingIds: new Set<string>(),
                     isCancelling: false,
@@ -574,19 +582,22 @@ describe('PendingInterruptDock', () => {
       value: cards.map((interactive) => ({ interactive }))
     });
 
-    // 1. 早推 userInput 表单并输入草稿 'keep-9090'
-    await renderWithRecords([makeAi([formCard])]);
+    // 1. 双卡早推 A、B，在 B 填入草稿 'keep-B' 后切回 A
+    await renderWithRecords([makeAi([formCardA, formCardB])], formCardB.interruptId);
     await act(async () => {
-      testState.controls.get('fieldKeep')?.onChange?.('keep-9090');
+      testState.controls.get('fieldKeep')?.onChange?.('keep-B');
     });
     expect(
       (container.querySelector('input[data-field="fieldKeep"]') as HTMLInputElement)?.value
-    ).toBe('keep-9090');
+    ).toBe('keep-B');
+    await renderWithRecords([makeAi([formCardA, formCardB])], formCardA.interruptId);
 
-    // 2. 同轮追加 paymentPause(pending)：Dock 隐藏且禁止提交、原草稿保活
-    const payState = await renderWithRecords([makeAi([formCard, payCard])]);
+    // 2. 热提交 A 命中欠费并触发自动回读：历史返回 [payCard, 原 ID formCardB]（无 A 虚假已回复），Dock 隐藏且保活 B 草稿
+    const freshFormBClone = createFormCard('int-form-keep', '填报节点B', 'fieldKeep', true);
+    const payState = await renderWithRecords([makeAi([payCard, freshFormBClone])]);
     expect(payState.hasPendingPaymentPause).toBe(true);
     expect(payState.operableDockCards).toEqual([]);
+    expect(payState.mountedDockCards.map((c) => c.interruptId)).toEqual([formCardB.interruptId]);
     expect(
       container.querySelector('[data-testid="dock-wrapper"]')?.getAttribute('data-display')
     ).toBe('none');
@@ -594,33 +605,39 @@ describe('PendingInterruptDock', () => {
       'input[data-field="fieldKeep"]'
     ) as HTMLInputElement | null;
     expect(suspendedInput?.disabled).toBe(true);
-    expect(suspendedInput?.value).toBe('keep-9090');
+    expect(suspendedInput?.value).toBe('keep-B');
     expect(container.querySelector('button[type="submit"]')).toBeNull();
 
-    // 3. 欠费解除后 Dock 恢复可见且草稿完整保留，可直接提交
-    const freshFormClone = createFormCard('int-form-keep', '填报节点', 'fieldKeep', true);
-    const resumedState = await renderWithRecords([
-      makeAi([freshFormClone, { ...payCard, status: 'submitted' }])
-    ]);
+    // 3. 继续运行后恢复 [重签 A', 原 ID B]：B 未卸载且保留 'keep-B'，可直接提交
+    const resumedState = await renderWithRecords(
+      [
+        makeAi([
+          resignedFormCardA,
+          createFormCard('int-form-keep', '填报节点B', 'fieldKeep', true),
+          { ...payCard, status: 'submitted' }
+        ])
+      ],
+      formCardB.interruptId
+    );
     expect(resumedState.hasPendingPaymentPause).toBe(false);
     expect(
       (container.querySelector('input[data-field="fieldKeep"]') as HTMLInputElement)?.value
-    ).toBe('keep-9090');
+    ).toBe('keep-B');
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
     });
     expect(onSubmitCard).toHaveBeenCalledExactlyOnceWith({
       interruptId: 'int-form-keep',
-      payload: { fieldKeep: 'keep-9090' }
+      payload: { fieldKeep: 'keep-B' }
     });
 
     // 4. 卡片终态或切换会话后正常卸载
-    await renderWithRecords([makeAi([{ ...freshFormClone, status: 'submitted' }])]);
+    await renderWithRecords([makeAi([{ ...freshFormBClone, status: 'submitted' }])]);
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
-    await renderWithRecords([makeAi([freshFormClone], 'ai-2')]);
-    await renderWithRecords([makeAi([{ ...freshFormClone, status: 'expired' }], 'ai-2')]);
+    await renderWithRecords([makeAi([freshFormBClone], 'ai-2')]);
+    await renderWithRecords([makeAi([{ ...freshFormBClone, status: 'expired' }], 'ai-2')]);
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
-    await renderWithRecords([makeAi([freshFormClone], 'ai-3')]);
+    await renderWithRecords([makeAi([freshFormBClone], 'ai-3')]);
     await renderWithRecords([]);
     expect(container.querySelector('[data-testid="dock-wrapper"]')).toBeNull();
   });

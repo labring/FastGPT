@@ -136,7 +136,7 @@ version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
 
 - **纯唤醒加速器**：API 在 `enqueueActiveRunAnswers` 成功后 fire-and-forget 发布 `streamRedisCacheAdapter.publish('wf:cmd:{runId}', 'wake')`；Worker 单例 `WorkflowCommandMux` 复用 1 条动态 Pub/Sub 连接订阅本机活跃 `runId`，并配备 `1000ms` 本地兜底定时器。
 - **Redis 完全宕机仍 100% 正确**：即使 Redis Pub/Sub 订阅或发布完全失败，`WorkflowCommandMux` 仍保留本地 `1000ms` 兜底定时器定时唤醒 Worker 从 MongoDB Durable Inbox 拉取答卷，且静止收口时 `trySealActiveRun` 必然扫空 `queuedAnswers`。
-- **早推卡与原地热唤醒**：`WorkflowQueue` 在 `priority === 1` 的 `submit` 类交互挂起时立即调 `registerActiveInterrupt` 并早推 `pending` SSE 卡片；收到热答卷后在主循环串行调用 `applyHotInterruptAnswers`，同步回推 `submitted` SSE 卡片并立即重新入队对应分支；若容器节点运行中先收到同根兄弟答卷则暂存 `bufferedHotAnswers` 待容器重挂起即刻消费。
+- **早推卡与原地热唤醒**：`WorkflowQueue` 在 `priority === 1` 的 `submit` 类交互挂起时立即调 `registerActiveInterrupt` 并早推 `pending` SSE 卡片；收到热答卷后在主循环串行调用 `applyHotInterruptAnswers` 重新入队对应分支，仅在叶节点实际调用 `consumeLeafInterrupt` 消费热答卷后才经根流回推 `submitted` SSE 卡片并记录落盘（避免消费前欠费提前发出不可撤回的虚假回执）；若容器节点运行中先收到同根兄弟答卷则暂存 `bufferedHotAnswers` 待容器重挂起即刻消费。
 
 ---
 
@@ -158,7 +158,7 @@ version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
      - 若中途网络断流（`finalStatus === generating`），不关闭、不伪造、不拉黑任何卡片，仅解锁等待后续自动重连；
    - **终止对话**：点击 Dock 右上角「终止对话」图文胶囊按钮（`core/chat/sidebar/logout` + `终止对话`，hover 红字红图标）无二次确认弹窗直接调用 `POST /api/core/chat/interrupt/cancel`（带 in-flight loading/disabled 防连点重入），成功后刷新记录对齐 DB 的 `expired` 状态并恢复普通 `ChatInput`。
 2. **视觉布局对齐 Figma `948:28582`**：
-   - **`userInput` / `userSelect`**：采用固定 Header（左侧双行标题 + 可滚 Markdown `description`，右侧仅在 `N > 1` 时展示 `< 1 / N >` 分页器 + 「终止对话」按钮，390px 窄屏自适应换行）、中间可滚 Body（`maxH="45vh"`，`hideDescription` 避免重复渲染说明）与吸底固定 Footer（`size="md"` `36px` 提交按钮，经 `form={formId}` 触发表单校验与提交）；提交当前卡后按 `resolveNextActiveInterruptId` 顺延切至下一张且总数减 1，跨页保留未提交表单草稿；
+   - **`userInput` / `userSelect`**：整块 Dock 外框采用三段弹性布局并限高 `min(420px, 45vh)`——固定 Header（仅保留单行省略标题、右侧 `N > 1` 时的 `< 1 / N >` 分页器与「终止对话」按钮，390px 窄屏紧贴标题下方折行）、唯一滚动区 Body（顶部内联渲染 Markdown `description` 随表单一起滚动，表单/选择组件传 `hideDescription` 避免重复渲染）与吸底固定 Footer（`size="md"` `36px` 提交按钮，经 `form={formId}` 触发表单校验与提交）；提交当前卡后按 `resolveNextActiveInterruptId` 顺延切至下一张且总数减 1，跨页保留未提交表单草稿；
    - **`agentAsk` / `workflowBuilderPreview`**：独立渲染原生 `AgentAskComposer` / `WorkflowBuilderPreviewComposer`，不加外层包裹或额外按钮；
    - **`paymentPause`**：不进入 `PendingInterruptDock`、不隐藏底部普通 `ChatInput`，维持气泡内原版「灰字提示 + `继续运行` 按钮」交互。
 

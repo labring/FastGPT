@@ -2187,15 +2187,21 @@ export class WorkflowQueue {
       });
     }
 
-    // 存在 priority=0 欠费暂停时仅优先呈现欠费卡；其余普通交互则全部平级呈现，支持前端多卡并行操作。
+    // 存在 priority=0 欠费暂停时 SSE 仅优先推送欠费卡；但持久化历史需保留已早推且仍在断点中原 ID 挂起的兄弟卡，
+    // 避免欠费结束自动回读历史时卸载前端未提交表单草稿，同时绝不提前暴露未早推的新 ID 重签卡。
     const hasPaymentPause = finalInterrupts[0]?.priority === 0;
     const visibleInterrupts = hasPaymentPause
       ? finalInterrupts.filter((entry) => entry.priority === 0)
       : finalInterrupts;
+    const persistedInterrupts = hasPaymentPause
+      ? finalInterrupts.filter(
+          (entry) => entry.priority === 0 || this.earlyEmittedInterruptIds.has(entry.interruptId)
+        )
+      : finalInterrupts;
     const clientCards: ClientInteractiveCard[] = visibleInterrupts.map((entry) =>
       buildClientInteractiveCardFromInterrupt({ entry })
     );
-    const persistedCards: PersistedInteractiveCard[] = visibleInterrupts.map((entry) =>
+    const persistedCards: PersistedInteractiveCard[] = persistedInterrupts.map((entry) =>
       buildPersistedInteractiveCardFromInterrupt({ entry })
     );
     const clientCard = clientCards[0];
