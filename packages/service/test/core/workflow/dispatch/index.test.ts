@@ -737,15 +737,18 @@ describe('dispatchWorkFlow explicit stop lifecycle', () => {
 
   it('initializes root memory from histories before running nodes and preserves untouched memories', async () => {
     const baseline = { untouched: { value: 'history' } };
+    const isolatedSandboxUid = 'share:0123456789abcdef0123456789abcdef';
     let observed = false;
     vi.spyOn(callbackMap, FlowNodeTypeEnum.workflowStart).mockImplementationOnce(async (props) => {
       expect(props).not.toHaveProperty('memoryContext');
       expect(getWorkflowContext().memoryContext.toRecord()).toEqual(baseline);
+      expect(getWorkflowContext().sandboxContext?.userId).toBe(isolatedSandboxUid);
       observed = true;
       return { system_memories: { updated: { value: 42 } } };
     });
     const result = await dispatchWorkFlow({
       ...createParams(),
+      sandboxUserId: isolatedSandboxUid,
       histories: [
         { obj: ChatRoleEnum.AI, value: [{ text: { content: 'previous' } }], memories: baseline }
       ]

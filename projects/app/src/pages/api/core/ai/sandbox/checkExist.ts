@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { authSandboxSession } from '@/service/core/sandbox/auth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -25,7 +26,8 @@ async function handler(req: ApiRequestProps): Promise<SandboxCheckExistResponse>
     sourceType,
     sourceId,
     chatId,
-    outLinkAuthData
+    outLinkAuthData,
+    allowMissingChat: true
   });
   const { uid, sourceType: resolvedSourceType, sourceId: resolvedSourceId } = authResult;
   const availability = await resolveSandboxSessionAvailability(authResult);
@@ -36,6 +38,13 @@ async function handler(req: ApiRequestProps): Promise<SandboxCheckExistResponse>
     return SandboxCheckExistResponseSchema.parse({
       exists: false,
       unavailableReason: availability.reason
+    });
+  }
+
+  // 新空白 App 会话尚未落库时不查询物理沙盒实例，避免存在性探测且防止误亮旧沙盒图标。
+  if (resolvedSourceType === ChatSourceTypeEnum.app && !authResult.chat) {
+    return SandboxCheckExistResponseSchema.parse({
+      exists: false
     });
   }
   if (!uid) {

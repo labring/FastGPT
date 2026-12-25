@@ -113,6 +113,8 @@ type Props = Pick<
   requestId?: string;
   /** 可选：跨进程文件授权清单，供 Worker 校验并懒签发临时 URL。 */
   authorizedFileManifest?: readonly AuthorizedFileManifestItem[];
+  /** 可选：经命名空间隔离后的沙盒运行主体 ID，与业务 `uid` 解耦；未传时回落 `uid`（如站内成员调用）。 */
+  sandboxUserId?: string;
   /** 可选：外部停止信号（如 Worker CAS 失租中止信号或 v1 run 级断连信号），与内部 stopSignal 合并传播。 */
   externalStopSignal?: AbortSignal;
 };
@@ -164,6 +166,7 @@ export async function dispatchWorkFlow({
   entryModerationChecked,
   requestId,
   authorizedFileManifest,
+  sandboxUserId,
   externalStopSignal,
   ...data
 }: Props & WorkflowUsageProps): Promise<DispatchFlowResponse> {
@@ -411,7 +414,7 @@ export async function dispatchWorkFlow({
           sourceType: runningAppInfo.sourceType,
           sourceId: runningAppInfo.sourceId,
           teamId: runningAppInfo.teamId,
-          userId: data.uid,
+          userId: sandboxUserId ?? data.uid,
           chatId,
           responseChatItemId
         }

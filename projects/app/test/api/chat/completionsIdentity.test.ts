@@ -20,6 +20,7 @@ import { insertAppDoc } from '@test/utils/appFixture';
 import { countChatDocs, findOneChatDoc, insertRawChatDocs } from '@test/utils/chatFixture';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { Call } from '@test/utils/request';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -143,6 +144,12 @@ describe.each([
       expect(dispatchWorkFlow).toHaveBeenCalledWith(
         expect.objectContaining({
           uid: customUid || auth.tmbId,
+          sandboxUserId: resolveAppSandboxUserId({
+            type: 'personalApiKey',
+            tmbId: auth.tmbId,
+            apiKeyId: auth.apiKeyId,
+            customUid: customUid || undefined
+          }),
           runningUserInfo: expect.objectContaining({ tmbId: expect.anything() })
         })
       );
@@ -251,13 +258,67 @@ describe.each([
       } else {
         expect(jsonRes).not.toHaveBeenCalled();
         expect(sseErrRes).not.toHaveBeenCalled();
-        expect(dispatchWorkFlow).toHaveBeenCalledWith(expect.objectContaining({ uid: 'u1' }));
+        expect(dispatchWorkFlow).toHaveBeenCalledWith(
+          expect.objectContaining({
+            uid: 'u1',
+            sandboxUserId: resolveAppSandboxUserId({
+              type: 'share',
+              outLinkId: String(link._id),
+              outLinkUid: 'u1'
+            })
+          })
+        );
         expect(after?.publishSource?.type).toBe('share');
         expect(String(after?.publishSource?.id)).toBe(String(link._id));
         expect(after).not.toHaveProperty('shareId');
       }
     }
   );
+
+  it('propagates isolated sandboxUserId for app API keys with and without customUid', async () => {
+    const appKey = await injectRepo(OpenApiRepoToken).create({
+      data: {
+        type: ApiKeyTypeEnum.app,
+        teamId: String(auth.teamId),
+        tmbId: String(auth.tmbId),
+        appId,
+        apiKey: 'identity-app-key',
+        name: 'App key'
+      }
+    });
+    const appKeyAuth = {
+      ...auth,
+      apiKeyType: ApiKeyTypeEnum.app,
+      apiKeyId: String(appKey._id),
+      boundAppId: appId,
+      legacyAppId: appId,
+      appId
+    };
+
+    for (const customUid of [undefined, 'ext-user-1']) {
+      vi.mocked(dispatchWorkFlow).mockClear();
+      const res = await Call(handler, {
+        auth: appKeyAuth,
+        headers: {},
+        body: {
+          chatId: customUid ? 'app-key-custom-chat' : 'app-key-default-chat',
+          customUid,
+          messages: [{ role: 'user', content: 'hi' }]
+        }
+      });
+      expect(res.code, String(res.error)).toBe(200);
+      expect(dispatchWorkFlow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sandboxUserId: resolveAppSandboxUserId({
+            type: 'appApiKey',
+            appId,
+            apiKeyId: String(appKey._id),
+            customUid
+          })
+        })
+      );
+    }
+  });
 
   it('defaults showRunningStatus to true for header auth while honoring explicit false on OutLink', async () => {
     vi.mocked(dispatchWorkFlow).mockImplementation(async (params: any) => {

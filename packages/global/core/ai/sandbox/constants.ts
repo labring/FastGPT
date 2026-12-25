@@ -181,6 +181,8 @@ export enum SandboxUnavailableReasonEnum {
 
 /** Chat Test 保存本轮实际 Sandbox 开关的 metadata key。 */
 export const APP_SANDBOX_ENABLED_CHAT_METADATA_KEY = 'appSandboxEnabled';
+/** 单应用 MCP 发布启用 authProxy 代理成员运行时的服务端 metadata 标记（禁止客户端写入）。 */
+export const MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY = 'mcpPublishAuthProxy';
 
 // ---- 沙盒异常事件域枚举（级别、时间范围、保留天数与关键词上限统一复用 common/opsEvent） ----
 export const SandboxEventOperationValues = [

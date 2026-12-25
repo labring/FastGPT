@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   enqueueSandboxDiskCheck: vi.fn(),
   getAgentSandboxDiskBytes: vi.fn(),
   getSandboxClient: vi.fn(),
+  resolveRuntimePath: vi.fn(),
   writeFiles: vi.fn()
 }));
 
@@ -98,6 +99,14 @@ describe('sandbox upload API', () => {
       uploadedContent = await readWebStream(entry.data);
       return [{ path: entry.path, bytesWritten: uploadedContent.length, error: null }];
     });
+    mocks.resolveRuntimePath.mockImplementation(
+      (path: string, options?: { allowAbsolutePath?: boolean }) => {
+        if (path.startsWith('/') && !options?.allowAbsolutePath) {
+          throw new Error('Absolute sandbox paths are not allowed');
+        }
+        return `/workspace/sessions/chat-1/${path}`;
+      }
+    );
     mocks.getSandboxClient.mockResolvedValue({
       opensandbox: {
         sandboxId: 'sandbox-1',
@@ -116,7 +125,7 @@ describe('sandbox upload API', () => {
         userId: 'user-1'
       }),
       runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
-      resolveRuntimePath: (path: string) => `/workspace/sessions/chat-1/${path}`
+      resolveRuntimePath: mocks.resolveRuntimePath
     });
   });
 
@@ -174,6 +183,46 @@ describe('sandbox upload API', () => {
         sourceType: ChatSourceTypeEnum.app
       })
     );
+    expect(mocks.resolveRuntimePath).toHaveBeenCalledWith('uploads/a.txt', {
+      allowAbsolutePath: false
+    });
+  });
+
+  it('fails fast with HTTP 400 before getSandboxClient on invalid app paths while preserving skillEdit behavior', async () => {
+    for (const invalidPath of [
+      '/home/sandbox/workspace/sessions/chat-1/a.txt',
+      '../other/a.txt',
+      'a\\b.txt',
+      'a\x00.txt'
+    ]) {
+      const appReq = createReq();
+      appReq.query.path = invalidPath;
+      await expect(handler(appReq, createReq())).rejects.toMatchObject({
+        statusCode: 400
+      });
+    }
+    expect(mocks.getSandboxClient).not.toHaveBeenCalled();
+    expect(mocks.writeFiles).not.toHaveBeenCalled();
+
+    mocks.authSandboxRuntimeSession.mockResolvedValueOnce({
+      uid: 'skillEdit',
+      teamId: 'team-1',
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: '507f1f77bcf86cd799439012'
+    });
+    const skillReq = createReq();
+    skillReq.query = {
+      skillId: '507f1f77bcf86cd799439012',
+      chatId: 'edit-debug',
+      path: '/home/sandbox/workspace/SKILL.md'
+    };
+    await expect(handler(skillReq, createReq())).resolves.toEqual({
+      path: '/home/sandbox/workspace/SKILL.md',
+      bytesWritten: 4
+    });
+    expect(mocks.resolveRuntimePath).toHaveBeenLastCalledWith('/home/sandbox/workspace/SKILL.md', {
+      allowAbsolutePath: true
+    });
   });
 
   it('rejects an oversized Content-Length after auth with HTTP 413', async () => {

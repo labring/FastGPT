@@ -3,8 +3,13 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { getAuthorizedSandboxClient } from '@/service/core/sandbox/runtime';
-import type { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import { authSandboxRuntimeSession } from '@/service/core/sandbox/access';
+import { assertAuthorizedSandboxRequestPath } from '@/service/core/sandbox/runtime';
+import {
+  getSandboxClient,
+  type SandboxClient
+} from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
 import { ZipArchive, type Archiver } from 'archiver';
 import { SandboxDownloadBodySchema } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -13,18 +18,21 @@ import {
   resolveSandboxDownloadTarget
 } from '@fastgpt/service/core/ai/sandbox/application/file';
 
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 
 export const writeDirectoryArchiveResponse = async ({
   sandbox,
   archive,
   res,
-  path
+  path,
+  allowAbsolutePath
 }: {
   sandbox: SandboxClient;
   archive: Archiver;
   res: NextApiResponse;
   path: string;
+  allowAbsolutePath?: boolean;
 }) => {
   let onArchiveError: ((err: Error) => void) | undefined;
   let archiveError: Error | undefined;
@@ -39,7 +47,13 @@ export const writeDirectoryArchiveResponse = async ({
 
   archive.pipe(res);
   try {
-    await addDirectoryToArchive({ sandbox, archive, dirPath: path, archivePath: '' });
+    await addDirectoryToArchive({
+      sandbox,
+      archive,
+      dirPath: path,
+      archivePath: '',
+      ...(allowAbsolutePath !== undefined ? { allowAbsolutePath } : {})
+    });
     if (archiveError) {
       throw archiveError;
     }
@@ -87,7 +101,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
       bodySchema: SandboxDownloadBodySchema
     }).body;
 
-  const { sandbox } = await getAuthorizedSandboxClient({
+  const session = await authSandboxRuntimeSession({
     customUid,
     authProxy,
     req,
@@ -97,8 +111,26 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
     outLinkAuthData,
     per: ReadPermissionVal
   });
+  assertAuthorizedSandboxRequestPath({
+    sourceType: session.sourceType,
+    chatId,
+    path
+  });
+  const sandbox = await getSandboxClient(
+    buildSandboxClientQueryFromChatSource({
+      sourceType: session.sourceType,
+      sourceId: session.sourceId,
+      userId: session.uid,
+      chatId
+    })
+  );
+  const allowAbsolutePath = session.sourceType !== ChatSourceTypeEnum.app;
 
-  const { providerPath, isDirectory, size } = await resolveSandboxDownloadTarget(sandbox, path);
+  const { providerPath, isDirectory, size } = await resolveSandboxDownloadTarget({
+    sandbox,
+    path,
+    allowAbsolutePath
+  });
 
   if (isDirectory) {
     const isRoot = path === '.' || path === '';
@@ -115,7 +147,8 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
       sandbox,
       archive: new ZipArchive({ zlib: { level: 9 } }),
       res,
-      path
+      path,
+      allowAbsolutePath
     });
   } else {
     await writeFileStreamResponse({ sandbox, res, providerPath, fileSize: size });

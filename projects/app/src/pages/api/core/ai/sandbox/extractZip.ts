@@ -64,6 +64,8 @@ async function handler(
     outLinkAuthData,
     per: WritePermissionVal
   });
+  // 二次锁死相对会话目录边界，与 SandboxExtractZipPathSchema 共同阻止绝对路径与目录穿越。
+  sandbox.resolveRuntimePath(path, { allowAbsolutePath: false });
   const { sessionWorkDirectory } = sandbox.getRuntimePaths();
 
   // Docker 在 runWithRecovery 内检查软限并启用 prlimit --fsize（非 Docker 零开销返回 enabled:false）；

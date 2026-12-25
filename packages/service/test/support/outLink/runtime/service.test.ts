@@ -13,6 +13,7 @@ import {
   dispatchOutlinkProviderMessage,
   runOutlinkRuntime
 } from '@fastgpt/service/support/outLink/runtime/service';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import type {
   OutlinkResponder,
   OutlinkResponseEvent
@@ -690,6 +691,45 @@ describe('runOutlinkRuntime', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('passes an isolated channel sandboxUserId and never falls back to outLinkConfig.tmbId when chatUserId is empty', async () => {
+    const respond = vi.fn<OutlinkResponder>(async (events) => {
+      for await (const _event of events) {
+        // consume stream
+      }
+    });
+
+    await runOutlinkRuntime({
+      outLinkConfig,
+      message: { ...message, chatUserId: 'feishu-user-42' },
+      respond
+    });
+    expect(dispatchWorkFlow).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        uid: 'feishu-user-42',
+        sandboxUserId: resolveAppSandboxUserId({
+          type: 'channel',
+          outLinkId: String(outLinkConfig._id),
+          chatUserId: 'feishu-user-42'
+        })
+      })
+    );
+
+    await runOutlinkRuntime({
+      outLinkConfig,
+      message: { ...message, messageId: 'msg-empty-uid', chatUserId: '' },
+      respond
+    });
+    const lastCall = vi.mocked(dispatchWorkFlow).mock.calls.at(-1)?.[0];
+    const expectedAnonymous = resolveAppSandboxUserId({
+      type: 'channel',
+      outLinkId: String(outLinkConfig._id),
+      chatUserId: ''
+    });
+    expect(lastCall?.sandboxUserId).toBe(expectedAnonymous);
+    expect(lastCall?.sandboxUserId).not.toBe(outLinkConfig.tmbId);
+    expect(lastCall?.uid).not.toBe(outLinkConfig.tmbId);
   });
 });
 

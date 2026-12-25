@@ -17,6 +17,7 @@ import {
   assertDockerSandboxWorkspaceWritable,
   rethrowSandboxDiskQuotaExceededError
 } from './quota';
+import { trimSandboxPathRight } from '../utils';
 
 export type SandboxUrlFile = {
   path: string;
@@ -129,21 +130,33 @@ export async function writeUrlFilesToSandbox({
   }
 }
 
+const assertWithinSessionDirectory = (sandbox: SandboxClient, resolvedPath: string) => {
+  const sessionRoot = trimSandboxPathRight(sandbox.getRuntimePaths().sessionWorkDirectory);
+  if (resolvedPath !== sessionRoot && !resolvedPath.startsWith(`${sessionRoot}/`)) {
+    throw new Error('Sandbox path is outside session directory');
+  }
+};
+
 /**
  * 解析沙盒下载目标路径并查询其类型与体积。
  *
  * 当 provider 查询不到元数据时，对根路径和以斜杠结尾的路径按目录兜底，避免下载根工作区时误判为单文件。
  */
-export async function resolveSandboxDownloadTarget(
-  sandbox: SandboxClient,
-  path: string
-): Promise<{
+export async function resolveSandboxDownloadTarget({
+  sandbox,
+  path,
+  allowAbsolutePath = true
+}: {
+  sandbox: SandboxClient;
+  path: string;
+  allowAbsolutePath?: boolean;
+}): Promise<{
   providerPath: string;
   isDirectory: boolean;
   size?: number;
 }> {
   const providerPath = sandbox.resolveRuntimePath(path, {
-    allowAbsolutePath: true,
+    allowAbsolutePath,
     allowOutsideWorkspace: false
   });
   const fileInfoMap = await sandbox.runWithRecovery(() =>
@@ -172,20 +185,27 @@ export async function addDirectoryToArchive({
   archive,
   dirPath,
   archivePath,
-  depth = 0
+  depth = 0,
+  allowAbsolutePath = true
 }: {
   sandbox: SandboxClient;
   archive: SandboxDirectoryArchive;
   dirPath: string;
   archivePath: string;
   depth?: number;
+  allowAbsolutePath?: boolean;
 }): Promise<void> {
   if (depth > MAX_ARCHIVE_DEPTH) return;
 
+  // depth === 0 的入口路径来自调用方，按 allowAbsolutePath 拦截绝对路径；
+  // 递归子节点路径来自 listDirectory 返回的绝对路径，受限会话模式下仍须校验未越出 sessionWorkDirectory。
   const providerDirPath = sandbox.resolveRuntimePath(dirPath, {
-    allowAbsolutePath: true,
+    allowAbsolutePath: depth > 0 || allowAbsolutePath,
     allowOutsideWorkspace: false
   });
+  if (!allowAbsolutePath) {
+    assertWithinSessionDirectory(sandbox, providerDirPath);
+  }
   const entries =
     depth === 0
       ? await sandbox.runWithRecovery(() => sandbox.opensandbox.listDirectory(providerDirPath))
@@ -200,13 +220,17 @@ export async function addDirectoryToArchive({
         archive,
         dirPath: entry.path,
         archivePath: entryArchivePath,
-        depth: depth + 1
+        depth: depth + 1,
+        allowAbsolutePath
       });
     } else {
       const providerFilePath = sandbox.resolveRuntimePath(entry.path, {
         allowAbsolutePath: true,
         allowOutsideWorkspace: false
       });
+      if (!allowAbsolutePath) {
+        assertWithinSessionDirectory(sandbox, providerFilePath);
+      }
       archive.append(Readable.from(sandbox.opensandbox.readFileStream(providerFilePath)), {
         name: entryArchivePath
       });

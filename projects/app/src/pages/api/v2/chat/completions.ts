@@ -60,6 +60,7 @@ import { runAppChatCompletionsViaTransport } from '@/service/core/workflow/compl
 import { writeStoppedChatCompletionResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import type { WorkflowStreamResponseContext } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
+import { resolveShareSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import {
   getCompletionStartHookText,
   normalizeCompletionMessages
@@ -126,6 +127,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       responseAllData,
       canReadModerationRecords,
       outLinkUserId = customUid,
+      sandboxUserId,
       hasVerifiedMember,
       isAnonymousVisitor,
       showRunningStatus
@@ -347,6 +349,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       teamId,
       tmbId: String(tmbId),
       uid: String(outLinkUserId || tmbId),
+      sandboxUserId,
       runningAppId,
       versionId: versionId ? String(versionId) : undefined,
       saveChatId,
@@ -458,6 +461,7 @@ const authShareChat = async ({
     app: AppEntityType;
     isRoot?: boolean;
     apiKeyType?: ApiKeyTypeEnum;
+    sandboxUserId: string;
   }
 > => {
   const {
@@ -495,6 +499,13 @@ const authShareChat = async ({
     }
   }
 
+  const sandboxUserId = resolveShareSandboxUserId({
+    hasVerifiedMember,
+    tmbId,
+    outLinkId: String(publishSource.id),
+    outLinkUid: uid
+  });
+
   return {
     publishSource,
     sourceName,
@@ -508,6 +519,7 @@ const authShareChat = async ({
     responseAllData: app.type === AppTypeEnum.workflowTool,
     showCite,
     outLinkUserId: uid,
+    sandboxUserId,
     hasVerifiedMember,
     isRoot,
     isAnonymousVisitor: !hasVerifiedMember,

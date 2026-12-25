@@ -101,6 +101,7 @@ describe('sandbox extractZip API', () => {
       stderr: ''
     });
     mocks.getSandboxClient.mockResolvedValue({
+      resolveRuntimePath: vi.fn((p: string) => `/workspace/sessions/chat-1/${p}`),
       getRuntimePaths: () => ({
         workspaceRoot: '/workspace',
         sessionWorkDirectory: '/workspace/sessions/chat-1'

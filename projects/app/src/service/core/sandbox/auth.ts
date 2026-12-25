@@ -1,12 +1,15 @@
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
-import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { getAgentSandboxProxyConfig } from '@fastgpt/service/core/ai/sandbox/config';
 import { timingSafeEqual } from 'crypto';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { getChatPublishSourceType } from '@fastgpt/global/common/chat/publishSource';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { EDIT_DEBUG_SANDBOX_CHAT_ID } from '@fastgpt/service/core/ai/skill/edit/config';
 import type { ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
 
@@ -19,6 +22,8 @@ export type AuthSandboxSessionParams = {
   authProxy?: ChatAuthProxy;
   outLinkAuthData?: OutLinkChatAuthProps;
   per?: number;
+  /** 仅 `checkExist` 等创建前探活接口传 true；App 沙盒操作接口默认要求父会话已存在。 */
+  allowMissingChat?: boolean;
 };
 
 export type SandboxSessionAuthResult = {
@@ -32,7 +37,7 @@ export type SandboxSessionAuthResult = {
 /**
  * 统一沙盒 API 会话访问控制鉴权。
  * API 边界已将 appId/skillId 转成 sourceType/sourceId；这里按标准 chat source
- * 分发到对应权限体系。Workflow Builder 复用 App 写权限，但保留独立聊天和 Sandbox 身份。
+ * 分发到对应权限体系，并输出经命名空间隔离的 `uid`（`sandboxUserId`）。
  */
 export async function authSandboxSession({
   req,
@@ -42,14 +47,19 @@ export async function authSandboxSession({
   customUid,
   authProxy,
   outLinkAuthData,
-  per = ReadPermissionVal
+  per = ReadPermissionVal,
+  allowMissingChat
 }: AuthSandboxSessionParams): Promise<SandboxSessionAuthResult> {
   if (sourceType === ChatSourceTypeEnum.skillEdit && chatId !== EDIT_DEBUG_SANDBOX_CHAT_ID) {
     throw new Error('Skill edit sandbox only supports edit-debug chat');
   }
 
+  // App 沙盒接口默认要求会话已落库（仅 checkExist 显式传 true）；skillEdit 固定使用 edit-debug 虚拟会话。
+  const resolvedAllowMissingChat = allowMissingChat ?? sourceType !== ChatSourceTypeEnum.app;
+
   const authResult = await authChatTargetCrud({
-    allowMissingChat: true,
+    allowMissingChat: resolvedAllowMissingChat,
+    resolveSandboxUserId: true,
     req,
     authToken: true,
     authApiKey: true,
@@ -62,20 +72,49 @@ export async function authSandboxSession({
     per
   });
 
-  // 普通 Chat 鉴权只证明会话可访问；写入沙盒文件时还需要显式校验 App 写权限。
-  if (sourceType === ChatSourceTypeEnum.app && per !== ReadPermissionVal && !authResult.isProxy) {
-    await authApp({
-      req,
-      authToken: true,
-      authApiKey: true,
-      authAppApiKey: true,
-      appId: authResult.sourceId,
-      per
-    });
+  // App 沙盒边界：单应用 Key 与 customUid 调用只能访问匹配的 API 来源会话，
+  // 禁止借已有 online/share 会话 ID 跨身份访问其他主体的沙盒或跨 Key 混用。
+  // （显式 customUid 与 chat.outLinkUid 的匹配已由前置 assertChatAccess 统一拦截）
+  if (sourceType === ChatSourceTypeEnum.app && authResult.chat) {
+    const chatSource = getChatPublishSourceType(authResult.chat);
+    if (authResult.apiKeyType === ApiKeyTypeEnum.app) {
+      if (chatSource !== ChatSourceEnum.api) {
+        throw ChatErrEnum.unAuthChat;
+      }
+      const effectiveCustomUid = customUid || authResult.chat.outLinkUid || undefined;
+      if (
+        !effectiveCustomUid &&
+        authResult.chat.publishSource?.id &&
+        authResult.apiKeyId &&
+        String(authResult.chat.publishSource.id) !== String(authResult.apiKeyId)
+      ) {
+        throw ChatErrEnum.unAuthChat;
+      }
+    } else if (customUid !== undefined) {
+      if (chatSource !== ChatSourceEnum.api) {
+        throw ChatErrEnum.unAuthChat;
+      }
+      if (
+        authResult.chat.publishSource?.id &&
+        authResult.apiKeyId &&
+        String(authResult.chat.publishSource.id) !== String(authResult.apiKeyId)
+      ) {
+        throw ChatErrEnum.unAuthChat;
+      }
+    }
+  }
+
+  // 外链会话始终只读，禁止通过写操作接口提权；其余鉴权模式已由 authChatTargetCrud 按 per 校验。
+  if (
+    sourceType === ChatSourceTypeEnum.app &&
+    per !== ReadPermissionVal &&
+    authResult.authType === AuthUserTypeEnum.outLink
+  ) {
+    throw AppErrEnum.unAuthApp;
   }
 
   return {
-    uid: authResult.uid,
+    uid: authResult.sandboxUserId,
     teamId: authResult.teamId,
     sourceType: authResult.sourceType,
     sourceId: authResult.sourceId,

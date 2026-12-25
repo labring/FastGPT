@@ -1,6 +1,8 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { authSandboxRuntimeSession } from '@/service/core/sandbox/access';
+import { assertAuthorizedSandboxRequestPath } from '@/service/core/sandbox/runtime';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
@@ -41,6 +43,11 @@ async function handler(
     outLinkAuthData,
     per: WritePermissionVal
   });
+  assertAuthorizedSandboxRequestPath({
+    sourceType: session.sourceType,
+    chatId,
+    path
+  });
 
   const maxFileBytes = getAgentSandboxDiskBytes(session.sourceType);
   const contentLengthHeader = req.headers['content-length'];
@@ -66,7 +73,9 @@ async function handler(
     })
   );
 
-  const providerPath = sandbox.resolveRuntimePath(path, { allowAbsolutePath: true });
+  const providerPath = sandbox.resolveRuntimePath(path, {
+    allowAbsolutePath: session.sourceType !== ChatSourceTypeEnum.app
+  });
   await sandbox.runWithRecovery(async () => {
     await assertDockerSandboxWorkspaceWritable(sandbox.opensandbox, sandbox.getEventContext());
     await prepareSandboxFileParentDirectories(sandbox.opensandbox, [providerPath]).catch((error) =>

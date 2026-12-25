@@ -286,6 +286,7 @@ export const executeAppChatRealtimeRun = async ({
           ...(input.isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
         },
         uid: input.uid,
+        ...(input.sandboxUserId ? { sandboxUserId: input.sandboxUserId } : {}),
         chatId: input.chatId,
         responseChatItemId: input.responseChatItemId,
         runtimeNodes: prepared.runtimeNodes,

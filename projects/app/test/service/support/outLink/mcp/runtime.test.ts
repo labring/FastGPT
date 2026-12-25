@@ -35,6 +35,8 @@ import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
+import { MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 
 // SDK 协议测试使用真实的 NextAPI 包装器和 HTTP 响应出口。
 vi.unmock('@fastgpt/service/common/http/entry');
@@ -138,6 +140,7 @@ vi.mock('../../../../../../mcp_server/src/env', () => ({
 }));
 
 import { callOutLinkMcpTool, getOutLinkMcpTools } from '@/service/support/outLink/mcp/runtime';
+import { runMcpApp } from '@/service/support/mcp/utils';
 import streamableMcp from '@/pages/api/mcp/outLink/[shareId]/mcp';
 import toolList from '@/pages/api/support/outLink/mcp/toolList';
 import toolCall from '@/pages/api/support/outLink/mcp/toolCall';
@@ -332,10 +335,42 @@ describe('OutLink single-app MCP runtime', () => {
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
     await expect(call({ color: 'red', colors: ['blue'] })).resolves.toBe('Answer');
+    const expectedChannelSandboxUid = resolveAppSandboxUserId({
+      type: 'channel',
+      outLinkId: mockOutLink._id
+    });
+    expect(expectedChannelSandboxUid).not.toBe(mockOutLink.tmbId);
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
       expect.objectContaining({
         chatConfig,
-        variables: { color: 'red', colors: ['blue'] }
+        variables: { color: 'red', colors: ['blue'] },
+        sandboxUserId: expectedChannelSandboxUid
+      })
+    );
+    expect(mocks.finalizeChatRound).toHaveBeenCalledWith(
+      expect.not.objectContaining({
+        systemMetadata: expect.objectContaining({
+          [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true
+        })
+      })
+    );
+
+    // 工作台 MCP（ChatSourceEnum.mcp）保留成员裸 tmbId，不映射到 channel 命名空间。
+    await runMcpApp({
+      app: { ...mockApp, intro: '' },
+      version: {
+        ...publishedVersion,
+        nodes: [{ ...publishedVersion.nodes[0], name: 'Start' }]
+      },
+      inputs: { question: 'hello' },
+      effectiveTmbId: mockOutLink.tmbId,
+      publishSource: { type: ChatSourceEnum.mcp, id: '68ad85a7463006c963799a99' },
+      sourceName: 'Workbench MCP'
+    });
+    expect(mocks.dispatchWorkFlow).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        uid: mockOutLink.tmbId,
+        sandboxUserId: mockOutLink.tmbId
       })
     );
   });
@@ -792,7 +827,13 @@ describe('OutLink single-app MCP runtime', () => {
           expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
             expect.objectContaining({
               uid: tmbId,
+              sandboxUserId: tmbId,
               runningUserInfo: expect.objectContaining({ hasVerifiedMember: false })
+            })
+          );
+          expect(mocks.finalizeChatRound).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              systemMetadata: { [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true }
             })
           );
         } finally {

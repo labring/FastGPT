@@ -18,6 +18,8 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
+import { getChatPublishSourceType } from '@fastgpt/global/common/chat/publishSource';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 
 /**
  * 鉴权 Chat Completions 头部请求，并返回后续对话运行需要的应用、团队和成员上下文。
@@ -45,6 +47,7 @@ export const authChatCompletionHeaderRequest = async ({
     app: AppEntityType;
     isRoot?: boolean;
     apiKeyType?: ApiKeyTypeEnum;
+    sandboxUserId?: string;
   }
 > => {
   const {
@@ -125,24 +128,76 @@ export const authChatCompletionHeaderRequest = async ({
 
   appId = String(app._id);
   const chat = chatId
-    ? await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
+    ? await injectRepo(ChatRepoToken).findInitDetailBySourceChatId({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId
       })
     : null;
 
-  if (
-    chat &&
-    (String(chat.teamId) !== teamId ||
+  if (chat) {
+    if (
+      String(chat.teamId) !== teamId ||
       // 空字符串按旧协议属于默认身份；已有外部身份时省略或清空也不能改绑。
       (chat.outLinkUid || undefined) !== (customUid || undefined) ||
       (apiKeyType !== ApiKeyTypeEnum.app &&
         !permission.hasReadChatLogPer &&
-        String(chat.tmbId) !== effectiveTmbId))
-  ) {
-    return Promise.reject(ChatErrEnum.unAuthChat);
+        String(chat.tmbId) !== effectiveTmbId)
+    ) {
+      return Promise.reject(ChatErrEnum.unAuthChat);
+    }
+
+    // 单应用 Key 禁止接入或覆写非 api 来源会话，也禁止在无 customUid 时接入另一把 Key 的默认会话；
+    // 带 customUid 且匹配 chat.outLinkUid 时保留同 App 下 Key 轮换连续性。
+    const chatSource = getChatPublishSourceType(chat);
+    if (apiKeyType === ApiKeyTypeEnum.app) {
+      if (chatSource !== ChatSourceEnum.api) {
+        return Promise.reject(ChatErrEnum.unAuthChat);
+      }
+      if (
+        !customUid &&
+        chat.publishSource?.id &&
+        apiKeyId &&
+        String(chat.publishSource.id) !== String(apiKeyId)
+      ) {
+        return Promise.reject(ChatErrEnum.unAuthChat);
+      }
+    } else if (
+      authType === AuthUserTypeEnum.apikey &&
+      customUid &&
+      (chatSource !== ChatSourceEnum.api ||
+        (chat.publishSource?.id && apiKeyId && String(chat.publishSource.id) !== String(apiKeyId)))
+    ) {
+      return Promise.reject(ChatErrEnum.unAuthChat);
+    }
   }
+
+  const sandboxUserId = (() => {
+    if (apiKeyType === ApiKeyTypeEnum.app) {
+      return customUid || apiKeyId
+        ? resolveAppSandboxUserId({
+            type: 'appApiKey',
+            appId,
+            apiKeyId,
+            customUid
+          })
+        : undefined;
+    }
+    if (authType === AuthUserTypeEnum.apikey) {
+      return !customUid || apiKeyId
+        ? resolveAppSandboxUserId({
+            type: 'personalApiKey',
+            tmbId: effectiveTmbId,
+            apiKeyId,
+            customUid
+          })
+        : undefined;
+    }
+    return resolveAppSandboxUserId({
+      type: 'member',
+      tmbId: effectiveTmbId
+    });
+  })();
 
   return {
     teamId,
@@ -161,6 +216,7 @@ export const authChatCompletionHeaderRequest = async ({
     showSkillReferences,
     hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app,
     isRoot,
-    apiKeyType
+    apiKeyType,
+    sandboxUserId
   };
 };

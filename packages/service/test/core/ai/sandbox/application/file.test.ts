@@ -77,6 +77,11 @@ function makeSandbox(
   const partial: Partial<SandboxClient> = {
     opensandbox: opensandboxOverrides as SandboxClient['opensandbox'],
     resolveRuntimePath: vi.fn(resolveSessionPath),
+    getRuntimePaths: () => ({
+      workspaceRoot: '/workspace',
+      runtimeSkillsRoot: '/workspace/projects',
+      sessionWorkDirectory
+    }),
     runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) =>
       fn()
     ) as SandboxClient['runWithRecovery']
@@ -394,7 +399,7 @@ describe('resolveSandboxDownloadTarget', () => {
       .mockResolvedValue(makeFileInfoMap(providerPath, { isDirectory, size }));
     const sandbox = makeSandbox({ getFileInfo });
 
-    await expect(resolveSandboxDownloadTarget(sandbox, path)).resolves.toEqual({
+    await expect(resolveSandboxDownloadTarget({ sandbox, path })).resolves.toEqual({
       providerPath,
       isDirectory,
       size
@@ -407,10 +412,14 @@ describe('resolveSandboxDownloadTarget', () => {
       getFileInfo: vi.fn().mockResolvedValue(new Map())
     });
 
-    expect((await resolveSandboxDownloadTarget(sandbox, '.')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, '')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, 'workspace/')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, 'main.py')).isDirectory).toBe(false);
+    expect((await resolveSandboxDownloadTarget({ sandbox, path: '.' })).isDirectory).toBe(true);
+    expect((await resolveSandboxDownloadTarget({ sandbox, path: '' })).isDirectory).toBe(true);
+    expect((await resolveSandboxDownloadTarget({ sandbox, path: 'workspace/' })).isDirectory).toBe(
+      true
+    );
+    expect((await resolveSandboxDownloadTarget({ sandbox, path: 'main.py' })).isDirectory).toBe(
+      false
+    );
   });
 
   it('在 getFileInfo 遇到可恢复连接异常时通过 SandboxClient 自愈重试', async () => {
@@ -467,7 +476,7 @@ describe('resolveSandboxDownloadTarget', () => {
       prepare
     });
 
-    await expect(resolveSandboxDownloadTarget(sandbox, 'file.txt')).resolves.toEqual({
+    await expect(resolveSandboxDownloadTarget({ sandbox, path: 'file.txt' })).resolves.toEqual({
       providerPath: '/workspace/sessions/chat-1/file.txt',
       isDirectory: false,
       size: 17
@@ -550,13 +559,13 @@ describe('addDirectoryToArchive', () => {
   it('拒绝下载工作区外的路径与归档 provider 返回的 workspace 外绝对路径', async () => {
     const downloadSandbox = makeSandbox({ getFileInfo: vi.fn() });
     await expect(
-      resolveSandboxDownloadTarget(downloadSandbox, '/etc/secret.txt')
+      resolveSandboxDownloadTarget({ sandbox: downloadSandbox, path: '/etc/secret.txt' })
     ).rejects.toThrow();
     await expect(
-      resolveSandboxDownloadTarget(
-        downloadSandbox,
-        '/var/lib/fastgpt-runtime/.fastgpt-ide-agent-password'
-      )
+      resolveSandboxDownloadTarget({
+        sandbox: downloadSandbox,
+        path: '/var/lib/fastgpt-runtime/.fastgpt-ide-agent-password'
+      })
     ).rejects.toThrow();
 
     const archive = makeArchive();
@@ -623,5 +632,100 @@ describe('addDirectoryToArchive', () => {
     expect(archive.append).toHaveBeenCalledWith(expect.anything(), {
       name: 'lost+found/keep.txt'
     });
+  });
+
+  it('locks download and directory archiving to sessionWorkDirectory when allowAbsolutePath is false', async () => {
+    const getFileInfo = vi
+      .fn()
+      .mockResolvedValue(makeFileInfoMap(`${sessionWorkDirectory}/reports/a.txt`, { size: 12 }));
+    const sandbox = makeSandbox({
+      getFileInfo,
+      listDirectory: vi.fn().mockImplementation(async (dir: string) => {
+        if (dir === `${sessionWorkDirectory}/reports`) {
+          return [
+            makeDirectoryEntry('a.txt', {
+              path: `${sessionWorkDirectory}/reports/a.txt`
+            })
+          ];
+        }
+        return [];
+      }),
+      readFileStream: vi.fn(() =>
+        (async function* () {
+          yield new TextEncoder().encode('ok');
+        })()
+      )
+    });
+
+    await expect(
+      resolveSandboxDownloadTarget({ sandbox, path: '/workspace', allowAbsolutePath: false })
+    ).rejects.toThrow('Absolute sandbox paths are not allowed');
+    await expect(
+      resolveSandboxDownloadTarget({
+        sandbox,
+        path: `${sessionWorkDirectory}/reports/a.txt`,
+        allowAbsolutePath: false
+      })
+    ).rejects.toThrow('Absolute sandbox paths are not allowed');
+    await expect(
+      resolveSandboxDownloadTarget({
+        sandbox,
+        path: '../other-chat/a.txt',
+        allowAbsolutePath: false
+      })
+    ).rejects.toThrow('Path traversal detected');
+
+    await expect(
+      resolveSandboxDownloadTarget({
+        sandbox,
+        path: 'reports/a.txt',
+        allowAbsolutePath: false
+      })
+    ).resolves.toEqual({
+      providerPath: `${sessionWorkDirectory}/reports/a.txt`,
+      isDirectory: false,
+      size: 12
+    });
+
+    const archive = makeArchive();
+    await expect(
+      addDirectoryToArchive({
+        sandbox,
+        archive,
+        dirPath: '/workspace',
+        archivePath: '',
+        allowAbsolutePath: false
+      })
+    ).rejects.toThrow('Absolute sandbox paths are not allowed');
+
+    await addDirectoryToArchive({
+      sandbox,
+      archive,
+      dirPath: 'reports',
+      archivePath: '',
+      allowAbsolutePath: false
+    });
+    expect(archive.append).toHaveBeenCalledWith(expect.anything(), { name: 'a.txt' });
+
+    // 即使入口路径相对合法，provider 返回跨会话条目也必须在 allowAbsolutePath=false 下拒绝，绝不读取。
+    const crossSessionRead = vi.fn();
+    const crossSessionSandbox = makeSandbox({
+      listDirectory: vi.fn().mockResolvedValue([
+        makeDirectoryEntry('leak.txt', {
+          path: '/workspace/sessions/other-chat/leak.txt'
+        })
+      ]),
+      readFileStream: crossSessionRead
+    });
+    await expect(
+      addDirectoryToArchive({
+        sandbox: crossSessionSandbox,
+        archive: makeArchive(),
+        dirPath: 'reports',
+        archivePath: '',
+        allowAbsolutePath: false
+      })
+    ).rejects.toThrow('Sandbox path is outside session directory');
+    expect(crossSessionRead).not.toHaveBeenCalled();
   });
 });

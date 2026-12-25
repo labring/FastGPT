@@ -63,6 +63,7 @@ export const authOutLink = async ({
   uid: string;
   appId: string;
   outLinkConfig: ShareOutLinkSchemaType;
+  hasVerifiedMember: boolean;
 }> => {
   if (!outLinkUid) {
     return Promise.reject(OutLinkErrEnum.linkUnInvalid);
@@ -77,7 +78,8 @@ export const authOutLink = async ({
 
   return {
     ...result,
-    uid: appAccess?.tmbId ?? uid
+    uid: appAccess?.tmbId ?? uid,
+    hasVerifiedMember: Boolean(appAccess?.tmbId)
   };
 };
 

@@ -16,6 +16,8 @@ import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixtu
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { InvokeProcessor, prepareSystemToolInvoke } from '@fastgpt/service/support/invoke/invoke';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 type TestUser = Awaited<ReturnType<typeof getUser>>;
 
@@ -33,18 +35,21 @@ const createApiKeyAuth = ({
   appId,
   legacyAppId,
   parsedAppId,
+  apiKeyId = '68ad85a7463006c963799a88',
   apiKeyAuthProxy = true
 }: {
   owner: TestUser;
   appId?: string;
   legacyAppId?: string;
   parsedAppId?: string;
+  apiKeyId?: string;
   apiKeyAuthProxy?: boolean;
 }) => ({
   ...owner,
   appId: appId || '',
   legacyAppId: legacyAppId || '',
   apiKeyType: legacyAppId ? 'app' : 'personal',
+  apiKeyId,
   boundAppId: legacyAppId || undefined,
   parsedAppId: parsedAppId || '',
   authType: AuthUserTypeEnum.apikey,
@@ -346,6 +351,34 @@ describe('authChatCompletionHeaderRequest', () => {
       appId: String(app._id)
     });
     expect(appKeyAuth.hasVerifiedMember).toBe(false);
+    expect(appKeyAuth.sandboxUserId).toBe(
+      resolveAppSandboxUserId({
+        type: 'appApiKey',
+        appId: String(app._id),
+        apiKeyId: '68ad85a7463006c963799a88'
+      })
+    );
+    expect(appKeyAuth.sandboxUserId).not.toBe(owner.tmbId);
+
+    const appKeyCustomUidAuth = await authChatCompletionHeaderRequest({
+      req: Object.assign(createNextHttpContext().req, {
+        auth: createApiKeyAuth({
+          owner,
+          appId: String(app._id),
+          legacyAppId: String(app._id)
+        })
+      }),
+      appId: String(app._id),
+      customUid: 'biz-user-1'
+    });
+    expect(appKeyCustomUidAuth.sandboxUserId).toBe(
+      resolveAppSandboxUserId({
+        type: 'appApiKey',
+        appId: String(app._id),
+        apiKeyId: '68ad85a7463006c963799a88',
+        customUid: 'biz-user-1'
+      })
+    );
 
     const appKeyInvoke = await prepareSystemToolInvoke({
       appId: String(appKeyAuth.app._id),
@@ -376,6 +409,26 @@ describe('authChatCompletionHeaderRequest', () => {
       }
     });
     expect(personalKeyAuth.hasVerifiedMember).toBe(true);
+    expect(personalKeyAuth.sandboxUserId).toBe(member.tmbId);
+
+    const personalCustomUidAuth = await authChatCompletionHeaderRequest({
+      req: Object.assign(createNextHttpContext().req, {
+        auth: createApiKeyAuth({
+          owner
+        })
+      }),
+      appId: String(app._id),
+      customUid: owner.tmbId
+    });
+    expect(personalCustomUidAuth.sandboxUserId).toBe(
+      resolveAppSandboxUserId({
+        type: 'personalApiKey',
+        tmbId: owner.tmbId,
+        apiKeyId: '68ad85a7463006c963799a88',
+        customUid: owner.tmbId
+      })
+    );
+    expect(personalCustomUidAuth.sandboxUserId).not.toBe(owner.tmbId);
 
     const personalKeyInvoke = await prepareSystemToolInvoke({
       appId: String(personalKeyAuth.app._id),
@@ -392,5 +445,98 @@ describe('authChatCompletionHeaderRequest', () => {
       personalKeyInvoke.invokeToken
     ).getDatasetReadSession();
     expect(personalKeySession.hasVerifiedMember).toBe(true);
+  });
+
+  it('blocks app API keys from attaching to non-api or cross-key default chats while preserving customUid key rotation', async () => {
+    const owner = await getUser('completion-app-key-source-guard');
+    const app = await createApiApp(owner);
+    const keyA = '68ad85a7463006c963799a81';
+    const keyB = '68ad85a7463006c963799a82';
+
+    // 1. 拦截 online 与 share 来源会话
+    for (const source of [ChatSourceEnum.online, ChatSourceEnum.share]) {
+      const chatId = `non-api-${source}`;
+      await insertChatDoc({
+        appId: app._id,
+        chatId,
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        source,
+        publishSource: { type: source }
+      });
+      await expect(
+        authChatCompletionHeaderRequest({
+          req: Object.assign(createNextHttpContext().req, {
+            auth: createApiKeyAuth({
+              owner,
+              appId: String(app._id),
+              legacyAppId: String(app._id),
+              apiKeyId: keyA
+            })
+          }),
+          appId: String(app._id),
+          chatId
+        })
+      ).rejects.toBe(ChatErrEnum.unAuthChat);
+    }
+
+    // 2. 无 customUid 时拦截另一把 App Key 接入本 Key 的默认会话
+    await insertChatDoc({
+      appId: app._id,
+      chatId: 'default-app-key-chat',
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.api,
+      publishSource: { type: ChatSourceEnum.api, id: keyA }
+    });
+    await expect(
+      authChatCompletionHeaderRequest({
+        req: Object.assign(createNextHttpContext().req, {
+          auth: createApiKeyAuth({
+            owner,
+            appId: String(app._id),
+            legacyAppId: String(app._id),
+            apiKeyId: keyB
+          })
+        }),
+        appId: String(app._id),
+        chatId: 'default-app-key-chat'
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    // 3. 带匹配的 customUid 时放行同 App 另一把 Key（支持 Key 轮换连续性）
+    await insertChatDoc({
+      appId: app._id,
+      chatId: 'rotated-custom-chat',
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      outLinkUid: 'cust-rotate',
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.api,
+      publishSource: { type: ChatSourceEnum.api, id: keyA }
+    });
+    const rotated = await authChatCompletionHeaderRequest({
+      req: Object.assign(createNextHttpContext().req, {
+        auth: createApiKeyAuth({
+          owner,
+          appId: String(app._id),
+          legacyAppId: String(app._id),
+          apiKeyId: keyB
+        })
+      }),
+      appId: String(app._id),
+      chatId: 'rotated-custom-chat',
+      customUid: 'cust-rotate'
+    });
+    expect(rotated.sandboxUserId).toBe(
+      resolveAppSandboxUserId({
+        type: 'appApiKey',
+        appId: String(app._id),
+        apiKeyId: keyB,
+        customUid: 'cust-rotate'
+      })
+    );
   });
 });

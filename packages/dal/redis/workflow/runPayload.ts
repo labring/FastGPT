@@ -166,6 +166,7 @@ export const WorkflowAppChatRunInputSchema = z.object({
   publishSource: z.unknown().optional(),
   shareId: z.string().optional(),
   outLinkUid: z.string().optional(),
+  sandboxUserId: z.string().min(1).optional(),
   apiKeyId: z.string().min(1).optional(),
   variables: z.record(z.string(), z.unknown()),
   pluginInputVariables: z.record(z.string(), z.unknown()).optional(),

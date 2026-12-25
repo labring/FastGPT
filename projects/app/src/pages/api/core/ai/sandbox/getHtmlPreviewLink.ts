@@ -1,6 +1,9 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { getAuthorizedSandboxClient } from '@/service/core/sandbox/runtime';
+import { authSandboxRuntimeSession } from '@/service/core/sandbox/access';
+import { assertAuthorizedSandboxRequestPath } from '@/service/core/sandbox/runtime';
+import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
 import {
   SandboxGetHtmlPreviewLinkBodySchema,
   SandboxGetHtmlPreviewLinkResponseSchema,
@@ -26,8 +29,8 @@ async function handler(
       bodySchema: SandboxGetHtmlPreviewLinkBodySchema
     }).body;
 
-  // 1. 鉴权并获取沙盒客户端，不把 sandbox 内容复制到主站或对象存储。
-  const { sandboxQuery, sandbox } = await getAuthorizedSandboxClient({
+  // 1. 鉴权并在唤醒容器前前置校验路径边界，不把 sandbox 内容复制到主站或对象存储。
+  const session = await authSandboxRuntimeSession({
     customUid,
     authProxy,
     req,
@@ -37,8 +40,28 @@ async function handler(
     outLinkAuthData,
     per: ReadPermissionVal
   });
-  const runtimePath = sandbox.resolveRuntimePath(filePath, { allowAbsolutePath: true });
-  const { providerPath, relativePath } = resolveSandboxPreviewPath(runtimePath);
+  const staticRuntimePath = assertAuthorizedSandboxRequestPath({
+    sourceType: session.sourceType,
+    chatId,
+    path: filePath
+  });
+  const { providerPath, relativePath } = (() => {
+    try {
+      return resolveSandboxPreviewPath(staticRuntimePath);
+    } catch (error) {
+      throw new ApiHttpError(
+        400,
+        error instanceof Error ? error.message : 'Invalid sandbox preview path'
+      );
+    }
+  })();
+  const sandboxQuery = buildSandboxClientQueryFromChatSource({
+    sourceType: session.sourceType,
+    sourceId: session.sourceId,
+    userId: session.uid,
+    chatId
+  });
+  const sandbox = await getSandboxClient(sandboxQuery);
   const fileInfo = (
     await sandbox.runWithRecovery(() => sandbox.opensandbox.getFileInfo([providerPath]))
   ).get(providerPath);

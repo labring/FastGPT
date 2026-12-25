@@ -59,6 +59,8 @@ import {
   LimitTypeEnum,
   assertTeamFrequencyLimit
 } from '@fastgpt/service/common/api/frequencyLimit';
+import { MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 
 /** 校验团队与凭据发布者的状态，供两个 MCP 发布渠道共用。 */
 export const assertMcpTeamUsable = async ({ teamId, tmbId }: { teamId: string; tmbId: string }) => {
@@ -216,7 +218,8 @@ export const runMcpApp = async ({
   inputs,
   effectiveTmbId,
   publishSource,
-  sourceName
+  sourceName,
+  isAuthProxy = false
 }: {
   app: AppEntityType;
   version: Awaited<ReturnType<typeof getAppLatestVersion>>;
@@ -224,6 +227,7 @@ export const runMcpApp = async ({
   effectiveTmbId: string;
   publishSource: { type: ChatSourceEnum.mcp | ChatSourceEnum.mcpPublish; id: string };
   sourceName: string;
+  isAuthProxy?: boolean;
 }): Promise<{ text: string; workflowFailed: boolean; totalPoints?: number }> => {
   const isPlugin = app.type === AppTypeEnum.workflowTool;
   const pluginFixedTitle = isPlugin ? 'Mcp call' : undefined;
@@ -320,6 +324,16 @@ export const runMcpApp = async ({
       resources,
       teamId: app.teamId
     });
+    const sandboxUserId =
+      source === ChatSourceEnum.mcpPublish && !isAuthProxy
+        ? resolveAppSandboxUserId({
+            type: 'channel',
+            outLinkId: publishSource.id
+          })
+        : resolveAppSandboxUserId({
+            type: 'member',
+            tmbId: effectiveTmbId
+          });
 
     const {
       flowUsages,
@@ -345,6 +359,7 @@ export const runMcpApp = async ({
           },
           runningUserInfo,
           uid: effectiveTmbId,
+          sandboxUserId,
           runtimeNodes,
           runtimeEdges: storeEdges2RuntimeEdges(edges),
           resourceContext,
@@ -392,6 +407,9 @@ export const runMcpApp = async ({
       sourceName,
       userContent: workflowUserQuestion,
       aiContent: aiResponse,
+      ...(source === ChatSourceEnum.mcpPublish && isAuthProxy
+        ? { systemMetadata: { [MCP_PUBLISH_AUTH_PROXY_CHAT_METADATA_KEY]: true } }
+        : {}),
       durationSeconds,
       workflowRuntimeSummary
     };
