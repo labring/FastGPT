@@ -32,14 +32,20 @@ if (!global.__downloadCache) {
 const startBatchTimer = () => {
   // Batch update to database
   const batchUpdate = async () => {
-    if (global.__downloadCache!.length === 0) {
+    // Take the pending records before awaiting the write, so downloads recorded
+    // while bulkWrite is in flight go to a fresh cache and start the next batch.
+    const records = global.__downloadCache!;
+    global.__downloadCache = [];
+    global.__batchTimer = undefined;
+
+    if (records.length === 0) {
       return;
     }
     const batchMap = new Map<
       string,
       { toolId: string; type: string; hour: Date; downloadCount: number }
     >();
-    global.__downloadCache!.forEach((record) => {
+    records.forEach((record) => {
       const key = `${record.toolId}-${record.type}-${record.hour.getTime()}`;
       if (batchMap.has(key)) {
         batchMap.get(key)!.downloadCount++;
@@ -75,10 +81,6 @@ const startBatchTimer = () => {
     } catch (error) {
       logger.error('Batch update download counts failed', { error });
     }
-
-    // Clear cache
-    global.__downloadCache = [];
-    global.__batchTimer = undefined;
   };
 
   if (global.__batchTimer) {
