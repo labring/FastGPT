@@ -261,15 +261,20 @@ describe('parseCronNextTime', () => {
       expect(parseCronNextTime({ cronString: '0 9 * * THU', timezone: 'UTC' })?.toISOString()).toBe(
         '2026-12-31T09:00:00.000Z'
       );
+      expect(
+        parseCronNextTime({ cronString: '0 9 * * THU#2', timezone: 'UTC' })?.toISOString()
+      ).toBe('2027-01-14T09:00:00.000Z');
       expect(parseCronNextTime({ cronString: '@hourly', timezone: 'UTC' })?.toISOString()).toBe(
         '2026-12-25T11:00:00.000Z'
       );
 
-      // 拒绝 Jenkins H 随机语法（未传 hashSeed 会反复漂移）与超量展开（GHSA-r9w7-75q6-r884）
+      // 拒绝 Jenkins H 随机语法（含星期 H#n，未传 hashSeed 会反复漂移）与超量展开（GHSA-r9w7-75q6-r884）
       expect(parseCronNextTime({ cronString: '0 H * * *', timezone: 'UTC' })).toBeNull();
       expect(parseCronNextTime({ cronString: 'H/5 * * * *', timezone: 'UTC' })).toBeNull();
       expect(parseCronNextTime({ cronString: '0 H(1-5) * * *', timezone: 'UTC' })).toBeNull();
+      expect(parseCronNextTime({ cronString: '0 9 * * H#2', timezone: 'UTC' })).toBeNull();
       expect(cronParser2Fields('0 H * * *')).toBeNull();
+      expect(cronParser2Fields('0 9 * * H#2')).toBeNull();
       expect(
         parseCronNextTime({ cronString: `${'*,'.repeat(10)}* * * * *`, timezone: 'UTC' })
       ).toBeNull();

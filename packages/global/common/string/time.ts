@@ -80,7 +80,7 @@ export const formatTimeToChatItemTime = (time: Date) => {
 
 /* cron time parse */
 // FastGPT 调度器不传 hashSeed，拒绝 Jenkins H 语法避免同一表达式反复解析产生随机时间漂移。
-const CRON_HASH_TOKEN_RE = /(?:^|[\s,])H(?=$|[\s,(/])/;
+const CRON_HASH_TOKEN_RE = /(?:^|[\s,])H(?=$|[\s,(/#])/;
 
 const parseCronExpression = (trimmedCron: string, options?: CronExpressionOptions) => {
   if (CRON_HASH_TOKEN_RE.test(trimmedCron)) {
