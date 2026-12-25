@@ -228,7 +228,6 @@ const ToolDetailDrawer = ({
   const {
     showInstallButton,
     showUpdateButton: hasUpdateButton,
-    updateButtonKind,
     showUninstallButton
   } = resolveToolDetailActionState({
     mode,
@@ -237,8 +236,6 @@ const ToolDetailDrawer = ({
     isCurrentVersionIncompatible,
     isLatestVersionSelected,
     hasAvailableUpdate: !!selectedTool.update,
-    installedVersion,
-    currentVersion,
     showActionButton,
     hasOnUpdate: !!onUpdate,
     hasOnDelete: !!onDelete
@@ -410,9 +407,7 @@ const ToolDetailDrawer = ({
                                 }
                               }}
                             >
-                              {updateButtonKind === 'switch'
-                                ? t('app:toolkit_switch_version')
-                                : t('app:custom_plugin_update')}
+                              {t('app:custom_plugin_update')}
                             </Button>
                           </MyTooltip>
                         )}

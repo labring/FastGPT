@@ -305,6 +305,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               status: tool.status,
               version: teamTool.installedVersion ?? tool.version,
               etag: teamTool.installedEtag ?? tool.etag,
+              compatible: tool.compatible,
               name: tool.name,
               description: tool.intro,
               icon: tool.avatar,
@@ -345,6 +346,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             status: tool.status,
             version: tool.version,
             etag: tool.etag,
+            compatible: tool.compatible,
             name: tool.name,
             description: tool.intro,
             icon: tool.avatar,
@@ -363,6 +365,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         status: item.deleted ? PluginStatusEnum.Offline : PluginStatusEnum.Normal,
         version: item.version || '',
         etag: item.etag || '',
+        compatible: item.compatible,
         name: { en: item.name, 'zh-CN': item.name },
         description: item.description ? { en: item.description, 'zh-CN': item.description } : '',
         icon: item.icon || '',
@@ -475,6 +478,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       const shouldReinstallOfflineTool = shouldReinstallOfflineMarketplaceTool({
         isOffline: offlineTool?.status === PluginStatusEnum.Offline,
         installedVersion: offlineTool?.version,
+        installedCompatible: offlineTool?.compatible,
         targetVersion
       });
       const updateSystemToolStatus = async (systemToolId: string, status: PluginStatusType) => {
@@ -824,11 +828,13 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       .filter((installedPlugin) => {
         if ((installedPlugin.type ?? 'tool') !== activeTab) return false;
         const marketplaceTool = marketplaceVersionMap.get(installedPlugin.id);
+        if (!marketplaceTool || marketplaceTool.compatible === false) return false;
         return hasMarketplaceToolUpdate({
           installedVersion: installedPlugin.version,
           installedEtag: installedPlugin.etag,
-          marketplaceVersion: marketplaceTool?.version,
-          marketplaceEtag: marketplaceTool?.etag
+          installedCompatible: installedPlugin.compatible,
+          marketplaceVersion: marketplaceTool.version,
+          marketplaceEtag: marketplaceTool.etag
         });
       })
       .map((installedPlugin) => {

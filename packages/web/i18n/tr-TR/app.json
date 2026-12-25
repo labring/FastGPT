@@ -672,7 +672,6 @@
   "toolkit_incompatible_version_tip": "Eklenti sunucusu {{version}} gereklidir",
   "toolkit_plugin_server_requirement": "Eklenti Sunucusu",
   "toolkit_newer_version_requires_upgrade": "En son v{{version}} sürümü eklenti sunucusu güncellemesi gerektirir",
-  "toolkit_switch_version": "Bu sürüme geç",
   "toolkit_no_available_version": "Kullanılabilir sürüm yok",
   "toolkit_plugin_version_too_low": "Eklenti sunucusu sürümü çok düşük, lütfen yükseltin",
   "toolkit_go_to_marketplace": "Pazara Git",

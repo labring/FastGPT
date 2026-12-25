@@ -42,44 +42,10 @@ export const hasIncompatibleLatestVersion = ({
       versions.some((item) => item.version === latestVersion && item.compatible === false)
   );
 
-const SEMVER_PART_REGEX = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-
-const compareToolSemver = (versionA: string, versionB: string): number | undefined => {
-  const matchA = SEMVER_PART_REGEX.exec(versionA.trim());
-  const matchB = SEMVER_PART_REGEX.exec(versionB.trim());
-  if (!matchA || !matchB) return undefined;
-
-  for (let idx = 1; idx <= 3; idx++) {
-    const diff = Number(matchA[idx]) - Number(matchB[idx]);
-    if (diff !== 0) return diff;
-  }
-
-  const preA = matchA[4] ? matchA[4].split('.') : [];
-  const preB = matchB[4] ? matchB[4].split('.') : [];
-  if (preA.length === 0 && preB.length === 0) return 0;
-  if (preA.length === 0) return 1;
-  if (preB.length === 0) return -1;
-
-  const length = Math.max(preA.length, preB.length);
-  for (let i = 0; i < length; i++) {
-    const idA = preA[i];
-    const idB = preB[i];
-    if (idA === undefined) return -1;
-    if (idB === undefined) return 1;
-    if (idA === idB) continue;
-    const numA = /^\d+$/.test(idA);
-    const numB = /^\d+$/.test(idB);
-    if (numA && numB) return Number(idA) - Number(idB);
-    if (numA !== numB) return numA ? -1 : 1;
-    return idA < idB ? -1 : 1;
-  }
-  return 0;
-};
-
 /**
  * 计算工具详情抽屉底部的操作按钮状态：
  * - 不兼容版本不展示「更新」按钮（未安装态保留禁用「安装」+ 升级提示，已安装态保留「卸载」与正文橙色告警）；
- * - 已安装且当前查看版本兼容但与已装版本不同时，允许一键更新或切回兼容旧版（例如服务降级回退）。
+ * - 不提供显式历史版本切换按钮；仅在已安装且当前查看最新兼容版本、且存在可更新版本（含旧已装版本不兼容时的兼容恢复更新）时展示「更新」。
  */
 export const resolveToolDetailActionState = ({
   mode,
@@ -88,8 +54,6 @@ export const resolveToolDetailActionState = ({
   isCurrentVersionIncompatible,
   isLatestVersionSelected,
   hasAvailableUpdate,
-  installedVersion,
-  currentVersion,
   showActionButton,
   hasOnUpdate,
   hasOnDelete
@@ -100,34 +64,21 @@ export const resolveToolDetailActionState = ({
   isCurrentVersionIncompatible: boolean;
   isLatestVersionSelected: boolean;
   hasAvailableUpdate: boolean;
-  installedVersion?: string;
-  currentVersion?: string;
   showActionButton: boolean;
   hasOnUpdate: boolean;
   hasOnDelete: boolean;
 }): {
   showInstallButton: boolean;
   showUpdateButton: boolean;
-  updateButtonKind: 'update' | 'switch';
   showUninstallButton: boolean;
 } => {
-  const isDifferentVersion = Boolean(
-    installedVersion && currentVersion && installedVersion !== currentVersion
-  );
   const showUpdateButton =
     isInstalled &&
     hasOnUpdate &&
     mode !== 'marketplace' &&
     !isCurrentVersionIncompatible &&
-    (isDifferentVersion || (isLatestVersionSelected && hasAvailableUpdate));
-
-  let updateButtonKind: 'update' | 'switch' = 'update';
-  if (showUpdateButton && isDifferentVersion && currentVersion && installedVersion) {
-    const diff = compareToolSemver(currentVersion, installedVersion);
-    if (diff !== undefined && diff < 0) {
-      updateButtonKind = 'switch';
-    }
-  }
+    isLatestVersionSelected &&
+    hasAvailableUpdate;
 
   const showInstallButton = showActionButton && !isCurrentVersionInstalled && !showUpdateButton;
   const showUninstallButton =
@@ -136,7 +87,6 @@ export const resolveToolDetailActionState = ({
   return {
     showInstallButton,
     showUpdateButton,
-    updateButtonKind,
     showUninstallButton
   };
 };

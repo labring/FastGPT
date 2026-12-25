@@ -212,15 +212,25 @@ describe('hasMarketplaceToolUpdate', () => {
     ).toBe(true);
   });
 
-  it('does not prompt downgrade when installed semver is newer than marketplace', () => {
+  it('does not prompt downgrade when installed semver is newer and compatible, but allows update when installed version is incompatible', () => {
     expect(
       hasMarketplaceToolUpdate({
         installedVersion: '1.1.0',
         installedEtag: 'etag-2',
+        installedCompatible: true,
         marketplaceVersion: '1.0.0',
         marketplaceEtag: 'etag-1'
       })
     ).toBe(false);
+    expect(
+      hasMarketplaceToolUpdate({
+        installedVersion: '2.0.0',
+        installedEtag: 'etag-2',
+        installedCompatible: false,
+        marketplaceVersion: '1.0.0',
+        marketplaceEtag: 'etag-1'
+      })
+    ).toBe(true);
   });
 
   it('detects same-version package replacements when both etags exist and differ', () => {
@@ -444,7 +454,75 @@ describe('marketplace install failure helpers', () => {
     });
   });
 
-  it('computes ToolDetailDrawer action buttons across incompatible, upgrade, and compatible rollback cases', () => {
+  it('marks incompatible installed plugin as updatable when marketplace has a compatible version', () => {
+    const cards = buildMarketplaceDisplayTools({
+      tools: [
+        {
+          type: 'tool',
+          id: 'tool-downgraded',
+          toolId: 'tool-downgraded',
+          pluginId: 'tool-downgraded',
+          version: '1.0.0',
+          etag: 'e1-compat',
+          source: 'official',
+          isToolset: false,
+          hasSecret: false,
+          downloadUrl: 'https://marketplace.example/tool-downgraded-1.0.0.pkg',
+          name: { en: 'Downgraded Tool' },
+          description: { en: 'desc' },
+          icon: '',
+          tags: [],
+          downloadCount: 0,
+          engines: { pluginServer: '>=1.3.0' },
+          compatible: true,
+          latestVersion: '2.0.0'
+        }
+      ],
+      allTags: [],
+      language: 'en',
+      systemInstalledPlugins: {
+        ids: new Set(['tool-downgraded']),
+        map: new Map([
+          [
+            'tool-downgraded',
+            {
+              id: 'tool-downgraded',
+              systemToolId: 'systemTool-tool-downgraded',
+              type: 'tool',
+              status: PluginStatusEnum.Normal,
+              version: '2.0.0',
+              etag: 'e2-incompat',
+              compatible: false
+            }
+          ]
+        ]),
+        allMap: new Map(),
+        list: [
+          {
+            id: 'tool-downgraded',
+            systemToolId: 'systemTool-tool-downgraded',
+            type: 'tool',
+            status: PluginStatusEnum.Normal,
+            version: '2.0.0',
+            etag: 'e2-incompat',
+            compatible: false
+          }
+        ]
+      }
+    });
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: 'tool-downgraded',
+      installed: true,
+      installedVersion: '2.0.0',
+      version: '1.0.0',
+      compatible: true,
+      update: true
+    });
+  });
+
+  it('computes ToolDetailDrawer action buttons without an explicit switch button across incompatible, upgrade, and recovery cases', () => {
     // 场景 #7/#8：已安装且当前查看版本不兼容 -> 不误显禁用「更新」，仅保留「卸载」
     expect(
       resolveToolDetailActionState({
@@ -454,8 +532,6 @@ describe('marketplace install failure helpers', () => {
         isCurrentVersionIncompatible: true,
         isLatestVersionSelected: true,
         hasAvailableUpdate: false,
-        installedVersion: '2.0.0',
-        currentVersion: '2.0.0',
         showActionButton: false,
         hasOnUpdate: true,
         hasOnDelete: true
@@ -463,33 +539,29 @@ describe('marketplace install failure helpers', () => {
     ).toEqual({
       showInstallButton: false,
       showUpdateButton: false,
-      updateButtonKind: 'update',
       showUninstallButton: true
     });
 
-    // 场景 #9：服务降级后已装 2.0.0，当前查看兼容旧版 1.1.0 -> 允许「切换至此版本」+「卸载」
+    // 已装兼容版 1.1.0，下拉查看历史兼容版 1.0.0 -> 不展示显式切换按钮，仅保留「卸载」
     expect(
       resolveToolDetailActionState({
         mode: 'admin',
         isInstalled: true,
         isCurrentVersionInstalled: false,
         isCurrentVersionIncompatible: false,
-        isLatestVersionSelected: true,
+        isLatestVersionSelected: false,
         hasAvailableUpdate: false,
-        installedVersion: '2.0.0',
-        currentVersion: '1.1.0',
         showActionButton: false,
         hasOnUpdate: true,
         hasOnDelete: true
       })
     ).toEqual({
       showInstallButton: false,
-      showUpdateButton: true,
-      updateButtonKind: 'switch',
+      showUpdateButton: false,
       showUninstallButton: true
     });
 
-    // 场景 #5：已装 1.0.0，当前查看兼容新版 1.1.0 -> 显示「更新」+「卸载」
+    // 场景 #5 / 服务降级兼容恢复：已装 1.0.0（或已装不兼容 2.0.0），当前查看最新兼容版且 hasAvailableUpdate 为 true -> 显示「更新」+「卸载」
     expect(
       resolveToolDetailActionState({
         mode: 'admin',
@@ -498,8 +570,6 @@ describe('marketplace install failure helpers', () => {
         isCurrentVersionIncompatible: false,
         isLatestVersionSelected: true,
         hasAvailableUpdate: true,
-        installedVersion: '1.0.0',
-        currentVersion: '1.1.0',
         showActionButton: false,
         hasOnUpdate: true,
         hasOnDelete: true
@@ -507,11 +577,10 @@ describe('marketplace install failure helpers', () => {
     ).toEqual({
       showInstallButton: false,
       showUpdateButton: true,
-      updateButtonKind: 'update',
       showUninstallButton: true
     });
 
-    // 同版本 ETag 覆盖更新：installedVersion === currentVersion 且 hasAvailableUpdate 为 true -> 显示「更新」
+    // 同版本 ETag 覆盖更新：当前版本已安装且 hasAvailableUpdate 为 true -> 显示「更新」
     expect(
       resolveToolDetailActionState({
         mode: 'admin',
@@ -520,8 +589,6 @@ describe('marketplace install failure helpers', () => {
         isCurrentVersionIncompatible: false,
         isLatestVersionSelected: true,
         hasAvailableUpdate: true,
-        installedVersion: '1.1.0',
-        currentVersion: '1.1.0',
         showActionButton: false,
         hasOnUpdate: true,
         hasOnDelete: true
@@ -529,7 +596,6 @@ describe('marketplace install failure helpers', () => {
     ).toEqual({
       showInstallButton: false,
       showUpdateButton: true,
-      updateButtonKind: 'update',
       showUninstallButton: true
     });
 
@@ -542,8 +608,6 @@ describe('marketplace install failure helpers', () => {
         isCurrentVersionIncompatible: true,
         isLatestVersionSelected: true,
         hasAvailableUpdate: false,
-        installedVersion: undefined,
-        currentVersion: '2.0.0',
         showActionButton: true,
         hasOnUpdate: true,
         hasOnDelete: true
@@ -551,7 +615,6 @@ describe('marketplace install failure helpers', () => {
     ).toEqual({
       showInstallButton: true,
       showUpdateButton: false,
-      updateButtonKind: 'update',
       showUninstallButton: false
     });
   });

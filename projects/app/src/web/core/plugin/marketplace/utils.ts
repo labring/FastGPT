@@ -87,18 +87,21 @@ export const comparePluginVersion = (versionA: string, versionB: string): number
 
 /**
  * 判断市场插件相对已安装版本是否存在更新：
+ * - 已安装版本不兼容当前插件服务且市场存在可用版本时返回 true（更新时由插件服务自动清理旧不兼容版本）；
  * - 市场版本高于已安装版本时返回 true；
- * - 已安装版本高于市场版本时不提示降级更新；
+ * - 已安装版本兼容且高于市场版本时不提示降级更新；
  * - 同版本时通过双方非空 `etag` 识别同版本包内容替换。
  */
 export const hasMarketplaceToolUpdate = ({
   installedVersion,
   installedEtag,
+  installedCompatible,
   marketplaceVersion,
   marketplaceEtag
 }: {
   installedVersion?: string;
   installedEtag?: string;
+  installedCompatible?: boolean;
   marketplaceVersion?: string;
   marketplaceEtag?: string;
 }) => {
@@ -111,6 +114,10 @@ export const hasMarketplaceToolUpdate = ({
   }
   if (!installedVersion) {
     return true;
+  }
+
+  if (installedCompatible === false) {
+    return installedVersion !== marketplaceVersion || hasDifferentEtag;
   }
 
   const versionDiff = comparePluginVersion(marketplaceVersion, installedVersion);
@@ -137,16 +144,18 @@ export const getMarketplaceToolStateAfterInstall = ({
   update: false
 });
 
-/** 判断离线工具是否可以直接重新启用，版本不同时仍需下载安装所选版本。 */
+/** 判断离线工具是否可以直接重新启用，版本不同或已装版本不兼容时仍需下载安装目标兼容版本。 */
 export const shouldReinstallOfflineMarketplaceTool = ({
   isOffline,
   installedVersion,
+  installedCompatible,
   targetVersion
 }: {
   isOffline: boolean;
   installedVersion?: string;
+  installedCompatible?: boolean;
   targetVersion?: string;
-}) => isOffline && installedVersion === targetVersion;
+}) => isOffline && installedCompatible !== false && installedVersion === targetVersion;
 
 type MarketplaceInstalledPluginItem = {
   id: string;
@@ -314,6 +323,7 @@ export type MarketplaceDisplayInstalledPlugin = {
   status: PluginStatusType;
   version?: string;
   etag?: string;
+  compatible?: boolean;
 };
 
 /**
@@ -354,6 +364,7 @@ export const buildMarketplaceDisplayTools = ({
           ? hasMarketplaceToolUpdate({
               installedVersion: installedTool.version,
               installedEtag: installedTool.etag,
+              installedCompatible: installedTool.compatible,
               marketplaceVersion: tool.version,
               marketplaceEtag: tool.etag
             })
