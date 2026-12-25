@@ -21,6 +21,7 @@ import {
   runCoreOceanBaseTtlCleanup,
   startCoreOceanBaseTtlCron
 } from '../../../common/db/oceanbaseTtl';
+import { getLLMRequestRecordExpiredTime } from '../../../core/ai/record/controller';
 
 describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
   beforeEach(async () => {
@@ -98,6 +99,86 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
       status: 'completed'
     });
     expect(report?.datasources[0]?.tables[0]?.errorMessage).toBeUndefined();
+  });
+
+  it('uses per-row expired_time from dynamic retentionHours without double-subtracting retention on llm_request_records', async () => {
+    const serverNow = new Date('2026-12-25T10:00:00.000Z');
+    const writeBase = new Date('2026-12-25T08:00:00.000Z');
+    const shortExpired = getLLMRequestRecordExpiredTime(writeBase, 1); // 09:00 UTC -> expired
+    const longActive = getLLMRequestRecordExpiredTime(writeBase, 48); // 2026-12-27 08:00 UTC -> active
+    const legacyNullExpired = null;
+
+    expect(shortExpired.getTime()).toBe(new Date('2026-12-25T09:00:00.000Z').getTime());
+    expect(longActive.getTime()).toBe(new Date('2026-12-27T08:00:00.000Z').getTime());
+
+    const rows: Array<{ _id: string; expired_time: Date | null }> = [
+      { _id: '670000000000000000000001', expired_time: shortExpired },
+      { _id: '670000000000000000000002', expired_time: longActive },
+      { _id: '670000000000000000000003', expired_time: legacyNullExpired }
+    ];
+
+    const capturedCutoffs: Date[] = [];
+    const { db } = createMockOceanBaseKysely((query) => {
+      if (query.sql.includes('UTC_TIMESTAMP')) {
+        return { rows: [{ now_utc: serverNow }] };
+      }
+      if (query.sql.startsWith('SELECT') && query.sql.includes('`llm_request_records`')) {
+        const cutoff = query.parameters[0];
+        if (cutoff instanceof Date) {
+          capturedCutoffs.push(cutoff);
+          return {
+            rows: rows
+              .filter(
+                (r) => r.expired_time !== null && r.expired_time.getTime() <= cutoff.getTime()
+              )
+              .map((r) => ({ _ttl_id: r._id, _ttl_time: r.expired_time }))
+          };
+        }
+        return { rows: [] };
+      }
+      if (query.sql.startsWith('delete from `llm_request_records`')) {
+        const idParams = query.parameters.slice(0, -1).map(String);
+        const cutoff = query.parameters[query.parameters.length - 1] as Date;
+        let deleted = 0;
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          const r = rows[i]!;
+          if (
+            idParams.includes(r._id) &&
+            r.expired_time !== null &&
+            r.expired_time.getTime() <= cutoff.getTime()
+          ) {
+            rows.splice(i, 1);
+            deleted += 1;
+          }
+        }
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_main',
+      logWriteUrl: 'mysql://root@127.0.0.1:2882/fastgpt_log',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const llmPolicy = coreOceanBaseTtlRegistry.get('core.llm_request_records')!;
+    const report = await runCoreOceanBaseTtlCleanup({
+      policies: [llmPolicy],
+      leaseCache: {
+        withLease: async ({ fn }) =>
+          fn({ signal: new AbortController().signal, assertValid: () => undefined })
+      }
+    });
+
+    // Cutoff must equal serverNow (deadline mode), NOT serverNow - retentionHours.
+    expect(capturedCutoffs).toEqual([serverNow]);
+    expect(report?.totalDeletedRows).toBe(1);
+    expect(rows.map((r) => r._id)).toEqual([
+      '670000000000000000000002',
+      '670000000000000000000003'
+    ]);
   });
 
   it('registers cron schedule with default expression and stops cleanly', async () => {
