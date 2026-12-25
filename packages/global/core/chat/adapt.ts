@@ -558,12 +558,32 @@ export const mergeResumedAssistantValues = ({
     return next;
   };
 
-  const mergeIntoExisting = (incomingTool: ResumedIncomingToolFields): boolean => {
+  const isUnresolvedTool = (tool: ToolModuleResponseItemType): boolean =>
+    tool.response === undefined || tool.response === '' || tool.response === 'none';
+
+  const mergeIntoExisting = (
+    incomingTool: ResumedIncomingToolFields,
+    incomingModelResponseId?: string
+  ): boolean => {
     if (!incomingTool.id) return false;
+    const matchesTool = (tool: ToolModuleResponseItemType): boolean =>
+      tool.id === incomingTool.id &&
+      isUnresolvedTool(tool) &&
+      (!incomingTool.functionName ||
+        !tool.functionName ||
+        tool.functionName === incomingTool.functionName);
 
     for (let i = 0; i < mergedExisting.length; i++) {
       const item = mergedExisting[i];
-      const toolIndex = item.tools?.findIndex((tool) => tool.id === incomingTool.id) ?? -1;
+      if (item.displayOnly) continue;
+      if (
+        incomingModelResponseId &&
+        item.modelResponseId &&
+        item.modelResponseId !== incomingModelResponseId
+      ) {
+        continue;
+      }
+      const toolIndex = item.tools?.findIndex(matchesTool) ?? -1;
       if (toolIndex !== -1 && item.tools) {
         const nextTools = [...item.tools];
         nextTools[toolIndex] = applyIncomingTool(nextTools[toolIndex], incomingTool);
@@ -571,7 +591,7 @@ export const mergeResumedAssistantValues = ({
         return true;
       }
 
-      if (item.tool?.id === incomingTool.id) {
+      if (item.tool && matchesTool(item.tool)) {
         mergedExisting[i] = { ...item, tool: applyIncomingTool(item.tool, incomingTool) };
         return true;
       }
@@ -583,6 +603,10 @@ export const mergeResumedAssistantValues = ({
   // 使用显式循环完成全部回填后再拼接 trailing，禁止把带副作用的回调赋给单次使用的 const 并展开，
   // 防止生产 SWC minifier 将其内联为 `[...mergedExisting, ...incoming.flatMap(...)]` 导致先展开旧快照再回填。
   for (const item of incoming) {
+    if (item.displayOnly) {
+      trailing.push(item);
+      continue;
+    }
     // 多卡部分续跑时，未答的 carryover 卡片在 existing 中已存在：按 interruptId 原位刷新，避免重复追加。
     const incomingInterruptId = item.interactive?.interruptId;
     if (incomingInterruptId) {
@@ -618,7 +642,7 @@ export const mergeResumedAssistantValues = ({
     const unmergedTools: ToolModuleResponseItemType[] = [];
     if (item.tools) {
       for (const tool of item.tools) {
-        if (!mergeIntoExisting(tool)) {
+        if (!mergeIntoExisting(tool, item.modelResponseId)) {
           unmergedTools.push(tool);
         }
       }
@@ -627,7 +651,7 @@ export const mergeResumedAssistantValues = ({
     const unmergedToolResponses: NonNullable<AIChatItemValueItemType['toolResponses']> = [];
     if (item.toolResponses) {
       for (const toolRes of item.toolResponses) {
-        if (!mergeIntoExisting(toolRes)) {
+        if (!mergeIntoExisting(toolRes, item.modelResponseId)) {
           unmergedToolResponses.push(toolRes);
         }
       }

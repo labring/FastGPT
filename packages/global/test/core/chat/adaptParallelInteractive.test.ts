@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
+import { chats2GPTMessages, mergeResumedAssistantValues } from '@fastgpt/global/core/chat/adapt';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
@@ -220,5 +220,146 @@ describe('chats2GPTMessages parallel query + submit interactive coexistence', ()
     );
     expect(userMessages).toHaveLength(2);
     expect(userMessages[1].content).toBe('Start a brand new topic');
+  });
+
+  it('preserves completed tools with reused call_0 and skips displayOnly child tools when backfilling toolResponses', () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const merged = mergeResumedAssistantValues({
+      existing: [
+        {
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'weather',
+              toolName: 'Weather',
+              toolAvatar: '',
+              params: '{}',
+              response: 'Sunny'
+            }
+          ]
+        },
+        {
+          displayOnly: true,
+          tools: [
+            {
+              id: 'call_parent',
+              functionName: 'child',
+              toolName: 'Child',
+              toolAvatar: '',
+              params: '{}',
+              response: ''
+            }
+          ]
+        },
+        {
+          tools: [
+            {
+              id: 'call_parent',
+              functionName: 'parent',
+              toolName: 'Parent',
+              toolAvatar: '',
+              params: '{}',
+              response: ''
+            }
+          ]
+        }
+      ],
+      incoming: [
+        {
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'stock',
+              toolName: 'Stock',
+              toolAvatar: '',
+              params: '{}',
+              response: '$200'
+            }
+          ]
+        },
+        {
+          hideInUI: true,
+          toolResponses: [{ id: 'call_parent', response: 'parent-ok', subAgentRef }]
+        }
+      ]
+    });
+
+    expect(merged[0].tools?.[0]).toMatchObject({ id: 'call_0', response: 'Sunny' });
+    expect(merged[1].tools?.[0]).toMatchObject({ id: 'call_parent', response: '' });
+    expect(merged[2].tools?.[0]).toMatchObject({
+      id: 'call_parent',
+      response: 'parent-ok',
+      subAgentRef
+    });
+    expect(merged[3].tools?.[0]).toMatchObject({ id: 'call_0', response: '$200' });
+
+    // incoming 侧对称守卫：displayOnly 子工具不覆盖暂停中的父工具，不同 modelResponseId 或 functionName 不覆盖仍暂停的兄弟 call_0
+    const guarded = mergeResumedAssistantValues({
+      existing: [
+        {
+          modelResponseId: 'resp-branch-a',
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'weather',
+              toolName: 'Weather',
+              toolAvatar: '',
+              params: '{}',
+              response: ''
+            }
+          ]
+        }
+      ],
+      incoming: [
+        {
+          displayOnly: true,
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'weather',
+              toolName: 'ChildWeather',
+              toolAvatar: '',
+              params: '{}',
+              response: 'child-should-not-overwrite'
+            }
+          ]
+        },
+        {
+          modelResponseId: 'resp-branch-b',
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'weather',
+              toolName: 'BranchBWeather',
+              toolAvatar: '',
+              params: '{}',
+              response: 'other-response-id'
+            }
+          ]
+        },
+        {
+          modelResponseId: 'resp-branch-a',
+          tools: [
+            {
+              id: 'call_0',
+              functionName: 'stock',
+              toolName: 'Stock',
+              toolAvatar: '',
+              params: '{}',
+              response: 'other-fn'
+            }
+          ]
+        }
+      ]
+    });
+    expect(guarded).toHaveLength(4);
+    expect(guarded[0].tools?.[0]).toMatchObject({ id: 'call_0', response: '' });
+    expect(guarded[1]).toMatchObject({ displayOnly: true });
+    expect(guarded[2].tools?.[0]).toMatchObject({ response: 'other-response-id' });
+    expect(guarded[3].tools?.[0]).toMatchObject({ functionName: 'stock', response: 'other-fn' });
   });
 });

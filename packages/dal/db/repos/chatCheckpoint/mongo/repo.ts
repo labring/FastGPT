@@ -162,7 +162,7 @@ export class MongoChatCheckpointRepository
   }
 
   async findByChat(params: ChatLookupParams): Promise<ChatCheckpointDomainDTO | null> {
-    const readOpts = this.readOpts(params);
+    const readOpts = this.readOpts({ ...params, forcePrimary: true });
     const filter = this.buildChatFilter(params);
     if (!filter) return null;
 
@@ -171,7 +171,7 @@ export class MongoChatCheckpointRepository
   }
 
   async findActiveRunByChat(params: ChatLookupParams): Promise<ChatCheckpointActiveRun | null> {
-    const readOpts = this.readOpts(params);
+    const readOpts = this.readOpts({ ...params, forcePrimary: true });
     const filter = this.buildChatFilter(params);
     if (!filter) return null;
 
@@ -452,6 +452,7 @@ export class MongoChatCheckpointRepository
       now?: Date;
     }): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const parsedMeta = ActiveRunBootstrapMetaWriteSchema.parse({
       teamId,
       sourceType,
@@ -473,7 +474,7 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
       );
 
@@ -593,6 +594,7 @@ export class MongoChatCheckpointRepository
       now?: Date;
     }): Promise<EnqueueActiveRunAnswersResult> {
     const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const baseFilter = this.buildChatFilter({ sourceType, sourceId, chatId });
     if (!baseFilter || !runId) return { status: 'not_running' };
     if (answers.length === 0) return { status: 'invalid_interrupt', interruptId: '' };
@@ -610,7 +612,7 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
       );
       if (!doc?.activeRun || doc.activeRun.runId !== runId) {
@@ -686,6 +688,7 @@ export class MongoChatCheckpointRepository
       now?: Date;
     }): Promise<number> {
     const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const baseFilter = this.buildChatFilter({ sourceType, sourceId, chatId });
     const idSet = new Set(interruptIds.filter((id) => id.length > 0));
     if (!baseFilter || !runId || idSet.size === 0) return 0;
@@ -696,7 +699,7 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
       );
       if (!doc?.activeRun || doc.activeRun.runId !== runId) {
@@ -781,6 +784,7 @@ export class MongoChatCheckpointRepository
       now?: Date;
     }): Promise<SealActiveRunResult> {
     const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const baseFilter = this.buildChatFilter({ sourceType, sourceId, chatId });
     if (!baseFilter || !runId) return { status: 'sealed' };
 
@@ -789,7 +793,7 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
       );
       if (!doc?.activeRun || doc.activeRun.runId !== runId) {
@@ -830,6 +834,7 @@ export class MongoChatCheckpointRepository
       now?: Date;
     }): Promise<void> {
     const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const baseFilter = this.buildChatFilter({ sourceType, sourceId, chatId });
     if (!baseFilter) return;
 
@@ -838,7 +843,7 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, readOpts).lean(),
         ActiveRunCasStateSchema
       );
       if (!doc?.activeRun) return;
