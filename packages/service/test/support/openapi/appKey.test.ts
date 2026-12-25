@@ -4,7 +4,10 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { CreateOpenApiWriteSchema } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
+import { ReadPermissionVal, WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -252,15 +255,33 @@ describe('application API key boundaries', () => {
     const { parseHeaderCert: mocked } =
       await import('@fastgpt/service/support/permission/auth/common');
     const { authApp } = await import('@fastgpt/service/support/permission/app/auth');
+    for (const per of [ReadPermissionVal, AppReadChatLogPerVal]) {
+      vi.mocked(mocked).mockResolvedValueOnce(cert);
+      const authenticated = await authApp({
+        req: createNextHttpContext().req,
+        authAppApiKey: true,
+        appId: new Types.ObjectId().toString(),
+        per
+      });
+      expect(authenticated.appId).toBe(appId);
+      expect(String(authenticated.app._id)).toBe(authenticated.appId);
+      expect(authenticated.permission).toMatchObject({
+        hasReadPer: true,
+        hasReadChatLogPer: true,
+        hasWritePer: false,
+        hasManagePer: false,
+        isOwner: false
+      });
+    }
     vi.mocked(mocked).mockResolvedValueOnce(cert);
-    const authenticated = await authApp({
-      req: {} as any,
-      authAppApiKey: true,
-      appId: new Types.ObjectId().toString(),
-      per: ReadPermissionVal
-    });
-    expect(authenticated.appId).toBe(appId);
-    expect(String(authenticated.app._id)).toBe(authenticated.appId);
+    await expect(
+      authApp({
+        req: createNextHttpContext().req,
+        authAppApiKey: true,
+        appId,
+        per: WritePermissionVal
+      })
+    ).rejects.toBe(AppErrEnum.unAuthApp);
     await updateOneAppDoc({ filter: { _id: appId }, update: { $set: { deleteTime: new Date() } } });
     await expect(getAppByApiKey(cert)).rejects.toBeDefined();
   });
