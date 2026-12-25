@@ -1,11 +1,10 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { ESLint } from 'eslint';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OCEANBASE_NULL_SENTINEL_ALLOWLIST } from '../../packages/dal/oceanbaseNullSentinelAllowlist.mjs';
 import { runDiffLint } from '../../scripts/eslint/diff.mjs';
+import { bindGitRepo, createTempGitRepoManager } from './tempGitRepo';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const ROOT_ESLINT_CONFIG = path.join(REPO_ROOT, 'eslint.config.mjs');
@@ -16,25 +15,6 @@ const TEAM_MEMBER_TABLE_REL = 'packages/dal/db/repos/teamMember/oceanbase/table.
 const USAGE_TABLE_REL = 'packages/dal/db/repos/usage/oceanbase/table.ts';
 const PRO_TABLE_REL = 'pro/admin/src/dal/db/repos/modelDeprecationInform/oceanbase/table.ts';
 
-const runGit = (args: string[], cwd: string) =>
-  execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'Test',
-      GIT_COMMITTER_EMAIL: 'test@example.com'
-    }
-  }).trim();
-
-const writeRepoFile = (repoDir: string, relPath: string, content: string) => {
-  const fullPath = path.join(repoDir, relPath);
-  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-  fs.writeFileSync(fullPath, content, 'utf8');
-};
-
 const renderAllowlist = (entries: string[]) =>
   [
     'export const OCEANBASE_NULL_SENTINEL_ALLOWLIST = Object.freeze([',
@@ -42,21 +22,6 @@ const renderAllowlist = (entries: string[]) =>
     ']);',
     ''
   ].join('\n');
-
-const initTempRepo = (prefix = 'fastgpt-ob-sentinel-ratchet-') => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  runGit(['init', '-q'], dir);
-  runGit(['config', 'user.name', 'Test'], dir);
-  runGit(['config', 'user.email', 'test@example.com'], dir);
-  runGit(['config', 'commit.gpgSign', 'false'], dir);
-  return dir;
-};
-
-const commitAll = (repoDir: string, message: string) => {
-  runGit(['add', '-A'], repoDir);
-  runGit(['commit', '-q', '-m', message], repoDir);
-  return runGit(['rev-parse', 'HEAD'], repoDir);
-};
 
 /** CS-0 落盘时的只缩不扩基线快照：后续 CS-1~CS-7 只能从中删除，严禁新增或替换。 */
 const FROZEN_CS0_BASELINE = new Set([
@@ -237,18 +202,10 @@ describe('fastgpt/no-ob-null-sentinel-columns ESLint gate', () => {
 });
 
 describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
-  const tempDirs: string[] = [];
-
-  const createRepo = () => {
-    const dir = initTempRepo();
-    tempDirs.push(dir);
-    return dir;
-  };
+  const tempRepos = createTempGitRepoManager('fastgpt-ob-sentinel-ratchet-');
 
   afterEach(() => {
-    for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    tempRepos.cleanup();
   });
 
   const LEGACY_TABLE_WITH_TWO_SENTINELS = [
@@ -291,27 +248,19 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
   ].join('\n');
 
   it('rejects re-adding a previously removed allowlist entry even without touching .ts files', async () => {
-    const repoDir = createRepo();
-    writeRepoFile(
-      repoDir,
-      ALLOWLIST_REL_PATH,
-      renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL])
-    );
-    writeRepoFile(repoDir, TEAM_MEMBER_TABLE_REL, FULLY_CLEANED_TABLE);
-    commitAll(repoDir, 'seed allowlist');
+    const repo = tempRepos.createRepo();
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL]));
+    repo.write(TEAM_MEMBER_TABLE_REL, FULLY_CLEANED_TABLE);
+    repo.commitAll('seed allowlist');
 
-    writeRepoFile(repoDir, ALLOWLIST_REL_PATH, renderAllowlist([USAGE_TABLE_REL]));
-    const cleanedSha = commitAll(repoDir, 'remove cleaned teamMember');
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([USAGE_TABLE_REL]));
+    const cleanedSha = repo.commitAll('remove cleaned teamMember');
 
-    writeRepoFile(
-      repoDir,
-      ALLOWLIST_REL_PATH,
-      renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL])
-    );
-    const readdedSha = commitAll(repoDir, 're-add teamMember');
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL]));
+    const readdedSha = repo.commitAll('re-add teamMember');
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: cleanedSha,
       head: readdedSha
@@ -331,29 +280,25 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
     const cliRun = spawnSync(
       process.execPath,
       [path.join(REPO_ROOT, 'scripts/eslint/diff.mjs'), '--base', cleanedSha, '--head', readdedSha],
-      { cwd: repoDir, encoding: 'utf8' }
+      { cwd: repo.dir, encoding: 'utf8' }
     );
     expect(cliRun.status).toBe(1);
     expect(cliRun.stdout).toContain(RULE_ID);
   });
 
   it('fails full-file check when an entry is removed from the allowlist with untouched residual sentinel columns', async () => {
-    const repoDir = createRepo();
-    writeRepoFile(
-      repoDir,
-      ALLOWLIST_REL_PATH,
-      renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL])
-    );
-    writeRepoFile(repoDir, TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
-    const baseSha = commitAll(repoDir, 'seed legacy table');
+    const repo = tempRepos.createRepo();
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL]));
+    repo.write(TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
+    const baseSha = repo.commitAll('seed legacy table');
 
     // 仅删除 status_is_null 并移出白名单；未改动的 role_is_null 仍须在行类型和 DDL 两处被完整检出。
-    writeRepoFile(repoDir, ALLOWLIST_REL_PATH, renderAllowlist([USAGE_TABLE_REL]));
-    writeRepoFile(repoDir, TEAM_MEMBER_TABLE_REL, PARTIALLY_CLEANED_TABLE);
-    const partialSha = commitAll(repoDir, 'partially clean and exit allowlist');
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([USAGE_TABLE_REL]));
+    repo.write(TEAM_MEMBER_TABLE_REL, PARTIALLY_CLEANED_TABLE);
+    const partialSha = repo.commitAll('partially clean and exit allowlist');
 
     const partialResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: partialSha
@@ -366,16 +311,16 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
     expect(teamMemberResult?.messages.every((m) => m.ruleId === RULE_ID)).toBe(true);
 
     // 完全不改动 table.ts 直接移出白名单，也必须检出全部 4 处哨兵列。
-    const onlyExitRepo = createRepo();
-    writeRepoFile(onlyExitRepo, ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL]));
-    writeRepoFile(onlyExitRepo, TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
-    const onlyExitBase = commitAll(onlyExitRepo, 'seed legacy table');
+    const onlyExitRepo = tempRepos.createRepo();
+    onlyExitRepo.write(ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL]));
+    onlyExitRepo.write(TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
+    const onlyExitBase = onlyExitRepo.commitAll('seed legacy table');
 
-    writeRepoFile(onlyExitRepo, ALLOWLIST_REL_PATH, renderAllowlist([]));
-    const onlyExitHead = commitAll(onlyExitRepo, 'remove allowlist entry without cleaning file');
+    onlyExitRepo.write(ALLOWLIST_REL_PATH, renderAllowlist([]));
+    const onlyExitHead = onlyExitRepo.commitAll('remove allowlist entry without cleaning file');
 
     const onlyExitResult = await runDiffLint({
-      repoRoot: onlyExitRepo,
+      repoRoot: onlyExitRepo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: onlyExitBase,
       head: onlyExitHead
@@ -385,21 +330,17 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
   });
 
   it('passes when a removed allowlist entry is completely cleaned', async () => {
-    const repoDir = createRepo();
-    writeRepoFile(
-      repoDir,
-      ALLOWLIST_REL_PATH,
-      renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL])
-    );
-    writeRepoFile(repoDir, TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
-    const baseSha = commitAll(repoDir, 'seed legacy table');
+    const repo = tempRepos.createRepo();
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL, USAGE_TABLE_REL]));
+    repo.write(TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
+    const baseSha = repo.commitAll('seed legacy table');
 
-    writeRepoFile(repoDir, ALLOWLIST_REL_PATH, renderAllowlist([USAGE_TABLE_REL]));
-    writeRepoFile(repoDir, TEAM_MEMBER_TABLE_REL, FULLY_CLEANED_TABLE);
-    const cleanedSha = commitAll(repoDir, 'clean and exit allowlist');
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([USAGE_TABLE_REL]));
+    repo.write(TEAM_MEMBER_TABLE_REL, FULLY_CLEANED_TABLE);
+    const cleanedSha = repo.commitAll('clean and exit allowlist');
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: cleanedSha
@@ -408,24 +349,19 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
   });
 
   it('rejects malformed or duplicate allowlist edits and handles Pro submodule removal safely', async () => {
-    const repoDir = createRepo();
-    writeRepoFile(
-      repoDir,
-      ALLOWLIST_REL_PATH,
-      renderAllowlist([TEAM_MEMBER_TABLE_REL, PRO_TABLE_REL])
-    );
-    writeRepoFile(repoDir, TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
-    const baseSha = commitAll(repoDir, 'seed allowlist with pro entry');
+    const repo = tempRepos.createRepo();
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL, PRO_TABLE_REL]));
+    repo.write(TEAM_MEMBER_TABLE_REL, LEGACY_TABLE_WITH_TWO_SENTINELS);
+    const baseSha = repo.commitAll('seed allowlist with pro entry');
 
     // 非静态展开写法 + 未清理文件：必须报错且仍对基线条目做整文件检查。
-    writeRepoFile(
-      repoDir,
+    repo.write(
       ALLOWLIST_REL_PATH,
       `const extra = ['${TEAM_MEMBER_TABLE_REL}'];\nexport const OCEANBASE_NULL_SENTINEL_ALLOWLIST = [...extra];\n`
     );
-    const dynamicSha = commitAll(repoDir, 'rewrite allowlist dynamically');
+    const dynamicSha = repo.commitAll('rewrite allowlist dynamically');
     const dynamicResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: dynamicSha
@@ -434,14 +370,13 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
     expect(dynamicResult.skippedSubmoduleFiles).toEqual([PRO_TABLE_REL]);
 
     // 重复条目同样拒绝。
-    writeRepoFile(
-      repoDir,
+    repo.write(
       ALLOWLIST_REL_PATH,
       renderAllowlist([TEAM_MEMBER_TABLE_REL, TEAM_MEMBER_TABLE_REL, PRO_TABLE_REL])
     );
-    const dupSha = commitAll(repoDir, 'duplicate allowlist entry');
+    const dupSha = repo.commitAll('duplicate allowlist entry');
     const dupResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: dupSha
@@ -450,10 +385,10 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
     expect(dupResult.filteredResults[0]?.messages[0]?.message).toContain('重复条目');
 
     // 干净移出未初始化的 Pro 条目时跳过而不崩溃，同时记录跳过路径。
-    writeRepoFile(repoDir, ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL]));
-    const proExitSha = commitAll(repoDir, 'remove pro entry while submodule absent');
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([TEAM_MEMBER_TABLE_REL]));
+    const proExitSha = repo.commitAll('remove pro entry while submodule absent');
     const proExitResult = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: proExitSha
@@ -463,23 +398,22 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
   });
 
   it('checks removed Pro allowlist entries full-file when the pro submodule is initialized', async () => {
-    const repoDir = createRepo();
-    const proDir = initTempRepo('fastgpt-ob-sentinel-pro-');
-    tempDirs.push(proDir);
+    const repo = tempRepos.createRepo();
+    const proSource = tempRepos.createRepo('fastgpt-ob-sentinel-pro-');
     const proSubPath = PRO_TABLE_REL.slice('pro/'.length);
 
-    writeRepoFile(proDir, proSubPath, LEGACY_TABLE_WITH_TWO_SENTINELS);
-    commitAll(proDir, 'seed pro legacy table');
+    proSource.write(proSubPath, LEGACY_TABLE_WITH_TWO_SENTINELS);
+    proSource.commitAll('seed pro legacy table');
 
-    runGit(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', proDir, 'pro'], repoDir);
-    writeRepoFile(repoDir, ALLOWLIST_REL_PATH, renderAllowlist([PRO_TABLE_REL]));
-    const baseSha = commitAll(repoDir, 'seed main with pro submodule');
+    repo.git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', proSource.dir, 'pro']);
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([PRO_TABLE_REL]));
+    const baseSha = repo.commitAll('seed main with pro submodule');
 
-    writeRepoFile(repoDir, ALLOWLIST_REL_PATH, renderAllowlist([]));
-    const exitSha = commitAll(repoDir, 'remove pro entry without cleaning submodule');
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([]));
+    const exitSha = repo.commitAll('remove pro entry without cleaning submodule');
 
     const result = await runDiffLint({
-      repoRoot: repoDir,
+      repoRoot: repo.dir,
       overrideConfigFile: ROOT_ESLINT_CONFIG,
       base: baseSha,
       head: exitSha
@@ -487,5 +421,72 @@ describe('oceanbase null sentinel allowlist ratchet in lint:diff', () => {
     expect(result.errorCount).toBe(4);
     expect(result.skippedSubmoduleFiles).toEqual([]);
     expect(result.filteredResults[0]?.messages.map((m) => m.line)).toEqual([3, 4, 8, 9]);
+  });
+
+  it('reads staged pro gitlink instead of pro working tree for --staged when removing a Pro allowlist entry', async () => {
+    const repo = tempRepos.createRepo();
+    const proSource = tempRepos.createRepo('fastgpt-ob-sentinel-pro-staged-');
+    const proSubPath = PRO_TABLE_REL.slice('pro/'.length);
+    const diffScript = path.join(REPO_ROOT, 'scripts/eslint/diff.mjs');
+
+    proSource.write(proSubPath, PARTIALLY_CLEANED_TABLE);
+    proSource.commitAll('seed pro table with residual sentinel');
+
+    repo.git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', proSource.dir, 'pro']);
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([PRO_TABLE_REL]));
+    repo.commitAll('seed main with pro submodule');
+
+    const checkedOutPro = bindGitRepo(path.join(repo.dir, 'pro'));
+
+    // 方向 1：暂存移出名单，主仓索引中的 pro gitlink 仍指向含两处哨兵的旧提交，仅在 Pro 工作区清理 -> 必须检出两处报错。
+    checkedOutPro.write(proSubPath, FULLY_CLEANED_TABLE);
+    repo.write(ALLOWLIST_REL_PATH, renderAllowlist([]));
+    repo.git(['add', ALLOWLIST_REL_PATH]);
+
+    const dirtyGitlinkResult = await runDiffLint({
+      repoRoot: repo.dir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      staged: true
+    });
+    expect(dirtyGitlinkResult.errorCount).toBe(2);
+    expect(dirtyGitlinkResult.skippedSubmoduleFiles).toEqual([]);
+    expect(dirtyGitlinkResult.filteredResults[0]?.messages.map((m) => m.line)).toEqual([3, 7]);
+    expect(dirtyGitlinkResult.filteredResults[0]?.messages.every((m) => m.ruleId === RULE_ID)).toBe(
+      true
+    );
+
+    const dirtyGitlinkCli = spawnSync(process.execPath, [diffScript, '--staged'], {
+      cwd: repo.dir,
+      encoding: 'utf8'
+    });
+    expect(dirtyGitlinkCli.status).toBe(1);
+    expect(dirtyGitlinkCli.stdout).toContain(RULE_ID);
+
+    // 方向 2：在 Pro 提交清理并暂存干净 gitlink，再将 Pro 工作区改回残留哨兵 -> --staged 必须读取干净 gitlink 并通过。
+    checkedOutPro.commitAll('clean pro table');
+    repo.git(['add', 'pro']);
+    checkedOutPro.write(proSubPath, PARTIALLY_CLEANED_TABLE);
+
+    const cleanGitlinkResult = await runDiffLint({
+      repoRoot: repo.dir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      staged: true
+    });
+    expect(cleanGitlinkResult.errorCount).toBe(0);
+    expect(cleanGitlinkResult.skippedSubmoduleFiles).toEqual([]);
+
+    const cleanGitlinkCli = spawnSync(process.execPath, [diffScript, '--staged'], {
+      cwd: repo.dir,
+      encoding: 'utf8'
+    });
+    expect(cleanGitlinkCli.status).toBe(0);
+
+    // 相邻对照：同一状态下工作区模式仍按 Pro 磁盘内容校验，检出工作区残留的两处哨兵。
+    const workingTreeResult = await runDiffLint({
+      repoRoot: repo.dir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(workingTreeResult.errorCount).toBe(2);
+    expect(workingTreeResult.filteredResults[0]?.messages.map((m) => m.line)).toEqual([3, 7]);
   });
 });

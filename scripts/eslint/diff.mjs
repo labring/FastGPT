@@ -398,19 +398,16 @@ const readRemovedAllowlistFile = ({ relPath, repoRoot, contentSource }) => {
   if (!existsSync(path.join(proDir, '.git'))) {
     return { status: 'unavailable' };
   }
-  if (contentSource.kind !== 'revision') {
-    const absPath = path.join(repoRoot, relPath);
-    return existsSync(absPath)
-      ? { status: 'ok', code: readFileSync(absPath, 'utf8') }
-      : { status: 'missing' };
+  if (contentSource.kind === 'working-tree') {
+    // working-tree 模式已在 tryReadTargetFileContent 中检查过磁盘文件，走到此处说明文件不存在。
+    return { status: 'missing' };
   }
 
+  // index（--staged）与 revision 模式统一按主仓 gitlink 指向的 Pro 提交读取，避免误读未暂存的 Pro 工作区。
+  const gitlinkSpec = contentSource.kind === 'index' ? ':pro' : `${contentSource.ref}:pro`;
   let proSha = '';
   try {
-    proSha = runGit(
-      ['rev-parse', '--verify', '--quiet', `${contentSource.ref}:pro`],
-      repoRoot
-    ).trim();
+    proSha = runGit(['rev-parse', '--verify', '--quiet', gitlinkSpec], repoRoot).trim();
   } catch {
     return { status: 'unavailable' };
   }
