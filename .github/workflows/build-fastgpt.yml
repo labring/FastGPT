@@ -9,6 +9,9 @@ on:
     tags:
       - 'v*'
 
+env:
+  DOCKER_HUB_NAME: ${{ secrets.DOCKER_HUB_NAME }}
+
 jobs:
   validate-version:
     runs-on: ubuntu-24.04
@@ -170,6 +173,7 @@ jobs:
           username: ${{ secrets.FASTGPT_ALI_IMAGE_USER }}
           password: ${{ secrets.FASTGPT_ALI_IMAGE_PSW }}
       - name: Login to Docker Hub
+        if: ${{ env.DOCKER_HUB_NAME != '' }}
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_HUB_NAME }}
@@ -196,11 +200,10 @@ jobs:
         run: |
           VERSION="${{ needs.validate-version.outputs.version }}"
           echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:${VERSION}" >> $GITHUB_ENV
-          echo "Git_Latest=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
           echo "Ali_Tag=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/${{ matrix.sub_routes.repo }}:${VERSION}" >> $GITHUB_ENV
-          echo "Ali_Latest=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
-          echo "Docker_Hub_Tag=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:${VERSION}" >> $GITHUB_ENV
-          echo "Docker_Hub_Latest=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
+          if [[ -n "$DOCKER_HUB_NAME" ]]; then
+            echo "Docker_Hub_Tag=${{ secrets.DOCKER_IMAGE_NAME }}/${{ matrix.sub_routes.repo }}:${VERSION}" >> $GITHUB_ENV
+          fi
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests
@@ -243,14 +246,11 @@ jobs:
             done
           }
 
-          for TAG in "${Git_Tag}" "${Git_Latest}" "${Docker_Hub_Tag}" "${Docker_Hub_Latest}"; do
-            retry_imagetools_create "$TAG" "${GHCR_SOURCES[@]}"
-            sleep 5
-          done
-          for TAG in "${Ali_Tag}" "${Ali_Latest}"; do
-            retry_imagetools_create "$TAG" "${ALI_SOURCES[@]}"
-            sleep 5
-          done
+          retry_imagetools_create "$Git_Tag" "${GHCR_SOURCES[@]}"
+          if [[ -n "$DOCKER_HUB_NAME" ]]; then
+            retry_imagetools_create "$Docker_Hub_Tag" "${GHCR_SOURCES[@]}"
+          fi
+          retry_imagetools_create "$Ali_Tag" "${ALI_SOURCES[@]}"
 
           manifest="$(docker buildx imagetools inspect --raw "${Ali_Tag}")"
           jq -e '
