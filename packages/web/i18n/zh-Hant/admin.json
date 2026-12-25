@@ -1632,5 +1632,10 @@
   "invoice_post_notify_wecom_failed": "發票已儲存，但企微開票狀態同步失敗（訂單：{{orderIds}}），請勿重複提交並核對企微通道",
   "invoice_post_notify_both_failed": "發票已儲存，但企微開票狀態同步失敗（訂單：{{orderIds}}）且郵件通知發送失敗，請勿重複提交並核對上述通道",
   "team_model_requests_per_minute": "團隊模型 QPM",
-  "team_model_qpm_placeholder": "留空或 0 表示不支援"
+  "team_model_qpm_placeholder": "留空或 0 表示不支援",
+  "team_model_limits": "團隊模型限制",
+  "team_model_max_models_per_member": "單成員團隊模型上限",
+  "team_model_max_models_per_member_tooltip": "單個團隊成員最多可安裝的團隊私有模型數量（預設 100，最大 1000）。修改後即時生效。",
+  "team_model_max_channels_per_member": "單成員團隊渠道上限",
+  "team_model_max_channels_per_member_tooltip": "單個團隊成員最多可建立的團隊模型渠道數量（預設 20，最大 200）。修改後即時生效。"
 }

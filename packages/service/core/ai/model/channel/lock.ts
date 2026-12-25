@@ -25,6 +25,49 @@ type ChannelWriteLockParams<T> = {
   fn: (context: RedisLeaseContext) => Promise<T>;
 };
 
+const runChannelLease = async <T>({
+  key,
+  label,
+  ttlMs = CHANNEL_WRITE_LOCK_TTL_MS,
+  waitTimeoutMs = CHANNEL_WRITE_LOCK_WAIT_TIMEOUT_MS,
+  logMeta,
+  fn
+}: {
+  key: string;
+  label: string;
+  ttlMs?: number;
+  waitTimeoutMs?: number;
+  logMeta: Record<string, unknown>;
+  fn: (context: RedisLeaseContext) => Promise<T>;
+}): Promise<T> => {
+  try {
+    return await channelWriteLease.withConcurrency({
+      key,
+      label,
+      concurrency: 1,
+      ttlMs,
+      waitTimeoutMs,
+      fn
+    });
+  } catch (error) {
+    if (!isRedisLeaseError(error)) throw error;
+
+    // 避免把内部 Redis 锁键和成员 ID 透传给前端；Redis 故障保留 500 与服务不可用码，并发争用归一为 409。
+    if (error instanceof RedisLeaseAcquireError) {
+      logger.error('Failed to acquire channel write lock', {
+        ...logMeta,
+        error
+      });
+      throw new ServerConfigError(ModelErrEnum.serviceUnavailable, undefined, { cause: error });
+    }
+    logger.warn('Channel write lock contention or lease lost', {
+      ...logMeta,
+      error
+    });
+    throw new UserError(ModelErrEnum.channelWriteBusy, undefined, { cause: error });
+  }
+};
+
 /**
  * 串行化同一渠道的「读取 → 计算 patch → 全量回写」短临界区。
  *
@@ -42,34 +85,38 @@ export const withChannelWriteLock = async <T>({
 }: ChannelWriteLockParams<T>): Promise<T> => {
   const normalizedTmbId = normalizeEntityId(String(tmbId));
   const channelOwner = channelType === 'team' ? `team:${normalizedTmbId}` : 'system';
-  try {
-    return await channelWriteLease.withConcurrency({
-      key: `model-channel-write:${channelOwner}:${channelId}`,
-      label: 'model-channel-write',
-      concurrency: 1,
-      ttlMs,
-      waitTimeoutMs,
-      fn
-    });
-  } catch (error) {
-    if (!isRedisLeaseError(error)) throw error;
+  return runChannelLease({
+    key: `model-channel-write:${channelOwner}:${channelId}`,
+    label: 'model-channel-write',
+    ttlMs,
+    waitTimeoutMs,
+    logMeta: { channelId, channelType, tmbId: normalizedTmbId },
+    fn
+  });
+};
 
-    // 避免把内部 Redis 锁键和成员 ID 透传给前端；Redis 故障保留 500 与服务不可用码，并发争用归一为 409。
-    if (error instanceof RedisLeaseAcquireError) {
-      logger.error('Failed to acquire channel write lock', {
-        channelId,
-        channelType,
-        tmbId,
-        error
-      });
-      throw new ServerConfigError(ModelErrEnum.serviceUnavailable, undefined, { cause: error });
-    }
-    logger.warn('Channel write lock contention or lease lost', {
-      channelId,
-      channelType,
-      tmbId,
-      error
-    });
-    throw new UserError(ModelErrEnum.channelWriteBusy, undefined, { cause: error });
-  }
+/**
+ * 串行化同一成员的新建渠道临界区（配额计数 → 重名校验 → 创建），
+ * 防止并发创建穿透 `maxChannelsPerMember` 上限或产生同名渠道。
+ */
+export const withMemberChannelCreateLock = async <T>({
+  tmbId,
+  ttlMs = CHANNEL_WRITE_LOCK_TTL_MS,
+  waitTimeoutMs = CHANNEL_WRITE_LOCK_WAIT_TIMEOUT_MS,
+  fn
+}: {
+  tmbId: string;
+  ttlMs?: number;
+  waitTimeoutMs?: number;
+  fn: (context: RedisLeaseContext) => Promise<T>;
+}): Promise<T> => {
+  const normalizedTmbId = normalizeEntityId(String(tmbId));
+  return runChannelLease({
+    key: `model-channel-create:team:${normalizedTmbId}`,
+    label: 'model-channel-create',
+    ttlMs,
+    waitTimeoutMs,
+    logMeta: { channelType: 'team', tmbId: normalizedTmbId },
+    fn
+  });
 };

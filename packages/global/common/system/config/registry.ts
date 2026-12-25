@@ -342,6 +342,11 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
   }),
   ...createEntries({
     section: 'resource',
+    keys: ['teamModel.maxModelsPerMember', 'teamModel.maxChannelsPerMember'],
+    options: { edition: 'pro', secret: false, applyMode: 'live' }
+  }),
+  ...createEntries({
+    section: 'resource',
     keys: [
       'datasetArchive.maxFiles',
       'datasetArchive.maxSourceSizeMiB',

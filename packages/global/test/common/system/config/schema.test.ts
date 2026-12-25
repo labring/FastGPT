@@ -12,6 +12,7 @@ import {
   SOMARK_BASE_URL_CN,
   SOMARK_BASE_URL_GLOBAL
 } from '@fastgpt/global/common/system/config/schemas/providers';
+import { ResourceConfigSchema } from '@fastgpt/global/common/system/config/schemas/resource';
 import {
   getDomainDefaultConfig,
   parseAdminDomainOverrides,
@@ -702,6 +703,116 @@ describe('SystemInstanceDomainDocumentSchema', () => {
         overrides: {}
       })
     ).toThrow();
+  });
+
+  it('defaults and validates resource.teamModel quota bounds', () => {
+    const defaults = parseSystemInstanceConfig({});
+    expect(defaults.resource.teamModel).toEqual({
+      maxModelsPerMember: 100,
+      maxChannelsPerMember: 20
+    });
+
+    const minConfig = parseSystemInstanceConfig({
+      resource: { teamModel: { maxModelsPerMember: 1, maxChannelsPerMember: 1 } }
+    });
+    expect(minConfig.resource.teamModel).toEqual({
+      maxModelsPerMember: 1,
+      maxChannelsPerMember: 1
+    });
+
+    const maxConfig = parseSystemInstanceConfig({
+      resource: { teamModel: { maxModelsPerMember: 1000, maxChannelsPerMember: 200 } }
+    });
+    expect(maxConfig.resource.teamModel).toEqual({
+      maxModelsPerMember: 1000,
+      maxChannelsPerMember: 200
+    });
+
+    for (const { overrides, path, code } of [
+      {
+        overrides: { maxModelsPerMember: 0 },
+        path: ['teamModel', 'maxModelsPerMember'],
+        code: 'too_small'
+      },
+      {
+        overrides: { maxModelsPerMember: -1 },
+        path: ['teamModel', 'maxModelsPerMember'],
+        code: 'too_small'
+      },
+      {
+        overrides: { maxModelsPerMember: 1001 },
+        path: ['teamModel', 'maxModelsPerMember'],
+        code: 'too_big'
+      },
+      {
+        overrides: { maxModelsPerMember: 1.5 },
+        path: ['teamModel', 'maxModelsPerMember'],
+        code: 'invalid_type'
+      },
+      {
+        overrides: { maxChannelsPerMember: 0 },
+        path: ['teamModel', 'maxChannelsPerMember'],
+        code: 'too_small'
+      },
+      {
+        overrides: { maxChannelsPerMember: -1 },
+        path: ['teamModel', 'maxChannelsPerMember'],
+        code: 'too_small'
+      },
+      {
+        overrides: { maxChannelsPerMember: 201 },
+        path: ['teamModel', 'maxChannelsPerMember'],
+        code: 'too_big'
+      },
+      {
+        overrides: { maxChannelsPerMember: 2.5 },
+        path: ['teamModel', 'maxChannelsPerMember'],
+        code: 'invalid_type'
+      }
+    ]) {
+      let caught: unknown;
+      try {
+        parseDomainOverrides({ domain: 'resource', overrides: { teamModel: overrides } });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, JSON.stringify(overrides)).toBeInstanceOf(ZodError);
+      if (caught instanceof ZodError) {
+        expect(caught.issues, JSON.stringify(overrides)).toContainEqual(
+          expect.objectContaining({ path, code })
+        );
+      }
+    }
+
+    // 读取侧允许未来新增字段向前兼容，管理端写入仍由 makeDomainOverrideSchema 保持严格校验。
+    expect(
+      ResourceConfigSchema.parse({
+        teamModel: { maxModelsPerMember: 150, futureQuotaField: 99 }
+      }).teamModel
+    ).toEqual({
+      maxModelsPerMember: 150,
+      maxChannelsPerMember: 20
+    });
+
+    let unknownKeyError: unknown;
+    try {
+      parseDomainOverrides({
+        domain: 'resource',
+        overrides: { teamModel: { futureQuotaField: 99 } }
+      });
+    } catch (error) {
+      unknownKeyError = error;
+    }
+    expect(unknownKeyError).toBeInstanceOf(ZodError);
+    if (unknownKeyError instanceof ZodError) {
+      expect(unknownKeyError.issues).toContainEqual(
+        expect.objectContaining({
+          code: 'unrecognized_keys',
+          path: ['teamModel'],
+          keys: ['futureQuotaField']
+        })
+      );
+    }
   });
 });
 

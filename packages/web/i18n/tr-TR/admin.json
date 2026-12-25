@@ -1637,5 +1637,10 @@
   "invoice_post_notify_wecom_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}). Lütfen yeniden göndermeyin ve WeCom kanalını kontrol edin.",
   "invoice_post_notify_both_failed": "Fatura kaydedildi ancak WeCom fatura durumu senkronize edilemedi (siparişler: {{orderIds}}) ve e-posta bildirimi gönderilemedi. Lütfen yeniden göndermeyin ve her iki kanalı da kontrol edin.",
   "team_model_requests_per_minute": "Ekip Modeli QPM",
-  "team_model_qpm_placeholder": "Boş veya 0 devre dışı bırakır"
+  "team_model_qpm_placeholder": "Boş veya 0 devre dışı bırakır",
+  "team_model_limits": "Ekip Modeli Sınırları",
+  "team_model_max_models_per_member": "Üye başına ekip modeli sınırı",
+  "team_model_max_models_per_member_tooltip": "Her ekip üyesinin kurabileceği maksimum özel ekip modeli sayısı (varsayılan 100, en fazla 1000). Değişiklik hemen geçerli olur.",
+  "team_model_max_channels_per_member": "Üye başına ekip kanalı sınırı",
+  "team_model_max_channels_per_member_tooltip": "Her ekip üyesinin oluşturabileceği maksimum özel model kanalı sayısı (varsayılan 20, en fazla 200). Değişiklik hemen geçerli olur."
 }

@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import type { AiproxyChannel, AiproxyGroupChannel } from '../../../../thirdProvider/aiproxy/type';
@@ -21,12 +22,16 @@ export const resolveChannelForOperation = async ({
   return channel;
 };
 
+const RESOLVE_CHANNEL_CONCURRENCY = 5;
+
 /** 批量校验并读取渠道，所有渠道必须均存在于操作者作用域。 */
 export const resolveChannelsForOperation = ({
   ids,
   ...scope
-}: ChannelScope & { ids: number[] }): Promise<Array<AiproxyChannel | AiproxyGroupChannel>> =>
-  Promise.all(ids.map((id) => resolveChannelForOperation({ id, ...scope })));
+}: ChannelScope & { ids: number[] }): Promise<Array<AiproxyChannel | AiproxyGroupChannel>> => {
+  const limit = pLimit(RESOLVE_CHANNEL_CONCURRENCY);
+  return Promise.all(ids.map((id) => limit(() => resolveChannelForOperation({ id, ...scope }))));
+};
 
 /**
  * 推导日志/监控只读范围；存在 channelId 时校验其属于当前作用域。

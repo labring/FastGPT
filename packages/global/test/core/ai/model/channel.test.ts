@@ -19,13 +19,21 @@ import {
   ModelStatusProbeStatusSchema
 } from '@fastgpt/global/core/ai/model/status';
 import {
+  BatchChannelBodySchema,
   ChannelListItemSchema,
   CreateChannelBodySchema,
+  GetAffectedModelsQuerySchema,
   GetChannelDashboardQuerySchema,
   GetChannelLogsQuerySchema,
   ListChannelsQuerySchema,
+  MAX_CHANNEL_BATCH_IDS,
+  MAX_CHANNEL_MODELS_PER_WRITE,
   UpdateChannelBodySchema
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
+import {
+  CreateModelBodySchema,
+  CreateModelsFromTemplatesBodySchema
+} from '@fastgpt/global/openapi/core/ai/model/api';
 
 describe('ChatUpstreamProtocolSchema', () => {
   it.each(['auto', 'responses', 'chat_completions'])(
@@ -219,5 +227,102 @@ describe('AI model channel, scope, status, and schema enum boundaries', () => {
         false
       );
     }
+  });
+
+  it('enforces write payload size caps on channel and model binding APIs while keeping read schemas tolerant', () => {
+    const baseChannel = {
+      channelType: 'team' as const,
+      name: 'ch-ok',
+      type: 1,
+      key: 'sk-ok',
+      models: ['gpt-4o']
+    };
+    const oversizedModels = Array.from(
+      { length: MAX_CHANNEL_MODELS_PER_WRITE + 1 },
+      (_, i) => `m-${i}`
+    );
+    const oversizedMapping = Object.fromEntries(oversizedModels.map((m) => [m, `up/${m}`]));
+
+    expect(
+      CreateChannelBodySchema.safeParse({ ...baseChannel, name: 'a'.repeat(129) }).success
+    ).toBe(false);
+    expect(
+      CreateChannelBodySchema.safeParse({
+        ...baseChannel,
+        base_url: 'https://a.com/' + 'x'.repeat(500)
+      }).success
+    ).toBe(false);
+    expect(
+      CreateChannelBodySchema.safeParse({ ...baseChannel, models: oversizedModels }).success
+    ).toBe(false);
+    expect(
+      CreateChannelBodySchema.safeParse({ ...baseChannel, model_mapping: oversizedMapping }).success
+    ).toBe(false);
+    expect(
+      CreateChannelBodySchema.safeParse({
+        ...baseChannel,
+        sets: Array.from({ length: 51 }, (_, i) => `s-${i}`)
+      }).success
+    ).toBe(false);
+    expect(
+      UpdateChannelBodySchema.safeParse({ id: 1, channelType: 'team', addModels: oversizedModels })
+        .success
+    ).toBe(false);
+
+    // 读取侧保持宽松，不破坏已存在的历史大渠道
+    expect(
+      ChannelInfoSchema.safeParse({
+        id: 1,
+        name: 'a'.repeat(200),
+        type: 1,
+        key: '',
+        models: oversizedModels,
+        status: 1
+      }).success
+    ).toBe(true);
+
+    const oversizedIds = Array.from({ length: MAX_CHANNEL_BATCH_IDS + 1 }, (_, i) => i + 1);
+    expect(
+      BatchChannelBodySchema.safeParse({
+        action: 'delete',
+        ids: oversizedIds,
+        channelType: 'team'
+      }).success
+    ).toBe(false);
+    expect(
+      BatchChannelBodySchema.safeParse({
+        action: 'status',
+        ids: oversizedIds,
+        status: 2,
+        channelType: 'team'
+      }).success
+    ).toBe(false);
+    expect(
+      GetAffectedModelsQuerySchema.safeParse({
+        ids: oversizedIds,
+        channelType: 'team'
+      }).success
+    ).toBe(false);
+
+    expect(
+      CreateModelBodySchema.safeParse({
+        channelType: 'team',
+        channelIds: oversizedIds,
+        modelData: {
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          model: 'gpt-5',
+          name: 'GPT-5',
+          config: { maxContext: 128000, maxResponse: 16000, quoteMaxToken: 100000 }
+        }
+      }).success
+    ).toBe(false);
+    expect(
+      CreateModelsFromTemplatesBodySchema.safeParse({
+        channelType: 'team',
+        channelIds: oversizedIds,
+        templates: [{ type: ModelTypeEnum.llm, model: 'gpt-5' }]
+      }).success
+    ).toBe(false);
   });
 });

@@ -418,5 +418,7 @@
   "replace_target_requires_audio": "请选择支持音频识别的语言模型，替换知识库的音频理解模型。",
   "replace_target_requires_video": "请选择支持视频识别的语言模型，替换知识库的视频理解模型。",
   "audio_model": "音频理解模型",
-  "video_model": "视频理解模型"
+  "video_model": "视频理解模型",
+  "team_model_limit_exceeded": "团队模型数量已达到上限，请删除闲置模型或联系管理员调整配额",
+  "team_channel_limit_exceeded": "团队渠道数量已达到上限，请删除闲置渠道或联系管理员调整配额"
 }

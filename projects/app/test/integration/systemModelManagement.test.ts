@@ -36,7 +36,7 @@ vi.mock('@fastgpt/service/core/ai/model/provider/controller', () => ({
   getModelProvider: (provider: string) => ({ id: provider, name: provider, avatar: '', order: 0 })
 }));
 vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
-  updateModelChannelBindings: vi.fn().mockResolvedValue(undefined),
+  appendModelsToChannels: vi.fn().mockResolvedValue({ addedModelsByChannel: [], failures: [] }),
   syncModelNameInChannels: vi.fn().mockResolvedValue(undefined),
   removeModelsFromChannels: vi.fn().mockResolvedValue(undefined)
 }));

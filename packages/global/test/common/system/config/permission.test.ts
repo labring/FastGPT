@@ -59,10 +59,12 @@ describe('Field permissions by edition', () => {
     });
   });
 
-  it('allows vector recall concurrency in all editions and reserves cooldown/evaluation limits for Pro', () => {
+  it('allows vector recall concurrency in all editions and reserves cooldown/evaluation/team-model limits for Pro', () => {
     for (const field of [
       'resource.exportDatasetLimitMinutes',
       'resource.websiteSyncLimitMinuted',
+      'resource.teamModel.maxModelsPerMember',
+      'resource.teamModel.maxChannelsPerMember',
       'performance.task.evalConcurrency'
     ]) {
       expect(isConfigFieldAllowed(field, 'community'), field).toBe(false);

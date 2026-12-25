@@ -1,9 +1,12 @@
+import pLimit from 'p-limit';
 import { axiosWithoutSSRF } from '../../common/api/axios';
 import { isAiproxyNotFoundError } from './error';
 import { getAIProxyAdminConfig } from './config';
 import {
+  AIPROXY_BATCH_STATUS_CONCURRENCY,
   AIPROXY_LIST_PAGE_SIZE,
   AiproxyChannelModelsSchema,
+  MAX_AIPROXY_LIST_ALL_PAGES,
   type AddChannelData,
   type AiproxyChannel,
   type AiproxyChannelModel,
@@ -16,6 +19,7 @@ import {
   type AiproxyLogSearchParams,
   type AiproxyLogSearchResult,
   type AiproxyTypeMetaItem,
+  type BatchChannelStatusResult,
   type ChannelListParams,
   type ChannelListResult,
   type ChannelStatus,
@@ -144,6 +148,11 @@ export class AIProxyClient {
         if (!Array.isArray(channels)) break;
         all.push(...channels);
         if (channels.length === 0 || all.length >= total) break;
+        if (page >= MAX_AIPROXY_LIST_ALL_PAGES) {
+          throw new Error(
+            `AIProxy channel list exceeded maximum page limit (${MAX_AIPROXY_LIST_ALL_PAGES})`
+          );
+        }
         page += 1;
       }
       return all;
@@ -178,11 +187,29 @@ export class AIProxyClient {
       },
       updateStatus: (id: number, status: ChannelStatus): Promise<void> =>
         this.post<void>(`${basePath}/channel/${id}/status`, { status }),
-      batchUpdateStatus: async (ids: number[], status: ChannelStatus): Promise<void> => {
-        if (ids.length === 0) return;
-        await Promise.all(
-          ids.map((id) => this.post<void>(`${basePath}/channel/${id}/status`, { status }))
+      batchUpdateStatus: async (
+        ids: number[],
+        status: ChannelStatus
+      ): Promise<BatchChannelStatusResult> => {
+        const uniqueIds = Array.from(new Set(ids));
+        if (uniqueIds.length === 0) return { succeededIds: [], failures: [] };
+        const limit = pLimit(AIPROXY_BATCH_STATUS_CONCURRENCY);
+        const settled = await Promise.allSettled(
+          uniqueIds.map((id) =>
+            limit(() => this.post<void>(`${basePath}/channel/${id}/status`, { status }))
+          )
         );
+        const succeededIds: number[] = [];
+        const failures: BatchChannelStatusResult['failures'] = [];
+        settled.forEach((result, index) => {
+          const id = uniqueIds[index];
+          if (result.status === 'fulfilled') {
+            succeededIds.push(id);
+          } else {
+            failures.push({ id, error: result.reason });
+          }
+        });
+        return { succeededIds, failures };
       },
       test: (id: number, model: string): Promise<void> =>
         this.get<void>(`${basePath}/channel/${id}/test/${encodeURIComponent(model)}`)

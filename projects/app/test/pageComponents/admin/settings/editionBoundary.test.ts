@@ -418,6 +418,67 @@ describe('configuration form edition boundary', () => {
     }
   );
 
+  it.each([
+    {
+      name: '社区版隐藏且不提交团队模型配额',
+      isPro: false,
+      loaded: undefined,
+      submitted: { maxModelsPerMember: 123, maxChannelsPerMember: 35 },
+      expected: undefined
+    },
+    {
+      name: '商业版默认值未改动时省略整个 teamModel 对象',
+      isPro: true,
+      loaded: undefined,
+      submitted: { maxModelsPerMember: 100, maxChannelsPerMember: 20 },
+      expected: undefined
+    },
+    {
+      name: '商业版只修改模型上限时不回写渠道默认值',
+      isPro: true,
+      loaded: undefined,
+      submitted: { maxModelsPerMember: 123, maxChannelsPerMember: 20 },
+      expected: { maxModelsPerMember: 123 }
+    },
+    {
+      name: '商业版主动恢复模型上限为默认值时仅提交该叶子',
+      isPro: true,
+      loaded: { maxModelsPerMember: 123 },
+      submitted: { maxModelsPerMember: 100, maxChannelsPerMember: 20 },
+      expected: { maxModelsPerMember: 100 }
+    },
+    {
+      name: '商业版仅修改渠道上限时保留未改动的自定义模型上限而不回写',
+      isPro: true,
+      loaded: { maxModelsPerMember: 123 },
+      submitted: { maxModelsPerMember: 123, maxChannelsPerMember: 35 },
+      expected: { maxChannelsPerMember: 35 }
+    }
+  ])('团队模型配额增量提交：$name', async ({ isPro, loaded, submitted, expected }) => {
+    mocks.isPro = isPro;
+    mocks.resourceOverrides = loaded === undefined ? {} : { teamModel: loaded };
+    const html = renderToStaticMarkup(React.createElement(LimitsSettings));
+    expect(html.includes('id="teamModel"')).toBe(isPro);
+
+    const config = resolveSystemInstanceConfig(
+      loaded === undefined ? {} : { resource: { teamModel: loaded } }
+    );
+    await mocks.save!({
+      ...config.resource,
+      ...config.performance,
+      teamModel: submitted
+    });
+    const { overrides } = mocks.update.mock.calls[0][0].items.find(
+      (item: { domain: string }) => item.domain === 'resource'
+    );
+    if (expected === undefined) {
+      expect(overrides).not.toHaveProperty('teamModel');
+    } else {
+      expect(overrides.teamModel).toEqual(expected);
+      expect(() => parseDomainOverrides({ domain: 'resource', overrides })).not.toThrow();
+    }
+  });
+
   it.each([false, true])('社区版和商业版都展示并保存归档下载配置：isPro=%s', async (isPro) => {
     mocks.isPro = isPro;
     const html = renderToStaticMarkup(React.createElement(LimitsSettings));

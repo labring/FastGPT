@@ -1,6 +1,8 @@
 import z from 'zod';
 
 export const AIPROXY_LIST_PAGE_SIZE = 100;
+export const MAX_AIPROXY_LIST_ALL_PAGES = 50;
+export const AIPROXY_BATCH_STATUS_CONCURRENCY = 5;
 
 export type ChannelStatus = 1 | 2; // 1 = 启用, 2 = 禁用
 
@@ -78,6 +80,11 @@ export type ChannelListParams = {
   page?: number;
   perPage?: number;
   search?: string;
+};
+
+export type BatchChannelStatusResult = {
+  succeededIds: number[];
+  failures: Array<{ id: number; error: unknown }>;
 };
 
 export type AiproxyLogUsage = {

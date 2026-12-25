@@ -1632,5 +1632,10 @@
   "invoice_post_notify_wecom_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화에 실패했습니다(주문: {{orderIds}}). 중복 제출하지 말고 WeCom 채널을 확인해 주세요.",
   "invoice_post_notify_both_failed": "청구서가 저장되었으나 WeCom 청구서 상태 동기화(주문: {{orderIds}}) 및 이메일 알림 발송에 실패했습니다. 중복 제출하지 말고 두 채널을 모두 확인해 주세요.",
   "team_model_requests_per_minute": "팀 모델 QPM",
-  "team_model_qpm_placeholder": "비우거나 0이면 미지원"
+  "team_model_qpm_placeholder": "비우거나 0이면 미지원",
+  "team_model_limits": "팀 모델 제한",
+  "team_model_max_models_per_member": "멤버당 팀 모델 상한",
+  "team_model_max_models_per_member_tooltip": "팀 멤버 한 명이 설치할 수 있는 최대 팀 전용 모델 수입니다(기본값 100, 최대 1000). 변경 즉시 적용됩니다.",
+  "team_model_max_channels_per_member": "멤버당 팀 채널 상한",
+  "team_model_max_channels_per_member_tooltip": "팀 멤버 한 명이 생성할 수 있는 최대 팀 모델 채널 수입니다(기본값 20, 최대 200). 변경 즉시 적용됩니다."
 }

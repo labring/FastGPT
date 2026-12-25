@@ -418,5 +418,7 @@
   "model.stt_output_price": "輸出價格（積分）",
   "model.cache_price_tip": "價格單位：積分 / M Tokens，最多 2 位小數。",
   "replace_target_requires_audio": "請選擇支援音訊識別的語言模型，替換知識庫的音訊理解模型。",
-  "replace_target_requires_video": "請選擇支援影片識別的語言模型，替換知識庫的影片理解模型。"
+  "replace_target_requires_video": "請選擇支援影片識別的語言模型，替換知識庫的影片理解模型。",
+  "team_model_limit_exceeded": "團隊模型數量已達到上限，請刪除閒置模型或聯繫管理員調整配額",
+  "team_channel_limit_exceeded": "團隊渠道數量已達到上限，請刪除閒置渠道或聯繫管理員調整配額"
 }

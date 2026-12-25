@@ -18,7 +18,13 @@ import AdminFormItem from '@/pageComponents/admin/settings/AdminFormItem';
 import AdminNumberInput from '@/pageComponents/admin/settings/AdminNumberInput';
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
-import { ResourceConfigSchema } from '@fastgpt/global/common/system/config/schemas/resource';
+import {
+  ResourceConfigSchema,
+  TEAM_MODEL_MAX_CHANNELS_DEFAULT,
+  TEAM_MODEL_MAX_CHANNELS_LIMIT,
+  TEAM_MODEL_MAX_MODELS_DEFAULT,
+  TEAM_MODEL_MAX_MODELS_LIMIT
+} from '@fastgpt/global/common/system/config/schemas/resource';
 import {
   DATASET_TRAINING_CONCURRENCY_MAX,
   LLM_TRACE_RETENTION_DEFAULT_HOURS,
@@ -76,8 +82,11 @@ const LimitsSettingComponent = () => {
   const showExportCooldown = isFieldVisible('resource.exportDatasetLimitMinutes');
   const showWebsiteSyncCooldown = isFieldVisible('resource.websiteSyncLimitMinuted');
   const showEvaluationConcurrency = isFieldVisible('performance.task.evalConcurrency');
+  const showTeamModelMaxModels = isFieldVisible('resource.teamModel.maxModelsPerMember');
+  const showTeamModelMaxChannels = isFieldVisible('resource.teamModel.maxChannelsPerMember');
   const showExportSync = showExportCooldown || showWebsiteSyncCooldown;
   const showTask = showEvaluationMaxRows || showEvaluationConcurrency;
+  const showTeamModelLimits = showTeamModelMaxModels || showTeamModelMaxChannels;
   const tocItems: SettingTOCItem[] = useMemo(
     () => [
       { id: 'requestAndText', label: t('admin:request_text_limits') },
@@ -92,9 +101,10 @@ const LimitsSettingComponent = () => {
       { id: 'dataset', label: t('admin:dataset_processing_concurrency') },
       { id: 'vectorIndex', label: t('admin:vector_index_parameters') },
       { id: 'chatAndTracking', label: t('admin:chat_rate_limiting_tracking') },
-      ...(showTask ? [{ id: 'task', label: t('admin:task_concurrency') }] : [])
+      ...(showTask ? [{ id: 'task', label: t('admin:task_concurrency') }] : []),
+      ...(showTeamModelLimits ? [{ id: 'teamModel', label: t('admin:team_model_limits') }] : [])
     ],
-    [t, showExportSync, showTask]
+    [t, showExportSync, showTask, showTeamModelLimits]
   );
   const resource = useDomainConfig('resource');
   const performance = useDomainConfig('performance');
@@ -143,6 +153,22 @@ const LimitsSettingComponent = () => {
 
   const { runAsync: onSave, loading: isSaving } = useAdminConfigSaveRequest(
     async (formData: LimitsConfigForm) => {
+      // 服务端会记录显式恢复默认值的操作，未修改的生效叶子不能回写。
+      const teamModelOverrides = {
+        ...(showTeamModelMaxModels &&
+        formData.teamModel?.maxModelsPerMember !== undefined &&
+        formData.teamModel.maxModelsPerMember !==
+          resource.effectiveConfig.teamModel?.maxModelsPerMember
+          ? { maxModelsPerMember: formData.teamModel.maxModelsPerMember }
+          : {}),
+        ...(showTeamModelMaxChannels &&
+        formData.teamModel?.maxChannelsPerMember !== undefined &&
+        formData.teamModel.maxChannelsPerMember !==
+          resource.effectiveConfig.teamModel?.maxChannelsPerMember
+          ? { maxChannelsPerMember: formData.teamModel.maxChannelsPerMember }
+          : {})
+      };
+
       // 跨域原子提交：resource、performance、auth、storage、vector 五个域合并为单个事务请求
       await updateDomainConfigApi({
         items: [
@@ -163,6 +189,9 @@ const LimitsSettingComponent = () => {
               uploadFileMaxSize: Number(formData.uploadFileMaxSize) || 1000,
               uploadFileMaxAmount: Number(formData.uploadFileMaxAmount) || 1000,
               ...(showEvaluationMaxRows ? { evaluationMaxRows: formData.evaluationMaxRows } : {}),
+              ...(Object.keys(teamModelOverrides).length > 0
+                ? { teamModel: teamModelOverrides }
+                : {}),
               // 清空的输入由 Schema 补齐默认值，避免页面另维护一套归档限制。
               datasetArchive: ResourceConfigSchema.shape.datasetArchive.parse(
                 formData.datasetArchive
@@ -1182,6 +1211,73 @@ const LimitsSettingComponent = () => {
                         <NumberDecrementStepper />
                       </NumberInputStepper>
                     </NumberInput>
+                  )}
+                />
+              </AdminFormItem>
+            )}
+          </SimpleGrid>
+        </AdminSettingSection>
+      )}
+      {/* 11. 团队模型限制 */}
+      {showTeamModelLimits && (
+        <AdminSettingSection id="teamModel" title={t('admin:team_model_limits')} showDivider>
+          <SimpleGrid columns={[1, 2]} spacing={5}>
+            {showTeamModelMaxModels && (
+              <AdminFormItem
+                label={t('admin:team_model_max_models_per_member')}
+                tooltip={t('admin:team_model_max_models_per_member_tooltip')}
+                isRequired
+              >
+                <Controller
+                  name="teamModel.maxModelsPerMember"
+                  control={control}
+                  rules={{
+                    validate: (value) =>
+                      Number.isSafeInteger(value) &&
+                      value >= 1 &&
+                      value <= TEAM_MODEL_MAX_MODELS_LIMIT
+                  }}
+                  render={({ field, fieldState }) => (
+                    <AdminNumberInput
+                      {...numberInputProps}
+                      min={1}
+                      max={TEAM_MODEL_MAX_MODELS_LIMIT}
+                      precision={0}
+                      value={field.value}
+                      fallbackValue={TEAM_MODEL_MAX_MODELS_DEFAULT}
+                      onChange={field.onChange}
+                      isInvalid={Boolean(fieldState.error)}
+                    />
+                  )}
+                />
+              </AdminFormItem>
+            )}
+            {showTeamModelMaxChannels && (
+              <AdminFormItem
+                label={t('admin:team_model_max_channels_per_member')}
+                tooltip={t('admin:team_model_max_channels_per_member_tooltip')}
+                isRequired
+              >
+                <Controller
+                  name="teamModel.maxChannelsPerMember"
+                  control={control}
+                  rules={{
+                    validate: (value) =>
+                      Number.isSafeInteger(value) &&
+                      value >= 1 &&
+                      value <= TEAM_MODEL_MAX_CHANNELS_LIMIT
+                  }}
+                  render={({ field, fieldState }) => (
+                    <AdminNumberInput
+                      {...numberInputProps}
+                      min={1}
+                      max={TEAM_MODEL_MAX_CHANNELS_LIMIT}
+                      precision={0}
+                      value={field.value}
+                      fallbackValue={TEAM_MODEL_MAX_CHANNELS_DEFAULT}
+                      onChange={field.onChange}
+                      isInvalid={Boolean(fieldState.error)}
+                    />
                   )}
                 />
               </AdminFormItem>
