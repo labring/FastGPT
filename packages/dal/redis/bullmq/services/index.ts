@@ -3,6 +3,7 @@
  *
  * 领域代码通过 DAL 入口使用这里的队列 data type、enqueue、scheduler 和 worker binding。
  */
+export * from './aiproxyChannelCleanup';
 export * from './appDelete';
 export * from './collectionUpdate';
 export * from './datasetDelete';

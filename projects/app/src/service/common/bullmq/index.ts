@@ -1,3 +1,4 @@
+import { initAiproxyChannelCleanupWorker } from '@fastgpt/service/core/ai/model/cleanup';
 import { initModelIssueScanWorker } from '@fastgpt/service/core/ai/model/issueScan';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { initS3MQWorker } from '@fastgpt/service/common/s3';
@@ -57,6 +58,7 @@ export const initBullMQWorkers = () => {
     initSandboxDiskCheckWorker(),
     initDatasetPermissionSyncWorker(),
     initWechatPollWorker(wechatProvider),
-    initModelIssueScanWorker(scanModelIssues)
+    initModelIssueScanWorker(scanModelIssues),
+    initAiproxyChannelCleanupWorker()
   ]);
 };

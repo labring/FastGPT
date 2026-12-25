@@ -229,6 +229,175 @@ export class MongoAIModelCatalogRepository
     }
   }
 
+  async appendPendingChannelCleanups({
+    scope,
+    groupIds,
+    tx
+  }: {
+    scope: AIModelCatalogScope;
+    groupIds: readonly string[];
+    tx?: DbSession;
+  }): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    const parsedScope = AIModelCatalogScopeSchema.parse(scope);
+    const uniqueGroupIds = Array.from(
+      new Set(groupIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    );
+    if (uniqueGroupIds.length === 0) {
+      return;
+    }
+
+    const filter = this.buildScopeFilter(parsedScope);
+    const uniqueKeyFields =
+      parsedScope.scope === ModelScopeEnum.system ? ['scope'] : ['scope', 'teamId'];
+    const inActiveTx = this.isInActiveTransaction(txOpts);
+    const maxAttempts = inActiveTx ? 1 : DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        await this.model.updateOne(
+          filter,
+          {
+            $addToSet: { pendingChannelCleanups: { $each: uniqueGroupIds } },
+            $setOnInsert: { defaultModelIds: {}, catalogRevision: 0 }
+          },
+          {
+            ...txOpts,
+            upsert: true,
+            ...(!inActiveTx ? { writeConcern: { w: 'majority' as const } } : {})
+          }
+        );
+        return;
+      } catch (error) {
+        if (this.isUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
+          // 活跃事务命中 E11000 后服务端已中止该事务，必须转抛可重试事务冲突交由外层 runInTransaction 重开事务。
+          if (inActiveTx) {
+            throw new DbTransactionConflictError(
+              error,
+              `${this.tableName} concurrent pendingChannelCleanups upsert conflict inside transaction`
+            );
+          }
+          if (attempt + 1 < maxAttempts) {
+            continue;
+          }
+          throw new DbTransactionConflictError(
+            error,
+            `${this.tableName} concurrent pendingChannelCleanups upsert exceeded retry attempts`
+          );
+        }
+        if (isDbUniqueConflictError(error)) {
+          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+        }
+        throw error;
+      }
+    }
+    throw new DbTransactionConflictError(
+      undefined,
+      `${this.tableName} pendingChannelCleanups update failed`
+    );
+  }
+
+  async listPendingChannelCleanups(scope: AIModelCatalogScope): Promise<string[]> {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
+    const catalog = await this.model
+      .findOne(
+        filter,
+        { pendingChannelCleanups: 1 },
+        {
+          ...readOpts,
+          readConcern: { level: 'majority' }
+        }
+      )
+      .lean();
+    if (!Array.isArray(catalog?.pendingChannelCleanups)) {
+      return [];
+    }
+    return catalog.pendingChannelCleanups.filter(
+      (groupId): groupId is string => typeof groupId === 'string' && groupId.length > 0
+    );
+  }
+
+  async acknowledgeChannelCleanups({
+    scope,
+    groupIds
+  }: {
+    scope: AIModelCatalogScope;
+    groupIds: readonly string[];
+  }): Promise<void> {
+    const txOpts = this.txOpts();
+    const parsedScope = AIModelCatalogScopeSchema.parse(scope);
+    const uniqueGroupIds = Array.from(
+      new Set(groupIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    );
+    if (uniqueGroupIds.length === 0) {
+      return;
+    }
+
+    const filter = this.buildScopeFilter(parsedScope);
+    await this.model.updateOne(
+      {
+        ...filter,
+        pendingChannelCleanups: { $type: 'array', $in: uniqueGroupIds }
+      },
+      [
+        {
+          $set: {
+            pendingChannelCleanups: {
+              $let: {
+                vars: {
+                  remaining: {
+                    $filter: {
+                      input: {
+                        $cond: [
+                          { $isArray: '$pendingChannelCleanups' },
+                          '$pendingChannelCleanups',
+                          []
+                        ]
+                      },
+                      as: 'groupId',
+                      cond: {
+                        $not: [{ $in: ['$$groupId', { $literal: uniqueGroupIds }] }]
+                      }
+                    }
+                  }
+                },
+                in: { $cond: [{ $size: '$$remaining' }, '$$remaining', '$$REMOVE'] }
+              }
+            }
+          }
+        }
+      ],
+      { ...txOpts, writeConcern: { w: 'majority' } }
+    );
+  }
+
+  async *iterateScopesWithPendingChannelCleanups(): AsyncGenerator<AIModelCatalogScope> {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    const cursor = this.model
+      .find(
+        {
+          scope: { $in: [ModelScopeEnum.system, ModelScopeEnum.team] },
+          pendingChannelCleanups: { $exists: true }
+        },
+        { scope: 1, teamId: 1 },
+        { ...readOpts, readConcern: { level: 'majority' } }
+      )
+      .lean()
+      .cursor({ batchSize: 100 });
+    try {
+      for await (const { scope, teamId } of cursor) {
+        if (scope === ModelScopeEnum.system) {
+          yield { scope };
+        } else if (teamId) {
+          yield { scope, teamId: String(teamId) };
+        }
+      }
+    } finally {
+      await cursor.close();
+    }
+  }
+
   async readRevision({
     scope,
     tx

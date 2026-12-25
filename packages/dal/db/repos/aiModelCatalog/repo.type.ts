@@ -95,6 +95,25 @@ export type AIModelCatalogRepository = {
   }) => Promise<void>;
   iterateScopesWithPendingIssueScans: () => AsyncIterable<AIModelCatalogScope>;
 
+  /** 在事务或独立写中登记待清理的 AI Proxy 分组 ID（幂等去重并支持并发 upsert；过渡期可选以保持 OceanBase 零改动兼容）。 */
+  appendPendingChannelCleanups?: (params: {
+    scope: AIModelCatalogScope;
+    groupIds: readonly string[];
+    tx?: DbSession;
+  }) => Promise<void>;
+
+  /** 从主节点读取指定作用域下待清理的 AI Proxy 分组 ID 列表。 */
+  listPendingChannelCleanups?: (scope: AIModelCatalogScope) => Promise<string[]>;
+
+  /** 确认已清空的 AI Proxy 分组 ID；数组为空时自动移除字段以释放部分索引。 */
+  acknowledgeChannelCleanups?: (params: {
+    scope: AIModelCatalogScope;
+    groupIds: readonly string[];
+  }) => Promise<void>;
+
+  /** 遍历当前存在待清理 AI Proxy 分组的目录作用域（命中部分索引）。 */
+  iterateScopesWithPendingChannelCleanups?: () => AsyncIterable<AIModelCatalogScope>;
+
   /** 从主节点线性化读取权威修订号（记录不存在或历史缺省时返回 `0`）。 */
   readRevision: (params: { scope: AIModelCatalogScope; tx?: DbSession }) => Promise<number>;
 

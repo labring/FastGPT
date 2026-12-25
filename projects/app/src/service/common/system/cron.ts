@@ -14,6 +14,7 @@ import { getScheduleTriggerApp } from '@/service/core/app/utils';
 import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/application/cron';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
+import { recoverAiproxyChannelCleanups } from '@fastgpt/service/core/ai/model/cleanup';
 import { recoverModelIssueScans } from '@fastgpt/service/core/ai/model/issueScan';
 import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
 import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
@@ -147,6 +148,7 @@ export const startCron = () => {
     scope: 'app',
     tasks: {
       modelIssueScan: recoverModelIssueScans,
+      aiproxyChannelCleanup: recoverAiproxyChannelCleanups,
       wechatPolling: resumeAllWechatPolling,
       teamDelete: recoverTeamDeleteJobs,
       appDelete: recoverAppDeleteJobs,

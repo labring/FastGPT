@@ -15,6 +15,8 @@ export type AIModelCatalogMongoDoc = {
   /** 与模型写入事务共同提交的目录修订号；历史数据按 0 处理。 */
   catalogRevision?: number;
   pendingIssueScans?: PendingModelIssueScan[];
+  /** 待清理的 AI Proxy 成员分组 ID 列表（outbox）；清空后移除字段以释放部分索引。 */
+  pendingChannelCleanups?: string[];
 };
 
 const defaultModelIdsSchema = new Schema(
@@ -59,6 +61,10 @@ const aiModelCatalogSchema = new Schema<AIModelCatalogMongoDoc>({
         { _id: false }
       )
     ],
+    default: undefined
+  },
+  pendingChannelCleanups: {
+    type: [String],
     default: undefined
   },
   scope: {
@@ -108,6 +114,13 @@ export const aiModelCatalogMongoCollection = defineMongoCollection<AIModelCatalo
       options: {
         name: 'fg_ai_model_catalog_pending_scan',
         partialFilterExpression: { pendingIssueScans: { $exists: true } }
+      }
+    },
+    {
+      key: { scope: 1, teamId: 1, _id: 1 },
+      options: {
+        name: 'fg_ai_model_catalog_pending_cleanup',
+        partialFilterExpression: { pendingChannelCleanups: { $exists: true } }
       }
     }
   ]

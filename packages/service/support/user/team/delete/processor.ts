@@ -28,6 +28,7 @@ import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscriptio
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
+import { cleanupTeamModelsForDeletedTeam } from '../../../../core/ai/model/cleanup';
 import { deleteTeamAllSkills } from '../../../../core/ai/skill/delete/processor';
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
@@ -132,9 +133,17 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 清理团队模型权限缓存
       await clearMemberModelsCache({ teamId: normalizedTeamId });
 
-      // 7. 删除成员 session 和成员信息
+      // 7. 清理团队模型并持久化待清理的 AI Proxy 分组，再删除成员 session 和成员信息
       const teamMemberRepo = injectRepo(TeamMemberRepoToken);
-      const memberUserIds = await teamMemberRepo.listUserIdsByTeam({ teamId: normalizedTeamId });
+      const [memberTmbIds, memberUserIds] = await Promise.all([
+        teamMemberRepo.listIdsByTeam({ teamId: normalizedTeamId }),
+        teamMemberRepo.listUserIdsByTeam({ teamId: normalizedTeamId })
+      ]);
+
+      await cleanupTeamModelsForDeletedTeam({
+        teamId: normalizedTeamId,
+        memberTmbIds
+      });
 
       // 删除所有成员的 session
       await Promise.all(memberUserIds.map((memberUserId) => delUserAllSession(memberUserId)));

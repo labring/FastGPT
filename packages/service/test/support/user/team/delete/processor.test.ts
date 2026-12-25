@@ -3,6 +3,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import type { AgentSkillRepository } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
@@ -19,15 +21,24 @@ import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import type { AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { setMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
 import { getTmpData } from '@fastgpt/service/support/tmpData/controller';
+import { getMemberGroupId } from '@fastgpt/service/thirdProvider/aiproxy/group';
 
 const mocks = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
@@ -770,5 +781,129 @@ describe('teamDeleteProcessor failure logging', () => {
         metadata: { teamId: otherTeamId, tmbId: otherTmbId }
       })
     ).not.toBeNull();
+  });
+
+  it('soft-deletes team models and persists all member AI Proxy cleanup groupIds to outbox before deleting team members', async () => {
+    const deletedTeamId = new Types.ObjectId().toHexString();
+    const otherTeamId = new Types.ObjectId().toHexString();
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+    const probeRepo = injectRepo(ModelStatusProbeRecordRepoToken);
+
+    const [memberA, memberB, otherMember] = await Promise.all([
+      teamMemberRepo.create({
+        data: {
+          teamId: deletedTeamId,
+          userId: new Types.ObjectId().toHexString(),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      }),
+      teamMemberRepo.create({
+        data: {
+          teamId: deletedTeamId,
+          userId: new Types.ObjectId().toHexString(),
+          status: TeamMemberStatusEnum.leave
+        }
+      }),
+      teamMemberRepo.create({
+        data: {
+          teamId: otherTeamId,
+          userId: new Types.ObjectId().toHexString(),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      })
+    ]);
+
+    const [deletedTeamModel, otherTeamModel] = await Promise.all([
+      aiModelRepo.create({
+        data: {
+          model: `deleted-team-model-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Deleted Team Model',
+          scope: ModelScopeEnum.team,
+          teamId: deletedTeamId,
+          tmbId: memberA._id
+        }
+      }),
+      aiModelRepo.create({
+        data: {
+          model: `other-team-model-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Other Team Model',
+          scope: ModelScopeEnum.team,
+          teamId: otherTeamId,
+          tmbId: otherMember._id
+        }
+      })
+    ]);
+    const now = new Date();
+    await probeRepo.create({
+      data: {
+        modelId: deletedTeamModel._id,
+        name: deletedTeamModel.name,
+        model: deletedTeamModel.model,
+        provider: deletedTeamModel.provider,
+        type: ModelTypeEnum.llm,
+        status: ModelStatusProbeStatusEnum.green,
+        latencyMs: 60,
+        attempts: 1,
+        startedAt: now,
+        requestStartedAt: now,
+        requestEndedAt: now
+      }
+    });
+
+    mocks.existsTeamById.mockResolvedValueOnce(true);
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.countDatasets.mockResolvedValueOnce(0);
+    mocks.countSkills.mockResolvedValueOnce(0);
+    mocks.hasPending.mockResolvedValueOnce(false);
+
+    await teamDeleteProcessor({
+      data: { teamId: deletedTeamId },
+      attemptsMade: 0,
+      opts: { attempts: 10 }
+    } as Parameters<typeof teamDeleteProcessor>[0]);
+
+    // 成员表已清空，但待清理分组已在删除成员前持久化进 outbox
+    expect(await teamMemberRepo.listIdsByTeam({ teamId: deletedTeamId })).toEqual([]);
+    expect(
+      await aiModelRepo.listSortOrdersInScope({
+        scope: { scope: ModelScopeEnum.team, teamId: deletedTeamId }
+      })
+    ).toEqual([]);
+    expect(
+      await probeRepo.findLatestStatusByModelId({
+        modelId: deletedTeamModel._id,
+        minRequestEndedAt: new Date(now.getTime() - 60_000)
+      })
+    ).toBeNull();
+    expect(
+      (
+        await catalogRepo.listPendingChannelCleanups!({
+          scope: ModelScopeEnum.team,
+          teamId: deletedTeamId
+        })
+      ).sort()
+    ).toEqual([getMemberGroupId(memberA._id), getMemberGroupId(memberB._id)].sort());
+
+    // 其他团队模型与 outbox 完全隔离
+    expect(
+      await aiModelRepo.findByIdInScope({
+        modelId: otherTeamModel._id,
+        scope: { scope: ModelScopeEnum.team, teamId: otherTeamId }
+      })
+    ).not.toBeNull();
+    expect(
+      await catalogRepo.listPendingChannelCleanups!({
+        scope: ModelScopeEnum.team,
+        teamId: otherTeamId
+      })
+    ).toEqual([]);
   });
 });
