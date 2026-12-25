@@ -160,7 +160,6 @@ export const createHybridAuthMockExecutor = ({
             avatar: null,
             role: TeamMemberRoleEnum.owner,
             status: TeamMemberStatusEnum.active,
-            status_is_null: 0,
             last_switch_time: null
           }
         ]
@@ -181,7 +180,6 @@ export const createHybridAuthMockExecutor = ({
             openai_account: null,
             external_workflow_variables: null,
             notification_account: null,
-            notification_account_is_null: 0,
             meta: null,
             wecom_corp_id: null,
             wecom_permanent_code: null,
