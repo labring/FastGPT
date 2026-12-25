@@ -7,7 +7,7 @@ import React, {
   useState,
   useContext
 } from 'react';
-import type { ECharts, TooltipComponentFormatterCallbackParams } from 'echarts';
+import type { ECharts } from 'echarts';
 import { Box, HStack, IconButton, Skeleton } from '@chakra-ui/react';
 import json5 from 'json5';
 import { useTranslation } from 'next-i18next';
@@ -15,7 +15,7 @@ import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { MarkdownRendererRuntimeContext } from '../utils/runtimeContext';
-import { enableGlTooltips, glSeriesWithHtmlTooltip } from '../utils/echartsTooltip';
+import { bindChartTooltips, glSeriesWithHtmlTooltip } from '../utils/echartsTooltip';
 import CodeBlockErrorCard from './CodeBlockErrorCard';
 
 const ECHARTS_GL_OPTION_KEYS = [
@@ -72,26 +72,9 @@ const getChartOptions = (option: Record<string, unknown>) =>
 
 /** 仅处理新解析的图表、系列和数据项提示，保留 dataset 中同名的业务字段。 */
 const prepareTooltips = (
-  { format, time }: typeof import('echarts'),
-  options: Record<string, unknown>[]
+  options: Record<string, unknown>[],
+  asText: ReturnType<typeof bindChartTooltips>
 ) => {
-  const root = options[0];
-  const useUTC = (isRecord(root.baseOption) ? root.baseOption : root).useUTC === true;
-
-  // 与 ECharts 字符串模板保持相同的时间轴和多系列替换顺序，画布直接使用原字符。
-  const asText = (template: string) => (params: TooltipComponentFormatterCallbackParams) => {
-    const first = Array.isArray(params) ? params[0] : params;
-    const pattern =
-      first &&
-      'axisType' in first &&
-      typeof first.axisType === 'string' &&
-      first.axisType.includes('time') &&
-      'axisValue' in first
-        ? time.format(first.axisValue, template, useUTC)
-        : template;
-    return format.formatTpl(pattern, params, false);
-  };
-
   const prepare = (owner: unknown, allowShorthand = false) => {
     if (!isRecord(owner) || !('tooltip' in owner)) return;
     const { tooltip } = owner;
@@ -107,12 +90,23 @@ const prepareTooltips = (
     }
   };
 
+  const prepareItems = (items: unknown) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      prepare(item, true);
+      prepareItems(item.children);
+    }
+  };
+
   for (const option of options) {
     prepare(option);
     for (const series of Array.isArray(option.series) ? option.series : [option.series]) {
       if (!isRecord(series)) continue;
       prepare(series, true);
-      if (Array.isArray(series.data)) series.data.forEach((point) => prepare(point, true));
+      // graph 和 sankey 支持节点与边的别名，树形系列的子节点也能声明模板。
+      prepareItems(series.data ?? series.nodes);
+      prepareItems(series.edges ?? series.links);
     }
   }
 };
@@ -172,9 +166,12 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
           if (eChart.current) {
             eChart.current.dispose();
           }
-          prepareTooltips(module, parsedOption.options);
           eChart.current = module.init(chartRef.current);
-          if (parsedOption.requiresGl) enableGlTooltips(module, eChart.current);
+          const asText = bindChartTooltips(module, {
+            chart: eChart.current,
+            requiresGl: parsedOption.requiresGl
+          });
+          prepareTooltips(parsedOption.options, asText);
           eChart.current.setOption(parsedOption.option);
           // 初始化完成后立即根据容器真实宽度自适应拉满
           eChart.current.resize();

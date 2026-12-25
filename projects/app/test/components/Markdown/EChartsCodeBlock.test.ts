@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const loaderState = vi.hoisted(() => ({
   events: [] as string[],
   init: vi.fn(),
+  use: vi.fn(),
   setOption: vi.fn(),
   resize: vi.fn(),
   dispose: vi.fn(),
@@ -64,17 +65,24 @@ vi.mock('@/components/Markdown/components/CodeBlockErrorCard', () => ({
 const echarts = await vi.importActual<typeof import('echarts')>('echarts');
 vi.mock('echarts', () => ({
   ...echarts,
+  use: loaderState.use,
+  time: { ...echarts.time, format: vi.fn(echarts.time.format) },
   init: (...args: unknown[]) => {
     loaderState.events.push('echarts:init');
-    loaderState.init(...args);
+    const chart = loaderState.init(...args);
+    const zr = chart?.getZr() ?? {};
     return {
-      getZr: () => ({}),
+      getZr: () => zr,
       setOption: (...optArgs: unknown[]) => {
         loaderState.events.push('echarts:setOption');
         loaderState.setOption(...optArgs);
+        chart?.setOption(...optArgs);
       },
       resize: loaderState.resize,
-      dispose: loaderState.dispose,
+      dispose: () => {
+        chart?.dispose();
+        loaderState.dispose();
+      },
       getDataURL: vi.fn(() => 'data:image/png;base64,')
     };
   }
@@ -151,6 +159,7 @@ describe('EChartsCodeBlock', () => {
     vi.resetModules();
     loaderState.events = [];
     loaderState.init.mockClear();
+    loaderState.use.mockClear();
     loaderState.setOption.mockClear();
     loaderState.resize.mockClear();
     loaderState.dispose.mockClear();
@@ -229,6 +238,42 @@ describe('EChartsCodeBlock', () => {
     ).toBe('1970-01-01 A&B: 12 / C<D: 78');
   });
 
+  it('formats time with the active media and timeline settings on the same chart', async () => {
+    const chart = echarts.init(null, undefined, {
+      renderer: 'svg',
+      ssr: true,
+      width: 680,
+      height: 400
+    });
+    loaderState.init.mockReturnValueOnce(chart);
+    loaderState.use.mockImplementationOnce(echarts.use);
+    const { time } = await import('echarts');
+    await renderChart(`{
+      baseOption: {
+        animation: false, useUTC: false, timeline: { axisType: 'category', data: ['A', 'B'] },
+        tooltip: { trigger: 'axis', formatter: '{HH}:{mm}' },
+        xAxis: { type: 'time' }, yAxis: {}, series: [{ type: 'line', data: [[0, 12]] }]
+      },
+      options: [{ useUTC: false }, { useUTC: true }],
+      media: [{ query: { maxWidth: 480 }, option: { useUTC: true } },
+              { query: { minWidth: 481 }, option: { useUTC: false } }]
+    }`);
+    const { formatter } = loaderState.setOption.mock.calls[0][0].baseOption.tooltip;
+    const checkTime = (utc: boolean) => {
+      const text = formatter([{ axisType: 'xAxis.time', axisValue: 0, $vars: [] }]);
+      expect(text).toBe(echarts.time.format(0, '{HH}:{mm}', utc));
+      // 在本地时区为 UTC 的环境下，两个结果相同，仍需核对实际传入的时区。
+      expect(time.format).toHaveBeenLastCalledWith(0, '{HH}:{mm}', utc);
+    };
+    checkTime(false);
+    chart.resize({ width: 400 });
+    checkTime(true);
+    chart.resize({ width: 680 });
+    checkTime(false);
+    chart.dispatchAction({ type: 'timelineChange', currentIndex: 1 });
+    checkTime(true);
+  });
+
   it('keeps richText across base, timeline and responsive tooltip options', async () => {
     const code = JSON.stringify({
       baseOption: {
@@ -269,6 +314,34 @@ describe('EChartsCodeBlock', () => {
     expect(actual.dataset).toEqual(dataset);
   });
 
+  it('formats nested nodes and graph aliases without changing dataset rows', async () => {
+    const node = { name: 'R&D', tooltip: { formatter: 'Node {b}' } };
+    const nodes = [node, { name: 'End' }];
+    const links = [{ source: 'R&D', target: 'End', value: 1, tooltip: 'Link {b}' }];
+    const dataset = { source: [{ children: nodes, nodes }] };
+    await renderChart(
+      JSON.stringify({
+        tooltip: {},
+        dataset,
+        series: [
+          { type: 'tree', data: [{ children: [{ children: nodes }] }] },
+          { type: 'graph', nodes, links },
+          { type: 'sankey', data: nodes, edges: links }
+        ]
+      })
+    );
+    const actual = loaderState.setOption.mock.calls[0][0];
+    const [tree, graph, sankey] = actual.series;
+    const params = { name: node.name, $vars: ['seriesName', 'name'] };
+    for (const item of [tree.data[0].children[0].children[0], graph.nodes[0], sankey.data[0]]) {
+      expect(item.tooltip.formatter(params)).toBe('Node R&D');
+    }
+    for (const link of [graph.links[0], sankey.edges[0]]) {
+      expect(link.tooltip.formatter(params)).toBe('Link R&D');
+    }
+    expect(actual.dataset).toEqual(dataset);
+  });
+
   it('shows the error card for nested tooltip arrays', async () => {
     await renderChart("{ tooltip: [[{}]], series: [{ type: 'pie', data: [120] }] }");
 
@@ -295,7 +368,11 @@ describe('EChartsCodeBlock', () => {
     { tooltip: [2, 0], lines: ['amount: 5', 'x: 1'] },
     { tooltip: [4, 5, 6], lines: ['date: 2026/01/01 15:04:22', 'total: 12,500', 'missing: -'] }
   ])('shows only the selected GL dimensions in order ($tooltip)', async ({ tooltip, lines }) => {
-    const { formatGlTooltip } = await import('@/components/Markdown/utils/echartsTooltip');
+    registerGlMock();
+    const zr = {};
+    const getZr = () => zr;
+    loaderState.init.mockReturnValueOnce({ getZr, setOption: vi.fn(), dispose: vi.fn() });
+    await renderChart(BAR_3D_CODE);
     const values = [[1, 2, 5, 9876, '2026-01-01 15:04:22', 12500, null]];
     const dimensions = echarts.helper.createDimensions(values, {
       dimensionsDefine: [
@@ -313,7 +390,22 @@ describe('EChartsCodeBlock', () => {
     const data = new echarts.List(dimensions, new echarts.Model({ name: 'Sales' }));
     data.initData(values);
 
-    expect(formatGlTooltip(echarts, { data, index: 0 })).toBe(['Sales', ...lines].join('\n'));
+    const series = {
+      subType: 'bar3D',
+      getData: () => data,
+      formatTooltip: (_index: number) => 'original'
+    };
+    const registerPostUpdate = vi.fn();
+    loaderState.use.mock.calls[0]?.[0]({ registerPostUpdate });
+    const update = registerPostUpdate.mock.calls[0]?.[0];
+    const model = {
+      get: () => false,
+      eachSeries: (visit: (s: typeof series) => void) => visit(series)
+    };
+    update?.(model, { getZr: () => ({}) });
+    expect(series.formatTooltip(0)).toBe('original');
+    update?.(model, { getZr });
+    expect(series.formatTooltip(0)).toBe(['Sales', ...lines].join('\n'));
   });
 
   it('waits for echarts-gl registration before initializing a 3D chart', async () => {
