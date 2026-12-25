@@ -138,6 +138,11 @@ export const AIModelSortOrderReadSchema = z.object({
 });
 export type AIModelSortOrderDTO = z.infer<typeof AIModelSortOrderReadSchema>;
 
+/** 仅含主键的窄读视图（用于按作用域有界分批删除，隔离无关历史脏字段）。 */
+export const AIModelIdReadSchema = z.object({
+  _id: EntityIdSchema
+});
+
 /** 跨作用域轻量回表模型标识窄读视图（仅投影 `_id/model`，供用量明细回填使用）。 */
 export const AIModelIdentifierReadSchema = z.object({
   _id: EntityIdSchema,
@@ -255,6 +260,16 @@ export type AIModelRepository = {
     scope: AIModelScopeFilter;
     tx?: DbSession;
   }) => Promise<AIModelSortOrderDTO[]>;
+
+  /**
+   * 按作用域有界分批读取未删除模型 ID（仅投影 `_id`，固定 `_id ASC` 顺序，非正 `limit` 返回 `[]`；
+   * 过渡期可选以保持 OceanBase 零改动兼容）。
+   */
+  listIdsBatchInScope?: (params: {
+    scope: AIModelScopeFilter;
+    limit: number;
+    tx?: DbSession;
+  }) => Promise<string[]>;
 
   /** 在作用域内按模型 ID 列表窄投影读取摘要信息（仅 `_id/name/model/provider`，供删除前校验与审计使用）。 */
   listSummariesByIdsInScope: (params: {

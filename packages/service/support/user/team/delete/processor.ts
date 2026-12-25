@@ -28,6 +28,7 @@ import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscriptio
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
+import { cleanupTeamModelsForDeletedTeam } from '../../../../core/ai/model/cleanup';
 import { deleteTeamAllSkills } from '../../../../core/ai/skill/delete/processor';
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
@@ -37,7 +38,14 @@ import { withTeamLock } from '../../lock';
 
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
 
-export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
+export type TeamDeleteProcessorJob = Pick<
+  Parameters<Processor<TeamDeleteJobData>>[0],
+  'data' | 'attemptsMade'
+> & {
+  opts: { attempts?: number };
+};
+
+export const teamDeleteProcessor = async (job: TeamDeleteProcessorJob): Promise<void> =>
   withTeamLock(job.data.teamId, async () => {
     const { teamId } = job.data;
     const startTime = Date.now();
@@ -132,7 +140,9 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 清理团队模型权限缓存
       await clearMemberModelsCache({ teamId: normalizedTeamId });
 
-      // 7. 删除成员 session 和成员信息
+      // 7. 清理团队模型并按游标分页持久化待清理的 AI Proxy 分组，再删除成员 session 和成员信息
+      await cleanupTeamModelsForDeletedTeam({ teamId: normalizedTeamId });
+
       const teamMemberRepo = injectRepo(TeamMemberRepoToken);
       const memberUserIds = await teamMemberRepo.listUserIdsByTeam({ teamId: normalizedTeamId });
 

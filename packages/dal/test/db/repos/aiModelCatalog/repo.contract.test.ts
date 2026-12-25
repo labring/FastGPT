@@ -7,6 +7,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
+  DbTransactionConflictError,
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -70,6 +71,13 @@ describe('AIModelCatalogRepository purity, schema & OceanBase L0 contracts', () 
         options: {
           name: 'fg_ai_model_catalog_pending_scan',
           partialFilterExpression: { pendingIssueScans: { $exists: true } }
+        }
+      },
+      {
+        key: { scope: 1, teamId: 1, _id: 1 },
+        options: {
+          name: 'fg_ai_model_catalog_pending_cleanup',
+          partialFilterExpression: { pendingChannelCleanups: { $exists: true } }
         }
       }
     ]);
@@ -356,6 +364,436 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           teamScope
         ]);
       });
+
+      if (backend.dialect === 'mongo') {
+        it('appends, deduplicates, converges concurrently, iterates, and acknowledges pendingChannelCleanups cleanly', async () => {
+          const systemScope = { scope: ModelScopeEnum.system } as const;
+          const teamId = createEntityId();
+          const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
+          const otherTeamId = createEntityId();
+          const otherTeamScope = { scope: ModelScopeEnum.team, teamId: otherTeamId } as const;
+          const groupA = `fastgpt:tmb:${createEntityId()}`;
+          const groupB = `fastgpt:tmb:${createEntityId()}`;
+          const groupDollar = '$literal-group-id';
+          const otherGroup = `fastgpt:tmb:${createEntityId()}`;
+          const t1 = 1_700_000_001_000;
+          const t2 = 1_700_000_002_000;
+          const t3 = 1_700_000_003_000;
+
+          // 1. 首行 txOpts 校验：即使传入空 entries，外方言事务仍须 fail-closed 拒绝
+          const foreignObTx = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'main',
+            nativeTx: {}
+          });
+          try {
+            await expect(
+              repo.appendPendingChannelCleanups!({
+                scope: teamScope,
+                entries: [],
+                tx: foreignObTx.session
+              })
+            ).rejects.toThrow(DbConfigurationError);
+            await expect(
+              repo.acknowledgeChannelCleanups!({
+                scope: teamScope,
+                entries: [],
+                tx: foreignObTx.session
+              })
+            ).rejects.toThrow(DbConfigurationError);
+          } finally {
+            foreignObTx.dispose();
+          }
+
+          // 1b. 非法 teamId 与非法条目校验：全部写/读方法均应按契约抛 ZodError
+          const invalidTeamScope = { scope: ModelScopeEnum.team, teamId: 'bad-team-id' } as const;
+          await expect(
+            repo.appendPendingChannelCleanups!({
+              scope: invalidTeamScope,
+              entries: [{ groupId: groupA, createdAt: t1 }]
+            })
+          ).rejects.toMatchObject({
+            name: 'ZodError',
+            issues: expect.arrayContaining([expect.objectContaining({ path: ['teamId'] })])
+          });
+          await expect(
+            repo.appendPendingChannelCleanups!({
+              scope: teamScope,
+              entries: [{ groupId: '   ', createdAt: t1 }]
+            })
+          ).rejects.toMatchObject({ name: 'ZodError' });
+          await expect(
+            repo.appendPendingChannelCleanups!({
+              scope: teamScope,
+              entries: [{ groupId: groupA, createdAt: 0 }]
+            })
+          ).rejects.toMatchObject({ name: 'ZodError' });
+          await expect(repo.listPendingChannelCleanups!(invalidTeamScope)).rejects.toMatchObject({
+            name: 'ZodError',
+            issues: expect.arrayContaining([expect.objectContaining({ path: ['teamId'] })])
+          });
+          await expect(
+            repo.getPendingChannelCleanup!({ scope: invalidTeamScope, groupId: groupA })
+          ).rejects.toMatchObject({
+            name: 'ZodError',
+            issues: expect.arrayContaining([expect.objectContaining({ path: ['teamId'] })])
+          });
+          await expect(
+            repo.acknowledgeChannelCleanups!({
+              scope: invalidTeamScope,
+              entries: [{ groupId: groupA, maxCreatedAt: t1 }]
+            })
+          ).rejects.toMatchObject({
+            name: 'ZodError',
+            issues: expect.arrayContaining([expect.objectContaining({ path: ['teamId'] })])
+          });
+
+          // 2. 空数组应早退且不创建目录文档
+          await repo.appendPendingChannelCleanups!({ scope: teamScope, entries: [] });
+          expect(await repo.findByScope({ scope: teamScope })).toBeNull();
+          expect(await repo.listPendingChannelCleanups!(teamScope)).toEqual([]);
+
+          // 3. 非事务并发首次 upsert 应自动收敛、同 groupId 去重并保留最大 createdAt（单调不回退）
+          await Promise.all([
+            repo.appendPendingChannelCleanups!({
+              scope: teamScope,
+              entries: [
+                { groupId: ` ${groupA} `, createdAt: t1 },
+                { groupId: groupA, createdAt: t2 },
+                { groupId: groupB, createdAt: t1 }
+              ]
+            }),
+            repo.appendPendingChannelCleanups!({
+              scope: teamScope,
+              entries: [
+                { groupId: groupB, createdAt: t2 },
+                { groupId: groupDollar, createdAt: t1 }
+              ]
+            })
+          ]);
+          // 迟到的旧时间戳写入不能覆盖已推进的 createdAt
+          await repo.appendPendingChannelCleanups!({
+            scope: teamScope,
+            entries: [{ groupId: groupA, createdAt: t1 }]
+          });
+          const sortEntries = <T extends { groupId: string }>(items: readonly T[]) =>
+            [...items].sort((a, b) => a.groupId.localeCompare(b.groupId));
+          expect(sortEntries(await repo.listPendingChannelCleanups!(teamScope))).toEqual(
+            sortEntries([
+              { groupId: groupA, createdAt: t2 },
+              { groupId: groupB, createdAt: t2 },
+              { groupId: groupDollar, createdAt: t1 }
+            ])
+          );
+          expect(
+            await repo.getPendingChannelCleanup!({ scope: teamScope, groupId: ` ${groupA} ` })
+          ).toEqual({ groupId: groupA, createdAt: t2 });
+          expect(
+            await repo.getPendingChannelCleanup!({ scope: teamScope, groupId: groupDollar })
+          ).toEqual({ groupId: groupDollar, createdAt: t1 });
+          expect(
+            await repo.getPendingChannelCleanup!({ scope: teamScope, groupId: otherGroup })
+          ).toBeNull();
+          expect(
+            await repo.getPendingChannelCleanup!({ scope: teamScope, groupId: '   ' })
+          ).toBeNull();
+
+          // 4. 事务内并发首次 upsert 应通过冲突重试收敛，且事务回滚不留脏记录
+          await Promise.all([
+            runInTransaction(
+              async (tx) => {
+                await repo.appendPendingChannelCleanups!({
+                  scope: otherTeamScope,
+                  entries: [{ groupId: otherGroup, createdAt: t1 }],
+                  tx
+                });
+              },
+              { repos: [AIModelCatalogRepoToken] }
+            ),
+            runInTransaction(
+              async (tx) => {
+                await repo.appendPendingChannelCleanups!({
+                  scope: otherTeamScope,
+                  entries: [{ groupId: otherGroup, createdAt: t2 }],
+                  tx
+                });
+              },
+              { repos: [AIModelCatalogRepoToken] }
+            )
+          ]);
+          expect(await repo.listPendingChannelCleanups!(otherTeamScope)).toEqual([
+            { groupId: otherGroup, createdAt: t2 }
+          ]);
+
+          const rolledBackTeamScope = {
+            scope: ModelScopeEnum.team,
+            teamId: createEntityId()
+          } as const;
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                await repo.appendPendingChannelCleanups!({
+                  scope: rolledBackTeamScope,
+                  entries: [{ groupId: groupA, createdAt: t1 }],
+                  tx
+                });
+                throw new Error('rollback pending cleanup');
+              },
+              { repos: [AIModelCatalogRepoToken] }
+            )
+          ).rejects.toThrow('rollback pending cleanup');
+          expect(await repo.listPendingChannelCleanups!(rolledBackTeamScope)).toEqual([]);
+          expect(await repo.findByScope({ scope: rolledBackTeamScope })).toBeNull();
+
+          await repo.appendPendingChannelCleanups!({
+            scope: systemScope,
+            entries: [{ groupId: 'fastgpt:system:1', createdAt: t1 }]
+          });
+
+          const scopesWithCleanups = await Array.fromAsync(
+            repo.iterateScopesWithPendingChannelCleanups!()
+          );
+          expect(scopesWithCleanups).toEqual(
+            expect.arrayContaining([systemScope, teamScope, otherTeamScope])
+          );
+          expect(scopesWithCleanups).toHaveLength(3);
+
+          // 5. acknowledgeChannelCleanups：支持事务回滚；按 maxCreatedAt 保护二次离职；清空最后一项后 $$REMOVE 释放部分索引
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                await repo.acknowledgeChannelCleanups!({
+                  scope: teamScope,
+                  entries: [{ groupId: groupA, maxCreatedAt: t2 }],
+                  tx
+                });
+                throw new Error('rollback ack cleanup');
+              },
+              { repos: [AIModelCatalogRepoToken] }
+            )
+          ).rejects.toThrow('rollback ack cleanup');
+          expect(
+            await repo.getPendingChannelCleanup!({ scope: teamScope, groupId: groupA })
+          ).toEqual({ groupId: groupA, createdAt: t2 });
+
+          // 二次离职推进 createdAt 到 t3 后，旧任务的 maxCreatedAt = t2 绝不能抹掉 t3
+          await repo.appendPendingChannelCleanups!({
+            scope: teamScope,
+            entries: [{ groupId: groupA, createdAt: t3 }]
+          });
+          await repo.acknowledgeChannelCleanups!({
+            scope: teamScope,
+            entries: [{ groupId: groupA, maxCreatedAt: t2 }]
+          });
+          expect(
+            await repo.getPendingChannelCleanup!({ scope: teamScope, groupId: groupA })
+          ).toEqual({ groupId: groupA, createdAt: t3 });
+
+          await repo.acknowledgeChannelCleanups!({ scope: teamScope, entries: [] });
+          await repo.acknowledgeChannelCleanups!({
+            scope: teamScope,
+            entries: [
+              { groupId: groupA, maxCreatedAt: t3 },
+              { groupId: groupDollar, maxCreatedAt: t1 }
+            ]
+          });
+          expect(await repo.listPendingChannelCleanups!(teamScope)).toEqual([
+            { groupId: groupB, createdAt: t2 }
+          ]);
+          expect(await repo.listPendingChannelCleanups!(otherTeamScope)).toEqual([
+            { groupId: otherGroup, createdAt: t2 }
+          ]);
+
+          await repo.acknowledgeChannelCleanups!({
+            scope: teamScope,
+            entries: [{ groupId: groupB, maxCreatedAt: t2 }]
+          });
+          expect(await repo.listPendingChannelCleanups!(teamScope)).toEqual([]);
+          expect(
+            await repo.getPendingChannelCleanup!({ scope: teamScope, groupId: groupB })
+          ).toBeNull();
+
+          const rawModel = getDbRuntime('mongo').bindMongoModel<
+            AIModelCatalogMongoDoc,
+            Model<AIModelCatalogMongoDoc>
+          >(aiModelCatalogMongoCollection);
+          const rawTeamDoc = await rawModel.collection.findOne({
+            scope: ModelScopeEnum.team,
+            teamId: new Types.ObjectId(teamId)
+          });
+          expect(rawTeamDoc).not.toBeNull();
+          expect(
+            Object.prototype.hasOwnProperty.call(rawTeamDoc ?? {}, 'pendingChannelCleanups')
+          ).toBe(false);
+
+          // 5b. 损坏的团队作用域文档（缺少 teamId）在 iterateScopesWithPendingChannelCleanups 中应安全跳过而不拖垮遍历
+          await ctx.insertRawRow({
+            table: AI_MODEL_CATALOG_COLLECTION_NAME,
+            row: {
+              _id: new Types.ObjectId(),
+              scope: ModelScopeEnum.team,
+              defaultModelIds: {},
+              catalogRevision: 0,
+              pendingChannelCleanups: [{ groupId: 'fastgpt:tmb:orphan', createdAt: t1 }]
+            }
+          });
+
+          const remainingScopes = await Array.fromAsync(
+            repo.iterateScopesWithPendingChannelCleanups!()
+          );
+          expect(remainingScopes).toEqual(expect.arrayContaining([systemScope, otherTeamScope]));
+          expect(remainingScopes).toHaveLength(2);
+
+          // 6. 损坏结构写保护与只读失败：单对象、null、标量、含非法元素的数组均拒绝覆写（事务内外均抛 DbRecordCorruptedError 且原值零字节改动）
+          const corruptCases: Array<{ label: string; value: unknown }> = [
+            { label: 'single-object', value: { groupId: 'fastgpt:tmb:orig', createdAt: t1 } },
+            { label: 'null', value: null },
+            { label: 'scalar', value: 'corrupt-scalar' },
+            {
+              label: 'malformed-array-element',
+              value: [{ groupId: 'fastgpt:tmb:orig', createdAt: 1.5 }]
+            }
+          ];
+          for (const { value: corruptValue } of corruptCases) {
+            const corruptTeamId = createEntityId();
+            const corruptScope = { scope: ModelScopeEnum.team, teamId: corruptTeamId } as const;
+            await ctx.insertRawRow({
+              table: AI_MODEL_CATALOG_COLLECTION_NAME,
+              row: {
+                _id: new Types.ObjectId(),
+                scope: ModelScopeEnum.team,
+                teamId: new Types.ObjectId(corruptTeamId),
+                defaultModelIds: {},
+                catalogRevision: 0,
+                pendingChannelCleanups: corruptValue
+              }
+            });
+
+            await expect(repo.listPendingChannelCleanups!(corruptScope)).rejects.toThrow(
+              DbRecordCorruptedError
+            );
+            await expect(
+              repo.appendPendingChannelCleanups!({
+                scope: corruptScope,
+                entries: [{ groupId: groupA, createdAt: t2 }]
+              })
+            ).rejects.toMatchObject({ code: 'DB_RECORD_CORRUPTED' });
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  await repo.appendPendingChannelCleanups!({
+                    scope: corruptScope,
+                    entries: [{ groupId: groupA, createdAt: t2 }],
+                    tx
+                  });
+                },
+                { repos: [AIModelCatalogRepoToken] }
+              )
+            ).rejects.toMatchObject({ code: 'DB_RECORD_CORRUPTED' });
+
+            if (!Array.isArray(corruptValue)) {
+              expect(
+                await repo.getPendingChannelCleanup!({
+                  scope: corruptScope,
+                  groupId: 'fastgpt:tmb:orig'
+                })
+              ).toBeNull();
+              await repo.acknowledgeChannelCleanups!({
+                scope: corruptScope,
+                entries: [{ groupId: 'fastgpt:tmb:orig', maxCreatedAt: t2 }]
+              });
+            }
+
+            const rawCorruptDoc = await rawModel.collection.findOne({
+              scope: ModelScopeEnum.team,
+              teamId: new Types.ObjectId(corruptTeamId)
+            });
+            expect(rawCorruptDoc?.pendingChannelCleanups).toEqual(corruptValue);
+          }
+
+          // 6b. 存量文档缺省 pendingChannelCleanups 字段（$exists: false）可正常初始化并合并
+          const existingNoFieldTeamId = createEntityId();
+          const existingNoFieldScope = {
+            scope: ModelScopeEnum.team,
+            teamId: existingNoFieldTeamId
+          } as const;
+          await repo.incrementRevision({ scope: existingNoFieldScope });
+          await repo.appendPendingChannelCleanups!({
+            scope: existingNoFieldScope,
+            entries: [{ groupId: groupA, createdAt: t1 }]
+          });
+          expect(await repo.listPendingChannelCleanups!(existingNoFieldScope)).toEqual([
+            { groupId: groupA, createdAt: t1 }
+          ]);
+
+          // 6c. DAL §4.2：活跃事务内 insertOne 命中 { scope, teamId } 唯一键冲突时严禁发起任何无 session 回查，
+          // 必须立即抛出 DbTransactionConflictError 交由外层 runInTransaction 重开事务收敛。
+          const racedTxTeamId = createEntityId();
+          const racedTxScope = { scope: ModelScopeEnum.team, teamId: racedTxTeamId } as const;
+          const originalInsertOne = rawModel.collection.insertOne.bind(rawModel.collection);
+          let injectedRace = false;
+          let conflictErrors = 0;
+          const insertSpy = vi
+            .spyOn(rawModel.collection, 'insertOne')
+            .mockImplementation(async (doc, options) => {
+              if (!injectedRace && options?.session) {
+                injectedRace = true;
+                // 在同一会话内先写入相同 (scope, teamId) 触发真实 MongoDB E11000（code=11000），
+                // 确保精确命中 isUniqueConflictOnFields 分支而非 WriteConflict(112)。
+                await originalInsertOne(
+                  {
+                    scope: ModelScopeEnum.team,
+                    teamId: new Types.ObjectId(racedTxTeamId),
+                    defaultModelIds: {},
+                    catalogRevision: 0,
+                    pendingChannelCleanups: [{ groupId: groupB, createdAt: t1 }]
+                  },
+                  options
+                );
+              }
+              return originalInsertOne(doc, options);
+            });
+          const findOneSpy = vi.spyOn(rawModel, 'findOne');
+          try {
+            await runInTransaction(
+              async (tx) => {
+                try {
+                  await repo.appendPendingChannelCleanups!({
+                    scope: racedTxScope,
+                    entries: [{ groupId: groupA, createdAt: t2 }],
+                    tx
+                  });
+                } catch (err) {
+                  if (err instanceof DbTransactionConflictError) {
+                    conflictErrors += 1;
+                  }
+                  throw err;
+                }
+              },
+              { repos: [AIModelCatalogRepoToken] }
+            );
+            expect(injectedRace).toBe(true);
+            expect(conflictErrors).toBe(1);
+            const outOfSessionFindOnes = findOneSpy.mock.calls.filter((call) => {
+              const args: readonly unknown[] = call;
+              const options = args[2];
+              return !(
+                typeof options === 'object' &&
+                options !== null &&
+                'session' in options &&
+                Boolean(options.session)
+              );
+            });
+            expect(outOfSessionFindOnes).toHaveLength(0);
+          } finally {
+            insertSpy.mockRestore();
+            findOneSpy.mockRestore();
+          }
+          expect(await repo.listPendingChannelCleanups!(racedTxScope)).toEqual([
+            { groupId: groupA, createdAt: t2 }
+          ]);
+        });
+      }
 
       it('acknowledges pending scans across multiple bounded batches without deleting concurrent additions', async () => {
         const scope = { scope: ModelScopeEnum.system } as const;
@@ -1127,11 +1565,14 @@ describe('AIModelCatalogRepository linearizable barrier, legacy index upgrade, e
             }
           }
         ],
-        expectedCreatedIndexNames: ['fg_ai_model_catalog_pending_scan']
+        expectedCreatedIndexNames: [
+          'fg_ai_model_catalog_pending_scan',
+          'fg_ai_model_catalog_pending_cleanup'
+        ]
       });
-      expect(report.created.map(({ indexName }) => indexName)).toEqual([
-        'fg_ai_model_catalog_pending_scan'
-      ]);
+      expect(report.created.map(({ indexName }) => indexName).sort()).toEqual(
+        ['fg_ai_model_catalog_pending_scan', 'fg_ai_model_catalog_pending_cleanup'].sort()
+      );
       expect(report.errors).toEqual([]);
       expect(report.optionDriftWarnings).toEqual([]);
       expect(report.skippedExisting.map((item) => item.matchedLiveName).sort()).toEqual([
@@ -1207,6 +1648,53 @@ describe('AIModelCatalogRepository linearizable barrier, legacy index upgrade, e
       });
       expect(defaultsPlan.hasCollscan).toBe(false);
       expect(defaultsPlan.usesIndex('scope_1')).toBe(true);
+
+      const pendingGroupId = `fastgpt:tmb:${createEntityId()}`;
+      const pendingCreatedAt = 1_700_000_010_000;
+      await repo.appendPendingChannelCleanups!({
+        scope: { scope: ModelScopeEnum.team, teamId },
+        entries: [{ groupId: pendingGroupId, createdAt: pendingCreatedAt }]
+      });
+      const { explain: pendingCleanupPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => Array.fromAsync(repo.iterateScopesWithPendingChannelCleanups!())
+      });
+      expect(pendingCleanupPlan.hasCollscan).toBe(false);
+      expect(pendingCleanupPlan.usesIndex('fg_ai_model_catalog_pending_cleanup')).toBe(true);
+
+      let matchedPending: { groupId: string; createdAt: number } | null = null;
+      const { explain: getPendingPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: async () => {
+          matchedPending = await repo.getPendingChannelCleanup!({
+            scope: { scope: ModelScopeEnum.team, teamId },
+            groupId: pendingGroupId
+          });
+        }
+      });
+      expect(matchedPending).toEqual({ groupId: pendingGroupId, createdAt: pendingCreatedAt });
+      expect(getPendingPlan.hasCollscan).toBe(false);
+      expect(
+        getPendingPlan.usesIndex('scope_1_teamId_1') ||
+          getPendingPlan.usesIndex('fg_ai_model_catalog_pending_cleanup')
+      ).toBe(true);
+
+      const { explain: ackCleanupPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          repo.acknowledgeChannelCleanups!({
+            scope: { scope: ModelScopeEnum.team, teamId },
+            entries: [{ groupId: pendingGroupId, maxCreatedAt: pendingCreatedAt }]
+          })
+      });
+      expect(ackCleanupPlan.hasCollscan).toBe(false);
+      expect(
+        ackCleanupPlan.usesIndex('scope_1_teamId_1') ||
+          ackCleanupPlan.usesIndex('fg_ai_model_catalog_pending_cleanup')
+      ).toBe(true);
 
       // 4. NativeTx 桥接校验：拒绝已释放 session，真实 ClientSession 正常提交与回滚
       const nativeSession = await harness.client.startSession();

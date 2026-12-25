@@ -1,4 +1,6 @@
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -31,12 +33,15 @@ import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillF
 import { APP_COLLECTION_NAME, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
@@ -48,6 +53,7 @@ import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import { getMemberGroupId } from '@fastgpt/service/thirdProvider/aiproxy/group';
 import {
   countResourcePermissionDocs,
   findOneResourcePermissionDoc,
@@ -851,6 +857,9 @@ describe('transferTeamMemberResources', () => {
       expect(getDbRuntime().dialect).toBe('oceanbase');
       expect(getDbRuntime('mongo').dialect).toBe('mongo');
       expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(TmpDataRepoToken);
+      expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(AIModelRepoToken);
+      expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(AIModelCatalogRepoToken);
+      expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(ModelStatusProbeRecordRepoToken);
 
       const transferAttempt = transferTeamMemberResources({
         teamId,
@@ -902,5 +911,136 @@ describe('transferTeamMemberResources', () => {
     expect(
       (await groupMemberRepo.findByGroupAndTmb({ groupId: group._id, tmbId: target.tmbId }))?.role
     ).toBe(GroupMemberRole.owner);
+  });
+
+  it('deletes leaving member private team models, cleans their ACL and probe history, persists AI Proxy cleanup outbox, and preserves target models and shared model ACLs', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    const seed = createTeamHelpers(teamId);
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+    const probeRepo = injectRepo(ModelStatusProbeRecordRepoToken);
+
+    const [leavingPrivateModel, targetPrivateModel] = await Promise.all([
+      aiModelRepo.create({
+        data: {
+          model: `leaving-private-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Leaving Private LLM',
+          scope: ModelScopeEnum.team,
+          teamId,
+          tmbId: leaving.tmbId
+        }
+      }),
+      aiModelRepo.create({
+        data: {
+          model: `target-private-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Target Private LLM',
+          scope: ModelScopeEnum.team,
+          teamId,
+          tmbId: target.tmbId
+        }
+      })
+    ]);
+
+    const probeTime = new Date();
+    await probeRepo.create({
+      data: {
+        modelId: leavingPrivateModel._id,
+        name: leavingPrivateModel.name,
+        model: leavingPrivateModel.model,
+        provider: leavingPrivateModel.provider,
+        type: ModelTypeEnum.llm,
+        status: ModelStatusProbeStatusEnum.green,
+        latencyMs: 85,
+        attempts: 1,
+        startedAt: probeTime,
+        requestStartedAt: probeTime,
+        requestEndedAt: probeTime
+      }
+    });
+    await seed.perms([
+      {
+        tmbId: leaving.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: leavingPrivateModel._id,
+        permission: OwnerRoleVal
+      },
+      {
+        tmbId: target.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: leavingPrivateModel._id,
+        permission: ReadPermissionVal
+      },
+      {
+        tmbId: leaving.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceName: 'gpt-4o-shared',
+        permission: ReadPermissionVal
+      }
+    ]);
+
+    await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+
+    // 离职成员的私有模型被软删且不转移，关联 ACL 和探测记录一并清除
+    expect(
+      await aiModelRepo.findByIdInScope({
+        modelId: leavingPrivateModel._id,
+        scope: { scope: ModelScopeEnum.team, teamId }
+      })
+    ).toBeNull();
+    expect(
+      await countResourcePermissionDocs({
+        teamId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: new Types.ObjectId(leavingPrivateModel._id)
+      })
+    ).toBe(0);
+    expect(
+      await probeRepo.findLatestStatusByModelId({
+        modelId: leavingPrivateModel._id,
+        minRequestEndedAt: new Date(probeTime.getTime() - 60_000)
+      })
+    ).toBeNull();
+
+    // 接收人自有私有模型不受影响，离职成员对共享/系统模型的 ACL 照常转移
+    expect(
+      await aiModelRepo.findByIdInScope({
+        modelId: targetPrivateModel._id,
+        scope: { scope: ModelScopeEnum.team, teamId, tmbId: target.tmbId }
+      })
+    ).not.toBeNull();
+    expect(
+      await permOf({
+        teamId,
+        tmbId: target.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceName: 'gpt-4o-shared'
+      })
+    ).toBe(ReadPermissionVal);
+
+    // 同事务已将离职成员的 AI Proxy 分组及不可变时间戳写入 outbox
+    const pendingCleanups = await catalogRepo.listPendingChannelCleanups!({
+      scope: ModelScopeEnum.team,
+      teamId
+    });
+    expect(pendingCleanups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          groupId: getMemberGroupId(leaving.tmbId),
+          createdAt: expect.any(Number)
+        })
+      ])
+    );
   });
 });

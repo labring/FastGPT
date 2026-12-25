@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  AiproxyChannelCleanupMQService,
+  aiproxyChannelCleanupMQService
+} from '@fastgpt/dal/redis/bullmq/services/aiproxyChannelCleanup';
 import {
   AppDeleteMQService,
   appDeleteMQService
@@ -19,6 +24,7 @@ describe('BullMQ business services', () => {
   });
 
   it('keeps the default MQ singleton lazy until a queue operation is needed', () => {
+    expect(aiproxyChannelCleanupMQService).toBeInstanceOf(AiproxyChannelCleanupMQService);
     expect(appDeleteMQService).toBeInstanceOf(AppDeleteMQService);
     expect(datasetSyncMQService).toBeInstanceOf(DatasetSyncMQService);
   });
@@ -282,5 +288,52 @@ describe('BullMQ business services', () => {
     queue.getJob.mockResolvedValue({ getState: async () => 'active' });
     await service.addJob(jobs[0]);
     expect(queue.add).toHaveBeenCalledTimes(jobs.length);
+  });
+
+  it('deduplicates AI Proxy channel cleanup jobs by encoded groupId and binds worker with concurrency 4', async () => {
+    const queue = {
+      add: vi.fn().mockResolvedValue({ id: 'job-cleanup' }),
+      getJob: vi.fn().mockResolvedValue(null)
+    };
+    const worker = { name: 'aiproxyChannelCleanup' };
+    const binding = createBinding({ queue, worker });
+    const service = new AiproxyChannelCleanupMQService(binding);
+    const groupId = 'fastgpt:tmb:68ee0bd23d17260b7829b137';
+    const expectedJobId = `aiproxy-cleanup-${encodeURIComponent(groupId)}`;
+
+    await expect(
+      service.addJob({
+        scope: { scope: ModelScopeEnum.team, teamId: '68EE0BD23D17260B7829B138' },
+        groupId: ` ${groupId} `
+      })
+    ).resolves.toEqual({ id: 'job-cleanup' });
+
+    expect(binding.getQueue).toHaveBeenCalledWith('aiproxyChannelCleanup', {
+      defaultJobOptions: {
+        attempts: 10,
+        backoff: {
+          type: 'exponential',
+          delay: 5000
+        },
+        removeOnComplete: true,
+        removeOnFail: { count: 10000 }
+      }
+    });
+    expect(queue.getJob).toHaveBeenCalledWith(expectedJobId);
+    expect(queue.add).toHaveBeenCalledWith(
+      'cleanup_aiproxy_channel_group',
+      {
+        scope: { scope: ModelScopeEnum.team, teamId: '68ee0bd23d17260b7829b138' },
+        groupId
+      },
+      { jobId: expectedJobId }
+    );
+
+    const processor = vi.fn();
+    expect(service.getWorker(processor)).toBe(worker);
+    expect(binding.getWorker).toHaveBeenCalledWith('aiproxyChannelCleanup', processor, {
+      concurrency: 4,
+      removeOnFail: { count: 10000 }
+    });
   });
 });

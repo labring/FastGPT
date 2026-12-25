@@ -1,11 +1,14 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
@@ -23,6 +26,8 @@ import type { CollaboratorIdType } from '@fastgpt/global/support/permission/coll
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
+import { withMemberChannelCreateLock } from '../../../core/ai/model/channel/lock';
+import { deleteMemberTeamModelsInTx } from '../../../core/ai/model/cleanup';
 import { transferMemberSkills } from '../../../core/ai/skill/manage/transfer';
 import { findActiveAppOwnersByIds, transferMemberApps } from '../../../core/app/mongo/appTransfer';
 import {
@@ -69,6 +74,9 @@ export const TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS = [
   DatasetRepoToken,
   DatasetCollectionRepoToken,
   AgentSkillRepoToken,
+  AIModelRepoToken,
+  AIModelCatalogRepoToken,
+  ModelStatusProbeRecordRepoToken,
   OpenApiRepoToken,
   McpKeyRepoToken,
   OrgRepoToken,
@@ -82,6 +90,10 @@ export type TransferTeamMemberResourcesParams = {
   fromTmbId: string;
   /** 目标接收成员 ID；不传时默认转移给当前团队活跃所有者。 */
   toTmbId?: string;
+  /**
+   * 可选外部事务；外传时本函数不重复获取非重入的 `withMemberChannelCreateLock(fromTmbId)`，
+   * 外部编排层须在外层按 `withTeamLock(teamId) → withMemberChannelCreateLock(fromTmbId) → runInTransaction` 覆盖到提交完毕。
+   */
   tx?: DbSession;
 };
 
@@ -100,7 +112,7 @@ export type TransferTeamMemberResourcesResult = {
  * 编排团队成员离职/移出时的资源与权限转移（复用外部 `tx: DbSession` 或自建事务）：
  * - 通过各领域仓储转移成员组、应用（含外链）、知识库、非托管集合与技能的所有权到目标成员（默认团队 owner）；
  * - 应用 API Key 按绑定应用当前 owner 分别交接（必须在应用所有权转移之后、同一事务内执行）；
- * - 个人 API Key 停用且不转移，个人创建的 MCP 服务凭证在事务内彻底删除；
+ * - 个人 API Key 停用且不转移，个人创建的 MCP 服务凭证与个人私有团队模型在事务内清理（同时持久化 AI Proxy 分组清理意图，提交后异步清理渠道）；
  * - 目标为指定非 owner 成员时，按资源合并成员个人 ACL（核对接收人组/组织继承权限避免降级，排除团队级权限与托管/未开启集合）；
  * - 最终清理离职成员残余 ACL 时保持外部托管集合 ACL 不被本地改写。
  */
@@ -110,9 +122,9 @@ export async function transferTeamMemberResources({
   toTmbId,
   tx
 }: TransferTeamMemberResourcesParams): Promise<TransferTeamMemberResourcesResult> {
+  const sourceTmbId = normalizeEntityId(String(fromTmbId));
   const execute = async (activeTx: DbSession): Promise<TransferTeamMemberResourcesResult> => {
     const normalizedTeamId = normalizeEntityId(String(teamId));
-    const sourceTmbId = normalizeEntityId(String(fromTmbId));
     const normalizedToTmbId = toTmbId ? normalizeEntityId(String(toTmbId)) : undefined;
 
     // 1. 解析并校验接收人：显式指定时必须是同团队活跃成员，缺省时回退到团队活跃所有者。
@@ -230,7 +242,8 @@ export async function transferTeamMemberResources({
       }
     );
 
-    // 5. 在应用所有权更新后的同一事务内交接应用 API Key、停用个人 API Key 并删除个人创建的 MCP 服务凭证。
+    // 5. 在应用所有权更新后的同一事务内交接应用 API Key、停用个人 API Key、删除个人创建的 MCP 服务凭证，
+    // 并清理离职成员个人私有团队模型（不转移私有模型与个人 AI Proxy 渠道；同事务登记 outbox 并在提交后异步清理渠道）。
     const appKeyChanges = await transferAppApiKeys({
       teamId: normalizedTeamId,
       fromTmbIds: [sourceTmbId],
@@ -244,6 +257,11 @@ export async function transferTeamMemberResources({
       tx: activeTx
     });
     const deletedMcpKeyCount = await injectRepo(McpKeyRepoToken).deleteByMember({
+      teamId: normalizedTeamId,
+      tmbId: sourceTmbId,
+      tx: activeTx
+    });
+    await deleteMemberTeamModelsInTx({
       teamId: normalizedTeamId,
       tmbId: sourceTmbId,
       tx: activeTx
@@ -390,13 +408,19 @@ export async function transferTeamMemberResources({
     };
   };
 
+  // 统一锁序：withTeamLock(teamId) → withMemberChannelCreateLock(sourceTmbId) → runInTransaction。
+  // 外传 tx 时由外层事务编排方持成员创建锁覆盖到提交完毕，此处不重复加锁；自开事务时由本函数持锁覆盖整笔事务直至提交。
   if (tx !== undefined) {
     return execute(tx);
   }
-  return runWithMemberModelsCacheBudgetRecovery(() =>
-    runInTransaction(execute, {
-      repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
-      timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
-    })
-  );
+  return withMemberChannelCreateLock({
+    tmbId: sourceTmbId,
+    fn: () =>
+      runWithMemberModelsCacheBudgetRecovery(() =>
+        runInTransaction(execute, {
+          repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
+          timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
+        })
+      )
+  });
 }

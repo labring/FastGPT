@@ -1173,6 +1173,54 @@ export class MongoTeamMemberRepository
     return this.parseList(docs, TeamMemberIdReadSchema).map((item) => item._id);
   }
 
+  async listIdPageByTeam({
+    teamId,
+    afterId,
+    limit,
+    tx,
+    useReadReplica
+  }: { teamId: string; afterId?: string; limit: number } & DbReadOptions): Promise<{
+    items: string[];
+    nextCursor?: string;
+  }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const afterOid = afterId !== undefined ? this.tryOid(afterId) : undefined;
+    if (
+      teamOid === null ||
+      (afterId !== undefined && afterOid === null) ||
+      !Number.isInteger(limit) ||
+      limit <= 0
+    ) {
+      return { items: [] };
+    }
+
+    const docs = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          ...(afterOid !== undefined && afterOid !== null ? { _id: { $gt: afterOid } } : {})
+        },
+        TEAM_MEMBER_ID_PROJECTION,
+        {
+          ...readOpts,
+          sort: { _id: 1 },
+          limit: limit + 1
+        }
+      )
+      .lean();
+
+    const hasMore = docs.length > limit;
+    const pageDocs = hasMore ? docs.slice(0, limit) : docs;
+    const items = this.parseList(pageDocs, TeamMemberIdReadSchema).map((item) => item._id);
+    const lastScanned = pageDocs[pageDocs.length - 1];
+    const nextCursor = hasMore && lastScanned ? String(lastScanned._id) : undefined;
+    return {
+      items,
+      ...(nextCursor !== undefined ? { nextCursor } : {})
+    };
+  }
+
   async listUserIdsByTeam({
     teamId,
     status,

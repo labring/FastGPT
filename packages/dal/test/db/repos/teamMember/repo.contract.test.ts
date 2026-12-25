@@ -8,7 +8,7 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
@@ -2311,6 +2311,7 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       expect(
         displayExplain.explain.usesIndex('_id_') ||
           displayExplain.explain.usesIndex('teamId_1') ||
+          displayExplain.explain.usesIndex('fg_team_member_team_id') ||
           displayExplain.explain.usesIndex('fg_team_member_status_sort') ||
           displayExplain.explain.hasStage('IDHACK')
       ).toBe(true);
@@ -2336,6 +2337,7 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       });
       expect(
         adminListExplain.explain.usesIndex('teamId_1') ||
+          adminListExplain.explain.usesIndex('fg_team_member_team_id') ||
           adminListExplain.explain.usesIndex('fg_team_member_status_sort')
       ).toBe(true);
       expect(adminListExplain.explain.hasCollscan).toBe(false);
@@ -2373,6 +2375,108 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       expect(nextPageExplain.explain.usesIndex('userId_1_teamId_1')).toBe(true);
       expect(nextPageExplain.explain.hasCollscan).toBe(false);
       expect(nextPageExplain.explain.hasStage('SORT')).toBe(false);
+
+      // listIdPageByTeam：按 _id 升序稳定分页覆盖全部状态、拒绝外方言 tx、非法入参返回空页并命中索引
+      const pageTeamId = createEntityId();
+      const [m1, m2, m3] = await Promise.all([
+        repo.create({
+          data: {
+            teamId: pageTeamId,
+            userId: createEntityId(),
+            name: 'Page Active',
+            nameSortKey: '0:p:active',
+            status: TeamMemberStatusEnum.active
+          }
+        }),
+        repo.create({
+          data: {
+            teamId: pageTeamId,
+            userId: createEntityId(),
+            name: 'Page Leave',
+            nameSortKey: '0:p:leave',
+            status: TeamMemberStatusEnum.leave
+          }
+        }),
+        repo.create({
+          data: {
+            teamId: pageTeamId,
+            userId: createEntityId(),
+            name: 'Page Forbidden',
+            nameSortKey: '0:p:forbidden',
+            status: TeamMemberStatusEnum.forbidden
+          }
+        })
+      ]);
+      const expectedSortedIds = [m1._id, m2._id, m3._id].sort();
+
+      const foreignObTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      try {
+        await expect(
+          repo.listIdPageByTeam!({
+            teamId: pageTeamId,
+            limit: 0,
+            tx: foreignObTx.session
+          })
+        ).rejects.toThrow(DbConfigurationError);
+      } finally {
+        foreignObTx.dispose();
+      }
+      expect(await repo.listIdPageByTeam!({ teamId: 'bad-team-id', limit: 2 })).toEqual({
+        items: []
+      });
+      expect(
+        await repo.listIdPageByTeam!({ teamId: pageTeamId, afterId: 'bad-cursor', limit: 2 })
+      ).toEqual({ items: [] });
+      expect(await repo.listIdPageByTeam!({ teamId: pageTeamId, limit: 0 })).toEqual({
+        items: []
+      });
+
+      let page1Result: { items: string[]; nextCursor?: string } = { items: [] };
+      const teamIdPage1 = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          page1Result = await repo.listIdPageByTeam!({ teamId: pageTeamId, limit: 2 });
+        }
+      });
+      expect(page1Result).toEqual({
+        items: expectedSortedIds.slice(0, 2),
+        nextCursor: expectedSortedIds[1]
+      });
+      expect(teamIdPage1.explain.hasCollscan).toBe(false);
+      expect(teamIdPage1.explain.usesIndex('fg_team_member_team_id')).toBe(true);
+      expect(teamIdPage1.explain.hasStage('SORT')).toBe(false);
+
+      let page2Result: { items: string[]; nextCursor?: string } = { items: [] };
+      const teamIdPage2 = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          page2Result = await repo.listIdPageByTeam!({
+            teamId: pageTeamId,
+            afterId: page1Result.nextCursor,
+            limit: 2
+          });
+        }
+      });
+      expect(page2Result).toEqual({
+        items: expectedSortedIds.slice(2)
+      });
+      expect(teamIdPage2.explain.hasCollscan).toBe(false);
+      expect(teamIdPage2.explain.usesIndex('fg_team_member_team_id')).toBe(true);
+      expect(teamIdPage2.explain.hasStage('SORT')).toBe(false);
+
+      expect(
+        await repo.listIdPageByTeam!({
+          teamId: pageTeamId,
+          afterId: expectedSortedIds[2],
+          limit: 2
+        })
+      ).toEqual({ items: [] });
 
       await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
