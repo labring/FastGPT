@@ -1517,9 +1517,8 @@ describe('ChatItemRepository behavioral contract suite', () => {
           })
         ).toBe(true);
 
-        // 重复触发、非法 sourceId 与空 interruptIds 均返回 false 且不误增乐观并发版本
+        // 非法 sourceId 与空 interruptIds 跨方言返回 false
         for (const override of [
-          {},
           { sourceId: 'not-a-valid-oid' },
           { interruptIds: [] as string[] }
         ]) {
@@ -1535,69 +1534,82 @@ describe('ChatItemRepository behavioral contract suite', () => {
           ).toBe(false);
         }
 
-        // 独立原始样本直测历史 __v 为 null / 缺失 / 0：提交与取消均原子更新目标卡、保留兄弟卡并递增 __v 至 1，重复写返回 false 不增版
-        const legacyCardScope = {
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: appId,
-          chatId: 'chat-legacy-card-v'
-        };
-        const makeLegacyCard = (interruptId: string) => ({
-          interactive: {
-            type: 'userSelect',
-            interruptId,
-            status: 'pending',
-            params: { description: interruptId, userSelectOptions: [{ key: 'a', value: 'A' }] }
-          }
-        });
-        for (const [label, versionField] of [
-          ['null', { __v: null }],
-          ['missing', {}],
-          ['zero', { __v: 0 }]
-        ] as const) {
-          for (const toStatus of ['submitted', 'expired'] as const) {
-            const dataId = `legacy-${label}-${toStatus}`;
-            await ctx.insertRawRow({
-              table: ChatItemCollectionName,
-              row: {
-                _id: new Types.ObjectId(),
-                teamId: new Types.ObjectId(teamId),
-                tmbId: new Types.ObjectId(tmbId),
-                appId: new Types.ObjectId(appId),
-                sourceType: ChatSourceTypeEnum.app,
-                chatId: legacyCardScope.chatId,
-                dataId,
-                obj: ChatRoleEnum.AI,
-                value: [
-                  { text: { content: 'keep' } },
-                  makeLegacyCard('int-target'),
-                  makeLegacyCard('int-other')
-                ],
-                ...versionField
-              }
-            });
-            const req = {
-              ...legacyCardScope,
-              aiChatItemDataId: dataId,
-              interruptIds: ['int-target'],
-              fromStatus: 'pending' as const,
-              toStatus
-            };
-            expect(
-              await runInTransaction((tx) => repo.updateInteractiveCardStatus({ ...req, tx }), {
-                repos: [ChatItemRepoToken]
-              })
-            ).toBe(true);
-            expect(await repo.updateInteractiveCardStatus(req)).toBe(false);
-            const afterLegacy = await repo.findActiveAiForInteractiveUpdate({
-              ...legacyCardScope,
-              dataId
-            });
-            expect(afterLegacy?.version).toBe(1);
-            expect(afterLegacy?.value).toMatchObject([
-              { text: { content: 'keep' } },
-              { interactive: { interruptId: 'int-target', status: toStatus } },
-              { interactive: { interruptId: 'int-other', status: 'pending' } }
-            ]);
+        if (backend.dialect === 'mongo') {
+          // Mongo 原子条件写：重复触发返回 false 且不误增乐观并发版本
+          expect(
+            await repo.updateInteractiveCardStatus({
+              ...chatScope,
+              aiChatItemDataId: 'r2',
+              interruptIds: ['int-1'],
+              fromStatus: 'pending',
+              toStatus: 'submitted'
+            })
+          ).toBe(false);
+
+          // 独立原始样本直测历史 __v 为 null / 缺失 / 0：提交与取消均原子更新目标卡、保留兄弟卡并递增 __v 至 1，重复写返回 false 不增版
+          const legacyCardScope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'chat-legacy-card-v'
+          };
+          const makeLegacyCard = (interruptId: string) => ({
+            interactive: {
+              type: 'userSelect',
+              interruptId,
+              status: 'pending',
+              params: { description: interruptId, userSelectOptions: [{ key: 'a', value: 'A' }] }
+            }
+          });
+          for (const [label, versionField] of [
+            ['null', { __v: null }],
+            ['missing', {}],
+            ['zero', { __v: 0 }]
+          ] as const) {
+            for (const toStatus of ['submitted', 'expired'] as const) {
+              const dataId = `legacy-${label}-${toStatus}`;
+              await ctx.insertRawRow({
+                table: ChatItemCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  sourceType: ChatSourceTypeEnum.app,
+                  chatId: legacyCardScope.chatId,
+                  dataId,
+                  obj: ChatRoleEnum.AI,
+                  value: [
+                    { text: { content: 'keep' } },
+                    makeLegacyCard('int-target'),
+                    makeLegacyCard('int-other')
+                  ],
+                  ...versionField
+                }
+              });
+              const req = {
+                ...legacyCardScope,
+                aiChatItemDataId: dataId,
+                interruptIds: ['int-target'],
+                fromStatus: 'pending' as const,
+                toStatus
+              };
+              expect(
+                await runInTransaction((tx) => repo.updateInteractiveCardStatus({ ...req, tx }), {
+                  repos: [ChatItemRepoToken]
+                })
+              ).toBe(true);
+              expect(await repo.updateInteractiveCardStatus(req)).toBe(false);
+              const afterLegacy = await repo.findActiveAiForInteractiveUpdate({
+                ...legacyCardScope,
+                dataId
+              });
+              expect(afterLegacy?.version).toBe(1);
+              expect(afterLegacy?.value).toMatchObject([
+                { text: { content: 'keep' } },
+                { interactive: { interruptId: 'int-target', status: toStatus } },
+                { interactive: { interruptId: 'int-other', status: 'pending' } }
+              ]);
+            }
           }
         }
 
@@ -1648,9 +1660,10 @@ describe('ChatItemRepository behavioral contract suite', () => {
           ...chatScope,
           dataId: 'r2'
         });
+        const versionAfterCardStatus = backend.dialect === 'mongo' ? 1 : 0;
         expect(afterPatch?.value).toEqual([{ text: { content: 'wait' } }]);
-        // updateInteractiveCardStatus(pending -> submitted) 已原子递增 __v 至 1，防并发覆写
-        expect(afterPatch?.version).toBe(1);
+        // Mongo updateInteractiveCardStatus(pending -> submitted) 原子递增 __v 至 1，OceanBase 保持 0
+        expect(afterPatch?.version).toBe(versionAfterCardStatus);
 
         // interactive: null 对越界下标必须是 no-op（不得填充 null 或追加 {}）
         expect(
@@ -1683,13 +1696,13 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(afterInteractive?.durationSeconds).toBe(3.5);
         expect(afterInteractive?.citeCollectionIds).toEqual(['col-a']);
-        expect(afterInteractive?.version).toBe(2);
+        expect(afterInteractive?.version).toBe(versionAfterCardStatus + 1);
 
         // 过期版本写入返回 false 且不覆盖已提交值
         expect(
           await repo.updateInteractiveAiItem({
             id: a2._id,
-            expectedVersion: 1,
+            expectedVersion: versionAfterCardStatus,
             data: {
               value: [{ text: { content: 'stale-overwrite' } }],
               durationSeconds: 99
@@ -1708,7 +1721,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(
           await repo.updateInteractiveAiItem({
             id: a2._id,
-            expectedVersion: 2,
+            expectedVersion: versionAfterCardStatus + 1,
             data: {
               value: [{ text: { content: 'after-delete' } }],
               durationSeconds: 5

@@ -224,30 +224,3 @@ export type ChatCheckpointRepository = {
       }
   ) => Promise<void>;
 };
-
-export type ChatCheckpointActiveRunMethods = Required<
-  Pick<
-    ChatCheckpointRepository,
-    | 'findActiveRunByChat'
-    | 'initActiveRun'
-    | 'registerActiveRunInterrupt'
-    | 'enqueueActiveRunAnswers'
-    | 'ackQueuedAnswers'
-    | 'trySealActiveRun'
-    | 'clearActiveRun'
-  >
->;
-
-/** 判断当前方言仓储是否已实现热中断收件箱能力（未实现时上层优雅降级为冷暂停模式）。 */
-export const hasChatCheckpointActiveRunMethods = (
-  repo: Partial<ChatCheckpointRepository>
-): repo is ChatCheckpointRepository & ChatCheckpointActiveRunMethods =>
-  Boolean(
-    repo.findActiveRunByChat &&
-      repo.initActiveRun &&
-      repo.registerActiveRunInterrupt &&
-      repo.enqueueActiveRunAnswers &&
-      repo.ackQueuedAnswers &&
-      repo.trySealActiveRun &&
-      repo.clearActiveRun
-  );
