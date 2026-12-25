@@ -246,16 +246,25 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   return (
     <Box w={'100%'} h={'100%'} p={6}>
       <Box>
-        <Flex mb={2} alignItems={'center'}>
-          <Avatar src={datasetDetail.avatar} w={'20px'} h={'20px'} borderRadius={'xs'} />
-          <Box ml={1.5}>
-            <Box fontWeight={'bold'} color={'myGray.900'}>
-              {datasetDetail.name}
-            </Box>
+        <Flex mb={2} alignItems={'center'} minW={0}>
+          <Avatar
+            src={datasetDetail.avatar}
+            w={'20px'}
+            h={'20px'}
+            borderRadius={'xs'}
+            flexShrink={0}
+          />
+          <Box ml={1.5} minW={0} flex={'0 1 auto'}>
+            <MyTooltip label={datasetDetail.name} showOnlyWhenOverflow>
+              <Box fontWeight={'bold'} color={'myGray.900'} className={'textEllipsis'}>
+                {datasetDetail.name}
+              </Box>
+            </MyTooltip>
           </Box>
           <MyIcon
-            pl={1.5}
+            ml={1.5}
             name={'edit'}
+            flexShrink={0}
             _hover={{ color: 'primary.600' }}
             w={'0.875rem'}
             cursor={'pointer'}

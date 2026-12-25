@@ -2201,4 +2201,56 @@ describe('externalDataset concurrent update and audit', () => {
     expect(serializedAudits).not.toContain('sk-rotated-secret');
     expect(serializedAudits).not.toContain(storedSecret.secret);
   });
+
+  it('rejects vectorModel and vectorModelId on externalDataset with invalidParams (consistent with agentModel/vlmModel)', async () => {
+    const { owner } = await getFakeUsers(1);
+    const created = await createDatasetWithOwnerSnapshot({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      name: 'External Readonly',
+      type: DatasetTypeEnum.externalDataset
+    });
+
+    for (const unsupportedPatch of [
+      { vectorModel: 'text-embedding-v4' },
+      { vectorModelId: 'vec-model-1' },
+      { agentModel: 'gpt-4o-mini' },
+      { vlmModel: 'gpt-4o' }
+    ]) {
+      const res = await Call<Record<string, unknown>, Record<string, never>, string>(
+        updateHandler,
+        {
+          auth: owner,
+          body: {
+            id: String(created._id),
+            ...unsupportedPatch
+          }
+        }
+      );
+      expect(res.code).not.toBe(200);
+      expect(res.error).toBe(CommonErrEnum.invalidParams);
+    }
+
+    // 相邻反例：原生知识库传未知 vectorModel 字段时保持既有兼容行为（不报错、不改库）
+    const nativeDataset = await createDatasetWithOwnerSnapshot({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      name: 'Native Dataset',
+      type: DatasetTypeEnum.dataset
+    });
+    const nativeRes = await Call<Record<string, unknown>, Record<string, never>, string>(
+      updateHandler,
+      {
+        auth: owner,
+        body: {
+          id: String(nativeDataset._id),
+          vectorModel: 'text-embedding-v4'
+        }
+      }
+    );
+    expect(nativeRes.code).toBe(200);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: nativeDataset._id }))?.name).toBe(
+      'Native Dataset'
+    );
+  });
 });

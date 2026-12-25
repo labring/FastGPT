@@ -62,6 +62,13 @@ import {
  * 2. 若包含基础信息或模型配置，则校验管理员权限并更新。
  */
 async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
+  // UpdateDatasetBodySchema 不开放 vectorModel/vectorModelId（向量模型不可经 update 修改），
+  // 但 Zod 默认会静默剥离未知键；提前感知原始请求体中是否携带这两项，便于对外部知识库显式拒绝。
+  const rawBody =
+    req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : undefined;
+  const hasUnsupportedVectorModel =
+    rawBody?.vectorModel !== undefined || rawBody?.vectorModelId !== undefined;
+
   const {
     body: {
       id,
@@ -116,7 +123,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     rawChunkSettings !== undefined;
 
   // 纯移动操作，无需执行后续属性更新
-  if (!hasOtherFields) {
+  if (!hasOtherFields && !hasUnsupportedVectorModel) {
     return;
   }
 
@@ -132,7 +139,8 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   const isExternalDataset = dataset.type === DatasetTypeEnum.externalDataset;
   if (
     isExternalDataset &&
-    (agentModelId !== undefined ||
+    (hasUnsupportedVectorModel ||
+      agentModelId !== undefined ||
       agentModel !== undefined ||
       vlmModelId !== undefined ||
       vlmModel !== undefined ||
@@ -145,6 +153,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       rawChunkSettings !== undefined)
   ) {
     return Promise.reject(CommonErrEnum.invalidParams);
+  }
+  if (!hasOtherFields) {
+    return;
   }
   if (typeof syncAll === 'boolean' && !dataset.apiDatasetServer && !apiDatasetServer) {
     return Promise.reject(CommonErrEnum.invalidParams);
