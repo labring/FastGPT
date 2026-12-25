@@ -3464,7 +3464,10 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(agentIssueCandidates.length).toBeGreaterThanOrEqual(1);
       expect(agentIssueCandidates.some((item) => item._id === noiseApps[11]!._id)).toBe(false);
       expect(agentIssueCandidates.some((item) => item._id === noiseApps[13]!._id)).toBe(false);
-      expect(modelIssuePlans[0]).toMatch(/fg_app_team_type_del_id|fg_app_team_update_id/);
+      expect(modelIssuePlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+      );
+      expect(modelIssuePlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
 
       let toolIssueCandidates: Array<{ _id: string }> = [];
       const toolIssuePlans = await explainNonTx(async () => {
@@ -3799,6 +3802,274 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       } finally {
         await repo.deleteById({ id: explainChild._id });
       }
+
+      // 10. 高占比大团队分布（4,000 行中目标团队占 3,600 行 = 90%，3,570 未发布 + 30 已发布，223 条非空异常数组含 142 agent + 10 tool + 71 folder，两张子表各 300 行）+ ANALYZE TABLE，
+      // 验证团队态 findModelIssueScanPage（首页 3 连测 + 真实游标续页 + limit 0 + EXISTS 保留）与 listModelIssueCandidates（agent 3 连测逆序范围扫无 SORT + tool 保留默认索引）
+      await obDb.deleteFrom(AppModelIssueTableName).execute();
+      await obDb.deleteFrom(AppAncestorTableName).execute();
+      await obDb.deleteFrom(AppTableName).execute();
+
+      const dominantTeamId = createEntityId();
+      const dominantTmbId = createEntityId();
+      const dominantRows = Array.from({ length: 4_000 }, (_, i) => {
+        const isDominant = i < 3_600;
+        const isPublished = isDominant ? i < 30 : i % 20 === 0;
+        const type = isDominant
+          ? i < 142
+            ? i % 3 === 0
+              ? AppTypeEnum.simple
+              : i % 3 === 1
+                ? AppTypeEnum.chatAgent
+                : AppTypeEnum.workflow
+            : i < 152
+              ? AppTypeEnum.workflowTool
+              : i < 223
+                ? AppTypeEnum.folder
+                : i % 5 === 0
+                  ? AppTypeEnum.folder
+                  : AppTypeEnum.simple
+          : AppTypeEnum.simple;
+        const modelIssuesJson = isDominant
+          ? i < 223
+            ? JSON.stringify([{ modelId: 'm1', status: 'disabled' }])
+            : i === 223
+              ? '[]'
+              : i === 224
+                ? '{}'
+                : null
+          : i < 3_610
+            ? JSON.stringify([{ modelId: 'm1', status: 'disabled' }])
+            : null;
+        return {
+          _id: createEntityId(),
+          parent_id: null,
+          ancestor_ids: null,
+          team_id: isDominant ? dominantTeamId : createEntityId(),
+          tmb_id: isDominant ? dominantTmbId : createEntityId(),
+          name: `dominant-${i}`,
+          type,
+          update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+          create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+          published_version_id: isPublished ? createEntityId() : null,
+          model_issues_json: modelIssuesJson,
+          delete_time: null
+        };
+      });
+      for (let offset = 0; offset < dominantRows.length; offset += 500) {
+        await obDb
+          .insertInto(AppTableName)
+          .values(dominantRows.slice(offset, offset + 500))
+          .execute();
+      }
+      await obDb
+        .insertInto(AppAncestorTableName)
+        .values(
+          Array.from({ length: 300 }, (_, i) => ({
+            app_id: dominantRows[i]!._id,
+            team_id: dominantTeamId,
+            type: AppTypeEnum.folder,
+            ancestor_id: createEntityId(),
+            depth: 1
+          }))
+        )
+        .execute();
+      const dominantExistingModelAppIds = dominantRows
+        .slice(0, 5)
+        .map((row) => row._id)
+        .sort();
+      await obDb
+        .insertInto(AppModelIssueTableName)
+        .values(
+          Array.from({ length: 300 }, (_, i) => ({
+            app_id: i < 5 ? dominantRows[i]!._id : createEntityId(),
+            seq: 0,
+            model_id: i < 5 ? 'm1' : `dominant-noise-model-${i}`,
+            status: 'disabled',
+            model_type: ModelTypeEnum.llm
+          }))
+        )
+        .execute();
+      await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
+
+      const expectedDominantPublishedIds = dominantRows
+        .slice(0, 30)
+        .map((row) => row._id)
+        .sort();
+      const expectedDominantAgentCandidateIds = dominantRows
+        .slice(0, 142)
+        .sort((left, right) => {
+          const timeDiff = right.update_time.getTime() - left.update_time.getTime();
+          return timeDiff !== 0
+            ? timeDiff
+            : right._id > left._id
+              ? 1
+              : right._id < left._id
+                ? -1
+                : 0;
+        })
+        .map((row) => row._id);
+      const expectedDominantToolCandidateIds = dominantRows
+        .slice(142, 152)
+        .sort((left, right) => {
+          const timeDiff = right.update_time.getTime() - left.update_time.getTime();
+          return timeDiff !== 0
+            ? timeDiff
+            : right._id > left._id
+              ? 1
+              : right._id < left._id
+                ? -1
+                : 0;
+        })
+        .map((row) => row._id);
+
+      // 团队态 findModelIssueScanPage（大团队 90% 占比、低发布率 30/3,600、limit 500）：连续 3 次首页 + 真实游标续页 + limit 0 均稳定走 fg_app_team_del_pub_id 范围扫描且无 SORT/全扫
+      for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+        let dominantScan500: Array<{ _id: string }> = [];
+        const dominantScan500Plans = await explainNonTx(async () => {
+          dominantScan500 = await repo.findModelIssueScanPage({
+            teamId: dominantTeamId,
+            limit: 500
+          });
+        });
+        expect(dominantScan500.map((row) => row._id)).toEqual(expectedDominantPublishedIds);
+        expect(dominantScan500Plans[0]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+        );
+        expect(dominantScan500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+      }
+
+      let dominantScanPage1: Array<{ _id: string }> = [];
+      const dominantScanPage1Plans = await explainNonTx(async () => {
+        dominantScanPage1 = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          limit: 5
+        });
+      });
+      expect(dominantScanPage1.map((row) => row._id)).toEqual(
+        expectedDominantPublishedIds.slice(0, 5)
+      );
+      expect(dominantScanPage1Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(dominantScanPage1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+
+      let dominantScanPage2: Array<{ _id: string }> = [];
+      const dominantScanPage2Plans = await explainNonTx(async () => {
+        dominantScanPage2 = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          afterAppId: dominantScanPage1[4]!._id,
+          limit: 500
+        });
+      });
+      expect(dominantScanPage2.map((row) => row._id)).toEqual(
+        expectedDominantPublishedIds.slice(5)
+      );
+      expect(dominantScanPage2Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(dominantScanPage2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+
+      let dominantScanUnbounded: Array<{ _id: string }> = [];
+      const dominantScanUnboundedPlans = await explainNonTx(async () => {
+        dominantScanUnbounded = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          limit: 0
+        });
+      });
+      expect(dominantScanUnbounded.map((row) => row._id)).toEqual(expectedDominantPublishedIds);
+      expect(dominantScanUnboundedPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(dominantScanUnboundedPlans[0]).not.toMatch(
+        /TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i
+      );
+
+      // 保留 existingModelIds 的 EXISTS 子表索引路径（不强制团队扫描 hint）
+      let dominantScanExisting: Array<{ _id: string }> = [];
+      const dominantScanExistingPlans = await explainNonTx(async () => {
+        dominantScanExisting = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          existingModelIds: ['m1'],
+          limit: 500
+        });
+      });
+      expect(dominantScanExisting.map((row) => row._id)).toEqual(dominantExistingModelAppIds);
+      expect(dominantScanExistingPlans[0]).toContain('fg_ami_model_hash_app');
+
+      // 大团队 listModelIssueCandidates：agent 连续 3 次稳定走 fg_app_team_update_id 逆序范围扫描且无额外 SORT/全扫；tool 保留默认高选择性索引
+      for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+        let dominantAgentCandidates: Array<{ _id: string }> = [];
+        const dominantAgentPlans = await explainNonTx(async () => {
+          dominantAgentCandidates = await repo.listModelIssueCandidates({
+            teamId: dominantTeamId,
+            category: 'agent'
+          });
+        });
+        expect(dominantAgentCandidates.map((row) => row._id)).toEqual(
+          expectedDominantAgentCandidateIds
+        );
+        expect(dominantAgentPlans[0]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+        );
+        expect(dominantAgentPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+      }
+
+      let dominantToolCandidates: Array<{ _id: string }> = [];
+      const dominantToolPlans = await explainNonTx(async () => {
+        dominantToolCandidates = await repo.listModelIssueCandidates({
+          teamId: dominantTeamId,
+          category: 'tool'
+        });
+      });
+      expect(dominantToolCandidates.map((row) => row._id)).toEqual(
+        expectedDominantToolCandidateIds
+      );
+      expect(dominantToolPlans[0]).toMatch(
+        /fg_app_team_type_del_id|fg_app_team_update_id|fg_app_type_update_id/
+      );
+      expect(dominantToolPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+
+      // 对称核验大团队 90% 占比下其余团队发布查询（listPublishedAppsByTeam / findTeamPublishedAppPointerPage / iterateTeamPublishedVersionIds）同样无全扫/SORT
+      let dominantPublishedList: Array<{ _id: string }> = [];
+      const dominantPublishedListPlans = await explainNonTx(async () => {
+        dominantPublishedList = await repo.listPublishedAppsByTeam({ teamId: dominantTeamId });
+      });
+      expect(dominantPublishedList.map((row) => row._id).sort()).toEqual(
+        expectedDominantPublishedIds
+      );
+      expect(dominantPublishedListPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(dominantPublishedListPlans[0]).not.toMatch(
+        /TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i
+      );
+
+      let dominantPointerPage: Array<{ _id: string; publishedVersionId?: string }> = [];
+      const dominantPointerPlans = await explainNonTx(async () => {
+        dominantPointerPage = await repo.findTeamPublishedAppPointerPage({
+          teamId: dominantTeamId,
+          limit: 500
+        });
+      });
+      expect(dominantPointerPage.map((row) => row._id)).toEqual(expectedDominantPublishedIds);
+      expect(dominantPointerPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(dominantPointerPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+
+      const dominantIteratedVersionIds: string[] = [];
+      const dominantIterVersionPlans = await explainNonTx(async () => {
+        for await (const versionId of repo.iterateTeamPublishedVersionIds({
+          teamId: dominantTeamId
+        })) {
+          dominantIteratedVersionIds.push(versionId);
+        }
+      });
+      expect(dominantIteratedVersionIds).toEqual(
+        dominantPointerPage
+          .map((item) => item.publishedVersionId)
+          .filter((v): v is string => v !== undefined)
+      );
+      expect(dominantIterVersionPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(dominantIterVersionPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
     } finally {
       await harness.close();
     }
