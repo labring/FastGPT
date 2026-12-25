@@ -78,9 +78,11 @@ export type DatasetDatabase = {
  *
  * - 显式声明 `utf8mb4_bin` 保持与 MongoDB 一致的区分大小写等值比较与 24-hex 字典序；
  * - 无长度上限文本字段统一采用 `MEDIUMTEXT`，时间列统一采用毫秒精度 `DATETIME(3)`；
- * - 通过 `vector/agent/vlm_model_id_lower`、`has_model_issues`、`is_deleted` 生成列
- *   1:1 复刻大小写不敏感模型引用筛选与 Mongo 部分索引过滤能力；
- * - 权限切换与索引重建任务以标量条件列（runId LONGBLOB / step BIGINT）配合 JSON 载荷保存，避免截断与 CAS 失配；
+ * - 保留 `vector/agent/vlm_model_id_lower`、`has_model_issues`、`is_deleted` 生成列及对应索引，
+ *   保障删除恢复首页（`fg_ds_del_id`）、系统模型全局巡检（`fg_ds_has_issues_id` 与单列 `fg_ds_*_model_l`）、
+ *   团队异常候选列表（`fg_ds_team_model_issues`）及权限/重建任务扫表（防止 `delete_time IS NULL` 误劫持任务索引）
+ *   稳定命中预期索引范围扫描；
+ * - 权限切换与索引重建任务以标量条件列（runId MEDIUMBLOB / step BIGINT）配合 JSON 载荷保存，兼容无上界字符串契约并避免 CAS 失配；
  * - `ancestor_ids_json` 完整区分非文件夹 `NULL` 与根目录 `[]`，跨祖先反查走 `dataset_ancestors` ER 子表。
  */
 export const DATASET_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datasets\` (
@@ -114,14 +116,14 @@ export const DATASET_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datasets\` (
   \`inherit_permission\` TINYINT(1) NULL DEFAULT 1,
   \`collection_permission_enabled\` TINYINT(1) NULL DEFAULT 0,
   \`collection_permission_task_enable\` TINYINT(1) NULL,
-  \`collection_permission_task_run_id\` LONGBLOB NULL,
+  \`collection_permission_task_run_id\` MEDIUMBLOB NULL,
   \`collection_permission_task_step\` BIGINT NULL,
   \`collection_permission_task_json\` JSON NULL,
   \`collection_permission_task_updated_at\` DATETIME(3) NULL,
   \`collection_permission_version\` INT NOT NULL DEFAULT 0,
   \`sync_scope_version\` INT NOT NULL DEFAULT 0,
   \`rebuild_task_json\` JSON NULL,
-  \`rebuild_task_run_id\` LONGBLOB NULL,
+  \`rebuild_task_run_id\` MEDIUMBLOB NULL,
   \`rebuild_task_step\` BIGINT NULL,
   \`rebuild_task_updated_at\` DATETIME(3) NULL,
   \`vector_data_json\` JSON NULL,
