@@ -112,7 +112,7 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   KEY \`fg_app_team_pin_sort_id\` (\`team_id\`, \`delete_time\`, \`pin_rank\`, \`pin_sort_time\`, \`_id\`),
   KEY \`fg_app_team_type_del_id\` (\`team_id\`, \`type\`, \`delete_time\`, \`_id\`),
   KEY \`fg_app_team_parent_del_id\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
-  KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`published_version_id\`, \`_id\`),
+  KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`_id\`, \`published_version_id\`),
   KEY \`fg_app_sched_due\` (\`scheduled_trigger_next_time\`, \`_id\`),
   KEY \`fg_app_type_update_id\` (\`type\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_team_tmb_id\` (\`team_id\`, \`tmb_id\`, \`_id\`),

@@ -2224,8 +2224,8 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(indexCols.get('fg_app_team_del_pub_id')).toEqual([
         'team_id',
         'delete_time',
-        'published_version_id',
-        '_id'
+        '_id',
+        'published_version_id'
       ]);
       expect(indexCols.get('fg_app_sched_due')).toEqual(['scheduled_trigger_next_time', '_id']);
       expect(indexCols.get('fg_app_del_id')).toEqual([
@@ -3327,6 +3327,22 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           delete_time: null
         })
         .execute();
+      const minDateDelAppId = createEntityId();
+      await obDb
+        .insertInto(AppTableName)
+        .values({
+          _id: minDateDelAppId,
+          parent_id: null,
+          ancestor_ids: null,
+          team_id: sharedDelTeamId,
+          tmb_id: tmbId,
+          name: 'min-date-deleted-app',
+          type: AppTypeEnum.simple,
+          update_time: new Date('2026-12-01T00:00:00.000Z'),
+          create_time: new Date('2026-12-01T00:00:00.000Z'),
+          delete_time: new Date('1000-01-01T00:00:00.000Z')
+        })
+        .execute();
       await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
@@ -3377,7 +3393,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect([...descendantFolderIds].sort()).toEqual([...seededDescendantFolderIds].sort());
       expect(ancPlans[0]).toContain('fg_app_anc_team_type_anc');
 
-      // findTeamPublishedAppPointerPage：覆盖第 1 页与真实命中的第 2 页游标分支
+      // findTeamPublishedAppPointerPage：覆盖 limit 2（首页 + 第 2 页游标）与生产页长 limit 500，验证命中团队索引且无 SORT / 全扫
       let pubPage1: Array<{ _id: string; publishedVersionId?: string }> = [];
       const pubPtrPage1Plans = await explainNonTx(async () => {
         pubPage1 = await repo.findTeamPublishedAppPointerPage({
@@ -3387,6 +3403,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       });
       expect(pubPage1).toHaveLength(2);
       expect(pubPtrPage1Plans[0]).toContain('fg_app_team_del_pub_id');
+      expect(pubPtrPage1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       let pubPage2: Array<{ _id: string; publishedVersionId?: string }> = [];
       const pubPtrPage2Plans = await explainNonTx(async () => {
@@ -3398,6 +3415,35 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       });
       expect(pubPage2).toHaveLength(2);
       expect(pubPtrPage2Plans[0]).toContain('fg_app_team_del_pub_id');
+      expect(pubPtrPage2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let pubPage500: Array<{ _id: string; publishedVersionId?: string }> = [];
+      const pubPtrPage500Plans = await explainNonTx(async () => {
+        pubPage500 = await repo.findTeamPublishedAppPointerPage({
+          teamId: pubSelectivityTeamId,
+          limit: 500
+        });
+      });
+      expect(pubPage500).toHaveLength(15);
+      expect(pubPtrPage500Plans[0]).toContain('fg_app_team_del_pub_id');
+      expect(pubPtrPage500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      // iterateTeamPublishedVersionIds：同步验证游标遍历命中团队索引且无 SORT / 全扫，结果与 pointerPage 一致
+      const iteratedVersionIds: string[] = [];
+      const iterPubVerPlans = await explainNonTx(async () => {
+        for await (const versionId of repo.iterateTeamPublishedVersionIds({
+          teamId: pubSelectivityTeamId
+        })) {
+          iteratedVersionIds.push(versionId);
+        }
+      });
+      expect(iteratedVersionIds).toEqual(
+        pubPage500
+          .map((item) => item.publishedVersionId)
+          .filter((v): v is string => v !== undefined)
+      );
+      expect(iterPubVerPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(iterPubVerPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       let dueTriggers: Array<{ _id: string }> = [];
       const schedPlans = await explainNonTx(async () => {
@@ -3429,6 +3475,19 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         /fg_app_team_type_del_id|fg_app_team_update_id|fg_app_type_update_id/
       );
 
+      // 按库内全部软删行计算预期根 ID 集合，精确捕获跨页同时间戳漏行/重复及 DATETIME(3) 合法下界行
+      const allDeletedRows = await obDb
+        .selectFrom(AppTableName)
+        .select(['_id', 'team_id', 'parent_id'])
+        .where('delete_time', 'is not', null)
+        .execute();
+      const deletedKeySet = new Set(allDeletedRows.map((row) => `${row.team_id}:${row._id}`));
+      const expectedRootIds = allDeletedRows
+        .filter(
+          (row) => row.parent_id === null || !deletedKeySet.has(`${row.team_id}:${row.parent_id}`)
+        )
+        .map((row) => row._id)
+        .sort();
       const deletionRoots: Array<{ _id: string; teamId: string }> = [];
       const delRootCaptured = await captureNonTx(async () => {
         for await (const root of repo.iterateDeletionRoots()) {
@@ -3436,6 +3495,8 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         }
       });
       expect(deletionRoots.length).toBeGreaterThan(100);
+      expect(deletionRoots.map((root) => root._id).sort()).toEqual(expectedRootIds);
+      expect(deletionRoots.some((root) => root._id === minDateDelAppId)).toBe(true);
       expect(deletionRoots.some((root) => root._id === sharedDelParentId)).toBe(true);
       expect(deletionRoots.some((root) => root._id === noiseApps[4_019]!._id)).toBe(false);
       const delRootEntries = await explainQueries(delRootCaptured);
@@ -3462,7 +3523,8 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       }
       for (const entry of [...delFirstBatchEntries, ...delCursorPageEntries]) {
         expect(entry.plan, entry.sql).toContain('fg_app_del_id');
-        expect(entry.plan, entry.sql).not.toMatch(/HASH RIGHT ANTI JOIN|TOP-N SORT/i);
+        expect(entry.plan, entry.sql).toMatch(/TABLE RANGE SCAN/i);
+        expect(entry.plan, entry.sql).not.toMatch(/always true|HASH RIGHT ANTI JOIN|TOP-N SORT/i);
       }
       for (const entry of delParentCheckEntries) {
         expect(entry.plan, entry.sql).toMatch(/TABLE (?:GET|RANGE SCAN)|PRIMARY|fg_app_/);
@@ -3593,7 +3655,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(transferPlans[0]).toMatch(/fg_app_team_tmb_id|fg_app_team_/);
 
-      // 连续 3 次验证高选择性团队（1,005 未发布 + 15 已发布）确定性命中 fg_app_team_del_pub_id 且零 TABLE FULL SCAN
+      // 连续 3 次验证高选择性团队（1,005 未发布 + 15 已发布）无 ids 分支确定性命中 fg_app_team_del_pub_id 且无排序/全扫，有 ids 分支走主键定位
       for (let runIdx = 0; runIdx < 3; runIdx += 1) {
         let pubApps: unknown[] = [];
         const pubAppsPlans = await explainNonTx(async () => {
@@ -3601,7 +3663,19 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         });
         expect(pubApps).toHaveLength(15);
         expect(pubAppsPlans[0]).toContain('fg_app_team_del_pub_id');
+        expect(pubAppsPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
       }
+      const pubByIdsPlans = await explainNonTx(async () => {
+        const subset = await repo.listPublishedAppsByTeam({
+          teamId: pubSelectivityTeamId,
+          ids: pubPage1.map((item) => item._id)
+        });
+        expect(subset).toHaveLength(2);
+      });
+      expect(pubByIdsPlans[0]).toMatch(
+        /TABLE (?:GET|RANGE SCAN)\s*\|\s*apps(?:\(PRIMARY\))?\s*\|/i
+      );
+      expect(pubByIdsPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       // 真实命中行写/软删/硬删 EXPLAIN（在回滚事务内执行，核验受影响行数与索引命中）
       const explainChild = await repo.create({
