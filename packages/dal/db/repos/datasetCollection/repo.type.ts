@@ -1465,6 +1465,7 @@ export type DatasetCollectionRepository = {
       expectedParseRunId?: string;
     } & DbWriteOptions
   ) => Promise<boolean>;
+  /** 提交解析暂存批次；若传入 `update.name`，必须同步传入 `update.nameSortKey` 以保持名称排序键一致。 */
   commitTrainingParseStaging: (
     params: {
       collectionId: string;
@@ -1518,6 +1519,7 @@ export type DatasetCollectionRepository = {
       trainingRunId?: string;
     } & DbReadOptions
   ) => Promise<boolean>;
+  /** 完结解析批次；若传入 `update.name`，必须同步传入 `update.nameSortKey` 以保持名称排序键一致。 */
   completeTrainingParse: (
     params: {
       collectionId: string;
