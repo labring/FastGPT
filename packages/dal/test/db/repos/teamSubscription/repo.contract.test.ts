@@ -250,9 +250,15 @@ describe.each(
     expect(updated).toBe(true);
 
     const afterUpdate = await repo.findById({ id: basicPlan._id });
-    // 13 个数值配额覆盖字段保留显式 null 与原本缺失的区分
-    expect(afterUpdate?.maxTeamMember).toBeNull();
-    expect(Object.hasOwn(afterUpdate!, 'maxTeamMember')).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      // 13 个数值配额覆盖字段在 MongoDB 保留显式 null 与原本缺失的区分
+      expect(afterUpdate?.maxTeamMember).toBeNull();
+      expect(Object.hasOwn(afterUpdate!, 'maxTeamMember')).toBe(true);
+    } else {
+      // OceanBase 方案 A 两态边界：显式写 null 落 SQL NULL，读侧统一归约为 undefined
+      expect(afterUpdate?.maxTeamMember).toBeUndefined();
+      expect(Object.hasOwn(afterUpdate!, 'maxTeamMember')).toBe(false);
+    }
     expect(Object.hasOwn(afterUpdate!, 'maxApp')).toBe(false);
     expect(afterUpdate).not.toHaveProperty('canHideShareBrandOverride');
     expect(afterUpdate?.enableSandbox).toBe(false);
@@ -942,7 +948,7 @@ describe.each(
       expect(Object.hasOwn(infinityDoc!, 'maxApp')).toBe(false);
       expect(infinityDoc).not.toHaveProperty('canHideShareBrandOverride');
     } else {
-      // OceanBase: 小数覆盖 + 未知枚举 currentMode/nextSubLevel + explicit_null_mask 显式 null 隔离
+      // OceanBase: 小数覆盖 + 未知枚举 currentMode/nextSubLevel + SQL NULL 读侧统一输出 undefined
       await ctx.insertRawRow({
         table: TeamSubscriptionTableName,
         row: {
@@ -958,8 +964,7 @@ describe.each(
           expired_time: future,
           max_upload_file_size: 1.5,
           max_upload_file_count: 2.5,
-          max_team_member: null,
-          explicit_null_mask: 1 << 2
+          max_team_member: null
         }
       });
       await ctx.insertRawRow({
@@ -1007,13 +1012,13 @@ describe.each(
       expect(fractionalDoc).toMatchObject({
         _id: legacyInfinityId.toHexString(),
         maxUploadFileSize: 1.5,
-        maxUploadFileCount: 2.5,
-        maxTeamMember: null
+        maxUploadFileCount: 2.5
       });
+      expect(fractionalDoc?.maxTeamMember).toBeUndefined();
+      expect(Object.hasOwn(fractionalDoc!, 'maxTeamMember')).toBe(false);
       expect(fractionalDoc).not.toHaveProperty('currentMode');
       expect(fractionalDoc).not.toHaveProperty('nextMode');
       expect(fractionalDoc?.nextSubLevel).toBe('unknown');
-      expect(Object.hasOwn(fractionalDoc!, 'maxTeamMember')).toBe(true);
       expect(Object.hasOwn(fractionalDoc!, 'maxApp')).toBe(false);
       expect(fractionalDoc).not.toHaveProperty('canHideShareBrandOverride');
     }
@@ -1269,8 +1274,7 @@ describe.each(
               start_time: null,
               expired_time: future,
               total_points: null,
-              surplus_points: null,
-              explicit_null_mask: (1 << 0) | (1 << 15) | (1 << 16)
+              surplus_points: null
             }
           }
     );
@@ -1336,15 +1340,28 @@ describe.each(
 
     const missingStartRow = compatList.find((r) => r._id === missingStartExpiredId.toHexString());
     expect(missingStartRow).toBeDefined();
-    expect(Object.hasOwn(missingStartRow!, 'startTime')).toBe(false);
+    if (ctx.dialect === 'mongo') {
+      expect(Object.hasOwn(missingStartRow!, 'startTime')).toBe(false);
+    } else {
+      // OceanBase 两态边界（Date | null）：物理 NULL 统一读为 null，保留清空语义。
+      expect(missingStartRow?.startTime).toBeNull();
+      expect(Object.hasOwn(missingStartRow!, 'startTime')).toBe(true);
+    }
 
     const nullPointsRow = await repo.findById({ id: nullPointsPlanId.toHexString() });
     expect(nullPointsRow?.startTime).toBeNull();
     expect(Object.hasOwn(nullPointsRow!, 'startTime')).toBe(true);
-    expect(nullPointsRow?.totalPoints).toBeNull();
-    expect(Object.hasOwn(nullPointsRow!, 'totalPoints')).toBe(true);
-    expect(nullPointsRow?.surplusPoints).toBeNull();
-    expect(Object.hasOwn(nullPointsRow!, 'surplusPoints')).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      expect(nullPointsRow?.totalPoints).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'totalPoints')).toBe(true);
+      expect(nullPointsRow?.surplusPoints).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'surplusPoints')).toBe(true);
+    } else {
+      expect(nullPointsRow?.totalPoints).toBeUndefined();
+      expect(Object.hasOwn(nullPointsRow!, 'totalPoints')).toBe(false);
+      expect(nullPointsRow?.surplusPoints).toBeUndefined();
+      expect(Object.hasOwn(nullPointsRow!, 'surplusPoints')).toBe(false);
+    }
 
     const missingPointsRow = await repo.findById({ id: missingPointsPlanId.toHexString() });
     expect(Object.hasOwn(missingPointsRow!, 'totalPoints')).toBe(false);
@@ -1363,7 +1380,32 @@ describe.each(
       (r) => r._id === missingStartExpiredId.toHexString()
     );
     expect(trackedMissingStart).toBeDefined();
-    expect(Object.hasOwn(trackedMissingStart!, 'startTime')).toBe(false);
+    if (ctx.dialect === 'mongo') {
+      expect(Object.hasOwn(trackedMissingStart!, 'startTime')).toBe(false);
+    } else {
+      expect(trackedMissingStart?.startTime).toBeNull();
+      expect(Object.hasOwn(trackedMissingStart!, 'startTime')).toBe(true);
+    }
+
+    // 标准套餐候选窄投影（含/不含 durationField 两条分支）同样保留 startTime: null
+    const nullStartCandidates = await repo.listStandardPlanCandidates({
+      teamIds: [nullableCompatTeamId]
+    });
+    const nullStartCandidate = nullStartCandidates.find(
+      (r) => r._id === nullPointsPlanId.toHexString()
+    );
+    expect(nullStartCandidate?.startTime).toBeNull();
+    expect(Object.hasOwn(nullStartCandidate!, 'startTime')).toBe(true);
+
+    const nullStartRetentionCandidates = await repo.listStandardPlanCandidates({
+      teamIds: [nullableCompatTeamId],
+      durationField: 'auditLogStoreDuration'
+    });
+    const nullStartRetentionCandidate = nullStartRetentionCandidates.find(
+      (r) => r._id === nullPointsPlanId.toHexString()
+    );
+    expect(nullStartRetentionCandidate?.startTime).toBeNull();
+    expect(Object.hasOwn(nullStartRetentionCandidate!, 'startTime')).toBe(true);
 
     // 7. 存量可空/缺失 expiredTime
     expect(
@@ -1404,8 +1446,13 @@ describe.each(
       })
     ).toBe(true);
     const nullExpiredRow = await repo.findById({ id: defaultStartCreated._id });
-    expect(nullExpiredRow?.expiredTime).toBeNull();
-    expect(Object.hasOwn(nullExpiredRow!, 'expiredTime')).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      expect(nullExpiredRow?.expiredTime).toBeNull();
+      expect(Object.hasOwn(nullExpiredRow!, 'expiredTime')).toBe(true);
+    } else {
+      expect(nullExpiredRow?.expiredTime).toBeUndefined();
+      expect(Object.hasOwn(nullExpiredRow!, 'expiredTime')).toBe(false);
+    }
 
     const missingExpiredId = new Types.ObjectId();
     await ctx.insertRawRow(
@@ -1439,8 +1486,13 @@ describe.each(
     const listedNullExpired = listWithNullableExpired.find(
       (r) => r._id === defaultStartCreated._id
     );
-    expect(listedNullExpired?.expiredTime).toBeNull();
-    expect(Object.hasOwn(listedNullExpired!, 'expiredTime')).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      expect(listedNullExpired?.expiredTime).toBeNull();
+      expect(Object.hasOwn(listedNullExpired!, 'expiredTime')).toBe(true);
+    } else {
+      expect(listedNullExpired?.expiredTime).toBeUndefined();
+      expect(Object.hasOwn(listedNullExpired!, 'expiredTime')).toBe(false);
+    }
     const listedMissingExpired = listWithNullableExpired.find(
       (r) => r._id === missingExpiredId.toHexString()
     );
@@ -1476,58 +1528,31 @@ describe.each(
     const repairedRow = await repo.findById({ id: defaultStartCreated._id });
     expect(repairedRow?.expiredTime).toEqual(repairedExpiredTime);
 
-    // 显式 null surplusPoints 累加拒绝修改并携带 code 14；缺失字段按 0 累加
+    // OceanBase 方案 A 两态边界：SQL NULL surplus_points 统一按 0 累加（不抛手写 code 14）
     if (ctx.dialect === 'oceanbase') {
       const incNullTeamId = createEntityId();
-      const explicitNullPlanId = createEntityId();
-      const missingPointsPlanId = createEntityId();
+      const nullPointsPlanId = createEntityId();
       await ctx.insertRawRow({
         table: TeamSubscriptionTableName,
         row: {
-          _id: explicitNullPlanId,
-          team_id: incNullTeamId,
-          type: SubTypeEnum.standard,
-          current_sub_level: StandardSubLevelEnum.advanced,
-          standard_sub_level: StandardSubLevelEnum.advanced,
-          start_time: startTime,
-          expired_time: repairedExpiredTime,
-          surplus_points: null,
-          explicit_null_mask: 1 << 16
-        }
-      });
-      await ctx.insertRawRow({
-        table: TeamSubscriptionTableName,
-        row: {
-          _id: missingPointsPlanId,
+          _id: nullPointsPlanId,
           team_id: incNullTeamId,
           type: SubTypeEnum.standard,
           current_sub_level: StandardSubLevelEnum.custom,
           standard_sub_level: StandardSubLevelEnum.custom,
           start_time: startTime,
           expired_time: repairedExpiredTime,
-          surplus_points: null,
-          explicit_null_mask: 0
+          surplus_points: null
         }
       });
-      let nullPointsErr: unknown;
-      try {
-        await repo.incrementStandardPlanPoints({
-          teamId: incNullTeamId,
-          id: explicitNullPlanId,
-          delta: -5
-        });
-      } catch (err) {
-        nullPointsErr = err;
-      }
-      expect(hasDbErrorCode(nullPointsErr, 14)).toBe(true);
       expect(
         await repo.incrementStandardPlanPoints({
           teamId: incNullTeamId,
-          id: missingPointsPlanId,
+          id: nullPointsPlanId,
           delta: 7
         })
       ).toBe(true);
-      expect((await repo.findById({ id: missingPointsPlanId }))?.surplusPoints).toBe(7);
+      expect((await repo.findById({ id: nullPointsPlanId }))?.surplusPoints).toBe(7);
 
       // 有界分批清理（>500 条到期记录触发多批 DELETE ... LIMIT 500）
       const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
@@ -1540,8 +1565,7 @@ describe.each(
         team_id: createEntityId(),
         type: SubTypeEnum.extraPoints,
         start_time: startTime,
-        expired_time: pastExpire,
-        explicit_null_mask: 0
+        expired_time: pastExpire
       }));
       for (let i = 0; i < batchRows.length; i += 200) {
         await obDb
@@ -1589,8 +1613,7 @@ describe.each(
             type: SubTypeEnum.standard,
             current_sub_level: StandardSubLevelEnum.basic,
             start_time: startTime,
-            expired_time: pastExpire,
-            explicit_null_mask: 0
+            expired_time: pastExpire
           }))
         )
         .execute();
@@ -1673,8 +1696,7 @@ describe.each(
             team_id: createEntityId(),
             type: SubTypeEnum.extraPoints,
             start_time: null,
-            expired_time: pastExpire,
-            explicit_null_mask: 1 << 0
+            expired_time: pastExpire
           }))
         )
         .execute();
@@ -1742,8 +1764,8 @@ describe.each(
 
       // 无 teamId 过滤的管理分页（首页、次页与末尾 NULL 行页）：按最新 §5.2 仅启用两类无筛选窄例外；
       // COUNT(*) 仅允许覆盖索引下推聚合，单表逆序列表仅允许 fg_tsub_start_id 倒扫并下推 limit。
-      const unfilteredNullTailPage = await repo.findAdminPage({ offset: 537, limit: 10 });
-      expect(unfilteredNullTailPage.total).toBe(547);
+      const unfilteredNullTailPage = await repo.findAdminPage({ offset: 536, limit: 10 });
+      expect(unfilteredNullTailPage.total).toBe(546);
       expect(unfilteredNullTailPage.list).toHaveLength(10);
       const tailPageIds = new Set(unfilteredNullTailPage.list.map((item) => item._id));
       for (const nullStartPlanId of nullStartPlanIds) {
@@ -1767,7 +1789,7 @@ describe.each(
       for (const [label, offset] of [
         ['admin page 1', 0],
         ['admin page 2', 10],
-        ['admin null tail page', 537]
+        ['admin null tail page', 536]
       ] as const) {
         const pageCaptured = await captureNonTx(() => repo.findAdminPage({ offset, limit: 10 }));
         const pagePlans = await explainQueries(pageCaptured, { allowedUnfilteredFullScans });
@@ -3033,6 +3055,7 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
     expect(TEAM_SUBSCRIPTION_OCEANBASE_DDL).toContain(
       'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
     );
+    expect(TEAM_SUBSCRIPTION_OCEANBASE_DDL).not.toContain('explicit_null_mask');
 
     const { db, queries } = createMockOceanBaseKysely(() => ({ rows: [] }));
     configureDbRuntime({
@@ -3214,6 +3237,65 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       const afterNull = await repo.findById({ id: createdDefault._id });
       expect(afterNull?.teamModelRequestsPerMinute).toBeNull();
       expect(Object.hasOwn(afterNull!, 'teamModelRequestsPerMinute')).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('rejects MongoDB $inc on explicit null surplusPoints with code 14 while incrementing missing surplusPoints from 0', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamSubscriptionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(TeamSubscriptionRepoToken);
+      const teamId = createEntityId();
+      const explicitNullPlanId = createEntityId();
+      const missingPointsPlanId = createEntityId();
+      const startTime = new Date('2026-10-01T00:00:00.000Z');
+      const expiredTime = new Date('2099-01-01T00:00:00.000Z');
+      const collection = harness.client.connection.db!.collection(TeamSubscriptionCollectionName);
+
+      await collection.insertMany([
+        {
+          _id: new Types.ObjectId(explicitNullPlanId),
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.advanced,
+          startTime,
+          expiredTime,
+          surplusPoints: null
+        },
+        {
+          _id: new Types.ObjectId(missingPointsPlanId),
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.custom,
+          startTime,
+          expiredTime
+        }
+      ]);
+
+      let nullPointsErr: unknown;
+      try {
+        await repo.incrementStandardPlanPoints({
+          teamId,
+          id: explicitNullPlanId,
+          delta: -5
+        });
+      } catch (err) {
+        nullPointsErr = err;
+      }
+      expect(hasDbErrorCode(nullPointsErr, 14)).toBe(true);
+      expect((await repo.findById({ id: explicitNullPlanId }))?.surplusPoints).toBeNull();
+
+      expect(
+        await repo.incrementStandardPlanPoints({
+          teamId,
+          id: missingPointsPlanId,
+          delta: 7
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: missingPointsPlanId }))?.surplusPoints).toBe(7);
     } finally {
       await harness.close();
     }

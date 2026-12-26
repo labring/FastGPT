@@ -13,10 +13,7 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   OceanBaseRepositoryBase,
-  parseOceanBaseTinyIntBoolean,
-  sqlBitmaskClear,
-  sqlBitmaskHasAny,
-  sqlBitmaskOr
+  parseOceanBaseTinyIntBoolean
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -93,8 +90,7 @@ const TEAM_SUBSCRIPTION_SELECT_COLUMNS = [
   'enable_sandbox',
   'total_points',
   'surplus_points',
-  'current_extra_dataset_size',
-  'explicit_null_mask'
+  'current_extra_dataset_size'
 ] as const;
 
 type TeamSubscriptionSelectedRow = Pick<
@@ -120,62 +116,6 @@ const compareEarliestPointCandidate = (
   return compareOceanBaseUtf8(left._id, right._id);
 };
 
-const NULL_MASK_BITS = {
-  startTime: 1 << 0,
-  expiredTime: 1 << 1,
-  maxTeamMember: 1 << 2,
-  maxApp: 1 << 3,
-  maxDataset: 1 << 4,
-  requestsPerMinute: 1 << 5,
-  chatHistoryStoreDuration: 1 << 6,
-  maxDatasetSize: 1 << 7,
-  websiteSyncPerDataset: 1 << 8,
-  appRegistrationCount: 1 << 9,
-  auditLogStoreDuration: 1 << 10,
-  ticketResponseTime: 1 << 11,
-  customDomain: 1 << 12,
-  maxUploadFileSize: 1 << 13,
-  maxUploadFileCount: 1 << 14,
-  totalPoints: 1 << 15,
-  surplusPoints: 1 << 16
-} as const;
-
-const mapMaskedDate = (value: Date | null, mask: number, bit: number): Date | null | undefined => {
-  if (value !== null) {
-    return value;
-  }
-  return (mask & bit) !== 0 ? null : undefined;
-};
-
-const mapMaskedNumber = (
-  value: number | null,
-  mask: number,
-  bit: number
-): number | null | undefined => {
-  if (value !== null) {
-    return value;
-  }
-  return (mask & bit) !== 0 ? null : undefined;
-};
-
-const trackNullableUpdate = <T>(
-  value: T | null | undefined,
-  bit: number,
-  assign: (dbValue: T | null) => void,
-  state: { setMask: number; clearMask: number }
-): void => {
-  if (value === undefined) {
-    return;
-  }
-  if (value === null) {
-    assign(null);
-    state.setMask |= bit;
-  } else {
-    assign(value);
-    state.clearMask |= bit;
-  }
-};
-
 type TeamSubscriptionUpdateObject = UpdateObject<
   TeamSubscriptionDatabase,
   typeof TeamSubscriptionTableName
@@ -185,145 +125,58 @@ const buildOceanBaseUpdatePayload = (
   parsed: z.output<typeof UpdateTeamSubscriptionWriteSchema>
 ): TeamSubscriptionUpdateObject | null => {
   const update: TeamSubscriptionUpdateObject = {};
-  const maskState = { setMask: 0, clearMask: 0 };
 
-  trackNullableUpdate(
-    parsed.startTime,
-    NULL_MASK_BITS.startTime,
-    (v) => {
-      update.start_time = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.expiredTime,
-    NULL_MASK_BITS.expiredTime,
-    (v) => {
-      update.expired_time = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.maxTeamMember,
-    NULL_MASK_BITS.maxTeamMember,
-    (v) => {
-      update.max_team_member = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.maxApp,
-    NULL_MASK_BITS.maxApp,
-    (v) => {
-      update.max_app = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.maxDataset,
-    NULL_MASK_BITS.maxDataset,
-    (v) => {
-      update.max_dataset = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.requestsPerMinute,
-    NULL_MASK_BITS.requestsPerMinute,
-    (v) => {
-      update.requests_per_minute = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.chatHistoryStoreDuration,
-    NULL_MASK_BITS.chatHistoryStoreDuration,
-    (v) => {
-      update.chat_history_store_duration = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.maxDatasetSize,
-    NULL_MASK_BITS.maxDatasetSize,
-    (v) => {
-      update.max_dataset_size = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.websiteSyncPerDataset,
-    NULL_MASK_BITS.websiteSyncPerDataset,
-    (v) => {
-      update.website_sync_per_dataset = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.appRegistrationCount,
-    NULL_MASK_BITS.appRegistrationCount,
-    (v) => {
-      update.app_registration_count = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.auditLogStoreDuration,
-    NULL_MASK_BITS.auditLogStoreDuration,
-    (v) => {
-      update.audit_log_store_duration = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.ticketResponseTime,
-    NULL_MASK_BITS.ticketResponseTime,
-    (v) => {
-      update.ticket_response_time = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.customDomain,
-    NULL_MASK_BITS.customDomain,
-    (v) => {
-      update.custom_domain = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.maxUploadFileSize,
-    NULL_MASK_BITS.maxUploadFileSize,
-    (v) => {
-      update.max_upload_file_size = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.maxUploadFileCount,
-    NULL_MASK_BITS.maxUploadFileCount,
-    (v) => {
-      update.max_upload_file_count = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.totalPoints,
-    NULL_MASK_BITS.totalPoints,
-    (v) => {
-      update.total_points = v;
-    },
-    maskState
-  );
-  trackNullableUpdate(
-    parsed.surplusPoints,
-    NULL_MASK_BITS.surplusPoints,
-    (v) => {
-      update.surplus_points = v;
-    },
-    maskState
-  );
-
+  if (parsed.startTime !== undefined) {
+    update.start_time = parsed.startTime;
+  }
+  if (parsed.expiredTime !== undefined) {
+    update.expired_time = parsed.expiredTime;
+  }
+  if (parsed.maxTeamMember !== undefined) {
+    update.max_team_member = parsed.maxTeamMember;
+  }
+  if (parsed.maxApp !== undefined) {
+    update.max_app = parsed.maxApp;
+  }
+  if (parsed.maxDataset !== undefined) {
+    update.max_dataset = parsed.maxDataset;
+  }
+  if (parsed.requestsPerMinute !== undefined) {
+    update.requests_per_minute = parsed.requestsPerMinute;
+  }
+  if (parsed.chatHistoryStoreDuration !== undefined) {
+    update.chat_history_store_duration = parsed.chatHistoryStoreDuration;
+  }
+  if (parsed.maxDatasetSize !== undefined) {
+    update.max_dataset_size = parsed.maxDatasetSize;
+  }
+  if (parsed.websiteSyncPerDataset !== undefined) {
+    update.website_sync_per_dataset = parsed.websiteSyncPerDataset;
+  }
+  if (parsed.appRegistrationCount !== undefined) {
+    update.app_registration_count = parsed.appRegistrationCount;
+  }
+  if (parsed.auditLogStoreDuration !== undefined) {
+    update.audit_log_store_duration = parsed.auditLogStoreDuration;
+  }
+  if (parsed.ticketResponseTime !== undefined) {
+    update.ticket_response_time = parsed.ticketResponseTime;
+  }
+  if (parsed.customDomain !== undefined) {
+    update.custom_domain = parsed.customDomain;
+  }
+  if (parsed.maxUploadFileSize !== undefined) {
+    update.max_upload_file_size = parsed.maxUploadFileSize;
+  }
+  if (parsed.maxUploadFileCount !== undefined) {
+    update.max_upload_file_count = parsed.maxUploadFileCount;
+  }
+  if (parsed.totalPoints !== undefined) {
+    update.total_points = parsed.totalPoints;
+  }
+  if (parsed.surplusPoints !== undefined) {
+    update.surplus_points = parsed.surplusPoints;
+  }
   if (parsed.currentMode !== undefined) {
     update.current_mode = parsed.currentMode;
   }
@@ -349,19 +202,7 @@ const buildOceanBaseUpdatePayload = (
     update.current_extra_dataset_size = parsed.currentExtraDatasetSize;
   }
 
-  if (Object.keys(update).length === 0) {
-    return null;
-  }
-
-  if (maskState.setMask !== 0 && maskState.clearMask === 0) {
-    update.explicit_null_mask = sqlBitmaskOr('explicit_null_mask', maskState.setMask);
-  } else if (maskState.clearMask !== 0 && maskState.setMask === 0) {
-    update.explicit_null_mask = sqlBitmaskClear('explicit_null_mask', maskState.clearMask);
-  } else if (maskState.setMask !== 0 || maskState.clearMask !== 0) {
-    update.explicit_null_mask = sql<number>`((COALESCE(${sql.ref('explicit_null_mask')}, 0) | ${maskState.setMask}) & ~CAST(${maskState.clearMask} AS UNSIGNED))`;
-  }
-
-  return update;
+  return Object.keys(update).length > 0 ? update : null;
 };
 
 /** TeamSubscription 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
@@ -382,66 +223,34 @@ export class OceanBaseTeamSubscriptionRepository
   }
 
   private mapFullRow(row: TeamSubscriptionSelectedRow) {
-    const mask = Number(row.explicit_null_mask ?? 0);
     return {
       _id: row._id,
       teamId: row.team_id,
       type: row.type,
-      startTime: mapMaskedDate(row.start_time, mask, NULL_MASK_BITS.startTime),
-      expiredTime: mapMaskedDate(row.expired_time, mask, NULL_MASK_BITS.expiredTime),
+      // start_time 保留两态（Date | null）：创建省略时由仓储填当前时间，更新省略时跳过，SQL NULL 统一读为 null 以保留清空语义。
+      startTime: row.start_time,
+      expiredTime: row.expired_time ?? undefined,
       currentMode: row.current_mode,
       nextMode: row.next_mode,
       currentSubLevel: row.current_sub_level,
       nextSubLevel: row.next_sub_level,
-      maxTeamMember: mapMaskedNumber(row.max_team_member, mask, NULL_MASK_BITS.maxTeamMember),
-      maxApp: mapMaskedNumber(row.max_app, mask, NULL_MASK_BITS.maxApp),
-      maxDataset: mapMaskedNumber(row.max_dataset, mask, NULL_MASK_BITS.maxDataset),
-      requestsPerMinute: mapMaskedNumber(
-        row.requests_per_minute,
-        mask,
-        NULL_MASK_BITS.requestsPerMinute
-      ),
-      chatHistoryStoreDuration: mapMaskedNumber(
-        row.chat_history_store_duration,
-        mask,
-        NULL_MASK_BITS.chatHistoryStoreDuration
-      ),
-      maxDatasetSize: mapMaskedNumber(row.max_dataset_size, mask, NULL_MASK_BITS.maxDatasetSize),
-      websiteSyncPerDataset: mapMaskedNumber(
-        row.website_sync_per_dataset,
-        mask,
-        NULL_MASK_BITS.websiteSyncPerDataset
-      ),
-      appRegistrationCount: mapMaskedNumber(
-        row.app_registration_count,
-        mask,
-        NULL_MASK_BITS.appRegistrationCount
-      ),
-      auditLogStoreDuration: mapMaskedNumber(
-        row.audit_log_store_duration,
-        mask,
-        NULL_MASK_BITS.auditLogStoreDuration
-      ),
-      ticketResponseTime: mapMaskedNumber(
-        row.ticket_response_time,
-        mask,
-        NULL_MASK_BITS.ticketResponseTime
-      ),
-      customDomain: mapMaskedNumber(row.custom_domain, mask, NULL_MASK_BITS.customDomain),
-      maxUploadFileSize: mapMaskedNumber(
-        row.max_upload_file_size,
-        mask,
-        NULL_MASK_BITS.maxUploadFileSize
-      ),
-      maxUploadFileCount: mapMaskedNumber(
-        row.max_upload_file_count,
-        mask,
-        NULL_MASK_BITS.maxUploadFileCount
-      ),
+      maxTeamMember: row.max_team_member ?? undefined,
+      maxApp: row.max_app ?? undefined,
+      maxDataset: row.max_dataset ?? undefined,
+      requestsPerMinute: row.requests_per_minute ?? undefined,
+      chatHistoryStoreDuration: row.chat_history_store_duration ?? undefined,
+      maxDatasetSize: row.max_dataset_size ?? undefined,
+      websiteSyncPerDataset: row.website_sync_per_dataset ?? undefined,
+      appRegistrationCount: row.app_registration_count ?? undefined,
+      auditLogStoreDuration: row.audit_log_store_duration ?? undefined,
+      ticketResponseTime: row.ticket_response_time ?? undefined,
+      customDomain: row.custom_domain ?? undefined,
+      maxUploadFileSize: row.max_upload_file_size ?? undefined,
+      maxUploadFileCount: row.max_upload_file_count ?? undefined,
       canHideShareBrandOverride: parseOceanBaseTinyIntBoolean(row.can_hide_share_brand_override),
       enableSandbox: parseOceanBaseTinyIntBoolean(row.enable_sandbox),
-      totalPoints: mapMaskedNumber(row.total_points, mask, NULL_MASK_BITS.totalPoints),
-      surplusPoints: mapMaskedNumber(row.surplus_points, mask, NULL_MASK_BITS.surplusPoints),
+      totalPoints: row.total_points ?? undefined,
+      surplusPoints: row.surplus_points ?? undefined,
       currentExtraDatasetSize: row.current_extra_dataset_size
     };
   }
@@ -690,8 +499,7 @@ export class OceanBaseTeamSubscriptionRepository
         'start_time',
         'expired_time',
         'total_points',
-        'surplus_points',
-        'explicit_null_mask'
+        'surplus_points'
       ])
       .where('expired_time', 'is not', null)
       .where('expired_time', '<=', validBefore)
@@ -709,18 +517,15 @@ export class OceanBaseTeamSubscriptionRepository
       .execute();
 
     return this.parseList(
-      rows.map((row) => {
-        const mask = Number(row.explicit_null_mask ?? 0);
-        return {
-          _id: row._id,
-          teamId: row.team_id,
-          type: row.type,
-          startTime: mapMaskedDate(row.start_time, mask, NULL_MASK_BITS.startTime),
-          expiredTime: row.expired_time,
-          totalPoints: mapMaskedNumber(row.total_points, mask, NULL_MASK_BITS.totalPoints),
-          surplusPoints: mapMaskedNumber(row.surplus_points, mask, NULL_MASK_BITS.surplusPoints)
-        };
-      }),
+      rows.map((row) => ({
+        _id: row._id,
+        teamId: row.team_id,
+        type: row.type,
+        startTime: row.start_time,
+        expiredTime: row.expired_time,
+        totalPoints: row.total_points ?? undefined,
+        surplusPoints: row.surplus_points ?? undefined
+      })),
       TeamSubscriptionExpiredTrackReadSchema
     );
   }
@@ -782,7 +587,6 @@ export class OceanBaseTeamSubscriptionRepository
             'current_sub_level',
             'start_time',
             'expired_time',
-            'explicit_null_mask',
             sql<number | null>`${sql.ref(durationColumn)}`.as('duration')
           ])
           .where('team_id', 'in', chunk)
@@ -791,15 +595,14 @@ export class OceanBaseTeamSubscriptionRepository
           .execute();
 
         for (const row of rows) {
-          const mask = Number(row.explicit_null_mask ?? 0);
           const candidate = this.parseRow(
             {
               _id: row._id,
               teamId: row.team_id,
               type: row.type,
               currentSubLevel: row.current_sub_level,
-              startTime: mapMaskedDate(row.start_time, mask, NULL_MASK_BITS.startTime),
-              expiredTime: mapMaskedDate(row.expired_time, mask, NULL_MASK_BITS.expiredTime),
+              startTime: row.start_time,
+              expiredTime: row.expired_time ?? undefined,
               duration: row.duration
             },
             TeamSubscriptionRetentionReadSchema
@@ -810,29 +613,20 @@ export class OceanBaseTeamSubscriptionRepository
       } else {
         const rows = await executor
           .selectFrom(TeamSubscriptionTableName)
-          .select([
-            '_id',
-            'team_id',
-            'type',
-            'current_sub_level',
-            'start_time',
-            'expired_time',
-            'explicit_null_mask'
-          ])
+          .select(['_id', 'team_id', 'type', 'current_sub_level', 'start_time', 'expired_time'])
           .where('team_id', 'in', chunk)
           .where('type', '=', SubTypeEnum.standard)
           .execute();
 
         for (const row of rows) {
-          const mask = Number(row.explicit_null_mask ?? 0);
           const candidate = this.parseRow(
             {
               _id: row._id,
               teamId: row.team_id,
               type: row.type,
               currentSubLevel: row.current_sub_level,
-              startTime: mapMaskedDate(row.start_time, mask, NULL_MASK_BITS.startTime),
-              expiredTime: mapMaskedDate(row.expired_time, mask, NULL_MASK_BITS.expiredTime)
+              startTime: row.start_time,
+              expiredTime: row.expired_time ?? undefined
             },
             TeamSubscriptionCandidateReadSchema
           );
@@ -868,8 +662,7 @@ export class OceanBaseTeamSubscriptionRepository
         'current_extra_dataset_size',
         'total_points',
         'surplus_points',
-        'expired_time',
-        'explicit_null_mask'
+        'expired_time'
       ])
       .where('expired_time', 'is not', null)
       .where('expired_time', '>=', validStart)
@@ -889,19 +682,16 @@ export class OceanBaseTeamSubscriptionRepository
       .execute();
 
     return this.parseList(
-      rows.map((row) => {
-        const mask = Number(row.explicit_null_mask ?? 0);
-        return {
-          _id: row._id,
-          teamId: row.team_id,
-          type: row.type,
-          currentSubLevel: row.current_sub_level,
-          currentExtraDatasetSize: row.current_extra_dataset_size,
-          totalPoints: mapMaskedNumber(row.total_points, mask, NULL_MASK_BITS.totalPoints),
-          surplusPoints: mapMaskedNumber(row.surplus_points, mask, NULL_MASK_BITS.surplusPoints),
-          expiredTime: row.expired_time
-        };
-      }),
+      rows.map((row) => ({
+        _id: row._id,
+        teamId: row.team_id,
+        type: row.type,
+        currentSubLevel: row.current_sub_level,
+        currentExtraDatasetSize: row.current_extra_dataset_size,
+        totalPoints: row.total_points ?? undefined,
+        surplusPoints: row.surplus_points ?? undefined,
+        expiredTime: row.expired_time
+      })),
       TeamSubscriptionExpireSoonReadSchema
     );
   }
@@ -973,50 +763,6 @@ export class OceanBaseTeamSubscriptionRepository
     const standardSubLevel =
       parsed.type === SubTypeEnum.standard ? (parsed.currentSubLevel ?? '') : null;
 
-    let explicitNullMask = 0;
-    if (parsed.startTime === null) {
-      explicitNullMask |= NULL_MASK_BITS.startTime;
-    }
-    if (parsed.maxTeamMember === null) {
-      explicitNullMask |= NULL_MASK_BITS.maxTeamMember;
-    }
-    if (parsed.maxApp === null) {
-      explicitNullMask |= NULL_MASK_BITS.maxApp;
-    }
-    if (parsed.maxDataset === null) {
-      explicitNullMask |= NULL_MASK_BITS.maxDataset;
-    }
-    if (parsed.requestsPerMinute === null) {
-      explicitNullMask |= NULL_MASK_BITS.requestsPerMinute;
-    }
-    if (parsed.chatHistoryStoreDuration === null) {
-      explicitNullMask |= NULL_MASK_BITS.chatHistoryStoreDuration;
-    }
-    if (parsed.maxDatasetSize === null) {
-      explicitNullMask |= NULL_MASK_BITS.maxDatasetSize;
-    }
-    if (parsed.websiteSyncPerDataset === null) {
-      explicitNullMask |= NULL_MASK_BITS.websiteSyncPerDataset;
-    }
-    if (parsed.appRegistrationCount === null) {
-      explicitNullMask |= NULL_MASK_BITS.appRegistrationCount;
-    }
-    if (parsed.auditLogStoreDuration === null) {
-      explicitNullMask |= NULL_MASK_BITS.auditLogStoreDuration;
-    }
-    if (parsed.ticketResponseTime === null) {
-      explicitNullMask |= NULL_MASK_BITS.ticketResponseTime;
-    }
-    if (parsed.customDomain === null) {
-      explicitNullMask |= NULL_MASK_BITS.customDomain;
-    }
-    if (parsed.maxUploadFileSize === null) {
-      explicitNullMask |= NULL_MASK_BITS.maxUploadFileSize;
-    }
-    if (parsed.maxUploadFileCount === null) {
-      explicitNullMask |= NULL_MASK_BITS.maxUploadFileCount;
-    }
-
     const row: TeamSubscriptionOceanBaseRow = {
       _id: id,
       team_id: parsed.teamId,
@@ -1045,8 +791,7 @@ export class OceanBaseTeamSubscriptionRepository
       enable_sandbox: parsed.enableSandbox ?? null,
       total_points: parsed.totalPoints ?? null,
       surplus_points: parsed.surplusPoints ?? null,
-      current_extra_dataset_size: parsed.currentExtraDatasetSize ?? null,
-      explicit_null_mask: explicitNullMask
+      current_extra_dataset_size: parsed.currentExtraDatasetSize ?? null
     };
 
     await this.withUniqueConflict(
@@ -1154,8 +899,7 @@ export class OceanBaseTeamSubscriptionRepository
       let query = executor
         .updateTable(TeamSubscriptionTableName)
         .set({
-          surplus_points: sql`${sql.ref('surplus_points')} + ${validDelta}`,
-          explicit_null_mask: sqlBitmaskClear('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
+          surplus_points: sql`${sql.ref('surplus_points')} + ${validDelta}`
         })
         .where('team_id', '=', normalizedTeamId)
         .where('surplus_points', 'is not', null)
@@ -1229,8 +973,7 @@ export class OceanBaseTeamSubscriptionRepository
       const res = await executor
         .updateTable(TeamSubscriptionTableName)
         .set({
-          surplus_points: sql`${sql.ref('surplus_points')} + ${validDelta}`,
-          explicit_null_mask: sqlBitmaskClear('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
+          surplus_points: sql`${sql.ref('surplus_points')} + ${validDelta}`
         })
         .where('_id', '=', winner._id)
         .where('team_id', '=', normalizedTeamId)
@@ -1270,46 +1013,14 @@ export class OceanBaseTeamSubscriptionRepository
     const res = await executor
       .updateTable(TeamSubscriptionTableName)
       .set({
-        surplus_points: sql`COALESCE(${sql.ref('surplus_points')}, 0) + ${validDelta}`,
-        explicit_null_mask: sqlBitmaskClear('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
+        surplus_points: sql`COALESCE(${sql.ref('surplus_points')}, 0) + ${validDelta}`
       })
       .where('team_id', '=', normalizedTeamId)
       .where('type', '=', SubTypeEnum.standard)
       .where('_id', '=', normalizedId)
-      // 对齐 Mongo 原生 `$inc`：缺字段按 0 累加，显式 null 拒绝修改并抛 TypeMismatch（code 14）。
-      .where((eb) =>
-        eb.not(
-          eb.and([
-            eb('surplus_points', 'is', null),
-            sqlBitmaskHasAny('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
-          ])
-        )
-      )
       .executeTakeFirst();
 
-    if (Number(res?.numUpdatedRows ?? 0n) > 0) {
-      return true;
-    }
-
-    const explicitNullRow = await executor
-      .selectFrom(TeamSubscriptionTableName)
-      .select('_id')
-      .where('team_id', '=', normalizedTeamId)
-      .where('type', '=', SubTypeEnum.standard)
-      .where('_id', '=', normalizedId)
-      .where('surplus_points', 'is', null)
-      .where(sqlBitmaskHasAny('explicit_null_mask', NULL_MASK_BITS.surplusPoints))
-      .limit(1)
-      .executeTakeFirst();
-    if (explicitNullRow !== undefined) {
-      throw new DbError({
-        code: 'DB_OPERATION_FAILED',
-        message: `Cannot apply increment to explicit null surplusPoints in "${this.tableName}" (id=${normalizedId})`,
-        cause: { code: 14 }
-      });
-    }
-
-    return false;
+    return Number(res?.numUpdatedRows ?? 0n) > 0;
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
