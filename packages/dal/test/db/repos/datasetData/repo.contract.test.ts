@@ -47,7 +47,6 @@ import {
 } from '../../../../db/repos/datasetData/mongo/schema';
 import {
   DATASET_DATA_INDEX_OCEANBASE_DDL,
-  DATASET_DATA_INDEXES_STATE,
   DATASET_DATA_OCEANBASE_DDL,
   DatasetDataIndexTableName,
   DatasetDataTableName,
@@ -146,7 +145,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     const tmbId = doc.tmbId === undefined ? createEntityId() : toHex(doc.tmbId);
     const datasetId = toHex(doc.datasetId);
     const collectionId = toHex(doc.collectionId);
-    const hasUpdateTime = Object.prototype.hasOwnProperty.call(doc, 'updateTime');
     const rawUpdateTime = doc.updateTime;
     const parsedUpdateTime =
       rawUpdateTime instanceof Date
@@ -154,7 +152,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         : typeof rawUpdateTime === 'string' && rawUpdateTime.length > 0
           ? new Date(rawUpdateTime)
           : null;
-    const hasIndexStatus = Object.prototype.hasOwnProperty.call(doc, 'indexStatus');
     const rawIndexStatus = doc.indexStatus;
     const rawCreateTime = doc.createTime;
     const parsedCreateTime =
@@ -189,19 +186,11 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
           parsedUpdateTime !== null && !Number.isNaN(parsedUpdateTime.getTime())
             ? parsedUpdateTime
             : null,
-        update_time_is_null: hasUpdateTime && rawUpdateTime === null ? 1 : 0,
         chunk_index:
           typeof doc.chunkIndex === 'number' && Number.isFinite(doc.chunkIndex)
             ? doc.chunkIndex
             : 0,
         index_status: typeof rawIndexStatus === 'string' ? rawIndexStatus : null,
-        index_status_is_null: hasIndexStatus && rawIndexStatus === null ? 1 : 0,
-        indexes_state:
-          !Object.prototype.hasOwnProperty.call(doc, 'indexes') || doc.indexes === undefined
-            ? DATASET_DATA_INDEXES_STATE.missing
-            : doc.indexes === null
-              ? DATASET_DATA_INDEXES_STATE.null
-              : DATASET_DATA_INDEXES_STATE.array,
         index_error:
           typeof doc.indexError === 'boolean'
             ? doc.indexError
@@ -840,7 +829,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       })
     ).toBe(0);
 
-    // 3. 显式 updateTime: null：快照 updateTime === null（保留键），传 null 命中 1，并发改写为 BSON Date 后传 null 命中 0
+    // 3. 显式 updateTime: null：Mongo 保留 null 键，OB 方案 A 归并为 undefined；双端传 null 均命中 1，并发改写为 BSON Date 后传 null 均命中 0
     const nullId = await seedRawDoc({
       teamId,
       tmbId,
@@ -852,8 +841,13 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     });
     const nullSnap = await repo.findRebuildSnapshotById({ id: nullId });
     expect(nullSnap).not.toBeNull();
-    expect(nullSnap?.updateTime).toBeNull();
-    expect('updateTime' in nullSnap!).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      expect(nullSnap?.updateTime).toBeNull();
+      expect('updateTime' in nullSnap!).toBe(true);
+    } else {
+      expect(nullSnap?.updateTime).toBeUndefined();
+      expect('updateTime' in nullSnap!).toBe(false);
+    }
     expect(
       await repo.updateRebuiltIndexes({
         id: nullId,
@@ -937,8 +931,13 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     const readNullId = await insertDocWithUpdateTimeState({ suffix: 'display-null' });
     const fullSnap = await repo.findById({ id: readNullId });
     expect(fullSnap).not.toBeNull();
-    expect(fullSnap?.updateTime).toBeNull();
-    expect('updateTime' in fullSnap!).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      expect(fullSnap?.updateTime).toBeNull();
+      expect('updateTime' in fullSnap!).toBe(true);
+    } else {
+      expect(fullSnap?.updateTime).toBeUndefined();
+      expect('updateTime' in fullSnap!).toBe(false);
+    }
 
     const readMissingId = await insertDocWithUpdateTimeState({
       suffix: 'display-missing',
@@ -977,7 +976,11 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       indexStatus: DatasetDataIndexStageEnum.index
     });
     const contentOkSnap = await repo.findById({ id: contentOkId });
-    expect(contentOkSnap?.updateTime).toBeNull();
+    if (ctx.dialect === 'mongo') {
+      expect(contentOkSnap?.updateTime).toBeNull();
+    } else {
+      expect(contentOkSnap?.updateTime).toBeUndefined();
+    }
     expect(
       await repo.updateContentAndIndexes({
         id: contentOkId,
@@ -991,7 +994,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             updateTime: contentOkSnap!.updateTime
           }
         ],
-        expectedUpdateTime: contentOkSnap!.updateTime,
+        expectedUpdateTime: contentOkSnap!.updateTime ?? null,
         expectedIndexStatus: contentOkSnap!.indexStatus,
         expectedIndexErrorMode: 'error',
         synonymVersion: 0,
@@ -1006,7 +1009,11 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
 
     const contentRaceId = await insertDocWithUpdateTimeState({ suffix: 'content-race' });
     const contentRaceSnap = await repo.findById({ id: contentRaceId });
-    expect(contentRaceSnap?.updateTime).toBeNull();
+    if (ctx.dialect === 'mongo') {
+      expect(contentRaceSnap?.updateTime).toBeNull();
+    } else {
+      expect(contentRaceSnap?.updateTime).toBeUndefined();
+    }
     expect(
       await repo.updateContentAndIndexes({
         id: contentRaceId,
@@ -1022,7 +1029,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         q: 'stale writer',
         a: '',
         indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-c-r2', text: 'r2' }],
-        expectedUpdateTime: contentRaceSnap!.updateTime,
+        expectedUpdateTime: contentRaceSnap!.updateTime ?? null,
         updateTime: new Date('2025-03-01T00:01:00.000Z')
       })
     ).toBe(0);
@@ -1033,7 +1040,11 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       indexStatus: DatasetDataIndexStageEnum.index
     });
     const sysOkSnap = await repo.findById({ id: sysOkId });
-    expect(sysOkSnap?.updateTime).toBeNull();
+    if (ctx.dialect === 'mongo') {
+      expect(sysOkSnap?.updateTime).toBeNull();
+    } else {
+      expect(sysOkSnap?.updateTime).toBeUndefined();
+    }
     expect(
       await repo.updateSystemIndexesAndContent({
         id: sysOkId,
@@ -1042,7 +1053,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         history: [{ q: sysOkSnap!.q, a: sysOkSnap!.a, updateTime: sysOkSnap!.updateTime }],
         replaceAllIndexes: true,
         nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-s-ok', text: 'sys' }],
-        expectedUpdateTime: sysOkSnap!.updateTime,
+        expectedUpdateTime: sysOkSnap!.updateTime ?? null,
         expectedIndexStatus: sysOkSnap!.indexStatus,
         synonymVersion: 0,
         clearSynonymRebuildingVersion: true,
@@ -1066,7 +1077,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         a: 'stale sys a',
         replaceAllIndexes: false,
         nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-s-r1', text: 'r1' }],
-        expectedUpdateTime: sysRaceSnap!.updateTime,
+        expectedUpdateTime: sysRaceSnap!.updateTime ?? null,
         updateTime: new Date('2025-03-01T00:01:00.000Z')
       })
     ).toBe(0);
@@ -1197,7 +1208,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
           dataId: 'vec-replace-new',
           text: 'replaced'
         },
-        expectedUpdateTime: replaceOkSnap!.updateTime,
+        expectedUpdateTime: replaceOkSnap!.updateTime ?? null,
         updateTime: new Date('2025-03-01T00:00:00.000Z')
       })
     ).toBe(1);
@@ -1220,7 +1231,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
           dataId: 'vec-rr-2',
           text: 'stale replace'
         },
-        expectedUpdateTime: replaceRaceSnap!.updateTime,
+        expectedUpdateTime: replaceRaceSnap!.updateTime ?? null,
         updateTime: new Date('2025-03-01T00:01:00.000Z')
       })
     ).toBe(0);
@@ -1236,7 +1247,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
           dataId: 'vec-prepend-new',
           text: 'prepended'
         },
-        expectedUpdateTime: prependOkSnap!.updateTime,
+        expectedUpdateTime: prependOkSnap!.updateTime ?? null,
         updateTime: new Date('2025-03-01T00:00:00.000Z')
       })
     ).toBe(1);
@@ -1258,7 +1269,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
           dataId: 'vec-pr-2',
           text: 'stale prepend'
         },
-        expectedUpdateTime: prependRaceSnap!.updateTime,
+        expectedUpdateTime: prependRaceSnap!.updateTime ?? null,
         updateTime: new Date('2025-03-01T00:01:00.000Z')
       })
     ).toBe(0);
@@ -2316,16 +2327,16 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     expect(collected).toHaveLength(1);
   });
 
-  it('aggregates dataset/collection counts with exact missing vs null indexStatus semantics', async () => {
+  it('aggregates dataset/collection counts and rebuild screening with dialect indexStatus semantics', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const datasetId = createEntityId();
     const col1 = createEntityId();
     const col2 = createEntityId();
 
-    await repo.createMany({
+    const [missingStatusDoc] = await repo.createMany({
       items: [
-        // col1: 1 legacy missing indexStatus (= trained), 1 explicit null indexStatus (!= trained), 1 active auto, 1 error index
+        // col1: 1 missing indexStatus (= trained), 1 explicit null indexStatus (Mongo != trained; OB 方案 A SQL NULL = trained/待重建), 1 active auto, 1 error index
         { teamId, tmbId, datasetId, collectionId: col1, q: 'missing status' },
         {
           teamId,
@@ -2355,7 +2366,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         }
       ]
     });
-    await seedRawDoc({
+    const nullStatusId = await seedRawDoc({
       teamId,
       tmbId,
       datasetId,
@@ -2374,7 +2385,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     });
     expect(detail).toMatchObject({
       count: 4,
-      trainedCount: 1,
+      trainedCount: ctx.dialect === 'mongo' ? 1 : 2,
       autoActiveCount: 1,
       indexErrorCount: 1
     });
@@ -2390,6 +2401,27 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       rebuildIndexActiveCount: 1,
       rebuildIndexRunningCount: 1
     });
+
+    // 重建筛选：Mongo 区分显式 null 与缺省；OB 方案 A 将 index_status IS NULL 统一视为待重建。
+    const rebuildPage = await repo.listRebuildPage({
+      teamId,
+      datasetId,
+      collectionIds: [col1],
+      limit: 10
+    });
+    const expectedRebuildIds =
+      ctx.dialect === 'mongo'
+        ? [missingStatusDoc._id]
+        : [missingStatusDoc._id, nullStatusId].sort();
+    expect(rebuildPage.map((row) => row._id)).toEqual(expectedRebuildIds);
+    expect(
+      await repo.markCollectionsRebuildPending({
+        teamId,
+        datasetId,
+        dataIds: [missingStatusDoc._id, nullStatusId],
+        indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+      })
+    ).toBe(expectedRebuildIds.length);
   });
 
   it('按规范化断点续读，只标记本页仍可重建的分块，重复标记不计数', async () => {
@@ -2442,6 +2474,54 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     expect((await repo.findById({ id: busy._id }))?.indexStatus).toBe(
       DatasetDataIndexStageEnum.index
     );
+
+    // 跨批标记（> DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE）：断言两批合计 501、重放 0。
+    const batchCollectionId = createEntityId();
+    const batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE + 1;
+    const batchDocs = await repo.createMany({
+      items: Array.from({ length: batchSize }, (_, idx) => ({
+        ...scope,
+        collectionId: batchCollectionId,
+        tmbId: common.tmbId,
+        q: `rebuild-batch-${idx}`
+      }))
+    });
+    const batchIds = batchDocs.map((doc) => doc._id);
+    const markBatch = (
+      tx?: Parameters<DatasetDataRepository['markCollectionsRebuildPending']>[0]['tx']
+    ) =>
+      repo.markCollectionsRebuildPending({
+        ...scope,
+        dataIds: batchIds,
+        indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending,
+        ...(tx !== undefined ? { tx } : {})
+      });
+    if (ctx.dialect === 'oceanbase') {
+      const batchCapture = createOceanBaseExplainCapture({
+        executor: getObDb(),
+        repoToken: DatasetDataRepoToken
+      });
+      const captured = await batchCapture.captureRolledBackTx(async (tx) => {
+        expect(await markBatch(tx)).toBe(batchSize);
+      });
+      const updateQueries = captured.filter((query) => /^\s*update\b/i.test(query.sql));
+      expect(updateQueries).toHaveLength(2);
+      expect(updateQueries[0]!.parameters.length - updateQueries[1]!.parameters.length).toBe(
+        DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1
+      );
+    }
+    expect(await markBatch()).toBe(batchSize);
+    expect(await markBatch()).toBe(0);
+    expect(
+      await repo.listRebuildPage({ ...scope, collectionIds: [batchCollectionId], limit: 10 })
+    ).toEqual([]);
+    expect(
+      await repo.getCollectionTrainingDetailCounts({ ...scope, collectionId: batchCollectionId })
+    ).toMatchObject({
+      count: batchSize,
+      trainedCount: 0,
+      rebuildIndexActiveCount: batchSize
+    });
   });
 
   it('匹配 Mongo listRebuildPage 零值与负值 limit 边界（含/不含断点及正数跨集合）', async () => {
@@ -2658,7 +2738,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     });
     expect(updatedSystem).toBe(1);
 
-    // Prepend custom index & remove it, including $type: 'array' guard when indexes is null
+    // Prepend custom index & remove it, including Mongo $type: 'array' guard when indexes is null
     expect(
       await repo.prependCustomIndex({
         id: item._id,
@@ -2667,15 +2747,17 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     ).toBe(1);
     expect(await repo.removeCustomIndex({ id: item._id, vectorId: 'vec-ext' })).toBe(1);
 
-    const nullIndexesId = await seedRawDoc({
-      teamId,
-      tmbId,
-      datasetId,
-      collectionId,
-      q: 'null indexes legacy doc',
-      indexes: null
-    });
-    expect(await repo.removeCustomIndex({ id: nullIndexesId, vectorId: 'vec-missing' })).toBe(0);
+    if (ctx.dialect === 'mongo') {
+      const nullIndexesId = await seedRawDoc({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId,
+        q: 'null indexes legacy doc',
+        indexes: null
+      });
+      expect(await repo.removeCustomIndex({ id: nullIndexesId, vectorId: 'vec-missing' })).toBe(0);
+    }
   });
 
   it('strictly rejects malformed and trailing-space IDs across oid-validated entrypoints with zero writes or deletes', async () => {
@@ -2857,71 +2939,113 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       changedTime.getTime()
     );
 
-    // 4. 三态之二：历史缺失 indexes 字段 => 删除返回 0 且不改时间；追加允许晋升为数组，随后删除生效。
-    const missingIndexesId = await seedRawDoc({
-      teamId,
-      tmbId,
-      datasetId,
-      collectionId,
-      q: 'legacy-missing-indexes',
-      updateTime: initialTime
-    });
-    expect(
-      await repo.removeCustomIndex({
-        id: missingIndexesId,
-        vectorId: 'absent-vec',
-        updateTime: changedTime
-      })
-    ).toBe(0);
-    expect((await repo.findById({ id: missingIndexesId }))?.updateTime?.getTime()).toBe(
-      initialTime.getTime()
-    );
-    expect(
-      await repo.prependCustomIndex({
-        id: missingIndexesId,
-        newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-promoted', text: 'p' },
-        updateTime: changedTime
-      })
-    ).toBe(1);
-    const promoted = await repo.findById({ id: missingIndexesId });
-    expect(promoted?.indexes.map((idx) => idx.dataId)).toEqual(['vec-promoted']);
-    expect(promoted?.updateTime?.getTime()).toBe(changedTime.getTime());
-    expect(
-      await repo.removeCustomIndex({
-        id: missingIndexesId,
-        vectorId: 'vec-promoted',
-        updateTime: changedTime
-      })
-    ).toBe(1);
-    expect((await repo.findById({ id: missingIndexesId }))?.indexes).toEqual([]);
+    // 4 & 5. Mongo 单侧保留历史缺失与显式 null indexes 三态差异断言；OB 方案 A 子表 0 行统一返回 indexes: []。
+    if (ctx.dialect === 'mongo') {
+      // 4. 三态之二：历史缺失 indexes 字段 => 删除返回 0 且不改时间；追加允许晋升为数组，随后删除生效。
+      const missingIndexesId = await seedRawDoc({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId,
+        q: 'legacy-missing-indexes',
+        updateTime: initialTime
+      });
+      expect(
+        await repo.removeCustomIndex({
+          id: missingIndexesId,
+          vectorId: 'absent-vec',
+          updateTime: changedTime
+        })
+      ).toBe(0);
+      expect((await repo.findById({ id: missingIndexesId }))?.updateTime?.getTime()).toBe(
+        initialTime.getTime()
+      );
+      expect(
+        await repo.prependCustomIndex({
+          id: missingIndexesId,
+          newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-promoted', text: 'p' },
+          updateTime: changedTime
+        })
+      ).toBe(1);
+      const promoted = await repo.findById({ id: missingIndexesId });
+      expect(promoted?.indexes.map((idx) => idx.dataId)).toEqual(['vec-promoted']);
+      expect(promoted?.updateTime?.getTime()).toBe(changedTime.getTime());
+      expect(
+        await repo.removeCustomIndex({
+          id: missingIndexesId,
+          vectorId: 'vec-promoted',
+          updateTime: changedTime
+        })
+      ).toBe(1);
+      expect((await repo.findById({ id: missingIndexesId }))?.indexes).toEqual([]);
 
-    // 5. 三态之三：历史 indexes: null 脏行 => 删除返回 0 且不改时间；追加拒绝报错且零写入。
-    const nullIndexesId = await seedRawDoc({
-      teamId,
-      tmbId,
-      datasetId,
-      collectionId,
-      q: 'legacy-null-indexes',
-      updateTime: initialTime,
-      indexes: null
-    });
-    expect(
-      await repo.removeCustomIndex({
-        id: nullIndexesId,
-        vectorId: 'absent-vec',
-        updateTime: changedTime
-      })
-    ).toBe(0);
-    await expect(
-      repo.prependCustomIndex({
-        id: nullIndexesId,
-        newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-denied', text: 'd' },
-        updateTime: changedTime
-      })
-    ).rejects.toThrow(/must be an array/i);
-    const nullIndexesRow = await repo.findById({ id: nullIndexesId });
-    expect(nullIndexesRow?.updateTime?.getTime()).toBe(initialTime.getTime());
-    expect(nullIndexesRow?.indexes).toEqual([]);
+      // 5. 三态之三：历史 indexes: null 脏行 => 删除返回 0 且不改时间；追加拒绝报错且零写入。
+      const nullIndexesId = await seedRawDoc({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId,
+        q: 'legacy-null-indexes',
+        updateTime: initialTime,
+        indexes: null
+      });
+      expect(
+        await repo.removeCustomIndex({
+          id: nullIndexesId,
+          vectorId: 'absent-vec',
+          updateTime: changedTime
+        })
+      ).toBe(0);
+      await expect(
+        repo.prependCustomIndex({
+          id: nullIndexesId,
+          newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-denied', text: 'd' },
+          updateTime: changedTime
+        })
+      ).rejects.toThrow(/must be an array/i);
+      const nullIndexesRow = await repo.findById({ id: nullIndexesId });
+      expect(nullIndexesRow?.updateTime?.getTime()).toBe(initialTime.getTime());
+      expect(nullIndexesRow?.indexes).toEqual([]);
+    } else {
+      // OB 方案 A：dataset_data_indexes 0 行统一视为空数组 indexes: []（不区分缺失/null/空数组）。
+      const zeroChildId = await seedRawDoc({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId,
+        q: 'ob-zero-child-indexes',
+        updateTime: initialTime
+      });
+      expect((await repo.findById({ id: zeroChildId }))?.indexes).toEqual([]);
+      expect(
+        await repo.removeCustomIndex({
+          id: zeroChildId,
+          vectorId: 'absent-vec',
+          updateTime: changedTime
+        })
+      ).toBe(1);
+      expect((await repo.findById({ id: zeroChildId }))?.updateTime?.getTime()).toBe(
+        changedTime.getTime()
+      );
+      expect(
+        await repo.prependCustomIndex({
+          id: zeroChildId,
+          newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-ob-added', text: 'p' },
+          updateTime: changedTime
+        })
+      ).toBe(1);
+      expect((await repo.findById({ id: zeroChildId }))?.indexes.map((idx) => idx.dataId)).toEqual([
+        'vec-ob-added'
+      ]);
+      expect(
+        await repo.removeCustomIndex({
+          id: zeroChildId,
+          vectorId: 'vec-ob-added',
+          updateTime: changedTime
+        })
+      ).toBe(1);
+      expect((await repo.findById({ id: zeroChildId }))?.indexes).toEqual([]);
+    }
   });
 
   it('covers advanceImageParseWithEdit, retryEditableDocumentTrainingItems, markCancelledInitialTrainingError, readbacks, and tx rollback', async () => {
@@ -5807,11 +5931,8 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       draft_indexes: null,
       create_time: new Date('2025-01-01T00:00:00.000Z'),
       update_time: new Date('2025-01-01T00:00:00.000Z'),
-      update_time_is_null: 0,
       chunk_index: i,
       index_status: null,
-      index_status_is_null: 0,
-      indexes_state: DATASET_DATA_INDEXES_STATE.array,
       index_error: null,
       index_error_msg: null,
       training_index_size: null,
@@ -6256,6 +6377,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       () => repo.countByDatasets({ scopes: [{ teamId, datasetId }] }),
       {
         expectedAccess: [
+          DD_TEAM_DS_ID,
           DD_TEAM_DS_STATUS,
           DD_TEAM_DS_SYN,
           DD_SCOPE_CHUNK,
@@ -6318,11 +6440,8 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         draft_indexes: null,
         create_time: new Date('2025-01-01T00:00:00.000Z'),
         update_time: new Date('2025-01-01T00:00:00.000Z'),
-        update_time_is_null: 0,
         chunk_index: idx,
         index_status: DatasetDataIndexStageEnum.index,
-        index_status_is_null: 0,
-        indexes_state: DATASET_DATA_INDEXES_STATE.array,
         index_error: null,
         index_error_msg: null,
         training_index_size: null,
@@ -6509,7 +6628,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     await explainQueries(
       'listRebuildPage',
       () => repo.listRebuildPage({ teamId, datasetId, collectionIds: [colA], limit: 10 }),
-      { expectedAccess: [DD_DS_COL, DD_SCOPE_CHUNK] }
+      { expectedAccess: [DD_SCOPE_STATUS, DD_DS_COL, DD_SCOPE_CHUNK] }
     );
     const firstRebuildPage = await repo.listRebuildPage({
       teamId,
@@ -6533,7 +6652,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         });
         expect(page.length).toBeGreaterThan(0);
       },
-      { expectedAccess: [DD_DS_COL, DD_SCOPE_CHUNK] }
+      { expectedAccess: [DD_SCOPE_STATUS, DD_DS_COL, DD_SCOPE_CHUNK] }
     );
     expect(listRebuildPageAfterEntries.some((entry) => /`_id`\s*>\s*\?/i.test(entry.sql))).toBe(
       true
@@ -6661,19 +6780,33 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       ),
       { expectedAccess: [PK_OR_GET] }
     );
-    await assertExplainCaptured(
-      'markCollectionsRebuildPending',
-      await explainCapture.captureRolledBackTx((tx) =>
-        repo.markCollectionsRebuildPending({
-          teamId,
-          datasetId,
-          dataIds: [rebuildPendingDoc._id],
-          indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending,
-          tx
-        })
-      ),
-      { expectedAccess: [DD_TEAM_DS_STATUS, DD_SCOPE_CHUNK, DD_DS_COL, DD_SCOPE_STATUS, PK_OR_GET] }
-    );
+    const rebuildNullStatusId = await seedRawDoc({
+      teamId,
+      tmbId,
+      datasetId,
+      collectionId: colA,
+      q: 'explain-rebuild-null-status',
+      indexStatus: null,
+      updateTime: new Date('2025-06-01T00:00:00.000Z')
+    });
+    try {
+      const markRebuildCaptured = await explainCapture.captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.markCollectionsRebuildPending({
+            teamId,
+            datasetId,
+            dataIds: [rebuildNullStatusId],
+            indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending,
+            tx
+          })
+        ).toBe(1);
+      });
+      await assertExplainCaptured('markCollectionsRebuildPending', markRebuildCaptured, {
+        expectedAccess: [DD_TEAM_DS_STATUS, DD_SCOPE_CHUNK, DD_DS_COL, DD_SCOPE_STATUS, PK_OR_GET]
+      });
+    } finally {
+      await repo.deleteById({ id: rebuildNullStatusId });
+    }
     await assertExplainCaptured(
       'advanceImageParseWithEdit',
       await explainCapture.captureRolledBackTx((tx) =>
@@ -7043,11 +7176,8 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         draft_indexes: null,
         create_time: new Date('2025-07-01T00:00:00.000Z'),
         update_time: new Date('2025-07-01T00:00:00.000Z'),
-        update_time_is_null: 0,
         chunk_index: idx,
         index_status: DatasetDataIndexStageEnum.index,
-        index_status_is_null: 0,
-        indexes_state: DATASET_DATA_INDEXES_STATE.array,
         index_error: null,
         index_error_msg: null,
         training_index_size: null,
@@ -7196,11 +7326,8 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       draft_indexes: null,
       create_time: now,
       update_time: now,
-      update_time_is_null: 0,
       chunk_index: idx,
       index_status: DatasetDataIndexStageEnum.index,
-      index_status_is_null: 0,
-      indexes_state: DATASET_DATA_INDEXES_STATE.array,
       index_error: null,
       index_error_msg: null,
       training_index_size: null,

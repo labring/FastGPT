@@ -350,7 +350,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`_id\` VARCHAR(24) NOT NULL,
   \`scope\` VARCHAR(32) NOT NULL,
   \`team_id\` VARCHAR(24) NULL,
-  \`scope_key\` VARCHAR(40) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' THEN 'system' WHEN \`scope\` = 'team' AND \`team_id\` IS NOT NULL THEN CONCAT('team:', \`team_id\`) ELSE NULL END) VIRTUAL,
+  \`scope_key\` VARCHAR(40) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' THEN 'system' WHEN \`scope\` = 'team' AND \`team_id\` IS NOT NULL THEN CONCAT('team:', \`team_id\`) ELSE NULL END) STORED,
   \`default_model_ids\` JSON NULL,
   \`catalog_revision\` DOUBLE NULL,
   PRIMARY KEY (\`_id\`),
@@ -653,14 +653,14 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`data\` JSON NULL,
   \`share_brand_exposure_event_id\` VARBINARY(1020) GENERATED ALWAYS AS (
     IF(\`event\` = 'app.share.brand.exposure', CAST(\`event_id\` AS BINARY), NULL)
-  ) VIRTUAL,
+  ) STORED,
   \`wf_builder_click_bucket\` VARCHAR(32) GENERATED ALWAYS AS (
     IF(
       \`event\` = 'app.workflow.builder.click',
       IFNULL(DATE_FORMAT(\`create_time\`, '%Y-%m-%d %H:%i:%s.%f'), 'null'),
       NULL
     )
-  ) VIRTUAL,
+  ) STORED,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_trk_share_exposure_uq\` (\`share_brand_exposure_event_id\`),
   UNIQUE KEY \`fg_trk_wf_click_uq\` (\`wf_builder_click_bucket\`),
@@ -1017,7 +1017,6 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`training_collection_id\` VARCHAR(24) NULL,
   \`list_json\` JSON NULL,
   \`version\` INT NOT NULL DEFAULT 0,
-  \`explicit_null_mask\` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_usages_team_tmb_src_time\` (\`team_id\`, \`tmb_id\`, \`source\`, \`time\`, \`_id\`),
   KEY \`fg_usages_team_time_id\` (\`team_id\`, \`time\`, \`_id\`),
@@ -1065,7 +1064,6 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`redeemed_at\` DATETIME(3) NULL,
   \`redeemed_team_id\` VARCHAR(24) NULL,
   \`expired_at\` DATETIME(3) NULL,
-  \`explicit_null_mask\` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tsc_key\` (\`coupon_key_sha256\`),
   KEY \`fg_tsc_redeemed_expired_id\` (\`redeemed_at\`, \`expired_at\`, \`_id\`)
@@ -1805,11 +1803,8 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`draft_indexes\` JSON NULL,
   \`create_time\` DATETIME(3) NULL,
   \`update_time\` DATETIME(3) NULL,
-  \`update_time_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`chunk_index\` DOUBLE NULL DEFAULT 0,
   \`index_status\` VARCHAR(64) NULL,
-  \`index_status_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
-  \`indexes_state\` TINYINT NOT NULL DEFAULT 2,
   \`index_error\` TINYINT(1) NULL,
   \`index_error_msg\` MEDIUMTEXT NULL,
   \`training_index_size\` DOUBLE NULL,

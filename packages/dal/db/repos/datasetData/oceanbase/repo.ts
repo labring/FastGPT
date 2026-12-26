@@ -28,7 +28,7 @@ import {
   datasetDataTrainingStatuses,
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
-import { DbConfigurationError, DbError, DbRecordCorruptedError } from '../../../errors';
+import { DbConfigurationError, DbRecordCorruptedError } from '../../../errors';
 import {
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
@@ -105,7 +105,6 @@ import {
 } from '../repo.type';
 import {
   DatasetDataIndexTableName,
-  DATASET_DATA_INDEXES_STATE,
   DatasetDataTableName,
   type DatasetDataDatabase,
   type DatasetDataIndexSelectableRow,
@@ -162,10 +161,8 @@ const PARENT_FULL_COLUMNS = [
   `${DatasetDataTableName}.draft_indexes`,
   `${DatasetDataTableName}.create_time`,
   `${DatasetDataTableName}.update_time`,
-  `${DatasetDataTableName}.update_time_is_null`,
   `${DatasetDataTableName}.chunk_index`,
   `${DatasetDataTableName}.index_status`,
-  `${DatasetDataTableName}.index_status_is_null`,
   `${DatasetDataTableName}.index_error`,
   `${DatasetDataTableName}.index_error_msg`,
   `${DatasetDataTableName}.training_index_size`,
@@ -178,7 +175,6 @@ const PARENT_RECALL_COLUMNS = [
   'd.dataset_id',
   'd.collection_id',
   'd.update_time',
-  'd.update_time_is_null',
   'd.q',
   'd.synonym_version',
   'd.team_id',
@@ -200,7 +196,6 @@ const PARENT_QUOTE_ITEM_COLUMNS = [
   'image_id',
   'history',
   'update_time',
-  'update_time_is_null',
   'chunk_index'
 ] as const;
 
@@ -214,7 +209,6 @@ const PARENT_LIST_ITEM_COLUMNS = [
   'chunk_index',
   'image_id',
   'index_status',
-  'index_status_is_null',
   'index_error',
   'index_error_msg'
 ] as const;
@@ -227,8 +221,7 @@ const PARENT_SYNONYM_SNAPSHOT_COLUMNS = [
   'q',
   'a',
   'image_desc_map',
-  'update_time',
-  'update_time_is_null'
+  'update_time'
 ] as const;
 
 const PARENT_ARCHIVE_IMAGE_COLUMNS = ['_id', 'collection_id', 'chunk_index', 'image_id'] as const;
@@ -249,14 +242,12 @@ const PARENT_TRAINING_WORK_COLUMNS = [
   'image_desc_map',
   'draft_indexes',
   'index_status',
-  'index_status_is_null',
   'training_index_size'
 ] as const;
 
 const PARENT_ENHANCEMENT_STATE_COLUMNS = [
   '_id',
   'index_status',
-  'index_status_is_null',
   'index_error',
   'draft_indexes'
 ] as const;
@@ -267,7 +258,6 @@ const PARENT_REBUILD_SNAPSHOT_COLUMNS = [
   `${DatasetDataTableName}.dataset_id`,
   `${DatasetDataTableName}.collection_id`,
   `${DatasetDataTableName}.update_time`,
-  `${DatasetDataTableName}.update_time_is_null`,
   `${DatasetDataTableName}.synonym_version`
 ] as const;
 
@@ -298,8 +288,6 @@ const LOCK_PARENT_COLUMNS = [
   'dataset_id',
   'collection_id',
   'update_time',
-  'update_time_is_null',
-  'indexes_state',
   'index_status',
   'index_error'
 ] as const;
@@ -378,22 +366,6 @@ const exactStatusInSql = (colRef: string, statuses: readonly string[]) => {
 
 const notErrorSql = (colRef: string) =>
   sql<SqlBool>`(${sql.ref(colRef)} IS NULL OR ${sql.ref(colRef)} <> 1)`;
-
-const decodeUpdateTime = (
-  updateTime: Date | null,
-  updateTimeIsNull: number
-): Date | null | undefined => {
-  if (updateTime !== null) return updateTime;
-  return updateTimeIsNull === 1 ? null : undefined;
-};
-
-const decodeIndexStatus = (
-  indexStatus: string | null,
-  indexStatusIsNull: number
-): string | null | undefined => {
-  if (indexStatus !== null) return indexStatus;
-  return indexStatusIsNull === 1 ? null : undefined;
-};
 
 const decodeOptionalJson = (value: unknown): unknown =>
   value === null || value === undefined ? undefined : parseOceanBaseJsonColumn(value);
@@ -484,9 +456,9 @@ const mapFullParentRow = (row: DatasetDataSelectableRow, indexes: JoinedIndexEnt
   indexes,
   draftIndexes: decodeOptionalJson(row.draft_indexes),
   createTime: row.create_time ?? undefined,
-  updateTime: decodeUpdateTime(row.update_time, row.update_time_is_null),
+  updateTime: row.update_time ?? undefined,
   chunkIndex: row.chunk_index,
-  indexStatus: decodeIndexStatus(row.index_status, row.index_status_is_null),
+  indexStatus: row.index_status ?? undefined,
   indexError: parseOceanBaseTinyIntBoolean(row.index_error),
   indexErrorMsg: row.index_error_msg,
   trainingIndexSize: row.training_index_size,
@@ -545,7 +517,7 @@ const runnableStatusList = (synonymEnabled: boolean): readonly string[] =>
 const buildRebuildableSql = (synonymVersion?: number): ReturnType<typeof sql<SqlBool>> => {
   const rebuildableStatus = sql<SqlBool>`(
     ${exactStatusInSql('index_status', [DatasetDataIndexStatusEnum.indexed, ...REBUILD_FAILED_STATUSES])}
-    OR (${sql.ref('index_status')} IS NULL AND ${sql.ref('index_status_is_null')} = 0)
+    OR ${sql.ref('index_status')} IS NULL
     OR (${exactStatusInSql('index_status', REBUILD_PROCESSING_STATUSES)} AND ${sql.ref('index_error')} = 1)
   )`;
   if (synonymVersion === undefined) {
@@ -875,13 +847,7 @@ export class OceanBaseDatasetDataRepository
       .execute()) as Array<
       Pick<
         DatasetDataSelectableRow,
-        | '_id'
-        | 'team_id'
-        | 'dataset_id'
-        | 'collection_id'
-        | 'update_time'
-        | 'update_time_is_null'
-        | 'synonym_version'
+        '_id' | 'team_id' | 'dataset_id' | 'collection_id' | 'update_time' | 'synonym_version'
       > &
         ChildItemRow
     >;
@@ -894,7 +860,7 @@ export class OceanBaseDatasetDataRepository
           teamId: group.parent.team_id,
           datasetId: group.parent.dataset_id,
           collectionId: group.parent.collection_id,
-          updateTime: decodeUpdateTime(group.parent.update_time, group.parent.update_time_is_null),
+          updateTime: group.parent.update_time ?? undefined,
           indexes: group.indexes,
           synonymVersion: group.parent.synonym_version
         },
@@ -977,7 +943,6 @@ export class OceanBaseDatasetDataRepository
               | 'dataset_id'
               | 'collection_id'
               | 'update_time'
-              | 'update_time_is_null'
               | 'q'
               | 'synonym_version'
               | 'team_id'
@@ -999,10 +964,7 @@ export class OceanBaseDatasetDataRepository
                   _id: group.parent._id,
                   datasetId: group.parent.dataset_id,
                   collectionId: group.parent.collection_id,
-                  updateTime: decodeUpdateTime(
-                    group.parent.update_time,
-                    group.parent.update_time_is_null
-                  ),
+                  updateTime: group.parent.update_time ?? undefined,
                   q: group.parent.q,
                   synonymVersion: group.parent.synonym_version,
                   teamId: group.parent.team_id,
@@ -1076,7 +1038,7 @@ export class OceanBaseDatasetDataRepository
                 a: row.a,
                 imageId: row.image_id,
                 history: decodeOptionalJson(row.history),
-                updateTime: decodeUpdateTime(row.update_time, row.update_time_is_null),
+                updateTime: row.update_time ?? undefined,
                 chunkIndex: row.chunk_index
               }
             ],
@@ -1145,7 +1107,7 @@ export class OceanBaseDatasetDataRepository
         a: row.a,
         imageId: row.image_id,
         history: decodeOptionalJson(row.history),
-        updateTime: decodeUpdateTime(row.update_time, row.update_time_is_null),
+        updateTime: row.update_time ?? undefined,
         chunkIndex: row.chunk_index
       },
       DatasetDataQuoteItemReadSchema
@@ -1208,7 +1170,7 @@ export class OceanBaseDatasetDataRepository
         a: row.a,
         imageId: row.image_id,
         history: decodeOptionalJson(row.history),
-        updateTime: decodeUpdateTime(row.update_time, row.update_time_is_null),
+        updateTime: row.update_time ?? undefined,
         chunkIndex: row.chunk_index
       })),
       DatasetDataQuoteItemReadSchema
@@ -1282,7 +1244,7 @@ export class OceanBaseDatasetDataRepository
         a: row.a,
         imageId: row.image_id,
         history: decodeOptionalJson(row.history),
-        updateTime: decodeUpdateTime(row.update_time, row.update_time_is_null),
+        updateTime: row.update_time ?? undefined,
         chunkIndex: row.chunk_index
       })),
       DatasetDataQuoteItemReadSchema
@@ -1376,7 +1338,6 @@ export class OceanBaseDatasetDataRepository
         | 'chunk_index'
         | 'image_id'
         | 'index_status'
-        | 'index_status_is_null'
         | 'index_error'
         | 'index_error_msg'
       >
@@ -1394,7 +1355,7 @@ export class OceanBaseDatasetDataRepository
           a: row.a,
           chunkIndex: row.chunk_index,
           imageId: row.image_id,
-          indexStatus: decodeIndexStatus(row.index_status, row.index_status_is_null),
+          indexStatus: row.index_status ?? undefined,
           indexError: parseOceanBaseTinyIntBoolean(row.index_error),
           indexErrorMsg: row.index_error_msg
         })),
@@ -1453,7 +1414,7 @@ export class OceanBaseDatasetDataRepository
                 q: row.q,
                 a: row.a,
                 imageDescMap: decodeOptionalJson(row.image_desc_map),
-                updateTime: decodeUpdateTime(row.update_time, row.update_time_is_null)
+                updateTime: row.update_time ?? undefined
               }
             ],
             DatasetDataSynonymSnapshotReadSchema
@@ -2590,7 +2551,7 @@ export class OceanBaseDatasetDataRepository
         (eb) => eb.fn.countAll<string | number>().as('count'),
         sql<
           string | number
-        >`SUM(CASE WHEN ${sqlIndexedBinaryEq('index_status', DatasetDataIndexStatusEnum.indexed)} OR (${sql.ref('index_status')} IS NULL AND ${sql.ref('index_status_is_null')} = 0) THEN 1 ELSE 0 END)`.as(
+        >`SUM(CASE WHEN ${sqlIndexedBinaryEq('index_status', DatasetDataIndexStatusEnum.indexed)} OR ${sql.ref('index_status')} IS NULL THEN 1 ELSE 0 END)`.as(
           'trainedCount'
         ),
         ...buildTrainingStatusCountExpressions(),
@@ -2966,7 +2927,7 @@ export class OceanBaseDatasetDataRepository
         imageId: row.image_id,
         imageDescMap: decodeOptionalJson(row.image_desc_map),
         draftIndexes: decodeOptionalJson(row.draft_indexes),
-        indexStatus: decodeIndexStatus(row.index_status, row.index_status_is_null),
+        indexStatus: row.index_status ?? undefined,
         trainingIndexSize: row.training_index_size
       })),
       DatasetDataTrainingWorkItemReadSchema
@@ -3024,7 +2985,7 @@ export class OceanBaseDatasetDataRepository
         imageId: row.image_id,
         imageDescMap: decodeOptionalJson(row.image_desc_map),
         draftIndexes: decodeOptionalJson(row.draft_indexes),
-        indexStatus: decodeIndexStatus(row.index_status, row.index_status_is_null),
+        indexStatus: row.index_status ?? undefined,
         trainingIndexSize: row.training_index_size
       },
       DatasetDataTrainingWorkItemReadSchema
@@ -3081,7 +3042,7 @@ export class OceanBaseDatasetDataRepository
         // 1:1 对齐 Mongo bulkWrite：显式 indexStatus: claim.pending 覆盖可运行集合条件；回读 SELECT 保留 runnableStatuses 过滤。
         await executor
           .updateTable(DatasetDataTableName)
-          .set({ index_status: claim.running, index_status_is_null: 0 })
+          .set({ index_status: claim.running })
           .where('team_id', '=', normalizedTeamId)
           .where('dataset_id', '=', normalizedDatasetId)
           .where('collection_id', '=', normalizedCollectionId)
@@ -3120,7 +3081,7 @@ export class OceanBaseDatasetDataRepository
                 imageId: row.image_id,
                 imageDescMap: decodeOptionalJson(row.image_desc_map),
                 draftIndexes: decodeOptionalJson(row.draft_indexes),
-                indexStatus: decodeIndexStatus(row.index_status, row.index_status_is_null),
+                indexStatus: row.index_status ?? undefined,
                 trainingIndexSize: row.training_index_size
               }
             ],
@@ -3270,7 +3231,7 @@ export class OceanBaseDatasetDataRepository
 
     const row = await executor
       .selectFrom(DatasetDataTableName)
-      .select(['_id', 'index_status', 'index_status_is_null', 'index_error'])
+      .select(['_id', 'index_status', 'index_error'])
       .where('_id', '=', normalizedId)
       .where('team_id', '=', normalizedTeamId)
       .where('dataset_id', '=', normalizedDatasetId)
@@ -3281,7 +3242,7 @@ export class OceanBaseDatasetDataRepository
     return this.parseRow(
       {
         _id: row._id,
-        indexStatus: decodeIndexStatus(row.index_status, row.index_status_is_null),
+        indexStatus: row.index_status ?? undefined,
         indexError: parseOceanBaseTinyIntBoolean(row.index_error)
       },
       DatasetDataEnhancementStateReadSchema
@@ -3343,7 +3304,6 @@ export class OceanBaseDatasetDataRepository
       if (latest.index_status === expectedStatus && latest.index_error !== 1) {
         const updatePayload: UpdateObject<DatasetDataDatabase, typeof DatasetDataTableName> = {
           index_status: nextStatus,
-          index_status_is_null: 0,
           ...(patch?.q !== undefined ? { q: sqlOceanBaseUtf8Bin(patch.q) } : {}),
           ...(patch?.imageDescMap !== undefined
             ? { image_desc_map: sqlOceanBaseJson(patch.imageDescMap) }
@@ -3369,7 +3329,7 @@ export class OceanBaseDatasetDataRepository
       const parsedLatest = this.parseRow(
         {
           _id: latest._id,
-          indexStatus: decodeIndexStatus(latest.index_status, latest.index_status_is_null),
+          indexStatus: latest.index_status ?? undefined,
           indexError: parseOceanBaseTinyIntBoolean(latest.index_error)
         },
         DatasetDataEnhancementStateReadSchema
@@ -3464,7 +3424,7 @@ export class OceanBaseDatasetDataRepository
     // 1:1 对齐 Mongo updateOne：显式 indexStatus: expectedStatus 覆盖 buildRunnableIndexMatch 集合条件。
     const res = await executor
       .updateTable(DatasetDataTableName)
-      .set({ index_status: nextStatus, index_status_is_null: 0 })
+      .set({ index_status: nextStatus })
       .where('team_id', '=', normalizedTeamId)
       .where('dataset_id', '=', normalizedDatasetId)
       .where('collection_id', '=', normalizedCollectionId)
@@ -3498,7 +3458,6 @@ export class OceanBaseDatasetDataRepository
           .updateTable(DatasetDataTableName)
           .set({
             index_status: indexStatus,
-            index_status_is_null: 0,
             index_error: null,
             index_error_msg: null,
             training_index_size: null,
@@ -3566,7 +3525,6 @@ export class OceanBaseDatasetDataRepository
           chunk_index: edit.chunkIndex
         }),
         index_status: nextStatus,
-        index_status_is_null: 0,
         index_error: null,
         index_error_msg: null
       })
@@ -3685,7 +3643,6 @@ export class OceanBaseDatasetDataRepository
           WHEN ${sqlIndexedBinaryEq('index_status', DatasetDataIndexStatusEnum.rebuildSynonymFailed)} THEN ${DatasetDataIndexStageEnum.rebuildSynonymPending}
           ELSE ${sql.ref('index_status')}
         END`,
-        index_status_is_null: 0,
         index_error: null,
         index_error_msg: null
       })
@@ -3741,7 +3698,6 @@ export class OceanBaseDatasetDataRepository
       .updateTable(DatasetDataTableName)
       .set({
         index_status: DatasetDataIndexStatusEnum.error,
-        index_status_is_null: 0,
         index_error_msg: sqlOceanBaseUtf8Bin(errorMsg),
         index_error: null
       })
@@ -3841,11 +3797,8 @@ export class OceanBaseDatasetDataRepository
         draft_indexes: sqlOceanBaseNullableJson(parsed.draftIndexes),
         create_time: createTime,
         update_time: updateTime,
-        update_time_is_null: 0,
         chunk_index: chunkIndex,
         index_status: parsed.indexStatus ?? null,
-        index_status_is_null: 0,
-        indexes_state: DATASET_DATA_INDEXES_STATE.array,
         index_error: parsed.indexError !== undefined ? (parsed.indexError ? 1 : 0) : null,
         index_error_msg: sqlOceanBaseNullableUtf8Bin(parsed.indexErrorMsg),
         training_index_size: parsed.trainingIndexSize ?? null,
@@ -3994,11 +3947,8 @@ export class OceanBaseDatasetDataRepository
         q: sqlOceanBaseUtf8Bin(q),
         a: sqlOceanBaseUtf8Bin(a),
         update_time: nextUpdateTime,
-        update_time_is_null: 0,
         draft_indexes: null,
         index_status: null,
-        index_status_is_null: 0,
-        indexes_state: DATASET_DATA_INDEXES_STATE.array,
         index_error: null,
         training_index_size: null,
         index_error_msg: null,
@@ -4082,12 +4032,10 @@ export class OceanBaseDatasetDataRepository
 
       const updatePayload: UpdateObject<DatasetDataDatabase, typeof DatasetDataTableName> = {
         index_status: null,
-        index_status_is_null: 0,
-        indexes_state: DATASET_DATA_INDEXES_STATE.array,
         index_error: null,
         training_index_size: null,
         index_error_msg: null,
-        ...(updateTime !== undefined ? { update_time: updateTime, update_time_is_null: 0 } : {}),
+        ...(updateTime !== undefined ? { update_time: updateTime } : {}),
         ...(synonymVersion !== undefined ? { synonym_version: synonymVersion } : {}),
         ...(clearSynonymRebuildingVersion ? { synonym_rebuilding_version: null } : {})
       };
@@ -4201,11 +4149,8 @@ export class OceanBaseDatasetDataRepository
           q: sqlOceanBaseUtf8Bin(q),
           a: sqlOceanBaseUtf8Bin(a),
           update_time: updateTime ?? new Date(),
-          update_time_is_null: 0,
           draft_indexes: null,
           index_status: null,
-          index_status_is_null: 0,
-          indexes_state: DATASET_DATA_INDEXES_STATE.array,
           index_error: null,
           training_index_size: null,
           index_error_msg: null,
@@ -4297,7 +4242,7 @@ export class OceanBaseDatasetDataRepository
         .executeTakeFirst();
       await exec
         .updateTable(DatasetDataTableName)
-        .set({ update_time: updateTime ?? new Date(), update_time_is_null: 0 })
+        .set({ update_time: updateTime ?? new Date() })
         .where('_id', '=', normalizedId)
         .executeTakeFirst();
       // 对齐 Mongo matchedCount 语义（与 updateRebuiltIndexes 一致）：父行已加锁且目标向量与前置条件全部命中即返回 1。
@@ -4345,13 +4290,6 @@ export class OceanBaseDatasetDataRepository
       ) {
         return 0;
       }
-      // 对齐 Mongo $push：允许历史缺失字段晋升为数组，显式 null 拒绝且零写入。
-      if (parent.indexes_state === DATASET_DATA_INDEXES_STATE.null) {
-        throw new DbError({
-          code: 'DB_OPERATION_FAILED',
-          message: "The field 'indexes' must be an array but is of type null"
-        });
-      }
 
       const nextIndexes = [
         nextEntry,
@@ -4374,9 +4312,7 @@ export class OceanBaseDatasetDataRepository
       await exec
         .updateTable(DatasetDataTableName)
         .set({
-          update_time: updateTime ?? new Date(),
-          update_time_is_null: 0,
-          indexes_state: DATASET_DATA_INDEXES_STATE.array
+          update_time: updateTime ?? new Date()
         })
         .where('_id', '=', normalizedId)
         .executeTakeFirst();
@@ -4402,10 +4338,6 @@ export class OceanBaseDatasetDataRepository
       const locked = await this.lockParentAndIndexes(exec, normalizedId);
       if (locked === null) return 0;
       const { parent, indexes: existingIndexes } = locked;
-      // 对齐 Mongo indexes: { $type: 'array' } 守卫：历史缺失或 null 脏行不改时间并返回 0。
-      if (parent.indexes_state !== DATASET_DATA_INDEXES_STATE.array) {
-        return 0;
-      }
 
       const nextUpdateTime = updateTime ?? new Date();
       const remaining = existingIndexes.filter(
@@ -4413,9 +4345,7 @@ export class OceanBaseDatasetDataRepository
       );
       const indexesChanged = remaining.length !== existingIndexes.length;
       const timeChanged =
-        parent.update_time_is_null === 1 ||
-        parent.update_time === null ||
-        parent.update_time.getTime() !== nextUpdateTime.getTime();
+        parent.update_time === null || parent.update_time.getTime() !== nextUpdateTime.getTime();
 
       if (indexesChanged) {
         await this.replaceChildIndexes({
@@ -4436,7 +4366,7 @@ export class OceanBaseDatasetDataRepository
       if (timeChanged) {
         await exec
           .updateTable(DatasetDataTableName)
-          .set({ update_time: nextUpdateTime, update_time_is_null: 0 })
+          .set({ update_time: nextUpdateTime })
           .where('_id', '=', normalizedId)
           .executeTakeFirst();
       }

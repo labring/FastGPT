@@ -537,6 +537,99 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
       });
 
       if (backend.dialect === 'oceanbase') {
+        it('persists scope_key as a STORED generated column and enforces concurrent unique conflicts while allowing NULL team_id rows', async () => {
+          const obDb = getOceanBaseExecutor<AIModelCatalogDatabase>();
+          const meta = await sql<{ column_name: string; column_type: string; extra: string }>`
+            SELECT COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type, EXTRA AS extra
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = ${AIModelCatalogTableName}
+              AND COLUMN_NAME = 'scope_key'
+          `.execute(obDb);
+          expect(meta.rows).toHaveLength(1);
+          expect(meta.rows[0]?.extra.toUpperCase()).toContain('STORED GENERATED');
+          expect(meta.rows[0]?.extra.toUpperCase()).not.toContain('VIRTUAL');
+          expect(meta.rows[0]?.column_type.toLowerCase()).toBe('varchar(40)');
+
+          // 并发直插 system 作用域：仅允许 1 行成功，其余触发 fg_ai_model_cat_scope_key 唯一冲突
+          const systemResults = await Promise.allSettled(
+            Array.from({ length: 4 }, () =>
+              ctx.insertRawRow({
+                table: AIModelCatalogTableName,
+                row: {
+                  _id: createEntityId(),
+                  scope: ModelScopeEnum.system,
+                  team_id: null,
+                  default_model_ids: JSON.stringify({}),
+                  catalog_revision: 0
+                }
+              })
+            )
+          );
+          expect(systemResults.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+          const systemRejected = systemResults.filter(
+            (result): result is PromiseRejectedResult => result.status === 'rejected'
+          );
+          expect(systemRejected).toHaveLength(3);
+          for (const rejected of systemRejected) {
+            expect(String(rejected.reason)).toMatch(/Duplicate entry.*fg_ai_model_cat_scope_key/i);
+          }
+
+          // 并发直插同一 team_id 作用域：仅允许 1 行成功，其余触发 fg_ai_model_cat_scope_key 唯一冲突
+          const teamId = createEntityId();
+          const teamResults = await Promise.allSettled(
+            Array.from({ length: 4 }, () =>
+              ctx.insertRawRow({
+                table: AIModelCatalogTableName,
+                row: {
+                  _id: createEntityId(),
+                  scope: ModelScopeEnum.team,
+                  team_id: teamId,
+                  default_model_ids: JSON.stringify({}),
+                  catalog_revision: 0
+                }
+              })
+            )
+          );
+          expect(teamResults.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+          const teamRejected = teamResults.filter(
+            (result): result is PromiseRejectedResult => result.status === 'rejected'
+          );
+          expect(teamRejected).toHaveLength(3);
+          for (const rejected of teamRejected) {
+            expect(String(rejected.reason)).toMatch(/Duplicate entry.*fg_ai_model_cat_scope_key/i);
+          }
+
+          // 缺失 team_id 的 team 行生成 NULL scope_key，不相互冲突
+          await ctx.insertRawRow({
+            table: AIModelCatalogTableName,
+            row: {
+              _id: createEntityId(),
+              scope: ModelScopeEnum.team,
+              team_id: null,
+              default_model_ids: JSON.stringify({}),
+              catalog_revision: 0
+            }
+          });
+          await ctx.insertRawRow({
+            table: AIModelCatalogTableName,
+            row: {
+              _id: createEntityId(),
+              scope: ModelScopeEnum.team,
+              team_id: null,
+              default_model_ids: JSON.stringify({}),
+              catalog_revision: 0
+            }
+          });
+          const nullTeamRows = await obDb
+            .selectFrom(AIModelCatalogTableName)
+            .select(['_id'])
+            .where('scope', '=', ModelScopeEnum.team)
+            .where('team_id', 'is', null)
+            .execute();
+          expect(nullTeamRows).toHaveLength(2);
+        });
+
         it('maps duplicate pending scan revision conflicts to the child table primary key', async () => {
           const scope = { scope: ModelScopeEnum.system } as const;
           const seededCatalogId = createEntityId();

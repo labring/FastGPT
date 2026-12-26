@@ -1,16 +1,13 @@
 import { sql, type Kysely } from 'kysely';
 import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbUniqueConflictError,
-  hasDbErrorCode
-} from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -442,6 +439,7 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
     expect(USAGE_OCEANBASE_DDL).toContain('KEY `fg_usages_team_time_id`');
     expect(USAGE_OCEANBASE_DDL).toContain('KEY `fg_usages_time_id`');
     expect(USAGE_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+    expect(USAGE_OCEANBASE_DDL).not.toContain('explicit_null_mask');
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
       // 模拟无 IANA 时区名表场景：CONVERT_TZ 返回 bucket_key: null，触发 15 分钟 UTC 切片重分桶降级
@@ -1149,7 +1147,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             tmb_id: tmbId,
             source: UsageSourceEnum.training,
             total_points: null,
-            explicit_null_mask: 1 << 4,
             time: initialTime
           }
         }),
@@ -1162,7 +1159,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             source: UsageSourceEnum.training,
             total_points: 0,
             training_collection_id: null,
-            explicit_null_mask: 1 << 3,
             time: initialTime
           }
         }),
@@ -1175,7 +1171,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             source: UsageSourceEnum.training,
             total_points: 0,
             dataset_id: null,
-            explicit_null_mask: 1 << 2,
             time: initialTime
           }
         })
@@ -1197,20 +1192,33 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       ]);
       expect([race1, race2].filter(Boolean)).toHaveLength(1);
 
-      for (const badId of [
-        alreadyClaimedId,
-        nonZeroId,
-        wrongSourceId,
-        nullPointsId,
-        nullCollectionId,
-        nullDatasetId
-      ]) {
+      for (const badId of [alreadyClaimedId, nonZeroId, wrongSourceId, nullPointsId]) {
         expect(
           await repo.claimTrainingBill({
             teamId,
             usageId: badId,
             datasetId,
             trainingCollectionId: collectionA
+          })
+        ).toBe(false);
+      }
+
+      // 方案 A 两态语义：training_collection_id IS NULL / dataset_id IS NULL 均视为未绑定可原子认领一次
+      for (const nullableId of [nullCollectionId, nullDatasetId]) {
+        expect(
+          await repo.claimTrainingBill({
+            teamId,
+            usageId: nullableId,
+            datasetId,
+            trainingCollectionId: collectionA
+          })
+        ).toBe(true);
+        expect(
+          await repo.claimTrainingBill({
+            teamId,
+            usageId: nullableId,
+            datasetId,
+            trainingCollectionId: collectionB
           })
         ).toBe(false);
       }
@@ -1924,9 +1932,19 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     } else {
       const obDb = getOceanBaseDb();
       const otherTeamId = createEntityId();
+      const claimableTrainingId = createEntityId();
       const olderNoiseTime = buildRecentDate(20);
       await repo.createMany({
         items: [
+          {
+            _id: claimableTrainingId,
+            teamId,
+            tmbId: tmbA,
+            source: UsageSourceEnum.training,
+            appName: 'Claimable Training Bill',
+            totalPoints: 0,
+            time: insideTime
+          },
           ...Array.from({ length: 20 }, () => ({
             teamId: otherTeamId,
             tmbId: createEntityId(),
@@ -2074,15 +2092,16 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         label: 'usage.aggregateAdminCostPoints'
       });
 
-      const claimCaptured = await captureRolledBackTx((tx) =>
-        repo.claimTrainingBill({
+      const claimCaptured = await captureRolledBackTx(async (tx) => {
+        const claimed = await repo.claimTrainingBill({
           teamId,
-          usageId: id1.toHexString(),
+          usageId: claimableTrainingId,
           datasetId: createEntityId(),
           trainingCollectionId: createEntityId(),
           tx
-        })
-      );
+        });
+        expect(claimed).toBe(true);
+      });
       await assertOceanBaseExplainEntries({
         captured: claimCaptured,
         explainQueries,
@@ -2486,7 +2505,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     }
   });
 
-  it('preserves default predicates and nullable source handling identically across dashboard, list, and export', async () => {
+  it('preserves default predicates and nullable source handling (Mongo three-state vs OceanBase two-state)', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -2671,7 +2690,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             team_id: teamId,
             tmb_id: tmbId,
             source: null,
-            explicit_null_mask: 1 << 0,
             app_name: 'Legacy null source',
             total_points: 0,
             time: bucketTime
@@ -2684,7 +2702,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             team_id: teamId,
             tmb_id: tmbId,
             source: null,
-            explicit_null_mask: 0,
             app_name: 'Missing source',
             total_points: 5,
             time: bucketTime
@@ -2698,7 +2715,6 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             tmb_id: tmbId,
             source: UsageSourceEnum.api,
             app_name: null,
-            explicit_null_mask: 0,
             total_points: 3,
             time: bucketTime
           }
@@ -2730,11 +2746,13 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         dateStart,
         dateEnd
       });
-      expect(page.total).toBe(3);
-      expect(page.list[0]).toMatchObject({
-        _id: nullSourceId.toHexString(),
-        source: UNKNOWN_ENUM_VALUE
-      });
+      // 方案 A 两态语义：默认筛选 source IS NOT NULL AND app_name IS NOT NULL，排除 NULL 行
+      expect(page.total).toBe(2);
+      expect(page.list.map((item) => item._id)).toEqual([
+        numZeroId.toHexString(),
+        numThreeId.toHexString()
+      ]);
+      expect(page.list.map((item) => item._id)).not.toContain(nullSourceId.toHexString());
       expect(page.list.map((item) => item._id)).not.toContain(missingAppNameId.toHexString());
       expect(page.list.map((item) => item._id)).not.toContain(missingSourceId.toHexString());
 
@@ -2745,17 +2763,183 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         dateEnd,
         limit: 10
       });
-      expect(exportPage.items).toHaveLength(3);
-      expect(exportPage.items[0]).toMatchObject({
-        _id: nullSourceId.toHexString(),
-        source: '',
-        appName: 'Legacy null source',
-        totalPoints: 0
-      });
+      expect(exportPage.items.map((item) => item._id)).toEqual([
+        numZeroId.toHexString(),
+        numThreeId.toHexString()
+      ]);
     }
   });
 
-  it('enforces 360-day TTL, explicit null totalPoints TypeMismatch, and line-1 createMany session guard on OceanBase', async () => {
+  it('returns empty results for invalid teamId under valid session/window/all scope and rejects invalid usageId without partial bulk writes', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sampleTime = buildRecentDate(2, 'T12:00:00.000Z');
+    const dateStart = new Date(sampleTime.getTime() - 60_000);
+    const dateEnd = new Date(sampleTime.getTime() + 60_000);
+
+    const billId = createEntityId();
+    const trainingBillId = createEntityId();
+    await repo.createMany({
+      items: [
+        {
+          _id: billId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.api,
+          appName: 'Valid Bill',
+          totalPoints: 4,
+          time: sampleTime
+        },
+        {
+          _id: trainingBillId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.training,
+          appName: 'Valid Training',
+          totalPoints: 0,
+          time: sampleTime
+        }
+      ]
+    });
+
+    // 基线正例：确认有效团队在同会话/时间窗/scope: all 下确有数据，避免空表假通过
+    const validFilter = {
+      teamId,
+      scope: { kind: 'all' as const },
+      dateStart,
+      dateEnd
+    };
+    expect((await repo.findTeamPage(validFilter)).total).toBe(2);
+    expect((await repo.findTeamExportPage(validFilter)).items).toHaveLength(2);
+    expect(
+      await repo.aggregateTeamDashboardPoints({
+        ...validFilter,
+        timezone: 'UTC',
+        granularity: 'day'
+      })
+    ).toEqual([
+      { date: new Date(`${sampleTime.toISOString().slice(0, 10)}T00:00:00.000Z`), totalPoints: 4 }
+    ]);
+
+    // 有效会话、有效时间窗与 scope: all 下传入非法 teamId，列表、导出与看板均短路返回空结果（含显式事务会话）
+    const invalidTeamFilter = {
+      teamId: 'invalid-id',
+      scope: { kind: 'all' as const },
+      dateStart,
+      dateEnd
+    };
+    expect(await repo.findTeamPage(invalidTeamFilter)).toEqual({ total: 0, list: [] });
+    expect(await repo.findTeamExportPage(invalidTeamFilter)).toEqual({ items: [] });
+    expect(
+      await repo.aggregateTeamDashboardPoints({
+        ...invalidTeamFilter,
+        timezone: 'UTC',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    await runInTransaction(
+      async (tx) => {
+        expect(await repo.findTeamPage({ ...invalidTeamFilter, tx })).toEqual({
+          total: 0,
+          list: []
+        });
+        expect(await repo.findTeamExportPage({ ...invalidTeamFilter, tx })).toEqual({
+          items: []
+        });
+        expect(
+          await repo.aggregateTeamDashboardPoints({
+            ...invalidTeamFilter,
+            timezone: 'UTC',
+            granularity: 'day',
+            tx
+          })
+        ).toEqual([]);
+      },
+      { repos: [UsageRepoToken] }
+    );
+
+    // 认领、单笔与批量累加传入非法 usageId 必须在写入前抛 ZodError
+    const expectInvalidUsageIdError = async (run: () => Promise<unknown>) => {
+      let caught: unknown;
+      try {
+        await run();
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ZodError);
+      expect((caught as ZodError).issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: ['usageId'] })])
+      );
+    };
+
+    await expectInvalidUsageIdError(() =>
+      repo.claimTrainingBill({
+        teamId,
+        usageId: 'invalid-usage-id',
+        datasetId: createEntityId(),
+        trainingCollectionId: createEntityId()
+      })
+    );
+    await expectInvalidUsageIdError(() =>
+      repo.incrementPoints({
+        teamId,
+        usageId: 'invalid-usage-id',
+        totalPointsDelta: 5
+      })
+    );
+    await expectInvalidUsageIdError(() =>
+      repo.bulkIncrementPoints({
+        items: [
+          {
+            teamId,
+            usageId: billId,
+            totalPointsDelta: 5,
+            bumpVersion: true,
+            touchTime: true
+          },
+          {
+            teamId,
+            usageId: 'invalid-usage-id',
+            totalPointsDelta: 1
+          }
+        ]
+      })
+    );
+
+    // 核对批量首项合法账单与训练账单均未被部分写入
+    if (ctx.dialect === 'mongo') {
+      const [billDoc, trainingDoc] = await Promise.all([
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(billId) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(trainingBillId) })
+      ]);
+      expect(billDoc?.totalPoints).toBe(4);
+      expect(billDoc?.__v).toBe(0);
+      expect(billDoc?.time).toEqual(sampleTime);
+      expect(trainingDoc?.trainingCollectionId).toBeUndefined();
+      expect(trainingDoc?.time).toEqual(sampleTime);
+    } else {
+      const [billRow, trainingRow] = await Promise.all([
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', billId)
+          .executeTakeFirstOrThrow(),
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', trainingBillId)
+          .executeTakeFirstOrThrow()
+      ]);
+      expect(billRow.total_points).toBe(4);
+      expect(billRow.version).toBe(0);
+      expect(billRow.time).toEqual(sampleTime);
+      expect(trainingRow.training_collection_id).toBeNull();
+      expect(trainingRow.time).toEqual(sampleTime);
+    }
+  });
+
+  it('enforces 360-day TTL, NULL totalPoints COALESCE increment, and line-1 createMany session guard on OceanBase', async () => {
     if (ctx.dialect !== 'oceanbase') {
       return;
     }
@@ -2763,7 +2947,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const expiredId = createEntityId();
-    const explicitNullPointsId = createEntityId();
+    const nullPointsId = createEntityId();
     const expiredTime = new Date(Date.now() - 361 * DAY_MS);
     const recentTime = buildRecentDate(1);
 
@@ -2782,13 +2966,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     await ctx.insertRawRow({
       table: UsageTableName,
       row: {
-        _id: explicitNullPointsId,
+        _id: nullPointsId,
         team_id: teamId,
         tmb_id: tmbId,
         source: UsageSourceEnum.api,
         app_name: 'Null Points App',
         total_points: null,
-        explicit_null_mask: 1 << 4,
         time: recentTime
       }
     });
@@ -2815,7 +2998,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           dateEnd: rangeEnd
         })
       ).items.map((item) => item._id)
-    ).toEqual([explicitNullPointsId]);
+    ).toEqual([nullPointsId]);
     expect(
       await repo.aggregateTeamDashboardPoints({
         teamId,
@@ -2859,24 +3042,20 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       .executeTakeFirstOrThrow();
     expect(expiredAfter.time.getTime()).toBeLessThan(Date.now() - 360 * DAY_MS);
 
-    // 显式 null totalPoints 累加拒绝修改并携带 code 14（供结算隔离坏单）
-    let nullIncError: unknown;
-    try {
+    // 方案 A 两态语义：SQL NULL total_points 累加直接走 COALESCE(total_points, 0) + delta
+    expect(
       await repo.incrementPoints({
         teamId,
-        usageId: explicitNullPointsId,
+        usageId: nullPointsId,
         totalPointsDelta: 5
-      });
-    } catch (err) {
-      nullIncError = err;
-    }
-    expect(hasDbErrorCode(nullIncError, 14)).toBe(true);
+      })
+    ).toBe(true);
     const nullAfter = await getOceanBaseDb()
       .selectFrom(UsageTableName)
       .select('total_points')
-      .where('_id', '=', explicitNullPointsId)
+      .where('_id', '=', nullPointsId)
       .executeTakeFirstOrThrow();
-    expect(nullAfter.total_points).toBeNull();
+    expect(nullAfter.total_points).toBe(5);
 
     // createMany 外方言会话 + 非法非空载荷首行抛 DbConfigurationError（而非 ZodError）
     const foreignManaged = createManagedDbSession({

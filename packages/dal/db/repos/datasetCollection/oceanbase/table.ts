@@ -115,6 +115,9 @@ export type DatasetCollectionDatabase = {
  *   利用 SQL `NULL != NULL` 1:1 复刻 Mongo 部分唯一索引 `{ externalFileId: { $exists: true } }`，同时杜绝超长截断与 `PAD SPACE` 尾空格误撞；
  * - 提取 `training_status`/`training_paused_at`/`training_revision`/`training_run_id`/`training_parse_*` 等标量列支撑 CAS 与暂停扫描索引，
  *   配合 `training_json` 完整保存 `runningItems` 与解析辅助载荷；
+ * - `name_sort_key`（`VARBINARY(2048)`）用于按原始 UTF-8 字节序（NO-PAD，免疫 `NO_BACKSLASH_ESCAPES`）索引排序，
+ *   由全部 5 条 `name` 写路径同步双写：`createMany`、`updateMetadataById`、`bulkRename`、
+ *   `commitTrainingParseStaging`、`completeTrainingParse`；
  * - `tags_json` 完整保留原始标签数组形态与顺序，检索过滤与 `DISTINCT` 枚举由 ER 子表 `dataset_collection_tag_values` 承载。
  */
 export const DATASET_COLLECTION_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`dataset_collections\` (

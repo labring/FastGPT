@@ -991,6 +991,10 @@ const mapChunkSettingsFromRow = (row: {
   qaPrompt: row.qa_prompt
 });
 
+/**
+ * 构造解析暂存/完结阶段对集合主表的局部更新字段。
+ * 只要传入 `name`，必须同步写入 `name_sort_key`（`VARBINARY` UTF-8 字节绑定），防止排序索引与 `name` 漂移。
+ */
 const buildParseCollectionUpdateSet = (
   update?: (
     | { name?: undefined; nameSortKey?: undefined }

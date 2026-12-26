@@ -28,7 +28,7 @@ export type AIModelCatalogDatabase = {
 /**
  * AIModelCatalog（`ai_default_models`）表的 OceanBase（MySQL 兼容模式）原生建表 DDL。
  *
- * - 通过虚拟生成列 `scope_key`（`'system'` / `'team:<team_id>'`，缺失 `team_id` 的 team 行归 `NULL`）
+ * - 通过持久化生成列（STORED）`scope_key`（`'system'` / `'team:<team_id>'`，缺失 `team_id` 的 team 行归 `NULL`）
  *   等价映射 MongoDB 两条部分唯一索引（规避 SQL `UNIQUE KEY` 对 `NULL != NULL` 的语义差异）；
  * - 待办扫描批次按四信号拆表至 `ai_default_model_pending_scans`，避免单行 JSON 数组无上限膨胀与整列重写；
  * - 显式声明 `utf8mb4_bin` 区分大小写。
@@ -37,7 +37,7 @@ export const AI_MODEL_CATALOG_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`ai_d
   \`_id\` VARCHAR(24) NOT NULL,
   \`scope\` VARCHAR(32) NOT NULL,
   \`team_id\` VARCHAR(24) NULL,
-  \`scope_key\` VARCHAR(40) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' THEN 'system' WHEN \`scope\` = 'team' AND \`team_id\` IS NOT NULL THEN CONCAT('team:', \`team_id\`) ELSE NULL END) VIRTUAL,
+  \`scope_key\` VARCHAR(40) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' THEN 'system' WHEN \`scope\` = 'team' AND \`team_id\` IS NOT NULL THEN CONCAT('team:', \`team_id\`) ELSE NULL END) STORED,
   \`default_model_ids\` JSON NULL,
   \`catalog_revision\` DOUBLE NULL,
   PRIMARY KEY (\`_id\`),
