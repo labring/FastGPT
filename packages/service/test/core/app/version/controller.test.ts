@@ -93,6 +93,7 @@ import {
   getAppDraftVersion,
   getAppDraftWorkflow,
   getAppLatestVersion,
+  getAppPublishedVersionId,
   getAppPublishedWorkflowMap,
   getAppVersionById,
   normalizeAppWorkflow,
@@ -1122,5 +1123,44 @@ describe('updateAppPublishedVersion', () => {
         tx
       })
     ).rejects.toBeInstanceOf(DbTransactionConflictError);
+  });
+
+  it('forces primary reads (useReadReplica: false) across all lookups in getAppPublishedVersionId', async () => {
+    const appId = '507f1f77bcf86cd799439011';
+    const pointerVerId = '507f1f77bcf86cd799439012';
+    const fallbackVerId = '507f1f77bcf86cd799439013';
+
+    findPublishedPointerByIdMock.mockResolvedValueOnce({
+      _id: appId,
+      publishedVersionId: pointerVerId
+    });
+    findIdByIdAndAppIdMock.mockResolvedValueOnce(pointerVerId);
+    expect(await getAppPublishedVersionId({ appId })).toBe(pointerVerId);
+    expect(findPublishedPointerByIdMock).toHaveBeenCalledWith({
+      id: appId,
+      tx: undefined,
+      useReadReplica: false
+    });
+    expect(findIdByIdAndAppIdMock).toHaveBeenCalledWith({
+      id: pointerVerId,
+      appId,
+      tx: undefined,
+      useReadReplica: false
+    });
+    expect(findLatestPublishedIdByAppIdMock).not.toHaveBeenCalled();
+
+    // Pointer missing/stale falls back to findLatestPublishedIdByAppId with useReadReplica: false
+    findPublishedPointerByIdMock.mockResolvedValueOnce({
+      _id: appId,
+      publishedVersionId: pointerVerId
+    });
+    findIdByIdAndAppIdMock.mockResolvedValueOnce(null);
+    findLatestPublishedIdByAppIdMock.mockResolvedValueOnce(fallbackVerId);
+    expect(await getAppPublishedVersionId({ appId })).toBe(fallbackVerId);
+    expect(findLatestPublishedIdByAppIdMock).toHaveBeenCalledWith({
+      appId,
+      tx: undefined,
+      useReadReplica: false
+    });
   });
 });

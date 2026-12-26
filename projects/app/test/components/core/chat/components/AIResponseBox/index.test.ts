@@ -1,9 +1,10 @@
-import React from 'react';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type {
   ClientInteractiveCard,
@@ -17,6 +18,7 @@ import RenderUserSelectInteractive from '@/components/core/chat/components/AIRes
 const mockContext = vi.hoisted(() => ({
   chatRecords: [] as ChatItemMiniType[],
   continueInteractive: vi.fn(),
+  focusInterrupt: vi.fn() as ReturnType<typeof vi.fn> | undefined,
   lastButtonOnClick: undefined as (() => void) | undefined,
   lastSelectProps: undefined as
     | { interactiveParams: any; isDisabled?: boolean; onSelect: (value: string) => void }
@@ -42,18 +44,37 @@ vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children),
   Flex: ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', null, children),
+  Collapse: ({
+    in: isOpen,
+    unmountOnExit,
+    children
+  }: {
+    in?: boolean;
+    unmountOnExit?: boolean;
+    children?: React.ReactNode;
+  }) =>
+    !isOpen && unmountOnExit
+      ? null
+      : React.createElement('div', { 'data-collapse': String(Boolean(isOpen)) }, children),
   Button: ({
     children,
     onClick,
-    isDisabled
+    isDisabled,
+    'aria-expanded': ariaExpanded
   }: {
     children?: React.ReactNode;
     onClick?: () => void;
     isDisabled?: boolean;
+    'aria-expanded'?: boolean;
   }) => {
     mockContext.lastButtonOnClick = onClick;
-    return React.createElement('button', { onClick, disabled: isDisabled }, children);
-  }
+    return React.createElement(
+      'button',
+      { type: 'button', onClick, disabled: isDisabled, 'aria-expanded': ariaExpanded },
+      children
+    );
+  },
+  useMergeRefs: () => undefined
 }));
 vi.mock('use-context-selector', () => ({
   createContext: (value: unknown) => value,
@@ -70,21 +91,54 @@ vi.mock('@/components/core/chat/ChatContainer/context/chatInstanceActionsContext
   useChatInstanceActions: () => ({
     sendMessage: vi.fn(),
     fillInput: vi.fn(),
-    continueInteractive: mockContext.continueInteractive
+    continueInteractive: mockContext.continueInteractive,
+    focusInterrupt: mockContext.focusInterrupt
   })
 }));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({
+    children,
+    label,
+    showOnlyWhenOverflow
+  }: {
+    children?: React.ReactNode;
+    label?: React.ReactNode;
+    showOnlyWhenOverflow?: boolean;
+  }) =>
+    React.createElement(
+      'span',
+      {
+        'data-tooltip-label': typeof label === 'string' ? label : undefined,
+        'data-tooltip-overflow': showOnlyWhenOverflow ? 'true' : undefined
+      },
+      children
+    )
+}));
+vi.mock('@fastgpt/web/components/common/Icon', () => ({
+  default: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name })
+}));
 vi.mock('@/components/core/chat/components/AIResponseBox/InteractiveCard', () => ({
-  default: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement('section', { 'data-card': 'interactive' }, children)
+  default: ({ children, title }: { children?: React.ReactNode; title?: string }) =>
+    React.createElement(
+      'section',
+      { 'data-card': 'interactive', 'data-title': title ?? '' },
+      children
+    )
 }));
 vi.mock('@/components/core/chat/components/Interactive/InteractiveChoiceCollapse', () => ({
-  ChoiceCollapseToggleButton: () => null,
+  ChoiceCollapseToggleButton: () =>
+    React.createElement('button', { type: 'button', 'data-secondary-collapse': 'true' }, 'toggle'),
   SelectedAnswerText: ({ answer }: { answer: string }) =>
     React.createElement('span', { 'data-selected': answer }, answer),
-  useInteractiveChoiceCollapse: () => ({
-    isOptionsExpanded: true,
-    selectedAnswerPlacement: 'none',
-    shouldShowOptions: true,
+  useInteractiveChoiceCollapse: ({
+    defaultCollapsed
+  }: {
+    isSelected: boolean;
+    defaultCollapsed?: boolean;
+  }) => ({
+    isOptionsExpanded: !defaultCollapsed,
+    selectedAnswerPlacement: defaultCollapsed ? 'below-description' : 'none',
+    shouldShowOptions: !defaultCollapsed,
     collapseOptions: vi.fn(),
     toggleOptionsExpanded: vi.fn()
   })
@@ -104,7 +158,7 @@ vi.mock('@/components/core/chat/components/Interactive/InteractiveComponents', (
         'data-form-submitted': String(Boolean(props.isDisabled)),
         'data-default-values': JSON.stringify(props.defaultValues)
       },
-      !props.isDisabled
+      !props.isDisabled && props.SubmitButton
         ? props.SubmitButton({
             onSubmit: (cb: (data: Record<string, any>) => void) => () =>
               cb(props.defaultValues ?? {}),
@@ -168,6 +222,7 @@ describe('AIResponseBox interactive history compatibility', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockContext.chatRecords = [];
+    mockContext.focusInterrupt = vi.fn();
     mockContext.lastButtonOnClick = undefined;
     mockContext.lastSelectProps = undefined;
     mockContext.lastFormProps = undefined;
@@ -295,72 +350,230 @@ describe('AIResponseBox interactive history compatibility', () => {
     }
   });
 
-  it.each<{ interactive: ClientInteractiveCard; marker: string }>([
-    {
-      interactive: {
-        type: 'userSelect',
-        interruptId: 'int-select-1',
-        status: 'pending',
-        params: { description: '', userSelectOptions: [{ key: 'a', value: 'A' }] }
-      },
-      marker: 'data-select-disabled="false"'
-    },
-    {
-      interactive: {
-        type: 'userInput',
-        interruptId: 'int-input-1',
-        status: 'pending',
-        params: { description: '', inputForm: [] }
-      },
-      marker: 'data-form-submitted="false"'
-    },
-    {
-      interactive: {
-        type: 'paymentPause',
-        interruptId: 'int-pay-1',
-        status: 'pending',
-        params: {}
-      },
-      marker: 'chat:continue_run'
-    },
-    {
-      interactive: {
-        type: 'workflowBuilderPreview',
-        interruptId: 'int-preview-1',
-        status: 'pending',
-        params: {
-          toolCallId: 'preview',
-          arguments: JSON.stringify({
-            title: 'Plan',
-            mermaid: 'flowchart LR; A --> B',
-            sections: [{ title: 'Goal', content: 'Build' }]
-          })
-        }
-      },
-      marker: 'data-pending='
-    }
-  ])('continues rendering valid $interactive.type cards', ({ interactive, marker }) => {
-    expect(render(interactive)).toContain(marker);
-  });
-
-  it('forwards interruptId, hydrates submitted userInput from matching responseData, and locks expired renderers', () => {
-    const selectCard: Extract<ClientInteractiveCard, { type: 'userSelect' }> = {
+  it('renders unified 3-state bubble rows for userSelect/userInput (pending focus, submitted collapse/expand, static expired), omits agentAsk, and keeps paymentPause/workflowBuilderPreview', async () => {
+    const pendingSelect: ClientInteractiveCard = {
       type: 'userSelect',
       interruptId: 'int-select-1',
       status: 'pending',
-      params: { description: 'Pick one', userSelectOptions: [{ key: 'a', value: 'A' }] }
+      nodeName: '审批分支',
+      params: { description: '', userSelectOptions: [{ key: 'a', value: 'A' }] }
+    };
+    const pendingInput: ClientInteractiveCard = {
+      type: 'userInput',
+      interruptId: 'int-input-1',
+      status: 'pending',
+      nodeName: '财务填报',
+      params: { description: '', inputForm: [] }
+    };
+    mockContext.chatRecords = [
+      {
+        obj: ChatRoleEnum.AI,
+        dataId: 'ai-1',
+        value: [{ interactive: pendingSelect }, { interactive: pendingInput }]
+      }
+    ];
+
+    const clickLastButton = () => {
+      mockContext.lastButtonOnClick?.();
+    };
+
+    // pending（待回复）：恒定右箭头 >，点击直接聚焦底部面板，不在气泡内展开卡片
+    const selectHtml = render(pendingSelect);
+    expect(selectHtml).toContain('审批分支');
+    expect(selectHtml).toContain('data-tooltip-label="审批分支"');
+    expect(selectHtml).toContain('data-tooltip-overflow="true"');
+    expect(selectHtml).toContain('chat:interactive.pill.pending');
+    expect(selectHtml).toContain('data-icon="core/chat/chevronRight"');
+    expect(selectHtml).not.toContain('data-card="interactive"');
+    expect(selectHtml).toContain('<button');
+    clickLastButton();
+    expect(mockContext.focusInterrupt).toHaveBeenCalledWith('int-select-1');
+
+    const inputHtml = render(pendingInput);
+    expect(inputHtml).toContain('财务填报');
+    expect(inputHtml).toContain('chat:interactive.pill.pending');
+    expect(inputHtml).toContain('data-icon="core/chat/chevronRight"');
+    clickLastButton();
+    expect(mockContext.focusInterrupt).toHaveBeenCalledWith('int-input-1');
+
+    // 日志回看/非活跃态无 focusInterrupt 时退化为静态行，不渲染按钮与误导性右箭头
+    mockContext.focusInterrupt = undefined;
+    mockContext.lastButtonOnClick = undefined;
+    const readOnlyPendingHtml = render(pendingInput);
+    expect(readOnlyPendingHtml).toContain('财务填报');
+    expect(readOnlyPendingHtml).toContain('chat:interactive.pill.pending');
+    expect(readOnlyPendingHtml).not.toContain('<button');
+    expect(readOnlyPendingHtml).not.toContain('data-icon="core/chat/chevronRight"');
+
+    // expired（已跳过）：纯静态不可点击行，无按钮、无箭头、不可展开
+    const expiredSelectHtml = render({ ...pendingSelect, status: 'expired' });
+    expect(expiredSelectHtml).toContain('审批分支');
+    expect(expiredSelectHtml).toContain('chat:interactive.pill.skipped');
+    expect(expiredSelectHtml).not.toContain('<button');
+    expect(expiredSelectHtml).not.toContain('data-icon="core/chat/chevronRight"');
+    expect(expiredSelectHtml).not.toContain('data-card="interactive"');
+
+    // submitted（已回复）：默认折叠，点击展开只读 InteractiveCard，再次点击收起（覆盖 userSelect 与 userInput）
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const rootEl = dom.window.document.getElementById('root');
+    if (!rootEl) throw new Error('Expected root container');
+    const root = createRoot(rootEl);
+    try {
+      for (const submittedCard of [
+        {
+          ...pendingSelect,
+          status: 'submitted' as const,
+          params: { ...pendingSelect.params, userSelectedVal: 'A' }
+        },
+        {
+          ...pendingInput,
+          status: 'submitted' as const
+        }
+      ]) {
+        await act(async () => {
+          root.render(
+            React.createElement(AIResponseBox, {
+              chatItemDataId: 'ai-1',
+              value: { interactive: submittedCard },
+              isLastResponseValue: true,
+              isLastChild: true,
+              isChatting: false
+            })
+          );
+        });
+        const toggleBtn = rootEl.querySelector<HTMLButtonElement>('button');
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(rootEl.querySelector('[data-icon="check"]')).not.toBeNull();
+        expect(rootEl.textContent).toContain('chat:interactive.pill.replied');
+        expect(rootEl.querySelector('[data-card="interactive"]')).toBeNull();
+
+        await act(async () => {
+          toggleBtn?.click();
+        });
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('true');
+        expect(rootEl.querySelector('[data-collapse="true"]')).not.toBeNull();
+        const expandedCard = rootEl.querySelector('[data-card="interactive"]');
+        expect(expandedCard).not.toBeNull();
+        // #11②: 气泡行已展示节点名，展开只读卡片内部 hideTitle 且禁用 userSelect 二级折叠按钮
+        expect(expandedCard?.getAttribute('data-title')).toBe('');
+        expect(rootEl.querySelector('[data-secondary-collapse="true"]')).toBeNull();
+
+        await act(async () => {
+          toggleBtn?.click();
+        });
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(rootEl.querySelector('[data-collapse="true"]')).toBeNull();
+        expect(rootEl.querySelector('[data-card="interactive"]')).toBeNull();
+      }
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      vi.unstubAllGlobals();
+    }
+
+    // agentAsk 气泡内不渲染占位行
+    const pendingAsk: ClientInteractiveCard = {
+      type: 'agentAsk',
+      interruptId: 'int-ask-1',
+      status: 'pending',
+      params: {
+        toolCallId: 'ask-1',
+        arguments: JSON.stringify({
+          reason: 'Need clarification',
+          blockerType: 'user_choice',
+          questions: [{ question: 'Env?', options: [{ value: 'prod', summary: 'Prod' }] }]
+        })
+      }
+    };
+    expect(render(pendingAsk)).toBe('<span>Answer text</span>');
+
+    const pendingPay: ClientInteractiveCard = {
+      type: 'paymentPause',
+      interruptId: 'int-pay-1',
+      status: 'pending',
+      params: { description: 'chat:insufficient_points' }
+    };
+    const payHtml = render(pendingPay);
+    expect(payHtml).toContain('chat:insufficient_points');
+    expect(payHtml).toContain('chat:continue_run');
+    clickLastButton();
+    expect(mockContext.continueInteractive).toHaveBeenCalledWith({
+      text: 'Continue',
+      interruptId: 'int-pay-1'
+    });
+
+    const pendingPreview: ClientInteractiveCard = {
+      type: 'workflowBuilderPreview',
+      interruptId: 'int-preview-1',
+      status: 'pending',
+      params: {
+        toolCallId: 'preview',
+        arguments: JSON.stringify({
+          title: 'Plan',
+          mermaid: 'flowchart LR; A --> B',
+          sections: [{ title: 'Goal', content: 'Build' }]
+        })
+      }
+    };
+    expect(render(pendingPreview)).toContain('data-pending=');
+
+    // 早推 userSelect(pending) 后同消息追加 paymentPause(pending) 时，欠费卡优先接管并隐藏业务行，
+    // 待 paymentPause 转为 submitted 后原业务行自动恢复可点击
+    mockContext.focusInterrupt = vi.fn();
+    mockContext.chatRecords = [
+      {
+        obj: ChatRoleEnum.AI,
+        dataId: 'ai-1',
+        value: [{ interactive: pendingSelect }, { interactive: pendingPay }]
+      }
+    ];
+    expect(render(pendingSelect)).toBe('<span>Answer text</span>');
+    expect(pendingSelect.status).toBe('pending');
+    const activePayHtml = render(pendingPay);
+    expect(activePayHtml).toContain('chat:insufficient_points');
+    expect(activePayHtml).toContain('chat:continue_run');
+
+    mockContext.chatRecords = [
+      {
+        obj: ChatRoleEnum.AI,
+        dataId: 'ai-1',
+        value: [
+          { interactive: pendingSelect },
+          { interactive: { ...pendingPay, status: 'submitted' } }
+        ]
+      }
+    ];
+    const restoredSelectHtml = render(pendingSelect);
+    expect(restoredSelectHtml).toContain('审批分支');
+    expect(restoredSelectHtml).toContain('chat:interactive.pill.pending');
+    clickLastButton();
+    expect(mockContext.focusInterrupt).toHaveBeenCalledWith('int-select-1');
+  });
+
+  it('keeps bubble interactive renderers strictly read-only and hydrates submitted userInput from matching responseData', () => {
+    const selectCard: Extract<ClientInteractiveCard, { type: 'userSelect' }> = {
+      type: 'userSelect',
+      interruptId: 'int-select-1',
+      status: 'submitted',
+      params: {
+        description: 'Pick one',
+        userSelectOptions: [{ key: 'a', value: 'A' }],
+        userSelectedVal: 'A'
+      }
     };
     expect(
       renderToStaticMarkup(
         React.createElement(RenderUserSelectInteractive, { interactive: selectCard })
       )
-    ).toContain('data-select-disabled="false"');
+    ).toContain('data-select-disabled="true"');
     mockContext.lastSelectProps?.onSelect('A');
-    expect(mockContext.continueInteractive).toHaveBeenCalledExactlyOnceWith({
-      text: 'A',
-      interruptId: 'int-select-1'
-    });
-    mockContext.continueInteractive.mockClear();
+    expect(mockContext.continueInteractive).not.toHaveBeenCalled();
+
     expect(
       renderToStaticMarkup(
         React.createElement(RenderUserSelectInteractive, {
@@ -368,8 +581,6 @@ describe('AIResponseBox interactive history compatibility', () => {
         })
       )
     ).toContain('data-select-disabled="true"');
-    mockContext.lastSelectProps?.onSelect('A');
-    expect(mockContext.continueInteractive).not.toHaveBeenCalled();
 
     const formCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
       type: 'userInput',
@@ -388,31 +599,18 @@ describe('AIResponseBox interactive history compatibility', () => {
         ]
       }
     };
-    mockContext.continueInteractive.mockClear();
+    // 气泡内表单始终只读，且 pending 态不盗用前序已提交表单的 responseData
     expect(
       renderToStaticMarkup(
         React.createElement(RenderUserFormInteractive, {
           interactive: formCard,
-          isLastChild: true,
           responseData: [
             { nodeId: 'form-node-1', formInputResult: { name: 'Earlier node' } } as any
           ]
         })
       )
-    ).toContain('data-form-submitted="false"');
-    // pending 卡片不盗用前序已提交表单的 responseData
+    ).toContain('data-form-submitted="true"');
     expect(mockContext.lastFormProps?.defaultValues).toEqual({ name: 'Default' });
-    mockContext.lastFormProps
-      ?.SubmitButton({
-        onSubmit: (cb) => () => cb({ name: 'Alice', extra: 'ignored' }),
-        isFileUploading: false,
-        hasFileError: false
-      })
-      ?.props.onClick();
-    expect(mockContext.continueInteractive).toHaveBeenCalledExactlyOnceWith({
-      text: JSON.stringify({ name: 'Alice' }),
-      interruptId: 'int-form-1'
-    });
 
     // submitted 卡片在未回填 item.value 时，仅当同条 AI 消息总共仅有 1 条 formInputResult 时才兜底恢复；显式空串始终保留
     expect(
@@ -435,7 +633,6 @@ describe('AIResponseBox interactive history compatibility', () => {
               ]
             }
           },
-          isLastChild: true,
           responseData: [
             {
               nodeId: 'form-node-1',
@@ -480,7 +677,6 @@ describe('AIResponseBox interactive history compatibility', () => {
               ]
             }
           },
-          isLastChild: false,
           responseData: multiResponseData
         })
       );
@@ -490,8 +686,7 @@ describe('AIResponseBox interactive history compatibility', () => {
     expect(
       renderToStaticMarkup(
         React.createElement(RenderUserFormInteractive, {
-          interactive: { ...formCard, status: 'expired' },
-          isLastChild: true
+          interactive: { ...formCard, status: 'expired' }
         })
       )
     ).toContain('data-form-submitted="true"');
@@ -499,27 +694,21 @@ describe('AIResponseBox interactive history compatibility', () => {
     const payCard: Extract<ClientInteractiveCard, { type: 'paymentPause' }> = {
       type: 'paymentPause',
       interruptId: 'int-pay-1',
-      status: 'pending',
+      status: 'submitted',
       params: { description: 'chat:insufficient_points' }
     };
-    mockContext.continueInteractive.mockClear();
-    const payHtml = renderToStaticMarkup(
+    const submittedPayHtml = renderToStaticMarkup(
       React.createElement(RenderPaymentPauseInteractive, { interactive: payCard })
     );
-    expect(payHtml).toContain('<button');
-    mockContext.lastButtonOnClick?.();
-    expect(mockContext.continueInteractive).toHaveBeenCalledExactlyOnceWith({
-      text: 'Continue',
-      interruptId: 'int-pay-1'
-    });
-    for (const status of ['submitted', 'expired'] as const) {
-      expect(
-        renderToStaticMarkup(
-          React.createElement(RenderPaymentPauseInteractive, {
-            interactive: { ...payCard, status }
-          })
-        )
-      ).not.toContain('<button');
-    }
+    expect(submittedPayHtml).toContain('chat:task_has_continued');
+    expect(submittedPayHtml).not.toContain('<button');
+
+    const expiredPayHtml = renderToStaticMarkup(
+      React.createElement(RenderPaymentPauseInteractive, {
+        interactive: { ...payCard, status: 'expired' }
+      })
+    );
+    expect(expiredPayHtml).toContain('chat:insufficient_points');
+    expect(expiredPayHtml).not.toContain('<button');
   });
 });

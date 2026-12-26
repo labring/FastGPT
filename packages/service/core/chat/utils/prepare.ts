@@ -3,14 +3,19 @@ import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSou
 import { updateChatPublishSource } from '../publishSource/service';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   ChatRoleEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum,
   isSkipSaveChatId,
   NO_RECORD_CHAT_ID
 } from '@fastgpt/global/core/chat/constants';
-import type { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatEntryModerationError } from '@fastgpt/global/core/chat/error';
+import {
+  ChatEntryModerationError,
+  ChatGeneratingConflictError
+} from '@fastgpt/global/core/chat/error';
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
@@ -22,7 +27,11 @@ import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { WorkflowRunEntryModerationState } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
-import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type {
+  PendingInterruptEntry,
+  WorkflowInterruptAnswerItem
+} from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { AnsweringInterruptInput } from '../../workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -33,11 +42,12 @@ import { tryStartChatGenerationLease, type ChatGenerationLeaseRecovery } from '.
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
 import { collectPersistChatFileKeys, persistChatFiles } from './persistChatFiles';
-import { buildTailInteractiveSealPatches } from '../interactiveCard';
+import { buildTailInteractiveSealPatches, formatInterruptAnswersText } from '../interactiveCard';
 import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
   chatCheckpointService
 } from '../../workflow/checkpoint/service';
+import { getAppPublishedVersionId } from '../../app/version/controller';
 
 const resolvePreChatRoundChatId = (chatId?: string) =>
   chatId === NO_RECORD_CHAT_ID ? chatId : chatId || getNanoid(24);
@@ -96,12 +106,17 @@ export type PreChatRoundParams = Omit<
   responseChatItemId?: string;
   /** 可选：客户端显式提交的目标中断 ID；过期或不匹配时抛 UserError，不静默降级。 */
   interruptId?: string;
+  /** 可选：客户端显式提交的多中断回答列表（按 interruptId 精确路由每张卡载荷）。 */
+  interruptAnswers?: WorkflowInterruptAnswerItem[];
+  /** 可选：当前发布版本 ID；若断点记录了 appVersionId 且不一致则拒绝陈年断点恢复。 */
+  appVersionId?: string;
   /** 可选：是否从持久化断点表解析活跃交互断点，默认 true；单轮无交互入口可传 false 跳过点查。 */
   resolveInteractiveCheckpoint?: boolean;
   /** 可选：持锁解析断点后、执行任何持久化消费/写入前的业务语义校验；抛错时释放租约并保留原断点。 */
   validateResolvedCheckpoint?: (resolved: {
     activeCheckpoint?: ChatCheckpointDomainDTO;
     answeringInterrupt?: PendingInterruptEntry;
+    answeringInterrupts?: AnsweringInterruptInput[];
   }) => void;
   variables?: Record<string, any>;
   requestId?: string;
@@ -151,6 +166,8 @@ export type PreChatRoundResult = {
   activeCheckpoint?: ChatCheckpointDomainDTO;
   /** 本轮正在回答的队首或指定待处理中断项（仅恢复轮次返回）。 */
   answeringInterrupt?: PendingInterruptEntry;
+  /** 本轮正在并发回答的中断列表（仅恢复轮次返回，与 answeringInterrupt 对齐）。 */
+  answeringInterrupts?: AnsweringInterruptInput[];
 };
 
 /**
@@ -325,7 +342,10 @@ export const prepareChatRound = async (
   };
 };
 
-/** 追加新普通轮次前仅投影交互子字段定格尾部升级前无 status 旧卡（并清理损坏非对象值），按下标更新以保留兄弟字段并避免大字段回传。 */
+/**
+ * 追加新普通轮次或取消活跃交互前仅投影交互子字段定格尾部升级前无 status 旧卡（并清理损坏非对象值），
+ * 按下标更新以保留兄弟字段并避免大字段回传；返回本次实际由 `pending` 置为 `expired` 的非展示型 `interruptId` 列表。
+ */
 export const sealLegacyTailInteractiveInTx = async ({
   sourceType,
   sourceId,
@@ -336,7 +356,7 @@ export const sealLegacyTailInteractiveInTx = async ({
   chatId: string;
   tx?: DbSession;
   expirePendingCards?: boolean;
-}) => {
+}): Promise<string[]> => {
   const chatItemRepo = injectRepo(ChatItemRepoToken);
   const tailItem = await chatItemRepo.findLatestActiveInteractiveTail({
     sourceType,
@@ -344,20 +364,37 @@ export const sealLegacyTailInteractiveInTx = async ({
     chatId,
     tx
   });
-  if (!tailItem) return;
+  if (!tailItem) return [];
 
   const updates = buildTailInteractiveSealPatches({
     tailItem,
     expireOpenCards: false,
     expirePendingCards
   });
-  if (updates.length > 0) {
-    await chatItemRepo.patchValueInteractiveEntries({
-      id: tailItem._id,
-      updates,
-      tx
-    });
+  if (updates.length === 0) return [];
+
+  const patched = await chatItemRepo.patchValueInteractiveEntries({
+    id: tailItem._id,
+    updates,
+    tx
+  });
+  if (!patched) return [];
+
+  const expiredIds = new Set<string>();
+  for (const patch of updates) {
+    if (patch.interactive?.status !== 'expired') continue;
+    const rawEntry = tailItem.value?.[patch.index];
+    if (
+      !isPlainRecord(rawEntry) ||
+      rawEntry.displayOnly ||
+      !isPlainRecord(rawEntry.interactive) ||
+      rawEntry.interactive.status !== 'pending'
+    ) {
+      continue;
+    }
+    expiredIds.add(patch.interactive.interruptId);
   }
+  return Array.from(expiredIds);
 };
 
 /** 按 aiChatItemDataId 与 interruptIds 原子更新持久化交互卡片状态（支持事务 tx，免整条消息读写）。 */
@@ -515,6 +552,7 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
         chatId,
         aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
         usageId: activeCheckpoint.usageId,
+        appVersionId: activeCheckpoint.appVersionId,
         scopes: activeCheckpoint.scopes,
         pendingInterrupts: activeCheckpoint.pendingInterrupts,
         tx
@@ -543,7 +581,9 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const shouldResolveCheckpoint = params.resolveInteractiveCheckpoint ?? true;
 
   const runEntryModerationWithStop = async (
-    moderationResponseChatItemId: string
+    moderationResponseChatItemId: string,
+    answeringInterrupts?: readonly AnsweringInterruptInput[],
+    isSubmitResume = false
   ): Promise<{ stopped: boolean }> => {
     const entryStopController = await createChatStopController({
       sourceType: params.sourceType,
@@ -552,9 +592,34 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     });
     let stopped = false;
     try {
+      // 当本轮以结构化 interruptAnswers 恢复时，确保整批全部答卷（剔除密码字段避免明文/密文外发审核）均纳入入口审核。
+      const structuredItems = answeringInterrupts?.filter((item) => item.isStructuredAnswer);
+      const structuredAnswerText =
+        structuredItems && structuredItems.length > 0
+          ? formatInterruptAnswersText(structuredItems, { omitPasswordFields: true })
+          : params.interruptAnswers && params.interruptAnswers.length > 0
+            ? formatInterruptAnswersText(params.interruptAnswers)
+            : '';
+      const moderationQuery = (() => {
+        // submit 续跑的权威输入即结构化答卷（不落库新 Human 文本）：直接剥离原始 text 项，仅保留非 text 项 + 脱敏后的答卷文本，
+        // 避免私有文件 URL 脱敏或 v1/v2 messages 格式差异导致明文密码泄入审核。
+        if (isSubmitResume && structuredItems && structuredItems.length > 0) {
+          const nonTextValues = params.userContent.value.filter((item) => !item.text);
+          return structuredAnswerText
+            ? [...nonTextValues, { text: { content: structuredAnswerText } }]
+            : nonTextValues;
+        }
+        if (!structuredAnswerText) return params.userContent.value;
+        const alreadyCovered = params.userContent.value.some(
+          (item) => item.text?.content === structuredAnswerText
+        );
+        return alreadyCovered
+          ? params.userContent.value
+          : [...params.userContent.value, { text: { content: structuredAnswerText } }];
+      })();
       try {
         await checkEntryModeration({
-          query: params.userContent.value,
+          query: moderationQuery,
           variables: params.variables,
           signal: entryStopController.stopSignal,
           context: {
@@ -594,7 +659,10 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   };
 
   if (!shouldPersistChatRound) {
-    if (params.interruptId?.trim()) {
+    if (
+      params.interruptId?.trim() ||
+      (params.interruptAnswers && params.interruptAnswers.length > 0)
+    ) {
       throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
     }
     const runId = randomUUID();
@@ -625,34 +693,174 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const runId = randomUUID();
   const epoch = 1;
   const generationToken = randomUUID();
-  const lease = await tryStartChatGenerationLease({
-    sourceType: params.sourceType,
-    sourceId: params.sourceId,
-    chatId,
-    responseChatItemId,
-    leaseToken: generationToken,
-    runId,
-    epoch,
-    streamResumeEnabled: params.stream ?? true
-  });
+  const isExplicitInterruptResume = Boolean(
+    params.interruptId?.trim() || (params.interruptAnswers && params.interruptAnswers.length > 0)
+  );
+  let lease: Awaited<ReturnType<typeof tryStartChatGenerationLease>>;
+  try {
+    lease = await tryStartChatGenerationLease({
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      chatId,
+      responseChatItemId,
+      leaseToken: generationToken,
+      runId,
+      epoch,
+      streamResumeEnabled: params.stream ?? true,
+      // 显式交互恢复依赖生成租约互斥：Redis 异常时严禁降级为空句柄绕过在途运行。
+      fallbackOnError: !isExplicitInterruptResume
+    });
+  } catch (error) {
+    if (error instanceof ChatGeneratingConflictError) {
+      throw error;
+    }
+    throw ChatErrEnum.chatIsGenerating;
+  }
   if (!lease) throw ChatErrEnum.chatIsGenerating;
+  if (isExplicitInterruptResume && (!lease.getLeaseValue() || lease.leaseLostSignal.aborted)) {
+    await lease.releaseIfOwned().catch(() => undefined);
+    throw ChatErrEnum.chatIsGenerating;
+  }
 
   try {
+    const isLeaseConfirmed = () => Boolean(lease.getLeaseValue() && !lease.leaseLostSignal.aborted);
     const resolvedCheckpoint = shouldResolveCheckpoint
       ? await chatCheckpointService.resolveForResume({
           sourceType: params.sourceType,
           sourceId: params.sourceId,
           chatId,
           teamId: params.teamId,
-          interruptId: params.interruptId
+          interruptId: params.interruptId,
+          interruptAnswers: params.interruptAnswers,
+          appVersionId: params.appVersionId,
+          resolveAuthoritativeAppVersionId:
+            params.sourceType === ChatSourceTypeEnum.app && params.source !== ChatSourceEnum.test
+              ? () => getAppPublishedVersionId({ appId: String(params.sourceId) })
+              : undefined,
+          // 仅当本轮已确认抢占到全新真实 Redis 生成租约时，先清理原已死 Worker 遗留的孤儿 activeRun；
+          // 期间失租或发现新 Worker 已接管写入 activeRun 一律 Fail-Closed 抛 409，绝不透传残留 activeRun。
+          onStaleActiveRun: isLeaseConfirmed()
+            ? async (staleCheckpoint) => {
+                if (lease.leaseLostSignal.aborted) throw ChatErrEnum.chatIsGenerating;
+                const staleRunId = staleCheckpoint.activeRun?.runId;
+                const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+                if (!staleRunId || !checkpointRepo.clearActiveRun) return staleCheckpoint;
+                const ckptScope = {
+                  sourceType: params.sourceType,
+                  sourceId: String(params.sourceId),
+                  chatId
+                };
+                await checkpointRepo.clearActiveRun({ ...ckptScope, runId: staleRunId });
+                let nextCheckpoint = await chatCheckpointService.findByChat({
+                  ...ckptScope,
+                  teamId: params.teamId
+                });
+                if (
+                  nextCheckpoint &&
+                  !nextCheckpoint.activeRun &&
+                  nextCheckpoint.pendingInterrupts.length === 0 &&
+                  !lease.leaseLostSignal.aborted
+                ) {
+                  const deleted = await chatCheckpointService.deleteByChat({
+                    ...ckptScope,
+                    version: nextCheckpoint.version ?? 0,
+                    requireNoActiveRun: true
+                  });
+                  nextCheckpoint =
+                    deleted > 0
+                      ? null
+                      : await chatCheckpointService.findByChat({
+                          ...ckptScope,
+                          teamId: params.teamId
+                        });
+                }
+                if (lease.leaseLostSignal.aborted || nextCheckpoint?.activeRun) {
+                  throw ChatErrEnum.chatIsGenerating;
+                }
+                return nextCheckpoint;
+              }
+            : undefined,
+          // 持租期间确认断点落后于权威发布版本时，仅按该旧断点精确身份（aiChatItemDataId + appVersionId + version + activeRun:null）
+          // 条件作废旧断点与旧卡片，绝不删改并发新版本轮次的断点或热运行状态。
+          onVersionMismatch: async (staleCheckpoint) => {
+            if (
+              staleCheckpoint.activeRun ||
+              !lease.getLeaseValue() ||
+              lease.leaseLostSignal.aborted
+            ) {
+              return;
+            }
+            await runInTransaction(
+              async (tx) => {
+                if (lease.leaseLostSignal.aborted) return;
+                const deletedCount = await chatCheckpointService.deleteByChat({
+                  sourceType: params.sourceType,
+                  sourceId: params.sourceId,
+                  chatId,
+                  aiChatItemDataId: staleCheckpoint.aiChatItemDataId,
+                  ...(staleCheckpoint.pendingInterrupts[0]?.interruptId
+                    ? { interruptId: staleCheckpoint.pendingInterrupts[0].interruptId }
+                    : {}),
+                  appVersionId: staleCheckpoint.appVersionId,
+                  version: staleCheckpoint.version ?? 0,
+                  requireNoActiveRun: true,
+                  tx
+                });
+                if (deletedCount === 0) return;
+                await updateChatItemInteractiveCardStatus({
+                  sourceType: params.sourceType,
+                  sourceId: params.sourceId,
+                  chatId,
+                  aiChatItemDataId: staleCheckpoint.aiChatItemDataId,
+                  interruptIds: staleCheckpoint.pendingInterrupts.map((entry) => entry.interruptId),
+                  fromStatus: 'pending',
+                  toStatus: 'expired',
+                  tx
+                });
+              },
+              { repos: [ChatCheckpointRepoToken, ChatItemRepoToken] }
+            );
+          }
         })
       : ({ kind: 'none' } as const);
+
+    // 异步解析期间失租立即 Fail-Closed；隐式断点恢复或命中在途 activeRun 外壳时同样必须确认持有有效租约。
+    if (lease.leaseLostSignal.aborted) {
+      throw ChatErrEnum.chatIsGenerating;
+    }
+    if (!isLeaseConfirmed()) {
+      if (resolvedCheckpoint.kind === 'resume') {
+        throw ChatErrEnum.chatIsGenerating;
+      }
+      if (shouldResolveCheckpoint) {
+        const activeRun =
+          (await injectRepo(ChatCheckpointRepoToken).findActiveRunByChat?.({
+            sourceType: params.sourceType,
+            sourceId: String(params.sourceId),
+            chatId,
+            teamId: params.teamId
+          })) ?? null;
+        if (activeRun) {
+          throw ChatErrEnum.chatIsGenerating;
+        }
+      }
+    }
+
+    if (resolvedCheckpoint.kind === 'resume' && resolvedCheckpoint.answeringInterrupts.length > 1) {
+      const hasQueryMode = resolvedCheckpoint.answeringInterrupts.some(
+        (item) => getInteractiveContinuationMode(item.entry.prompt.type) === 'query'
+      );
+      if (hasQueryMode) {
+        throw new UserError('Query-mode interactive prompts must be answered individually');
+      }
+    }
 
     params.validateResolvedCheckpoint?.(
       resolvedCheckpoint.kind === 'resume'
         ? {
             activeCheckpoint: resolvedCheckpoint.checkpoint,
-            answeringInterrupt: resolvedCheckpoint.answeringInterrupt
+            answeringInterrupt: resolvedCheckpoint.answeringInterrupt,
+            answeringInterrupts: resolvedCheckpoint.answeringInterrupts
           }
         : {}
     );
@@ -690,7 +898,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       resolvedCheckpoint.kind === 'resume' &&
       getInteractiveContinuationMode(resolvedCheckpoint.answeringInterrupt.prompt.type) === 'submit'
     ) {
-      const { checkpoint, answeringInterrupt } = resolvedCheckpoint;
+      const { checkpoint, answeringInterrupt, answeringInterrupts } = resolvedCheckpoint;
       const previousAiItem = await injectRepo(ChatItemRepoToken).findActiveRefByDataId({
         sourceType: params.sourceType,
         sourceId: String(params.sourceId),
@@ -704,10 +912,15 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       }
 
       // 原子将本轮租约 recovery 切为 reusePreviousAi，保持 409 冲突恢复目标与后续续租/释放 token 一致。
-      await lease.updateRecovery({ reusePreviousAi: true });
+      const recoveryUpdated = await lease.updateRecovery({ reusePreviousAi: true });
+      if (!recoveryUpdated || lease.leaseLostSignal.aborted) {
+        throw ChatErrEnum.chatIsGenerating;
+      }
 
       const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
-        previousAiItem.dataId
+        previousAiItem.dataId,
+        answeringInterrupts,
+        true
       );
       if (stoppedDuringEntryModeration) {
         await closeStoppedCheckpointInTx();
@@ -715,6 +928,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         return {
           chatId,
           responseChatItemId: previousAiItem.dataId,
+          runId,
+          epoch,
           shouldPersistChatRound: false,
           shouldFinalizePreparedRound: false,
           stopped: true
@@ -745,12 +960,15 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         shouldPersistChatRound: true,
         shouldFinalizePreparedRound: false,
         activeCheckpoint: checkpoint,
-        answeringInterrupt
+        answeringInterrupt,
+        answeringInterrupts
       };
     }
 
-    const { stopped: stoppedDuringEntryModeration } =
-      await runEntryModerationWithStop(responseChatItemId);
+    const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
+      responseChatItemId,
+      resolvedCheckpoint.kind === 'resume' ? resolvedCheckpoint.answeringInterrupts : undefined
+    );
     if (stoppedDuringEntryModeration) {
       await closeStoppedCheckpointInTx();
       await lease.release();
@@ -831,7 +1049,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       ...(resolvedCheckpoint.kind === 'resume'
         ? {
             activeCheckpoint: resolvedCheckpoint.checkpoint,
-            answeringInterrupt: resolvedCheckpoint.answeringInterrupt
+            answeringInterrupt: resolvedCheckpoint.answeringInterrupt,
+            answeringInterrupts: resolvedCheckpoint.answeringInterrupts
           }
         : {})
     };

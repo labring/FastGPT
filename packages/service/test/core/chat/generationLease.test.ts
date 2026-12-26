@@ -20,6 +20,9 @@ import {
   shouldWorkflowStop
 } from '@fastgpt/service/core/chat/stop';
 import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { cancelChatActiveInterrupts } from '@fastgpt/service/core/chat/interrupt/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 
 const params = { sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1', chatId: 'chat-1' };
 const key = `${FASTGPT_REDIS_PREFIX}${getChatGenerationLeaseKey(params)}`;
@@ -544,6 +547,43 @@ describe('chat generation lease', () => {
     // 幂等复用首次释放结果，且已释放后租约进入 done
     await expect(nonStreamLease!.releaseIfOwned()).resolves.toBe(true);
     expect((await getChatGenerationLeaseState(params)).status).toBe(ChatGenerateStatusEnum.done);
+  });
+
+  it('keeps fail-open degradation for normal generation while rejecting cancelChatActiveInterrupts with zero DB writes on cache-layer Redis failures', async () => {
+    const deleteSpy = vi.spyOn(chatCheckpointService, 'deleteByChat');
+    const findSpy = vi.spyOn(chatCheckpointService, 'findByChat');
+
+    // 1) 普通生成（默认 fallbackOnError=true）在 tryAcquire 抛错时仍返回降级空句柄保持可用性
+    vi.spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire').mockRejectedValueOnce(
+      new Error('redis write unavailable')
+    );
+    const degradedHandle = await tryStartChatGenerationLease(params);
+    expect(degradedHandle).toBeDefined();
+    expect(degradedHandle!.getLeaseValue()).toBe('');
+
+    // 2) 严格租约模式（fallbackOnError=false）必须透传缓存层异常，绝不返回空句柄
+    vi.spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire').mockRejectedValueOnce(
+      new Error('redis write unavailable')
+    );
+    await expect(
+      tryStartChatGenerationLease({ ...params, fallbackOnError: false })
+    ).rejects.toThrow('redis write unavailable');
+
+    // 3) cancelChatActiveInterrupts 真实调用链：从缓存层注入 getTokens + tryAcquire 拒绝，断言零断点查询与删除写入
+    vi.spyOn(ChatGenerationLeaseCache.prototype, 'getTokens').mockRejectedValueOnce(
+      new Error('redis read unavailable')
+    );
+    await expect(cancelChatActiveInterrupts(params)).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    expect(findSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // 4) getTokens 空闲但 tryAcquire 抛错时，取消同样必须拒绝进入清理事务
+    vi.spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire').mockRejectedValueOnce(
+      new Error('redis acquire unavailable')
+    );
+    await expect(cancelChatActiveInterrupts(params)).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    expect(findSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
   });
 });
 

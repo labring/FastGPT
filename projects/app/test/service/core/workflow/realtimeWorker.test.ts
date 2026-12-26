@@ -3,6 +3,7 @@ import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import {
   workflowRunPayloadStore,
   type WorkflowAppChatRunInput,
+  type WorkflowAppTestRunInput,
   type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -105,6 +106,7 @@ vi.mock('@fastgpt/service/core/app/record/service', () => ({
 
 import {
   executeAppChatRealtimeRun,
+  executeAppTestRealtimeRun,
   processWorkflowRealtimeJob
 } from '@/service/core/workflow/realtimeWorker';
 
@@ -699,5 +701,159 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         })
       })
     );
+  });
+
+  it('keeps hotInterruptController enabled during local fallback execution for streaming persisted appChat and appTest runs', async () => {
+    const observedControllers: Array<{
+      defined: boolean;
+      enabledDuringDispatch: boolean;
+      controller?: { enabled: boolean };
+    }> = [];
+    mocks.dispatchWorkFlow.mockImplementation(
+      async (params: { hotInterruptController?: { enabled: boolean } }) => {
+        observedControllers.push({
+          defined: Boolean(params.hotInterruptController),
+          enabledDuringDispatch: Boolean(params.hotInterruptController?.enabled),
+          controller: params.hotInterruptController
+        });
+        return {
+          flowUsages: [],
+          assistantResponses: [{ type: 'text', text: { content: 'ok' } }],
+          newVariables: {},
+          durationSeconds: 0.1,
+          flatNodeResponses: []
+        };
+      }
+    );
+
+    // 1. appChat 本机降级流式持久化运行应开启热中断控制器，并在收尾时自动清理；非流式或非持久化保持关闭
+    await runAppChat(
+      { runId: 'run-local-hot-chat', lease: undefined, shouldGenerateTitle: false, stream: true },
+      { isLocalExecution: true }
+    );
+    expect(observedControllers[0]).toMatchObject({ defined: true, enabledDuringDispatch: true });
+    expect(observedControllers[0]?.controller?.enabled).toBe(false);
+
+    await runAppChat(
+      { runId: 'run-local-nonstream', lease: undefined, shouldGenerateTitle: false, stream: false },
+      { isLocalExecution: true }
+    );
+    expect(observedControllers[1]).toMatchObject({ defined: false, enabledDuringDispatch: false });
+
+    await runAppChat(
+      {
+        runId: 'run-local-stateless',
+        lease: undefined,
+        shouldGenerateTitle: false,
+        shouldPersistChatRound: false,
+        stream: true
+      },
+      { isLocalExecution: true }
+    );
+    expect(observedControllers[2]).toMatchObject({ defined: false, enabledDuringDispatch: false });
+
+    // 2. appTest 本机降级运行同样保留热中断控制器并在收尾清理
+    const testInput: WorkflowAppTestRunInput = {
+      kind: 'appTest',
+      runId: 'run-local-hot-test',
+      epoch: 1,
+      teamId: 'team-1',
+      tmbId: 'tmb-1',
+      uid: 'uid-1',
+      chatId: 'chat-local-test-1',
+      responseChatItemId: 'resp-local-test-1',
+      stream: true,
+      enqueuedAt: Date.now(),
+      shouldPersistChatRound: true,
+      shouldFinalizePreparedRound: true,
+      shouldGenerateTitle: false,
+      requestContext: { lang: 'zh-CN', originIp: '10.0.0.1' },
+      entryModerationChecked: { queryChecked: true, variablesChecked: true },
+      authorizedFiles: [],
+      maxFileAmount: 5,
+      maxBytesPerFile: 1024 * 1024,
+      userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'hi' } }] },
+      query: [{ text: { content: 'hi' } }],
+      historyLimit: 6,
+      appId: 'app-1',
+      appName: 'Test App',
+      isRoot: true,
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      resources: [],
+      variables: {},
+      appSandboxEnabled: false
+    };
+    const testWriter = new WorkflowStreamWriter({
+      runId: testInput.runId,
+      epoch: testInput.epoch,
+      onLocalFrame: () => {}
+    });
+    await executeAppTestRealtimeRun({
+      input: testInput,
+      writer: testWriter,
+      setResult: vi.fn(async () => {}),
+      isLocalExecution: true
+    });
+    expect(observedControllers[3]).toMatchObject({ defined: true, enabledDuringDispatch: true });
+    expect(observedControllers[3]?.controller?.enabled).toBe(false);
+  });
+
+  it('runs hotInterruptController.cleanup() before failChatRound and releaseOwnedLease when dispatchWorkFlow throws', async () => {
+    const hotChannelMod = await import('@fastgpt/service/core/workflow/interrupt/hotChannel');
+    const order: string[] = [];
+    const cleanupSpy = vi.fn(async () => {
+      order.push('cleanup');
+    });
+    const stopListeningSpy = vi.fn(async () => {
+      order.push('stopListening');
+    });
+    const fakeHotController: NonNullable<
+      Awaited<ReturnType<typeof hotChannelMod.createWorkflowHotInterruptController>>
+    > = {
+      enabled: true,
+      initialActiveIds: new Set<string>(),
+      registerActiveInterrupt: vi.fn(async () => true),
+      drainPendingAnswers: vi.fn(async () => []),
+      ackAppliedAnswers: vi.fn(async () => undefined),
+      waitForWakeSignal: vi.fn(async () => undefined),
+      tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
+      stopListening: stopListeningSpy,
+      cleanup: cleanupSpy
+    };
+    const createHotSpy = vi
+      .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
+      .mockResolvedValueOnce(fakeHotController);
+
+    const releaseLease = vi.fn(async () => {
+      order.push('releaseLease');
+    });
+    mocks.failChatRound.mockImplementationOnce(async () => {
+      order.push('failChatRound');
+    });
+    mocks.dispatchWorkFlow.mockRejectedValueOnce(new Error('pre-queue boom'));
+
+    try {
+      await runAppChat(
+        {
+          runId: 'run-fail-order',
+          lease: undefined,
+          shouldGenerateTitle: false,
+          stream: true
+        },
+        {
+          isLocalExecution: true,
+          releaseLocalLease: releaseLease
+        }
+      );
+
+      expect(cleanupSpy).toHaveBeenCalled();
+      expect(order.indexOf('cleanup')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('failChatRound')).toBeGreaterThan(order.indexOf('cleanup'));
+      expect(order.indexOf('releaseLease')).toBeGreaterThan(order.indexOf('cleanup'));
+    } finally {
+      createHotSpy.mockRestore();
+    }
   });
 });

@@ -15,10 +15,7 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { pushChatLog } from './pushChatLog';
-import {
-  FlowNodeTypeEnum,
-  FlowNodeInputTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
@@ -27,8 +24,10 @@ import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import type { ChatItemInteractiveEntryPatch } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { PersistedInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import { getLogger, LogCategories } from '../../common/logger';
@@ -37,9 +36,11 @@ import {
   hasAIChatSemanticValue,
   mergeResumedAssistantValues
 } from '@fastgpt/global/core/chat/adapt';
-import { encryptSecretValue, decryptSecretValue } from '../../common/secret/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { normalizeChatFileStoreValues } from './fileStoreValue';
+import {
+  applyInteractiveAnswerToPersistedCard,
+  extractPersistedUserInputFileKeys
+} from './interactiveCard';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
@@ -52,7 +53,8 @@ import { mergeWorkflowMemories } from '../workflow/memory/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
 import { chatCheckpointService } from '../workflow/checkpoint/service';
-import type { WorkflowSuspendResult } from '../workflow/checkpoint/type';
+import type { AnsweringInterruptInput, WorkflowSuspendResult } from '../workflow/checkpoint/type';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 
 const logger = getLogger(LogCategories.MODULE.CHAT);
 
@@ -85,8 +87,10 @@ export type Props = ChatSourceParams & {
   errorMsg?: string;
   /** 本轮恢复所依赖的权威活跃断点（query 恢复走 finalizeChatRound 或 submit 恢复走 updateInteractiveChat）。 */
   activeCheckpoint?: ChatCheckpointDomainDTO;
-  /** 本轮正在回答的目标中断项。 */
+  /** 本轮正在回答的目标中断项（单中断兼容）。 */
   answeringInterrupt?: PendingInterruptEntry;
+  /** 本轮并发回答的中断列表（支持单中断与多中断按 interruptId 携带独立载荷）。 */
+  answeringInterrupts?: AnsweringInterruptInput[];
   /** 本轮执行命中挂起或存在 carryover 时，由引擎返回的新断点载荷。 */
   workflowSuspendResult?: WorkflowSuspendResult;
   /** 本轮关联的 usageId，挂起时写入断点供后续续跑复用。 */
@@ -98,17 +102,52 @@ export type Props = ChatSourceParams & {
 export type UpdateInteractiveChatProps = Props & {
   activeCheckpoint: ChatCheckpointDomainDTO;
   answeringInterrupt: PendingInterruptEntry;
+  answeringInterrupts?: AnsweringInterruptInput[];
   shouldFinalizePreparedRound?: boolean;
 };
 
+const resolveEffectiveAnsweringInterrupts = ({
+  answeringInterrupt,
+  answeringInterrupts
+}: {
+  answeringInterrupt?: PendingInterruptEntry;
+  answeringInterrupts?: AnsweringInterruptInput[];
+}): AnsweringInterruptInput[] => {
+  if (answeringInterrupts && answeringInterrupts.length > 0) {
+    return answeringInterrupts;
+  }
+  if (answeringInterrupt) {
+    return [{ entry: answeringInterrupt }];
+  }
+  return [];
+};
+
+const getActivePendingInterruptIds = ({
+  stopped,
+  workflowSuspendResult
+}: {
+  stopped?: boolean;
+  workflowSuspendResult?: WorkflowSuspendResult;
+}): ReadonlySet<string> =>
+  stopped
+    ? new Set()
+    : new Set(workflowSuspendResult?.pendingInterrupts.map((entry) => entry.interruptId) ?? []);
+
 const expirePendingInteractiveValues = (
-  values?: AIChatItemValueItemType[]
+  values?: AIChatItemValueItemType[],
+  activePendingIds: ReadonlySet<string> = new Set()
 ): AIChatItemValueItemType[] | undefined => {
-  if (!values?.some((item) => item.interactive?.status === 'pending')) {
+  if (
+    !values?.some(
+      (item) =>
+        item.interactive?.status === 'pending' &&
+        !activePendingIds.has(item.interactive.interruptId)
+    )
+  ) {
     return values;
   }
   return values.map((item) =>
-    item.interactive?.status === 'pending'
+    item.interactive?.status === 'pending' && !activePendingIds.has(item.interactive.interruptId)
       ? {
           ...item,
           interactive: {
@@ -128,8 +167,10 @@ const syncChatCheckpointInTx = async ({
   chatId,
   aiChatItemDataId,
   usageId,
+  appVersionId,
   activeCheckpoint,
   answeringInterrupt,
+  answeringInterrupts,
   workflowSuspendResult,
   stopped,
   tx
@@ -140,39 +181,57 @@ const syncChatCheckpointInTx = async ({
   chatId: string;
   aiChatItemDataId: string;
   usageId?: string;
+  appVersionId?: string;
   activeCheckpoint?: ChatCheckpointDomainDTO;
   answeringInterrupt?: PendingInterruptEntry;
+  answeringInterrupts?: AnsweringInterruptInput[];
   workflowSuspendResult?: WorkflowSuspendResult;
   stopped?: boolean;
   tx: DbSession;
 }) => {
-  const answeredPromptType =
-    answeringInterrupt?.prompt.type ?? activeCheckpoint?.pendingInterrupts[0]?.prompt.type;
-  const answeredMode = answeredPromptType
-    ? getInteractiveContinuationMode(answeredPromptType)
-    : undefined;
-  const answeredInterruptId =
-    answeringInterrupt?.interruptId ?? activeCheckpoint?.pendingInterrupts[0]?.interruptId;
+  const effectiveAnswers = resolveEffectiveAnsweringInterrupts({
+    answeringInterrupt,
+    answeringInterrupts
+  });
+  const answeredInterruptIds = new Set<string>(
+    effectiveAnswers.length > 0
+      ? effectiveAnswers.map((item) => item.entry.interruptId)
+      : activeCheckpoint?.pendingInterrupts[0]
+        ? [activeCheckpoint.pendingInterrupts[0].interruptId]
+        : []
+  );
 
   // query 模式真实回答后同事务将原 AI 提问卡落盘为 submitted，确保与未提交过期卡严格区分。
-  if (activeCheckpoint && answeredMode === 'query' && answeredInterruptId) {
-    await updateChatItemInteractiveCardStatus({
-      sourceType,
-      sourceId,
-      chatId,
-      aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
-      interruptIds: [answeredInterruptId],
-      fromStatus: 'pending',
-      toStatus: 'submitted',
-      tx
-    });
+  if (activeCheckpoint) {
+    const queryAnsweredIds =
+      effectiveAnswers.length > 0
+        ? effectiveAnswers
+            .filter((item) => getInteractiveContinuationMode(item.entry.prompt.type) === 'query')
+            .map((item) => item.entry.interruptId)
+        : activeCheckpoint.pendingInterrupts[0] &&
+            getInteractiveContinuationMode(activeCheckpoint.pendingInterrupts[0].prompt.type) ===
+              'query'
+          ? [activeCheckpoint.pendingInterrupts[0].interruptId]
+          : [];
+    if (queryAnsweredIds.length > 0) {
+      await updateChatItemInteractiveCardStatus({
+        sourceType,
+        sourceId,
+        chatId,
+        aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+        interruptIds: queryAnsweredIds,
+        fromStatus: 'pending',
+        toStatus: 'submitted',
+        tx
+      });
+    }
   }
 
   if (stopped) {
     if (activeCheckpoint) {
       const remainingInterruptIds = activeCheckpoint.pendingInterrupts
         .map((entry) => entry.interruptId)
-        .filter((id) => id !== answeredInterruptId);
+        .filter((id) => !answeredInterruptIds.has(id));
       if (remainingInterruptIds.length > 0) {
         await updateChatItemInteractiveCardStatus({
           sourceType,
@@ -224,6 +283,7 @@ const syncChatCheckpointInTx = async ({
       chatId,
       aiChatItemDataId,
       usageId: usageId ?? activeCheckpoint?.usageId,
+      appVersionId: appVersionId ?? activeCheckpoint?.appVersionId,
       scopes: workflowSuspendResult.scopes,
       pendingInterrupts: workflowSuspendResult.pendingInterrupts,
       tx
@@ -232,6 +292,24 @@ const syncChatCheckpointInTx = async ({
   }
 
   if (activeCheckpoint) {
+    // 跨 AI 记录恢复（如 query 模式）无后续挂起时，一并收口原 AI 记录上残留的未回答 pending 卡片，防止断点已删却残留死卡。
+    if (activeCheckpoint.aiChatItemDataId !== aiChatItemDataId) {
+      const remainingInterruptIds = activeCheckpoint.pendingInterrupts
+        .map((entry) => entry.interruptId)
+        .filter((id) => !answeredInterruptIds.has(id));
+      if (remainingInterruptIds.length > 0) {
+        await updateChatItemInteractiveCardStatus({
+          sourceType,
+          sourceId,
+          chatId,
+          aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+          interruptIds: remainingInterruptIds,
+          fromStatus: 'pending',
+          toStatus: 'expired',
+          tx
+        });
+      }
+    }
     await chatCheckpointService.deleteByChat({
       sourceType,
       sourceId,
@@ -252,19 +330,20 @@ const formatAiContent = ({
   durationSeconds,
   errorMsg,
   workflowRuntimeSummary,
-  stopped
+  activePendingIds
 }: {
   aiContent: AIChatItemType & { dataId?: string };
   durationSeconds: number;
   errorMsg?: string;
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
-  stopped?: boolean;
+  activePendingIds: ReadonlySet<string>;
 }) => {
   // nodeResponse 由 runtime writer 分批持久化；saveChat 只保存 AI 消息主体。
+  // 无条件按最终实际写入断点的 activePendingIds 对齐，将未落盘断点的残余 pending 卡片收口为 expired。
   const aiResponse = {
     ...aiContent,
-    ...(stopped && aiContent.value
-      ? { value: expirePendingInteractiveValues(aiContent.value) ?? [] }
+    ...(aiContent.value
+      ? { value: expirePendingInteractiveValues(aiContent.value, activePendingIds) ?? [] }
       : {})
   };
   delete aiResponse.responseData;
@@ -464,12 +543,16 @@ export const finalizeChatRound = async (props: Props) => {
     (node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput
   )?.inputs;
 
+  const activePendingIds = getActivePendingInterruptIds({
+    stopped: props.stopped,
+    workflowSuspendResult: props.workflowSuspendResult
+  });
   const { aiResponse, errorCount } = formatAiContent({
     aiContent,
     durationSeconds,
     errorMsg,
     workflowRuntimeSummary: props.workflowRuntimeSummary,
-    stopped: props.stopped
+    activePendingIds
   });
 
   const processedContent = [userContent, aiResponse];
@@ -479,6 +562,39 @@ export const finalizeChatRound = async (props: Props) => {
     aiContent
   });
   const now = new Date();
+  const finalizeInteractiveFileKeys = extractPersistedUserInputFileKeys({
+    values: aiResponse.value,
+    scope: {
+      ...chatSource,
+      uid: String(outLinkUid || tmbId),
+      chatId
+    }
+  });
+
+  // query 续跑开启新 AI_2 期间若热提交了原属 AI_1 的兄弟 submit 卡，同事务把完整 submitted 卡片回写到 AI_1
+  // 并从 AI_2 去除重复项，彻底避免同一 interruptId 在 AI_1 显示 expired、在 AI_2 显示 submitted 的双态撕裂。
+  const hotSubmittedPrevAiCards = new Map<string, PersistedInteractiveCard>();
+  if (props.activeCheckpoint && props.activeCheckpoint.aiChatItemDataId !== aiDataId) {
+    const prevAiInterruptIds = new Set(
+      props.activeCheckpoint.pendingInterrupts.map((entry) => entry.interruptId)
+    );
+    const dedupedValues: AIChatItemValueItemType[] = [];
+    for (const entry of aiResponse.value) {
+      const card = !entry.displayOnly ? entry.interactive : undefined;
+      if (card && card.status === 'submitted' && prevAiInterruptIds.has(card.interruptId)) {
+        hotSubmittedPrevAiCards.set(card.interruptId, card);
+        const { interactive: _moved, ...rest } = entry;
+        if (hasAIChatSemanticValue(rest)) {
+          dedupedValues.push(rest);
+        }
+        continue;
+      }
+      dedupedValues.push(entry);
+    }
+    if (hotSubmittedPrevAiCards.size > 0) {
+      aiResponse.value = dedupedValues;
+    }
+  }
   const finalizeRepos: DialectAwareRepoToken[] = [
     ChatRepoToken,
     ChatItemRepoToken,
@@ -486,7 +602,8 @@ export const finalizeChatRound = async (props: Props) => {
     ...(collectPersistChatFileKeys({
       contents: processedContent,
       variables,
-      variableList
+      variableList,
+      interactiveFileKeys: finalizeInteractiveFileKeys
     }).length > 0
       ? [S3TtlRepoToken]
       : [])
@@ -581,8 +698,40 @@ export const finalizeChatRound = async (props: Props) => {
         contents: processedContent,
         variables,
         variableList,
+        interactiveFileKeys: finalizeInteractiveFileKeys,
         tx
       });
+
+      if (hotSubmittedPrevAiCards.size > 0 && props.activeCheckpoint) {
+        const prevAiItem = await chatItemRepo.findByDataId({
+          ...chatSource,
+          chatId,
+          dataId: props.activeCheckpoint.aiChatItemDataId,
+          obj: ChatRoleEnum.AI,
+          includeDeleted: false,
+          fields: ['value'],
+          tx
+        });
+        if (prevAiItem && Array.isArray(prevAiItem.value)) {
+          const updates: ChatItemInteractiveEntryPatch[] = [];
+          prevAiItem.value.forEach((rawEntry, index) => {
+            if (!isPlainRecord(rawEntry) || rawEntry.displayOnly) return;
+            const rawCard = rawEntry.interactive;
+            if (!isPlainRecord(rawCard) || typeof rawCard.interruptId !== 'string') return;
+            const submittedCard = hotSubmittedPrevAiCards.get(rawCard.interruptId);
+            if (submittedCard) {
+              updates.push({ index, interactive: submittedCard });
+            }
+          });
+          if (updates.length > 0) {
+            await chatItemRepo.patchValueInteractiveEntries({
+              id: prevAiItem._id,
+              updates,
+              tx
+            });
+          }
+        }
+      }
 
       await syncChatCheckpointInTx({
         teamId: String(teamId),
@@ -591,8 +740,10 @@ export const finalizeChatRound = async (props: Props) => {
         chatId,
         aiChatItemDataId: aiDataId,
         usageId: props.usageId,
+        appVersionId: versionId !== undefined ? String(versionId) : undefined,
         activeCheckpoint: props.activeCheckpoint,
         answeringInterrupt: props.answeringInterrupt,
+        answeringInterrupts: props.answeringInterrupts,
         workflowSuspendResult: props.workflowSuspendResult,
         stopped: props.stopped,
         tx
@@ -685,6 +836,7 @@ export const failChatRound = async (params: FailChatRoundParams) => {
 export const updateInteractiveChat = async ({
   activeCheckpoint,
   answeringInterrupt,
+  answeringInterrupts,
   shouldFinalizePreparedRound = false,
   ...props
 }: UpdateInteractiveChatProps) => {
@@ -708,6 +860,11 @@ export const updateInteractiveChat = async ({
   const appSourceId = chatSource.sourceId;
   if (!chatId || isSkipSaveChatId(chatId)) return;
 
+  const effectiveAnswers = resolveEffectiveAnsweringInterrupts({
+    answeringInterrupt,
+    answeringInterrupts
+  });
+
   if (getInteractiveContinuationMode(answeringInterrupt.prompt.type) === 'query') {
     if (!shouldFinalizePreparedRound) {
       throw new Error('Prepared chat round is required for interactive query');
@@ -716,7 +873,8 @@ export const updateInteractiveChat = async ({
     return finalizeChatRound({
       ...props,
       activeCheckpoint,
-      answeringInterrupt
+      answeringInterrupt,
+      answeringInterrupts: effectiveAnswers
     });
   }
 
@@ -742,26 +900,30 @@ export const updateInteractiveChat = async ({
       return userInteractiveVal;
     }
   })();
+  const activePendingIds = getActivePendingInterruptIds({
+    stopped: props.stopped,
+    workflowSuspendResult: props.workflowSuspendResult
+  });
   const { aiResponse, errorCount } = formatAiContent({
     aiContent,
     durationSeconds,
     errorMsg,
     workflowRuntimeSummary: props.workflowRuntimeSummary,
-    stopped: props.stopped
+    activePendingIds
   });
   let nextValue = [...(chatItem.value as AIChatItemValueItemType[])];
   /*
-    在原来 chat_items 上按 interruptId 精确更新：
-    1. 更新或移除对应的扁平 ClientInteractiveCard（不依赖最后一项下标，彻底消除 paymentPause pop 崩溃）；
+    在原来 chat_items 上按 interruptId 精确更新每个本次回答的交互卡片：
+    1. 更新或移除对应的扁平 ClientInteractiveCard（支持单中断及并行多中断同时落盘）；
     2. 合并续跑产出的 assistant value、memories、citations 与耗时；
     3. 同事务提交 chatItem、chat、文件转正与工作流断点收口。
   */
-  {
+  for (const { entry, payload } of effectiveAnswers) {
     const targetIndex = nextValue.findIndex(
-      (item) => item.interactive?.interruptId === answeringInterrupt.interruptId
+      (item) => item.interactive?.interruptId === entry.interruptId
     );
 
-    if (answeringInterrupt.prompt.type === 'paymentPause') {
+    if (entry.prompt.type === 'paymentPause') {
       if (targetIndex !== -1) {
         const { interactive: _removed, ...rest } = nextValue[targetIndex];
         if (hasAIChatSemanticValue(rest)) {
@@ -770,68 +932,25 @@ export const updateInteractiveChat = async ({
           nextValue.splice(targetIndex, 1);
         }
       }
-    } else if (targetIndex !== -1) {
-      const existingCard = nextValue[targetIndex].interactive;
-      if (existingCard?.type === 'userSelect') {
-        nextValue[targetIndex] = {
-          ...nextValue[targetIndex],
-          interactive: {
-            ...existingCard,
-            status: 'submitted',
-            params: {
-              ...existingCard.params,
-              userSelectedVal: userInteractiveVal
-            }
-          }
-        };
-      } else if (existingCard?.type === 'userInput') {
-        const nextInputForm =
-          typeof parsedUserInteractiveVal === 'object' && parsedUserInteractiveVal !== null
-            ? existingCard.params.inputForm.map((item) => {
-                const itemValue = parsedUserInteractiveVal[item.key];
-                if (itemValue === undefined) return item;
+      continue;
+    }
 
-                // 如果是密码类型，加密后存储
-                if (item.type === FlowNodeInputTypeEnum.password) {
-                  const decryptedVal = decryptSecretValue(itemValue);
-                  if (typeof decryptedVal === 'string') {
-                    return {
-                      ...item,
-                      value: encryptSecretValue({ value: decryptedVal })
-                    };
-                  }
-                  return {
-                    ...item,
-                    value: itemValue
-                  };
-                }
+    if (targetIndex === -1) continue;
+    const existingCard = nextValue[targetIndex].interactive;
+    if (!existingCard) continue;
 
-                if (item.type === FlowNodeInputTypeEnum.fileSelect) {
-                  return {
-                    ...item,
-                    value: normalizeChatFileStoreValues(itemValue)
-                  };
-                }
-
-                return {
-                  ...item,
-                  value: itemValue
-                };
-              })
-            : existingCard.params.inputForm;
-
-        nextValue[targetIndex] = {
-          ...nextValue[targetIndex],
-          interactive: {
-            ...existingCard,
-            status: 'submitted',
-            params: {
-              ...existingCard.params,
-              inputForm: nextInputForm
-            }
-          }
-        };
-      }
+    if (existingCard.type === 'userSelect' || existingCard.type === 'userInput') {
+      nextValue[targetIndex] = {
+        ...nextValue[targetIndex],
+        interactive: applyInteractiveAnswerToPersistedCard({
+          card: existingCard,
+          payload,
+          fallbackText: userInteractiveVal,
+          fallbackRecord: isPlainRecord(parsedUserInteractiveVal)
+            ? parsedUserInteractiveVal
+            : undefined
+        })
+      };
     }
   }
 
@@ -853,9 +972,7 @@ export const updateInteractiveChat = async ({
         incoming: aiResponse.value
       });
     }
-    if (props.stopped) {
-      nextValue = expirePendingInteractiveValues(nextValue) ?? nextValue;
-    }
+    nextValue = expirePendingInteractiveValues(nextValue, activePendingIds) ?? nextValue;
     if (aiResponse.citeCollectionIds) {
       nextCiteCollectionIds = chatItem.citeCollectionIds
         ? [...chatItem.citeCollectionIds, ...aiResponse.citeCollectionIds]
@@ -875,14 +992,23 @@ export const updateInteractiveChat = async ({
       : durationSeconds;
   }
 
+  const interactiveFileKeys = extractPersistedUserInputFileKeys({
+    values: nextValue,
+    scope: {
+      ...chatSource,
+      uid: String(props.outLinkUid || props.tmbId),
+      chatId
+    }
+  });
   const interactiveRepos: DialectAwareRepoToken[] = [
     ChatRepoToken,
     ChatItemRepoToken,
     ChatCheckpointRepoToken,
     ...(collectPersistChatFileKeys({
-      contents: [userContent, aiContent],
+      contents: [aiContent],
       variables,
-      variableList
+      variableList,
+      interactiveFileKeys
     }).length > 0
       ? [S3TtlRepoToken]
       : [])
@@ -935,9 +1061,11 @@ export const updateInteractiveChat = async ({
       }
 
       await persistChatFiles({
-        contents: [userContent, aiContent],
+        // submit 交互续跑仅更新 AI 卡片（不落库 Human 消息），仅从已落盘且归属当前会话的 fileSelect 表单字段提取待转正文件。
+        contents: [aiContent],
         variables,
         variableList,
+        interactiveFileKeys,
         tx
       });
 
@@ -948,8 +1076,10 @@ export const updateInteractiveChat = async ({
         chatId,
         aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
         usageId: props.usageId,
+        appVersionId: props.versionId !== undefined ? String(props.versionId) : undefined,
         activeCheckpoint,
         answeringInterrupt,
+        answeringInterrupts: effectiveAnswers,
         workflowSuspendResult: props.workflowSuspendResult,
         stopped: props.stopped,
         tx

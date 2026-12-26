@@ -16,7 +16,8 @@ import {
   createCapturedStopHandlers,
   requestStopAndAbortClient
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/stop';
-import { getInteractiveByHistories } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
+import { findAllActivePendingInteractives } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import ChatInput from '@/components/core/chat/ChatContainer/ChatBox/Input/ChatInput';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
 import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
@@ -58,6 +59,7 @@ const mocks = vi.hoisted(() => ({
   finishAudio: vi.fn(),
   notifyStatus: vi.fn(),
   finishStatus: vi.fn(),
+  onResumeSettled: vi.fn(),
   createGuide: vi.fn(),
   splitAudio: vi.fn(),
   scroll: vi.fn(),
@@ -187,7 +189,8 @@ describe('useChatGenerate.sendPrompt', () => {
       generatingMessage: generate.generatingMessage,
       flushGeneratingMessages: generate.flushGeneratingMessages,
       scrollToBottom: mocks.scroll,
-      finishChatGenerateStatus: mocks.finishStatus
+      finishChatGenerateStatus: mocks.finishStatus,
+      onResumeSettled: mocks.onResumeSettled
     });
     const { recoverChatGeneratingConflict } = resumeHook;
     useEffect(() => {
@@ -647,7 +650,9 @@ describe('useChatGenerate.sendPrompt', () => {
       };
       const originalAi = structuredClone(sourceAi);
       await act(async () => setRecords([sourceAi]));
-      await act(async () => generate.sendPrompt({ select, interactive }));
+      await act(async () => {
+        void generate.sendPrompt({ select, interactive });
+      });
       expect(records.map(({ obj }) => obj)).toEqual([
         ChatRoleEnum.AI,
         ChatRoleEnum.Human,
@@ -1707,5 +1712,106 @@ describe('useChatGenerate.sendPrompt', () => {
     expect(subAgentStreamStore.getSnapshot('call_disc_paused')).toEqual([
       { id: undefined, text: { content: 'still paused' } }
     ]);
+  });
+
+  it('reports finalStatus and authoritative completedRecords across completedChat, live [DONE], stream error, and mid-run disconnect', async () => {
+    const makeCompletedChat = (statusA: 'pending' | 'submitted') => ({
+      responseText: '',
+      completedChat: {
+        chatGenerateStatus: ChatGenerateStatusEnum.done,
+        records: {
+          list: [
+            {
+              id: 'ai-1',
+              dataId: 'ai-1',
+              obj: ChatRoleEnum.AI,
+              value: (['int-a', 'int-b'] as const).map((id, idx) => ({
+                interactive: {
+                  type: 'userInput' as const,
+                  interruptId: id,
+                  status: idx === 0 ? statusA : ('pending' as const),
+                  params: {
+                    description: '',
+                    inputForm: [
+                      {
+                        type: FlowNodeInputTypeEnum.input,
+                        key: 'field',
+                        label: 'Field',
+                        required: true,
+                        value: idx === 0 && statusA === 'submitted' ? 'alpha' : ''
+                      }
+                    ]
+                  }
+                }
+              }))
+            }
+          ]
+        }
+      }
+    });
+
+    await render({ resume: false });
+
+    // 1) completedChat 返回服务端权威快照：pending 保留待办、submitted 自动移出活跃列表
+    for (const [statusA, expectedPendingIds] of [
+      ['pending', ['int-a', 'int-b']],
+      ['submitted', ['int-b']]
+    ] as const) {
+      mocks.resume.mockResolvedValueOnce(makeCompletedChat(statusA));
+      await act(async () => {
+        expect(resumeHook.attachInterruptStream()).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const outcome = mocks.onResumeSettled.mock.calls.at(-1)?.[0];
+      expect(outcome).toMatchObject({
+        finalStatus: ChatGenerateStatusEnum.done
+      });
+      expect(
+        findAllActivePendingInteractives(outcome.completedRecords).map(
+          (item) => item.card.interruptId
+        )
+      ).toEqual(expectedPendingIds);
+    }
+
+    // 2) 实时流 [DONE] 收尾（无 completedRecords）：finalStatus=done，由上层 refreshChatRecords 对齐 DB
+    mocks.resume.mockResolvedValueOnce({ responseText: 'finished' });
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.onResumeSettled.mock.calls.at(-1)?.[0]).toMatchObject({
+      finalStatus: ChatGenerateStatusEnum.done,
+      completedRecords: undefined
+    });
+
+    // 3) 恢复流明确报错（isStreamError=true）：finalStatus=done；中途网络断流（非 streamError）：finalStatus=generating
+    mocks.resume.mockRejectedValueOnce(
+      Object.assign(
+        createStreamFetchError({
+          error: { statusText: 'error', message: 'worker failed' },
+          fallbackMessage: 'Error',
+          responseText: ''
+        }),
+        { isStreamError: true }
+      )
+    );
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.onResumeSettled.mock.calls.at(-1)?.[0]).toMatchObject({
+      finalStatus: ChatGenerateStatusEnum.done,
+      completedRecords: undefined
+    });
+
+    mocks.resume.mockRejectedValueOnce(new Error('network reset'));
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.onResumeSettled.mock.calls.at(-1)?.[0]).toMatchObject({
+      finalStatus: ChatGenerateStatusEnum.generating,
+      completedRecords: undefined
+    });
   });
 });

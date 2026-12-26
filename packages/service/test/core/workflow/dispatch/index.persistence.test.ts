@@ -1076,7 +1076,12 @@ describe('runWorkflow node response persistence', () => {
           status: 'pending'
         })
       );
-      expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([childInterrupt]);
+      expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([
+        {
+          ...childInterrupt,
+          nodeName: 'tool_call_node'
+        }
+      ]);
     } finally {
       callbackMap[FlowNodeTypeEnum.toolCall] = originalToolCallDispatch;
     }
@@ -1269,15 +1274,15 @@ describe('runWorkflow node response persistence', () => {
     });
 
     const rootRow = rows.find((row) => !row.data?.parentId)!;
-    expect(rootRow.data!.parentId).toBeUndefined();
-    expect(rootRow.data!.childrenResponses).toBeUndefined();
-    expect(rootRow.data!.childResponseCount).toBe(loopItems.length * 4);
-    expect(Reflect.get(rootRow.data!, 'childTotalPoints')).toBeUndefined();
+    const rootData = rootRow.data!;
+    expect(rootData.parentId).toBeUndefined();
+    expect(rootData.childrenResponses).toBeUndefined();
+    expect(rootData.childResponseCount).toBe(loopItems.length * 4);
+    expect(Reflect.get(rootData, 'childTotalPoints')).toBeUndefined();
 
     rows
       .filter(
-        (row) =>
-          row.data?.moduleType === FlowNodeTypeEnum.loopRun && row.data.id !== rootRow.data!.id
+        (row) => row.data?.moduleType === FlowNodeTypeEnum.loopRun && row.data.id !== rootData.id
       )
       .forEach((row) => {
         expect(Reflect.get(row.data!, 'childTotalPoints')).toBeUndefined();
@@ -1325,7 +1330,7 @@ describe('runWorkflow node response persistence', () => {
     );
     expect(streamedIterationWrappers).toHaveLength(loopItems.length);
     expect(streamedIterationWrappers.map((item) => item.parentId)).toEqual(
-      Array(loopItems.length).fill(rootRow.data.id)
+      Array(loopItems.length).fill(rootData.id)
     );
     expect(
       streamedNodeResponses.filter((item) => item.moduleType === FlowNodeTypeEnum.loopRunStart)

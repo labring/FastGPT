@@ -7,11 +7,11 @@ import type { ChatCompletionsV2Req, ChatCompletionsV2Res } from '../generated/ty
 /** 交互卡片生命周期状态（开放未知状态字符串分支以保证读取侧 fail-closed）。 */
 export type InteractiveCardStatus = 'pending' | 'submitted' | 'expired' | (string & {});
 
-/** 交互卡片顶层元信息（SSE `interactive` 事件与消息记录下发；非流式 `completionsV2` 省略）。 */
+/** 交互卡片顶层元信息（SSE `interactive`、非流式 `completions` 与消息记录统一返回；兼容旧服务端缺省场景）。 */
 export type InteractiveCardMeta = {
-  /** 服务端签发的不透明中断 ID，续跑时可透传至 `interruptId` 以精确校验目标交互断点 */
+  /** 服务端签发的不透明中断 ID，续跑时可透传至 `interruptId` 或 `interruptAnswers` 以精确校验目标交互断点 */
   interruptId?: string;
-  /** 交互卡片状态；缺省（非流式响应）或 `'pending'` 表示待用户输入 */
+  /** 交互卡片状态；`'pending'`（或旧服务端缺省）表示待用户输入 */
   status?: InteractiveCardStatus;
 };
 
@@ -226,9 +226,13 @@ export const isWorkflowBuilderPreviewInteractive = (
 ): payload is WorkflowBuilderPreviewInteractivePayload =>
   payload?.type === 'workflowBuilderPreview';
 
+const isPendingPayload = (payload: InteractivePayload): boolean =>
+  payload.status === undefined || payload.status === 'pending';
+
 /**
  * 从非流式 `completionsV2` 响应、流式 `stream.finalResult()` 或消息记录卡片中提取扁平交互配置；
- * 若当前对象未携带人机交互数据，则返回 null。
+ * 数组包含多张并行卡片时按服务端 `priority=0` 规则优先返回 pending 态 `paymentPause` 卡片，
+ * 其次返回首张待处理（`status` 缺省或为 `'pending'`）卡片，无待办时回退首张。
  */
 export const extractInteractive = (result: unknown): InteractivePayload | null => {
   if (!isRecord(result)) return null;
@@ -242,10 +246,18 @@ export const extractInteractive = (result: unknown): InteractivePayload | null =
       ? firstChoice.message.content
       : undefined;
   if (Array.isArray(content)) {
+    let firstPending: InteractivePayload | null = null;
+    let firstCard: InteractivePayload | null = null;
     for (const item of content) {
       const parsed = isRecord(item) ? parseInteractivePayload(item.interactive) : null;
-      if (parsed !== null) return parsed;
+      if (parsed === null) continue;
+      if (isPendingPayload(parsed)) {
+        if (parsed.type === 'paymentPause') return parsed;
+        firstPending ??= parsed;
+      }
+      firstCard ??= parsed;
     }
+    return firstPending ?? firstCard;
   }
   return null;
 };
@@ -253,7 +265,7 @@ export const extractInteractive = (result: unknown): InteractivePayload | null =
 /** 判断对话结果或交互卡片是否处于待用户输入挂起状态（`status` 缺省或为 `'pending'` 时返回 `true`，其余状态 fail-closed）。 */
 export const isInteractivePending = (result: unknown): boolean => {
   const payload = extractInteractive(result);
-  return payload !== null && (payload.status === undefined || payload.status === 'pending');
+  return payload !== null && isPendingPayload(payload);
 };
 
 /** 构造符合 FastGPT `dispatchUserSelect` 协议的选项回复消息对象。 */

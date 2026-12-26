@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from 'mongoose';
+import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { sql } from 'kysely';
 import {
@@ -7,6 +8,7 @@ import {
   DbRecordCorruptedError,
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
+import type { ChatCheckpointRepository } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import { OceanBaseChatCheckpointRepository } from '../../../../db/repos/chatCheckpoint/oceanbase/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import {
@@ -110,6 +112,82 @@ describe('ChatCheckpointRepository Mongo index guard', () => {
       });
       expect(fullCapture.explain).toMatchObject({ hasCollscan: false, hasSort: false });
       expect(fullCapture.explain.usesIndex('fg_chat_ckpt_chat_u')).toBe(true);
+
+      const activeRunCapture = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => {
+          if (!repo.findActiveRunByChat) {
+            throw new Error('Mongo ChatCheckpointRepository must implement findActiveRunByChat');
+          }
+          return repo.findActiveRunByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'explain-chat'
+          });
+        }
+      });
+      expect(activeRunCapture.explain).toMatchObject({ hasCollscan: false, hasSort: false });
+      expect(activeRunCapture.explain.usesIndex('fg_chat_ckpt_chat_u')).toBe(true);
+
+      // 非事务预读与热通道 CAS 均必须显式强制读主库，防止 secondaryPreferred 副本延迟破坏线性化栅栏
+      const findOneSpy = vi.spyOn(model, 'findOne');
+      try {
+        const readScope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'explain-chat' };
+        const intEntry = sampleInterrupt({ interruptId: 'int-primary-1' });
+        const checkPrimary = async (label: string, fn: () => Promise<unknown>) => {
+          findOneSpy.mockClear();
+          await fn();
+          expect(findOneSpy, label).toHaveBeenCalled();
+          for (const call of findOneSpy.mock.calls) {
+            expect(Array.from<unknown>(call)[2], label).toMatchObject({
+              readPreference: 'primary'
+            });
+          }
+        };
+        await checkPrimary('findByChat', () => repo.findByChat(readScope));
+        await checkPrimary('findActiveRunByChat', () => repo.findActiveRunByChat!(readScope));
+        await checkPrimary('registerActiveRunInterrupt', () =>
+          repo.registerActiveRunInterrupt!({
+            teamId: createEntityId(),
+            ...readScope,
+            aiChatItemDataId: 'ai-1',
+            runId: 'run-primary',
+            entry: intEntry,
+            now: T1
+          })
+        );
+        await checkPrimary('enqueueActiveRunAnswers', () =>
+          repo.enqueueActiveRunAnswers!({
+            ...readScope,
+            runId: 'run-primary',
+            answers: [{ interruptId: 'int-primary-1', payload: 'A' }],
+            now: T1
+          })
+        );
+        await checkPrimary('ackQueuedAnswers', () =>
+          repo.ackQueuedAnswers!({
+            ...readScope,
+            runId: 'run-primary',
+            interruptIds: ['int-primary-1'],
+            now: T1
+          })
+        );
+        await checkPrimary('trySealActiveRun', () =>
+          repo.trySealActiveRun!({ ...readScope, runId: 'run-primary', now: T1 })
+        );
+        await checkPrimary('clearActiveRun', () =>
+          repo.clearActiveRun!({ ...readScope, runId: 'run-primary', now: T1 })
+        );
+
+        findOneSpy.mockClear();
+        await repo.findActiveRunByChat!({ ...readScope, useReadReplica: true });
+        expect(Array.from<unknown>(findOneSpy.mock.calls[0] ?? [])[2]).toMatchObject({
+          readPreference: 'secondaryPreferred'
+        });
+      } finally {
+        findOneSpy.mockRestore();
+      }
     } finally {
       await harness.close();
     }
@@ -977,6 +1055,464 @@ describe('ChatCheckpointRepository contract', () => {
             expect((thrown as DbUniqueConflictError).constraint).toBe('PRIMARY');
           } finally {
             await managed.dispose('aborted');
+          }
+        });
+      }
+
+      if (backend.dialect === 'mongo') {
+        const hasActiveRunMethods = (
+          candidate: ChatCheckpointRepository
+        ): candidate is ChatCheckpointRepository &
+          Required<
+            Pick<
+              ChatCheckpointRepository,
+              | 'findActiveRunByChat'
+              | 'initActiveRun'
+              | 'registerActiveRunInterrupt'
+              | 'enqueueActiveRunAnswers'
+              | 'ackQueuedAnswers'
+              | 'trySealActiveRun'
+              | 'clearActiveRun'
+            >
+          > =>
+          Boolean(
+            candidate.findActiveRunByChat &&
+            candidate.initActiveRun &&
+            candidate.registerActiveRunInterrupt &&
+            candidate.enqueueActiveRunAnswers &&
+            candidate.ackQueuedAnswers &&
+            candidate.trySealActiveRun &&
+            candidate.clearActiveRun
+          );
+
+        it('manages activeRun durable inbox with version CAS, legacy doc compatibility, shell cleanup, and cold checkpoint isolation', async () => {
+          if (!hasActiveRunMethods(repo)) {
+            throw new Error('Mongo ChatCheckpointRepository must implement activeRun methods');
+          }
+          const teamId = createEntityId();
+          const sourceId = createEntityId();
+          const scope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'chat-active' };
+          const intA = sampleInterrupt({ interruptId: 'int-a' });
+          const intB = sampleInterrupt({ interruptId: 'int-b', sourceNodeId: 'select2' });
+          const intC = sampleInterrupt({ interruptId: 'int-c', sourceNodeId: 'select3' });
+
+          // 1) 全新运行懒创建临时外壳（pendingInterrupts=[]），空队列封口直接物理删除不留空壳
+          expect(
+            await repo.registerActiveRunInterrupt({
+              teamId,
+              ...scope,
+              aiChatItemDataId: 'ai-fresh',
+              runId: 'run-fresh-1',
+              entry: intA,
+              now: T1
+            })
+          ).toBe(true);
+          // 并发向同一活跃 run 追加待办并提交答卷，单文档 CAS 线性化保证零丢写
+          const [regB, enqA] = await Promise.all([
+            repo.registerActiveRunInterrupt({
+              teamId,
+              ...scope,
+              aiChatItemDataId: 'ai-fresh',
+              runId: 'run-fresh-1',
+              entry: intB,
+              allowBootstrap: false,
+              now: T1
+            }),
+            repo.enqueueActiveRunAnswers({
+              ...scope,
+              runId: 'run-fresh-1',
+              answers: [{ interruptId: 'int-a', payload: 'A' }],
+              now: T1
+            })
+          ]);
+          expect(regB).toBe(true);
+          expect(enqA).toEqual({
+            status: 'accepted',
+            acceptedInterruptIds: ['int-a'],
+            runId: 'run-fresh-1'
+          });
+
+          // 重复提交与未知中断均原子拒绝，不污染 queuedAnswers
+          expect(
+            await repo.enqueueActiveRunAnswers({
+              ...scope,
+              runId: 'run-fresh-1',
+              answers: [{ interruptId: 'int-a', payload: 'A' }]
+            })
+          ).toEqual({ status: 'already_submitted', interruptId: 'int-a' });
+          expect(
+            await repo.enqueueActiveRunAnswers({
+              ...scope,
+              runId: 'run-fresh-1',
+              answers: [{ interruptId: 'int-unknown', payload: 'X' }]
+            })
+          ).toEqual({ status: 'invalid_interrupt', interruptId: 'int-unknown' });
+          // 已消费 ID 绝不可重新登记为 active
+          expect(
+            await repo.registerActiveRunInterrupt({
+              teamId,
+              ...scope,
+              aiChatItemDataId: 'ai-fresh',
+              runId: 'run-fresh-1',
+              entry: intA,
+              allowBootstrap: false
+            })
+          ).toBe(false);
+
+          // 空入队 / 空确认不修改 queuedAnswers
+          expect(
+            await repo.enqueueActiveRunAnswers({ ...scope, runId: 'run-fresh-1', answers: [] })
+          ).toEqual({ status: 'invalid_interrupt', interruptId: '' });
+          expect(
+            await repo.ackQueuedAnswers({ ...scope, runId: 'run-fresh-1', interruptIds: [] })
+          ).toBe(0);
+          expect(
+            (await repo.findActiveRunByChat(scope))?.queuedAnswers.map((item) => item.interruptId)
+          ).toEqual(['int-a']);
+
+          // queuedAnswers 非空时 trySealActiveRun 绝不封口，原样返回待消费答卷
+          expect(await repo.trySealActiveRun({ ...scope, runId: 'run-fresh-1' })).toEqual({
+            status: 'has_pending_answers',
+            answers: [{ interruptId: 'int-a', payload: 'A' }]
+          });
+          expect(
+            await repo.ackQueuedAnswers({
+              ...scope,
+              runId: 'run-fresh-1',
+              interruptIds: ['int-a']
+            })
+          ).toBe(1);
+          expect(await repo.trySealActiveRun({ ...scope, runId: 'run-fresh-1' })).toEqual({
+            status: 'sealed'
+          });
+          // 全新运行外壳在封口后已被物理删除
+          expect(await repo.findByChat(scope)).toBeNull();
+          // 已封口后 allowBootstrap=false 绝不复活 activeRun
+          expect(
+            await repo.registerActiveRunInterrupt({
+              teamId,
+              ...scope,
+              aiChatItemDataId: 'ai-fresh',
+              runId: 'run-fresh-1',
+              entry: intC,
+              allowBootstrap: false
+            })
+          ).toBe(false);
+
+          const insertRawCheckpoint = (chatId: string, overrides: Record<string, unknown> = {}) =>
+            ctx.insertRawRow({
+              table: ChatCheckpointCollectionName,
+              row: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: new Types.ObjectId(teamId),
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: new Types.ObjectId(sourceId),
+                chatId,
+                aiChatItemDataId: 'ai-raw',
+                scopes: sampleScopes(),
+                pendingInterrupts: [intA, intB],
+                createdAt: T1,
+                updatedAt: T1,
+                ...overrides
+              }
+            });
+
+          // 非法 ID 按写严读宽契约处理：读/条件操作安全早退，写入口 init/register 抛明确 ZodError（绝不泄漏 BSONError）
+          const invalidScope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'not-an-oid',
+            chatId: 'chat-invalid'
+          };
+          expect(await repo.findActiveRunByChat(invalidScope)).toBeNull();
+          expect(
+            await repo.enqueueActiveRunAnswers({
+              ...invalidScope,
+              runId: 'run-1',
+              answers: [{ interruptId: 'int-a', payload: 'A' }]
+            })
+          ).toEqual({ status: 'not_running' });
+          expect(
+            await repo.ackQueuedAnswers({
+              ...invalidScope,
+              runId: 'run-1',
+              interruptIds: ['int-a']
+            })
+          ).toBe(0);
+          expect(await repo.trySealActiveRun({ ...invalidScope, runId: 'run-1' })).toEqual({
+            status: 'sealed'
+          });
+          await expect(
+            repo.clearActiveRun({ ...invalidScope, runId: 'run-1' })
+          ).resolves.toBeUndefined();
+          for (const [field, override] of [
+            ['sourceId', { sourceId: 'not-an-oid' }],
+            ['teamId', { teamId: 'not-an-oid' }]
+          ] as const) {
+            const badMeta = {
+              teamId,
+              ...scope,
+              aiChatItemDataId: 'ai-bad',
+              runId: 'run-bad',
+              ...override
+            };
+            for (const writeCall of [
+              () =>
+                repo.upsertByChat({
+                  data: {
+                    teamId,
+                    ...scope,
+                    aiChatItemDataId: 'ai-bad',
+                    scopes: sampleScopes(),
+                    pendingInterrupts: [intA],
+                    ...override
+                  }
+                }),
+              () => repo.initActiveRun({ ...badMeta, initialActiveEntries: [intA] }),
+              () => repo.registerActiveRunInterrupt({ ...badMeta, entry: intA })
+            ]) {
+              await expect(writeCall()).rejects.toSatisfy(
+                (err: unknown) =>
+                  err instanceof ZodError && err.issues.some((issue) => issue.path[0] === field)
+              );
+            }
+          }
+
+          // 2) 独立原始样本直测显式 version: null、缺失与 0：initActiveRun 与 upsertByChat 均原子递增至 1 且安全存储 $ 前缀字面量
+          const dollarEntry = sampleInterrupt({
+            interruptId: 'int-dollar',
+            prompt: {
+              type: 'userSelect',
+              params: { description: '$100 price', userSelectOptions: [{ key: 'a', value: '$A' }] }
+            }
+          });
+          for (const [label, versionField] of [
+            ['null', { version: null }],
+            ['missing', {}],
+            ['zero', { version: 0 }]
+          ] as const) {
+            const initChatId = `chat-ver-init-${label}`;
+            const upsertChatId = `chat-ver-upsert-${label}`;
+            await insertRawCheckpoint(initChatId, { activeRun: null, ...versionField });
+            await insertRawCheckpoint(upsertChatId, { activeRun: null, ...versionField });
+
+            await repo.initActiveRun({
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: initChatId,
+              aiChatItemDataId: 'ai-raw',
+              runId: `run-init-${label}`,
+              initialActiveEntries: [dollarEntry],
+              now: T1
+            });
+            const afterRawInit = await repo.findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: initChatId
+            });
+            expect(afterRawInit?.version).toBe(1);
+            expect(afterRawInit?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+              'int-a',
+              'int-b'
+            ]);
+            expect(afterRawInit?.activeRun?.activeInterrupts[0]?.prompt.params).toMatchObject({
+              description: '$100 price'
+            });
+
+            const afterRawUpsert = await seedCheckpoint({
+              teamId,
+              sourceId,
+              chatId: upsertChatId,
+              aiChatItemDataId: '$ai-literal',
+              usageId: '$usage-literal',
+              pendingInterrupts: [intC]
+            });
+            expect(afterRawUpsert).toMatchObject({
+              version: 1,
+              aiChatItemDataId: '$ai-literal',
+              usageId: '$usage-literal'
+            });
+          }
+
+          // 3) 窄投影热路径免疫无关冷字段（scopes / 非数组 pendingInterrupts）损坏，全量 findByChat 仍 Fail-Fast 且非数组脏冷断点不被误删
+          const corruptColdScope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'chat-corrupt-cold'
+          };
+          await insertRawCheckpoint('chat-corrupt-cold', {
+            scopes: 'corrupted-not-an-object',
+            pendingInterrupts: 'corrupted-not-an-array',
+            version: 2,
+            activeRun: {
+              runId: 'run-corrupt',
+              activeInterrupts: [intA],
+              consumedInterruptIds: [],
+              queuedAnswers: []
+            }
+          });
+          await expect(repo.findByChat(corruptColdScope)).rejects.toBeInstanceOf(
+            DbRecordCorruptedError
+          );
+          expect((await repo.findActiveRunByChat(corruptColdScope))?.runId).toBe('run-corrupt');
+          expect(
+            await repo.registerActiveRunInterrupt({
+              teamId,
+              ...corruptColdScope,
+              aiChatItemDataId: 'ai-raw',
+              runId: 'run-corrupt',
+              entry: intB,
+              allowBootstrap: false,
+              now: T1
+            })
+          ).toBe(true);
+          expect(
+            await repo.enqueueActiveRunAnswers({
+              ...corruptColdScope,
+              runId: 'run-corrupt',
+              answers: [{ interruptId: 'int-a', payload: 'A' }],
+              now: T1
+            })
+          ).toEqual({ status: 'accepted', acceptedInterruptIds: ['int-a'], runId: 'run-corrupt' });
+          expect(
+            await repo.ackQueuedAnswers({
+              ...corruptColdScope,
+              runId: 'run-corrupt',
+              interruptIds: ['int-a']
+            })
+          ).toBe(1);
+          expect(
+            await repo.trySealActiveRun({ ...corruptColdScope, runId: 'run-corrupt' })
+          ).toEqual({
+            status: 'sealed'
+          });
+          expect(await repo.findActiveRunByChat(corruptColdScope)).toBeNull();
+          await expect(repo.findByChat(corruptColdScope)).rejects.toBeInstanceOf(
+            DbRecordCorruptedError
+          );
+
+          // 4) 存量显式 null 冷断点：registerActiveRunInterrupt / clearActiveRun / upsertByChat 保留冷断点
+          const legacyScope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'chat-legacy'
+          };
+          await insertRawCheckpoint('chat-legacy', { version: null, activeRun: null });
+          // 显式 null 的 version/activeRun 同样支持懒引导与 CAS
+          expect(
+            await repo.registerActiveRunInterrupt({
+              teamId,
+              ...legacyScope,
+              aiChatItemDataId: 'ai-legacy',
+              runId: 'run-null-compat',
+              entry: intA,
+              now: T1
+            })
+          ).toBe(true);
+          await repo.clearActiveRun({ ...legacyScope, runId: 'run-null-compat' });
+          await repo.initActiveRun({
+            teamId,
+            ...legacyScope,
+            aiChatItemDataId: 'ai-legacy',
+            runId: 'run-cold-1',
+            initialActiveEntries: [intB],
+            initialConsumedIds: ['int-a'],
+            now: T1
+          });
+          const afterInit = await repo.findByChat(legacyScope);
+          expect(afterInit?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+            'int-a',
+            'int-b'
+          ]);
+          expect(afterInit?.activeRun?.runId).toBe('run-cold-1');
+          expect(afterInit?.activeRun?.consumedInterruptIds).toEqual(['int-a']);
+
+          // 异 runId clearActiveRun 绝不误清当前运行；同 runId clearActiveRun 仅移除 activeRun 并完好保留冷断点
+          await repo.clearActiveRun({ ...legacyScope, runId: 'other-run' });
+          expect((await repo.findByChat(legacyScope))?.activeRun?.runId).toBe('run-cold-1');
+          await repo.clearActiveRun({ ...legacyScope, runId: 'run-cold-1' });
+          const afterClear = await repo.findByChat(legacyScope);
+          expect(afterClear?.activeRun).toBeUndefined();
+          expect(afterClear?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+            'int-a',
+            'int-b'
+          ]);
+
+          // upsertByChat 覆写新冷断点时同步清理残留 activeRun 并递增 version
+          await repo.initActiveRun({
+            teamId,
+            ...legacyScope,
+            aiChatItemDataId: 'ai-legacy',
+            runId: 'run-cold-2',
+            initialActiveEntries: [intB]
+          });
+          const updatedCold = await seedCheckpoint({
+            teamId,
+            sourceId,
+            chatId: 'chat-legacy',
+            pendingInterrupts: [intC]
+          });
+          expect(updatedCold.activeRun).toBeUndefined();
+          expect(updatedCold.pendingInterrupts.map((item) => item.interruptId)).toEqual(['int-c']);
+
+          // 5) deleteByChat 条件 CAS：appVersionId / version（含 0 兼容 null 与缺失）/ requireNoActiveRun
+          const casScope = (chatId: string) => ({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId
+          });
+
+          // ① appVersionId 失配不删、匹配删除
+          await insertRawCheckpoint('chat-cas-ver-id', { appVersionId: 'ver-1', version: 2 });
+          expect(
+            await repo.deleteByChat({ ...casScope('chat-cas-ver-id'), appVersionId: 'ver-2' })
+          ).toBe(0);
+          expect(await repo.findByChat(casScope('chat-cas-ver-id'))).not.toBeNull();
+          expect(
+            await repo.deleteByChat({ ...casScope('chat-cas-ver-id'), appVersionId: 'ver-1' })
+          ).toBe(1);
+          expect(await repo.findByChat(casScope('chat-cas-ver-id'))).toBeNull();
+
+          // ② version 失配不删；version: 0 精确匹配 null / 缺失 / 0（不删 version: 1）
+          await insertRawCheckpoint('chat-cas-v1', { version: 1 });
+          expect(await repo.deleteByChat({ ...casScope('chat-cas-v1'), version: 0 })).toBe(0);
+          expect(await repo.deleteByChat({ ...casScope('chat-cas-v1'), version: 2 })).toBe(0);
+          expect(await repo.deleteByChat({ ...casScope('chat-cas-v1'), version: 1 })).toBe(1);
+
+          for (const [cid, verField] of [
+            ['chat-cas-v-null', { version: null }],
+            ['chat-cas-v-missing', {}],
+            ['chat-cas-v-zero', { version: 0 }]
+          ] as const) {
+            await insertRawCheckpoint(cid, { ...verField });
+            expect(await repo.deleteByChat({ ...casScope(cid), version: 1 })).toBe(0);
+            expect(await repo.deleteByChat({ ...casScope(cid), version: 0 })).toBe(1);
+            expect(await repo.findByChat(casScope(cid))).toBeNull();
+          }
+
+          // ③ requireNoActiveRun: 拒绝含活跃 activeRun 文档，放行 activeRun: null / 缺失文档
+          await insertRawCheckpoint('chat-cas-active', {
+            version: 1,
+            activeRun: {
+              runId: 'run-cas-1',
+              activeInterrupts: [intA],
+              consumedInterruptIds: [],
+              queuedAnswers: []
+            }
+          });
+          expect(
+            await repo.deleteByChat({ ...casScope('chat-cas-active'), requireNoActiveRun: true })
+          ).toBe(0);
+          expect((await repo.findActiveRunByChat(casScope('chat-cas-active')))?.runId).toBe(
+            'run-cas-1'
+          );
+          for (const [cid, activeField] of [
+            ['chat-cas-no-run-null', { activeRun: null }],
+            ['chat-cas-no-run-missing', {}]
+          ] as const) {
+            await insertRawCheckpoint(cid, { ...activeField });
+            expect(await repo.deleteByChat({ ...casScope(cid), requireNoActiveRun: true })).toBe(1);
+            expect(await repo.findByChat(casScope(cid))).toBeNull();
           }
         });
       }

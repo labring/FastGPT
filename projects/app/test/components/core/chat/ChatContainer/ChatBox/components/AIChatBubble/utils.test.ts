@@ -132,6 +132,20 @@ describe('groupAIChatResponseValues', () => {
     expect(groupAIChatResponseValues({ ...base, chatValue: [toolOnly, interactiveValue] })).toEqual(
       [[interactiveValue]]
     );
+    const secondInteractiveValue: AIChatItemValueItemType = {
+      interactive: {
+        type: 'userInput',
+        interruptId: 'int-2',
+        status: 'pending',
+        params: { description: '', inputForm: [] }
+      }
+    };
+    expect(
+      groupAIChatResponseValues({
+        ...base,
+        chatValue: [toolOnly, interactiveValue, secondInteractiveValue]
+      })
+    ).toEqual([[interactiveValue, secondInteractiveValue]]);
     expect(groupAIChatResponseValues({ ...base, chatValue: [toolOnly] })).toEqual([
       [{ text: { content: '' } }]
     ]);

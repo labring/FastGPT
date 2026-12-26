@@ -158,6 +158,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   }) => void;
   onToolRunEnd?: (e: {
     resumed?: boolean;
+    modelResponseId?: string;
     hideInUI?: boolean;
     internalOnly?: boolean;
     call: ChatCompletionMessageToolCall;
@@ -748,22 +749,47 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     if (childrenInteractiveParams) {
       let interactiveToolActiveMs = 0;
       let interactiveToolStartTime: number | undefined;
-      const resumedToolCall = requestMessages
-        .flatMap((message) =>
-          message.role === ChatCompletionRequestMessageRoleEnum.Assistant
-            ? message.tool_calls || []
-            : []
-        )
-        .find((call) => call.id === childrenInteractiveParams.toolCallId) ||
+      let matchedAssistantIndex = -1;
+      let matchedResumedCall: ChatCompletionMessageToolCall | undefined;
+      const findResumedCall = (requireFunctionName: boolean) => {
+        for (let i = requestMessages.length - 1; i >= 0; i--) {
+          const message = requestMessages[i];
+          if (
+            message.role !== ChatCompletionRequestMessageRoleEnum.Assistant ||
+            !message.tool_calls
+          )
+            continue;
+          const found = message.tool_calls.findLast(
+            (call) =>
+              call.id === childrenInteractiveParams.toolCallId &&
+              (!requireFunctionName ||
+                call.function.name === childrenInteractiveParams.functionName)
+          );
+          if (found) {
+            matchedAssistantIndex = i;
+            matchedResumedCall = found;
+            return;
+          }
+        }
+      };
+      if (childrenInteractiveParams.functionName) {
+        findResumedCall(true);
+      }
+      if (!matchedResumedCall) {
+        findResumedCall(false);
+      }
+      const resumedToolCall = matchedResumedCall ||
         // 兼容缺少 assistant tool_call 的旧交互快照；callId 仍能用于回填原工具卡片。
         {
           id: childrenInteractiveParams.toolCallId,
           type: 'function' as const,
           function: {
-            name: '',
+            name: childrenInteractiveParams.functionName ?? '',
             arguments: ''
           }
         };
+      const resumedFunctionName =
+        resumedToolCall.function.name || childrenInteractiveParams.functionName || undefined;
       const {
         result: {
           response,
@@ -818,6 +844,9 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         });
       onToolRunEnd?.({
         resumed: true,
+        ...(childrenInteractiveParams.modelResponseId
+          ? { modelResponseId: childrenInteractiveParams.modelResponseId }
+          : {}),
         call: resumedToolCall,
         response: interactiveFinalResponse,
         content: persistedToolContent,
@@ -836,15 +865,34 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       });
 
       // FastAgent 只使用 ChatItem 重建的上下文，旧交互中的 memory 快照不再参与恢复。
-      // 与普通工具执行路径保持一致：结构化 parts 与最终文本统一通过 buildToolMessageContent 组装。
-      requestMessages = requestMessages.map((item) =>
-        item.role === 'tool' && item.tool_call_id === childrenInteractiveParams.toolCallId
-          ? {
-              ...item,
-              content: modelToolContent
-            }
-          : item
-      );
+      // 仅单点替换本次恢复目标 assistant 轮次之后对应的首个 tool 消息，禁止全量覆写前序步骤同 call_0 的已完成结果。
+      let targetToolMessageIndex = -1;
+      if (matchedAssistantIndex >= 0) {
+        for (let i = matchedAssistantIndex + 1; i < requestMessages.length; i++) {
+          const item = requestMessages[i];
+          if (item.role === ChatCompletionRequestMessageRoleEnum.Assistant) break;
+          if (item.role === 'tool' && item.tool_call_id === childrenInteractiveParams.toolCallId) {
+            targetToolMessageIndex = i;
+            break;
+          }
+        }
+      }
+      if (matchedAssistantIndex === -1) {
+        targetToolMessageIndex = requestMessages.findLastIndex(
+          (item) =>
+            item.role === 'tool' && item.tool_call_id === childrenInteractiveParams.toolCallId
+        );
+      }
+      if (targetToolMessageIndex >= 0) {
+        requestMessages = requestMessages.map((item, idx) =>
+          idx === targetToolMessageIndex && item.role === 'tool'
+            ? {
+                ...item,
+                content: modelToolContent
+              }
+            : item
+        );
+      }
 
       // child interactive 的 tool_call 在上一轮已经产生；恢复后需要把 tool response
       // 放进本轮 transcript，外层才能回填旧工具卡并保证后续 history 重建使用真实结果。
@@ -856,12 +904,20 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       assistantMessages.push(...filterEmptyAssistantMessages(toolAssistantMessages));
       // 相同 tool 触发了多次交互, 调用的 toolId 认为是相同的
       if (interactive && !isStopping()) {
+        const pausedOwnership = {
+          ...(childrenInteractiveParams.modelResponseId
+            ? { modelResponseId: childrenInteractiveParams.modelResponseId }
+            : {}),
+          ...(resumedFunctionName ? { functionName: resumedFunctionName } : {})
+        };
         pause = {
           interactive,
           toolCallId: childrenInteractiveParams.toolCallId,
+          ...pausedOwnership,
           pausedTools: [
             {
               toolCallId: childrenInteractiveParams.toolCallId,
+              ...pausedOwnership,
               interactive
             }
           ]
@@ -1579,10 +1635,16 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             if (interactive && !isStopping()) {
               batchPausedTools.push({
                 toolCallId: tool.id,
+                modelResponseId: responseId,
+                ...(tool.function.name ? { functionName: tool.function.name } : {}),
                 interactive
               });
               pause = {
                 toolCallId: batchPausedTools[0].toolCallId,
+                modelResponseId: batchPausedTools[0].modelResponseId,
+                ...(batchPausedTools[0].functionName
+                  ? { functionName: batchPausedTools[0].functionName }
+                  : {}),
                 interactive: batchPausedTools[0].interactive,
                 ...(batchPausedTools.length > 1 ? { pausedTools: [...batchPausedTools] } : {})
               };

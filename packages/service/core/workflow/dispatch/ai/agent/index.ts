@@ -9,6 +9,7 @@ import type {
   SelectedAgentSkillItemType
 } from '@fastgpt/global/core/app/formEdit/type';
 import type { AgentToolType } from '@fastgpt/global/core/app/tool/type';
+import { mergeResumedAssistantValues } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   ChatItemMiniSchema,
@@ -25,7 +26,11 @@ import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workfl
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../../types/runtime';
-import { ROOT_WORKFLOW_SCOPE_PATH, sortPendingInterrupts } from '../../../checkpoint/context';
+import {
+  isScopePathWithin,
+  ROOT_WORKFLOW_SCOPE_PATH,
+  sortPendingInterrupts
+} from '../../../checkpoint/context';
 import { useUserContext } from './adapter/userContext';
 import { getAgentDatasetParams, getSubapps, type RuntimePromptRefMeta } from './sub/utils';
 
@@ -48,6 +53,7 @@ import {
   buildAgentLoopCoreFinalAssistantOutput,
   buildAgentLoopCoreInput,
   readAgentLoopCoreActivePlan,
+  resolvePausedToolOwnershipFromValues,
   runAgentLoopCoreWithSummary
 } from '../agentLoopCore/interface';
 import {
@@ -115,6 +121,8 @@ type Response = DispatchNodeResultType<{
 
 const AgentQueuedPausedToolSchema = z.object({
   toolCallId: z.string().min(1),
+  modelResponseId: z.string().min(1).optional(),
+  functionName: z.string().min(1).optional(),
   interrupts: z.array(PendingInterruptEntrySchema)
 });
 type AgentQueuedPausedTool = z.infer<typeof AgentQueuedPausedToolSchema>;
@@ -245,34 +253,75 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
   }
   const restoredMessages = restoredState?.transcript;
 
-  // 若上一轮因并行工具批次暂停了多个工具，按 answeringInterrupt 定位本轮待恢复工具，其余工具留在队列中。
+  // 若上一轮因并行工具批次暂停了多个工具，收集 answeringInterrupts 命中的全部待恢复工具（支持批量同轮消费），其余留在队列中。
   const resumedToolSelection = (() => {
     if (restoredState?.pauseReason !== 'tool') {
       return {
-        targetToolCallId: undefined as string | undefined,
+        matchedTargets: [] as AgentQueuedPausedTool[],
         remainingQueuedPausedTools: [] as AgentQueuedPausedTool[]
       };
     }
-    const queued = restoredState.queuedPausedTools ?? [];
-    const answering = checkpointContext?.answeringInterrupt;
-    const matched = answering
-      ? queued.find((item) => {
-          if (item.interrupts.some((entry) => entry.interruptId === answering.interruptId)) {
-            return true;
-          }
-          if (!checkpointContext) return false;
-          const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
-          return (
-            answering.scopePath === toolScope || answering.scopePath.startsWith(`${toolScope}/`)
-          );
-        })
-      : undefined;
-    const target = matched ?? queued[0];
+    const ownerScopePath = checkpointContext?.scopePath;
+    const isInAgentScope = (entry: PendingInterruptEntry) =>
+      !ownerScopePath || !entry.scopePath || isScopePathWithin(entry.scopePath, ownerScopePath);
+    const answeringEntries = checkpointContext
+      ? Array.from(checkpointContext.answeringInterrupts.values())
+          .filter((item) => !item.consumed && isInAgentScope(item.entry))
+          .map((item) => item.entry)
+      : [];
+    // 若上游欠费暂停重签了子中断 interruptId（未重进 Agent 节点），按权威 initialPendingInterrupts 同步最新 ID，
+    // 先限定候选在当前 Agent 完整作用域或其子路径内，防止并行兄弟 Agent 复用同 call_0 造成跨分支错配与误派发。
+    const authoritativeInterrupts = (checkpointContext?.initialPendingInterrupts ?? []).filter(
+      isInAgentScope
+    );
+    const matchesToolScope = (
+      entry: PendingInterruptEntry,
+      toolCallId: string,
+      toolScope: string
+    ) => {
+      if (!isInAgentScope(entry)) return false;
+      if (isScopePathWithin(entry.scopePath, toolScope)) return true;
+      return (
+        (!ownerScopePath || !entry.scopePath || entry.scopePath === ownerScopePath) &&
+        entry.parentToolCallId === toolCallId
+      );
+    };
+    const queued = (restoredState.queuedPausedTools ?? []).flatMap((item) => {
+      if (!checkpointContext || authoritativeInterrupts.length === 0) return [item];
+      const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
+      const synced = authoritativeInterrupts.filter((entry) =>
+        matchesToolScope(entry, item.toolCallId, toolScope)
+      );
+      if (synced.length === 0) {
+        return answeringEntries.some((entry) => matchesToolScope(entry, item.toolCallId, toolScope))
+          ? [item]
+          : [];
+      }
+      return [
+        {
+          ...item,
+          interrupts: synced.map((entry) => ({ ...entry, parentToolCallId: item.toolCallId }))
+        }
+      ];
+    });
+    const matched =
+      answeringEntries.length > 0
+        ? queued.filter((item) =>
+            answeringEntries.some((answering) => {
+              if (item.interrupts.some((entry) => entry.interruptId === answering.interruptId)) {
+                return true;
+              }
+              if (!checkpointContext) return false;
+              const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
+              return matchesToolScope(answering, item.toolCallId, toolScope);
+            })
+          )
+        : [];
+    const targets = matched.length > 0 ? matched : queued.slice(0, 1);
+    const targetIdSet = new Set(targets.map((item) => item.toolCallId));
     return {
-      targetToolCallId: target?.toolCallId,
-      remainingQueuedPausedTools: target
-        ? queued.filter((item) => item.toolCallId !== target.toolCallId)
-        : []
+      matchedTargets: targets,
+      remainingQueuedPausedTools: queued.filter((item) => !targetIdSet.has(item.toolCallId))
     };
   })();
 
@@ -580,44 +629,185 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       sandboxEnabled: Boolean(runtime.systemTools?.sandbox?.enabled)
     });
 
-    const childrenInteractiveParams = resumedToolSelection.targetToolCallId
-      ? {
-          toolCallId: resumedToolSelection.targetToolCallId,
-          hasRemainingPausedTools: resumedToolSelection.remainingQueuedPausedTools.length > 0
-        }
-      : undefined;
+    // 3. 运行主 loop：若批量提交同时命中多个同 Agent 暂停子工具，则在同一轮依次推进每个目标工具，
+    // 仅在最后一个工具完成且无重挂起/残余暂停工具时继续触发 LLM，彻底杜绝答卷丢失与 DB 脑裂。
+    const toolTargetsToRun: Array<AgentQueuedPausedTool | undefined> =
+      resumedToolSelection.matchedTargets.length > 0
+        ? resumedToolSelection.matchedTargets
+        : [undefined];
 
-    // 3. 运行单主 loop。
-    // 如果上一轮因 ask_user 暂停，这里会把用户回答作为 ask tool response 接回原 messages。
-    const { result: coreResult, summary: outputSummary } = await runAgentLoopCoreWithSummary<
-      PendingInterruptEntry[]
-    >({
-      runtime,
-      input: buildAgentLoopCoreInput({
-        messages: filterAgentLoopCoreHistoryTools(loopMessages, runtime),
-        systemPrompt: agentSystemPrompt,
-        activePlan,
-        childrenInteractiveParams
-      }),
-      assistantResponses: {
-        persistInputContext: !isResumingAgent,
-        // Workflow Agent 的文本、普通工具和 plan/ask 元事件由 core 按事件统一维护。
-        eventTarget: assistantResponses,
-        showReasoning: aiChatReasoning !== false,
-        getEventToolInfo: (name) => {
-          const subApp = getSubAppInfo(name);
-          return {
-            name: subApp.name || name,
-            avatar: subApp.avatar
-          };
-        },
-        metaEventNames: {
-          setPlanToolName: artifacts.setPlanToolName,
-          updatePlanToolName: artifacts.updatePlanToolName,
-          askToolName: artifacts.askToolName
+    let currentRequestMessages = requestMessages;
+    let currentLoopMessages = loopMessages;
+    let currentActivePlan = activePlan;
+    const rePausedToolsFromBatch: AgentQueuedPausedTool[] = [];
+    let coreResult!: Awaited<
+      ReturnType<typeof runAgentLoopCoreWithSummary<PendingInterruptEntry[]>>
+    >['result'];
+    let outputSummary!: Awaited<
+      ReturnType<typeof runAgentLoopCoreWithSummary<PendingInterruptEntry[]>>
+    >['summary'];
+    let directAskFromBatch:
+      | {
+          data: z.infer<typeof AgentAskInteractiveSchema>;
+          modelResponseId?: string;
+        }
+      | undefined;
+
+    for (let stepIndex = 0; stepIndex < toolTargetsToRun.length; stepIndex += 1) {
+      const stepStartIdx = assistantResponses.length;
+      const targetTool = toolTargetsToRun[stepIndex];
+      const hasRemainingAfterThis =
+        stepIndex < toolTargetsToRun.length - 1 ||
+        rePausedToolsFromBatch.length > 0 ||
+        resumedToolSelection.remainingQueuedPausedTools.length > 0;
+      const targetOwnershipFallback =
+        targetTool && (!targetTool.modelResponseId || !targetTool.functionName)
+          ? resolvePausedToolOwnershipFromValues(previousAssistantResponses, targetTool.toolCallId)
+          : undefined;
+      const targetModelResponseId =
+        targetTool?.modelResponseId ?? targetOwnershipFallback?.modelResponseId;
+      const targetFunctionName = targetTool?.functionName ?? targetOwnershipFallback?.functionName;
+      const childrenInteractiveParams = targetTool
+        ? {
+            toolCallId: targetTool.toolCallId,
+            ...(targetModelResponseId ? { modelResponseId: targetModelResponseId } : {}),
+            ...(targetFunctionName ? { functionName: targetFunctionName } : {}),
+            hasRemainingPausedTools: hasRemainingAfterThis
+          }
+        : undefined;
+
+      const stepRun = await runAgentLoopCoreWithSummary<PendingInterruptEntry[]>({
+        runtime,
+        input: buildAgentLoopCoreInput({
+          messages: filterAgentLoopCoreHistoryTools(currentLoopMessages, runtime),
+          systemPrompt: agentSystemPrompt,
+          activePlan: currentActivePlan,
+          childrenInteractiveParams
+        }),
+        assistantResponses: {
+          persistInputContext: !isResumingAgent && stepIndex === 0,
+          // Workflow Agent 的文本、普通工具和 plan/ask 元事件由 core 按事件统一维护。
+          eventTarget: assistantResponses,
+          showReasoning: aiChatReasoning !== false,
+          getEventToolInfo: (name) => {
+            const subApp = getSubAppInfo(name);
+            return {
+              name: subApp.name || name,
+              avatar: subApp.avatar
+            };
+          },
+          metaEventNames: {
+            setPlanToolName: artifacts.setPlanToolName,
+            updatePlanToolName: artifacts.updatePlanToolName,
+            askToolName: artifacts.askToolName
+          }
+        }
+      });
+
+      coreResult = stepRun.result;
+      outputSummary = stepRun.summary;
+      currentActivePlan = coreResult.activePlan ?? currentActivePlan;
+
+      if (coreResult.status === 'error' || isWorkflowStopping(workflowContext)) {
+        break;
+      }
+
+      if (outputSummary.status === 'interactive' && coreResult.pause) {
+        const pausedToolsList = coreResult.pause.pausedTools ?? [
+          {
+            toolCallId: coreResult.pause.toolCallId,
+            ...(coreResult.pause.modelResponseId
+              ? { modelResponseId: coreResult.pause.modelResponseId }
+              : {}),
+            ...(coreResult.pause.functionName
+              ? { functionName: coreResult.pause.functionName }
+              : {}),
+            interactive: coreResult.pause.interactive
+          }
+        ];
+        let matchedDirectAsk:
+          | {
+              data: z.infer<typeof AgentAskInteractiveSchema>;
+              modelResponseId?: string;
+            }
+          | undefined;
+        for (const item of pausedToolsList) {
+          const parsed = AgentAskInteractiveSchema.safeParse(item.interactive);
+          if (parsed.success) {
+            const directModelResponseId =
+              item.modelResponseId ??
+              coreResult.pause.modelResponseId ??
+              resolvePausedToolOwnershipFromValues(
+                assistantResponses,
+                parsed.data.params.toolCallId
+              ).modelResponseId;
+            matchedDirectAsk = {
+              data: parsed.data,
+              ...(directModelResponseId ? { modelResponseId: directModelResponseId } : {})
+            };
+            break;
+          }
+        }
+        if (matchedDirectAsk) {
+          directAskFromBatch = matchedDirectAsk;
+          break;
+        }
+        for (const pausedTool of pausedToolsList) {
+          const parsedEntries = PendingInterruptEntrySchema.array().safeParse(
+            pausedTool.interactive
+          );
+          if (!parsedEntries.success || parsedEntries.data.length === 0) continue;
+          const fallbackOwnership =
+            !pausedTool.modelResponseId || !pausedTool.functionName
+              ? resolvePausedToolOwnershipFromValues(assistantResponses, pausedTool.toolCallId)
+              : undefined;
+          const modelResponseId =
+            pausedTool.modelResponseId ??
+            (pausedToolsList.length === 1 ? coreResult.pause.modelResponseId : undefined) ??
+            fallbackOwnership?.modelResponseId;
+          const functionName =
+            pausedTool.functionName ??
+            (pausedToolsList.length === 1 ? coreResult.pause.functionName : undefined) ??
+            fallbackOwnership?.functionName;
+          rePausedToolsFromBatch.push({
+            toolCallId: pausedTool.toolCallId,
+            ...(modelResponseId ? { modelResponseId } : {}),
+            ...(functionName ? { functionName } : {}),
+            interrupts: parsedEntries.data.map((entry) => ({
+              ...entry,
+              parentToolCallId: pausedTool.toolCallId
+            }))
+          });
         }
       }
-    });
+
+      // 将本步新增的工具回执增量合入 currentRequestMessages 末尾 AI 消息，供同批次下一个工具及后续 LLM 消费。
+      if (stepIndex < toolTargetsToRun.length - 1) {
+        const lastAiIdx = currentRequestMessages.findLastIndex(
+          (item) => item.obj === ChatRoleEnum.AI
+        );
+        if (lastAiIdx >= 0) {
+          const lastAi = currentRequestMessages[lastAiIdx];
+          if (lastAi.obj === ChatRoleEnum.AI) {
+            currentRequestMessages = [
+              ...currentRequestMessages.slice(0, lastAiIdx),
+              {
+                ...lastAi,
+                value: mergeResumedAssistantValues({
+                  existing: lastAi.value,
+                  incoming: assistantResponses.slice(stepStartIdx)
+                })
+              },
+              ...currentRequestMessages.slice(lastAiIdx + 1)
+            ];
+            currentLoopMessages = buildAgentLoopCoreRequestMessages({
+              messages: currentRequestMessages
+            });
+          }
+        }
+      }
+    }
+
     // 4. 输出归一化。
     // 失败错误统一经 nodeResponse.errorText（触发前端错误卡片）与工作流 error 分支暴露，
     // 不再把错误文本混入普通答复正文，与 AI 对话节点保持一致；失败前已流出的正文仍保留在 assistantResponses 中。
@@ -632,132 +822,77 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     const agentMemories = buildAgentMemories();
 
     // 4.1 暂停或尚有同批次未恢复的兄弟暂停工具：将私有状态写入 checkpointContext.nodeState，向上仅返回轻量 PendingInterruptEntry[]。
-    const hasInteractivePause = outputSummary.status === 'interactive' && Boolean(coreResult.pause);
+    const allQueuedPausedTools: AgentQueuedPausedTool[] = [
+      ...rePausedToolsFromBatch,
+      ...resumedToolSelection.remainingQueuedPausedTools
+    ];
+    const hasInteractivePause = Boolean(directAskFromBatch) || rePausedToolsFromBatch.length > 0;
     const hasCarryoverPausedTools =
       !hasInteractivePause &&
       coreResult.status === 'done' &&
       resumedToolSelection.remainingQueuedPausedTools.length > 0;
 
-    if (hasInteractivePause || hasCarryoverPausedTools) {
-      const nextTranscript: ChatItemMiniType[] = [
-        ...requestMessages,
-        {
-          dataId: responseChatItemId,
-          obj: ChatRoleEnum.AI,
-          value: outputAssistantResponses
-        }
-      ];
+    if (
+      !isWorkflowStopping(workflowContext) &&
+      coreResult.status !== 'error' &&
+      (hasInteractivePause || hasCarryoverPausedTools)
+    ) {
+      // 子工具恢复后若再次暂停或仍有兄弟暂停工具，先将本轮工具回执合入末尾 AI 消息再落盘 transcript，
+      // 防止二次暂停留下未合并的独立 AI 条目导致后续 chats2GPTMessages 回放串写。
+      const lastAiIdx =
+        restoredState?.pauseReason === 'tool'
+          ? requestMessages.findLastIndex((item) => item.obj === ChatRoleEnum.AI)
+          : -1;
+      const lastAiMsg = lastAiIdx >= 0 ? requestMessages[lastAiIdx] : undefined;
+      const nextTranscript: ChatItemMiniType[] =
+        lastAiMsg?.obj === ChatRoleEnum.AI
+          ? [
+              ...requestMessages.slice(0, lastAiIdx),
+              {
+                ...lastAiMsg,
+                value: mergeResumedAssistantValues({
+                  existing: lastAiMsg.value,
+                  incoming: outputAssistantResponses
+                })
+              },
+              ...requestMessages.slice(lastAiIdx + 1)
+            ]
+          : [
+              ...requestMessages,
+              {
+                dataId: responseChatItemId,
+                obj: ChatRoleEnum.AI,
+                value: outputAssistantResponses
+              }
+            ];
       const nextActivePlan =
-        coreResult.activePlan ??
+        currentActivePlan ??
         readAgentLoopCoreActivePlan({ histories: nextTranscript }) ??
         activePlan;
       const interactiveNodeResponse = buildAgentNodeResponse({
         textOutput: finalOutput.answerText
       });
 
-      if (hasInteractivePause && coreResult.pause) {
-        const pausedToolsList = coreResult.pause.pausedTools ?? [
-          {
-            toolCallId: coreResult.pause.toolCallId,
-            interactive: coreResult.pause.interactive
-          }
-        ];
-
-        const directAsk = pausedToolsList
-          .map((item) => AgentAskInteractiveSchema.safeParse(item.interactive))
-          .find((parsed) => parsed.success);
-
-        if (directAsk?.success) {
-          const askInterrupt: PendingInterruptEntry = {
-            interruptId: getNanoid(),
-            scopePath:
-              checkpointContext?.scopePath ??
-              `${ROOT_WORKFLOW_SCOPE_PATH}/${encodeScopeSegment(nodeId)}`,
-            priority: 1,
-            rootEntryNodeId: nodeId,
-            sourceNodeId: nodeId,
-            prompt: directAsk.data
-          };
-          checkpointContext?.writeNodeState({
-            transcript: nextTranscript,
-            ...(nextActivePlan ? { activePlan: nextActivePlan } : {}),
-            pauseReason: 'agentAsk',
-            originalUserChatInput: effectiveUserChatInput,
-            ...(agentMemories ? { childMemories: agentMemories } : {})
-          });
-          return {
-            [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
-              ? outputAssistantResponses
-              : undefined,
-            [DispatchNodeResponseKeyEnum.memories]: agentMemories,
-            ...(interactiveNodeResponse
-              ? { [DispatchNodeResponseKeyEnum.nodeResponse]: interactiveNodeResponse }
-              : {}),
-            [DispatchNodeResponseKeyEnum.interactive]: {
-              type: 'suspended',
-              pendingInterrupts: [askInterrupt]
-            }
-          };
-        }
-
-        const newPausedTools: AgentQueuedPausedTool[] = [];
-        for (const pausedTool of pausedToolsList) {
-          const parsedEntries = PendingInterruptEntrySchema.array().safeParse(
-            pausedTool.interactive
-          );
-          if (!parsedEntries.success || parsedEntries.data.length === 0) continue;
-          newPausedTools.push({
-            toolCallId: pausedTool.toolCallId,
-            interrupts: parsedEntries.data.map((entry) => ({
-              ...entry,
-              parentToolCallId: pausedTool.toolCallId
-            }))
-          });
-        }
-
-        const allQueuedPausedTools: AgentQueuedPausedTool[] = [
-          ...newPausedTools,
-          ...resumedToolSelection.remainingQueuedPausedTools
-        ];
-        const pendingInterrupts = sortPendingInterrupts(
-          allQueuedPausedTools.flatMap((item) => item.interrupts)
-        );
-
-        if (pendingInterrupts.length > 0) {
-          checkpointContext?.writeNodeState({
-            transcript: nextTranscript,
-            ...(nextActivePlan ? { activePlan: nextActivePlan } : {}),
-            pauseReason: 'tool',
-            originalUserChatInput: effectiveUserChatInput,
-            queuedPausedTools: allQueuedPausedTools,
-            ...(agentMemories ? { childMemories: agentMemories } : {})
-          });
-          return {
-            [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
-              ? outputAssistantResponses
-              : undefined,
-            [DispatchNodeResponseKeyEnum.memories]: agentMemories,
-            ...(interactiveNodeResponse
-              ? { [DispatchNodeResponseKeyEnum.nodeResponse]: interactiveNodeResponse }
-              : {}),
-            [DispatchNodeResponseKeyEnum.interactive]: {
-              type: 'suspended',
-              pendingInterrupts
-            }
-          };
-        }
-      }
-
-      if (hasCarryoverPausedTools) {
-        const remainingInterrupts = sortPendingInterrupts(
-          resumedToolSelection.remainingQueuedPausedTools.flatMap((item) => item.interrupts)
-        );
+      if (directAskFromBatch) {
+        const askInterrupt: PendingInterruptEntry = {
+          interruptId: getNanoid(),
+          scopePath:
+            checkpointContext?.scopePath ??
+            `${ROOT_WORKFLOW_SCOPE_PATH}/${encodeScopeSegment(nodeId)}`,
+          priority: 1,
+          rootEntryNodeId: nodeId,
+          sourceNodeId: nodeId,
+          ...(props.node.name ? { nodeName: props.node.name } : {}),
+          ...(directAskFromBatch.modelResponseId
+            ? { parentModelResponseId: directAskFromBatch.modelResponseId }
+            : {}),
+          prompt: directAskFromBatch.data
+        };
         checkpointContext?.writeNodeState({
           transcript: nextTranscript,
           ...(nextActivePlan ? { activePlan: nextActivePlan } : {}),
-          pauseReason: 'tool',
+          pauseReason: 'agentAsk',
           originalUserChatInput: effectiveUserChatInput,
-          queuedPausedTools: resumedToolSelection.remainingQueuedPausedTools,
           ...(agentMemories ? { childMemories: agentMemories } : {})
         });
         return {
@@ -770,7 +905,35 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
             : {}),
           [DispatchNodeResponseKeyEnum.interactive]: {
             type: 'suspended',
-            pendingInterrupts: remainingInterrupts
+            pendingInterrupts: [askInterrupt]
+          }
+        };
+      }
+
+      const pendingInterrupts = sortPendingInterrupts(
+        allQueuedPausedTools.flatMap((item) => item.interrupts)
+      );
+
+      if (pendingInterrupts.length > 0) {
+        checkpointContext?.writeNodeState({
+          transcript: nextTranscript,
+          ...(nextActivePlan ? { activePlan: nextActivePlan } : {}),
+          pauseReason: 'tool',
+          originalUserChatInput: effectiveUserChatInput,
+          queuedPausedTools: allQueuedPausedTools,
+          ...(agentMemories ? { childMemories: agentMemories } : {})
+        });
+        return {
+          [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
+            ? outputAssistantResponses
+            : undefined,
+          [DispatchNodeResponseKeyEnum.memories]: agentMemories,
+          ...(interactiveNodeResponse
+            ? { [DispatchNodeResponseKeyEnum.nodeResponse]: interactiveNodeResponse }
+            : {}),
+          [DispatchNodeResponseKeyEnum.interactive]: {
+            type: 'suspended',
+            pendingInterrupts
           }
         };
       }

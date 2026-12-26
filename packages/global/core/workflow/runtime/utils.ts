@@ -246,21 +246,59 @@ export const attachClientInteractiveCard = (
   values: AIChatItemValueItemType[],
   card: PersistedInteractiveCard
 ): void => {
+  // 按 interruptId 原位去重，防止早推卡与静止收口或多轮部分续跑重复挂载同一卡片。
+  const sameInterruptIndex = values.findIndex(
+    (value) => value.interactive?.interruptId === card.interruptId
+  );
+  if (sameInterruptIndex !== -1) {
+    const existingCard = values[sameInterruptIndex]?.interactive;
+    // 与 mergeResumedAssistantValues 对齐：禁止 pending 覆盖已处于非 pending 终态的同 interruptId 卡片。
+    if (existingCard && existingCard.status !== 'pending' && card.status === 'pending') {
+      return;
+    }
+    values[sameInterruptIndex] = {
+      ...values[sameInterruptIndex],
+      interactive: card
+    };
+    return;
+  }
   if (!card.parentToolCallId && isAskInteractive(card)) {
     const toolCallId = card.params.toolCallId;
     if (toolCallId) {
-      const existingIndex = values.findIndex((value) => {
+      const isEligibleSlot = (value: AIChatItemValueItemType): boolean => {
         if (value.displayOnly) return false;
-        if (
-          value.interactive &&
+        if (!value.interactive) {
+          // 排除已承载同 toolCallId 普通工具调用的分组，防止滚动升级遗留无 parentModelResponseId 的旧 Ask 误挂进普通工具组。
+          return (
+            Boolean(value.toolCallIds?.includes(toolCallId)) &&
+            !value.tools?.some((tool) => tool.id === toolCallId) &&
+            value.tool?.id !== toolCallId
+          );
+        }
+        // 仅允许替换同 toolCallId 的临时 pending 占位卡（interruptId === toolCallId），
+        // 严禁覆盖已挂载其他正式 interruptId 或已终态的兄弟分支卡片。
+        return (
           !value.interactive.parentToolCallId &&
           value.interactive.type === card.type &&
-          value.interactive.params.toolCallId === toolCallId
-        ) {
-          return true;
+          value.interactive.params.toolCallId === toolCallId &&
+          value.interactive.status === 'pending' &&
+          value.interactive.interruptId === toolCallId
+        );
+      };
+      const targetModelResponseId = card.parentModelResponseId;
+      let existingIndex = -1;
+      if (targetModelResponseId) {
+        existingIndex = values.findIndex(
+          (value) => value.modelResponseId === targetModelResponseId && isEligibleSlot(value)
+        );
+        if (existingIndex === -1) {
+          existingIndex = values.findIndex(
+            (value) => !value.modelResponseId && isEligibleSlot(value)
+          );
         }
-        return !value.interactive && Boolean(value.toolCallIds?.includes(toolCallId));
-      });
+      } else {
+        existingIndex = values.findIndex(isEligibleSlot);
+      }
       if (existingIndex !== -1) {
         // 避免原地修改可能被其他结构共享引用的 value 条目。
         values[existingIndex] = {

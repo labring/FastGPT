@@ -711,6 +711,11 @@ const (
 	streamOwnerFinal
 )
 
+type streamInteractiveEntry struct {
+	interactive *InteractivePayload
+	raw         any
+}
+
 // ChatStream consumes a FastGPT SSE response stream with incremental event iteration,
 // automatic context cancellation cleanup, and post-stream result aggregation.
 type ChatStream struct {
@@ -742,9 +747,11 @@ type ChatStream struct {
 	chatTitle       string
 	durationSeconds float64
 	hasDuration     bool
-	interactive     *InteractivePayload
-	rawInteractive  any
-	variables       map[string]any
+	interactive      *InteractivePayload
+	rawInteractive   any
+	interactiveOrder []string
+	interactiveByKey map[string]streamInteractiveEntry
+	variables        map[string]any
 	nodeResponses   []map[string]any
 	quotes          []any
 }
@@ -887,6 +894,20 @@ func (s *ChatStream) accumulateEventLocked(event ChatSSEEvent) {
 	case ChatSSEInteractiveEvent:
 		s.interactive = ev.Interactive
 		s.rawInteractive = ev.Value
+		key := ""
+		if resolved := resolveOrParseInteractive(ev.Interactive, ev.Value); resolved != nil {
+			key = strings.TrimSpace(resolved.InterruptID)
+		}
+		if s.interactiveByKey == nil {
+			s.interactiveByKey = make(map[string]streamInteractiveEntry)
+		}
+		if _, exists := s.interactiveByKey[key]; !exists {
+			s.interactiveOrder = append(s.interactiveOrder, key)
+		}
+		s.interactiveByKey[key] = streamInteractiveEntry{
+			interactive: ev.Interactive,
+			raw:         ev.Value,
+		}
 	case ChatSSEUpdateVariablesEvent:
 		if s.variables == nil {
 			s.variables = make(map[string]any, len(ev.Variables))
@@ -912,14 +933,41 @@ func (s *ChatStream) buildFinalResultSnapshotLocked() *ChatStreamFinalResult {
 	if s.variables != nil {
 		varsCopy = maps.Clone(s.variables)
 	}
+	var paymentPauseEntry *streamInteractiveEntry
+	var firstPendingEntry *streamInteractiveEntry
+	for _, key := range s.interactiveOrder {
+		entry := s.interactiveByKey[key]
+		resolved := resolveOrParseInteractive(entry.interactive, entry.raw)
+		if !isInteractivePayloadPending(resolved) {
+			continue
+		}
+		if resolved.Type == InteractiveTypePaymentPause {
+			e := entry
+			paymentPauseEntry = &e
+			break
+		}
+		if firstPendingEntry == nil {
+			e := entry
+			firstPendingEntry = &e
+		}
+	}
+	resolvedInteractive := s.interactive
+	resolvedRawInteractive := s.rawInteractive
+	if paymentPauseEntry != nil {
+		resolvedInteractive = paymentPauseEntry.interactive
+		resolvedRawInteractive = paymentPauseEntry.raw
+	} else if firstPendingEntry != nil {
+		resolvedInteractive = firstPendingEntry.interactive
+		resolvedRawInteractive = firstPendingEntry.raw
+	}
 	return &ChatStreamFinalResult{
 		Text:            s.text.String(),
 		ReasoningText:   s.reasoningText.String(),
 		ChatTitle:       s.chatTitle,
 		DurationSeconds: s.durationSeconds,
 		HasDuration:     s.hasDuration,
-		Interactive:     s.interactive,
-		RawInteractive:  s.rawInteractive,
+		Interactive:     resolvedInteractive,
+		RawInteractive:  resolvedRawInteractive,
 		Variables:       varsCopy,
 		NodeResponses:   slices.Clone(s.nodeResponses),
 		Quotes:          slices.Clone(s.quotes),

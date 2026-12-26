@@ -5,19 +5,38 @@ import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import type { AuthResponseType } from '@fastgpt/global/openapi/core/chat/completion/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatAuthCheckDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import {
   AuthUserTypeEnum,
   ReadPermissionVal,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { assertChatPublishSource } from '@fastgpt/service/core/chat/publishSource/utils';
+import {
+  authOutLinkChatStart,
+  type ResolveOutLinkChatQuestionFn
+} from '@fastgpt/service/support/permission/publish/authChat';
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { isTestChatRecord } from '@fastgpt/service/core/chat/auth';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
+
+type ChatCompletionAuthResult = Omit<AuthResponseType, 'app'> & {
+  app: AppEntityType;
+  isRoot?: boolean;
+  apiKeyType?: ApiKeyTypeEnum;
+  chat?: ChatAuthCheckDTO | null;
+  isTestChat: boolean;
+  canWrite: boolean;
+};
 
 /**
  * 鉴权 Chat Completions 头部请求，并返回后续对话运行需要的应用、团队和成员上下文。
@@ -40,13 +59,7 @@ export const authChatCompletionHeaderRequest = async ({
   authProxy?: ChatAuthProxy;
   customUid?: string;
   showSkillReferences?: boolean;
-}): Promise<
-  Omit<AuthResponseType, 'app'> & {
-    app: AppEntityType;
-    isRoot?: boolean;
-    apiKeyType?: ApiKeyTypeEnum;
-  }
-> => {
+}): Promise<ChatCompletionAuthResult> => {
   const {
     legacyAppId,
     parsedAppId,
@@ -161,6 +174,88 @@ export const authChatCompletionHeaderRequest = async ({
     showSkillReferences,
     hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app,
     isRoot,
-    apiKeyType
+    apiKeyType,
+    chat,
+    isTestChat: isTestChatRecord(chat),
+    canWrite: permission.hasWritePer
+  };
+};
+
+/**
+ * 统一鉴权外链（Share / OutLink）对话与交互提交请求，校验应用归属、发布来源与外部使用者身份。
+ * 供 v1/v2 completions 与 `/api/core/chat/interrupt/submit` 共用，避免多份鉴权漂移。
+ */
+export const authShareChatRequest = async ({
+  chatId,
+  requestedSourceId,
+  resolveQuestion,
+  req,
+  ...data
+}: AuthOutLinkChatProps & {
+  shareId: string;
+  chatId?: string;
+  requestedSourceId?: string;
+  resolveQuestion?: ResolveOutLinkChatQuestionFn;
+  req: NextApiRequest;
+}): Promise<ChatCompletionAuthResult> => {
+  const {
+    teamId,
+    tmbId,
+    hasVerifiedMember,
+    isRoot,
+    appId,
+    authType,
+    showCite,
+    showRunningStatus,
+    showSkillReferences,
+    uid,
+    publishSource,
+    sourceName
+  } = await authOutLinkChatStart({ ...data, resolveQuestion, req });
+
+  if (requestedSourceId && requestedSourceId !== String(appId)) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  const app = await injectRepo(AppRepoToken).findById({ id: appId });
+  if (!app) {
+    return Promise.reject('app is empty');
+  }
+
+  const chat = chatId
+    ? await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: String(appId),
+        chatId
+      })
+    : null;
+  if (chat) {
+    assertChatPublishSource({ previous: chat.publishSource, current: publishSource });
+    if (chat.outLinkUid !== uid) {
+      return Promise.reject(ChatErrEnum.unAuthChat);
+    }
+  }
+
+  return {
+    publishSource,
+    sourceName,
+    teamId,
+    tmbId,
+    app,
+    apikey: '',
+    authType,
+    canReadModerationRecords: false,
+    // 工作流工具的分享运行需要把完整节点链路返回给运行面板；普通对话仍按公开字段过滤。
+    responseAllData: app.type === AppTypeEnum.workflowTool,
+    showCite,
+    outLinkUserId: uid,
+    hasVerifiedMember,
+    isRoot,
+    isAnonymousVisitor: !hasVerifiedMember,
+    showRunningStatus,
+    showSkillReferences,
+    chat,
+    isTestChat: isTestChatRecord(chat),
+    canWrite: false
   };
 };

@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 
+const axiosMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@fastgpt/service/common/api/axios', () => ({
+  axios: axiosMock
+}));
+
 vi.mock('@fastgpt/service/common/rateLimit/interface/outLink', () => ({
   assertOutLinkRateLimit: vi.fn().mockResolvedValue(undefined)
 }));
@@ -93,5 +99,82 @@ describe('authOutLinkLimit', () => {
       uid: 'guest-1',
       limit: 60
     });
+  });
+
+  it('invokes resolveQuestion only after expiredTime/quota/QPM pass and hookUrl is configured', async () => {
+    const resolveQuestion = vi.fn(async () => 'redacted-question');
+
+    // 1. 无 hookUrl：不调用 resolveQuestion
+    await expect(
+      authOutLinkLimit({
+        outLink: createOutLink(0, 10, 60),
+        outLinkUid: 'guest-1',
+        question: '',
+        resolveQuestion
+      })
+    ).resolves.toEqual({ uid: 'guest-1' });
+    expect(resolveQuestion).not.toHaveBeenCalled();
+
+    // 2. 已过期 / 超配额 / QPM 拦截：均在调用 resolveQuestion 之前拒绝
+    const withHook = (overrides: Partial<NonNullable<OutLinkSchemaType['limit']>> = {}) =>
+      ({
+        ...createOutLink(0, 10, 60),
+        limit: {
+          maxUsagePoints: 10,
+          QPM: 60,
+          hookUrl: 'https://hook.example.com',
+          ...overrides
+        }
+      }) as OutLinkSchemaType;
+
+    await expect(
+      authOutLinkLimit({
+        outLink: withHook({ expiredTime: new Date('2000-01-01T00:00:00.000Z') }),
+        outLinkUid: 'guest-1',
+        question: '',
+        resolveQuestion
+      })
+    ).rejects.toThrow('分享链接已过期');
+    expect(resolveQuestion).not.toHaveBeenCalled();
+
+    await expect(
+      authOutLinkLimit({
+        outLink: { ...withHook(), usagePoints: 10 },
+        outLinkUid: 'guest-1',
+        question: '',
+        resolveQuestion
+      })
+    ).rejects.toThrow('链接超出使用限制');
+    expect(resolveQuestion).not.toHaveBeenCalled();
+
+    vi.mocked(assertOutLinkRateLimit).mockRejectedValueOnce(new Error('QPM exceeded'));
+    await expect(
+      authOutLinkLimit({
+        outLink: withHook(),
+        outLinkUid: 'guest-1',
+        question: '',
+        resolveQuestion
+      })
+    ).rejects.toThrow('QPM exceeded');
+    expect(resolveQuestion).not.toHaveBeenCalled();
+
+    // 3. 全部限流校验通过且存在 hookUrl：按需调用 resolveQuestion 并透传到 /shareAuth/start
+    axiosMock.mockResolvedValueOnce({ data: { success: true, data: { uid: 'verified-uid' } } });
+    await expect(
+      authOutLinkLimit({
+        outLink: withHook(),
+        outLinkUid: 'guest-1',
+        question: '',
+        resolveQuestion
+      })
+    ).resolves.toEqual({ uid: 'verified-uid' });
+    expect(resolveQuestion).toHaveBeenCalledTimes(1);
+    expect(axiosMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseURL: 'https://hook.example.com',
+        url: '/shareAuth/start',
+        data: { token: 'guest-1', question: 'redacted-question' }
+      })
+    );
   });
 });

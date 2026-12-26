@@ -1,11 +1,17 @@
 import { updateChatPublishSource } from '@fastgpt/service/core/chat/publishSource/service';
+import * as generationLeaseMod from '@fastgpt/service/core/chat/generationLease';
+const { getChatGenerationLeaseState, tryStartChatGenerationLease, getChatGenerationStatuses } =
+  generationLeaseMod;
+import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 import {
-  tryStartChatGenerationLease,
-  getChatGenerationStatuses
-} from '@fastgpt/service/core/chat/generationLease';
-import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
+  ChatEntryModerationError,
+  ChatGeneratingConflictError
+} from '@fastgpt/global/core/chat/error';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -20,6 +26,7 @@ import {
   prepareChatRound,
   preChatRound,
   rollbackUnstartedQueryInteractiveRound,
+  sealLegacyTailInteractiveInTx,
   stripUserContentFileUrls,
   type PrepareChatRoundParams,
   type PreChatRoundParams
@@ -70,6 +77,7 @@ import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
@@ -670,6 +678,104 @@ describe('prepare chat round', () => {
       } finally {
         await roundB.releaseGenerationLease?.();
       }
+    } finally {
+      acquire.mockRestore();
+    }
+  });
+
+  it('rejects explicit, implicit, and activeRun-shell resumes when lease cannot be acquired while preserving in-flight queued hot answers', async () => {
+    const chatId = 'redis-down-resume-guard';
+    const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+    if (
+      !checkpointRepo.initActiveRun ||
+      !checkpointRepo.enqueueActiveRunAnswers ||
+      !checkpointRepo.trySealActiveRun ||
+      !checkpointRepo.registerActiveRunInterrupt ||
+      !checkpointRepo.findActiveRunByChat
+    ) {
+      throw new Error('Expected chatCheckpointRepo with activeRun methods');
+    }
+    const baseScope = { sourceType: ChatSourceTypeEnum.app, sourceId: testAppId, chatId };
+    const makeSelect = (id: string, node: string) => ({
+      interruptId: id,
+      scopePath: `root/${node}`,
+      priority: 1 as const,
+      rootEntryNodeId: node,
+      sourceNodeId: node,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: id, userSelectOptions: [{ key: 'a', value: 'A' }] }
+      }
+    });
+    const [intA, intB] = [makeSelect('int-a', 'nA'), makeSelect('int-b', 'nB')];
+
+    await insertChatItemDoc({
+      appId: testAppId,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      chatId,
+      obj: ChatRoleEnum.AI,
+      dataId: 'ai-running-1',
+      value: []
+    });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      ...baseScope,
+      aiChatItemDataId: 'ai-running-1',
+      scopes: {},
+      pendingInterrupts: [intA, intB]
+    });
+    await checkpointRepo.initActiveRun({
+      teamId: testTeamId,
+      ...baseScope,
+      aiChatItemDataId: 'ai-running-1',
+      runId: 'run-1',
+      initialActiveEntries: [intB],
+      initialConsumedIds: ['int-a']
+    });
+    expect(
+      await checkpointRepo.enqueueActiveRunAnswers({
+        ...baseScope,
+        runId: 'run-1',
+        answers: [{ interruptId: 'int-b', payload: 'A' }]
+      })
+    ).toEqual({ status: 'accepted', acceptedInterruptIds: ['int-b'], runId: 'run-1' });
+
+    const acquire = vi
+      .spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire')
+      .mockRejectedValue(new Error('Redis down'));
+    try {
+      const baseParams = createPreChatRoundParams(
+        { chatId },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      await expect(
+        preChatRound({ ...baseParams, interruptAnswers: [{ interruptId: 'int-a', payload: 'A' }] })
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      await expect(preChatRound(baseParams)).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      expect(await checkpointRepo.trySealActiveRun({ ...baseScope, runId: 'run-1' })).toEqual({
+        status: 'has_pending_answers',
+        answers: [{ interruptId: 'int-b', payload: 'A' }]
+      });
+
+      const shellScope = { ...baseScope, chatId: 'redis-down-active-shell' };
+      await checkpointRepo.registerActiveRunInterrupt({
+        teamId: testTeamId,
+        ...shellScope,
+        aiChatItemDataId: 'ai-shell',
+        runId: 'run-shell',
+        entry: intA
+      });
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            { chatId: shellScope.chatId },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          )
+        )
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      expect((await checkpointRepo.findActiveRunByChat(shellScope))?.runId).toBe('run-shell');
     } finally {
       acquire.mockRestore();
     }
@@ -1628,6 +1734,672 @@ describe('prepare chat round', () => {
       );
     } finally {
       await roundB.releaseGenerationLease?.();
+    }
+  });
+
+  it('moderates all structured interruptAnswers in preChatRound and keeps checkpoint intact when the second card is blocked', async () => {
+    const chatId = `chat-mod-batch-${Date.now()}`;
+    const aiDataId = 'ai-mod-batch-1';
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.test,
+      title: 'Moderation Batch'
+    });
+    await insertChatItemDocs([
+      {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        appId: testAppId,
+        chatId,
+        dataId: aiDataId,
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'userInput',
+              interruptId: 'int-form-1',
+              status: 'pending',
+              params: { description: 'Form 1', inputForm: [] }
+            }
+          },
+          {
+            interactive: {
+              type: 'userInput',
+              interruptId: 'int-form-2',
+              status: 'pending',
+              params: { description: 'Form 2', inputForm: [] }
+            }
+          }
+        ]
+      }
+    ]);
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      aiChatItemDataId: aiDataId,
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-form-1',
+          scopePath: 'root/f1',
+          priority: 1,
+          rootEntryNodeId: 'f1',
+          sourceNodeId: 'f1',
+          prompt: { type: 'userInput', params: { description: 'Form 1', inputForm: [] } }
+        },
+        {
+          interruptId: 'int-form-2',
+          scopePath: 'root/f2',
+          priority: 1,
+          rootEntryNodeId: 'f2',
+          sourceNodeId: 'f2',
+          prompt: { type: 'userInput', params: { description: 'Form 2', inputForm: [] } }
+        }
+      ]
+    });
+
+    const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
+    const moderationSpy = vi
+      .spyOn(entryModerationMod, 'checkEntryModeration')
+      .mockImplementationOnce(async ({ query }) => {
+        const joined = (query ?? []).map((item) => item.text?.content ?? '').join('\n');
+        if (joined.includes('blocked-second-card')) {
+          throw new UserError(MODERATION_BLOCKED_ERROR_MESSAGE);
+        }
+      });
+
+    try {
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            {
+              chatId,
+              // 模拟 chatTest / completions 仅将首卡文本放入 userContent，第二张卡内容仅在 interruptAnswers 中
+              userContent: {
+                obj: ChatRoleEnum.Human,
+                value: [{ text: { content: JSON.stringify({ note: 'safe-first-card' }) } }]
+              },
+              interruptAnswers: [
+                { interruptId: 'int-form-1', payload: { note: 'safe-first-card' } },
+                { interruptId: 'int-form-2', payload: { note: 'blocked-second-card' } }
+              ]
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          )
+        )
+      ).rejects.toBeInstanceOf(ChatEntryModerationError);
+
+      expect(moderationSpy).toHaveBeenCalledTimes(1);
+      // 审核拦截后断点必须完好保留，且租约已释放
+      const cpAfterBlock = await chatCheckpointService.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(cpAfterBlock?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+        'int-form-1',
+        'int-form-2'
+      ]);
+      const leaseState = await getChatGenerationLeaseState({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(leaseState.status).toBe(ChatGenerateStatusEnum.done);
+
+      // 冷恢复密码字段脱敏：即使 userContent 含私有文件 URL 被剥离或 v1/v2 messages 格式不同，审核均绝不泄露明文/密文密码
+      await chatCheckpointService.saveSuspendedCheckpoint({
+        teamId: testTeamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        aiChatItemDataId: aiDataId,
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId: 'int-form-1',
+            scopePath: 'root/f1',
+            priority: 1,
+            rootEntryNodeId: 'f1',
+            sourceNodeId: 'f1',
+            prompt: {
+              type: 'userInput',
+              params: {
+                description: 'Form 1',
+                inputForm: [
+                  {
+                    type: FlowNodeInputTypeEnum.password,
+                    key: 'apiKey',
+                    label: 'API Key',
+                    required: true
+                  },
+                  {
+                    type: FlowNodeInputTypeEnum.fileSelect,
+                    key: 'docs',
+                    label: 'Docs',
+                    required: false
+                  },
+                  { type: FlowNodeInputTypeEnum.input, key: 'note', label: 'Note', required: false }
+                ]
+              }
+            }
+          },
+          {
+            interruptId: 'int-form-2',
+            scopePath: 'root/f2',
+            priority: 1,
+            rootEntryNodeId: 'f2',
+            sourceNodeId: 'f2',
+            prompt: { type: 'userInput', params: { description: 'Form 2', inputForm: [] } }
+          }
+        ]
+      });
+
+      const capturedQueries: string[] = [];
+      moderationSpy.mockReset();
+      moderationSpy.mockImplementation(async ({ query }) => {
+        capturedQueries.push(JSON.stringify(query ?? []));
+      });
+
+      // 场景 A：submit.ts 私有文件 URL 被置空导致 userContent 文本与原始 interruptAnswers 不等
+      const roundA = await preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            userContent: {
+              obj: ChatRoleEnum.Human,
+              value: [
+                {
+                  text: {
+                    content: JSON.stringify({
+                      apiKey: 'sk-cold-secret-1',
+                      docs: [{ key: 'chat/a/b/c/f.pdf', url: '' }],
+                      note: 'safe-file-note'
+                    })
+                  }
+                }
+              ]
+            },
+            interruptAnswers: [
+              {
+                interruptId: 'int-form-1',
+                payload: {
+                  apiKey: 'sk-cold-secret-1',
+                  docs: [{ key: 'chat/a/b/c/f.pdf', url: 'https://s3.internal/signed?sig=1' }],
+                  note: 'safe-file-note'
+                }
+              }
+            ]
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+      await roundA.releaseGenerationLease?.();
+      expect(capturedQueries[0]).toContain('safe-file-note');
+      expect(capturedQueries[0]).not.toContain('sk-cold-secret-1');
+      expect(capturedQueries[0]).not.toContain('"secret"');
+
+      // 场景 B：v1/v2 completions 多卡携带键序/空白不同的 messages 文本
+      const roundB = await preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            userContent: {
+              obj: ChatRoleEnum.Human,
+              value: [
+                {
+                  text: {
+                    content: '{ "note": "safe-v2-note", "apiKey": "sk-cold-secret-2" }'
+                  }
+                }
+              ]
+            },
+            interruptAnswers: [
+              {
+                interruptId: 'int-form-1',
+                payload: { apiKey: 'sk-cold-secret-2', note: 'safe-v2-note' }
+              },
+              { interruptId: 'int-form-2', payload: { note: 'second-card-note' } }
+            ]
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+      await roundB.releaseGenerationLease?.();
+      expect(capturedQueries[1]).toContain('safe-v2-note');
+      expect(capturedQueries[1]).toContain('second-card-note');
+      expect(capturedQueries[1]).not.toContain('sk-cold-secret-2');
+      expect(capturedQueries[1]).not.toContain('"secret"');
+    } finally {
+      moderationSpy.mockRestore();
+    }
+  });
+
+  it('sealLegacyTailInteractiveInTx returns only newly expired non-displayOnly pending interrupt IDs and is idempotent on repeat calls', async () => {
+    const chatId = `chat-seal-return-${createEntityId()}`;
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    await insertChatItemDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      dataId: 'ai-seal-tail',
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'old-expired-id',
+            status: 'expired',
+            params: { description: 'Already expired', userSelectOptions: [] }
+          }
+        },
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'already-submitted-id',
+            status: 'submitted',
+            params: { description: 'Submitted', userSelectOptions: [], userSelectedVal: 'Yes' }
+          }
+        },
+        {
+          displayOnly: true,
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'display-only-pending-id',
+            status: 'pending',
+            params: { description: 'DisplayOnly', userSelectOptions: [] }
+          }
+        },
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'pending-tail-1',
+            status: 'pending',
+            params: { description: 'Pending 1', userSelectOptions: [] }
+          }
+        },
+        {
+          interactive: {
+            type: 'userInput',
+            interruptId: 'pending-tail-2',
+            status: 'pending',
+            params: { description: 'Pending 2', inputForm: [] }
+          }
+        }
+      ]
+    });
+
+    const firstSealed = await sealLegacyTailInteractiveInTx({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      expirePendingCards: true
+    });
+    expect(firstSealed).toEqual(['pending-tail-1', 'pending-tail-2']);
+
+    const secondSealed = await sealLegacyTailInteractiveInTx({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      expirePendingCards: true
+    });
+    expect(secondSealed).toEqual([]);
+  });
+
+  it('expires only the exact version-mismatched stale checkpoint under lease CAS without touching newer v2 cold checkpoints or active runs', async () => {
+    const casAppId = createEntityId();
+    const ver1Id = createEntityId();
+    const ver2Id = createEntityId();
+    const chatId = `chat-ver-cas-${createEntityId()}`;
+    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: casAppId, chatId };
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    await appVersionRepo.create({
+      data: { id: ver1Id, tmbId: testTmbId, appId: casAppId, isPublish: true }
+    });
+    await appVersionRepo.create({
+      data: { id: ver2Id, tmbId: testTmbId, appId: casAppId, isPublish: true }
+    });
+    await insertAppDoc({
+      _id: casAppId,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      publishedVersionId: ver2Id
+    });
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: casAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    const seedRound = async (ver: string, dataId: string, interruptId: string, nodeId: string) => {
+      const prompt = {
+        type: 'userSelect' as const,
+        params: { description: ver, userSelectOptions: [{ key: 'k1', value: 'Yes' }] }
+      };
+      await insertChatItemDoc({
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        appId: casAppId,
+        chatId,
+        dataId,
+        obj: ChatRoleEnum.AI,
+        value: [{ interactive: { ...prompt, interruptId, status: 'pending' } }]
+      });
+      return chatCheckpointService.saveSuspendedCheckpoint({
+        ...scope,
+        teamId: testTeamId,
+        aiChatItemDataId: dataId,
+        appVersionId: ver,
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId,
+            scopePath: `root/${nodeId}`,
+            priority: 1,
+            rootEntryNodeId: nodeId,
+            sourceNodeId: nodeId,
+            prompt
+          }
+        ]
+      });
+    };
+    const submitStaleV1 = () =>
+      preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            appVersionId: ver2Id,
+            interruptAnswers: [{ interruptId: 'int-v1', payload: 'Yes' }],
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] }
+          },
+          { appId: casAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+
+    // 1. 库内为 v1 旧冷断点，收到 v2 显式恢复请求：服务端持租事务内精确作废 v1 断点与旧卡，再抛 versionChanged
+    const v1Checkpoint = await seedRound(ver1Id, 'ai-v1', 'int-v1', 'sel1');
+    await expect(submitStaleV1()).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
+    expect(await chatCheckpointService.findByChat(scope)).toBeNull();
+    const expiredV1Ai = await findOneChatItemDoc({ appId: casAppId, chatId, dataId: 'ai-v1' });
+    expect(expiredV1Ai?.obj === ChatRoleEnum.AI && expiredV1Ai.value[0]?.interactive?.status).toBe(
+      'expired'
+    );
+
+    // 2. 同一会话随后开启 v2 新冷断点：迟到 v1 提交返回 expired 且绝不删改 int-v2；带 v1 CAS 条件的删除同样返回 0
+    await seedRound(ver2Id, 'ai-v2', 'int-v2', 'sel2');
+    await expect(submitStaleV1()).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    expect(
+      await chatCheckpointService.deleteByChat({
+        ...scope,
+        aiChatItemDataId: v1Checkpoint.aiChatItemDataId,
+        interruptId: 'int-v1',
+        appVersionId: ver1Id,
+        version: v1Checkpoint.version ?? 0,
+        requireNoActiveRun: true
+      })
+    ).toBe(0);
+    const intactV2Checkpoint = await chatCheckpointService.findByChat(scope);
+    expect(intactV2Checkpoint?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+      'int-v2'
+    ]);
+    const intactV2Ai = await findOneChatItemDoc({ appId: casAppId, chatId, dataId: 'ai-v2' });
+    expect(intactV2Ai?.obj === ChatRoleEnum.AI && intactV2Ai.value[0]?.interactive?.status).toBe(
+      'pending'
+    );
+
+    // 3. 同一断点存在在途 activeRun 时，requireNoActiveRun=true 原子保护绝不误删在途收件箱
+    const ckptRepo = injectRepo(ChatCheckpointRepoToken);
+    await ckptRepo.initActiveRun?.({
+      ...scope,
+      teamId: testTeamId,
+      aiChatItemDataId: 'ai-v2',
+      appVersionId: ver2Id,
+      runId: 'run-v2',
+      initialActiveEntries: intactV2Checkpoint?.pendingInterrupts ?? []
+    });
+    expect(
+      await chatCheckpointService.deleteByChat({
+        ...scope,
+        aiChatItemDataId: 'ai-v2',
+        appVersionId: ver2Id,
+        requireNoActiveRun: true
+      })
+    ).toBe(0);
+    expect((await ckptRepo.findActiveRunByChat?.(scope))?.runId).toBe('run-v2');
+  });
+
+  it('protects newer v2 checkpoint from stale ver-1 request snapshots under reverse timing (explicit mismatch, explicit match, and plain new message)', async () => {
+    const verAppId = createEntityId();
+    const ver1Id = createEntityId();
+    const ver2Id = createEntityId();
+    const chatId = `chat-rev-ver-${createEntityId()}`;
+    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: verAppId, chatId };
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    await appVersionRepo.create({
+      data: { id: ver1Id, tmbId: testTmbId, appId: verAppId, isPublish: true }
+    });
+    await appVersionRepo.create({
+      data: { id: ver2Id, tmbId: testTmbId, appId: verAppId, isPublish: true }
+    });
+    await insertAppDoc({
+      _id: verAppId,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      publishedVersionId: ver2Id
+    });
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: verAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    const promptV2 = {
+      type: 'userSelect' as const,
+      params: { description: 'v2', userSelectOptions: [{ key: 'k1', value: 'Yes' }] }
+    };
+    const mkEntry = (id: string, node: string) => ({
+      interruptId: id,
+      scopePath: `root/${node}`,
+      priority: 1 as const,
+      rootEntryNodeId: node,
+      sourceNodeId: node,
+      prompt: promptV2
+    });
+    const ans = (id: string) => [{ interruptId: id, payload: 'Yes' }];
+    const seedCkpt = async (opts: {
+      dataId: string;
+      appVersionId: string;
+      entries: ReturnType<typeof mkEntry>[];
+      scopes?: Record<string, { nodeState?: Record<string, unknown> }>;
+    }) => {
+      await insertChatItemDoc({
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        appId: verAppId,
+        chatId,
+        dataId: opts.dataId,
+        obj: ChatRoleEnum.AI,
+        value: opts.entries.map((e) => ({
+          interactive: { ...e.prompt, interruptId: e.interruptId, status: 'pending' as const }
+        }))
+      });
+      await chatCheckpointService.saveSuspendedCheckpoint({
+        ...scope,
+        teamId: testTeamId,
+        aiChatItemDataId: opts.dataId,
+        appVersionId: opts.appVersionId,
+        scopes: opts.scopes ?? {},
+        pendingInterrupts: opts.entries
+      });
+    };
+    const getStatuses = async (dataId: string) => {
+      const doc = await findOneChatItemDoc({ appId: verAppId, chatId, dataId });
+      return doc?.obj === ChatRoleEnum.AI ? doc.value.map((v) => v.interactive?.status) : [];
+    };
+    await seedCkpt({ dataId: 'ai-v2', appVersionId: ver2Id, entries: [mkEntry('int-v2', 'sel2')] });
+
+    const deleteSpy = vi.spyOn(chatCheckpointService, 'deleteByChat');
+    const callRound = (overrides: Partial<PreChatRoundParams>) =>
+      preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] },
+            ...overrides
+          },
+          { appId: verAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+
+    try {
+      // ① 请求 A 携带 int-v1 + 旧快照 ver-1，库里已是 ver-2（int-v2）：直接报 expired、0 删除、int-v2 保持 pending
+      await expect(
+        callRound({ appVersionId: ver1Id, interruptAnswers: ans('int-v1') })
+      ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      expect(deleteSpy).not.toHaveBeenCalled();
+
+      // ② 请求携带 int-v2 + 旧快照 ver-1（权威正式版本已是 ver-2），以及普通新消息带旧快照 ver-1：均零误删、零误过期
+      await expect(
+        callRound({ appVersionId: ver1Id, interruptAnswers: ans('int-v2') })
+      ).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
+      await expect(callRound({ appVersionId: ver1Id })).rejects.toThrow(
+        ChatErrEnum.chatInterruptVersionChanged
+      );
+      expect(deleteSpy).not.toHaveBeenCalled();
+
+      const intactCkpt = await chatCheckpointService.findByChat(scope);
+      expect(intactCkpt?.appVersionId).toBe(ver2Id);
+      expect(intactCkpt?.pendingInterrupts.map((e) => e.interruptId)).toEqual(['int-v2']);
+      expect(await getStatuses('ai-v2')).toEqual(['pending']);
+
+      // 请求 B 携带权威 ver-2 提交 int-v2 正常续跑
+      const resumed = await callRound({ appVersionId: ver2Id, interruptAnswers: ans('int-v2') });
+      await resumed.releaseGenerationLease?.();
+      expect(resumed.answeringInterrupt?.interruptId).toBe('int-v2');
+
+      // ③ 正向场景：库里确为旧 ver-1 断点、权威版本已升 ver-2
+      //    先验证同时携带过期顶层 interruptId + 有效 interruptAnswers 时直接报 expired、0 删除、断点与卡片保持 pending
+      await seedCkpt({
+        dataId: 'ai-v1-old',
+        appVersionId: ver1Id,
+        entries: [mkEntry('int-v1-old', 'sel1')]
+      });
+      await expect(
+        callRound({
+          appVersionId: ver2Id,
+          interruptId: 'int-stale-top',
+          interruptAnswers: ans('int-v1-old')
+        })
+      ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      expect(deleteSpy).not.toHaveBeenCalled();
+      expect((await chatCheckpointService.findByChat(scope))?.aiChatItemDataId).toBe('ai-v1-old');
+      expect(await getStatuses('ai-v1-old')).toEqual(['pending']);
+
+      // 仅传有效 int-v1-old 正确条件删旧断点并置 expired
+      await expect(
+        callRound({ appVersionId: ver2Id, interruptAnswers: ans('int-v1-old') })
+      ).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
+      expect(await chatCheckpointService.findByChat(scope)).toBeNull();
+      expect(await getStatuses('ai-v1-old')).toEqual(['expired']);
+
+      // ④ 孤儿 activeRun 清理 + C1 异步失租 / C2 异 runId 接管 Fail-Closed
+      const ckptRepo = injectRepo(ChatCheckpointRepoToken);
+      const base = { ...scope, teamId: testTeamId, appVersionId: ver1Id };
+      await ckptRepo.registerActiveRunInterrupt?.({
+        ...base,
+        aiChatItemDataId: 'ai-shell',
+        runId: 'dead-shell',
+        entry: mkEntry('int-shell', 'nS'),
+        allowBootstrap: true
+      });
+      await expect(
+        callRound({ appVersionId: ver1Id, interruptAnswers: ans('int-shell') })
+      ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      expect(await chatCheckpointService.findByChat(scope)).toBeNull();
+      await (await callRound({ appVersionId: ver2Id })).releaseGenerationLease?.();
+
+      const [intA, intB] = [mkEntry('int-a', 'nA'), mkEntry('int-b', 'nB')];
+      const savedScopes = { 'root/nA': { nodeState: { step: 1 } } };
+      const coldBase = { ...base, aiChatItemDataId: 'ai-cold' };
+      const initRun = (runId: string, consumed: string[] = []) =>
+        ckptRepo.initActiveRun?.({
+          ...coldBase,
+          runId,
+          initialActiveEntries: [intB],
+          initialConsumedIds: consumed
+        });
+      await seedCkpt({
+        dataId: 'ai-cold',
+        appVersionId: ver1Id,
+        entries: [intA, intB],
+        scopes: savedScopes
+      });
+      await initRun('dead-1', ['int-a']);
+      const resumedB = await callRound({ appVersionId: ver1Id, interruptAnswers: ans('int-b') });
+      await resumedB.releaseGenerationLease?.();
+      expect([
+        resumedB.activeCheckpoint?.activeRun,
+        resumedB.activeCheckpoint?.pendingInterrupts.map((e) => e.interruptId),
+        resumedB.activeCheckpoint?.scopes
+      ]).toEqual([undefined, ['int-a', 'int-b'], savedScopes]);
+
+      const origFind = chatCheckpointService.findByChat.bind(chatCheckpointService);
+      const hookFind = (fn: () => Promise<void> | void) =>
+        vi.spyOn(chatCheckpointService, 'findByChat').mockImplementationOnce(async (p) => {
+          const doc = await origFind(p);
+          await fn();
+          return doc;
+        });
+
+      // C2: 读到 dead-A 后 Worker B 接管写 live-B，Fail-Closed 抛 409 且绝不误删 live-B
+      await initRun('dead-A');
+      const c2Spy = hookFind(() => initRun('live-B'));
+      await expect(callRound({ appVersionId: ver2Id })).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      c2Spy.mockRestore();
+      expect((await ckptRepo.findActiveRunByChat?.(scope))?.runId).toBe('live-B');
+
+      // C1: resolveForResume 期间失租立即 Fail-Closed 抛 409 且绝不删断点
+      await ckptRepo.clearActiveRun?.({ ...scope, runId: 'live-B' });
+      const lostCtrl = new AbortController();
+      const leaseSpy = vi
+        .spyOn(generationLeaseMod, 'tryStartChatGenerationLease')
+        .mockResolvedValueOnce({
+          release: async () => undefined,
+          releaseIfOwned: async () => true,
+          updateRecovery: async () => true,
+          handoff: () => undefined,
+          getLeaseValue: () => 'tok-c1',
+          getRecovery: () => undefined,
+          leaseLostSignal: lostCtrl.signal
+        });
+      const c1Spy = hookFind(() => lostCtrl.abort('lease_lost'));
+      await expect(callRound({ appVersionId: ver2Id })).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      leaseSpy.mockRestore();
+      c1Spy.mockRestore();
+      expect((await chatCheckpointService.findByChat(scope))?.aiChatItemDataId).toBe('ai-cold');
+
+      await initRun('dead-2');
+      await expect(
+        callRound({ appVersionId: ver2Id, interruptAnswers: ans('int-b') })
+      ).rejects.toThrow(ChatErrEnum.chatInterruptVersionChanged);
+      expect(await chatCheckpointService.findByChat(scope)).toBeNull();
+      expect(await getStatuses('ai-cold')).toEqual(['expired', 'expired']);
+    } finally {
+      deleteSpy.mockRestore();
     }
   });
 });

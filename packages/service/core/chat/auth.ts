@@ -1,6 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import type { ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
+import type { ChatAuthCheckDTO, ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { parseHeaderCert } from '../../support/permission/auth/common';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { assertChatPublishSource } from './publishSource/utils';
@@ -62,6 +62,81 @@ type AuthChatTargetCrudResult = {
   apiKeyType?: ApiKeyTypeEnum;
   isProxy?: boolean;
 } & (typeof chatSourceResponseOptions)[ChatSourceTypeEnum];
+
+/** 判断会话是否属于编辑器未发布调试（chatTest）会话（兼容 publishSource 与旧 source 字段）。 */
+export const isTestChatRecord = (
+  chat?: Pick<ChatAuthCheckDTO, 'publishSource' | 'source'> | null
+): boolean =>
+  Boolean(
+    chat &&
+    (chat.publishSource?.type === ChatSourceEnum.test || chat.source === ChatSourceEnum.test)
+  );
+
+/**
+ * 校验未发布调试会话（chatTest）的写操作权限：
+ * 与 `/api/core/chat/chatTest` 保持一致，仅允许直接登录态（非 API Key / 非 authProxy）且具备应用写权限的成员。
+ */
+export const assertTestChatWriteAccess = ({
+  isTestChat,
+  authType,
+  isProxy,
+  canWrite
+}: {
+  isTestChat: boolean;
+  authType?: string;
+  isProxy?: boolean;
+  canWrite: boolean;
+}): void => {
+  if (!isTestChat) return;
+  if (authType !== AuthUserTypeEnum.token || isProxy || !canWrite) {
+    throw ChatErrEnum.unAuthChat;
+  }
+};
+
+/**
+ * 校验交互写入口（interrupt/submit、interrupt/cancel、v2/chat/stop）的会话操作归属：
+ * 1. 未发布调试会话（chatTest）仅允许直接登录态且具备写权限的成员；
+ * 2. 登录成员与个人 API Key 不得仅凭只读日志权限（ReadChatLog）跨人代写他人会话（isRoot 除外）；
+ * 3. App API Key 仅允许操作 `api` 渠道会话，严禁跨渠道操作 `online`/`share`/`feishu` 等非 `api` 会话。
+ */
+export const assertChatInterruptWriteAccess = ({
+  chat,
+  isTestChat,
+  authType,
+  apiKeyType,
+  tmbId,
+  isRoot,
+  isProxy,
+  canWrite
+}: {
+  chat?: Pick<ChatAuthCheckDTO, 'tmbId' | 'publishSource' | 'source'> | null;
+  isTestChat?: boolean;
+  authType?: string;
+  apiKeyType?: ApiKeyTypeEnum;
+  tmbId: string;
+  isRoot?: boolean;
+  isProxy?: boolean;
+  canWrite: boolean;
+}): void => {
+  assertTestChatWriteAccess({
+    isTestChat: Boolean(isTestChat || isTestChatRecord(chat)),
+    authType,
+    isProxy,
+    canWrite
+  });
+  if (!chat) return;
+  if (authType === AuthUserTypeEnum.outLink) return;
+  if (apiKeyType === ApiKeyTypeEnum.app) {
+    const effectiveSource = chat.publishSource?.type ?? chat.source;
+    if (effectiveSource && effectiveSource !== ChatSourceEnum.api) {
+      throw ChatErrEnum.unAuthChat;
+    }
+    return;
+  }
+  if (!isRoot && (!chat.tmbId || String(chat.tmbId) !== String(tmbId))) {
+    throw ChatErrEnum.unAuthChat;
+  }
+};
 
 /** 校验实际记录的归属；先查记录再检查，避免把无权访问的 chatId 当成新会话。 */
 export const assertChatAccess = ({

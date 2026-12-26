@@ -19,6 +19,7 @@ from fastgpt_sdk import (
     FastGPTHooks,
     FastGPTNetworkError,
 )
+from fastgpt_sdk.interactive import extract_interactive, is_interactive_pending
 from fastgpt_sdk.options import RawResponseInfo, ResponseHookContext
 from fastgpt_sdk.sse import (
     AgentLifecycleSseEvent,
@@ -620,3 +621,156 @@ async def test_async_stream_repeated_task_cancel_during_aclose_completes_stream_
 
         assert raw_resp.is_closed
         assert tracked_stream.closed
+
+
+def test_parallel_interactive_stream_and_extract_prioritize_pending_card() -> None:
+    int1_pending = {
+        "type": "userSelect",
+        "interruptId": "int_1",
+        "status": "pending",
+        "params": {"description": "A", "userSelectOptions": [{"key": "a", "value": "A"}]},
+    }
+    int2_pending = {
+        "type": "userSelect",
+        "interruptId": "int_2",
+        "status": "pending",
+        "params": {"description": "B", "userSelectOptions": [{"key": "b", "value": "B"}]},
+    }
+    int2_submitted = {
+        **int2_pending,
+        "status": "submitted",
+        "params": {**int2_pending["params"], "userSelectedVal": "B"},
+    }
+
+    mixed = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"interactive": int2_submitted}, {"interactive": int1_pending}],
+                }
+            }
+        ]
+    }
+    extracted = extract_interactive(mixed)
+    assert extracted is not None and extracted.interrupt_id == "int_1"
+    assert is_interactive_pending(mixed) is True
+
+    closed = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"interactive": int2_submitted},
+                        {"interactive": {**int1_pending, "status": "expired"}},
+                    ],
+                }
+            }
+        ]
+    }
+    closed_extracted = extract_interactive(closed)
+    assert closed_extracted is not None and closed_extracted.interrupt_id == "int_2"
+    assert is_interactive_pending(closed) is False
+
+    sse_body = (
+        f"event: interactive\ndata: {json.dumps({'interactive': int1_pending})}\n\n"
+        f"event: interactive\ndata: {json.dumps({'interactive': int2_pending})}\n\n"
+        f"event: interactive\ndata: {json.dumps({'interactive': int2_submitted})}\n\n"
+        "data: [DONE]\n\n"
+    ).encode("utf-8")
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=sse_body,
+        )
+
+    with FastGPT(
+        base_url="https://api.example.com",
+        api_key="fastgpt-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as client:
+        with client.chat.completions_v2_stream(chat_id="parallel-hot") as stream:
+            final_res = stream.final_result()
+            card = extract_interactive(final_res)
+            assert card is not None and card.interrupt_id == "int_1"
+            assert is_interactive_pending(final_res) is True
+
+    # priority=0: 后到的 pending paymentPause 优先接管早推业务卡；submitted 后回退仍 pending 业务卡
+    pay_pending = {
+        "type": "paymentPause",
+        "interruptId": "int_pay",
+        "status": "pending",
+        "params": {"description": "Insufficient balance"},
+    }
+    pay_submitted = {**pay_pending, "status": "submitted"}
+
+    with_pay = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"interactive": int1_pending}, {"interactive": pay_pending}],
+                }
+            }
+        ]
+    }
+    pay_card = extract_interactive(with_pay)
+    assert pay_card is not None and pay_card.type == "paymentPause" and pay_card.interrupt_id == "int_pay"
+
+    pay_done = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"interactive": int1_pending}, {"interactive": pay_submitted}],
+                }
+            }
+        ]
+    }
+    fallback_card = extract_interactive(pay_done)
+    assert fallback_card is not None and fallback_card.interrupt_id == "int_1"
+    assert is_interactive_pending(pay_done) is True
+
+    pay_bodies = [
+        (
+            f"event: interactive\ndata: {json.dumps({'interactive': int1_pending})}\n\n"
+            f"event: interactive\ndata: {json.dumps({'interactive': pay_pending})}\n\n"
+            "data: [DONE]\n\n"
+        ).encode("utf-8"),
+        (
+            f"event: interactive\ndata: {json.dumps({'interactive': int1_pending})}\n\n"
+            f"event: interactive\ndata: {json.dumps({'interactive': pay_pending})}\n\n"
+            f"event: interactive\ndata: {json.dumps({'interactive': pay_submitted})}\n\n"
+            "data: [DONE]\n\n"
+        ).encode("utf-8"),
+    ]
+    idx = 0
+
+    def pay_handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal idx
+        body = pay_bodies[idx]
+        idx += 1
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=body,
+        )
+
+    with FastGPT(
+        base_url="https://api.example.com",
+        api_key="fastgpt-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(pay_handler)),
+    ) as client:
+        with client.chat.completions_v2_stream(chat_id="pay-takeover") as stream:
+            res = stream.final_result()
+            card = extract_interactive(res)
+            assert card is not None and card.type == "paymentPause" and card.interrupt_id == "int_pay"
+            assert is_interactive_pending(res) is True
+        with client.chat.completions_v2_stream(chat_id="pay-resolved") as stream:
+            res = stream.final_result()
+            card = extract_interactive(res)
+            assert card is not None and card.interrupt_id == "int_1"
+            assert is_interactive_pending(res) is True

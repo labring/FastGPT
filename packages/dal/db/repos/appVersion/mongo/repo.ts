@@ -12,6 +12,7 @@ import {
   type AppResourceType
 } from '@fastgpt/global/core/app/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import type { MongoReadOpts } from '../../../mongo/session';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -141,6 +142,22 @@ export class MongoAppVersionRepository
       collection: appVersionMongoCollection,
       readSchema: AppVersionReadSchema,
       runtime
+    });
+  }
+
+  protected override readOpts({
+    tx,
+    useReadReplica,
+    forcePrimary = useReadReplica === false
+  }: {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+    forcePrimary?: boolean;
+  } = {}): MongoReadOpts {
+    return super.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary
     });
   }
 

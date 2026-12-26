@@ -283,8 +283,7 @@ export const dispatchSubAgentTool = async (
   const restoredState = isResumingChild
     ? parentCheckpointContext?.readNodeState(SubAgentCheckpointStateSchema)
     : undefined;
-  const isPaymentPauseResume =
-    parentCheckpointContext?.answeringInterrupt?.prompt.type === 'paymentPause';
+  const isPaymentPauseResume = Boolean(parentCheckpointContext?.hasPaymentPauseInScope());
   const normalizedResumeId = resumeAgentId?.trim() || undefined;
 
   const buildNodeResponse = (

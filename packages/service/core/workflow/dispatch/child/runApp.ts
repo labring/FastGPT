@@ -188,8 +188,7 @@ export const executeChildWorkflow = async ({
       `Recursive workflow invocation detected for app "${childRunningAppInfo.name}" (${childRunningAppInfo.sourceId}).`
     );
   }
-  const isPaymentPauseResume =
-    parentCheckpointContext?.answeringInterrupt?.prompt.type === 'paymentPause';
+  const isPaymentPauseResume = Boolean(parentCheckpointContext?.hasPaymentPauseInScope('child'));
   const restoredState =
     restoredCheckpointState ??
     (isResumingChild
@@ -363,8 +362,7 @@ export const runChildAppWorkflow = async ({
   const { fileUrlList: _omitFileUrlList, ...childrenAppVariables } = rawVariables;
   const parentCheckpointContext = parentContext.checkpointContext;
   const isResumingChild = Boolean(parentCheckpointContext?.isOnResumePath());
-  const isPaymentPauseResume =
-    parentCheckpointContext?.answeringInterrupt?.prompt.type === 'paymentPause';
+  const isPaymentPauseResume = Boolean(parentCheckpointContext?.hasPaymentPauseInScope('child'));
 
   // 欠费暂停恢复时绝不以 "continue" 覆盖子应用真实入参（防止子流程 WorkflowStart 尚未执行时入参被破坏）。
   const theQuery =

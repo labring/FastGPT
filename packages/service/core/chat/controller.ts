@@ -127,7 +127,7 @@ export function sanitizeVisibleAIResponseValues(values: readonly unknown[]): unk
     if (Array.isArray(next.toolResponses)) {
       next.toolResponses = next.toolResponses.map((response) => {
         if (!isPlainRecord(response)) return response;
-        const { content: _content, ...publicResponse } = response;
+        const { content: _content, functionName: _functionName, ...publicResponse } = response;
         return publicResponse;
       });
     }

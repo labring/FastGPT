@@ -33,6 +33,7 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as chatS3SourceModule from '@fastgpt/service/common/s3/sources/chat';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { getSandboxStaticRuntimePaths } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile';
+import { resolvePausedToolOwnershipFromValues } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/interface';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import {
@@ -1374,6 +1375,7 @@ describe('dispatchRunAgent user context', () => {
         status: 'paused',
         pause: {
           toolCallId: 'call_ask_hidden',
+          modelResponseId: 'resp_ask_hidden',
           interactive: {
             type: 'agentAsk',
             params: {
@@ -1406,6 +1408,7 @@ describe('dispatchRunAgent user context', () => {
       type: 'suspended',
       pendingInterrupts: [
         expect.objectContaining({
+          parentModelResponseId: 'resp_ask_hidden',
           prompt: expect.objectContaining({
             type: 'agentAsk',
             params: expect.objectContaining({ toolCallId: 'call_ask_hidden' })
@@ -1994,6 +1997,201 @@ describe('dispatchRunAgent user context', () => {
     });
   });
 
+  it('slices per-step deltas, preserves base requestMessages in nextTranscript, and syncs re-signed interruptIds on batch sub-tool resume', async () => {
+    const makeSubInterrupt = (id: string, toolCallId: string) => ({
+      interruptId: id,
+      scopePath: `root/${toolCallId}/sub`,
+      rootEntryNodeId: 'agent_node',
+      sourceNodeId: `node_${toolCallId}`,
+      parentToolCallId: toolCallId,
+      priority: 1 as const,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: id, userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+      }
+    });
+    const int1 = makeSubInterrupt('int_tool_1', 'call_tool_1');
+    const int2 = makeSubInterrupt('int_tool_2', 'call_tool_2');
+    const int3 = makeSubInterrupt('int_tool_3', 'call_tool_3');
+    const int4Old = makeSubInterrupt('int_tool_4_old', 'call_tool_4');
+    const int4Resigned = makeSubInterrupt('int_tool_4_resigned', 'call_tool_4');
+    const repausedInt3 = makeSubInterrupt('int_tool_3_next', 'call_tool_3');
+
+    const checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {
+          root: {
+            nodeState: {
+              pauseReason: 'tool',
+              transcript: [
+                {
+                  dataId: 'u_1',
+                  obj: ChatRoleEnum.Human,
+                  value: [{ text: { content: 'run tools' } }]
+                },
+                {
+                  dataId: 'a_1',
+                  obj: ChatRoleEnum.AI,
+                  value: [{ text: { content: 'prior-text' } }]
+                }
+              ],
+              // call_tool_4 在 nodeState 仍残留欠费前的旧 ID，而权威 pendingInterrupts 已重签为 int_tool_4_resigned
+              queuedPausedTools: [
+                {
+                  toolCallId: 'call_tool_1',
+                  modelResponseId: 'resp_tool_1',
+                  functionName: 'sub_worker',
+                  interrupts: [int1]
+                },
+                { toolCallId: 'call_tool_2', interrupts: [int2] },
+                { toolCallId: 'call_tool_3', interrupts: [int3] },
+                { toolCallId: 'call_tool_4', interrupts: [int4Old] }
+              ]
+            }
+          }
+        },
+        pendingInterrupts: [int1, int2, int3, int4Resigned]
+      },
+      answeringInterrupts: [
+        { entry: int1, payload: 'Yes' },
+        { entry: int2, payload: 'Yes' },
+        { entry: int3, payload: 'Yes' }
+      ]
+    });
+
+    const props = createProps();
+    props.checkpointContext = checkpointContext;
+    const seenStepInputs: string[][] = [];
+    const seenChildrenParams: Array<
+      { toolCallId: string; modelResponseId?: string; functionName?: string } | undefined
+    > = [];
+    const makeStepImpl =
+      (
+        text: string,
+        pause?: {
+          toolCallId: string;
+          modelResponseId?: string;
+          functionName?: string;
+          interactive: ReturnType<typeof makeSubInterrupt>[];
+        }
+      ) =>
+      async ({
+        runtime,
+        input
+      }: {
+        runtime: { emitEvent: (evt: AgentLoopEvent) => void };
+        input: {
+          messages: ChatCompletionMessageParam[];
+          childrenInteractiveParams?: {
+            toolCallId: string;
+            modelResponseId?: string;
+            functionName?: string;
+          };
+        };
+      }) => {
+        seenStepInputs.push(input.messages.map((m) => getMessageTextForTest(m.content)));
+        seenChildrenParams.push(input.childrenInteractiveParams);
+        runtime.emitEvent({ type: 'answer_delta', text });
+        return {
+          status: pause ? ('paused' as const) : ('done' as const),
+          ...(pause ? { pause } : {}),
+          completeMessages: [],
+          assistantMessages: [{ role: 'assistant' as const, content: text }],
+          requestIds: []
+        };
+      };
+
+    runAgentLoopMock
+      .mockImplementationOnce(makeStepImpl('step-0-text'))
+      .mockImplementationOnce(makeStepImpl('step-1-text'))
+      .mockImplementationOnce(
+        makeStepImpl('step-2-text', {
+          toolCallId: 'call_tool_3',
+          modelResponseId: 'resp_tool_3',
+          functionName: 'sub_worker',
+          interactive: [repausedInt3]
+        })
+      );
+
+    const res = await runWithContext({ mcpClientMemory: {} }, () => dispatchRunAgent(props));
+
+    expect(seenChildrenParams[0]).toMatchObject({
+      toolCallId: 'call_tool_1',
+      modelResponseId: 'resp_tool_1',
+      functionName: 'sub_worker'
+    });
+
+    // step 2 看到的累计输入中 step-0-text 只能出现 1 次；nextTranscript 中每步正文仅出现 1 次
+    const step2Joined = seenStepInputs[2]?.join('\n') ?? '';
+    expect(step2Joined.match(/step-0-text/g) ?? []).toHaveLength(1);
+    expect(step2Joined.match(/step-1-text/g) ?? []).toHaveLength(1);
+
+    const savedState = checkpointContext.snapshotScopes().root?.nodeState as {
+      transcript: Array<{
+        obj: string;
+        value: Array<{ text?: { content?: string }; toolResponses?: unknown[] }>;
+      }>;
+      queuedPausedTools: Array<{
+        toolCallId: string;
+        modelResponseId?: string;
+        functionName?: string;
+        interrupts: Array<{ interruptId: string }>;
+      }>;
+    };
+    // 子工具恢复二次暂停时必须合并进既有 AI 消息，绝不追加第二条未合并 AI 消息
+    expect(savedState.transcript.filter((msg) => msg.obj === ChatRoleEnum.AI)).toHaveLength(1);
+    const savedJoined = savedState.transcript
+      .flatMap((msg) => msg.value.map((v) => v.text?.content ?? ''))
+      .join('\n');
+    expect(savedJoined.match(/step-0-text/g) ?? []).toHaveLength(1);
+    expect(savedJoined.match(/step-1-text/g) ?? []).toHaveLength(1);
+    expect(savedJoined.match(/step-2-text/g) ?? []).toHaveLength(1);
+
+    // 残余暂停工具 call_tool_4 的回传与落盘 ID 均已对齐权威重签后的 int_tool_4_resigned，绝不复活旧 ID
+    const returnedInteractive = res[DispatchNodeResponseKeyEnum.interactive] as {
+      type: string;
+      pendingInterrupts: Array<{ interruptId: string }>;
+    };
+    expect(returnedInteractive.pendingInterrupts.map((e) => e.interruptId)).toEqual([
+      'int_tool_3_next',
+      'int_tool_4_resigned'
+    ]);
+    expect(
+      savedState.queuedPausedTools.find((t) => t.toolCallId === 'call_tool_4')?.interrupts[0]
+        ?.interruptId
+    ).toBe('int_tool_4_resigned');
+    expect(savedState.queuedPausedTools.find((t) => t.toolCallId === 'call_tool_3')).toMatchObject({
+      modelResponseId: 'resp_tool_3',
+      functionName: 'sub_worker'
+    });
+
+    // 暂停前含非空暂态输出的 tools[] 仍能经 resolvePausedToolOwnershipFromValues 恢复完整 modelResponseId + functionName
+    expect(
+      resolvePausedToolOwnershipFromValues(
+        [
+          {
+            modelResponseId: 'resp_transient',
+            toolCallIds: ['call_transient'],
+            tools: [
+              {
+                id: 'call_transient',
+                functionName: 'plugin_workflow',
+                toolName: 'Plugin',
+                toolAvatar: '',
+                params: '{}',
+                response: 'Waiting for user confirmation'
+              }
+            ]
+          }
+        ],
+        'call_transient'
+      )
+    ).toEqual({
+      modelResponseId: 'resp_transient',
+      functionName: 'plugin_workflow'
+    });
+  });
+
   it('keeps reasoning with hideReason when reasoning display is disabled', async () => {
     const props = createProps();
     props.params.aiChatReasoning = false;
@@ -2488,5 +2686,195 @@ describe('dispatchRunAgent user context', () => {
         expect(result.workflowRuntimeSummary.errorCount).toBe(catchError ? 0 : 1);
       }
     );
+
+    it('isolates parallel agents (agent1 vs agent10) reusing call_0 across single-answer and batch cold resumes without cross-branch leak or misdispatch', async () => {
+      const mkInt = (id: string, nodeId: string, toolCallId: string, nested = false) => ({
+        interruptId: id,
+        scopePath: nested
+          ? `root/${nodeId}/${toolCallId}/child/leaf`
+          : `root/${nodeId}/${toolCallId}/leaf`,
+        rootEntryNodeId: nodeId,
+        sourceNodeId: 'leaf',
+        parentToolCallId: toolCallId,
+        priority: 1 as const,
+        prompt: {
+          type: 'userSelect' as const,
+          params: { description: id, userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+        }
+      });
+      const intA0 = mkInt('A0', 'agent1', 'call_0', true);
+      const intA1 = mkInt('A1', 'agent1', 'call_1');
+      const intA10 = mkInt('A10', 'agent1', 'call_10');
+      const intB0 = mkInt('B0', 'agent10', 'call_0');
+
+      const mkAgentNode = (nodeId: string) => ({
+        ...baseNode,
+        nodeId,
+        name: nodeId,
+        flowNodeType: FlowNodeTypeEnum.agent,
+        isEntry: false,
+        inputs: [
+          mkIn(NodeInputKeyEnum.userChatInput, 'q'),
+          mkIn(NodeInputKeyEnum.aiModelId, 'gpt-5'),
+          mkIn(NodeInputKeyEnum.aiSystemPrompt, `AGENT_TAG=${nodeId}`)
+        ]
+      });
+      const startNode = {
+        ...baseNode,
+        nodeId: 'start',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        isEntry: true
+      };
+      const mkGraph = () => ({
+        runtimeNodes: [startNode, mkAgentNode('agent1'), mkAgentNode('agent10')],
+        runtimeEdges: [
+          {
+            source: 'start',
+            target: 'agent1',
+            sourceHandle: 'start',
+            targetHandle: 'agent1',
+            status: 'waiting' as const
+          },
+          {
+            source: 'start',
+            target: 'agent10',
+            sourceHandle: 'start',
+            targetHandle: 'agent10',
+            status: 'waiting' as const
+          }
+        ]
+      });
+
+      const dispatched: string[] = [];
+      runAgentLoopMock.mockImplementation(async ({ input }) => {
+        const owner = input.systemPrompt?.includes('AGENT_TAG=agent10') ? 'agent10' : 'agent1';
+        const resumedToolId = input.childrenInteractiveParams?.toolCallId;
+        if (!resumedToolId) {
+          return owner === 'agent1'
+            ? {
+                status: 'paused',
+                pause: {
+                  toolCallId: 'call_0',
+                  interactive: [intA0],
+                  pausedTools: [
+                    { toolCallId: 'call_0', interactive: [intA0] },
+                    { toolCallId: 'call_1', interactive: [intA1] },
+                    { toolCallId: 'call_10', interactive: [intA10] }
+                  ]
+                },
+                completeMessages: [],
+                assistantMessages: [],
+                requestIds: ['w1-a']
+              }
+            : {
+                status: 'paused',
+                pause: {
+                  toolCallId: 'call_0',
+                  interactive: [intB0],
+                  pausedTools: [{ toolCallId: 'call_0', interactive: [intB0] }]
+                },
+                completeMessages: [],
+                assistantMessages: [],
+                requestIds: ['w1-b']
+              };
+        }
+        dispatched.push(`${owner}:${resumedToolId}`);
+        return loopRes(undefined, `${owner}:${resumedToolId}:ok`);
+      });
+
+      const runParallel = (
+        checkpoint?: NonNullable<
+          Parameters<typeof createWorkflowCheckpointContext>[0]
+        >['checkpoint'],
+        answeringInterrupts?: Array<{ entry: ReturnType<typeof mkInt>; payload: string }>
+      ) =>
+        runWf({
+          apiVersion: 'v2',
+          mode: 'chat',
+          timezone: 'Asia/Shanghai',
+          uid: 'u',
+          chatId: 'c-parallel-scope',
+          responseChatItemId: 'i-parallel-scope',
+          stream: false,
+          runningAppInfo: { ...app, tmbId: 't', name: 'App' },
+          runningUserInfo: user,
+          externalProvider: {},
+          histories: [],
+          query: runtimePrompt2ChatsValue({ text: 'q' }),
+          ...mkGraph(),
+          ...(checkpoint
+            ? {
+                checkpointContext: createWorkflowCheckpointContext({
+                  checkpoint: structuredClone(checkpoint),
+                  answeringInterrupts
+                })
+              }
+            : {})
+        });
+
+      // Wave 1: agent1 挂起 call_0/A0 + call_1/A1 + call_10/A10，agent10 挂起 call_0/B0
+      const wave1 = await runParallel();
+      const cp1 = wave1.workflowSuspendResult!;
+      expect(cp1.pendingInterrupts.map((e) => e.interruptId).sort()).toEqual([
+        'A0',
+        'A1',
+        'A10',
+        'B0'
+      ]);
+
+      // 场景 1（单答 A1）：仅派发 agent1:call_1，call_10 与 call_0 均留在私有队列，绝不前缀串台
+      dispatched.length = 0;
+      const singleRes = await runParallel(cp1, [{ entry: intA1, payload: 'Yes' }]);
+      expect(dispatched).toEqual(['agent1:call_1']);
+      const singleAgent1State = singleRes.workflowSuspendResult?.scopes['root/agent1']
+        ?.nodeState as {
+        queuedPausedTools: Array<{
+          toolCallId: string;
+          interrupts: Array<{ interruptId: string }>;
+        }>;
+      };
+      expect(singleAgent1State.queuedPausedTools.map((t) => t.toolCallId)).toEqual([
+        'call_0',
+        'call_10'
+      ]);
+      expect(
+        singleRes.workflowSuspendResult?.pendingInterrupts.map((e) => ({
+          id: e.interruptId,
+          root: e.rootEntryNodeId,
+          scope: e.scopePath
+        }))
+      ).toEqual([
+        { id: 'A0', root: 'agent1', scope: 'root/agent1/call_0/child/leaf' },
+        { id: 'A10', root: 'agent1', scope: 'root/agent1/call_10/leaf' },
+        { id: 'B0', root: 'agent10', scope: 'root/agent10/call_0/leaf' }
+      ]);
+
+      // 场景 2（批答 A1 + B0 且 agent1 先进入恢复）：agent1 绝不误派发未答 A0/A10，下一断点严格保留 A0/A10
+      dispatched.length = 0;
+      const batchRes = await runParallel(cp1, [
+        { entry: intA1, payload: 'Yes' },
+        { entry: intB0, payload: 'Yes' }
+      ]);
+      expect([...dispatched].sort()).toEqual(['agent10:call_0', 'agent1:call_1']);
+      expect(
+        batchRes.workflowSuspendResult?.pendingInterrupts.map((e) => ({
+          id: e.interruptId,
+          root: e.rootEntryNodeId,
+          scope: e.scopePath
+        }))
+      ).toEqual([
+        { id: 'A0', root: 'agent1', scope: 'root/agent1/call_0/child/leaf' },
+        { id: 'A10', root: 'agent1', scope: 'root/agent1/call_10/leaf' }
+      ]);
+
+      // 场景 3（补答剩余 A0 + A10）：精确派发 agent1:call_0 与 agent1:call_10 并清空断点
+      dispatched.length = 0;
+      const finalRes = await runParallel(batchRes.workflowSuspendResult!, [
+        { entry: intA0, payload: 'Yes' },
+        { entry: intA10, payload: 'Yes' }
+      ]);
+      expect([...dispatched].sort()).toEqual(['agent1:call_0', 'agent1:call_10']);
+      expect(finalRes.workflowSuspendResult).toBeUndefined();
+    });
   });
 });

@@ -8,35 +8,47 @@ import React, {
   useLayoutEffect
 } from 'react';
 import { Box, type BoxProps } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import { getErrText } from '@fastgpt/global/common/error/utils';
+import type { AgentAskQuestion } from '@fastgpt/global/core/ai/agent/type';
+import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { MarkChatReadBodyType } from '@fastgpt/global/openapi/core/chat/history/api';
-import { postStopV2Chat } from '@/web/core/chat/api';
+import {
+  postCancelChatInterrupt,
+  postStopV2Chat,
+  postSubmitChatInterrupt
+} from '@/web/core/chat/api';
 import type {
   ChatBoxInputType,
   ChatGenerateStatusChangeHandler,
-  ChatGeneratingConflictRecovery
+  ChatGeneratingConflictRecovery,
+  ChatSiteItemType
 } from './type';
 import type { generatingMessageProps, StartChatFnProps } from '../type';
 import ChatInput from './Input/ChatInput';
-import AgentAskComposer from './Input/AgentAskComposer';
-import { parseAgentAskArguments } from '@fastgpt/global/core/ai/agent/utils';
+import PendingInterruptDock from './Input/PendingInterruptDock';
+import type { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import type { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
 import {
-  findInteractiveByInterruptId,
-  getInteractiveByHistories,
-  isPendingAgentAsk,
-  isPendingWorkflowBuilderPreview
+  expirePendingInterruptsInHistories,
+  findInteractiveByInterruptId
 } from './utils/interactive';
-import { isAgentAskInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
+import {
+  getActivePendingInteractiveState,
+  isWorkflowInteractiveCard,
+  reconcileActiveInterruptSelection,
+  type ActiveInterruptSelection
+} from './utils/interactiveCard';
+import { formatChatRequestVariables } from './utils/requestVariables';
 import { ChatInputWrapperStyle, ChatTypeEnum, HomeChatContentWrapperStyle } from './constants';
 import ChatProvider, { ChatBoxContext, type ChatProviderProps } from './Provider';
 import { WorkflowRuntimeContext } from '../context/workflowRuntimeContext';
 import dynamic from 'next/dynamic';
 import { type StreamResponseType } from '@/web/common/api/fetch';
 import { useContextSelector } from 'use-context-selector';
-import { useCreation, useDebounceEffect, useMemoizedFn } from 'ahooks';
+import { useCreation, useDebounceEffect, useLatest, useMemoizedFn } from 'ahooks';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -53,7 +65,6 @@ import { useChatResume } from './hooks/useChatResume';
 import { useChatGenerate } from './hooks/useChatGenerate';
 import { useChatRecordActions } from './hooks/useChatRecordActions';
 import ChatBoxModals from './components/ChatBoxModals';
-import { WorkflowBuilderPreviewComposer } from '../../components/AIResponseBox/WorkflowBuilder/WorkflowBuilderPreviewComposer';
 import type { ChatRecordsListProps } from './components/ChatRecordsList';
 import AppChatMain from './components/AppChatMain';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
@@ -65,8 +76,15 @@ import {
 } from '../context/quickReplyContext';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 import { useChatAuthApiTarget } from '@/web/core/chat/utils';
-import { createCapturedStopHandlers, requestStopAndAbortClient } from './utils/stop';
-import { getLastAiDataId } from './utils/resume';
+import {
+  createCapturedStopHandlers,
+  createInterruptSessionState,
+  executeInterruptSubmit,
+  invalidateInterruptSession,
+  requestStopAndAbortClient,
+  runExclusiveInterruptCancel
+} from './utils/stop';
+import { getLastAiDataId, settlePendingInterruptSync } from './utils/resume';
 import ComplianceTip from '@/components/common/ComplianceTip/index';
 import { ChatInstanceActionsContext } from '../context/chatInstanceActionsContext';
 import { ChatFeedbackProvider, type TrackLogFeedback } from '../context/chatFeedbackContext';
@@ -179,7 +197,7 @@ const ChatBox = ({
   feedbackUserName,
   ...props
 }: Props) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const { isPc } = useSystem();
   const TextareaDom = useRef<HTMLTextAreaElement>(null);
@@ -194,6 +212,18 @@ const ChatBox = ({
   const [questionGuides, setQuestionGuide] = useState<string[]>([]);
   const [expandedDeletedGroups, setExpandedDeletedGroups] = useState<Set<string>>(new Set());
   const scrollProps = useContextSelector(ChatRecordContext, (v) => v.scrollProps);
+  const [submittingInterruptIds, setSubmittingInterruptIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [activeInterruptSelection, setActiveInterruptSelection] =
+    useState<ActiveInterruptSelection>({ interruptId: '', cardIds: [] });
+  const [isCancellingInterrupts, setIsCancellingInterrupts] = useState(false);
+  const interruptSessionRef = useRef(createInterruptSessionState<ChatBoxInputType>());
+  const syncSubmittingInterruptIds = useMemoizedFn(() => {
+    setSubmittingInterruptIds(new Set(interruptSessionRef.current.submittingIds));
+  });
+  const pendingAttachIdsRef = useRef<Map<string, Set<string>>>(new Map());
+  const pendingHotIdsRef = useRef<Map<string, Set<string>>>(new Map());
   const {
     ScrollContainerRef,
     scrollToBottom,
@@ -206,6 +236,8 @@ const ChatBox = ({
   const setChatBoxData = useContextSelector(ChatItemContext, (v) => v.setChatBoxData);
   const ChatBoxRef = useContextSelector(ChatItemContext, (v) => v.ChatBoxRef);
   const setIsVariableVisible = useContextSelector(ChatItemContext, (v) => v.setIsVariableVisible);
+  const variablesForm = useContextSelector(ChatItemContext, (v) => v.variablesForm);
+  const isShowCite = useContextSelector(ChatItemContext, (v) => v.isShowCite);
 
   const isLoadingRecords = useContextSelector(ChatRecordContext, (v) => v.isLoadingRecords);
   const isInitialLoadingRecords = useContextSelector(
@@ -213,7 +245,9 @@ const ChatBox = ({
     (v) => v.isInitialLoadingRecords
   );
   const chatRecords = useContextSelector(ChatRecordContext, (v) => v.chatRecords);
+  const chatRecordsRef = useLatest(chatRecords);
   const setChatRecords = useContextSelector(ChatRecordContext, (v) => v.setChatRecords);
+  const refreshChatRecords = useContextSelector(ChatRecordContext, (v) => v.refreshChatRecords);
   const isChatRecordsLoaded = useContextSelector(ChatRecordContext, (v) => v.isChatRecordsLoaded);
   const itemRefs = useContextSelector(ChatRecordContext, (v) => v.itemRefs);
 
@@ -250,6 +284,7 @@ const ChatBox = ({
   const variableList = useContextSelector(ChatBoxContext, (v) => v.variableList);
   const questionGuide = useContextSelector(ChatBoxContext, (v) => v.questionGuide);
   const isChatting = useContextSelector(ChatBoxContext, (v) => v.isChatting);
+  const isChattingRef = useLatest(isChatting);
   const isRoundPending = isChatRoundPending({
     isChatting,
     chatGenerateStatus:
@@ -258,6 +293,7 @@ const ChatBox = ({
         : undefined,
     lastChat: chatRecords[chatRecords.length - 1]
   });
+  const isRoundPendingRef = useLatest(isRoundPending);
 
   const notifyChatGenerateStatusChange = useMemoizedFn(
     (
@@ -290,10 +326,56 @@ const ChatBox = ({
 
     return onMarkChatRead(data);
   });
+  const settlePendingInterruptIds = useMemoizedFn(
+    async ({
+      targetSourceKey,
+      targetChatId,
+      finalStatus,
+      fromResume,
+      hasAuthoritativeRecords = false
+    }: {
+      targetSourceKey: string;
+      targetChatId: string;
+      finalStatus: ChatGenerateStatusEnum;
+      fromResume: boolean;
+      hasAuthoritativeRecords?: boolean;
+    }) => {
+      const targetKey = `${targetSourceKey}:${targetChatId}`;
+      const { unlockIds, shouldRefreshRecords } = settlePendingInterruptSync({
+        targetKey,
+        finalStatus,
+        fromResume,
+        hasAuthoritativeRecords,
+        pendingAttachIds: pendingAttachIdsRef.current,
+        pendingHotIds: pendingHotIdsRef.current
+      });
+      if (unlockIds.length === 0) return;
+
+      const isStillActive = () =>
+        activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
+      const clearSubmitting = () => {
+        if (!isStillActive()) return;
+        unlockIds.forEach((id) => interruptSessionRef.current.submittingIds.delete(id));
+        syncSubmittingInterruptIds();
+      };
+
+      if (!isStillActive()) return;
+      // 服务端仍处于 generating（中途断流/传输异常）：保留待同步集合等待后续重连，仅解锁按钮。
+      if (!shouldRefreshRecords) {
+        clearSubmitting();
+        return;
+      }
+
+      await refreshChatRecords().catch(() => undefined);
+      clearSubmitting();
+    }
+  );
+
   const finishChatGenerateStatus = useMemoizedFn(
     ({
       status,
       finishedInActiveChat,
+      fromResume = false,
       targetChatTarget = chatAuthTarget,
       targetSourceKey = sourceKey,
       targetChatId = chatId,
@@ -301,6 +383,7 @@ const ChatBox = ({
     }: {
       status: ChatGenerateStatusEnum;
       finishedInActiveChat: boolean;
+      fromResume?: boolean;
       targetChatTarget?: ResolvedChatAuthTargetInput;
       targetSourceKey?: string;
       targetChatId?: string;
@@ -318,6 +401,15 @@ const ChatBox = ({
             }
           : state
       );
+
+      if (!fromResume && finishedInActiveChat) {
+        void settlePendingInterruptIds({
+          targetSourceKey,
+          targetChatId,
+          finalStatus: status,
+          fromResume: false
+        });
+      }
 
       const syncStatus = (hasBeenRead: boolean) => {
         notifyChatGenerateStatusChange(status, {
@@ -345,11 +437,27 @@ const ChatBox = ({
 
   const resumeTargetAiDataId = useMemo(() => getLastAiDataId(chatRecords), [chatRecords]);
 
-  // Workflow running, there are user input or selection
-  const { interactive: lastInteractive, canSendQuery } = useMemo(
-    () => getInteractiveByHistories(chatRecords),
-    [chatRecords]
-  );
+  // 单次解析末尾 AI 消息的全部活跃待办：
+  // - mountedDockCards 在欠费接管期间保持挂载，避免未提交表单草稿随 Dock 卸载丢失；
+  // - lastInteractive / dockInterruptCards 严格遵循服务端 priority=0 规则，欠费期间优先暴露欠费卡。
+  const { lastInteractive, hasPendingPaymentPause, mountedDockCards, dockInterruptCards } =
+    useMemo(() => {
+      const state = getActivePendingInteractiveState(chatRecords);
+      return {
+        lastInteractive: state.operablePending[state.operablePending.length - 1]?.card,
+        hasPendingPaymentPause: state.hasPendingPaymentPause,
+        mountedDockCards: state.mountedDockCards,
+        dockInterruptCards: state.operableDockCards
+      };
+    }, [chatRecords]);
+  const reconciledActiveInterruptSelection = reconcileActiveInterruptSelection({
+    selection: activeInterruptSelection,
+    nextCards: mountedDockCards
+  });
+  if (reconciledActiveInterruptSelection !== activeInterruptSelection) {
+    setActiveInterruptSelection(reconciledActiveInterruptSelection);
+  }
+  const effectiveActiveInterruptId = reconciledActiveInterruptSelection.interruptId;
 
   const {
     chatForm,
@@ -441,15 +549,23 @@ const ChatBox = ({
 
   // page change and abort request
   useEffect(() => {
+    const interruptSession = interruptSessionRef.current;
     // Reset local UI state when switching chats.
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on chat switch
     setQuestionGuide([]);
     setChatGeneratingConflict(undefined);
+    setActiveInterruptSelection({ interruptId: '', cardIds: [] });
+    invalidateInterruptSession(interruptSession, { resetCancelling: true });
+    setSubmittingInterruptIds(new Set());
+    setIsCancellingInterrupts(false);
+    pendingAttachIdsRef.current.clear();
+    pendingHotIdsRef.current.clear();
     setValue('chatStarted', false);
     resumedChatTargetRef.current = undefined;
     // abortRequest('leave');
 
     return () => {
+      invalidateInterruptSession(interruptSession, { resetCancelling: true });
       abortRequest('leave');
     };
   }, [chatId, sourceKey, abortRequest, setValue]);
@@ -477,21 +593,49 @@ const ChatBox = ({
     });
   });
 
-  const { recoverChatGeneratingConflict, getActiveResumeStopTarget } = useChatResume({
-    enableAutoResume: resolvedFeatures.autoResume,
-    isReady,
-    resumeTargetAiDataId,
-    activeSourceKeyRef,
-    activeChatIdRef,
-    resumedChatTargetRef,
-    resumeControllerRef: resumeController,
-    generatingMessage,
-    flushGeneratingMessages,
-    scrollToBottom: autoScrollToBottom,
-    finishChatGenerateStatus,
-    onChatGeneratingConflictRecovered
-  });
+  const onResumeSettled = useMemoizedFn(
+    async ({
+      finalStatus,
+      sourceKey: settledSourceKey,
+      chatId: settledChatId,
+      completedRecords
+    }: {
+      finalStatus: ChatGenerateStatusEnum;
+      sourceKey: string;
+      chatId: string;
+      completedRecords?: ChatSiteItemType[];
+    }) => {
+      await settlePendingInterruptIds({
+        targetSourceKey: settledSourceKey,
+        targetChatId: settledChatId,
+        finalStatus,
+        fromResume: true,
+        hasAuthoritativeRecords: Boolean(completedRecords)
+      });
+    }
+  );
+
+  const { recoverChatGeneratingConflict, attachInterruptStream, getActiveResumeStopTarget } =
+    useChatResume({
+      enableAutoResume: resolvedFeatures.autoResume,
+      isReady,
+      resumeTargetAiDataId,
+      activeSourceKeyRef,
+      activeChatIdRef,
+      resumedChatTargetRef,
+      resumeControllerRef: resumeController,
+      generatingMessage,
+      flushGeneratingMessages,
+      scrollToBottom: autoScrollToBottom,
+      finishChatGenerateStatus,
+      onChatGeneratingConflictRecovered,
+      onResumeSettled
+    });
   const requestStopChat = useMemoizedFn(async () => {
+    const targetSourceKey = sourceKey;
+    const targetChatId = chatId;
+    const isSessionActive = () =>
+      activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
     const generateTarget = getActiveGenerateStopTarget();
     const resumeTarget = getActiveResumeStopTarget();
     const { waitForStreamSettle, abortClientRequest } = createCapturedStopHandlers({
@@ -499,14 +643,39 @@ const ChatBox = ({
       streamPromises: [generateTarget.streamPromise, resumeTarget.streamPromise]
     });
 
-    await requestStopAndAbortClient({
-      requestStop: () =>
-        postStopV2Chat({
-          ...chatAuthTarget,
-          chatId
-        }),
-      waitForStreamSettle,
-      abortClientRequest
+    await runExclusiveInterruptCancel({
+      session: interruptSessionRef.current,
+      isSessionActive,
+      onCancellingChange: setIsCancellingInterrupts,
+      onSyncSubmitting: syncSubmittingInterruptIds,
+      run: async (isStaleStop) => {
+        await requestStopAndAbortClient({
+          requestStop: () =>
+            postStopV2Chat({
+              ...chatAuthTarget,
+              chatId: targetChatId
+            }),
+          waitForStreamSettle,
+          abortClientRequest
+        });
+        if (isStaleStop()) return;
+
+        // 主动停止热流后服务端已落库 expired 并删除断点，但未提交过热卡时 pendingHotIdsRef 为空；
+        // 统一清理交互状态，避免早推 pending 胶囊残留在气泡中成为死卡。
+        const targetKey = `${targetSourceKey}:${targetChatId}`;
+        pendingAttachIdsRef.current.delete(targetKey);
+        pendingHotIdsRef.current.delete(targetKey);
+        setActiveInterruptSelection({ interruptId: '', cardIds: [] });
+
+        if (!targetChatId) {
+          setChatRecords(expirePendingInterruptsInHistories(chatRecordsRef.current ?? chatRecords));
+          return;
+        }
+
+        const refreshed = await refreshChatRecords().catch(() => undefined);
+        if (isStaleStop() || (refreshed && refreshed.length > 0)) return;
+        setChatRecords(expirePendingInterruptsInHistories(chatRecordsRef.current ?? chatRecords));
+      }
     });
   });
 
@@ -518,18 +687,43 @@ const ChatBox = ({
     recoverChatGeneratingConflict(chatGeneratingConflict);
   }, [chatGeneratingConflict, isChatting, recoverChatGeneratingConflict]);
 
-  const isAgentAskPending = isPendingAgentAsk(lastInteractive);
-  const activeAsk =
-    isAgentAskPending && isAgentAskInteractive(lastInteractive)
-      ? parseAgentAskArguments(lastInteractive.params.arguments)
-      : undefined;
-  const isWorkflowBuilderPreviewPending = isPendingWorkflowBuilderPreview(lastInteractive);
-  const isBlockingInteractivePending = isAgentAskPending || isWorkflowBuilderPreviewPending;
-  const canRenderChatInput =
-    onStartChat && chatStarted && active && (canSendQuery || isBlockingInteractivePending);
-  const canSendPrompt = canRenderChatInput && !isRoundPending;
-  // 日志详情是历史回看场景，底部“内容由 AI 生成”合规提示只在真实对话入口展示
+  useEffect(() => {
+    if (!interruptSessionRef.current.pendingAttach || isChatting || resumeController.current)
+      return;
+
+    interruptSessionRef.current.pendingAttach = false;
+    attachInterruptStream();
+  }, [attachInterruptStream, chatBoxData.chatGenerateStatus, isChatting]);
+
+  useEffect(() => {
+    if (!interruptSessionRef.current.pendingDraftSubmit || isRoundPending) return;
+
+    const payload = interruptSessionRef.current.pendingDraftSubmit;
+    interruptSessionRef.current.pendingDraftSubmit = undefined;
+    sendPrompt(payload);
+  }, [isRoundPending, sendPrompt]);
+
+  // 日志详情是历史回看场景，底部“内容由 AI 生成”合规提示与交互操作面板只在真实对话入口展示
   const isLogMode = chatType === ChatTypeEnum.log;
+  const hasMountedDockInterrupts = mountedDockCards.length > 0;
+  const hasPendingWorkflowInterrupt = useMemo(
+    () => dockInterruptCards.some(isWorkflowInteractiveCard),
+    [dockInterruptCards]
+  );
+  const canMountInterruptDock = Boolean(
+    !isLogMode && active && onStartChat && chatStarted && hasMountedDockInterrupts
+  );
+  const canFocusInterruptDock = canMountInterruptDock && !hasPendingPaymentPause;
+  const isDockHidden = canMountInterruptDock && hasPendingPaymentPause;
+  const isDockVisible = canMountInterruptDock && !isDockHidden;
+  const canRenderChatInput = Boolean(onStartChat && chatStarted && active);
+  // 单张 agentAsk 挂起时不阻断普通消息/气泡提问分发；表单/选择/方案确认面板挡住输入框时拦截。
+  const isBlockingDockVisible =
+    isDockVisible &&
+    (hasPendingWorkflowInterrupt ||
+      dockInterruptCards.some((card) => card.type === 'workflowBuilderPreview'));
+  const canSendPrompt =
+    canRenderChatInput && !isBlockingDockVisible && !isRoundPending && !isCancellingInterrupts;
   const canRenderScrollToBottomButton =
     (chatType === ChatTypeEnum.chat ||
       chatType === ChatTypeEnum.home ||
@@ -537,13 +731,226 @@ const ChatBox = ({
       chatType === ChatTypeEnum.share) &&
     isScrollToBottomButtonVisible;
 
+  const handleSelectInterruptId = useMemoizedFn((interruptId: string) => {
+    setActiveInterruptSelection({
+      interruptId,
+      cardIds: mountedDockCards.map((card) => card.interruptId)
+    });
+  });
+
+  const focusInstanceInterrupt = useMemoizedFn((interruptId: string) => {
+    if (
+      hasPendingPaymentPause ||
+      !dockInterruptCards.some((card) => card.interruptId === interruptId)
+    )
+      return;
+    setActiveInterruptSelection({
+      interruptId,
+      cardIds: mountedDockCards.map((card) => card.interruptId)
+    });
+  });
+
+  const handleSubmitAgentAsk = useMemoizedFn(
+    (
+      card: Extract<ClientInteractiveCard, { type: 'agentAsk' }>,
+      questions: AgentAskQuestion[],
+      answers: string[]
+    ) => {
+      if (hasPendingPaymentPause) return;
+      sendPromptWithDisabledGuard({
+        select: {
+          type: 'agentAsk',
+          questions: questions.map(({ question }, index) => ({
+            question,
+            value: answers[index] ?? ''
+          }))
+        },
+        interactive: card,
+        interruptId: card.interruptId
+      });
+    }
+  );
+
+  const handleSubmitInterruptCard = useMemoizedFn(async (answer: WorkflowInterruptAnswerItem) => {
+    if (
+      hasPendingPaymentPause ||
+      interruptSessionRef.current.isCancelling ||
+      interruptSessionRef.current.submittingIds.has(answer.interruptId)
+    ) {
+      return;
+    }
+    if (disabledSendTip) {
+      toast({
+        title: disabledSendTip,
+        status: 'warning'
+      });
+      return;
+    }
+
+    setActiveInterruptSelection({
+      interruptId: answer.interruptId,
+      cardIds: mountedDockCards.map((card) => card.interruptId)
+    });
+    const answers = [answer];
+    const primaryCard =
+      dockInterruptCards.find((card) => card.interruptId === answer.interruptId) ?? lastInteractive;
+    const primaryPayload = answer.payload;
+    const fallbackText =
+      typeof primaryPayload === 'string'
+        ? primaryPayload
+        : primaryPayload !== undefined
+          ? JSON.stringify(primaryPayload)
+          : '';
+
+    const draftPromptInput: ChatBoxInputType = {
+      text: fallbackText,
+      interactive: primaryCard,
+      interruptId: answer.interruptId,
+      interruptAnswers: answers
+    };
+
+    // 首页对话（chatHome）、非 App 源与编辑器草稿静止冷态（chatTest）均不走已发布 App 断点提交接口，
+    // 直接沿用原对话入口 sendPrompt，但共享同一套同步提交锁避免同帧重入。
+    const useDirectSendPrompt =
+      chatType === ChatTypeEnum.home ||
+      sourceTarget.sourceType !== ChatSourceTypeEnum.app ||
+      (chatType === ChatTypeEnum.test && !isRoundPendingRef.current);
+
+    if (!useDirectSendPrompt && !chatId) return;
+
+    const submitTarget =
+      outLinkAuthData?.shareId && outLinkAuthData?.outLinkUid
+        ? { outLinkAuthData }
+        : { appId: sourceTarget.sourceId };
+    const targetSourceKey = sourceKey;
+    const targetChatId = chatId;
+    const answerId = answer.interruptId;
+    const isSessionActive = () =>
+      activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
+
+    await executeInterruptSubmit({
+      session: interruptSessionRef.current,
+      isSessionActive,
+      answerId,
+      useDirectSendPrompt,
+      submit: () =>
+        postSubmitChatInterrupt({
+          ...submitTarget,
+          chatId: targetChatId,
+          answers,
+          variables: formatChatRequestVariables({
+            variableList,
+            variables: variablesForm?.getValues('variables')
+          }),
+          detail: true,
+          retainDatasetCite: isShowCite
+        }),
+      isStreamActive: () => Boolean(isChattingRef.current || resumeController.current),
+      isRoundPending: () => Boolean(isRoundPendingRef.current),
+      isChatTest: chatType === ChatTypeEnum.test,
+      draftPromptInput,
+      onAccepted: (res) => {
+        const targetKey = `${targetSourceKey}:${targetChatId}`;
+        const targetRef =
+          res.streamMode === 'attach' ? pendingAttachIdsRef.current : pendingHotIdsRef.current;
+        const existingSet = targetRef.get(targetKey) ?? new Set<string>();
+        res.acceptedInterruptIds.forEach((id) => existingSet.add(id));
+        targetRef.set(targetKey, existingSet);
+      },
+      onRefreshRecords: () => refreshChatRecords(),
+      onAttachStream: () => attachInterruptStream(),
+      onSendPrompt: (input) => sendPrompt(input),
+      onError: (error) => {
+        toast({
+          title: t(getErrText(error, t('common:core.chat.error.Chat error'))),
+          status: 'error',
+          duration: 5000,
+          isClosable: true
+        });
+      },
+      onSyncSubmitting: syncSubmittingInterruptIds
+    });
+  });
+
+  const cancelActiveInterrupts = useMemoizedFn(async () => {
+    const session = interruptSessionRef.current;
+    if (session.isCancelling) return;
+    if (!chatId) {
+      invalidateInterruptSession(session);
+      syncSubmittingInterruptIds();
+      setActiveInterruptSelection({ interruptId: '', cardIds: [] });
+      setChatRecords(expirePendingInterruptsInHistories(chatRecordsRef.current ?? chatRecords));
+      return;
+    }
+
+    const targetSourceKey = sourceKey;
+    const targetChatId = chatId;
+    const isSessionActive = () =>
+      activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
+    const generateTarget = getActiveGenerateStopTarget();
+    const resumeTarget = getActiveResumeStopTarget();
+    const { waitForStreamSettle, abortClientRequest } = createCapturedStopHandlers({
+      controllers: [...generateTarget.controllers, resumeTarget.controller],
+      streamPromises: [generateTarget.streamPromise, resumeTarget.streamPromise]
+    });
+
+    await runExclusiveInterruptCancel({
+      session,
+      isSessionActive,
+      onCancellingChange: setIsCancellingInterrupts,
+      onSyncSubmitting: syncSubmittingInterruptIds,
+      run: async (isStaleCancel) => {
+        try {
+          // 复用标准停止收尾器：静止冷态 0ms 直通，热态等待在途 SSE 排空并兜底 abort，杜绝晚到帧倒灌或幽灵重开 Dock。
+          await requestStopAndAbortClient({
+            requestStop: () =>
+              postCancelChatInterrupt({
+                ...chatAuthTarget,
+                chatId: targetChatId
+              }),
+            waitForStreamSettle,
+            abortClientRequest
+          });
+          if (isStaleCancel()) return;
+
+          const targetKey = `${targetSourceKey}:${targetChatId}`;
+          pendingAttachIdsRef.current.delete(targetKey);
+          pendingHotIdsRef.current.delete(targetKey);
+          setActiveInterruptSelection({ interruptId: '', cardIds: [] });
+
+          const refreshedRecords = await refreshChatRecords().catch(() => undefined);
+          if (isStaleCancel() || (refreshedRecords && refreshedRecords.length > 0)) return;
+          setChatRecords(expirePendingInterruptsInHistories(chatRecordsRef.current ?? chatRecords));
+        } catch (error) {
+          if (!isStaleCancel()) {
+            toast({
+              title: t(getErrText(error, t('common:core.chat.error.Chat error'))),
+              status: 'error',
+              duration: 5000,
+              isClosable: true
+            });
+          }
+        }
+      }
+    });
+  });
+
+  const handleCancelAllInterrupts = useMemoizedFn(async () => {
+    if (hasPendingPaymentPause) return;
+    await cancelActiveInterrupts();
+  });
+
   const sendInstanceMessage = useMemoizedFn((input: ChatBoxInputType) => {
     if (!canSendPrompt) return;
-    const interactive = input.interactive ?? lastInteractive;
-    sendPrompt({
+    const interactive = hasPendingWorkflowInterrupt
+      ? undefined
+      : (input.interactive ?? lastInteractive);
+    sendPromptWithDisabledGuard({
       ...input,
       interactive,
-      interruptId: input.interruptId ?? interactive?.interruptId
+      interruptId: hasPendingWorkflowInterrupt
+        ? undefined
+        : (input.interruptId ?? interactive?.interruptId)
     });
   });
   const continueInstanceInteractive = useMemoizedFn((input: ChatBoxInputType) => {
@@ -568,9 +975,16 @@ const ChatBox = ({
     () => ({
       sendMessage: sendInstanceMessage,
       continueInteractive: continueInstanceInteractive,
-      fillInput: fillInstanceInput
+      fillInput: fillInstanceInput,
+      focusInterrupt: canFocusInterruptDock ? focusInstanceInterrupt : undefined
     }),
-    [continueInstanceInteractive, fillInstanceInput, sendInstanceMessage]
+    [
+      canFocusInterruptDock,
+      continueInstanceInteractive,
+      fillInstanceInput,
+      focusInstanceInterrupt,
+      sendInstanceMessage
+    ]
   );
 
   useEffect(() => {
@@ -593,12 +1007,12 @@ const ChatBox = ({
   /** 快捷回复点击：直接发送选项文本，并保留输入框原有内容。 */
   const handleQuickReplyClick = useMemoizedFn((text: string) => {
     const trimmedText = text.trim();
-    if (!trimmedText) return;
+    if (!trimmedText || isBlockingDockVisible) return;
 
     sendPromptWithDisabledGuard({
       text: trimmedText,
-      interactive: lastInteractive,
-      interruptId: lastInteractive?.interruptId
+      interactive: hasPendingWorkflowInterrupt ? undefined : lastInteractive,
+      interruptId: hasPendingWorkflowInterrupt ? undefined : lastInteractive?.interruptId
     });
   });
 
@@ -641,6 +1055,12 @@ const ChatBox = ({
     restartChat() {
       abortRequest('leave');
       subAgentStreamStore.reset();
+      setActiveInterruptSelection({ interruptId: '', cardIds: [] });
+      invalidateInterruptSession(interruptSessionRef.current, { resetCancelling: true });
+      syncSubmittingInterruptIds();
+      setIsCancellingInterrupts(false);
+      pendingAttachIdsRef.current.clear();
+      pendingHotIdsRef.current.clear();
 
       setChatRecords([]);
       setValue('chatStarted', false);
@@ -806,14 +1226,18 @@ const ChatBox = ({
                         onClick={() => scrollToBottom('smooth')}
                       />
 
-                      <Box display={isBlockingInteractivePending ? 'none' : undefined}>
+                      <Box display={isDockVisible ? 'none' : undefined}>
                         <ChatInput
                           onSendMessage={sendPromptWithDisabledGuard}
-                          lastInteractive={lastInteractive}
+                          lastInteractive={
+                            isBlockingDockVisible || hasPendingWorkflowInterrupt
+                              ? undefined
+                              : lastInteractive
+                          }
                           onStopChat={requestStopChat}
                           enableInputGuide={resolvedFeatures.inputGuide}
                           enableVoiceInput={resolvedFeatures.voice}
-                          disableSend={isRoundPending}
+                          disableSend={isRoundPending || isCancellingInterrupts}
                           TextareaDom={TextareaDom}
                           textareaRef={textareaRef}
                           resetInputVal={resetInputVal}
@@ -821,45 +1245,33 @@ const ChatBox = ({
                           workflowBuilderStyle={resolvedFeatures.workflowBuilderInput}
                         />
                       </Box>
-                      {isAgentAskPending && activeAsk && (
+
+                      {/* 使用 display 控制显隐而非卸载，确保欠费暂停接管期间保活未提交表单草稿。 */}
+                      {canMountInterruptDock && (
                         <Box
+                          display={isDockHidden ? 'none' : undefined}
+                          aria-hidden={isDockHidden || undefined}
                           w={'100%'}
                           maxW={inputBodyProps?.maxW ?? ['100%', '780px']}
                           mx={inputBodyProps?.mx ?? inputBodyProps?.margin ?? 'auto'}
                           pb={inputBodyProps?.pb ?? ['calc(16px + env(safe-area-inset-bottom))', 4]}
                         >
-                          <AgentAskComposer
-                            questions={activeAsk.questions}
-                            showOptionValue={!resolvedFeatures.hideAgentAskOptionDescription}
-                            onSubmit={(answers) =>
-                              sendPromptWithDisabledGuard({
-                                select: {
-                                  type: 'agentAsk',
-                                  questions: activeAsk.questions.map(({ question }, index) => ({
-                                    question,
-                                    value: answers[index] ?? ''
-                                  }))
-                                },
-                                interactive: lastInteractive,
-                                interruptId: lastInteractive?.interruptId
-                              })
+                          <PendingInterruptDock
+                            cards={mountedDockCards}
+                            activeInterruptId={effectiveActiveInterruptId}
+                            onSelectInterruptId={handleSelectInterruptId}
+                            submittingIds={submittingInterruptIds}
+                            isCancelling={isCancellingInterrupts}
+                            isSuspended={hasPendingPaymentPause}
+                            hideAgentAskOptionDescription={
+                              resolvedFeatures.hideAgentAskOptionDescription
                             }
+                            onSubmitCard={handleSubmitInterruptCard}
+                            onSubmitAgentAsk={handleSubmitAgentAsk}
+                            onCancelAll={handleCancelAllInterrupts}
                           />
                         </Box>
                       )}
-                      {isWorkflowBuilderPreviewPending &&
-                        lastInteractive?.type === 'workflowBuilderPreview' && (
-                          <Box
-                            w={'100%'}
-                            maxW={inputBodyProps?.maxW ?? ['100%', '780px']}
-                            mx={inputBodyProps?.mx ?? inputBodyProps?.margin ?? 'auto'}
-                            pb={
-                              inputBodyProps?.pb ?? ['calc(16px + env(safe-area-inset-bottom))', 4]
-                            }
-                          >
-                            <WorkflowBuilderPreviewComposer interactive={lastInteractive} />
-                          </Box>
-                        )}
                     </Box>
                   </>
                 )}

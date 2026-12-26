@@ -39,6 +39,7 @@ import { getChatHistoryStatus } from '@/web/core/chat/history/api';
 type FinishChatGenerateStatus = (params: {
   status: ChatGenerateStatusEnum;
   finishedInActiveChat: boolean;
+  fromResume?: boolean;
   targetChatTarget?: ResolvedChatAuthTargetInput;
   targetSourceKey?: string;
   targetChatId?: string;
@@ -64,6 +65,12 @@ type UseChatResumeProps = {
   finishChatGenerateStatus: FinishChatGenerateStatus;
   onResumeStart?: () => void;
   onChatGeneratingConflictRecovered?: () => void;
+  onResumeSettled?: (outcome: {
+    finalStatus: ChatGenerateStatusEnum;
+    sourceKey: string;
+    chatId: string;
+    completedRecords?: ChatSiteItemType[];
+  }) => void;
 };
 
 const isResumeLifecycleAbort = (reason: unknown) => {
@@ -114,7 +121,8 @@ export const useChatResume = ({
   scrollToBottom,
   finishChatGenerateStatus,
   onResumeStart,
-  onChatGeneratingConflictRecovered
+  onChatGeneratingConflictRecovered,
+  onResumeSettled
 }: UseChatResumeProps) => {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -138,8 +146,10 @@ export const useChatResume = ({
   const isChatting = isChattingProp ?? chatBoxIsChatting;
   const isChattingRef = useLatest(isChatting);
   const onResumeStartRef = useLatest(onResumeStart);
+  const onResumeSettledRef = useLatest(onResumeSettled);
   const documentVisibility = useDocumentVisibility();
   const resumeStatusCheckingRef = useRef(false);
+  const explicitResumeRequestedRef = useRef(false);
   const activeResumePromiseRef = useRef<Promise<void>>();
   const resumeRecordsRefreshRef = useRef<{
     sourceKey: string;
@@ -210,6 +220,28 @@ export const useChatResume = ({
     }
   );
 
+  /** 冷恢复交互提交返回 `streamMode: 'attach'` 时显式挂接 `GET /api/core/chat/resume` 实时流。 */
+  const attachInterruptStream = useMemoizedFn(() => {
+    if (!sourceKey || !chatId || isChattingRef.current || resumeControllerRef.current) {
+      return false;
+    }
+    explicitResumeRequestedRef.current = true;
+    resumeRecordsRefreshRef.current = undefined;
+    // 新会话首轮未触发过 init 时 chatBoxData.chatId 可能为空；同步回写以放行恢复流挂载条件。
+    setChatBoxData((state) =>
+      state.sourceKey === sourceKey
+        ? {
+            ...state,
+            chatId,
+            chatGenerateStatus: ChatGenerateStatusEnum.generating
+          }
+        : state
+    );
+    resumedChatTargetRef.current = undefined;
+    setResumeRequestVersion((version) => version + 1);
+    return true;
+  });
+
   /** 确认当前会话仍在服务端生成后，重新放开本地恢复去重并触发恢复流。 */
   const checkAndResumeChat = useMemoizedFn(async () => {
     if (resumeStatusCheckingRef.current || !canRequestChatResume()) {
@@ -224,7 +256,13 @@ export const useChatResume = ({
         chatIds: [chatId]
       });
       const currentStatus = list.find((item) => item.chatId === chatId)?.chatGenerateStatus;
-      if (currentStatus !== ChatGenerateStatusEnum.generating) return false;
+      if (
+        currentStatus === undefined ||
+        (currentStatus !== ChatGenerateStatusEnum.generating &&
+          chatGenerateStatus !== ChatGenerateStatusEnum.generating)
+      ) {
+        return false;
+      }
       if (
         activeSourceKeyRef.current !== sourceKey ||
         activeChatIdRef.current !== chatId ||
@@ -250,6 +288,7 @@ export const useChatResume = ({
 
   useUpdateEffect(() => {
     resumeRecordsRefreshRef.current = undefined;
+    explicitResumeRequestedRef.current = false;
   }, [sourceKey, chatId]);
 
   useEffect(() => {
@@ -266,8 +305,9 @@ export const useChatResume = ({
   }, [chatGenerateStatus, chatId, resumedChatTargetRef, sourceKey]);
 
   useEffect(() => {
+    const allowResume = enableAutoResume || explicitResumeRequestedRef.current;
     if (
-      !enableAutoResume ||
+      !allowResume ||
       !isReady ||
       !isChatRecordsLoaded ||
       !sourceKey ||
@@ -281,6 +321,7 @@ export const useChatResume = ({
       return;
     }
 
+    explicitResumeRequestedRef.current = false;
     resumedChatTargetRef.current = `${sourceKey}:${chatId}`;
 
     const resumeForSourceKey = sourceKey;
@@ -298,6 +339,7 @@ export const useChatResume = ({
     scrollToBottom('auto');
     scrollToBottom('auto', 100);
     let resumeFinalStatus = ChatGenerateStatusEnum.done;
+    let settledCompletedRecords: ChatSiteItemType[] | undefined;
     let hasPreparedResumeAiRecord = false;
     let hasReceivedResumeOutput = false;
     let hasStartedResumeStream = false;
@@ -538,6 +580,7 @@ export const useChatResume = ({
               status: ChatStatusEnum.finish
             })
           );
+          settledCompletedRecords = completedRecords;
           // 断流期间若服务端已完成且审核拦截了子 Agent，需同步撤回断流前缓存在本地的实时轨迹。
           for (const record of completedRecords) {
             if (record.obj !== ChatRoleEnum.AI || !Array.isArray(record.value)) continue;
@@ -625,10 +668,19 @@ export const useChatResume = ({
         finishChatGenerateStatus({
           status: resumeFinalStatus,
           finishedInActiveChat,
+          fromResume: true,
           targetChatTarget: resumeForChatTarget,
           targetSourceKey: resumeForSourceKey,
           targetChatId: resumeForChatId
         });
+        if (finishedInActiveChat) {
+          onResumeSettledRef.current?.({
+            finalStatus: resumeFinalStatus,
+            sourceKey: resumeForSourceKey,
+            chatId: resumeForChatId,
+            completedRecords: settledCompletedRecords
+          });
+        }
       }
     })();
     activeResumePromiseRef.current = resumeStreamPromise;
@@ -656,6 +708,7 @@ export const useChatResume = ({
     refreshChatRecords,
     finishChatGenerateStatus,
     onResumeStartRef,
+    onResumeSettledRef,
     onChatGeneratingConflictRecovered,
     t,
     toast,
@@ -675,6 +728,7 @@ export const useChatResume = ({
 
   return {
     recoverChatGeneratingConflict,
+    attachInterruptStream,
     getActiveResumeStopTarget
   };
 };

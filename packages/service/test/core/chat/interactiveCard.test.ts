@@ -4,11 +4,16 @@ import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { decryptSecretValue, encryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import {
+  applyInteractiveAnswerToPersistedCard,
   buildClientInteractiveCardFromInterrupt,
   buildPersistedInteractiveCardFromInterrupt,
   buildTailInteractiveSealPatches,
+  formatInterruptAnswersText,
+  normalizeAndValidateInterruptAnswer,
   normalizeChatItemsInteractive,
   normalizeCompleteProjectedChatItems,
   parseHistoricalCompleteChatItem,
@@ -344,7 +349,7 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     );
   });
 
-  it('flips stale non-tail pending new-format cards to expired even on the final page (hasMoreNext=false)', () => {
+  it('flips stale earlier-message pending new-format cards to expired while preserving parallel pending sibling cards on the tail AI message', () => {
     const pendingSelect = {
       type: 'userSelect' as const,
       interruptId: 'int-stale-1',
@@ -385,7 +390,7 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     );
     expect(
       page[2].obj === ChatRoleEnum.AI ? page[2].value.map((v) => v.interactive?.status) : []
-    ).toEqual(['expired', 'pending']);
+    ).toEqual(['pending', 'pending']);
   });
 
   it('builds consistent $set/$unset patches for legacy sealing and soft-delete expiry including malformed non-record values', () => {
@@ -695,5 +700,267 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     });
     expect(degradedComplete[0].value[0]).toEqual({});
     expect(degradedComplete[0].value[1]).toEqual({ text: { content: 'Valid sibling text' } });
+  });
+
+  it('encrypts password answers, rejects secret/ref injection, validates required/whitelist, masks outbound cipher, and cleans flat maxLength empty strings', () => {
+    const encryptedExisting = encryptSecretValue({ value: 'existing-secret' });
+    const tamperedCipher = {
+      secret: '00112233445566778899aabb:deadbeef:00112233445566778899aabbccddeeff'
+    };
+    const refWrapper = { ref: ['start', 'apiKey'] };
+    const passwordForm = [
+      { type: FlowNodeInputTypeEnum.password, key: 'plain', label: 'Plain', required: true },
+      { type: FlowNodeInputTypeEnum.password, key: 'wrapped', label: 'Wrapped', required: true },
+      { type: FlowNodeInputTypeEnum.password, key: 'empty', label: 'Empty', required: false },
+      { type: FlowNodeInputTypeEnum.numberInput, key: 'count', label: 'Count', required: true },
+      { type: FlowNodeInputTypeEnum.switch, key: 'flag', label: 'Flag', required: true },
+      {
+        type: FlowNodeInputTypeEnum.input,
+        key: 'withDefault',
+        label: 'Default',
+        required: true,
+        defaultValue: 'preset'
+      },
+      { type: FlowNodeInputTypeEnum.input, key: 'note', label: 'Note', required: false }
+    ];
+    const formEntry = {
+      interruptId: 'int-pw',
+      scopePath: 'root/form1',
+      priority: 1 as const,
+      rootEntryNodeId: 'form1',
+      sourceNodeId: 'form1',
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: 'Secrets', inputForm: passwordForm }
+      }
+    };
+
+    // 合法提交：纯字符串、前端 SecretValueInput `{ value }`、0、false 及 defaultValue 均放行
+    const { normalizedPayload } = normalizeAndValidateInterruptAnswer({
+      entry: formEntry,
+      payload: {
+        plain: 'plain-pass',
+        wrapped: { value: 'wrapped-pass' },
+        empty: '',
+        count: 0,
+        flag: false,
+        note: 'visible-note'
+      }
+    });
+    if (!isPlainRecord(normalizedPayload)) {
+      throw new Error('Expected plain record payload');
+    }
+    expect(normalizedPayload.plain).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(normalizedPayload.plain)).toBe('plain-pass');
+    expect(normalizedPayload.wrapped).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(normalizedPayload.wrapped)).toBe('wrapped-pass');
+    expect(normalizedPayload.empty).toEqual({ value: '' });
+    expect(normalizedPayload.count).toBe(0);
+    expect(normalizedPayload.flag).toBe(false);
+    expect(normalizedPayload.withDefault).toBe('preset');
+    expect(normalizedPayload.note).toBe('visible-note');
+
+    // 外发审核文本剔除全部密码字段（既不泄明文也不发密文），保留非密码字段（含补齐后的 defaultValue）
+    const moderationText = formatInterruptAnswersText(
+      [{ entry: formEntry, payload: normalizedPayload }],
+      { omitPasswordFields: true }
+    );
+    expect(moderationText).toBe(
+      JSON.stringify({ count: 0, flag: false, note: 'visible-note', withDefault: 'preset' })
+    );
+    expect(moderationText).not.toContain('plain-pass');
+    expect(moderationText).not.toContain('secret');
+
+    // #5054579517：对象与兼容 JSON 字符串表单经同一 prompt.type 管道过滤密码字段，输出完全一致；不可解析字符串 fail-closed 返回空串
+    const objectPreview = formatInterruptAnswersText(
+      [
+        {
+          entry: formEntry,
+          payload: {
+            plain: 'plain-pass',
+            wrapped: { value: 'wrapped-pass' },
+            note: 'visible-note'
+          }
+        }
+      ],
+      { omitPasswordFields: true }
+    );
+    const jsonStringPreview = formatInterruptAnswersText(
+      [
+        {
+          entry: formEntry,
+          payload: JSON.stringify({
+            plain: 'plain-pass',
+            wrapped: { value: 'wrapped-pass' },
+            note: 'visible-note'
+          })
+        }
+      ],
+      { omitPasswordFields: true }
+    );
+    expect(jsonStringPreview).toBe(objectPreview);
+    expect(jsonStringPreview).toBe(JSON.stringify({ note: 'visible-note' }));
+    expect(jsonStringPreview).not.toContain('plain-pass');
+    expect(jsonStringPreview).not.toContain('wrapped-pass');
+    expect(
+      formatInterruptAnswersText([{ entry: formEntry, payload: '{"plain":"leak-raw"' }], {
+        omitPasswordFields: true
+      })
+    ).toBe('');
+
+    // #5054579519：必填 fileSelect 传入残缺文件项归一化清洗为 [] 后必须 400 拒绝
+    const requiredFileEntry = {
+      ...formEntry,
+      interruptId: 'int-req-file',
+      prompt: {
+        type: 'userInput' as const,
+        params: {
+          description: 'Upload required',
+          inputForm: [
+            {
+              type: FlowNodeInputTypeEnum.fileSelect,
+              key: 'attachments',
+              label: 'Attachments',
+              required: true
+            }
+          ]
+        }
+      }
+    };
+    expect(() =>
+      normalizeAndValidateInterruptAnswer({
+        entry: requiredFileEntry,
+        payload: {
+          attachments: [{ name: 'missing-url-and-key.pdf' }, { name: 'blank', url: '  ' }]
+        }
+      })
+    ).toThrow('Required interactive form field is missing: attachments');
+
+    const updated = applyInteractiveAnswerToPersistedCard({
+      card: {
+        type: 'userInput',
+        interruptId: 'int-pw',
+        status: 'pending',
+        params: {
+          description: 'Secrets',
+          inputForm: passwordForm
+        }
+      },
+      payload: normalizedPayload
+    });
+
+    if (updated.type !== 'userInput') {
+      throw new Error('Expected userInput card');
+    }
+    expect(updated.status).toBe('submitted');
+    const byKey = Object.fromEntries(
+      updated.params.inputForm.map((item) => [item.key, item.value])
+    );
+    expect(byKey.plain).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(byKey.plain)).toBe('plain-pass');
+    expect(byKey.wrapped).toMatchObject({ secret: expect.any(String) });
+    expect(decryptSecretValue(byKey.wrapped)).toBe('wrapped-pass');
+    expect(byKey.empty).toEqual({ value: '' });
+
+    // 出站投影脱敏：getRecords_v2 / SSE 绝不向客户端泄露真实 AES 密文，仅返回固定占位保活 isConfigured
+    const clientCard = toClientInteractiveCard(updated);
+    expect(clientCard?.type).toBe('userInput');
+    if (clientCard?.type === 'userInput') {
+      const clientByKey = Object.fromEntries(
+        clientCard.params.inputForm.map((item) => [item.key, item.value])
+      );
+      expect(clientByKey.plain).toEqual({ secret: '__masked__' });
+      expect(clientByKey.wrapped).toEqual({ secret: '__masked__' });
+      expect(JSON.stringify(clientCard)).not.toContain((byKey.plain as { secret: string }).secret);
+    }
+
+    // #2b/#2c：严格拒绝 `{ secret }`（真密文与篡改密文）、`{ ref }` 及非法类型
+    for (const badPassword of [
+      encryptedExisting,
+      tamperedCipher,
+      refWrapper,
+      123456,
+      true,
+      ['x'],
+      { token: 'sk-leak' }
+    ]) {
+      expect(() =>
+        normalizeAndValidateInterruptAnswer({
+          entry: formEntry,
+          payload: {
+            plain: 'ok',
+            wrapped: { value: 'ok' },
+            empty: badPassword,
+            count: 0,
+            flag: false
+          }
+        })
+      ).toThrow('Invalid password field payload: empty');
+    }
+
+    // 可选 password 传 null 归一化为空凭据
+    const nullNorm = normalizeAndValidateInterruptAnswer({
+      entry: formEntry,
+      payload: {
+        plain: 'ok',
+        wrapped: { value: 'ok' },
+        empty: null,
+        count: 0,
+        flag: false
+      }
+    });
+    expect((nullNorm.normalizedPayload as Record<string, unknown>).empty).toEqual({ value: '' });
+
+    // #7：必填字段缺失拒收、userSelect 白名单校验
+    expect(() =>
+      normalizeAndValidateInterruptAnswer({
+        entry: formEntry,
+        payload: { plain: 'ok', wrapped: { value: 'ok' }, flag: false }
+      })
+    ).toThrow('Required interactive form field is missing: count');
+    expect(() =>
+      normalizeAndValidateInterruptAnswer({
+        entry: {
+          interruptId: 'int-sel',
+          scopePath: 'root/sel1',
+          priority: 1,
+          rootEntryNodeId: 'sel1',
+          sourceNodeId: 'sel1',
+          prompt: {
+            type: 'userSelect',
+            params: {
+              description: 'Pick',
+              userSelectOptions: [{ key: 'a', value: 'Option A' }]
+            }
+          }
+        },
+        payload: 'Injected Option'
+      })
+    ).toThrow('Interactive selection answer is not in available options');
+
+    // #4b：4.19 扁平格式残留 maxLength: "" 等脏字段不会被静默吞卡
+    const dirtyFlat = toClientInteractiveCard({
+      type: 'userInput',
+      interruptId: 'int-dirty-flat',
+      status: 'submitted',
+      params: {
+        description: 'Legacy dirty',
+        inputForm: [
+          {
+            type: FlowNodeInputTypeEnum.input,
+            key: 'q',
+            label: 'Q',
+            required: false,
+            maxLength: '',
+            value: 'hello'
+          }
+        ]
+      }
+    });
+    expect(dirtyFlat?.type).toBe('userInput');
+    if (dirtyFlat?.type === 'userInput') {
+      expect(dirtyFlat.params.inputForm[0].maxLength).toBeUndefined();
+      expect(dirtyFlat.params.inputForm[0].value).toBe('hello');
+    }
   });
 });

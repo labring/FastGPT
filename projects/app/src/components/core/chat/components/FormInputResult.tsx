@@ -1,4 +1,6 @@
 import React from 'react';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import Markdown from '@/components/Markdown';
 import { sanitizeFileSelectValue } from '../../app/FileSelector/utils';
 
@@ -91,6 +93,42 @@ export const resolveFormInputFileValues = ({
       Boolean(file)
     );
 };
+
+/**
+ * 归一化 `userInput` 交互表单字段默认值（供 `DockFormCard` 与 `RenderUserFormInteractive` 共用）：
+ * - `fileSelect` 统一经 `resolveFormInputFileValues` 归一为文件数组（未选文件时输出 `[]`，不泄漏空串 `""`）；
+ * - 其余字段按非空 `item.value` > `fallbackResult` > `item.defaultValue` 回退，过滤 `null`。
+ */
+export const buildUserInputFormDefaultValues = ({
+  inputForm,
+  fallbackResult
+}: {
+  inputForm?: Extract<ClientInteractiveCard, { type: 'userInput' }>['params']['inputForm'];
+  fallbackResult?: Record<string, unknown>;
+}): Record<string, any> =>
+  inputForm?.reduce<Record<string, any>>((acc, item) => {
+    const responseValue = fallbackResult?.[item.key];
+    if (item.type === FlowNodeInputTypeEnum.fileSelect) {
+      acc[item.key] = resolveFormInputFileValues({
+        storedValue: item.value,
+        runtimeValue: Array.isArray(item.value) ? undefined : responseValue
+      });
+      return acc;
+    }
+
+    if (item.value !== undefined && item.value !== null) {
+      acc[item.key] = item.value;
+      return acc;
+    }
+
+    if (responseValue !== undefined) {
+      acc[item.key] = responseValue;
+      return acc;
+    }
+
+    acc[item.key] = item.defaultValue;
+    return acc;
+  }, {}) ?? {};
 
 /** 将用户提交的完整表单结果统一展示为格式化 JSON。 */
 const FormInputResult = React.memo(function FormInputResult({

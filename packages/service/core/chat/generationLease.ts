@@ -175,6 +175,8 @@ export const tryStartChatGenerationLease = async (
     epoch?: number;
     /** 是否支持流式续传（默认 true，向后兼容未传 `runId` 的 pro 辅助生成；非流式 `stream: false` 传 false）。 */
     streamResumeEnabled?: boolean;
+    /** Redis 获取租约异常时是否降级放行（默认 true 保持普通生成可用性；严格互斥清理场景传 false 透传异常）。 */
+    fallbackOnError?: boolean;
   }
 ): Promise<ChatGenerationLeaseHandle | undefined> => {
   // 默认开启流式续传且缺省 runId 时自动生成默认 runId/epoch，确保未升级传参的 pro 辅助生成与 /resume 仍能对齐同一流通道；
@@ -204,6 +206,7 @@ export const tryStartChatGenerationLease = async (
   const leaseToken = params.leaseToken || randomUUID();
   let currentRecovery: ChatGenerationLeaseRecovery | undefined = initialRecovery;
   let currentToken = buildTokenValue(initialRecovery);
+  const fallbackOnError = params.fallbackOnError ?? true;
   const acquisition = await generationLeaseCache
     .tryAcquire({
       params,
@@ -211,6 +214,9 @@ export const tryStartChatGenerationLease = async (
       ttlMs: CHAT_GENERATION_LEASE_TTL_MS
     })
     .catch((error) => {
+      if (!fallbackOnError) {
+        throw error;
+      }
       logger.warn('Chat generation lease acquisition failed; proceeding without lease', {
         ...params,
         error

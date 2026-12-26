@@ -10,6 +10,7 @@ import {
   ChatItemContext,
   type OnOpenCiteModalProps
 } from '@/web/core/chat/context/chatItemContext';
+import BubbleInteractiveNode from './BubbleInteractiveNode';
 import RenderPaymentPauseInteractive from './RenderPaymentPauseInteractive';
 import RenderPlan from './RenderPlan';
 import RenderChatAgentBuilderVersion from './RenderChatAgentBuilderVersion';
@@ -20,8 +21,6 @@ import RenderSkill from './RenderSkill';
 import RenderText from './RenderText';
 import RenderTool from './RenderTool';
 import type { RenderSubAgentValuesFn } from './SubAgentTracePanel';
-import RenderUserFormInteractive from './RenderUserFormInteractive';
-import RenderUserSelectInteractive from './RenderUserSelectInteractive';
 import RenderWorkflowBuilderVersion from './WorkflowBuilder/RenderWorkflowBuilderVersion';
 import RenderWorkflowBuilderPreview from './WorkflowBuilder/RenderWorkflowBuilderPreview';
 import { useChatInstanceActions } from '../../ChatContainer/context/chatInstanceActionsContext';
@@ -29,7 +28,9 @@ import { QuickReplyContext } from '../../ChatContainer/context/quickReplyContext
 import { useMemoizedFn } from 'ahooks';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import {
-  findActivePendingInteractive,
+  findAllActivePendingInteractives,
+  isPendingInteractiveCard,
+  isWorkflowInteractiveCard,
   parseClientInteractiveCard
 } from '../../ChatContainer/ChatBox/utils/interactiveCard';
 import { getVisibleChatValueTools } from '../../ChatContainer/ChatBox/components/AIChatBubble/utils';
@@ -85,15 +86,29 @@ const AIResponseBox = ({
   const showRunningStatus = useContextSelector(ChatItemContext, (v) => v.showRunningStatus);
   const showSkillReferences = useContextSelector(ChatItemContext, (v) => v.showSkillReferences);
   const effectiveShowInteractive = showInteractive && !nested;
-  // 展示专用内容可能跟在交互后面，待确认状态应与底部确认区使用同一份会话记录；嵌套或禁用交互时短路订阅。
-  const pendingPreviewKey = useContextSelector(ChatRecordContext, (v) => {
-    if (!effectiveShowInteractive) return undefined;
-    const active = findActivePendingInteractive(v.chatRecords);
-    return active?.card.type === 'workflowBuilderPreview'
-      ? `${active.chatItemDataId ?? ''}:${active.card.interruptId}`
+  const interactive =
+    effectiveShowInteractive && 'interactive' in value && value.interactive
+      ? parseClientInteractiveCard(value.interactive)
       : undefined;
+  // 展示专用内容可能跟在交互后面，待确认状态与 priority=0 欠费接管均与底部交互区共用同一份派生源；非 pending 直接短路。
+  const pendingInterruptVisibility = useContextSelector(ChatRecordContext, (v) => {
+    if (!interactive || !isPendingInteractiveCard(interactive)) return 'inactive' as const;
+    const sameRecordActive = findAllActivePendingInteractives(v.chatRecords).filter(
+      (item) => (item.chatItemDataId ?? '') === chatItemDataId
+    );
+    if (sameRecordActive.some((item) => item.card.interruptId === interactive.interruptId)) {
+      return 'active' as const;
+    }
+    if (
+      interactive.type !== 'paymentPause' &&
+      sameRecordActive.some((item) => item.card.type === 'paymentPause')
+    ) {
+      return 'superseded' as const;
+    }
+    return 'inactive' as const;
   });
-  const { sendMessage, fillInput } = useChatInstanceActions();
+  const isActivePendingInterrupt = pendingInterruptVisibility === 'active';
+  const { sendMessage, fillInput, focusInterrupt } = useChatInstanceActions();
   const onSendQuestion = useMemoizedFn((text: string) => sendMessage({ text }));
   const onEditQuestion = useMemoizedFn((text: string) => fillInput({ text }));
   const enableQuickReplies = useContextSelector(QuickReplyContext, (v) => v.enableQuickReplies);
@@ -230,38 +245,30 @@ const AIResponseBox = ({
     );
   }
 
-  if (effectiveShowInteractive && 'interactive' in value && value.interactive) {
-    const interactive = parseClientInteractiveCard(value.interactive);
-    if (interactive?.type === 'userSelect') {
+  if (interactive && pendingInterruptVisibility !== 'superseded') {
+    if (isWorkflowInteractiveCard(interactive)) {
       responseBlocks.push(
-        <RenderUserSelectInteractive key="interactive" interactive={interactive} />
-      );
-    }
-    if (interactive?.type === 'userInput') {
-      responseBlocks.push(
-        <RenderUserFormInteractive
+        <BubbleInteractiveNode
           key="interactive"
           interactive={interactive}
           responseData={responseData}
-          isLastChild={isLastChild}
+          onFocusPending={
+            isPendingInteractiveCard(interactive) && isActivePendingInterrupt && focusInterrupt
+              ? () => focusInterrupt(interactive.interruptId)
+              : undefined
+          }
         />
       );
-    }
-    if (interactive?.type === 'paymentPause') {
+    } else if (interactive.type === 'paymentPause') {
       responseBlocks.push(
         <RenderPaymentPauseInteractive key="interactive" interactive={interactive} />
       );
-    }
-    if (interactive?.type === 'workflowBuilderPreview') {
+    } else if (interactive.type === 'workflowBuilderPreview') {
       responseBlocks.push(
         <RenderWorkflowBuilderPreview
           key="interactive"
           interactive={interactive}
-          isPending={
-            !isChatting &&
-            interactive.status === 'pending' &&
-            `${chatItemDataId}:${interactive.interruptId}` === pendingPreviewKey
-          }
+          isPending={!isChatting && isActivePendingInterrupt}
         />
       );
     }

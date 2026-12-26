@@ -333,6 +333,10 @@ export const AIChatItemValueSchema = z.object({
   toolResponses: z
     .array(
       SubToolResponseEntryBaseSchema.extend({
+        functionName: z
+          .string()
+          .optional()
+          .meta({ description: '子工具恢复归属的原始函数名（仅内部回填消歧，对外接口剥离）' }),
         content: z
           .array(ChatCompletionToolMessageContentPartReadSchema)
           .optional()
@@ -393,6 +397,10 @@ export const AIChatItemValueWriteSchema = AIChatItemValueSchema.extend({
   toolResponses: z
     .array(
       SubToolResponseEntryBaseSchema.extend({
+        functionName: z
+          .string()
+          .optional()
+          .meta({ description: '子工具恢复归属的原始函数名（仅内部回填消歧，对外接口剥离）' }),
         content: z
           .array(ChatCompletionToolMessageContentPartSchema)
           .optional()
@@ -408,8 +416,19 @@ export const AIChatItemValueWriteSchema = AIChatItemValueSchema.extend({
   tool: ToolModuleResponseItemWriteSchema.nullish().meta({ deprecated: true })
 });
 
-/** 面向客户端公开 API 的 AI 消息片段（interactive 使用公开 ClientInteractiveCardSchema，不含服务端内部 parentToolCallId）。 */
+/** 面向客户端公开 API 的 AI 消息片段（interactive 使用公开 ClientInteractiveCardSchema，不含服务端内部字段）。 */
 export const ClientAIChatItemValueSchema = AIChatItemValueSchema.extend({
+  toolResponses: z
+    .array(
+      SubToolResponseEntryBaseSchema.extend({
+        content: z
+          .array(ChatCompletionToolMessageContentPartReadSchema)
+          .optional()
+          .meta({ description: '子工具恢复时返回给模型的结构化内容' })
+      })
+    )
+    .optional()
+    .meta({ description: '子工具续跑产生的实际结果，补齐原调用，不创建新调用' }),
   interactive: ClientInteractiveCardSchema.optional()
 });
 export type ClientAIChatItemValueItemType = z.infer<typeof ClientAIChatItemValueSchema>;

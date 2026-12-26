@@ -66,10 +66,9 @@ import {
 } from '@fastgpt/service/core/ai/llm/agentLoop/interface';
 import { createAgentLoopSandboxTools } from '@fastgpt/service/core/ai/llm/agentLoop/domain/systemTool/sandbox';
 import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
-import {
-  runFastAgentMainLoop,
-  type AgentLoopRuntime
-} from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent/loop';
+import { runFastAgentMainLoop } from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent/loop';
+
+type AgentLoopRuntime = Parameters<typeof runFastAgentMainLoop>[0]['runtime'];
 import { buildToolMessageContent } from '@fastgpt/service/core/ai/llm/agentLoop/domain/tool';
 
 const getFinalAssistantText = (result: { assistantMessages: any[] }) =>
@@ -115,6 +114,7 @@ const modelData = {
 } as any;
 
 const createRuntime = (overrides?: Partial<AgentLoopRuntime>): AgentLoopRuntime => ({
+  teamId: '65f000000000000000000001',
   model: modelData,
   stream: true,
   toolCatalog: {
@@ -414,13 +414,65 @@ describe('runFastAgentMainLoop', () => {
       input: { messages: [{ role: 'user', content: 'Start' }] }
     });
     expect(result.status).toBe('paused');
-    expect(result.pause).toEqual({ toolCallId: 'runtime-call', interactive });
+    expect(result.pause).toEqual({
+      toolCallId: 'runtime-call',
+      modelResponseId: expect.any(String),
+      functionName: 'search',
+      interactive
+    });
     expect(emitEvent).toHaveBeenCalledWith({
       type: 'tool_interactive',
       call: expect.objectContaining({ id: 'runtime-call' }),
       interactive
     });
     expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces only the resumed call_0 tool message without overwriting an earlier step call_0 result', async () => {
+    const executeInteractiveTool = vi.fn(async () => ({
+      response: 'RESULT_B',
+      assistantMessages: [],
+      usages: []
+    }));
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      text({ requestId: 'req_after_multi_call0', content: 'done' })
+    ]);
+
+    const result = await runFastAgentMainLoop({
+      runtime: createRuntime({ executeInteractiveTool }),
+      input: {
+        messages: [
+          { role: 'user', content: 'Start' },
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'call_0', type: 'function', function: { name: 'tool_A', arguments: '{}' } }
+            ]
+          },
+          { role: 'tool', tool_call_id: 'call_0', content: 'RESULT_A' },
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'call_0', type: 'function', function: { name: 'sub_B', arguments: '{}' } }
+            ]
+          },
+          { role: 'tool', tool_call_id: 'call_0', content: 'none' }
+        ],
+        childrenInteractiveParams: {
+          toolCallId: 'call_0',
+          modelResponseId: 'resp-step-2',
+          functionName: 'sub_B'
+        }
+      }
+    });
+
+    expect(result.status).toBe('done');
+    const toolContents = result.completeMessages
+      .filter((m) => m.role === 'tool')
+      .map((m) => m.content);
+    expect(toolContents).toEqual(['RESULT_A', 'RESULT_B']);
   });
 
   it.each([false, true])('passes child responses through tool end (resume: %s)', async (resume) => {
