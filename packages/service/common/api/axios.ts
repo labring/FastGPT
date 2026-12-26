@@ -63,9 +63,10 @@ const addSSRFInterceptor = (instance: AxiosInstance) => {
 
     const config = response.config as SafeRedirectConfig;
     const redirectState = config.__safeRedirect;
-    const currentUrl = buildRequestUrl(config);
     // 理论上 request interceptor 会注入状态；缺失时按普通响应返回,避免误处理其它实例响应。
-    if (!redirectState || !currentUrl) return response;
+    if (!redirectState) return response;
+
+    const currentUrl = parseSafeRequestUrl(config).toString();
 
     if (redirectState.count >= redirectState.maxRedirects) {
       return Promise.reject(new Error(`Maximum redirects exceeded: ${redirectState.maxRedirects}`));
@@ -149,14 +150,15 @@ type LookupCallback = (
 /**
  * 对 safe axios 的请求做统一 SSRF 预检，并按本跳路由统一选择直连或代理 transport。
  *
+ * URL 无法解析、协议非 http/https 或携带 socketPath 时统一 fail-closed 拒绝，避免跳过预检与 IP pinning。
  * 代理路径保留本机 isInternalAddress() best-effort 预检，域名解析与出站 ACL 交由代理层处理；
  * 直连路径（含命中 NO_PROXY）在建连前固定校验后的 IP，避免 DNS rebinding。
  */
 const prepareSafeRequestConfig = async (
   config: SafeRedirectInternalConfig
 ): Promise<SafeRedirectInternalConfig> => {
-  const requestUrl = buildRequestUrl(config);
-  if (!requestUrl) return config;
+  const parsedUrl = parseSafeRequestUrl(config);
+  const requestUrl = parsedUrl.toString();
 
   if (config.__safeAxios?.validateUrl && !config.__safeAxios.validateUrl(requestUrl)) {
     throw new Error('Invalid file URL domain');
@@ -166,7 +168,7 @@ const prepareSafeRequestConfig = async (
     return Promise.reject(new Error(PRIVATE_URL_TEXT));
   }
 
-  return attachRequestAgent(config, requestUrl);
+  return attachRequestAgent(config, parsedUrl);
 };
 
 /**
@@ -247,16 +249,7 @@ export const resolveSafeRequestAgents = async ({
   url: string;
   rejectUnauthorized?: boolean;
 }): Promise<SafeRequestAgents> => {
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(url);
-  } catch {
-    throw new Error('Invalid request URL');
-  }
-
-  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    throw new Error(`Unsupported request protocol: ${parsedUrl.protocol}`);
-  }
+  const parsedUrl = parseSafeHttpUrl(url);
 
   if (await isInternalAddress(url)) {
     throw new Error(PRIVATE_URL_TEXT);
@@ -280,19 +273,9 @@ export const resolveSafeRequestAgents = async ({
 
 const attachRequestAgent = async (
   config: SafeRedirectInternalConfig,
-  requestUrl: string
+  parsedUrl: URL
 ): Promise<SafeRedirectInternalConfig> => {
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(requestUrl);
-  } catch {
-    return config;
-  }
-
-  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    return config;
-  }
-
+  const requestUrl = parsedUrl.toString();
   const rawProxyUrl = resolveProxyUrl(requestUrl, config.proxy);
   const proxyUrl = rawProxyUrl ? parseSupportedOutboundProxyUrl(rawProxyUrl) : undefined;
   const rejectUnauthorized = config.__safeAxios?.rejectUnauthorized ?? true;
@@ -371,18 +354,45 @@ const createPinnedLookup =
 const shouldRedirect = (response: AxiosResponse): boolean =>
   REDIRECT_STATUS_CODES.has(response.status) && typeof response.headers.location === 'string';
 
-/**
- * 按 axios baseURL + url 规则合成实际请求 URL。
- *
- * 失败时返回 undefined,保持旧拦截器对非法/非标准 URL 的宽容行为；
- * 真正的请求错误仍交给 axios 自身处理。
- */
-const buildRequestUrl = (config: AxiosRequestConfig): string | undefined => {
+/** 严格解析绝对 HTTP(S) 请求 URL，非法地址或非 HTTP(S) 协议一律 fail-closed 拒绝。 */
+const parseSafeHttpUrl = (rawUrl: string): URL => {
+  let parsedUrl: URL;
   try {
-    return new URL(config.url || '', config.baseURL).toString();
+    parsedUrl = new URL(rawUrl);
   } catch {
-    return;
+    throw new Error('Invalid request URL');
   }
+
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error(`Unsupported request protocol: ${parsedUrl.protocol}`);
+  }
+
+  return parsedUrl;
+};
+
+/**
+ * 解析并校验 safe axios 单跳请求目标：
+ * - 复用 Axios 公共 `getUri`（仅传 baseURL/url/allowAbsoluteUrls，避免重复序列化 params），
+ *   与底层 adapter 保持一致的空 baseURL、强制拼接及协议格式（如 `https:host` 缺 `//`）校验；
+ * - 阻止通过 `socketPath` 绕过网络与 DNS 校验，所有解析错误与非 HTTP(S) 协议统一 fail-closed 拒绝。
+ */
+const parseSafeRequestUrl = (config: AxiosRequestConfig): URL => {
+  if (config.socketPath) {
+    throw new Error('Unsupported request socketPath');
+  }
+
+  let requestTarget: string;
+  try {
+    requestTarget = _.getUri({
+      baseURL: config.baseURL,
+      url: config.url,
+      allowAbsoluteUrls: config.allowAbsoluteUrls
+    });
+  } catch {
+    throw new Error('Invalid request URL');
+  }
+
+  return parseSafeHttpUrl(requestTarget || '');
 };
 
 /**
