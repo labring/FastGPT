@@ -8,9 +8,14 @@ import type { PriceType } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { theme } from '@fastgpt/web/styles/theme';
 import {
+  GetChannelDashboardQuerySchema,
   GetChannelDashboardResponseSchema,
   type GetChannelDashboardResponse
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
+import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
+import type DateRangePicker from '@fastgpt/web/components/common/DateRangePicker';
+
+type DateRangePickerProps = React.ComponentProps<typeof DateRangePicker>;
 
 vi.mock('@chakra-ui/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@chakra-ui/react')>();
@@ -43,6 +48,13 @@ vi.mock('@chakra-ui/react', async (importOriginal) => {
 const mocks = vi.hoisted(() => ({
   requestIndex: 0,
   data: [] as GetChannelDashboardResponse,
+  dateRangePickerProps: undefined as DateRangePickerProps | undefined,
+  timespanFilterProps: undefined as
+    | {
+        value?: 'minute' | 'hour' | 'day';
+        options?: Array<{ label: string; value: 'minute' | 'hour' | 'day' }>;
+      }
+    | undefined,
   models: [] as (PriceType & {
     model: string;
     name?: string;
@@ -92,8 +104,24 @@ vi.mock('@fastgpt/web/components/common/charts/AreaChartComponent', () => ({
       JSON.stringify(data)
     )
 }));
-vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/TagFilter', () => ({ SingleSelectFilter: () => null }));
+vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({
+  default: (props: DateRangePickerProps) => {
+    mocks.dateRangePickerProps = props;
+    return null;
+  }
+}));
+vi.mock('@fastgpt/web/components/common/TagFilter', () => ({
+  SingleSelectFilter: (props: {
+    title?: string;
+    value?: 'minute' | 'hour' | 'day';
+    options?: Array<{ label: string; value: 'minute' | 'hour' | 'day' }>;
+  }) => {
+    if (props.title === 'config_model:timespan_label') {
+      mocks.timespanFilterProps = props;
+    }
+    return null;
+  }
+}));
 vi.mock('@fastgpt/web/components/common/Tabs/FillRowTabs', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({
   default: React.forwardRef(function MockIcon() {
@@ -644,6 +672,99 @@ describe('model dashboard LLM TPS', () => {
       expect(getRowModels()).toEqual(['Slow LLM', 'Fast LLM', 'Mid LLM']);
       expect(headerContainer!.scrollLeft).toBe(300);
       expect(bodyContainer!.scrollLeft).toBe(300);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      dom.window.close();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('passes historyLimitDays=89 for team dashboard, undefined for system, and keeps auto timespan within schema bounds', async () => {
+    mocks.models = [];
+    mocks.data = [];
+    mocks.dateRangePickerProps = undefined;
+    mocks.timespanFilterProps = undefined;
+
+    const getDateRangePickerProps = () => mocks.dateRangePickerProps;
+    const getTimespanFilterProps = () => mocks.timespanFilterProps;
+
+    const renderStatic = (channelType: 'team' | 'system') =>
+      renderToStaticMarkup(
+        React.createElement(
+          ChakraProvider,
+          { theme },
+          React.createElement(ModelDashboard, { Tab: null, channelType })
+        )
+      );
+
+    renderStatic('team');
+    expect(getDateRangePickerProps()?.historyLimitDays).toBe(89);
+
+    renderStatic('system');
+    expect(getDateRangePickerProps()?.historyLimitDays).toBeUndefined();
+
+    // 验证选择不同日历跨度后自动切换的粒度与全部可选粒度均满足服务端时间窗口上限。
+    const dom = new JSDOM('<!doctype html><html><body></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('Node', dom.window.Node);
+    vi.stubGlobal('Element', dom.window.Element);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+    vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
+    vi.stubGlobal('Image', dom.window.Image);
+    const raf = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    };
+    const cancelRaf = () => {};
+    dom.window.requestAnimationFrame = raf;
+    dom.window.cancelAnimationFrame = cancelRaf;
+    vi.stubGlobal('requestAnimationFrame', raf);
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const { createRoot } = await import('react-dom/client');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            { theme },
+            React.createElement(ModelDashboard, { Tab: null, channelType: 'team' })
+          )
+        );
+      });
+
+      const end = new Date('2026-08-20T12:00:00.000Z');
+      for (const offsetDays of [0, 1, 6, 7, 89]) {
+        const start = new Date(end.getTime() - offsetDays * 24 * 60 * 60 * 1000);
+        const range = getLocalDateRange(start, end);
+        await act(async () => {
+          getDateRangePickerProps()?.onSuccess?.(range);
+        });
+        const timespanFilter = getTimespanFilterProps();
+        const selectedTimespan = timespanFilter?.value;
+        const offeredTimespans = (timespanFilter?.options ?? []).map((o) => o.value);
+        expect(selectedTimespan).toBeDefined();
+        expect(offeredTimespans).toContain(selectedTimespan);
+
+        for (const timespan of offeredTimespans) {
+          expect(
+            GetChannelDashboardQuerySchema.parse({
+              channelType: 'team',
+              timespan,
+              timezone: 'UTC',
+              startTimestamp: Math.floor(range.from.getTime()),
+              endTimestamp: Math.floor(range.to.getTime())
+            }).timespan
+          ).toBe(timespan);
+        }
+      }
     } finally {
       await act(async () => root.unmount());
       container.remove();
