@@ -178,6 +178,42 @@ describe('dispatchIfElse startWith / endWith', () => {
     const result = await run(undefined, VariableConditionEnum.startWith, 'a');
     expect(result.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(IfElseResultEnum.ELSE);
   });
+
+  it.each([undefined, null])(
+    'should not match a missing or null reference target (%s)',
+    async (target) => {
+      const runReference = (value: unknown, condition: VariableConditionEnum) =>
+        dispatchIfElse(
+          buildProps({
+            value,
+            variables: { target },
+            ifElseList: [
+              {
+                condition: 'AND',
+                list: [
+                  {
+                    variable: ref('input'),
+                    condition,
+                    value: ref('target'),
+                    valueType: 'reference'
+                  }
+                ]
+              }
+            ],
+            sourceHandles: [
+              getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+              getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
+            ]
+          })
+        );
+
+      const startWith = await runReference('undefined-value', VariableConditionEnum.startWith);
+      expect(startWith.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(IfElseResultEnum.ELSE);
+
+      const endWith = await runReference('value-null', VariableConditionEnum.endWith);
+      expect(endWith.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(IfElseResultEnum.ELSE);
+    }
+  );
 });
 
 describe('dispatchIfElse include / notInclude', () => {
@@ -303,6 +339,18 @@ describe('dispatchIfElse include / notInclude', () => {
     const result = await runReference([200], VariableConditionEnum.include, undefined);
     expect(result.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(IfElseResultEnum.ELSE);
   });
+
+  it.each([undefined, null])(
+    'should not match a missing or null reference target against text values (%s)',
+    async (target) => {
+      const input = 'contains undefined and null';
+      const include = await runReference(input, VariableConditionEnum.include, target);
+      expect(include.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(IfElseResultEnum.ELSE);
+
+      const notInclude = await runReference(input, VariableConditionEnum.notInclude, target);
+      expect(notInclude.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(IfElseResultEnum.IF);
+    }
+  );
 
   it('should not match a missing value', async () => {
     const result = await run(undefined, VariableConditionEnum.include, 'a');
