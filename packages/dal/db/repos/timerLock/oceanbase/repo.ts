@@ -25,26 +25,6 @@ import {
 import { TimerLockTableName, type TimerLockDatabase, type TimerLockOceanBaseRow } from './table';
 
 const TIMER_ID_UNIQUE_KEY = 'fg_timer_locks_timer_id';
-const MAX_REVERSED_TIMER_ID_INDEX_BYTES = 191;
-
-/**
- * 将后缀 UTF-8 字节反转并截断至 `timer_id_rev` 列宽（191B），按字节转义 `!`/`%`/`_` 后追加 `%`，
- * 供 `fg_timer_locks_timer_id_rev` 做范围初筛（仍须叠加原值 `timer_id LIKE '%...'` 精确复验完整后缀）。
- */
-const buildReversedSuffixLikePattern = (suffix: string): Buffer => {
-  const revBytes = Buffer.from(suffix, 'utf8')
-    .reverse()
-    .subarray(0, MAX_REVERSED_TIMER_ID_INDEX_BYTES);
-  const escaped: number[] = [];
-  for (const byte of revBytes) {
-    if (byte === 0x21 || byte === 0x25 || byte === 0x5f) {
-      escaped.push(0x21);
-    }
-    escaped.push(byte);
-  }
-  escaped.push(0x25);
-  return Buffer.from(escaped);
-};
 
 /** TimerLock 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseTimerLockRepository
@@ -265,13 +245,12 @@ export class OceanBaseTimerLockRepository
       return 0;
     }
 
-    const reversedPattern = buildReversedSuffixLikePattern(suffix);
+    // 锁表行数极少且按后缀清理低频，直接对原列 timer_id（MEDIUMBLOB）做字节级精确后缀匹配（直绑 Buffer + ESCAPE '!'）。
     const rawPattern = `%${escapeOceanBaseLikePattern(suffix)}`;
     return this.deleteInBoundedBatches({
       executeBatch: (limit) =>
         executor
           .deleteFrom(TimerLockTableName)
-          .where(sqlBinaryLikeWithEscape('timer_id_rev', reversedPattern))
           .where(sqlBinaryLikeWithEscape('timer_id', rawPattern))
           .limit(limit)
           .executeTakeFirst()

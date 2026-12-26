@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -28,6 +28,7 @@ import {
   timerLockMongoCollection,
   type TimerLockMongoDoc
 } from '../../../../db/repos/timerLock/mongo/schema';
+import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/registry';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import {
   TIMER_LOCK_OCEANBASE_DDL,
@@ -46,28 +47,27 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
     await closeDbRuntime();
   });
 
-  it('declares native OceanBase utf8mb4_bin DDL with fg_ unique, reverse suffix, and expiry indexes', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ unique and expiry indexes without timer_id_rev', () => {
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `system_timer_locks`');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`timer_id` MEDIUMBLOB NOT NULL');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
       '`timer_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`timer_id`, 256)) STORED NOT NULL'
     );
-    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
-      '`timer_id_rev` VARBINARY(191) GENERATED ALWAYS AS (REVERSE(RIGHT(`timer_id`, 191))) STORED NOT NULL'
-    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).not.toContain('`timer_id_rev`');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`expired_time` DATETIME(3) NULL');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`owner_token` MEDIUMBLOB NULL');
     expect(TIMER_LOCK_OCEANBASE_DDL).not.toContain('`timer_id_len`');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
       'UNIQUE KEY `fg_timer_locks_timer_id` (`timer_id_hash`)'
     );
-    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
-      'KEY `fg_timer_locks_timer_id_rev` (`timer_id_rev`)'
-    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).not.toContain('`fg_timer_locks_timer_id_rev`');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
       'KEY `fg_timer_locks_expired_time` (`expired_time`)'
     );
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+
+    const migration = coreOceanBaseDdlMigrations.find((m) => m.id === '20261215_0100_infra_locks');
+    expect(migration?.up).toContain(TIMER_LOCK_OCEANBASE_DDL);
   });
 
   it('compiles UTC_TIMESTAMP(3) preemption, readback expiry guard, ESCAPE ! LIKE, and unique conflict mapping', async () => {
@@ -235,18 +235,14 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
     expect((await repo.findByTimerId({ timerId: 'legacy-lock' }))?.ownerToken).toBeUndefined();
     await expect(repo.findById({ id: badRowId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-    // SQL LIKE 使用 reversed prefix 索引 + 原值 sqlBinaryLikeWithEscape 精确复验（直绑 Buffer + ESCAPE '!'）
+    // SQL LIKE 直接对原列 timer_id（MEDIUMBLOB）做 sqlBinaryLikeWithEscape 精确后缀字节匹配（直绑 Buffer + ESCAPE '!'）
     expect(await repo.deleteByTimerIdSuffix({ suffix: '--team_1%!\\a' })).toBe(2);
     const likeQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
-    expect(likeQuery?.sql).toContain("`timer_id_rev` LIKE ? ESCAPE '!'");
     expect(likeQuery?.sql).toContain("`timer_id` LIKE ? ESCAPE '!'");
+    expect(likeQuery?.sql).not.toContain('timer_id_rev');
     expect(likeQuery?.sql).toContain('limit ?');
     expect(likeQuery?.sql).not.toContain('CONVERT(');
-    expect(likeQuery?.parameters).toEqual([
-      Buffer.from('a\\!!!%1!_maet--%', 'utf8'),
-      Buffer.from('%--team!_1!%!!\\a', 'utf8'),
-      500
-    ]);
+    expect(likeQuery?.parameters).toEqual([Buffer.from('%--team!_1!%!!\\a', 'utf8'), 500]);
 
     expect(await repo.deleteExpiredBefore()).toBe(2);
     const cleanupQuery = queries.find((q) =>
@@ -579,22 +575,44 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
           expect(deleteByTimerPlans[0]?.plan).toContain('fg_timer_locks_timer_id');
           expect(deleteByTimerPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const txDeleteBySuffixPlans = await explainQueries(
-            await captureRolledBackTx(async (tx) => {
-              expect(await repo.deleteByTimerIdSuffix({ suffix: '--team-explain', tx })).toBe(2);
-            })
-          );
-          expect(txDeleteBySuffixPlans).toHaveLength(1);
-          expect(txDeleteBySuffixPlans[0]?.plan).toContain('fg_timer_locks_timer_id_rev');
-          expect(txDeleteBySuffixPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          // 锁表行数极少且按后缀清理低频，GA 前已移除 timer_id_rev 与 fg_timer_locks_timer_id_rev；
+          // explainQueries 禁止未豁免 TABLE FULL SCAN，此处仅对 deleteByTimerIdSuffix 直跑 EXPLAIN 核对预期全表扫描与 LIMIT 500。
+          const explainRawQuery = async (query: CompiledQuery) => {
+            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+            );
+            return {
+              sql: query.sql,
+              plan: explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n')
+            };
+          };
+          const txDeleteBySuffixCaptured = await captureRolledBackTx(async (tx) => {
+            expect(await repo.deleteByTimerIdSuffix({ suffix: '--team-explain', tx })).toBe(2);
+          });
+          expect(txDeleteBySuffixCaptured).toHaveLength(1);
+          const txDeleteBySuffixPlan = await explainRawQuery(txDeleteBySuffixCaptured[0]);
+          expect(txDeleteBySuffixPlan.sql).toContain("`timer_id` LIKE ? ESCAPE '!'");
+          expect(txDeleteBySuffixPlan.sql).toMatch(/limit \?$/i);
+          expect(txDeleteBySuffixPlan.sql).not.toContain('timer_id_rev');
+          expect(txDeleteBySuffixPlan.plan).not.toContain('fg_timer_locks_timer_id_rev');
+          expect(txDeleteBySuffixPlan.plan).toContain('T_OP_LIKE');
+          expect(txDeleteBySuffixPlan.plan).toContain('system_timer_locks.timer_id');
+          expect(txDeleteBySuffixPlan.plan).toContain('limit(500)');
+          expect(txDeleteBySuffixPlan.plan).toMatch(/TABLE FULL SCAN\s*\|\s*system_timer_locks/i);
 
           const deleteBySuffixCaptured = await captureNonTx(async () => {
             expect(await repo.deleteByTimerIdSuffix({ suffix: '--team-explain' })).toBe(2);
           });
-          const deleteBySuffixPlans = await explainQueries(deleteBySuffixCaptured);
-          expect(deleteBySuffixPlans).toHaveLength(1);
-          expect(deleteBySuffixPlans[0]?.plan).toContain('fg_timer_locks_timer_id_rev');
-          expect(deleteBySuffixPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(deleteBySuffixCaptured).toHaveLength(1);
+          const deleteBySuffixPlan = await explainRawQuery(deleteBySuffixCaptured[0]);
+          expect(deleteBySuffixPlan.sql).toContain("`timer_id` LIKE ? ESCAPE '!'");
+          expect(deleteBySuffixPlan.sql).toMatch(/limit \?$/i);
+          expect(deleteBySuffixPlan.sql).not.toContain('timer_id_rev');
+          expect(deleteBySuffixPlan.plan).not.toContain('fg_timer_locks_timer_id_rev');
+          expect(deleteBySuffixPlan.plan).toContain('T_OP_LIKE');
+          expect(deleteBySuffixPlan.plan).toContain('system_timer_locks.timer_id');
+          expect(deleteBySuffixPlan.plan).toContain('limit(500)');
+          expect(deleteBySuffixPlan.plan).toMatch(/TABLE FULL SCAN\s*\|\s*system_timer_locks/i);
 
           const cleanupCaptured = await captureNonTx(async () => {
             expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(50);
@@ -1256,6 +1274,21 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
                 await repo.releaseByOwner({ timerId: "bs\\lock'1", ownerToken: "tok\\2'b", tx })
               ).toBe(1);
               expect(await repo.findByTimerId({ timerId: "bs\\lock'1", tx })).toBeNull();
+
+              // NO_BACKSLASH_ESCAPES 下验证原列 timer_id（MEDIUMBLOB）精确后缀字节匹配与尾空格隔离
+              await repo.tryAcquire({
+                data: { timerId: "a--bs\\sfx!%_'", ttlMs: 60_000, ownerToken: 'tok-bs-sfx' },
+                tx
+              });
+              await repo.tryAcquire({
+                data: { timerId: "a--bs\\sfx!%_' ", ttlMs: 60_000, ownerToken: 'tok-bs-sfx-sp' },
+                tx
+              });
+              expect(await repo.deleteByTimerIdSuffix({ suffix: "--bs\\sfx!%_'", tx })).toBe(1);
+              expect(await repo.findByTimerId({ timerId: "a--bs\\sfx!%_'", tx })).toBeNull();
+              expect(await repo.findByTimerId({ timerId: "a--bs\\sfx!%_' ", tx })).not.toBeNull();
+              expect(await repo.deleteByTimerIdSuffix({ suffix: "--bs\\sfx!%_' ", tx })).toBe(1);
+              expect(await repo.findByTimerId({ timerId: "a--bs\\sfx!%_' ", tx })).toBeNull();
             } finally {
               await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
             }
@@ -1381,6 +1414,7 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
           'inform--EXPIRE_SOON--teamA',
           'inform--FREE_CLEAN--teamA',
           'inform--EXPIRE_SOON--teamA1',
+          'inform--SPACE--teamA ',
           'inform--teamA--other',
           'inform--CUSTOM--team.1+x',
           'inform--CUSTOM--teamX1x',
@@ -1399,7 +1433,10 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
         expect(await repo.findByTimerId({ timerId: 'inform--EXPIRE_SOON--teamA' })).toBeNull();
         expect(await repo.findByTimerId({ timerId: 'inform--FREE_CLEAN--teamA' })).toBeNull();
         expect(await repo.findByTimerId({ timerId: 'inform--EXPIRE_SOON--teamA1' })).not.toBeNull();
+        expect(await repo.findByTimerId({ timerId: 'inform--SPACE--teamA ' })).not.toBeNull();
         expect(await repo.findByTimerId({ timerId: 'inform--teamA--other' })).not.toBeNull();
+        expect(await repo.deleteByTimerIdSuffix({ suffix: '--teamA ' })).toBe(1);
+        expect(await repo.findByTimerId({ timerId: 'inform--SPACE--teamA ' })).toBeNull();
 
         // 正则/SQL LIKE 元字符 . + _ % \ 必须按字面量转义，不得误删相邻模式
         expect(await repo.deleteByTimerIdSuffix({ suffix: '--team.1+x' })).toBe(1);
