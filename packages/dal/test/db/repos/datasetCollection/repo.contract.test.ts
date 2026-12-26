@@ -21,7 +21,9 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
+import { PersistedBinarySchema } from '@fastgpt/dal/db/parse';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { OceanBaseDatasetCollectionRepository } from '../../../../db/repos/datasetCollection/oceanbase/repo';
 import {
   DatasetRepoToken,
@@ -92,6 +94,20 @@ const backends = createContractBackends({
 });
 
 const obBackends = backends.filter((b) => b.dialect === 'oceanbase');
+
+const assertOceanBaseNameSortKeyBytes = async (
+  { id, expected }: { id: string; expected: string },
+  tx?: DbSession
+) => {
+  const executor = getOceanBaseExecutor<DatasetCollectionDatabase>({ tx });
+  const raw = await executor
+    .selectFrom(DatasetCollectionTableName)
+    .select(['name_sort_key'])
+    .where('_id', '=', id)
+    .executeTakeFirstOrThrow();
+  const actualBuf = PersistedBinarySchema.parse(raw.name_sort_key);
+  expect(Buffer.compare(actualBuf, Buffer.from(expected, 'utf8'))).toBe(0);
+};
 
 describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend) => {
   let ctx!: ContractBackendContext;
@@ -420,6 +436,305 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         chunkImagePrefixId: presetId
       })
     ).toBe(true);
+  });
+
+  it('keeps nameSortKey synchronized across all five name write paths and preserves it on non-rename updates', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const usageId = createEntityId();
+
+    const expectedNames = new Map<string, string>();
+
+    const listOrderedRows = async (sortOrder: 'asc' | 'desc') => {
+      const page = await repo.listPage({
+        filter: { teamId, datasetId, parentScope: { kind: 'root' } },
+        sortBy: 'name',
+        sortOrder,
+        offset: 0,
+        limit: 20
+      });
+      expect(page.every((row) => !Object.prototype.hasOwnProperty.call(row, 'nameSortKey'))).toBe(
+        true
+      );
+      return page.map((row) => ({ _id: row._id, name: row.name }));
+    };
+
+    const assertOrder = async (expectedAsc: string[]) => {
+      const expectedRows = expectedAsc.map((id) => ({ _id: id, name: expectedNames.get(id) }));
+      expect(await listOrderedRows('asc')).toEqual(expectedRows);
+      expect(await listOrderedRows('desc')).toEqual([...expectedRows].reverse());
+    };
+
+    const assertRawNameSortKey = async (id: string, expected: string) => {
+      if (backend.dialect !== 'oceanbase') return;
+      await assertOceanBaseNameSortKeyBytes({ id, expected });
+    };
+
+    // 1. createMany：写入倒置的 nameSortKey 与尾随空格排序键，验证 NO-PAD 字节序且 DTO 不泄露 nameSortKey
+    const baseItem = { teamId, tmbId, datasetId, type: DatasetCollectionTypeEnum.file };
+    const anchorKey = '0:m:1:anchor';
+    const anchorSpacedKey = '0:m:1:anchor ';
+    const [target, anchor, anchorSpaced, apiDoc, parseDoc, completeDoc] = await repo.createMany({
+      items: [
+        { ...baseItem, name: 'A-target-init', nameSortKey: '0:z:1:init' },
+        { ...baseItem, name: 'M-anchor', nameSortKey: anchorKey },
+        { ...baseItem, name: 'M-anchor-spaced', nameSortKey: anchorSpacedKey },
+        { ...baseItem, name: 'B-api-init', nameSortKey: '0:d:1:api', apiFileId: 'api-file-1' },
+        {
+          ...baseItem,
+          name: 'C-stage-init',
+          nameSortKey: '0:p:1:stage-init',
+          training: {
+            status: 'active',
+            usageId,
+            revision: 1,
+            runId: 'run-stage-1',
+            parse: { status: 'active' }
+          }
+        },
+        {
+          ...baseItem,
+          name: 'D-complete-init',
+          nameSortKey: '0:q:1:complete-init',
+          training: {
+            status: 'active',
+            usageId,
+            revision: 1,
+            runId: 'run-complete-1',
+            parse: { status: 'active' }
+          }
+        }
+      ]
+    });
+    expect(
+      [target, anchor, anchorSpaced, apiDoc, parseDoc, completeDoc].every(
+        (row) => !Object.prototype.hasOwnProperty.call(row, 'nameSortKey')
+      )
+    ).toBe(true);
+    expectedNames.set(target._id, 'A-target-init');
+    expectedNames.set(anchor._id, 'M-anchor');
+    expectedNames.set(anchorSpaced._id, 'M-anchor-spaced');
+    expectedNames.set(apiDoc._id, 'B-api-init');
+    expectedNames.set(parseDoc._id, 'C-stage-init');
+    expectedNames.set(completeDoc._id, 'D-complete-init');
+    await assertOrder([
+      apiDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      parseDoc._id,
+      completeDoc._id,
+      target._id
+    ]);
+    await assertRawNameSortKey(target._id, '0:z:1:init');
+    await assertRawNameSortKey(anchorSpaced._id, anchorSpacedKey);
+
+    // 2a. updateMetadataById（无 tags 分支）：改名使用与 name 字典序相反的键，确保排序由新 nameSortKey 驱动
+    await repo.updateMetadataById({
+      id: target._id,
+      name: 'Z-target-meta',
+      nameSortKey: '0:a:1:meta'
+    });
+    expectedNames.set(target._id, 'Z-target-meta');
+    await assertOrder([
+      target._id,
+      apiDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      parseDoc._id,
+      completeDoc._id
+    ]);
+    await assertRawNameSortKey(target._id, '0:a:1:meta');
+
+    // 2b. updateMetadataById（带 tags 的事务分支）：同步更新 tags、name 与 nameSortKey
+    await repo.updateMetadataById({
+      id: target._id,
+      name: 'A-target-tagged',
+      nameSortKey: '0:n:1:tagged',
+      tags: ['tag-renamed']
+    });
+    expectedNames.set(target._id, 'A-target-tagged');
+    const taggedReloaded = await repo.findById({ id: target._id, teamId });
+    expect(taggedReloaded?.name).toBe('A-target-tagged');
+    expect(taggedReloaded?.tags).toEqual(['tag-renamed']);
+    await assertOrder([
+      apiDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      target._id,
+      parseDoc._id,
+      completeDoc._id
+    ]);
+    await assertRawNameSortKey(target._id, '0:n:1:tagged');
+
+    // 2c. updateMetadataById（非改名更新）：不得覆盖既有 nameSortKey
+    await repo.updateMetadataById({
+      id: target._id,
+      forbid: true,
+      updateTime: new Date('2026-12-01T00:00:00.000Z')
+    });
+    expect((await repo.findById({ id: target._id, teamId }))?.forbid).toBe(true);
+    await assertOrder([
+      apiDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      target._id,
+      parseDoc._id,
+      completeDoc._id
+    ]);
+    await assertRawNameSortKey(target._id, '0:n:1:tagged');
+
+    // 3. bulkRename：apiFileId 不匹配时不改动；匹配项（含反斜杠、\x1f、尾随空格）双写 name 与 nameSortKey
+    const mismatchRes = await repo.bulkRename({
+      teamId,
+      datasetId,
+      items: [
+        {
+          collectionId: apiDoc._id,
+          apiFileId: 'wrong-api-id',
+          name: 'Should-Not-Apply',
+          nameSortKey: '0:x:1:wrong'
+        }
+      ]
+    });
+    expect(mismatchRes.modifiedCount).toBe(0);
+    expect((await repo.findById({ id: apiDoc._id, teamId }))?.name).toBe('B-api-init');
+    await assertOrder([
+      apiDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      target._id,
+      parseDoc._id,
+      completeDoc._id
+    ]);
+    await assertRawNameSortKey(apiDoc._id, '0:d:1:api');
+
+    const bulkTargetKey = '0:b:0:bulk\\path\x1fraw ';
+    const bulkApiKey = '0:y:1:bulk-api';
+    const renameRes = await repo.bulkRename({
+      teamId,
+      datasetId,
+      items: [
+        { collectionId: target._id, name: 'Z-target-bulk', nameSortKey: bulkTargetKey },
+        {
+          collectionId: apiDoc._id,
+          apiFileId: 'api-file-1',
+          name: 'A-api-bulk',
+          nameSortKey: bulkApiKey
+        }
+      ]
+    });
+    expect(renameRes.modifiedCount).toBe(2);
+    expectedNames.set(target._id, 'Z-target-bulk');
+    expectedNames.set(apiDoc._id, 'A-api-bulk');
+    expect((await repo.findById({ id: target._id, teamId }))?.name).toBe('Z-target-bulk');
+    expect((await repo.findById({ id: apiDoc._id, teamId }))?.name).toBe('A-api-bulk');
+    await assertOrder([
+      target._id,
+      anchor._id,
+      anchorSpaced._id,
+      parseDoc._id,
+      completeDoc._id,
+      apiDoc._id
+    ]);
+    await assertRawNameSortKey(target._id, bulkTargetKey);
+    await assertRawNameSortKey(apiDoc._id, bulkApiKey);
+
+    // 4a. commitTrainingParseStaging（带 name）：双写 name 与 nameSortKey，hashRawText 暂存为 pendingHashRawText
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: parseDoc._id,
+        runId: 'run-stage-1',
+        parseRunId: 'parse-stage-1',
+        stagedCount: 1,
+        update: {
+          name: 'Z-stage-renamed',
+          nameSortKey: '0:c:1:stage',
+          hashRawText: 'hash-stage-1'
+        }
+      })
+    ).toBe(true);
+    expectedNames.set(parseDoc._id, 'Z-stage-renamed');
+    const stagedReloaded = await repo.findById({ id: parseDoc._id, teamId });
+    expect(stagedReloaded?.name).toBe('Z-stage-renamed');
+    expect(stagedReloaded?.hashRawText).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(stagedReloaded, 'nameSortKey')).toBe(false);
+    await assertOrder([
+      target._id,
+      parseDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      completeDoc._id,
+      apiDoc._id
+    ]);
+    await assertRawNameSortKey(parseDoc._id, '0:c:1:stage');
+
+    // 4b. commitTrainingParseStaging（非改名更新）：不得覆盖既有 nameSortKey
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: completeDoc._id,
+        runId: 'run-complete-1',
+        parseRunId: 'parse-complete-1',
+        stagedCount: 1,
+        update: { hashRawText: 'hash-complete-pending' }
+      })
+    ).toBe(true);
+    await assertOrder([
+      target._id,
+      parseDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      completeDoc._id,
+      apiDoc._id
+    ]);
+    await assertRawNameSortKey(completeDoc._id, '0:q:1:complete-init');
+
+    // 5a. completeTrainingParse（非改名更新）：发布 hashRawText 并保留既有 nameSortKey
+    expect(
+      await repo.completeTrainingParse({
+        collectionId: parseDoc._id,
+        runId: 'run-stage-1',
+        expectedParseRunId: 'parse-stage-1',
+        update: { hashRawText: 'hash-stage-1' }
+      })
+    ).toBe(true);
+    expect((await repo.findById({ id: parseDoc._id, teamId }))?.hashRawText).toBe('hash-stage-1');
+    await assertOrder([
+      target._id,
+      parseDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      completeDoc._id,
+      apiDoc._id
+    ]);
+    await assertRawNameSortKey(parseDoc._id, '0:c:1:stage');
+
+    // 5b. completeTrainingParse（带 name）：双写 name 与 nameSortKey（移至首位）并发布 hashRawText
+    expect(
+      await repo.completeTrainingParse({
+        collectionId: completeDoc._id,
+        runId: 'run-complete-1',
+        expectedParseRunId: 'parse-complete-1',
+        update: {
+          name: 'Z-complete-renamed',
+          nameSortKey: '0:a:1:complete',
+          hashRawText: 'hash-complete-final'
+        }
+      })
+    ).toBe(true);
+    expectedNames.set(completeDoc._id, 'Z-complete-renamed');
+    const completedReloaded = await repo.findById({ id: completeDoc._id, teamId });
+    expect(completedReloaded?.name).toBe('Z-complete-renamed');
+    expect(completedReloaded?.hashRawText).toBe('hash-complete-final');
+    await assertOrder([
+      completeDoc._id,
+      target._id,
+      parseDoc._id,
+      anchor._id,
+      anchorSpaced._id,
+      apiDoc._id
+    ]);
+    await assertRawNameSortKey(completeDoc._id, '0:a:1:complete');
   });
 
   it('supports training lifecycle state machine, runningItems Map normalization, pause/resume CAS, and archive cursor streaming', async () => {
@@ -4425,6 +4740,110 @@ describe.each(obBackends)(
         }
       });
     }, 120_000);
+
+    it('preserves exact name_sort_key bytes across all five name write paths under NO_BACKSLASH_ESCAPES', async () => {
+      const escTeamId = createEntityId();
+      const escTmbId = createEntityId();
+      const escDatasetId = createEntityId();
+      const usageId = createEntityId();
+
+      const keyCreate = '0:a:0:create\\dir\x1fraw ';
+      const keyMetaPlain = '0:b:0:meta\\plain\x1fraw ';
+      const keyMetaTags = '0:c:0:meta\\tags\x1fraw ';
+      const keyBulk = '0:d:0:bulk\\rename\x1fraw ';
+      const keyStage = '0:e:0:stage\\parse\x1fraw ';
+      const keyComplete = '0:f:0:complete\\parse\x1fraw ';
+
+      await runInTransaction(
+        async (tx) =>
+          withOceanBaseNoBackslashEscapesInTx({
+            tx,
+            run: async () => {
+              const base = {
+                teamId: escTeamId,
+                tmbId: escTmbId,
+                datasetId: escDatasetId,
+                type: DatasetCollectionTypeEnum.file
+              };
+              const [created, parseDoc] = await repo.createMany({
+                items: [
+                  { ...base, name: 'init\\1', nameSortKey: keyCreate },
+                  {
+                    ...base,
+                    name: 'parse\\init',
+                    nameSortKey: keyCreate,
+                    training: {
+                      status: 'active',
+                      usageId,
+                      revision: 1,
+                      runId: 'esc-run-1',
+                      parse: { status: 'active' }
+                    }
+                  }
+                ],
+                tx
+              });
+              await assertOceanBaseNameSortKeyBytes({ id: created._id, expected: keyCreate }, tx);
+
+              await repo.updateMetadataById({
+                id: created._id,
+                name: 'meta\\plain',
+                nameSortKey: keyMetaPlain,
+                tx
+              });
+              await assertOceanBaseNameSortKeyBytes(
+                { id: created._id, expected: keyMetaPlain },
+                tx
+              );
+
+              await repo.updateMetadataById({
+                id: created._id,
+                name: 'meta\\tags',
+                nameSortKey: keyMetaTags,
+                tags: ['tag\\esc'],
+                tx
+              });
+              await assertOceanBaseNameSortKeyBytes({ id: created._id, expected: keyMetaTags }, tx);
+
+              const renamed = await repo.bulkRename({
+                teamId: escTeamId,
+                datasetId: escDatasetId,
+                items: [{ collectionId: created._id, name: 'bulk\\name', nameSortKey: keyBulk }],
+                tx
+              });
+              expect(renamed.modifiedCount).toBe(1);
+              await assertOceanBaseNameSortKeyBytes({ id: created._id, expected: keyBulk }, tx);
+
+              expect(
+                await repo.commitTrainingParseStaging({
+                  collectionId: parseDoc._id,
+                  runId: 'esc-run-1',
+                  parseRunId: 'esc-parse-1',
+                  stagedCount: 1,
+                  update: { name: 'stage\\name', nameSortKey: keyStage },
+                  tx
+                })
+              ).toBe(true);
+              await assertOceanBaseNameSortKeyBytes({ id: parseDoc._id, expected: keyStage }, tx);
+
+              expect(
+                await repo.completeTrainingParse({
+                  collectionId: parseDoc._id,
+                  runId: 'esc-run-1',
+                  expectedParseRunId: 'esc-parse-1',
+                  update: { name: 'complete\\name', nameSortKey: keyComplete },
+                  tx
+                })
+              ).toBe(true);
+              await assertOceanBaseNameSortKeyBytes(
+                { id: parseDoc._id, expected: keyComplete },
+                tx
+              );
+            }
+          }),
+        { repos: [DatasetCollectionRepoToken] }
+      );
+    });
   }
 );
 

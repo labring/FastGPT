@@ -44,14 +44,14 @@ export const TRACK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`tracks\` (
   \`data\` JSON NULL,
   \`share_brand_exposure_event_id\` VARBINARY(1020) GENERATED ALWAYS AS (
     IF(\`event\` = 'app.share.brand.exposure', CAST(\`event_id\` AS BINARY), NULL)
-  ) VIRTUAL,
+  ) STORED,
   \`wf_builder_click_bucket\` VARCHAR(32) GENERATED ALWAYS AS (
     IF(
       \`event\` = 'app.workflow.builder.click',
       IFNULL(DATE_FORMAT(\`create_time\`, '%Y-%m-%d %H:%i:%s.%f'), 'null'),
       NULL
     )
-  ) VIRTUAL,
+  ) STORED,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_trk_share_exposure_uq\` (\`share_brand_exposure_event_id\`),
   UNIQUE KEY \`fg_trk_wf_click_uq\` (\`wf_builder_click_bucket\`),
