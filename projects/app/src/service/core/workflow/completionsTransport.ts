@@ -32,6 +32,10 @@ import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
 } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
+import {
+  translateWorkflowNodeResponses,
+  translateWorkflowSseData
+} from '@fastgpt/service/core/workflow/responseI18n';
 import type { WorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import {
   createErrorFromWorkflowTransportPayload,
@@ -310,12 +314,15 @@ export const runAppChatCompletionsViaTransport = async (
     rawFlowResponses?: ChatHistoryItemResType[];
   }) => {
     if (finalError) markProfileError(finalError);
-    const feResponseData = filterWorkflowFinalResponseData({
-      responseData: rawFlowResponses,
-      canReadModerationRecords,
-      responseAllData,
-      responseDetail: showCite
-    });
+    const feResponseData = translateWorkflowNodeResponses(
+      filterWorkflowFinalResponseData({
+        responseData: rawFlowResponses,
+        canReadModerationRecords,
+        responseAllData,
+        responseDetail: showCite
+      }),
+      res
+    );
     const formattdResponse = formatCompletionResponseContent({
       responseContent: removeAIResponseCite(assistantResponses, jsonRetainDatasetCite),
       detail,
@@ -383,7 +390,11 @@ export const runAppChatCompletionsViaTransport = async (
     writeSseItem: (item) =>
       getStreamResponseContext()?.responseWrite({
         event: item.event as SseResponseEventEnum | undefined,
-        data: item.data
+        data: translateWorkflowSseData({
+          event: item.event,
+          data: item.data,
+          res
+        })
       }),
     onTerminal: async ({ terminal, result, resultFetchError }) => {
       markRoundFinalized();
@@ -421,12 +432,15 @@ export const runAppChatCompletionsViaTransport = async (
             rawFlowResponses = (result.flowResponses ?? []) as ChatHistoryItemResType[];
           }
 
-          const feResponseData = filterWorkflowFinalResponseData({
-            responseData: rawFlowResponses,
-            canReadModerationRecords,
-            responseAllData,
-            responseDetail: showCite
-          });
+          const feResponseData = translateWorkflowNodeResponses(
+            filterWorkflowFinalResponseData({
+              responseData: rawFlowResponses,
+              canReadModerationRecords,
+              responseAllData,
+              responseDetail: showCite
+            }),
+            res
+          );
           ctx?.responseWrite(
             workflowSseEvent.raw({
               event: SseResponseEventEnum.flowResponses,

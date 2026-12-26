@@ -1,3 +1,4 @@
+import type { NextApiResponse } from 'next';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -12,8 +13,12 @@ import {
 import { GetResDataQuerySchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { translateWorkflowNodeResponses } from '@fastgpt/service/core/workflow/responseI18n';
 
-export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResType[]> {
+export async function handler(
+  req: ApiRequestProps,
+  res?: NextApiResponse
+): Promise<ChatHistoryItemResType[]> {
   const { customUid, authProxy, sourceType, sourceId, chatId, dataId, outLinkAuthData } =
     parseApiInput({
       req,
@@ -58,16 +63,16 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
       ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
       : undefined
   });
-  if (outLinkAuthData?.shareId) {
-    return filterPublicNodeResponseData({
-      responseDetail: authRes.showCite,
-      nodeRespones: flowResponses
-    });
-  }
+  const responseData = outLinkAuthData?.shareId
+    ? filterPublicNodeResponseData({
+        responseDetail: authRes.showCite,
+        nodeRespones: flowResponses
+      })
+    : authRes.canWrite === false
+      ? stripModerationRecordsFromNodeResponses(flowResponses)
+      : flowResponses;
 
-  return authRes.canWrite === false
-    ? stripModerationRecordsFromNodeResponses(flowResponses)
-    : flowResponses;
+  return translateWorkflowNodeResponses(responseData, res);
 }
 
 export default NextAPI(handler);
