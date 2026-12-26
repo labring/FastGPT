@@ -1180,7 +1180,7 @@
   "second_unit": "s",
   "secret_key": "Secret",
   "secret_tips": "The value will not return plaintext again after saving",
-  "select_count_num": "{{num}} item selected",
+  "select_count_num": "{{num}} selected",
   "stream_response_error": "Stream response error",
   "select_reference_variable": "Select Citation Variable",
   "select_template": "Select Template",

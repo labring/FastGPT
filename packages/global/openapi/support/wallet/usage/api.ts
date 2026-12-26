@@ -1,8 +1,14 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
-import { DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
+import { BoolSchema, DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
 import { strictEnum } from '../../../../common/zod/enum';
-import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
+import {
+  UsageCategoryReadSchema,
+  UsageObjectReadSchema,
+  UsageChannelReadSchema,
+  UsageSceneReadSchema
+} from '../../../../support/wallet/usage/origin';
+import { UsageItemTypeEnum, UsageSourceEnum } from '../../../../support/wallet/usage/constants';
 import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
 import {
   OffsetPaginationParamsSchema,
@@ -11,6 +17,7 @@ import {
   createPaginationSchema
 } from '../../../api';
 import {
+  validUsageCategories,
   UsageCommonFiltersSchema,
   UsageSubjectFilterSchema,
   UsageFilterContextSchema,
@@ -53,9 +60,25 @@ const UsageFilterSchema = UsageCommonFiltersSchema.extend({
 
 const UsageItemSchema = z
   .object({
+    itemType: IntSchema.optional().meta({
+      description: '计量用途编号',
+      example: UsageItemTypeEnum.chat
+    }),
+    chargeItem: z.string().optional().meta({ description: '标准扣费项键', example: 'chat' }),
+    relatedObjectType: UsageObjectReadSchema.meta({
+      description: '实际调用的对象类型',
+      example: 'tool'
+    }),
+    relatedObjectId: z
+      .string()
+      .optional()
+      .meta({ description: '实际调用对象 ID', example: 'search' }),
     moduleName: z.string().meta({ example: 'AI 对话', description: '消耗模块名称' }),
     amount: NumSchema.meta({ example: 10.5, description: '该模块消耗的积分' }),
-    modelId: z.string().optional().meta({ description: '模型 ID' }),
+    modelId: z.string().optional().meta({
+      description: '模型 ID，汇总行的 __multiple__ 表示多个模型',
+      example: '68ee0bd23d17260b7829b135'
+    }),
     model: z.string().optional().meta({
       example: 'gpt-4o-mini',
       description: '模型展示名称；旧记录为历史模型标识',
@@ -76,7 +99,7 @@ const UsageItemSchema = z
     }),
     totalTokens: IntSchema.optional().meta({
       example: 77,
-      description: 'STT 按 Tokens 计费的总用量'
+      description: '本扣费项可计算的 Token 总量'
     }),
     charsLength: IntSchema.optional().meta({ example: 2400, description: '文本字符数' }),
     duration: NumSchema.optional().meta({
@@ -102,14 +125,51 @@ export const UsageListItemSchema = z
       example: UsageSourceEnum.fastgpt,
       description: '使用来源'
     }),
+    usageCategory: UsageCategoryReadSchema.meta({ description: '一级业务类别', example: 'appRun' }),
+    sourceChannel: UsageChannelReadSchema.meta({ description: '发起入口', example: 'web' }),
+    relatedObjectType: UsageObjectReadSchema.meta({
+      description: '主单关联对象类型',
+      example: 'app'
+    }),
+    relatedObjectId: z
+      .string()
+      .optional()
+      .meta({ description: '主单关联对象 ID', example: '68ee0bd23d17260b7829b139' }),
+    relatedObjectName: z
+      .string()
+      .optional()
+      .meta({ description: '触发时的对象名称', example: '客服助手' }),
+    usageScene: UsageSceneReadSchema.meta({ description: '二级使用场景', example: 'appUsage' }),
+    totalTokens: IntSchema.optional().meta({
+      description: '主单 Token 汇总，历史单可能缺省',
+      example: 12533
+    }),
     totalPoints: NumSchema.meta({ example: 10.5, description: '本条记录总积分消耗' }),
     list: z.array(UsageItemSchema).meta({ description: '使用明细列表' }),
-    sourceMember: UsageSourceMemberSchema.meta({ description: '产生使用记录的团队成员' })
+    sourceMember: UsageSourceMemberSchema.optional().meta({ description: '产生使用记录的团队成员' })
   })
   .meta({ description: '使用记录' });
 export type UsageListItemResponseType = z.infer<typeof UsageListItemSchema>;
 
-export const GetUsageBodySchema = createPaginationSchema(UsageFilterSchema.shape)
+export const GetUsageBodySchema = createPaginationSchema({
+  ...UsageFilterSchema.shape,
+  summaryOnly: BoolSchema.optional().meta({
+    description: '仅返回主单，旧客户端默认携带明细',
+    example: true
+  }),
+  usageId: ObjectIdSchema.optional().meta({
+    description: '按当前团队与成员权限一次返回同一快照的主单和明细，与 summaryOnly=true 互斥',
+    example: '68ee0bd23d17260b7829b139'
+  })
+})
+  .refine((body) => !(body.usageId && body.summaryOnly), {
+    path: ['usageId'],
+    message: 'Detail and summary modes are exclusive'
+  })
+  .refine(validUsageCategories, {
+    path: ['usageScenes'],
+    message: 'Invalid usage scene'
+  })
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({
     description: '使用明细筛选和分页参数'
@@ -137,6 +197,10 @@ export const GetUsageDashboardBodySchema = UsageFilterSchema.extend({
     reason: '趋势统计聚合粒度必填入参，拒绝非法统计周期并保留 OpenAPI required 契约'
   }).meta({ example: 'day', description: '统计粒度' })
 })
+  .refine(validUsageCategories, {
+    path: ['usageScenes'],
+    message: 'Invalid usage subcategory'
+  })
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({ description: '使用趋势统计参数' });
 export type GetUsageDashboardBodyType = z.infer<typeof GetUsageDashboardBodySchema>;
@@ -178,14 +242,26 @@ export const ExportUsageBodySchema = UsageFilterSchema.extend({
     example: { 'core.app.Question Guide': '问题引导' },
     description: '应用名称翻译映射'
   }),
+  categoryMap: z
+    .record(z.string(), z.string())
+    .optional()
+    .meta({
+      description: '类型文案映射，提供时按列表六列导出',
+      example: { debug: '调试', node: '节点调试' }
+    }),
   sourcesMap: z.record(z.string(), z.object({ label: z.string() })).meta({
     example: { fastgpt: { label: '在线对话' } },
     description: '使用来源翻译映射'
   }),
-  title: z
-    .string()
-    .meta({ example: '时间,成员,来源,应用,积分', description: '使用英文逗号分隔的表头' })
+  title: z.string().meta({
+    example: '时间,成员,类型,关联对象,Token 消耗,AI 积分消耗',
+    description: '使用英文逗号分隔的表头'
+  })
 })
+  .refine(validUsageCategories, {
+    path: ['usageScenes'],
+    message: 'Invalid usage subcategory'
+  })
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({ description: '使用记录导出参数' });
 export type ExportUsageBodyType = z.infer<typeof ExportUsageBodySchema>;

@@ -116,9 +116,10 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
       amount: 0,
       time,
       inputTokens: 0,
+      cacheReadTokens: 0,
       modelId: '507f1f77bcf86cd799439011'
     });
-    expect(legacyObjectIdRow).not.toHaveProperty('cacheReadTokens');
+    expect(legacyObjectIdRow).toHaveProperty('cacheReadTokens', 0);
     expect(legacyObjectIdRow).not.toHaveProperty('cacheCreationTokens');
     expect(legacyObjectIdRow).not.toHaveProperty('itemType');
     expect(legacyObjectIdRow).not.toHaveProperty('outputTokens');
@@ -184,6 +185,19 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
         amountDelta: 1
       }).success
     ).toBe(false);
+  });
+
+  it('allows missing models for legacy media rows but not for new chat or agent charges', () => {
+    const row = { teamId: createEntityId(), usageId: createEntityId(), name: 'model', amount: 2 };
+    for (const itemType of [
+      UsageItemTypeEnum.training_audioParse,
+      UsageItemTypeEnum.training_videoParse
+    ]) {
+      expect(CreateUsageItemWriteSchema.parse({ ...row, itemType })).toEqual({ ...row, itemType });
+    }
+    for (const itemType of [UsageItemTypeEnum.chat, UsageItemTypeEnum.agentCall]) {
+      expect(CreateUsageItemWriteSchema.safeParse({ ...row, itemType }).success).toBe(false);
+    }
   });
 
   it('declares native OceanBase utf8mb4_bin DDL and validates line-1 session / L0 SQL execution', async () => {
@@ -378,7 +392,107 @@ describe('UsageItemRepository contract suite', () => {
         await backend.teardown();
       }, 60_000);
 
-      it('isolates teams/usages, omits zero cache tokens in physical BSON, preserves explicit zeros, and handles >500 chunking', async () => {
+      it.runIf(backend.name === 'mongo')(
+        'merges per-sample model identities into one stable evaluation row',
+        async () => {
+          const repo = injectRepo(UsageItemRepoToken);
+          const key = {
+            teamId: createEntityId(),
+            usageId: createEntityId(),
+            itemType: UsageItemTypeEnum.evaluation_generateAnswer
+          };
+          await repo.createMany({ items: [{ ...key, name: 'generate', amount: 0 }] });
+          const read = () => repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
+          const delta = { ...key, amountDelta: 1, totalTokensDelta: 5 };
+          await repo.incrementOne({ data: { ...delta, summaryModelId: 'model-a' } });
+          expect(await read()).toMatchObject([{ modelId: 'model-a', totalTokens: 5 }]);
+          await repo.bulkIncrement({
+            items: [
+              { ...delta, summaryModelId: 'model-b' },
+              { ...delta, summaryModelId: 'model-a' }
+            ]
+          });
+          const rows = await read();
+          expect(rows).toMatchObject([{ amount: 3, totalTokens: 15, modelId: '__multiple__' }]);
+        }
+      );
+
+      it.runIf(backend.name === 'mongo')(
+        'isolates attempts by summary ID and retains a mixed model after a late callback',
+        async () => {
+          const repo = injectRepo(UsageItemRepoToken);
+          const key = {
+            teamId: createEntityId(),
+            usageId: createEntityId(),
+            itemType: UsageItemTypeEnum.workflowSummary,
+            amountDelta: 1,
+            totalTokensDelta: 3,
+            upsertName: 'loop'
+          };
+          const id = createEntityId();
+          for (const [summaryId, summaryModelId] of [
+            [id, 'A'],
+            [createEntityId(), 'A'],
+            [id, 'B'],
+            [id, 'A']
+          ] as const) {
+            await repo.incrementOne({ data: { ...key, summaryId, summaryModelId } });
+          }
+          const rows = await repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
+          expect(rows).toHaveLength(2);
+          expect(rows).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ amount: 3, totalTokens: 9, modelId: '__multiple__' }),
+              expect.objectContaining({ amount: 1, totalTokens: 3, modelId: 'A' })
+            ])
+          );
+        }
+      );
+
+      it.runIf(backend.name === 'mongo')(
+        'round-trips metered targets and excludes platform rows from team lookups',
+        async () => {
+          const repo = injectRepo(UsageItemRepoToken);
+          const teamId = createEntityId(),
+            usageId = createEntityId(),
+            datasetId = createEntityId(),
+            platform = createEntityId();
+          await repo.createMany({
+            items: [
+              {
+                teamId,
+                usageId,
+                name: 'search',
+                amount: 0,
+                itemType: UsageItemTypeEnum.embedding,
+                modelId: 'vector',
+                relatedObjectType: 'dataset',
+                relatedObjectId: datasetId,
+                inputTokens: 0
+              },
+              {
+                _id: platform,
+                usageId: platform,
+                name: 'title',
+                amount: 0,
+                itemType: UsageItemTypeEnum.chatTitle,
+                modelId: 'llm',
+                totalTokens: 3
+              }
+            ]
+          });
+          expect(
+            await repo.listByUsageIds({ teamId, usageIds: [usageId, platform] })
+          ).toMatchObject([
+            { usageId, relatedObjectType: 'dataset', relatedObjectId: datasetId, inputTokens: 0 }
+          ]);
+          expect(
+            await repo.listByUsageIds({ teamId: createEntityId(), usageIds: [usageId, platform] })
+          ).toEqual([]);
+        }
+      );
+
+      it('isolates teams/usages, persists explicit zeros including cache tokens, and handles >500 chunking', async () => {
         const repo = injectRepo(UsageItemRepoToken);
         const teamA = createEntityId();
         const teamB = createEntityId();
@@ -429,15 +543,15 @@ describe('UsageItemRepository contract suite', () => {
           duration: 0,
           modelId: 'Text-Embedding-3-Small'
         });
-        expect(rowsA[0]).not.toHaveProperty('cacheReadTokens');
-        expect(rowsA[0]).not.toHaveProperty('cacheCreationTokens');
+        expect(rowsA[0]).toHaveProperty('cacheReadTokens', 0);
+        expect(rowsA[0]).toHaveProperty('cacheCreationTokens', 0);
         expect(rowsA[1]).toMatchObject({
           cacheCreationTokens: 250,
           modelId: '507f1f77bcf86cd799439011'
         });
-        expect(rowsA[1]).not.toHaveProperty('cacheReadTokens');
+        expect(rowsA[1]).toHaveProperty('cacheReadTokens', 0);
 
-        // 校验物理持久化确无 0 值缓存字段落盘，且 24-hex modelId 规范落盘为小写、非 ID 模型名原样保留
+        // 校验物理持久化保留 0 值缓存字段，且 24-hex modelId 规范落盘为小写、非 ID 模型名原样保留
         if (ctx.dialect === 'mongo') {
           const mongoModel = getDbRuntime().bindMongoModel<
             UsageItemMongoDoc,
@@ -446,8 +560,8 @@ describe('UsageItemRepository contract suite', () => {
           const rawZeroDoc = await mongoModel
             .findOne({ usageId: new Types.ObjectId(usageIdsA[0]!) })
             .lean();
-          expect(rawZeroDoc).not.toHaveProperty('cacheReadTokens');
-          expect(rawZeroDoc).not.toHaveProperty('cacheCreationTokens');
+          expect(rawZeroDoc).toHaveProperty('cacheReadTokens', 0);
+          expect(rawZeroDoc).toHaveProperty('cacheCreationTokens', 0);
           expect(rawZeroDoc).toMatchObject({
             inputTokens: 0,
             outputTokens: 0,
@@ -465,8 +579,8 @@ describe('UsageItemRepository contract suite', () => {
             .selectAll()
             .where('usage_id', '=', usageIdsA[0]!)
             .executeTakeFirstOrThrow();
-          expect(rawZeroRow.cache_read_tokens).toBeNull();
-          expect(rawZeroRow.cache_creation_tokens).toBeNull();
+          expect(rawZeroRow.cache_read_tokens).toBe(0);
+          expect(rawZeroRow.cache_creation_tokens).toBe(0);
           expect(Number(rawZeroRow.input_tokens)).toBe(0);
           expect(Number(rawZeroRow.output_tokens)).toBe(0);
           expect(rawZeroRow.duration).toBe(0);
@@ -763,8 +877,9 @@ describe('UsageItemRepository contract suite', () => {
         });
         const [legacyUpdated] = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
         expect(legacyUpdated).toMatchObject({ amount: 4, inputTokens: 100 });
-        expect(legacyUpdated).not.toHaveProperty('cacheReadTokens');
-        expect(legacyUpdated).not.toHaveProperty('charsLength');
+        expect(legacyUpdated).toHaveProperty('cacheReadTokens', 0);
+        if (backend.name === 'mongo') expect(legacyUpdated).toHaveProperty('charsLength', 0);
+        else expect(legacyUpdated).not.toHaveProperty('charsLength');
 
         // 3. Upsert with $literal name guard + server $$NOW time + subsequent increment preserves name
         await repo.incrementOne({
@@ -776,6 +891,7 @@ describe('UsageItemRepository contract suite', () => {
             upsertName: '$teamId',
             amountDelta: 2,
             inputTokensDelta: 50,
+            totalTokensDelta: 50,
             cacheReadTokensDelta: 10
           }
         });
@@ -786,6 +902,7 @@ describe('UsageItemRepository contract suite', () => {
             itemType: UsageItemTypeEnum.training_qa,
             modelId,
             upsertName: 'ShouldNotOverwrite',
+            totalTokensDelta: 25,
             amountDelta: 3,
             cacheReadTokensDelta: 0
           }
@@ -798,6 +915,7 @@ describe('UsageItemRepository contract suite', () => {
           name: '$teamId',
           modelId,
           amount: 5,
+          ...(backend.name === 'mongo' ? { totalTokens: 75 } : {}),
           inputTokens: 50,
           cacheReadTokens: 10
         });
@@ -1913,6 +2031,7 @@ describe('UsageItemRepository contract suite', () => {
                     itemType: UsageItemTypeEnum.training_qa,
                     modelId: 'd\\e',
                     upsertName: 'ShouldNotOverwrite',
+                    totalTokensDelta: 25,
                     amountDelta: 4
                   },
                   tx

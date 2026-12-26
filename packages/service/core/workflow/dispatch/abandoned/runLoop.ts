@@ -1,3 +1,4 @@
+import { PendingUsageSchema, workflowSummary } from '../utils/usage';
 /* Abandoned */
 import z from 'zod';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -14,6 +15,7 @@ import { getWorkflowMaxLoopTimes } from '../../constants';
 import {
   collectResponseFeedbacks,
   injectNestedStartInputs,
+  iterationCharge,
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
@@ -35,6 +37,7 @@ type Response = DispatchNodeResultType<{
 }>;
 
 const LegacyLoopCheckpointStateSchema = z.object({
+  pendingUsage: PendingUsageSchema,
   currentIndex: z.number().int().nonnegative(),
   loopResult: z.array(z.any()),
   loopMemories: z.record(z.string(), z.unknown()).optional()
@@ -44,12 +47,7 @@ const LegacyLoopCheckpointStateSchema = z.object({
 export const dispatchLoop = async (props: Props): Promise<Response> => {
   const parentContext = getWorkflowContext();
   const { checkpointContext } = parentContext;
-  const {
-    params,
-    runtimeEdges,
-    runtimeNodes,
-    node: { name }
-  } = props;
+  const { params, runtimeEdges, runtimeNodes } = props;
   const { loopInputArray = [], childrenNodeIdList = [] } = params;
 
   if (!Array.isArray(loopInputArray)) {
@@ -115,7 +113,19 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       workflowStreamResponse: parentContext.workflowStreamResponse,
       nodeOutputs: { sourceNodes: isolatedNodes, targetNodes: runtimeNodes, childrenNodeIdList }
     });
+    const summary = workflowSummary({
+      usageId: props.usageId,
+      scopePath: checkpointContext?.scopePath,
+      call: { kind: 'legacyLoop', nodeId: props.node.nodeId, iteration: index },
+      pending: isResumeIteration ? restoredState?.pendingUsage : undefined
+    });
+    const charge = iterationCharge({
+      name: props.node.name,
+      iteration: index,
+      summaryId: summary.summaryId
+    });
     const iterationContext = parentContext.getChildContext({
+      parentCharge: parentContext.parentCharge ?? charge,
       variableContext: snapshot.variableContext,
       workflowStreamResponse: snapshot.workflowStreamResponse,
       memoryContext: loopMemory.fork(),
@@ -149,12 +159,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       outputValueArr.push(getNestedEndOutputValue(response));
     }
     assistantResponses.push(...response.assistantResponses);
-    const iterationPoints = pushSubWorkflowUsage({
-      usagePush: props.usagePush,
-      response,
-      name,
-      iteration: index
-    });
+    const iterationPoints = pushSubWorkflowUsage({ charge, usagePush: props.usagePush, response });
     props.nodeSummary.mergeNodeSummary({
       llmInputTokens: childSummary.llmInputTokens,
       llmOutputTokens: childSummary.llmOutputTokens,
@@ -182,6 +187,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       pendingInterrupts = response.workflowSuspendResult.pendingInterrupts;
       const loopMemories = loopMemory.getDelta();
       checkpointContext?.writeNodeState({
+        ...summary.checkpoint(),
         currentIndex: currentIterationIndex,
         loopResult: outputValueArr,
         ...(Object.keys(loopMemories).length ? { loopMemories } : {})

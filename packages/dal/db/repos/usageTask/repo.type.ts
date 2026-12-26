@@ -1,6 +1,11 @@
 import z from 'zod';
-import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import {
+  normalizeEntityId,
+  EntityIdSchema,
+  EntityIdStringSchema
+} from '@fastgpt/global/common/string/entityId';
+import {
+  isLegacyUsageItemType,
   SubmitUsageSchema,
   TrainingUsageTypeSchema,
   usageEvent,
@@ -8,7 +13,13 @@ import {
 } from '@fastgpt/global/support/wallet/usage/task';
 import type { DbSession } from '../../types';
 
-// 只允许内部旧协议适配器登记无模型训练用量，严格匹配原有明细，不能按当前模型补建。
+// 旧训练任务允许同时携带多种增量。结算时依据主单分类二次校验，不能向新单写入旧格式。
+const historicalTraining = z.object({
+  ...usageMetrics,
+  totalTokens: z.never().optional(),
+  modelId: z.string().trim().min(1).transform(normalizeEntityId),
+  itemType: TrainingUsageTypeSchema.refine(isLegacyUsageItemType)
+});
 export const StoredUsageSchema = z.union([
   SubmitUsageSchema,
   z.object({
@@ -16,13 +27,16 @@ export const StoredUsageSchema = z.union([
     usage: z.never().optional(),
     usageId: EntityIdStringSchema,
     detailMode: z.literal('aggregate'),
-    items: z.tuple([
-      z.object({
-        ...usageMetrics,
-        legacy: z.literal(true),
-        modelId: z.never().optional(),
-        itemType: TrainingUsageTypeSchema
-      })
+    items: z.union([
+      z.tuple([historicalTraining], historicalTraining),
+      z.tuple([
+        z.object({
+          ...usageMetrics,
+          legacy: z.literal(true),
+          modelId: z.never().optional(),
+          itemType: TrainingUsageTypeSchema
+        })
+      ])
     ])
   })
 ]);

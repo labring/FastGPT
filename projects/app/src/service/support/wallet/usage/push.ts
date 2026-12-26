@@ -1,3 +1,10 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
+import { getAudioTokens } from '@fastgpt/service/core/ai/audio/utils';
+import {
+  TeamUsageOriginSchema,
+  type TeamUsageOrigin
+} from '@fastgpt/global/support/wallet/usage/origin';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   newUsageEvent,
@@ -20,19 +27,18 @@ export type RecordVectorUsage = (tokens: number, tx: DbSession) => Promise<void>
 export const createVectorUsageRecorder = ({
   teamId,
   tmbId,
+  datasetId,
   usageId,
-  model,
-  includeZero = false
+  model
 }: {
   teamId: string;
   tmbId: string;
+  datasetId: string;
   usageId?: string;
   model: AIModelDataType;
-  includeZero?: boolean;
 }): RecordVectorUsage => {
   const event = newUsageEvent();
   return async (inputTokens, tx) => {
-    if (!includeZero && inputTokens === 0) return;
     const { totalPoints, modelId } = formatModelChars2Points({ model, inputTokens });
     if (usageId) {
       await submitUsage(
@@ -63,8 +69,22 @@ export const createVectorUsageRecorder = ({
             tmbId,
             appName: name,
             totalPoints,
+            usageCategory: 'dataset',
+            usageScene: 'training',
+            sourceChannel: 'internal',
+            relatedObjectType: 'dataset',
+            relatedObjectId: datasetId,
+            datasetId,
             source: UsageSourceEnum.fastgpt,
-            list: [{ moduleName: name, amount: totalPoints, modelId, inputTokens }]
+            list: [
+              {
+                itemType: UsageItemTypeEnum.training_vector,
+                moduleName: name,
+                amount: totalPoints,
+                modelId,
+                inputTokens
+              }
+            ]
           }
         },
         { tx }
@@ -74,6 +94,8 @@ export const createVectorUsageRecorder = ({
 };
 
 export const pushQuestionGuideUsage = ({
+  origin,
+  calls,
   model,
   inputTokens,
   outputTokens,
@@ -82,6 +104,8 @@ export const pushQuestionGuideUsage = ({
   teamId,
   tmbId
 }: {
+  origin?: TeamUsageOrigin;
+  calls?: ModelCallUsage[];
   model: AIModelDataType;
   inputTokens: number;
   outputTokens: number;
@@ -103,18 +127,17 @@ export const pushQuestionGuideUsage = ({
     tmbId,
     appName: i18nT('common:core.app.Question Guide'),
     totalPoints,
-    source: UsageSourceEnum.fastgpt,
-    list: [
-      {
-        moduleName: i18nT('common:core.app.Question Guide'),
-        amount: totalPoints,
-        modelId,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens
-      }
-    ]
+    ...(origin ?? { source: UsageSourceEnum.fastgpt }),
+    list: modelCallCharges(
+      { calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens },
+      totalPoints
+    ).map(({ totalPoints: amount, ...meter }) => ({
+      itemType: UsageItemTypeEnum.questionGuide,
+      moduleName: i18nT('common:core.app.Question Guide'),
+      amount,
+      modelId,
+      ...meter
+    }))
   });
 };
 
@@ -123,6 +146,10 @@ export const pushAudioSpeechUsage = ({
   appName = i18nT('common:support.wallet.usage.Audio Speech'),
   model,
   usage,
+  appId,
+  skillId,
+  relatedObjectName,
+  upstream,
   teamId,
   tmbId,
   source = UsageSourceEnum.fastgpt
@@ -133,6 +160,10 @@ export const pushAudioSpeechUsage = ({
   teamId: string;
   tmbId: string;
   source: UsageSourceEnum;
+  appId?: string;
+  skillId?: string;
+  relatedObjectName?: string;
+  upstream?: Parameters<typeof getAudioTokens>[0];
 }) => {
   const pricing = resolveTTSPricing(model.pricing);
   const billableUsage = TTSBillableUsageSchema.parse(usage);
@@ -149,15 +180,25 @@ export const pushAudioSpeechUsage = ({
     tmbId,
     appName,
     totalPoints,
-    source,
+    ...TeamUsageOriginSchema.parse({
+      usageCategory: 'tts',
+      source,
+      appId,
+      skillId,
+      usageScene: 'tts',
+      sourceChannel: 'internal',
+      relatedObjectType: skillId ? 'skill' : appId ? 'app' : undefined,
+      relatedObjectId: skillId ?? appId,
+      relatedObjectName
+    }),
     list: [
       {
         moduleName: appName,
         amount: totalPoints,
+        itemType: UsageItemTypeEnum.tts,
         modelId: model.modelId,
-        ...(billableUsage.type === 'characters'
-          ? { charsLength: billableUsage.charsLength }
-          : { inputTokens: billableUsage.inputTokens, outputTokens: billableUsage.outputTokens })
+        ...(billableUsage.type === 'characters' ? { charsLength: billableUsage.charsLength } : {}),
+        ...getAudioTokens(upstream)
       }
     ]
   });

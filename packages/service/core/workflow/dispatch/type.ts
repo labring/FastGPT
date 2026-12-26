@@ -26,7 +26,7 @@ export type RunWorkflowProps = WorkflowDispatchProps & {
   /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
   debugResumeNodeIds?: string[];
   debugSchedule?: ScheduleCursor;
-  concatUsage?: (points: number) => any;
+  concatUsage?: (items: ChatNodeUsageType[]) => void;
 };
 
 /**

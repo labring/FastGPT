@@ -5,6 +5,11 @@ import {
 } from '@fastgpt/global/openapi/core/workflow/api';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
+import z from 'zod';
+import {
+  workflowSummary,
+  PendingUsageSchema
+} from '@fastgpt/service/core/workflow/dispatch/utils/usage';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 const mocks = vi.hoisted(() => ({
@@ -131,6 +136,7 @@ describe('workflow debug API chatId', () => {
   it('passes the upload session chatId to workflow dispatch', async () => {
     mocks.getNanoid.mockReturnValue('response-chat-item-id');
 
+    mocks.createChatUsageRecord.mockResolvedValue('usage-id');
     const response = await callDebug(
       {
         appId,
@@ -152,7 +158,14 @@ describe('workflow debug API chatId', () => {
     expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('defaultSkipNodeQueue');
     // 执行预算由 dispatchWorkFlow 从当前实例读取，HTTP 入口不得覆盖。
     expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('maxRunTimes');
-    expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
+    expect(mocks.createChatUsageRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId,
+        usageId: 'usage-id',
+        usageCategory: 'debug',
+        usageScene: 'node'
+      })
+    );
     expect(mocks.getNanoid).toHaveBeenCalledTimes(1);
     expect(mocks.getAppDraftWorkflow).toHaveBeenCalledWith(appId, app);
     expect(mocks.prepareWorkflowFileQuery).toHaveBeenCalledWith(
@@ -223,6 +236,14 @@ describe('workflow debug API chatId', () => {
 
   it('round-trips stateless nested debugCheckpoint, preserves carryover on empty Next Step, and rejects stale interruptId', async () => {
     mocks.getNanoid.mockReturnValue('dbg-resp-1');
+    mocks.createChatUsageRecord.mockResolvedValue('usage-dbg');
+    const parent = {
+      usageId: 'usage-dbg',
+      scopePath: 'root/loop_1',
+      call: { kind: 'loop', nodeId: 'loop_1', iteration: 1 }
+    } as const;
+    const charge = workflowSummary(parent);
+    const nodeState = { iteration: 1, loopHistory: [], ...charge.checkpoint() };
     const suspendInterrupt = {
       interruptId: 'dbg-int-1',
       scopePath: 'root/loop_1/body',
@@ -264,7 +285,7 @@ describe('workflow debug API chatId', () => {
               skipNodeQueue: []
             }
           },
-          'root/loop_1': { nodeState: { iteration: 1, loopHistory: [] } }
+          'root/loop_1': { nodeState }
         }
       }
     });
@@ -274,7 +295,7 @@ describe('workflow debug API chatId', () => {
     };
     // 根作用域由画布管理，debugCheckpoint 仅回传嵌套作用域 + 全部暂停根节点
     expect(step1.debugCheckpoint).toEqual({
-      scopes: { 'root/loop_1': { nodeState: { iteration: 1, loopHistory: [] } } },
+      scopes: { 'root/loop_1': { nodeState } },
       pendingInterrupts: [suspendInterrupt],
       debugResumeNodeIds: ['loop_1', 'paid_2']
     });
@@ -285,7 +306,7 @@ describe('workflow debug API chatId', () => {
       nodes: [],
       edges: [],
       usageId: 'usage-dbg',
-      debugCheckpoint: step1.debugCheckpoint
+      debugCheckpoint: JSON.parse(JSON.stringify(step1.debugCheckpoint))
     });
     const nextStepCtx = mocks.dispatchWorkFlow.mock.calls[1][0]
       .checkpointContext as WorkflowCheckpointContext;
@@ -300,11 +321,34 @@ describe('workflow debug API chatId', () => {
       edges: [],
       usageId: 'usage-dbg',
       interruptId: 'dbg-int-1',
-      debugCheckpoint: step1.debugCheckpoint
+      debugCheckpoint: JSON.parse(JSON.stringify(step1.debugCheckpoint))
     })) as { debugCheckpoint?: unknown };
     const step2Args = mocks.dispatchWorkFlow.mock.calls[2][0];
     const ctx = step2Args.checkpointContext as WorkflowCheckpointContext;
     expect(ctx.isResuming).toBe(true);
+    const loop = ctx.forkScope('loop_1');
+    const pending = loop.readNodeState(
+      z.object({ pendingUsage: PendingUsageSchema })
+    )?.pendingUsage;
+    const restored = {
+      usageId: step2Args.usageId,
+      scopePath: loop.scopePath,
+      call: parent.call,
+      pending
+    };
+    expect(workflowSummary(restored).summaryId).toBe(charge.summaryId);
+    expect(workflowSummary({ ...restored, scopePath: 'root/loop_2' }).summaryId).not.toBe(
+      charge.summaryId
+    );
+    expect(
+      workflowSummary({ ...restored, call: { ...parent.call, iteration: 2 } }).summaryId
+    ).not.toBe(charge.summaryId);
+    expect(
+      workflowSummary({
+        ...restored,
+        pending: pending && { ...pending, summaryId: '68ad85a7463006c963799a08' }
+      }).summaryId
+    ).not.toBe('68ad85a7463006c963799a08');
     expect(ctx.answeringInterrupt?.interruptId).toBe('dbg-int-1');
     expect(step2Args.debugResumeNodeIds).toEqual(['loop_1', 'paid_2']);
     expect(step2Args).not.toHaveProperty('lastInteractive');

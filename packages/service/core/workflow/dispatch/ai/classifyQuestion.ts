@@ -1,3 +1,5 @@
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -68,19 +70,14 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     histories
   });
 
-  const {
-    arg,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
-    usedUserOpenAIKey
-  } = await completions({
+  const { arg, usage: meter } = await completions({
     ...props,
     lastMemory,
     histories: chatHistories,
     cqModel
   });
+  const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, usedUserOpenAIKey } =
+    meter;
   const { totalPoints } = formatModelChars2Points({
     model: cqModel,
     inputTokens: inputTokens,
@@ -88,24 +85,21 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     cacheReadTokens,
     cacheCreationTokens
   });
-  const usage = {
+  const rows = modelCallCharges(meter, usedUserOpenAIKey ? 0 : totalPoints).map((call) => ({
+    itemType: UsageItemTypeEnum.classifyQuestion,
     moduleName: name,
-    totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
     modelId: cqModel.modelId,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens
-  };
+    ...call
+  }));
   if (isWorkflowStopping(workflowContext)) {
-    if (inputTokens > 0 || outputTokens > 0) {
-      props.usagePush([usage]);
+    if (meter.calls?.length || inputTokens > 0 || outputTokens > 0) {
+      props.usagePush(rows);
     }
     return {};
   }
   const result = agents.find((item) => item.key === arg?.type) || agents[agents.length - 1];
 
-  props.usagePush([usage]);
+  props.usagePush(rows);
 
   return {
     data: {
@@ -172,10 +166,7 @@ const completions = async ({
     }
   ];
 
-  const {
-    answerText: answer,
-    usage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, usedUserOpenAIKey }
-  } = await createLLMResponse({
+  const { answerText: answer, usage } = await createLLMResponse({
     body: {
       model: cqModel,
       messages: chats2GPTMessages({ messages, reserveId: false, reserveReason: false }),
@@ -199,11 +190,7 @@ const completions = async ({
   }
 
   return {
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
-    usedUserOpenAIKey,
+    usage,
     arg: { type: id }
   };
 };

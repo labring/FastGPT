@@ -1,15 +1,16 @@
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { createChatUsageRecord, createUsageSink } from '../../../support/wallet/usage/controller';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { type UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 
 type CreateAuxiliaryGenerationUsageParams = {
   teamId: string;
   tmbId: string;
   appName: string;
+  relatedObjectName?: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
-  usageSource: UsageSourceEnum;
+  usageSource: UsageSourceEnum.fastgpt | UsageSourceEnum.assist_generate_skill;
 };
 
 /**
@@ -21,30 +22,35 @@ export const createAuxiliaryGenerationUsage = async ({
   teamId,
   tmbId,
   appName,
+  relatedObjectName,
   sourceType,
   sourceId,
   usageSource
 }: CreateAuxiliaryGenerationUsageParams) => {
   await checkTeamAIPoints(teamId);
 
-  const usageAppId = (() => {
-    if ([ChatSourceTypeEnum.app, ChatSourceTypeEnum.chatAgentHelper].includes(sourceType)) {
-      return sourceId;
-    }
-  })();
-  const usageSkillId = (() => {
-    if (sourceType === ChatSourceTypeEnum.skillEdit) return sourceId;
-  })();
-
   const usageId = await createChatUsageRecord({
     appName,
-    appId: usageAppId,
-    skillId: usageSkillId,
+    relatedObjectName,
     teamId,
     tmbId,
+    usageCategory: 'buildAssist',
+    sourceChannel: 'internal',
+    ...(sourceType === ChatSourceTypeEnum.skillEdit
+      ? {
+          usageScene: 'skillGenerate',
+          skillId: sourceId,
+          relatedObjectType: 'skill',
+          relatedObjectId: sourceId
+        }
+      : {
+          usageScene: 'agentHelper',
+          appId: sourceId,
+          relatedObjectType: 'app',
+          relatedObjectId: sourceId
+        }),
     source: usageSource
   });
-
-  const sink = createUsageSink(teamId, usageId);
+  const sink = createUsageSink(teamId, { usageId });
   return { usageId, pushUsage: sink.push, flush: sink.flush };
 };

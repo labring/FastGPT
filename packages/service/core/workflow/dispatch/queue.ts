@@ -502,11 +502,13 @@ export class WorkflowQueue {
     // 暂时只有 root runtime 需要 push usage，child 的统一给到 root 去推送
     if (this.isRootRuntime) {
       if (this.data.usageId) {
-        this.sink ??= createUsageSink(this.data.runningUserInfo.teamId, this.data.usageId);
+        this.sink ??= createUsageSink(this.data.runningUserInfo.teamId, {
+          usageId: this.data.usageId
+        });
         this.sink.push(usages);
       }
       if (this.data.concatUsage) {
-        this.data.concatUsage(usages.reduce((sum, item) => sum + (item.totalPoints || 0), 0));
+        this.data.concatUsage(usages);
       }
     }
 

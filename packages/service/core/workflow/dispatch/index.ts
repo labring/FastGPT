@@ -1,3 +1,4 @@
+import type { InvokeSessionType } from '../../../support/invoke/type';
 import { filterWorkflowEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { workflowScheduleMessages } from './schedule/messages';
@@ -30,8 +31,12 @@ import { rewriteRuntimeWorkFlow, filterOrphanEdges } from './utils/index';
 import { getEntryPointRuntimeVariables, WorkflowVariableState } from './context/variables';
 import { getUserChatInfo } from '../../../support/user/team/utils';
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
+import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { createChatUsageRecord } from '../../../support/wallet/usage/controller';
+import {
+  createChatUsageRecord,
+  getChatUsageOrigin
+} from '../../../support/wallet/usage/controller';
 import { addPreviewUrlToChatItems } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
@@ -123,16 +128,19 @@ type WorkflowUsageProps =
       usageSource: UsageSourceEnum;
       usageId?: string;
       concatUsage?: never;
+      evaluationUsage?: never;
     }
   | {
       usageSource?: never;
       usageId: string;
       concatUsage?: never;
+      evaluationUsage?: never;
     }
   | {
       usageSource?: never;
       usageId?: never;
-      concatUsage: (points: number) => any;
+      concatUsage: (items: ChatNodeUsageType[]) => void;
+      evaluationUsage?: InvokeSessionType['evaluation'];
     };
 
 /**
@@ -159,6 +167,8 @@ export async function dispatchWorkFlow({
   checkpointContext,
   debugResumeNodeIds,
   usageSource,
+  isWorkflowTool,
+  evaluationUsage,
   usageId,
   concatUsage,
   entryModerationChecked,
@@ -166,7 +176,7 @@ export async function dispatchWorkFlow({
   authorizedFileManifest,
   externalStopSignal,
   ...data
-}: Props & WorkflowUsageProps): Promise<DispatchFlowResponse> {
+}: Props & WorkflowUsageProps & { isWorkflowTool?: boolean }): Promise<DispatchFlowResponse> {
   const { stream, runningUserInfo, runningAppInfo, histories, query, chatId } = data;
   const responseChatItemId = data.responseChatItemId;
   if (stream && res && !isWorkflowSseResponseInitialized(res)) {
@@ -292,12 +302,17 @@ export async function dispatchWorkFlow({
               }
             : getUserChatInfo(runningUserInfo.tmbId),
           (() => {
-            if (usageId) {
-              return usageId;
-            }
-            if (usageSource) {
-              return createChatUsageRecord({
-                appName: runningAppInfo.name,
+            if (!usageSource) return usageId;
+            return createChatUsageRecord({
+              appName: runningAppInfo.name,
+              usageId,
+              teamId: runningUserInfo.teamId,
+              tmbId: runningUserInfo.tmbId,
+              ...getChatUsageOrigin({
+                relatedObjectName: runningAppInfo.name,
+                source: usageSource,
+                debug: mode === 'test',
+                isWorkflowTool,
                 appId:
                   runningAppInfo.sourceType === ChatSourceTypeEnum.app
                     ? runningAppInfo.sourceId
@@ -305,13 +320,9 @@ export async function dispatchWorkFlow({
                 skillId:
                   runningAppInfo.sourceType === ChatSourceTypeEnum.skillEdit
                     ? runningAppInfo.sourceId
-                    : undefined,
-                teamId: runningUserInfo.teamId,
-                tmbId: runningUserInfo.tmbId,
-                source: usageSource
-              });
-            }
-            return undefined;
+                    : undefined
+              })
+            });
           })(),
           // 复用 Context 的鉴权和请求级签名缓存，刷新 history 里其它服务端文件引用。
           addPreviewUrlToChatItems({
@@ -407,6 +418,7 @@ export async function dispatchWorkFlow({
         mcpClientMemory: {},
         fileContext,
         resourceContext,
+        evaluationUsage,
         sandboxContext: {
           sourceType: runningAppInfo.sourceType,
           sourceId: runningAppInfo.sourceId,

@@ -1,22 +1,26 @@
+import type { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 
-/**
- * Agent Loop 内部统一的用量记录。
- *
- * 这里只描述模型循环产生的计费数据，不依赖 workflow/chat node 的账单类型；
- * 调用方在 adapter 边界将其转换成自身使用的账单结构。
- */
-export type AgentLoopUsage = {
+type AgentModelCall = {
   inputTokens?: number;
   outputTokens?: number;
-  /** 包含在 inputTokens 中的缓存读取量。 */
+  totalTokens?: number;
   cacheReadTokens?: number;
-  /** 包含在 inputTokens 中的缓存创建量。 */
   cacheCreationTokens?: number;
-  pages?: number;
   totalPoints: number;
+};
+
+/** Agent Loop 只描述执行用量，由调用方的适配层转换为工作流账单。 */
+export type AgentLoopUsage = AgentModelCall & {
+  calls?: AgentModelCall[];
+  itemType?: UsageItemTypeEnum;
   moduleName: string;
   modelId?: string;
+  toolId?: string;
+  appId?: string;
+  summaryId?: string;
+  datasetId?: string;
+  pages?: number;
 };
 
 /** 过滤 provider 或工具返回的空 usage，统一 Agent Loop 内部的数组处理。 */

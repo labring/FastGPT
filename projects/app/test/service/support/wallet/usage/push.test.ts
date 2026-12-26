@@ -1,3 +1,4 @@
+import { SubmitUsageSchema } from '@fastgpt/global/support/wallet/usage/task';
 import * as submission from '@fastgpt/service/support/wallet/usage/submit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -7,7 +8,10 @@ import { createAIModel } from '@test/utils/aiModelFixture';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { pushAudioSpeechUsage } from '@/service/support/wallet/usage/push';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('pushAudioSpeechUsage character pricing', () => {
   it.each(['paid', 'free'] as const)(
@@ -68,6 +72,7 @@ describe('pushAudioSpeechUsage character pricing', () => {
     pushAudioSpeechUsage({
       model,
       usage: { type: 'tokens', inputTokens: 1000, outputTokens: 2000 },
+      upstream: { input_tokens: 1000, output_tokens: 2000 },
       teamId: '507f1f77bcf86cd799439011',
       tmbId: '507f1f77bcf86cd799439012',
       source: UsageSourceEnum.fastgpt
@@ -86,6 +91,29 @@ describe('pushAudioSpeechUsage character pricing', () => {
       })
     );
 
+    for (const upstream of [
+      undefined,
+      { seconds: 77, input_tokens: undefined },
+      { total_tokens: 0 }
+    ]) {
+      await pushAudioSpeechUsage({
+        model,
+        usage: { type: 'tokens', inputTokens: 0, outputTokens: 0 },
+        upstream,
+        teamId: '507f1f77bcf86cd799439011',
+        tmbId: '507f1f77bcf86cd799439012',
+        source: UsageSourceEnum.fastgpt
+      });
+    }
+    for (const [index, [{ teamId, ...usage }]] of createUsage.mock.calls.entries()) {
+      SubmitUsageSchema.parse({
+        ...submission.newUsageEvent(),
+        teamId,
+        detailMode: 'create',
+        usage
+      });
+      expect(usage.list?.[0]?.totalTokens).toBe(index === 3 ? 0 : undefined);
+    }
     expect(() =>
       pushAudioSpeechUsage({
         model,

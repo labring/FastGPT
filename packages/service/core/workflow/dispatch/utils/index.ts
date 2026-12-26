@@ -1,3 +1,6 @@
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -943,29 +946,37 @@ export const getNodeErrResponse = <TError extends Record<string, any> = Record<s
 export const safePoints = (val: number | undefined | null): number =>
   Number.isFinite(val) ? (val as number) : 0;
 
-/**
- * 汇总一次子 workflow 的 usage，并追加到父节点 usage 列表。
- *
- * moduleName 会带上迭代序号，便于 loop/parallelRun 这类重复执行节点在账单详情中区分
- * 每次子流程执行产生的点数。
- */
+export const iterationCharge = ({
+  name,
+  iteration,
+  summaryId = createEntityId()
+}: {
+  name: string;
+  iteration: number;
+  summaryId?: string;
+}) => ({
+  summaryId,
+  itemType: UsageItemTypeEnum.workflowSummary as const,
+  moduleName: name + '-' + iteration
+});
+
+/** 每次迭代或并行尝试只提交本次实际增量。 */
 export const pushSubWorkflowUsage = ({
   usagePush,
   response,
-  name,
-  iteration
+  charge
 }: {
   usagePush: (usages: ChatNodeUsageType[]) => void;
   response: DispatchFlowResponse;
-  name: string;
-  iteration: number;
+  charge: ReturnType<typeof iterationCharge>;
 }): number => {
-  const itemUsagePoint = response.flowUsages.reduce(
+  const totalPoints = response.flowUsages.reduce(
     (acc, usage) => acc + safePoints(usage.totalPoints),
     0
   );
-  usagePush([{ totalPoints: itemUsagePoint, moduleName: `${name}-${iteration}` }]);
-  return itemUsagePoint;
+  if (response.flowUsages.length)
+    usagePush([{ ...charge, totalPoints, ...summarizeUsage(response.flowUsages) }]);
+  return totalPoints;
 };
 
 /**

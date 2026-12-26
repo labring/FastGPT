@@ -1,3 +1,5 @@
+import { TeamUsageOriginSchema } from '@fastgpt/global/support/wallet/usage/origin';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import type {
@@ -16,7 +18,7 @@ import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
 import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -26,7 +28,10 @@ import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 type SearchApiAuth = DatasetSearchProps['context']['actor'] & { apikey: string };
 
 /** 将知识库检索各阶段用量统一转换为账单明细与总积分，供公开 API 与插件反向调用复用。 */
-export const buildDatasetSearchUsageItems = (items: DatasetSearchUsage['items']) => {
+export const buildDatasetSearchUsageItems = (
+  items: DatasetSearchUsage['items'],
+  { datasetId, toolId }: { datasetId?: string; toolId?: string } = {}
+) => {
   const moduleNames = {
     embedding: i18nT('account_usage:embedding_index'),
     rerank: i18nT('account_usage:rerank'),
@@ -34,15 +39,24 @@ export const buildDatasetSearchUsageItems = (items: DatasetSearchUsage['items'])
     queryExtensionEmbedding: i18nT('account_usage:ai.query_extension_embedding'),
     imageCaption: i18nT('account_usage:image_parse')
   };
-  const list = items.map((item) => ({
-    moduleName: moduleNames[item.phase],
-    modelId: item.model.modelId,
-    inputTokens: item.inputTokens,
-    outputTokens: item.outputTokens,
-    cacheReadTokens: item.cacheReadTokens,
-    cacheCreationTokens: item.cacheCreationTokens,
-    amount: item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints
-  }));
+  const list = items.flatMap((item) => {
+    const points = item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints;
+    return modelCallCharges(item, points).map(
+      ({ totalPoints, ...meter }) =>
+        ({
+          itemType: UsageItemTypeEnum[item.phase],
+          ...(datasetId
+            ? { relatedObjectId: datasetId, relatedObjectType: 'dataset' as const }
+            : toolId
+              ? { relatedObjectId: toolId, relatedObjectType: 'tool' as const }
+              : {}),
+          moduleName: moduleNames[item.phase],
+          modelId: item.model.modelId,
+          ...meter,
+          amount: totalPoints
+        }) as const
+    );
+  });
   const totalPoints = list.reduce((sum, item) => sum + item.amount, 0);
 
   return { list, totalPoints };
@@ -80,14 +94,27 @@ export const searchDatasetForApi = ({
         onRateLimit?.(result);
         await checkTeamAIPoints(auth.teamId);
       },
-      onUsage: async ({ items }) => {
+      onUsage: async ({ items, datasetId, datasetName }) => {
         if (items.length === 0) return;
-        const { list, totalPoints } = buildDatasetSearchUsageItems(items);
+        const { list, totalPoints } = buildDatasetSearchUsageItems(items, { datasetId });
         await submitNewUsage({
           teamId: auth.teamId,
           tmbId: auth.tmbId,
+          ...TeamUsageOriginSchema.parse({
+            usageCategory: 'dataset',
+            usageScene: 'searchTest',
+            sourceChannel: 'internal',
+            ...(datasetId
+              ? {
+                  datasetId,
+                  relatedObjectName: datasetName || undefined,
+                  relatedObjectType: 'dataset' as const,
+                  relatedObjectId: datasetId
+                }
+              : {}),
+            source: auth.apikey ? UsageSourceEnum.api : UsageSourceEnum.fastgpt
+          }),
           appName: usageAppName,
-          source: auth.apikey ? UsageSourceEnum.api : UsageSourceEnum.fastgpt,
           list,
           totalPoints
         });

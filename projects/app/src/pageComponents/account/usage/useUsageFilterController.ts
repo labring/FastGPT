@@ -72,7 +72,8 @@ export const useUsageFilterController = ({
     return {
       dateStart: formatToISOWithTimezone(range.from),
       dateEnd: formatToISOWithTimezone(range.to),
-      sources: toMultiSelectFilterQuery(filters.sourceFilter),
+      usageCategory: filters.usageCategory,
+      usageScenes: toMultiSelectFilterQuery(filters.sceneFilter),
       projectName: filters.projectName
     };
   }, [filters]);
@@ -297,12 +298,27 @@ export const useUsageFilterController = ({
     }
   });
 
+  const fetchDetail = useMemoizedFn(async (usageId: string) => {
+    const isCurrent = captureSnapshot({ filters: true, subject: true });
+    try {
+      const response = await getUserUsages({ ...requestParams, usageId, pageNum: 1, pageSize: 1 });
+      if (!isCurrent()) return;
+      syncQueryContext(response.context);
+      const detail = response.list.find((row) => row.id === usageId);
+      if (!detail) toast({ status: 'warning', title: t('account_usage:no_matching_records') });
+      return detail;
+    } catch (error) {
+      if (isCurrent()) toast({ status: 'error', title: getErrorMessage(error) });
+    }
+  });
+
   /** 供 UsageTable 的 usePagination 调用，并在返回时同步服务端规范化后的筛选上下文。 */
   const fetchUsages = useMemoizedFn(
     async (params: PaginationProps<GetUsageBodyType>, cancelToken?: AbortController) => {
       const isCurrent = captureSnapshot({ filters: true, subject: true });
       const response = await getUserUsages({
         ...params,
+        summaryOnly: true,
         subjectFilter: stateRef.current.subject,
         expectedScope: stateRef.current.scope
       });
@@ -332,7 +348,9 @@ export const useUsageFilterController = ({
 
   /** 导出前先校验最新范围与权限；若发生变更则刷新筛选状态并中止本次下载。 */
   const exportUsage = useMemoizedFn(
-    async (mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'title'>) => {
+    async (
+      mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'categoryMap' | 'title'>
+    ) => {
       const isExportCurrent = captureSnapshot({ filters: true });
       const exportId = ++exportIdRef.current;
       const requestCommonFilters = commonFilters;
@@ -407,6 +425,7 @@ export const useUsageFilterController = ({
     queryKey,
     canManageMembers,
     clear,
+    fetchDetail,
     fetchUsages,
     fetchDashboard,
     exportUsage,

@@ -1,3 +1,5 @@
+import { modelCallCharges, expandUsageCalls } from '@fastgpt/global/support/wallet/usage/tools';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { isProVersion } from '../../../../../../../common/system/constants';
 import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../../common/system/abort';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -165,6 +167,8 @@ ${chunkSummaries}
 
     const usage: ChatNodeUsageType = {
       totalPoints: response.usage.usedUserOpenAIKey ? 0 : totalPoints,
+      itemType: UsageItemTypeEnum.chunkSelection,
+      calls: modelCallCharges(response.usage, response.usage.usedUserOpenAIKey ? 0 : totalPoints),
       moduleName: i18nT('account_usage:dataset_chunk_selection'),
       modelId: model.modelId,
       inputTokens: response.usage.inputTokens,
@@ -275,6 +279,7 @@ export const dispatchAgentDatasetSearch = async ({
       };
     }
     const resolvedDatasetIds = resolvedDatasets.map((dataset) => String(dataset._id));
+    const usageDatasetId = resolvedDatasetIds.length === 1 ? resolvedDatasetIds[0] : undefined;
     const {
       vectorModel,
       datasetModels,
@@ -367,6 +372,8 @@ export const dispatchAgentDatasetSearch = async ({
         });
         const queryExtensionUsage: ChatNodeUsageType = {
           totalPoints: queryExtensionResult.usedUserOpenAIKey ? 0 : totalPoints,
+          itemType: UsageItemTypeEnum.queryExtension,
+          datasetId: usageDatasetId,
           moduleName: i18nT('common:core.module.template.Query extension'),
           modelId: extensionModelData!.modelId,
           inputTokens: queryExtensionResult.inputTokens,
@@ -374,7 +381,12 @@ export const dispatchAgentDatasetSearch = async ({
           cacheReadTokens: queryExtensionResult.cacheReadTokens,
           cacheCreationTokens: queryExtensionResult.cacheCreationTokens
         };
-        usages.push(queryExtensionUsage);
+        usages.push(
+          ...expandUsageCalls({
+            ...queryExtensionUsage,
+            calls: modelCallCharges(queryExtensionResult, queryExtensionUsage.totalPoints)
+          })
+        );
         childrenResponsePoints += queryExtensionUsage.totalPoints;
         childrenResponses.push(
           createQueryExtensionChildNodeResponse({
@@ -391,13 +403,15 @@ export const dispatchAgentDatasetSearch = async ({
           model: vectorModel,
           inputTokens: queryExtensionResult.embeddingTokens
         });
-        usages.push({
-          totalPoints: embeddingPoints,
-          moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
-          modelId: vectorModel.modelId,
-          inputTokens: queryExtensionResult.embeddingTokens,
-          outputTokens: 0
-        });
+        if (queryExtensionResult.embeddingCalled || queryExtensionResult.embeddingTokens > 0)
+          usages.push({
+            itemType: UsageItemTypeEnum.queryExtensionEmbedding,
+            datasetId: usageDatasetId,
+            totalPoints: embeddingPoints,
+            moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
+            modelId: vectorModel.modelId,
+            inputTokens: queryExtensionResult.embeddingTokens
+          });
       }
 
       if (imageCaptionResult) {
@@ -410,6 +424,8 @@ export const dispatchAgentDatasetSearch = async ({
         });
         const imageCaptionUsage: ChatNodeUsageType = {
           totalPoints: imageCaptionResult.usedUserOpenAIKey ? 0 : totalPoints,
+          itemType: UsageItemTypeEnum.imageCaption,
+          datasetId: usageDatasetId,
           moduleName: i18nT('account_usage:image_parse'),
           modelId: vlmModelData!.modelId,
           inputTokens: imageCaptionResult.inputTokens,
@@ -417,7 +433,12 @@ export const dispatchAgentDatasetSearch = async ({
           cacheReadTokens: imageCaptionResult.cacheReadTokens,
           cacheCreationTokens: imageCaptionResult.cacheCreationTokens
         };
-        usages.push(imageCaptionUsage);
+        usages.push(
+          ...expandUsageCalls({
+            ...imageCaptionUsage,
+            calls: modelCallCharges(imageCaptionResult, imageCaptionUsage.totalPoints)
+          })
+        );
         childrenResponsePoints += imageCaptionUsage.totalPoints;
         childrenResponses.push(
           createImageCaptionChildNodeResponse({
@@ -434,15 +455,16 @@ export const dispatchAgentDatasetSearch = async ({
     {
       // 2. Search vector（多 Embedding 模型按模型精确分账）
       const resolvedEmbeddingUsages =
-        embeddingUsages && embeddingUsages.length > 0
-          ? embeddingUsages
-          : [{ model: vectorModel, inputTokens: embeddingTokens }];
+        embeddingUsages ??
+        (embeddingTokens > 0 ? [{ model: vectorModel, inputTokens: embeddingTokens }] : []);
       for (const usage of resolvedEmbeddingUsages) {
         const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
           model: usage.model,
           inputTokens: usage.inputTokens
         });
         usages.push({
+          itemType: UsageItemTypeEnum.embedding,
+          datasetId: usageDatasetId,
           totalPoints: embeddingTotalPoints,
           moduleName: i18nT('account_usage:dataset_search'),
           modelId: usage.model.modelId,
@@ -456,6 +478,8 @@ export const dispatchAgentDatasetSearch = async ({
           inputTokens: reRankInputTokens
         });
         usages.push({
+          itemType: UsageItemTypeEnum.rerank,
+          datasetId: usageDatasetId,
           totalPoints: reRankTotalPoints,
           moduleName: i18nT('account_usage:rerank'),
           modelId: rerankModelData.modelId,
@@ -467,7 +491,10 @@ export const dispatchAgentDatasetSearch = async ({
     const buildStoppedDatasetResult = () => {
       const billableUsages = usages.filter(
         (item) =>
-          (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
+          item.inputTokens !== undefined ||
+          item.outputTokens !== undefined ||
+          item.totalTokens !== undefined ||
+          item.totalPoints > 0
       );
       return {
         response: STOPPED_TOOL_RESPONSE_TEXT,
@@ -500,7 +527,7 @@ export const dispatchAgentDatasetSearch = async ({
       }
       // 将 AI 分块选择记录为知识库搜索子调用，requestId 跟随 child nodeResponse 展示。
       if (pickResults.usage) {
-        usages.push(pickResults.usage);
+        usages.push(...expandUsageCalls({ ...pickResults.usage, datasetId: usageDatasetId }));
         childrenResponsePoints += pickResults.usage.totalPoints;
         childrenResponses.push(
           createChunkSelectionChildNodeResponse({

@@ -34,6 +34,11 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
+const recordTitleUsage = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@fastgpt/service/support/wallet/usage/title', () => ({
+  recordChatTitleUsage: recordTitleUsage
+}));
+
 const createLLMResponseMock = vi.hoisted(() => vi.fn());
 const getDefaultChatTitleModelDataMock = vi.hoisted(() => vi.fn());
 
@@ -132,6 +137,39 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
         outputTokens: 4
       }
     });
+  });
+
+  it.each(['error', 'close'])(
+    'skips fallback counters without a model response (%s)',
+    async (finish_reason) => {
+      await createChat();
+      const usage = { inputTokens: 0, outputTokens: 0 };
+      const params = { ...base, userContent: textContent('Question') };
+      createLLMResponseMock.mockResolvedValueOnce({ answerText: '', finish_reason, usage });
+      await syncGeneratedChatTitleFromUserContent(params);
+      expect(recordTitleUsage).not.toHaveBeenCalled();
+      createLLMResponseMock.mockResolvedValueOnce({
+        answerText: 'Title',
+        finish_reason: 'stop',
+        usage,
+        rawUsage: { total_tokens: 0 }
+      });
+      await syncGeneratedChatTitleFromUserContent(params);
+      expect(recordTitleUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usage }));
+    }
+  );
+
+  it('records the returned model usage even if title generation was interrupted', async () => {
+    await createChat();
+    const usage = { inputTokens: 6, outputTokens: 1 };
+    createLLMResponseMock.mockResolvedValueOnce({
+      finish_reason: 'close',
+      answerText: '',
+      usage,
+      rawUsage: { total_tokens: 7 }
+    });
+    await syncGeneratedChatTitleFromUserContent({ ...base, userContent: textContent('Question') });
+    expect(recordTitleUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usage }));
   });
 
   it('generates a model title for the current UI question', async () => {

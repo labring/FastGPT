@@ -306,6 +306,37 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
       await backend.teardown();
     }, 60_000);
 
+    it('round-trips historical training tasks that combine media duration and tokens', async () => {
+      const event: StoredUsage = {
+        eventId: createEntityId(),
+        teamId: createEntityId(),
+        usageId: createEntityId(),
+        occurredAt: new Date(),
+        detailMode: 'aggregate',
+        items: [
+          {
+            itemType: UsageItemTypeEnum.training_audioParse,
+            modelId: 'audio',
+            amount: 1,
+            duration: 2,
+            inputTokens: 3
+          },
+          {
+            itemType: UsageItemTypeEnum.training_videoParse,
+            modelId: 'video',
+            amount: 4,
+            duration: 5,
+            inputTokens: 6
+          }
+        ]
+      };
+      await repo.register(event);
+      const batch = await runInTransaction((tx) => repo.readBatch(event.teamId, 1, tx), {
+        repos: [UsageTaskRepoToken]
+      });
+      expect(batch.events).toEqual([event]);
+    });
+
     it('registers idempotently regardless of key order, detects ID conflicts, and handles create/append/aggregate modes', async () => {
       const teamId = createEntityId();
       const createEventId = createEntityId();

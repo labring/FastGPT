@@ -1,3 +1,5 @@
+import { expandUsageCalls } from '@fastgpt/global/support/wallet/usage/tools';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -95,7 +97,7 @@ const pushAgentLoopUsages = <TChildrenResponse = unknown>(
 ) => {
   const normalizedUsages = normalizeAgentLoopUsages(usages);
   if (normalizedUsages.length > 0) {
-    runtime.usagePush?.(normalizedUsages);
+    runtime.usagePush?.(normalizedUsages.flatMap(expandUsageCalls));
   }
 };
 
@@ -308,6 +310,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       answerText,
       reasoningText,
       toolCalls,
+      calls,
       usage,
       seconds,
       firstTokenTime,
@@ -317,6 +320,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     }) => {
       const agentCallUsage = usage
         ? {
+            itemType: UsageItemTypeEnum.agentCall,
             moduleName: AgentUsageModuleName.agentCall,
             modelId: runtime.model.modelId,
             totalPoints: usage.totalPoints,
@@ -326,7 +330,15 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
             cacheCreationTokens: usage.cacheCreationTokens
           }
         : undefined;
-      pushAgentLoopUsages(runtime, [agentCallUsage]);
+      pushAgentLoopUsages(
+        runtime,
+        calls?.map((call) => ({
+          ...call,
+          moduleName: AgentUsageModuleName.agentCall,
+          itemType: UsageItemTypeEnum.agentCall,
+          modelId: runtime.model.modelId
+        })) ?? [agentCallUsage]
+      );
       emitAgentLoopEvent(runtime, {
         type: 'llm_request_end',
         responseId,

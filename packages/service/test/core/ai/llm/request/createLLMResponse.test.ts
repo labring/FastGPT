@@ -1,3 +1,10 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageMeterWriteSchema } from '@fastgpt/global/support/wallet/usage/task';
+import {
+  modelCallCharges,
+  sumUsageTokens,
+  usageTokens
+} from '@fastgpt/global/support/wallet/usage/tools';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import type {
   ChatCompletionMessageParam,
@@ -425,8 +432,8 @@ describe('createLLMResponse', () => {
       expect(result.usage).toEqual({
         inputTokens: 0,
         outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
+        cacheReadTokens: undefined,
+        cacheCreationTokens: undefined,
         usedUserOpenAIKey: false
       });
       expect(mockSaveLLMRequestRecord).toHaveBeenCalledWith(
@@ -536,6 +543,55 @@ describe('createLLMResponse', () => {
       }
     );
 
+    it.each([
+      [{ prompt_tokens: 7, completion_tokens: 0 }, 7, 0],
+      [{ prompt_tokens: 7 }, 7, 100],
+      [{ prompt_tokens: 0, completion_tokens: 2 }, 0, 2],
+      [{ completion_tokens: 0 }, 100, 0]
+    ] as const)(
+      'preserves zero and uses existing fallback only for absent directions %j',
+      async (usage, inputTokens, outputTokens) => {
+        const create = vi.fn().mockResolvedValue({
+          choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage
+        });
+        mockGetAIApi.mockReturnValue(createMockAIApiResult({ chat: { completions: { create } } }));
+        const result = await createLLMResponse({
+          body: {
+            model: createMockModelData(),
+            messages: [{ role: 'user', content: 'Hi' }],
+            stream: false
+          }
+        });
+        expect(result.usage).toMatchObject({
+          inputTokens: inputTokens || 100,
+          outputTokens: outputTokens || 100
+        });
+        const rows = modelCallCharges(result.usage, 3);
+        expect(rows).toMatchObject([{ inputTokens, outputTokens, totalPoints: 3 }]);
+        expect(sumUsageTokens(rows)).toBe(inputTokens + outputTokens);
+      }
+    );
+    it.each([
+      { total_tokens: 37 },
+      { total_tokens: 0 },
+      { prompt_tokens: 5, completion_tokens: 2, total_tokens: 12 }
+    ])('keeps the model total on the call independently of pricing fallback %j', async (usage) => {
+      const create = vi.fn().mockResolvedValue({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage
+      });
+      mockGetAIApi.mockReturnValue(createMockAIApiResult({ chat: { completions: { create } } }));
+      const result = await createLLMResponse({
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: 'user', content: 'Hi' }],
+          stream: false
+        }
+      });
+      expect(result.usage.calls).toMatchObject([{ totalTokens: usage.total_tokens }]);
+      if (!('prompt_tokens' in usage)) expect(result.usage.calls?.[0]?.inputTokens).toBeUndefined();
+    });
     it('should normalize split assistant fields before sending request', async () => {
       const mockResponse = {
         choices: [
@@ -717,8 +773,8 @@ describe('createLLMResponse', () => {
       expect(result.usage).toEqual({
         inputTokens: 5,
         outputTokens: 3,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
+        cacheReadTokens: undefined,
+        cacheCreationTokens: undefined,
         usedUserOpenAIKey: false
       });
       expect(mockSaveLLMRequestRecord).not.toHaveBeenCalled();
@@ -822,6 +878,62 @@ describe('createLLMResponse', () => {
   });
 
   describe('Stream text output', () => {
+    it.each([
+      { rounds: [undefined], totals: [200] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: 3 }, {}], totals: [10, undefined] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: 3, total_tokens: null }], totals: [10] },
+      { rounds: [{ prompt_tokens: 7.5, completion_tokens: 3 }], totals: [103] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: -1 }], totals: [107] },
+      { rounds: [{ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }], totals: [0] },
+      { rounds: [{ prompt_tokens: 7 }], totals: [107] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: 0 }], totals: [7] },
+      { rounds: [undefined, { total_tokens: 14 }], totals: [undefined, 14] },
+      { rounds: [undefined, undefined], totals: [undefined, 200] }
+    ])(
+      'meters stream usage frames independently of text chunks: $rounds',
+      async ({ rounds, totals }) => {
+        const { parseLLMStreamResponse } = await vi.importActual<
+          typeof import('@fastgpt/service/core/ai/utils')
+        >('@fastgpt/service/core/ai/utils');
+        const create = vi.fn();
+        rounds.forEach((usage, index) => {
+          mockParseLLMStreamResponse.mockImplementationOnce(parseLLMStreamResponse);
+          const finish_reason = index === rounds.length - 1 ? 'stop' : 'length';
+          create.mockResolvedValueOnce(
+            createMockStreamResponse([
+              { choices: [{ delta: { content: 'ok' }, finish_reason: null }], usage: null },
+              { choices: [{ delta: {}, finish_reason }] },
+              ...(usage ? [{ choices: [], usage }] : [])
+            ])
+          );
+        });
+        mockGetAIApi.mockReturnValue(createMockAIApiResult({ chat: { completions: { create } } }));
+        const result = await createLLMResponse({
+          maxContinuations: rounds.length,
+          body: {
+            model: createMockModelData(),
+            messages: [{ role: 'user', content: 'Hi' }],
+            stream: true
+          }
+        });
+        expect(result.answerText).toBe('ok'.repeat(rounds.length));
+        const rows = modelCallCharges(result.usage, 3);
+        expect(rows.map(usageTokens)).toEqual(totals);
+        for (const row of rows) {
+          expect(row.cacheReadTokens).toBeUndefined();
+          expect(row.cacheCreationTokens).toBeUndefined();
+          UsageMeterWriteSchema.parse({
+            ...row,
+            itemType: UsageItemTypeEnum.chat,
+            modelId: 'model'
+          });
+        }
+        expect(sumUsageTokens(rows)).toBe(
+          totals.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+        );
+      }
+    );
+
     it('should handle simple stream text response', async () => {
       const chunks = [
         {
@@ -1539,8 +1651,10 @@ describe('createLLMResponse', () => {
       expect(record?.response).toMatchObject({
         answerText: 'original model answer',
         finish_reason: 'tool_calls',
-        usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 }
+        usage: { inputTokens: 20, outputTokens: 5 }
       });
+      expect(record?.response?.usage).not.toHaveProperty('cacheReadTokens');
+      expect(record?.response?.usage).not.toHaveProperty('cacheCreationTokens');
       expect(record?.response).not.toHaveProperty('error');
       expect(record?.response).not.toHaveProperty('toolCalls');
       expect(record?.body.messages[0].content[1].image_url.url).toBe(
@@ -1602,7 +1716,12 @@ describe('createLLMResponse', () => {
           response: expect.objectContaining({
             finish_reason: 'tool_calls',
             error: undefined,
-            usage: { inputTokens: 20, outputTokens: 4, cacheReadTokens: 0, cacheCreationTokens: 0 }
+            usage: {
+              inputTokens: 20,
+              outputTokens: 4,
+              cacheReadTokens: undefined,
+              cacheCreationTokens: undefined
+            }
           })
         })
       );
@@ -1860,8 +1979,8 @@ describe('createLLMResponse', () => {
               usage: {
                 inputTokens: 10,
                 outputTokens: 2,
-                cacheReadTokens: 0,
-                cacheCreationTokens: 0
+                cacheReadTokens: undefined,
+                cacheCreationTokens: undefined
               }
             })
           })
@@ -1921,8 +2040,8 @@ describe('createLLMResponse', () => {
             usage: {
               inputTokens: 10,
               outputTokens: 2,
-              cacheReadTokens: 0,
-              cacheCreationTokens: 0
+              cacheReadTokens: undefined,
+              cacheCreationTokens: undefined
             },
             error: expect.any(Error)
           })
@@ -2712,8 +2831,8 @@ describe('createLLMResponse', () => {
       expect(result.usage).toEqual({
         inputTokens: 12,
         outputTokens: 8,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
+        cacheReadTokens: undefined,
+        cacheCreationTokens: undefined,
         usedUserOpenAIKey: false
       });
     });
@@ -2722,7 +2841,12 @@ describe('createLLMResponse', () => {
       const abortController = new AbortController();
       mockCheckOutputTextModeration.mockImplementationOnce(async () => {
         abortController.abort();
-        return { isPass: false, blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE };
+        return {
+          isPass: false,
+          action: ModerationActionEnum.block,
+          text: '',
+          blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE
+        };
       });
       mockCompletion(async () => ({
         choices: [

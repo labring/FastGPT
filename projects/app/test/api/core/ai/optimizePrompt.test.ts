@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,6 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('@fastgpt/service/common/response');
 
 const mocks = vi.hoisted(() => ({
+  authApp: vi.fn(),
+  authSkill: vi.fn(),
+  submit: vi.fn(),
   authCert: vi.fn(),
   assertAuthModels: vi.fn(),
   getLLMModelData: vi.fn(),
@@ -48,9 +52,11 @@ vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
 }));
 
 vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
-  submitNewUsage: vi.fn()
+  submitNewUsage: mocks.submit
 }));
 
+vi.mock('@fastgpt/service/support/permission/app/auth', () => ({ authApp: mocks.authApp }));
+vi.mock('@fastgpt/service/support/permission/skill/auth', () => ({ authSkill: mocks.authSkill }));
 import handler from '@/pages/api/core/ai/optimizePrompt';
 
 describe('optimizePrompt SSE error handling', () => {
@@ -72,6 +78,47 @@ describe('optimizePrompt SSE error handling', () => {
     });
   });
 
+  it.each(['skill', 'agentV2', 'workflow'])(
+    'attributes prompts to the authorized %s editor',
+    async (usageScene) => {
+      const id = '68ad85a7463006c963799a06';
+      const target = usageScene === 'skill' ? { skillId: id } : { appId: id };
+      mocks.authApp.mockResolvedValue({
+        app: { _id: id, type: usageScene === 'agentV2' ? 'chatAgent' : 'advanced' }
+      });
+      mocks.authSkill.mockResolvedValue({ skill: { _id: id } });
+      mocks.formatModelChars2Points.mockReturnValueOnce({ totalPoints: 7 });
+      mocks.createLLMResponse.mockResolvedValue({
+        usage: {
+          inputTokens: 0,
+          outputTokens: 2,
+          calls: [
+            { inputTokens: 0, outputTokens: 1 },
+            { inputTokens: 0, outputTokens: 1 }
+          ]
+        }
+      });
+      const { req, res } = createNextHttpContext({
+        body: { ...target, optimizerInput: 'test', modelId: '68ad85a7463006c963799a05' }
+      });
+      await handler(req, res);
+      expect(mocks.submit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ...target,
+          usageCategory: 'buildAssist',
+          usageScene: 'promptOptimization',
+          relatedObjectType: usageScene === 'skill' ? 'skill' : 'app',
+          relatedObjectId: id,
+          sourceChannel: 'internal',
+          totalPoints: 7,
+          list: [
+            expect.objectContaining({ amount: 0, outputTokens: 1 }),
+            expect.objectContaining({ amount: 7, outputTokens: 1 })
+          ]
+        })
+      );
+    }
+  );
   it('treats a missing original prompt as an empty string', async () => {
     mocks.createLLMResponse.mockResolvedValue({
       usage: { inputTokens: 1, outputTokens: 1 }

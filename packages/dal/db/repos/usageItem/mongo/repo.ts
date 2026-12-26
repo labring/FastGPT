@@ -1,3 +1,4 @@
+import { MULTIPLE_USAGE_MODELS } from '@fastgpt/global/support/wallet/usage/constants';
 import type { mongo, ProjectionType } from 'mongoose';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
@@ -6,7 +7,7 @@ import { DEFAULT_MONGO_INSERT_CHUNK_SIZE, normalizeMongoNumericFields } from '..
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
-  CreateUsageItemWriteSchema,
+  CreateUsageItemBatchWriteSchema,
   IncrementUsageItemWriteSchema,
   UsageItemDomainReadSchema,
   UsageItemTrainingKeyReadSchema,
@@ -36,6 +37,8 @@ const USAGE_ITEM_FULL_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   pages: 1,
   count: 1,
   modelId: 1,
+  relatedObjectType: 1,
+  relatedObjectId: 1,
   model: 1
 };
 
@@ -88,6 +91,10 @@ export class UsageItemMongoRepository
       teamId: this.oid(parsed.teamId),
       usageId: this.oid(parsed.usageId),
       itemType: parsed.itemType,
+      ...(parsed.summaryId ? { _id: this.oid(parsed.summaryId) } : {}),
+      ...(parsed.relatedObjectType
+        ? { relatedObjectType: parsed.relatedObjectType, relatedObjectId: parsed.relatedObjectId }
+        : {}),
       ...(parsed.modelId !== undefined
         ? hasEntityModelId
           ? {
@@ -114,9 +121,20 @@ export class UsageItemMongoRepository
       setStage.modelId = { $ifNull: ['$modelId', { $literal: parsed.modelId }] };
     }
 
+    // 同一原子更新内读取旧模型。多模型为终态，后续乱序增量不能还原为单一模型。
+    if (parsed.summaryModelId !== undefined) {
+      const next = { $literal: parsed.summaryModelId };
+      const mixed = { $ne: [{ $ifNull: ['$modelId', next] }, next] };
+      setStage.modelId = { $cond: [mixed, MULTIPLE_USAGE_MODELS, next] };
+      setStage.model = { $cond: [mixed, '$$REMOVE', '$model'] };
+    }
+
     if (parsed.upsertName !== undefined) {
       setStage.name = { $ifNull: ['$name', { $literal: parsed.upsertName }] };
       setStage.time = { $ifNull: ['$time', parsed.occurredAt ?? '$$NOW'] };
+    }
+    if (parsed.totalTokensDelta !== undefined) {
+      setStage.totalTokens = { $add: [{ $ifNull: ['$totalTokens', 0] }, parsed.totalTokensDelta] };
     }
     if (parsed.inputTokensDelta !== undefined) {
       setStage.inputTokens = { $add: [{ $ifNull: ['$inputTokens', 0] }, parsed.inputTokensDelta] };
@@ -141,16 +159,16 @@ export class UsageItemMongoRepository
       };
     }
 
-    if (parsed.charsLengthDelta) {
+    if (parsed.charsLengthDelta !== undefined) {
       setStage.charsLength = { $add: [{ $ifNull: ['$charsLength', 0] }, parsed.charsLengthDelta] };
     }
-    if (parsed.durationDelta) {
+    if (parsed.durationDelta !== undefined) {
       setStage.duration = { $add: [{ $ifNull: ['$duration', 0] }, parsed.durationDelta] };
     }
-    if (parsed.pagesDelta) {
+    if (parsed.pagesDelta !== undefined) {
       setStage.pages = { $add: [{ $ifNull: ['$pages', 0] }, parsed.pagesDelta] };
     }
-    if (parsed.countDelta) {
+    if (parsed.countDelta !== undefined) {
       setStage.count = { $add: [{ $ifNull: ['$count', 0] }, parsed.countDelta] };
     }
 
@@ -172,13 +190,16 @@ export class UsageItemMongoRepository
 
     const now = new Date();
     const docsToInsert = items.map((item) => {
-      const parsed = CreateUsageItemWriteSchema.parse(item);
+      const parsed = CreateUsageItemBatchWriteSchema.parse(item);
       const cacheReadTokens = getUsedCacheTokens(parsed.cacheReadTokens);
       const cacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokens);
 
       return {
         _id: this.oid(parsed._id ?? createEntityId()),
-        teamId: this.oid(parsed.teamId),
+        ...(parsed.teamId ? { teamId: this.oid(parsed.teamId) } : {}),
+        ...(parsed.relatedObjectType
+          ? { relatedObjectType: parsed.relatedObjectType, relatedObjectId: parsed.relatedObjectId }
+          : {}),
         usageId: this.oid(parsed.usageId),
         name: parsed.name,
         amount: parsed.amount,

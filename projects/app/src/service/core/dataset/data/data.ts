@@ -326,7 +326,7 @@ export class DatasetDataOperation {
           writingId,
           tx: activeTx
         });
-        await recordUsage?.(tokens, activeTx);
+        if (writingId) await recordUsage?.(tokens, activeTx);
       }
     });
 
@@ -515,7 +515,7 @@ export class DatasetDataOperation {
           tx
         });
         if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
-        await recordUsage?.(tokens, tx);
+        if (writingId) await recordUsage?.(tokens, tx);
       }
     });
 
@@ -670,7 +670,7 @@ export class DatasetDataOperation {
           retained: indexes.map((index) => index.dataId),
           tx
         });
-        await recordUsage?.(tokens, tx);
+        if (writingId) await recordUsage?.(tokens, tx);
       }
     });
     // 索引无变化时集合统计与更新时间都不变，无需投递去抖任务。
@@ -925,7 +925,7 @@ export class DatasetDataOperation {
         tx
       });
       if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
-      await recordUsage?.(tokens, tx);
+      if (writingId) await recordUsage?.(tokens, tx);
     }, withMongoCommitTimeout(systemUpdateRepos));
 
     notifyDatasetCollectionUpdate({

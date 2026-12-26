@@ -106,13 +106,11 @@ export async function searchDatasetData(
       ? await trackDatasetSearchStage('imageCaption', runImageCaption)
       : await runImageCaption();
 
-  // caption 结果需要回传给工作流计费与响应详情；没有生成出有效描述时不输出该段。
-  const hasImageCaptionUsage =
-    imageCaptionQueries.inputTokens > 0 || imageCaptionQueries.outputTokens > 0;
   const imageCaptionResult: SearchDatasetDataResponse['imageCaptionResult'] =
-    imageCaptionQueries.model && (imageCaptionQueries.queries.length > 0 || hasImageCaptionUsage)
+    imageCaptionQueries.model && imageCaptionQueries.calls.length > 0
       ? {
           model: imageCaptionQueries.model,
+          calls: imageCaptionQueries.calls,
           inputTokens: imageCaptionQueries.inputTokens,
           outputTokens: imageCaptionQueries.outputTokens,
           cacheReadTokens: imageCaptionQueries.cacheReadTokens,

@@ -274,6 +274,43 @@ describe('default recall dataset search', () => {
     expect(empty.searchRes).toEqual([]);
   });
 
+  it('preserves separate zero and positive caption calls and ignores failed requests', async () => {
+    mockCreateLLMResponse
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce({
+        requestId: 'first',
+        answerText: '',
+        usage: { inputTokens: 0, outputTokens: 0 }
+      })
+      .mockResolvedValueOnce({
+        requestId: 'second',
+        answerText: 'car',
+        usage: { inputTokens: 8, outputTokens: 2 }
+      });
+    const result = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: 'team-1',
+      model: embeddingModel,
+      vlmModel,
+      datasetIds: ['dataset-1'],
+      reRankQuery: 'text',
+      textQueries: ['text'],
+      imageQueries: ['a', 'b', 'c'].map((key) => 'data:image/png;base64,' + key),
+      limit: 5000,
+      searchMode: DatasetSearchModeEnum.fullTextRecall,
+      usingReRank: false
+    });
+    expect(result.embeddingUsages).toEqual([]);
+    expect(result.imageCaptionResult).toMatchObject({
+      inputTokens: 8,
+      outputTokens: 2,
+      calls: [
+        { inputTokens: 0, outputTokens: 0 },
+        { inputTokens: 8, outputTokens: 2 }
+      ]
+    });
+  });
   it('should ignore failed image caption and continue dataset search', async () => {
     const userKey = { key: 'user-key', baseUrl: 'https://api.example.com/v1' };
     mockCreateLLMResponse.mockRejectedValueOnce(new Error('vlm failed')).mockResolvedValueOnce({
@@ -307,6 +344,7 @@ describe('default recall dataset search', () => {
 
     expect(pushTrack.datasetSearch).not.toHaveBeenCalled();
     expect(result.imageCaptionResult).toEqual({
+      calls: [{ inputTokens: 3, outputTokens: 2, cacheReadTokens: 1, cacheCreationTokens: 1 }],
       model: 'mock-vlm-model',
       inputTokens: 3,
       outputTokens: 2,

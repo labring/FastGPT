@@ -117,10 +117,10 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
     indexSize,
     indexPrefix: indexPrefixTitle ? `# ${name}` : undefined,
     recordUsage: createVectorUsageRecorder({
+      datasetId: String(collection.datasetId),
       teamId,
       tmbId,
-      model: vectorModelData,
-      includeZero: true
+      model: vectorModelData
     }),
     embeddingModel: vectorModelData,
     imageIndex: !!imageIndex,

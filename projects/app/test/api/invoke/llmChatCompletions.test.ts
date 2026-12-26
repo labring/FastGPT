@@ -1,3 +1,4 @@
+import { SubmitUsageSchema } from '@fastgpt/global/support/wallet/usage/task';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -11,7 +12,7 @@ import {
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { withApiI18n } from '@/service/middleware/i18n';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -172,12 +173,14 @@ const buildCatalogHandleForTeam1 = () => {
 const createInvokeToken = ({
   teamId = 'team-1',
   permissions = [PluginPermissionEnum['model:invoke']],
+  evaluation,
   usageId = '67f000000000000000000099',
   toolId = 'systemTool-webSearch',
   authorizedModelIds
 }: {
   teamId?: string;
   permissions?: InvokeProcessor['session']['permissions'];
+  evaluation?: InvokeProcessor['session']['evaluation'];
   usageId?: string;
   toolId?: string;
   authorizedModelIds?: string[];
@@ -189,6 +192,7 @@ const createInvokeToken = ({
     teamId,
     tmbId: 'member-1',
     permissions,
+    evaluation,
     usageId,
     toolId,
     ...(authorizedModelIds ? { authorizedModelIds } : {})
@@ -871,6 +875,248 @@ describe('POST /api/invoke/llm/chat/completions', () => {
   });
 
   describe('Real-time model usage billing (Task 6)', () => {
+    const evaluation = {
+      usageId: '67f000000000000000000101',
+      id: '67f000000000000000000102',
+      claimToken: 'lease',
+      leaseMs: 60000
+    };
+    it.each([true, false])(
+      'registers evaluation usage before streaming terminal frames (native=%s)',
+      async (native) => {
+        const token = createInvokeToken({ evaluation });
+        const meta = { id: 'chatcmpl-eval', created: 1700000101, model: 'gpt-4o-2024-11-20' };
+        const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+        const chunk = { ...meta, object: 'chat.completion.chunk' };
+        async function* stream() {
+          yield {
+            ...chunk,
+            choices: [{ index: 0, delta: { content: 'Answer' }, finish_reason: null }]
+          };
+          yield { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] };
+          yield { ...chunk, choices: [], usage };
+        }
+        mocks.createChatCompletion.mockResolvedValueOnce({
+          response: native
+            ? Object.assign(stream(), { controller: { abort: vi.fn() } })
+            : {
+                ...meta,
+                object: 'chat.completion',
+                choices: [
+                  {
+                    index: 0,
+                    message: { role: 'assistant', content: 'Answer' },
+                    finish_reason: 'stop'
+                  }
+                ],
+                usage
+              },
+          isStreamResponse: native,
+          requestMeta: { usedUserOpenAIKey: false }
+        });
+        const { req, res } = createNextHttpContext({
+          headers: { authorization: `Bearer ${token}` },
+          body: {
+            model: ACTIVE_SYSTEM_LLM_ID,
+            messages: [{ role: 'user', content: 'Ask' }],
+            stream: true,
+            stream_options: { include_usage: true }
+          }
+        });
+        const write = vi.spyOn(res, 'write');
+        const output = () => write.mock.calls.map(([frame]) => String(frame)).join('');
+        let beforeCommit = '';
+        mocks.pushChatItemUsage.mockImplementationOnce(async () => {
+          await Promise.resolve();
+          beforeCommit = output();
+        });
+        await completionsRoute(req, res);
+        expect(mocks.pushChatItemUsage).toHaveBeenCalledTimes(1);
+        if (native) expect(beforeCommit).toContain('Answer');
+        expect(beforeCommit).not.toContain('[DONE]');
+        expect(beforeCommit).not.toContain('"finish_reason":"stop"');
+        expect(beforeCommit).not.toContain('total_tokens');
+        expect(output()).toMatch(/"finish_reason":"stop".*"total_tokens":15.*\[DONE\]/s);
+      }
+    );
+
+    it.each([
+      [{ prompt_tokens: 7, completion_tokens: 0 }, 7, 0],
+      [{ prompt_tokens: 7, completion_tokens: 3, total_tokens: null }, 7, 3],
+      [{ prompt_tokens: 3.5, completion_tokens: 3 }, 100, 3],
+      [{ prompt_tokens: 7, completion_tokens: -1 }, 7, 100],
+      [{ total_tokens: 3.5 }, 100, 100],
+      [{ prompt_tokens: 7, completion_tokens: 3, total_tokens: Number.MAX_SAFE_INTEGER + 1 }, 7, 3],
+      [{ prompt_tokens: 7 }, 7, 100],
+      [{ prompt_tokens: 0, completion_tokens: 2 }, 0, 2]
+    ] as const)(
+      'meters invoked models without a total independently of pricing %j',
+      async (usage, inputTokens, outputTokens) => {
+        const token = createInvokeToken({ evaluation });
+        mocks.countGptMessagesTokens.mockResolvedValue(100);
+        mocks.createChatCompletion.mockResolvedValueOnce({
+          response: {
+            id: 'chatcmpl-zero',
+            object: 'chat.completion',
+            created: 1700000101,
+            model: 'gpt-4o-2024-11-20',
+            choices: [
+              { index: 0, message: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }
+            ],
+            usage
+          },
+          isStreamResponse: false,
+          requestMeta: { usedUserOpenAIKey: false }
+        });
+        const { req, res } = createNextHttpContext({
+          headers: { authorization: `Bearer ${token}` },
+          body: { model: ACTIVE_SYSTEM_LLM_ID, messages: [{ role: 'user', content: 'Ask' }] }
+        });
+        await completionsRoute(req, res);
+        expect(res.statusCode).toBe(200);
+        expect(mocks.pushChatItemUsage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            nodeUsages: [
+              expect.objectContaining({
+                inputTokens,
+                outputTokens,
+                itemType: UsageItemTypeEnum.chat
+              })
+            ]
+          })
+        );
+        expect(mocks.pushChatItemUsage.mock.calls[0][0].nodeUsages[0].totalTokens).toBeUndefined();
+      }
+    );
+    it('records a chat charge even when a signed session has no tool ID', async () => {
+      const usageId = '67f000000000000000000101';
+      const token = new InvokeProcessor({
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'user-1',
+        usageId,
+        permissions: [PluginPermissionEnum['model:invoke']]
+      }).generateToken();
+      mocks.createChatCompletion.mockResolvedValueOnce({
+        response: {
+          id: 'chatcmpl-no-tool',
+          object: 'chat.completion',
+          created: 1700000101,
+          model: 'gpt-4o-2024-11-20',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }
+          ],
+          usage: {
+            prompt_tokens: 7,
+            completion_tokens: 3,
+            prompt_tokens_details: { cached_tokens: 0 }
+          }
+        },
+        isStreamResponse: false,
+        requestMeta: { usedUserOpenAIKey: false }
+      });
+      const { req, res } = createNextHttpContext({
+        headers: { authorization: `Bearer ${token}` },
+        body: { model: ACTIVE_SYSTEM_LLM_ID, messages: [{ role: 'user', content: 'Ask' }] }
+      });
+      await completionsRoute(req, res);
+      expect(mocks.pushChatItemUsage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          usageId,
+          nodeUsages: [
+            expect.objectContaining({ itemType: UsageItemTypeEnum.chat, cacheReadTokens: 0 })
+          ]
+        })
+      );
+    });
+
+    it('routes an evaluation tool call using the signed lease and skips the standalone plugin order', async () => {
+      const token = createInvokeToken({ usageId: '', evaluation });
+      mocks.createChatCompletion.mockResolvedValueOnce({
+        response: {
+          id: 'chatcmpl-eval',
+          object: 'chat.completion',
+          created: 1700000101,
+          model: 'gpt-4o-2024-11-20',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 }
+        },
+        isStreamResponse: false,
+        requestMeta: { usedUserOpenAIKey: false }
+      });
+      const { req, res } = createNextHttpContext({
+        headers: { authorization: `Bearer ${token}` },
+        body: { model: ACTIVE_SYSTEM_LLM_ID, messages: [{ role: 'user', content: 'Analyze this' }] }
+      });
+      await completionsRoute(req, res);
+      expect(mocks.pushChatItemUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          evaluation,
+          usageId: evaluation.usageId,
+          nodeUsages: [expect.objectContaining({ inputTokens: 100, outputTokens: 50 })]
+        })
+      );
+      expect(mocks.createUsage).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+      'streams the remaining choice immediately after the first finishes (interrupted=%s)',
+      async (interrupted) => {
+        const token = createInvokeToken({ evaluation });
+        const { req, res } = createNextHttpContext({
+          headers: { authorization: `Bearer ${token}` },
+          body: {
+            model: ACTIVE_SYSTEM_LLM_ID,
+            messages: [{ role: 'user', content: 'Ask' }],
+            stream: true,
+            n: 2
+          }
+        });
+        const write = vi.spyOn(res, 'write');
+        const output = () => write.mock.calls.map(([frame]) => String(frame)).join('');
+        let beforeEnd = '';
+        const meta = {
+          id: 'chatcmpl-two',
+          created: 1700000101,
+          model: 'gpt-4o-2024-11-20',
+          object: 'chat.completion.chunk'
+        };
+        async function* stream() {
+          yield {
+            ...meta,
+            choices: [
+              { index: 0, delta: { content: 'A' }, finish_reason: 'stop' },
+              { index: 1, delta: { content: 'B' }, finish_reason: null }
+            ]
+          };
+          yield { ...meta, choices: [{ index: 1, delta: { content: 'C' }, finish_reason: null }] };
+          beforeEnd = output();
+          if (interrupted) throw new Error('Interrupted');
+          yield { ...meta, choices: [{ index: 1, delta: {}, finish_reason: 'stop' }] };
+          yield {
+            ...meta,
+            choices: [],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+          };
+        }
+        mocks.createChatCompletion.mockResolvedValueOnce({
+          response: Object.assign(stream(), { controller: { abort: vi.fn() } }),
+          isStreamResponse: true,
+          requestMeta: { usedUserOpenAIKey: false }
+        });
+        await completionsRoute(req, res);
+        expect(beforeEnd).toMatch(/"content":"A".*"content":"B".*"content":"C"/s);
+        expect(output()).toContain(interrupted ? 'event: error' : '[DONE]');
+        expect(output().includes('[DONE]')).toBe(!interrupted);
+        expect(mocks.pushChatItemUsage).toHaveBeenCalledTimes(1);
+        expect(res.writableEnded).toBe(true);
+      }
+    );
+
     it('pushes usage item via pushChatItemUsage for non-streaming calls with resolved tool name and computed points', async () => {
       const usageId = '67f000000000000000000101';
       const token = createInvokeToken({
@@ -924,12 +1170,15 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 100,
             outputTokens: 50,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
+            totalTokens: 150,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined,
             totalPoints: 0.2
           }
         ]
@@ -974,12 +1223,15 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 100,
             outputTokens: 50,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
+            totalTokens: 150,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined,
             totalPoints: 0
           }
         ]
@@ -1056,12 +1308,15 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId: sharedUsageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 40,
             outputTokens: 10,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
+            totalTokens: 50,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined,
             totalPoints: 0.06
           }
         ]
@@ -1071,12 +1326,15 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId: sharedUsageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 120,
             outputTokens: 30,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
+            totalTokens: 150,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined,
             totalPoints: 0.18
           }
         ]
@@ -1143,12 +1401,15 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 25,
             outputTokens: 15,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
+            totalTokens: 40,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined,
             totalPoints: 0.055
           }
         ]
@@ -1230,12 +1491,14 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: '联网搜索工具',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 32,
             outputTokens: 14,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined,
             totalPoints: 0.06
           }
         ]
@@ -1353,12 +1616,14 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: '联网搜索工具',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 20,
             outputTokens: 25,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined,
             totalPoints: 0.07
           }
         ]
@@ -1422,15 +1687,30 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         source: UsageSourceEnum.plugin,
         list: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            relatedObjectType: 'tool',
+            relatedObjectId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             amount: 0.1,
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 50,
             outputTokens: 25,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0
+            totalTokens: 75,
+            cacheReadTokens: undefined,
+            cacheCreationTokens: undefined
           }
         ]
+      });
+
+      const event = SubmitUsageSchema.parse({
+        eventId: '67f000000000000000000001',
+        occurredAt: new Date(),
+        teamId: '67f000000000000000000002',
+        detailMode: 'create',
+        usage: { ...mocks.createUsage.mock.calls[0][0], tmbId: '67f000000000000000000003' }
+      });
+      expect(event).toMatchObject({
+        usage: { list: [{ relatedObjectType: 'tool', relatedObjectId: 'systemTool-webSearch' }] }
       });
 
       // 场景 B：无 usageId 且 toolId 属于本地调试（debug:tmbId:... 或 debug-...）-> 跳过兜底计费
@@ -1744,10 +2024,13 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         usageId,
         nodeUsages: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            toolId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 1000,
             outputTokens: 100,
+            totalTokens: 1100,
             cacheReadTokens: 500,
             cacheCreationTokens: 200,
             totalPoints: 0.9
@@ -1834,11 +2117,15 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         source: UsageSourceEnum.plugin,
         list: [
           {
+            itemType: UsageItemTypeEnum.chat,
+            relatedObjectType: 'tool',
+            relatedObjectId: 'systemTool-webSearch',
             moduleName: 'Web Search Tool',
             amount: 0.9,
             modelId: ACTIVE_SYSTEM_LLM_ID,
             inputTokens: 1000,
             outputTokens: 100,
+            totalTokens: 1100,
             cacheReadTokens: 500,
             cacheCreationTokens: 200
           }
@@ -2241,7 +2528,11 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       expect(mocks.pushChatItemUsage).not.toHaveBeenCalled();
 
       // D) Streaming SSE emitting malformed choice without delta or empty choices without usage -> emits event: error, no billing
-      for (const badChunk of [{ choices: [{}] }, { choices: [] }]) {
+      for (const badChunk of [
+        { choices: [{}] },
+        { choices: [] },
+        { choices: [], usage: { total_tokens: 1.5 } }
+      ]) {
         async function* badChunkStream() {
           yield badChunk as any;
         }

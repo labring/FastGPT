@@ -198,6 +198,7 @@ export type WorkflowDebugResponse = z.infer<typeof WorkflowDebugResponseSchema>;
  * ============================================================================ */
 
 export const OptimizeCodeBodySchema = z.object({
+  appId: ObjectIdSchema.optional().meta({ description: '正在编辑的应用 ID' }),
   optimizerInput: z.string().meta({
     example: '编写一个 JavaScript 函数，将输入数组去重后按升序返回。',
     description: '代码节点的生成或优化要求'

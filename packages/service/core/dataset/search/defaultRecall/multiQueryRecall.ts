@@ -396,8 +396,8 @@ export const multiQueryRecall = async ({
   const usageMap = new Map<string, DatasetSearchEmbeddingUsage>();
   let tokens = 0;
   for (const output of completedOutputs) {
-    const groupTokens = output.tokens || 0;
-    if (groupTokens <= 0) continue;
+    const groupTokens = output.tokens;
+    if (groupTokens === undefined) continue;
     tokens += groupTokens;
     const existing = usageMap.get(output.model.modelId);
     if (existing) {

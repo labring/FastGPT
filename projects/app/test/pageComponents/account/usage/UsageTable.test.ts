@@ -1,14 +1,14 @@
-import { JSDOM } from 'jsdom';
+// @vitest-environment jsdom
+
 import React, { act } from 'react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { GetUsageBodyType } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import type { DateRangeType } from '@fastgpt/web/components/common/DateRangePicker';
-import type { MultiSelectFilterValue } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import type { UsageFilterController } from '@/pageComponents/account/usage/useUsageFilterController';
 import UsagePage from '@/pages/account/usage';
 import { contextFor } from './fixtures';
@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   getUserUsages: vi.fn(),
   getDashboardData: vi.fn(),
   getUsageFilterOptions: vi.fn(),
+  downloadFetch: vi.fn(),
   toast: vi.fn(),
   userInfo: {
     team: {
@@ -27,11 +28,8 @@ const mocks = vi.hoisted(() => ({
       }
     }
   },
+  detail: vi.fn(),
   latestController: undefined as UsageFilterController | undefined,
-  latestSourceChange: undefined as
-    | ((value: MultiSelectFilterValue<UsageSourceEnum>) => void)
-    | undefined,
-  latestSourceValue: undefined as MultiSelectFilterValue<UsageSourceEnum> | undefined,
   latestDateSuccess: undefined as ((range: DateRangeType) => void) | undefined
 }));
 
@@ -47,13 +45,18 @@ vi.mock('next/router', () => ({
   useRouter: () => ({ query: {}, replace: vi.fn(), pathname: '/account/usage' })
 }));
 vi.mock('next/dynamic', () => ({
-  default: () => () => null
+  default: () => (props: unknown) => {
+    mocks.detail(props);
+    return null;
+  }
 }));
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key })
+  useSafeTranslation: () => ({
+    t: (key: string) => (key === 'common:support.wallet.usage.Optimize Prompt' ? '提示词优化' : key)
+  })
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({
   useToast: () => ({ toast: mocks.toast })
@@ -76,8 +79,10 @@ vi.mock('@/pageComponents/account/AccountContainer', () => ({
   default: ({ children }: { children: React.ReactNode }) =>
     React.createElement('div', { 'data-testid': 'account-container' }, children)
 }));
-vi.mock('@/pageComponents/account/usage/UsageExportButton', () => ({
-  default: () => null
+vi.mock('@/web/common/system/utils', () => ({ downloadFetch: mocks.downloadFetch }));
+vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
+  default: ({ onConfirm }: { onConfirm: () => void }) =>
+    React.createElement('button', { onClick: onConfirm }, 'confirm export')
 }));
 vi.mock('@/pageComponents/account/usage/UsageRechargeModal', () => ({
   default: () => null
@@ -97,34 +102,9 @@ vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({
 vi.mock('@fastgpt/web/components/common/Tabs/FillRowTabs', () => ({
   default: () => null
 }));
-vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
-  const actual = await vi.importActual<typeof import('@fastgpt/web/components/common/TagFilter')>(
-    '@fastgpt/web/components/common/TagFilter'
-  );
-  return {
-    ...actual,
-    useCommonFilterLabels: () => ({
-      all: 'common:All',
-      searchPlaceholder: 'common:Search',
-      emptyText: 'common:No_data',
-      selectedSelf: 'common:filter_me'
-    }),
-    MultiSelectFilter: ({
-      value,
-      onChange
-    }: {
-      value: MultiSelectFilterValue<UsageSourceEnum>;
-      onChange: (next: MultiSelectFilterValue<UsageSourceEnum>) => void;
-    }) => {
-      mocks.latestSourceValue = value;
-      mocks.latestSourceChange = onChange;
-      return null;
-    }
-  };
-});
 
-describe('UsageTableList empty state', () => {
-  let dom: JSDOM;
+describe('UsageTableList', () => {
+  let container: HTMLDivElement;
   let root: Root;
 
   const flush = () =>
@@ -139,20 +119,39 @@ describe('UsageTableList empty state', () => {
     await flush();
   };
 
+  const openTypeFilter = async () => {
+    const trigger = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.startsWith('account_usage:user_type')
+    );
+    if (!trigger) throw new Error('Missing usage type filter');
+    await act(async () => trigger.click());
+    await flush();
+    return trigger;
+  };
+
+  const clickOption = async (label: string) => {
+    const option = Array.from(document.querySelectorAll('button, label')).find(
+      (element) => element.textContent === label
+    );
+    if (!(option instanceof HTMLElement)) throw new Error(label);
+    await act(async () => option.click());
+    await flush();
+  };
+
   const findClearButton = () =>
-    Array.from(dom.window.document.querySelectorAll('button')).find(
+    Array.from(document.querySelectorAll('button')).find(
       (btn) => btn.textContent === 'account_usage:clear_filters'
     );
 
   const expectGenericEmptyState = () => {
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_usage_records');
-    expect(dom.window.document.body.textContent).not.toContain('account_usage:no_matching_records');
+    expect(document.body.textContent).toContain('account_usage:no_usage_records');
+    expect(document.body.textContent).not.toContain('account_usage:no_matching_records');
     expect(findClearButton()).toBeUndefined();
   };
 
   const expectFilteredEmptyState = () => {
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_matching_records');
-    expect(dom.window.document.body.textContent).not.toContain('account_usage:no_usage_records');
+    expect(document.body.textContent).toContain('account_usage:no_matching_records');
+    expect(document.body.textContent).not.toContain('account_usage:no_usage_records');
     const clearButton = findClearButton();
     expect(clearButton).toBeDefined();
     return clearButton!;
@@ -160,27 +159,17 @@ describe('UsageTableList empty state', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
-      url: 'http://localhost',
-      pretendToBeVisual: true
-    });
     vi.stubGlobal('React', React);
-    vi.stubGlobal('window', dom.window);
-    vi.stubGlobal('document', dom.window.document);
-    vi.stubGlobal('navigator', dom.window.navigator);
-    vi.stubGlobal('Element', dom.window.Element);
-    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
-    vi.stubGlobal('Image', dom.window.Image);
-    vi.stubGlobal('SVGElement', dom.window.SVGElement);
-    vi.stubGlobal('Node', dom.window.Node);
-    vi.stubGlobal('Event', dom.window.Event);
-    vi.stubGlobal('MouseEvent', dom.window.MouseEvent);
-    vi.stubGlobal('FocusEvent', dom.window.FocusEvent);
-    vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle);
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
-      setTimeout(() => cb(0), 0)
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
     );
-    vi.stubGlobal('cancelAnimationFrame', clearTimeout);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     mocks.userInfo = {
@@ -193,9 +182,9 @@ describe('UsageTableList empty state', () => {
       }
     };
     mocks.latestController = undefined;
-    mocks.latestSourceChange = undefined;
-    mocks.latestSourceValue = undefined;
+
     mocks.latestDateSuccess = undefined;
+    mocks.downloadFetch.mockReset();
     mocks.toast.mockReset();
     mocks.getUserUsages.mockReset().mockImplementation(async (body: GetUsageBodyType) => ({
       list: [],
@@ -203,14 +192,122 @@ describe('UsageTableList empty state', () => {
       context: contextFor(body.subjectFilter, mocks.userInfo.team.permission.hasManagePer)
     }));
 
-    root = createRoot(dom.window.document.getElementById('root')!);
+    root = createRoot(container);
   });
 
   afterEach(async () => {
     await act(async () => root.unmount());
     vi.useRealTimers();
-    dom.window.close();
+    container.remove();
     vi.unstubAllGlobals();
+  });
+
+  it('opens details with one request and uses the returned order instead of the stale summary', async () => {
+    const summary = {
+      id: '68ee0bd23d17260b7829b139',
+      time: new Date(),
+      source: UNKNOWN_ENUM_VALUE,
+      totalPoints: 0,
+      totalTokens: 0,
+      list: []
+    };
+    const detail = {
+      ...summary,
+      totalPoints: 1,
+      totalTokens: 5,
+      list: [{ moduleName: 'Chat', amount: 1, totalTokens: 5 }]
+    };
+    const page = { total: 1, context: contextFor() };
+    mocks.getUserUsages.mockResolvedValue({ ...page, list: [summary] });
+    await renderPage();
+    expect(mocks.getUserUsages).toHaveBeenCalledWith(
+      expect.objectContaining({ summaryOnly: true })
+    );
+    mocks.getUserUsages.mockClear().mockResolvedValue({ ...page, list: [detail] });
+    await clickOption('account_usage:details');
+    expect(mocks.getUserUsages).toHaveBeenCalledTimes(1);
+    expect(mocks.getUserUsages.mock.calls[0][0].usageId).toBe(summary.id);
+    expect(mocks.getUserUsages.mock.calls[0][0].summaryOnly).not.toBe(true);
+    expect(mocks.detail).toHaveBeenCalledWith(expect.objectContaining({ usage: detail }));
+  });
+
+  it('limits scenes to one category and falls back to the full category on last deselection', async () => {
+    await renderPage();
+    const params = () => mocks.getUserUsages.mock.lastCall?.[0];
+    expect(
+      Array.from(document.querySelectorAll('thead:not([aria-hidden]) th'), (th) => th.textContent)
+    ).toEqual([
+      'common:user.Time',
+      'account_usage:member',
+      'account_usage:user_type',
+      'account_usage:related_object',
+      'account_usage:token_length',
+      'account_usage:total_points',
+      'common:Operation'
+    ]);
+    const typeTrigger = await openTypeFilter();
+    const clear = () =>
+      Array.from(document.querySelectorAll('button')).find(
+        (button) => button.textContent === 'common:Clear'
+      );
+    expect(clear()?.disabled).toBe(true);
+    expect(document.body.textContent).toContain('account_usage:all_selected');
+    expect(document.body.textContent).not.toContain('account_usage:source');
+    await clickOption('account_usage:category_debug');
+    expect(clear()?.disabled).toBe(false);
+    expect(params().usageCategory).toBe('debug');
+    expect(params().usageScenes).toBeUndefined();
+    await clickOption('account_usage:category_app');
+    expect(params().usageScenes).toEqual(['app']);
+    expect(document.body.textContent).toContain(
+      'account_usage:category_debug-account_usage:category_app'
+    );
+    await clickOption('account_usage:category_app');
+    expect(params().usageCategory).toBe('debug');
+    expect(params().usageScenes).toBeUndefined();
+    await clickOption('account_usage:category_node');
+    await clickOption('account_usage:category_app');
+    expect(document.body.textContent).toContain(
+      'account_usage:category_debug-account_usage:scene_count'
+    );
+    const active = document.querySelectorAll('button[aria-pressed="true"] > :not(style)');
+    expect(Array.from(active, (element) => element.textContent)).toContain('2');
+    await clickOption('account_usage:category_dataset');
+    expect(params().usageCategory).toBe('dataset');
+    expect(params().usageScenes).toBeUndefined();
+    await clickOption('account_usage:category_training');
+    expect(params().usageScenes).toEqual(['training']);
+    clear()?.focus();
+    await clickOption('common:Clear');
+    expect(params().usageCategory).toBeUndefined();
+    expect(params().usageScenes).toBeUndefined();
+    expect(clear()?.disabled).toBe(true);
+    expect(document.activeElement?.textContent).toBe('common:All');
+    expect(typeTrigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('exports translated project names for current and legacy usage records', async () => {
+    await renderPage();
+    mocks.getUsageFilterOptions.mockResolvedValueOnce({ context: contextFor(undefined, true) });
+    const confirm = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'confirm export'
+    );
+    await act(async () => confirm?.click());
+
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadFetch.mock.calls[0][0].body.title).toBe(
+      'common:user.Time,account_usage:member,account_usage:user_type,account_usage:related_object,account_usage:token_length,account_usage:total_points'
+    );
+    expect(mocks.downloadFetch.mock.calls[0][0].body.appNameMap).toMatchObject({
+      'common:support.wallet.usage.Optimize Prompt': '提示词优化',
+      'common:support.wallet.usage.Code Copilot': 'common:support.wallet.usage.Code Copilot',
+      'account_usage:pdf_enhanced_parse': 'account_usage:pdf_enhanced_parse',
+      'common:core.app.Question Guide': 'common:core.app.Question Guide',
+      'core.app.Question Guide': 'common:core.app.Question Guide',
+      'common:support.wallet.usage.Whisper': 'common:support.wallet.usage.Whisper',
+      'support.wallet.usage.Whisper': 'common:support.wallet.usage.Whisper',
+      'core.dataset.training.Auto mode': 'common:core.dataset.training.Auto mode'
+    });
   });
 
   it('renders generic no_usage_records without clear button for unfiltered admin states', async () => {
@@ -224,12 +321,6 @@ describe('UsageTableList empty state', () => {
       await flush();
       expectGenericEmptyState();
     }
-
-    await act(async () => {
-      mocks.latestSourceChange?.({ mode: 'selected', values: [] });
-    });
-    await flush();
-    expectGenericEmptyState();
   });
 
   it('renders generic no_usage_records for ordinary members even if context carries stale subject ids', async () => {
@@ -301,7 +392,7 @@ describe('UsageTableList empty state', () => {
     }
   );
 
-  it('clears both subject and source filters while keeping the selected date range on UsagePage', async () => {
+  it('clears both subject and type filters while keeping the selected date range on UsagePage', async () => {
     await renderPage();
     expectGenericEmptyState();
 
@@ -309,6 +400,10 @@ describe('UsageTableList empty state', () => {
       from: new Date('2026-11-01T00:00:00.000Z'),
       to: new Date('2026-11-05T00:00:00.000Z')
     };
+    await openTypeFilter();
+    await clickOption('account_usage:category_debug');
+    await clickOption('account_usage:category_app');
+    await clickOption('account_usage:category_node');
     await act(async () => {
       mocks.latestDateSuccess?.(customRange);
       mocks.latestController?.changeType('department');
@@ -317,7 +412,6 @@ describe('UsageTableList empty state', () => {
         name: 'Engineering',
         status: TeamMemberStatusEnum.active
       });
-      mocks.latestSourceChange?.({ mode: 'selected', values: [UsageSourceEnum.share] });
     });
     await flush();
 
@@ -327,9 +421,9 @@ describe('UsageTableList empty state', () => {
       type: 'department',
       ids: ['300000000000000000000001']
     });
-    expect(mocks.latestSourceValue).toEqual({
-      mode: 'selected',
-      values: [UsageSourceEnum.share]
+    expect(mocks.latestController?.requestParams).toMatchObject({
+      usageCategory: 'debug',
+      usageScenes: ['app', 'node']
     });
 
     const clearButton = expectFilteredEmptyState();
@@ -339,14 +433,15 @@ describe('UsageTableList empty state', () => {
     await flush();
 
     expect(mocks.latestController?.subjectFilter).toEqual({ type: 'department', ids: [] });
-    expect(mocks.latestSourceValue).toEqual({ mode: 'all', values: [] });
-    expect(mocks.latestController?.requestParams.sources).toBeUndefined();
+    expect(mocks.latestController?.requestParams.usageCategory).toBeUndefined();
+    expect(mocks.latestController?.requestParams.usageScenes).toBeUndefined();
+    expect(mocks.latestController?.requestParams.sourceChannel).toBeUndefined();
     expect(mocks.latestController?.requestParams.dateStart).toBe(dateStartBeforeClear);
     expect(mocks.latestController?.requestParams.dateEnd).toBe(dateEndBeforeClear);
     expectGenericEmptyState();
   });
 
-  it('clears source filter for admins and ordinary members without touching subject type', async () => {
+  it('clears type filter for admins and ordinary members without touching subject type', async () => {
     for (const hasManagePer of [true, false]) {
       mocks.userInfo = {
         team: {
@@ -363,9 +458,9 @@ describe('UsageTableList empty state', () => {
         if (hasManagePer) {
           mocks.latestController?.changeType('group');
         }
-        mocks.latestSourceChange?.({ mode: 'selected', values: [UsageSourceEnum.api] });
       });
-      await flush();
+      await openTypeFilter();
+      await clickOption('account_usage:category_debug');
 
       const clearButton = expectFilteredEmptyState();
       await act(async () => {
@@ -373,8 +468,9 @@ describe('UsageTableList empty state', () => {
       });
       await flush();
 
-      expect(mocks.latestSourceValue).toEqual({ mode: 'all', values: [] });
-      expect(mocks.latestController?.requestParams.sources).toBeUndefined();
+      expect(mocks.latestController?.requestParams.usageCategory).toBeUndefined();
+      expect(mocks.latestController?.requestParams.usageScenes).toBeUndefined();
+      expect(mocks.latestController?.requestParams.sourceChannel).toBeUndefined();
       expect(mocks.latestController?.subjectFilter).toEqual({
         type: hasManagePer ? 'group' : 'member',
         ids: []
@@ -382,17 +478,20 @@ describe('UsageTableList empty state', () => {
       expectGenericEmptyState();
 
       await act(async () => root.unmount());
-      root = createRoot(dom.window.document.getElementById('root')!);
+      root = createRoot(container);
     }
   });
 
-  it('renders common:UnKnow for rows with unknown usage source', async () => {
+  it.each([
+    ['Legacy App', 'Legacy App'],
+    ['core.dataset.training.Auto mode', 'common:core.dataset.training.Auto mode']
+  ])('shows the legacy object %s with an unknown source', async (appName, expected) => {
     mocks.getUserUsages.mockResolvedValue({
       list: [
         {
           id: '68ee0bd23d17260b7829b139',
           time: new Date('2026-11-01T00:00:00.000Z'),
-          appName: 'Legacy App',
+          appName,
           source: UNKNOWN_ENUM_VALUE,
           totalPoints: 3,
           list: [],
@@ -404,6 +503,7 @@ describe('UsageTableList empty state', () => {
     });
 
     await renderPage();
-    expect(dom.window.document.body.textContent).toContain('common:UnKnow');
+    expect(document.body.textContent).toContain('common:UnKnow');
+    expect(document.body.textContent).toContain(expected);
   });
 });

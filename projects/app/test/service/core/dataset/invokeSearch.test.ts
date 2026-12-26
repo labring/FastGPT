@@ -914,52 +914,61 @@ describe('searchDatasetForInvoke', () => {
     });
   });
 
-  it('pushes usage to active chat usage record when usageId is present and tracks search', async () => {
-    await searchDatasetForInvoke({
-      params,
-      session: {
-        appId: 'app-1',
-        chatId: 'chat-1',
-        uId: 'user-1',
-        teamId: 'team-1',
-        tmbId: 'member-1',
-        usageId: 'usage-1',
-        toolId: 'systemTool-kbHelper',
-        permissions: [PluginPermissionEnum['dataset:read']],
-        authorizedDatasetIds: [DATASET_SNAPSHOT_ID]
-      },
-      resolveToolName: async () => 'KB Helper'
-    });
+  it.each([false, true])(
+    'attributes tool search usage to a chat or evaluation (evaluation=%s)',
+    async (isEvaluation) => {
+      const evaluation = {
+        usageId: '67f000000000000000000101',
+        id: '67f000000000000000000102',
+        claimToken: 'lease',
+        leaseMs: 60000
+      };
+      await searchDatasetForInvoke({
+        params,
+        session: {
+          appId: 'app-1',
+          chatId: 'chat-1',
+          uId: 'user-1',
+          teamId: 'team-1',
+          tmbId: 'member-1',
+          ...(isEvaluation ? { evaluation } : { usageId: 'usage-1' }),
+          toolId: 'systemTool-kbHelper',
+          permissions: [PluginPermissionEnum['dataset:read']],
+          authorizedDatasetIds: [DATASET_SNAPSHOT_ID]
+        },
+        resolveToolName: async () => 'KB Helper'
+      });
 
-    expect(mocks.assertTeamFrequencyLimit).toHaveBeenCalledWith({
-      teamId: 'team-1',
-      type: 'chat'
-    });
-    expect(mocks.checkTeamAIPoints).toHaveBeenCalledWith('team-1');
-    expect(mocks.pushChatItemUsage).toHaveBeenCalledWith({
-      teamId: 'team-1',
-      usageId: 'usage-1',
-      nodeUsages: [
-        expect.objectContaining({
-          moduleName: 'KB Helper',
-          modelId: EMBEDDING_SNAPSHOT_MODEL_ID,
-          inputTokens: 100,
-          totalPoints: 100
-        }),
-        expect.objectContaining({
-          moduleName: 'KB Helper',
-          modelId: RERANK_MODEL_ID,
-          inputTokens: 50,
-          totalPoints: 50
-        })
-      ]
-    });
-    expect(mocks.createUsage).not.toHaveBeenCalled();
-    expect(vi.mocked(pushTrack.datasetSearch)).toHaveBeenCalledWith({
-      teamId: 'team-1',
-      datasetIds: [DATASET_SNAPSHOT_ID]
-    });
-  });
+      expect(mocks.assertTeamFrequencyLimit).toHaveBeenCalledWith({
+        teamId: 'team-1',
+        type: 'chat'
+      });
+      expect(mocks.checkTeamAIPoints).toHaveBeenCalledWith('team-1');
+      expect(mocks.pushChatItemUsage).toHaveBeenCalledWith({
+        teamId: 'team-1',
+        ...(isEvaluation ? { usageId: evaluation.usageId, evaluation } : { usageId: 'usage-1' }),
+        nodeUsages: [
+          expect.objectContaining({
+            moduleName: 'KB Helper',
+            modelId: EMBEDDING_SNAPSHOT_MODEL_ID,
+            inputTokens: 100,
+            totalPoints: 100
+          }),
+          expect.objectContaining({
+            moduleName: 'KB Helper',
+            modelId: RERANK_MODEL_ID,
+            inputTokens: 50,
+            totalPoints: 50
+          })
+        ]
+      });
+      expect(mocks.createUsage).not.toHaveBeenCalled();
+      expect(vi.mocked(pushTrack.datasetSearch)).toHaveBeenCalledWith({
+        teamId: 'team-1',
+        datasetIds: [DATASET_SNAPSHOT_ID]
+      });
+    }
+  );
 
   it('creates standalone plugin usage when usageId is absent for non-debug tools', async () => {
     await searchDatasetForInvoke({

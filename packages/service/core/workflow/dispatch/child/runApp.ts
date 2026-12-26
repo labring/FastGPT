@@ -1,3 +1,6 @@
+import { PendingUsageSchema, workflowSummary } from '../utils/usage';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import z from 'zod';
 import type {
   ChatItemMiniType,
@@ -49,6 +52,7 @@ import { getUserChatInfo } from '../../../../support/user/team/utils';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
 
 export const ChildWorkflowCheckpointStateSchema = z.object({
+  pendingUsage: PendingUsageSchema,
   childVariables: z.record(z.string(), z.any()).optional(),
   clearedVariableKeys: z.array(z.string()).optional(),
   childMemories: z.record(z.string(), z.any()).optional()
@@ -143,6 +147,7 @@ export type ExecuteChildWorkflowParams = Omit<
   restoredCheckpointState?: ChildWorkflowCheckpointState;
   stream: boolean;
   workflowStreamResponse?: WorkflowResponseType;
+  workflowToolCharge?: { waivePoints: boolean };
   runtimeControlOverrides?: Partial<WorkflowRuntimeControl>;
   nodeResponseScopeOverrides?: Omit<WorkflowNodeResponseScopeOptions, 'workflowRuntimeSummary'>;
   prepareExecution?: (params: ExecuteChildWorkflowPrepareParams) => {
@@ -174,6 +179,7 @@ export const executeChildWorkflow = async ({
   stream,
   workflowStreamResponse,
   runtimeControlOverrides,
+  workflowToolCharge,
   nodeResponseScopeOverrides,
   prepareExecution,
   getCheckpointExtraState,
@@ -259,7 +265,26 @@ export const executeChildWorkflow = async ({
       const effectiveQuery = prepared?.query ?? childQuery;
 
       const derivedParentContext = getWorkflowContext();
+      const summary = workflowSummary({
+        usageId: workflowProps.usageId,
+        scopePath: parentCheckpointContext?.scopePath,
+        call: { kind: workflowToolCharge ? 'tool' : 'app', targetId: childRunningAppInfo.sourceId },
+        pending: isResumingChild ? restoredState?.pendingUsage : undefined
+      });
+      const { summaryId } = summary;
+      const parentCharge = derivedParentContext.parentCharge;
+      const charge = parentCharge ?? {
+        summaryId,
+        moduleName: childRunningAppInfo.name,
+        ...(workflowToolCharge
+          ? { itemType: UsageItemTypeEnum.toolCall as const, toolId: childRunningAppInfo.sourceId }
+          : { itemType: UsageItemTypeEnum.appCall as const, appId: childRunningAppInfo.sourceId })
+      };
       const childContext = derivedParentContext.getChildContext({
+        parentCharge: {
+          ...charge,
+          waivePoints: parentCharge?.waivePoints || workflowToolCharge?.waivePoints
+        },
         workflowStreamResponse,
         memoryContext: childMemoryContext,
         checkpointContext: childCheckpointContext,
@@ -296,7 +321,12 @@ export const executeChildWorkflow = async ({
         isStopping,
         storeVariables: isSuspended ? childrenVariableState.toStoreRecord() : undefined,
         childMemoryContext,
-        extraState: isSuspended ? getCheckpointExtraState?.(result) : undefined
+        extraState: isSuspended
+          ? {
+              ...getCheckpointExtraState?.(result),
+              ...summary.checkpoint()
+            }
+          : undefined
       });
 
       const runtimeSummary = getWorkflowRuntimeSummary({
@@ -305,6 +335,7 @@ export const executeChildWorkflow = async ({
 
       return {
         ...result,
+        summaryId,
         childRunningAppInfo,
         runtimeSummary,
         isSuspended,
@@ -420,7 +451,17 @@ export const runChildAppWorkflow = async ({
     (sum, item) => sum + safePoints(item.totalPoints),
     0
   );
-  workflowProps.usagePush?.([{ moduleName: appData.name, totalPoints }]);
+  if (workflowResult.flowUsages.length)
+    workflowProps.usagePush?.([
+      {
+        itemType: UsageItemTypeEnum.appCall,
+        appId,
+        summaryId: workflowResult.summaryId,
+        moduleName: appData.name,
+        totalPoints,
+        ...summarizeUsage(workflowResult.flowUsages)
+      }
+    ]);
   workflowProps.nodeSummary?.mergeNodeSummary({
     llmInputTokens: runtimeSummary.llmInputTokens,
     llmOutputTokens: runtimeSummary.llmOutputTokens,

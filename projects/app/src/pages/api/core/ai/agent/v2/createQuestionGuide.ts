@@ -1,3 +1,5 @@
+import { getChatUsageOrigin } from '@fastgpt/service/support/wallet/usage/controller';
+import { getUsageTarget, authType2UsageSource } from '@/service/support/wallet/usage/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { pushQuestionGuideUsage } from '@/service/support/wallet/usage/push';
@@ -11,7 +13,7 @@ import type { NextApiResponse } from 'next';
 
 import type { AppQGConfigType } from '@fastgpt/global/core/app/type';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import {
   CreateQuestionGuideResponseSchema,
@@ -45,8 +47,11 @@ async function handler(
     teamId,
     isRoot,
     authType,
+    app: usageApp,
+    skill: usageSkill,
     sourceType: resolvedSourceType,
-    sourceId: resolvedSourceId
+    sourceId: resolvedSourceId,
+    chat
   } = await authChatTargetCrud({
     customUid,
     authProxy,
@@ -117,7 +122,14 @@ async function handler(
       })
     });
 
-  const { result, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
+  // 调试会话也可由 API Key 访问，按本次鉴权入口确定渠道。
+  const origin = getChatUsageOrigin({
+    debug: authType === AuthUserTypeEnum.token && chat?.source === ChatSourceEnum.test,
+    relatedObjectName: usageSkill?.name || usageApp?.name || undefined,
+    ...getUsageTarget(resolvedSourceType, resolvedSourceId),
+    source: authType2UsageSource({ authType })
+  });
+  const { result, calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
     await createQuestionGuide({
       messages,
       model: qgModelData,
@@ -126,7 +138,9 @@ async function handler(
     });
 
   await pushQuestionGuideUsage({
+    origin,
     model: qgModelData,
+    calls,
     inputTokens,
     outputTokens,
     cacheReadTokens,

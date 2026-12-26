@@ -18,6 +18,7 @@ export const runAuxiliaryGeneration = async <T>({
   isRoot,
   lang,
   appName,
+  relatedObjectName,
   sourceType,
   sourceId,
   chatId,
@@ -64,6 +65,7 @@ export const runAuxiliaryGeneration = async <T>({
       teamId,
       tmbId,
       appName,
+      relatedObjectName,
       sourceType,
       sourceId,
       usageSource

@@ -1,3 +1,4 @@
+import { PendingUsageSchema, workflowSummary } from '../utils/usage';
 import z from 'zod';
 import {
   createWorkflowRuntimeSummary,
@@ -21,6 +22,7 @@ import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../type';
 import {
   collectResponseFeedbacks,
   getNodeErrResponse,
+  iterationCharge,
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
@@ -75,6 +77,7 @@ const LoopRunPendingSummarySchema = z.object({
 });
 
 const LoopRunCheckpointStateSchema = z.object({
+  pendingUsage: PendingUsageSchema,
   iteration: z.number().int().positive(),
   loopHistory: z.array(LoopRunHistoryItemSchema),
   pendingIterationSummary: LoopRunPendingSummarySchema.optional(),
@@ -94,7 +97,6 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     checkpointContext
   } = workflowContext;
   const { params, runtimeNodes, runtimeEdges, node } = props;
-  const { name } = node;
   const mode = params[NodeInputKeyEnum.loopRunMode] ?? LoopRunModeEnum.array;
   const childrenNodeIdList = params[NodeInputKeyEnum.childrenNodeIdList] ?? [];
   const inputArray = params[NodeInputKeyEnum.loopRunInputArray] ?? [];
@@ -249,7 +251,19 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     });
     const iterationVariableState = iterationStateSnapshot.variableContext;
     const currentWorkflowContext = getWorkflowContext();
+    const summary = workflowSummary({
+      usageId: props.usageId,
+      scopePath: checkpointContext?.scopePath,
+      call: { kind: 'loop', nodeId: props.node.nodeId, iteration },
+      pending: isResumeIteration ? restoredState?.pendingUsage : undefined
+    });
+    const charge = iterationCharge({
+      name: props.node.name,
+      iteration: iteration,
+      summaryId: summary.summaryId
+    });
     const iterationContext = currentWorkflowContext.getChildContext({
+      parentCharge: currentWorkflowContext.parentCharge ?? charge,
       workflowStreamResponse: iterationStateSnapshot.workflowStreamResponse,
       memoryContext: iterationMemoryContext,
       variableContext: iterationVariableState,
@@ -285,10 +299,9 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     const iterationRunningTime = +((Date.now() - iterationStartTime) / 1000).toFixed(2);
     assistantResponses.push(...response.assistantResponses);
     const iterationTotalPoints = pushSubWorkflowUsage({
+      charge,
       usagePush: props.usagePush,
-      response,
-      name,
-      iteration
+      response
     });
     props.nodeSummary.mergeNodeSummary({
       llmInputTokens: childRuntimeSummary.llmInputTokens,
@@ -347,6 +360,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       loopMemoryContext.merge(response[DispatchNodeResponseKeyEnum.memories]);
       const pausedLoopMemories = loopMemoryContext.getDelta();
       checkpointContext?.writeNodeState({
+        ...summary.checkpoint(),
         iteration,
         loopHistory,
         pendingIterationSummary,

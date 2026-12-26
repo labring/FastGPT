@@ -12,6 +12,7 @@ import { ReasoningEffortLevelSchema } from '../../core/ai/model/schema';
 import { ChatFileTypeEnum } from '../../core/chat/constants';
 import { ChatFileTypeReadSchema } from '../../core/chat/schema';
 import { DatasetSearchParamsSchema } from '../../core/dataset/search/type';
+import { getTokenCount } from '../../support/wallet/usage/tools';
 
 /* ============================================================================
  * API: 获取反向调用用户信息
@@ -349,19 +350,22 @@ export const InvokeChatCompletionsResponseSchema = z
 
 export type InvokeChatCompletionsResponseType = z.infer<typeof InvokeChatCompletionsResponseSchema>;
 
+// 兼容网关可能返回 null 或非整数，仍拒绝字符串计量。
+const upstreamTokenCount = z.number().nullish().transform(getTokenCount);
 const InvokeUpstreamUsageSchema = z
   .object({
-    prompt_tokens: z.number().finite().nonnegative().optional(),
-    completion_tokens: z.number().finite().nonnegative().optional(),
-    total_tokens: z.number().finite().nonnegative().optional()
+    prompt_tokens: upstreamTokenCount,
+    completion_tokens: upstreamTokenCount,
+    total_tokens: upstreamTokenCount
   })
   .passthrough()
-  .refine(
-    (usage) =>
-      usage.prompt_tokens !== undefined ||
-      usage.completion_tokens !== undefined ||
-      usage.total_tokens !== undefined,
-    { message: 'Upstream usage must contain token counts' }
+  // 有效回答可按缺失用量估算，只有无效用量的空 SSE 帧仍由分片校验拒绝。
+  .transform((usage) =>
+    usage.prompt_tokens !== undefined ||
+    usage.completion_tokens !== undefined ||
+    usage.total_tokens !== undefined
+      ? usage
+      : undefined
   );
 
 const InvokeUpstreamToolCallSchema = z

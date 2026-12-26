@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
@@ -232,6 +233,8 @@ export const dispatchTool = async ({
         usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
+        evaluation: workflowContext.evaluationUsage,
+        parentCharge: workflowContext.parentCharge,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail?.inputSchema,
         rawToolInput: Object.fromEntries(Object.entries(params)),
@@ -322,6 +325,8 @@ export const dispatchTool = async ({
         usages: [
           {
             moduleName: name,
+            itemType: UsageItemTypeEnum.toolCall,
+            toolId: tool.id,
             totalPoints: usagePoints
           }
         ]

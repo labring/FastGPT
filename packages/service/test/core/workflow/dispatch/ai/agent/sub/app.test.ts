@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
@@ -333,7 +334,15 @@ describe('agent sub app dispatchPlugin', () => {
       }
     });
     mocks.runWorkflow.mockResolvedValueOnce({
-      flowUsages: [{ moduleName: 'Child token/tool usage', totalPoints: 3 }],
+      flowUsages: [
+        {
+          moduleName: 'Child token/tool usage',
+          totalPoints: 3,
+          inputTokens: 27,
+          modelId: 'model',
+          itemType: UsageItemTypeEnum.chat
+        }
+      ],
       workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [
         {
           id: 'pluginOutputResponse',
@@ -357,8 +366,13 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBeUndefined();
     expect(result.usages).toEqual([
       {
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'commercial-system-workflow',
         moduleName: 'System Workflow',
-        totalPoints: expectedPoints
+        totalPoints: expectedPoints,
+        inputTokens: 27,
+        modelId: 'model',
+        summaryId: expect.any(String)
       }
     ]);
     expect(result.nodeResponse?.totalPoints).toBe(10);
@@ -394,6 +408,9 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.usages).toEqual([
       {
         moduleName: 'System Workflow',
+        summaryId: expect.any(String),
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'commercial-system-workflow',
         totalPoints: 0
       }
     ]);
@@ -428,6 +445,9 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.usages).toEqual([
       {
         moduleName: 'System Workflow',
+        summaryId: expect.any(String),
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'commercial-system-workflow',
         totalPoints: 0
       }
     ]);

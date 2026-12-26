@@ -1,3 +1,5 @@
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
+import { authEditorTarget } from '@/service/support/wallet/usage/editor';
 import { NextAPI } from '@/service/middleware/entry';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
@@ -7,7 +9,7 @@ import {
   OptimizeCodeResponseSchema,
   type OptimizeCodeBody
 } from '@fastgpt/global/openapi/core/workflow/api';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { responseWrite, sseErrRes } from '@fastgpt/service/common/response';
@@ -90,6 +92,7 @@ function main({paramName, paramRefer, paramType}) {
 
 async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseType) {
   const {
+    appId,
     optimizerInput,
     modelId,
     conversationHistory = []
@@ -104,6 +107,7 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       authToken: true,
       authApiKey: true
     });
+    const target = await authEditorTarget({ req, appId });
     const {
       models: [modelData]
     } = await assertAuthModels({
@@ -156,13 +160,14 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       }
     });
 
-    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = llmResponse.usage;
+    const { usage } = llmResponse;
     responseWrite({
       res,
       event: SseResponseEventEnum.answer,
       data: OptimizeCodeResponseSchema.parse('[DONE]')
     });
 
+    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage;
     const { totalPoints } = formatModelChars2Points({
       model: modelData,
       inputTokens,
@@ -176,18 +181,18 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       tmbId,
       appName: i18nT('common:support.wallet.usage.Code Copilot'),
       totalPoints,
+      usageCategory: 'buildAssist',
+      usageScene: 'codeCopilot',
+      sourceChannel: 'internal',
+      ...target,
       source: UsageSourceEnum.code_copilot,
-      list: [
-        {
-          moduleName: i18nT('common:support.wallet.usage.Code Copilot'),
-          amount: totalPoints,
-          modelId: modelData.modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
+      list: modelCallCharges(usage, totalPoints).map(({ totalPoints: amount, ...meter }) => ({
+        moduleName: i18nT('common:support.wallet.usage.Code Copilot'),
+        itemType: UsageItemTypeEnum.chat,
+        amount,
+        modelId: modelData.modelId,
+        ...meter
+      }))
     });
   } catch (error) {
     logger.error('Failed to optimize workflow code', { error });

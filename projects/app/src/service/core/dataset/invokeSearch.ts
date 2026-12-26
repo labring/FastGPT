@@ -317,21 +317,31 @@ export const searchDatasetForInvoke = ({
         });
         await checkTeamAIPoints(session.teamId);
       },
-      onUsage: async ({ items }) => {
+      onUsage: async ({ items, datasetId }) => {
         if (items.length === 0) return;
 
         try {
           const toolName = await resolveToolName();
-          const { list, totalPoints } = buildDatasetSearchUsageItems(items);
+          const { list, totalPoints } = buildDatasetSearchUsageItems(items, {
+            datasetId,
+            toolId: session.toolId
+          });
 
-          const usageId = session.usageId?.trim() ?? '';
+          const evaluation = session.evaluation;
+          const usageId = evaluation?.usageId ?? session.usageId?.trim() ?? '';
           if (usageId !== '') {
             await pushChatItemUsage({
+              ...(evaluation ? { evaluation } : {}),
+              ...(session.parentCharge ? { parentCharge: session.parentCharge } : {}),
               teamId: session.teamId,
               usageId,
               nodeUsages: list.map((item) => ({
+                itemType: item.itemType,
+                toolId: session.toolId,
+                datasetId,
                 moduleName: toolName,
                 modelId: item.modelId,
+                totalTokens: item.totalTokens,
                 inputTokens: item.inputTokens,
                 outputTokens: item.outputTokens,
                 cacheReadTokens: item.cacheReadTokens,

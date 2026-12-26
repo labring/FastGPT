@@ -973,6 +973,57 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
     }
   );
 
+  it.each(['same', 'other order', 'wrong row', 'invalid signature', 'old checkpoint'])(
+    'only reuses the pending charge for the same iteration (%s)',
+    async (mode) => {
+      const usageId = '68ad85a7463006c963799a06';
+      const props = makeProps({
+        [NodeInputKeyEnum.loopRunMode]: LoopRunModeEnum.array,
+        [NodeInputKeyEnum.loopRunInputArray]: ['a', 'b'],
+        [NodeInputKeyEnum.childrenNodeIdList]: ['startNode', 'chatNode']
+      });
+      const checkpointContext = createWorkflowCheckpointContext();
+      const interrupt = makeLoopBodyInterrupt();
+      const first = { moduleName: 'call', modelId: 'A', totalPoints: 1, totalTokens: 10 };
+      const next = { ...first, modelId: 'B', totalTokens: 15 };
+      runWorkflowMock
+        .mockResolvedValueOnce(
+          makeDispatchFlowResponse({
+            flowUsages: [first],
+            workflowSuspendResult: {
+              scopes: {},
+              pendingInterrupts: [interrupt],
+              clientCard: {
+                ...interrupt.prompt,
+                interruptId: interrupt.interruptId,
+                status: 'pending'
+              }
+            }
+          })
+        )
+        .mockResolvedValue(makeDispatchFlowResponse({ flowUsages: [next] }));
+      await dispatchLoopRun({ ...props, usageId, checkpointContext });
+      const state = JSON.parse(JSON.stringify(checkpointContext.snapshotScopes().root?.nodeState));
+      const otherRow = '68ad85a7463006c963799a08';
+      if (mode === 'wrong row') state.pendingUsage.summaryId = otherRow;
+      if (mode === 'invalid signature') state.pendingUsage.signature = 'invalid';
+      if (mode === 'old checkpoint') delete state.pendingUsage;
+      await dispatchLoopRun({
+        ...props,
+        usageId: mode === 'other order' ? '68ad85a7463006c963799a07' : usageId,
+        checkpointContext: makeLoopResumeCheckpointContext(state)
+      });
+      expect(props.usagePush).toHaveBeenCalledTimes(3);
+      const [[[before]], [[after]], [[second]]] = props.usagePush.mock.calls;
+      expect(before.summaryId).toBeDefined();
+      expect(before).toMatchObject({ modelId: 'A', totalTokens: 10 });
+      expect(after).toMatchObject({ modelId: 'B', totalTokens: 15 });
+      expect(before.summaryId === after.summaryId).toBe(mode === 'same');
+      expect(after.summaryId).not.toBe(otherRow);
+      expect(second.summaryId).not.toBe(after.summaryId);
+    }
+  );
+
   it('checkpoint 恢复 → 从中断轮次续跑, 保留已累积 loopHistory', async () => {
     // Resume at iteration 2 (0-based index 1). Prior history has 1 success entry.
     // The mocked runWorkflow returns success with break for iteration 2.
@@ -1028,14 +1079,13 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
           workflowRuntimeSummary: {
             ...createWorkflowRuntimeSummary(),
             childResponseCount: 2,
-            childTotalPoints: 9,
             totalPoints: 5,
             llmInputTokens: 7,
             llmOutputTokens: 3
           },
           nodeResponses: [
             makeResponseItem('userSelectNode', { totalPoints: 2 }),
-            makeResponseItem('chatNode', { totalPoints: 3, childTotalPoints: 4 })
+            makeResponseItem('chatNode', { totalPoints: 3 })
           ],
           flowUsages: [
             {
@@ -1249,7 +1299,7 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
         makeDispatchFlowResponse({
           nodeResponses: [
             makeResponseItem('startNode', { totalPoints: 1 }),
-            makeResponseItem('chatNode', { totalPoints: 2, childTotalPoints: 3 })
+            makeResponseItem('chatNode', { totalPoints: 2 })
           ],
           flowUsages: [{ moduleName: 'loop', totalPoints: 3 }] as any
         })
@@ -1280,7 +1330,9 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
       id: 'loop-parent-response:iter:1',
       childResponseCount: 2
     });
-    expect(nodeResponseSink.publish.mock.calls[0][0][0].response.childTotalPoints).toBeUndefined();
+    expect(nodeResponseSink.publish.mock.calls[0][0][0].response).not.toHaveProperty(
+      'childTotalPoints'
+    );
     expect(nodeResponseSink.publish.mock.calls[0][0][0].response.childrenResponses).toBeUndefined();
     expect(nodeResponse.loopRunDetail).toBeUndefined();
     expect(nodeResponse.totalPoints).toBeUndefined();

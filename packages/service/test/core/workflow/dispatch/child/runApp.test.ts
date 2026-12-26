@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
@@ -41,7 +42,8 @@ const createParentVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      id: 'parent-app',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'parent-app',
       teamId: 'parent-team',
       tmbId: 'parent-owner-tmb',
       name: 'parent-app'
@@ -152,6 +154,9 @@ describe('dispatchRunAppNode', () => {
     expect(result.data?.[NodeOutputKeyEnum.answerText]).toBe('child output');
     expect(usagePush).toHaveBeenCalledWith([
       {
+        appId: 'child-app-id',
+        itemType: UsageItemTypeEnum.appCall,
+        summaryId: expect.any(String),
         moduleName: 'Child App',
         totalPoints: 10
       }
@@ -413,6 +418,7 @@ describe('dispatchRunAppNode', () => {
       timezone: 'Asia/Shanghai',
       uid: 'caller',
       chatId: 'checkpoint-chat',
+      usageId: '68ad85a7463006c963799a06',
       usagePush: vi.fn(),
       nodeSummary: createNodeSummary()
     };
@@ -452,6 +458,10 @@ describe('dispatchRunAppNode', () => {
     expect(mocks.runWorkflow).toHaveBeenCalledTimes(2);
     expect(parent.get('a')).toBe('parent');
     expect(resumedVariables).toHaveBeenCalledExactlyOnceWith('checkpoint', undefined);
+    expect(props.usagePush).toHaveBeenCalledTimes(2);
+    const [[[before]], [[after]]] = props.usagePush.mock.calls;
+    expect(before.summaryId).toBeDefined();
+    expect(after.summaryId).toBe(before.summaryId);
   });
 
   it('propagates full histories, toolResponse text, and sandbox usage for nested chatAgent', async () => {

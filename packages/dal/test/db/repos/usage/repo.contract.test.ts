@@ -25,7 +25,11 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
-import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
+import {
+  UsageRepoToken,
+  supportsUsageDetails,
+  findLegacyTeamUsage
+} from '@fastgpt/dal/db/repos/usage/repo';
 import {
   CreateUsageWriteSchema,
   UsageDomainReadSchema,
@@ -169,6 +173,7 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
           model: '',
           inputTokens: 100,
           outputTokens: 0,
+          cacheReadTokens: 0,
           cacheCreationTokens: 20,
           duration: 0
         },
@@ -1608,6 +1613,292 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(ownerByUsageId.get(idsA[idsA.length - 1])).toBe(teamA);
   });
 
+  it('accepts classified chat orders for both single and batch writes', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId(),
+      tmbId = createEntityId(),
+      appId = createEntityId();
+    const data = {
+      teamId,
+      tmbId,
+      appId,
+      appName: 'Chat',
+      source: UsageSourceEnum.fastgpt,
+      totalPoints: 0,
+      usageCategory: 'appRun',
+      usageScene: 'appUsage',
+      sourceChannel: 'web',
+      relatedObjectType: 'app',
+      relatedObjectId: appId,
+      relatedObjectName: 'Chat'
+    } as const;
+    const order = await repo.create({ data });
+    expect(order).toMatchObject({ teamId, tmbId, appId, source: data.source });
+    const [second] = await repo.createMany({ items: [data] });
+    expect(second).toBeDefined();
+    const time = new Date(Date.now() + 10000);
+    await repo.bulkIncrementPoints({
+      items: [order._id, second].map((usageId) => ({
+        teamId,
+        usageId,
+        occurredAt: time,
+        totalPointsDelta: 1
+      }))
+    });
+    const lookup = (member: string, usageId = order._id) =>
+      runInTransaction(
+        (tx) =>
+          findLegacyTeamUsage(repo, {
+            teamId,
+            usageId,
+            scope: { kind: 'self', tmbId: member },
+            tx
+          }),
+        { repos: [UsageRepoToken], readConsistency: 'snapshot' }
+      );
+    expect(await lookup(tmbId)).toMatchObject({ _id: order._id, appId, tmbId, totalPoints: 1 });
+    expect(await lookup(createEntityId())).toBeNull();
+    expect(await lookup(tmbId, createEntityId())).toBeNull();
+    await expect(
+      repo.create({ data: { ...data, relatedObjectId: createEntityId() } })
+    ).rejects.toThrow('Mismatched usage target');
+  });
+  it.runIf(backend.name === 'mongo')(
+    'increments only reported token deltas for each order in a batch',
+    async () => {
+      const repo = injectRepo(UsageRepoToken);
+      if (!supportsUsageDetails(repo)) throw new Error('Missing usage detail support');
+      const teamId = createEntityId(),
+        appId = createEntityId();
+      const deltas = [undefined, 0, 12];
+      const ids = await repo.createMany({
+        items: deltas.map(() => ({
+          teamId,
+          source: UsageSourceEnum.fastgpt,
+          appId,
+          usageCategory: 'appRun' as const,
+          usageScene: 'appUsage' as const,
+          relatedObjectType: 'app' as const,
+          relatedObjectId: appId,
+          sourceChannel: 'web' as const,
+          totalPoints: 0
+        }))
+      });
+      await repo.bulkIncrementPoints({
+        items: ids.map((usageId, i) => ({
+          teamId,
+          usageId,
+          totalPointsDelta: 1,
+          totalTokensDelta: deltas[i],
+          touchTime: false
+        }))
+      });
+      for (const [i, usageId] of ids.entries()) {
+        const row = await repo.findTeamUsage({ teamId, usageId });
+        expect(row?.totalPoints).toBe(1);
+        expect(row?.totalTokens).toBe(deltas[i]);
+      }
+    }
+  );
+
+  it.runIf(backend.name === 'mongo')(
+    'keeps list and detail reads on the same snapshot during concurrent settlement',
+    async () => {
+      const repo = injectRepo(UsageRepoToken);
+      if (!supportsUsageDetails(repo)) throw new Error('Missing usage detail support');
+      const teamId = createEntityId(),
+        appId = createEntityId();
+      const time = new Date();
+      const { _id: usageId } = await repo.create({
+        data: {
+          teamId,
+          appId,
+          source: UsageSourceEnum.fastgpt,
+          time,
+          usageCategory: 'appRun',
+          usageScene: 'appUsage',
+          relatedObjectType: 'app',
+          relatedObjectId: appId,
+          sourceChannel: 'web',
+          totalPoints: 1,
+          totalTokens: 5
+        }
+      });
+      await runInTransaction(
+        async (tx) => {
+          const page = await repo.findTeamPage({
+            teamId,
+            scope: { kind: 'all' },
+            dateStart: new Date(time.getTime() - 1000),
+            dateEnd: new Date(time.getTime() + 1000),
+            limit: 10,
+            offset: 0,
+            tx
+          });
+          expect(page.list[0]).toMatchObject({ _id: usageId, totalTokens: 5 });
+          await runInTransaction(
+            (writer) =>
+              repo.bulkIncrementPoints({
+                items: [
+                  { teamId, usageId, totalPointsDelta: 1, totalTokensDelta: 5, touchTime: false }
+                ],
+                tx: writer
+              }),
+            { repos: [UsageRepoToken] }
+          );
+          expect(await repo.findTeamUsage({ teamId, usageId, tx })).toMatchObject({
+            totalPoints: 1,
+            totalTokens: 5
+          });
+        },
+        { repos: [UsageRepoToken], readConsistency: 'snapshot' }
+      );
+      expect(await repo.findTeamUsage({ teamId, usageId })).toMatchObject({
+        totalPoints: 2,
+        totalTokens: 10
+      });
+    }
+  );
+
+  it.runIf(backend.name === 'mongo')(
+    'intersects categories and legacy sources across team list, count, export and dashboard',
+    async () => {
+      const repo = injectRepo(UsageRepoToken);
+      if (!supportsUsageDetails(repo)) throw new Error('Missing usage detail support');
+      const teamId = createEntityId(),
+        appId = createEntityId(),
+        tmbId = createEntityId();
+      const time = new Date();
+      const team = {
+        teamId,
+        appId,
+        source: UsageSourceEnum.fastgpt,
+        appName: 'Chat',
+        time
+      } as const;
+      const platformId = createEntityId();
+      await repo.createMany({
+        items: [
+          { ...team, tmbId, totalPoints: 1 },
+          {
+            ...team,
+            usageCategory: 'appRun',
+            usageScene: 'appUsage',
+            relatedObjectType: 'app',
+            relatedObjectId: appId,
+            sourceChannel: 'web',
+            totalPoints: 2,
+            totalTokens: 0
+          },
+          {
+            ...team,
+            tmbId,
+            usageCategory: 'debug',
+            usageScene: 'app',
+            relatedObjectType: 'app',
+            relatedObjectId: appId,
+            sourceChannel: 'web',
+            totalPoints: 4,
+            totalTokens: 12
+          },
+          {
+            _id: platformId,
+            time,
+            usageCategory: 'platform',
+            usageScene: 'chatTitle',
+            relatedObjectType: 'platform',
+            sourceChannel: 'internal',
+            totalPoints: 0,
+            totalTokens: 20
+          }
+        ]
+      });
+      const filter = {
+        teamId,
+        dateStart: new Date(time.getTime() - 1000),
+        dateEnd: new Date(time.getTime() + 1000),
+        scope: { kind: 'all' as const },
+        categoryFilter: {
+          category: 'appRun',
+          scenes: ['appUsage'],
+          legacySources: [UsageSourceEnum.fastgpt]
+        }
+      };
+      const page = await repo.findTeamPage({ ...filter, limit: 10, offset: 0 });
+      expect(page.total).toBe(2);
+      expect(page.list.map((row) => row.totalPoints).sort()).toEqual([1, 2]);
+      const summary = (await repo.findTeamExportPage({ ...filter, limit: 10 })).items;
+      expect(summary).toHaveLength(2);
+      expect(summary.find((row) => row.usageCategory === 'appRun')).toMatchObject({
+        usageScene: 'appUsage',
+        relatedObjectType: 'app',
+        relatedObjectId: appId,
+        sourceChannel: 'web',
+        totalTokens: 0
+      });
+      const points = await repo.aggregateTeamDashboardPoints({
+        ...filter,
+        granularity: 'day',
+        timezone: 'UTC'
+      });
+      expect(points.reduce((total, row) => total + row.totalPoints, 0)).toBe(3);
+      expect(
+        (
+          await repo.findTeamPage({
+            ...filter,
+            limit: 10,
+            offset: 0,
+            sources: [UsageSourceEnum.api]
+          })
+        ).total
+      ).toBe(0);
+      expect(
+        (
+          await repo.findTeamPage({
+            ...filter,
+            scope: { kind: 'self', tmbId },
+            limit: 10,
+            offset: 0
+          })
+        ).total
+      ).toBe(1);
+      const usageId = page.list.find((row) => row.usageCategory === 'appRun')!._id;
+      expect(await repo.listOwnersByIds({ usageIds: [usageId] })).toEqual([
+        { teamId, usageId, usageCategory: 'appRun', usageScene: 'appUsage' }
+      ]);
+      expect(await repo.findTeamUsage({ teamId, usageId })).toMatchObject({
+        appId,
+        usageCategory: 'appRun',
+        totalTokens: 0
+      });
+      expect(await repo.findTeamUsage({ teamId: createEntityId(), usageId })).toBeNull();
+      expect(await repo.findTeamUsage({ teamId, usageId: 'invalid' })).toBeNull();
+      expect(await repo.findTeamUsage({ teamId: 'bad', usageId })).toBeNull();
+      const foreign = createManagedDbSession({
+        dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      try {
+        for (const id of [platformId, 'invalid']) {
+          await expect(repo.hasPlatformTitle({ usageId: id, tx: foreign.session })).rejects.toThrow(
+            DbConfigurationError
+          );
+        }
+        await expect(repo.findTeamUsage({ teamId, usageId, tx: foreign.session })).rejects.toThrow(
+          DbConfigurationError
+        );
+      } finally {
+        foreign.dispose('aborted');
+      }
+      expect(await repo.hasPlatformTitle({ usageId: platformId })).toBe(true);
+      expect(await repo.hasPlatformTitle({ usageId })).toBe(false);
+      expect(await repo.hasPlatformTitle({ usageId: 'invalid' })).toBe(false);
+      expect(await repo.findTeamUsage({ teamId, usageId: platformId })).toBeNull();
+      expect(await repo.listOwnersByIds({ usageIds: [platformId] })).toEqual([]);
+    }
+  );
+
   it('paginates team usages with PaginationPageSizeLimit, legacy list/Decimal128 compat, keyset export cursor resilience, and index explain', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
@@ -1809,7 +2100,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       });
       expect(pageInTx.list[3].totalPoints).toBe(1.5);
       expect(pageInTx.list[3].list).toEqual([
-        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
+        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100, cacheReadTokens: 0 }
       ]);
     } else {
       // SQL DOUBLE NULL 归约为 0，故 corruptedPointsId 在 DomainRead 中也合法，仅 corruptedTmbId 被 Warn & Skip
@@ -1828,7 +2119,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       });
       expect(pageInTx.list[4].totalPoints).toBe(1.5);
       expect(pageInTx.list[4].list).toEqual([
-        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
+        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100, cacheReadTokens: 0 }
       ]);
     }
 
@@ -1914,6 +2205,22 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         }))
       );
 
+      if (!supportsUsageDetails(repo)) throw new Error('Missing usage detail support');
+      const detail = await captureAndExplainMongoQuery({
+        model: getUsageModel(),
+        method: 'findOne',
+        run: () => repo.findTeamUsage({ teamId, usageId: id1.toHexString() })
+      });
+      expect(detail.explain.hasCollscan).toBe(false);
+      expect(detail.explain.usesIndex('_id_')).toBe(true);
+      const title = await captureAndExplainMongoQuery({
+        model: getUsageModel(),
+        method: 'findOne',
+        run: () => repo.hasPlatformTitle({ usageId: id1.toHexString() })
+      });
+      expect(title.explain.hasCollscan).toBe(false);
+      expect(title.explain.usesIndex('_id_')).toBe(true);
+
       // 验证 findTeamPage 命中复合索引，绝不 COLLSCAN
       const { explain } = await captureAndExplainMongoQuery({
         model: getUsageModel(),
@@ -1923,12 +2230,53 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             teamId,
             scope: { kind: 'self', tmbId: tmbA },
             sources: [UsageSourceEnum.api],
+            categoryFilter: {
+              category: 'appRun',
+              scenes: ['appUsage'],
+              legacySources: [UsageSourceEnum.api]
+            },
             dateStart: dayStart,
             dateEnd: dayEnd
           })
       });
       expect(explain.hasCollscan).toBe(false);
       expect(explain.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
+      const categorized = {
+        teamId,
+        scope: { kind: 'self' as const, tmbId: tmbA },
+        dateStart: dayStart,
+        dateEnd: dayEnd,
+        sources: [UsageSourceEnum.api],
+        categoryFilter: {
+          category: 'appRun',
+          scenes: ['appUsage'],
+          legacySources: [UsageSourceEnum.api]
+        }
+      };
+      for (const cursor of [undefined, exportPage1.nextCursor]) {
+        const pagePlan = await captureAndExplainMongoQuery({
+          model: getUsageModel(),
+          method: 'find',
+          run: () => repo.findTeamExportPage({ ...categorized, cursor, limit: 2 })
+        });
+        expect(pagePlan.explain.hasCollscan).toBe(false);
+      }
+      const spy = vi.spyOn(getUsageModel(), 'aggregate');
+      try {
+        await repo.aggregateTeamDashboardPoints({
+          ...categorized,
+          timezone: 'UTC',
+          granularity: 'day'
+        });
+        const pipeline = spy.mock.calls[0]![0]!;
+        const plan = inspectMongoExplainResult(
+          await getUsageModel().aggregate(pipeline).explain('executionStats')
+        );
+        expect(plan.hasCollscan).toBe(false);
+        expect(plan.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
     } else {
       const obDb = getOceanBaseDb();
       const otherTeamId = createEntityId();

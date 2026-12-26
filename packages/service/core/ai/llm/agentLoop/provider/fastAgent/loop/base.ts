@@ -37,6 +37,7 @@ import { repeatedBatchError, repeatedBatchLimit, repeatedBatchReminder } from '.
 import { filterEmptyAssistantMessages } from './message';
 import { countGptMessagesTokens } from '../../../../../../../common/string/tiktoken';
 import { getLogger, LogCategories } from '../../../../../../../common/logger';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AgentLoopAssistantResponse } from '../../../domain/tool';
@@ -145,6 +146,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
     answerText?: string;
     reasoningText?: string;
     toolCalls?: ChatCompletionMessageToolCall[];
+    calls?: AgentLoopUsage['calls'];
     usage?: {
       inputTokens: number;
       outputTokens: number;
@@ -1071,6 +1073,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       let llmValue: Awaited<ReturnType<typeof createLLMResponse>> | undefined;
       let overflowRetried = false;
       let detachedDuringLLM = false;
+      let retryCalls: AgentLoopUsage['calls'];
       let pendingOverflowRetryUsage:
         | {
             inputTokens: number;
@@ -1164,7 +1167,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           if (attempt.requestId) {
             requestIds.push(attempt.requestId);
           }
-          // 仅从上游真实上报的 rawUsage 回收首次失败用量，避免把 createLLMResponse 的本地估算兜底计入账单与详情；
+          // 失败请求保留原有计价逻辑，统计使用模型层返回量。
           // 首次失败与后续重试各自独立按档计价。
           const reportedInputTokens = attempt.rawUsage?.prompt_tokens ?? 0;
           const reportedOutputTokens = attempt.rawUsage?.completion_tokens ?? 0;
@@ -1195,6 +1198,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             pendingOverflowRetryRequestId = attempt.requestId;
           }
 
+          retryCalls = modelCallCharges(attempt.usage, pendingOverflowRetryUsage?.totalPoints ?? 0);
           // L4 静默恢复：先执行激进 L2 剪枝，再执行强制激进 L3（含零成本紧急兜底），然后复用同一 responseId 重试。
           logger.info('Agent L4 context overflow recovery triggered', {
             model: modelData.model,
@@ -1297,7 +1301,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       }
 
       if (detachedDuringLLM || !llmValue) {
-        if (pendingOverflowRetryUsage) {
+        if (retryCalls) {
           // 取消时复用同一 responseId 的 onLLMRequestEnd 完成结束事件与计费结算，确保账单、节点详情与汇总严格一致。
           onLLMRequestEnd?.({
             responseId,
@@ -1308,6 +1312,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             answerText: '',
             reasoningText: '',
             toolCalls: [],
+            calls: retryCalls,
             usage: pendingOverflowRetryUsage,
             seconds: getLLMActiveSeconds()
           });
@@ -1372,6 +1377,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         answerText: answer,
         reasoningText: reasoning || llmAssistantMessage?.reasoning_content,
         toolCalls,
+        calls: [...(retryCalls ?? []), ...modelCallCharges(usage, totalPoints)],
         usage: combinedStepUsage,
         seconds: getLLMActiveSeconds(),
         firstTokenTime:

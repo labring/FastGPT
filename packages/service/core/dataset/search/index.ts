@@ -92,6 +92,7 @@ export const defaultSearchDatasetData = async ({
         queryExtensionResult: aiExtensionResult
           ? {
               llmModel: aiExtensionResult.llmModel,
+              calls: aiExtensionResult.calls,
               requestId: aiExtensionResult.requestId,
               seconds: aiExtensionResult.seconds,
               inputTokens: aiExtensionResult.inputTokens,
@@ -100,6 +101,7 @@ export const defaultSearchDatasetData = async ({
               cacheCreationTokens: aiExtensionResult.cacheCreationTokens,
               usedUserOpenAIKey: aiExtensionResult.usedUserOpenAIKey,
               embeddingModel: aiExtensionResult.embeddingModel,
+              embeddingCalled: aiExtensionResult.embeddingCalled,
               embeddingTokens: aiExtensionResult.embeddingTokens,
               query: searchQueries.join('\n')
             }

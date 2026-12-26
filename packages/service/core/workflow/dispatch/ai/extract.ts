@@ -1,3 +1,5 @@
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -78,19 +80,14 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
   });
 
   try {
-    const {
-      arg,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens,
-      usedUserOpenAIKey
-    } = await completions({
+    const { arg, usage: meter } = await completions({
       ...props,
       histories: chatHistories,
       extractModel,
       lastMemory
     });
+    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, usedUserOpenAIKey } =
+      meter;
     const { totalPoints } = formatModelChars2Points({
       model: extractModel,
       inputTokens: inputTokens,
@@ -98,18 +95,15 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       cacheReadTokens,
       cacheCreationTokens
     });
-    const usage = {
+    const rows = modelCallCharges(meter, usedUserOpenAIKey ? 0 : totalPoints).map((call) => ({
+      itemType: UsageItemTypeEnum.extract,
       moduleName: name,
-      totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
       modelId: extractModel.modelId,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    };
+      ...call
+    }));
     if (isWorkflowStopping()) {
-      if (inputTokens > 0 || outputTokens > 0) {
-        props.usagePush([usage]);
+      if (meter.calls?.length || inputTokens > 0 || outputTokens > 0) {
+        props.usagePush(rows);
       }
       return {};
     }
@@ -144,7 +138,7 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       }
     }
 
-    props.usagePush([usage]);
+    props.usagePush(rows);
 
     return {
       data: {
@@ -232,7 +226,7 @@ const completions = async (props: ActionProps) => {
     requestId,
     finish_reason: finishReason,
     answerText: answer,
-    usage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, usedUserOpenAIKey }
+    usage
   } = await createLLMResponse({
     body: {
       model: extractModel,
@@ -245,6 +239,7 @@ const completions = async (props: ActionProps) => {
     signal: stopSignal
   });
 
+  const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage;
   // parse response
   const jsonStr = sliceJsonStr(answer);
 
@@ -274,11 +269,7 @@ const completions = async (props: ActionProps) => {
 
     return {
       rawResponse: answer,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens,
-      usedUserOpenAIKey,
+      usage,
       arg: {}
     };
   }
@@ -297,22 +288,14 @@ const completions = async (props: ActionProps) => {
 
       return {
         rawResponse: answer,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usedUserOpenAIKey,
+        usage,
         arg: {}
       };
     }
 
     return {
       rawResponse: answer,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens,
-      usedUserOpenAIKey,
+      usage,
       arg: arg as Record<string, any>
     };
   } catch (error) {
@@ -326,11 +309,7 @@ const completions = async (props: ActionProps) => {
     });
     return {
       rawResponse: answer,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens,
-      usedUserOpenAIKey,
+      usage,
       arg: {}
     };
   }

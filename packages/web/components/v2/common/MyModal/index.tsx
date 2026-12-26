@@ -49,6 +49,7 @@ const sizeMap = {
 /** 正文尺寸约束由外壳承接，内容样式留在滚动层，头部及 footer 保持固定。 */
 const MyModal = ({
   isOpen = true,
+  autoFocus = false,
   onClose,
   onCloseComplete,
   title,
@@ -80,7 +81,7 @@ const MyModal = ({
       onClose={() => onClose?.()}
       onCloseComplete={onCloseComplete}
       size={size}
-      autoFocus={false}
+      autoFocus={autoFocus}
       isCentered={isPc ? isCentered : true}
       blockScrollOnMount={blockScrollOnMount}
       allowPinchZoom

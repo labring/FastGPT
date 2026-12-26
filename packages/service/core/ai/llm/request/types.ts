@@ -1,3 +1,4 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import type { OpenAI } from 'openai';
 import type {
   ChatCompletionCreateParams,
@@ -106,6 +107,7 @@ export type LLMResponse = {
   finish_reason: CompletionFinishReason;
   responseEmptyTip?: string;
   usage: {
+    calls?: ModelCallUsage[];
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens?: number;
@@ -139,8 +141,8 @@ export type LLMAccumulatedUsage = {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
 };
 
 export type CreateChatCompletionProps = {
