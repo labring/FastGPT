@@ -54,7 +54,11 @@ const mocks = vi.hoisted(() => ({
   findChatItemByDataId: vi.fn(),
   findLatestActiveInteractiveTail: vi.fn(),
   runInTransaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ mockTx: true })),
-  notifyWorkflowCommandWake: vi.fn()
+  notifyWorkflowCommandWake: vi.fn(),
+  probeWorkflowCommandSubscribers: vi.fn(),
+  realProbeWorkflowCommandSubscribers: undefined as
+    | typeof import('@fastgpt/service/core/workflow/interrupt/hotChannel').probeWorkflowCommandSubscribers
+    | undefined
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -154,9 +158,15 @@ vi.mock('@fastgpt/service/core/chat/generationLease', async (importOriginal) => 
 vi.mock('@fastgpt/service/core/plugin/moderation/entry', () => ({
   checkEntryModeration: mocks.checkEntryModeration
 }));
-vi.mock('@fastgpt/service/core/workflow/interrupt/hotChannel', () => ({
-  notifyWorkflowCommandWake: mocks.notifyWorkflowCommandWake
-}));
+vi.mock('@fastgpt/service/core/workflow/interrupt/hotChannel', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/workflow/interrupt/hotChannel')>();
+  mocks.realProbeWorkflowCommandSubscribers = actual.probeWorkflowCommandSubscribers;
+  return {
+    notifyWorkflowCommandWake: mocks.notifyWorkflowCommandWake,
+    probeWorkflowCommandSubscribers: mocks.probeWorkflowCommandSubscribers
+  };
+});
 vi.mock('@fastgpt/service/core/workflow/transport', () => ({
   getWorkflowRunTransport: () => ({
     mode: 'bullmq',
@@ -299,6 +309,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     mocks.setAgentRuntimeStop.mockResolvedValue(undefined);
     mocks.shouldWorkflowStop.mockResolvedValue(false);
     mocks.notifyWorkflowCommandWake.mockResolvedValue(undefined);
+    mocks.probeWorkflowCommandSubscribers.mockResolvedValue(true);
   });
 
   it('cancels active interrupts after authenticating chat target ownership', async () => {
@@ -1485,30 +1496,100 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     expect(unmatchedQuestion).toBe('');
     expect(mocks.findCheckpointByChat).not.toHaveBeenCalled();
 
-    // 3. stop 信号已落盘时，热路径 submit 立即拒绝 409，绝不返回 200 或入队收件箱
-    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
-      status: ChatGenerateStatusEnum.generating,
-      runId: 'run-stopping',
-      epoch: 1
-    });
-    mocks.findActiveRunByChat.mockResolvedValueOnce({
-      runId: 'run-stopping',
+    // 3-4. stop 已落盘拒 409；死 Worker 拒 409（零写/不删租约）；A1 封口交接窗回落冷恢复 200；瞬时重连（0→1）正常入队
+    const activeDoc = (runId: string) => ({
+      runId,
       activeInterrupts: [makeSelectEntry('int-hot-1')],
       consumedInterruptIds: [],
       queuedAnswers: []
     });
-    mocks.shouldWorkflowStop.mockResolvedValueOnce(true);
-    mocks.enqueueActiveRunAnswers.mockClear();
-    await expect(
-      submitHandler(
+    const gen = (runId: string) => ({ status: ChatGenerateStatusEnum.generating, runId, epoch: 1 });
+    const runHotProbe = (opts: {
+      runId: string;
+      publish?: () => Promise<number>;
+      recheck?: 'same' | 'sealed';
+    }) => {
+      mocks.getChatGenerationLeaseState.mockResolvedValueOnce(gen(opts.runId));
+      mocks.findActiveRunByChat.mockResolvedValueOnce(activeDoc(opts.runId));
+      if (opts.recheck === 'same') {
+        mocks.getChatGenerationLeaseState.mockResolvedValueOnce(gen(opts.runId));
+        mocks.findActiveRunByChat.mockResolvedValueOnce(activeDoc(opts.runId));
+      } else if (opts.recheck === 'sealed') {
+        mocks.getChatGenerationLeaseState
+          .mockResolvedValueOnce(gen(opts.runId))
+          .mockResolvedValueOnce({ status: ChatGenerateStatusEnum.done });
+        mocks.findActiveRunByChat.mockResolvedValueOnce(null);
+      }
+      if (opts.publish) {
+        mocks.probeWorkflowCommandSubscribers.mockImplementationOnce((p) =>
+          mocks.realProbeWorkflowCommandSubscribers!({
+            ...p,
+            redis: { publish: opts.publish! },
+            retryDelayMs: 0
+          })
+        );
+      }
+      return submitHandler(
         createReq({
           appId,
-          chatId: 'chat-stopping',
+          chatId: `c-${opts.runId}`,
           answers: [{ interruptId: 'int-hot-1', payload: 'Yes' }]
         }),
         createRes()
-      )
-    ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      );
+    };
+    mocks.shouldWorkflowStop.mockResolvedValueOnce(true);
+    mocks.enqueueActiveRunAnswers.mockClear();
+    await expect(runHotProbe({ runId: 'run-stopping' })).rejects.toBe(ChatErrEnum.chatIsGenerating);
     expect(mocks.enqueueActiveRunAnswers).not.toHaveBeenCalled();
+
+    const deadPublish = vi.fn<() => Promise<number>>().mockResolvedValue(0);
+    mocks.notifyWorkflowCommandWake.mockClear();
+    mocks.clearActiveRun.mockClear();
+    await expect(
+      runHotProbe({ runId: 'run-dead', publish: deadPublish, recheck: 'same' })
+    ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    expect([
+      deadPublish.mock.calls.length,
+      mocks.enqueueActiveRunAnswers.mock.calls.length,
+      mocks.notifyWorkflowCommandWake.mock.calls.length,
+      mocks.clearActiveRun.mock.calls.length
+    ]).toEqual([2, 0, 0, 0]);
+
+    mocks.probeWorkflowCommandSubscribers.mockResolvedValueOnce(false);
+    mocks.preChatRound.mockResolvedValueOnce(
+      makePreparedRound({
+        chatId: 'c-run-seal',
+        runId: 'run-cold-seal',
+        answeringInterrupts: [
+          { entry: makeSelectEntry('int-hot-1'), payload: 'Yes', isStructuredAnswer: true }
+        ]
+      })
+    );
+    await expect(runHotProbe({ runId: 'run-seal', recheck: 'sealed' })).resolves.toMatchObject({
+      runId: 'run-cold-seal',
+      streamMode: 'attach',
+      acceptedInterruptIds: ['int-hot-1']
+    });
+
+    const flakyPublish = vi
+      .fn<() => Promise<number>>()
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(1);
+    mocks.enqueueActiveRunAnswers.mockResolvedValueOnce({
+      status: 'accepted',
+      acceptedInterruptIds: ['int-hot-1'],
+      runId: 'run-flaky'
+    });
+    await expect(runHotProbe({ runId: 'run-flaky', publish: flakyPublish })).resolves.toEqual({
+      runId: 'run-flaky',
+      epoch: 1,
+      streamMode: 'existing',
+      acceptedInterruptIds: ['int-hot-1']
+    });
+    expect([
+      flakyPublish.mock.calls.length,
+      mocks.enqueueActiveRunAnswers.mock.calls.length
+    ]).toEqual([2, 1]);
   });
 });

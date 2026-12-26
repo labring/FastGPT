@@ -54,7 +54,10 @@ import {
   exportAuthorizedManifest,
   stripPrivateFileUrlsForTransport
 } from '@fastgpt/service/core/workflow/dispatch/context/file';
-import { notifyWorkflowCommandWake } from '@fastgpt/service/core/workflow/interrupt/hotChannel';
+import {
+  notifyWorkflowCommandWake,
+  probeWorkflowCommandSubscribers
+} from '@fastgpt/service/core/workflow/interrupt/hotChannel';
 import {
   getWorkflowRunTransport,
   startLocalFallbackWorkflowRun
@@ -388,32 +391,50 @@ async function handler(
             throw ChatErrEnum.chatIsGenerating;
           }
 
-          const enqueueRes = await enqueueActiveRunAnswers({
-            ...chatSource,
-            chatId,
-            runId: activeLease.runId,
-            answers: sanitizedHotAnswers
-          });
-
-          if (enqueueRes.status === 'accepted') {
-            void notifyWorkflowCommandWake(activeLease.runId);
-            return SubmitChatInterruptResponseSchema.parse({
+          // 写库前通过 Redis Pub/Sub 探活确认目标 Worker 存活，彻底阻断重启/崩溃残余租约期假 200 吞答卷；
+          // 复核租约与 DB activeRun：仅确认仍属同 runId 时抛 409（不删租约防脑裂），已封口或释租则无缝回落冷恢复。
+          if (!(await probeWorkflowCommandSubscribers({ runId: activeRun.runId }))) {
+            const [latestLease, latestActiveRun] = await Promise.all([
+              readStrictLeaseState(),
+              findActiveRunByChat({ ...chatSource, chatId, teamId })
+            ]);
+            if (
+              latestLease.status === ChatGenerateStatusEnum.generating &&
+              latestLease.runId === activeLease.runId
+            ) {
+              if (latestActiveRun?.runId === activeLease.runId) {
+                throw ChatErrEnum.chatIsGenerating;
+              }
+              await waitForLeaseRelease(activeLease.runId);
+            }
+          } else {
+            const enqueueRes = await enqueueActiveRunAnswers({
+              ...chatSource,
+              chatId,
               runId: activeLease.runId,
-              epoch: activeLease.epoch ?? 1,
-              streamMode: 'existing',
-              acceptedInterruptIds: enqueueRes.acceptedInterruptIds
+              answers: sanitizedHotAnswers
             });
-          }
 
-          if (
-            enqueueRes.status === 'already_submitted' ||
-            enqueueRes.status === 'invalid_interrupt'
-          ) {
-            throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-          }
+            if (enqueueRes.status === 'accepted') {
+              void notifyWorkflowCommandWake(activeLease.runId);
+              return SubmitChatInterruptResponseSchema.parse({
+                runId: activeLease.runId,
+                epoch: activeLease.epoch ?? 1,
+                streamMode: 'existing',
+                acceptedInterruptIds: enqueueRes.acceptedInterruptIds
+              });
+            }
 
-          // enqueue 返回 not_running：Worker 在校验/审核期间刚完成 DB 封口，等待释租后无缝转入冷恢复。
-          await waitForLeaseRelease(activeLease.runId);
+            if (
+              enqueueRes.status === 'already_submitted' ||
+              enqueueRes.status === 'invalid_interrupt'
+            ) {
+              throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+            }
+
+            // enqueue 返回 not_running：Worker 在校验/审核期间刚完成 DB 封口，等待释租后无缝转入冷恢复。
+            await waitForLeaseRelease(activeLease.runId);
+          }
         }
       }
     }

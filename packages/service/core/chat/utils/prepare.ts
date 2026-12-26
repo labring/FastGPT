@@ -723,6 +723,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   }
 
   try {
+    const isLeaseConfirmed = () => Boolean(lease.getLeaseValue() && !lease.leaseLostSignal.aborted);
     const resolvedCheckpoint = shouldResolveCheckpoint
       ? await chatCheckpointService.resolveForResume({
           sourceType: params.sourceType,
@@ -736,6 +737,49 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
             params.sourceType === ChatSourceTypeEnum.app && params.source !== ChatSourceEnum.test
               ? () => getAppPublishedVersionId({ appId: String(params.sourceId) })
               : undefined,
+          // 仅当本轮已确认抢占到全新真实 Redis 生成租约时，先清理原已死 Worker 遗留的孤儿 activeRun；
+          // 期间失租或发现新 Worker 已接管写入 activeRun 一律 Fail-Closed 抛 409，绝不透传残留 activeRun。
+          onStaleActiveRun: isLeaseConfirmed()
+            ? async (staleCheckpoint) => {
+                if (lease.leaseLostSignal.aborted) throw ChatErrEnum.chatIsGenerating;
+                const staleRunId = staleCheckpoint.activeRun?.runId;
+                const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+                if (!staleRunId || !checkpointRepo.clearActiveRun) return staleCheckpoint;
+                const ckptScope = {
+                  sourceType: params.sourceType,
+                  sourceId: String(params.sourceId),
+                  chatId
+                };
+                await checkpointRepo.clearActiveRun({ ...ckptScope, runId: staleRunId });
+                let nextCheckpoint = await chatCheckpointService.findByChat({
+                  ...ckptScope,
+                  teamId: params.teamId
+                });
+                if (
+                  nextCheckpoint &&
+                  !nextCheckpoint.activeRun &&
+                  nextCheckpoint.pendingInterrupts.length === 0 &&
+                  !lease.leaseLostSignal.aborted
+                ) {
+                  const deleted = await chatCheckpointService.deleteByChat({
+                    ...ckptScope,
+                    version: nextCheckpoint.version ?? 0,
+                    requireNoActiveRun: true
+                  });
+                  nextCheckpoint =
+                    deleted > 0
+                      ? null
+                      : await chatCheckpointService.findByChat({
+                          ...ckptScope,
+                          teamId: params.teamId
+                        });
+                }
+                if (lease.leaseLostSignal.aborted || nextCheckpoint?.activeRun) {
+                  throw ChatErrEnum.chatIsGenerating;
+                }
+                return nextCheckpoint;
+              }
+            : undefined,
           // 持租期间确认断点落后于权威发布版本时，仅按该旧断点精确身份（aiChatItemDataId + appVersionId + version + activeRun:null）
           // 条件作废旧断点与旧卡片，绝不删改并发新版本轮次的断点或热运行状态。
           onVersionMismatch: async (staleCheckpoint) => {
@@ -780,10 +824,11 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         })
       : ({ kind: 'none' } as const);
 
-    // 隐式断点恢复或命中在途 activeRun 外壳时同样必须确认持有有效租约，防止无租约重跑覆写收件箱；
-    // 无断点且无在途运行的普通新对话保留原降级可用性。
-    const hasConfirmedLease = Boolean(lease.getLeaseValue() && !lease.leaseLostSignal.aborted);
-    if (!hasConfirmedLease) {
+    // 异步解析期间失租立即 Fail-Closed；隐式断点恢复或命中在途 activeRun 外壳时同样必须确认持有有效租约。
+    if (lease.leaseLostSignal.aborted) {
+      throw ChatErrEnum.chatIsGenerating;
+    }
+    if (!isLeaseConfirmed()) {
       if (resolvedCheckpoint.kind === 'resume') {
         throw ChatErrEnum.chatIsGenerating;
       }
