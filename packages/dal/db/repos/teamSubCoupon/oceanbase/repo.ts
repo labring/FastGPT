@@ -7,8 +7,6 @@ import {
   parseOceanBaseJsonColumn,
   sqlBinaryEq,
   sqlBinaryIn,
-  sqlBitmaskClear,
-  sqlBitmaskHasNone,
   sqlOceanBaseJson,
   sqlOceanBaseNullableUtf8Bin,
   sqlOceanBaseUtf8Bin
@@ -34,7 +32,7 @@ import {
 
 const DEFAULT_SUB_COUPON_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** 兑换码详情显式投影列（排除内部 `explicit_null_mask`）。 */
+/** 兑换码详情显式投影列。 */
 const TEAM_SUB_COUPON_SELECT_COLUMNS = [
   '_id',
   'coupon_key',
@@ -54,11 +52,6 @@ type TeamSubCouponSelectedRow = Pick<
   TeamSubCouponOceanBaseRow,
   (typeof TEAM_SUB_COUPON_SELECT_COLUMNS)[number]
 >;
-
-/** 区分缺失 `redeemedAt`（bit=0）与历史显式 `null`（bit=1）：列表排除显式 null，核销兼容 null。 */
-const TEAM_SUB_COUPON_NULL_MASK_BITS = {
-  redeemedAt: 1 << 0
-} as const;
 
 type CreateTeamSubCouponSubWriteOutput = z.output<typeof CreateTeamSubCouponSubWriteSchema>;
 
@@ -136,8 +129,6 @@ export class OceanBaseTeamSubCouponRepository
       .selectFrom(TeamSubCouponTableName)
       .select(['coupon_key', 'subscriptions_json', 'expired_at'])
       .where('redeemed_at', 'is', null)
-      // 管理端列表对齐 Mongo `{ redeemedAt: { $exists: false } }`：排除显式 null 历史券。
-      .where(sqlBitmaskHasNone('explicit_null_mask', TEAM_SUB_COUPON_NULL_MASK_BITS.redeemedAt))
       .where('expired_at', 'is not', null)
       .where('expired_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .orderBy('expired_at', 'asc')
@@ -185,8 +176,7 @@ export class OceanBaseTeamSubCouponRepository
             created_at: createdAt,
             redeemed_at: parsed.redeemedAt ?? null,
             redeemed_team_id: parsed.redeemedTeamId ?? null,
-            expired_at: expiredAt,
-            explicit_null_mask: 0
+            expired_at: expiredAt
           };
         });
       }
@@ -208,11 +198,7 @@ export class OceanBaseTeamSubCouponRepository
       .updateTable(TeamSubCouponTableName)
       .set({
         redeemed_at: sql<Date>`UTC_TIMESTAMP(3)`,
-        redeemed_team_id: normalizedTeamId,
-        explicit_null_mask: sqlBitmaskClear(
-          'explicit_null_mask',
-          TEAM_SUB_COUPON_NULL_MASK_BITS.redeemedAt
-        )
+        redeemed_team_id: normalizedTeamId
       })
       .where('coupon_key_sha256', '=', hashStr(key))
       .where(sqlBinaryEq('coupon_key', key))

@@ -15,7 +15,6 @@ export type UsageOceanBaseRow = {
   training_collection_id: string | null;
   list_json: unknown;
   version: number;
-  explicit_null_mask: string | number;
 };
 
 export type UsageDatabase = {
@@ -43,7 +42,6 @@ export const USAGE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usages\` (
   \`training_collection_id\` VARCHAR(24) NULL,
   \`list_json\` JSON NULL,
   \`version\` INT NOT NULL DEFAULT 0,
-  \`explicit_null_mask\` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_usages_team_tmb_src_time\` (\`team_id\`, \`tmb_id\`, \`source\`, \`time\`, \`_id\`),
   KEY \`fg_usages_team_time_id\` (\`team_id\`, \`time\`, \`_id\`),

@@ -336,14 +336,14 @@ describe.each(
     const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
     const past = new Date(now.getTime() - 24 * 3600 * 1000);
 
-    // 1. 历史文档：缺失 type/createdAt、显式 null redeemedAt、含小数积分与部分 customConfig
+    // 1. 历史记录：缺失/空 type 与 createdAt、含小数积分与部分 customConfig（OceanBase 两态 redeemed_at=NULL 视同未兑换；Mongo 显式 null redeemedAt 排除另在单侧用例验证）
     await ctx.insertRawRow(
       ctx.dialect === 'mongo'
         ? {
             table: TeamSubCouponCollectionName,
             row: {
               _id: new Types.ObjectId(),
-              key: 'legacy-null-redeemed',
+              key: 'legacy-nullable-coupon',
               type: null,
               price: null,
               paidAmount: null,
@@ -360,7 +360,6 @@ describe.each(
                 }
               ],
               createdAt: null,
-              redeemedAt: null,
               redeemedTeamId: null,
               expiredAt: future
             }
@@ -369,7 +368,7 @@ describe.each(
             table: TeamSubCouponTableName,
             row: {
               _id: createEntityId(),
-              coupon_key: 'legacy-null-redeemed',
+              coupon_key: 'legacy-nullable-coupon',
               type: null,
               price: null,
               paid_amount: null,
@@ -388,8 +387,7 @@ describe.each(
               created_at: null,
               redeemed_at: null,
               redeemed_team_id: null,
-              expired_at: future,
-              explicit_null_mask: 1
+              expired_at: future
             }
           }
     );
@@ -485,9 +483,9 @@ describe.each(
           }
     );
 
-    const legacyDoc = await repo.findByKey({ key: 'legacy-null-redeemed' });
+    const legacyDoc = await repo.findByKey({ key: 'legacy-nullable-coupon' });
     expect(legacyDoc).toMatchObject({
-      key: 'legacy-null-redeemed',
+      key: 'legacy-nullable-coupon',
       expiredAt: future,
       subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 10, totalPoints: 666666.7 }]
     });
@@ -618,15 +616,14 @@ describe.each(
       );
     }
 
-    // 双引擎统一语义：listActive 仅列出从未写入 redeemedAt 的未过期券（显式 null 不进列表，但仍可按码核销）
+    // listActive 列出未兑换且未过期券（OceanBase 两态下 redeemed_at=NULL 亦可见；Mongo 显式 null 排除在单侧用例验证）
     const activeKeys = (await repo.listActive()).map((item) => item.key);
-    expect(activeKeys).not.toContain('legacy-null-redeemed');
+    expect(activeKeys).toContain('legacy-nullable-coupon');
     expect(activeKeys).toContain('legacy-extra-points-empty-custom-config');
     expect(activeKeys).toContain('legacy-unknown-enum-coupon');
     expect(activeKeys).not.toContain('corrupted-date-coupon');
 
-    // 显式 null 历史券仍可按码核销（且 OceanBase 核销后清除 explicit_null_mask）
-    expect(await repo.markRedeemedByKey({ key: 'legacy-null-redeemed', teamId })).toBe(true);
+    expect(await repo.markRedeemedByKey({ key: 'legacy-nullable-coupon', teamId })).toBe(true);
 
     // CAS 核销在 redeemedAt: null + 无 expiredAt 或带旧 customConfig 时均可正常抢占，损坏/过期券 fail-closed 返回 false
     expect(
@@ -1093,6 +1090,42 @@ describe('TeamSubCouponRepository Mongo-specific behavior, legacy upgrade, hybri
     }
   });
 
+  it('excludes explicit null redeemedAt from listActive while still allowing atomic redemption', async () => {
+    const harness = await createMongoTestHarness({ collections: [teamSubCouponMongoCollection] });
+    try {
+      const repo = injectRepo(TeamSubCouponRepoToken);
+      const model = getDbRuntime('mongo').bindMongoModel<
+        TeamSubCouponMongoDoc,
+        Model<TeamSubCouponMongoDoc>
+      >(teamSubCouponMongoCollection);
+      const teamId = createEntityId();
+      const serverNow = await getCurrentMongoServerTime(teamSubCouponMongoCollection);
+      const future = new Date(serverNow.getTime() + 7 * 24 * 3600 * 1000);
+
+      await model.collection.insertOne({
+        _id: new Types.ObjectId(),
+        key: 'mongo-explicit-null-redeemed',
+        type: CouponTypeEnum.activity,
+        subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 10, totalPoints: 100 }],
+        createdAt: serverNow,
+        redeemedAt: null,
+        redeemedTeamId: null,
+        expiredAt: future
+      });
+
+      const activeKeys = (await repo.listActive()).map((item) => item.key);
+      expect(activeKeys).not.toContain('mongo-explicit-null-redeemed');
+      expect(await repo.markRedeemedByKey({ key: 'mongo-explicit-null-redeemed', teamId })).toBe(
+        true
+      );
+      expect((await repo.findByKey({ key: 'mongo-explicit-null-redeemed' }))?.redeemedTeamId).toBe(
+        teamId
+      );
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('uses IXSCAN on key_1 and fg_tsc_redeemed_expired_id without COLLSCAN or in-memory SORT', async () => {
     const harness = await createMongoTestHarness({ collections: [teamSubCouponMongoCollection] });
     try {
@@ -1234,6 +1267,7 @@ describe('TeamSubCouponRepository Mongo-specific behavior, legacy upgrade, hybri
       'KEY `fg_tsc_redeemed_expired_id` (`redeemed_at`, `expired_at`, `_id`)'
     );
     expect(TEAM_SUB_COUPON_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+    expect(TEAM_SUB_COUPON_OCEANBASE_DDL).not.toContain('explicit_null_mask');
 
     const { db, queries } = createMockOceanBaseKysely(() => ({ rows: [] }));
     configureDbRuntime({
