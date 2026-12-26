@@ -67,8 +67,9 @@ export const notifyWorkflowCommandWake = async (
 
 /**
  * 0-状态 Pub/Sub 探活：向 `wf:cmd:{runId}` 发送无副作用 `'probe'` 读取存活订阅者数量。
- * 仅当流式 Redis 就绪且连续 2 次返回精确数字 `0`（防 Pub/Sub 瞬时重连毛刺）时返回 `false` 判定原 Worker 已死；
- * Redis 未就绪、网络异常或测试 stub 未返回数字时保守返回 `true`，绝不误杀活 Worker。
+ * 仅当流式 Redis 就绪且返回正数订阅者（首次未观察到正数时有界重试 1 次）时返回 `true`；
+ * 连续 2 次无正数订阅者（0 订阅、流式 Redis 未就绪或发布异常）时 Fail-Closed 返回 `false`，
+ * 由调用方复核租约与 DB `activeRun` 后拒收 409 或回落冷恢复，杜绝异常期间假 200 吞答卷。
  */
 export const probeWorkflowCommandSubscribers = async ({
   runId,
@@ -80,29 +81,30 @@ export const probeWorkflowCommandSubscribers = async ({
   retryDelayMs?: number;
 }): Promise<boolean> => {
   if (!runId) return false;
-  if (redis === streamRedisCacheAdapter && !isStreamRedisReadyForDoorbell()) {
-    return true;
-  }
   const channel = getWorkflowCommandChannel(runId);
   const probeOnce = async (): Promise<number | undefined> => {
+    if (redis === streamRedisCacheAdapter && !isStreamRedisReadyForDoorbell()) {
+      return undefined;
+    }
     try {
       const receivers = await redis.publish({ channel, message: WORKFLOW_COMMAND_PROBE_MESSAGE });
       return typeof receivers === 'number' && Number.isFinite(receivers) ? receivers : undefined;
     } catch (error) {
-      logger.warn('Failed to probe workflow command subscribers; conservatively assuming alive', {
+      logger.warn('Failed to probe workflow command subscribers; failing closed', {
         runId,
         error
       });
       return undefined;
     }
   };
+  const hasSubscribers = (receivers: number | undefined): boolean =>
+    typeof receivers === 'number' && receivers > 0;
 
-  const first = await probeOnce();
-  if (first !== 0) return true;
+  if (hasSubscribers(await probeOnce())) return true;
   if (retryDelayMs > 0) {
     await delay(retryDelayMs);
   }
-  return (await probeOnce()) !== 0;
+  return hasSubscribers(await probeOnce());
 };
 
 type HotInterruptCloseResult =
