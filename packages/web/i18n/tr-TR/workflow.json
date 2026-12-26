@@ -260,6 +260,7 @@
   "quote_content_tip": "Alıntı içeriğinin yapısını farklı senaryolara daha iyi uyacak şekilde özelleştirebilirsin. Şablon yapılandırması için bazı değişkenler kullanılabilir\n{{id}} - Alıntı verisinin benzersiz id'si\n{{q}} - Ana içerik\n{{a}} - Yardımcı veri\n{{source}} - Kaynak adı\n{{sourceId}} - Kaynak ID'si\n{{index}} - n. alıntı\nHepsi isteğe bağlıdır. Varsayılan değer aşağıdadır:\n{{default}}",
   "quote_num": "Alıntı",
   "quote_deprecated": "Yakında kullanımdan kaldırılacak",
+  "quote_settings_invalid": "Onaylamadan önce {{inputName}} alanını düzeltin.",
   "quote_reply_language": "Yanıt dili",
   "quote_language_auto": "Soruyla aynı dil",
   "quote_language_zh": "Çince",

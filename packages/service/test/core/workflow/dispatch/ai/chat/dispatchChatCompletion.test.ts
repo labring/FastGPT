@@ -1,3 +1,4 @@
+import { useLLMResponseAccumulator } from '@fastgpt/service/core/ai/llm/request/hooks/useLLMResponseAccumulator';
 import { createStreamResponse } from '@fastgpt/service/core/ai/llm/request/response/stream';
 import { createCompleteResponse } from '@fastgpt/service/core/ai/llm/request/response/complete';
 import { AiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat';
@@ -29,6 +30,7 @@ import { loadRequestMessages } from '@fastgpt/service/core/ai/llm/utils';
 import { stripGeneratedMediaAttachmentAnchors } from '@fastgpt/service/core/ai/llm/mediaAttachmentAnchor';
 import * as moderationChecker from '@fastgpt/service/core/plugin/moderation/checker';
 import {
+  createTestWorkflowFileContext,
   runInTestWorkflowContext,
   runWithTestWorkflowContext as runWithContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
@@ -415,31 +417,45 @@ describe('dispatchChatCompletion media file inputs', () => {
   const media =
     '<video data-cite-ids="0123456789abcdef01234567"></video><audio data-cite-ids="abcdef0123456789abcdef01"></audio>';
 
-  it.each([true, false])(
-    '关闭角标时，分片、最终答案、节点输出和本轮历史按调用方设置 %s 保留媒体',
-    async (retain) => {
+  it.each([
+    { source: 'reasoning_content', retain: true },
+    { source: 'reasoning_content', retain: false },
+    { source: 'think', retain: true },
+    { source: 'think', retain: false },
+    { source: 'reasoning_content', retain: false, legacy: true }
+  ])(
+    '关闭角标时，$source 与正文的分片、节点输出和本轮历史按调用方设置 $retain 保留媒体',
+    async ({ source, retain, legacy }) => {
       fixture.useRealFileFlow = true;
       fixture.useRealDatasetCite = true;
-      const visible: string[] = [];
-      requestMock.mockImplementationOnce(async ({ body, onStreaming }) => {
+      const workflowStreamResponse = vi.fn();
+      requestMock.mockImplementationOnce(async ({ body, onStreaming, onReasoning }) => {
+        const reasoning = `思考${cite}${media}[`;
         const result = await createStreamResponse({
           body,
           response: (async function* () {
-            for (const content of `参考${cite}资料${media}`) {
+            const tagged = source === 'think';
+            if (!tagged) {
+              for (const reasoning_content of reasoning) {
+                yield { choices: [{ delta: { reasoning_content } }] };
+              }
+            }
+            const prefix = tagged ? `<think>${reasoning}</think>` : '';
+            for (const content of `${prefix}参考${cite}资料${media}`) {
               yield { choices: [{ delta: { content } }] };
             }
           })(),
-          onStreaming: ({ text }) => {
-            visible.push(text);
-            return onStreaming({ text });
-          }
+          onStreaming,
+          onReasoning
         });
+        const accumulator = useLLMResponseAccumulator();
+        accumulator.appendResponse(result);
         return {
           ...result,
           completeMessages: [
-            { role: 'assistant', content: '上轮' + cite },
+            { role: 'assistant', content: '上轮' + cite, reasoning_content: '推理' + cite },
             { role: 'user', content: '问题' },
-            { role: 'assistant', content: result.answerText }
+            accumulator.buildAssistantMessage()
           ],
           requestId: 'req',
           usage: { inputTokens: 1, outputTokens: 1 }
@@ -449,11 +465,30 @@ describe('dispatchChatCompletion media file inputs', () => {
         bindFileUrlInput: false,
         params: { quoteQA: [], aiChatQuoteSettings: { replyLanguage: '中文', showCite: false } }
       });
-      const result = await runInTestWorkflowContext(() =>
-        dispatchChatCompletion({ ...props, stream: true, retainDatasetCite: retain })
+      if (legacy) props.node.inputs.push({ ...AiChatQuoteRole, value: 'user' });
+      const result = await runWithContext(
+        {
+          fileContext: await createTestWorkflowFileContext(),
+          checkIsStopping: () => false,
+          mcpClientMemory: {},
+          workflowStreamResponse
+        },
+        () => dispatchChatCompletion({ ...props, stream: true, retainDatasetCite: retain })
       );
       const expected = '参考资料' + (retain ? media : '');
-      expect(visible.join('')).toBe(expected);
+      const expectedReasoning = '思考' + (retain ? media : '') + '[';
+      const deltas = workflowStreamResponse.mock.calls.map(
+        ([event]) => event.data.choices[0].delta
+      );
+      expect(deltas.map((delta) => delta.content).join('')).toBe(expected);
+      expect(deltas.map((delta) => delta.reasoning_content).join('')).toBe(expectedReasoning);
+      expect(result[DispatchNodeResponseKeyEnum.reasoningText]).toBe(expectedReasoning);
+      expect(result.data?.reasoningText).toBe(expectedReasoning);
+      expect(
+        result.data?.history.map(({ value }) =>
+          'reasoning' in value[0] ? value[0].reasoning?.content : undefined
+        )
+      ).toEqual(['推理' + cite, undefined, expectedReasoning]);
       expect(result[DispatchNodeResponseKeyEnum.answerText]).toBe(expected);
       expect(result.data?.answerText).toBe(expected);
       expect(result[DispatchNodeResponseKeyEnum.toolResponse]).toBe(expected);

@@ -260,6 +260,7 @@
   "quote_content_tip": "可自訂引用內容的結構，以配合不同場景。範本可使用以下變數：\n{{id}} - 引用資料的唯一 ID\n{{q}} - 主要內容\n{{a}} - 輔助資料\n{{source}} - 來源名稱\n{{sourceId}} - 來源 ID\n{{index}} - 第 n 個引用\n所有變數均為選填。預設值：\n{{default}}",
   "quote_num": "引用數量",
   "quote_deprecated": "即將棄用",
+  "quote_settings_invalid": "請重新設定{{inputName}}後再確認。",
   "quote_reply_language": "回覆語言",
   "quote_language_auto": "與問題語言相同",
   "quote_language_zh": "中文",

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { RenderInputProps } from '../type';
+import { isObject } from '@fastgpt/global/common/workflow/editor/runtime/kernel';
 import type { WorkflowNodeHandle } from '@fastgpt/global/core/workflow/editor/types';
 import {
   Box,
@@ -35,7 +36,6 @@ import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { datasetQuoteValueDesc } from '@fastgpt/global/core/workflow/node/constant';
 import {
   AiChatQuoteSettingsSchema,
-  type AiChatQuoteSettingsType,
   resolveAiChatQuoteRole,
   type AiChatQuoteRoleType
 } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
@@ -58,34 +58,15 @@ const LabelStyles: BoxProps = {
 };
 type ModalProps = { nodeId: string; onClose: () => void };
 
-// 导入的草稿可能尚未通过发布校验，只重置无效字段，确认时再严格校验。
-const quoteDraftSchema = AiChatQuoteSettingsSchema.extend({
-  replyLanguage: AiChatQuoteSettingsSchema.shape.replyLanguage.catch(''),
-  showCite: AiChatQuoteSettingsSchema.shape.showCite.catch(
-    AiChatQuoteSettings.defaultValue.showCite
-  ),
-  additionalRules: AiChatQuoteSettingsSchema.shape.additionalRules.catch(undefined)
-});
-
 const EditModal = (props: ModalProps) => {
   const inputs = useNode(props.nodeId, (node) => node?.data.inputs) ?? [];
   if (hasLegacyQuoteInputs(inputs)) return <LegacyQuoteModal {...props} currentInputs={inputs} />;
 
   const value = inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteSettings)?.value;
-  const draft = quoteDraftSchema.safeParse(value);
-  return (
-    <QuoteModal
-      {...props}
-      initial={draft.success ? draft.data : AiChatQuoteSettings.defaultValue}
-    />
-  );
+  return <QuoteModal {...props} value={value} />;
 };
 
-const QuoteModal = ({
-  nodeId,
-  onClose,
-  initial
-}: ModalProps & { initial: AiChatQuoteSettingsType }) => {
+const QuoteModal = ({ nodeId, onClose, value }: ModalProps & { value: unknown }) => {
   const { t } = useSafeTranslation();
   const { setValue } = useFieldActions({
     nodeId,
@@ -101,23 +82,60 @@ const QuoteModal = ({
     { label: t('workflow:quote_language_zh'), value: '中文' },
     { label: t('workflow:quote_language_en'), value: '英文' }
   ];
+  // 导入草稿可以缺字段或尚未通过校验。展示回退值不参与写回。
+  const [reset, setReset] = useState(false);
+  const raw = reset || value === undefined ? {} : value;
+  const original = isObject(raw) && !Array.isArray(raw) ? raw : undefined;
+  const fields = AiChatQuoteSettingsSchema.shape;
+  const initialLanguage = fields.replyLanguage.safeParse(original?.replyLanguage).data;
+  const initialCite = fields.showCite.safeParse(original?.showCite).data;
+  const initialRules = fields.additionalRules.safeParse(original?.additionalRules);
   const [language, setLanguage] = useState(
-    () => languages.find(({ value }) => value === initial.replyLanguage)?.value ?? 'other'
+    () => languages.find(({ value }) => value === initialLanguage)?.value ?? 'other'
   );
   const [customLanguage, setCustomLanguage] = useState(
-    language === 'other' ? initial.replyLanguage : ''
+    language === 'other' ? (initialLanguage ?? '') : ''
   );
-  const [showCite, setShowCite] = useState(initial.showCite);
-  const [additionalRules, setAdditionalRules] = useState(initial.additionalRules);
-  const settings = AiChatQuoteSettingsSchema.safeParse({
-    replyLanguage: language === 'other' ? customLanguage : language,
-    showCite,
-    additionalRules
-  });
+  const [showCite, setShowCite] = useState<boolean>();
+  const [additionalRules, setAdditionalRules] = useState<string>();
 
+  const replyLanguage = language === 'other' ? customLanguage.trim() : language;
+  const changes = {
+    ...(replyLanguage !== initialLanguage && { replyLanguage }),
+    ...(showCite !== undefined && showCite !== initialCite && { showCite }),
+    ...(additionalRules !== undefined &&
+      (!initialRules.success || additionalRules !== (initialRules.data ?? '')) && {
+        additionalRules
+      })
+  };
+  // 整个配置无法读取时，只有显式恢复默认并确认才能替换原值。
+  if (!original) {
+    return (
+      <ModalV2
+        title={title}
+        aria-label={title}
+        size="md"
+        onClose={onClose}
+        footer={
+          <Button size="sm" onClick={() => setReset(true)}>
+            {t('common:Reset')}
+          </Button>
+        }
+      >
+        <Box role="alert" color="red.600">
+          {t('workflow:quote_settings_invalid', { inputName: title })}
+        </Box>
+      </ModalV2>
+    );
+  }
+
+  const settings = { ...original, ...changes };
+  const validation = AiChatQuoteSettingsSchema.safeParse(settings);
+  const invalid = (key: keyof typeof fields) =>
+    validation.error?.issues.some(({ path }) => path[0] === key);
   const onSubmit = () => {
-    if (!settings.success) return;
-    setValue(settings.data);
+    if (!validation.success) return;
+    if (reset || Object.keys(changes).length) setValue(settings);
     onClose();
   };
   return (
@@ -135,7 +153,7 @@ const QuoteModal = ({
             size="sm"
             minW={16}
             fontSize="mini"
-            isDisabled={!settings.success}
+            isDisabled={!validation.success}
             onClick={onSubmit}
           >
             {t('common:Confirm')}
@@ -168,7 +186,7 @@ const QuoteModal = ({
               placeholder={t('workflow:quote_language_placeholder')}
               value={customLanguage}
               isRequired
-              isInvalid={!!customLanguage && !settings.success}
+              isInvalid={invalid('replyLanguage')}
               onChange={(event) => setCustomLanguage(event.target.value)}
             />
           )}
@@ -224,7 +242,8 @@ const QuoteModal = ({
         <Switch
           aria-label={t('workflow:quote_show_cite')}
           sx={{ '--switch-track-width': '32px', '.chakra-switch__track': { p: '1px' } }}
-          isChecked={showCite}
+          isInvalid={invalid('showCite')}
+          isChecked={showCite ?? initialCite ?? AiChatQuoteSettings.defaultValue.showCite}
           onChange={(event) => setShowCite(event.target.checked)}
         />
       </Flex>
@@ -234,9 +253,23 @@ const QuoteModal = ({
         placeholder={t('workflow:quote_additional_rules_placeholder')}
         minH="108px"
         lineHeight="20px"
-        value={additionalRules ?? ''}
+        isInvalid={invalid('additionalRules')}
+        value={additionalRules ?? initialRules.data ?? ''}
         onChange={(event) => setAdditionalRules(event.target.value)}
       />
+      {!validation.success && (
+        <Box role="alert" color="red.600" mt={2} fontSize="sm">
+          {t('workflow:quote_settings_invalid', {
+            inputName: [
+              invalid('replyLanguage') && t('workflow:quote_reply_language'),
+              invalid('showCite') && t('workflow:quote_show_cite'),
+              invalid('additionalRules') && t('workflow:quote_additional_rules')
+            ]
+              .filter(Boolean)
+              .join(' / ')
+          })}
+        </Box>
+      )}
     </ModalV2>
   );
 };

@@ -224,7 +224,7 @@ export const createDatasetCiteStreamFilter = () => {
     retainDatasetCite?: DatasetCiteMode;
     isStreamEnd?: boolean;
   }): string => {
-    if (retainDatasetCite === true) {
+    if (retainDatasetCite === true || (!text && !isStreamEnd)) {
       return text;
     }
 
@@ -256,7 +256,9 @@ export const createDatasetCiteStreamFilter = () => {
 // Parse llm stream part
 export const parseLLMStreamResponse = () => {
   const thinkParser = createThinkTagStreamParser();
+  // 正文与推理可能交错返回，未闭合的引用片段不能跨通道拼接。
   const citeFilter = createDatasetCiteStreamFilter();
+  const reasoningCiteFilter = createDatasetCiteStreamFilter();
 
   // Buffer
   let buffer_finishReason: CompletionFinishReason = null;
@@ -267,7 +269,7 @@ export const parseLLMStreamResponse = () => {
 
   /*
     parseThinkTag - 只控制是否主动解析 <think></think>，如果接口已经解析了，则不再解析。
-    retainDatasetCite - 是否在 responseContent 中保留知识库引用标记。
+    retainDatasetCite - 控制推理与可见正文的引用，原始正文仍用于工具协议解析。
     isStreamClosed - 消费端已读完或关闭流（无 finish_reason 的 EOF、用户取消、异常）。
       与收到 finish_reason 一样视为流结束：头标签、尾标签和引用缓冲不再暂存，全部结算返回。
       消费端在任意结束路径以空 part 调用一次即可，没有暂存内容时返回空结果。
@@ -324,7 +326,11 @@ export const parseLLMStreamResponse = () => {
       });
 
       return {
-        reasoningContent: parsedThinkReasoningContent,
+        reasoningContent: reasoningCiteFilter.feed({
+          text: parsedThinkReasoningContent,
+          retainDatasetCite,
+          isStreamEnd
+        }),
         content: parsedThinkContent,
         responseContent: parsedCiteContent,
         finishReason: buffer_finishReason

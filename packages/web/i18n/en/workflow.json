@@ -260,6 +260,7 @@
   "quote_content_tip": "Customize the Dataset citation structure for different use cases. Use these variables in the template:\n{{id}} - Unique citation ID\n{{q}} - Main content\n{{a}} - Supporting data\n{{source}} - Source name\n{{sourceId}} - Source ID\n{{index}} - Citation number\nAll variables are optional. Default value:\n{{default}}",
   "quote_num": "Citation",
   "quote_deprecated": "To be deprecated",
+  "quote_settings_invalid": "Please correct {{inputName}} before confirming.",
   "quote_reply_language": "Reply language",
   "quote_language_auto": "Same as the question",
   "quote_language_zh": "Chinese",

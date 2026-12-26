@@ -260,6 +260,7 @@
   "quote_content_tip": "可以自定义引用内容的结构，以更好的适配不同场景。可以使用一些变量来进行模板配置\n{{id}} - 引用数据唯一id\n{{q}} - 主要内容\n{{a}} - 辅助数据\n{{source}} - 来源名\n{{sourceId}} - 来源ID\n{{index}} - 第 n 个引用\n他们都是可选的，下面是默认值：\n{{default}}",
   "quote_num": "引用",
   "quote_deprecated": "即将弃用",
+  "quote_settings_invalid": "请重新设置{{inputName}}后再确认。",
   "quote_reply_language": "回复语言",
   "quote_language_auto": "与问题语言相同",
   "quote_language_zh": "中文",

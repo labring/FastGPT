@@ -252,11 +252,9 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       }
     ]);
 
-    // 流式解析只过滤推送的分片。新节点的最终回复和本轮历史也要遵循同一角标设置。
+    // 流式请求保留原始正文，推理已在分片解析时过滤。新旧节点均按本轮策略写入答案和历史。
     const answerText =
-      quoteSettings && citeMode !== true
-        ? removeDatasetCiteText(rawAnswerText, citeMode)
-        : rawAnswerText;
+      citeMode === true ? rawAnswerText : removeDatasetCiteText(rawAnswerText, citeMode);
     const last = completeMessages.at(-1);
     if (answerText !== rawAnswerText && last?.role === 'assistant') {
       last.content = answerText;
