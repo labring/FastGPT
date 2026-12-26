@@ -446,7 +446,8 @@ const mapPartialRow = (
         result.avatar = row.avatar;
         break;
       case 'intro':
-        result.intro = row.intro ?? undefined;
+        // 选中 intro 时将 SQL NULL 原值交由 AppPartialReadSchema 触发 nullishToDefault('')；未选时不赋值以保持省略。
+        result.intro = row.intro;
         break;
       case 'templateId':
         result.templateId = row.template_id;
