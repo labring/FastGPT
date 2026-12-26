@@ -89,5 +89,8 @@
   "mcp_tool_name_placeholder": "영문 이름을 권장합니다",
   "mcp_tool_description": "도구 설명",
   "mcp_tool_description_placeholder": "이 도구의 기능과 사용 시점을 설명하세요",
-  "mcp_usage_way": "MCP 사용 방법"
+  "mcp_usage_way": "MCP 사용 방법",
+  "allow_anonymous": "비로그인 접근 허용",
+  "allow_anonymous_tips": "활성화하면 방문자가 로그인 없이 접근할 수 있습니다. 비활성화하면 이 앱에 대한 읽기 권한이 있는 로그인된 팀 멤버만 접근할 수 있으며, 방문자 본인의 멤버 권한으로 검증됩니다.",
+  "allow_anonymous_auth_tmb_warning": "이 앱은 데이터셋 \"사용자 권한 검증\"이 활성화되어 있습니다. 비로그인 방문자는 검증된 멤버 신원이 없어 검색 결과가 비어 반환됩니다. 멤버별 격리가 필요하면 비로그인 접근을 꺼 주세요."
 }

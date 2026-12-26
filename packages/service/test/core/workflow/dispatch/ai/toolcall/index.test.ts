@@ -114,7 +114,8 @@ const createProps = (overrides: Record<string, any> = {}) =>
       memberName: 'member',
       contact: '',
       teamId: 'team_1',
-      tmbId: 'tmb_1'
+      tmbId: 'tmb_1',
+      hasVerifiedMember: true
     },
     externalProvider: {},
     responseChatItemId: 'response_1',

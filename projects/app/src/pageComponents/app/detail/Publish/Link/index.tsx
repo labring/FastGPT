@@ -48,6 +48,9 @@ import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useShareLinkSelection } from './useShareLinkSelection';
+import { useContextSelector } from 'use-context-selector';
+import { AppContext } from '../../context';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 const SelectUsingWayModal = dynamic(() => import('./SelectUsingWayModal'));
 
@@ -64,6 +67,16 @@ const Share = ({
   const { copyData } = useCopyData();
   const [editLinkData, setEditLinkData] = useState<OutLinkEditType>();
   const { toast } = useToast();
+  const appNodes = useContextSelector(AppContext, (v) => v?.appDetail?.nodes);
+  const hasAuthTmbId = useMemo(
+    () =>
+      Boolean(
+        appNodes?.some((node) =>
+          node.inputs?.some((input) => input.key === NodeInputKeyEnum.authTmbId && !!input.value)
+        )
+      ),
+    [appNodes]
+  );
   const { ConfirmModal, openConfirm } = useConfirm({
     content: t('common:support.outlink.Delete link tip'),
     type: 'delete'
@@ -204,6 +217,7 @@ const Share = ({
                               setEditLinkData({
                                 _id: item._id,
                                 name: item.name,
+                                allowAnonymous: item.allowAnonymous !== false,
                                 showCite: item.showCite,
                                 canDownloadSource: item.canDownloadSource,
                                 showFullText: item.showFullText,
@@ -240,6 +254,7 @@ const Share = ({
           appId={appId}
           type={PublishChannelEnum.share}
           defaultData={editLinkData}
+          hasAuthTmbId={hasAuthTmbId}
           onCreate={(id) => {
             const url = `${location.origin}/chat/share?shareId=${id}`;
             copyData(url, t('common:core.app.share.Create link tip'));
@@ -274,6 +289,7 @@ function EditLinkModal({
   appId,
   type,
   defaultData,
+  hasAuthTmbId = false,
   onClose,
   onCreate,
   onEdit
@@ -281,6 +297,7 @@ function EditLinkModal({
   appId: string;
   type: PublishChannelEnum.share;
   defaultData: OutLinkEditType;
+  hasAuthTmbId?: boolean;
   onClose: () => void;
   onCreate: (id: string) => void;
   onEdit: () => void;
@@ -297,9 +314,9 @@ function EditLinkModal({
     defaultValues: defaultData
   });
 
-  const [showCite, showFullText, canDownloadSource] = useWatch({
+  const [allowAnonymous, showCite, showFullText, canDownloadSource] = useWatch({
     control,
-    name: ['showCite', 'showFullText', 'canDownloadSource']
+    name: ['allowAnonymous', 'showCite', 'showFullText', 'canDownloadSource']
   });
 
   const isEdit = useMemo(() => !!defaultData._id, [defaultData]);
@@ -435,6 +452,28 @@ function EditLinkModal({
           <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.600'}>
             {t('publish:private_config')}
           </Box>
+          <Flex alignItems={'center'} mt={4} justify={'space-between'} height={'36px'}>
+            <Flex alignItems={'center'}>
+              <FormLabel>{t('publish:allow_anonymous')}</FormLabel>
+              <QuestionTip ml={1} label={t('publish:allow_anonymous_tips')} />
+            </Flex>
+            <Switch {...register('allowAnonymous')} isChecked={allowAnonymous !== false} />
+          </Flex>
+          {hasAuthTmbId && allowAnonymous !== false && (
+            <Box
+              mt={2}
+              px={3}
+              py={2}
+              fontSize={'xs'}
+              color={'amber.700'}
+              bg={'amber.50'}
+              borderRadius={'md'}
+              border={'1px solid'}
+              borderColor={'amber.200'}
+            >
+              {t('publish:allow_anonymous_auth_tmb_warning')}
+            </Box>
+          )}
           <Flex alignItems={'center'} mt={4} justify={'space-between'} height={'36px'}>
             <FormLabel>{t('publish:show_node')}</FormLabel>
             <Switch {...register('showRunningStatus')} />

@@ -35,6 +35,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { getOrgsByTmbId } from '../permission/org/controllers';
+import { canUseMemberAcl } from '../permission/utils';
 import { getUserDetail } from '../user/controller';
 import { InvokeFileUploadSchema, InvokeSessionSchema, type InvokeFileUploadType } from './type';
 import type { InvokeSessionType } from './type';
@@ -494,7 +495,19 @@ export class InvokeProcessor {
   async handleGetUserInfo(): Promise<InvokeUserInfoResponseType> {
     this.assertPermission(PluginPermissionEnum['userInfo:read']);
 
-    const { tmbId, teamId } = InvokeSessionSchema.parse(this._session);
+    const session = InvokeSessionSchema.parse(this._session);
+    if (
+      !canUseMemberAcl({
+        tmbId: session.tmbId,
+        hasVerifiedMember: session.hasVerifiedMember,
+        isAnonymousVisitor: session.isAnonymousVisitor,
+        isRoot: session.isRoot ?? false
+      })
+    ) {
+      throw ERROR_ENUM.unAuthorization;
+    }
+
+    const { tmbId, teamId } = session;
 
     const [user, orgs, groups, team] = await Promise.all([
       getUserDetail({ tmbId }),

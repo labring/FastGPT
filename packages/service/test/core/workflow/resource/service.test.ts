@@ -218,7 +218,7 @@ describe('workflow resource context', () => {
         loadWorkflowModelResource({
           modelId: 'missing-model',
           appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'tmb-1' }
+          userInfo: { teamId: 'team-1', tmbId: 'tmb-1', hasVerifiedMember: true }
         })
       ).resolves.toMatchObject({ modelId: 'missing-model' });
     });
@@ -287,10 +287,18 @@ describe('workflow resource context', () => {
     });
     await runWithResourceContext(context, async () => {
       await expect(
-        loadWorkflowDatasetResources({ datasetIds: ['local'], tmbId: 'root' })
+        loadWorkflowDatasetResources({
+          datasetIds: ['local'],
+          tmbId: 'root',
+          hasVerifiedMember: true
+        })
       ).resolves.toEqual([expect.objectContaining({ _id: 'local' })]);
       await expect(
-        loadWorkflowDatasetResources({ datasetIds: ['foreign'], tmbId: 'root' })
+        loadWorkflowDatasetResources({
+          datasetIds: ['foreign'],
+          tmbId: 'root',
+          hasVerifiedMember: true
+        })
       ).rejects.toBe(DatasetErrEnum.unAuthDataset);
     });
     expect(mocks.authDatasetByTmbId).toHaveBeenCalledWith(
@@ -313,7 +321,8 @@ describe('workflow resource context', () => {
     const datasets = await runWithResourceContext(context, () =>
       loadWorkflowDatasetResources({
         datasetIds: ['dyn-ds', 'snap-ds', 'dyn-ds'],
-        tmbId: 'tmb-1'
+        tmbId: 'tmb-1',
+        hasVerifiedMember: true
       })
     );
 
@@ -452,7 +461,7 @@ describe('workflow resource context', () => {
         loadWorkflowModelResource({
           modelId: 'restricted-system-model',
           appTeamId: 'app-team',
-          userInfo: { teamId: 'runner-team', tmbId: 'runner-tmb' }
+          userInfo: { teamId: 'runner-team', tmbId: 'runner-tmb', hasVerifiedMember: true }
         })
       ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });
     });
@@ -483,7 +492,7 @@ describe('workflow resource context', () => {
           type: 'rerank',
           fallbackToDefault: true,
           appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'tmb-1' }
+          userInfo: { teamId: 'team-1', tmbId: 'tmb-1', hasVerifiedMember: true }
         })
       ).resolves.toMatchObject({ modelId: 'default-rerank' });
 
@@ -493,7 +502,7 @@ describe('workflow resource context', () => {
           type: 'rerank',
           fallbackToDefault: true,
           appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'tmb-1' }
+          userInfo: { teamId: 'team-1', tmbId: 'tmb-1', hasVerifiedMember: true }
         })
       ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });
     });
@@ -559,7 +568,7 @@ describe('workflow resource context', () => {
       await loadWorkflowModelResource({
         modelId: 'dynamic-model',
         appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: 'tmb-1' }
+        userInfo: { teamId: 'team-1', tmbId: 'tmb-1', hasVerifiedMember: true }
       });
     });
 
@@ -579,7 +588,8 @@ describe('workflow resource context', () => {
       await expect(
         loadWorkflowDatasetResources({
           datasetIds: ['member', 'snapshot'],
-          tmbId: 'member'
+          tmbId: 'member',
+          hasVerifiedMember: true
         })
       ).resolves.toEqual([{ _id: 'member' }, { _id: 'snapshot', teamId: undefined }]);
     });
@@ -599,7 +609,8 @@ describe('workflow resource context', () => {
       expect(
         loadWorkflowDatasetResources({
           datasetIds: ['snapshot', 'forbidden'],
-          tmbId: 'member'
+          tmbId: 'member',
+          hasVerifiedMember: true
         })
       ).rejects.toBe(DatasetErrEnum.unAuthDataset)
     );
@@ -668,7 +679,8 @@ describe('workflow resource context', () => {
       await expect(
         loadWorkflowDatasetResources({
           datasetIds: [datasetId.toUpperCase(), datasetId.toLowerCase()],
-          tmbId: 'member'
+          tmbId: 'member',
+          hasVerifiedMember: true
         })
       ).resolves.toEqual([{ _id: datasetId, teamId }]);
 
@@ -678,7 +690,8 @@ describe('workflow resource context', () => {
       await expect(
         loadWorkflowDatasetResources({
           datasetIds: [foreignDatasetId.toUpperCase()],
-          tmbId: 'member'
+          tmbId: 'member',
+          hasVerifiedMember: true
         })
       ).rejects.toBe(DatasetErrEnum.unAuthDataset);
     });
@@ -753,7 +766,11 @@ describe('workflow resource context', () => {
         loadWorkflowModelResource({
           modelId: 'missing-model',
           appTeamId: teamId,
-          userInfo: { teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
+          userInfo: {
+            teamId: teamId.toUpperCase(),
+            tmbId: tmbId.toUpperCase(),
+            hasVerifiedMember: true
+          },
           fallbackToDefault: true,
           modelHandle
         })
@@ -879,7 +896,7 @@ describe('workflow resource context', () => {
       runWithResourceContext(emptyContext, () =>
         loadWorkflowAutoRerankModelResource({
           appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'deleted-tmb' },
+          userInfo: { teamId: 'team-1', tmbId: 'deleted-tmb', hasVerifiedMember: true },
           modelHandle
         })
       )
@@ -896,7 +913,7 @@ describe('workflow resource context', () => {
       runWithResourceContext(emptyContext, () =>
         loadWorkflowAutoRerankModelResource({
           appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+          userInfo: { teamId: 'team-1', tmbId: 'member-1', hasVerifiedMember: true },
           modelHandle
         })
       )
@@ -913,7 +930,7 @@ describe('workflow resource context', () => {
       runWithResourceContext(emptyContext, () =>
         loadWorkflowAutoRerankModelResource({
           appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+          userInfo: { teamId: 'team-1', tmbId: 'member-1', hasVerifiedMember: true },
           modelHandle
         })
       )
@@ -985,7 +1002,7 @@ describe('workflow resource context', () => {
       runWithResourceContext(emptyContext, () =>
         loadWorkflowAutoRerankModelResource({
           appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'member-only-b' },
+          userInfo: { teamId: 'team-1', tmbId: 'member-only-b', hasVerifiedMember: true },
           modelHandle: realHandle
         })
       )
@@ -1003,7 +1020,7 @@ describe('workflow resource context', () => {
     const allowed = await runWithResourceContext(emptyContext, () =>
       loadWorkflowAutoRerankModelResource({
         appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: 'member-with-a' },
+        userInfo: { teamId: 'team-1', tmbId: 'member-with-a', hasVerifiedMember: true },
         modelHandle: realHandle
       })
     );
@@ -1121,8 +1138,118 @@ describe('loadWorkflowSkillResources', () => {
     });
     await runWithResourceContext(sameTeamRoot, () =>
       expect(
-        loadWorkflowSkillResources({ skillIds: [skillId], tmbId: member.tmbId })
+        loadWorkflowSkillResources({
+          skillIds: [skillId],
+          tmbId: member.tmbId,
+          hasVerifiedMember: true
+        })
       ).resolves.toHaveLength(1)
     );
+  });
+
+  it('forbids member ACL fallback across all workflow resource loaders for anonymous visitors and app-scoped API keys', async () => {
+    const emptyContext = createWorkflowResourceContext({ resources: [], teamId: 'team-1' });
+    const unverifiedIdentities = [
+      { teamId: 'team-1', tmbId: 'owner-tmb', hasVerifiedMember: false, isAnonymousVisitor: true },
+      { teamId: 'team-1', tmbId: 'owner-tmb', hasVerifiedMember: false },
+      { teamId: 'team-1', tmbId: 'owner-tmb', isAnonymousVisitor: true }
+    ];
+
+    const defaultRerank: RerankModelDataType = {
+      modelId: '507f1f77bcf86cd7994390c1',
+      model: 'rerank-default',
+      name: 'Default Rerank',
+      provider: 'test',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const autoRerankHandle = createModelHandle({
+      models: [defaultRerank],
+      configuredDefaultModelIds: { rerank: defaultRerank.modelId },
+      revision: 1,
+      version: 'unverified-fallback-test'
+    });
+    const handle = await mocks.getSystemModelHandle();
+
+    for (const userInfo of unverifiedIdentities) {
+      mocks.assertAuthModels.mockClear();
+      mocks.getAuthorizedModelIds.mockClear();
+      mocks.authDatasetByTmbId.mockClear();
+
+      await runWithResourceContext(emptyContext, async () => {
+        // 1. Dynamic dataset lookup rejected without calling authDatasetByTmbId
+        await expect(
+          loadWorkflowDatasetResources({
+            datasetIds: ['private-dataset'],
+            tmbId: userInfo.tmbId,
+            hasVerifiedMember: userInfo.hasVerifiedMember,
+            isAnonymousVisitor: userInfo.isAnonymousVisitor
+          })
+        ).rejects.toBe(DatasetErrEnum.unAuthDataset);
+        expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+
+        // 2. Dynamic model lookup rejected without calling assertAuthModels
+        await expect(
+          loadWorkflowModelResource({
+            modelId: 'private-team-model',
+            appTeamId: 'team-1',
+            userInfo
+          })
+        ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });
+        expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+
+        // 3. fallbackToDefault on ModelConfigError must NOT query getAuthorizedModelIds
+        handle.getModelData.mockImplementationOnce(() => {
+          throw new UserError(ModelErrEnum.unExist);
+        });
+        await expect(
+          loadWorkflowModelResource({
+            modelId: 'deleted-model',
+            type: 'rerank',
+            fallbackToDefault: true,
+            appTeamId: 'team-1',
+            userInfo
+          })
+        ).resolves.toBeUndefined();
+        expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+
+        // 4. Auto rerank blocks app-scoped API keys (hasVerifiedMember: false) as well as anonymous visitors
+        await expect(
+          loadWorkflowAutoRerankModelResource({
+            appTeamId: 'team-1',
+            userInfo,
+            modelHandle: autoRerankHandle
+          })
+        ).rejects.toMatchObject({
+          name: 'UserError',
+          message: ModelErrEnum.unAuthModel
+        });
+        expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+        expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+
+        // 5. Dynamic app/toolset lookup rejected without member ACL fallback
+        await expect(
+          loadWorkflowAppResource({
+            appId: 'private-toolset',
+            tmbId: userInfo.tmbId,
+            hasVerifiedMember: userInfo.hasVerifiedMember,
+            isAnonymousVisitor: userInfo.isAnonymousVisitor,
+            type: 'tool'
+          })
+        ).rejects.toBe(AppErrEnum.unAuthApp);
+
+        // 6. Dynamic skill lookup returns empty without member ACL fallback
+        await expect(
+          loadWorkflowSkillResources({
+            skillIds: ['65f0000000000000000000aa'],
+            tmbId: userInfo.tmbId,
+            hasVerifiedMember: userInfo.hasVerifiedMember,
+            isAnonymousVisitor: userInfo.isAnonymousVisitor
+          })
+        ).resolves.toEqual([]);
+      });
+    }
   });
 });

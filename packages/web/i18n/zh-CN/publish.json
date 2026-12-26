@@ -89,5 +89,8 @@
   "mcp_tool_name_placeholder": "建议使用英文名",
   "mcp_tool_description": "工具描述",
   "mcp_tool_description_placeholder": "描述该工具的功能与适用场景",
-  "mcp_usage_way": "MCP 使用方式"
+  "mcp_usage_way": "MCP 使用方式",
+  "allow_anonymous": "免登录访问",
+  "allow_anonymous_tips": "开启后，访客无需登录即可访问；关闭后，仅限已登录且有该应用读权限的团队成员访问，并按访客自身成员身份鉴权。",
+  "allow_anonymous_auth_tmb_warning": "当前应用已开启知识库「使用者鉴权」，免登录访客无成员身份，检索将返回空结果。如需按成员隔离知识库，请关闭免登录访问。"
 }

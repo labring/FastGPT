@@ -89,5 +89,8 @@
   "mcp_tool_name_placeholder": "建議使用英文名",
   "mcp_tool_description": "工具描述",
   "mcp_tool_description_placeholder": "描述此工具的功能與適用場景",
-  "mcp_usage_way": "MCP 使用方式"
+  "mcp_usage_way": "MCP 使用方式",
+  "allow_anonymous": "免登入存取",
+  "allow_anonymous_tips": "開啟後，訪客無需登入即可存取；關閉後，僅限已登入且具備該應用讀取權限的團隊成員存取，並依訪客自身成員身份鑑權。",
+  "allow_anonymous_auth_tmb_warning": "目前應用已開啟知識庫「使用者鑑權」，免登入訪客無成員身份，檢索將回傳空結果。如需依成員隔離知識庫，請關閉免登入存取。"
 }

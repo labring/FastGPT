@@ -309,6 +309,7 @@ describe('dispatchAgentDatasetSearch', () => {
       args: JSON.stringify({ query: ['origin'] }),
       teamId: 'team_1',
       tmbId: 'tmb_1',
+      hasVerifiedMember: true,
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
         datasets: [{ datasetId: 'dataset_1' }],
@@ -431,6 +432,7 @@ describe('dispatchAgentDatasetSearch', () => {
       args: JSON.stringify({ query: ['origin'] }),
       teamId: 'team_1',
       tmbId: 'tmb_1',
+      hasVerifiedMember: true,
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
         datasets: [{ datasetId: 'dataset_1' }],
@@ -528,6 +530,7 @@ describe('dispatchAgentDatasetSearch', () => {
       args: JSON.stringify({ query: ['origin'] }),
       teamId: 'team_1',
       tmbId: 'tmb_1',
+      hasVerifiedMember: true,
       llmModel: llmModelData('gpt-main'),
       userKey,
       datasetParams: {
@@ -624,6 +627,7 @@ describe('dispatchAgentDatasetSearch', () => {
       args: JSON.stringify({ query: ['origin'] }),
       teamId: 'team_1',
       tmbId: 'tmb_1',
+      hasVerifiedMember: true,
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
         datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
@@ -657,6 +661,7 @@ describe('dispatchAgentDatasetSearch', () => {
       args: JSON.stringify({ query: ['origin'] }),
       teamId: 'team_1',
       tmbId: 'tmb_1',
+      hasVerifiedMember: true,
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
         datasets: [{ datasetId: 'dataset_1' }],
@@ -753,6 +758,7 @@ describe('dispatchAgentDatasetSearch', () => {
       args: JSON.stringify({ query: 'hello' }),
       teamId: 'team_1',
       tmbId: 'tmb_1',
+      hasVerifiedMember: true,
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
         datasets: [datasetId.toUpperCase(), datasetId].map((id) => ({
@@ -1165,6 +1171,42 @@ describe('dispatchAgentDatasetSearch', () => {
     expect(stoppedRes.usages).toEqual([
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 11 })
     ]);
+  });
+
+  it('fails closed on authTmbId: true for anonymous visitors, bot channels, and app-scoped API keys', async () => {
+    const unverifiedCallers = [
+      { hasVerifiedMember: false, isAnonymousVisitor: true },
+      { isAnonymousVisitor: true },
+      { hasVerifiedMember: false }
+    ];
+
+    for (const caller of unverifiedCallers) {
+      filterDatasetsByTmbIdMock.mockClear();
+      resolveReadableCollectionIdsMock.mockClear();
+      loadWorkflowDatasetResourcesMock.mockClear();
+      defaultSearchDatasetDataMock.mockClear();
+
+      const result = await dispatchAgentDatasetSearch({
+        args: JSON.stringify({ query: ['secret salary info'] }),
+        teamId: 'team_1',
+        tmbId: 'team_owner_tmb',
+        ...caller,
+        llmModel: llmModelData('gpt-main'),
+        datasetParams: {
+          datasets: [{ datasetId: 'dataset_1' }],
+          searchMode: DatasetSearchModeEnum.embedding,
+          authTmbId: true
+        } as any
+      });
+
+      expect(result).toEqual({
+        response: 'No authorized dataset selected'
+      });
+      expect(filterDatasetsByTmbIdMock).not.toHaveBeenCalled();
+      expect(resolveReadableCollectionIdsMock).not.toHaveBeenCalled();
+      expect(loadWorkflowDatasetResourcesMock).not.toHaveBeenCalled();
+      expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
+    }
   });
 });
 

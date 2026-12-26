@@ -34,6 +34,7 @@ import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { isDebugInvokeToolId } from '@fastgpt/service/support/invoke/invoke';
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
+import { canUseMemberAcl } from '@fastgpt/service/support/permission/utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 const defaultDatasetRepo = injectRepo(DatasetRepoToken);
@@ -65,7 +66,13 @@ export const createInvokeDatasetSearchRuntime = ({
   datasetRepo?: Pick<DatasetRepository, 'findActiveSearchTargetById'>;
   datasetCollectionRepo?: Pick<DatasetCollectionRepository, 'findNonFolderIdsByDatasetIds'>;
 }): DatasetSearchRuntime => {
-  const allowMemberAclFallback = hasVerifiedMember && !isAnonymousVisitor;
+  const allowMemberAcl = (actor: { tmbId?: string; isRoot?: boolean }) =>
+    canUseMemberAcl({
+      tmbId: actor.tmbId,
+      hasVerifiedMember,
+      isAnonymousVisitor,
+      isRoot: actor.isRoot
+    });
   const authorizedDatasetIdSet = new Set(
     authorizedDatasetIds.map((id) => normalizeEntityId(id.trim()))
   );
@@ -89,7 +96,7 @@ export const createInvokeDatasetSearchRuntime = ({
           }
           return dataset;
         }
-        if (!allowMemberAclFallback) {
+        if (!allowMemberAcl(actor)) {
           throw DatasetErrEnum.unAuthDataset;
         }
 
@@ -102,7 +109,7 @@ export const createInvokeDatasetSearchRuntime = ({
         if (uncheckedIds.length === 0) {
           return undefined;
         }
-        if (!allowMemberAclFallback) {
+        if (!allowMemberAcl(actor)) {
           throw DatasetErrEnum.unAuthDataset;
         }
 
@@ -140,6 +147,7 @@ export const createInvokeDatasetSearchRuntime = ({
         queryExtension.modelId &&
         authorizedModelIdSet.has(normalizeEntityId(queryExtension.modelId.trim()))
       );
+      const allowMemberAclFallback = allowMemberAcl(actor);
       if (!allowMemberAclFallback) {
         if (hasUncheckedDataset) {
           throw DatasetErrEnum.unAuthDataset;

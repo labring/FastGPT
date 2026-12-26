@@ -40,7 +40,7 @@ describe('dispatchClassifyQuestion token summary', () => {
       const usagePush = vi.fn();
       const result = await dispatchClassifyQuestion({
         runningAppInfo: { id: 'app' },
-        runningUserInfo: { teamId: 'team' },
+        runningUserInfo: { teamId: 'team', tmbId: 'tmb', hasVerifiedMember: true },
         node: { nodeId: 'classify', name: 'classify' },
         histories: [],
         externalProvider: {},
@@ -91,7 +91,8 @@ describe('dispatchClassifyQuestion branch routing', () => {
         memberName: 'member',
         contact: '',
         teamId: 'team',
-        tmbId: 'tmb'
+        tmbId: 'tmb',
+        hasVerifiedMember: true
       },
       uid: 'uid',
       chatId: 'chat-id',

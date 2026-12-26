@@ -22,6 +22,8 @@ import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { WorkflowResourceError } from '@fastgpt/service/core/workflow/resource/service';
+import { filterDatasetsByTmbId } from '@fastgpt/service/core/dataset/utils';
+import * as collectionAuth from '@fastgpt/service/support/permission/collection/auth';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as modelGetters from '../../../../../core/ai/model/catalog/service';
 import { runInTestWorkflowContext } from '../context/fixtures';
@@ -176,7 +178,7 @@ describe('dispatchDatasetSearch', () => {
     runInTestWorkflowContext(() =>
       dispatchDatasetSearch({
         runningAppInfo: { teamId: 'team_1' },
-        runningUserInfo: { tmbId: 'tmb_1' },
+        runningUserInfo: { tmbId: 'tmb_1', hasVerifiedMember: true },
         externalProvider: {},
         histories: [],
         node: { name: 'Dataset Search' },
@@ -448,7 +450,7 @@ describe('dispatchDatasetSearch', () => {
 
     const result = await dispatchDatasetSearch({
       runningAppInfo: { teamId: 'team_1' },
-      runningUserInfo: { tmbId: 'tmb_1' },
+      runningUserInfo: { tmbId: 'tmb_1', hasVerifiedMember: true },
       externalProvider: {},
       histories: [],
       node: { name: 'Dataset Search' },
@@ -524,7 +526,7 @@ describe('dispatchDatasetSearch', () => {
 
     const result = await dispatchDatasetSearch({
       runningAppInfo: { teamId: 'team_1' },
-      runningUserInfo: { tmbId: 'tmb_1' },
+      runningUserInfo: { tmbId: 'tmb_1', hasVerifiedMember: true },
       externalProvider: {
         openaiAccount: {
           key: 'user-key'
@@ -854,7 +856,8 @@ describe('dispatchDatasetSearch', () => {
 
     expect(loadWorkflowDatasetResourcesMock).toHaveBeenCalledWith({
       datasetIds: [datasetId],
-      tmbId: 'tmb_1'
+      tmbId: 'tmb_1',
+      hasVerifiedMember: true
     });
     expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1180,7 +1183,8 @@ describe('dispatchDatasetSearch', () => {
         memberName: 'Member',
         contact: '',
         teamId: 'team_1',
-        tmbId: 'member_tmb'
+        tmbId: 'member_tmb',
+        hasVerifiedMember: true
       },
       uid: 'member_uid_1',
       chatId: 'chat_1',
@@ -1345,6 +1349,50 @@ describe('dispatchDatasetSearch', () => {
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 12 })
     ]);
     expect(pushTrack.datasetSearch).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on authTmbId: true for anonymous share links, bot channels, and app-scoped API keys', async () => {
+    const resolveReadableSpy = vi.spyOn(collectionAuth, 'resolveReadableCollectionIds');
+    const unverifiedCallers = [
+      { tmbId: 'team_owner_tmb', hasVerifiedMember: false, isAnonymousVisitor: true },
+      { tmbId: 'team_owner_tmb', isAnonymousVisitor: true },
+      { tmbId: 'team_owner_tmb', hasVerifiedMember: false }
+    ];
+
+    try {
+      for (const runningUserInfo of unverifiedCallers) {
+        vi.mocked(filterDatasetsByTmbId).mockClear();
+        resolveReadableSpy.mockClear();
+        loadWorkflowDatasetResourcesMock.mockClear();
+        defaultSearchDatasetDataMock.mockClear();
+
+        const result = await runInTestWorkflowContext(() =>
+          dispatchDatasetSearch({
+            runningAppInfo: { teamId: 'team_1' },
+            runningUserInfo,
+            externalProvider: {},
+            histories: [],
+            node: { name: 'Dataset Search' },
+            params: {
+              datasets: [{ datasetId: 'dataset_1' }],
+              userChatInput: 'restricted doc query',
+              authTmbId: true,
+              searchMode: DatasetSearchModeEnum.embedding
+            },
+            nodeSummary: createNodeSummary(),
+            usagePush: usagePushMock
+          } as any)
+        );
+
+        expect(result.data?.quoteQA).toEqual([]);
+        expect(vi.mocked(filterDatasetsByTmbId)).not.toHaveBeenCalled();
+        expect(resolveReadableSpy).not.toHaveBeenCalled();
+        expect(loadWorkflowDatasetResourcesMock).not.toHaveBeenCalled();
+        expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
+      }
+    } finally {
+      resolveReadableSpy.mockRestore();
+    }
   });
 });
 

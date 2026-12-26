@@ -53,6 +53,8 @@ type EnsureAgentSandboxRuntimeParams = {
   userId: string;
   chatId: string;
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   needSandboxRuntime: boolean;
   sandboxEntrypoint?: string;
   sandboxEntrypointScope: string;
@@ -81,6 +83,8 @@ export async function ensureAgentSandboxRuntime({
   userId,
   chatId,
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   needSandboxRuntime,
   sandboxEntrypoint,
   sandboxEntrypointScope,
@@ -138,6 +142,8 @@ export async function ensureAgentSandboxRuntime({
         const [skillPreparedContext, filePreparedContext] = await Promise.all([
           injectSelectedSkillFiles({
             tmbId,
+            hasVerifiedMember,
+            isAnonymousVisitor,
             skillIds,
             selectedSkills
           })(stepContext),
@@ -294,15 +300,24 @@ const scanEditDebugSkillInfos: AgentSandboxPrepareAction = async (context) => ({
 const injectSelectedSkillFiles =
   ({
     tmbId,
+    hasVerifiedMember,
+    isAnonymousVisitor,
     skillIds,
     selectedSkills
   }: {
     tmbId: string;
+    hasVerifiedMember?: boolean;
+    isAnonymousVisitor?: boolean;
     skillIds: string[];
     selectedSkills?: SelectedAgentSkillItemType[];
   }): AgentSandboxPrepareAction =>
   async (context) => {
-    const skills = await loadWorkflowSkillResources({ skillIds, tmbId });
+    const skills = await loadWorkflowSkillResources({
+      skillIds,
+      tmbId,
+      hasVerifiedMember,
+      isAnonymousVisitor
+    });
     const deployedSkillVersions = await injectAgentSkillFilesToSandbox({
       sandbox: context.sandbox,
       skills,

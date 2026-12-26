@@ -80,6 +80,8 @@ export const dispatchPlugin = async (
     pluginId: app.systemToolId ?? app.id,
     version: app.version,
     tmbId: runningUserInfo.tmbId,
+    hasVerifiedMember: runningUserInfo.hasVerifiedMember,
+    isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
     lang: data.lang
   });
 
@@ -344,6 +346,8 @@ export const dispatchSubAgentTool = async (
       appId: app.id,
       versionId: app.version,
       tmbId: data.runningUserInfo.tmbId,
+      hasVerifiedMember: data.runningUserInfo.hasVerifiedMember,
+      isAnonymousVisitor: data.runningUserInfo.isAnonymousVisitor,
       type: 'tool'
     });
     const isChatAgent = appData.type === AppTypeEnum.chatAgent;

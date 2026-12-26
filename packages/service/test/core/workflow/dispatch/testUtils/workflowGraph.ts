@@ -163,6 +163,7 @@ export const runGraph = async ({
         runningUserInfo: {
           teamId: runningAppInfo.teamId,
           tmbId: runningAppInfo.tmbId,
+          hasVerifiedMember: true,
           username: 'regression',
           teamName: 'team',
           memberName: 'member',

@@ -318,3 +318,54 @@ it.each(['DingTalk', 'Wechat', 'API Key'])(
     }
   }
 );
+
+it('exposes allowAnonymous toggle and warns when authTmbId is enabled on the app', async () => {
+  const { default: Link } = await import('@/pageComponents/app/detail/Publish/Link');
+  const { AppContext } = await import('@/pageComponents/app/detail/context');
+
+  const AppContextProvider = AppContext.Provider as React.ComponentType<{
+    value: unknown;
+    children?: React.ReactNode;
+  }>;
+
+  await render(
+    React.createElement(
+      AppContextProvider,
+      {
+        value: {
+          appDetail: {
+            permission: { isOwner: true },
+            teamId: 'team',
+            nodes: [{ inputs: [{ key: 'authTmbId', value: true }] }]
+          }
+        }
+      },
+      React.createElement(Link, {
+        appId: 'app',
+        type: PublishChannelEnum.share,
+        onRefreshOutLinkCounts: async () => undefined
+      })
+    )
+  );
+  await click('common:core.app.share.Create link');
+
+  const allowAnonymousInput = document.querySelector<HTMLInputElement>(
+    'input[name="allowAnonymous"]'
+  );
+  expect(allowAnonymousInput?.checked).toBe(true);
+  expect(document.body.textContent).toContain('publish:allow_anonymous_auth_tmb_warning');
+
+  await act(async () => {
+    allowAnonymousInput?.click();
+  });
+  expect(allowAnonymousInput?.checked).toBe(false);
+  expect(document.body.textContent).not.toContain('publish:allow_anonymous_auth_tmb_warning');
+
+  await change('name', 'team-only-link');
+  await click();
+  expect(mocks.submit).toHaveBeenCalledOnce();
+  expect(mocks.submit.mock.calls[0][0]).toMatchObject({
+    name: 'team-only-link',
+    allowAnonymous: false
+  });
+});

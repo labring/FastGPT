@@ -168,6 +168,8 @@ export const dispatchTool = async ({
     const authRuntimeToolset = async (parentId: string, toolName?: string) =>
       loadWorkflowAppResource({
         tmbId: runningUserInfo.tmbId,
+        hasVerifiedMember: runningUserInfo.hasVerifiedMember,
+        isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
         appId: parentId,
         type: 'tool',
         toolName

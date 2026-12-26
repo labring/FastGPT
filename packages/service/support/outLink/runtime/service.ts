@@ -433,6 +433,7 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
       },
       runningUserInfo: {
         ...(await getRunningUserInfoByTmbId(app.tmbId)),
+        hasVerifiedMember: false,
         isAnonymousVisitor: true
       },
       uid: chatUserId || outLinkConfig.tmbId,
