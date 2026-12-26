@@ -350,7 +350,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`_id\` VARCHAR(24) NOT NULL,
   \`scope\` VARCHAR(32) NOT NULL,
   \`team_id\` VARCHAR(24) NULL,
-  \`scope_key\` VARCHAR(40) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' THEN 'system' WHEN \`scope\` = 'team' AND \`team_id\` IS NOT NULL THEN CONCAT('team:', \`team_id\`) ELSE NULL END) VIRTUAL,
+  \`scope_key\` VARCHAR(40) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' THEN 'system' WHEN \`scope\` = 'team' AND \`team_id\` IS NOT NULL THEN CONCAT('team:', \`team_id\`) ELSE NULL END) STORED,
   \`default_model_ids\` JSON NULL,
   \`catalog_revision\` DOUBLE NULL,
   PRIMARY KEY (\`_id\`),
@@ -653,14 +653,14 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`data\` JSON NULL,
   \`share_brand_exposure_event_id\` VARBINARY(1020) GENERATED ALWAYS AS (
     IF(\`event\` = 'app.share.brand.exposure', CAST(\`event_id\` AS BINARY), NULL)
-  ) VIRTUAL,
+  ) STORED,
   \`wf_builder_click_bucket\` VARCHAR(32) GENERATED ALWAYS AS (
     IF(
       \`event\` = 'app.workflow.builder.click',
       IFNULL(DATE_FORMAT(\`create_time\`, '%Y-%m-%d %H:%i:%s.%f'), 'null'),
       NULL
     )
-  ) VIRTUAL,
+  ) STORED,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_trk_share_exposure_uq\` (\`share_brand_exposure_event_id\`),
   UNIQUE KEY \`fg_trk_wf_click_uq\` (\`wf_builder_click_bucket\`),

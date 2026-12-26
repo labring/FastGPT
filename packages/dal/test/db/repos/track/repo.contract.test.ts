@@ -1026,6 +1026,92 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
         expect((dupClickErr as DbUniqueConflictError).constraint).toBe(
           TRACK_WORKFLOW_BUILDER_CLICK_UNIQUE_CONSTRAINT
         );
+
+        // 并发写入相同 shareBrandExposure eventId 与相同 workflowBuilderClick createTime：仅 1 条成功，其余精确映射业务唯一约束
+        const concurrentExposureResults = await Promise.allSettled(
+          Array.from({ length: 4 }, (_, index) =>
+            repo.create({
+              data: {
+                event: TrackEnum.shareBrandExposure,
+                eventId: 'exposure-concurrent',
+                teamId: 'team-1',
+                data: { seq: index }
+              }
+            })
+          )
+        );
+        expect(
+          concurrentExposureResults.filter((result) => result.status === 'fulfilled')
+        ).toHaveLength(1);
+        const concurrentExposureRejected = concurrentExposureResults.filter(
+          (result): result is PromiseRejectedResult => result.status === 'rejected'
+        );
+        expect(concurrentExposureRejected).toHaveLength(3);
+        for (const rejected of concurrentExposureRejected) {
+          expect(rejected.reason).toBeInstanceOf(DbUniqueConflictError);
+          expect(rejected.reason).toMatchObject({
+            table: TrackCollectionName,
+            constraint: TRACK_SHARE_BRAND_EXPOSURE_UNIQUE_CONSTRAINT
+          });
+        }
+
+        const concurrentClickHour = new Date('2026-10-27T09:30:00.000Z');
+        const concurrentClickResults = await Promise.allSettled(
+          Array.from({ length: 4 }, (_, index) =>
+            repo.create({
+              data: {
+                event: TrackEnum.workflowBuilderClick,
+                createTime: concurrentClickHour,
+                data: { count: index + 1 }
+              }
+            })
+          )
+        );
+        expect(
+          concurrentClickResults.filter((result) => result.status === 'fulfilled')
+        ).toHaveLength(1);
+        const concurrentClickRejected = concurrentClickResults.filter(
+          (result): result is PromiseRejectedResult => result.status === 'rejected'
+        );
+        expect(concurrentClickRejected).toHaveLength(3);
+        for (const rejected of concurrentClickRejected) {
+          expect(rejected.reason).toBeInstanceOf(DbUniqueConflictError);
+          expect(rejected.reason).toMatchObject({
+            table: TrackCollectionName,
+            constraint: TRACK_WORKFLOW_BUILDER_CLICK_UNIQUE_CONSTRAINT
+          });
+        }
+
+        if (backend.dialect === 'oceanbase') {
+          const meta = await sql<{ column_name: string; column_type: string; extra: string }>`
+            SELECT COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type, EXTRA AS extra
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = ${TrackTableName}
+              AND COLUMN_NAME IN ('share_brand_exposure_event_id', 'wf_builder_click_bucket')
+            ORDER BY COLUMN_NAME ASC
+          `.execute(getObDb());
+          expect(meta.rows).toHaveLength(2);
+          const metaByName = new Map(meta.rows.map((row) => [row.column_name, row]));
+          expect(metaByName.get('share_brand_exposure_event_id')?.extra.toUpperCase()).toContain(
+            'STORED GENERATED'
+          );
+          expect(
+            metaByName.get('share_brand_exposure_event_id')?.extra.toUpperCase()
+          ).not.toContain('VIRTUAL');
+          expect(metaByName.get('share_brand_exposure_event_id')?.column_type.toLowerCase()).toBe(
+            'varbinary(1020)'
+          );
+          expect(metaByName.get('wf_builder_click_bucket')?.extra.toUpperCase()).toContain(
+            'STORED GENERATED'
+          );
+          expect(metaByName.get('wf_builder_click_bucket')?.extra.toUpperCase()).not.toContain(
+            'VIRTUAL'
+          );
+          expect(metaByName.get('wf_builder_click_bucket')?.column_type.toLowerCase()).toBe(
+            'varchar(32)'
+          );
+        }
       });
 
       it('atomically flushes all 3 counter events across batches, prevents $ injection, and handles concurrent click races', async () => {
