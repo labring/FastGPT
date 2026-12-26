@@ -223,6 +223,54 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     vi.restoreAllMocks();
   });
 
+  const shareRecordId = '610000000000000000000000';
+  it.each([
+    {
+      source: ChatSourceEnum.online,
+      publishSource: { type: ChatSourceEnum.online },
+      hasVerifiedMember: true,
+      expected: { appId: 'app-1' }
+    },
+    {
+      source: ChatSourceEnum.share,
+      shareId: 'sample-share',
+      publishSource: { type: ChatSourceEnum.share, id: shareRecordId },
+      expected: { appId: 'app-1', share: { shareId: 'sample-share', id: shareRecordId } }
+    },
+    {
+      source: ChatSourceEnum.share,
+      shareId: 'sample-share',
+      publishSource: { type: ChatSourceEnum.online },
+      expected: undefined
+    },
+    { source: ChatSourceEnum.share, expected: undefined },
+    { source: ChatSourceEnum.api, hasVerifiedMember: true, expected: undefined }
+  ])(
+    'binds the trusted dataset export source for $source/$shareId',
+    async ({ expected, ...auth }) => {
+      mocks.dispatchWorkFlow.mockResolvedValueOnce({
+        flowUsages: [],
+        assistantResponses: [],
+        newVariables: {},
+        durationSeconds: 0,
+        flatNodeResponses: [],
+        stopped: false
+      });
+      await runAppChat({
+        ...auth,
+        chatId: NO_RECORD_CHAT_ID,
+        shouldPersistChatRound: false,
+        shouldFinalizePreparedRound: false,
+        shouldGenerateTitle: false,
+        lease: undefined
+      });
+      expect(mocks.dispatchWorkFlow.mock.lastCall?.[0].runningUserInfo.datasetExportSource).toEqual(
+        expected
+      );
+      expect(mocks.dispatchWorkFlow).toHaveBeenCalledOnce();
+    }
+  );
+
   it('reports a rejected schedule to the stream without turning node errors into terminal errors', async () => {
     const message = 'common:api_error.workflow_dead_loop';
     for (const rejected of [false, true]) {

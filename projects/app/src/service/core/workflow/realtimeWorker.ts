@@ -22,7 +22,10 @@ import {
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
+import {
+  ChatPublishSourceSchema,
+  type ChatPublishSourceType
+} from '@fastgpt/global/core/chat/publishSource/type';
 import type { AIChatItemType, HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
 import {
   removeEmptyUserInput,
@@ -261,6 +264,21 @@ export const executeAppChatRealtimeRun = async ({
         shouldCollectFinalResponseData &&
         (!input.stream || !input.shouldPersistChatRound || Boolean(input.shareId));
 
+      // publishSource 来自入口实际完成的鉴权分支；source/shareId 本身不能授予外链权限。
+      const authenticated = ChatPublishSourceSchema.safeParse(input.publishSource).data;
+      const datasetExportSource =
+        input.source === ChatSourceEnum.share &&
+        input.shareId &&
+        authenticated?.type === ChatSourceEnum.share &&
+        authenticated.id
+          ? { appId: input.appId, share: { shareId: input.shareId, id: authenticated.id } }
+          : !input.shareId &&
+              input.source === ChatSourceEnum.online &&
+              authenticated?.type === ChatSourceEnum.online &&
+              input.hasVerifiedMember
+            ? { appId: input.appId }
+            : undefined;
+
       const dispatchRes = await dispatchWorkFlow({
         apiVersion: input.apiVersion,
         lang: input.requestContext.lang as localeType | undefined,
@@ -280,6 +298,7 @@ export const executeAppChatRealtimeRun = async ({
         },
         runningUserInfo: {
           ...runningUserInfo,
+          ...(datasetExportSource ? { datasetExportSource } : {}),
           ...(input.hasVerifiedMember && !input.isAnonymousVisitor
             ? { hasVerifiedMember: true }
             : {}),
