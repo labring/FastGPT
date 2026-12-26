@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { RedisLogicalKey } from '@fastgpt/dal/redis/adapter';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
@@ -37,6 +38,7 @@ import {
 import type { DispatchNodeResultType } from '@fastgpt/service/core/workflow/types/runtime';
 import {
   createWorkflowHotInterruptController,
+  probeWorkflowCommandSubscribers,
   WorkflowCommandMux,
   type WorkflowHotInterruptController
 } from '@fastgpt/service/core/workflow/interrupt/hotChannel';
@@ -2054,5 +2056,69 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     expect(removeUnfinishedInteractiveHistories([...priorHistory, ...submittedQueryChain])).toEqual(
       priorHistory
     );
+  });
+
+  it('ignores probe frames, resubscribes after initial failure, and probes subscribers conservatively', async () => {
+    let deliver: ((m: string) => void) | undefined;
+    let reconnect: (() => void) | undefined;
+    let releaseLate!: () => void;
+    const unsubscribe = vi.fn(async (_ch: RedisLogicalKey) => undefined);
+    let msgCb: ((e: { channel: RedisLogicalKey; message: string }) => void) | undefined;
+    const bindCh = async (ch: RedisLogicalKey) => {
+      deliver = (message) => void msgCb?.({ channel: ch, message });
+    };
+    const subscribe = vi
+      .fn(bindCh)
+      .mockRejectedValueOnce(new Error('blip-1'))
+      .mockImplementationOnce(bindCh)
+      .mockRejectedValueOnce(new Error('blip-2'))
+      .mockImplementationOnce(() => new Promise<void>((r) => (releaseLate = r)));
+    const mux = new WorkflowCommandMux({
+      redis: {
+        createDynamicChannelSubscriber: ({ onMessage, onReconnect }) => {
+          msgCb = (e) => void onMessage(e);
+          reconnect = () => void onReconnect?.();
+          return { subscribe, unsubscribe, close: vi.fn(async () => undefined) };
+        }
+      },
+      fallbackPollIntervalMs: 0
+    });
+    const onWake = vi.fn();
+    try {
+      await mux.subscribe('run-probe-1', onWake);
+      reconnect?.();
+      await Promise.resolve();
+      reconnect?.();
+      onWake.mockClear();
+      deliver?.('probe');
+      const probeCalls = onWake.mock.calls.length;
+      deliver?.('wake');
+      expect([subscribe.mock.calls.length, probeCalls, onWake.mock.calls.length]).toEqual([
+        2, 0, 1
+      ]);
+
+      const unsubLate = await mux.subscribe('run-late', vi.fn());
+      reconnect?.();
+      await unsubLate();
+      unsubscribe.mockClear();
+      releaseLate();
+      await Promise.resolve();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    } finally {
+      await mux.close();
+    }
+    const probe = (publish: () => Promise<number>) =>
+      probeWorkflowCommandSubscribers({
+        runId: 'run-probe-1',
+        redis: { publish },
+        retryDelayMs: 0
+      });
+    expect(
+      await Promise.all([
+        probe(vi.fn<() => Promise<number>>().mockResolvedValue(0)),
+        probe(vi.fn<() => Promise<number>>().mockResolvedValueOnce(0).mockResolvedValueOnce(1)),
+        probe(vi.fn<() => Promise<number>>().mockRejectedValue(new Error('down')))
+      ])
+    ).toEqual([false, true, true]);
   });
 });

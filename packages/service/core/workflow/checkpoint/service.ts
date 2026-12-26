@@ -153,6 +153,7 @@ export class ChatCheckpointService {
     interruptAnswers,
     appVersionId,
     resolveAuthoritativeAppVersionId,
+    onStaleActiveRun,
     onVersionMismatch,
     tx
   }: ChatCheckpointScope &
@@ -163,16 +164,23 @@ export class ChatCheckpointService {
       appVersionId?: string;
       /** 可选：仅在检测到版本漂移时按需回查权威最新正式版本 ID，防调用方旧快照误判新断点过期。 */
       resolveAuthoritativeAppVersionId?: () => Promise<string | undefined>;
+      /** 可选：调用方确认已持全新生成租约后，遇到崩溃遗留的孤儿 activeRun 时先剥离/清理再返回刷新后的断点。 */
+      onStaleActiveRun?: (
+        checkpoint: ChatCheckpointDomainDTO
+      ) => Promise<ChatCheckpointDomainDTO | null>;
       /** 可选：显式恢复确认命中已过期版本断点时在抛错前按精确旧断点快照执行条件失效清理。 */
       onVersionMismatch?: (checkpoint: ChatCheckpointDomainDTO) => Promise<void>;
     }): Promise<ResolveChatCheckpointResult> {
-    const active = await this.findByChat({
+    let active = await this.findByChat({
       sourceType,
       sourceId,
       chatId,
       teamId,
       tx
     });
+    if (active?.activeRun && onStaleActiveRun) {
+      active = await onStaleActiveRun(active);
+    }
     const normalizedInterruptId = interruptId?.trim() || undefined;
     const hasExplicitAnswers = Boolean(interruptAnswers && interruptAnswers.length > 0);
 

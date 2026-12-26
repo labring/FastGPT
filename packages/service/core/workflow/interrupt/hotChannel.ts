@@ -13,6 +13,7 @@ import {
 } from '@fastgpt/dal/redis/adapter';
 import { getConfiguredRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { getConfiguredStreamRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
+import { delay } from '@fastgpt/global/common/system/utils';
 import type {
   PendingInterruptEntry,
   WorkflowInterruptAnswerItem
@@ -24,6 +25,9 @@ const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
 const WORKFLOW_COMMAND_CHANNEL_PREFIX = 'wf:cmd';
 const WORKFLOW_COMMAND_FALLBACK_POLL_MS = 1_000;
+const WORKFLOW_COMMAND_WAKE_MESSAGE = 'wake';
+const WORKFLOW_COMMAND_PROBE_MESSAGE = 'probe';
+const WORKFLOW_COMMAND_PROBE_RETRY_DELAY_MS = 250;
 
 const getWorkflowCommandChannel = (runId: string): RedisLogicalKey =>
   createRedisLogicalKey({
@@ -51,7 +55,7 @@ export const notifyWorkflowCommandWake = async (
   await redis
     .publish({
       channel: getWorkflowCommandChannel(runId),
-      message: 'wake'
+      message: WORKFLOW_COMMAND_WAKE_MESSAGE
     })
     .catch((error) => {
       logger.warn('Failed to publish workflow command wake doorbell; relying on DB fallback poll', {
@@ -59,6 +63,46 @@ export const notifyWorkflowCommandWake = async (
         error
       });
     });
+};
+
+/**
+ * 0-状态 Pub/Sub 探活：向 `wf:cmd:{runId}` 发送无副作用 `'probe'` 读取存活订阅者数量。
+ * 仅当流式 Redis 就绪且连续 2 次返回精确数字 `0`（防 Pub/Sub 瞬时重连毛刺）时返回 `false` 判定原 Worker 已死；
+ * Redis 未就绪、网络异常或测试 stub 未返回数字时保守返回 `true`，绝不误杀活 Worker。
+ */
+export const probeWorkflowCommandSubscribers = async ({
+  runId,
+  redis = streamRedisCacheAdapter,
+  retryDelayMs = WORKFLOW_COMMAND_PROBE_RETRY_DELAY_MS
+}: {
+  runId: string;
+  redis?: Pick<RedisCacheAdapter, 'publish'>;
+  retryDelayMs?: number;
+}): Promise<boolean> => {
+  if (!runId) return false;
+  if (redis === streamRedisCacheAdapter && !isStreamRedisReadyForDoorbell()) {
+    return true;
+  }
+  const channel = getWorkflowCommandChannel(runId);
+  const probeOnce = async (): Promise<number | undefined> => {
+    try {
+      const receivers = await redis.publish({ channel, message: WORKFLOW_COMMAND_PROBE_MESSAGE });
+      return typeof receivers === 'number' && Number.isFinite(receivers) ? receivers : undefined;
+    } catch (error) {
+      logger.warn('Failed to probe workflow command subscribers; conservatively assuming alive', {
+        runId,
+        error
+      });
+      return undefined;
+    }
+  };
+
+  const first = await probeOnce();
+  if (first !== 0) return true;
+  if (retryDelayMs > 0) {
+    await delay(retryDelayMs);
+  }
+  return (await probeOnce()) !== 0;
 };
 
 type HotInterruptCloseResult =
@@ -95,6 +139,7 @@ export class WorkflowCommandMux {
   private readonly fallbackPollIntervalMs: number;
   private readonly listeners = new Map<string, Set<() => void>>();
   private readonly channelToRunId = new Map<RedisLogicalKey, string>();
+  private readonly pendingSubscribes = new Set<string>();
   private subscription: RedisDynamicChannelSubscription | undefined;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -121,13 +166,15 @@ export class WorkflowCommandMux {
     if (this.subscription) return this.subscription;
     if (!this.canUseRedisSubscriber() || !this.redis) return undefined;
     this.subscription = this.redis.createDynamicChannelSubscriber({
-      onMessage: ({ channel }) => {
+      onMessage: ({ channel, message }) => {
+        if (message === WORKFLOW_COMMAND_PROBE_MESSAGE) return;
         const runId = this.channelToRunId.get(channel);
         if (runId) {
           this.notifyRun(runId);
         }
       },
       onReconnect: () => {
+        this.resubscribeMissingRuns();
         this.notifyAllRuns();
       },
       logger: {
@@ -141,9 +188,40 @@ export class WorkflowCommandMux {
   private ensurePollTimer() {
     if (this.pollTimer || this.fallbackPollIntervalMs <= 0) return;
     this.pollTimer = setInterval(() => {
+      this.resubscribeMissingRuns();
       this.notifyAllRuns();
     }, this.fallbackPollIntervalMs);
     this.pollTimer.unref?.();
+  }
+
+  private async subscribeChannel(runId: string): Promise<void> {
+    const channel = getWorkflowCommandChannel(runId);
+    if (this.channelToRunId.has(channel) || this.pendingSubscribes.has(runId)) return;
+    const sub = this.ensureSubscription();
+    if (!sub) return;
+    this.pendingSubscribes.add(runId);
+    try {
+      await sub.subscribe(channel);
+      if (this.listeners.has(runId)) {
+        this.channelToRunId.set(channel, runId);
+      } else {
+        await sub.unsubscribe(channel).catch(() => undefined);
+      }
+    } catch (error) {
+      this.channelToRunId.delete(channel);
+      logger.warn(
+        'WorkflowCommandMux Redis subscribe failed; relying on local fallback poll timer',
+        { runId, error }
+      );
+    } finally {
+      this.pendingSubscribes.delete(runId);
+    }
+  }
+
+  private resubscribeMissingRuns() {
+    for (const runId of this.listeners.keys()) {
+      void this.subscribeChannel(runId);
+    }
   }
 
   private stopPollTimerIfIdle() {
@@ -181,19 +259,7 @@ export class WorkflowCommandMux {
     this.ensurePollTimer();
 
     if (isFirst) {
-      const channel = getWorkflowCommandChannel(runId);
-      const sub = this.ensureSubscription();
-      if (sub) {
-        this.channelToRunId.set(channel, runId);
-        // Redis 订阅失败绝不阻断运行：本地 1000ms 兜底定时器仍会持续唤醒检查 DB Durable Inbox。
-        await sub.subscribe(channel).catch((error) => {
-          this.channelToRunId.delete(channel);
-          logger.warn(
-            'WorkflowCommandMux Redis subscribe failed; relying on local fallback poll timer',
-            { runId, error }
-          );
-        });
-      }
+      await this.subscribeChannel(runId);
     }
 
     let unsubscribed = false;
@@ -220,6 +286,7 @@ export class WorkflowCommandMux {
     }
     this.listeners.clear();
     this.channelToRunId.clear();
+    this.pendingSubscribes.clear();
     const sub = this.subscription;
     this.subscription = undefined;
     await sub?.close().catch(() => undefined);

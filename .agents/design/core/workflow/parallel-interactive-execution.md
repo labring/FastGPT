@@ -121,7 +121,9 @@ version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
 ```
 
 - **物理隔离冷热数据**：冷恢复运行调用 `initActiveRun` 时仅写入 `activeRun` 与递增 `version`，绝不覆写既有冷断点 `scopes` / `pendingInterrupts`；全新运行仅在首次早推中断时由 `registerActiveRunInterrupt` 懒创建 `pendingInterrupts: []` 的临时外壳，非交互运行**零额外 DB 写入**。
-- **崩溃天然安全**：冷断点恢复逻辑 `resolveForResume` 要求 `pendingInterrupts.length > 0`，绝不会把崩溃残留的全新运行临时外壳误判为冷断点；封口（`trySealActiveRun`）与清理（`clearActiveRun`）会自动物理删除 `pendingInterrupts.length === 0` 的临时外壳，对存在冷断点的文档则仅 `$unset: { activeRun: 1 }` 完整保留冷断点。
+- **崩溃天然安全与 At-Most-Once 重启边界**：
+  - 残余租约期内，`POST /api/core/chat/interrupt/submit` 写库前先向 `wf:cmd:{runId}` 发送无副作用 `'probe'` 探测存活订阅者（连续 2 次精确返回 `0` 判定原 Worker 已死，直接返 `409 chatIsGenerating`，绝不写 `queuedAnswers`/`consumedInterruptIds` 返假 200，也不误删他端租约防脑裂）；
+  - 租约过期后，`preChatRound` 在确认抢占全新真实生成租约后通过 `clearActiveRun`（空壳兜底 CAS `deleteByChat`）清理崩溃残留的孤儿 `activeRun`：若底层存在冷断点（如 `[A, B]`）则完整保留 `pendingInterrupts`/`scopes` 正常冷接管并解除版本漂移清理阻断；若为全新轮次在途慢分支被 `SIGKILL` 遗留的空壳，按 FastGPT At-Most-Once 原则不重放慢分支，旧卡重提明确返 `409 chatInterruptExpired` 且自动清净孤儿文档。
 
 ### 4.2 单文档 `version` CAS 线性化原语
 
