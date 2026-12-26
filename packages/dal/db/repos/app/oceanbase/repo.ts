@@ -128,6 +128,8 @@ const APP_FIELD_SET = new Set<string>(AppFieldNames);
 const LARGE_IN_BUDGET_THRESHOLD = 1_200;
 const LARGE_IN_CHUNK_SIZE = 400;
 const DELETION_ROOT_BATCH_SIZE = 100;
+// 与 OceanBase DATETIME(3) 合法下界对齐（同 team/oceanbase/repo.ts），让软删首批扫描走 fg_app_del_id 范围扫描而非 MIN..MAX 全索引扫。
+const MIN_OCEANBASE_DELETE_TIME = new Date('1000-01-01T00:00:00.000Z');
 // app_ancestors / app_model_issues 每行 5 列：按单条 INSERT ≤ 1,500 参数控批。
 const APP_SUBTABLE_INSERT_CHUNK_SIZE = 300;
 
@@ -142,10 +144,8 @@ const APP_FULL_COLUMNS = [
   'version',
   'avatar',
   'intro',
-  'intro_is_null',
   'template_id',
   'update_time',
-  'update_time_is_null',
   'create_time',
   'modules_json',
   'edges_json',
@@ -172,11 +172,9 @@ const BASE_LIST_ITEM_COLUMNS = [
   'type',
   'name',
   'intro',
-  'intro_is_null',
   'tmb_id',
   'create_time',
   'update_time',
-  'update_time_is_null',
   'plugin_data_json',
   'inherit_permission',
   'published_version_id'
@@ -184,19 +182,25 @@ const BASE_LIST_ITEM_COLUMNS = [
 
 const PINNED_LIST_ITEM_COLUMNS = [...BASE_LIST_ITEM_COLUMNS, 'is_pinned', 'pinned_at'] as const;
 
-const PUBLISHED_LOOKUP_SUMMARY_COLUMNS = [
-  '_id',
+const PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS = [
   'parent_id',
   'avatar',
   'type',
   'name',
   'intro',
-  'intro_is_null',
   'tmb_id',
   'update_time',
-  'update_time_is_null',
   'inherit_permission',
   'published_version_id'
+] as const;
+
+const PUBLISHED_LOOKUP_SUMMARY_COLUMNS = ['_id', ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS] as const;
+
+// 团队内未发布占比高时，CBO 可能低估 published_version_id IS NOT NULL 选择性而退化为全表扫描；
+// 仅在无 ids 限制分支显式固定团队覆盖前缀索引 fg_app_team_del_pub_id。
+const TEAM_PUBLISHED_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_team_del_pub_id) */ ${sql.ref('_id')}`.as('_id'),
+  ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS
 ] as const;
 
 const MODEL_ISSUE_CANDIDATE_COLUMNS = [
@@ -204,13 +208,33 @@ const MODEL_ISSUE_CANDIDATE_COLUMNS = [
   'model_issues_json'
 ] as const;
 
-const MODEL_ISSUE_SCAN_COLUMNS = [
-  '_id',
+// 大团队 agent 候选查询中 type IN AppTypeList 覆盖绝大多数活跃应用，移除 fg_app_model_issues 后 CBO 可能退化为全表扫加排序；
+// 仅在 agent 分支显式固定团队有序索引 fg_app_team_update_id（逆序范围扫描消除额外 SORT），tool 分支保留默认高选择性索引选择。
+const AGENT_MODEL_ISSUE_CANDIDATE_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_team_update_id) */ ${sql.ref('_id')}`.as('_id'),
+  ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS,
+  'model_issues_json'
+] as const;
+
+const MODEL_ISSUE_SCAN_REST_COLUMNS = [
   'team_id',
   'published_version_id',
   'update_time',
-  'update_time_is_null',
   'model_issues_json'
+] as const;
+
+const MODEL_ISSUE_SCAN_COLUMNS = ['_id', ...MODEL_ISSUE_SCAN_REST_COLUMNS] as const;
+
+// 低发布率且占比高时，大页长（如 limit 50 / 500）回表读取 update_time/model_issues_json 会诱导 CBO 退化为全表扫；
+// 无 existingModelIds 时按作用域固定对应有序索引：全局分支固定 fg_app_del_pub_id_type，团队分支固定 fg_app_team_del_pub_id。
+const GLOBAL_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_del_pub_id_type) */ ${sql.ref('_id')}`.as('_id'),
+  ...MODEL_ISSUE_SCAN_REST_COLUMNS
+] as const;
+
+const TEAM_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_team_del_pub_id) */ ${sql.ref('_id')}`.as('_id'),
+  ...MODEL_ISSUE_SCAN_REST_COLUMNS
 ] as const;
 
 const SCHEDULED_TRIGGER_DUE_COLUMNS = [
@@ -223,19 +247,11 @@ const SCHEDULED_TRIGGER_DUE_COLUMNS = [
   'published_version_id'
 ] as const;
 
-const ADMIN_SEARCH_COLUMNS = [
-  '_id',
-  'name',
-  'intro',
-  'intro_is_null',
-  'tmb_id',
-  'team_id'
-] as const;
+const ADMIN_SEARCH_COLUMNS = ['_id', 'name', 'intro', 'tmb_id', 'team_id'] as const;
 const WORKFLOW_TOOL_SUMMARY_COLUMNS = [
   '_id',
   'name',
   'intro',
-  'intro_is_null',
   'tmb_id',
   'type',
   'parent_id',
@@ -247,7 +263,7 @@ const FOLDER_PATH_COLUMNS = ['_id', 'parent_id', 'name'] as const;
 const PARENT_LINK_COLUMNS = ['_id', 'parent_id'] as const;
 const TREE_NODE_COLUMNS = ['_id', 'parent_id', 'inherit_permission'] as const;
 const BASIC_INFO_COLUMNS = ['_id', 'name', 'avatar'] as const;
-const FAVOURITE_SUMMARY_COLUMNS = ['_id', 'name', 'avatar', 'intro', 'intro_is_null'] as const;
+const FAVOURITE_SUMMARY_COLUMNS = ['_id', 'name', 'avatar', 'intro'] as const;
 const NAME_AND_DELETED_COLUMNS = ['_id', 'name', 'delete_time'] as const;
 const AUDIT_SUMMARY_COLUMNS = ['_id', 'name', 'avatar', 'type', 'delete_time'] as const;
 const TRANSFER_ITEM_COLUMNS = ['_id', 'name', 'type', 'delete_time'] as const;
@@ -255,21 +271,10 @@ const OWNER_REF_COLUMNS = ['_id', 'tmb_id'] as const;
 const REFERENCE_SOURCE_NODE_COLUMNS = ['_id', 'type', 'delete_time'] as const;
 const DELETE_NODE_COLUMNS = ['_id', 'type', 'avatar'] as const;
 const PUBLISHED_META_COLUMNS = ['_id', 'name', 'avatar', 'type', 'published_version_id'] as const;
-const PUBLISHED_LOCK_COLUMNS = [
-  '_id',
-  'published_version_id',
-  'update_time',
-  'update_time_is_null'
-] as const;
+const PUBLISHED_LOCK_COLUMNS = ['_id', 'published_version_id', 'update_time'] as const;
 const PUBLISHED_POINTER_COLUMNS = ['_id', 'published_version_id'] as const;
-const MCP_SUMMARY_COLUMNS = [
-  '_id',
-  'name',
-  'intro',
-  'intro_is_null',
-  'published_version_id'
-] as const;
-const LEGACY_MCP_CHILD_COLUMNS = ['_id', 'name', 'intro', 'intro_is_null', 'modules_json'] as const;
+const MCP_SUMMARY_COLUMNS = ['_id', 'name', 'intro', 'published_version_id'] as const;
+const LEGACY_MCP_CHILD_COLUMNS = ['_id', 'name', 'intro', 'modules_json'] as const;
 
 const APP_FIELD_TO_SQL_COLUMNS: Record<AppField, readonly (keyof AppSelectableRow)[]> = {
   _id: ['_id'],
@@ -281,9 +286,9 @@ const APP_FIELD_TO_SQL_COLUMNS: Record<AppField, readonly (keyof AppSelectableRo
   version: ['version'],
   name: ['name'],
   avatar: ['avatar'],
-  intro: ['intro', 'intro_is_null'],
+  intro: ['intro'],
   templateId: ['template_id'],
-  updateTime: ['update_time', 'update_time_is_null'],
+  updateTime: ['update_time'],
   createTime: ['create_time'],
   modules: ['modules_json'],
   edges: ['edges_json'],
@@ -303,34 +308,8 @@ const APP_FIELD_TO_SQL_COLUMNS: Record<AppField, readonly (keyof AppSelectableRo
   deleteTime: ['delete_time']
 };
 
-const mapIntroColumn = (intro: string | null, introIsNull: number): string | null | undefined => {
-  if (intro !== null) {
-    return intro;
-  }
-  return introIsNull === 1 ? null : undefined;
-};
-
-const mapUpdateTimeColumn = (
-  updateTime: Date | null,
-  updateTimeIsNull: number
-): Date | null | undefined => {
-  if (updateTime !== null) {
-    return updateTime;
-  }
-  return updateTimeIsNull === 1 ? null : undefined;
-};
-
 const mapFullRow = (
-  row: Omit<
-    AppSelectableRow,
-    | 'has_scheduled_trigger_config'
-    | 'is_published'
-    | 'model_issues_json'
-    | 'has_model_issues'
-    | 'pin_rank'
-    | 'pin_sort_time'
-    | 'is_deleted'
-  >
+  row: Omit<AppSelectableRow, 'model_issues_json' | 'pin_rank' | 'pin_sort_time'>
 ) => ({
   _id: row._id,
   parentId: row.parent_id,
@@ -341,9 +320,9 @@ const mapFullRow = (
   type: row.type,
   version: row.version,
   avatar: row.avatar,
-  intro: mapIntroColumn(row.intro, row.intro_is_null),
+  intro: row.intro ?? undefined,
   templateId: row.template_id,
-  updateTime: mapUpdateTimeColumn(row.update_time, row.update_time_is_null),
+  updateTime: row.update_time ?? undefined,
   createTime: row.create_time,
   modules: parseOceanBaseJsonColumn(row.modules_json),
   edges: parseOceanBaseJsonColumn(row.edges_json),
@@ -370,11 +349,9 @@ const mapListItemRow = (row: {
   type: string;
   name: string | null;
   intro: string | null;
-  intro_is_null: number;
   tmb_id: string;
   create_time: Date | null;
   update_time: Date | null;
-  update_time_is_null: number;
   plugin_data_json: unknown;
   inherit_permission: number | null;
   published_version_id: string | null;
@@ -386,10 +363,10 @@ const mapListItemRow = (row: {
   avatar: row.avatar,
   type: row.type,
   name: row.name,
-  intro: mapIntroColumn(row.intro, row.intro_is_null),
+  intro: row.intro ?? undefined,
   tmbId: row.tmb_id,
   createTime: row.create_time,
-  updateTime: mapUpdateTimeColumn(row.update_time, row.update_time_is_null),
+  updateTime: row.update_time ?? undefined,
   pluginData: parseOceanBaseJsonColumn(row.plugin_data_json),
   inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission),
   publishedVersionId: row.published_version_id,
@@ -404,10 +381,8 @@ const mapPublishedLookupRow = (row: {
   type: string;
   name: string | null;
   intro: string | null;
-  intro_is_null: number;
   tmb_id: string;
   update_time: Date | null;
-  update_time_is_null: number;
   inherit_permission: number | null;
   published_version_id: string | null;
 }) => ({
@@ -416,9 +391,9 @@ const mapPublishedLookupRow = (row: {
   avatar: row.avatar,
   type: row.type,
   name: row.name,
-  intro: mapIntroColumn(row.intro, row.intro_is_null),
+  intro: row.intro ?? undefined,
   tmbId: row.tmb_id,
-  updateTime: mapUpdateTimeColumn(row.update_time, row.update_time_is_null),
+  updateTime: row.update_time ?? undefined,
   inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission),
   publishedVersionId: row.published_version_id
 });
@@ -428,13 +403,12 @@ const mapModelIssueScanRow = (row: {
   team_id: string;
   published_version_id: string | null;
   update_time: Date | null;
-  update_time_is_null: number;
   model_issues_json: unknown;
 }) => ({
   _id: row._id,
   teamId: row.team_id,
   publishedVersionId: row.published_version_id,
-  updateTime: mapUpdateTimeColumn(row.update_time, row.update_time_is_null),
+  updateTime: row.update_time ?? undefined,
   modelIssues: parseOceanBaseJsonColumn(row.model_issues_json)
 });
 
@@ -472,16 +446,14 @@ const mapPartialRow = (
         result.avatar = row.avatar;
         break;
       case 'intro':
-        result.intro = mapIntroColumn(row.intro ?? null, row.intro_is_null ?? 0);
+        // 选中 intro 时将 SQL NULL 原值交由 AppPartialReadSchema 触发 nullishToDefault('')；未选时不赋值以保持省略。
+        result.intro = row.intro;
         break;
       case 'templateId':
         result.templateId = row.template_id;
         break;
       case 'updateTime':
-        result.updateTime = mapUpdateTimeColumn(
-          row.update_time ?? null,
-          row.update_time_is_null ?? 0
-        );
+        result.updateTime = row.update_time ?? undefined;
         break;
       case 'createTime':
         result.createTime = row.create_time;
@@ -982,17 +954,29 @@ export class OceanBaseAppRepository
   iterateDeletionRoots(): AsyncGenerator<{ _id: string; teamId: string }> {
     const executor = this.readDb();
     return (async function* (self: OceanBaseAppRepository) {
-      let lastId: string | undefined;
+      let lastCursor: { deleteTime: Date; id: string } | undefined;
       while (true) {
-        // 拆成覆盖索引游标扫 + 主键批量核验父行软删状态，避免 SeekDB 对 NOT EXISTS 编译为双侧全扫 ANTI JOIN。
+        // 拆成覆盖索引 (delete_time, _id, team_id, parent_id) keyset 游标扫 + 主键批量核验父行软删状态；
+        // 首批用 DATETIME(3) 合法下界替代 IS NOT NULL，避免 SeekDB 对 fg_app_del_id 退化为 MIN..MAX 全索引扫描，
+        // 也避免 NOT EXISTS 编译为双侧全扫 ANTI JOIN 或触发 TOP-N SORT。
         let query = executor
           .selectFrom(AppTableName)
-          .select(['_id', 'team_id', 'parent_id'])
-          .where('is_deleted', '=', 1)
+          .select(['_id', 'team_id', 'parent_id', 'delete_time'])
+          .orderBy('delete_time', 'asc')
           .orderBy('_id', 'asc')
           .limit(DELETION_ROOT_BATCH_SIZE);
-        if (lastId !== undefined) {
-          query = query.where('_id', '>', lastId);
+        if (lastCursor !== undefined) {
+          const { deleteTime: cursorDeleteTime, id: cursorId } = lastCursor;
+          query = query
+            .where('delete_time', '>=', cursorDeleteTime)
+            .where((eb) =>
+              eb.or([
+                eb('delete_time', '>', cursorDeleteTime),
+                eb.and([eb('delete_time', '=', cursorDeleteTime), eb('_id', '>', cursorId)])
+              ])
+            );
+        } else {
+          query = query.where('delete_time', '>=', MIN_OCEANBASE_DELETE_TIME);
         }
         const rows = await query.execute();
         if (rows.length === 0) {
@@ -1009,7 +993,7 @@ export class OceanBaseAppRepository
             .selectFrom(AppTableName)
             .select(['_id', 'team_id'])
             .where('_id', 'in', uniqueParentIds)
-            .where('is_deleted', '=', 1)
+            .where('delete_time', 'is not', null)
             .execute();
           for (const parent of deletedParents) {
             deletedParentKeys.add(`${parent.team_id}:${parent._id}`);
@@ -1025,10 +1009,15 @@ export class OceanBaseAppRepository
             yield { _id: normalizedId, teamId: normalizedTeamId };
           }
         }
-        lastId = rows[rows.length - 1]?._id;
-        if (rows.length < DELETION_ROOT_BATCH_SIZE || lastId === undefined) {
+        const lastRow = rows[rows.length - 1];
+        if (
+          rows.length < DELETION_ROOT_BATCH_SIZE ||
+          lastRow === undefined ||
+          !(lastRow.delete_time instanceof Date)
+        ) {
           break;
         }
+        lastCursor = { deleteTime: lastRow.delete_time, id: lastRow._id };
       }
     })(this);
   }
@@ -1138,7 +1127,7 @@ export class OceanBaseAppRepository
         ? {
             _id: row._id,
             publishedVersionId: row.published_version_id,
-            updateTime: mapUpdateTimeColumn(row.update_time, row.update_time_is_null)
+            updateTime: row.update_time ?? undefined
           }
         : null,
       AppPublishedLockReadSchema
@@ -1334,7 +1323,7 @@ export class OceanBaseAppRepository
       .where('_id', '=', normalizedAppId)
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
-      .where('is_published', '=', 1)
+      .where('published_version_id', 'is not', null)
       .limit(1)
       .executeTakeFirst();
     if (row === undefined) {
@@ -1367,7 +1356,7 @@ export class OceanBaseAppRepository
             _id: row._id,
             name: row.name,
             avatar: row.avatar,
-            intro: mapIntroColumn(row.intro, row.intro_is_null)
+            intro: row.intro ?? undefined
           }
         : null,
       AppFavouriteSummaryReadSchema
@@ -2349,7 +2338,7 @@ export class OceanBaseAppRepository
       rows.map((row) => ({
         _id: row._id,
         name: row.name,
-        intro: mapIntroColumn(row.intro, row.intro_is_null),
+        intro: row.intro ?? undefined,
         modules: parseOceanBaseJsonColumn(row.modules_json)
       })),
       AppLegacyMcpChildReadSchema
@@ -2382,7 +2371,7 @@ export class OceanBaseAppRepository
         rows.map((row) => ({
           _id: row._id,
           name: row.name,
-          intro: mapIntroColumn(row.intro, row.intro_is_null),
+          intro: row.intro ?? undefined,
           publishedVersionId: row.published_version_id
         })),
         AppMcpSummaryReadSchema
@@ -2445,7 +2434,7 @@ export class OceanBaseAppRepository
       rows.map((row) => ({
         _id: row._id,
         name: row.name,
-        intro: mapIntroColumn(row.intro, row.intro_is_null),
+        intro: row.intro ?? undefined,
         tmbId: row.tmb_id,
         type: row.type,
         parentId: row.parent_id,
@@ -2493,7 +2482,7 @@ export class OceanBaseAppRepository
           _id: row._id,
           name: row.name,
           avatar: row.avatar,
-          intro: mapIntroColumn(row.intro, row.intro_is_null)
+          intro: row.intro ?? undefined
         })),
         AppFavouriteSummaryReadSchema
       )) {
@@ -2721,11 +2710,9 @@ export class OceanBaseAppRepository
           'p.type',
           'p.name',
           'p.intro',
-          'p.intro_is_null',
           'p.tmb_id',
           'p.create_time',
           'p.update_time',
-          'p.update_time_is_null',
           'p.plugin_data_json',
           'p.inherit_permission',
           'p.published_version_id',
@@ -2746,11 +2733,9 @@ export class OceanBaseAppRepository
         type: string;
         name: string | null;
         intro: string | null;
-        intro_is_null: number;
         tmb_id: string;
         create_time: Date | null;
         update_time: Date | null;
-        update_time_is_null: number;
         plugin_data_json: unknown;
         inherit_permission: number | null;
         published_version_id: string | null;
@@ -2872,7 +2857,7 @@ export class OceanBaseAppRepository
         rows.map((row) => ({
           _id: row._id,
           name: row.name,
-          intro: mapIntroColumn(row.intro, row.intro_is_null),
+          intro: row.intro ?? undefined,
           tmbId: row.tmb_id,
           teamId: row.team_id
         })),
@@ -2900,7 +2885,7 @@ export class OceanBaseAppRepository
           .select(['_id', 'published_version_id'])
           .where('team_id', '=', normalizedTeamId)
           .where('delete_time', 'is', null)
-          .where('is_published', '=', 1)
+          .where('published_version_id', 'is not', null)
           .orderBy('_id', 'asc')
           .limit(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE);
         if (lastId !== undefined) {
@@ -2950,7 +2935,7 @@ export class OceanBaseAppRepository
       .select(PUBLISHED_POINTER_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
-      .where('is_published', '=', 1);
+      .where('published_version_id', 'is not', null);
     if (parsedAfter.id !== undefined) {
       query = query.where('_id', '>', parsedAfter.id);
     }
@@ -2984,7 +2969,7 @@ export class OceanBaseAppRepository
           .where('team_id', '=', normalizedTeamId)
           .where('_id', 'in', chunk)
           .where('delete_time', 'is', null)
-          .where('is_published', '=', 1)
+          .where('published_version_id', 'is not', null)
           .execute();
         for (const parsed of this.parseList(
           rows.map(mapPublishedLookupRow),
@@ -2998,10 +2983,10 @@ export class OceanBaseAppRepository
 
     const rows = await executor
       .selectFrom(AppTableName)
-      .select(PUBLISHED_LOOKUP_SUMMARY_COLUMNS)
+      .select(TEAM_PUBLISHED_INDEX_HINT_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
-      .where('is_published', '=', 1)
+      .where('published_version_id', 'is not', null)
       .execute();
     return this.parseList(rows.map(mapPublishedLookupRow), AppPublishedLookupSummaryReadSchema);
   }
@@ -3019,16 +3004,21 @@ export class OceanBaseAppRepository
     if (normalizedTeamId === null) {
       return [];
     }
-    let query = executor
-      .selectFrom(AppTableName)
-      .select(MODEL_ISSUE_CANDIDATE_COLUMNS)
+    const baseQuery = executor.selectFrom(AppTableName);
+    const query = (
+      category === 'agent'
+        ? baseQuery
+            .select(AGENT_MODEL_ISSUE_CANDIDATE_INDEX_HINT_COLUMNS)
+            .where('type', 'in', AppTypeList)
+        : baseQuery
+            .select(MODEL_ISSUE_CANDIDATE_COLUMNS)
+            .where('type', '=', AppTypeEnum.workflowTool)
+    )
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
-      .where('has_model_issues', '=', 1);
-    query =
-      category === 'agent'
-        ? query.where('type', 'in', AppTypeList)
-        : query.where('type', '=', AppTypeEnum.workflowTool);
+      .where(
+        sql<SqlBool>`${sql.ref('model_issues_json')} IS NOT NULL AND JSON_TYPE(${sql.ref('model_issues_json')}) = 'ARRAY' AND JSON_LENGTH(${sql.ref('model_issues_json')}) > 0`
+      );
     const rows = await query.orderBy('update_time', 'desc').orderBy('_id', 'desc').execute();
     return this.parseList(
       rows.map((row) => ({
@@ -3063,13 +3053,16 @@ export class OceanBaseAppRepository
     const applyBaseFilter = <TO>(
       query: SelectQueryBuilder<AppDatabase, typeof AppTableName, TO>
     ) => {
-      // 全局扫描（无 teamId）走生成列 is_deleted = 0 命中 fg_app_del_pub_id_type，按 _id ASC 范围扫描避免全表扫与排序；
-      // 团队内扫描保持 delete_time IS NULL 命中 fg_app_team_del_pub_id。
-      let q =
-        normalizedTeamId !== undefined
-          ? query.where('team_id', '=', normalizedTeamId).where('delete_time', 'is', null)
-          : query.where('is_deleted', '=', 0);
-      q = q.where('is_published', '=', 1).where('type', 'in', PUBLISHED_MODEL_APP_TYPES);
+      // 无 existingModelIds 时按作用域固定已有有序索引：团队分支固定 fg_app_team_del_pub_id (team_id, delete_time, _id, published_version_id)，
+      // 全局分支固定 fg_app_del_pub_id_type (delete_time, _id, published_version_id, type)，避免低发布率大页长回表退化为全表扫与排序。
+      let q = query;
+      if (normalizedTeamId !== undefined) {
+        q = q.where('team_id', '=', normalizedTeamId);
+      }
+      q = q
+        .where('delete_time', 'is', null)
+        .where('published_version_id', 'is not', null)
+        .where('type', 'in', PUBLISHED_MODEL_APP_TYPES);
       if (parsedAfter.id !== undefined) {
         q = q.where('_id', '>', parsedAfter.id);
       }
@@ -3082,8 +3075,11 @@ export class OceanBaseAppRepository
       : 0;
 
     if (existingModelIds === undefined) {
+      const baseQuery = executor.selectFrom(AppTableName);
       let query = applyBaseFilter(
-        executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
+        normalizedTeamId === undefined
+          ? baseQuery.select(GLOBAL_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS)
+          : baseQuery.select(TEAM_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS)
       ).orderBy('_id', 'asc');
       if (safeLimit > 0) {
         query = query.limit(safeLimit);
@@ -3104,7 +3100,6 @@ export class OceanBaseAppRepository
       let query = applyBaseFilter(
         executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
       )
-        .where('has_model_issues', '=', 1)
         .where((eb) =>
           eb.exists((sub) =>
             sub
@@ -3194,7 +3189,7 @@ export class OceanBaseAppRepository
     return writeTx.run(async (exec, activeTx) => {
       const locked = await exec
         .selectFrom(AppTableName)
-        .select(['_id', 'model_issues_json', 'update_time', 'update_time_is_null'])
+        .select(['_id', 'model_issues_json', 'update_time'])
         .where('_id', '=', normalizedId)
         .where('team_id', '=', normalizedTeamId)
         .where('delete_time', 'is', null)
@@ -3207,11 +3202,13 @@ export class OceanBaseAppRepository
       }
 
       if (matchUpdateTime) {
-        const currentUpdateTime = mapUpdateTimeColumn(
-          locked.update_time,
-          locked.update_time_is_null
-        );
-        if (!areDatesEqual(currentUpdateTime, expected.updateTime)) {
+        // 方案 A 两态语义：并发空值匹配统一对应 SQL update_time IS NULL。
+        const expectedIsNullish = expected.updateTime === null || expected.updateTime === undefined;
+        if (expectedIsNullish) {
+          if (locked.update_time !== null) {
+            return false;
+          }
+        } else if (!areDatesEqual(locked.update_time, expected.updateTime)) {
           return false;
         }
       }
@@ -3278,8 +3275,8 @@ export class OceanBaseAppRepository
     const rows = await executor
       .selectFrom(AppTableName)
       .select(SCHEDULED_TRIGGER_DUE_COLUMNS)
-      .where('has_scheduled_trigger_config', '=', 1)
       .where('scheduled_trigger_next_time', '<=', now)
+      .where('scheduled_trigger_config_json', 'is not', null)
       .execute();
     return this.parseList(
       rows.map((row) => ({
@@ -3347,7 +3344,6 @@ export class OceanBaseAppRepository
     const id = createEntityId();
     const now = new Date();
     const parentId = parsed.parentId ?? null;
-    const introIsNull = parsed.intro === null ? 1 : 0;
     const introValue = parsed.intro === null ? null : (parsed.intro ?? '');
     const inheritPermission = parsed.inheritPermission ?? true;
 
@@ -3362,10 +3358,8 @@ export class OceanBaseAppRepository
       version: parsed.version !== undefined ? sqlOceanBaseUtf8Bin(parsed.version) : null,
       avatar: parsed.avatar !== undefined ? sqlOceanBaseUtf8Bin(parsed.avatar) : null,
       intro: introValue === null ? null : sqlOceanBaseUtf8Bin(introValue),
-      intro_is_null: introIsNull,
       template_id: parsed.templateId !== undefined ? sqlOceanBaseUtf8Bin(parsed.templateId) : null,
       update_time: now,
-      update_time_is_null: 0,
       create_time: now,
       modules_json: null,
       edges_json: null,
@@ -3508,8 +3502,7 @@ export class OceanBaseAppRepository
         .updateTable(AppTableName)
         .set({
           type,
-          update_time: nextTime,
-          update_time_is_null: 0
+          update_time: nextTime
         })
         .where('_id', '=', normalizedId)
         .limit(1)
@@ -3555,15 +3548,12 @@ export class OceanBaseAppRepository
 
       const updatePayload: {
         update_time: Date;
-        update_time_is_null: number;
         name?: RawBuilder<string>;
         type?: string;
         avatar?: RawBuilder<string>;
         intro?: RawBuilder<string> | null;
-        intro_is_null?: number;
       } = {
-        update_time: parsed.updateTime,
-        update_time_is_null: 0
+        update_time: parsed.updateTime
       };
       if (parsed.name !== undefined && parsed.name.length > 0) {
         updatePayload.name = sqlOceanBaseUtf8Bin(parsed.name);
@@ -3576,7 +3566,6 @@ export class OceanBaseAppRepository
       }
       if (parsed.intro !== undefined) {
         updatePayload.intro = parsed.intro === null ? null : sqlOceanBaseUtf8Bin(parsed.intro);
-        updatePayload.intro_is_null = parsed.intro === null ? 1 : 0;
       }
 
       await exec
@@ -3651,7 +3640,6 @@ export class OceanBaseAppRepository
         .set({
           parent_id: parsed.parentId,
           update_time: parsed.updateTime,
-          update_time_is_null: 0,
           ...(parsed.inheritPermission !== undefined
             ? { inherit_permission: parsed.inheritPermission ? 1 : 0 }
             : {})
@@ -3680,7 +3668,6 @@ export class OceanBaseAppRepository
           parent_id: parsed.parentId,
           ancestor_ids: sqlOceanBaseJson(parsed.ancestorIds),
           update_time: parsed.updateTime,
-          update_time_is_null: 0,
           ...(parsed.inheritPermission !== undefined
             ? { inherit_permission: parsed.inheritPermission ? 1 : 0 }
             : {})
@@ -3849,7 +3836,7 @@ export class OceanBaseAppRepository
       }
       await exec
         .updateTable(AppTableName)
-        .set({ update_time: nextTime, update_time_is_null: 0 })
+        .set({ update_time: nextTime })
         .where('_id', '=', normalizedId)
         .limit(1)
         .execute();
@@ -3890,7 +3877,6 @@ export class OceanBaseAppRepository
         .updateTable(AppTableName)
         .set({
           update_time: parsed.updateTime,
-          update_time_is_null: 0,
           version: sqlOceanBaseUtf8Bin(parsed.version),
           plugin_data_json: mergePluginDataNodeVersion(
             locked.plugin_data_json,
@@ -3966,7 +3952,6 @@ export class OceanBaseAppRepository
           '_id',
           'published_version_id',
           'update_time',
-          'update_time_is_null',
           'plugin_data_json',
           'model_issues_json'
         ])
@@ -3994,7 +3979,6 @@ export class OceanBaseAppRepository
         modelIssues !== undefined && !areModelIssueListsEqual(prevIssuesRaw, modelIssues);
       const modified =
         locked.published_version_id !== normalizedNewVersionId ||
-        locked.update_time_is_null !== 0 ||
         !areDatesEqual(locked.update_time, updateTime) ||
         prevNodeVersion !== normalizedNewVersionId ||
         issuesChanged;
@@ -4004,7 +3988,6 @@ export class OceanBaseAppRepository
         .set({
           published_version_id: normalizedNewVersionId,
           update_time: updateTime,
-          update_time_is_null: 0,
           plugin_data_json: nextPluginDataJson,
           ...(modelIssues !== undefined
             ? {
@@ -4057,7 +4040,7 @@ export class OceanBaseAppRepository
     return writeTx.run(async (exec, activeTx) => {
       const locked = await exec
         .selectFrom(AppTableName)
-        .select(['_id', 'update_time', 'update_time_is_null', 'model_issues_json'])
+        .select(['_id', 'update_time', 'model_issues_json'])
         .where('_id', '=', normalizedAppId)
         .where('team_id', '=', normalizedTeamId)
         .where('delete_time', 'is', null)
@@ -4072,16 +4055,12 @@ export class OceanBaseAppRepository
       const prevIssuesRaw = parseOceanBaseJsonColumn(locked.model_issues_json);
       const issuesChanged =
         modelIssues !== undefined && !areModelIssueListsEqual(prevIssuesRaw, modelIssues);
-      const modified =
-        locked.update_time_is_null !== 0 ||
-        !areDatesEqual(locked.update_time, nextUpdateTime) ||
-        issuesChanged;
+      const modified = !areDatesEqual(locked.update_time, nextUpdateTime) || issuesChanged;
 
       await exec
         .updateTable(AppTableName)
         .set({
           update_time: nextUpdateTime,
-          update_time_is_null: 0,
           ...(modelIssues !== undefined
             ? {
                 model_issues_json: modelIssues.length > 0 ? sqlOceanBaseJson(modelIssues) : null
@@ -4145,7 +4124,6 @@ export class OceanBaseAppRepository
     const res = await query
       .set({
         update_time: updateTime,
-        update_time_is_null: 0,
         ...(normalizedRepair !== undefined ? { published_version_id: normalizedRepair } : {})
       })
       .limit(1)

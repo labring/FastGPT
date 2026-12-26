@@ -117,7 +117,6 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           type: AppTypeEnum.workflow,
           name: 'Minimal Legacy App',
           intro: null,
-          intro_is_null: 1,
           chat_config_json: JSON.stringify({
             entryPoints: [{ id: 'ep1', name: 'Entry One' }],
             customField: 'keep-me'
@@ -196,6 +195,54 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         updateTime: new Date('2026-12-01T11:30:00.000Z')
       }
     });
+    const createdNullIntro = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: AppTypeEnum.simple,
+        name: 'Null Intro Created App',
+        intro: null
+      }
+    });
+    const createdEmptyIntro = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: AppTypeEnum.simple,
+        name: 'Empty Intro Created App',
+        intro: ''
+      }
+    });
+    const partialIntroRows = await repo.listPartialByTeamAndIds({
+      teamId,
+      ids: [created._id, createdNullIntro._id, createdEmptyIntro._id],
+      fields: ['intro']
+    });
+    expect(partialIntroRows.sort((a, b) => a._id.localeCompare(b._id))).toEqual(
+      [
+        { _id: created._id, intro: '' },
+        { _id: createdNullIntro._id, intro: '' },
+        { _id: createdEmptyIntro._id, intro: '' }
+      ].sort((a, b) => a._id.localeCompare(b._id))
+    );
+    for (const row of partialIntroRows) {
+      expect(Object.prototype.hasOwnProperty.call(row, 'intro')).toBe(true);
+    }
+    const partialWithoutIntroRows = await repo.listPartialByTeamAndIds({
+      teamId,
+      ids: [created._id, createdNullIntro._id, createdEmptyIntro._id],
+      fields: ['name']
+    });
+    expect(partialWithoutIntroRows.sort((a, b) => a._id.localeCompare(b._id))).toEqual(
+      [
+        { _id: created._id, name: 'Contract App Renamed Twice' },
+        { _id: createdNullIntro._id, name: 'Null Intro Created App' },
+        { _id: createdEmptyIntro._id, name: 'Empty Intro Created App' }
+      ].sort((a, b) => a._id.localeCompare(b._id))
+    );
+    for (const row of partialWithoutIntroRows) {
+      expect(Object.prototype.hasOwnProperty.call(row, 'intro')).toBe(false);
+    }
     expect(await repo.findActivePublishedMetaById({ id: created._id, teamId })).toMatchObject({
       _id: created._id,
       name: 'Contract App Renamed Twice',
@@ -1096,10 +1143,8 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           type: AppTypeEnum.simple,
           name: 'Null UpdateTime App',
           intro: null,
-          intro_is_null: 1,
           published_version_id: versionId,
           update_time: null,
-          update_time_is_null: 1,
           delete_time: null
         }
       });
@@ -1112,22 +1157,103 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           type: AppTypeEnum.simple,
           name: 'Omitted UpdateTime And Intro App',
           intro: null,
-          intro_is_null: 0,
           update_time: null,
-          update_time_is_null: 0,
           delete_time: null
         }
       });
-      expect((await repo.findById({ id: nullUpdateTimeId }))?.updateTime).toBeNull();
+      // 方案 A 两态语义：OceanBase SQL NULL 在读侧统一输出 undefined（不保留 *_is_null 三态哨兵）。
+      expect((await repo.findById({ id: nullUpdateTimeId }))?.updateTime).toBeUndefined();
       expect((await repo.findById({ id: omittedUpdateTimeId }))?.updateTime).toBeUndefined();
+      const partialNullUpdateTimeRows = await repo.listPartialByTeamAndIds({
+        teamId,
+        ids: [nullUpdateTimeId],
+        fields: ['updateTime']
+      });
+      expect(partialNullUpdateTimeRows).toHaveLength(1);
+      expect(partialNullUpdateTimeRows[0]?.updateTime).toBeUndefined();
       const listRows = await repo.findList({ filter: { teamId } });
-      expect(listRows.find((r) => r._id === nullUpdateTimeId)?.updateTime).toBeNull();
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          listRows.find((r) => r._id === nullUpdateTimeId),
+          'updateTime'
+        )
+      ).toBe(false);
       expect(
         Object.prototype.hasOwnProperty.call(
           listRows.find((r) => r._id === omittedUpdateTimeId),
           'updateTime'
         )
       ).toBe(false);
+
+      // 并发空值 CAS（matchUpdateTime: true）：SQL update_time IS NULL 匹配 undefined / null，拒绝非空 Date；写入 Date 后拒绝空值并仅匹配精确 Date。
+      const scanRowNullTime = await repo.findModelIssueScanRow({
+        _id: nullUpdateTimeId,
+        teamId,
+        publishedVersionId: versionId
+      });
+      expect(scanRowNullTime?.updateTime).toBeUndefined();
+      expect(
+        await repo.updateModelIssuesIfCurrent({
+          expected: {
+            _id: nullUpdateTimeId,
+            teamId,
+            publishedVersionId: versionId,
+            updateTime: new Date('2026-12-01T00:00:00.000Z')
+          },
+          matchUpdateTime: true,
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm1', status: 'disabled' }] }
+        })
+      ).toBe(false);
+      expect(
+        await repo.updateModelIssuesIfCurrent({
+          expected: {
+            _id: nullUpdateTimeId,
+            teamId,
+            publishedVersionId: versionId,
+            updateTime: undefined
+          },
+          matchUpdateTime: true,
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm1', status: 'disabled' }] }
+        })
+      ).toBe(true);
+      expect(
+        await repo.updateModelIssuesIfCurrent({
+          expected: {
+            _id: nullUpdateTimeId,
+            teamId,
+            publishedVersionId: versionId,
+            updateTime: null
+          },
+          matchUpdateTime: true,
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm1', status: 'invalid' }] }
+        })
+      ).toBe(true);
+      const exactUpdateTime = new Date('2026-12-05T10:00:00.000Z');
+      await repo.touchUpdateTimeById({ id: nullUpdateTimeId, updateTime: exactUpdateTime });
+      expect(
+        await repo.updateModelIssuesIfCurrent({
+          expected: {
+            _id: nullUpdateTimeId,
+            teamId,
+            publishedVersionId: versionId,
+            updateTime: undefined
+          },
+          matchUpdateTime: true,
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm1', status: 'disabled' }] }
+        })
+      ).toBe(false);
+      expect(
+        await repo.updateModelIssuesIfCurrent({
+          expected: {
+            _id: nullUpdateTimeId,
+            teamId,
+            publishedVersionId: versionId,
+            updateTime: exactUpdateTime
+          },
+          matchUpdateTime: true,
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm1', status: 'disabled' }] }
+        })
+      ).toBe(true);
 
       const createdNullIntro = await repo.create({
         data: {
@@ -1142,7 +1268,12 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         data: { teamId, tmbId: ownerId, name: 'Folder Default Intro', type: AppTypeEnum.folder }
       });
       const adminPage = await repo.findAdminSearchPage({ teamId, offset: 0, limit: 20 });
-      expect(adminPage.list.find((item) => item._id === createdNullIntro._id)?.intro).toBeNull();
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          adminPage.list.find((item) => item._id === createdNullIntro._id),
+          'intro'
+        )
+      ).toBe(false);
       expect(adminPage.list.find((item) => item._id === createdDefaultIntro._id)?.intro).toBe('');
       expect(
         Object.prototype.hasOwnProperty.call(
@@ -1473,9 +1604,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
             type: AppTypeEnum.workflowTool,
             name: item.name,
             intro: item.intro,
-            intro_is_null: 0,
             update_time: item.updateTime,
-            update_time_is_null: 0,
             delete_time: null
           }))
         )
@@ -2117,6 +2246,63 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       const v1 = createEntityId();
       const v2 = createEntityId();
 
+      // 0. 校验精简后的 apps 物理列与复合索引结构（确认已去除 2 个 *_is_null 与 4 个冗余生成列，保留 pin_rank/pin_sort_time）
+      const columnInfo = await sql<{ Field: string; Extra: string }>`
+        SHOW COLUMNS FROM \`apps\`
+      `.execute(obDb);
+      const columnByName = new Map(columnInfo.rows.map((col) => [col.Field, col.Extra]));
+      for (const droppedCol of [
+        'intro_is_null',
+        'update_time_is_null',
+        'has_scheduled_trigger_config',
+        'has_model_issues',
+        'is_published',
+        'is_deleted'
+      ]) {
+        expect(columnByName.has(droppedCol), `expected ${droppedCol} dropped`).toBe(false);
+      }
+      expect(columnByName.get('pin_rank')).toMatch(/STORED GENERATED/i);
+      expect(columnByName.get('pin_sort_time')).toMatch(/STORED GENERATED/i);
+
+      const indexInfo = await sql<{
+        Key_name: string;
+        Seq_in_index: number;
+        Column_name: string;
+      }>`SHOW INDEX FROM \`apps\``.execute(obDb);
+      const indexCols = new Map<string, string[]>();
+      for (const row of [...indexInfo.rows].sort((a, b) => a.Seq_in_index - b.Seq_in_index)) {
+        const list = indexCols.get(row.Key_name) ?? [];
+        list.push(row.Column_name);
+        indexCols.set(row.Key_name, list);
+      }
+      expect(indexCols.has('fg_app_model_issues')).toBe(false);
+      expect(indexCols.get('fg_app_team_del_pub_id')).toEqual([
+        'team_id',
+        'delete_time',
+        '_id',
+        'published_version_id'
+      ]);
+      expect(indexCols.get('fg_app_sched_due')).toEqual(['scheduled_trigger_next_time', '_id']);
+      expect(indexCols.get('fg_app_del_id')).toEqual([
+        'delete_time',
+        '_id',
+        'team_id',
+        'parent_id'
+      ]);
+      expect(indexCols.get('fg_app_del_pub_id_type')).toEqual([
+        'delete_time',
+        '_id',
+        'published_version_id',
+        'type'
+      ]);
+      expect(indexCols.get('fg_app_team_pin_sort_id')).toEqual([
+        'team_id',
+        'delete_time',
+        'pin_rank',
+        'pin_sort_time',
+        '_id'
+      ]);
+
       // 1. 80KB MEDIUMTEXT name/intro/modelId + DDL 物理主键唯一约束校验（CreateAppWriteSchema 内部生成 _id，无外部重复主键写入入口）
       const longName = '应'.repeat(28_000);
       const longIntro = '简'.repeat(28_000);
@@ -2135,9 +2321,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
             team_id: teamId,
             tmb_id: tmbId,
             type: AppTypeEnum.simple,
-            name: 'dup',
-            intro_is_null: 0,
-            update_time_is_null: 0
+            name: 'dup'
           })
           .execute()
       ).rejects.toThrow(/Duplicate entry/i);
@@ -2506,7 +2690,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       });
       await obDb
         .updateTable(AppTableName)
-        .set({ update_time: casTime, update_time_is_null: 0 })
+        .set({ update_time: casTime })
         .where('_id', '=', casApp._id)
         .execute();
       expect(
@@ -3083,7 +3267,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(await countAppOrphans(nonTxOrphanAppId)).toEqual({ ancestors: 0, issues: 0 });
       expect(await repo.deleteById({ id: nonTxOrphanAppId })).toBe(false);
 
-      // 9. 灌入多租户噪声行（teamId 维持 200 行代表常规租户占比，含真实直接子文件夹与祖先链路；另设 pubSelectivityTeamId 含 1,005 未发布 + 15 已发布以验证 is_published 选择性，以及 106 条软删记录跨 2 批游标遍历 + 1 条子行软删父行核验）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
+      // 9. 灌入多租户噪声行（teamId 维持 200 行代表常规租户占比，含真实直接子文件夹、祖先链路、空/非数组 model_issues_json 与无配置 scheduled_trigger_next_time 边界行；另设 pubSelectivityTeamId 含 1,005 未发布 + 15 已发布以验证 fg_app_team_del_pub_id 选择性，以及 106 条软删记录跨 2 批含同/异 delete_time 游标遍历 + 1 条子行软删父行核验）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
       const pubSelectivityTeamId = createEntityId();
       const sharedDelTeamId = createEntityId();
       const sharedDelParentId = createEntityId();
@@ -3109,10 +3293,13 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
                   : createEntityId(),
           tmb_id: i < 200 ? (i % 5 === 0 ? tmbId : createEntityId()) : createEntityId(),
           name: `noise-${i}`,
-          type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
-          intro_is_null: 0,
+          type:
+            i === 4
+              ? AppTypeEnum.workflowTool
+              : i % 3 === 0
+                ? AppTypeEnum.folder
+                : AppTypeEnum.simple,
           update_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
-          update_time_is_null: 0,
           create_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
           published_version_id:
             i < 200
@@ -3126,15 +3313,29 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
                 : i % 20 === 0
                   ? createEntityId()
                   : null,
+          model_issues_json:
+            i === 11
+              ? '[]'
+              : i === 13
+                ? '{}'
+                : i === 4
+                  ? JSON.stringify([{ modelId: 'm1', status: 'disabled' }])
+                  : null,
           scheduled_trigger_config_json:
             i === 0
               ? JSON.stringify({ cronString: '0 * * * *', timezone: 'UTC', defaultPrompt: '' })
               : null,
-          scheduled_trigger_next_time: i === 0 ? new Date('2026-12-01T00:00:00.000Z') : null,
+          scheduled_trigger_next_time:
+            i === 0 || i === 1 ? new Date('2026-12-01T00:00:00.000Z') : null,
           is_pinned: i % 25 === 0 ? 1 : i % 2 === 0 ? 0 : null,
           pinned_at:
             i % 25 === 0 ? new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)) : null,
-          delete_time: i >= 3_914 ? new Date('2026-12-08T00:00:00.000Z') : null
+          delete_time:
+            i >= 3_914
+              ? i >= 4_016
+                ? new Date('2026-12-09T00:00:00.000Z')
+                : new Date('2026-12-08T00:00:00.000Z')
+              : null
         };
       });
       const seededDirectChildFolderIds = [noiseApps[0]!._id, noiseApps[3]!._id, noiseApps[6]!._id];
@@ -3176,11 +3377,25 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           tmb_id: tmbId,
           name: 'hidden-explain-app',
           type: AppTypeEnum.hidden,
-          intro_is_null: 0,
           update_time: new Date('2026-12-01T00:00:00.000Z'),
-          update_time_is_null: 0,
           create_time: new Date('2026-12-01T00:00:00.000Z'),
           delete_time: null
+        })
+        .execute();
+      const minDateDelAppId = createEntityId();
+      await obDb
+        .insertInto(AppTableName)
+        .values({
+          _id: minDateDelAppId,
+          parent_id: null,
+          ancestor_ids: null,
+          team_id: sharedDelTeamId,
+          tmb_id: tmbId,
+          name: 'min-date-deleted-app',
+          type: AppTypeEnum.simple,
+          update_time: new Date('2026-12-01T00:00:00.000Z'),
+          create_time: new Date('2026-12-01T00:00:00.000Z'),
+          delete_time: new Date('1000-01-01T00:00:00.000Z')
         })
         .execute();
       await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
@@ -3233,7 +3448,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect([...descendantFolderIds].sort()).toEqual([...seededDescendantFolderIds].sort());
       expect(ancPlans[0]).toContain('fg_app_anc_team_type_anc');
 
-      // findTeamPublishedAppPointerPage：覆盖第 1 页与真实命中的第 2 页游标分支
+      // findTeamPublishedAppPointerPage：覆盖 limit 2（首页 + 第 2 页游标）与生产页长 limit 500，验证命中团队索引且无 SORT / 全扫
       let pubPage1: Array<{ _id: string; publishedVersionId?: string }> = [];
       const pubPtrPage1Plans = await explainNonTx(async () => {
         pubPage1 = await repo.findTeamPublishedAppPointerPage({
@@ -3243,6 +3458,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       });
       expect(pubPage1).toHaveLength(2);
       expect(pubPtrPage1Plans[0]).toContain('fg_app_team_del_pub_id');
+      expect(pubPtrPage1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       let pubPage2: Array<{ _id: string; publishedVersionId?: string }> = [];
       const pubPtrPage2Plans = await explainNonTx(async () => {
@@ -3254,17 +3470,82 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       });
       expect(pubPage2).toHaveLength(2);
       expect(pubPtrPage2Plans[0]).toContain('fg_app_team_del_pub_id');
+      expect(pubPtrPage2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
-      const schedPlans = await explainNonTx(() =>
-        repo.listDueScheduledTriggers({ now: new Date('2026-12-02T00:00:00.000Z') })
+      let pubPage500: Array<{ _id: string; publishedVersionId?: string }> = [];
+      const pubPtrPage500Plans = await explainNonTx(async () => {
+        pubPage500 = await repo.findTeamPublishedAppPointerPage({
+          teamId: pubSelectivityTeamId,
+          limit: 500
+        });
+      });
+      expect(pubPage500).toHaveLength(15);
+      expect(pubPtrPage500Plans[0]).toContain('fg_app_team_del_pub_id');
+      expect(pubPtrPage500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      // iterateTeamPublishedVersionIds：同步验证游标遍历命中团队索引且无 SORT / 全扫，结果与 pointerPage 一致
+      const iteratedVersionIds: string[] = [];
+      const iterPubVerPlans = await explainNonTx(async () => {
+        for await (const versionId of repo.iterateTeamPublishedVersionIds({
+          teamId: pubSelectivityTeamId
+        })) {
+          iteratedVersionIds.push(versionId);
+        }
+      });
+      expect(iteratedVersionIds).toEqual(
+        pubPage500
+          .map((item) => item.publishedVersionId)
+          .filter((v): v is string => v !== undefined)
       );
+      expect(iterPubVerPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(iterPubVerPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let dueTriggers: Array<{ _id: string }> = [];
+      const schedPlans = await explainNonTx(async () => {
+        dueTriggers = await repo.listDueScheduledTriggers({
+          now: new Date('2026-12-02T00:00:00.000Z')
+        });
+      });
+      // i === 0 含配置须命中，i === 1 仅有 next_time 无 config 须被过滤排除。
+      expect(dueTriggers.some((item) => item._id === noiseApps[0]!._id)).toBe(true);
+      expect(dueTriggers.some((item) => item._id === noiseApps[1]!._id)).toBe(false);
       expect(schedPlans[0]).toContain('fg_app_sched_due');
 
-      const modelIssuePlans = await explainNonTx(() =>
-        repo.listModelIssueCandidates({ teamId, category: 'agent' })
+      let agentIssueCandidates: Array<{ _id: string }> = [];
+      const modelIssuePlans = await explainNonTx(async () => {
+        agentIssueCandidates = await repo.listModelIssueCandidates({ teamId, category: 'agent' });
+      });
+      // 过滤排除 model_issues_json 为 NULL / '[]' / '{}' 的行，仅返回含真实问题数组的候选应用。
+      expect(agentIssueCandidates.length).toBeGreaterThanOrEqual(1);
+      expect(agentIssueCandidates.some((item) => item._id === noiseApps[11]!._id)).toBe(false);
+      expect(agentIssueCandidates.some((item) => item._id === noiseApps[13]!._id)).toBe(false);
+      expect(modelIssuePlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
       );
-      expect(modelIssuePlans[0]).toMatch(/fg_app_model_issues|fg_app_team_update_id/);
+      expect(modelIssuePlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
 
+      let toolIssueCandidates: Array<{ _id: string }> = [];
+      const toolIssuePlans = await explainNonTx(async () => {
+        toolIssueCandidates = await repo.listModelIssueCandidates({ teamId, category: 'tool' });
+      });
+      expect(toolIssueCandidates.some((item) => item._id === noiseApps[4]!._id)).toBe(true);
+      expect(toolIssuePlans[0]).toMatch(
+        /fg_app_team_type_del_id|fg_app_team_update_id|fg_app_type_update_id/
+      );
+
+      // 按库内全部软删行计算预期根 ID 集合，精确捕获跨页同时间戳漏行/重复及 DATETIME(3) 合法下界行
+      const allDeletedRows = await obDb
+        .selectFrom(AppTableName)
+        .select(['_id', 'team_id', 'parent_id'])
+        .where('delete_time', 'is not', null)
+        .execute();
+      const deletedKeySet = new Set(allDeletedRows.map((row) => `${row.team_id}:${row._id}`));
+      const expectedRootIds = allDeletedRows
+        .filter(
+          (row) => row.parent_id === null || !deletedKeySet.has(`${row.team_id}:${row.parent_id}`)
+        )
+        .map((row) => row._id)
+        .sort();
       const deletionRoots: Array<{ _id: string; teamId: string }> = [];
       const delRootCaptured = await captureNonTx(async () => {
         for await (const root of repo.iterateDeletionRoots()) {
@@ -3272,18 +3553,25 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         }
       });
       expect(deletionRoots.length).toBeGreaterThan(100);
+      expect(deletionRoots.map((root) => root._id).sort()).toEqual(expectedRootIds);
+      expect(deletionRoots.some((root) => root._id === minDateDelAppId)).toBe(true);
       expect(deletionRoots.some((root) => root._id === sharedDelParentId)).toBe(true);
       expect(deletionRoots.some((root) => root._id === noiseApps[4_019]!._id)).toBe(false);
       const delRootEntries = await explainQueries(delRootCaptured);
       const delFirstBatchEntries = delRootEntries.filter(
-        (entry) => /order by\s+`?_id`?\s+asc/i.test(entry.sql) && !/`?_id`?\s*>/i.test(entry.sql)
+        (entry) =>
+          /order by\s+`?delete_time`?\s+asc,\s*`?_id`?\s+asc/i.test(entry.sql) &&
+          !/`?_id`?\s*>/i.test(entry.sql)
       );
       const delCursorPageEntries = delRootEntries.filter(
-        (entry) => /order by\s+`?_id`?\s+asc/i.test(entry.sql) && /`?_id`?\s*>/i.test(entry.sql)
+        (entry) =>
+          /order by\s+`?delete_time`?\s+asc,\s*`?_id`?\s+asc/i.test(entry.sql) &&
+          /`?_id`?\s*>/i.test(entry.sql)
       );
       const delParentCheckEntries = delRootEntries.filter(
         (entry) =>
-          !/order by\s+`?_id`?\s+asc/i.test(entry.sql) && /`?_id`?\s+in\s*\(/i.test(entry.sql)
+          !/order by\s+`?delete_time`?\s+asc/i.test(entry.sql) &&
+          /`?_id`?\s+in\s*\(/i.test(entry.sql)
       );
       expect(delFirstBatchEntries).toHaveLength(1);
       expect(delCursorPageEntries.length).toBeGreaterThanOrEqual(1);
@@ -3293,7 +3581,8 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       }
       for (const entry of [...delFirstBatchEntries, ...delCursorPageEntries]) {
         expect(entry.plan, entry.sql).toContain('fg_app_del_id');
-        expect(entry.plan, entry.sql).not.toMatch(/HASH RIGHT ANTI JOIN|TOP-N SORT/i);
+        expect(entry.plan, entry.sql).toMatch(/TABLE RANGE SCAN/i);
+        expect(entry.plan, entry.sql).not.toMatch(/always true|HASH RIGHT ANTI JOIN|TOP-N SORT/i);
       }
       for (const entry of delParentCheckEntries) {
         expect(entry.plan, entry.sql).toMatch(/TABLE (?:GET|RANGE SCAN)|PRIMARY|fg_app_/);
@@ -3360,15 +3649,18 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       const modelIssueScanPlans = await explainNonTx(() =>
         repo.findModelIssueScanPage({ teamId, existingModelIds: ['m1'], limit: 10 })
       );
-      expect(modelIssueScanPlans[0]).toMatch(/fg_app_model_issues|fg_ami_model_hash_app/);
+      expect(modelIssueScanPlans[0]).toContain('fg_ami_model_hash_app');
 
-      // 全局 findModelIssueScanPage（无 teamId）：验证首页与第 2 页游标均命中 fg_app_del_pub_id_type 且无全表扫
+      // 全局 findModelIssueScanPage（无 teamId）：覆盖 limit 5 / 50 / 500（生产页长）/ 0 及第 2 页游标，验证稳定命中 fg_app_del_pub_id_type 且无全表扫/排序
       let globalScanPage1: Array<{ _id: string }> = [];
       const globalScanPage1Plans = await explainNonTx(async () => {
         globalScanPage1 = await repo.findModelIssueScanPage({ limit: 5 });
       });
       expect(globalScanPage1).toHaveLength(5);
-      expect(globalScanPage1Plans[0]).toContain('fg_app_del_pub_id_type');
+      expect(globalScanPage1Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScanPage1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       let globalScanPage2: Array<{ _id: string }> = [];
       const globalScanPage2Plans = await explainNonTx(async () => {
@@ -3378,7 +3670,69 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         });
       });
       expect(globalScanPage2).toHaveLength(5);
-      expect(globalScanPage2Plans[0]).toContain('fg_app_del_pub_id_type');
+      expect(globalScanPage2Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScanPage2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScan50Page1: Array<{ _id: string }> = [];
+      const globalScan50Page1Plans = await explainNonTx(async () => {
+        globalScan50Page1 = await repo.findModelIssueScanPage({ limit: 50 });
+      });
+      expect(globalScan50Page1).toHaveLength(50);
+      expect(globalScan50Page1Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScan50Page1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScan50Page2: Array<{ _id: string }> = [];
+      const globalScan50Page2Plans = await explainNonTx(async () => {
+        globalScan50Page2 = await repo.findModelIssueScanPage({
+          afterAppId: globalScan50Page1[49]!._id,
+          limit: 50
+        });
+      });
+      expect(globalScan50Page2).toHaveLength(50);
+      expect(globalScan50Page2Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScan50Page2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScan500: Array<{ _id: string }> = [];
+      const globalScan500Plans = await explainNonTx(async () => {
+        globalScan500 = await repo.findModelIssueScanPage({ limit: 500 });
+      });
+      expect(globalScan500.length).toBeGreaterThan(100);
+      expect(globalScan500Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScan500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      let globalScanUnbounded: Array<{ _id: string }> = [];
+      const globalScanUnboundedPlans = await explainNonTx(async () => {
+        globalScanUnbounded = await repo.findModelIssueScanPage({ limit: 0 });
+      });
+      expect(globalScanUnbounded.map((row) => row._id)).toEqual(
+        globalScan500.map((row) => row._id)
+      );
+      expect(globalScanUnboundedPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_del_pub_id_type\)\s*\|/
+      );
+      expect(globalScanUnboundedPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      // 团队态 findModelIssueScanPage（无 existingModelIds，limit 500）：验证不误用全局 hint，稳定命中 fg_app_team_del_pub_id
+      let teamScan500: Array<{ _id: string }> = [];
+      const teamScan500Plans = await explainNonTx(async () => {
+        teamScan500 = await repo.findModelIssueScanPage({
+          teamId: pubSelectivityTeamId,
+          limit: 500
+        });
+      });
+      expect(teamScan500.length).toBeGreaterThan(0);
+      expect(teamScan500Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(teamScan500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       // 验证修正列序后的 fg_app_team_type_del_id (team_id, type, delete_time, _id) 命中 findHiddenIdByTeam 与 count({ teamId, types })
       let foundHiddenId: string | null = null;
@@ -3420,7 +3774,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(transferPlans[0]).toMatch(/fg_app_team_tmb_id|fg_app_team_/);
 
-      // 连续 3 次验证高选择性团队（1,005 未发布 + 15 已发布）确定性命中 fg_app_team_del_pub_id 且零 TABLE FULL SCAN
+      // 连续 3 次验证高选择性团队（1,005 未发布 + 15 已发布）无 ids 分支确定性命中 fg_app_team_del_pub_id 且无排序/全扫，有 ids 分支走主键定位
       for (let runIdx = 0; runIdx < 3; runIdx += 1) {
         let pubApps: unknown[] = [];
         const pubAppsPlans = await explainNonTx(async () => {
@@ -3428,7 +3782,19 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         });
         expect(pubApps).toHaveLength(15);
         expect(pubAppsPlans[0]).toContain('fg_app_team_del_pub_id');
+        expect(pubAppsPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
       }
+      const pubByIdsPlans = await explainNonTx(async () => {
+        const subset = await repo.listPublishedAppsByTeam({
+          teamId: pubSelectivityTeamId,
+          ids: pubPage1.map((item) => item._id)
+        });
+        expect(subset).toHaveLength(2);
+      });
+      expect(pubByIdsPlans[0]).toMatch(
+        /TABLE (?:GET|RANGE SCAN)\s*\|\s*apps(?:\(PRIMARY\))?\s*\|/i
+      );
+      expect(pubByIdsPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       // 真实命中行写/软删/硬删 EXPLAIN（在回滚事务内执行，核验受影响行数与索引命中）
       const explainChild = await repo.create({
@@ -3491,6 +3857,286 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       } finally {
         await repo.deleteById({ id: explainChild._id });
       }
+
+      // 10. 高占比大团队分布（4,000 行中目标团队占 3,600 行 = 90%，3,570 未发布 + 30 已发布，223 条非空异常数组含 142 agent + 10 tool + 71 folder，两张子表各 300 行）+ ANALYZE TABLE，
+      // 验证团队态 findModelIssueScanPage（首页 3 连测 + 真实游标续页 + limit 0 + EXISTS 保留）与 listModelIssueCandidates（agent 3 连测逆序范围扫无 SORT + tool 保留默认索引）
+      await obDb.deleteFrom(AppModelIssueTableName).execute();
+      await obDb.deleteFrom(AppAncestorTableName).execute();
+      await obDb.deleteFrom(AppTableName).execute();
+
+      const dominantTeamId = createEntityId();
+      const dominantTmbId = createEntityId();
+      const dominantFixture = Array.from({ length: 4_000 }, (_, i) => {
+        const isDominant = i < 3_600;
+        const isPublished = isDominant ? i < 30 : i % 20 === 0;
+        const type = isDominant
+          ? i < 142
+            ? i % 3 === 0
+              ? AppTypeEnum.simple
+              : i % 3 === 1
+                ? AppTypeEnum.chatAgent
+                : AppTypeEnum.workflow
+            : i < 152
+              ? AppTypeEnum.workflowTool
+              : i < 223
+                ? AppTypeEnum.folder
+                : i % 5 === 0
+                  ? AppTypeEnum.folder
+                  : AppTypeEnum.simple
+          : AppTypeEnum.simple;
+        const issues: Array<{
+          modelId: string;
+          status: 'disabled';
+        }> | null = isDominant
+          ? i < 5
+            ? [{ modelId: 'm1', status: 'disabled' as const }]
+            : i < 223
+              ? [{ modelId: `dominant-noise-model-${i}`, status: 'disabled' as const }]
+              : null
+          : i < 3_677
+            ? [{ modelId: `dominant-noise-model-${i}`, status: 'disabled' as const }]
+            : null;
+        const modelIssuesJson =
+          issues !== null
+            ? JSON.stringify(issues)
+            : isDominant && i === 223
+              ? '[]'
+              : isDominant && i === 224
+                ? '{}'
+                : null;
+        return {
+          issues,
+          row: {
+            _id: createEntityId(),
+            parent_id: null,
+            ancestor_ids: null,
+            team_id: isDominant ? dominantTeamId : createEntityId(),
+            tmb_id: isDominant ? dominantTmbId : createEntityId(),
+            name: `dominant-${i}`,
+            type,
+            update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+            create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+            published_version_id: isPublished ? createEntityId() : null,
+            model_issues_json: modelIssuesJson,
+            delete_time: null
+          }
+        };
+      });
+      const dominantRows = dominantFixture.map((item) => item.row);
+      for (let offset = 0; offset < dominantRows.length; offset += 500) {
+        await obDb
+          .insertInto(AppTableName)
+          .values(dominantRows.slice(offset, offset + 500))
+          .execute();
+      }
+      await obDb
+        .insertInto(AppAncestorTableName)
+        .values(
+          Array.from({ length: 300 }, (_, i) => ({
+            app_id: dominantRows[i]!._id,
+            team_id: dominantTeamId,
+            type: AppTypeEnum.folder,
+            ancestor_id: createEntityId(),
+            depth: 1
+          }))
+        )
+        .execute();
+      const dominantExistingModelAppIds = dominantRows
+        .slice(0, 5)
+        .map((row) => row._id)
+        .sort();
+      const dominantIssueRows = dominantFixture.flatMap((item) =>
+        (item.issues ?? []).map((issue, seq) => ({
+          app_id: item.row._id,
+          seq,
+          model_id: issue.modelId,
+          status: issue.status,
+          model_type: null
+        }))
+      );
+      expect(dominantIssueRows).toHaveLength(300);
+      await obDb.insertInto(AppModelIssueTableName).values(dominantIssueRows).execute();
+      await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
+
+      const expectedDominantPublishedIds = dominantRows
+        .slice(0, 30)
+        .map((row) => row._id)
+        .sort();
+      const expectedDominantAgentCandidateIds = dominantRows
+        .slice(0, 142)
+        .sort((left, right) => {
+          const timeDiff = right.update_time.getTime() - left.update_time.getTime();
+          return timeDiff !== 0
+            ? timeDiff
+            : right._id > left._id
+              ? 1
+              : right._id < left._id
+                ? -1
+                : 0;
+        })
+        .map((row) => row._id);
+      const expectedDominantToolCandidateIds = dominantRows
+        .slice(142, 152)
+        .sort((left, right) => {
+          const timeDiff = right.update_time.getTime() - left.update_time.getTime();
+          return timeDiff !== 0
+            ? timeDiff
+            : right._id > left._id
+              ? 1
+              : right._id < left._id
+                ? -1
+                : 0;
+        })
+        .map((row) => row._id);
+
+      // 团队态 findModelIssueScanPage（大团队 90% 占比、低发布率 30/3,600、limit 500）：连续 3 次首页 + 真实游标续页 + limit 0 均稳定走 fg_app_team_del_pub_id 范围扫描且无 SORT/全扫
+      for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+        let dominantScan500: Array<{ _id: string }> = [];
+        const dominantScan500Plans = await explainNonTx(async () => {
+          dominantScan500 = await repo.findModelIssueScanPage({
+            teamId: dominantTeamId,
+            limit: 500
+          });
+        });
+        expect(dominantScan500.map((row) => row._id)).toEqual(expectedDominantPublishedIds);
+        expect(dominantScan500Plans[0]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+        );
+        expect(dominantScan500Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+      }
+
+      let dominantScanPage1: Array<{ _id: string }> = [];
+      const dominantScanPage1Plans = await explainNonTx(async () => {
+        dominantScanPage1 = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          limit: 5
+        });
+      });
+      expect(dominantScanPage1.map((row) => row._id)).toEqual(
+        expectedDominantPublishedIds.slice(0, 5)
+      );
+      expect(dominantScanPage1Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(dominantScanPage1Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+
+      let dominantScanPage2: Array<{ _id: string }> = [];
+      const dominantScanPage2Plans = await explainNonTx(async () => {
+        dominantScanPage2 = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          afterAppId: dominantScanPage1[4]!._id,
+          limit: 500
+        });
+      });
+      expect(dominantScanPage2.map((row) => row._id)).toEqual(
+        expectedDominantPublishedIds.slice(5)
+      );
+      expect(dominantScanPage2Plans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(dominantScanPage2Plans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+
+      let dominantScanUnbounded: Array<{ _id: string }> = [];
+      const dominantScanUnboundedPlans = await explainNonTx(async () => {
+        dominantScanUnbounded = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          limit: 0
+        });
+      });
+      expect(dominantScanUnbounded.map((row) => row._id)).toEqual(expectedDominantPublishedIds);
+      expect(dominantScanUnboundedPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(dominantScanUnboundedPlans[0]).not.toMatch(
+        /TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i
+      );
+
+      // 保留 existingModelIds 的 EXISTS 子表索引路径（不强制团队扫描 hint）
+      let dominantScanExisting: Array<{ _id: string }> = [];
+      const dominantScanExistingPlans = await explainNonTx(async () => {
+        dominantScanExisting = await repo.findModelIssueScanPage({
+          teamId: dominantTeamId,
+          existingModelIds: ['m1'],
+          limit: 500
+        });
+      });
+      expect(dominantScanExisting.map((row) => row._id)).toEqual(dominantExistingModelAppIds);
+      expect(dominantScanExistingPlans[0]).toContain('fg_ami_model_hash_app');
+
+      // 大团队 listModelIssueCandidates：agent 连续 3 次稳定走 fg_app_team_update_id 逆序范围扫描且无额外 SORT/全扫；tool 保留默认高选择性索引
+      for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+        let dominantAgentCandidates: Array<{ _id: string }> = [];
+        const dominantAgentPlans = await explainNonTx(async () => {
+          dominantAgentCandidates = await repo.listModelIssueCandidates({
+            teamId: dominantTeamId,
+            category: 'agent'
+          });
+        });
+        expect(dominantAgentCandidates.map((row) => row._id)).toEqual(
+          expectedDominantAgentCandidateIds
+        );
+        expect(dominantAgentPlans[0]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+        );
+        expect(dominantAgentPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+      }
+
+      let dominantToolCandidates: Array<{ _id: string }> = [];
+      const dominantToolPlans = await explainNonTx(async () => {
+        dominantToolCandidates = await repo.listModelIssueCandidates({
+          teamId: dominantTeamId,
+          category: 'tool'
+        });
+      });
+      expect(dominantToolCandidates.map((row) => row._id)).toEqual(
+        expectedDominantToolCandidateIds
+      );
+      expect(dominantToolPlans[0]).toMatch(
+        /fg_app_team_type_del_id|fg_app_team_update_id|fg_app_type_update_id/
+      );
+      expect(dominantToolPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+
+      // 对称核验大团队 90% 占比下其余团队发布查询（listPublishedAppsByTeam / findTeamPublishedAppPointerPage / iterateTeamPublishedVersionIds）同样无全扫/SORT
+      let dominantPublishedList: Array<{ _id: string }> = [];
+      const dominantPublishedListPlans = await explainNonTx(async () => {
+        dominantPublishedList = await repo.listPublishedAppsByTeam({ teamId: dominantTeamId });
+      });
+      expect(dominantPublishedList.map((row) => row._id).sort()).toEqual(
+        expectedDominantPublishedIds
+      );
+      expect(dominantPublishedListPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(dominantPublishedListPlans[0]).not.toMatch(
+        /TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i
+      );
+
+      let dominantPointerPage: Array<{ _id: string; publishedVersionId?: string }> = [];
+      const dominantPointerPlans = await explainNonTx(async () => {
+        dominantPointerPage = await repo.findTeamPublishedAppPointerPage({
+          teamId: dominantTeamId,
+          limit: 500
+        });
+      });
+      expect(dominantPointerPage.map((row) => row._id)).toEqual(expectedDominantPublishedIds);
+      expect(dominantPointerPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(dominantPointerPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+
+      const dominantIteratedVersionIds: string[] = [];
+      const dominantIterVersionPlans = await explainNonTx(async () => {
+        for await (const versionId of repo.iterateTeamPublishedVersionIds({
+          teamId: dominantTeamId
+        })) {
+          dominantIteratedVersionIds.push(versionId);
+        }
+      });
+      expect(dominantIteratedVersionIds).toEqual(
+        dominantPointerPage
+          .map((item) => item.publishedVersionId)
+          .filter((v): v is string => v !== undefined)
+      );
+      expect(dominantIterVersionPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(dominantIterVersionPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
     } finally {
       await harness.close();
     }
