@@ -1543,18 +1543,24 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     await expect(runHotProbe({ runId: 'run-stopping' })).rejects.toBe(ChatErrEnum.chatIsGenerating);
     expect(mocks.enqueueActiveRunAnswers).not.toHaveBeenCalled();
 
-    const deadPublish = vi.fn<() => Promise<number>>().mockResolvedValue(0);
-    mocks.notifyWorkflowCommandWake.mockClear();
-    mocks.clearActiveRun.mockClear();
-    await expect(
-      runHotProbe({ runId: 'run-dead', publish: deadPublish, recheck: 'same' })
-    ).rejects.toBe(ChatErrEnum.chatIsGenerating);
-    expect([
-      deadPublish.mock.calls.length,
-      mocks.enqueueActiveRunAnswers.mock.calls.length,
-      mocks.notifyWorkflowCommandWake.mock.calls.length,
-      mocks.clearActiveRun.mock.calls.length
-    ]).toEqual([2, 0, 0, 0]);
+    const mkPub = () => vi.fn<() => Promise<number>>();
+    for (const [runId, publish] of [
+      ['run-dead', mkPub().mockResolvedValue(0)],
+      ['run-probe-err', mkPub().mockRejectedValue(new Error('redis err'))],
+      ['run-probe-0-err', mkPub().mockResolvedValueOnce(0).mockRejectedValueOnce(new Error('err'))]
+    ] as const) {
+      mocks.notifyWorkflowCommandWake.mockClear();
+      mocks.clearActiveRun.mockClear();
+      await expect(runHotProbe({ runId, publish, recheck: 'same' })).rejects.toBe(
+        ChatErrEnum.chatIsGenerating
+      );
+      expect([
+        publish.mock.calls.length,
+        mocks.enqueueActiveRunAnswers.mock.calls.length,
+        mocks.notifyWorkflowCommandWake.mock.calls.length,
+        mocks.clearActiveRun.mock.calls.length
+      ]).toEqual([2, 0, 0, 0]);
+    }
 
     mocks.probeWorkflowCommandSubscribers.mockResolvedValueOnce(false);
     mocks.preChatRound.mockResolvedValueOnce(

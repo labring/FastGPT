@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { RedisLogicalKey } from '@fastgpt/dal/redis/adapter';
+import { streamRedisCacheAdapter, type RedisLogicalKey } from '@fastgpt/dal/redis/adapter';
+import * as redisRuntime from '@fastgpt/dal/redis/runtime';
+import * as redisConnection from '@fastgpt/dal/redis/runtime/connection';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
@@ -2058,7 +2060,7 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     );
   });
 
-  it('ignores probe frames, resubscribes after initial failure, and probes subscribers conservatively', async () => {
+  it('ignores probe frames, resubscribes after initial failure, and fails closed on non-positive probes', async () => {
     let deliver: ((m: string) => void) | undefined;
     let reconnect: (() => void) | undefined;
     let releaseLate!: () => void;
@@ -2107,18 +2109,42 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     } finally {
       await mux.close();
     }
-    const probe = (publish: () => Promise<number>) =>
-      probeWorkflowCommandSubscribers({
+    const mkPub = () => vi.fn<() => Promise<number>>();
+    const probe = async (publish: ReturnType<typeof mkPub>) => [
+      await probeWorkflowCommandSubscribers({
         runId: 'run-probe-1',
         redis: { publish },
         retryDelayMs: 0
-      });
+      }),
+      publish.mock.calls.length
+    ];
     expect(
       await Promise.all([
-        probe(vi.fn<() => Promise<number>>().mockResolvedValue(0)),
-        probe(vi.fn<() => Promise<number>>().mockResolvedValueOnce(0).mockResolvedValueOnce(1)),
-        probe(vi.fn<() => Promise<number>>().mockRejectedValue(new Error('down')))
+        probe(mkPub().mockResolvedValue(1)),
+        probe(mkPub().mockResolvedValueOnce(0).mockResolvedValueOnce(1)),
+        probe(mkPub().mockResolvedValue(0)),
+        probe(mkPub().mockRejectedValue(new Error('down'))),
+        probe(mkPub().mockResolvedValueOnce(0).mockRejectedValueOnce(new Error('down')))
       ])
-    ).toEqual([false, true, true]);
+    ).toEqual([
+      [true, 1],
+      [true, 2],
+      [false, 2],
+      [false, 2],
+      [false, 2]
+    ]);
+    const spies = [
+      vi.spyOn(redisConnection, 'getConfiguredStreamRedisRuntime').mockReturnValue(undefined),
+      vi.spyOn(redisRuntime, 'getConfiguredRedisRuntime').mockReturnValue(undefined),
+      vi.spyOn(streamRedisCacheAdapter, 'publish')
+    ] as const;
+    try {
+      expect(await probeWorkflowCommandSubscribers({ runId: 'run-probe-1', retryDelayMs: 0 })).toBe(
+        false
+      );
+      expect([spies[1].mock.calls.length, spies[2].mock.calls.length]).toEqual([2, 0]);
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
   });
 });
