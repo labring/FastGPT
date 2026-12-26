@@ -17,6 +17,10 @@ export const formatStorePrice2Read = (val = 0, multiple = 1) => {
   return Number(((val / PRICE_SCALE) * multiple).toFixed(10));
 };
 
+/** 上游计量只接受非负安全整数，保留显式的 0。 */
+export const getTokenCount = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
 /** 已返回的缓存数量（含 0）和未提供数量在账单中分别展示。 */
 export const getUsedCacheTokens = (tokens?: number) =>
   tokens !== undefined && tokens >= 0 && Number.isFinite(tokens) ? tokens : undefined;

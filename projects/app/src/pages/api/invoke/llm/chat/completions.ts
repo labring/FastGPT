@@ -21,8 +21,7 @@ import type {
 import type {
   ChatCompletionAssistantMessageParam,
   ChatCompletionMessageParam,
-  ChatCompletionTool,
-  LLMCompletionUsage
+  ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -47,7 +46,7 @@ import { isModelRequestError } from '@fastgpt/service/core/ai/error';
 import { createChatCompletion } from '@fastgpt/service/core/ai/llm/request/createChatCompletion';
 import { llmCompletionsBodyFormat } from '@fastgpt/service/core/ai/llm/request/requestBody';
 import {
-  normalizeLLMCacheUsage,
+  normalizeLLMUsage,
   resolveCallTokens
 } from '@fastgpt/service/core/ai/llm/request/response/normalize';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
@@ -81,37 +80,6 @@ type OpenAIErrorPayload = {
 type UpstreamChatCompletion = z.infer<typeof InvokeUpstreamChatCompletionSchema>;
 type UpstreamChatCompletionChunk = z.infer<typeof InvokeUpstreamChatCompletionChunkSchema>;
 type UpstreamUsage = NonNullable<UpstreamChatCompletion['usage']>;
-
-const toLLMCompletionUsage = (usage: CompletionUsage | UpstreamUsage): LLMCompletionUsage => {
-  const rawDetails =
-    'prompt_tokens_details' in usage &&
-    typeof usage.prompt_tokens_details === 'object' &&
-    usage.prompt_tokens_details !== null
-      ? usage.prompt_tokens_details
-      : undefined;
-  const readNum = (obj: object, key: string): number | undefined => {
-    const val: unknown = Reflect.get(obj, key);
-    return typeof val === 'number' ? val : undefined;
-  };
-  return {
-    prompt_tokens: usage.prompt_tokens ?? 0,
-    completion_tokens: usage.completion_tokens ?? 0,
-    total_tokens: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
-    cache_creation_tokens: readNum(usage, 'cache_creation_tokens'),
-    prompt_cache_hit_tokens: readNum(usage, 'prompt_cache_hit_tokens'),
-    ...(rawDetails
-      ? {
-          prompt_tokens_details: {
-            cached_tokens: readNum(rawDetails, 'cached_tokens'),
-            audio_tokens: readNum(rawDetails, 'audio_tokens'),
-            cache_read_tokens: readNum(rawDetails, 'cache_read_tokens'),
-            cache_write_tokens: readNum(rawDetails, 'cache_write_tokens'),
-            cache_creation_tokens: readNum(rawDetails, 'cache_creation_tokens')
-          }
-        }
-      : {})
-  };
-};
 
 /**
  * 反向模型调用单次请求结算上下文，供后续实时账单计费（Task 6）直接消费。
@@ -184,9 +152,11 @@ export const settleInvokeModelUsage = async (
       answerText !== '' || reasoningText !== '' || toolCallArguments !== '';
 
     // 1. 计算输入与输出 Token：缺失真实 usage 时使用 tiktoken worker 兜底统计。
+    const call = normalizeLLMUsage(context.usage);
     const inputTokens = await (async () => {
-      if (typeof context.usage?.prompt_tokens === 'number' && context.usage.prompt_tokens > 0) {
-        return context.usage.prompt_tokens;
+      // 沿用原计价规则，明细仍保留上游明确返回的 0。
+      if (call.inputTokens !== undefined && call.inputTokens > 0) {
+        return call.inputTokens;
       }
       return countGptMessagesTokens({
         source: 'invoke_usage_fallback',
@@ -196,11 +166,8 @@ export const settleInvokeModelUsage = async (
     })();
 
     const outputTokens = await (async () => {
-      if (
-        typeof context.usage?.completion_tokens === 'number' &&
-        (context.usage.completion_tokens > 0 || !hasAccumulatedOutput)
-      ) {
-        return context.usage.completion_tokens;
+      if (call.outputTokens !== undefined && (call.outputTokens > 0 || !hasAccumulatedOutput)) {
+        return call.outputTokens;
       }
 
       if (!hasAccumulatedOutput) {
@@ -234,35 +201,23 @@ export const settleInvokeModelUsage = async (
     })();
 
     // 2. 提取缓存读写 Token 并按最新模型定价计算积分（用户自带 Key 时按平台惯例记为 0 积分）。
-    const { cacheReadTokens, cacheCreationTokens } = context.usage
-      ? normalizeLLMCacheUsage(toLLMCompletionUsage(context.usage))
-      : { cacheReadTokens: 0, cacheCreationTokens: 0 };
     const { totalPoints: calculatedPoints, modelId } = formatModelChars2Points({
       model: context.modelData,
       inputTokens,
       outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
+      cacheReadTokens: call.cacheReadTokens,
+      cacheCreationTokens: call.cacheCreationTokens
     });
     const totalPoints = context.usedUserOpenAIKey ? 0 : calculatedPoints;
 
-    const meter = resolveCallTokens(
-      {
-        inputTokens: context.usage?.prompt_tokens,
-        outputTokens: context.usage?.completion_tokens,
-        totalTokens: context.usage?.total_tokens,
-        cacheReadTokens,
-        cacheCreationTokens
-      },
-      { inputTokens, outputTokens }
-    );
-    // 3. 解析工具展示名作为账单模块名。
-    const moduleName = await context.processor.resolveToolName({ lang: context.lang });
-
-    // 4. 优先写入当前对话/工作流 usageId；无 usageId 且非调试来源时创建独立插件账单。
-    const tool = context.session.toolId
-      ? { toolId: context.session.toolId, itemType: UsageItemTypeEnum.chat as const }
-      : {};
+    // 模型计费项不依赖工具 ID。工具 ID 仅用于关联调用来源。
+    const toolId = context.session.toolId?.trim();
+    const charge = {
+      itemType: UsageItemTypeEnum.chat as const,
+      moduleName: await context.processor.resolveToolName({ lang: context.lang }),
+      modelId,
+      ...resolveCallTokens(call, { inputTokens, outputTokens })
+    };
     const evaluation = context.session.evaluation;
     const usageId = evaluation?.usageId ?? context.session.usageId?.trim() ?? '';
     if (usageId !== '') {
@@ -271,36 +226,26 @@ export const settleInvokeModelUsage = async (
         ...(context.session.parentCharge ? { parentCharge: context.session.parentCharge } : {}),
         teamId: context.session.teamId,
         usageId,
-        nodeUsages: [
-          {
-            ...tool,
-            moduleName,
-            modelId,
-            ...meter,
-            totalPoints
-          }
-        ]
+        nodeUsages: [{ ...charge, ...(toolId ? { toolId } : {}), totalPoints }]
       });
       return;
     }
 
-    if (isDebugInvokeToolId(context.session.toolId)) {
+    if (isDebugInvokeToolId(toolId)) {
       return;
     }
 
     await submitNewUsage({
       teamId: context.session.teamId,
       tmbId: context.session.tmbId,
-      appName: moduleName,
+      appName: charge.moduleName,
       totalPoints,
       source: UsageSourceEnum.plugin,
       list: [
         {
-          ...tool,
-          moduleName,
+          ...charge,
           amount: totalPoints,
-          modelId,
-          ...meter
+          ...(toolId ? { relatedObjectType: 'tool' as const, relatedObjectId: toolId } : {})
         }
       ]
     });

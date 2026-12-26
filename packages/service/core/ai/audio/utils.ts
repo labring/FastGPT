@@ -1,3 +1,4 @@
+import { getTokenCount } from '@fastgpt/global/support/wallet/usage/tools';
 import { resolveSTTPricing, resolveTTSPricing } from '@fastgpt/global/core/ai/model/pricing';
 import type { ModelPricingType } from '@fastgpt/global/core/ai/model/schema';
 import type {
@@ -28,14 +29,8 @@ export const getSTTBillableUsage = ({
   }
 
   // 部分网关在 duration 响应中兼容填充 total_tokens=seconds，这不是真实 Tokens。
-  /** 仅接受上游分别报告的安全整数；兼容时长响应不包含可计费 Tokens。 */
   const getTokens = (value: unknown) =>
-    usage?.type !== 'duration' &&
-    typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    value >= 0
-      ? value
-      : 0;
+    usage?.type === 'duration' ? 0 : (getTokenCount(value) ?? 0);
   return {
     type: 'tokens',
     inputTokens: getTokens(usage?.input_tokens),
@@ -70,27 +65,17 @@ export const getTTSBillableUsage = ({
     };
   }
 
-  const getTokenCount = (primary: unknown, fallback: unknown) => {
-    const value = primary !== undefined ? primary : fallback;
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  };
-
-  return {
-    type: 'tokens',
-    inputTokens: getTokenCount(usage?.input_tokens, usage?.prompt_tokens),
-    outputTokens: getTokenCount(usage?.output_tokens, usage?.completion_tokens)
-  };
+  const { inputTokens, outputTokens } = getAudioTokens(usage);
+  return { type: 'tokens', inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0 };
 };
 
 /** 统计原始返回量，避免把计费适配时为缺项补的 0 写入明细。 */
 export const getAudioTokens = (usage?: STTUpstreamUsageType & TTSUpstreamUsageType) => {
-  const count = (value: unknown) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-  const inputTokens = count(
+  const inputTokens = getTokenCount(
     usage?.input_tokens === undefined ? usage?.prompt_tokens : usage.input_tokens
   );
-  const outputTokens = count(
+  const outputTokens = getTokenCount(
     usage?.output_tokens === undefined ? usage?.completion_tokens : usage.output_tokens
   );
-  return { inputTokens, outputTokens, totalTokens: count(usage?.total_tokens) };
+  return { inputTokens, outputTokens, totalTokens: getTokenCount(usage?.total_tokens) };
 };

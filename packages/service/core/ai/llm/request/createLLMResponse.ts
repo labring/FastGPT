@@ -23,7 +23,6 @@ import {
 } from './records';
 import { createCompleteResponse } from './response/complete';
 import {
-  normalizeLLMCacheUsage,
   resolveCallTokens,
   isTerminatedFinishReason,
   normalizeCompletionFinishReason,
@@ -424,18 +423,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       }
 
       // 以请求结束为边界，流式分片不单独记账。
-      const round = parsedResponse.usage;
-      calls.push(
-        round
-          ? {
-              inputTokens: round.prompt_tokens,
-              outputTokens: round.completion_tokens,
-              totalTokens: round.total_tokens,
-              ...normalizeLLMCacheUsage(round)
-            }
-          : {}
-      );
-      accumulator.appendResponse({
+      const call = accumulator.appendResponse({
         ...parsedResponse,
         finish_reason: effectiveRoundFinishReason,
         toolCalls: reconciledRoundToolCalls,
@@ -443,6 +431,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         errorRecordToolCalls: redactToolCalls(rawRoundToolCalls, moderatedToolCallIds),
         blockedToolCalls: roundBlockedToolCalls
       });
+      calls.push(call);
 
       if (!isUserAborted() && accumulator.shouldContinue()) {
         // 继续输出时，用原始 requestBody.messages 做基础，避免把 rewrite 前 messages 混回上下文。
@@ -687,8 +676,6 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       usage: {
         inputTokens: 0,
         outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
         usedUserOpenAIKey: false
       },
       requestMessages: initialRequestMessages,

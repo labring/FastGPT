@@ -794,8 +794,8 @@ export const compressLargeContent = async ({
     calls: ReturnType<typeof modelCallCharges>;
     inputTokens: number;
     outputTokens: number;
-    cacheReadTokens: number;
-    cacheCreationTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
     totalPoints: number;
     requestIds: string[];
   };
@@ -825,8 +825,6 @@ export const compressLargeContent = async ({
           usage: {
             inputTokens: 0,
             outputTokens: 0,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
             totalPoints: 0,
             calls: [],
             requestIds: []
@@ -883,8 +881,6 @@ export const compressLargeContent = async ({
           }).totalPoints;
       const chunkUsage = {
         ...usage,
-        cacheReadTokens: usage.cacheReadTokens ?? 0,
-        cacheCreationTokens: usage.cacheCreationTokens ?? 0,
         totalPoints,
         calls: modelCallCharges(usage, totalPoints),
         requestIds: [requestId]
@@ -942,11 +938,21 @@ export const compressLargeContent = async ({
     const usage: CompressUsageType = {
       inputTokens: 0,
       outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
       totalPoints: 0,
       calls: [],
       requestIds: []
+    };
+
+    // 分块和合并重试共用累计逻辑，只有上游返回过缓存数量时才展示。
+    const addUsage = (chunk: CompressUsageType) => {
+      usage.inputTokens += chunk.inputTokens;
+      usage.outputTokens += chunk.outputTokens;
+      for (const key of ['cacheReadTokens', 'cacheCreationTokens'] as const) {
+        if (chunk[key] !== undefined) usage[key] = (usage[key] ?? 0) + chunk[key];
+      }
+      usage.totalPoints += chunk.totalPoints;
+      usage.calls.push(...chunk.calls);
+      usage.requestIds.push(...chunk.requestIds);
     };
 
     const compressedChunks = await batchRun({
@@ -959,13 +965,7 @@ export const compressLargeContent = async ({
           chunkTokenLimit,
           chunkIndex: index
         });
-        usage.inputTokens += result.usage.inputTokens;
-        usage.outputTokens += result.usage.outputTokens;
-        usage.cacheReadTokens += result.usage.cacheReadTokens;
-        usage.cacheCreationTokens += result.usage.cacheCreationTokens;
-        usage.totalPoints += result.usage.totalPoints;
-        usage.calls.push(...result.usage.calls);
-        usage.requestIds.push(...result.usage.requestIds);
+        addUsage(result.usage);
 
         return result.compressed;
       }
@@ -1016,13 +1016,7 @@ export const compressLargeContent = async ({
           chunkTokenLimit: Math.max(1, Math.floor(compressedTokenLimit * 0.9)),
           chunkIndex: undefined
         });
-        usage.inputTokens += result.usage.inputTokens;
-        usage.outputTokens += result.usage.outputTokens;
-        usage.cacheReadTokens += result.usage.cacheReadTokens;
-        usage.cacheCreationTokens += result.usage.cacheCreationTokens;
-        usage.totalPoints += result.usage.totalPoints;
-        usage.calls.push(...result.usage.calls);
-        usage.requestIds.push(...result.usage.requestIds);
+        addUsage(result.usage);
 
         if (isStopped()) {
           return {

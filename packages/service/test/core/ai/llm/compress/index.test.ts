@@ -1406,6 +1406,9 @@ describe('compressLargeContent', () => {
 
     expect(result.compressed).toBe(content);
     expect(result.requestIds).toEqual(['req_empty_chunk']);
+    expect(result.usage?.inputTokens).toBe(20);
+    expect(result.usage?.cacheReadTokens).toBeUndefined();
+    expect(result.usage?.cacheCreationTokens).toBeUndefined();
   });
 
   it('should truncate merged LLM output when it still exceeds the compressed token limit', async () => {
@@ -1452,7 +1455,8 @@ describe('compressLargeContent', () => {
         answerText: 'x'.repeat(1000),
         usage: {
           inputTokens: 20,
-          outputTokens: 200
+          outputTokens: 200,
+          cacheReadTokens: 3
         },
         requestId: 'req_initial_long'
       })
@@ -1460,7 +1464,9 @@ describe('compressLargeContent', () => {
         answerText: 'y'.repeat(980),
         usage: {
           inputTokens: 20,
-          outputTokens: 80
+          outputTokens: 80,
+          cacheReadTokens: 2,
+          cacheCreationTokens: 0
         },
         requestId: 'req_merge_within_budget'
       });
@@ -1472,6 +1478,7 @@ describe('compressLargeContent', () => {
     });
 
     expect(result.compressed).toBe('y'.repeat(980));
+    expect(result.usage).toMatchObject({ cacheReadTokens: 5, cacheCreationTokens: 0 });
     expect(result.compressed).not.toContain('content truncated');
   });
 

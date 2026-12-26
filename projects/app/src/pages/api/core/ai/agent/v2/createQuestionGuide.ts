@@ -122,6 +122,13 @@ async function handler(
       })
     });
 
+  // 调试会话也可由 API Key 访问，按本次鉴权入口确定渠道。
+  const origin = getChatUsageOrigin({
+    debug: authType === AuthUserTypeEnum.token && chat?.source === ChatSourceEnum.test,
+    relatedObjectName: usageSkill?.name || usageApp?.name || undefined,
+    ...getUsageTarget(resolvedSourceType, resolvedSourceId),
+    source: authType2UsageSource({ authType })
+  });
   const { result, calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
     await createQuestionGuide({
       messages,
@@ -131,12 +138,7 @@ async function handler(
     });
 
   await pushQuestionGuideUsage({
-    origin: getChatUsageOrigin({
-      debug: chat?.source === ChatSourceEnum.test,
-      relatedObjectName: usageSkill?.name || usageApp?.name,
-      ...getUsageTarget(resolvedSourceType, resolvedSourceId),
-      source: authType2UsageSource({ authType })
-    }),
+    origin,
     model: qgModelData,
     calls,
     inputTokens,

@@ -1,3 +1,4 @@
+import { getTokenCount } from '@fastgpt/global/support/wallet/usage/tools';
 import type {
   ChatCompletionMessageToolCall,
   CompletionFinishReason,
@@ -90,23 +91,36 @@ export const isStreamCompletionResponse = (
  * 两个明细创建别名按 AIProxy 规则取较大值，只记录一次创建量。
  * 缓存读取和创建均包含在总输入内，异常值也不得超过总输入。
  */
-export const normalizeLLMCacheUsage = (usage: LLMCompletionUsage) => {
-  const safeCount = (value?: number) =>
-    typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
-  const details = usage.prompt_tokens_details;
-  const inputTokens = safeCount(usage.prompt_tokens);
-  const cacheCreationTokens = Math.min(
-    inputTokens,
-    safeCount(
-      usage.cache_creation_tokens ??
-        Math.max(safeCount(details?.cache_creation_tokens), safeCount(details?.cache_write_tokens))
-    )
-  );
-  const cacheReadTokens = Math.min(
-    inputTokens - cacheCreationTokens,
-    safeCount(details?.cache_read_tokens ?? usage.prompt_cache_hit_tokens ?? details?.cached_tokens)
-  );
-  return { cacheReadTokens, cacheCreationTokens };
+export const normalizeLLMUsage = (usage?: Partial<LLMCompletionUsage>): ModelCallUsage => {
+  const inputTokens = getTokenCount(usage?.prompt_tokens);
+  const outputTokens = getTokenCount(usage?.completion_tokens);
+  const totalTokens = getTokenCount(usage?.total_tokens);
+  const meter = { inputTokens, outputTokens, totalTokens };
+  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined)
+    return {};
+
+  const details = usage?.prompt_tokens_details;
+  const creation = getTokenCount(details?.cache_creation_tokens);
+  const write = getTokenCount(details?.cache_write_tokens);
+  const created =
+    getTokenCount(usage?.cache_creation_tokens) ??
+    (creation === undefined ? write : Math.max(creation, write ?? 0));
+  const read =
+    getTokenCount(details?.cache_read_tokens) ??
+    getTokenCount(usage?.prompt_cache_hit_tokens) ??
+    getTokenCount(details?.cached_tokens);
+  // 缺少输入上限时只能确认显式零值，不能把其他缓存量截成零。
+  if (inputTokens === undefined) {
+    return {
+      ...meter,
+      cacheReadTokens: read === 0 ? 0 : undefined,
+      cacheCreationTokens: created === 0 ? 0 : undefined
+    };
+  }
+  const cacheCreationTokens = created === undefined ? undefined : Math.min(inputTokens, created);
+  const cacheReadTokens =
+    read === undefined ? undefined : Math.min(inputTokens - (cacheCreationTokens ?? 0), read);
+  return { ...meter, cacheReadTokens, cacheCreationTokens };
 };
 
 /**

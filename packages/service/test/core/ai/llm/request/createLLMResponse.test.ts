@@ -1,3 +1,5 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageMeterWriteSchema } from '@fastgpt/global/support/wallet/usage/task';
 import {
   modelCallCharges,
   sumUsageTokens,
@@ -430,8 +432,8 @@ describe('createLLMResponse', () => {
       expect(result.usage).toEqual({
         inputTokens: 0,
         outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
+        cacheReadTokens: undefined,
+        cacheCreationTokens: undefined,
         usedUserOpenAIKey: false
       });
       expect(mockSaveLLMRequestRecord).toHaveBeenCalledWith(
@@ -771,8 +773,8 @@ describe('createLLMResponse', () => {
       expect(result.usage).toEqual({
         inputTokens: 5,
         outputTokens: 3,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
+        cacheReadTokens: undefined,
+        cacheCreationTokens: undefined,
         usedUserOpenAIKey: false
       });
       expect(mockSaveLLMRequestRecord).not.toHaveBeenCalled();
@@ -878,6 +880,10 @@ describe('createLLMResponse', () => {
   describe('Stream text output', () => {
     it.each([
       { rounds: [undefined], totals: [200] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: 3 }, {}], totals: [10, undefined] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: 3, total_tokens: null }], totals: [10] },
+      { rounds: [{ prompt_tokens: 7.5, completion_tokens: 3 }], totals: [103] },
+      { rounds: [{ prompt_tokens: 7, completion_tokens: -1 }], totals: [107] },
       { rounds: [{ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }], totals: [0] },
       { rounds: [{ prompt_tokens: 7 }], totals: [107] },
       { rounds: [{ prompt_tokens: 7, completion_tokens: 0 }], totals: [7] },
@@ -913,6 +919,15 @@ describe('createLLMResponse', () => {
         expect(result.answerText).toBe('ok'.repeat(rounds.length));
         const rows = modelCallCharges(result.usage, 3);
         expect(rows.map(usageTokens)).toEqual(totals);
+        for (const row of rows) {
+          expect(row.cacheReadTokens).toBeUndefined();
+          expect(row.cacheCreationTokens).toBeUndefined();
+          UsageMeterWriteSchema.parse({
+            ...row,
+            itemType: UsageItemTypeEnum.chat,
+            modelId: 'model'
+          });
+        }
         expect(sumUsageTokens(rows)).toBe(
           totals.reduce<number>((sum, value) => sum + (value ?? 0), 0)
         );
@@ -1636,8 +1651,10 @@ describe('createLLMResponse', () => {
       expect(record?.response).toMatchObject({
         answerText: 'original model answer',
         finish_reason: 'tool_calls',
-        usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 }
+        usage: { inputTokens: 20, outputTokens: 5 }
       });
+      expect(record?.response?.usage).not.toHaveProperty('cacheReadTokens');
+      expect(record?.response?.usage).not.toHaveProperty('cacheCreationTokens');
       expect(record?.response).not.toHaveProperty('error');
       expect(record?.response).not.toHaveProperty('toolCalls');
       expect(record?.body.messages[0].content[1].image_url.url).toBe(
@@ -1699,7 +1716,12 @@ describe('createLLMResponse', () => {
           response: expect.objectContaining({
             finish_reason: 'tool_calls',
             error: undefined,
-            usage: { inputTokens: 20, outputTokens: 4, cacheReadTokens: 0, cacheCreationTokens: 0 }
+            usage: {
+              inputTokens: 20,
+              outputTokens: 4,
+              cacheReadTokens: undefined,
+              cacheCreationTokens: undefined
+            }
           })
         })
       );
@@ -1957,8 +1979,8 @@ describe('createLLMResponse', () => {
               usage: {
                 inputTokens: 10,
                 outputTokens: 2,
-                cacheReadTokens: 0,
-                cacheCreationTokens: 0
+                cacheReadTokens: undefined,
+                cacheCreationTokens: undefined
               }
             })
           })
@@ -2018,8 +2040,8 @@ describe('createLLMResponse', () => {
             usage: {
               inputTokens: 10,
               outputTokens: 2,
-              cacheReadTokens: 0,
-              cacheCreationTokens: 0
+              cacheReadTokens: undefined,
+              cacheCreationTokens: undefined
             },
             error: expect.any(Error)
           })
@@ -2809,8 +2831,8 @@ describe('createLLMResponse', () => {
       expect(result.usage).toEqual({
         inputTokens: 12,
         outputTokens: 8,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
+        cacheReadTokens: undefined,
+        cacheCreationTokens: undefined,
         usedUserOpenAIKey: false
       });
     });
