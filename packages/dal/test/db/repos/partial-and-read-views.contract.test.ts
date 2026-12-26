@@ -44,7 +44,6 @@ import {
 import { datasetDataMongoCollection } from '../../../db/repos/datasetData/mongo/schema';
 import {
   DATASET_DATA_INDEX_OCEANBASE_DDL,
-  DATASET_DATA_INDEXES_STATE,
   DATASET_DATA_OCEANBASE_DDL,
   DatasetDataIndexTableName,
   DatasetDataTableName
@@ -287,7 +286,6 @@ describe.each(datasetErrorBackends)(
       }
 
       const indexItems = params.indexes;
-      const indexesState = DATASET_DATA_INDEXES_STATE.array;
       await ctx.insertRawRow({
         table: DatasetDataTableName,
         row: {
@@ -312,7 +310,6 @@ describe.each(datasetErrorBackends)(
             params.imageDescMap !== undefined ? sqlOceanBaseJson(params.imageDescMap) : null,
           draft_indexes:
             params.draftIndexes !== undefined ? sqlOceanBaseJson(params.draftIndexes) : null,
-          indexes_state: indexesState,
           training_index_size: params.trainingIndexSize ?? null
         }
       });
@@ -1476,8 +1473,7 @@ describe.each(datasetErrorBackends)(
           index_status:
             i % 4 === 0 ? DatasetDataIndexStageEnum.index : DatasetDataIndexStatusEnum.indexed,
           index_error: i % 4 === 0 ? 1 : 0,
-          draft_indexes: null,
-          indexes_state: DATASET_DATA_INDEXES_STATE.array
+          draft_indexes: null
         });
         noiseIdxs.push({
           dataset_data_id: dId,
@@ -1641,8 +1637,7 @@ describe.each(datasetErrorBackends)(
           q: '',
           chunk_index: i,
           index_status: DatasetDataIndexStageEnum.index,
-          index_error: 1,
-          indexes_state: DATASET_DATA_INDEXES_STATE.array
+          index_error: 1
         });
       }
       const liveQaId = 'ffffffffffffffffffffff01';
@@ -1670,8 +1665,7 @@ describe.each(datasetErrorBackends)(
         chunk_index: 2,
         index_status: DatasetDataIndexStageEnum.index,
         index_error: 1,
-        index_error_msg: 'live chunk err',
-        indexes_state: DATASET_DATA_INDEXES_STATE.array
+        index_error_msg: 'live chunk err'
       });
       await obDb.insertInto(DatasetCollectionTableName).values(delColRows).execute();
       await obDb
@@ -1713,8 +1707,7 @@ describe.each(datasetErrorBackends)(
             collection_id: colCE,
             q: '',
             index_status: DatasetDataIndexStageEnum.index,
-            index_error: 1,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_error: 1
           },
           {
             _id: createEntityId(),
@@ -1723,8 +1716,7 @@ describe.each(datasetErrorBackends)(
             dataset_id: dsRebuildFailed,
             collection_id: colRF,
             q: '',
-            index_status: DatasetDataIndexStatusEnum.rebuildIndexFailed,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_status: DatasetDataIndexStatusEnum.rebuildIndexFailed
           },
           {
             _id: createEntityId(),
@@ -1733,8 +1725,7 @@ describe.each(datasetErrorBackends)(
             dataset_id: dsChunkPaused,
             collection_id: colCP,
             q: '',
-            index_status: DatasetDataIndexStageEnum.index,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_status: DatasetDataIndexStageEnum.index
           },
           ...delChunkRows
         ])
@@ -1779,8 +1770,7 @@ describe.each(datasetErrorBackends)(
             q: '',
             chunk_index: i,
             index_status: indexStatus,
-            index_error: indexError,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_error: indexError
           });
         }
         extraChunks.push({
@@ -1792,8 +1782,7 @@ describe.each(datasetErrorBackends)(
           q: 'live chunk after 401 deleting',
           chunk_index: 1,
           index_status: indexStatus,
-          index_error: indexError,
-          indexes_state: DATASET_DATA_INDEXES_STATE.array
+          index_error: indexError
         });
         await obDb.insertInto(DatasetCollectionTableName).values(extraDelCols).execute();
         await obDb.insertInto(DatasetDataTableName).values(extraChunks).execute();
@@ -2084,8 +2073,7 @@ describe.each(datasetErrorBackends)(
             chunk_index: i * 2,
             index_status: statusA,
             index_error: errA,
-            index_error_msg: errA === 1 ? `chunk-err-${i}` : null,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_error_msg: errA === 1 ? `chunk-err-${i}` : null
           },
           {
             _id: idB,
@@ -2097,8 +2085,7 @@ describe.each(datasetErrorBackends)(
             chunk_index: i * 2 + 1,
             index_status: statusB,
             index_error: errB,
-            index_error_msg: errB === 1 ? `chunk-err-${i}` : null,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_error_msg: errB === 1 ? `chunk-err-${i}` : null
           }
         );
         expectedChunkEntries.push(
@@ -2181,8 +2168,7 @@ describe.each(datasetErrorBackends)(
           q: `err-${i}`,
           chunk_index: i,
           index_status: DatasetDataIndexStageEnum.index,
-          index_error: 1,
-          indexes_state: DATASET_DATA_INDEXES_STATE.array
+          index_error: 1
         });
       }
       await obDb.insertInto(DatasetCollectionTableName).values(manyErrColRows).execute();
@@ -2749,8 +2735,7 @@ describe.each(datasetErrorBackends)(
             chunk_index: i,
             index_status: DatasetDataIndexStageEnum.index,
             index_error: 1,
-            index_error_msg: `err-${i}`,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_error_msg: `err-${i}`
           });
         }
         await obDb.insertInto(DatasetDataTableName).values(batchRows).execute();
@@ -2768,8 +2753,7 @@ describe.each(datasetErrorBackends)(
             q: `paused-chunk-${i}`,
             chunk_index: i,
             index_status: DatasetDataIndexStageEnum.index,
-            index_error: null,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            index_error: null
           });
         }
         await obDb.insertInto(DatasetDataTableName).values(batchRows).execute();
@@ -2850,8 +2834,7 @@ describe.each(datasetErrorBackends)(
             index_status: DatasetDataIndexStageEnum.index,
             index_error: 1,
             index_error_msg: 'old error',
-            draft_indexes: draftIndexesSql,
-            indexes_state: DATASET_DATA_INDEXES_STATE.array
+            draft_indexes: draftIndexesSql
           })
           .execute();
         await obDb
@@ -2879,8 +2862,7 @@ describe.each(datasetErrorBackends)(
               index_status: null,
               index_error: null,
               index_error_msg: null,
-              draft_indexes: null,
-              indexes_state: DATASET_DATA_INDEXES_STATE.array
+              draft_indexes: null
             })
             .where('_id', '=', chunkId)
             .execute();
