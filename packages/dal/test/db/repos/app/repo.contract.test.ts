@@ -195,6 +195,54 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         updateTime: new Date('2026-12-01T11:30:00.000Z')
       }
     });
+    const createdNullIntro = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: AppTypeEnum.simple,
+        name: 'Null Intro Created App',
+        intro: null
+      }
+    });
+    const createdEmptyIntro = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: AppTypeEnum.simple,
+        name: 'Empty Intro Created App',
+        intro: ''
+      }
+    });
+    const partialIntroRows = await repo.listPartialByTeamAndIds({
+      teamId,
+      ids: [created._id, createdNullIntro._id, createdEmptyIntro._id],
+      fields: ['intro']
+    });
+    expect(partialIntroRows.sort((a, b) => a._id.localeCompare(b._id))).toEqual(
+      [
+        { _id: created._id, intro: '' },
+        { _id: createdNullIntro._id, intro: '' },
+        { _id: createdEmptyIntro._id, intro: '' }
+      ].sort((a, b) => a._id.localeCompare(b._id))
+    );
+    for (const row of partialIntroRows) {
+      expect(Object.prototype.hasOwnProperty.call(row, 'intro')).toBe(true);
+    }
+    const partialWithoutIntroRows = await repo.listPartialByTeamAndIds({
+      teamId,
+      ids: [created._id, createdNullIntro._id, createdEmptyIntro._id],
+      fields: ['name']
+    });
+    expect(partialWithoutIntroRows.sort((a, b) => a._id.localeCompare(b._id))).toEqual(
+      [
+        { _id: created._id, name: 'Contract App Renamed Twice' },
+        { _id: createdNullIntro._id, name: 'Null Intro Created App' },
+        { _id: createdEmptyIntro._id, name: 'Empty Intro Created App' }
+      ].sort((a, b) => a._id.localeCompare(b._id))
+    );
+    for (const row of partialWithoutIntroRows) {
+      expect(Object.prototype.hasOwnProperty.call(row, 'intro')).toBe(false);
+    }
     expect(await repo.findActivePublishedMetaById({ id: created._id, teamId })).toMatchObject({
       _id: created._id,
       name: 'Contract App Renamed Twice',
@@ -1116,6 +1164,13 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       // 方案 A 两态语义：OceanBase SQL NULL 在读侧统一输出 undefined（不保留 *_is_null 三态哨兵）。
       expect((await repo.findById({ id: nullUpdateTimeId }))?.updateTime).toBeUndefined();
       expect((await repo.findById({ id: omittedUpdateTimeId }))?.updateTime).toBeUndefined();
+      const partialNullUpdateTimeRows = await repo.listPartialByTeamAndIds({
+        teamId,
+        ids: [nullUpdateTimeId],
+        fields: ['updateTime']
+      });
+      expect(partialNullUpdateTimeRows).toHaveLength(1);
+      expect(partialNullUpdateTimeRows[0]?.updateTime).toBeUndefined();
       const listRows = await repo.findList({ filter: { teamId } });
       expect(
         Object.prototype.hasOwnProperty.call(
@@ -3811,7 +3866,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
 
       const dominantTeamId = createEntityId();
       const dominantTmbId = createEntityId();
-      const dominantRows = Array.from({ length: 4_000 }, (_, i) => {
+      const dominantFixture = Array.from({ length: 4_000 }, (_, i) => {
         const isDominant = i < 3_600;
         const isPublished = isDominant ? i < 30 : i % 20 === 0;
         const type = isDominant
@@ -3829,32 +3884,45 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
                   ? AppTypeEnum.folder
                   : AppTypeEnum.simple
           : AppTypeEnum.simple;
-        const modelIssuesJson = isDominant
-          ? i < 223
-            ? JSON.stringify([{ modelId: 'm1', status: 'disabled' }])
-            : i === 223
-              ? '[]'
-              : i === 224
-                ? '{}'
-                : null
-          : i < 3_610
-            ? JSON.stringify([{ modelId: 'm1', status: 'disabled' }])
+        const issues: Array<{
+          modelId: string;
+          status: 'disabled';
+        }> | null = isDominant
+          ? i < 5
+            ? [{ modelId: 'm1', status: 'disabled' as const }]
+            : i < 223
+              ? [{ modelId: `dominant-noise-model-${i}`, status: 'disabled' as const }]
+              : null
+          : i < 3_677
+            ? [{ modelId: `dominant-noise-model-${i}`, status: 'disabled' as const }]
             : null;
+        const modelIssuesJson =
+          issues !== null
+            ? JSON.stringify(issues)
+            : isDominant && i === 223
+              ? '[]'
+              : isDominant && i === 224
+                ? '{}'
+                : null;
         return {
-          _id: createEntityId(),
-          parent_id: null,
-          ancestor_ids: null,
-          team_id: isDominant ? dominantTeamId : createEntityId(),
-          tmb_id: isDominant ? dominantTmbId : createEntityId(),
-          name: `dominant-${i}`,
-          type,
-          update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
-          create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
-          published_version_id: isPublished ? createEntityId() : null,
-          model_issues_json: modelIssuesJson,
-          delete_time: null
+          issues,
+          row: {
+            _id: createEntityId(),
+            parent_id: null,
+            ancestor_ids: null,
+            team_id: isDominant ? dominantTeamId : createEntityId(),
+            tmb_id: isDominant ? dominantTmbId : createEntityId(),
+            name: `dominant-${i}`,
+            type,
+            update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+            create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+            published_version_id: isPublished ? createEntityId() : null,
+            model_issues_json: modelIssuesJson,
+            delete_time: null
+          }
         };
       });
+      const dominantRows = dominantFixture.map((item) => item.row);
       for (let offset = 0; offset < dominantRows.length; offset += 500) {
         await obDb
           .insertInto(AppTableName)
@@ -3877,18 +3945,17 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         .slice(0, 5)
         .map((row) => row._id)
         .sort();
-      await obDb
-        .insertInto(AppModelIssueTableName)
-        .values(
-          Array.from({ length: 300 }, (_, i) => ({
-            app_id: i < 5 ? dominantRows[i]!._id : createEntityId(),
-            seq: 0,
-            model_id: i < 5 ? 'm1' : `dominant-noise-model-${i}`,
-            status: 'disabled',
-            model_type: ModelTypeEnum.llm
-          }))
-        )
-        .execute();
+      const dominantIssueRows = dominantFixture.flatMap((item) =>
+        (item.issues ?? []).map((issue, seq) => ({
+          app_id: item.row._id,
+          seq,
+          model_id: issue.modelId,
+          status: issue.status,
+          model_type: null
+        }))
+      );
+      expect(dominantIssueRows).toHaveLength(300);
+      await obDb.insertInto(AppModelIssueTableName).values(dominantIssueRows).execute();
       await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
