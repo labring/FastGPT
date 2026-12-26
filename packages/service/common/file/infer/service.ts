@@ -6,11 +6,12 @@ import { getAxiosHeaderValue } from '@fastgpt/global/common/axios/utils';
 import { parseContentDispositionFilename } from '@fastgpt/global/common/file/tools';
 import { axios, type SafeAxiosRequestConfig } from '../../api/axios';
 import {
-  DEFAULT_CONTENT_TYPE,
+  isGenericBinaryMimeType,
   normalizeMimeType,
   resolveMimeExtension,
   resolveMimeType
 } from '../../s3/utils/mime';
+import { detectOfficeDocumentMime } from '../../s3/uploadPolicy/utils';
 
 /**
  * 推测 HTTP(S) 文件元数据：HEAD 的明确 MIME → GET 响应头或前 8 KiB 文件签名 → 文件名。
@@ -124,8 +125,7 @@ export const inferFileTypeFromUrl = async ({
     const disposition = getAxiosHeaderValue(headers['content-disposition']);
     responseFilename = parseContentDispositionFilename(disposition) || responseFilename;
     const mime = normalizeMimeType(getAxiosHeaderValue(headers['content-type']), '');
-    if (!mime || [DEFAULT_CONTENT_TYPE, 'binary/octet-stream', 'application/binary'].includes(mime))
-      return;
+    if (!mime || isGenericBinaryMimeType(mime)) return;
     return mime;
   };
 
@@ -181,11 +181,26 @@ export const inferFileTypeFromUrl = async ({
       }
       // 在 CPU 识别之前关闭连接，避免继续接收正文；不把下载错误吞成类型未知。
       response.data.destroy();
-      const detected = await fileTypeFromBuffer(Buffer.concat(chunks, size)).catch((error) => {
+      const prefixBuffer = Buffer.concat(chunks, size);
+      const detected = await fileTypeFromBuffer(prefixBuffer).catch((error) => {
         // 部分容器格式需要文件尾；有限前缀不足以识别时按未知处理。
         if (error?.name === 'EndOfStreamError' || error?.message === 'End-Of-Stream') return;
         throw error;
       });
+      // 有限前缀下 file-type 对 OOXML 常回退为 application/zip 或 undefined，需复用共享 ZIP 容器标记识别。
+      const officeFormat = detectOfficeDocumentMime({
+        buffer: prefixBuffer,
+        detectedMime: detected?.mime
+      });
+      if (officeFormat) {
+        return result(officeFormat.mime, officeFormat.extension);
+      }
+      // 截断的 8 KiB 前缀若只看到 ZIP 头但尚未读到 word//xl//ppt/，不能提前强贴 .zip 后缀遮蔽完整下载后的魔数识别。
+      const isTruncatedZipPrefix =
+        detected?.mime === 'application/zip' && (size === maxProbeBytes || response.status === 206);
+      if (isTruncatedZipPrefix) {
+        return result();
+      }
       return result(detected?.mime, detected ? `.${detected.ext}` : undefined);
     } finally {
       response.data.destroy();

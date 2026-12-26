@@ -7,13 +7,50 @@ import {
 } from '@fastgpt/global/common/file/tools';
 import type { Readable } from 'node:stream';
 import { readStreamToBuffer } from '../../s3/utils';
-import { DEFAULT_CONTENT_TYPE, normalizeMimeType, resolveMimeExtension } from '../../s3/utils/mime';
+import {
+  isGenericBinaryMimeType,
+  normalizeMimeType,
+  resolveMimeExtension
+} from '../../s3/utils/mime';
+import { detectOfficeDocumentMime } from '../../s3/uploadPolicy/utils';
 import { readExternalFileBuffer } from './external';
 import { isLikelyTextBuffer, detectUtf16Text } from './text';
 
 const documentExtensionSet = new Set(
   documentFileExtensions.map((extension) => extension.replace(/^\./, '').toLowerCase())
 );
+
+const PDF_MAGIC_PREFIX = Buffer.from('%PDF-', 'ascii');
+
+const isAsciiDigit = (byte: number) => byte >= 0x30 && byte <= 0x39;
+
+/** 识别标准 PDF 文件头（%PDF-x.y），避免纯 ASCII PDF 落入纯文本兜底。 */
+const isPdfBuffer = (buffer: Buffer) =>
+  buffer.length >= 8 &&
+  buffer.subarray(0, 5).equals(PDF_MAGIC_PREFIX) &&
+  isAsciiDigit(buffer[5]) &&
+  buffer[6] === 0x2e &&
+  isAsciiDigit(buffer[7]);
+
+const isZipBuffer = (buffer: Buffer) =>
+  buffer.length >= 4 &&
+  buffer[0] === 0x50 &&
+  buffer[1] === 0x4b &&
+  buffer[2] === 0x03 &&
+  buffer[3] === 0x04;
+
+/** 基于确定性魔数识别文档格式（PDF 与 OOXML ZIP 容器）；普通非 OOXML ZIP 与旧版 OLE/CFB 不做猜测。 */
+const detectDocumentExtensionFromBuffer = (buffer: Buffer) => {
+  if (isPdfBuffer(buffer)) return 'pdf';
+
+  const officeFormat = detectOfficeDocumentMime({ buffer });
+  if (officeFormat) {
+    const extension = officeFormat.extension.replace(/^\./, '');
+    if (documentExtensionSet.has(extension)) return extension;
+  }
+
+  return '';
+};
 
 export type FileSourceMetadata = {
   filename?: string;
@@ -75,8 +112,10 @@ export const resolveFileSourceDeclaredExtension = (metadata: FileSourceMetadata)
 /**
  * 根据最终响应元数据和内容确定 readFile worker 使用的扩展名。
  *
- * 显式但不支持的扩展名会原样返回，由 worker 输出清晰的不支持错误；只有完全没有扩展名时才使用 MIME
- * 和轻量文本探测，二进制 octet-stream 不猜测 Office 等格式。
+ * 判定优先级：显式 extension → 文件名后缀 → 明确 MIME →（仅无后缀且空/通用二进制 MIME 时）
+ * 确定性魔数嗅探（PDF、OOXML docx/xlsx/pptx）→ 轻量文本兜底（txt）→ 空串。
+ * 显式但不支持的扩展名或明确非文档 MIME 原样保留/拒绝，不被内容嗅探覆盖；
+ * 普通非 OOXML ZIP 与旧版 OLE/CFB（doc/xls/ppt 共享头）不做猜测。
  */
 export const resolveFileSourceExtension = ({
   metadata,
@@ -89,18 +128,16 @@ export const resolveFileSourceExtension = ({
   if (declaredExtension) return declaredExtension;
 
   const normalizedContentType = normalizeMimeType(metadata.contentType, '');
-  const mimeExtension = resolveMimeExtension(normalizedContentType).replace(/^\./, '');
-  if (documentExtensionSet.has(mimeExtension)) return mimeExtension;
-  if (normalizedContentType.startsWith('text/')) return 'txt';
-
-  if (
-    (!normalizedContentType || normalizedContentType === DEFAULT_CONTENT_TYPE) &&
-    isLikelyTextBuffer(buffer)
-  ) {
-    return 'txt';
+  if (normalizedContentType && !isGenericBinaryMimeType(normalizedContentType)) {
+    return '';
   }
 
-  return '';
+  // 先做确定性魔数嗅探再走文本兜底，防止纯 ASCII 结构的 PDF 或无 NUL 字节的普通 ZIP 被误判为 txt。
+  const detectedExtension = detectDocumentExtensionFromBuffer(buffer);
+  if (detectedExtension) return detectedExtension;
+  if (isZipBuffer(buffer)) return '';
+
+  return isLikelyTextBuffer(buffer) ? 'txt' : '';
 };
 
 /** 根据显式编码、响应 charset 和内容探测依次确定解析编码。 */

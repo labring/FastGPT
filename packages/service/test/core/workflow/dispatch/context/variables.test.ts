@@ -515,6 +515,50 @@ describe('WorkflowVariableState', () => {
     expect(state.get('files')).toEqual(['https://node.example.com/generated.pdf']);
   });
 
+  it('回写 resolveInputFile 探测出的文件类型到 storeValue 与 fileMetaMap，且不修改调用方入参', async () => {
+    const rawFile = {
+      url: 'https://cdn.example.com/storage/dococtet?sig=1',
+      name: 'manual',
+      type: ChatFileTypeEnum.file
+    };
+    const unknownFile = {
+      url: 'https://cdn.example.com/storage/plain?sig=2',
+      name: 'plain',
+      type: ChatFileTypeEnum.file
+    };
+    const resolveInputFile = vi.fn(async (file) =>
+      'url' in file && file.url === rawFile.url
+        ? { url: file.url, type: ChatFileTypeEnum.document }
+        : { url: 'url' in file ? file.url : '', type: ChatFileTypeEnum.unknown }
+    );
+
+    const state = await createState({
+      variablesConfig: [{ key: 'autoFiles', type: VariableInputEnum.file } as any],
+      inputVariables: { autoFiles: [rawFile, unknownFile] },
+      resolveInputFile
+    });
+
+    expect(state.get('autoFiles')).toEqual([rawFile.url, unknownFile.url]);
+    expect(state.toStoreRecord().autoFiles).toEqual([
+      {
+        url: rawFile.url,
+        name: 'manual',
+        type: ChatFileTypeEnum.document
+      },
+      {
+        url: unknownFile.url,
+        name: 'plain',
+        type: ChatFileTypeEnum.unknown
+      }
+    ]);
+    expect(state.getFileStoreValueByRuntimeUrl(rawFile.url)).toEqual({
+      url: rawFile.url,
+      name: 'manual',
+      type: ChatFileTypeEnum.document
+    });
+    expect(rawFile.type).toBe(ChatFileTypeEnum.file);
+  });
+
   it.each([
     { name: '节点配置限额', maxFiles: 2, maxFileAmount: undefined, expected: 2 },
     { name: '用户额度收紧节点限额', maxFiles: 2, maxFileAmount: 1, expected: 1 },

@@ -2,6 +2,8 @@ import type { AppChatConfigType, EntryPointItemType } from '@fastgpt/global/core
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { EntryPointItemsTypeSchema } from '@fastgpt/global/core/app/type';
 import { ENTRY_POINT_VARIABLE_KEY } from '@fastgpt/global/core/app/constants';
+import type { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { isChatFileResolvedType } from '@fastgpt/global/core/chat/file/utils';
 import type { ChatFileStoreValue } from '@fastgpt/global/core/chat/type';
 import {
   VariableInputEnum,
@@ -89,6 +91,14 @@ export type WorkflowVariableStateItem = {
   runtimeOnly?: boolean;
 };
 
+/** 文件变量入口解析结果：兼容仅返回运行 URL 的旧调用方，同时允许回写探测后的文件类型。 */
+export type ResolvedWorkflowInputFile =
+  | string
+  | {
+      url: string;
+      type?: ChatFileTypeEnum;
+    };
+
 export type WorkflowVariableStateCreateProps = {
   // 系统级别变量，不需要额外加工
   timezone: string;
@@ -112,7 +122,7 @@ export type WorkflowVariableStateCreateProps = {
   // 根 Workflow 创建状态时尚未进入 AsyncLocalStorage，需要显式传入请求级文件数量限制。
   maxFileAmount?: number;
   // 只在入口初始化全局文件变量时登记可信文件，节点运行时 set 不得扩展文件 Context。
-  resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>;
+  resolveInputFile?: (file: ChatFileStoreValue) => Promise<ResolvedWorkflowInputFile | undefined>;
 };
 
 /** 密码统一按文本使用和加密，未填写、显式清空和结构化引用保留原语义。 */
@@ -195,8 +205,8 @@ export const getWorkflowFileVariableInputs = ({
     });
   });
 
-/** 将文件存储值转换为运行时 URL，并记录 URL 到 store metadata 的映射。 */
-const fileStoreValuesToRuntimeUrls = async ({
+/** 将文件存储值转换为运行时 URL，同步回填探测后的文件类型并记录 URL 到 store metadata 的映射。 */
+const resolveVariableStoreFiles = async ({
   files,
   fileMetaMap,
   resolveInputFile,
@@ -204,30 +214,42 @@ const fileStoreValuesToRuntimeUrls = async ({
 }: {
   files: ChatFileStoreValue[];
   fileMetaMap: Map<string, ChatFileStoreValue>;
-  resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>;
+  resolveInputFile?: (file: ChatFileStoreValue) => Promise<ResolvedWorkflowInputFile | undefined>;
   getPreviewUrl?: (key: string) => Promise<string>;
-}) => {
-  const urls = await Promise.all(
+}): Promise<{ storeValue: ChatFileStoreValue[]; runtimeValue: string[] }> => {
+  const resolvedItems = await Promise.all(
     files.map(async (file) => {
       if (resolveInputFile) {
-        const url = await resolveInputFile(file);
-        if (!url) return;
-        fileMetaMap.set(url, file);
-        return url;
+        const resolved = await resolveInputFile(file);
+        if (!resolved) return { storeFile: file, url: undefined };
+        const url = typeof resolved === 'string' ? resolved : resolved.url;
+        const resolvedType = typeof resolved === 'string' ? undefined : resolved.type;
+        if (!url) return { storeFile: file, url: undefined };
+        const storeFile =
+          isChatFileResolvedType(resolvedType) && resolvedType !== file.type
+            ? { ...file, type: resolvedType }
+            : file;
+        fileMetaMap.set(url, storeFile);
+        return { storeFile, url };
       }
 
       if ('key' in file) {
         const url = await getPreviewUrl(file.key);
         fileMetaMap.set(url, file);
-        return url;
+        return { storeFile: file, url };
       }
 
       fileMetaMap.set(file.url, file);
-      return file.url;
+      return { storeFile: file, url: file.url };
     })
   );
 
-  return urls.filter((url): url is string => typeof url === 'string' && !!url);
+  return {
+    storeValue: resolvedItems.map((item) => item.storeFile),
+    runtimeValue: resolvedItems
+      .map((item) => item.url)
+      .filter((url): url is string => typeof url === 'string' && !!url)
+  };
 };
 
 export class WorkflowVariableState implements WorkflowVariableStateLike {
@@ -478,13 +500,13 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
   private async initConfiguredVariable(
     config: WorkflowVariableRuntimeConfig,
     value: unknown,
-    resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>
+    resolveInputFile?: (file: ChatFileStoreValue) => Promise<ResolvedWorkflowInputFile | undefined>
   ) {
     const formatted = this.formatConfiguredStoreValue(config, value);
     if (config.type === VariableInputEnum.file) {
-      const storeValue = formatted.storeValue as ChatFileStoreValue[];
-      const runtimeValue = await fileStoreValuesToRuntimeUrls({
-        files: storeValue,
+      const initialStoreValue = formatted.storeValue as ChatFileStoreValue[];
+      const { storeValue, runtimeValue } = await resolveVariableStoreFiles({
+        files: initialStoreValue,
         fileMetaMap: this.fileMetaMap,
         resolveInputFile
       });
