@@ -27,7 +27,10 @@ export enum SseResponseEventEnum {
   skillCall = 'skillCall', // skill invocation announce (when SKILL.md is loaded)
 
   // Workflow Builder
-  workflowBuilderVersion = 'workflowBuilderVersion'
+  workflowBuilderVersion = 'workflowBuilderVersion',
+
+  // Epoch recovery stream reset control event (internal SSE protocol for ChatBox clients)
+  streamReset = 'streamReset'
 }
 export const StreamResumePhaseEvent = 'resumePhase';
 export const StreamResumeCompletedEvent = 'resumeCompleted';

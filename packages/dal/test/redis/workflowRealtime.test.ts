@@ -166,8 +166,9 @@ describe('WorkflowRealtimeMQService', () => {
       processor,
       expect.objectContaining({
         concurrency: 50,
-        maxStalledCount: 0,
-        lockDuration: 120_000,
+        maxStalledCount: 1,
+        lockDuration: 30_000,
+        stalledInterval: 10_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
       })
@@ -218,7 +219,8 @@ describe('WorkflowRunPayloadStore', () => {
       kv.set(key, { value, ttlMs });
     }),
     get: vi.fn(async (key: string) => kv.get(key)?.value ?? null),
-    delete: vi.fn(async (key: string) => kv.delete(key))
+    delete: vi.fn(async (key: string) => kv.delete(key)),
+    expire: vi.fn(async ({ key }) => kv.has(key))
   };
   const store = new WorkflowRunPayloadStore({ redis: mockRedis, maxInputBytes: 8 * 1024 });
 
@@ -253,10 +255,24 @@ describe('WorkflowRunPayloadStore', () => {
       assistantResponses: [{ type: 'text', text: { content: 'hi' } }]
     };
     await store.setResult(res);
-    expect(kv.get(getWorkflowRunResultKey(base.runId))?.ttlMs).toBe(
+    expect(getWorkflowRunResultKey(base.runId, 1)).toBe(`wf:result:${base.runId}:1`);
+    expect(kv.get(getWorkflowRunResultKey(base.runId, 1))?.ttlMs).toBe(
       WORKFLOW_RUN_RESULT_TTL_SECONDS * 1000
     );
     await expect(store.getResult(base.runId)).resolves.toEqual(res);
+    await expect(store.getResult(base.runId, 1)).resolves.toEqual(res);
+    await expect(store.getResult(base.runId, 2)).resolves.toBeUndefined();
+
+    // 按代次隔离结果键，旧代次迟到写入绝不覆盖新代次结果
+    const resEpoch2 = {
+      ...res,
+      epoch: 2,
+      assistantResponses: [{ type: 'text', text: { content: 'epoch-2' } }]
+    };
+    await store.setResult(resEpoch2);
+    expect(getWorkflowRunResultKey(base.runId, 2)).toBe(`wf:result:${base.runId}:2`);
+    await expect(store.getResult(base.runId, 2)).resolves.toEqual(resEpoch2);
+    await expect(store.getResult(base.runId, 1)).resolves.toEqual(res);
 
     const oversized = createValidAppChatInput({
       userContent: {
@@ -295,14 +311,12 @@ describe('WorkflowStreamStore and RedisCacheAdapter stream/pubsub extensions', (
     const mockAdapter: WorkflowStreamRedisClient = {
       evalScript,
       expireStream: vi.fn(async () => undefined),
-      rangeStream: vi
-        .fn()
-        .mockResolvedValue([
-          {
-            id: '1700000000000-0',
-            fields: { seq: '1', kind: 'sse', payload: '{"items":[{"event":"answer","data":"hi"}]}' }
-          }
-        ]),
+      rangeStream: vi.fn().mockResolvedValue([
+        {
+          id: '1700000000000-0',
+          fields: { seq: '1', kind: 'sse', payload: '{"items":[{"event":"answer","data":"hi"}]}' }
+        }
+      ]),
       readStreamsNonBlocking: vi.fn(
         async () =>
           new Map([

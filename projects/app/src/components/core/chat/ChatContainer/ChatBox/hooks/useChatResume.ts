@@ -13,6 +13,10 @@ import {
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { mergeNodeResponseDataByIdAndParent } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { streamResumeFetch, type ResumeStreamErrorType } from '@/web/common/api/fetch';
+import {
+  createExponentialReconnectController,
+  subscribeNetworkChangeOnce
+} from '@/web/common/utils/reconnectBackoff';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { WorkflowRuntimeContext } from '../../context/workflowRuntimeContext';
@@ -30,7 +34,11 @@ import {
   shouldResetResumeAiPlaceholder,
   waitForConflictRecoveryRecords
 } from '../utils/resume';
-import type { ChatGeneratingConflictRecovery, ChatSiteItemType } from '../type';
+import type {
+  ChatGeneratingConflictRecovery,
+  ChatSiteItemType,
+  ChatStreamDisconnectRecovery
+} from '../type';
 import type { generatingMessageProps } from '../../type';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 import { useChatAuthApiTarget } from '@/web/core/chat/utils';
@@ -49,6 +57,10 @@ type FinishChatGenerateStatus = (params: {
   }) => boolean;
 }) => void;
 
+/** Chat SSE 断流自动重连退避策略（与沙盒 WS 同源：5s 起步按 2 倍递增，累计总预算 5 分钟）。 */
+export const CHAT_SSE_RECONNECT_INITIAL_DELAY_MS = 5_000;
+export const CHAT_SSE_RECONNECT_MAX_TOTAL_DURATION_MS = 5 * 60 * 1_000;
+
 type UseChatResumeProps = {
   enableAutoResume: boolean;
   isReady: boolean;
@@ -60,6 +72,8 @@ type UseChatResumeProps = {
   resumeControllerRef: MutableRefObject<AbortController | undefined>;
   generatingMessage: (message: generatingMessageProps) => void;
   flushGeneratingMessages: () => void;
+  resetActiveAiBubble?: (targetAiDataId?: string) => void;
+  resetStreamEpochTracker?: () => void;
   scrollToBottom: (behavior?: 'smooth' | 'auto', delay?: number) => void;
   finishChatGenerateStatus: FinishChatGenerateStatus;
   onResumeStart?: () => void;
@@ -111,6 +125,8 @@ export const useChatResume = ({
   resumeControllerRef,
   generatingMessage,
   flushGeneratingMessages,
+  resetActiveAiBubble,
+  resetStreamEpochTracker,
   scrollToBottom,
   finishChatGenerateStatus,
   onResumeStart,
@@ -146,7 +162,41 @@ export const useChatResume = ({
     chatId: string;
     conflictRecovery?: ChatGeneratingConflictRecovery;
   }>();
+  const pendingResumeOptionsRef = useRef<{
+    sourceKey: string;
+    chatId: string;
+    targetAiDataId?: string;
+    resetBubbleOnFirstOutput?: boolean;
+    allowWhenChatting?: boolean;
+  }>();
+  const reconnectControllerRef = useRef(
+    createExponentialReconnectController({
+      initialDelayMs: CHAT_SSE_RECONNECT_INITIAL_DELAY_MS,
+      maxTotalDurationMs: CHAT_SSE_RECONNECT_MAX_TOTAL_DURATION_MS
+    })
+  );
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const unsubscribeNetworkRef = useRef<() => void>();
+  const reconnectStopControllerRef = useRef<AbortController>();
   const [resumeRequestVersion, setResumeRequestVersion] = useState(0);
+
+  const clearReconnectSchedule = useMemoizedFn(() => {
+    if (reconnectTimerRef.current !== undefined) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = undefined;
+    }
+    if (unsubscribeNetworkRef.current) {
+      unsubscribeNetworkRef.current();
+      unsubscribeNetworkRef.current = undefined;
+    }
+    if (
+      reconnectStopControllerRef.current &&
+      resumeControllerRef.current === reconnectStopControllerRef.current
+    ) {
+      resumeControllerRef.current = undefined;
+    }
+    reconnectStopControllerRef.current = undefined;
+  });
 
   /** 判断当前前端状态是否允许发起状态确认或恢复请求。 */
   const canRequestChatResume = useMemoizedFn(() =>
@@ -171,10 +221,16 @@ export const useChatResume = ({
   const requestChatResume = useMemoizedFn(
     ({
       refreshRecords,
-      conflictRecovery
+      conflictRecovery,
+      targetAiDataId,
+      resetBubbleOnFirstOutput,
+      allowWhenChatting
     }: {
       refreshRecords: boolean;
       conflictRecovery?: ChatGeneratingConflictRecovery;
+      targetAiDataId?: string;
+      resetBubbleOnFirstOutput?: boolean;
+      allowWhenChatting?: boolean;
     }) => {
       if (!sourceKey || !chatId) return false;
 
@@ -185,6 +241,16 @@ export const useChatResume = ({
             conflictRecovery
           }
         : undefined;
+      pendingResumeOptionsRef.current =
+        targetAiDataId || resetBubbleOnFirstOutput || allowWhenChatting
+          ? {
+              sourceKey,
+              chatId,
+              targetAiDataId,
+              resetBubbleOnFirstOutput,
+              allowWhenChatting
+            }
+          : undefined;
       setChatBoxData((state) =>
         state.sourceKey === sourceKey && state.chatId === chatId
           ? {
@@ -196,6 +262,170 @@ export const useChatResume = ({
       resumedChatTargetRef.current = undefined;
       setResumeRequestVersion((version) => version + 1);
       return true;
+    }
+  );
+
+  /** 在 5 分钟预算耗尽或用户在退避等待期主动停止时，收口本地气泡并解锁会话。 */
+  const settleReconnectTerminal = useMemoizedFn(
+    ({
+      targetSourceKey,
+      targetChatId,
+      targetChatTarget,
+      responseChatItemId,
+      errorMessage
+    }: {
+      targetSourceKey: string;
+      targetChatId: string;
+      targetChatTarget: ResolvedChatAuthTargetInput;
+      responseChatItemId?: string;
+      errorMessage?: string;
+    }) => {
+      const finishedInActiveChat =
+        activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
+      if (finishedInActiveChat) {
+        setChatRecords((state) => {
+          const lastItem = state.at(-1);
+          if (!lastItem || lastItem.obj !== ChatRoleEnum.AI) return state;
+          if (responseChatItemId && lastItem.dataId !== responseChatItemId) return state;
+          return [
+            ...state.slice(0, -1),
+            {
+              ...lastItem,
+              status: ChatStatusEnum.finish,
+              time: new Date(),
+              ...(errorMessage ? { errorMsg: errorMessage } : {})
+            }
+          ];
+        });
+        if (errorMessage) {
+          toast({
+            title: errorMessage,
+            status: 'error',
+            duration: 5000,
+            isClosable: true
+          });
+        }
+      }
+      finishChatGenerateStatus({
+        status: ChatGenerateStatusEnum.done,
+        finishedInActiveChat,
+        targetChatTarget,
+        targetSourceKey,
+        targetChatId
+      });
+    }
+  );
+
+  /** 按 5s → 10s → 20s → 40s → 80s → 145s（累计 5 分钟）排入下一次 `/resume` 重连，同时监听网络恢复立即唤醒。 */
+  const scheduleResumeReconnect = useMemoizedFn(
+    ({
+      targetSourceKey,
+      targetChatId,
+      targetChatTarget,
+      responseChatItemId,
+      resetBubbleOnFirstOutput,
+      lastError
+    }: {
+      targetSourceKey: string;
+      targetChatId: string;
+      targetChatTarget: ResolvedChatAuthTargetInput;
+      responseChatItemId?: string;
+      resetBubbleOnFirstOutput: boolean;
+      lastError?: unknown;
+    }): boolean => {
+      if (
+        !enableAutoResume ||
+        activeSourceKeyRef.current !== targetSourceKey ||
+        activeChatIdRef.current !== targetChatId
+      ) {
+        return false;
+      }
+
+      clearReconnectSchedule();
+      const delayMs = reconnectControllerRef.current.nextDelay();
+      if (delayMs === null) {
+        reconnectControllerRef.current.reset();
+        settleReconnectTerminal({
+          targetSourceKey,
+          targetChatId,
+          targetChatTarget,
+          responseChatItemId,
+          errorMessage: t(getErrText(lastError, t('common:core.chat.error.Chat error')))
+        });
+        return false;
+      }
+
+      const stopController = new AbortController();
+      reconnectStopControllerRef.current = stopController;
+      // 同步挂到 resumeControllerRef：切会话/离页 abortRequest('leave') 与点击停止都能直接取消退避等待，并阻止可见性检查重复并发。
+      resumeControllerRef.current = stopController;
+      stopController.signal.addEventListener(
+        'abort',
+        () => {
+          clearReconnectSchedule();
+          reconnectControllerRef.current.reset();
+          if (!isResumeLifecycleAbort(stopController.signal.reason)) {
+            settleReconnectTerminal({
+              targetSourceKey,
+              targetChatId,
+              targetChatTarget,
+              responseChatItemId
+            });
+          }
+        },
+        { once: true }
+      );
+
+      const triggerAttempt = () => {
+        clearReconnectSchedule();
+        if (
+          stopController.signal.aborted ||
+          activeSourceKeyRef.current !== targetSourceKey ||
+          activeChatIdRef.current !== targetChatId
+        ) {
+          return;
+        }
+        // 浏览器标签页休眠可能导致定时器滞后唤醒，发起请求前复核 5 分钟总预算。
+        if (reconnectControllerRef.current.isExpired()) {
+          reconnectControllerRef.current.reset();
+          settleReconnectTerminal({
+            targetSourceKey,
+            targetChatId,
+            targetChatTarget,
+            responseChatItemId,
+            errorMessage: t(getErrText(lastError, t('common:core.chat.error.Chat error')))
+          });
+          return;
+        }
+        requestChatResume({
+          refreshRecords: false,
+          targetAiDataId: responseChatItemId,
+          resetBubbleOnFirstOutput,
+          allowWhenChatting: true
+        });
+      };
+
+      reconnectTimerRef.current = setTimeout(triggerAttempt, delayMs);
+      unsubscribeNetworkRef.current = subscribeNetworkChangeOnce({
+        onNetworkChange: triggerAttempt
+      });
+      return true;
+    }
+  );
+
+  /** 主发送流已建连后意外断连（如 API Pod 重启/502/网络闪断）：重置退避窗口并排入 5s→5min 自动 `/resume` 重连。 */
+  const recoverDisconnectedStream = useMemoizedFn(
+    ({ responseChatItemId }: ChatStreamDisconnectRecovery) => {
+      if (!enableAutoResume || !sourceKey || !chatId) return false;
+      clearReconnectSchedule();
+      reconnectControllerRef.current.reset();
+      return scheduleResumeReconnect({
+        targetSourceKey: sourceKey,
+        targetChatId: chatId,
+        targetChatTarget: chatAuthTarget,
+        responseChatItemId,
+        resetBubbleOnFirstOutput: true
+      });
     }
   );
 
@@ -250,7 +480,16 @@ export const useChatResume = ({
 
   useUpdateEffect(() => {
     resumeRecordsRefreshRef.current = undefined;
+    pendingResumeOptionsRef.current = undefined;
+    clearReconnectSchedule();
+    reconnectControllerRef.current.reset();
   }, [sourceKey, chatId]);
+
+  useEffect(() => {
+    return () => {
+      clearReconnectSchedule();
+    };
+  }, [clearReconnectSchedule]);
 
   useEffect(() => {
     if (
@@ -266,13 +505,22 @@ export const useChatResume = ({
   }, [chatGenerateStatus, chatId, resumedChatTargetRef, sourceKey]);
 
   useEffect(() => {
+    const pendingOptions = pendingResumeOptionsRef.current;
+    const matchedPendingOptions =
+      pendingOptions?.sourceKey === sourceKey && pendingOptions.chatId === chatId
+        ? pendingOptions
+        : undefined;
+    // 断流重连期间气泡刻意保持 loading（isChatting=true）以维持生成态，仅在当前无在途恢复请求时放行重连。
+    const allowResumeWhileChatting = Boolean(
+      matchedPendingOptions?.allowWhenChatting && !resumeControllerRef.current
+    );
     if (
       !enableAutoResume ||
       !isReady ||
       !isChatRecordsLoaded ||
       !sourceKey ||
       !chatId ||
-      isChatting ||
+      (isChatting && !allowResumeWhileChatting) ||
       chatBoxSourceKey !== sourceKey ||
       chatBoxChatId !== chatId ||
       chatGenerateStatus !== ChatGenerateStatusEnum.generating ||
@@ -292,7 +540,14 @@ export const useChatResume = ({
     if (shouldRefreshRecords) {
       resumeRecordsRefreshRef.current = undefined;
     }
-    let responseChatId = resumeTargetAiDataId ?? getNanoid(24);
+    if (matchedPendingOptions) {
+      pendingResumeOptionsRef.current = undefined;
+    }
+    let responseChatId =
+      matchedPendingOptions?.targetAiDataId ?? resumeTargetAiDataId ?? getNanoid(24);
+    let needsBubbleResetBeforeOutput = Boolean(matchedPendingOptions?.resetBubbleOnFirstOutput);
+    clearReconnectSchedule();
+    resetStreamEpochTracker?.();
     const controller = new AbortController();
     resumeControllerRef.current = controller;
     scrollToBottom('auto');
@@ -301,6 +556,8 @@ export const useChatResume = ({
     let hasPreparedResumeAiRecord = false;
     let hasReceivedResumeOutput = false;
     let hasStartedResumeStream = false;
+    let scheduledReconnect = false;
+    let reconnectExhaustedHandled = false;
 
     const isActiveResumeTarget = ({ sourceKey, chatId }: { sourceKey: string; chatId: string }) =>
       activeSourceKeyRef.current === sourceKey && activeChatIdRef.current === chatId;
@@ -466,19 +723,19 @@ export const useChatResume = ({
           ...resumeForChatTarget,
           chatId: resumeForChatId,
           controller,
-          onResumeReady:
-            shouldRefreshRecords && recordsRefreshRequest?.conflictRecovery
-              ? () => {
-                  if (
-                    isActiveResumeTarget({
-                      sourceKey: resumeForSourceKey,
-                      chatId: resumeForChatId
-                    })
-                  ) {
-                    onChatGeneratingConflictRecovered?.();
-                  }
-                }
-              : undefined,
+          onResumeReady: () => {
+            reconnectControllerRef.current.reset();
+            if (
+              shouldRefreshRecords &&
+              recordsRefreshRequest?.conflictRecovery &&
+              isActiveResumeTarget({
+                sourceKey: resumeForSourceKey,
+                chatId: resumeForChatId
+              })
+            ) {
+              onChatGeneratingConflictRecovered?.();
+            }
+          },
           onResumeUnavailable: () => {
             if (
               !isActiveResumeTarget({
@@ -502,11 +759,26 @@ export const useChatResume = ({
               })
             )
               return;
-            if (message.event === SseResponseEventEnum.subAgentEvent) {
+            if (message.event === SseResponseEventEnum.streamReset) {
+              needsBubbleResetBeforeOutput = false;
               generatingMessage(message);
               return;
             }
-            if (shouldCreateResumeAiPlaceholder(message.event)) {
+            if (message.event === SseResponseEventEnum.subAgentEvent) {
+              if (needsBubbleResetBeforeOutput) {
+                needsBubbleResetBeforeOutput = false;
+                resetActiveAiBubble?.(responseChatId);
+                hasPreparedResumeAiRecord = true;
+              }
+              generatingMessage(message);
+              return;
+            }
+            if (needsBubbleResetBeforeOutput && shouldCreateResumeAiPlaceholder(message.event)) {
+              // 断流切 `/resume` 会从当前代次帧 0 全量 catchup：收到首条可见增量前先清泡，避免重复拼接断流前半截内容。
+              needsBubbleResetBeforeOutput = false;
+              resetActiveAiBubble?.(responseChatId);
+              hasPreparedResumeAiRecord = true;
+            } else if (shouldCreateResumeAiPlaceholder(message.event)) {
               upsertResumeAiPlaceholder(responseChatId, '', ChatStatusEnum.loading, {
                 resetExistingValue: shouldResetResumeAiPlaceholder({
                   hasPreparedResumeAiRecord,
@@ -531,6 +803,7 @@ export const useChatResume = ({
         flushGeneratingMessages();
 
         if (completedChat) {
+          reconnectControllerRef.current.reset();
           resumeFinalStatus = completedChat.chatGenerateStatus;
           const completedRecords: ChatSiteItemType[] = completedChat.records.list.map(
             ({ id: _deprecatedId, ...item }) => ({
@@ -587,11 +860,33 @@ export const useChatResume = ({
           return;
         }
 
+        const resumeError = error as ResumeStreamErrorType | undefined;
+        const isStreamError = resumeError?.isStreamError === true;
+        const isTransportError = resumeError?.isTransportError === true;
+
+        if (!isStreamError && isTransportError && enableAutoResume) {
+          // 传输层中断（502/503/504/网络闪断/意外 EOF）：保持 loading 与 generating 态，进入 5s→5min 指数退避自动重连。
+          const scheduled = scheduleResumeReconnect({
+            targetSourceKey: resumeForSourceKey,
+            targetChatId: resumeForChatId,
+            targetChatTarget: resumeForChatTarget,
+            responseChatItemId: responseChatId,
+            resetBubbleOnFirstOutput: true,
+            lastError: error
+          });
+          if (scheduled) {
+            scheduledReconnect = true;
+            resumeFinalStatus = ChatGenerateStatusEnum.generating;
+          } else {
+            reconnectExhaustedHandled = true;
+          }
+          return;
+        }
+
         flushGeneratingMessages();
 
-        const isStreamError = (error as ResumeStreamErrorType | undefined)?.isStreamError === true;
         // 只有恢复流明确返回业务错误时才能结束本轮生成。
-        // 网络、鉴权或 target 传输错误不能把服务端仍为 generating 的会话误解锁。
+        // 非传输异常（如鉴权或 target 校验错误）不能把服务端仍为 generating 的会话误解锁。
         resumeFinalStatus = isStreamError
           ? ChatGenerateStatusEnum.done
           : ChatGenerateStatusEnum.generating;
@@ -618,7 +913,7 @@ export const useChatResume = ({
         const interruptedByLifecycle =
           controller.signal.aborted && isResumeLifecycleAbort(controller.signal.reason);
 
-        if (interruptedByLifecycle) {
+        if (interruptedByLifecycle || scheduledReconnect || reconnectExhaustedHandled) {
           return;
         }
 
@@ -649,6 +944,10 @@ export const useChatResume = ({
     chatBoxChatId,
     chatGenerateStatus,
     flushGeneratingMessages,
+    resetActiveAiBubble,
+    resetStreamEpochTracker,
+    clearReconnectSchedule,
+    scheduleResumeReconnect,
     generatingMessage,
     resumeTargetAiDataId,
     scrollToBottom,
@@ -667,14 +966,15 @@ export const useChatResume = ({
     subAgentStreamStore
   ]);
 
-  /** 获取点击停止瞬间正在执行的恢复请求控制器与收敛 Promise，避免切会话后误读新会话 ref。 */
+  /** 获取点击停止瞬间正在执行的恢复请求控制器（含退避等待期控制器）与收敛 Promise，避免切会话后误读新会话 ref。 */
   const getActiveResumeStopTarget = useMemoizedFn(() => ({
-    controller: resumeControllerRef.current,
+    controller: resumeControllerRef.current ?? reconnectStopControllerRef.current,
     streamPromise: activeResumePromiseRef.current
   }));
 
   return {
     recoverChatGeneratingConflict,
+    recoverDisconnectedStream,
     getActiveResumeStopTarget
   };
 };

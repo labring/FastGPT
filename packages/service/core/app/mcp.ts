@@ -25,6 +25,7 @@ import { ZodError } from 'zod';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import pLimit from 'p-limit';
 import { getLogger, LogCategories } from '../../common/logger';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Blob as NodeBlob } from 'node:buffer';
 import dns from 'dns/promises';
 import { isIP, type LookupFunction } from 'net';
@@ -45,6 +46,9 @@ import { decodeMcpToolSetNodesFromStorage } from './jsonSchemaStorage';
 import { McpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import { getAppLatestVersion, type AppPublishedWorkflow } from './version/controller';
 import { profileStage } from '../../common/profiling';
+import { injectIdempotencyHeaderIfAbsent } from '../workflow/memo/policy';
+
+const McpCallIdempotencyKeyContext = new AsyncLocalStorage<string | undefined>();
 
 const logger = getLogger(LogCategories.MODULE.APP.MCP_TOOLS);
 
@@ -490,8 +494,13 @@ export const createMcpSafeFetch = ({
     const rawUrl = url.toString();
     await assertMCPUrlNotInternal(rawUrl);
     let currentUrl = new URL(rawUrl).toString();
+    const idempotencyKey = McpCallIdempotencyKeyContext.getStore();
+    const effectiveHeaders = idempotencyKey
+      ? injectIdempotencyHeaderIfAbsent(headersInitToRecord(init?.headers), idempotencyKey)
+      : init?.headers;
     let currentInit: McpRequestInit = {
       ...init,
+      ...(effectiveHeaders !== undefined ? { headers: effectiveHeaders } : {}),
       redirect: 'manual'
     };
 
@@ -1135,12 +1144,14 @@ export class MCPClient {
     toolName,
     params,
     closeConnection = true,
-    signal
+    signal,
+    idempotencyKey
   }: {
     toolName: string;
     params: Record<string, any>;
     closeConnection?: boolean;
     signal?: AbortSignal;
+    idempotencyKey?: string;
   }): Promise<any> {
     throwIfAborted(signal);
 
@@ -1158,19 +1169,23 @@ export class MCPClient {
         params
       });
 
-      return await profileStage({ event: 'mcpClient.call', params: { toolName } }, () =>
-        client.callTool(
-          {
-            name: toolName,
-            arguments: params
-          },
-          undefined,
-          {
-            timeout: 300000,
-            ...(signal ? { signal } : {})
-          }
-        )
-      );
+      const runCall = () =>
+        profileStage({ event: 'mcpClient.call', params: { toolName } }, () =>
+          client.callTool(
+            {
+              name: toolName,
+              arguments: params
+            },
+            undefined,
+            {
+              timeout: 300000,
+              ...(signal ? { signal } : {})
+            }
+          )
+        );
+      return await (idempotencyKey
+        ? McpCallIdempotencyKeyContext.run(idempotencyKey, runCall)
+        : runCall());
     } catch (error) {
       const normalizedError = normalizeMcpClientError(error);
       if (!signal?.aborted) {

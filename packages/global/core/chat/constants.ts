@@ -213,6 +213,16 @@ export const CHAT_FIXED_TITLE_I18N = {
 export const STREAM_RESUME_REQUEST_HEADER = 'x-fastgpt-stream-resume';
 export const STREAM_RESUME_REQUEST_HEADER_ENABLED = '1';
 
+/**
+ * Opt-in header declaring that the SSE client handles `streamReset` control events so mid-stream
+ * worker restarts can clear the active bubble and replay memoized output cleanly.
+ * Clients that omit it still auto-resume and persist the complete DB answer on the backend:
+ * mid-stream crashes close the dirty SSE stream explicitly, while post-memo downstream crashes
+ * continue streaming seamlessly.
+ */
+export const STREAM_RESET_REQUEST_HEADER = 'x-fastgpt-stream-reset';
+export const STREAM_RESET_REQUEST_HEADER_ENABLED = '1';
+
 /** 表示不持久化聊天记录与外置快照的无状态会话哨兵 ID。 */
 export const NO_RECORD_CHAT_ID = 'NO_RECORD_HISTORIES';
 

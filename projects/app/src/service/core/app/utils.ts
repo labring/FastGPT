@@ -5,7 +5,8 @@ import { batchRun, retryFn } from '@fastgpt/global/common/system/utils';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  isSkipSaveChatId
 } from '@fastgpt/global/core/chat/constants';
 import type {
   UserChatItemType,
@@ -21,16 +22,32 @@ import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { workflowAsyncMQService } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
-import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import {
+  MAX_WORKFLOW_RECOVERY_EPOCHS,
+  workflowRunStateStore,
+  type WorkflowRunState
+} from '@fastgpt/dal/redis/workflow/runState';
+import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
+import { supportsChatGenerationEpoch } from '@fastgpt/service/core/chat/generationEpoch';
+import { CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS } from '@fastgpt/service/core/chat/generationLease';
+import {
+  claimChatGenerationEpoch,
   failChatRound,
   finalizeChatRound,
   type Props as SaveChatProps
 } from '@fastgpt/service/core/chat/saveChat';
+import { delAgentRuntimeStopSign } from '@fastgpt/service/core/chat/stop';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { WorkflowStepMemoContext } from '@fastgpt/service/core/workflow/memo/context';
+import { createWorkflowEpochAuthority } from '@fastgpt/service/core/workflow/transport/epochAuthority';
+import { WORKFLOW_INTERRUPTED_I18N_MESSAGE } from '@fastgpt/service/core/workflow/transport/errors';
+import { resolveWorkflowEpochJobEntry } from '@fastgpt/service/core/workflow/transport/recovery';
+import { settleInterruptedChatRound } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { prepareWorkflowFileQuery } from '@fastgpt/service/core/workflow/utils/fileLimits';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { createChatUsageRecord } from '@fastgpt/service/support/wallet/usage/controller';
@@ -153,20 +170,37 @@ export const getScheduleTriggerApp = async () => {
   });
 };
 
+/** 构造定时触发工作流的确定性 runId，供多代次 CAS、备忘预加载与硬崩 stall 接管共享。 */
+export const buildScheduledTriggerRunId = ({
+  appId,
+  slotTime
+}: {
+  appId: string;
+  slotTime: number;
+}): string => `sched-${appId}-${slotTime}`;
+
 /**
  * 执行单次定时触发应用的工作流（供 `workflowAsync` Worker 与单测直接调用）。
  *
  * 运行前按 `appId` 实时读取活跃应用及定时配置；直接单次调用 `dispatchWorkFlow`（不包外层 `retryFn`），
  * 失败时落盘 `failChatRound` 并原样向上抛错，由队列 `attempts: 1` 终结当前 Job。
+ * 当由 `workflowAsync` Worker 开启 `enableRecovery` 时，启用阶段二三态状态机、节点备忘、心跳续期、
+ * 停机超预算交接（`epoch + 1`）与硬崩 stall（`maxStalledCount: 1`）统一接管（最多自动续跑 3 次）。
  */
 export const runScheduledTriggerApp = async ({
   appId,
   slotTime,
-  publishedVersionId
+  publishedVersionId,
+  epoch = 1,
+  attemptsStarted = 1,
+  enableRecovery = false
 }: {
   appId: string;
   slotTime: number;
   publishedVersionId?: string;
+  epoch?: number;
+  attemptsStarted?: number;
+  enableRecovery?: boolean;
 }): Promise<void> => {
   const appRepo = injectRepo(AppRepoToken);
 
@@ -194,121 +228,361 @@ export const runScheduledTriggerApp = async ({
     return;
   }
 
-  const chatId = getNanoid();
-  const responseChatItemId = getNanoid(24);
-  let chatRoundFinalized = false;
-
-  // 2. 加载最新已发布版本、整理输入文件配额、创建用量记录并预置本轮对话状态。
-  const workflowVersion = await retryFn(() =>
-    getAppLatestVersion(app._id, {
-      _id: app._id,
-      publishedVersionId: app.publishedVersionId
-    })
-  );
-  const { versionId, nodes, edges, chatConfig, resources } = workflowVersion;
-  const userQuery: UserChatItemValueItemType[] = [
-    {
-      text: {
-        content:
-          typeof app.scheduledTriggerConfig.defaultPrompt === 'string'
-            ? app.scheduledTriggerConfig.defaultPrompt
-            : ''
-      }
-    }
-  ];
-  const {
-    query: workflowQuery,
-    maxFileAmount,
-    maxBytesPerFile
-  } = await prepareWorkflowFileQuery({
-    teamId: String(app.teamId),
-    chatConfig,
-    query: userQuery
-  });
-
-  // 计费记录写入非幂等，不包裹外层 retryFn，避免网络抖动时生成重复账单。
-  const usageId = await createChatUsageRecord({
-    appName: app.name,
-    appId: app._id,
-    teamId: app.teamId,
-    tmbId: app.tmbId,
-    source: UsageSourceEnum.cronJob
-  });
-
-  const userContent: UserChatItemType & { dataId?: string } = {
-    obj: ChatRoleEnum.Human,
-    value: workflowQuery
-  };
   const chatSource = {
     sourceType: ChatSourceTypeEnum.app,
     sourceId: String(app._id)
   };
+  const chatEpochSupported = supportsChatGenerationEpoch();
+  const maxRecoveryEpochs = chatEpochSupported ? MAX_WORKFLOW_RECOVERY_EPOCHS : 1;
+  const runId = buildScheduledTriggerRunId({ appId: String(app._id), slotTime });
+  let effectiveEpoch = epoch;
+  let isRecovery = false;
+  let reusedChatId: string | undefined;
+  let reusedResponseChatItemId: string | undefined;
+  let reusedHumanDataId: string | undefined;
+  let reusedUsageId: string | undefined;
+  let ownsRunState = false;
 
-  const preparedRound = await preChatRound({
-    ...chatSource,
-    chatId,
-    teamId: String(app.teamId),
-    tmbId: String(app.tmbId),
-    source: ChatSourceEnum.cronJob,
-    userContent,
-    responseChatItemId,
-    resolveInteractiveCheckpoint: false
-  });
-
-  const saveChatRound = async ({
-    error,
-    durationSeconds = 0,
-    assistantResponses = [],
-    system_memories,
-    customFeedbacks,
-    workflowRuntimeSummary,
-    stopped,
-    metadata
+  const settleInterruptedScheduledRun = async ({
+    targetEpoch,
+    state
   }: {
-    error?: any;
-    durationSeconds?: number;
-    assistantResponses?: AIChatItemValueItemType[];
-    system_memories?: Record<string, any>;
-    customFeedbacks?: string[];
-    workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
-    stopped?: boolean;
-    metadata?: Record<string, unknown>;
+    targetEpoch: number;
+    state?: WorkflowRunState;
   }) => {
-    if (!preparedRound.shouldFinalizePreparedRound) {
+    const targetChatId = state?.chatId;
+    const targetResponseId = state?.responseChatItemId;
+    const terminationReason =
+      state?.reason === WORKFLOW_SHUTDOWN_STOP_REASON ? WORKFLOW_SHUTDOWN_STOP_REASON : 'stall';
+    let shouldDeleteRunState = true;
+    if (targetChatId) {
+      const interruptError = new Error(
+        terminationReason === WORKFLOW_SHUTDOWN_STOP_REASON
+          ? WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR
+          : WORKFLOW_INTERRUPTED_I18N_MESSAGE
+      );
+      const settlementStatus = await settleInterruptedChatRound({
+        ...chatSource,
+        chatId: targetChatId,
+        responseChatItemId: targetResponseId,
+        shouldFinalizePreparedRound: true,
+        useEpochCas: chatEpochSupported,
+        generationGuard: chatEpochSupported
+          ? { genRunId: runId, genEpoch: targetEpoch }
+          : undefined,
+        error: interruptError,
+        terminationReason
+      });
+      shouldDeleteRunState = settlementStatus !== 'unknown';
+    }
+    if (shouldDeleteRunState) {
+      await workflowRunStateStore
+        .deleteStateIfEpochMatches({ runId, expectedEpoch: targetEpoch })
+        .catch(() => undefined);
+      if (targetChatId && !isSkipSaveChatId(targetChatId)) {
+        await delAgentRuntimeStopSign({ ...chatSource, chatId: targetChatId, runId }).catch(
+          () => undefined
+        );
+      }
+    }
+  };
+
+  if (enableRecovery) {
+    const entry = await resolveWorkflowEpochJobEntry({
+      runId,
+      epoch,
+      attemptsStarted,
+      maxEpochs: maxRecoveryEpochs,
+      initRun: () =>
+        workflowRunStateStore.initRun({
+          runId,
+          epoch: 1
+        }),
+      enqueueNextEpoch: (nextEpoch) =>
+        workflowAsyncMQService.enqueueScheduleTrigger({
+          appId: String(app._id),
+          slotTime,
+          publishedVersionId: app.publishedVersionId,
+          epoch: nextEpoch
+        }),
+      hasNextJob: (nextEpoch) =>
+        workflowAsyncMQService.hasScheduleJob({
+          appId: String(app._id),
+          slotTime,
+          epoch: nextEpoch
+        })
+    });
+
+    if (entry.action === 'skip') {
+      logger.info('Schedule trigger job skipped after epoch ownership check', {
+        appId: app._id,
+        slotTime,
+        runId,
+        epoch,
+        attemptsStarted
+      });
+      return;
+    }
+    if (entry.action === 'settle_interrupted') {
+      await settleInterruptedScheduledRun({
+        targetEpoch: entry.effectiveEpoch,
+        state: entry.state
+      });
       return;
     }
 
-    const saveParams: SaveChatProps = {
-      ...chatSource,
-      chatId: preparedRound.chatId,
-      versionId,
+    ownsRunState = true;
+    isRecovery = entry.isRecovery;
+    effectiveEpoch = entry.epoch;
+    if (entry.isRecovery) {
+      reusedChatId = entry.state?.chatId;
+      reusedResponseChatItemId = entry.state?.responseChatItemId;
+      reusedHumanDataId = entry.state?.humanDataId;
+      reusedUsageId = entry.state?.usageId;
+    }
+  }
+
+  const chatId = reusedChatId ?? getNanoid();
+  const responseChatItemId = reusedResponseChatItemId ?? getNanoid(24);
+  let chatRoundFinalized = false;
+  let preparedRound: Awaited<ReturnType<typeof preChatRound>> | undefined;
+  let usageId: string | undefined = reusedUsageId;
+  let epochClaimed = false;
+  let generationGuard: ChatGenerationEpochGuard | undefined;
+  const authority = createWorkflowEpochAuthority({
+    runId,
+    epoch: effectiveEpoch,
+    ownsRunState,
+    getChatScope: () =>
+      preparedRound?.shouldPersistChatRound
+        ? { ...chatSource, chatId: preparedRound.chatId }
+        : undefined
+  });
+
+  let stateHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  if (ownsRunState) {
+    stateHeartbeatTimer = setInterval(() => {
+      if (authority.shouldPreserveSharedResources()) return;
+      void workflowRunStateStore.touchState(runId).catch(() => undefined);
+    }, CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    stateHeartbeatTimer.unref?.();
+  }
+
+  try {
+    // 2. 加载最新已发布版本、整理输入文件配额、创建/复用用量记录并预置本轮对话状态。
+    const workflowVersion = await retryFn(() =>
+      getAppLatestVersion(app._id, {
+        _id: app._id,
+        publishedVersionId: app.publishedVersionId
+      })
+    );
+    const { versionId, nodes, edges, chatConfig, resources } = workflowVersion;
+    const userQuery: UserChatItemValueItemType[] = [
+      {
+        text: {
+          content:
+            typeof app.scheduledTriggerConfig.defaultPrompt === 'string'
+              ? app.scheduledTriggerConfig.defaultPrompt
+              : ''
+        }
+      }
+    ];
+    const {
+      query: workflowQuery,
+      maxFileAmount,
+      maxBytesPerFile
+    } = await prepareWorkflowFileQuery({
       teamId: String(app.teamId),
-      tmbId: String(app.tmbId),
-      nodes,
-      appChatConfig: chatConfig,
-      variables: {},
-      source: ChatSourceEnum.cronJob,
-      userContent,
-      aiContent: {
-        obj: ChatRoleEnum.AI,
-        dataId: preparedRound.responseChatItemId,
-        value: assistantResponses,
-        memories: system_memories,
-        customFeedbacks
-      },
-      durationSeconds,
-      errorMsg: getErrText(error),
-      workflowRuntimeSummary,
-      ...(metadata ? { metadata } : {}),
-      ...(stopped ? { stopped: true } : {})
+      chatConfig,
+      query: userQuery
+    });
+
+    // 计费记录写入非幂等，不包裹外层 retryFn，避免网络抖动时生成重复账单；跨代续跑复用同一 usageId。
+    if (!usageId) {
+      usageId = await createChatUsageRecord({
+        appName: app.name,
+        appId: app._id,
+        teamId: app.teamId,
+        tmbId: app.tmbId,
+        source: UsageSourceEnum.cronJob
+      });
+    }
+
+    const userContent: UserChatItemType & { dataId?: string } = {
+      obj: ChatRoleEnum.Human,
+      value: workflowQuery,
+      ...(reusedHumanDataId ? { dataId: reusedHumanDataId } : {})
     };
 
-    await finalizeChatRound(saveParams);
-    chatRoundFinalized = true;
-  };
+    if (isRecovery && reusedChatId && reusedResponseChatItemId && reusedHumanDataId) {
+      preparedRound = {
+        chatId: reusedChatId,
+        responseChatItemId: reusedResponseChatItemId,
+        shouldPersistChatRound: true,
+        shouldFinalizePreparedRound: true,
+        runId,
+        epoch: effectiveEpoch
+      };
+    } else {
+      preparedRound = await preChatRound({
+        ...chatSource,
+        chatId,
+        teamId: String(app.teamId),
+        tmbId: String(app.tmbId),
+        source: ChatSourceEnum.cronJob,
+        userContent,
+        responseChatItemId,
+        resolveInteractiveCheckpoint: false,
+        ...(ownsRunState ? { runId } : {})
+      });
+    }
 
-  // 3. 单次直接运行工作流并落盘终态；禁止外层 retryFn 重放非幂等工作流。
-  try {
+    if (ownsRunState) {
+      const patchOutcome = await authority.patchMetadata({
+        usageId,
+        chatId: preparedRound.chatId,
+        responseChatItemId: preparedRound.responseChatItemId,
+        ...(userContent.dataId ? { humanDataId: userContent.dataId } : {})
+      });
+      if (patchOutcome === 'superseded') {
+        logger.info('Schedule trigger aborted because run state patch rejected (superseded)', {
+          appId: app._id,
+          slotTime,
+          runId,
+          epoch: effectiveEpoch
+        });
+        return;
+      }
+    }
+
+    const effectiveRunId = ownsRunState ? runId : preparedRound.runId;
+    const canProtectRound = chatEpochSupported && preparedRound.chatEpochArmed !== false;
+    generationGuard =
+      preparedRound.shouldPersistChatRound && effectiveRunId && canProtectRound
+        ? {
+            genRunId: effectiveRunId,
+            genEpoch: ownsRunState ? effectiveEpoch : (preparedRound.epoch ?? 1)
+          }
+        : undefined;
+    if (generationGuard && !preparedRound.stopped) {
+      epochClaimed = await claimChatGenerationEpoch({
+        ...chatSource,
+        chatId: preparedRound.chatId,
+        genRunId: generationGuard.genRunId,
+        genEpoch: generationGuard.genEpoch
+      });
+      if (!epochClaimed) {
+        authority.markSuperseded();
+        logger.info('Schedule trigger aborted due to generation epoch CAS conflict', {
+          appId: app._id,
+          slotTime,
+          runId,
+          epoch: effectiveEpoch
+        });
+        return;
+      }
+    }
+
+    const saveChatRound = async ({
+      error,
+      durationSeconds = 0,
+      assistantResponses = [],
+      system_memories,
+      customFeedbacks,
+      workflowRuntimeSummary,
+      stopped,
+      metadata
+    }: {
+      error?: any;
+      durationSeconds?: number;
+      assistantResponses?: AIChatItemValueItemType[];
+      system_memories?: Record<string, any>;
+      customFeedbacks?: string[];
+      workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
+      stopped?: boolean;
+      metadata?: Record<string, unknown>;
+    }) => {
+      if (!preparedRound?.shouldFinalizePreparedRound) {
+        return;
+      }
+      if ((await authority.claimTerminal()) === 'superseded') {
+        logger.info('Schedule trigger commit suppressed by run state terminal claim conflict', {
+          appId: app._id,
+          slotTime,
+          runId,
+          epoch: effectiveEpoch
+        });
+        return;
+      }
+
+      const shouldGuardPending = ownsRunState && !generationGuard;
+      let conflicted = false;
+      const onGenerationConflict = () => {
+        conflicted = true;
+        authority.markSuperseded();
+      };
+      const saveParams: SaveChatProps = {
+        ...chatSource,
+        chatId: preparedRound.chatId,
+        versionId,
+        teamId: String(app.teamId),
+        tmbId: String(app.tmbId),
+        nodes,
+        appChatConfig: chatConfig,
+        variables: {},
+        source: ChatSourceEnum.cronJob,
+        userContent,
+        aiContent: {
+          obj: ChatRoleEnum.AI,
+          dataId: preparedRound.responseChatItemId,
+          value: assistantResponses,
+          memories: system_memories,
+          customFeedbacks
+        },
+        durationSeconds,
+        errorMsg: getErrText(error),
+        workflowRuntimeSummary,
+        ...(metadata ? { metadata } : {}),
+        ...(stopped ? { stopped: true } : {}),
+        ...(epochClaimed && generationGuard
+          ? { generationGuard, onGenerationConflict }
+          : shouldGuardPending
+            ? { onlyIfPending: true, onGenerationConflict }
+            : {})
+      };
+
+      await finalizeChatRound(saveParams);
+      if (!conflicted) {
+        chatRoundFinalized = true;
+      }
+    };
+
+    const stepMemoContext =
+      ownsRunState && canProtectRound
+        ? new WorkflowStepMemoContext({
+            runId,
+            epoch: effectiveEpoch,
+            teamId: String(app.teamId),
+            ...chatSource,
+            chatId: preparedRound.chatId,
+            responseChatItemId: preparedRound.responseChatItemId,
+            canPersistMemos: preparedRound.shouldPersistChatRound,
+            verifyEpochActive: async () => {
+              if (authority.shouldPreserveSharedResources()) {
+                return false;
+              }
+              const currentState = await workflowRunStateStore
+                .getState(runId)
+                .catch(() => undefined);
+              return currentState?.phase === 'running' && currentState.epoch === effectiveEpoch;
+            }
+          })
+        : undefined;
+    if (stepMemoContext && effectiveEpoch > 1) {
+      await stepMemoContext.preload();
+    }
+
+    // 3. 单次直接运行工作流并落盘终态；禁止外层 retryFn 重放非幂等工作流。
     if (preparedRound.stopped) {
       return;
     }
@@ -318,7 +592,8 @@ export const runScheduledTriggerApp = async ({
       system_memories,
       customFeedbacks,
       workflowRuntimeSummary,
-      stopped
+      stopped,
+      stoppedByUser
     } = await dispatchWorkFlow({
       chatId: preparedRound.chatId,
       responseChatItemId: preparedRound.responseChatItemId,
@@ -349,11 +624,42 @@ export const runScheduledTriggerApp = async ({
       nodeResponseWriteConfig: {
         persistToDb: true,
         retainInMemory: false
-      }
+      },
+      ...(effectiveRunId ? { runId: effectiveRunId } : {}),
+      ...(ownsRunState ? { deferStopSignalCleanup: true } : {}),
+      ...(stepMemoContext ? { stepMemoContext } : {})
     });
 
-    // 服务端停机触发的中止：保留部分输出的同时落库显式中断错误与会话元数据，避免与正常完成混淆。
-    const interruptedByShutdown = Boolean(stopped && getWorkflowShutdownSignal().aborted);
+    // 服务端停机触发的中止：若启用阶段二恢复且非用户主动停止且未达代次上限，经统一编排器交接给 epoch + 1 接力续跑。
+    const interruptedByShutdown = Boolean(
+      stopped && !stoppedByUser && getWorkflowShutdownSignal().aborted
+    );
+    if (
+      interruptedByShutdown &&
+      ownsRunState &&
+      canProtectRound &&
+      effectiveEpoch < maxRecoveryEpochs
+    ) {
+      const handoffOutcome = await authority.handoffShutdown({
+        maxEpochs: maxRecoveryEpochs,
+        enqueueNextEpoch: (nextEpoch) =>
+          workflowAsyncMQService.enqueueScheduleTrigger({
+            appId: String(app._id),
+            slotTime,
+            publishedVersionId: app.publishedVersionId,
+            epoch: nextEpoch
+          }),
+        hasNextJob: (nextEpoch) =>
+          workflowAsyncMQService.hasScheduleJob({
+            appId: String(app._id),
+            slotTime,
+            epoch: nextEpoch
+          })
+      });
+      if (handoffOutcome.status !== 'rejected') {
+        return;
+      }
+    }
 
     await saveChatRound({
       error:
@@ -381,7 +687,7 @@ export const runScheduledTriggerApp = async ({
       appName: app.name,
       teamId: app.teamId,
       tmbId: app.tmbId,
-      chatId: preparedRound.chatId,
+      chatId: preparedRound?.chatId,
       usageId,
       slotTime
     };
@@ -392,19 +698,47 @@ export const runScheduledTriggerApp = async ({
       logger.error('Schedule trigger workflow run failed', logPayload);
     }
 
+    if (isDbTransactionOutcomeUnknownError(error)) {
+      authority.markUnknown();
+      throw error;
+    }
+
+    let canSettleFailure = false;
+    if (!authority.shouldPreserveSharedResources()) {
+      try {
+        canSettleFailure = (await authority.claimTerminal('error')) === 'claimed';
+      } catch {
+        canSettleFailure = false;
+      }
+    }
     if (
+      canSettleFailure &&
       !chatRoundFinalized &&
       preparedRound?.shouldPersistChatRound &&
       preparedRound.shouldFinalizePreparedRound
     ) {
       try {
-        await failChatRound({
+        const failOutcome = await failChatRound({
           ...chatSource,
           chatId: preparedRound.chatId,
           responseChatItemId: preparedRound.responseChatItemId,
-          error
+          error,
+          ...(epochClaimed && generationGuard
+            ? { generationGuard }
+            : generationGuard
+              ? { fenceRunId: generationGuard.genRunId }
+              : ownsRunState
+                ? { onlyIfPending: true }
+                : {})
         });
+        if (failOutcome?.status === 'already_committed' || failOutcome?.status === 'superseded') {
+          authority.markSuperseded();
+        }
       } catch (failError) {
+        if (isDbTransactionOutcomeUnknownError(failError)) {
+          authority.markUnknown();
+          throw failError;
+        }
         logger.error('Schedule trigger failChatRound failed', {
           error: failError,
           appId: app._id,
@@ -418,8 +752,26 @@ export const runScheduledTriggerApp = async ({
 
     throw error;
   } finally {
-    // 时间槽推进已在入队前由扫描侧 CAS 完成，此处只释放本轮生成租约且不覆盖主结果/主异常。
-    if (preparedRound?.releaseGenerationLease) {
+    if (stateHeartbeatTimer !== undefined) {
+      clearInterval(stateHeartbeatTimer);
+      stateHeartbeatTimer = undefined;
+    }
+    if (ownsRunState && authority.shouldCleanupOwnedResources()) {
+      await workflowRunStateStore
+        .deleteStateIfEpochMatches({ runId, expectedEpoch: effectiveEpoch })
+        .catch(() => undefined);
+      if (preparedRound?.chatId && !isSkipSaveChatId(preparedRound.chatId)) {
+        await delAgentRuntimeStopSign({
+          ...chatSource,
+          chatId: preparedRound.chatId,
+          runId
+        }).catch(() => undefined);
+      }
+    }
+    // 代次被接管、交接成功或权威状态未知时保留生成租约保护（仅停本地续租），其余终态释放本轮租约且不覆盖主结果/主异常。
+    if (authority.shouldPreserveSharedResources()) {
+      preparedRound?.handoffGenerationLease?.();
+    } else if (preparedRound?.releaseGenerationLease) {
       try {
         await preparedRound.releaseGenerationLease();
       } catch (releaseError) {

@@ -7,7 +7,12 @@ import { isDeployableAgentSkill } from '@fastgpt/global/core/ai/skill/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { SkillDebugChatBody } from '@fastgpt/global/core/ai/skill/api';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
-import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatSourceEnum,
+  ChatSourceTypeEnum,
+  STREAM_RESET_REQUEST_HEADER,
+  STREAM_RESET_REQUEST_HEADER_ENABLED
+} from '@fastgpt/global/core/chat/constants';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { concatHistories } from '@fastgpt/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -272,6 +277,12 @@ export async function runSkillDebugChat({
       enqueuedAt: Date.now(),
       shouldPersistChatRound: preparedRound.shouldPersistChatRound,
       shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+      ...(preparedRound.chatEpochArmed !== undefined
+        ? { chatEpochArmed: preparedRound.chatEpochArmed }
+        : {}),
+      ...(req.headers[STREAM_RESET_REQUEST_HEADER] === STREAM_RESET_REQUEST_HEADER_ENABLED
+        ? { supportsStreamReset: true }
+        : {}),
       shouldGenerateTitle: false,
       hasVerifiedMember: true,
       authPolicy: resolveWorkflowRunAuthPolicy({
@@ -388,6 +399,11 @@ export async function runSkillDebugChat({
           event: item.event as SseResponseEventEnum | undefined,
           data: item.data
         }),
+      onDirtyStreamReset: async (dirtyError) => {
+        roundState.finalized = true;
+        const ctx = await ensureStreamContext();
+        ctx.writeStreamError(dirtyError);
+      },
       onTerminal: async ({ terminal }) => {
         roundState.finalized = true;
         const ctx = await ensureStreamContext();
@@ -410,7 +426,7 @@ export async function runSkillDebugChat({
           )
         );
       },
-      onZombieTimeout: async () => {
+      onZombieTimeout: async ({ epoch: liveEpoch }) => {
         roundState.finalized = true;
         const recovery = await resolveZombieTimeoutRound({
           sourceType: ChatSourceTypeEnum.skillEdit,
@@ -418,7 +434,9 @@ export async function runSkillDebugChat({
           chatId: runningChatId,
           responseChatItemId: finalResponseChatItemId,
           shouldPersistChatRound: preparedRound.shouldPersistChatRound,
-          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
+          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+          runId,
+          epoch: liveEpoch
         });
         const ctx = await ensureStreamContext();
         writeZombieTimeoutStreamError({ ctx, recovery });

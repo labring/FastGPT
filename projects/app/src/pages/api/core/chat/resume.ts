@@ -33,6 +33,7 @@ import {
   getStreamResumeUnavailableState
 } from '@fastgpt/service/core/chat/resume';
 import type { WorkflowStreamTerminalPayload } from '@fastgpt/dal/redis/workflow/stream';
+import { workflowRunStateStore } from '@fastgpt/dal/redis/workflow/runState';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import {
   getWorkflowStreamMux,
@@ -288,29 +289,89 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   };
 
+  type ActiveRunCheckResult =
+    | { kind: 'active'; runId: string; epoch: number }
+    | { kind: 'uncertain'; runId?: string }
+    | { kind: 'inactive' };
+
+  /**
+   * 复核 DB 生成状态与 `wf:run` 权威状态机，防止租约因 `scheduled(E2)` 排队超时过期、
+   * DB 或 Redis 瞬时读错导致 `/resume` 提前返回空白 AI 的 `resumeCompleted` 误报完成。
+   */
+  const checkActiveRunInDbAndRedis = async (
+    expectedRunId?: string
+  ): Promise<ActiveRunCheckResult> => {
+    const chatRepo = injectRepo(ChatRepoToken);
+    if (!chatRepo.findGenerationStateBySourceChatId) return { kind: 'inactive' };
+    let genState: Awaited<ReturnType<typeof chatRepo.findGenerationStateBySourceChatId>>;
+    try {
+      genState = await chatRepo.findGenerationStateBySourceChatId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId
+      });
+    } catch {
+      // DAL I1：DB 瞬时读错绝不可降级为 null/inactive，返回 uncertain 保持 406 或等待轮询复核。
+      return { kind: 'uncertain', ...(expectedRunId ? { runId: expectedRunId } : {}) };
+    }
+    if (!genState || genState.genFinalized !== false || !genState.genRunId) {
+      return { kind: 'inactive' };
+    }
+    if (expectedRunId && genState.genRunId !== expectedRunId) {
+      return { kind: 'inactive' };
+    }
+    try {
+      const runState = await workflowRunStateStore.getState(genState.genRunId);
+      if (runState?.phase === 'running' || runState?.phase === 'scheduled') {
+        return {
+          kind: 'active',
+          runId: genState.genRunId,
+          epoch: Math.max(1, runState.epoch)
+        };
+      }
+      return { kind: 'inactive' };
+    } catch {
+      return { kind: 'uncertain', runId: genState.genRunId };
+    }
+  };
+
   await assertChatExists();
   const initialLease = await readLeaseState();
   const {
     status: chatGenerateStatus,
     token: leaseToken,
-    runId,
-    epoch,
+    runId: initialLeaseRunId,
+    epoch: initialLeaseEpoch,
     streamResumeEnabled
   } = initialLease;
 
+  let activeRunId = initialLeaseRunId;
+  let activeEpoch = initialLeaseEpoch;
+  let uncertainActiveRun = false;
+
   // Chat has been completed, no need to catch up history items and resume stream
   if (chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
-    await makeSureTheCompletedChatHasBeenRead();
-    const completedChat = await findCompletedChat();
+    const fallbackActiveRun = await checkActiveRunInDbAndRedis();
+    if (fallbackActiveRun.kind === 'inactive') {
+      await makeSureTheCompletedChatHasBeenRead();
+      const completedChat = await findCompletedChat();
 
-    if (!respondWithSse) {
-      return completedChat;
+      if (!respondWithSse) {
+        return completedChat;
+      }
+
+      initSseResponse(res);
+      await writeCompletedChatAndDone(completedChat);
+      res.end();
+      return;
     }
-
-    initSseResponse(res);
-    await writeCompletedChatAndDone(completedChat);
-    res.end();
-    return;
+    if (fallbackActiveRun.kind === 'active') {
+      activeRunId = fallbackActiveRun.runId;
+      activeEpoch = fallbackActiveRun.epoch;
+    } else {
+      activeRunId = fallbackActiveRun.runId;
+      uncertainActiveRun = true;
+    }
   }
 
   if (!respondWithSse) {
@@ -325,16 +386,38 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   initSseResponse(res);
 
+  const isRoundInactive = async (expected: {
+    token?: string;
+    runId?: string;
+  }): Promise<boolean> => {
+    let leaseState: Awaited<ReturnType<typeof getChatGenerationLeaseState>>;
+    try {
+      leaseState = await getChatGenerationLeaseState({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        fallbackOnError: false
+      });
+    } catch {
+      // Redis 读租约瞬时失败按未知处理，继续轮询而非误判本轮已结束。
+      return false;
+    }
+    if (!isInitialRoundEnded(leaseState, expected)) return false;
+    return (await checkActiveRunInDbAndRedis(expected.runId)).kind === 'inactive';
+  };
+
   // 合并收口非流式（stream=false）与不可续流（unavailableState）的等待释租回读路径：
   // 统一具名解绑 req.off('close')，超时且未关闭时写出 [DONE] 并必调 res.end() 防止 SSE 连接永久悬空。
   const waitLeaseReleaseAndComplete = async ({
     expected,
     unavailableState,
-    pollIntervalMs
+    pollIntervalMs,
+    checkDbRunState = false
   }: {
     expected: { token?: string; runId?: string };
     unavailableState?: Awaited<ReturnType<typeof getStreamResumeUnavailableState>>;
     pollIntervalMs?: number;
+    checkDbRunState?: boolean;
   }) => {
     const onClose = () => {
       res.end();
@@ -349,8 +432,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         ...(pollIntervalMs !== undefined
           ? { getIntervalMs: () => pollIntervalMs, immediatePing: true }
           : {}),
-        check: async () =>
-          isInitialRoundEnded(await readLeaseState(), expected) ? true : undefined
+        check: async () => {
+          const ended = checkDbRunState
+            ? await isRoundInactive(expected)
+            : isInitialRoundEnded(await readLeaseState(), expected);
+          return ended ? true : undefined;
+        }
       });
       if (!isResponseClosed(res)) {
         if (completed) {
@@ -365,14 +452,28 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   };
 
-  // 非流式（stream=false）生成租约：不订阅空流，直接等待本轮租约释放后回读完整持久化记录推送。
-  if (streamResumeEnabled === false) {
-    await waitLeaseReleaseAndComplete({ expected: { token: leaseToken } });
+  if (uncertainActiveRun) {
+    await waitLeaseReleaseAndComplete({
+      expected: { runId: activeRunId, token: leaseToken },
+      unavailableState: { reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable },
+      pollIntervalMs: resumeUnavailablePollIntervalMs,
+      checkDbRunState: true
+    });
     return;
   }
 
-  // 新版实时流路径：租约携带 runId 时先核对是否标记不可续流（如辅助生成降级），再订阅进程单例 WorkflowStreamMux。
-  if (runId) {
+  // 非流式（stream=false）生成租约：不订阅空流，直接等待本轮租约释放后回读完整持久化记录推送。
+  if (streamResumeEnabled === false) {
+    await waitLeaseReleaseAndComplete({
+      expected: { token: leaseToken, ...(activeRunId ? { runId: activeRunId } : {}) },
+      checkDbRunState: true
+    });
+    return;
+  }
+
+  // 新版实时流路径：租约携带 runId（或由 DB + wf:run 恢复到活跃 runId）时先核对不可续流标记，再订阅进程单例 WorkflowStreamMux。
+  if (activeRunId) {
+    const runId = activeRunId;
     const unavailableState = await getStreamResumeUnavailableState({
       teamId,
       sourceType,
@@ -384,14 +485,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       await waitLeaseReleaseAndComplete({
         expected: { runId, token: leaseToken },
         unavailableState,
-        pollIntervalMs: resumeUnavailablePollIntervalMs
+        pollIntervalMs: resumeUnavailablePollIntervalMs,
+        checkDbRunState: true
       });
       return;
     }
 
     writeSseEvent(res, StreamResumePhaseEvent, StreamResumePhaseEnum.catchup);
 
-    const streamEpoch = epoch ?? 1;
+    const streamEpoch = activeEpoch ?? 1;
     const finished = Promise.withResolvers<'terminal' | 'zombie' | 'overflow' | 'closed'>();
     let settled = false;
     let drainAttached = false;
@@ -432,12 +534,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
     };
     req.on('close', handleReqClose);
+    // 10s 定时注释心跳，防止长耗时节点静默期或代次切换间隙被代理/网关提前断开 `/resume` 长连接。
+    const resumePingTimer = setInterval(() => {
+      if (isResponseClosed(res)) return;
+      writeSseComment(res, 'ping');
+    }, 10_000);
+    resumePingTimer.unref?.();
 
     try {
       const sub = await getWorkflowStreamMux().subscribe({
         runId,
         epoch: streamEpoch,
         canReadModerationRecords,
+        supportsStreamReset: true,
         idleTimeoutMs: WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS,
         onSubscription: (handle) => {
           subscription = handle;
@@ -453,7 +562,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             chatId,
             fallbackOnError: false
           });
-          return !isInitialRoundEnded(current, { runId });
+          if (!isInitialRoundEnded(current, { runId })) {
+            return true;
+          }
+          // 透传 Redis 读异常由 Mux 视为未知并延后复检，不把瞬时网络错误误判为 run 已结束。
+          const runState = await workflowRunStateStore.getState(runId);
+          return runState?.phase === 'running' || runState?.phase === 'scheduled';
         },
         onCatchupComplete: ({ reachedTerminal }) => {
           if (!reachedTerminal && !isResponseClosed(res)) {
@@ -531,9 +645,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             getIntervalMs: () => resumeUnavailablePollIntervalMs,
             immediatePing: true,
             check: async () =>
-              isInitialRoundEnded(await readLeaseState(), { runId, token: leaseToken })
-                ? true
-                : undefined
+              (await isRoundInactive({ runId, token: leaseToken })) ? true : undefined
           });
           if (!isResponseClosed(res)) {
             if (completed) {
@@ -592,11 +704,34 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
               isInitialRoundEnded(await readLeaseState(), { runId }) ? true : undefined
           });
         } else if (outcome === 'zombie') {
-          // 护栏 ③ 兜底：失租且最终补拉仍无终止帧，直接回读持久化记录并结束恢复。
-          await writeCompletedChatAndDone();
+          // 护栏 ③ 兜底：若 DB + wf:run 确认本轮仍在运行/排队（如租约过期或 Stream Redis 瞬时异常），
+          // 严禁误发空 AI 的 resumeCompleted，转入不可续流等待直至本轮权威结束再回读持久化记录。
+          const activeAfterZombie = await checkActiveRunInDbAndRedis(runId);
+          if (activeAfterZombie.kind !== 'inactive') {
+            writeResumeUnavailable(res, {
+              reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable,
+              ...(leaseToken ? { token: leaseToken } : {})
+            });
+            const completed = await pollUntil({
+              getIntervalMs: () => resumeUnavailablePollIntervalMs,
+              immediatePing: true,
+              check: async () =>
+                (await isRoundInactive({ runId, token: leaseToken })) ? true : undefined
+            });
+            if (!isResponseClosed(res)) {
+              if (completed) {
+                await writeCompletedChatAndDone();
+              } else {
+                writeSseEvent(res, 'done', '[DONE]');
+              }
+            }
+          } else {
+            await writeCompletedChatAndDone();
+          }
         }
       }
     } finally {
+      clearInterval(resumePingTimer);
       req.off?.('close', handleReqClose);
       if (drainAttached) {
         res.off?.('drain', handleDrain);

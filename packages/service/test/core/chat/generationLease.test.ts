@@ -523,12 +523,12 @@ describe('chat generation lease', () => {
     expect(onLeaseLost).toHaveBeenCalledTimes(1);
   });
 
-  it('omits runId and marks streamResumeEnabled=false for non-streaming requests, and reports releaseIfOwned=true when owned', async () => {
+  it('retains runId for run-scoped stop routing while marking streamResumeEnabled=false for non-streaming requests, and reports releaseIfOwned=true when owned', async () => {
     const nonStreamLease = await startLease({
       ...params,
       responseChatItemId: 'resp-nonstream-1',
       leaseToken: 'nonstream-token-1',
-      runId: 'run-should-not-expose',
+      runId: 'run-nonstream-stop-routing',
       streamResumeEnabled: false
     });
     expect(nonStreamLease).toBeDefined();
@@ -537,6 +537,8 @@ describe('chat generation lease', () => {
     expect(state).toEqual({
       status: ChatGenerateStatusEnum.generating,
       token: 'nonstream-token-1',
+      runId: 'run-nonstream-stop-routing',
+      epoch: 1,
       streamResumeEnabled: false
     });
 

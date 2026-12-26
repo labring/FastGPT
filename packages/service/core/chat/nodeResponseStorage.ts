@@ -163,11 +163,12 @@ const slimNodeResponseData = (response: ChatHistoryItemResType): ChatHistoryItem
     moduleName: response.moduleName
   };
 
-  ['parentId', 'moduleLogo', 'model', 'embeddingModel', 'rerankModel'].forEach((key) =>
+  ['parentId', 'moduleLogo', 'model', 'embeddingModel', 'rerankModel', 'runId'].forEach((key) =>
     keepString(data, source, key)
   );
 
   const numberKeys = [
+    'runEpoch',
     'runningTime',
     'tokens',
     'inputTokens',
@@ -376,7 +377,7 @@ const normalizeReadQuoteItem = (
 export const normalizeChatItemResponsePreviewData = (
   data: ChatItemResponsePreviewData
 ): ChatHistoryItemResType => {
-  const { quoteList, ...rest } = data;
+  const { quoteList, runId: _runId, runEpoch: _runEpoch, ...rest } = data;
   return {
     ...rest,
     id: data.id ?? '',
@@ -405,6 +406,8 @@ export const composeNodeResponseDetail = (
       quoteList,
       retrievalResults,
       childTotalPoints: _childTotalPoints,
+      runId: _runId,
+      runEpoch: _runEpoch,
       agentPlanStatus,
       historyPreview,
       searchMode,
@@ -545,6 +548,8 @@ export class WorkflowNodeResponseWriter {
   private readonly tx?: DbSession;
   private readonly persistToDb: boolean;
   private readonly retainInMemory: boolean;
+  private readonly runId?: string;
+  private readonly runEpoch?: number;
   // 子 workflow 可能共享同一个 writer，并发 record 必须串行化，才能保证写入顺序稳定。
   private writeQueue = Promise.resolve();
   private failedFlushCount = 0;
@@ -555,6 +560,8 @@ export class WorkflowNodeResponseWriter {
     tx,
     persistToDb = true,
     retainInMemory = false,
+    runId,
+    runEpoch,
     ...base
   }: CreateRowsParams & {
     repo?: ChatItemResponseWriterRepo;
@@ -562,6 +569,8 @@ export class WorkflowNodeResponseWriter {
     tx?: DbSession;
     persistToDb?: boolean;
     retainInMemory?: boolean;
+    runId?: string;
+    runEpoch?: number;
   }) {
     this.repo = repo;
     this.batchSize = batchSize;
@@ -569,6 +578,26 @@ export class WorkflowNodeResponseWriter {
     this.tx = tx;
     this.persistToDb = persistToDb;
     this.retainInMemory = retainInMemory;
+    this.runId = runId;
+    this.runEpoch = runEpoch;
+  }
+
+  private stampRunEpochOnNodeResponse(response: ChatHistoryItemResType): ChatHistoryItemResType {
+    if (!this.runId && this.runEpoch === undefined) {
+      return response;
+    }
+    const stamped: Record<string, unknown> = {
+      ...response,
+      ...(this.runId ? { runId: this.runId } : {}),
+      ...(this.runEpoch !== undefined ? { runEpoch: this.runEpoch } : {})
+    };
+    for (const field of childrenResponseFields) {
+      const children = response[field];
+      if (Array.isArray(children) && children.length > 0) {
+        stamped[field] = children.map((child) => this.stampRunEpochOnNodeResponse(child));
+      }
+    }
+    return stamped as ChatHistoryItemResType;
   }
 
   /**
@@ -614,15 +643,22 @@ export class WorkflowNodeResponseWriter {
       ...this.base,
       nodeResponses
     });
+    const stampedRows =
+      this.runId || this.runEpoch !== undefined
+        ? rows.map((row) => ({
+            ...row,
+            data: this.stampRunEpochOnNodeResponse(row.data)
+          }))
+        : rows;
     await this.enqueue(async () => {
       if (this.closed) return;
-      this.buffer.push(...rows);
-      this.retainFlatRows(rows);
+      this.retainFlatRows(stampedRows);
       if (!this.persistToDb) {
         // 只保留内存详情的 writer 不保留待写 buffer，避免触达 Mongo 事务。
         this.buffer = [];
         return;
       }
+      this.buffer.push(...stampedRows);
       if (this.buffer.length >= this.batchSize) {
         await this.flushBufferedRows();
       }
@@ -898,6 +934,11 @@ export class WorkflowNodeResponseWriter {
     return this.buffer.length === 0;
   }
 
+  /** 返回本轮非事务路径中落库失败（含瘦身兜底后仍失败）的分片次数（只读）。 */
+  getFailedFlushCount(): number {
+    return this.failedFlushCount;
+  }
+
   /** 返回本轮请求内保留的 flat nodeResponses。未开启 retainInMemory 时恒为空数组。 */
   getFlatNodeResponses(): ChatHistoryItemResType[] {
     return this.flatResponseRows.map((row) => row.data);
@@ -912,18 +953,24 @@ export const createWorkflowNodeResponseWriter = ({
   repo,
   persistToDb = true,
   retainInMemory = false,
+  runId,
+  runEpoch,
   ...params
 }: CreateRowsParams & {
   tx?: DbSession;
   repo?: ChatItemResponseWriterRepo;
   persistToDb?: boolean;
   retainInMemory?: boolean;
+  runId?: string;
+  runEpoch?: number;
 }) => {
   return new WorkflowNodeResponseWriter({
     ...params,
     repo,
     tx,
     persistToDb,
-    retainInMemory
+    retainInMemory,
+    runId,
+    runEpoch
   });
 };

@@ -1,19 +1,38 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
+import {
+  workflowRealtimeMQService,
+  type WorkflowRealtimeJobData
+} from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
+import {
+  MAX_WORKFLOW_RECOVERY_EPOCHS,
+  workflowRunStateStore,
+  type WorkflowRunRecoveryReason,
+  type WorkflowRunRecoveryTrigger,
+  type WorkflowRunState
+} from '@fastgpt/dal/redis/workflow/runState';
 import {
   workflowRunPayloadStore,
   type WorkflowRunInputPayload,
   type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
-import type {
-  WorkflowStreamTerminalPayload,
-  WorkflowTransportErrorPayload
+import {
+  workflowStreamStore,
+  type ParsedWorkflowStreamEntry,
+  type WorkflowStreamTerminalPayload,
+  type WorkflowTransportErrorPayload
 } from '@fastgpt/dal/redis/workflow/stream';
 import { isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import {
   ChatGenerateStatusEnum,
+  isSkipSaveChatId,
   NO_RECORD_CHAT_ID,
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import type { HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
+import type {
+  AIChatItemValueItemType,
+  HistoricalChatItemType
+} from '@fastgpt/global/core/chat/type';
 import { concatHistories } from '@fastgpt/global/core/chat/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { processError } from '../../../common/response';
@@ -24,29 +43,37 @@ import {
 } from '../../../common/system/abort';
 import { runWithTraceCarrier } from '../../../common/tracing/client';
 import { getChatItems } from '../../chat/controller';
+import { supportsChatGenerationEpoch } from '../../chat/generationEpoch';
 import {
+  acquireOrTakeoverChatGenerationLeaseForRecovery,
+  CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS,
   getChatGenerationLeaseState,
+  renewChatGenerationLeaseByToken,
   takeoverChatGenerationLease,
   type WorkerChatGenerationLeaseHandle
 } from '../../chat/generationLease';
 import {
+  claimChatGenerationEpoch,
   finalizeChatRound,
   failChatRound,
   updateInteractiveChat,
   type Props as SaveChatProps
 } from '../../chat/saveChat';
+import { delAgentRuntimeStopSign, shouldWorkflowStop } from '../../chat/stop';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
-import { createChatStopController } from '../../chat/stop';
 import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
-import type { WorkflowStreamWriter } from '../stream/writer';
+import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
+import { WorkflowStepMemoContext } from '../memo/context';
+import {
+  extractPartialAssistantResponsesFromStreamEntries,
+  WorkflowStreamWriter
+} from '../stream/writer';
+import { createWorkflowEpochAuthority, WorkflowEpochSupersededError } from './epochAuthority';
 import { WORKFLOW_INTERRUPTED_I18N_MESSAGE, WorkflowServiceUnavailableError } from './errors';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
-
-/** 构造按 `runId` 严格隔离的停止信号键后缀（供 `v1` 断连取消独占，杜绝跨轮次污染同 `chatId` 的新轮次）。 */
-export const buildWorkflowRunStopSignalChatId = (runId: string): string => `run:${runId}`;
 
 /**
  * 统一将 Worker 侧抛出的任意异常经 `processError` 脱敏并序列化为结构化跨进程错误载荷，
@@ -78,40 +105,107 @@ export const getScheduleFailure = (
       }
     : undefined;
 
-/** 统一提交工作流交互续跑或普通预创建轮次并标记 `finalized`（被 `appChat` / `appTest` / `skillDebug` 复用）。 */
+/** 实时工作流 Worker（`appChat` / `appTest` / `skillDebug`）共享的执行与恢复选项。 */
+export type RealtimeWorkerExecutionOptions = {
+  writer: WorkflowStreamWriter;
+  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
+  /** 可选本机降级直跑下由 HTTP 持租端透传的明确失租信号（续租 CAS 返回 false），统一阻断迟到 DB 写入。 */
+  leaseLostSignal?: AbortSignal;
+  /** 可选本机降级直跑下由执行器在 DB 终态落盘后立即调用的幂等释租回调（独立于慢客户端读流速度）。 */
+  releaseLocalLease?: () => Promise<void> | void;
+  /** 为 true 时表示本机进程内执行（未落盘 Redis `wf:input`），跳过冗余 Redis 读写。 */
+  isLocalExecution?: boolean;
+  /** 为 true 时表示阶段二 `epoch > 1` 接管续跑（停机交接或硬崩 stall 接管）。 */
+  isRecovery?: boolean;
+  /** 可选：触发本次续跑的来源原因（`shutdown` / `stall`，供 `streamReset` 控制事件透传）。 */
+  recoveryReason?: WorkflowRunRecoveryTrigger;
+  /** 上一代中断瞬间是否残留未落备忘的在途可见流（区分场景 1 中途崩与场景 2 已备忘后崩）。 */
+  recoveredWithDirtyVisibleStream?: boolean;
+  /** 为 true 时表示本轮已由阶段二队列在 Redis 建立并持有 `wf:run:{runId}`，启用原子终态认领与按代次条件清理。 */
+  ownsRunState?: boolean;
+  /** 接管续跑时从 `wf:run:{runId}` 继承的同一 `usageId`，避免跨代重复建账单头。 */
+  reusedUsageId?: string;
+};
+
+/** 判断本轮是否因服务端优雅停机中止且已成功交接给下一代次（被 `appChat` / `appTest` / `skillDebug` 复用）。 */
+export const tryHandoffWorkerOnShutdown = async ({
+  stopped,
+  stoppedByUser,
+  tryShutdownHandoff
+}: {
+  stopped?: boolean;
+  stoppedByUser?: boolean;
+  tryShutdownHandoff: () => Promise<boolean>;
+}): Promise<boolean> =>
+  Boolean(
+    stopped && !stoppedByUser && getWorkflowShutdownSignal().aborted && (await tryShutdownHandoff())
+  );
+
+/**
+ * 统一先原子认领当前代次终态权，再提交工作流交互续跑或普通预创建轮次并标记 `finalized`
+ * （被 `appChat` / `appTest` / `skillDebug` 复用）。
+ * 返回 `true` 表示已成功提交（或无需持久化）；返回 `false` 表示终态权认领或 DB 代次/占位守卫失配，
+ * 调用方须抑制后续副作用并静默退出。
+ */
 export const commitWorkerChatRound = async ({
+  claimTerminalAuthority,
   saveParams,
   activeCheckpoint,
   answeringInterrupt,
   shouldFinalizePreparedRound,
   markFinalized
 }: {
+  claimTerminalAuthority: () => Promise<boolean>;
   saveParams: SaveChatProps;
   activeCheckpoint?: ChatCheckpointDomainDTO;
   answeringInterrupt?: PendingInterruptEntry;
   shouldFinalizePreparedRound: boolean;
   markFinalized: () => void;
-}): Promise<void> => {
+}): Promise<boolean> => {
+  if (!(await claimTerminalAuthority())) {
+    return false;
+  }
+
+  let conflicted = false;
+  const shouldGuardPending = !saveParams.generationGuard && shouldFinalizePreparedRound;
+  const guardedSaveParams: SaveChatProps =
+    saveParams.generationGuard || shouldGuardPending
+      ? {
+          ...saveParams,
+          ...(shouldGuardPending ? { onlyIfPending: true } : {}),
+          onGenerationConflict: () => {
+            conflicted = true;
+            saveParams.onGenerationConflict?.();
+          }
+        }
+      : saveParams;
+
   if (activeCheckpoint && answeringInterrupt) {
     await updateInteractiveChat({
       activeCheckpoint,
       answeringInterrupt,
       shouldFinalizePreparedRound,
-      ...saveParams
+      ...guardedSaveParams
     });
   } else if (shouldFinalizePreparedRound) {
-    await finalizeChatRound(saveParams);
+    await finalizeChatRound(guardedSaveParams);
+  }
+  if (conflicted) {
+    return false;
   }
   markFinalized();
+  return true;
 };
 
 /** 构造停机中断时的统一落库 metadata 与 runtimeSummary，保证所有实时 Worker 口径一致。 */
 export const buildShutdownInterruptedFields = ({
   stopped,
+  stoppedByUser,
   metadata,
   workflowRuntimeSummary
 }: {
   stopped?: boolean;
+  stoppedByUser?: boolean;
   metadata?: Record<string, unknown>;
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
 }): {
@@ -119,7 +213,9 @@ export const buildShutdownInterruptedFields = ({
   metadata: Record<string, unknown> | undefined;
   workflowRuntimeSummary: WorkflowRuntimeSummaryType | undefined;
 } => {
-  const interruptedByShutdown = Boolean(stopped && getWorkflowShutdownSignal().aborted);
+  const interruptedByShutdown = Boolean(
+    stopped && !stoppedByUser && getWorkflowShutdownSignal().aborted
+  );
   if (!interruptedByShutdown) {
     return {
       interruptedByShutdown: false,
@@ -201,6 +297,319 @@ export type RealtimeWorkerLifecycleResult = {
   writeBeforeTerminal?: () => void;
   /** 可选：终止帧落盘后执行的非关键后置回调（如计费累加、外链回调推送）。 */
   afterFinish?: () => Promise<void> | void;
+  /** 为 true 时表示落库阶段命中代次 CAS 失配（被更新代次/轮次接管），须静默收口不发终态帧也不删共享载荷。 */
+  suppressedByGenerationConflict?: boolean;
+  /** 为 true 时表示优雅停机超时且双闸门安全放行，已主动交接给 `epoch + 1`，保留租约与 Redis 载荷静默退出。 */
+  handedOff?: boolean;
+};
+
+/** 从指定代次流中分批拉取已过审的可见部分回答文本，供硬崩红线中断收敛时回填 `chatitems.value`。 */
+const collectPartialAssistantResponsesFromPreviousEpoch = async ({
+  runId,
+  previousEpoch
+}: {
+  runId: string;
+  previousEpoch: number;
+}): Promise<AIChatItemValueItemType[]> => {
+  if (previousEpoch < 1) return [];
+  const entries: ParsedWorkflowStreamEntry[] = [];
+  let cursor = '-';
+  const pageSize = 200;
+  const maxPages = 50;
+
+  try {
+    for (let page = 0; page < maxPages; page++) {
+      const batch = await workflowStreamStore.rangeEntries({
+        runId,
+        epoch: previousEpoch,
+        start: cursor,
+        end: '+',
+        count: pageSize
+      });
+      if (batch.length === 0) break;
+      entries.push(...batch);
+      if (batch.length < pageSize) break;
+      cursor = `(${batch[batch.length - 1].id}`;
+    }
+  } catch (error) {
+    logger.warn('Failed to collect partial stream entries during redline interrupted recovery', {
+      runId,
+      previousEpoch,
+      error
+    });
+    return [];
+  }
+
+  return extractPartialAssistantResponsesFromStreamEntries(entries);
+};
+
+/** 判断当前任务是否关联需要持久化的真实会话记录。 */
+export const isPersistedChatRound = (input: {
+  shouldPersistChatRound: boolean;
+  chatId: string;
+}): boolean =>
+  Boolean(input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId));
+
+/**
+ * 统一判定当前任务是否允许启用多代次接管与节点备忘重放：
+ * - 非持久化无状态对话不依赖 `chats` 代次守卫，保持允许；
+ * - 持久化对话须准备阶段已锚定（`chatEpochArmed !== false`）且当前生效 `ChatRepository` 支持代次认领，
+ *   未适配方言回退为单轮执行并禁用无保护接管与备忘重放。
+ */
+export const canUsePersistedChatEpochRecovery = (input: {
+  shouldPersistChatRound: boolean;
+  chatId: string;
+  chatEpochArmed?: boolean;
+}): boolean =>
+  !isPersistedChatRound(input) || (input.chatEpochArmed !== false && supportsChatGenerationEpoch());
+
+export type InterruptedChatRoundSettlementStatus =
+  | 'settled'
+  | 'already_committed'
+  | 'superseded'
+  | 'unknown';
+
+/**
+ * 实时队列与定时任务共用的持久化轮次中断收尾器（统一有代次 CAS 与无代次兼容路径）：
+ * - `useEpochCas === true`：保持原 `claimChatGenerationEpoch` + `failChatRound({ generationGuard })` 条件写；
+ * - `useEpochCas === false`（未适配代次 CAS 的仓储）：遵循决策原子原则（DAL I2），
+ *   仅当 `shouldFinalizePreparedRound === true && responseChatItemId` 时进入 `failChatRound({ onlyIfPending: true })`，
+ *   在获取 `chats` 写锁后的同一事务内复核 AI 占位仍为空态；已提交返回 `'already_committed'`，状态不明返回 `'unknown'`。
+ */
+export const settleInterruptedChatRound = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  responseChatItemId,
+  shouldFinalizePreparedRound,
+  useEpochCas,
+  generationGuard,
+  error,
+  terminationReason,
+  partialAiValue
+}: {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  responseChatItemId?: string;
+  shouldFinalizePreparedRound: boolean;
+  useEpochCas: boolean;
+  generationGuard?: ChatGenerationEpochGuard;
+  error: Error;
+  terminationReason: string;
+  partialAiValue?: AIChatItemValueItemType[];
+}): Promise<InterruptedChatRoundSettlementStatus> => {
+  if (useEpochCas && generationGuard) {
+    const epochClaimed = await claimChatGenerationEpoch({
+      sourceType,
+      sourceId,
+      chatId,
+      genRunId: generationGuard.genRunId,
+      genEpoch: generationGuard.genEpoch
+    });
+    if (!epochClaimed) {
+      return 'superseded';
+    }
+    let conflicted = false;
+    const outcome = await failChatRound({
+      sourceType,
+      sourceId,
+      chatId,
+      responseChatItemId,
+      error,
+      generationGuard,
+      metadataPatch: {
+        terminationStatus: 'interrupted',
+        terminationReason
+      },
+      ...(partialAiValue?.length ? { partialAiValue } : {}),
+      onGenerationConflict: () => {
+        conflicted = true;
+      }
+    });
+    return conflicted ? 'superseded' : (outcome?.status ?? 'settled');
+  }
+
+  if (!shouldFinalizePreparedRound || !responseChatItemId) {
+    return 'unknown';
+  }
+
+  const outcome = await failChatRound({
+    sourceType,
+    sourceId,
+    chatId,
+    responseChatItemId,
+    error,
+    onlyIfPending: true,
+    metadataPatch: {
+      terminationStatus: 'interrupted',
+      terminationReason
+    },
+    ...(partialAiValue?.length ? { partialAiValue } : {})
+  });
+  return outcome?.status ?? 'settled';
+};
+
+/**
+ * 统一中断收口入口（硬崩 stall 达到重试上限、用户已停止、封口前崩溃、入队失败或缺失状态）：
+ * 1. 接管或重抢同 `runId` 租约（若已被不同 `runId` 新对话占领则放弃写库）；
+ * 2. 若为流式新创建轮次，从前一代流中回收已过审半截文本；
+ * 3. 通过 `settleInterruptedChatRound`（有代次走 CAS、无代次先核验权威 AI 占位）收敛 DB 终态；
+ * 4. 仅在确认需要补记中断（`settled`）时释放租约并写出终止错误帧解锁前端，已提交或状态不明时绝不发布相反终态。
+ */
+export const settleInterruptedRealtimeRun = async ({
+  input,
+  sourceType,
+  sourceId,
+  effectiveEpoch,
+  previousEpoch,
+  reason,
+  state,
+  setResult,
+  createWriter = (opts) => new WorkflowStreamWriter(opts)
+}: {
+  input: WorkflowRunInputPayload;
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  effectiveEpoch: number;
+  previousEpoch: number;
+  reason: WorkflowRunRecoveryReason | 'stopped' | 'enqueue_failed';
+  state?: WorkflowRunState;
+  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
+  createWriter?: (opts: { runId: string; epoch: number }) => WorkflowStreamWriter;
+}): Promise<void> => {
+  const terminationReason =
+    state?.reason === WORKFLOW_SHUTDOWN_STOP_REASON
+      ? WORKFLOW_SHUTDOWN_STOP_REASON
+      : reason === 'stopped'
+        ? 'stop'
+        : 'stall';
+  const interruptError = new Error(
+    terminationReason === WORKFLOW_SHUTDOWN_STOP_REASON
+      ? WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR
+      : WORKFLOW_INTERRUPTED_I18N_MESSAGE
+  );
+
+  let workerLease: WorkerChatGenerationLeaseHandle | undefined;
+  let leaseReleased = false;
+  let settlementStatus: InterruptedChatRoundSettlementStatus = 'settled';
+  let outcomeUnknown = false;
+  const releaseLease = async () => {
+    if (leaseReleased) return;
+    leaseReleased = true;
+    await workerLease?.release();
+  };
+
+  try {
+    if (input.lease) {
+      workerLease = await acquireOrTakeoverChatGenerationLeaseForRecovery({
+        sourceType: input.lease.sourceType,
+        sourceId: input.lease.sourceId,
+        chatId: input.lease.chatId,
+        expectedValue: state?.leaseExpectedValue ?? input.lease.expectedValue,
+        recovery: input.lease.recovery,
+        runId: input.runId,
+        epoch: effectiveEpoch
+      });
+      if (!workerLease.acquired) {
+        logger.warn('Interrupted takeover skipped because chat lease belongs to another run', {
+          runId: input.runId,
+          effectiveEpoch,
+          reason,
+          chatId: input.chatId
+        });
+        return;
+      }
+    }
+
+    const partialAiValue =
+      input.stream && input.shouldPersistChatRound && input.shouldFinalizePreparedRound
+        ? await collectPartialAssistantResponsesFromPreviousEpoch({
+            runId: input.runId,
+            previousEpoch
+          })
+        : [];
+
+    if (isPersistedChatRound(input)) {
+      const useEpochCas = canUsePersistedChatEpochRecovery(input);
+      settlementStatus = await settleInterruptedChatRound({
+        sourceType,
+        sourceId,
+        chatId: input.chatId,
+        responseChatItemId: input.responseChatItemId,
+        shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
+        useEpochCas,
+        generationGuard: useEpochCas
+          ? { genRunId: input.runId, genEpoch: effectiveEpoch }
+          : undefined,
+        error: interruptError,
+        terminationReason,
+        ...(partialAiValue.length > 0 ? { partialAiValue } : {})
+      });
+    }
+
+    if (settlementStatus !== 'settled') {
+      logger.warn('Interrupted takeover suppressed because chat round is not pending', {
+        runId: input.runId,
+        effectiveEpoch,
+        reason,
+        chatId: input.chatId,
+        settlementStatus
+      });
+      return;
+    }
+
+    const serializedError = serializeWorkflowTransportError(interruptError);
+    if (!input.stream) {
+      await setResult({
+        runId: input.runId,
+        epoch: effectiveEpoch,
+        status: 'error',
+        error: serializedError,
+        errorMessage: serializedError.message,
+        errorCode: serializedError.code,
+        errorData: serializedError.data
+      }).catch(() => undefined);
+    }
+
+    await releaseLease();
+
+    const terminalWriter = createWriter({ runId: input.runId, epoch: effectiveEpoch });
+    await terminalWriter.finish({
+      status: 'error',
+      error: serializedError,
+      hasResultPayload: !input.stream,
+      responseChatItemId: input.responseChatItemId
+    });
+  } catch (err) {
+    if (isDbTransactionOutcomeUnknownError(err)) {
+      outcomeUnknown = true;
+      workerLease?.handoff();
+    }
+    throw err;
+  } finally {
+    if (outcomeUnknown) {
+      workerLease?.handoff();
+    } else {
+      await releaseLease();
+      if (settlementStatus === 'settled' || settlementStatus === 'already_committed') {
+        await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
+        if (input.chatId && !isSkipSaveChatId(input.chatId)) {
+          await delAgentRuntimeStopSign({
+            sourceType,
+            sourceId,
+            chatId: input.chatId,
+            runId: input.runId
+          }).catch(() => undefined);
+        }
+      }
+      if (settlementStatus !== 'unknown') {
+        await workflowRunStateStore
+          .deleteStateIfEpochMatches({ runId: input.runId, expectedEpoch: effectiveEpoch })
+          .catch(() => undefined);
+      }
+    }
+  }
 };
 
 /**
@@ -222,45 +631,82 @@ export const runRealtimeWorkerLifecycle = async ({
   setResult,
   execute,
   onCleanupBeforeError,
-  listenRunScopedStopSignal = false,
-  abortSignal,
   leaseLostSignal,
   releaseLocalLease,
-  isLocalExecution = false
-}: {
+  isLocalExecution = false,
+  isRecovery = false,
+  recoveryReason,
+  recoveredWithDirtyVisibleStream = false,
+  ownsRunState = false,
+  reusedUsageId,
+  enqueueHandoffRun = (params) => workflowRealtimeMQService.enqueueRun(params),
+  hasHandoffJob = (params) => workflowRealtimeMQService.hasJob(params)
+}: RealtimeWorkerExecutionOptions & {
   input: WorkflowRunInputPayload;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
-  writer: WorkflowStreamWriter;
-  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
   execute: (params: {
     externalStopSignal: AbortSignal;
     isLeaseLost: () => boolean;
     markFinalized: () => void;
+    /** 落库/发终态前原子认领当前 epoch 终态发布权；返回 false 表示已被更高代次接管或封口，必须静默退出。 */
+    claimTerminalAuthority: () => Promise<boolean>;
+    generationGuard?: ChatGenerationEpochGuard;
+    stepMemoContext?: WorkflowStepMemoContext;
+    deferStopSignalCleanup?: boolean;
+    reusedUsageId?: string;
+    onUsageIdCreated?: (usageId: string) => Promise<void>;
+    tryShutdownHandoff: () => Promise<boolean>;
   }) => Promise<RealtimeWorkerLifecycleResult>;
   onCleanupBeforeError?: () => void;
-  /** 为 `v1` 开启按 `runId` 隔离的断连停止信号监听，与会话级 `chatId` 主动停止解耦，防跨轮误杀。 */
-  listenRunScopedStopSignal?: boolean;
-  /** 可选本机直跑模式下的内存中止信号（与失租及 run 级 Redis 停止信号合并为 `externalStopSignal`）。 */
-  abortSignal?: AbortSignal;
-  /** 可选本机降级直跑下由 HTTP 持租端透传的明确失租信号（续租 CAS 返回 false），统一阻断迟到 DB 写入。 */
-  leaseLostSignal?: AbortSignal;
-  /** 可选本机降级直跑下由执行器在 DB 终态落盘后立即调用的幂等释租回调（独立于慢客户端读流速度）。 */
-  releaseLocalLease?: () => Promise<void> | void;
-  /** 为 true 时表示本机进程内执行（未落盘 Redis `wf:input`，且 `v1` 断连走内存 `abortSignal`），跳过冗余 Redis 读写。 */
-  isLocalExecution?: boolean;
+  /** 可选覆盖优雅停机交接重投函数（单测可注入桩函数）。 */
+  enqueueHandoffRun?: (params: WorkflowRealtimeJobData) => Promise<unknown>;
+  /** 可选覆盖交接入队回执丢失时的任务存在性探测（单测可注入桩函数）。 */
+  hasHandoffJob?: (params: { runId: string; epoch: number }) => Promise<boolean>;
 }): Promise<void> => {
   return runWithTraceCarrier(input.requestContext, async () => {
     const leaseLostController = new AbortController();
     const isLeaseLost = () =>
       leaseLostController.signal.aborted || Boolean(leaseLostSignal?.aborted);
     let workerLease: WorkerChatGenerationLeaseHandle | undefined;
-    let runStopController: Awaited<ReturnType<typeof createChatStopController>> | undefined;
+    let payloadHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
     let finalized = false;
     let leaseReleased = false;
+    let epochClaimed = false;
+    const authority = createWorkflowEpochAuthority({
+      runId: input.runId,
+      epoch: input.epoch,
+      ownsRunState: ownsRunState && !isLocalExecution,
+      getChatScope: () =>
+        input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId)
+          ? { sourceType, sourceId, chatId: input.chatId }
+          : undefined
+    });
+
+    const claimTerminalAuthority = async (): Promise<boolean> =>
+      (await authority.claimTerminal()) === 'claimed';
+    const persistedChat = isPersistedChatRound(input);
+    const canUseRecoveryAndMemo =
+      !persistedChat ||
+      ((!isLocalExecution || Boolean(input.chatEpochArmed)) &&
+        canUsePersistedChatEpochRecovery(input));
+    // 跨进程队列模式与经真实 preChatRound 预锚定的本机高水位降级直跑均启用 DB 多代次 CAS，
+    // 未适配方言（canUseRecoveryAndMemo=false）及未预锚定的单测 mock 本机直跑回退既有单轮语义。
+    const activeGenerationGuard: ChatGenerationEpochGuard | undefined =
+      persistedChat && canUseRecoveryAndMemo
+        ? { genRunId: input.runId, genEpoch: input.epoch }
+        : undefined;
+
+    const renewRunRedisTtls = async () => {
+      if (isLocalExecution || isLeaseLost() || authority.shouldPreserveSharedResources()) return;
+      await Promise.allSettled([
+        workflowRunPayloadStore.touchInput(input.runId),
+        workflowRunStateStore.touchState(input.runId)
+      ]);
+    };
 
     const releaseOwnedLease = async () => {
-      if (leaseReleased) return;
+      if (leaseReleased || authority.shouldPreserveSharedResources()) return;
       leaseReleased = true;
       await workerLease?.release();
       if (releaseLocalLease) {
@@ -268,7 +714,92 @@ export const runRealtimeWorkerLifecycle = async ({
       }
     };
 
+    const tryShutdownHandoff = async (): Promise<boolean> => {
+      if (
+        isLocalExecution ||
+        !ownsRunState ||
+        !canUseRecoveryAndMemo ||
+        isLeaseLost() ||
+        authority.shouldPreserveSharedResources() ||
+        input.epoch >= MAX_WORKFLOW_RECOVERY_EPOCHS
+      ) {
+        return false;
+      }
+
+      const handoffLeaseValue = workerLease?.leaseValue ?? input.lease?.expectedValue ?? '';
+      const handoffOutcome = await authority.handoffShutdown({
+        maxEpochs: MAX_WORKFLOW_RECOVERY_EPOCHS,
+        leaseExpectedValue: handoffLeaseValue,
+        checkStopped:
+          input.chatId && !isSkipSaveChatId(input.chatId)
+            ? () =>
+                shouldWorkflowStop({
+                  sourceType,
+                  sourceId,
+                  chatId: input.chatId,
+                  runId: input.runId
+                })
+            : undefined,
+        touchSharedPayload: async () => {
+          await Promise.allSettled([
+            workflowRunPayloadStore.touchInput(input.runId),
+            ...(input.lease && handoffLeaseValue
+              ? [
+                  renewChatGenerationLeaseByToken({
+                    sourceType: input.lease.sourceType,
+                    sourceId: input.lease.sourceId,
+                    chatId: input.lease.chatId,
+                    expectedValue: handoffLeaseValue
+                  })
+                ]
+              : [])
+          ]);
+        },
+        enqueueNextEpoch: (nextEpoch) =>
+          enqueueHandoffRun({
+            runId: input.runId,
+            epoch: nextEpoch,
+            kind: input.kind
+          }),
+        hasNextJob: (nextEpoch) => hasHandoffJob({ runId: input.runId, epoch: nextEpoch })
+      });
+
+      if (handoffOutcome.status === 'handed_off' || handoffOutcome.status === 'superseded') {
+        workerLease?.handoff();
+        return true;
+      }
+      logger.info('Workflow shutdown handoff blocked; settling locally as interrupted', {
+        runId: input.runId,
+        epoch: input.epoch,
+        reason: handoffOutcome.reason
+      });
+      return false;
+    };
+
+    const onUsageIdCreated =
+      isLocalExecution || !ownsRunState
+        ? undefined
+        : async (usageId: string) => {
+            const patchOutcome = await authority.patchMetadata({ usageId });
+            if (patchOutcome === 'superseded') {
+              throw new WorkflowEpochSupersededError(input.runId, input.epoch);
+            }
+          };
+
     const finishLeaseLost = async () => {
+      // 若已被更高代次接管（如旧 Worker GC 卡顿丢锁后 epoch=2 已接手），静默退出绝不发旧终态帧或覆盖非流式结果。
+      if (!(await claimTerminalAuthority())) {
+        logger.warn(
+          'Workflow generation lease lost after successor epoch takeover; aborting silently',
+          {
+            runId: input.runId,
+            epoch: input.epoch,
+            chatId: input.chatId
+          }
+        );
+        writer.dispose();
+        return;
+      }
       logger.warn('Workflow generation lease lost; aborting without DB persistence', {
         runId: input.runId,
         epoch: input.epoch,
@@ -298,7 +829,10 @@ export const runRealtimeWorkerLifecycle = async ({
 
     try {
       if (input.lease) {
-        workerLease = await takeoverChatGenerationLease({
+        const leaseAcquireFn = isRecovery
+          ? acquireOrTakeoverChatGenerationLeaseForRecovery
+          : takeoverChatGenerationLease;
+        workerLease = await leaseAcquireFn({
           sourceType: input.lease.sourceType,
           sourceId: input.lease.sourceId,
           chatId: input.lease.chatId,
@@ -306,12 +840,14 @@ export const runRealtimeWorkerLifecycle = async ({
           recovery: input.lease.recovery,
           runId: input.runId,
           epoch: input.epoch,
-          onLeaseLost: () => leaseLostController.abort('lease_lost')
+          onLeaseLost: () => leaseLostController.abort('lease_lost'),
+          onHeartbeat: renewRunRedisTtls
         });
 
         if (!workerLease.acquired) {
-          // 若租约因排队拥塞 >60s 过期且当前无新轮次接管，幂等收敛已预创建的空白 AI 占位，避免 DB 残留空记录。
-          if (input.shouldPersistChatRound && input.shouldFinalizePreparedRound) {
+          // 若租约因排队拥塞 >60s 过期且当前无新轮次接管，必须先认领本代次终态权并带 DB CAS（仅清理未认领 genEpoch=0 且未完成的同 runId 空占位），
+          // 杜绝首代在初始化闸门后、接租前暂停，待第二代提交释租后恢复误把成功答复写成 queue_timeout。
+          if (!isRecovery && input.shouldPersistChatRound && input.shouldFinalizePreparedRound) {
             const currentLease = await getChatGenerationLeaseState({
               sourceType: input.lease.sourceType,
               sourceId: input.lease.sourceId,
@@ -319,48 +855,72 @@ export const runRealtimeWorkerLifecycle = async ({
               fallbackOnError: true
             });
             if (currentLease.status !== ChatGenerateStatusEnum.generating) {
-              await failChatRound({
-                sourceType,
-                sourceId,
-                chatId: input.chatId,
-                responseChatItemId: input.responseChatItemId,
-                error: new WorkflowServiceUnavailableError({
-                  reason: 'queue_timeout',
-                  message: 'Workflow generation lease expired before worker started'
-                })
-              }).catch((cleanupErr) => {
-                logger.warn('Failed to fail orphaned prepared chat round after lease miss', {
-                  runId: input.runId,
+              const terminalOutcome = await authority.claimTerminal('queue_timeout');
+              if (terminalOutcome === 'claimed') {
+                const failOutcome = await failChatRound({
+                  sourceType,
+                  sourceId,
                   chatId: input.chatId,
-                  error: cleanupErr
+                  responseChatItemId: input.responseChatItemId,
+                  error: new WorkflowServiceUnavailableError({
+                    reason: 'queue_timeout',
+                    message: 'Workflow generation lease expired before worker started'
+                  }),
+                  ...(activeGenerationGuard
+                    ? {
+                        ...(input.chatEpochArmed
+                          ? { generationGuard: { genRunId: input.runId, genEpoch: 0 } }
+                          : { fenceRunId: input.runId }),
+                        onGenerationConflict: () => {
+                          authority.markSuperseded();
+                        }
+                      }
+                    : { onlyIfPending: true })
+                }).catch((cleanupErr) => {
+                  if (isDbTransactionOutcomeUnknownError(cleanupErr)) {
+                    authority.markUnknown();
+                    throw cleanupErr;
+                  }
+                  logger.warn('Failed to fail orphaned prepared chat round after lease miss', {
+                    runId: input.runId,
+                    chatId: input.chatId,
+                    error: cleanupErr
+                  });
+                  return undefined;
                 });
-              });
+                if (
+                  failOutcome?.status === 'already_committed' ||
+                  failOutcome?.status === 'superseded'
+                ) {
+                  authority.markSuperseded();
+                }
+              }
             }
           }
           writer.dispose();
           return;
         }
+
+        if (!isLocalExecution && ownsRunState && workerLease.leaseValue) {
+          const patchOutcome = await authority.patchMetadata({
+            leaseExpectedValue: workerLease.leaseValue
+          });
+          if (patchOutcome === 'superseded') {
+            writer.dispose();
+            return;
+          }
+        }
+      } else if (!isLocalExecution) {
+        // 无会话租约的纯实时 Run（如无持久化 /v1）同样按 10s 周期续期 wf:input 与 wf:run TTL。
+        payloadHeartbeatTimer = setInterval(() => {
+          void renewRunRedisTtls();
+        }, CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+        payloadHeartbeatTimer.unref?.();
       }
 
-      if (listenRunScopedStopSignal && !isLocalExecution) {
-        runStopController = await createChatStopController({
-          sourceType,
-          sourceId,
-          chatId: buildWorkflowRunStopSignalChatId(input.runId)
-        });
-      }
-      const stopSignals: AbortSignal[] = [leaseLostController.signal];
-      if (leaseLostSignal) {
-        stopSignals.push(leaseLostSignal);
-      }
-      if (runStopController) {
-        stopSignals.push(runStopController.stopSignal);
-      }
-      if (abortSignal) {
-        stopSignals.push(abortSignal);
-      }
-      const externalStopSignal =
-        stopSignals.length === 1 ? stopSignals[0] : AbortSignal.any(stopSignals);
+      const externalStopSignal = leaseLostSignal
+        ? AbortSignal.any([leaseLostController.signal, leaseLostSignal])
+        : leaseLostController.signal;
 
       // 若本机降级直跑在排队/启动前已明确失租，绝不启动执行或触碰 DB，直接结束本轮流。
       if (isLeaseLost()) {
@@ -368,19 +928,198 @@ export const runRealtimeWorkerLifecycle = async ({
         return;
       }
 
+      // 原子推进 chats.{genRunId, genEpoch}，作为数据库层多代次防双写的第一道守卫。
+      if (activeGenerationGuard) {
+        epochClaimed = await claimChatGenerationEpoch({
+          sourceType,
+          sourceId,
+          chatId: input.chatId,
+          genRunId: activeGenerationGuard.genRunId,
+          genEpoch: activeGenerationGuard.genEpoch
+        });
+        if (!epochClaimed) {
+          // 区分「同 runId 已被更高代次接管」与「首次认领时会话已删或被新轮覆盖」：
+          // 同 runId 已被高代次接管时静默让位，绝不清理继任者依赖的 wf:input/wf:run；
+          // 否则本 runId 已永久失效，立即写终态错误帧并清理本 runId 的 Redis 热键解锁等待中的观察者。
+          if (input.epoch > 1 || !(await claimTerminalAuthority())) {
+            authority.markSuperseded();
+            logger.warn(
+              'Workflow generation epoch claim rejected (superseded by higher epoch); aborting without execution',
+              {
+                runId: input.runId,
+                epoch: input.epoch,
+                chatId: input.chatId
+              }
+            );
+            writer.dispose();
+            return;
+          }
+
+          logger.warn(
+            'Workflow generation epoch=1 claim rejected (chat deleted or replaced by newer round); emitting terminal error',
+            {
+              runId: input.runId,
+              epoch: input.epoch,
+              chatId: input.chatId
+            }
+          );
+          const claimErr = serializeWorkflowTransportError(
+            new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
+          );
+          if (!input.stream) {
+            await setResult({
+              runId: input.runId,
+              epoch: input.epoch,
+              status: 'error',
+              error: claimErr,
+              errorMessage: claimErr.message,
+              errorCode: claimErr.code,
+              errorData: claimErr.data
+            }).catch(() => undefined);
+          }
+          await releaseOwnedLease();
+          await writer.finish({
+            status: 'error',
+            error: claimErr,
+            hasResultPayload: !input.stream
+          });
+          return;
+        }
+      }
+
+      // 方案 A（V1/V2 统一恢复）：
+      // - 支持 streamReset 的客户端（Web）：续跑必发 streamReset 并回放已备忘输出与卡片；
+      // - 不支持 streamReset 的纯追加流式客户端：
+      //   * 场景 1（recoveredWithDirtyVisibleStream=true，流式节点中途崩溃）：后端仍照常跑完并落库完整答案，
+      //     同时在流首发出 streamReset 触发 HTTP 层以显式错误关闭脏连接（绝不拼接半截旧文本 + 新文本）；
+      //   * 场景 2（recoveredWithDirtyVisibleStream=false，流式节点已备忘、下游节点崩溃）：不发 streamReset，
+      //     不回放已备忘文本，无缝续流后续节点输出。
+      const shouldReplayMemoizedOutput = Boolean(
+        isRecovery && input.stream && input.supportsStreamReset
+      );
+      const shouldEmitStreamReset = Boolean(
+        isRecovery && input.stream && (input.supportsStreamReset || recoveredWithDirtyVisibleStream)
+      );
+      const needsVisibleStreamTracking = Boolean(
+        ownsRunState && !isLocalExecution && input.stream && !input.supportsStreamReset
+      );
+      const stepMemoContext =
+        isLocalExecution || !ownsRunState || !canUseRecoveryAndMemo
+          ? undefined
+          : new WorkflowStepMemoContext({
+              runId: input.runId,
+              epoch: input.epoch,
+              teamId: input.teamId,
+              sourceType,
+              sourceId,
+              chatId: input.chatId,
+              responseChatItemId: input.responseChatItemId,
+              canPersistMemos: Boolean(
+                input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId)
+              ),
+              replayVisibleOutputOnMemoHit: shouldReplayMemoizedOutput,
+              verifyEpochActive: async () => {
+                if (isLeaseLost() || authority.shouldPreserveSharedResources()) {
+                  return false;
+                }
+                const currentState = await workflowRunStateStore
+                  .getState(input.runId)
+                  .catch(() => undefined);
+                return currentState?.phase === 'running' && currentState.epoch === input.epoch;
+              },
+              ...(needsVisibleStreamTracking
+                ? {
+                    onVisibleStreamStateChange: async (inFlight: boolean) => {
+                      const updated = await workflowRunStateStore.setInFlightVisibleStream({
+                        runId: input.runId,
+                        epoch: input.epoch,
+                        inFlight
+                      });
+                      if (inFlight && !updated) {
+                        throw new Error(
+                          `Failed to mark in-flight visible stream state in primary Redis (runId=${input.runId}, epoch=${input.epoch})`
+                        );
+                      }
+                    },
+                    flushVisibleStream: () => writer.flushVisibleFrames()
+                  }
+                : {})
+            });
+      if (stepMemoContext && needsVisibleStreamTracking) {
+        writer.setBeforeVisibleStreamWriteHook(() =>
+          stepMemoContext.ensureInFlightVisibleStreamPersisted()
+        );
+      }
+      if (stepMemoContext && input.epoch > 1) {
+        await stepMemoContext.preload();
+      }
+
       await writer.emitStarted();
+      if (shouldEmitStreamReset) {
+        // 若用户在续跑任务排队期间已发起主动停止，不清空前端已有气泡，直接交由执行内核快速收敛为 stopped。
+        const stoppedBeforeReset =
+          input.chatId && !isSkipSaveChatId(input.chatId)
+            ? await shouldWorkflowStop({
+                sourceType,
+                sourceId,
+                chatId: input.chatId,
+                runId: input.runId
+              }).catch(() => false)
+            : false;
+        if (!stoppedBeforeReset) {
+          const resetEvent = workflowSseEvent.streamReset({
+            epoch: input.epoch,
+            ...(recoveryReason ? { reason: recoveryReason } : {})
+          });
+          writer.writeControlSse({
+            event: resetEvent.event,
+            data: JSON.stringify(resetEvent.data)
+          });
+        }
+      }
 
       const outcome = await execute({
         externalStopSignal,
         isLeaseLost,
         markFinalized: () => {
           finalized = true;
-        }
+        },
+        claimTerminalAuthority,
+        generationGuard: epochClaimed ? activeGenerationGuard : undefined,
+        stepMemoContext,
+        deferStopSignalCleanup: Boolean(ownsRunState && !isLocalExecution),
+        reusedUsageId,
+        onUsageIdCreated,
+        tryShutdownHandoff
       });
 
-      // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，直接向本轮专属流收尾错误帧防观察者干等。
+      if (outcome.handedOff || authority.isHandedOff() || authority.isSuperseded()) {
+        writer.dispose();
+        return;
+      }
+
+      if (outcome.suppressedByGenerationConflict) {
+        authority.markSuperseded();
+        logger.warn(
+          'Workflow commit suppressed by generation epoch CAS conflict; skipping stream terminal and side effects',
+          {
+            runId: input.runId,
+            epoch: input.epoch,
+            chatId: input.chatId
+          }
+        );
+        writer.dispose();
+        return;
+      }
+
+      // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，经终态认领后再向本轮流收尾错误帧防观察者干等。
       if (isLeaseLost()) {
         await finishLeaseLost();
+        return;
+      }
+
+      if (!(await claimTerminalAuthority())) {
+        writer.dispose();
         return;
       }
 
@@ -396,25 +1135,84 @@ export const runRealtimeWorkerLifecycle = async ({
       onCleanupBeforeError?.();
       await writer.fence();
 
+      if (error instanceof WorkflowEpochSupersededError || authority.isSuperseded()) {
+        authority.markSuperseded();
+        writer.dispose();
+        return;
+      }
+
+      // 若此前因 Redis 超时导致权威状态未知，或底层 DB 事务提交结果未知（DAL I3，如 OceanBase 6225）：
+      // 严禁补写 failChatRound、发布 error 终态帧或清理共享运行状态/输入载荷，保留核验状态并原样上抛原错。
+      if (isDbTransactionOutcomeUnknownError(error) || authority.isUnknown()) {
+        authority.markUnknown();
+        workerLease?.handoff();
+        writer.dispose();
+        throw error;
+      }
+
+      // 异常路径同样经统一权威状态机认领当前 epoch 终态权；确认被接管则静默退出，结果未知则保留保护并上抛。
+      let terminalOutcome: 'claimed' | 'superseded';
+      try {
+        terminalOutcome = await authority.claimTerminal('error');
+      } catch {
+        workerLease?.handoff();
+        writer.dispose();
+        throw error;
+      }
+      if (terminalOutcome === 'superseded') {
+        writer.dispose();
+        return;
+      }
+
       let effectiveError: unknown = error;
       // 已明确失去生成租约时严禁再回写 DB，防止脑裂旧 Worker 覆写新接管轮次或历史消息状态。
       if (
         !finalized &&
         !isLeaseLost() &&
+        !authority.isSuperseded() &&
         input.shouldPersistChatRound &&
         input.shouldFinalizePreparedRound
       ) {
         try {
-          await failChatRound({
+          const failOutcome = await failChatRound({
             sourceType,
             sourceId,
             chatId: input.chatId,
             responseChatItemId: input.responseChatItemId,
-            error
+            error,
+            ...(epochClaimed && activeGenerationGuard
+              ? {
+                  generationGuard: activeGenerationGuard,
+                  onGenerationConflict: () => {
+                    authority.markSuperseded();
+                  }
+                }
+              : activeGenerationGuard
+                ? {
+                    fenceRunId: input.runId,
+                    onGenerationConflict: () => {
+                      authority.markSuperseded();
+                    }
+                  }
+                : { onlyIfPending: true })
           });
+          if (failOutcome?.status === 'already_committed' || failOutcome?.status === 'superseded') {
+            authority.markSuperseded();
+          }
         } catch (persistenceError) {
+          if (isDbTransactionOutcomeUnknownError(persistenceError)) {
+            authority.markUnknown();
+            workerLease?.handoff();
+            writer.dispose();
+            throw persistenceError;
+          }
           effectiveError = persistenceError;
         }
+      }
+
+      if (authority.isSuperseded()) {
+        writer.dispose();
+        return;
       }
 
       const serializedError = serializeWorkflowTransportError(effectiveError);
@@ -437,10 +1235,30 @@ export const runRealtimeWorkerLifecycle = async ({
         hasResultPayload: !input.stream
       });
     } finally {
-      await runStopController?.cleanup().catch(() => undefined);
-      await releaseOwnedLease();
-      if (!isLocalExecution) {
+      if (payloadHeartbeatTimer !== undefined) {
+        clearInterval(payloadHeartbeatTimer);
+        payloadHeartbeatTimer = undefined;
+      }
+      if (authority.shouldPreserveSharedResources()) {
+        workerLease?.handoff();
+      } else {
+        await releaseOwnedLease();
+      }
+      if (!isLocalExecution && !isLeaseLost() && authority.shouldCleanupOwnedResources()) {
         await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
+        if (ownsRunState) {
+          await workflowRunStateStore
+            .deleteStateIfEpochMatches({ runId: input.runId, expectedEpoch: input.epoch })
+            .catch(() => undefined);
+          if (input.chatId && !isSkipSaveChatId(input.chatId)) {
+            await delAgentRuntimeStopSign({
+              sourceType,
+              sourceId,
+              chatId: input.chatId,
+              runId: input.runId
+            }).catch(() => undefined);
+          }
+        }
       }
     }
   });

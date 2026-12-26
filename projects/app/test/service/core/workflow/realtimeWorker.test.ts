@@ -1,10 +1,14 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
 import {
   workflowRunPayloadStore,
   type WorkflowAppChatRunInput,
   type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import {
@@ -34,9 +38,10 @@ import {
   toTransportUserContent
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { getWorkflowServiceUnavailableI18nMessage } from '@fastgpt/service/core/workflow/transport/errors';
-import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
+import { WorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { WorkflowStepMemoContext } from '@fastgpt/service/core/workflow/memo/context';
+import { buildDeterministicNodeResponseId } from '@fastgpt/service/core/workflow/memo/policy';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
-import { buildWorkflowRunStopSignalChatId } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type AppFindByIdResult = NonNullable<Awaited<ReturnType<AppRepository['findById']>>>;
@@ -44,6 +49,7 @@ type AppFindByIdResult = NonNullable<Awaited<ReturnType<AppRepository['findById'
 const mocks = vi.hoisted(() => ({
   findAppById: vi.fn<AppRepository['findById']>(),
   appOverrides: {} as Partial<AppRepository>,
+  claimChatGenerationEpoch: vi.fn(),
   getAppVersionById: vi.fn(),
   getRunningUserInfoByTmbId: vi.fn(),
   getChatItems: vi.fn(),
@@ -55,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   syncGeneratedChatTitleFromUserContent: vi.fn(),
   updateApiKeyUsageById: vi.fn(),
   updateApiKeyUsage: vi.fn(),
+  pushResult2Remote: vi.fn(),
   recordUsage: vi.fn()
 }));
 
@@ -77,13 +84,16 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
 }));
 vi.mock('@fastgpt/service/core/chat/controller', () => ({ getChatItems: mocks.getChatItems }));
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
+  CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS: 10_000,
   takeoverChatGenerationLease: mocks.takeoverChatGenerationLease,
+  acquireOrTakeoverChatGenerationLeaseForRecovery: mocks.takeoverChatGenerationLease,
   getChatGenerationLeaseState: mocks.getChatGenerationLeaseState
 }));
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
   dispatchWorkFlow: mocks.dispatchWorkFlow
 }));
 vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
+  claimChatGenerationEpoch: mocks.claimChatGenerationEpoch,
   finalizeChatRound: mocks.finalizeChatRound,
   failChatRound: mocks.failChatRound,
   updateInteractiveChat: vi.fn()
@@ -98,6 +108,10 @@ vi.mock('@fastgpt/service/core/chat/title', async (importOriginal) => {
 vi.mock('@fastgpt/service/support/openapi/tools', () => ({
   updateApiKeyUsageById: mocks.updateApiKeyUsageById,
   updateApiKeyUsage: mocks.updateApiKeyUsage
+}));
+vi.mock('@fastgpt/service/support/outLink/tools', () => ({
+  addOutLinkUsage: vi.fn(),
+  pushResult2Remote: mocks.pushResult2Remote
 }));
 vi.mock('@fastgpt/service/core/app/record/service', () => ({
   appRecordService: { recordUsage: mocks.recordUsage }
@@ -184,6 +198,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     vi.clearAllMocks();
     resetWorkflowShutdownStop();
     mocks.appOverrides.findById = mocks.findAppById;
+    mocks.claimChatGenerationEpoch.mockResolvedValue(true);
     const mockApp: Pick<AppFindByIdResult, '_id' | 'name' | 'type' | 'teamId' | 'tmbId'> = {
       _id: 'app-1',
       name: 'Test App',
@@ -209,7 +224,8 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     mocks.takeoverChatGenerationLease.mockResolvedValue({
       acquired: true,
       leaseValue: 'wl',
-      release: vi.fn(async () => {})
+      release: vi.fn(async () => {}),
+      handoff: vi.fn()
     });
     mocks.syncGeneratedChatTitleFromUserContent.mockResolvedValue('Generated Title');
     mocks.finalizeChatRound.mockResolvedValue(undefined);
@@ -250,40 +266,33 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     expect(mocks.failChatRound).not.toHaveBeenCalled();
   });
 
-  it('scopes v1 stop-signal strictly by runId so disconnect never leaks across rounds on the same chatId', async () => {
-    expect(buildWorkflowRunStopSignalChatId('run-42')).toBe('run:run-42');
-    const observed: boolean[] = [];
-    mocks.dispatchWorkFlow.mockImplementation(
-      async (params: { externalStopSignal?: AbortSignal }) => {
-        observed.push(Boolean(params.externalStopSignal?.aborted));
-        return {
-          flowUsages: [],
-          assistantResponses: [{ type: 'text', text: { content: 'ok' } }],
-          newVariables: {},
-          durationSeconds: 0.1,
-          flatNodeResponses: [],
-          stopped: Boolean(params.externalStopSignal?.aborted)
-        };
-      }
-    );
-
-    await setAgentRuntimeStop({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'app-1',
-      chatId: buildWorkflowRunStopSignalChatId('run-round-a')
+  it('reconstructs query from userContent when omitted and bills API key using combined workflowRuntimeSummary totalPoints on memo recovery', async () => {
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      // 模拟 epoch 2 备忘短路：flowUsages 仅含新跑节点（3 pts），workflowRuntimeSummary.totalPoints 含全轮合计（15 pts）
+      flowUsages: [{ totalPoints: 3 }],
+      assistantResponses: [{ type: 'text', text: { content: 'ok' } }],
+      newVariables: {},
+      durationSeconds: 0.1,
+      flatNodeResponses: [],
+      workflowRuntimeSummary: { totalPoints: 15 },
+      stopped: false
     });
-    for (const runId of ['run-round-a', 'run-round-b']) {
-      await runAppChat({
-        runId,
-        chatId: 'shared-chat-id',
-        query: undefined,
-        shouldGenerateTitle: false
-      });
-    }
-    expect(observed).toEqual([true, false]);
+
+    await runAppChat({
+      runId: 'run-memo-billing',
+      epoch: 2,
+      chatId: 'shared-chat-id',
+      query: undefined,
+      shouldGenerateTitle: false
+    });
+
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
       expect.objectContaining({ query: [{ text: { content: 'hi' } }] })
     );
+    expect(mocks.updateApiKeyUsageById).toHaveBeenCalledWith({
+      apiKeyId: 'apikey-id-99',
+      totalPoints: 15
+    });
   });
 
   it('suppresses DB/billing on Worker CAS or local leaseLostSignal loss while preserving normal user stop & immediate releaseLocalLease', async () => {
@@ -323,7 +332,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     await runAppChat({ runId: 'run-lost-2', shouldGenerateTitle: false });
     expect(mocks.failChatRound).not.toHaveBeenCalled();
 
-    // 2. Local fallback leaseLostSignal abort -> suppresses DB writes; normal local abortSignal -> persists & calls releaseLocalLease
+    // 2. Local fallback leaseLostSignal abort -> suppresses DB writes; normal local stop -> persists & calls releaseLocalLease
     const localLost = new AbortController();
     const localRel1 = vi.fn();
     mocks.dispatchWorkFlow.mockImplementationOnce(
@@ -336,14 +345,11 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
     expect(localRel1).toHaveBeenCalledTimes(1);
 
-    const localAbort = new AbortController();
     const localRel2 = vi.fn();
-    mocks.dispatchWorkFlow.mockImplementationOnce(
-      async () => (localAbort.abort('user_stop'), baseRes)
-    );
+    mocks.dispatchWorkFlow.mockResolvedValueOnce(baseRes);
     await runAppChat(
       { runId: 'run-local-stop', lease: undefined, shouldGenerateTitle: false },
-      { isLocalExecution: true, abortSignal: localAbort.signal, releaseLocalLease: localRel2 }
+      { isLocalExecution: true, releaseLocalLease: localRel2 }
     );
     expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
     expect(localRel2).toHaveBeenCalledTimes(1);
@@ -699,5 +705,112 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         })
       })
     );
+  });
+
+  it('aborts superseded zombie epoch silently, unlocks deleted-chat epoch=1 with terminal error, and suppresses commit CAS conflict', async () => {
+    // 1. 高代次（epoch > 1）认领被更新代次拒绝 -> 静默让位：不执行工作流、不写终态帧、不删 wf:input
+    mocks.claimChatGenerationEpoch.mockResolvedValueOnce(false);
+    const rSupersededRejected = await runAppChat({
+      runId: 'run-epoch-superseded',
+      epoch: 2,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).not.toHaveBeenCalledWith('run-epoch-superseded');
+    expect(rSupersededRejected.frames).toEqual([]);
+
+    // 2. epoch=1 首次认领失败且无更高代次（如会话已删除/被新轮覆盖）-> 写终态错误帧解锁前端并清理 wf:input
+    mocks.claimChatGenerationEpoch.mockResolvedValueOnce(false);
+    const rEpoch1Deleted = await runAppChat({
+      runId: 'run-epoch1-deleted',
+      epoch: 1,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).toHaveBeenCalledWith('run-epoch1-deleted');
+    expect(rEpoch1Deleted.frames.some((f) => f.kind === 'terminal')).toBe(true);
+
+    // 3. 提交阶段 finalizeChatRound 命中 CAS 失配 -> 抑制 recordUsage/apiKey 计费/终态帧/deleteInput
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flowUsages: [{ totalPoints: 42 }],
+      assistantResponses: [{ type: 'text', text: { content: 'stale' } }],
+      newVariables: {},
+      durationSeconds: 0.3,
+      flatNodeResponses: [],
+      stopped: false
+    });
+    mocks.finalizeChatRound.mockImplementationOnce(
+      async (params: { onGenerationConflict?: () => void }) => {
+        params.onGenerationConflict?.();
+      }
+    );
+    const rCommitConflict = await runAppChat({
+      runId: 'run-commit-conflict',
+      epoch: 1,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+    expect(mocks.updateApiKeyUsageById).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).not.toHaveBeenCalledWith('run-commit-conflict');
+    expect(rCommitConflict.frames.some((f) => f.kind === 'terminal')).toBe(false);
+  });
+
+  it('merges E1 memo rows with E2 in-memory rows for resultPayload and Share callback', async () => {
+    const respRepo = injectRepo(ChatItemResponseRepoToken);
+    const httpType = FlowNodeTypeEnum.httpRequest468;
+    const meta = { nodeId: 'n-http', moduleName: 'HTTP', moduleType: httpType, totalPoints: 1 };
+    const pre = { id: 'memo-pre', nodeId: 'n-pre', moduleName: 'Pre', moduleType: httpType };
+    const failRepo = { createMany: vi.fn().mockRejectedValue(new Error('flush fail')) };
+    const ok = { flowUsages: [], newVariables: {}, durationSeconds: 0.1, stopped: false };
+    const assistantResponses = [{ type: 'text', text: { content: 'e2-ok' } }];
+    const base = { ...ok, assistantResponses, workflowRuntimeSummary: { errorCount: 0 } };
+    for (const mode of ['normal', 'degrade', 'degradeStream'] as const) {
+      const [degrade, stream] = [mode !== 'normal', mode === 'degradeStream'];
+      mocks.pushResult2Remote.mockClear();
+      const [tid, aid, id] = [createEntityId(), createEntityId(), createEntityId()];
+      const scope = { teamId: tid, sourceType: ChatSourceTypeEnum.app, sourceId: aid, chatId: id };
+      const r1Id = buildDeterministicNodeResponseId({ runId: id, memoKey: 'root::n-http::0' });
+      const r0 = { ...pre, totalPoints: 2, runId: id, runEpoch: 1 };
+      const e1 = { id: r1Id, ...meta, errorText: 'E1 HTTP 500', runId: id, runEpoch: 1 };
+      const items = [r0, e1].map((data) => ({ ...scope, chatItemDataId: id, data }));
+      await respRepo.createMany({ items });
+      mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+        const wOpts = { ...scope, chatItemDataId: id, batchSize: 1, retainInMemory: true };
+        const repo = degrade ? failRepo : respRepo;
+        const w = new WorkflowNodeResponseWriter({ ...wOpts, runId: id, runEpoch: 2, repo });
+        await w.record([{ id: r1Id, ...meta, textOutput: 'e2-ok', totalPoints: 3 }]);
+        await w.close();
+        expect(w.getFailedFlushCount()).toBe(degrade ? 1 : 0);
+        if (degrade) {
+          const mOpts = { ...scope, runId: id, epoch: 2, responseChatItemId: id };
+          const memoCtx = new WorkflowStepMemoContext({ ...mOpts, canPersistMemos: true });
+          const payload = { data: { text: 'e2-ok' } };
+          expect(await memoCtx.saveMemo({ memoKey: 'root::n-http::0', payload })).toBe(true);
+        }
+        return { ...base, flatNodeResponses: w.getFlatNodeResponses() };
+      });
+      const ids = { runId: id, epoch: 2, teamId: tid, tmbId: tid, appId: aid, chatId: id };
+      const req = { ...ids, responseChatItemId: id, stream, detail: true, shareId: 's1' };
+      const { setResult } = await runAppChat(req, { isRecovery: true });
+      const remoteCalls = mocks.pushResult2Remote.mock.calls;
+      const out = setResult.mock.calls[0]?.[0];
+      expect([remoteCalls.length, setResult.mock.calls.length]).toEqual([1, stream ? 0 : 1]);
+      if (!stream) expect([out?.status, out?.finalError]).toEqual(['completed', undefined]);
+      const remoteFlows = remoteCalls[0]?.[0]?.flowResponses;
+      for (const flows of stream ? [remoteFlows] : [remoteFlows, out?.flowResponses]) {
+        expect(flows).toEqual([
+          expect.objectContaining({ id: 'memo-pre', totalPoints: 2 }),
+          expect.objectContaining({ id: r1Id, textOutput: 'e2-ok', totalPoints: 3 })
+        ]);
+        expect(flows?.[1]).not.toHaveProperty('errorText');
+        expect(JSON.stringify(flows)).not.toContain('E1 HTTP 500');
+      }
+      if (degrade) {
+        const memos = await injectRepo(ChatStepMemoRepoToken).findByRunId({ runId: id });
+        expect(memos[0]?.outputPayload).toMatchObject({ data: { text: 'e2-ok' } });
+        expect([memos.length, memos[0]?.nodeResponseId]).toEqual([1, undefined]);
+      }
+    }
   });
 });

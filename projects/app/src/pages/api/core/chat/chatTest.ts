@@ -21,7 +21,9 @@ import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  STREAM_RESET_REQUEST_HEADER,
+  STREAM_RESET_REQUEST_HEADER_ENABLED
 } from '@fastgpt/global/core/chat/constants';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatStreamResponse } from '@fastgpt/service/core/chat/generationLease';
@@ -293,6 +295,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       enqueuedAt: Date.now(),
       shouldPersistChatRound: preparedRound.shouldPersistChatRound,
       shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+      ...(preparedRound.chatEpochArmed !== undefined
+        ? { chatEpochArmed: preparedRound.chatEpochArmed }
+        : {}),
+      ...(req.headers[STREAM_RESET_REQUEST_HEADER] === STREAM_RESET_REQUEST_HEADER_ENABLED
+        ? { supportsStreamReset: true }
+        : {}),
       shouldGenerateTitle: false,
       hasVerifiedMember: true,
       authPolicy: resolveWorkflowRunAuthPolicy({
@@ -372,7 +380,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       req,
       res,
       canReadModerationRecords: true,
-      isV1AbortOnDisconnect: false,
       leaseTarget:
         preparedRound.shouldPersistChatRound && leaseValue
           ? {
@@ -408,6 +415,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           event: item.event as SseResponseEventEnum | undefined,
           data: item.data
         }),
+      onDirtyStreamReset: async (dirtyError) => {
+        roundFinalized = true;
+        const ctx = await ensureStreamContext();
+        ctx.writeStreamError(dirtyError);
+      },
       onTerminal: async ({ terminal }) => {
         roundFinalized = true;
         const ctx = await ensureStreamContext();
@@ -430,7 +442,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           )
         );
       },
-      onZombieTimeout: async () => {
+      onZombieTimeout: async ({ epoch: liveEpoch }) => {
         roundFinalized = true;
         const recovery = await resolveZombieTimeoutRound({
           sourceType: ChatSourceTypeEnum.app,
@@ -438,7 +450,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           chatId: runningChatId,
           responseChatItemId,
           shouldPersistChatRound: preparedRound.shouldPersistChatRound,
-          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
+          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+          runId,
+          epoch: liveEpoch
         });
         const ctx = await ensureStreamContext();
         writeZombieTimeoutStreamError({ ctx, recovery });

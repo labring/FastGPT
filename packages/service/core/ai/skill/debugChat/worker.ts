@@ -1,7 +1,5 @@
 import {
   resolveWorkflowRunQuery,
-  type WorkflowRunInputPayload,
-  type WorkflowRunResultPayload,
   type WorkflowSkillDebugRunInput
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
@@ -12,8 +10,13 @@ import {
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import type { AIChatItemType, HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
+import type {
+  AIChatItemType,
+  ChatHistoryItemResType,
+  HistoricalChatItemType
+} from '@fastgpt/global/core/chat/type';
 import { removeEmptyUserInput } from '@fastgpt/global/core/chat/utils';
+import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   DispatchNodeResponseKeyEnum,
@@ -32,7 +35,6 @@ import { dispatchWorkFlow } from '../../../workflow/dispatch';
 import { createRegisterSkillScanDirectoriesAction } from '../../../workflow/dispatch/ai/agent/sub/sandbox/prepare';
 import { createWorkflowResourceContext } from '../../../workflow/dispatch/context/resource';
 import { getWorkflowResponseWrite } from '../../../workflow/dispatch/utils';
-import type { WorkflowStreamWriter } from '../../../workflow/stream/writer';
 import {
   registerWorkflowLoopbackExecutor,
   type WorkflowRealtimeLoopbackExecutor
@@ -42,31 +44,37 @@ import {
   commitWorkerChatRound,
   getScheduleFailure,
   loadWorkerPersistedHistories,
-  runRealtimeWorkerLifecycle
+  runRealtimeWorkerLifecycle,
+  tryHandoffWorkerOnShutdown,
+  type RealtimeWorkerExecutionOptions
 } from '../../../workflow/transport/workerRunner';
 import { buildDebugRuntimeNodes } from './runtime';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS);
+
+/** 剥离仅用于持久化多代次替换的内部 `runId`/`runEpoch` 字段（含递归子节点），防止泄露到公开调试 SSE。 */
+const stripNodeResponseRunMetadata = (
+  response: ChatHistoryItemResType & { runId?: unknown; runEpoch?: unknown }
+): ChatHistoryItemResType => {
+  const { runId: _runId, runEpoch: _runEpoch, ...rest } = response;
+  const next: ChatHistoryItemResType = { ...rest };
+  for (const field of childrenResponseFields) {
+    const children = response[field];
+    if (Array.isArray(children) && children.length > 0) {
+      next[field] = children.map(stripNodeResponseRunMetadata);
+    }
+  }
+  return next;
+};
 
 /**
  * 执行 Skill 编辑态调试对话的 Worker 内核（生产 BullMQ 与单测 Loopback 100% 同构复用）。
  */
 export const executeSkillDebugRealtimeRun = async ({
   input,
-  writer,
-  setResult,
-  abortSignal,
-  leaseLostSignal,
-  releaseLocalLease,
-  isLocalExecution
-}: {
+  ...runtimeOptions
+}: RealtimeWorkerExecutionOptions & {
   input: WorkflowSkillDebugRunInput;
-  writer: WorkflowStreamWriter;
-  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
-  abortSignal?: AbortSignal;
-  leaseLostSignal?: AbortSignal;
-  releaseLocalLease?: () => Promise<void> | void;
-  isLocalExecution?: boolean;
 }): Promise<void> => {
   const chatSource = {
     sourceType: ChatSourceTypeEnum.skillEdit,
@@ -76,13 +84,19 @@ export const executeSkillDebugRealtimeRun = async ({
   await runRealtimeWorkerLifecycle({
     input,
     ...chatSource,
-    writer,
-    setResult,
-    abortSignal,
-    leaseLostSignal,
-    releaseLocalLease,
-    isLocalExecution,
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
+    ...runtimeOptions,
+    execute: async ({
+      externalStopSignal,
+      isLeaseLost,
+      markFinalized,
+      claimTerminalAuthority,
+      generationGuard,
+      stepMemoContext,
+      deferStopSignalCleanup,
+      reusedUsageId: activeReusedUsageId,
+      onUsageIdCreated,
+      tryShutdownHandoff
+    }) => {
       const [runningUserInfo, modelHandle, newHistories] = await Promise.all([
         getRunningUserInfoByTmbId(input.tmbId, {
           verifyActiveAndCancellation: true,
@@ -127,7 +141,7 @@ export const executeSkillDebugRealtimeRun = async ({
         streamResponse: true,
         id: input.chatId,
         showNodeStatus: true,
-        onWrite: (item) => writer.writeSse(item)
+        onWrite: (item) => runtimeOptions.writer.writeSse(item)
       });
 
       const effectiveQuery = resolveWorkflowRunQuery(input);
@@ -142,7 +156,8 @@ export const executeSkillDebugRealtimeRun = async ({
         workflowSuspendResult,
         usageId: workflowUsageId,
         scheduleError,
-        stopped
+        stopped,
+        stoppedByUser
       } = await dispatchWorkFlow({
         apiVersion: 'v2',
         lang: input.requestContext.lang as localeType | undefined,
@@ -150,7 +165,7 @@ export const executeSkillDebugRealtimeRun = async ({
         requestId: input.requestContext.requestId,
         mode: 'test',
         usageSource: UsageSourceEnum.fastgpt,
-        usageId: activeCheckpoint?.usageId,
+        usageId: activeReusedUsageId ?? activeCheckpoint?.usageId,
         uid: input.uid,
         runningAppInfo: {
           sourceType: ChatSourceTypeEnum.skillEdit,
@@ -197,7 +212,11 @@ export const executeSkillDebugRealtimeRun = async ({
               ]
             }
           : {}),
-        externalStopSignal
+        runId: input.runId,
+        ...(deferStopSignalCleanup ? { deferStopSignalCleanup: true } : {}),
+        externalStopSignal,
+        stepMemoContext,
+        onUsageIdCreated
       });
 
       const computedFlowResponses = (flatNodeResponses || []).map((item) => {
@@ -228,10 +247,12 @@ export const executeSkillDebugRealtimeRun = async ({
       });
 
       computedFlowResponses.forEach((nodeResponse) => {
-        workflowResponseWrite(workflowSseEvent.flowNodeResponse(nodeResponse));
+        workflowResponseWrite(
+          workflowSseEvent.flowNodeResponse(stripNodeResponseRunMetadata(nodeResponse))
+        );
       });
 
-      await writer.fence();
+      await runtimeOptions.writer.fence();
 
       // 明确失租后跳过所有持久化回写，避免脑裂旧 Worker 覆写已接管的新轮次。
       if (isLeaseLost()) {
@@ -243,8 +264,25 @@ export const executeSkillDebugRealtimeRun = async ({
         };
       }
 
+      if (
+        await tryHandoffWorkerOnShutdown({
+          stopped,
+          stoppedByUser,
+          tryShutdownHandoff
+        })
+      ) {
+        return {
+          handedOff: true,
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
+
       const shutdownFields = buildShutdownInterruptedFields({
         stopped,
+        stoppedByUser,
         workflowRuntimeSummary
       });
       const aiResponse: AIChatItemType & { dataId?: string } = {
@@ -273,23 +311,35 @@ export const executeSkillDebugRealtimeRun = async ({
         ...(shutdownFields.metadata ? { metadata: shutdownFields.metadata } : {}),
         workflowSuspendResult,
         usageId: workflowUsageId,
-        stopped
+        stopped,
+        ...(generationGuard ? { generationGuard } : {})
       };
 
-      await commitWorkerChatRound({
-        saveParams,
-        activeCheckpoint,
-        answeringInterrupt,
-        shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
-        markFinalized
-      });
+      if (
+        !(await commitWorkerChatRound({
+          claimTerminalAuthority,
+          saveParams,
+          activeCheckpoint,
+          answeringInterrupt,
+          shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
+          markFinalized
+        }))
+      ) {
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
 
       const failure = getScheduleFailure({ stopped, scheduleError }, input.responseChatItemId);
       if (failure) return { terminalPayload: failure };
       return {
         writeBeforeTerminal: () => {
           const stopEvent = workflowSseEvent.answerStop();
-          writer.writeControlSse({
+          runtimeOptions.writer.writeControlSse({
             event: SseResponseEventEnum.answer,
             data: JSON.stringify(stopEvent.data)
           });
@@ -304,24 +354,11 @@ export const executeSkillDebugRealtimeRun = async ({
   });
 };
 
-const skillDebugLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
-  input,
-  writer,
-  setResult,
-  abortSignal,
-  leaseLostSignal,
-  releaseLocalLease,
-  isLocalExecution
-}) => {
-  if (input.kind !== 'skillDebug') return;
+const skillDebugLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async (params) => {
+  if (params.input.kind !== 'skillDebug') return;
   await executeSkillDebugRealtimeRun({
-    input: input as Extract<WorkflowRunInputPayload, { kind: 'skillDebug' }>,
-    writer,
-    setResult,
-    abortSignal,
-    leaseLostSignal,
-    releaseLocalLease,
-    isLocalExecution
+    ...params,
+    input: params.input
   });
 };
 

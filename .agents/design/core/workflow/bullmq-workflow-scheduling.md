@@ -1,6 +1,6 @@
 # FastGPT 工作流 BullMQ 调度改造设计方案
 
-> 状态：定稿基线（可作为阶段一 PR 1 / PR 2 与阶段二拆分开发的权威依据）
+> 状态：阶段一（PR 1 + PR 2）已合并入 `upstream/main`（`#9034`）；阶段二已定稿为单分支交付基线（多代次防重闭环 + 轻量纯 DB 节点级备忘续跑 + 统一 V1/V2 受控崩溃重试 + 前端 `streamReset` 与 5 分钟退避自愈；零 Pro 耦合、零 S3 溢出、零 OpenAPI 变更）
 >
 > 关联文档：[交互断点深度重构设计](./interactive-checkpoint-refactor.md)、[对话停止架构设计](../chat/stop.md)、[工作流文件上下文设计](./workflow-file-context.md)、[工作流 Runtime 逻辑](./runtime.md)、[多库仓储架构设计](../../common/dal/multi-db-repository-architecture.md)、[Mongo 索引同步策略](../../common/mongo-index-sync-strategy.md)
 
@@ -50,8 +50,8 @@ flowchart TD
     ApiPod -->|"1. 写 wf:input:{runId} (EX 600) 并移交租约释放权"| RealtimeQ["BullMQ: workflowRealtime"]
     ApiPod <-->|"3. 订阅 wf:notify:{runId} + 批量 XREAD"| StreamMux["API 单例 WorkflowStreamMux"]
 
-    RealtimeQ --> WorkerRt["Workflow Realtime Worker (attempts=1, maxStalledCount=0)"]
-    AsyncQ --> WorkerAsync["Workflow Async Worker (attempts=1, maxStalledCount=0)"]
+    RealtimeQ --> WorkerRt["Workflow Realtime Worker (attempts=1; 阶段一 maxStalledCount=0 / 阶段二 maxStalledCount=1)"]
+    AsyncQ --> WorkerAsync["Workflow Async Worker (attempts=1; 阶段一 maxStalledCount=0 / 阶段二 maxStalledCount=1)"]
 
     WorkerRt -->|"4. 读 wf:input + 实时查库加载图与鉴权"| Engine["WorkflowQueue 引擎"]
     WorkerAsync -->|"查最新版本 + preChatRound"| Engine
@@ -73,23 +73,26 @@ flowchart TD
 2. **不重复套队列**：已有独立 BullMQ 队列的 `QueueNames.evaluation`（且 Worker 仅运行在 `pro/admin`）与 `QueueNames.wechatReply` 保持现状。
 3. **不拆进程角色、不加实时 `Inline`/`MQ` 切换开关、不新建 `workflow_runs` 双库表**：所有实例同构，单机与集群走同一套执行与流传输链路（仅单测通过依赖注入走进程内 Loopback 传输）。
 4. **`debug.ts` 画布单步调试永久本机直跑，不进 MQ**：`projects/app/src/pages/api/core/workflow/debug.ts` 携带最大 20MB 无状态临时草稿图与内联 `debugCheckpoint`，不入队、不走 Redis 载荷。
-5. **不做流式吐字中途崩溃的无感续流，不做非幂等外部副作用自动重放与 Saga 补偿**：
-   - 凡已向客户端输出可见流帧的节点（`chatNode`、`agent`、`answerNode`）在完成前中断，永不自动重跑；
-   - 未显式声明幂等的 `httpRequest468`、外部 `tool`、MCP 及有状态 `agent`/`toolCall` 沙箱循环默认 `At-Most-Once`，不做中途重放。
+5. **不做 Agent 内部多轮循环的逐轮断点续跑、不做 S3 溢出耦合、不做 `inputDigest` 漂移与账单 `dedupeKey` 重型防重**：
+   - 无论 Web ChatBox（支持 `x-fastgpt-stream-reset: 1`）还是 `/v1`/纯追加 API 客户端，后端统一执行受控自动续跑（默认最多 3 次，`epoch 1..4`），确保结果最终干净落库且 `stream: false` 直接拿完整答复；
+   - 通过 `wf:run` 中的 `inFlightVisibleStream`（流式节点首次吐字前置 `1`，成功落备忘后清回 `0`）与激活时锁存的 `recoveredWithDirtyVisibleStream` 精准区分两类纯追加 SSE 场景：
+     - **场景 1（流式节点中途崩溃）**：`recoveredWithDirtyVisibleStream = true`，`epoch + 1` 下发 `event: streamReset`；Web 客户端静默清泡并回放备忘，纯追加 SSE 客户端经 `onDirtyStreamReset` 显式报错关闭脏连接（绝不把新回答拼在半截旧回答后），同时不中止后台继续跑完落库；
+     - **场景 2（流式节点已完成落备忘、下游节点崩溃）**：`recoveredWithDirtyVisibleStream = false`，纯追加 SSE 不发 `streamReset`、不重放已备忘文本，无感衔接下游输出；
+   - V1/V2 网络断连行为统一（仅退订 SSE，不中止后台执行），仅显式调用 Stop 接口才中止运行；
+   - 外部 HTTP/工具节点通过确定性 `X-FastGPT-Idempotency-Key: ${runId}:${memoKey}` 实现下游幂等保护（用户自配 Header 优先），已完成节点由 `chat_step_memos` 严格按 `(runId, memoKey)` 跨代短路跳过；**明确边界**：非确定性上游未落备忘重算后，不保证下游数据依赖一致性与幂等键语义（超 15 MiB 或普通存储失败均可能触发）；`agent`/`toolCall` 整节点跨代重跑且不向内部子调用透传 `stepMemoContext`，Agent 内部循环逐轮续跑与超大输出 S3 溢出留作后续独立 PR。
 6. **不混用或改动 `chat_checkpoints` 表结构与生命周期**：`chat_checkpoints` 严格维持单会话唯一、零 TTL、执行期只读不写的人工交互断点定位。
 7. **不在开源版 BullMQ 内魔改 Lua 强造抢占式 Group Fair Queue**。
 
 ### 2.2 全量 38 个 `FlowNodeTypeEnum` 调度与备忘属性归类
 
-对照 `packages/service/core/workflow/dispatch/constants.ts` 全量 38 个节点（35 个现行 + 3 个 `@deprecated` 兼容节点）：
+对照 `packages/service/core/workflow/dispatch/constants.ts` 全量 38 个节点（35 个现行 + 3 个 `@deprecated` 兼容节点），阶段二采用极简跳过白名单 `SKIP_MEMO_NODE_TYPES`（26 个跳过，其余 12 个 + 存量 `systemTool-*` 插件节点一律落盘备忘）：
 
 | 类别 | 节点清单（38/38 全覆盖） | 阶段一执行位置 | 阶段二 `chat_step_memos` 备忘策略 |
 | :--- | :--- | :--- | :--- |
-| **A 类：纯内存轻逻辑**（18 个） | `workflowStart`, `ifElseNode`, `variableUpdate`, `textEditor`, `datasetConcatNode`, `customFeedback`, `pluginInput`, `pluginOutput`, `loopRunStart`, `loopRunBreak`, `nestedStart`, `nestedEnd`, `stopTool`, `toolParams`, `emptyNode`, `globalVariable`, `comment`, `toolSet` | Worker 内 `WorkflowQueue` 原地执行 | **不写备忘**：重放时毫秒级原地重算（`variableUpdate` 对全局变量及跨节点 `outputs` 的修改随之确定性重建）。 |
-| **B1 类：昂贵且幂等的纯计算/只读节点**（4 个） | `datasetSearchNode`, `classifyQuestion`, `contentExtract`, `queryExtension`*(`@deprecated`)* | Worker 内 `WorkflowQueue` 直连执行 | **默认写入备忘**：续跑命中 `(memoKey, inputDigest)` 直接短路返回输出、跳过计费。 |
-| **B2 类：流式输出 / 有状态 Agent / 外部写副作用叶子**（8 个） | `chatNode`, `answerNode`, `agent`, `toolCall`, `httpRequest468`, `tool`, `code`, `readFiles` | Worker 内直连执行（`code`/`plugin` 走远程服务，`readFiles` 走 `worker_threads`） | **严守红线**：① `readFiles`（只读文档解析）可写备忘；② 非流式 `chatNode` 若未向用户吐出可见帧且显式允许幂等可写备忘，**已吐出可见帧的 `chatNode`/`answerNode`/`agent` 中途崩溃永不重跑**；③ `httpRequest468`/`tool`/`code` 写操作及有状态 `agent`/`toolCall` 循环默认不自动重放。 |
-| **S 类：编排容器**（6 个） | `appModule`, `pluginModule`, `loopRun`, `parallelRun`, `runApp`*(`@deprecated`)*, `loop`*(`@deprecated`)* | Worker 内 `WorkflowQueue` 递归展开执行 | 容器自身不整颗黑盒缓存，由其内部子作用域 `scopePath`（含循环下标）逐叶子自然享受备忘短路。 |
-| **C 类：人工交互门控**（2 个 + 运行时中断） | `userSelect`, `formInput`（及运行时合成中断 `paymentPause`, `agentAsk`, `workflowBuilderPreview`） | 队列静止收敛后写 `chat_checkpoints` 结束 Run Job | 沿用现有 `chat_checkpoints` 机制，与 `chat_step_memos` 物理隔离。 |
+| **跳过备忘：纯内存/内存副作用轻逻辑**（18 个） | `workflowStart`, `ifElseNode`, `variableUpdate`, `textEditor`, `datasetConcatNode`, `customFeedback`, `pluginInput`, `pluginOutput`, `loopRunStart`, `loopRunBreak`, `nestedStart`, `nestedEnd`, `stopTool`, `toolParams`, `emptyNode`, `globalVariable`, `comment`, `toolSet` | Worker 内 `WorkflowQueue` 原地执行 | **不写备忘**：重放时微秒级原地重算（例如 `variableUpdate` 返回空 `data` 并原地变更 `variableContext` 及其他节点 `outputs`，直接跳过会破坏下游变量状态，且避免循环内 4–5 倍无意义 DB 写放大）。 |
+| **纳入备忘：昂贵计算 / 只读 / 流式输出 / 外部调用 / 有状态节点**（12 个 + 历史 `systemTool-*`） | `datasetSearchNode`, `classifyQuestion`, `contentExtract`, `queryExtension`*(`@deprecated`)*, `readFiles`, `chatNode`, `answerNode`, `httpRequest468`, `tool`, `code`, `agent`, `toolCall`（及 `<=4.10` `systemTool-*` `pluginModule`） | Worker 内直连执行（`code`/`plugin` 走远程服务，`readFiles` 走 `worker_threads`） | **完成后统一落盘纯 DB 备忘**：① 落备忘前先 `nodeResponseSink.flush()` + 根层 `flushUsage()`，续跑严格按 `(runId, memoKey)` 命中短路并跳过上游调用与 `usagePush`（零重复扣费）；② 超单文档安全上限（15 MiB）或底层超限报错直接跳过落盘绝不截断；③ 直接画布 `httpRequest468` / `tool`（含 `systemTool-*`）自动透传确定性 `X-FastGPT-Idempotency-Key: ${runId}:${memoKey}`（用户显式配置优先）；④ `agent`/`toolCall` 隔离 `stepMemoContext` 与幂等键，整节点重跑；⑤ Web `streamReset` 续跑按 DAG 拓扑序回放已过审可见输出并从 `chat_item_responses` 预加载回放 V2 节点卡片。 |
+| **跳过备忘：编排容器**（6 个） | `appModule`, `pluginModule`, `loopRun`, `parallelRun`, `runApp`*(`@deprecated`)*, `loop`*(`@deprecated`)* | Worker 内 `WorkflowQueue` 递归展开执行 | 容器自身不整颗黑盒缓存，由其内部子作用域 `scopePath`（含循环/并行下标）逐叶子自然享受备忘短路；读时合并保留跨代次容器下的已备忘旧代次子节点。 |
+| **跳过备忘：人工交互门控**（2 个 + 运行时中断） | `userSelect`, `formInput`（及运行时合成中断 `paymentPause`, `agentAsk`, `workflowBuilderPreview`） | 队列静止收敛后写 `chat_checkpoints` 结束 Run Job | 沿用现有 `chat_checkpoints` 机制，与 `chat_step_memos` 物理隔离。 |
 
 ---
 
@@ -108,13 +111,13 @@ flowchart TD
 - `workflowRealtime = 'workflowRealtime'`
 - `workflowAsync = 'workflowAsync'`
 
-统一的 Worker / Job 基础参数（避免沿用 `defaultJobOptions` 的 `attempts: 10` 与 BullMQ 默认 `maxStalledCount: 1/3` 造成暗中重投）：
+统一的 Worker / Job 基础参数（阶段一基线，避免沿用 `defaultJobOptions` 的 `attempts: 10` 与 BullMQ 默认 `maxStalledCount: 1/3` 造成暗中重投；阶段二已将 `maxStalledCount` / `lockDuration` 升级为 `1` / `30_000` + `stalledInterval: 10_000`，详见 §4.1、§4.4）：
 
 | 参数 | 设定值 | 原因 |
 | :--- | :--- | :--- |
-| `attempts` | `1` | 阶段一 Run 级严格 `At-Most-Once`，禁止静默重放非幂等副作用与重复扣费。 |
-| `maxStalledCount` | `0` | **必填**。BullMQ Worker 默认在 lock 过期后会把 stalled job 自动重新入队，设为 `0` 直接进入 `failed` 终态。 |
-| `lockDuration` | `120_000` (120s) | 防止长耗时节点或短暂事件循环抖动在默认 30s 窗口内被误判 stall。 |
+| `attempts` | `1` | Run 级普通业务报错严格 `At-Most-Once`，禁止静默重放非幂等副作用与重复扣费（阶段二延续不变）。 |
+| `maxStalledCount` | `0` | **阶段一基线（阶段二已升级为 `1`，见 §4.1、§4.4）**。BullMQ Worker 默认在 lock 过期后会把 stalled job 自动重新入队，阶段一无备忘与代次防重时设为 `0` 直接进入 `failed` 终态；阶段二引入 `wf:run` 3 态机与按代独立 Job 后已升级为 `1` 以支持硬崩受控接管。 |
+| `lockDuration` | `120_000` (120s) | **阶段一基线（阶段二已调整为 `30_000` + `stalledInterval: 10_000`，见 §4.1、§4.4）**。阶段一用于防止长耗时节点在默认 30s 窗口内被误判 stall；阶段二下调为 30s 锁周期，使硬崩在 30–40s 内快速触发下一代次接管。 |
 | `removeOnComplete` | `{ age: 300, count: 10000 }` | 短期保留 5 分钟覆盖 ioredis 生产者未收到 `add` ACK 即断线重发窗口，防止同 `jobId` 被二次执行；同时设 `count: 10000` 上限避免 Redis 内存堆积。 |
 | `removeOnFail` | `{ count: 10000 }` | 沿用 `defaultRemoveOnFail`，保留近期失败现场供排查。 |
 | `concurrency` | 独立配置（首版先用模块常量，如 `workflowAsync = 10`、`workflowRealtime = 50`） | 后续如需接入实例动态配置热更新，**必须先将** `packages/global/common/system/config/schemas/performance.ts` 中的 `WorkflowPerformanceConfigSchema` 与 `PerformanceConfigBaseSchema` 从 `z.strictObject` 放宽为 `z.object`，防止滚动升级期间旧 `app`/`pro` Pod 读到新字段抛 `ZodError`。 |
@@ -152,7 +155,7 @@ flowchart TD
   ├─ [阶段 A：停拉新 + 优雅排空]（此时 DB、Mongo、主 Redis、流 Redis 全部保持连通）
   │   1. 立即执行 preDrainHooks：
   │      - 对 workflowRealtime / workflowAsync Worker 调用 worker.pause(true)（本地立即停止拉取新 Job）；
-  │      - 标记本进程进入 draining 状态（供 v1 断连处理器区分“客户端主动断连”与“服务端自身停机”，严禁在停机时对 v1 误发用户 Stop）。
+  │      - 标记本进程进入 draining 状态（阶段一用于供 v1 断连处理器区分“客户端主动断连”与“服务端自身停机”，阶段二已统一 V1/V2 断连语义为仅退订不中止后台执行，见 §2.1、§3.5、§4.1）。
   │   2. 并行等待：
   │      - 宿主框架（Next.js）停接新 HTTP 并排空在途响应（受 hostDrainTimeoutMs 约束，默认 15_000ms）；
   │      - 工作流 Worker 排空在途 Run（worker.close(false) / 追踪活跃 Run Promise 集合，受 workflowDrainTimeoutMs 约束，默认 15_000ms，配合 5_000ms 收尾宽限期与阶段 B 共享 10_000ms 关闭预算，总上限 ≤ 30s 贴合 Compose/K8s 默认停机宽限）。
@@ -317,10 +320,11 @@ export const WorkflowRunInputPayloadSchema = z.object({
    - 触发水位红线时**不返回 `503` 拒绝新对话**，而是自动降级为**当前 API Pod 本机直跑**（不写 `wf:input` / `wf:result` / `wf:stream`、不入队 `workflowRealtime` BullMQ，零历史帧堆积，仅牺牲本轮跨 Pod 续传；持久化流式会话静默写入绑定同 `token` 的 `stream:resume:unavailable(memoryPressure)` 标记并由当前 API Pod 保留原 `token` 续租至落盘完成，纳入阶段 A 优雅停机排空；注意 BullMQ 排队超时仍严格返回 `503`，绝不回落至 API Pod）。
 3. **防观察者假死**：
    - 读侧若连续超过 `65s`（略大于 60s 租约 TTL）未收到任何新帧且查询 `generationLease` 已消失/不属于当前 `runId`：回查一次 DB 终态（若已完成则补齐收尾），若仍无终态则返回明确错误帧结束 SSE，释放 HTTP 连接。
-4. **v1 断连即停**：
-   - `apiVersion === 'v1'` 保留原 `clientAbortTracker` 语义：当客户端主动断开连接且本进程**不处于 `draining` 停机状态**时：
+4. **v1 断连即停（阶段一基线；阶段二已由统一 V1/V2 断连不中止后台语义取代，见 §2.1、§4.1）**：
+   - 阶段一在 `apiVersion === 'v1'` 保留原 `clientAbortTracker` 语义：当客户端主动断开连接且本进程**不处于 `draining` 停机状态**时：
      - 若任务尚未被 Worker 领取 → 直接 `job.remove()` 并释放租约；
      - 若任务已在 Worker 运行 → 调用现有 `setAgentRuntimeStop` 经 Redis 停止标记通知 Worker 立即止损。
+   - **阶段二变更**：为保障受控自动续跑与最终干净落库，阶段二已移除 V1 断连中止分支，统一 V1/V2 网络断连行为（仅退订 SSE，不中止后台执行），仅显式调用 Stop 接口才中止运行。
 
 #### 3. 单测兼容（零破坏现有 Vitest 套件）
 
@@ -329,32 +333,84 @@ export const WorkflowRunInputPayloadSchema = z.object({
 
 ---
 
-## 四、阶段二详细设计：节点级备忘续跑 + 防重扣闭环 + 商业渠道接入
+## 四、阶段二详细设计：多代次防重闭环 + 轻量纯 DB 节点级备忘续跑 + 统一 V1/V2 受控重试与前端自愈
 
-> **目标**：在阶段一 Run 级 MQ + 流通道稳定运行的基础上，引入**多代次续跑（`runId + epoch + 1`）**、**节点级结果备忘（`chat_step_memos`）**、**全链路 `epoch` CAS 与计费幂等（含 `pro/` 联动）**，并将 `pro/admin` 商业流式渠道迁入统一 MQ 架构。
+> **目标**：在阶段一 Run 级 MQ + 流通道稳定运行的基础上，以**主仓单分支 / 单 PR（零 `pro/` 改动、零 OceanBase 适配混入）**落地 **多代次（`epoch`）MongoDB 防双写与刷盘先于备忘的防双扣 + 纯 DB `chat_step_memos`（7 天 TTL）节点级备忘续跑 + `chat_item_responses.data.(runId, runEpoch)` 读时替换 + 极简 3 态机统一 V1/V2 自动续跑（默认最多 3 次） + Web 端 `streamReset` 静默清泡与 `5s → 5min` 指数退避 SSE 自动重连**。
+>
+> **零外部 API 破坏 & 遵循 DAL 分拆规范**：对外 **OpenAPI 零变更**（不新增对外显式续跑 HTTP 接口）、`pro/` 零改动、`chat_checkpoints` / `performance.ts` / `debug.ts` / 部署 `.yml`/`.yaml` **零改动**；遵循 `.agents/code/dal.md#phase-1b-过渡期边界`（普通 PR 不改 OceanBase），本 PR 仅落地 MongoDB 与 DB 无关共享契约，OceanBase 适配（`chats` 代次列迁移、`chat_step_memos` 建表与双库对拍）另开独立 OceanBase PR 承接。
 
-### 4.1 节点级结果备忘仓储：`chat_step_memos`
+### 4.1 统一接管、按代独立 Job 与前端断流自愈分层架构
+
+将“服务端 Worker 崩溃/停机接管”与“客户端 HTTP/SSE 断连退避重连”清晰解耦为两层职责：
+
+#### 1. 后端 MQ 恢复层：按代独立 Job + 极简 3 态机（`wf:run:{runId}`），统一 V1/V2 默认最多自动续跑 3 次
+
+- **触发原则（只重试进程级故障，绝不盲目重试业务报错）**：
+  - **普通业务失败**（模型报错、鉴权/配额不足、用户配置错、代码抛错）：保持 `attempts: 1`，直接失败结束，**不触发 Run 级重试**；
+  - **进程级故障**（发版优雅停机排空超时 `shutdown`，或 Worker 硬崩/OOM/`SIGKILL` 触发 BullMQ `maxStalledCount: 1` `stall`）：由统一调度器 `scheduleWorkflowEpochRecovery`（`packages/service/core/workflow/transport/recovery.ts`）裁决后立即投递独立新代次 Job `job(runId, epoch + 1)`（`delay = 0`；硬崩场景 BullMQ `lockDuration: 30s + stalledInterval: 10s` 天然提供 30–40s 冷却间隔，无需 MQ 延迟队列与租约拉长）。
+- **默认续跑上限**：`MAX_WORKFLOW_RECOVERY_ATTEMPTS = 3`（`MAX_WORKFLOW_RECOVERY_EPOCHS = 4`，即初跑 `epoch 1` + 最多 3 次自动续跑 `epoch 2..4`），第 4 次进程故障熔断落盘 `interrupted` 并推送终止帧解锁前端。
+- **极简 3 态机（`packages/dal/redis/workflow/runState.ts`，键 `wf:run:{runId}`）**：
+  - `running`（当前代次活跃执行）→ `scheduled`（`planRecovery` 原子切态并立即阻断旧代次 `patchMetadata`/`claimTerminal`；入队确认失败时支持 `rollbackScheduledRecovery` 回滚）→ `running(E+1)`（继任 `job(runId, E+1)` 调用 `activateScheduledEpoch` 原子激活）→ `terminal_sealed`（终态封口）；
+  - 通过 `inFlightVisibleStream`（流式节点首次写出可见帧前经 `WorkflowStreamWriter` 同步钩子原子置 `1`，节点落备忘后立即清回 `0`）与激活时原子锁存的 `recoveredWithDirtyVisibleStream`，在后端始终续跑的前提下精准告知纯追加 SSE 客户端本次续跑是否需要报错断连防拼字。
+
+#### 2. 场景最终裁决矩阵
+
+| 场景 | 停机超预算 / Worker 硬崩接管裁决 | 新代次（`epoch + 1`）行为 | 用户 / 调用方体感 |
+| :--- | :--- | :--- | :--- |
+| **1. Web ChatBox（`x-fastgpt-stream-reset: 1`）任意阶段**（含已吐字、外部写、非流式、定时任务） | **自动续跑**（最多 3 次，`epoch 1..4`）→ `planRecovery` 进入 `scheduled(E+1)` 并投递独立 `job(runId, E+1)`。 | 激活后发 `event: streamReset({ epoch, reason })`（仅在未触发用户 Stop 时）；跳过列表节点原地重算；已完成备忘节点按 `(runId, memoKey)` 命中短路、按 DAG 拓扑序回放已过审可见输出并经 `chat_item_responses` 预加载回放 V2 卡片（`emitOnly` 零重复写库、跳过 `usagePush` 零重复扣费）；直接 `httpRequest468`/`tool` 自动携带 `X-FastGPT-Idempotency-Key`。 | **完全无感自愈**（无需刷新、不拼乱码、不重扣费）。 |
+| **2. `/v1` 或纯追加客户端 — 场景 2（未吐字，或流式节点已备忘清位后下游崩溃）** | **自动续跑**（最多 3 次，`epoch 1..4`）。 | `recoveredWithDirtyVisibleStream = false`，不发 `streamReset`、`replayVisibleOutputOnMemoHit: false`，命中备忘静默跳过上游与计费，无感衔接下游流式输出。 | **协议零变更**，拿到完整正确结果。 |
+| **3. `/v1` 或纯追加客户端 — 场景 1（流式节点中途崩溃，`inFlightVisibleStream = 1`）** | **后台照常自动续跑**（最多 3 次，`epoch 1..4`），确保最终完整干净结果落库（`stream: false` 直接拿完整 JSON）。 | `recoveredWithDirtyVisibleStream = true`，`epoch + 1` 向流发出 `streamReset`；`httpRunner` 检测到 `!supportsStreamReset` 时触发 `onDirtyStreamReset` 以显式中断错误关闭脏 SSE 连接（绝不把新回答拼在半截旧回答后），同时不中止后台执行。 | 纯追加流不拼双份乱码，后台结果干净落库可刷新或重查。 |
+| **4. 超过 3 次续跑上限 / 封口后硬崩** | **熔断收敛** → 通过 `epoch` CAS 落盘 `interrupted`（保留最近代次已过审半截）→ 释放租约 → 写终止帧解锁前端。 | 不再重投。 | 避免无限自旋，气泡保留半截并立即解锁。 |
+
+#### 3. 前端 SSE 断流自动重连层（`5s → 5min` 指数退避，与沙盒 WS 同源复用）
+
+解决 API Pod 重启、单副本重启、网关 `502/503/504` 与客户端网络闪断时 SSE 断开的问题：
+
+- **共享退避引擎**：抽离 `projects/app/src/web/common/utils/reconnectBackoff.ts`（`createExponentialReconnectController` + `subscribeNetworkChangeOnce`），Sandbox WS 继续使用 `3s → 5min`，Chat SSE 使用 **`5s → 5min`**（`5s → 10s → 20s → 40s → 80s → 145s`，共 6 次精确覆盖 300s，并监听 `window.online` 与 `navigator.connection.change` 立即唤醒重试）；
+- **传输错误精确分类**：`$ssefetch` / `$resumefetch`（`projects/app/src/web/common/api/fetch.ts`）严格区分正常终态（`[DONE]`、`event: error`、`resumeCompleted`、`resumeUnavailable`）与传输中断（网络错误 `0`、`502/503/504`、未收终态帧的意外 EOF），并在错误回调中抛错关闭 `@fortaine/fetch-event-source` 内置重试，由 `useChatResume` 退避控制器统一调度；同时对 5 个 Web ChatBox 端点自动附带 `x-fastgpt-stream-reset: 1`，收到 `streamReset` 立即清空打字机 `responseQueue` 并重置 `responseText`；
+- **静默无缝接力与防重复拼接**：`useChatGenerate` 对建连后断流（`isTransportError && streamOpened`）保持 `loading`/`generating` 态无感移交 `useChatResume`（建连前 POST 失败仍维持原报错与草稿恢复）；`useChatResume` 驱动 `5s → 5min` `/api/core/chat/resume` 自动重连，在 `streamReset` 或重连首条 `catchup` 可见输出到达前调用共享 `resetActiveAiBubble()` 清空气泡、`responseData` 与 `subAgentStreamStore`（按 `epoch` 单调递增去重），进入 `live` 或收到 `completedChat` 时重置退避窗口，支持退避等待期随时点击「停止」/切会话/离页即时取消；`/api/core/chat/resume` 在 `WorkflowStreamMux` 路径补齐 `10s` `: ping` 注释帧防反向代理静默断连。
+
+---
+
+### 4.2 多代次（`epoch`）防双写、停止隔离与刷盘先于备忘的防双扣设计
+
+#### 1. 会话与落库 `epoch` CAS 守卫（本 PR 落地 MongoDB，OceanBase 独立 PR 承接）
+
+- **流通道天然隔离**：阶段一已采用 `wf:stream:{runId}:{epoch}` 分 Key，旧 Zombie Worker 只会写进无人订阅的旧 Stream Key 并随 TTL 过期，**阶段二流通道零改造**。
+- **`chats` 新增可选字段（MongoDB 落地 + 兼容共享契约）**：在 `packages/dal/db/repos/chat/mongo/schema.ts` 与 `repo.ts` 新增可选 `genRunId` / `genEpoch` / `genFinalized`（纯向后兼容，零存量回填）；`ChatRepository` 中新增的 `findGenerationStateBySourceChatId` 与 `claimGenerationEpoch` 暂标为可选以保持既有 OceanBase 实现可编译、零改动。运行期由 `packages/service/core/chat/generationEpoch.ts` 的 `supportsChatGenerationEpoch()` 检测当前方言是否支持多代次 CAS：已适配方言严格执行代次认领与冲突拦截，未适配方言回退单轮执行并禁用无保护的跨代接管与备忘重放，待独立 OceanBase 适配 PR 补齐后收紧。
+- **CAS 守卫与未适配方言的事务内 `onlyIfPending` 原子收尾规则**：
+  - **已适配方言（MongoDB `generationGuard`）**：Worker 开跑领取新代次时原子推进 `chats.{ genRunId: runId, genEpoch: epoch, genFinalized: false }`（条件为无活跃代次或旧 `genEpoch < epoch`）；`finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 均在更新条件中校验 `{ genRunId: runId, genEpoch: epoch, genFinalized: { $ne: true } }`；`saveChat` 事务外的 `app_chat_logs` 统计累加（`$inc`）仅在主事务 CAS 命中返回 `modifiedCount === 1` 时触发，彻底根除僵尸写者二次覆写与统计双倍累加。
+  - **未适配方言（`saveChat.ts` + `generationEpoch.ts` 原子事务内 `onlyIfPending` 守卫）**：当 `!generationGuard`（如未适配代次 CAS 的 `ChatRepository` 方言或无 `runId` 锚定的僵尸超时兜底）时，`failChatRound({ onlyIfPending: true })` 与 `finalizeChatRound({ onlyIfPending: true })` 严格遵循 **先写锁 `chats`、再事务内判 `chatitems(AI)` 待完成态** 的统一锁序（`markRoundFailed` / `finalizeRound` 先获取 `chats` 行/文档写锁，消除死锁，再在同事务内按 `PREPARED_AI_INSPECTION_FIELDS` 读取 `chatitems(AI)` 并以 `isPreparedAiItemCommitted(aiItem)` 校验是否仍为未落盘空占位）。一旦发现 AI 消息已提交（非空 `value`、`errorMsg` 或 `durationSeconds`）或记录缺失，即抛出内部中止哨兵触发事务干净回滚（撤销对 `chats` 的写入且不触发重试与 `app_chat_logs` 累加），向上返回结构化 `FailChatRoundOutcome`（`'settled' | 'already_committed' | 'superseded' | 'unknown'`）并保持 DAL I3 `DbTransactionOutcomeUnknownError` 透传；由此在零 OceanBase 仓储改动前提下，于 OceanBase 默认 `READ COMMITTED` 与 MongoDB WiredTiger 快照隔离下双向关闭 `finalizeChatRound` 与 `failChatRound` 的并发覆盖竞态。
+- **Stop 信号按 `runId` 隔离**：`WorkflowStopSignalCache`（`packages/dal/redis/caches/workflowStopSignal.ts`）携带/校验 `runId`，避免上一代/并发换轮的清理动作误删新一轮刚写入的停止标记。
+
+#### 2. 极简防双扣设计（零 `usage_items.dedupeKey`，零 `pro/` 改动）
+
+- **先刷盘账单、再落盘备忘**：节点完成后在 `saveMemo` 之前先执行 `nodeResponseSink.flush()` 与根层 `flushUsage()`，确保账单提交先于备忘生效；
+- **备忘命中直接跳过 `usagePush`**：`epoch > 1` 命中 `chat_step_memos` 时不再调用 `usagePush`，彻底避免重复写入 `usage_items` 与双扣团队套餐余额（且无需给 `usage_items` 加字段、加局部唯一索引或改 `pro/admin` 结算逻辑）；
+- **外链 / API Key 总额防少计**：备忘载荷在 `nodeSummary.totalPoints` 保留各已完成节点的积分汇总，`realtimeWorker.ts` 计算外链/API Key 本轮总消耗时取 `Math.max(dispatchRes.workflowRuntimeSummary?.totalPoints ?? 0, flowUsagePoints)`，避免因备忘跳过 `flowUsages` 造成 API Key 额度漏记；
+- **子容器崩溃窗口“宁漏不重”与汇总口径边界**：`loopRun`/`parallelRun`/`appModule` 等编排子容器自身不落备忘，其内部已完成子节点落备忘后若在子容器汇总上报根层计费前进程崩溃，续跑命中内部子节点备忘跳过 `usagePush` 时，尚未上报根层的子计费可能丢失（坚持「宁漏不重」而不引入跨节点分布式账单事务）；因此崩溃恢复场景下 `workflowRuntimeSummary.totalPoints` 与团队实际入账扣费金额并非严格恒等。
+
+---
+
+### 4.3 节点级结果备忘仓储 `chat_step_memos`（纯 DB，7 天 TTL）
 
 遵循 `AGENTS.md`、[多库仓储架构设计](../../common/dal/multi-db-repository-architecture.md) 与现有 `chat_*` 域命名规范（对齐 `chat_checkpoints`、`chat_item_responses`、`chat_subagent_items`），新建域仓储 **`packages/dal/db/repos/chatStepMemo/`**：
 
 ```text
 packages/dal/db/repos/chatStepMemo/
 ├── repo.type.ts           # 【公开】ChatStepMemoDomainDTO、Write/Read Schema、ChatStepMemoRepository 契约
-├── repo.ts                # 【公开】defineRepoToken('ChatStepMemoRepository', { mongo, oceanbase? })
-├── mongo/                 # 【私有】defineMongoCollection({ name: 'chat_step_memos', datasource: 'main', indexes })
-│   ├── schema.ts
-│   └── repo.ts
-└── oceanbase/             # 【私有】按双库进展同步配套（表名 chat_step_memos，DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin）
-    ├── table.ts
+├── repo.ts                # 【公开】defineRepoToken('ChatStepMemoRepository', { mongo })（普通 PR 仅注册 MongoDB）
+└── mongo/                 # 【私有】defineMongoCollection({ name: 'chat_step_memos', datasource: 'main', indexes })
+    ├── schema.ts
     └── repo.ts
 ```
 
-> 说明：若阶段二落地时 `chats`/`chatitems`/`chat_checkpoints` 仍处于 Phase 1A（`mongo`-only），`chatStepMemo` 同步采用 Phase 1A `mongo`-only（随会话表一同补 Phase 1B `oceanbase/`）；若届时会话表已双库化，则同步落地 `oceanbase/`。注册时需同步更新 `packages/dal/package.json` `exports` 与 `packages/dal/db/repos/registry.ts`。
+> 说明：遵循 `.agents/code/dal.md#phase-1b-过渡期边界`（普通 PR 不改 OceanBase），`chatStepMemo` 本 PR 仅落地 MongoDB 仓储并在 `packages/dal/package.json`、`packages/dal/db/repos/registry.ts`（`coreMongoCollections`）完成注册（不改 `coreOceanBaseDdls`、`oceanbase/migrations` 与 `PENDING_OCEANBASE_REPOS`）；硬删除通过 `deleteBySource({ chatIds, limit })` 纳入 `deleteChildPage` 2,000 行分批预算（按 `ChatStepMemoRepoToken.supportsDialect` 动态参与，不影响混合模式既有链路），软删（`delHistory`/`clearHistories`）与 `rebindChatId` 对齐 `chat_items`/`chat_subagent_items`/`s3_ttls` 策略不入主事务，依托 `runId` 隔离与 7 天 TTL 自然回收。OceanBase 建表、迁移与双库对拍在独立 OceanBase 适配 PR 中集中补齐。
 
 #### 1. 领域模型与 Schema
 
 ```ts
-export const CHAT_STEP_MEMO_TTL_SECONDS = 24 * 60 * 60; // 24h 自动过期清理
+export const CHAT_STEP_MEMO_TTL_SECONDS = 7 * 24 * 60 * 60; // 默认 7 天自动过期清理（覆盖超长工作流且零额外 Cron/updateMany 写放大）
 
 export const ChatStepMemoDomainReadSchema = z.object({
   _id: EntityIdSchema,
@@ -366,14 +422,11 @@ export const ChatStepMemoDomainReadSchema = z.object({
   chatId: z.string().min(1),
   runId: z.string().min(1),
   epoch: z.number().int().min(1),
-  /** 确定性节点执行键：`${scopePath}::${nodeId}::${activationIdx}`（循环迭代下标已编码在 scopePath 内）。 */
+  /** 确定性节点执行键：`${scopePath}::${nodeId}::${activationIdx}`（循环/并行迭代下标已编码在 scopePath 内）。 */
   memoKey: z.string().min(1),
-  /** 节点入参规范化哈希（SHA-256），续跑时校验防条件分支漂移误命中旧结果。 */
-  inputDigest: z.string().min(1),
-  /** 节点结构化输出（单条 <= 64KB 内联存储；超过阈值写入 S3ToolOutputSpillSource 后仅存 spillRef）。 */
-  outputPayload: z.record(z.string(), z.unknown()).optional(),
-  spillRef: z.string().min(1).optional(),
-  /** 关联的持久化节点详情 ID（按 memoKey 确定性派生，防跨代次重跑产生重复节点详情树）。 */
+  /** 纯 DB 结构化输出载荷（不拷贝 `nodeResponse` 与 `usages`；超 15 MiB 或底层超限直接跳过不截断）。 */
+  outputPayload: z.record(z.string(), z.unknown()),
+  /** 关联 `chat_item_responses` 的确定性节点详情 ID（供 `streamReset` 续跑按需回放卡片）。 */
   nodeResponseId: z.string().min(1).optional(),
   createdAt: PersistedDateSchema,
   expiresAt: PersistedDateSchema
@@ -385,68 +438,39 @@ export const ChatStepMemoDomainReadSchema = z.object({
 | 索引名 | 长度 | 键 | 选项 / 用途 |
 | :--- | :--- | :--- | :--- |
 | `fg_chat_memo_run_key_u` | 22B | `{ runId: 1, memoKey: 1 }` | `unique: true`；O(1) 写入防重与续跑按 `runId` 批量预加载本轮备忘。 |
-| `fg_chat_memo_expire_ttl` | 23B | `{ expiresAt: 1 }` | `expireAfterSeconds: 0`（Mongo TTL 自动清理；OceanBase 配套定时清理）；终态后最长 24h 自动回收。 |
+| `fg_chat_memo_expire_ttl` | 23B | `{ expiresAt: 1 }` | `expireAfterSeconds: 0`（Mongo TTL 自动清理）；最长 7 天自动回收。 |
 | `fg_chat_memo_chat_idx` | 21B | `{ sourceType: 1, sourceId: 1, chatId: 1 }` | 覆盖会话/应用删除时的级联物理清理。 |
 
-#### 3. 精确续跑协议与两条重试红线
+---
 
-1. **续跑触发来源（显式受控，绝非暗中 stall 重投）**：
-   - **触发 A（停机交接）**：阶段一优雅停机预算到期时，对于处于 `workflowAsync` 或允许接力的长工作流，若尚未进入“已吐可见流帧不可逆段”，旧 Worker 写入 `handoff` 标记后以 **同一 `runId` + `epoch + 1`** 投递新 Job 交给健康 Pod 接力；
-   - **触发 B（显式续跑）**：用户或业务方对 `interrupted` 的长工作流发起显式续跑，以 **同一 `runId` + `epoch + 1`** 入队。
-2. **备忘写入与短路重放**：
-   - `WorkflowQueue` 为每个 `(scopePath, nodeId)` 维护确定性局部激活计数器 `activationIdx`（替代并发下不确定的全局 `stepSeq`；循环与并行子作用域已将迭代下标编码进 `scopePath`）；
-   - 符合备忘准入的节点（见 §2.2 分类表）执行完成后，异步/边界追加 1 条 `chat_step_memos` 记录（大输出复用 `packages/service/common/s3/sources/toolOutputSpill/index.ts` 的 `S3ToolOutputSpillSource`，严禁落 `chat/` 前缀）；
-   - 新代次（`epoch + 1`）启动时一次查询 `findByRunId(runId)` 载入内存 `Map<memoKey, Memo>`：
-     - 纯内存 A 类节点毫秒级原地重算；
-     - 昂贵幂等节点在执行前计算 `inputDigest`，若命中备忘且 `inputDigest` 一致：**直接短路恢复节点输出、跳过上游模型/检索调用、不重发 SSE、不重扣费**。
-3. **两条不可逾越的重试红线**：
-   - **流式可见帧红线**：只要节点已向客户端发出任何可见流帧（`hasEmittedVisibleStream === true`），即使中途崩溃也**永不自动重跑**（仅保留已过审落库片段并标 `interrupted`）；
-   - **非幂等副作用红线**：未显式声明幂等的 `httpRequest468`、外部 `tool`、MCP 写调用及有状态 `agent`/`toolCall` 沙箱循环，默认不写备忘、不自动重放。
-4. **节点详情防重**：`chat_item_responses` 与 `chat_subagent_items` 的 `response.id` 按 `(runId, memoKey)` 确定性派生，配合既有幂等写入避免跨代次续跑留下重复节点详情树。
+### 4.4 `WorkflowQueue` 备忘回放、`runEpoch` 详情读时替换、3 态机接管与前端自愈
+
+1. **确定性键、幂等头与在途可见流追踪**：
+   - `WorkflowQueue`（`packages/service/core/workflow/dispatch/queue.ts`）为每个 `(scopePath, nodeId)` 维护确定性局部激活计数器 `activationIdx`；
+   - 直接画布外部 HTTP/工具节点（`httpRequest468`、`tool` 及历史 `systemTool-*`）自动通过节点上下文透传确定性 `X-FastGPT-Idempotency-Key: ${runId}:${memoKey}`（用户显式配置 Header 优先，且在 `getChildContext` 严格隔离，绝不泄漏进 `agent`/`toolCall` 内部子工具）；
+   - 流式节点在首次写出可见流帧前通过 `WorkflowStepMemoContext.beginInFlightVisibleStream()` 与 `WorkflowStreamWriter` 的同步前置钩子 `ensureInFlightVisibleStreamPersisted()` 严格 happens-before 置位 `wf:run.inFlightVisibleStream = 1`，节点落备忘后立即经 `endInFlightVisibleStream()` 清回 `0`；Worker 运行期心跳同步续期 `wf:input:{runId}` 与 `wf:run:{runId}` TTL。
+2. **极简纯 DB 备忘与 `epoch > 1` 拓扑回放（收口于 `packages/service/core/workflow/memo/context.ts`）**：
+   - `SKIP_MEMO_NODE_TYPES`（26 个纯内存/容器/交互节点）不写备忘；其余已完成节点（12 个 + `systemTool-*`）由 `WorkflowStepMemoContext`（`packages/service/core/workflow/memo/context.ts`）统一负责运行期预加载、15 MiB 字节上限守卫与 Mongo 超限跳过（`10334`/BSON 超大直接跳过绝不截断，零 S3 溢出；需注意非确定性上游未落备忘重算后，不保证下游数据依赖一致性与幂等键语义，超 15 MiB 或普通存储失败均可能触发）以及 `toolResponseRef` 去重编码，在 `nodeResponseSink.flush()` 与根层 `flushUsage()` 后直接通过 `ChatStepMemoRepoToken` 纯 DB 写入 `chat_step_memos`。单表写入采用 `epoch <=` 单调守卫（旧代次遇高代次已落盘直接返回 `stale` 不覆盖）并叠加写前 `wf:run` `running` 状态校验，不引入逐节点跨 `chats` 多文档事务；其明确残余边界为：若旧代次僵尸在写前通过 `wf:run` 校验瞬间切换代次，随后向尚为空的 `memoKey` 迟到插入，该次写入可能落地，但后续更高代次写入仍可按 `epoch <=` 单调覆盖，且最终会话落库仍由 `chats.genEpoch` CAS 严格把关；
+   - `epoch > 1` 启动时由 `WorkflowStepMemoContext.preload()` 按 `runId` 一次预加载全量备忘，严格按 `(runId, memoKey)` 命中短路恢复输出、跳过上游调用与 `usagePush`；仅当 `replayVisibleOutputOnMemoHit: true`（`streamReset` 续跑）时额外从 `chat_item_responses` 预加载节点详情并通过 `nodeResponseSink.emitOnly` 按 DAG 拓扑序回放已过审可见输出与 V2 节点卡片（零 DB 重复写行）。
+3. **节点详情与子 Agent 防重（零 DDL/索引/OpenAPI 变更）**：
+   - `chat_item_responses.data` 落库时由 `WorkflowNodeResponseWriter` 附带可选 `{ runId, runEpoch }`；读时合并（`packages/global/core/chat/utils/mergeNode.ts`）在同一 `runId` 内按高 `runEpoch` 整条替换低 `runEpoch`、对非容器节点（如 `agent`/`toolCall`）裁剪废弃旧代次子树、对容器节点（`loopRun`/`parallelRun`/`appModule` 等）保留已备忘旧代次子节点、对跨交互轮次不同 `runId` 照常累加，并在展示出口（`nodeResponseStorage.ts`）剥离 `runId`/`runEpoch` 保持 OpenAPI 零变更；`preview` 视图同步经 `dedupePreviewNodeResponsesByRunEpoch` 去重；
+   - `chat_subagent_items` 的 `subSessionId` 经只读 `stepExecutionIdentity` 按 `(runId, memoKey, callId)` 确定性派生（仅在 `epoch > 1 && runSeq === 1` 时把同确定性 ID 的唯一索引冲突视为幂等命中）；**边界说明**：因 `agent` 整节点跨代重跑需重新调用 LLM，仅当 LLM 复现相同 `callId` 时生效，若 LLM 重跑生成了不同的 `callId` 将产生新的 `subSessionId`。
+4. **复用 `workflowRealtime` / `workflowAsync`、独立代次 Job 与 `WorkflowStreamMux` 多代跳跃**：
+   - 直接复用阶段一 `workflowRealtime` / `workflowAsync` 队列（阶段一尚未单独发版，不引入额外 `V2` 队列或排空 Worker），队列 Worker 启用 `maxStalledCount: 1`、`lockDuration: 30_000`、`stalledInterval: 10_000`（`attempts: 1`，普通业务报错不重投）；非流式结果键统一为 `wf:result:{runId}:{epoch}` 与流通道对称；
+   - 停机交接与硬崩 stall 共用 `scheduleWorkflowEpochRecovery`（`packages/service/core/workflow/transport/recovery.ts`）：按 `wf:run:{runId}` 3 态机裁决并投递独立 `job(runId, epoch + 1)`（最多 3 次自动续跑，覆盖 `epoch 1..4`），入队回执丢失按 `hasNextJob` 核验并在确认未入队时原子 `rollbackScheduledRecovery`；`WorkflowStreamMux.detectHigherEpoch` 按最高候选代次倒序探测，一次直达最新存活代次。
+5. **前端 `streamReset` 静默清泡与 `5s → 5min` 指数退避 SSE 重连**：
+   - 抽离 `reconnectBackoff.ts` 与 Sandbox WS 共用；ChatBox 5 端点附带 `x-fastgpt-stream-reset: 1`，`$ssefetch`/`$resumefetch` 识别传输中断与 `streamReset` 清队，`useChatGenerate` 与 `useChatResume` 协同完成 `5s → 5min` 自动重连、网络恢复即刻唤醒、首帧清泡防重拼及随时可停止收尾。
 
 ---
 
-### 4.2 多代次（`epoch`）防双写与严格计费幂等（含 `pro/` 联动）
+### 4.5 明确延后项（不在阶段二本分支）
 
-阶段二因引入 `epoch + 1` 续跑，正式启用多代次防双写与防双扣闭环：
-
-#### 1. 会话与落库 `epoch` CAS 守卫
-
-- **流通道天然隔离**：阶段一已采用 `wf:stream:{runId}:{epoch}` 分 Key，旧 Zombie Worker 只会写进无人订阅的旧 Stream Key 并随 TTL 过期，**阶段二流通道零改造**。
-- **`chats` 新增可选字段**：在 `packages/dal/db/repos/chat/mongo/schema.ts` 新增可选字段 `genRunId?: string`、`genEpoch?: number`（纯向后兼容只增字段，老文档为 `undefined`，零迁移停机）。
-- **CAS 守卫全覆盖**：
-  - Worker 开跑领取新代次时，原子推进 `chats.{ genRunId: runId, genEpoch: epoch }`（条件为无活跃代次或旧 `genEpoch < epoch`）；
-  - `finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 均在更新条件中校验 `{ genRunId: runId, genEpoch: epoch }`；
-  - `saveChat` 事务外的 `app_chat_logs` 统计累加（`$inc`）仅在主事务 CAS 命中返回 `modifiedCount === 1` 时触发，彻底根除僵尸写者二次覆写与统计双倍累加。
-- **Stop 信号按 `runId` 隔离**：`WorkflowStopSignalCache` 携带 `runId` 校验，避免上一代/并发换轮的清理动作误删新一轮刚写入的停止标记。
-
-#### 2. 计费严格幂等（主仓 + `pro/` 联动）
-
-- **精准幂等键**：在 `usage_items`（`packages/dal/db/repos/usageItem/mongo/schema.ts`）新增可选字段：
-  ```text
-  dedupeKey = `${runId}:${epoch}:${scopePath}:${nodeId}:${activationIdx}:${itemIdx}`
-  ```
-  - 包含 `itemIdx`：防止单个节点（如知识库检索产生查询扩展 + Embedding + ReRank 多条明细）内部碰撞吞掉第 2..N 条明细；
-  - 包含 `epoch`：确保备忘命中的节点直接跳过计费，而真实发生的跨代次重新调用不会被错误吞掉。
-- **局部唯一索引（兼容 99% 无 `dedupeKey` 存量文档）**：
-  - MongoDB 新增托管索引：
-    - 名称：`fg_usage_item_dedupe_u`（22B ≤ 63B）
-    - 键：`{ dedupeKey: 1 }`
-    - 选项：`{ unique: true, partialFilterExpression: { dedupeKey: { $type: 'string' } } }`
-  - OceanBase（后续迁移时）：普通 `UNIQUE INDEX fg_usage_item_dedupe_u (dedupe_key)`（MySQL 语义天然允许多 `NULL` 互不冲突）。
-- **批处理事务与余额防双扣（`pro/admin` 联动）**：
-  - 改造 `UsageItemRepository` 批量插入接口：遇重复 `dedupeKey` 不整批回滚（忽略重复键冲突），精确返回**本次实际新插入的明细子集**；
-  - 联动 `pro/admin` 的 `pushUsageItemsTimer`：仅按**实际新插子集**汇总累加 `usages.totalPoints` 与扣减团队套餐余额，彻底根除多租户同事务回滚丢账与事务外余额双扣缺陷。
-
----
-
-### 4.3 商业版流式渠道接入（`pro/admin` 企微 / 飞书 / 钉钉 / 公众号）
-
-- **现状问题**：`pro/admin` 中企业微信、飞书、钉钉、公众号回调目前通过裸 `void (async () => { ... })()` 在回调 HTTP 进程内脱离请求生命周期执行，发版或进程重启即静默丢消息，且企微/飞书依赖流式输出实时刷新回复/卡片。
-- **统一接入方式**：
-  1. `pro/admin` 收到平台回调后，仅完成验签、事件去重与媒体文件转存 S3；
-  2. 写入 `wf:input:{runId}`（含渠道文件 `AuthorizedFileManifest`），投递至 `QueueNames.workflowRealtime`（或独立渠道并发配置）；
-  3. 由 `pro/admin` 侧流消费者订阅阶段一已就绪的 `wf:stream:{runId}:{epoch}`（复用同一套 `WorkflowStreamMux`），实时驱动企微流式轮询缓存与飞书卡片增量更新，彻底消除发版丢消息并复用全套优雅停机与续跑能力。
+1. **`pro/admin` 商业流式渠道 MQ 化**：企业微信、飞书、钉钉、公众号回调迁入 BullMQ + `WorkflowStreamMux` 延后单列；
+2. **Agent 内部多轮循环逐轮断点续跑**：`agent` 节点内单轮工具调用级恢复延后单开 PR 实现；
+3. **超大节点备忘输出 S3 溢出**：当前纯 DB 持久化（15 MiB 安全上限超限跳过不截断），超大输出溢出后续独立 PR 评估；
+4. **节点重跑 UI 徽标与可视化展示**：`WholeResponseModal` 节点重试次数/状态 UI 标记后续按产品需求另行补齐；
+5. **单节点进程内瞬时故障重试**：LLM 429 / HTTP 502 等节点级退避重试属独立节点配置需求；
+6. **对外显式续跑 HTTP API**：本次保持对外 OpenAPI 零变更。
 
 ---
 
@@ -458,8 +482,10 @@ export const ChatStepMemoDomainReadSchema = z.object({
 | **`generationLease` 载荷新增 `runId` / `epoch`** | `packages/service/core/chat/generationLease.ts:27` `parseLeaseValue` 已有向后兼容解析，新增字段均设为可选，旧 Pod 仍可正常识别 `token` 与 `recovery`。 | 无需迁移，滚动窗口内新旧 Pod 互不报错。 |
 | **`WorkflowStreamMux` 取代旧 `streamResume`** | 过渡窗口内 `/api/core/chat/resume` 优先按 lease 中的 `runId` 读新流键，若读到旧格式 lease（无 `runId`）则平滑回落旧逻辑，待全集群滚动完毕后移除旧镜像写路径。 | 零中断滚动切换。 |
 | **`performance.ts` 并发配置（如需动态热更新）** | 若需向共享 `system_instance_configs` 增加工作流队列并发度字段，**必须分两步**：先在 N 版将 `z.strictObject` 放宽为 `z.object` 同步发布主仓与 `pro/`，再在 N+1 版写入新字段，避免旧 Pod 抛 `ZodError`。阶段一先用模块常量可完全规避此风险。 | 阶段一零兼容风险。 |
-| **`chats.genRunId` / `genEpoch` & `usage_items.dedupeKey`（阶段二）** | 均为可选新增字段，存量文档无需回填；`usage_items` 使用 `partialFilterExpression` 局部唯一索引，存量缺失文档完全兼容；需同步发版 `pro/` 配套 PR 以对齐 `UsageItemRepository` 新插子集返回值。 | 遵循 Expand-Contract；阶段二主仓与 `pro/` 联动发布。 |
-| **`chat_step_memos`（阶段二）** | 全新独立集合/表，所有索引均带 `fg_chat_memo_*` 前缀，启动期异步只增补建。 | 零破坏性，可安全回滚。 |
+| **`chats.genRunId` / `genEpoch` / `genFinalized`（阶段二）** | MongoDB 为可选新增字段，存量文档无需回填；共享契约新增方法暂标可选以保持既有 OceanBase 仓储可编译；完全不改 `usage_items` 与 `pro/`。 | 遵循 Expand-Contract；无需 `pro/` 联动发布；OceanBase 列迁移由独立适配 PR 补齐。 |
+| **`chat_step_memos`（阶段二）** | 全新独立 MongoDB 集合，所有索引均带 `fg_chat_memo_*` 前缀，启动期异步只增补建，纯 DB 7 天 TTL 自动过期。 | 零破坏性，可安全回滚；OceanBase 建表与迁移由独立适配 PR 补齐。 |
+| **`chat_item_responses.data.(runId, runEpoch)`（阶段二）** | 落在现有动态 `data` JSON 载荷内（无 DDL/索引变更），展示出口自动剥离保持对外 OpenAPI 零变更；旧记录无字段时维持原有累加合并兼容语义。 | 零迁移，向前向后兼容。 |
+| **复用 `workflowRealtime` / `workflowAsync`、`maxStalledCount: 1` 与 `wf:run:{runId}` 3 态机（阶段二）** | 阶段一 `#9034` 尚未单独发版，直接复用 `workflowRealtime` / `workflowAsync`（`maxStalledCount: 1`，每代次独立 `job(runId, epoch)`，最多自动续跑 3 次）并统一 `wf:result:{runId}:{epoch}`；**明确排除阶段一与阶段二消费者混布**（禁止两版 Pod 共享同一 Redis 并发消费上述队列）；`WorkflowStopSignalCache` 保持对 `<= v4.18.3` 旧纯 UUID 停止信号的兼容解析；前端通过可选请求头 `x-fastgpt-stream-reset: 1` 协商启用 `streamReset`，未携带该请求头的旧版浏览器标签页与 `/v1` 客户端在干净续跑下保持无感兼容，若续跑命中在途脏可见流则显式收到 `stream_truncated` 错误收尾。 | **从 `<= v4.18.3` 升级**：无需改部署 YAML，直接平顺启用工作流 BullMQ 与多代次自愈（不经过阶段一混布窗口；若内部预览环境曾运行阶段一 Pod，须先停尽阶段一消费者并排空队列后再切阶段二）。**回滚至 `<= v4.18.3`**：先排空 `workflowRealtime` 与 `workflowAsync` 队列至 `waiting`/`active` 归零后退出新版 Pod，再切回旧版。 |
 
 ---
 
@@ -476,15 +502,15 @@ export const ChatStepMemoDomainReadSchema = z.object({
 3. **场景 3（PR 2：高并发实时 SSE、断线续流与 `detail=true` 完整一致）**：
    - **操作**：客户端发起 `/v2/chat/completions`（带 `detail=true`、多轮交互与私有 S3 上传文件），输出中途刷新浏览器触发 `/api/core/chat/resume`，并同时开启另一个标签页订阅同一会话。
    - **可观测结果**：Worker 经 `AuthorizedFileManifest` 正常读取私有文件且入口审核仅记 1 条审计；多标签页并发续流均完整收到不缺字的 SSE 流（无读者误 `DEL` 删流）；结束时 `flowResponses` 完整补发且 `moderationRecords` 按各自订阅者权限裁剪；API Pod 的 Redis 连接数保持常数级而非随对话数线性增长。
-4. **场景 4（PR 2：排队超时 503、内存水位本机降级与 v1 断连即停）**：
-   - **操作**：① 压满 `workflowRealtime` 并发使新请求排队超时；② 触发 Stream Redis 内存水位红线（共享 `50%` / 独立 `85%`）；③ v1 客户端在回答中途主动断开连接。
-   - **可观测结果**：① 排队超时仍由 HTTP 接口直接向调用方返回 `503`（不静默丢流、不挂死、不漏租约）；② 内存水位触发时不返回 `503`，自动在当前 API Pod 本机直跑完成流式/非流式响应（零 `wf:input`/`wf:result`/`wf:stream`/BullMQ 写入、零帧堆积、持久化流式写入同 `token` 的 `memoryPressure` 不可续流标记、租约正常续租并在落盘后释放）；③ v1 断连后未开跑任务直接出队移除，已开跑任务在 Worker（或本机降级内存 AbortSignal）毫秒~百毫秒级中止止损，不继续烧 token。
-5. **场景 5（阶段二：长工作流交接续跑跳过已完成昂贵节点，不重扣费）**：
-   - **操作**：一条包含「知识库检索 → LLM 问题分类 → 慢速外部查询 → 最终回答」的长工作流在「慢速外部查询」期间遭遇发版超预算交接，以同一 `runId` + `epoch + 1` 由健康 Pod 接力续跑。
-   - **可观测结果**：新 Pod 命中 `chat_step_memos` 直接复用前置检索与分类结果，**不再次调用检索/分类模型**；账单明细 `usage_items` 中前置节点仅出现 1 条扣费记录，团队套餐余额精确扣减一次；即使旧 Pod 僵尸迟到尝试写库或写流，均被 `epoch` CAS 与分 Key 流彻底拦截。
-6. **场景 6（阶段二：已吐可见字流式节点中断不拼乱码）**：
-   - **操作**：`chatNode` 已向客户端输出前 50 字后 Worker 异常中断。
-   - **可观测结果**：系统严格遵守流式红线不自动重跑该节点，前端保留已过审的 50 字并明确展示中断状态，不会出现两段不同回答拼接乱码。
+4. **场景 4（PR 2 阶段一基线：排队超时 503、内存水位本机降级与 v1 断连即停）**：
+   - **操作**：① 压满 `workflowRealtime` 并发使新请求排队超时；② 触发 Stream Redis 内存水位红线（共享 `50%` / 独立 `85%`）；③（阶段一基线）v1 客户端在回答中途主动断开连接。
+   - **可观测结果**：① 排队超时仍由 HTTP 接口直接向调用方返回 `503`（不静默丢流、不挂死、不漏租约）；② 内存水位触发时不返回 `503`，自动在当前 API Pod 本机直跑完成流式/非流式响应（零 `wf:input`/`wf:result`/`wf:stream`/BullMQ 写入、零帧堆积、持久化流式写入同 `token` 的 `memoryPressure` 不可续流标记、租约正常续租并在落盘后释放）；③（阶段一基线；**阶段二已由统一 V1/V2 断连不中止后台语义取代，见 §2.1、场景 6**）v1 断连后未开跑任务直接出队移除，已开跑任务在 Worker（或本机降级内存 AbortSignal）毫秒~百毫秒级中止止损，不继续烧 token。
+5. **场景 5（阶段二：全周期受控续跑、最多 3 次自动接管与前端 `streamReset` + `5s → 5min` 断流自愈）**：
+   - **操作**：① Web ChatBox（带 `x-fastgpt-stream-reset: 1`）执行含「知识库检索 → 分类 → HTTP POST（带自动 `X-FastGPT-Idempotency-Key`）→ 流式回答」的工作流，分别在吐字前/吐字中遭遇停机交接与 Worker 硬崩（连续 1–3 次），并模拟 API Pod 重启导致 SSE 断流（返回 502 后恢复）；② 定时任务在 `workflowAsync` 遭遇硬崩 stall。
+   - **可观测结果**：① 新代次独立 Job `job(runId, E+1)` 自动接管并在未停止时先推 `event: streamReset({ epoch, reason })`，前端静默清泡不拼双字；已完成备忘节点按 `(runId, memoKey)` 命中短路、按 DAG 拓扑序回放已过审输出与从 `chat_item_responses` 预加载的 V2 卡片（`emitOnly` 零重复写库）、跳过上游调用与 `usagePush` 零重复扣费、`chat_item_responses` 按 `(runId, runEpoch)` 读时替换且展示出口剥离元数据；API Pod 断流期间前端保持生成态按 `5s → 10s → 20s → 40s → 80s → 145s`（网络恢复立即唤醒）自动 `/resume` 续接，无需刷新页面；② 定时任务复用 `(chatId, responseChatItemId, usageId)` 续跑完成，零重复账单。
+6. **场景 6（阶段二：纯追加 SSE 场景 1/场景 2 精准分流与第 4 次崩溃熔断）**：
+   - **操作**：① `/v1` OpenAI 兼容纯追加客户端（未带 `x-fastgpt-stream-reset`）分别在流式节点中途崩溃（场景 1：`inFlightVisibleStream = 1`）与流式节点已备忘清位后下游节点崩溃（场景 2：`inFlightVisibleStream = 0`）；② 连续硬崩达 4 次（超 `MAX_WORKFLOW_RECOVERY_ATTEMPTS = 3` 上限）；③ 僵尸旧代次在 `epoch + 1` 接管后延迟写库。
+   - **可观测结果**：① 场景 1 下后台照常跑完 `epoch 2` 并把完整干净结果落库（`stream: false` 直接返回完整 JSON），同时向 `epoch 2` 流发 `streamReset` 触发 `httpRunner` `onDirtyStreamReset` 显式报错关闭脏连接（绝不把新回答拼在半截旧回答后）；场景 2 下 `epoch 2` 不发 `streamReset`、不重放已备忘文本，纯追加 SSE 无感衔接下游输出；② 第 4 次硬崩触达上限熔断落盘 `interrupted`（保留最近代次已过审半截）+ 释租 + 写终止帧解锁前端，绝不无限自旋；③ 僵尸旧代次写库均被 `wf:run` 3 态机与 `chats.genEpoch` 双库 CAS 彻底拦截。
 
 ---
 
@@ -492,11 +518,11 @@ export const ChatStepMemoDomainReadSchema = z.object({
 
 ### 阶段一 — PR 1：双车道队列底座 + 两阶段优雅停机 + 定时触发进 `workflowAsync`
 
-- [x] **队列注册**：在 `packages/dal/redis/bullmq/names.ts` 新增 `QueueNames.workflowAsync`、`QueueNames.workflowRealtime`；在 `packages/dal/redis/bullmq/options.ts` 增加工作流专用无自动重试选项（`attempts: 1`, `maxStalledCount: 0`, `lockDuration: 120_000`）。
+- [x] **队列注册**：在 `packages/dal/redis/bullmq/names.ts` 新增 `QueueNames.workflowAsync`、`QueueNames.workflowRealtime`；在 `packages/dal/redis/bullmq/options.ts` 增加工作流专用无自动重试选项（阶段一基线：`attempts: 1`, `maxStalledCount: 0`, `lockDuration: 120_000`；阶段二已升级为 `maxStalledCount: 1`, `lockDuration: 30_000`, `stalledInterval: 10_000`）。
 - [x] **两阶段优雅停机**：
   - [x] 在 `packages/dal/redis/bullmq/worker-manager.ts` 增加工作流 Worker `pause` + `drain(timeoutMs)` 能力（保留非工作流 Worker 现有语义）。
   - [x] 改造 `packages/service/common/db/dalRuntime.ts` 停机编排为严格两阶段串行（先排空工作流 Worker 与宿主 HTTP，超时发本地 `shutdown` 停止信号，Worker 全退后再关 DB/Mongo 与 Redis）。
-  - [x] 暴露进程 `isProcessDraining()` 供后续 v1 断连处理区分服务端停机与客户端主动取消。
+  - [x] 暴露进程 `isProcessDraining()`（阶段一用于 v1 断连处理区分服务端停机与客户端主动取消；阶段二已统一 V1/V2 断连语义不再按断连中止后台）。
 - [x] **定时触发器迁入 `workflowAsync`**：
   - [x] 改造 `projects/app/src/service/common/system/cron.ts`，将启动期扫描纳入 `checkTimerLock`。
   - [x] 改造 `projects/app/src/service/core/app/utils.ts`：拆分“扫描 + CAS 抢占时间槽入队”与 `runScheduledTriggerApp`；摘除外层危险 `retryFn` 与末尾重复更新 `nextTime`。
@@ -522,24 +548,29 @@ export const ChatStepMemoDomainReadSchema = z.object({
 - [x] **入口接入与 4 条线上护栏**：
   - [x] 抽象 `WorkflowRunTransport`（生产 BullMQ + 单测默认 Vitest Loopback 空桩）。
   - [x] 接入 `/v1/chat/completions`、`/v2/chat/completions`、`chatTest.ts`、`skill/debugChat.ts`、`auxiliaryGeneration/stream.ts` 与 `/api/core/chat/resume`；保持 `debug.ts` 本机直跑。
-  - [x] 实现 4 条护栏：排队超时 503 + `job.remove()` 释租、内存水位检测（共享 `50%`/独立 `85%` 及 `maxmemory=0` 4GiB/1GiB 绝对兜底阈值）自动降级当前 API Pod 本机直跑（零 Redis 载荷/流写入 + `memoryPressure` 标记 + 本机租约闭环）、观察者假死超时收敛、v1 客户端主动断连即停。
+  - [x] 实现 4 条护栏：排队超时 503 + `job.remove()` 释租、内存水位检测（共享 `50%`/独立 `85%` 及 `maxmemory=0` 4GiB/1GiB 绝对兜底阈值）自动降级当前 API Pod 本机直跑（零 Redis 载荷/流写入 + `memoryPressure` 标记 + 本机租约闭环）、观察者假死超时收敛、v1 客户端主动断连即停（阶段一基线；阶段二已由统一 V1/V2 断连不中止后台语义取代）。
   - [x] 在 `projects/app/src/service/common/bullmq/index.ts` 注册 `initWorkflowRealtimeWorker()`；清理旧 `resume.ts` 镜像双写逻辑。
 - [x] **测试验证**：
   - [x] 覆盖 `WorkflowStreamMux`（首帧追平、微批合帧、多标签页并发读、慢消费者隔离、权限裁剪、门铃丢包 1s 兜底）、租约交接、4 条护栏及全量现有对话单测。
 
-### 阶段二：节点级备忘续跑 + 防重扣闭环 + `pro/admin` 商业渠道接入
+### 阶段二（主仓单分支，零 `pro/` 改动）：多代次防重闭环 + 轻量纯 DB 节点级备忘续跑 + 统一 V1/V2 受控重试与前端自愈
 
-- [ ] **新增 `chat_step_memos` 域仓储**（`packages/dal/db/repos/chatStepMemo/`）：
-  - [ ] 定义 Read/Write Zod Schema、Mongo 集合与托管索引（`fg_chat_memo_run_key_u`、`fg_chat_memo_expire_ttl`、`fg_chat_memo_chat_idx`），注册 `packages/dal/package.json` exports 与 `registry.ts`。
-  - [ ] 大输出溢出复用 `S3ToolOutputSpillSource`，并接入会话/应用删除级联清理。
-- [ ] **`WorkflowQueue` 备忘读写与续跑**：
-  - [ ] 为 `(scopePath, nodeId)` 引入确定性 `activationIdx`、`inputDigest` 与 `hasEmittedVisibleStream` 守卫。
-  - [ ] 实现昂贵幂等节点备忘追加与 `epoch + 1` 短路重放（不重发 SSE、不重扣费），`chat_item_responses` / `chat_subagent_items` `response.id` 按 `memoKey` 确定性派生。
-  - [ ] 打通优雅停机超预算交接重投（仅限允许接力的未吐流段）与显式续跑入口。
-- [ ] **多代次防双写与严格计费幂等（主仓 + `pro/` 联动 PR）**：
-  - [ ] `chats` 新增可选 `genRunId` / `genEpoch`，`finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 及事务外 `app_chat_logs` 累加接入 `epoch` CAS；`WorkflowStopSignalCache` 按 `runId` 隔离。
-  - [ ] `usage_items` 新增可选 `dedupeKey` 与局部唯一索引 `fg_usage_item_dedupe_u`；`UsageItemRepository` 返回实际新插子集；同步提 `pro/` PR 改造 `pushUsageItemsTimer` 仅汇总新插明细累加 `totalPoints` 并扣减套餐余额。
-- [ ] **商业版流式渠道接入（`pro/` 联动 PR）**：
-  - [ ] 将 `pro/admin` 企微、飞书、钉钉、公众号回调迁入 BullMQ + `wf:stream:{runId}:{epoch}` 流订阅，移除裸后台 async IIFE。
-- [ ] **测试验证**：
-  - [ ] 覆盖 `chatStepMemo` 仓储契约测试、备忘短路命中与 `inputDigest` 漂移失效测试、`epoch` 僵尸写者拦截测试、`usage_items` 局部唯一索引防双扣测试与 `pro/` 联动回归。
+- [x] **多代次 `epoch` 防双写、未适配方言 `onlyIfPending` 原子收尾与停止隔离（MongoDB）**：
+  - [x] `chats`（MongoDB）新增可选 `genRunId` / `genEpoch` / `genFinalized`，Worker 领取新代次原子推进；`finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 及事务外 `app_chat_logs` `$inc` 统计统一接入 `epoch` CAS；对未适配代次 CAS 的 `ChatRepository` 方言通过 `saveChat.ts` + `generationEpoch.ts` 事务内「先锁 `chats`、再校验 `isPreparedAiItemCommitted`」的 `onlyIfPending` 守卫双向关闭并发覆盖竞态（零 OceanBase 仓储改动）。
+  - [x] `WorkflowStopSignalCache` 携带/校验 `runId`，防止跨代清理误删新一轮停止信号。
+- [x] **极简防双扣与 `chat_item_responses.data.(runId, runEpoch)` 读时替换**：
+  - [x] 落备忘前先 `nodeResponseSink.flush()` + 根层 `flushUsage()`，续跑命中备忘跳过 `usagePush`（零 `usage_items.dedupeKey`、零 `pro/` 改动）；外链/API Key 汇总取 `Math.max(workflowRuntimeSummary.totalPoints, flowUsagePoints)`。
+  - [x] `chat_item_responses.data` 写入附带 `{ runId, runEpoch }`，读时按 `(runId, runEpoch)` 整条替换/非容器裁剪/容器保留旧备忘子节点，展示出口剥离元数据（零 DDL/索引/OpenAPI 变更）。
+- [x] **新增纯 DB `chat_step_memos` 域仓储（MongoDB）**（`packages/dal/db/repos/chatStepMemo/`）：
+  - [x] 定义 Read/Write Zod Schema、Mongo 集合与 3 条 `fg_chat_memo_*` 托管索引（7 天 TTL），注册 `packages/dal/package.json` `exports` 与 `registry.ts`（`coreMongoCollections`），不改 OceanBase 注册表与迁移。
+  - [x] 纯 DB 持久化收口于 `WorkflowStepMemoContext`（`packages/service/core/workflow/memo/context.ts`，15 MiB 安全上限 + Mongo 超限跳过不截断，零 S3 溢出），并接入会话/应用删除分批级联清理。
+- [x] **极简 3 态机统一 V1/V2 接管、极简跳过白名单备忘回放与幂等键**：
+  - [x] 新建 `wf:run:{runId}` 3 态机（`packages/dal/redis/workflow/runState.ts`，含 `inFlightVisibleStream` / `recoveredWithDirtyVisibleStream`）与统一编排器 `scheduleWorkflowEpochRecovery`，停机交接与硬崩 stall（`maxStalledCount: 1`）统一投递独立 `job(runId, E+1)`，默认最多自动续跑 3 次（`epoch 1..4`），第 4 次熔断落盘 `interrupted`。
+  - [x] 统一 V1/V2 网络断连（不中止后台）与纯追加 SSE 场景 1（`onDirtyStreamReset` 显式报错关闭脏连接，后台照常跑完落库）/场景 2（无 `streamReset` 无感衔接下游流）。
+  - [x] `WorkflowQueue` 基于 `SKIP_MEMO_NODE_TYPES` 执行完成态节点备忘、严格 `(runId, memoKey)` 命中短路、直接 `httpRequest468`/`tool` 自动透传 `X-FastGPT-Idempotency-Key`（隔离 `agent`/`toolCall` 内部子调用与 `stepMemoContext`）、`replayVisibleOutputOnMemoHit` 拓扑回放与预加载卡片 `emitOnly` 回放。
+  - [x] `WorkflowStreamMux.detectHigherEpoch` 支持按候选高代倒序一步跳跃；Worker 激活 `epoch > 1` 且未停止时按 `supportsStreamReset || recoveredWithDirtyVisibleStream` 精准下发 `event: streamReset`。
+- [x] **Web 端 `streamReset` 静默清泡与 `5s → 5min` 指数退避 SSE 断流重连**：
+  - [x] 抽离共享 `reconnectBackoff.ts` 与 Sandbox WS 共用；ChatBox 5 端点自动附带 `x-fastgpt-stream-reset: 1`，`$ssefetch`/`$resumefetch` 识别传输中断与 `streamReset` 清队。
+  - [x] `useChatGenerate` 与 `useChatResume` 打通建连后断流静默移交、`5s → 10s → 20s → 40s → 80s → 145s`（5 分钟）指数退避 + `online`/`connection.change` 唤醒、首帧清泡防重拼、随时可停止及 `/api/core/chat/resume` `10s` `: ping` 心跳保活。
+- [x] **全项必测验收**：
+  - [x] 覆盖 `WorkflowRunStateStore` 3 态机与真实 Redis Lua 集成测试、`chat`/`chatItem`/`chatItemResponse`/`chatStepMemo` MongoDB 契约与级联清理、`mergeNodeRunEpoch` 读时替换、节点备忘短路/刷盘先于备忘/可见回放/幂等键与 `agent` 隔离、停机交接与 3 次硬崩 stall 自动续跑 + 第 4 次熔断 + 纯追加 SSE 场景 1/场景 2 分流、前端 `reconnectBackoff`/`fetch`/`useChatGenerate` + `useChatResume` `streamReset` 与 5 分钟退避闭环，以及主仓/`pro/` `typecheck`、`pnpm typecheck:test`、`eslint` 全绿。

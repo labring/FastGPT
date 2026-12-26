@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -48,7 +49,10 @@ import {
   isTeamPluginSource,
   parseToolsetToolId
 } from '@fastgpt/global/core/app/tool/utils';
-import { pluginClient } from '../../../../thirdProvider/fastgptPlugin';
+import {
+  pluginClient,
+  withPluginClientIdempotencyKey
+} from '../../../../thirdProvider/fastgptPlugin';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
 import { computedSystemToolUsage } from '../../../app/tool/runtime/utils';
 import { prepareSystemToolInvoke } from '../../../../support/invoke/invoke';
@@ -152,7 +156,15 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
     toolInput = params;
     const mcpRace = await raceWithAbortSignal(
-      mcpClient.toolCall({ toolName, params, closeConnection: false, signal: stopSignal }),
+      mcpClient.toolCall({
+        toolName,
+        params,
+        closeConnection: false,
+        signal: stopSignal,
+        ...(workflowContext.nodeIdempotencyKey
+          ? { idempotencyKey: workflowContext.nodeIdempotencyKey }
+          : {})
+      }),
       stopSignal
     );
     return mcpRace.aborted ? undefined : mcpRace.value;
@@ -190,7 +202,8 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         staticHeaders: tool.staticHeaders,
         staticBody: tool.staticBody,
         resolveReference,
-        signal: stopSignal
+        signal: stopSignal,
+        idempotencyKey: workflowContext.nodeIdempotencyKey
       }),
       stopSignal
     );
@@ -375,9 +388,11 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         }
       };
       const streamRace = await raceWithAbortSignal(
-        stopSignal
-          ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
-          : pluginClient.runToolStream(streamParams),
+        withPluginClientIdempotencyKey(workflowContext.nodeIdempotencyKey, () =>
+          stopSignal
+            ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
+            : pluginClient.runToolStream(streamParams)
+        ),
         stopSignal
       );
 
@@ -567,12 +582,20 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       });
       toolInput = restParams;
       const mcpRace = await raceWithAbortSignal(
-        mcpClient.toolCall({ toolName, params: restParams, signal: stopSignal }),
+        mcpClient.toolCall({
+          toolName,
+          params: restParams,
+          signal: stopSignal,
+          ...(workflowContext.nodeIdempotencyKey
+            ? { idempotencyKey: workflowContext.nodeIdempotencyKey }
+            : {})
+        }),
         stopSignal
       );
       return mcpRace.aborted ? {} : getMcpResponse(mcpRace.value);
     }
   } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) throw error;
     if (isWorkflowResourceError(error)) throw error;
     if (isStopping()) {
       return {};

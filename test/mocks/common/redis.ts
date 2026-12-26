@@ -1,9 +1,11 @@
 import { vi } from 'vitest';
 import { configureRedisRuntime as configureTestRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { evalWorkflowRunStateScriptInMemory } from '@fastgpt/dal/test/redis/workflow/runStateMockHelper';
 
 // In-memory storage for mock Redis
 const createRedisStorage = () => {
   const storage = new Map<string, any>();
+  const hashes = new Map<string, Map<string, string>>();
   const expiryMap = new Map<string, number>();
   const zsets = new Map<string, Map<string, number>>();
   const streams = new Map<string, [string, string[]][]>();
@@ -14,6 +16,7 @@ const createRedisStorage = () => {
     const expiry = expiryMap.get(key);
     if (expiry && expiry < Date.now()) {
       storage.delete(key);
+      hashes.delete(key);
       expiryMap.delete(key);
       zsets.delete(key);
       streams.delete(key);
@@ -22,7 +25,22 @@ const createRedisStorage = () => {
     return false;
   };
 
-  const hasKey = (key: string) => storage.has(key) || streams.has(key);
+  const hasKey = (key: string) => storage.has(key) || hashes.has(key) || streams.has(key);
+
+  const getHash = (key: string) => {
+    if (isExpired(key)) return undefined;
+    return hashes.get(key);
+  };
+
+  const getOrCreateHash = (key: string) => {
+    if (isExpired(key)) hashes.delete(key);
+    let hash = hashes.get(key);
+    if (!hash) {
+      hash = new Map<string, string>();
+      hashes.set(key, hash);
+    }
+    return hash;
+  };
 
   const getZSet = (key: string) => {
     let zset = zsets.get(key);
@@ -82,6 +100,7 @@ const createRedisStorage = () => {
       keys.forEach((key) => {
         if (hasKey(key)) {
           storage.delete(key);
+          hashes.delete(key);
           streams.delete(key);
           expiryMap.delete(key);
           deletedCount++;
@@ -174,8 +193,50 @@ const createRedisStorage = () => {
       streams.set(key, entries);
       return streamId;
     },
+    hget: (key: string, field: string) => {
+      const hash = getHash(key);
+      return hash?.get(field) ?? null;
+    },
+    hset: (key: string, ...args: any[]) => {
+      const hash = getOrCreateHash(key);
+      let added = 0;
+      if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) {
+        for (const [k, v] of Object.entries(args[0])) {
+          if (!hash.has(k)) added += 1;
+          hash.set(k, String(v));
+        }
+        return added;
+      }
+      for (let i = 0; i + 1 < args.length; i += 2) {
+        const k = String(args[i]);
+        const v = String(args[i + 1]);
+        if (!hash.has(k)) added += 1;
+        hash.set(k, v);
+      }
+      return added;
+    },
+    hdel: (key: string, ...fields: string[]) => {
+      const hash = getHash(key);
+      if (!hash) return 0;
+      let removed = 0;
+      for (const field of fields) {
+        if (hash.delete(field)) removed += 1;
+      }
+      if (hash.size === 0) hashes.delete(key);
+      return removed;
+    },
+    hgetall: (key: string) => {
+      const hash = getHash(key);
+      if (!hash) return {};
+      const record: Record<string, string> = {};
+      for (const [k, v] of hash.entries()) {
+        record[k] = v;
+      }
+      return record;
+    },
     clear: () => {
       storage.clear();
+      hashes.clear();
       expiryMap.clear();
       zsets.clear();
       streams.clear();
@@ -191,6 +252,25 @@ const createRedisStorage = () => {
         const active = isExpired(activeKey) ? null : storage.get(activeKey);
         return typeof active === 'string' && active.includes(String(marker));
       };
+
+      const runStateEval = evalWorkflowRunStateScriptInMemory({
+        script: _script,
+        key,
+        argv,
+        hasKey: (targetKey) => !isExpired(targetKey) && hasKey(targetKey),
+        getHash,
+        getOrCreateHash,
+        deleteKey: (targetKey) => {
+          expiryMap.delete(targetKey);
+          return hashes.delete(targetKey) || storage.delete(targetKey);
+        },
+        setExpiryMs: (targetKey, ttlMs) => {
+          expiryMap.set(targetKey, Date.now() + ttlMs);
+        }
+      });
+      if (runStateEval.handled) {
+        return runStateEval.result;
+      }
 
       if (
         _script.includes("redis.call('EXISTS', KEYS[1]) == 1") &&
@@ -336,6 +416,24 @@ const createRedisStorage = () => {
         return [1, isExpired(keys[1]) ? null : (storage.get(keys[1]) ?? null)];
       }
 
+      if (_script.includes('string.sub(val, 1, #ARGV[1]) == ARGV[1]')) {
+        if (isExpired(key)) {
+          return 0;
+        }
+        const current = storage.get(key);
+        const runPrefix = argv[1] !== undefined ? String(argv[1]) : undefined;
+        if (
+          typeof current === 'string' &&
+          (current.startsWith(String(expectedValue)) ||
+            (runPrefix !== undefined && !current.startsWith(runPrefix)))
+        ) {
+          storage.delete(key);
+          expiryMap.delete(key);
+          return 1;
+        }
+        return 0;
+      }
+
       if (isExpired(key) || storage.get(key) !== expectedValue) {
         return 0;
       }
@@ -458,11 +556,28 @@ const createSharedMockRedisClient = () => {
     scan: vi.fn().mockResolvedValue(['0', []]),
 
     // Hash operations
-    hget: vi.fn().mockResolvedValue(null),
-    hset: vi.fn().mockResolvedValue(1),
-    hdel: vi.fn().mockResolvedValue(1),
-    hgetall: vi.fn().mockResolvedValue({}),
-    hmset: vi.fn().mockResolvedValue('OK'),
+    hget: vi
+      .fn()
+      .mockImplementation((key: string, field: string) =>
+        Promise.resolve(globalRedisStorage.hget(key, field))
+      ),
+    hset: vi
+      .fn()
+      .mockImplementation((key: string, ...args: any[]) =>
+        Promise.resolve(globalRedisStorage.hset(key, ...args))
+      ),
+    hdel: vi
+      .fn()
+      .mockImplementation((key: string, ...fields: string[]) =>
+        Promise.resolve(globalRedisStorage.hdel(key, ...fields))
+      ),
+    hgetall: vi
+      .fn()
+      .mockImplementation((key: string) => Promise.resolve(globalRedisStorage.hgetall(key))),
+    hmset: vi.fn().mockImplementation((key: string, fields: Record<string, string>) => {
+      globalRedisStorage.hset(key, fields);
+      return Promise.resolve('OK');
+    }),
 
     // Expiry operations
     expire: vi
@@ -571,8 +686,11 @@ const createSharedMockRedisClient = () => {
           commands.push(() => [null, globalRedisStorage.get(key)]);
           return pipeline;
         }),
-        hmset: vi.fn((_key: string, _fields: Record<string, string>) => {
-          commands.push(() => [null, globalRedisStorage.set(_key, _fields)]);
+        hmset: vi.fn((key: string, fields: Record<string, string>) => {
+          commands.push(() => {
+            globalRedisStorage.hset(key, fields);
+            return [null, 'OK'];
+          });
           return pipeline;
         }),
         set: vi.fn((key: string, value: any, ...args: any[]) => {

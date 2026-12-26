@@ -1,3 +1,4 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import {
   normalizeAgentLoopUsages,
   type AgentLoopInput,
@@ -364,6 +365,7 @@ export const runAgentLoopApplication = async <TChildrenResponse = unknown>({
       usages: pushedUsages.length > 0 ? pushedUsages : normalizeAgentLoopUsages(result.usages)
     };
   } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) throw error;
     // provider 应优先自行返回带部分 transcript 的 error result；这里是公共入口的最终契约兜底。
     return {
       status: 'error',

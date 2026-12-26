@@ -3,7 +3,10 @@ import { decryptSecretValue } from '../../../../../../../common/secret/utils';
 import { maskSecretValue } from '../../../../utils/maskSecretValue';
 import z from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  isDbTransactionOutcomeUnknownError,
+  isDbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { appData2FlowNodeIO } from '@fastgpt/global/common/app/workflow';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -48,6 +51,7 @@ import {
 import type { RunWorkflowProps } from '../../../../type';
 import { runtimeSummaryToNodeSummary } from '../../../../utils/summary';
 import { getOptionalToolInput } from '../../../../utils/toolInput';
+import { buildDeterministicSubagentSessionId } from '../../../../../memo/policy';
 import type { DispatchSubAppResponse, SubAppDispatchBaseProps } from '../../type';
 import {
   extractSubAgentFinalAnswer,
@@ -393,12 +397,35 @@ export const dispatchSubAgentTool = async (
     let parentRunSeq = restoredState?.parentRunSeq;
     let inputHistories: RunWorkflowProps['histories'] = [];
 
+    const execIdentity =
+      parentContext.stepExecutionIdentity ??
+      (parentContext.stepMemoContext
+        ? {
+            runId: parentContext.stepMemoContext.runId,
+            epoch: parentContext.stepMemoContext.epoch,
+            memoKey: parentContext.stepMemoContext.scopePath
+          }
+        : undefined);
+    const parentToolCallPath = parentContext.runtimeControl.toolCallPath;
+    const deterministicSubSessionId =
+      !normalizedResumeId && execIdentity
+        ? buildDeterministicSubagentSessionId({
+            runId: execIdentity.runId,
+            memoKey:
+              parentToolCallPath && parentToolCallPath.length > 0
+                ? `${execIdentity.memoKey}/${parentToolCallPath.join('/')}::subagent`
+                : `${execIdentity.memoKey}::subagent`,
+            callId
+          })
+        : undefined;
+
     if (isChatAgent && !isResumingChild) {
       if (subAgentScope) {
         const sessionRes = await resolveSubAgentSessionForRun({
           scope: subAgentScope,
           targetAppId,
-          resumeAgentId: normalizedResumeId
+          resumeAgentId: normalizedResumeId,
+          deterministicSubSessionId
         });
         if (!sessionRes.ok) {
           return reject(sessionRes.errorMessage, toolInput);
@@ -573,7 +600,13 @@ export const dispatchSubAgentTool = async (
               }
             });
           } catch (error) {
+            if (isDbTransactionOutcomeUnknownError(error)) throw error;
             if (isDbUniqueConflictError(error)) {
+              // 跨代次续跑（epoch > 1）使用确定性 subSessionId 首次落盘（runSeq === 1）时，
+              // 唯一键冲突说明前一代已落盘同一子 Agent 记录，幂等跳过；并发续跑（runSeq > 1）或其他冲突仍正常报错。
+              if (deterministicSubSessionId && (execIdentity?.epoch ?? 1) > 1 && runSeq === 1) {
+                return;
+              }
               const conflict = reject(
                 `[Sub-agent busy] Sub-agent "${subSessionId}" completed concurrently. Retry or omit resumeAgentId to start a new sub-agent.`,
                 toolInput
