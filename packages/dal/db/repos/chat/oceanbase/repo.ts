@@ -27,7 +27,6 @@ import {
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
   decodeOceanBaseThreeStateJson,
-  decodeOceanBaseThreeStateString,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
@@ -256,19 +255,15 @@ const APP_LOG_PAGE_SELECT_COLS = [
   '_id',
   'chat_id',
   'title',
-  'title_is_null',
   'custom_title',
-  'custom_title_is_null',
   'source',
   'source_name',
-  'source_name_is_null',
   'publish_source_type',
   'publish_source_id',
   'update_time',
   'create_time',
   'error_count',
   'out_link_uid',
-  'out_link_uid_is_null',
   'tmb_id',
   'app_version_id',
   sql<string | null>`JSON_TYPE(metadata)`.as('metadata_json_type'),
@@ -1317,11 +1312,9 @@ export class OceanBaseChatRepository
     };
     if (parsed.title !== undefined) {
       updateSet.title = sqlOceanBaseUtf8Bin(parsed.title);
-      updateSet.title_is_null = 0;
     }
     if (parsed.customTitle !== undefined) {
       updateSet.custom_title = sqlOceanBaseUtf8Bin(parsed.customTitle);
-      updateSet.custom_title_is_null = 0;
     }
     if (parsed.top !== undefined) updateSet.top = parsed.top ? 1 : 0;
 
@@ -1368,12 +1361,9 @@ export class OceanBaseChatRepository
             source: parsed.source,
             source_name:
               parsed.sourceName !== undefined ? sqlOceanBaseUtf8Bin(parsed.sourceName) : null,
-            source_name_is_null: 0,
             out_link_uid:
               parsed.outLinkUid !== undefined ? Buffer.from(parsed.outLinkUid, 'utf8') : null,
-            out_link_uid_is_null: 0,
             title: sqlOceanBaseUtf8Bin(''),
-            title_is_null: 0,
             top: 0,
             variable_list: sqlOceanBaseJson([]),
             plugin_inputs: sqlOceanBaseJson([]),
@@ -1463,10 +1453,8 @@ export class OceanBaseChatRepository
               source: parsed.source,
               source_name:
                 parsed.sourceName !== undefined ? sqlOceanBaseUtf8Bin(parsed.sourceName) : null,
-              source_name_is_null: 0,
               out_link_uid:
                 parsed.outLinkUid !== undefined ? Buffer.from(parsed.outLinkUid, 'utf8') : null,
-              out_link_uid_is_null: 0,
               update_time: parsed.now,
               has_been_read: 0,
               ...(nextMetadata !== undefined ? { metadata: sqlOceanBaseJson(nextMetadata) } : {})
@@ -1517,7 +1505,6 @@ export class OceanBaseChatRepository
     }
     if (parsed.outLinkUid !== undefined) {
       updateSet.out_link_uid = Buffer.from(parsed.outLinkUid, 'utf8');
-      updateSet.out_link_uid_is_null = 0;
     }
     if (parsed.errorCountDelta > 0) {
       updateSet.error_count = sql`error_count + ${parsed.errorCountDelta}`;
@@ -1686,7 +1673,7 @@ export class OceanBaseChatRepository
 
     const res = await executor
       .updateTable(ChatTableName)
-      .set({ title: sqlOceanBaseUtf8Bin(title), title_is_null: 0 })
+      .set({ title: sqlOceanBaseUtf8Bin(title) })
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
       .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
@@ -2019,19 +2006,15 @@ export class OceanBaseChatRepository
       _id: string;
       chat_id: Buffer | string;
       title: string | null;
-      title_is_null: number;
       custom_title: string | null;
-      custom_title_is_null: number;
       source: string;
       source_name: string | null;
-      source_name_is_null: number;
       publish_source_type: Buffer | string | null;
       publish_source_id: string | null;
       update_time: Date | null;
       create_time: Date | null;
       error_count: number;
       out_link_uid: Buffer | string | null;
-      out_link_uid_is_null: number;
       tmb_id: string;
       app_version_id: string | null;
       metadata_json_type: string | null;
@@ -2237,15 +2220,15 @@ export class OceanBaseChatRepository
       rows.map((row) => ({
         _id: row._id,
         chatId: parseOceanBaseUtf8Binary(row.chat_id),
-        title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
-        customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
+        title: row.title ?? undefined,
+        customTitle: row.custom_title ?? undefined,
         source: row.source,
-        sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
+        sourceName: row.source_name ?? undefined,
         publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id),
         updateTime: row.update_time,
         createTime: row.create_time,
         errorCount: parseOceanBaseIntegerColumn(row.error_count),
-        outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
+        outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid) ?? undefined,
         tmbId: row.tmb_id,
         appVersionId: row.app_version_id,
         originIp: decodeProjectedOriginIp(row)
@@ -2328,19 +2311,15 @@ export class OceanBaseChatRepository
       '_id',
       'chat_id',
       'title',
-      'title_is_null',
       'custom_title',
-      'custom_title_is_null',
       'source',
       'source_name',
-      'source_name_is_null',
       'publish_source_type',
       'publish_source_id',
       'update_time',
       'create_time',
       'error_count',
       'out_link_uid',
-      'out_link_uid_is_null',
       'tmb_id',
       sql<string | null>`JSON_TYPE(metadata)`.as('metadata_json_type'),
       sql<string | null>`JSON_TYPE(JSON_EXTRACT(metadata, '$.originIp'))`.as(
@@ -2390,10 +2369,10 @@ export class OceanBaseChatRepository
       return {
         _id: row._id,
         chatId: parseOceanBaseUtf8Binary(row.chat_id),
-        title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
-        customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
+        title: row.title ?? undefined,
+        customTitle: row.custom_title ?? undefined,
         source: row.source,
-        sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
+        sourceName: row.source_name ?? undefined,
         publishSource: buildPublishSourceDto(
           row.publish_source_type as Buffer | string | null,
           row.publish_source_id as string | null
@@ -2401,7 +2380,8 @@ export class OceanBaseChatRepository
         updateTime: row.update_time,
         createTime: row.create_time,
         errorCount: parseOceanBaseIntegerColumn(row.error_count),
-        outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
+        outLinkUid:
+          parseOceanBaseUtf8Binary(row.out_link_uid as Buffer | string | null) ?? undefined,
         tmbId: row.tmb_id,
         ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
         ...(needVariables

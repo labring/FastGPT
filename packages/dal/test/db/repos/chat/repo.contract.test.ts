@@ -3606,7 +3606,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         }
       });
 
-      it('preserves explicit null vs missing vs string three-states, ties same-ms log sort with _id, and survives NO_BACKSLASH_ESCAPES writes', async () => {
+      it('preserves null/missing/string states (Mongo three-state, OB two-state), ties same-ms log sort with _id, and survives NO_BACKSLASH_ESCAPES writes', async () => {
         const chatRepo = injectRepo(ChatRepoToken);
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -3707,13 +3707,9 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               app_id: appId,
               source: ChatSourceEnum.online,
               title: null,
-              title_is_null: 1,
               custom_title: null,
-              custom_title_is_null: 1,
               source_name: null,
-              source_name_is_null: 1,
               out_link_uid: null,
-              out_link_uid_is_null: 1,
               variables: sqlOceanBaseJson(null),
               error_count: 0,
               summary_llm_input_tokens: 0,
@@ -3733,13 +3729,9 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               app_id: appId,
               source: ChatSourceEnum.online,
               title: null,
-              title_is_null: 0,
               custom_title: null,
-              custom_title_is_null: 0,
               source_name: null,
-              source_name_is_null: 0,
               out_link_uid: null,
-              out_link_uid_is_null: 0,
               variables: null,
               error_count: 0,
               summary_llm_input_tokens: 0,
@@ -3759,13 +3751,9 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               app_id: appId,
               source: ChatSourceEnum.online,
               title: '',
-              title_is_null: 0,
               custom_title: '',
-              custom_title_is_null: 0,
               source_name: '',
-              source_name_is_null: 0,
               out_link_uid: Buffer.alloc(0),
-              out_link_uid_is_null: 0,
               variables: sqlOceanBaseJson({}),
               error_count: 0,
               summary_llm_input_tokens: 0,
@@ -3785,13 +3773,9 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               app_id: appId,
               source: ChatSourceEnum.online,
               title: 't-ok',
-              title_is_null: 0,
               custom_title: 'ct-ok',
-              custom_title_is_null: 0,
               source_name: 'sn-ok',
-              source_name_is_null: 0,
               out_link_uid: Buffer.from('uid-ok', 'utf8'),
-              out_link_uid_is_null: 0,
               variables: sqlOceanBaseJson({ k: 'v' }),
               metadata: sqlOceanBaseJson({ originIp: '1.2.3.4' }),
               error_count: 0,
@@ -3832,8 +3816,13 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         for (const rows of [listRows, exportRows, multiSliceExportRows]) {
           const byChatId = new Map(rows.map((row) => [row.chatId, row]));
           for (const field of ['title', 'customTitle', 'sourceName', 'outLinkUid'] as const) {
-            expect(Object.hasOwn(byChatId.get('three-null')!, field)).toBe(true);
-            expect(byChatId.get('three-null')![field]).toBeNull();
+            if (backend.dialect === 'mongo') {
+              expect(Object.hasOwn(byChatId.get('three-null')!, field)).toBe(true);
+              expect(byChatId.get('three-null')![field]).toBeNull();
+            } else {
+              // 方案 A：OceanBase 不设 *_is_null 哨兵列，SQL NULL 统一输出 undefined（省略键）。
+              expect(Object.hasOwn(byChatId.get('three-null')!, field)).toBe(false);
+            }
             expect(Object.hasOwn(byChatId.get('three-missing')!, field)).toBe(false);
             expect(Object.hasOwn(byChatId.get('three-empty')!, field)).toBe(true);
             expect(byChatId.get('three-empty')![field]).toBe('');
@@ -3900,7 +3889,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
                 app_id: opts.appId,
                 source: ChatSourceEnum.online,
                 title: '',
-                title_is_null: 0,
                 has_good_feedback: opts.goodFeedback ? 1 : null,
                 has_bad_feedback: opts.badFeedback ? 1 : null,
                 error_count: opts.errorCount ?? 0,
@@ -4295,13 +4283,9 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             app_id: appId,
             source: ChatSourceEnum.online,
             title: '',
-            title_is_null: 0,
             custom_title: null,
-            custom_title_is_null: 0,
             source_name: null,
-            source_name_is_null: 0,
             out_link_uid: null,
-            out_link_uid_is_null: 0,
             top: 0,
             create_time: now,
             update_time: now,
@@ -4595,7 +4579,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             app_id: deepAppId,
             source: ChatSourceEnum.online,
             title: '',
-            title_is_null: 0,
             error_count: 0,
             summary_llm_input_tokens: 0,
             summary_llm_output_tokens: 0,
@@ -4612,7 +4595,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             app_id: createEntityId(),
             source: ChatSourceEnum.online,
             title: '',
-            title_is_null: 0,
             error_count: 0,
             summary_llm_input_tokens: 0,
             summary_llm_output_tokens: 0,
@@ -4714,7 +4696,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               publish_source_id: pubTestId,
               out_link_uid: Buffer.from('pub-u1', 'utf8'),
               title: '',
-              title_is_null: 0,
               error_count: 0,
               summary_llm_input_tokens: 0,
               summary_llm_output_tokens: 0,
@@ -4736,7 +4717,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               publish_source_id: pubTestId,
               out_link_uid: Buffer.from('pub-u1', 'utf8'),
               title: '',
-              title_is_null: 0,
               error_count: 0,
               summary_llm_input_tokens: 0,
               summary_llm_output_tokens: 0,
@@ -4827,7 +4807,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
                 app_id: exportAppId,
                 source: ChatSourceEnum.online,
                 title: '',
-                title_is_null: 0,
                 variables: sqlOceanBaseJson(opts.variables),
                 error_count: 0,
                 summary_llm_input_tokens: 0,
@@ -4971,7 +4950,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
                   app_id: appId,
                   source: ChatSourceEnum.online,
                   title: '',
-                  title_is_null: 0,
                   error_count: 0,
                   summary_llm_input_tokens: 0,
                   summary_llm_output_tokens: 0,
@@ -5210,7 +5188,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             if (opts.count <= 0) return;
             await sql`
               INSERT INTO chats (
-                _id, chat_id, team_id, tmb_id, source_type, app_id, source, title, title_is_null,
+                _id, chat_id, team_id, tmb_id, source_type, app_id, source, title,
                 error_count, summary_llm_input_tokens, summary_llm_output_tokens, create_time, update_time
               )
               SELECT
@@ -5222,7 +5200,6 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
                 ${opts.appId},
                 'online',
                 '',
-                0,
                 ${opts.markEvery11 ? sql`CASE WHEN MOD(seq.n, 11) = 10 THEN 1 ELSE 0 END` : sql`0`},
                 0,
                 0,

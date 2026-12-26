@@ -1674,7 +1674,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
           ]
         });
 
-        // 1. updateUserFeedback 三态：写入 string / 显式 null / undefined 清除
+        // 1. updateUserFeedback：Mongo 保留 string / 显式 null / undefined 三态；OceanBase 方案 A 将 SQL NULL 统一输出 undefined
         await repo.updateUserFeedback({
           ...chatScope,
           dataId: 'r1',
@@ -1683,7 +1683,17 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         const fb1 = await repo.findAiUserFeedbackByDataId({ ...chatScope, dataId: 'r1' });
         expect(fb1?.userGoodFeedback).toBe('great');
-        expect(fb1?.userBadFeedback).toBeNull();
+        const pushFb1 = await repo.findLogPushItemById({ id: a1._id });
+        expect(pushFb1?.userGoodFeedback).toBe('great');
+        if (backend.dialect === 'mongo') {
+          expect(Object.hasOwn(fb1!, 'userBadFeedback')).toBe(true);
+          expect(fb1?.userBadFeedback).toBeNull();
+          expect(Object.hasOwn(pushFb1!, 'userBadFeedback')).toBe(true);
+          expect(pushFb1?.userBadFeedback).toBeNull();
+        } else {
+          expect(Object.hasOwn(fb1!, 'userBadFeedback')).toBe(false);
+          expect(Object.hasOwn(pushFb1!, 'userBadFeedback')).toBe(false);
+        }
 
         await repo.updateUserFeedback({
           ...chatScope,
@@ -1695,6 +1705,92 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(Object.hasOwn(fb2!, 'userGoodFeedback')).toBe(false);
         expect(fb2?.userBadFeedback).toBe('');
 
+        await repo.updateUserFeedback({
+          ...chatScope,
+          dataId: 'r1',
+          userGoodFeedback: 'great-again',
+          userBadFeedback: undefined
+        });
+
+        // 1b. finalizePreparedItem 反馈字段部分更新：未传/undefined 保留，'' 原样写入，null 清空（Mongo 保留 null，OB 省略键）
+        expect(
+          await repo.finalizePreparedItem({
+            ...chatScope,
+            dataId: 'r1',
+            obj: ChatRoleEnum.AI,
+            data: { userGoodFeedback: undefined, durationSeconds: 2.5 }
+          })
+        ).toBe(a1._id);
+        const finOmitR1 = await repo.findAiUserFeedbackByDataId({ ...chatScope, dataId: 'r1' });
+        expect(finOmitR1?.userGoodFeedback).toBe('great-again');
+        expect(Object.hasOwn(finOmitR1!, 'userBadFeedback')).toBe(false);
+
+        expect(
+          await repo.finalizePreparedItem({
+            ...chatScope,
+            dataId: 'r2',
+            obj: ChatRoleEnum.AI,
+            data: { durationSeconds: 1.5 }
+          })
+        ).toBe(a2._id);
+        const finOmitR2 = await repo.findAiUserFeedbackByDataId({ ...chatScope, dataId: 'r2' });
+        expect(Object.hasOwn(finOmitR2!, 'userGoodFeedback')).toBe(false);
+        expect(finOmitR2?.userBadFeedback).toBe('bad-reason');
+
+        expect(
+          await repo.finalizePreparedItem({
+            ...chatScope,
+            dataId: 'r1',
+            obj: ChatRoleEnum.AI,
+            data: { userBadFeedback: '' }
+          })
+        ).toBe(a1._id);
+        const finEmptyBadR1 = await repo.findAiUserFeedbackByDataId({ ...chatScope, dataId: 'r1' });
+        expect(finEmptyBadR1?.userGoodFeedback).toBe('great-again');
+        expect(finEmptyBadR1?.userBadFeedback).toBe('');
+
+        expect(
+          await repo.finalizePreparedItem({
+            ...chatScope,
+            dataId: 'r1',
+            obj: ChatRoleEnum.AI,
+            data: { userGoodFeedback: '' }
+          })
+        ).toBe(a1._id);
+        const finEmptyGoodR1 = await repo.findAiUserFeedbackByDataId({
+          ...chatScope,
+          dataId: 'r1'
+        });
+        expect(finEmptyGoodR1?.userGoodFeedback).toBe('');
+        expect(finEmptyGoodR1?.userBadFeedback).toBe('');
+
+        expect(
+          await repo.finalizePreparedItem({
+            ...chatScope,
+            dataId: 'r1',
+            obj: ChatRoleEnum.AI,
+            data: { userGoodFeedback: null, userBadFeedback: null }
+          })
+        ).toBe(a1._id);
+        const finNullR1 = await repo.findAiUserFeedbackByDataId({ ...chatScope, dataId: 'r1' });
+        const pushFinNullR1 = await repo.findLogPushItemById({ id: a1._id });
+        if (backend.dialect === 'mongo') {
+          expect(Object.hasOwn(finNullR1!, 'userGoodFeedback')).toBe(true);
+          expect(finNullR1?.userGoodFeedback).toBeNull();
+          expect(Object.hasOwn(finNullR1!, 'userBadFeedback')).toBe(true);
+          expect(finNullR1?.userBadFeedback).toBeNull();
+          expect(Object.hasOwn(pushFinNullR1!, 'userGoodFeedback')).toBe(true);
+          expect(pushFinNullR1?.userGoodFeedback).toBeNull();
+          expect(Object.hasOwn(pushFinNullR1!, 'userBadFeedback')).toBe(true);
+          expect(pushFinNullR1?.userBadFeedback).toBeNull();
+        } else {
+          expect(Object.hasOwn(finNullR1!, 'userGoodFeedback')).toBe(false);
+          expect(Object.hasOwn(finNullR1!, 'userBadFeedback')).toBe(false);
+          expect(Object.hasOwn(pushFinNullR1!, 'userGoodFeedback')).toBe(false);
+          expect(Object.hasOwn(pushFinNullR1!, 'userBadFeedback')).toBe(false);
+        }
+
+        // 恢复 r1 为后续聚合与推送断言预期状态
         await repo.updateUserFeedback({
           ...chatScope,
           dataId: 'r1',
@@ -2347,8 +2443,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 obj: ChatRoleEnum.AI,
                 value: sqlOceanBaseJson([]),
                 response_data: item.hasResponseData ? sqlOceanBaseJson(item.rawResponseData) : null,
-                user_good_feedback_is_null: 0,
-                user_bad_feedback_is_null: 0,
                 has_context_checkpoint: 0,
                 has_plan: 0,
                 has_workflow_builder_version: 0,
@@ -2498,8 +2592,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
               has_context_checkpoint: 0,
               has_plan: 0,
               has_workflow_builder_version: 0,
-              user_good_feedback_is_null: 0,
-              user_bad_feedback_is_null: 0,
               response_data: JSON.stringify([{ totalPoints: 2 }])
             }
           });
@@ -2521,8 +2613,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
               has_context_checkpoint: 0,
               has_plan: 0,
               has_workflow_builder_version: 0,
-              user_good_feedback_is_null: 0,
-              user_bad_feedback_is_null: 0,
               response_data: JSON.stringify([{ totalPoints: 9 }])
             }
           });
@@ -2553,9 +2643,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
               custom_feedbacks: JSON.stringify([]),
               has_context_checkpoint: 0,
               has_plan: 0,
-              has_workflow_builder_version: 0,
-              user_good_feedback_is_null: 0,
-              user_bad_feedback_is_null: 0
+              has_workflow_builder_version: 0
             }
           });
           expect(
@@ -2759,7 +2847,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
           expect(readStrict?.dataId).toBe(strictDataId);
           expect(readStrict?.errorMsg).toBe('se\\_%_! ');
           expect(readStrict?.userGoodFeedback).toBe('ug\\_%_! ');
-          expect(readStrict?.userBadFeedback).toBeNull();
+          expect(Object.hasOwn(readStrict!, 'userBadFeedback')).toBe(false);
           expect(readStrict?.memories).toEqual({ k: 'v\\"x\\y' });
           expect(readStrict?.customFeedbacks).toEqual(['fb\\"1\\2']);
           expect(readStrict?.adminFeedback).toMatchObject({ q: 'aq\\"1\\2', a: 'aa\\3' });
@@ -3419,8 +3507,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
             obj: ChatRoleEnum.Human,
             value: sqlOceanBaseJson([{ text: { content: 'n' } }]),
             delete_time: idx % 2 === 0 ? new Date() : null,
-            user_good_feedback_is_null: 0,
-            user_bad_feedback_is_null: 0,
             has_context_checkpoint: 0,
             has_plan: 0,
             has_workflow_builder_version: 0
@@ -3677,8 +3763,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 value: sqlOceanBaseJson(item.value),
                 admin_feedback:
                   'adminFeedback' in item ? sqlOceanBaseJson(item.adminFeedback) : null,
-                user_good_feedback_is_null: 0,
-                user_bad_feedback_is_null: 0,
                 has_context_checkpoint: 0,
                 has_plan: 0,
                 has_workflow_builder_version: 0,
@@ -3874,8 +3958,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
                   fc.suffix === 'double-zero'
                     ? sql<string>`CAST('0.0' AS JSON)`
                     : sqlOceanBaseJson(fc.value),
-                user_good_feedback_is_null: 0,
-                user_bad_feedback_is_null: 0,
                 has_context_checkpoint: 0,
                 has_plan: 0,
                 has_workflow_builder_version: 0,
@@ -3929,8 +4011,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
             data_id: `del-d-${idx}`,
             obj: ChatRoleEnum.AI,
             value: sqlOceanBaseJson([]),
-            user_good_feedback_is_null: 0,
-            user_bad_feedback_is_null: 0,
             has_context_checkpoint: 0,
             has_plan: 0,
             has_workflow_builder_version: 0,

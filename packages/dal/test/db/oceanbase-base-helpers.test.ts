@@ -24,7 +24,6 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   decodeOceanBaseThreeStateJson,
-  decodeOceanBaseThreeStateString,
   DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
@@ -2974,7 +2973,7 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(formatted).not.toContain('\\\\');
   });
 
-  it('binds JSON payloads via UTF-8 buffers, decodes VARBINARY buffers, and preserves three-state nullable strings', () => {
+  it('binds JSON payloads via UTF-8 buffers, decodes VARBINARY buffers, and preserves three-state JSON', () => {
     const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
     const jsonCompiled = sqlOceanBaseJson({ a: 'b\\c"d' }).compile(db);
     expect(jsonCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
@@ -2987,11 +2986,6 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(parseOceanBaseUtf8Binary('plain')).toBe('plain');
     const nonBinaryUnknown: unknown = 123;
     expect(parseOceanBaseUtf8Binary(nonBinaryUnknown)).toBe(123);
-
-    expect(decodeOceanBaseThreeStateString(null, 0)).toBeUndefined();
-    expect(decodeOceanBaseThreeStateString(null, 1)).toBeNull();
-    expect(decodeOceanBaseThreeStateString(Buffer.from('', 'utf8'), 0)).toBe('');
-    expect(decodeOceanBaseThreeStateString(Buffer.from('x ', 'utf8'), 0)).toBe('x ');
 
     expect(decodeOceanBaseThreeStateJson(null, null)).toBeUndefined();
     expect(decodeOceanBaseThreeStateJson(null, undefined)).toBeUndefined();
