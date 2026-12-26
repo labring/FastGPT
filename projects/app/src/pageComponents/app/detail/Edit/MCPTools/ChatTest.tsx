@@ -30,6 +30,7 @@ const ChatTest = ({
   headerSecret: StoreSecretValueType;
 }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v.appId);
 
   const [output, setOutput] = useState<string>('');
 
@@ -54,6 +55,7 @@ const ChatTest = ({
       );
 
       return await postRunMCPTool({
+        ...(appId ? { appId } : {}),
         params: data,
         url,
         headerSecret,

@@ -54,9 +54,7 @@ import type {
   SelectedDatasetType
 } from '@fastgpt/global/core/workflow/type/io';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
-import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
-import { storeSecretValue } from '../../common/secret/utils';
-import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
+import { maskToolInputSecrets, maskWorkflowNodesSecretsForDetail } from './tool/secretConfig';
 import z from 'zod';
 
 type DetailWorkflowNode = StoreNodeItemReadType;
@@ -569,7 +567,7 @@ export async function rewriteAppWorkflowToDetail({
 
                 await hydrateToolSelectDatasetInputs(mergedInputs);
 
-                formatToolInputSecrets({ inputs: mergedInputs, flowNodeType: data.flowNodeType });
+                maskToolInputSecrets({ inputs: mergedInputs, flowNodeType: data.flowNodeType });
                 // 旧工具用英文重建缺失文案，但不把回退语言写成历史 metadataLocale。
                 const { metadataLocale: previewLocale, ...toolData } = data;
                 void previewLocale;
@@ -669,25 +667,12 @@ export async function rewriteAppWorkflowToDetail({
     })
   );
 
-  // 外部引用只保留资源 ID 与展示摘要；inline ToolSet parent auth 则由本节点持有。
+  // 外部引用只保留资源 ID 与展示摘要；inline ToolSet parent auth 则由本节点持有（随后统一脱敏）。
   const stripHeaderSecret = (value: unknown) => {
     if (!isRecord(value) || !('headerSecret' in value)) return value;
     const sanitized = { ...value };
     delete sanitized.headerSecret;
     return sanitized;
-  };
-  const encryptToolHeaderSecret = (tool: unknown) => {
-    if (
-      !isRecord(tool) ||
-      !('headerSecret' in tool) ||
-      tool.headerSecret === null ||
-      tool.headerSecret === undefined
-    ) {
-      return tool;
-    }
-    const headerSecret = StoreSecretValueTypeSchema.safeParse(tool.headerSecret);
-    if (!headerSecret.success) return stripHeaderSecret(tool);
-    return { ...tool, headerSecret: storeSecretValue(headerSecret.data) };
   };
   const projectToolSetSummary = (toolSet: Record<string, unknown>, toolId?: string) => ({
     ...(toolId ? { toolId } : {}),
@@ -726,59 +711,20 @@ export async function rewriteAppWorkflowToDetail({
             ? referenceIds[key]
             : getToolSetReferenceId(toolSet);
         toolConfig[key] = projectToolSetSummary(toolSet, toolId);
-        return;
       }
-      const sanitizedToolSet = { ...toolSet };
-      if (Array.isArray(toolSet.toolList)) {
-        sanitizedToolSet.toolList = toolSet.toolList.map(encryptToolHeaderSecret);
-      }
-      toolConfig[key] = sanitizedToolSet;
     });
   };
 
   nodes.forEach((node) => {
-    if (node.flowNodeType === FlowNodeTypeEnum.agent) {
-      const selectedTools = node.inputs.find(
-        (input) => input.key === NodeInputKeyEnum.selectedTools
-      );
-      if (
-        selectedTools &&
-        !nodeInputIsReference(selectedTools) &&
-        Array.isArray(selectedTools.value)
-      ) {
-        // 历史版本可能含明文；详情只输出安全包装，等待用户保存时再写回。
-        selectedTools.value.forEach((tool) => {
-          if (isRecord(tool)) formatToolConfigHeaderSecrets(tool.toolConfig);
-        });
-      }
-    }
-
     clearToolCredentials({
       toolConfig: node.toolConfig,
       externalNodeReference: Boolean(node.pluginId),
       referenceIds: externalToolSetReferenceIds.get(node)
     });
-
-    const mcpToolSet = node.toolConfig?.mcpToolSet;
-    if (
-      mcpToolSet &&
-      'headerSecret' in mcpToolSet &&
-      mcpToolSet.headerSecret !== null &&
-      mcpToolSet.headerSecret !== undefined
-    ) {
-      mcpToolSet.headerSecret = storeSecretValue(mcpToolSet.headerSecret);
-    }
-
-    const httpToolSet = node.toolConfig?.httpToolSet;
-    if (
-      httpToolSet &&
-      'headerSecret' in httpToolSet &&
-      httpToolSet.headerSecret !== null &&
-      httpToolSet.headerSecret !== undefined
-    ) {
-      httpToolSet.headerSecret = storeSecretValue(httpToolSet.headerSecret);
-    }
   });
+
+  // 详情接口统一将所有已配置凭据脱敏为占位标记，禁止向客户端回传真实密文或明文。
+  maskWorkflowNodesSecretsForDetail(nodes);
 
   return nodes;
 }

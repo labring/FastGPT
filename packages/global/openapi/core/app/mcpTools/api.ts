@@ -110,6 +110,14 @@ export type GetMcpChildrenResponseType = z.infer<typeof GetMcpChildrenResponseSc
 // Get MCP tools from remote server
 export const GetMcpToolsBodySchema = z
   .object({
+    appId: ObjectIdSchema.optional().meta({
+      example: '68ad85a7463006c963799a05',
+      description: '所属应用 ID；复用已保存的脱敏凭据时必传，用于服务端鉴权并查库解析密文'
+    }),
+    nodeId: z.string().optional().meta({
+      example: 'node-toolset-1',
+      description: '工作流内联 MCP 工具集节点 ID；在工作流画布中解析内联节点时传入'
+    }),
     url: McpServerUrlSchema,
     headerSecret: StoreSecretValueTypeApiInputSchema.optional().meta({
       example: { Authorization: { value: 'token' } },
@@ -133,6 +141,11 @@ export type GetMcpToolsResponseType = z.infer<typeof GetMcpToolsResponseSchema>;
 // Run MCP tool
 export const RunMcpToolBodySchema = z
   .object({
+    appId: ObjectIdSchema.optional().meta({
+      example: '68ad85a7463006c963799a05',
+      description:
+        '所属 MCP 工具集应用 ID；复用已保存的脱敏凭据时必传，用于服务端鉴权并查库解析密文'
+    }),
     url: McpServerUrlSchema,
     toolName: z.string().meta({
       example: 'search',

@@ -16,6 +16,8 @@ import {
 } from '@fastgpt/global/core/workflow/type/node';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useContextSelector } from 'use-context-selector';
+import { AppContext } from '@/pageComponents/app/detail/context';
 import type { CanvasNodeProps } from '@/web/core/workflow/editor/canvas/canvasTypes';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowRuntime } from '@/web/core/workflow/editor/session/workflowSession';
@@ -174,6 +176,7 @@ const McpToolSetForm = ({
   updateNode?: WorkflowNodeActions['updateNode'];
 }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   const runtime = useWorkflowRuntime();
   const [url, setUrl] = useState(initialConfig.url);
   const [headerSecret, setHeaderSecret] = useState<StoreSecretValueType>(
@@ -230,7 +233,10 @@ const McpToolSetForm = ({
       });
 
       try {
-        const tools = await getMCPTools(connection);
+        const tools = await getMCPTools({
+          ...(appId ? { appId, nodeId } : {}),
+          ...connection
+        });
         // useRequest 的 onSuccess 随视图取消。请求本身按 Runtime 节点和当前连接配置结算。
         const currentConfig = getCurrentConfig();
         if (

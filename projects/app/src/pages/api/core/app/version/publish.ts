@@ -57,6 +57,10 @@ import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
+import {
+  hydrateClientWorkflowSecrets,
+  maskChatConfigSecretsForDetail
+} from '@fastgpt/service/core/app/tool/secretConfig';
 import { prepareWorkflowPublication } from '@/global/core/workflow/publish';
 import {
   assertNodesTeamSecretAccess,
@@ -122,8 +126,31 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
     modelReferencePolicy: isPublish ? 'validate' : 'preserve'
   });
+
+  // 保存前先拒绝客户端提交的真实密文，并从来源版本（或当前草稿）回填脱敏占位对应的历史密文。
+  const secretSourceVersion = await (async () => {
+    if (sourceVersionId) {
+      const sourceVersion = await injectRepo(AppVersionRepoToken).findByIdAndAppId({
+        id: sourceVersionId,
+        appId
+      });
+      if (sourceVersion) return sourceVersion;
+    }
+    return getAppDraftVersion(appId);
+  })();
+  const secretSourceWorkflow = secretSourceVersion
+    ? normalizeAppVersionWorkflow(secretSourceVersion, app.type)
+    : undefined;
+  hydrateClientWorkflowSecrets({
+    nodes: normalizedWorkflow.nodes,
+    previousNodes: secretSourceWorkflow?.nodes,
+    chatConfig: normalizedWorkflow.chatConfig,
+    previousChatConfig: secretSourceWorkflow?.chatConfig
+  });
+
   await beforeUpdateAppFormat({
     nodes: normalizedWorkflow.nodes,
+    chatConfig: normalizedWorkflow.chatConfig,
     teamId,
     tmbId
   });
@@ -225,7 +252,13 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       lang: getLocale(req),
       resources: workflow.resources
     });
-    return PublishAppResponseSchema.parse({ versionId, workflow });
+    return PublishAppResponseSchema.parse({
+      versionId,
+      workflow: {
+        ...workflow,
+        chatConfig: maskChatConfigSecretsForDetail(workflow.chatConfig)
+      }
+    });
   };
 
   if (autoSave) {

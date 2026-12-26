@@ -61,6 +61,11 @@ import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow'
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import {
+  containsMaskedSecretValue,
+  hydrateClientWorkflowSecrets
+} from '@fastgpt/service/core/app/tool/secretConfig';
+import { mergeChatRequestVariables } from '@fastgpt/service/core/chat/utils';
 import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -102,6 +107,23 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       appId,
       per: WritePermissionVal
     });
+    let draftWorkflowPromise: ReturnType<typeof getAppDraftWorkflow> | undefined;
+    const loadDraftWorkflow = () => {
+      if (!draftWorkflowPromise) {
+        draftWorkflowPromise = getAppDraftWorkflow(app._id, app);
+      }
+      return draftWorkflowPromise;
+    };
+    const needsDraftForSecrets =
+      containsMaskedSecretValue(nodes) || containsMaskedSecretValue(chatConfig);
+    const draftWorkflow = needsDraftForSecrets ? await loadDraftWorkflow() : undefined;
+    hydrateClientWorkflowSecrets({
+      nodes,
+      previousNodes: draftWorkflow?.nodes,
+      chatConfig,
+      previousChatConfig: draftWorkflow?.chatConfig
+    });
+
     const [resources] = await Promise.all([
       prepareAppWorkflowResources({
         appId,
@@ -113,7 +135,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }),
       assertNodesTeamSecretAccess({
         nodes,
-        loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
+        loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
         teamId: String(app.teamId),
         tmbId
       })
@@ -136,11 +158,39 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     pushTrack.teamChatQPM({ teamId });
 
+    // 获取历史记录与持久化会话变量；先拒绝客户端密码密文并回填脱敏占位，再构建插件运行入参。
+    const limit = getMaxHistoryLimitFromNodes(nodes);
+    const chatSource = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: String(app._id)
+    };
+    const [{ histories }, chatDetail] = await Promise.all([
+      getChatItems({
+        ...chatSource,
+        chatId,
+        offset: 0,
+        limit,
+        field: `obj value memories`
+      }),
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        chatId
+      })
+    ]);
+
+    const pluginInputs = isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined;
+    variables = mergeChatRequestVariables({
+      storedVariables: chatDetail?.variables,
+      incomingVariables: variables,
+      variableConfig: chatConfig?.variables,
+      pluginInputs
+    });
+
     // 获取用户问题
     const userQuestion: UserChatItemType = await (async () => {
       if (isPlugin) {
         return serverGetWorkflowToolRunUserQuery({
-          pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
+          pluginInputs: pluginInputs ?? [],
           variables,
           files: variables.files
         });
@@ -162,34 +212,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
       return latestHumanChat;
     })();
-
-    // 获取历史记录
-    const limit = getMaxHistoryLimitFromNodes(nodes);
-    const chatSource = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: String(app._id)
-    };
-    const [{ histories }, chatDetail] = await Promise.all([
-      getChatItems({
-        ...chatSource,
-        chatId,
-        offset: 0,
-        limit,
-        field: `obj value memories`
-      }),
-      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
-        ...chatSource,
-        chatId
-      })
-    ]);
-
-    // 把旧的历史变量值写入
-    if (chatDetail?.variables) {
-      variables = {
-        ...chatDetail.variables,
-        ...variables
-      };
-    }
 
     const newHistories = concatHistories(histories, chatMessages);
     const entryVariables = variables;

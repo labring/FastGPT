@@ -13,6 +13,7 @@ import {
 import { getMaxHistoryLimitFromNodes } from '@fastgpt/global/core/workflow/runtime/utils';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
+import { mergeChatRequestVariables } from '@fastgpt/service/core/chat/utils';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
 import {
   createGenerationLeaseReleaser,
@@ -206,24 +207,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const workflowVersion = await getAppLatestVersion(app._id, app);
     const { versionId, nodes, chatConfig } = workflowVersion;
 
-    // Get obj=Human history
-    const userQuestion: UserChatItemType = (() => {
-      if (isPlugin) {
-        return serverGetWorkflowToolRunUserQuery({
-          pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
-          variables,
-          files: variables.files
-        });
-      }
-
-      const latestHumanChat = chatMessages.pop() as UserChatItemType | undefined;
-      if (!latestHumanChat) {
-        throw new Error('User question is empty');
-      }
-      return latestHumanChat;
-    })();
-
-    // Get and concat history;
+    // Get and concat history; hydrate masked passwords before serializing plugin userQuery
     const limit = getMaxHistoryLimitFromNodes(nodes);
     const chatSource = {
       sourceType: ChatSourceTypeEnum.app,
@@ -243,13 +227,31 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       })
     ]);
 
-    // Get store variables(Api variable precedence)
-    if (chatDetail?.variables) {
-      variables = {
-        ...chatDetail.variables,
-        ...variables
-      };
-    }
+    const pluginInputs = isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined;
+    // Get store variables(Api variable precedence); reject client ciphertexts and hydrate masked passwords
+    variables = mergeChatRequestVariables({
+      storedVariables: chatDetail?.variables,
+      incomingVariables: variables,
+      variableConfig: chatConfig?.variables,
+      pluginInputs
+    });
+
+    // Get obj=Human history
+    const userQuestion: UserChatItemType = (() => {
+      if (isPlugin) {
+        return serverGetWorkflowToolRunUserQuery({
+          pluginInputs: pluginInputs ?? [],
+          variables,
+          files: variables.files
+        });
+      }
+
+      const latestHumanChat = chatMessages.pop() as UserChatItemType | undefined;
+      if (!latestHumanChat) {
+        throw new Error('User question is empty');
+      }
+      return latestHumanChat;
+    })();
 
     // Get chat histories
     const newHistories = concatHistories(histories, chatMessages);

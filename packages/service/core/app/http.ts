@@ -20,6 +20,7 @@ import FormData from 'form-data';
 import { getLogger, LogCategories } from '../../common/logger';
 import { decodeHttpToolSetNodesFromStorage } from './jsonSchemaStorage';
 import { buildOpenAPIHttpRequest } from './httpTool/request';
+import { resolveHttpToolRequestUrl } from './httpTool/url';
 import { str2OpenApiSchema } from '@fastgpt/global/core/app/jsonschema';
 import { completeOpenAPIRequestSchema } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { getAppLatestVersion, type AppPublishedWorkflow } from './version/controller';
@@ -192,18 +193,11 @@ export const runHTTPTool = async ({
       ? await buildOpenAPIHttpRequest({ apiSchemaStr: openApiSchema, toolPath, method, params })
       : { ...manualRequest, toolPath };
     const headers = { ...request.headers, ...manualRequest.headers };
-    // Construct full base URL
-    const fullBaseUrl = !baseUrl
-      ? ''
-      : baseUrl.startsWith('http://') || baseUrl.startsWith('https://')
-        ? baseUrl
-        : `https://${baseUrl}`;
-
-    // SSRF Protection: Validate URL before making request
-    // When baseUrl is empty, toolPath must be a complete URL
-    const fullUrl = fullBaseUrl
-      ? new URL(request.toolPath, fullBaseUrl).toString()
-      : new URL(request.toolPath).toString();
+    // SSRF Protection: Validate URL before making request using the shared outbound URL resolver
+    const { fullBaseUrl, normalizedToolPath, fullUrl } = resolveHttpToolRequestUrl({
+      baseUrl,
+      toolPath: request.toolPath
+    });
 
     if (await isInternalAddress(fullUrl)) {
       return { errorMsg: PRIVATE_URL_TEXT };
@@ -212,7 +206,7 @@ export const runHTTPTool = async ({
     const { data } = await axios({
       method: method.toUpperCase(),
       baseURL: fullBaseUrl,
-      url: request.toolPath,
+      url: normalizedToolPath,
       headers,
       data: request.body,
       params: request.queryParams,

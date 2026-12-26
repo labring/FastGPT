@@ -6,20 +6,29 @@ import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
 import {
   beforeUpdateAppFormat,
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { updateAppPublishedVersion } from '@fastgpt/service/core/app/version/controller';
+import {
+  getAppLatestVersion,
+  updateAppPublishedVersion
+} from '@fastgpt/service/core/app/version/controller';
 import {
   UpdateHttpToolsBodySchema,
   UpdateHttpToolsResponseSchema,
   type UpdateHttpToolsBodyType,
   type UpdateHttpToolsResponseType
 } from '@fastgpt/global/openapi/core/app/httpTools/api';
-import { encodeHttpToolSetNodesForStorage } from '@fastgpt/service/core/app/jsonSchemaStorage';
+import {
+  decodeHttpToolSetNodesFromStorage,
+  encodeHttpToolSetNodesForStorage
+} from '@fastgpt/service/core/app/jsonSchemaStorage';
+import {
+  parseSavedHttpToolSetSecretConfig,
+  resolveHttpToolUpdateSecrets
+} from '@fastgpt/service/core/app/tool/toolSetSecrets';
 
 async function handler(
   req: ApiRequestProps<UpdateHttpToolsBodyType>
@@ -36,12 +45,17 @@ async function handler(
     per: ManagePermissionVal
   });
 
-  const formatedHeaderAuth = storeSecretValue(headerSecret);
-
-  const formattedToolList = toolList.map((tool) => ({
-    ...tool,
-    headerSecret: tool.headerSecret ? storeSecretValue(tool.headerSecret) : undefined
-  }));
+  const { headerSecret: formatedHeaderAuth, toolList: formattedToolList } =
+    await resolveHttpToolUpdateSecrets({
+      baseUrl,
+      headerSecret,
+      toolList,
+      loadSavedToolSet: async () => {
+        const version = await getAppLatestVersion(app._id, app);
+        const decodedNodes = decodeHttpToolSetNodesFromStorage(version.nodes);
+        return parseSavedHttpToolSetSecretConfig(decodedNodes[0]?.toolConfig?.httpToolSet);
+      }
+    });
 
   const toolSetRuntimeNode = getHTTPToolSetRuntimeNode({
     name: app.name,
@@ -64,7 +78,7 @@ async function handler(
         tx
       });
     },
-    { repos: [AppRepoToken, AppVersionRepoToken] }
+    { repos: [AppRepoToken, AppVersionRepoToken], timeoutScope: 'commit' }
   );
   updateParentFoldersUpdateTime({
     parentId: app.parentId
