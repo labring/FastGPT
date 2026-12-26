@@ -1,14 +1,15 @@
 import { stripMediaCiteTags } from '../../dataset/mediaCitation';
-import type { ReasoningEffort } from './type';
+import type { DatasetCiteMode, ReasoningEffort } from './type';
 import type { LLMModelDataType, ReasoningEffortLevel } from '../model/schema';
 import { ChatCompletionRequestMessageRoleEnum, REASONING_EFFORT_LEVELS } from '../constants';
 
-export const removeDatasetCiteText = (text: string, retainDatasetCite: boolean) => {
-  return retainDatasetCite
-    ? text.replace(/[\[【]id[\]】]\(CITE\)/g, '')
-    : stripMediaCiteTags(text)
-        .replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '')
-        .replace(/[\[【]id[\]】]\(CITE\)/g, '');
+export const removeDatasetCiteText = (text: string, retainDatasetCite: DatasetCiteMode) => {
+  const content = retainDatasetCite === false ? stripMediaCiteTags(text) : text;
+  const visible =
+    retainDatasetCite === true
+      ? content
+      : content.replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '');
+  return visible.replace(/[\[【]id[\]】]\(CITE\)/g, '');
 };
 
 /**

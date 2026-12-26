@@ -13,6 +13,7 @@ import {
   type FlowNodeOutputItemType
 } from '@fastgpt/global/core/workflow/type/io';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { AiChatQuoteSettings } from '@fastgpt/global/core/workflow/template/system/aiChat';
 import { PluginInputModule } from '@fastgpt/global/core/workflow/template/system/pluginInput';
 import { PluginOutputModule } from '@fastgpt/global/core/workflow/template/system/pluginOutput';
 import { WorkflowStart } from '@fastgpt/global/core/workflow/template/system/workflowStart';
@@ -109,18 +110,7 @@ export const getEmptyAppsTemplate = (t: any) => {
               value: true,
               valueType: WorkflowIOValueTypeEnum.boolean
             },
-            {
-              key: 'quoteTemplate',
-              renderTypeList: [FlowNodeInputTypeEnum.hidden],
-              label: '',
-              valueType: WorkflowIOValueTypeEnum.string
-            },
-            {
-              key: 'quotePrompt',
-              renderTypeList: [FlowNodeInputTypeEnum.hidden],
-              label: '',
-              valueType: WorkflowIOValueTypeEnum.string
-            },
+            { ...AiChatQuoteSettings, value: AiChatQuoteSettings.defaultValue },
             {
               key: 'systemPrompt',
               renderTypeList: [FlowNodeInputTypeEnum.textarea, FlowNodeInputTypeEnum.reference],

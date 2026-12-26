@@ -1,7 +1,11 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ServerConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import type { LLMModelDataType, AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import type { CompletionFinishReason, LLMCompletionUsage } from '@fastgpt/global/core/ai/llm/type';
+import type {
+  CompletionFinishReason,
+  DatasetCiteMode,
+  LLMCompletionUsage
+} from '@fastgpt/global/core/ai/llm/type';
 import { getLLMDefaultUsage, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { createMediaCiteTagStreamFilter } from '@fastgpt/global/core/dataset/mediaCitation';
 import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
@@ -204,7 +208,7 @@ const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: numbe
 /**
  * 流式知识库引用（`<video data-cite-ids="...">` / `<audio data-cite-ids="...">` 与 `[objectId](CITE)`）统一过滤器，
  * 供普通流（`parseLLMStreamResponse`）与 prompt 工具流（`stream.ts`）在可见正文阶段共用。
- * 每次先剥离媒体引用标签，再过滤行内引用，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
+ * 按调用方权限处理媒体引用，再过滤行内角标，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
  */
 export const createDatasetCiteStreamFilter = () => {
   const mediaCiteFilter = createMediaCiteTagStreamFilter();
@@ -217,33 +221,33 @@ export const createDatasetCiteStreamFilter = () => {
     isStreamEnd = false
   }: {
     text: string;
-    retainDatasetCite?: boolean;
+    retainDatasetCite?: DatasetCiteMode;
     isStreamEnd?: boolean;
   }): string => {
-    if (retainDatasetCite) {
+    if (retainDatasetCite === true || (!text && !isStreamEnd)) {
       return text;
     }
 
     const mediaStripped = mediaCiteFilter.feed({
       text,
-      retainDatasetCite,
+      retainDatasetCite: retainDatasetCite === 'mediaOnly',
       isStreamEnd
     });
 
     const combined = citeBuffer + mediaStripped;
     if (isStreamEnd) {
       citeBuffer = ''; // 清空缓冲区，避免重复输出
-      return removeDatasetCiteText(combined, false);
+      return removeDatasetCiteText(combined, retainDatasetCite);
     }
 
     const candidateStart = findIncompleteDatasetCiteStart(combined, maxCiteBufferLength);
     if (candidateStart === -1) {
       citeBuffer = '';
-      return removeDatasetCiteText(combined, false);
+      return removeDatasetCiteText(combined, retainDatasetCite);
     }
 
     citeBuffer = combined.slice(candidateStart);
-    return removeDatasetCiteText(combined.slice(0, candidateStart), false);
+    return removeDatasetCiteText(combined.slice(0, candidateStart), retainDatasetCite);
   };
 
   return { feed };
@@ -252,7 +256,9 @@ export const createDatasetCiteStreamFilter = () => {
 // Parse llm stream part
 export const parseLLMStreamResponse = () => {
   const thinkParser = createThinkTagStreamParser();
+  // 正文与推理可能交错返回，未闭合的引用片段不能跨通道拼接。
   const citeFilter = createDatasetCiteStreamFilter();
+  const reasoningCiteFilter = createDatasetCiteStreamFilter();
 
   // Buffer
   let buffer_finishReason: CompletionFinishReason = null;
@@ -263,7 +269,7 @@ export const parseLLMStreamResponse = () => {
 
   /*
     parseThinkTag - 只控制是否主动解析 <think></think>，如果接口已经解析了，则不再解析。
-    retainDatasetCite - 是否在 responseContent 中保留知识库引用标记。
+    retainDatasetCite - 控制推理与可见正文的引用，原始正文仍用于工具协议解析。
     isStreamClosed - 消费端已读完或关闭流（无 finish_reason 的 EOF、用户取消、异常）。
       与收到 finish_reason 一样视为流结束：头标签、尾标签和引用缓冲不再暂存，全部结算返回。
       消费端在任意结束路径以空 part 调用一次即可，没有暂存内容时返回空结果。
@@ -286,7 +292,7 @@ export const parseLLMStreamResponse = () => {
       usage?: LLMCompletionUsage | null;
     };
     parseThinkTag?: boolean;
-    retainDatasetCite?: boolean;
+    retainDatasetCite?: DatasetCiteMode;
     isStreamClosed?: boolean;
   }): {
     error?: any;
@@ -320,7 +326,11 @@ export const parseLLMStreamResponse = () => {
       });
 
       return {
-        reasoningContent: parsedThinkReasoningContent,
+        reasoningContent: reasoningCiteFilter.feed({
+          text: parsedThinkReasoningContent,
+          retainDatasetCite,
+          isStreamEnd
+        }),
         content: parsedThinkContent,
         responseContent: parsedCiteContent,
         finishReason: buffer_finishReason

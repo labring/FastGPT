@@ -1,30 +1,31 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { RenderInputProps } from '../type';
+import { isObject } from '@fastgpt/global/common/workflow/editor/runtime/kernel';
+import type { WorkflowNodeHandle } from '@fastgpt/global/core/workflow/editor/types';
 import {
   Box,
   type BoxProps,
   Button,
+  IconButton,
+  Input,
   Flex,
+  Grid,
   ModalFooter,
+  Switch,
+  Textarea,
   useDisclosure,
   ModalBody
 } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
-import { useForm } from 'react-hook-form';
-import { type PromptTemplateItem } from '@fastgpt/global/core/ai/llm/type';
+import ModalV2 from '@fastgpt/web/components/v2/common/MyModal';
+import { useForm, useWatch } from 'react-hook-form';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import MyTag from '@fastgpt/web/components/common/Tag';
+import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import {
-  Prompt_userQuotePromptList,
-  Prompt_QuoteTemplateList,
-  Prompt_systemQuotePromptList,
-  getQuotePrompt
-} from '@fastgpt/global/core/ai/prompt/AIChat';
-import { withSynonymQuoteTemplates } from '@fastgpt/global/core/ai/prompt/synonymQuote';
-import { getPromptByVersion } from '@fastgpt/global/core/ai/prompt/utils';
+import { legacyQuotePrompts, legacyQuoteTemplate } from '@fastgpt/global/core/ai/prompt/AIChat';
 import PromptEditor from '@fastgpt/web/components/common/Textarea/PromptEditor';
-import PromptTemplate from '@/components/PromptTemplate';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import Reference from './Reference';
@@ -34,16 +35,19 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { datasetQuoteValueDesc } from '@fastgpt/global/core/workflow/node/constant';
 import {
+  AiChatQuoteSettingsSchema,
   resolveAiChatQuoteRole,
   type AiChatQuoteRoleType
 } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import {
   AiChatQuotePrompt,
-  AiChatQuoteRole,
-  AiChatQuoteTemplate
+  AiChatQuoteSettings,
+  hasLegacyQuoteInputs,
+  legacyQuoteKeys
 } from '@fastgpt/global/core/workflow/template/system/aiChat';
 import MySelect from '@fastgpt/web/components/common/MySelect';
 import LightTip from '@fastgpt/web/components/common/LightTip';
+import { useFieldActions } from '@/web/core/workflow/editor/react/useField';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import { useNodeWorkflowDocument } from '../../useWorkflowDocument';
@@ -52,56 +56,256 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 const LabelStyles: BoxProps = {
   fontSize: ['sm', 'md']
 };
-const selectTemplateBtn: BoxProps = {
-  color: 'primary.500',
-  cursor: 'pointer'
+type ModalProps = { nodeId: string; onClose: () => void };
+
+const EditModal = (props: ModalProps) => {
+  const inputs = useNode(props.nodeId, (node) => node?.data.inputs) ?? [];
+  if (hasLegacyQuoteInputs(inputs)) return <LegacyQuoteModal {...props} currentInputs={inputs} />;
+
+  const value = inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteSettings)?.value;
+  return <QuoteModal {...props} value={value} />;
 };
 
-const EditModal = ({ onClose, ...props }: RenderInputProps & { onClose: () => void }) => {
-  const { nodeId } = props;
+const QuoteModal = ({ nodeId, onClose, value }: ModalProps & { value: unknown }) => {
+  const { t } = useSafeTranslation();
+  const { setValue } = useFieldActions({
+    nodeId,
+    fieldKey: NodeInputKeyEnum.aiChatQuoteSettings,
+    kind: 'input'
+  });
+  const title = t('workflow:Quote_prompt_setting');
+  const languages = [
+    {
+      label: t('workflow:quote_language_auto'),
+      value: AiChatQuoteSettings.defaultValue.replyLanguage
+    },
+    { label: t('workflow:quote_language_zh'), value: '中文' },
+    { label: t('workflow:quote_language_en'), value: '英文' }
+  ];
+  // 导入草稿可以缺字段或尚未通过校验。展示回退值不参与写回。
+  const [reset, setReset] = useState(false);
+  const raw = reset || value === undefined ? {} : value;
+  const original = isObject(raw) && !Array.isArray(raw) ? raw : undefined;
+  const fields = AiChatQuoteSettingsSchema.shape;
+  const initialLanguage = fields.replyLanguage.safeParse(original?.replyLanguage).data;
+  const initialCite = fields.showCite.safeParse(original?.showCite).data;
+  const initialRules = fields.additionalRules.safeParse(original?.additionalRules);
+  const [language, setLanguage] = useState(
+    () => languages.find(({ value }) => value === initialLanguage)?.value ?? 'other'
+  );
+  const [customLanguage, setCustomLanguage] = useState(
+    language === 'other' ? (initialLanguage ?? '') : ''
+  );
+  const [showCite, setShowCite] = useState<boolean>();
+  const [additionalRules, setAdditionalRules] = useState<string>();
+
+  const replyLanguage = language === 'other' ? customLanguage.trim() : language;
+  const changes = {
+    ...(replyLanguage !== initialLanguage && { replyLanguage }),
+    ...(showCite !== undefined && showCite !== initialCite && { showCite }),
+    ...(additionalRules !== undefined &&
+      (!initialRules.success || additionalRules !== (initialRules.data ?? '')) && {
+        additionalRules
+      })
+  };
+  // 整个配置无法读取时，只有显式恢复默认并确认才能替换原值。
+  if (!original) {
+    return (
+      <ModalV2
+        title={title}
+        aria-label={title}
+        size="md"
+        onClose={onClose}
+        footer={
+          <Button size="sm" onClick={() => setReset(true)}>
+            {t('common:Reset')}
+          </Button>
+        }
+      >
+        <Box role="alert" color="red.600">
+          {t('workflow:quote_settings_invalid', { inputName: title })}
+        </Box>
+      </ModalV2>
+    );
+  }
+
+  const settings = { ...original, ...changes };
+  const validation = AiChatQuoteSettingsSchema.safeParse(settings);
+  const invalid = (key: keyof typeof fields) =>
+    validation.error?.issues.some(({ path }) => path[0] === key);
+  const onSubmit = () => {
+    if (!validation.success) return;
+    if (reset || Object.keys(changes).length) setValue(settings);
+    onClose();
+  };
+  return (
+    <ModalV2
+      title={title}
+      aria-label={title}
+      size="md"
+      onClose={onClose}
+      footer={
+        <>
+          <Button size="sm" minW={16} fontSize="mini" variant="whiteBase" onClick={onClose}>
+            {t('common:Cancel')}
+          </Button>
+          <Button
+            size="sm"
+            minW={16}
+            fontSize="mini"
+            isDisabled={!validation.success}
+            onClick={onSubmit}
+          >
+            {t('common:Confirm')}
+          </Button>
+        </>
+      }
+    >
+      <Flex wrap="wrap" align="center" rowGap={2}>
+        <FormLabel w="180px">{t('workflow:quote_reply_language')}</FormLabel>
+        <Grid flex="1 1 280px" minW={0} autoFlow="column" autoColumns="minmax(0, 1fr)" gap={2.5}>
+          <MySelect<string>
+            aria-label={t('workflow:quote_reply_language')}
+            size="sm"
+            fontSize="mini"
+            color={
+              language === AiChatQuoteSettings.defaultValue.replyLanguage
+                ? 'myGray.500'
+                : 'myGray.900'
+            }
+            value={language}
+            list={[...languages, { label: t('workflow:quote_language_other'), value: 'other' }]}
+            onChange={setLanguage}
+          />
+          {language === 'other' && (
+            <Input
+              minW={0}
+              size="sm"
+              fontSize="mini"
+              aria-label={t('workflow:quote_language_other')}
+              placeholder={t('workflow:quote_language_placeholder')}
+              value={customLanguage}
+              isRequired
+              isInvalid={invalid('replyLanguage')}
+              onChange={(event) => setCustomLanguage(event.target.value)}
+            />
+          )}
+        </Grid>
+      </Flex>
+      <Flex align="center" justify="space-between" my={4} minH={8}>
+        <Flex align="center" gap={1}>
+          <FormLabel>{t('workflow:quote_show_cite')}</FormLabel>
+          <MyTooltip
+            shouldWrapChildren={false}
+            placement="bottom"
+            offset={[92, 12]}
+            w="420px"
+            maxW="calc(100vw - 24px)"
+            p={4}
+            boxShadow="3.5"
+            letterSpacing="0.5px"
+            label={
+              <>
+                <Flex align="center" gap={3} mb={2.5} fontSize="mini" lineHeight="16px">
+                  <Flex
+                    align="center"
+                    justify="center"
+                    boxSize={9}
+                    flexShrink={0}
+                    bg="#EDF7FF"
+                    borderRadius="md"
+                  >
+                    <MyIcon name="common/link" w={5} color="primary.600" />
+                  </Flex>
+                  <Box>
+                    <Box fontWeight="medium" color="myGray.900" mb={0.5}>
+                      {t('workflow:quote_show_cite')}
+                    </Box>
+                    <Box color="myGray.700">{t('workflow:quote_show_cite_tip')}</Box>
+                  </Box>
+                </Flex>
+                <MyImage src="/imgs/workflow/quoteCite.svg" alt="" />
+              </>
+            }
+          >
+            <IconButton
+              aria-label={t('workflow:quote_show_cite_tip')}
+              variant="unstyled"
+              minW={4}
+              minH={4}
+              h={4}
+              p={0}
+              icon={<MyIcon name="help" w={4} color="myGray.500" />}
+            />
+          </MyTooltip>
+        </Flex>
+        <Switch
+          aria-label={t('workflow:quote_show_cite')}
+          sx={{ '--switch-track-width': '32px', '.chakra-switch__track': { p: '1px' } }}
+          isInvalid={invalid('showCite')}
+          isChecked={showCite ?? initialCite ?? AiChatQuoteSettings.defaultValue.showCite}
+          onChange={(event) => setShowCite(event.target.checked)}
+        />
+      </Flex>
+      <FormLabel mb={2}>{t('workflow:quote_additional_rules')}</FormLabel>
+      <Textarea
+        aria-label={t('workflow:quote_additional_rules')}
+        placeholder={t('workflow:quote_additional_rules_placeholder')}
+        minH="108px"
+        lineHeight="20px"
+        isInvalid={invalid('additionalRules')}
+        value={additionalRules ?? initialRules.data ?? ''}
+        onChange={(event) => setAdditionalRules(event.target.value)}
+      />
+      {!validation.success && (
+        <Box role="alert" color="red.600" mt={2} fontSize="sm">
+          {t('workflow:quote_settings_invalid', {
+            inputName: [
+              invalid('replyLanguage') && t('workflow:quote_reply_language'),
+              invalid('showCite') && t('workflow:quote_show_cite'),
+              invalid('additionalRules') && t('workflow:quote_additional_rules')
+            ]
+              .filter(Boolean)
+              .join(' / ')
+          })}
+        </Box>
+      )}
+    </ModalV2>
+  );
+};
+
+/** @deprecated 旧节点保留角色、自定义内容模板和提示词。 */
+const LegacyQuoteModal = ({
+  nodeId,
+  onClose,
+  currentInputs
+}: ModalProps & { currentInputs: WorkflowNodeHandle['data']['inputs'] }) => {
   const { t } = useSafeTranslation();
   const datasetSynonymEnabled = useSystemStore(
     (state) => state.feConfigs?.datasetSynonymEnabled === true
   );
   const nodeActions = useNodeActions(nodeId);
-  const currentInputs = useNode(nodeId, (node) => node?.data.inputs) ?? [];
   const { workflow } = useNodeWorkflowDocument({ nodeId });
-  const nodeVersion = workflow?.nodes.find((node) => node.nodeId === nodeId)?.version;
 
-  const quoteTemplateInput = currentInputs.find(
-    (input) => input.key === NodeInputKeyEnum.aiChatQuoteTemplate
+  const [quoteTemplateInput, quotePromptInput, quoteRoleInput] = legacyQuoteKeys.map((key) =>
+    currentInputs.find((input) => input.key === key)
   );
-  const quotePromptInput = currentInputs.find(
-    (input) => input.key === NodeInputKeyEnum.aiChatQuotePrompt
-  );
-  const quoteRoleInput = currentInputs.find(
-    (input) => input.key === NodeInputKeyEnum.aiChatQuoteRole
-  );
-
-  const { watch, setValue, handleSubmit } = useForm({
+  const {
+    control,
+    setValue,
+    handleSubmit,
+    formState: { defaultValues }
+  } = useForm({
     defaultValues: {
-      quoteTemplate: quoteTemplateInput?.value || '',
-      quotePrompt: quotePromptInput?.value || '',
-      quoteRole: resolveAiChatQuoteRole(quoteRoleInput?.value)
+      quoteTemplate: typeof quoteTemplateInput?.value === 'string' ? quoteTemplateInput.value : '',
+      quotePrompt: typeof quotePromptInput?.value === 'string' ? quotePromptInput.value : '',
+      aiChatQuoteRole: resolveAiChatQuoteRole(quoteRoleInput?.value)
     }
   });
-  const aiChatQuoteTemplate = watch('quoteTemplate');
-  const aiChatQuotePrompt = watch('quotePrompt');
-  const aiChatQuoteRole = watch('quoteRole');
-
-  const quoteTemplateList = useMemo(
-    () =>
-      withSynonymQuoteTemplates(Prompt_QuoteTemplateList, {
-        enabled: datasetSynonymEnabled,
-        content: true
-      }),
-    [datasetSynonymEnabled]
-  );
-
-  const defaultQuoteTemplate = useMemo(
-    () => getPromptByVersion(nodeVersion, quoteTemplateList[0]?.value),
-    [nodeVersion, quoteTemplateList]
-  );
+  const [aiChatQuoteTemplate, aiChatQuotePrompt, aiChatQuoteRole] = useWatch({
+    control,
+    name: legacyQuoteKeys
+  });
 
   const variables = useMemoEnhance(() => {
     if (!workflow) return [];
@@ -115,10 +319,6 @@ const EditModal = ({ onClose, ...props }: RenderInputProps & { onClose: () => vo
     }));
   }, [t, workflow]);
 
-  const [selectTemplateData, setSelectTemplateData] = useState<{
-    title: string;
-    templates: PromptTemplateItem[];
-  }>();
   const quoteTemplateVariables = useMemo(
     () => [
       {
@@ -191,57 +391,58 @@ const EditModal = ({ onClose, ...props }: RenderInputProps & { onClose: () => vo
     [t, variables, aiChatQuoteRole]
   );
 
-  const onSubmit = useCallback(
-    (data: { quoteTemplate: string; quotePrompt: string; quoteRole: AiChatQuoteRoleType }) => {
-      // 三条引用配置记录一次提交：已存在的按模板整条替换，缺失的追加，与旧 replaceInput 一致。
-      // 基线取派发瞬间的 inputs，避免覆盖同一 tick 内的其他写入。
+  const onSubmit = handleSubmit((data) => {
+    const changes = new Map<string, string>();
+    for (const key of legacyQuoteKeys) {
+      const value = data[key];
+      if (value !== undefined && value !== defaultValues?.[key]) changes.set(key, value);
+    }
+    // 只提交有改动的旧字段，保留未编辑的原值。
+    if (changes.size) {
       nodeActions?.updateNode((current) => {
-        const nextInputs = [...current.inputs];
-        (
-          [
-            { record: AiChatQuoteRole, value: resolveAiChatQuoteRole(data.quoteRole) },
-            { record: AiChatQuoteTemplate, value: data.quoteTemplate },
-            { record: AiChatQuotePrompt, value: data.quotePrompt }
-          ] as const
-        ).forEach(({ record, value }) => {
-          const index = nextInputs.findIndex((input) => input.key === record.key);
-          if (index >= 0) nextInputs[index] = { ...record, value };
-          else nextInputs.push({ ...record, value });
-        });
-        return { inputs: nextInputs };
+        const inputs = current.inputs.map((input) =>
+          changes.has(input.key) ? { ...input, value: changes.get(input.key) } : input
+        );
+        // 只有内容模板的旧节点在手动编辑提示词后才补写该字段。
+        if (
+          changes.has(AiChatQuotePrompt.key) &&
+          !inputs.some((input) => input.key === AiChatQuotePrompt.key)
+        ) {
+          inputs.push({ ...AiChatQuotePrompt, value: data.quotePrompt });
+        }
+        return { inputs };
       });
+    }
+    onClose();
+  });
 
-      onClose();
-    },
-    [nodeActions, onClose]
-  );
-
-  // 提示词说明与引用内容配套，约束模型只在本条引用内对齐术语。
-  const quotePromptTemplates = useMemo(
-    () =>
-      withSynonymQuoteTemplates(
-        aiChatQuoteRole === 'user' ? Prompt_userQuotePromptList : Prompt_systemQuotePromptList,
-        { enabled: datasetSynonymEnabled, content: false }
-      ),
-    [aiChatQuoteRole, datasetSynonymEnabled]
+  const promptHint = t('workflow:quote_prompt_tip', {
+    default: legacyQuotePrompts[aiChatQuoteRole]
+  });
+  const deprecatedBadge = (
+    <MyTag ml="auto" colorSchema="adora" px={1.5}>
+      {t('workflow:quote_deprecated')}
+    </MyTag>
   );
 
   return (
-    <>
-      <MyModal
-        isOpen
-        iconSrc={'modal/edit'}
-        title={t('workflow:Quote_prompt_setting')}
-        w={'100%'}
-        h={['90vh', '85vh']}
-        maxW={['90vw', '700px']}
-        isCentered
-      >
-        <ModalBody flex={'1 0 0'} overflow={'auto'}>
-          <Flex {...LabelStyles} alignItems={'center'}>
+    <MyModal
+      isOpen
+      iconSrc={'modal/edit'}
+      title={t('workflow:Quote_prompt_setting')}
+      w={'100%'}
+      maxH={'90vh'}
+      onClose={onClose}
+      maxW={['90vw', '700px']}
+      isCentered
+    >
+      <ModalBody overflow="auto">
+        {quoteRoleInput && (
+          <Flex {...LabelStyles} alignItems={'center'} flexWrap={'wrap'} gap={2} mb={4}>
             <FormLabel>{t('workflow:dataset_quote_role')}</FormLabel>
-            <QuestionTip label={t('workflow:dataset_quote_role_tip')} ml={1} mr={5} />
+            <QuestionTip label={t('workflow:dataset_quote_role_tip')} />
             <MySelect<AiChatQuoteRoleType>
+              aria-label={t('workflow:dataset_quote_role')}
               value={aiChatQuoteRole}
               list={[
                 {
@@ -256,39 +457,30 @@ const EditModal = ({ onClose, ...props }: RenderInputProps & { onClose: () => vo
                 }
               ]}
               onChange={(e) => {
-                setValue('quoteRole', e);
+                setValue('aiChatQuoteRole', e);
               }}
             />
-            <Box ml={5}>
+            <Box order={[1, 0]} minW={0}>
               {aiChatQuoteRole === 'user' ? (
                 <LightTip text={t('workflow:quote_role_user_tip')} />
               ) : (
                 <LightTip text={t('workflow:quote_role_system_tip')} />
               )}
             </Box>
+            {deprecatedBadge}
           </Flex>
-          <Box mt={4}>
-            <Flex {...LabelStyles} mb={1} alignItems={'center'}>
+        )}
+        {quoteTemplateInput && (
+          <Box mb={4}>
+            <Flex {...LabelStyles} mb={1} alignItems={'center'} flexWrap={'wrap'} gap={2}>
               <FormLabel>{t('common:core.app.Quote templates')}</FormLabel>
               <QuestionTip
                 ml={1}
                 label={t('workflow:quote_content_tip', {
-                  default: defaultQuoteTemplate
+                  default: legacyQuoteTemplate
                 })}
               />
-              <Box flex={1} />
-              <Box
-                {...selectTemplateBtn}
-                fontSize={'sm'}
-                onClick={() =>
-                  setSelectTemplateData({
-                    title: t('common:core.app.Select quote template'),
-                    templates: quoteTemplateList
-                  })
-                }
-              >
-                {t('common:select_template')}
-              </Box>
+              {deprecatedBadge}
             </Flex>
 
             <PromptEditor
@@ -302,58 +494,37 @@ const EditModal = ({ onClose, ...props }: RenderInputProps & { onClose: () => vo
               }}
             />
           </Box>
+        )}
+        {(quotePromptInput || quoteTemplateInput) && (
           <Box mt={4}>
-            <Flex {...LabelStyles} mb={1} alignItems={'center'}>
+            <Flex {...LabelStyles} mb={1} alignItems={'center'} flexWrap="wrap">
               <FormLabel>{t('common:core.app.Quote prompt')}</FormLabel>
-              <QuestionTip
-                ml={1}
-                maxW={600}
-                label={t('workflow:quote_prompt_tip', {
-                  default: getQuotePrompt(nodeVersion, aiChatQuoteRole)
-                })}
-              />
-              <LightTip ml={4} text={t('workflow:quote_cite_tip')} />
+              <QuestionTip ml={1} maxW={600} label={promptHint} />
+              <Box order={[1, 0]} ml={[0, 4]} mt={[2, 0]}>
+                <LightTip text={t('workflow:quote_cite_tip')} />
+              </Box>
+              {deprecatedBadge}
             </Flex>
             <PromptEditor
               variables={quotePromptVariables}
               title={t('common:core.app.Quote prompt')}
               minH={300}
-              placeholder={t('workflow:quote_prompt_tip', {
-                default: getQuotePrompt(nodeVersion, aiChatQuoteRole)
-              })}
+              placeholder={promptHint}
               value={aiChatQuotePrompt}
               onChange={(e) => {
                 setValue('quotePrompt', e);
               }}
             />
           </Box>
-        </ModalBody>
-        <ModalFooter>
-          <Button variant={'whiteBase'} mr={2} onClick={onClose}>
-            {t('common:Close')}
-          </Button>
-          <Button onClick={handleSubmit(onSubmit)}>{t('common:Confirm')}</Button>
-        </ModalFooter>
-      </MyModal>
-      {/* Prompt template */}
-      {!!selectTemplateData && (
-        <PromptTemplate
-          title={selectTemplateData.title}
-          templates={selectTemplateData.templates}
-          onClose={() => setSelectTemplateData(undefined)}
-          onSuccess={(e) => {
-            const quoteVal = e.value;
-
-            const promptVal = quotePromptTemplates.find((item) => item.title === e.title)?.value;
-
-            setValue('quoteTemplate', Object.values(quoteVal)[0]);
-            if (promptVal) {
-              setValue('quotePrompt', Object.values(promptVal)[0]);
-            }
-          }}
-        />
-      )}
-    </>
+        )}
+      </ModalBody>
+      <ModalFooter>
+        <Button variant={'whiteBase'} mr={2} onClick={onClose}>
+          {t('common:Close')}
+        </Button>
+        <Button onClick={onSubmit}>{t('common:Confirm')}</Button>
+      </ModalFooter>
+    </MyModal>
   );
 };
 
@@ -374,11 +545,11 @@ const SettingQuotePrompt = (props: RenderInputProps) => {
           />
 
           <MyTooltip label={t('common:core.module.Setting quote prompt')}>
-            <MyIcon
-              ml={1}
-              name={'common/settingLight'}
-              w={'14px'}
-              cursor={'pointer'}
+            <IconButton
+              aria-label={t('common:core.module.Setting quote prompt')}
+              variant="unstyled"
+              size="xs"
+              icon={<MyIcon name="common/settingLight" w="14px" />}
               onClick={onOpen}
             />
           </MyTooltip>
@@ -387,7 +558,7 @@ const SettingQuotePrompt = (props: RenderInputProps) => {
           <Reference {...props} />
         </Box>
 
-        {isOpen && <EditModal {...props} onClose={onClose} />}
+        {isOpen && <EditModal nodeId={props.nodeId} onClose={onClose} />}
       </>
     );
   }, [isOpen, onClose, onOpen, props, t]);

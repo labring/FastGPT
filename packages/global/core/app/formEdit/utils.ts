@@ -875,7 +875,11 @@ export const resolvePersistedReasoningEffort = (
  * 若存在未改动的保留原始思考等级（如 `'max'`），恢复到公开字段 `aiChatReasoningEffort` 并剥离内部键 `rawAiChatReasoningEffort`。
  */
 export const serializeAppFormForExport = (appForm: AppFormEditFormType) => {
-  const { rawAiChatReasoningEffort, ...publicAiSettings } = appForm.aiSettings;
+  const {
+    rawAiChatReasoningEffort,
+    rawQuoteInputs: _rawQuoteInputs,
+    ...publicAiSettings
+  } = appForm.aiSettings;
   const exportedReasoningEffort = resolvePersistedReasoningEffort({
     aiChatReasoningEffort: publicAiSettings.aiChatReasoningEffort,
     rawAiChatReasoningEffort

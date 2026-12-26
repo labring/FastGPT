@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { act, createElement, type PropsWithChildren, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { createInstance } from 'i18next';
+import { expect, it, vi } from 'vitest';
+import {
+  AiChatModule,
+  AiChatQuoteSettings
+} from '@fastgpt/global/core/workflow/template/system/aiChat';
+import { hydrateRuntime, serializeRuntime } from '@/web/core/workflow/editor/codec';
+import { createWorkflowEditorAdapter } from '@/web/core/workflow/editor/react/workflowEditorAdapter';
+import * as editorProvider from '@/web/core/workflow/editor/react/workflowEditorProvider';
+import SettingQuotePrompt from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/RenderInput/templates/SettingQuotePrompt';
+
+vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock(
+  '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/RenderInput/templates/Reference',
+  () => ({ default: () => null })
+);
+vi.mock('@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/ValueTypeLabel', () => ({
+  default: () => null
+}));
+vi.mock('@fastgpt/web/components/common/Textarea/PromptEditor', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children }: PropsWithChildren) => children
+}));
+vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
+  default: ({ children, footer }: PropsWithChildren<{ footer: ReactNode }>) =>
+    createElement('div', null, children, footer)
+}));
+vi.mock('@fastgpt/web/components/common/MySelect', () => ({
+  default: ({ onChange }: { onChange: (value: string) => void }) =>
+    createElement('button', { onClick: () => onChange('英文') }, 'English')
+}));
+
+it.each([
+  { value: 'invalid', valid: false },
+  { value: { replyLanguage: '中文' }, valid: true },
+  {
+    value: { replyLanguage: '中文', showCite: false, additionalRules: ' 原文 ', future: 1 },
+    valid: true
+  },
+  {
+    value: { replyLanguage: '中文', showCite: 'false', additionalRules: ['保留原文'] },
+    valid: false
+  }
+])('只改语言时保留未编辑字段，非法草稿须先修正 ($value)', async ({ value, valid }) => {
+  const i18n = createInstance();
+  const t = await i18n.init({ lng: 'zh-CN', resources: {} });
+  const item = { ...AiChatQuoteSettings, value };
+  const node = { ...AiChatModule, nodeId: 'ai', inputs: [item] };
+  const runtime = hydrateRuntime({ input: { nodes: [node], edges: [] }, t });
+  const read = (editor: typeof runtime) =>
+    serializeRuntime(editor).nodes[0].inputs.find(({ key }) => key === item.key)?.value;
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const button = (text: string) =>
+    Array.from(host.querySelectorAll('button')).find((el) => el.textContent === text)!;
+  const adapter = vi
+    .spyOn(editorProvider, 'useWorkflowEditorAdapter')
+    .mockReturnValue(createWorkflowEditorAdapter(runtime));
+  try {
+    await act(async () => root.render(createElement(SettingQuotePrompt, { nodeId: 'ai', item })));
+    await act(async () => host.querySelector('button')!.click());
+    if (typeof value === 'string') {
+      expect(host.querySelector('[role="alert"]')).not.toBeNull();
+      await act(async () => button('common:Reset').click());
+      expect(read(runtime)).toEqual(value);
+    }
+    await act(async () => button('English').click());
+    if (!valid && typeof value !== 'string') {
+      expect(button('common:Confirm').disabled).toBe(true);
+      expect(host.querySelector('[role="alert"]')).not.toBeNull();
+      expect(runtime.getHistory().canUndo).toBe(false);
+      expect(read(runtime)).toEqual(value);
+      await act(async () =>
+        host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+      );
+      expect(button('common:Confirm').disabled).toBe(true);
+      const textarea = host.querySelector('textarea')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+          textarea,
+          '已修正'
+        );
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    expect(button('common:Confirm').disabled).toBe(false);
+    await act(async () => button('common:Confirm').click());
+    const restored = hydrateRuntime({ input: serializeRuntime(runtime), t });
+    const preserved =
+      typeof value === 'string'
+        ? {}
+        : valid
+          ? value
+          : { showCite: false, additionalRules: '已修正' };
+    expect(read(restored)).toEqual({ ...preserved, replyLanguage: '英文' });
+    restored.dispose();
+    await act(async () => {
+      runtime.undo();
+    });
+    expect(read(runtime)).toEqual(value);
+    expect(runtime.getHistory().canUndo).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    adapter.mockRestore();
+    vi.unstubAllGlobals();
+    runtime.dispose();
+  }
+});

@@ -100,10 +100,8 @@ export const createStreamResponse = async ({
     onPart: (
       data: ReturnType<typeof parsePart>,
       meta: { part: LLMStreamChunk; isStreamClosed: boolean }
-    ) => void | Promise<void>,
-    options: { parseRetainDatasetCite?: boolean } = {}
+    ) => void | Promise<void>
   ) => {
-    const parseRetainDatasetCite = options.parseRetainDatasetCite ?? retainDatasetCite;
     let controllerAborted = false;
     const abortResponseController = () => {
       if (controllerAborted) return;
@@ -133,7 +131,7 @@ export const createStreamResponse = async ({
           parsePart({
             part,
             parseThinkTag: model.config.reasoning,
-            retainDatasetCite: parseRetainDatasetCite
+            retainDatasetCite
           }),
           { part, isStreamClosed: false }
         );
@@ -165,7 +163,7 @@ export const createStreamResponse = async ({
       const rest = parsePart({
         part: {},
         parseThinkTag: model.config.reasoning,
-        retainDatasetCite: parseRetainDatasetCite,
+        retainDatasetCite,
         isStreamClosed: true
       });
       if (!hasError()) {
@@ -326,8 +324,7 @@ export const createStreamResponse = async ({
               }
             }
           }
-        },
-        { parseRetainDatasetCite: true }
+        }
       );
 
       const { reasoningContent, content, finish_reason, usage, error } = getResponseData();

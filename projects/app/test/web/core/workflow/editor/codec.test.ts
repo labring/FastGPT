@@ -4,6 +4,13 @@ import {
   DatasetTagFilterValueModeEnum,
   DatasetTagFilterVersionEnum
 } from '@fastgpt/global/core/dataset/constants';
+import {
+  AiChatModule,
+  AiChatQuoteRole,
+  AiChatQuoteTemplate,
+  AiChatQuoteSettings,
+  AiChatQuotePrompt
+} from '@fastgpt/global/core/workflow/template/system/aiChat';
 import { HttpNode468 } from '@fastgpt/global/core/workflow/template/system/http468';
 import { builtinTemplateProvider } from '@fastgpt/workflow-core/test/template/provider';
 import { createWorkflowDocument } from '@fastgpt/workflow-core/domain/document';
@@ -1249,6 +1256,46 @@ describe('workflow-core connection boundary', () => {
 });
 
 describe('workflow template persistence', () => {
+  it.each([
+    { legacy: [] },
+    { legacy: [AiChatQuotePrompt] },
+    { legacy: [AiChatQuoteRole] },
+    { legacy: [AiChatQuoteTemplate] },
+    {
+      legacy: [
+        { ...AiChatQuoteRole, value: 'system' },
+        { ...AiChatQuoteTemplate, value: '{{q}}' },
+        { ...AiChatQuotePrompt, value: '{{quote}}' }
+      ]
+    }
+  ])('保存、复制只保留已有的旧引用字段 ($legacy)', ({ legacy }) => {
+    const stored = { ...AiChatModule, nodeId: 'ai', inputs: legacy };
+    const runtime = hydrateRuntime({ input: { nodes: [stored], edges: [] }, t });
+    const before = serializeRuntime(runtime).nodes[0].inputs;
+    const settings = { replyLanguage: '英文', showCite: false, additionalRules: '分点回答' };
+    const inputs = before.map((input) =>
+      !legacy.length && input.key === AiChatQuoteSettings.key
+        ? { ...input, value: settings }
+        : input
+    );
+    expect(runtime.dispatch({ type: 'updateNode', nodeId: 'ai', patch: { inputs } }).ok).toBe(true);
+    const [saved] = serializeRuntime(runtime).nodes;
+    const restored = hydrateRuntime({
+      input: { nodes: [saved, { ...saved, nodeId: 'copy' }], edges: [] },
+      t
+    });
+    for (const node of serializeRuntime(restored).nodes) {
+      const values = Object.fromEntries(node.inputs.map(({ key, value }) => [key, value]));
+      expect(values[AiChatQuoteSettings.key]).toEqual(legacy.length ? undefined : settings);
+      for (const { key } of [AiChatQuoteTemplate, AiChatQuoteRole, AiChatQuotePrompt]) {
+        const original = stored.inputs.find((input) => input.key === key);
+        if (original)
+          expect(values).toHaveProperty(key, 'value' in original ? original.value : undefined);
+        else expect(values).not.toHaveProperty(key);
+      }
+    }
+  });
+
   it('keeps generated HTTP nodes free of deprecated fields while retaining existing custom inputs', async () => {
     const legacyInput = {
       key: 'legacy-token',

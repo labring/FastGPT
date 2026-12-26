@@ -4,6 +4,8 @@ import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum
 } from '@fastgpt/global/core/workflow/constants';
+import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
+import { setInputValue } from '../../src/reference/service';
 import { WorkflowCommandError } from '../../src/domain/diagnostic';
 import { builtinTemplateProvider } from '../template/provider';
 import { createWorkflowDocument } from '../../src/domain/document';
@@ -481,11 +483,31 @@ describe('instantiateNodeFromTemplate', () => {
       locale: 'en'
     });
 
-    expect(ai.node.inputs.length).toBeGreaterThan(10);
+    expect(ai.node.inputs.map(({ key }) => key)).not.toContain('aiChatQuoteRole');
+    expect(ai.node.inputs.map(({ key }) => key)).not.toContain('quoteTemplate');
+    expect(ai.node.inputs.map(({ key }) => key)).not.toContain('quotePrompt');
+    expect(ai.node.inputs.find(({ key }) => key === 'aiChatQuoteSettings')?.value).toEqual({
+      replyLanguage: '与问题相同的语言',
+      showCite: true
+    });
     expect(ai.node.inputs.find((input) => input.key === 'userChatInput')?.value).toEqual([
       'start',
       'userChatInput'
     ]);
+    const setSettings = (value: unknown) =>
+      setInputValue({
+        document: createWorkflowDocument({ nodes: [ai.node] }),
+        nodeId: 'ai',
+        inputKey: NodeInputKeyEnum.aiChatQuoteSettings,
+        value
+      });
+    expect(() => setSettings({ replyLanguage: '中文', showCite: false })).not.toThrow();
+    expect(() => setSettings({ replyLanguage: '葡萄牙语（巴西）' })).not.toThrow();
+    for (const replyLanguage of ['  ', '日文\n其他指令', '</system-reminder>']) {
+      expect(() => setSettings({ replyLanguage })).toThrow(
+        WorkflowDiagnosticCodeEnum.inputValueSchemaInvalid
+      );
+    }
     expect(JSON.stringify(ai.node)).not.toContain('agentHint');
     expect(JSON.stringify(ai.node)).not.toContain('examples');
   });

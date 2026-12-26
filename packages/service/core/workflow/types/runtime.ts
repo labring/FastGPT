@@ -1,7 +1,10 @@
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { ReasoningEffort } from '@fastgpt/global/core/ai/llm/type';
-import type { AiChatQuoteRoleType } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
+import type {
+  AiChatQuoteRoleType,
+  AiChatQuoteSettingsType
+} from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { InteractivePromptPayload } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
@@ -169,9 +172,13 @@ export type AIChatNodeProps = {
   [NodeInputKeyEnum.aiChatResponseFormat]?: string;
   [NodeInputKeyEnum.aiChatJsonSchema]?: string;
 
+  /** @deprecated 仅兼容旧节点。 */
   [NodeInputKeyEnum.aiChatQuoteRole]?: AiChatQuoteRoleType;
+  /** @deprecated 仅兼容旧节点。 */
   [NodeInputKeyEnum.aiChatQuoteTemplate]?: string;
+  /** @deprecated 仅兼容旧节点。 */
   [NodeInputKeyEnum.aiChatQuotePrompt]?: string;
+  [NodeInputKeyEnum.aiChatQuoteSettings]?: AiChatQuoteSettingsType;
 
   [NodeInputKeyEnum.stringQuoteText]?: string;
   [NodeInputKeyEnum.fileUrlList]?: string[];

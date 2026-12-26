@@ -161,9 +161,13 @@ export enum NodeInputKeyEnum {
   aiChatMaxToken = 'maxToken',
   aiChatSettingModal = 'aiSettings',
   aiChatIsResponseText = 'isResponseAnswerText',
+  /** @deprecated 仅兼容旧节点。 */
   aiChatQuoteRole = 'aiChatQuoteRole',
+  /** @deprecated 仅兼容旧节点。 */
   aiChatQuoteTemplate = 'quoteTemplate',
+  /** @deprecated 仅兼容旧节点。 */
   aiChatQuotePrompt = 'quotePrompt',
+  aiChatQuoteSettings = 'aiChatQuoteSettings',
   aiChatDatasetQuote = 'quoteQA',
   aiChatVision = 'aiChatVision',
   aiChatAudio = 'aiChatAudio',
