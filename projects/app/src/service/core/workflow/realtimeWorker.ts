@@ -267,6 +267,38 @@ const mergeAnsweringInterrupts = (
   return combined.length > 0 ? combined : undefined;
 };
 
+const recordAppChatChannelUsage = async ({
+  input,
+  dispatchRes
+}: {
+  input: Pick<WorkflowAppChatRunInput, 'shareId' | 'apiKeyId'>;
+  dispatchRes: {
+    flowUsages: Array<{ totalPoints?: number }>;
+    workflowRuntimeSummary?: { totalPoints?: number };
+  };
+}): Promise<void> => {
+  const flowUsagePoints = dispatchRes.flowUsages.reduce(
+    (sum, item) => sum + (item.totalPoints || 0),
+    0
+  );
+  // 跨代续跑命中备忘的节点跳过 usagePush，优先从包含全轮节点的 workflowRuntimeSummary.totalPoints 读取积分，
+  // 防止外链与 API Key 额度统计漏算前一代已备忘节点消耗。
+  const totalPoints = Math.max(
+    dispatchRes.workflowRuntimeSummary?.totalPoints ?? 0,
+    flowUsagePoints
+  );
+  const tasks: Promise<unknown>[] = [];
+  if (input.shareId) {
+    tasks.push(Promise.resolve(addOutLinkUsage({ shareId: input.shareId, totalPoints })));
+  }
+  if (input.apiKeyId) {
+    tasks.push(Promise.resolve(updateApiKeyUsageById({ apiKeyId: input.apiKeyId, totalPoints })));
+  }
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+};
+
 /** 执行已发布应用实时对话（`/v1/chat/completions` 与 `/v2/chat/completions`）的 Worker 内核。 */
 export const executeAppChatRealtimeRun = async ({
   input,
@@ -477,7 +509,9 @@ export const executeAppChatRealtimeRun = async ({
           claimTerminalAuthority,
           generationGuard,
           setResult: runtimeOptions.setResult,
-          markFinalized
+          markFinalized,
+          partialAiValue: !prepared.activeCheckpoint ? dispatchRes.assistantResponses : undefined,
+          afterFinish: () => recordAppChatChannelUsage({ input, dispatchRes })
         });
       }
       const aiResponse: AIChatItemType & { dataId?: string } = {
@@ -660,16 +694,6 @@ export const executeAppChatRealtimeRun = async ({
         await runtimeOptions.setResult(resultPayload);
       }
 
-      const flowUsagePoints = dispatchRes.flowUsages.reduce(
-        (sum, item) => sum + (item.totalPoints || 0),
-        0
-      );
-      // 跨代续跑命中备忘的节点跳过 usagePush，优先从包含全轮节点的 workflowRuntimeSummary.totalPoints 读取积分，
-      // 防止外链与 API Key 额度统计漏算前一代已备忘节点消耗。
-      const totalPoints = Math.max(
-        dispatchRes.workflowRuntimeSummary?.totalPoints ?? 0,
-        flowUsagePoints
-      );
       return {
         writeBeforeTerminal:
           input.stream && !scheduleFailure
@@ -683,7 +707,7 @@ export const executeAppChatRealtimeRun = async ({
           shouldBackfillFlowResponses: input.stream && input.apiVersion === 'v1' && input.detail,
           responseChatItemId: input.responseChatItemId
         },
-        afterFinish: () => {
+        afterFinish: async () => {
           if (input.shareId) {
             pushResult2Remote({
               outLinkUid: input.outLinkUid,
@@ -692,13 +716,8 @@ export const executeAppChatRealtimeRun = async ({
               flowResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
               chatId: input.chatId
             });
-            void Promise.resolve(addOutLinkUsage({ shareId: input.shareId, totalPoints })).catch(
-              () => undefined
-            );
           }
-          if (input.apiKeyId) {
-            updateApiKeyUsageById({ apiKeyId: input.apiKeyId, totalPoints });
-          }
+          await recordAppChatChannelUsage({ input, dispatchRes });
         }
       };
     }
@@ -869,7 +888,8 @@ export const executeAppTestRealtimeRun = async ({
           claimTerminalAuthority,
           generationGuard,
           setResult: runtimeOptions.setResult,
-          markFinalized
+          markFinalized,
+          partialAiValue: !prepared.activeCheckpoint ? dispatchRes.assistantResponses : undefined
         });
       }
       const mergedAnsweringInterrupts = mergeAnsweringInterrupts(

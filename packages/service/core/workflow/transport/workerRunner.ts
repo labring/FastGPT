@@ -26,6 +26,10 @@ import {
 } from '@fastgpt/dal/redis/workflow/stream';
 import { isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import {
+  hasAIChatSemanticValue,
+  hideInternalOnlyAIChatValue
+} from '@fastgpt/global/core/chat/adapt';
+import {
   ChatGenerateStatusEnum,
   isSkipSaveChatId,
   NO_RECORD_CHAT_ID,
@@ -417,7 +421,8 @@ export const settleInterruptedChatRound = async ({
   generationGuard,
   error,
   terminationReason,
-  partialAiValue
+  partialAiValue,
+  uid
 }: {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -430,6 +435,7 @@ export const settleInterruptedChatRound = async ({
   error: Error;
   terminationReason: string;
   partialAiValue?: AIChatItemValueItemType[];
+  uid?: string;
 }): Promise<InterruptedChatRoundSettlementStatus> => {
   const metadataPatch = { terminationStatus: 'interrupted', terminationReason };
   if (useEpochCas && generationGuard) {
@@ -453,6 +459,7 @@ export const settleInterruptedChatRound = async ({
       generationGuard,
       metadataPatch,
       ...(partialAiValue?.length ? { partialAiValue } : {}),
+      ...(uid ? { uid } : {}),
       onGenerationConflict: () => {
         conflicted = true;
       }
@@ -472,9 +479,42 @@ export const settleInterruptedChatRound = async ({
     error,
     onlyIfPending: true,
     metadataPatch,
-    ...(partialAiValue?.length ? { partialAiValue } : {})
+    ...(partialAiValue?.length ? { partialAiValue } : {}),
+    ...(uid ? { uid } : {})
   });
   return outcome?.status ?? 'settled';
+};
+
+const sanitizeShutdownPartialAiValue = (
+  responses?: AIChatItemValueItemType[]
+): AIChatItemValueItemType[] => {
+  if (!responses?.length) return [];
+  const cleaned: AIChatItemValueItemType[] = [];
+  for (const item of responses) {
+    if (!item.interactive || item.interactive.status === 'submitted') {
+      if (hasAIChatSemanticValue(item)) {
+        cleaned.push(item);
+      }
+      continue;
+    }
+    const { interactive: provisional, ...rest } = item;
+    const provisionalToolCallId =
+      provisional.type === 'agentAsk' || provisional.type === 'workflowBuilderPreview'
+        ? provisional.params.toolCallId
+        : undefined;
+    if (provisionalToolCallId && rest.toolCallIds?.length) {
+      const remaining = rest.toolCallIds.filter((id) => id !== provisionalToolCallId);
+      if (remaining.length > 0) {
+        rest.toolCallIds = remaining;
+      } else {
+        delete rest.toolCallIds;
+      }
+    }
+    if (hasAIChatSemanticValue(rest)) {
+      cleaned.push(hideInternalOnlyAIChatValue(rest));
+    }
+  }
+  return cleaned;
 };
 
 /** 优雅停机未交接时的共享中断结算：复用 `settleInterruptedChatRound`/`failChatRound`，严禁删除既有冷断点。 */
@@ -485,7 +525,9 @@ export const settleWorkerShutdownInterruption = async ({
   claimTerminalAuthority,
   generationGuard,
   setResult,
-  markFinalized
+  markFinalized,
+  partialAiValue,
+  afterFinish
 }: {
   input: WorkflowRunInputPayload;
   sourceType: ChatSourceTypeEnum;
@@ -494,6 +536,8 @@ export const settleWorkerShutdownInterruption = async ({
   generationGuard?: ChatGenerationEpochGuard;
   setResult?: (result: WorkflowRunResultPayload) => Promise<void>;
   markFinalized: () => void;
+  partialAiValue?: AIChatItemValueItemType[];
+  afterFinish?: () => Promise<void> | void;
 }): Promise<RealtimeWorkerLifecycleResult> => {
   const { chatId, responseChatItemId, shouldFinalizePreparedRound } = input;
   const suppressed: RealtimeWorkerLifecycleResult = {
@@ -509,8 +553,13 @@ export const settleWorkerShutdownInterruption = async ({
     hasResultPayload: !input.stream,
     responseChatItemId
   };
+  let settled = true;
   if (isPersistedChatRound(input)) {
     const base = { sourceType, sourceId, chatId, error };
+    const sanitizedPartial = shouldFinalizePreparedRound
+      ? sanitizeShutdownPartialAiValue(partialAiValue)
+      : [];
+    const uid = String(('outLinkUid' in input && input.outLinkUid) || input.tmbId);
     const status =
       generationGuard || shouldFinalizePreparedRound
         ? await settleInterruptedChatRound({
@@ -520,7 +569,8 @@ export const settleWorkerShutdownInterruption = async ({
             useEpochCas: Boolean(generationGuard),
             skipEpochClaim: true,
             generationGuard,
-            terminationReason: WORKFLOW_SHUTDOWN_STOP_REASON
+            terminationReason: WORKFLOW_SHUTDOWN_STOP_REASON,
+            ...(sanitizedPartial.length > 0 ? { partialAiValue: sanitizedPartial, uid } : {})
           })
         : ((
             await failChatRound({
@@ -533,6 +583,7 @@ export const settleWorkerShutdownInterruption = async ({
           )?.status ?? 'settled');
     if (status === 'superseded' || status === 'already_committed') return suppressed;
     if (status === 'unknown') return { suppressedByUnknownOutcome: true, terminalPayload };
+    settled = status === 'settled';
   }
   markFinalized();
   if (!input.stream) {
@@ -542,7 +593,7 @@ export const settleWorkerShutdownInterruption = async ({
       error: serialized
     });
   }
-  return { terminalPayload };
+  return { terminalPayload, ...(settled && afterFinish ? { afterFinish } : {}) };
 };
 
 /**
@@ -1259,7 +1310,18 @@ export const runRealtimeWorkerLifecycle = async ({
       outcome.writeBeforeTerminal?.();
       await writer.finish(outcome.terminalPayload);
 
-      await outcome.afterFinish?.();
+      if (outcome.afterFinish) {
+        try {
+          await outcome.afterFinish();
+        } catch (afterFinishError) {
+          logger.warn('Workflow afterFinish callback failed after terminal emission', {
+            runId: input.runId,
+            epoch: input.epoch,
+            chatId: input.chatId,
+            error: afterFinishError
+          });
+        }
+      }
     } catch (error) {
       onCleanupBeforeError?.();
       await writer.fence();

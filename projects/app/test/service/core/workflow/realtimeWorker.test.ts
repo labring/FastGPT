@@ -70,6 +70,7 @@ const mocks = vi.hoisted(() => ({
   syncGeneratedChatTitleFromUserContent: vi.fn(),
   updateApiKeyUsageById: vi.fn(),
   updateApiKeyUsage: vi.fn(),
+  addOutLinkUsage: vi.fn(),
   pushResult2Remote: vi.fn(),
   recordUsage: vi.fn()
 }));
@@ -124,7 +125,7 @@ vi.mock('@fastgpt/service/support/openapi/tools', () => ({
   updateApiKeyUsage: mocks.updateApiKeyUsage
 }));
 vi.mock('@fastgpt/service/support/outLink/tools', () => ({
-  addOutLinkUsage: vi.fn(),
+  addOutLinkUsage: mocks.addOutLinkUsage,
   pushResult2Remote: mocks.pushResult2Remote
 }));
 vi.mock('@fastgpt/service/core/app/record/service', () => ({
@@ -1287,10 +1288,25 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
           markSpy?.mockRestore();
         }
       }
-      // 6. P1 unknown 结算守卫：队列模式保留共享载荷/租约/activeRun 并抛错；本地降级模式正常收口释租
-      for (const isLocal of [false, true] as const) {
-        const tag = isLocal ? 'local' : 'queue';
-        const [uRunId, uChatId] = [`run-shutdown-unknown-${tag}`, `chat-shutdown-unknown-${tag}`];
+      const mockShutdownDispatch = (totalPoints: number) =>
+        mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+          triggerWorkflowShutdownStop();
+          return {
+            flowUsages: [{ totalPoints }],
+            assistantResponses: [{ text: { content: 'partial' } }],
+            newVariables: {},
+            durationSeconds: 0.1,
+            flatNodeResponses: [],
+            stopped: true,
+            stoppedByUser: false
+          };
+        });
+
+      // 6. P1 unknown/superseded 结算守卫：队列模式保留共享载荷/租约/activeRun 并抛错；本地降级模式正常收口释租；非 settled 均不更新外链/API Key 用量
+      for (const caseMode of ['queue_unknown', 'local_unknown', 'superseded'] as const) {
+        const isLocal = caseMode === 'local_unknown';
+        const isSuperseded = caseMode === 'superseded';
+        const [uRunId, uChatId] = [`run-shutdown-${caseMode}`, `chat-shutdown-${caseMode}`];
         const [release, handoff, releaseLocalLease] = [
           vi.fn(async () => {}),
           vi.fn(),
@@ -1299,36 +1315,31 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         const hot = stubHot(true);
         const delState = vi.spyOn(workflowRunStateStore, 'deleteStateIfEpochMatches');
         const delStop = vi.spyOn(chatStopMod, 'delAgentRuntimeStopSign');
+        mocks.addOutLinkUsage.mockClear();
+        mocks.updateApiKeyUsageById.mockClear();
         mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
           acquired: true,
           leaseValue: 'wl-u',
           release,
           handoff
         });
-        mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
-          triggerWorkflowShutdownStop();
-          return {
-            flowUsages: [],
-            assistantResponses: [],
-            newVariables: {},
-            durationSeconds: 0.1,
-            flatNodeResponses: [],
-            stopped: true,
-            stoppedByUser: false
-          };
+        mockShutdownDispatch(7);
+        mocks.failChatRound.mockResolvedValueOnce({
+          status: isSuperseded ? 'superseded' : 'unknown'
         });
-        mocks.failChatRound.mockResolvedValueOnce({ status: 'unknown' });
         vi.mocked(workflowRunPayloadStore.deleteInput).mockClear();
         const frames: Array<{ kind: string; payload: unknown }> = [];
         const base = {
           runId: uRunId,
           chatId: uChatId,
+          shareId: `sh-${caseMode}`,
+          apiKeyId: `ak-${caseMode}`,
           epoch: 1,
           shouldGenerateTitle: false,
           stream: false
         };
         try {
-          if (!isLocal) {
+          if (caseMode === 'queue_unknown') {
             await workflowRunStateStore.initRun({ runId: uRunId, epoch: 1 });
             await expect(
               runAppChat(base, { ownsRunState: true, onFrame: (f) => frames.push(f) })
@@ -1343,7 +1354,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
               delStop.mock.calls.length,
               frames.some((f) => f.kind === 'terminal')
             ]).toEqual([true, 0, 0, 0, 0, 0, false]);
-          } else {
+          } else if (isLocal) {
             const res = await runAppChat(base, {
               isLocalExecution: true,
               ownsRunState: false,
@@ -1356,12 +1367,76 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
               hot.cleanup.mock.calls.length > 0,
               releaseLocalLease.mock.calls.length
             ]).toEqual(['error', 'error', true, 1]);
+          } else {
+            await workflowRunStateStore.initRun({ runId: uRunId, epoch: 1 });
+            const res = await runAppChat(base, { ownsRunState: true });
+            expect([
+              res.frames.some((f) => f.kind === 'terminal'),
+              hot.cleanup.mock.calls.length
+            ]).toEqual([false, 0]);
           }
+          expect([
+            mocks.addOutLinkUsage.mock.calls.length,
+            mocks.updateApiKeyUsageById.mock.calls.length
+          ]).toEqual([0, 0]);
         } finally {
           resetWorkflowShutdownStop();
           hot.spy.mockRestore();
           delState.mockRestore();
           delStop.mockRestore();
+        }
+      }
+
+      // 7. P1 #3 + Note 2：停机渠道用量须在返回前 await 落库；afterFinish 抛错仅记告警不覆写 wf:result
+      let resolveOutLink!: () => void;
+      let resolveApiKey!: () => void;
+      const outLinkDeferred = new Promise<void>((r) => (resolveOutLink = r));
+      const apiKeyDeferred = new Promise<void>((r) => (resolveApiKey = r));
+      const localOpts = { isLocalExecution: true, ownsRunState: false };
+      for (const mode of ['await_usage', 'throw_isolated'] as const) {
+        const hot = stubHot(true);
+        const isDelay = mode === 'await_usage';
+        if (isDelay) {
+          mocks.addOutLinkUsage.mockImplementationOnce(() => outLinkDeferred);
+          mocks.updateApiKeyUsageById.mockImplementationOnce(() => apiKeyDeferred);
+        } else {
+          mocks.addOutLinkUsage.mockImplementationOnce(() => {
+            throw new Error('afterFinish boom');
+          });
+        }
+        mockShutdownDispatch(7);
+        mocks.failChatRound.mockResolvedValueOnce({ status: 'settled' });
+        const inputPatch = {
+          runId: `run-shutdown-${mode}`,
+          chatId: `chat-shutdown-${mode}`,
+          shareId: `sh-${mode}`,
+          apiKeyId: `ak-${mode}`,
+          epoch: 1,
+          shouldGenerateTitle: false,
+          stream: false
+        };
+        try {
+          if (isDelay) {
+            let done = false;
+            const pending = runAppChat(inputPatch, localOpts).then(() => (done = true));
+            await new Promise((r) => setTimeout(r, 25));
+            expect(done).toBe(false);
+            resolveOutLink();
+            resolveApiKey();
+            await pending;
+            expect(done).toBe(true);
+          } else {
+            const res = await runAppChat(inputPatch, localOpts);
+            expect(res.setResult).toHaveBeenCalledTimes(1);
+            expect(res.setResult.mock.calls[0]?.[0]).toMatchObject({
+              status: 'error',
+              errorMessage: 'Workflow execution interrupted by server shutdown'
+            });
+            expect(res.frames.filter((f) => f.kind === 'terminal')).toHaveLength(1);
+          }
+        } finally {
+          resetWorkflowShutdownStop();
+          hot.spy.mockRestore();
         }
       }
     } finally {

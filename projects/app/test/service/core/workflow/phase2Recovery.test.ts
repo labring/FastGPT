@@ -9,6 +9,7 @@ import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/re
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { workflowAsyncMQService } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import { workflowRealtimeMQService } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
 import { FASTGPT_REDIS_PREFIX, getRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -37,7 +38,10 @@ import {
   chatSourceResponseOptions,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   SseResponseEventEnum,
   StreamResumeCompletedEvent,
@@ -45,6 +49,7 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
   resetWorkflowShutdownStop,
   triggerWorkflowShutdownStop
@@ -70,6 +75,8 @@ import { resetWorkflowStreamMuxForTest } from '@fastgpt/service/core/workflow/st
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
 import { resolveZombieTimeoutRound } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { scheduleWorkflowEpochRecovery } from '@fastgpt/service/core/workflow/transport/recovery';
+import * as outLinkToolsMod from '@fastgpt/service/support/outLink/tools';
+import * as openApiToolsMod from '@fastgpt/service/support/openapi/tools';
 import { APP_COLLECTION_NAME, deleteAppDocs } from '@test/utils/appFixture';
 import { apiI18n } from '@/service/middleware/i18n';
 import resumeHandler from '@/pages/api/core/chat/resume';
@@ -3135,10 +3142,13 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
     }
   });
 
-  it('Scenario 11h (#5065979944): appChat/appTest shutdown preserves cold checkpoint [A,B] & fresh-round hot shutdown settles cleanly while user stop deletes checkpoint', async () => {
+  it('Scenario 11h (#5065979944/#5066290244): appChat/appTest shutdown preserves cold checkpoint [A,B], fresh partial text (no dead card), and channel usage while user stop deletes checkpoint', async () => {
     const ckptRepo = injectRepo(ChatCheckpointRepoToken);
     const chatItems = connectionMongo.connection.collection('chatitems');
     const enqueueSpy = vi.spyOn(workflowRealtimeMQService, 'enqueueRun');
+    const outLinkUsageSpy = vi.spyOn(outLinkToolsMod, 'addOutLinkUsage').mockResolvedValue();
+    const pushRemoteSpy = vi.spyOn(outLinkToolsMod, 'pushResult2Remote').mockResolvedValue();
+    const apiKeyUsageSpy = vi.spyOn(openApiToolsMod, 'updateApiKeyUsageById').mockResolvedValue();
     const { input: tpl, prepared: tplPrep } = await prepareRealtimeFixture(`t-${createEntityId()}`);
     await tplPrep.releaseGenerationLease?.();
     const mk = (id: string) => ({
@@ -3187,13 +3197,56 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
     for (const kind of ['appChat', 'appTest'] as const) {
       for (const mode of ['shutdown', 'user_stop', 'stall', 'fresh'] as const) {
         enqueueSpy.mockClear();
+        outLinkUsageSpy.mockClear();
+        pushRemoteSpy.mockClear();
+        apiKeyUsageSpy.mockClear();
         const tag = `${kind}-${mode}-${createEntityId()}`;
         const [cid, aiId, runId] = [`c-${tag}`, `ai-${tag}`, `r-${tag}`];
         const [fresh, stall] = [mode === 'fresh', mode === 'stall'];
         const scope = { teamId, appVersionId: versionId, ...appScope(cid), aiChatItemDataId: aiId };
+        const fileKey = `chat/${ChatSourceTypeEnum.app}/${appId}/${tmbId}/${cid}/doc.pdf`;
+        const formFile = {
+          type: FlowNodeInputTypeEnum.fileSelect,
+          key: 'f',
+          label: 'f',
+          value: [{ type: 'file', name: 'doc.pdf', key: fileKey, url: '' }]
+        };
+        const submittedFileCard = {
+          interactive: {
+            type: 'userInput' as const,
+            interruptId: 'int-file-sub',
+            status: 'submitted' as const,
+            params: { description: 'u', submitted: true, inputForm: [formFile] }
+          }
+        };
+        const hiddenTool = {
+          id: 'tc-hidden',
+          toolName: 'internal',
+          toolAvatar: '',
+          functionName: 'internal',
+          params: '{}',
+          response: 'ok',
+          hideInUI: true
+        };
+        const askWithHiddenTool = {
+          modelResponseId: 'm-ask',
+          toolCallIds: ['tc-hidden', 'tc-ask'],
+          tools: [hiddenTool],
+          interactive: {
+            type: 'agentAsk' as const,
+            interruptId: 'int-ask-pending',
+            status: 'pending' as const,
+            params: { toolCallId: 'tc-ask', questions: [] }
+          }
+        };
         let prep: Awaited<ReturnType<typeof preChatRound>>;
         if (fresh) {
           prep = await preRound(cid, aiId, 'hello', runId);
+          await injectRepo(S3TtlRepoToken).create({
+            bucketName: S3Buckets.private,
+            minioKey: fileKey,
+            expiredTime: new Date(Date.now() + 60 * 60 * 1000)
+          });
         } else {
           await (await preRound(cid, aiId, 'i', `s-${tag}`)).releaseGenerationLease?.();
           const filter = { chatId: cid, dataId: aiId, obj: ChatRoleEnum.AI };
@@ -3207,13 +3260,34 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
           mocks.dispatchWorkFlow.mockImplementationOnce(async (p) => {
             if (fresh) await p.hotInterruptController?.registerActiveInterrupt(entryA);
             if (mode !== 'user_stop') triggerWorkflowShutdownStop();
-            return { ...okWorkflowResult(''), stopped: true, stoppedByUser: mode === 'user_stop' };
+            const assistantResponses = fresh
+              ? [
+                  { text: { content: 'approved partial' } },
+                  { text: { content: '' } },
+                  { modelResponseId: 'm-empty' },
+                  cards[0],
+                  submittedFileCard,
+                  askWithHiddenTool
+                ]
+              : [{ text: { content: 'ignore cold' } }];
+            return {
+              ...okWorkflowResult(''),
+              assistantResponses,
+              flowUsages: [{ totalPoints: 7 }],
+              stopped: true,
+              stoppedByUser: mode === 'user_stop'
+            };
           });
         }
         prep.handoffGenerationLease?.();
         const lv = prep.getGenerationLeaseValue!();
+        const channel =
+          kind === 'appChat' && (fresh || mode === 'shutdown')
+            ? { shareId: `sh-${tag}`, apiKeyId: `ak-${tag}` }
+            : {};
         const base = {
           ...tpl,
+          ...channel,
           runId,
           chatId: cid,
           responseChatItemId: aiId,
@@ -3248,11 +3322,28 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
         const { ai, chat } = await readAiRound(cid, aiId);
         expect([enqueueSpy.mock.calls.length, chat?.genFinalized]).toEqual([0, true]);
         if (fresh) {
-          const ls = await leaseStatus(cid);
-          expect([Boolean(ai?.errorMsg), ckpt, ls]).toEqual([
+          const [ls, pendingTtl] = await Promise.all([
+            leaseStatus(cid),
+            injectRepo(S3TtlRepoToken).findPendingKeys({
+              bucketName: S3Buckets.private,
+              keys: [fileKey]
+            })
+          ]);
+          expect([Boolean(ai?.errorMsg), ai?.value, ckpt, ls, pendingTtl]).toEqual([
             true,
+            [
+              { text: { content: 'approved partial' } },
+              submittedFileCard,
+              {
+                modelResponseId: 'm-ask',
+                toolCallIds: ['tc-hidden'],
+                tools: [hiddenTool],
+                hideInUI: true
+              }
+            ],
             null,
-            ChatGenerateStatusEnum.done
+            ChatGenerateStatusEnum.done,
+            []
           ]);
         } else if (mode === 'user_stop') {
           expect([ckpt, cardBOf(ai?.value)]).toEqual([null, 'expired']);
@@ -3275,6 +3366,13 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
           const retryB = await submitInt(kind, { cid, aiId, id: 'int-b', runId: `rb-${tag}` });
           expect(retryB.answeringInterrupt?.interruptId).toBe('int-b');
           await retryB.releaseGenerationLease?.();
+        }
+        if (kind === 'appChat' && (fresh || mode === 'shutdown')) {
+          expect(outLinkUsageSpy).toHaveBeenCalledTimes(1);
+          expect(outLinkUsageSpy).toHaveBeenCalledWith({ shareId: `sh-${tag}`, totalPoints: 7 });
+          expect(apiKeyUsageSpy).toHaveBeenCalledTimes(1);
+          expect(apiKeyUsageSpy).toHaveBeenCalledWith({ apiKeyId: `ak-${tag}`, totalPoints: 7 });
+          expect(pushRemoteSpy).not.toHaveBeenCalled();
         }
       }
     }

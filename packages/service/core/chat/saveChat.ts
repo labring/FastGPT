@@ -541,6 +541,8 @@ type FailChatRoundParams = ChatSourceParams & {
   metadataPatch?: Record<string, unknown>;
   /** 可选：硬崩红线中断时从已过审流中回收的部分回答内容（仅在占位为空时回填，不覆盖已有内容）。 */
   partialAiValue?: AIChatItemValueItemType[];
+  /** 可选：写入 `partialAiValue` 时用于校验并转正 `submitted` `fileSelect` 附件的用户作用域（`outLinkUid || tmbId`）。 */
+  uid?: string;
   /** 可选：generationGuard/fenceRunId CAS 失配时的回调通知。 */
   onGenerationConflict?: () => void;
 };
@@ -934,6 +936,22 @@ export const failChatRound = async (
     const chatItemRepo = injectRepo(ChatItemRepoToken);
 
     const hasStrictGuard = Boolean(params.generationGuard || params.fenceRunId);
+    const interactiveFileKeys =
+      responseChatItemId && params.partialAiValue?.length && params.uid
+        ? extractPersistedUserInputFileKeys({
+            values: params.partialAiValue,
+            scope: {
+              ...chatSource,
+              uid: String(params.uid),
+              chatId
+            }
+          })
+        : [];
+    const failRepos: DialectAwareRepoToken[] = [
+      ChatRepoToken,
+      ChatItemRepoToken,
+      ...(interactiveFileKeys.length > 0 ? [S3TtlRepoToken] : [])
+    ];
     const outcome = await runInTransaction(
       async (tx): Promise<FailChatRoundOutcome> => {
         // 先写 chats 锁住会话行（与 finalizeChatRound 锁序一致，零死锁），
@@ -981,9 +999,16 @@ export const failChatRound = async (
             tx
           });
         }
+        if (interactiveFileKeys.length > 0) {
+          await persistChatFiles({
+            contents: [],
+            interactiveFileKeys,
+            tx
+          });
+        }
         return { status: 'settled' };
       },
-      { repos: [ChatRepoToken, ChatItemRepoToken] }
+      { repos: failRepos }
     );
 
     if (hasStrictGuard && outcome.status === 'superseded') {
