@@ -60,7 +60,6 @@ export type SeededPermissionRow = {
   team_id: string;
   resource_type: string;
   resource_id: string;
-  resource_id_is_null?: number;
   resource_name: string;
   collaborator_type: string;
   collaborator_id: string;
@@ -292,7 +291,6 @@ export const seedOceanBaseTeamPermissionRow = async ({
     team_id: String(teamId),
     resource_type: PerResourceTypeEnum.team,
     resource_id: '',
-    resource_id_is_null: 0,
     resource_name: '',
     collaborator_type: 'tmb',
     collaborator_id: String(tmbId),

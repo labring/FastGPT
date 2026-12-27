@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   getAppLatestVersion: vi.fn(),
   dispatchWorkFlow: vi.fn(),
   preChatRound: vi.fn(),
+  claimChatGenerationEpoch: vi.fn(),
   finalizeChatRound: vi.fn(),
   failChatRound: vi.fn(),
   releaseGenerationLease: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('@fastgpt/service/common/logger', () => {
     LogCategories: logCategory,
     getLogger: () => ({
       info: mocks.loggerInfo,
+      warn: vi.fn(),
       error: mocks.loggerError
     })
   };
@@ -73,6 +75,7 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
 
 vi.mock('@fastgpt/service/core/chat/saveChat', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/chat/saveChat')>()),
+  claimChatGenerationEpoch: mocks.claimChatGenerationEpoch,
   finalizeChatRound: mocks.finalizeChatRound,
   failChatRound: mocks.failChatRound
 }));
@@ -235,6 +238,7 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
       shouldFinalizePreparedRound: true,
       releaseGenerationLease: mocks.releaseGenerationLease
     });
+    mocks.claimChatGenerationEpoch.mockResolvedValue(true);
     mocks.finalizeChatRound.mockResolvedValue(undefined);
     mocks.failChatRound.mockResolvedValue(undefined);
   });
@@ -568,6 +572,9 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
       persistedResponseChatItemId = prepared.responseChatItemId;
       return prepared;
     });
+    mocks.claimChatGenerationEpoch.mockImplementationOnce((params) =>
+      actualSaveChat.claimChatGenerationEpoch(params)
+    );
     mocks.finalizeChatRound.mockImplementationOnce((params) =>
       actualSaveChat.finalizeChatRound(params)
     );
@@ -748,6 +755,43 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     );
   });
 
+  it('runScheduledTriggerApp passes preparedRound.runId as fenceRunId when claimChatGenerationEpoch throws under enableRecovery=false', async () => {
+    const preparedUuidRunId = 'prepared-uuid-run-id-123';
+    const claimError = new Error('claim epoch failed');
+    mocks.preChatRound.mockResolvedValueOnce({
+      chatId: 'prepared-chat-id',
+      responseChatItemId: 'prepared-response-id',
+      shouldPersistChatRound: true,
+      shouldFinalizePreparedRound: true,
+      chatEpochArmed: true,
+      runId: preparedUuidRunId,
+      epoch: 1,
+      releaseGenerationLease: mocks.releaseGenerationLease
+    });
+    mocks.claimChatGenerationEpoch.mockRejectedValueOnce(claimError);
+
+    await expect(
+      runScheduledTriggerApp({
+        appId: String(defaultAppId),
+        slotTime: DEFAULT_DUE_TIME.getTime(),
+        publishedVersionId: defaultPublishedVersionId,
+        enableRecovery: false
+      })
+    ).rejects.toBe(claimError);
+
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.failChatRound).toHaveBeenCalledWith({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: String(defaultAppId),
+      chatId: 'prepared-chat-id',
+      responseChatItemId: 'prepared-response-id',
+      error: claimError,
+      fenceRunId: preparedUuidRunId
+    });
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+  });
+
   it('processWorkflowAsyncJob runs scheduled trigger once and propagates dispatch failure without retry', async () => {
     const updateNextTimeSpy = vi.fn().mockResolvedValue(true);
     appRepoOverrides.updateScheduledTriggerNextTime = updateNextTimeSpy;
@@ -781,13 +825,12 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(updateNextTimeSpy).not.toHaveBeenCalled();
   });
 
-  it('initWorkflowAsyncWorker registers QueueNames.workflowAsync with workflowWorkerOptions, default concurrency 10, and idempotent failed listener', () => {
+  it('initWorkflowAsyncWorker registers workflowAsync worker with idempotent failed listener', () => {
     const workerFirst = initWorkflowAsyncWorker();
     const workerSecond = initWorkflowAsyncWorker();
 
     expect(workerFirst).toBe(workerSecond);
-    expect(bullMQ.getWorker).toHaveBeenNthCalledWith(
-      1,
+    expect(bullMQ.getWorker).toHaveBeenCalledWith(
       QueueNames.workflowAsync,
       processWorkflowAsyncJob,
       { ...workflowWorkerOptions, concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY }

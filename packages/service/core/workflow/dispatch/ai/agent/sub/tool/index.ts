@@ -1,3 +1,4 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
@@ -488,6 +489,7 @@ export const dispatchTool = async ({
       return getErrResponse("Can't find the tool");
     }
   } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) throw error;
     if (isWorkflowResourceError(error)) throw error;
     if (isStopping()) {
       return {

@@ -16,6 +16,7 @@ import { isInternalAddress, PRIVATE_URL_TEXT } from '../../common/system/utils';
 import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { replaceEditorVariable } from '../workflow/dispatch/utils/replaceEditorVariable';
+import { injectIdempotencyHeaderIfAbsent } from '../workflow/memo/policy';
 import FormData from 'form-data';
 import { getLogger, LogCategories } from '../../common/logger';
 import { decodeHttpToolSetNodesFromStorage } from './jsonSchemaStorage';
@@ -39,6 +40,8 @@ export type RunHTTPToolParams = {
   staticBody?: HttpToolConfigReadType['staticBody'];
   resolveReference?: SecretValueReferenceResolver;
   signal?: AbortSignal;
+  /** 可选由工作流画布工具节点注入的确定性幂等键（用户/工具显式配置同名 Header 优先）。 */
+  idempotencyKey?: string;
 };
 
 export type RunHTTPToolResult = RequireOnlyOne<{
@@ -173,7 +176,8 @@ export const runHTTPTool = async ({
   staticBody,
   apiSchemaStr,
   resolveReference,
-  signal
+  signal,
+  idempotencyKey
 }: RunHTTPToolParams): Promise<RunHTTPToolResult> => {
   try {
     // OpenAPI 与手动工具共用发送层，但参数来源不同；不能用 staticBody 缺失来猜测来源。
@@ -191,7 +195,10 @@ export const runHTTPTool = async ({
     const request = openApiSchema
       ? await buildOpenAPIHttpRequest({ apiSchemaStr: openApiSchema, toolPath, method, params })
       : { ...manualRequest, toolPath };
-    const headers = { ...request.headers, ...manualRequest.headers };
+    const headers = injectIdempotencyHeaderIfAbsent(
+      { ...request.headers, ...manualRequest.headers },
+      idempotencyKey
+    );
     // Construct full base URL
     const fullBaseUrl = !baseUrl
       ? ''

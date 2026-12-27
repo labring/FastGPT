@@ -68,6 +68,10 @@ export type WorkflowSsePayloadMap = Omit<
   [SseResponseEventEnum.sandboxStatus]: SandboxStatusItemType;
   [SseResponseEventEnum.workflowBuilderVersion]: { version: WorkflowBuilderVersion };
   [SseResponseEventEnum.subAgentEvent]: SubAgentSseEventPayload;
+  [SseResponseEventEnum.streamReset]: {
+    epoch: number;
+    reason?: 'shutdown' | 'stall';
+  };
 };
 
 export type WorkflowTypedSseEvent<
@@ -352,6 +356,19 @@ export const workflowSseEvent = {
   ): WorkflowTypedSseEvent<SseResponseEventEnum.subAgentEvent> {
     return {
       event: SseResponseEventEnum.subAgentEvent,
+      data: payload
+    };
+  },
+
+  /**
+   * 输出代次续跑流重置控制事件，通知支持重置的 Web 客户端清空当前气泡缓冲并接收新代次重放与续流。
+   */
+  streamReset(payload: {
+    epoch: number;
+    reason?: 'shutdown' | 'stall';
+  }): WorkflowTypedSseEvent<SseResponseEventEnum.streamReset> {
+    return {
+      event: SseResponseEventEnum.streamReset,
       data: payload
     };
   },
