@@ -50,6 +50,7 @@ import { WorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeRespo
 import { WorkflowStepMemoContext } from '@fastgpt/service/core/workflow/memo/context';
 import { buildDeterministicNodeResponseId } from '@fastgpt/service/core/workflow/memo/policy';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
+import * as chatStopMod from '@fastgpt/service/core/chat/stop';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type AppFindByIdResult = NonNullable<Awaited<ReturnType<AppRepository['findById']>>>;
@@ -1010,29 +1011,35 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       .mockResolvedValue({} as Awaited<ReturnType<typeof workflowRealtimeMQService.enqueueRun>>);
     const hasJobSpy = vi.spyOn(workflowRealtimeMQService, 'hasJob').mockResolvedValue(false);
 
+    const stubHot = (touched: boolean) => {
+      const cleanup = vi.fn(async () => undefined);
+      const stopListening = vi.fn(async () => undefined);
+      const spy = vi
+        .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
+        .mockResolvedValueOnce({
+          enabled: true,
+          initialActiveIds: new Set<string>(),
+          registerActiveInterrupt: vi.fn(async () => true),
+          drainPendingAnswers: vi.fn(async () => []),
+          ackAppliedAnswers: vi.fn(async () => undefined),
+          waitForWakeSignal: vi.fn(async () => undefined),
+          tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
+          hasTouchedActiveRun: () => touched,
+          stopListening,
+          cleanup
+        });
+      return { spy, cleanup, stopListening };
+    };
+
     try {
       // 1. 触达热交互态后优雅停机拒绝交接（走本地终态结算 + cleanup），未触达热交互态的普通运行仍正常交接
       for (const touched of [true, false] as const) {
         enqueueSpy.mockClear();
         mocks.finalizeChatRound.mockClear();
+        mocks.failChatRound.mockClear();
         const runId = `run-handoff-hot-${touched ? 'blocked' : 'allowed'}`;
         await workflowRunStateStore.initRun({ runId, epoch: 1 });
-        const cleanupSpy = vi.fn(async () => undefined);
-        const stopListeningSpy = vi.fn(async () => undefined);
-        const createHotSpy = vi
-          .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
-          .mockResolvedValueOnce({
-            enabled: true,
-            initialActiveIds: new Set<string>(),
-            registerActiveInterrupt: vi.fn(async () => true),
-            drainPendingAnswers: vi.fn(async () => []),
-            ackAppliedAnswers: vi.fn(async () => undefined),
-            waitForWakeSignal: vi.fn(async () => undefined),
-            tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
-            hasTouchedActiveRun: () => touched,
-            stopListening: stopListeningSpy,
-            cleanup: cleanupSpy
-          });
+        const hot = stubHot(touched);
         mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
           triggerWorkflowShutdownStop();
           return {
@@ -1052,19 +1059,21 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
           );
           if (touched) {
             expect(enqueueSpy).not.toHaveBeenCalled();
-            expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
-            expect(cleanupSpy).toHaveBeenCalled();
+            expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+            expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
+            expect(hot.cleanup).toHaveBeenCalled();
           } else {
             expect(enqueueSpy).toHaveBeenCalledWith(
               expect.objectContaining({ runId, epoch: 2, kind: 'appChat' })
             );
             expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
-            expect(cleanupSpy).not.toHaveBeenCalled();
-            expect(stopListeningSpy).toHaveBeenCalled();
+            expect(mocks.failChatRound).not.toHaveBeenCalled();
+            expect(hot.cleanup).not.toHaveBeenCalled();
+            expect(hot.stopListening).toHaveBeenCalled();
           }
         } finally {
           resetWorkflowShutdownStop();
-          createHotSpy.mockRestore();
+          hot.spy.mockRestore();
         }
       }
 
@@ -1111,41 +1120,26 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       await workflowRunStateStore.initRun({ runId, epoch: 1 });
       await markWorkflowRunNonReplayable(runId);
 
-      const inputPayload: WorkflowAppChatRunInput = {
-        kind: 'appChat',
+      const inputPayload = createInput({
         apiVersion: 'v2',
         runId,
-        epoch: 1,
         teamId: tid,
         tmbId: tid,
         uid: tid,
         chatId: cid,
         responseChatItemId: 'ai-cold-1',
-        stream: true,
-        enqueuedAt: Date.now(),
-        shouldPersistChatRound: true,
         shouldFinalizePreparedRound: false,
         chatEpochArmed: true,
         shouldGenerateTitle: false,
-        requestContext: { lang: 'zh-CN' },
-        entryModerationChecked: { queryChecked: true, variablesChecked: true },
-        authorizedFiles: [],
-        maxFileAmount: 5,
-        maxBytesPerFile: 1024,
-        userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'hi' } }] },
-        historyLimit: 6,
+        lease: undefined,
         appId: aid,
         detail: false,
         showCite: false,
         showRunningStatus: true,
-        responseAllData: false,
-        workflowRetainDatasetCite: false,
-        jsonRetainDatasetCite: false,
-        authType: AuthUserTypeEnum.token,
         source: ChatSourceEnum.online,
         sourceName: '',
-        variables: {}
-      };
+        apiKeyId: undefined
+      });
       vi.spyOn(workflowRunPayloadStore, 'getInput').mockResolvedValueOnce(inputPayload);
       mocks.dispatchWorkFlow.mockClear();
       mocks.failChatRound.mockResolvedValueOnce({ status: 'settled' });
@@ -1169,22 +1163,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       expect(afterCkpt?.pendingInterrupts.map((e) => e.interruptId)).toEqual(['int-cold-keep']);
 
       // 3. 被高代次接管（suppressedByGenerationConflict）的旧 Epoch 严禁调 cleanup() 误删新 Epoch 的 activeRun
-      const supCleanupSpy = vi.fn(async () => undefined);
-      const supStopListeningSpy = vi.fn(async () => undefined);
-      const supHotSpy = vi
-        .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
-        .mockResolvedValueOnce({
-          enabled: true,
-          initialActiveIds: new Set<string>(),
-          registerActiveInterrupt: vi.fn(async () => true),
-          drainPendingAnswers: vi.fn(async () => []),
-          ackAppliedAnswers: vi.fn(async () => undefined),
-          waitForWakeSignal: vi.fn(async () => undefined),
-          tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
-          hasTouchedActiveRun: () => true,
-          stopListening: supStopListeningSpy,
-          cleanup: supCleanupSpy
-        });
+      const sup = stubHot(true);
       mocks.dispatchWorkFlow.mockResolvedValueOnce({
         flowUsages: [],
         assistantResponses: [{ type: 'text', text: { content: 'stale' } }],
@@ -1205,30 +1184,15 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
           shouldGenerateTitle: false,
           stream: true
         });
-        expect(supCleanupSpy).not.toHaveBeenCalled();
-        expect(supStopListeningSpy).toHaveBeenCalled();
+        expect(sup.cleanup).not.toHaveBeenCalled();
+        expect(sup.stopListening).toHaveBeenCalled();
       } finally {
-        supHotSpy.mockRestore();
+        sup.spy.mockRestore();
       }
 
       // 4. ownsRunState=true 时向 createWorkflowHotInterruptController 严格透传 epoch+ownsRunState，
       // 且 WorkflowEpochSupersededError 传播至 workerRunner 时跳过 onBeforeLeaseRelease(cleanup) 与 failChatRound
-      const supersededCleanupSpy = vi.fn(async () => undefined);
-      const supersededStopListeningSpy = vi.fn(async () => undefined);
-      const supersededHotSpy = vi
-        .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
-        .mockResolvedValueOnce({
-          enabled: true,
-          initialActiveIds: new Set<string>(),
-          registerActiveInterrupt: vi.fn(async () => true),
-          drainPendingAnswers: vi.fn(async () => []),
-          ackAppliedAnswers: vi.fn(async () => undefined),
-          waitForWakeSignal: vi.fn(async () => undefined),
-          tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
-          hasTouchedActiveRun: () => false,
-          stopListening: supersededStopListeningSpy,
-          cleanup: supersededCleanupSpy
-        });
+      const supThrow = stubHot(false);
       mocks.failChatRound.mockClear();
       mocks.dispatchWorkFlow.mockRejectedValueOnce(
         new WorkflowEpochSupersededError('run-superseded-throw', 1)
@@ -1236,26 +1200,17 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       try {
         await workflowRunStateStore.initRun({ runId: 'run-superseded-throw', epoch: 1 });
         await runAppChat(
-          {
-            runId: 'run-superseded-throw',
-            epoch: 1,
-            shouldGenerateTitle: false,
-            stream: true
-          },
+          { runId: 'run-superseded-throw', epoch: 1, shouldGenerateTitle: false, stream: true },
           { ownsRunState: true }
         );
-        expect(supersededHotSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            runId: 'run-superseded-throw',
-            epoch: 1,
-            ownsRunState: true
-          })
+        expect(supThrow.spy).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: 'run-superseded-throw', epoch: 1, ownsRunState: true })
         );
-        expect(supersededCleanupSpy).not.toHaveBeenCalled();
+        expect(supThrow.cleanup).not.toHaveBeenCalled();
         expect(mocks.failChatRound).not.toHaveBeenCalled();
-        expect(supersededStopListeningSpy).toHaveBeenCalled();
+        expect(supThrow.stopListening).toHaveBeenCalled();
       } finally {
-        supersededHotSpy.mockRestore();
+        supThrow.spy.mockRestore();
       }
 
       // 5. P1 #1 真实端到端链路：wf:run 缺失(missing)或 Redis 瞬态报错时绝不伪装为 WorkflowEpochSupersededError 静默完成任务，
@@ -1330,6 +1285,83 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
           expect(ckpt?.activeRun).toBeUndefined();
         } finally {
           markSpy?.mockRestore();
+        }
+      }
+      // 6. P1 unknown 结算守卫：队列模式保留共享载荷/租约/activeRun 并抛错；本地降级模式正常收口释租
+      for (const isLocal of [false, true] as const) {
+        const tag = isLocal ? 'local' : 'queue';
+        const [uRunId, uChatId] = [`run-shutdown-unknown-${tag}`, `chat-shutdown-unknown-${tag}`];
+        const [release, handoff, releaseLocalLease] = [
+          vi.fn(async () => {}),
+          vi.fn(),
+          vi.fn(async () => {})
+        ];
+        const hot = stubHot(true);
+        const delState = vi.spyOn(workflowRunStateStore, 'deleteStateIfEpochMatches');
+        const delStop = vi.spyOn(chatStopMod, 'delAgentRuntimeStopSign');
+        mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
+          acquired: true,
+          leaseValue: 'wl-u',
+          release,
+          handoff
+        });
+        mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+          triggerWorkflowShutdownStop();
+          return {
+            flowUsages: [],
+            assistantResponses: [],
+            newVariables: {},
+            durationSeconds: 0.1,
+            flatNodeResponses: [],
+            stopped: true,
+            stoppedByUser: false
+          };
+        });
+        mocks.failChatRound.mockResolvedValueOnce({ status: 'unknown' });
+        vi.mocked(workflowRunPayloadStore.deleteInput).mockClear();
+        const frames: Array<{ kind: string; payload: unknown }> = [];
+        const base = {
+          runId: uRunId,
+          chatId: uChatId,
+          epoch: 1,
+          shouldGenerateTitle: false,
+          stream: false
+        };
+        try {
+          if (!isLocal) {
+            await workflowRunStateStore.initRun({ runId: uRunId, epoch: 1 });
+            await expect(
+              runAppChat(base, { ownsRunState: true, onFrame: (f) => frames.push(f) })
+            ).rejects.toThrow('Workflow execution interrupted by server shutdown');
+            const delIn = vi.mocked(workflowRunPayloadStore.deleteInput).mock.calls.length;
+            expect([
+              handoff.mock.calls.length > 0,
+              release.mock.calls.length,
+              hot.cleanup.mock.calls.length,
+              delIn,
+              delState.mock.calls.length,
+              delStop.mock.calls.length,
+              frames.some((f) => f.kind === 'terminal')
+            ]).toEqual([true, 0, 0, 0, 0, 0, false]);
+          } else {
+            const res = await runAppChat(base, {
+              isLocalExecution: true,
+              ownsRunState: false,
+              releaseLocalLease
+            });
+            const termStatus = res.frames.find((f) => f.kind === 'terminal')?.payload?.status;
+            expect([
+              res.setResult.mock.calls[0]?.[0]?.status,
+              termStatus,
+              hot.cleanup.mock.calls.length > 0,
+              releaseLocalLease.mock.calls.length
+            ]).toEqual(['error', 'error', true, 1]);
+          }
+        } finally {
+          resetWorkflowShutdownStop();
+          hot.spy.mockRestore();
+          delState.mockRestore();
+          delStop.mockRestore();
         }
       }
     } finally {

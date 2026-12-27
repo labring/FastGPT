@@ -2290,6 +2290,10 @@ describe('useChatGenerate.sendPrompt', () => {
         event: SseResponseEventEnum.interactive,
         interactive: makeSelectCard('int-fresh-1', 'pending')
       });
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-fresh-done', 'submitted')
+      });
       generate.flushGeneratingMessages();
     });
     await act(async () => {
@@ -2303,6 +2307,11 @@ describe('useChatGenerate.sendPrompt', () => {
         event: SseResponseEventEnum.interactive,
         interactive: makeSelectCard('int-fresh-1', 'pending')
       });
+      // 重放早期 pending 帧严禁将已确认 submitted 的基线外热卡短暂降级回 pending
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-fresh-done', 'pending')
+      });
       generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'replayed' });
       generate.flushGeneratingMessages();
     });
@@ -2312,6 +2321,10 @@ describe('useChatGenerate.sendPrompt', () => {
       expect(
         freshSettled.value.filter((v) => v.interactive?.interruptId === 'int-fresh-1')
       ).toHaveLength(1);
+      expect(
+        freshSettled.value.find((v) => v.interactive?.interruptId === 'int-fresh-done')?.interactive
+          ?.status
+      ).toBe('submitted');
       expect(freshSettled.value.map((v) => v.text?.content).filter(Boolean)).toEqual(['replayed']);
     }
     await act(async () => reqFresh.resolve({ responseText: 'replayed' }));

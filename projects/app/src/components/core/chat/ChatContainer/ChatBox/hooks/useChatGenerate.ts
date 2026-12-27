@@ -219,7 +219,7 @@ const buildResetAiBubbleValue = ({
       continue;
     }
 
-    if (isPendingInteractiveCard(currentCard)) {
+    if (isPendingInteractiveCard(currentCard) || currentCard.status === 'submitted') {
       extraIndexByInterruptId.set(currentCard.interruptId, extraActiveInteractiveEntries.length);
       extraActiveInteractiveEntries.push({ interactive: cloneDeep(entry.interactive) });
     }

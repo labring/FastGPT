@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
@@ -21,6 +22,7 @@ import {
   type WorkflowAppChatRunInput
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import {
+  markWorkflowRunNonReplayable,
   MAX_WORKFLOW_RECOVERY_EPOCHS,
   workflowRunStateStore
 } from '@fastgpt/dal/redis/workflow/runState';
@@ -128,7 +130,8 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
     await Promise.all([
       deleteAppDocs({}),
       connectionMongo.connection.collection('chats').deleteMany({}),
-      connectionMongo.connection.collection('chatitems').deleteMany({})
+      connectionMongo.connection.collection('chatitems').deleteMany({}),
+      connectionMongo.connection.collection('chatcheckpoints').deleteMany({})
     ]);
 
     await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
@@ -3129,6 +3132,151 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
       const { ai, chat } = await readAiRound(cid, r);
       const got = [res.status, Boolean(ai?.errorMsg), chat?.genEpoch, chat?.genFinalized];
       expect(got).toEqual([ok ? 'failed' : 'unknown', ok, ep, ok]);
+    }
+  });
+
+  it('Scenario 11h (#5065979944): appChat/appTest shutdown preserves cold checkpoint [A,B] & fresh-round hot shutdown settles cleanly while user stop deletes checkpoint', async () => {
+    const ckptRepo = injectRepo(ChatCheckpointRepoToken);
+    const chatItems = connectionMongo.connection.collection('chatitems');
+    const enqueueSpy = vi.spyOn(workflowRealtimeMQService, 'enqueueRun');
+    const { input: tpl, prepared: tplPrep } = await prepareRealtimeFixture(`t-${createEntityId()}`);
+    await tplPrep.releaseGenerationLease?.();
+    const mk = (id: string) => ({
+      interruptId: id,
+      scopePath: `root/${id}`,
+      priority: 1 as const,
+      rootEntryNodeId: id,
+      sourceNodeId: id,
+      prompt: { type: 'userSelect' as const, params: { description: id, userSelectOptions: [] } }
+    });
+    const [entryA, entryB] = [mk('int-a'), mk('int-b')];
+    const cards = [entryA, entryB].map((e) => ({
+      interactive: { ...e.prompt, interruptId: e.interruptId, status: 'pending' }
+    }));
+    const submitInt = (
+      kind: 'appChat' | 'appTest',
+      q: { cid: string; aiId: string; id: string; runId: string }
+    ) =>
+      preChatRound({
+        ...appScope(q.cid),
+        teamId,
+        tmbId,
+        source: kind === 'appTest' ? ChatSourceEnum.test : ChatSourceEnum.online,
+        userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] },
+        responseChatItemId: q.aiId,
+        resolveInteractiveCheckpoint: true,
+        interruptId: q.id,
+        interruptAnswers: [{ interruptId: q.id, payload: 'Yes' }],
+        runId: q.runId
+      });
+    const tExtra = {
+      kind: 'appTest' as const,
+      appName: 'P2',
+      isRoot: true,
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      resources: [],
+      appSandboxEnabled: false
+    };
+    const cardBOf = (v: unknown): string | undefined =>
+      Array.isArray(v)
+        ? v.find((i) => i?.interactive?.interruptId === 'int-b')?.interactive?.status
+        : undefined;
+
+    for (const kind of ['appChat', 'appTest'] as const) {
+      for (const mode of ['shutdown', 'user_stop', 'stall', 'fresh'] as const) {
+        enqueueSpy.mockClear();
+        const tag = `${kind}-${mode}-${createEntityId()}`;
+        const [cid, aiId, runId] = [`c-${tag}`, `ai-${tag}`, `r-${tag}`];
+        const [fresh, stall] = [mode === 'fresh', mode === 'stall'];
+        const scope = { teamId, appVersionId: versionId, ...appScope(cid), aiChatItemDataId: aiId };
+        let prep: Awaited<ReturnType<typeof preChatRound>>;
+        if (fresh) {
+          prep = await preRound(cid, aiId, 'hello', runId);
+        } else {
+          await (await preRound(cid, aiId, 'i', `s-${tag}`)).releaseGenerationLease?.();
+          const filter = { chatId: cid, dataId: aiId, obj: ChatRoleEnum.AI };
+          await chatItems.updateOne(filter, { $set: { value: cards } });
+          await ckptRepo.upsertByChat({
+            data: { ...scope, scopes: {}, pendingInterrupts: [entryA, entryB] }
+          });
+          prep = await submitInt(kind, { cid, aiId, id: 'int-a', runId });
+        }
+        if (!stall) {
+          mocks.dispatchWorkFlow.mockImplementationOnce(async (p) => {
+            if (fresh) await p.hotInterruptController?.registerActiveInterrupt(entryA);
+            if (mode !== 'user_stop') triggerWorkflowShutdownStop();
+            return { ...okWorkflowResult(''), stopped: true, stoppedByUser: mode === 'user_stop' };
+          });
+        }
+        prep.handoffGenerationLease?.();
+        const lv = prep.getGenerationLeaseValue!();
+        const base = {
+          ...tpl,
+          runId,
+          chatId: cid,
+          responseChatItemId: aiId,
+          shouldFinalizePreparedRound: fresh,
+          chatEpochArmed: prep.chatEpochArmed ?? true,
+          lease: { ...appScope(cid), expectedValue: lv, recovery: { responseChatItemId: aiId } },
+          activeCheckpoint: prep.activeCheckpoint,
+          answeringInterrupt: prep.answeringInterrupt,
+          answeringInterrupts: prep.answeringInterrupts
+        };
+        await workflowRunPayloadStore.setInput(kind === 'appTest' ? { ...base, ...tExtra } : base);
+        if (stall) {
+          await workflowRunStateStore.initRun({ runId, epoch: 1, leaseExpectedValue: lv });
+          const init = {
+            ...scope,
+            runId,
+            initialActiveEntries: [entryB],
+            initialConsumedIds: ['int-a']
+          };
+          await ckptRepo.initActiveRun?.(init);
+          await markWorkflowRunNonReplayable(runId, 1);
+        }
+        const job = {
+          id: `j-${runId}`,
+          attemptsStarted: stall ? 2 : 1,
+          data: { runId, epoch: 1, kind }
+        };
+        await processWorkflowRealtimeJob(job);
+        resetWorkflowShutdownStop();
+
+        const ckpt = await ckptRepo.findByChat({ ...appScope(cid), teamId });
+        const { ai, chat } = await readAiRound(cid, aiId);
+        expect([enqueueSpy.mock.calls.length, chat?.genFinalized]).toEqual([0, true]);
+        if (fresh) {
+          const ls = await leaseStatus(cid);
+          expect([Boolean(ai?.errorMsg), ckpt, ls]).toEqual([
+            true,
+            null,
+            ChatGenerateStatusEnum.done
+          ]);
+        } else if (mode === 'user_stop') {
+          expect([ckpt, cardBOf(ai?.value)]).toEqual([null, 'expired']);
+          const retry = { cid, aiId, id: 'int-b', runId: `rb-${tag}` };
+          await expect(submitInt(kind, retry)).rejects.toThrow(ChatErrEnum.chatInterruptExpired);
+        } else {
+          const ids = ckpt?.pendingInterrupts.map((e) => e.interruptId);
+          expect([ckpt?.activeRun, ids, cardBOf(ai?.value)]).toEqual([
+            undefined,
+            ['int-a', 'int-b'],
+            'pending'
+          ]);
+          if (mode === 'shutdown') {
+            const rq = { runId, epoch: 1, start: '-', end: '+', count: 20 };
+            const term = (await workflowStreamStore.rangeEntries(rq)).find(
+              (f) => f.kind === 'terminal'
+            );
+            expect(term?.kind === 'terminal' ? term.payload.status : undefined).toBe('error');
+          }
+          const retryB = await submitInt(kind, { cid, aiId, id: 'int-b', runId: `rb-${tag}` });
+          expect(retryB.answeringInterrupt?.interruptId).toBe('int-b');
+          await retryB.releaseGenerationLease?.();
+        }
+      }
     }
   });
 });

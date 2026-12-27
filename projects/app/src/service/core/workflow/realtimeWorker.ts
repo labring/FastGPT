@@ -96,6 +96,7 @@ import {
   runRealtimeWorkerLifecycle,
   getScheduleFailure,
   settleInterruptedRealtimeRun,
+  settleWorkerShutdownInterruption,
   tryHandoffWorkerOnShutdown,
   type RealtimeWorkerExecutionOptions
 } from '@fastgpt/service/core/workflow/transport/workerRunner';
@@ -464,6 +465,21 @@ export const executeAppChatRealtimeRun = async ({
         metadata: input.metadata,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
+      if (
+        shutdownFields.interruptedByShutdown &&
+        (Boolean(prepared.activeCheckpoint) ||
+          Boolean(hotInterruptController?.hasTouchedActiveRun()))
+      ) {
+        titleSender.close();
+        return settleWorkerShutdownInterruption({
+          input,
+          ...chatSource,
+          claimTerminalAuthority,
+          generationGuard,
+          setResult: runtimeOptions.setResult,
+          markFinalized
+        });
+      }
       const aiResponse: AIChatItemType & { dataId?: string } = {
         dataId: input.responseChatItemId,
         obj: ChatRoleEnum.AI,
@@ -842,6 +858,20 @@ export const executeAppTestRealtimeRun = async ({
         stoppedByUser: dispatchRes.stoppedByUser,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
+      if (
+        shutdownFields.interruptedByShutdown &&
+        (Boolean(prepared.activeCheckpoint) ||
+          Boolean(hotInterruptController?.hasTouchedActiveRun()))
+      ) {
+        return settleWorkerShutdownInterruption({
+          input,
+          ...chatSource,
+          claimTerminalAuthority,
+          generationGuard,
+          setResult: runtimeOptions.setResult,
+          markFinalized
+        });
+      }
       const mergedAnsweringInterrupts = mergeAnsweringInterrupts(
         prepared.answeringInterrupts,
         dispatchRes.hotAnsweredInterrupts

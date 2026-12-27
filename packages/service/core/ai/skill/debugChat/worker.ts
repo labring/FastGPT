@@ -48,6 +48,7 @@ import {
   getScheduleFailure,
   loadWorkerPersistedHistories,
   runRealtimeWorkerLifecycle,
+  settleWorkerShutdownInterruption,
   tryHandoffWorkerOnShutdown,
   type RealtimeWorkerExecutionOptions
 } from '../../../workflow/transport/workerRunner';
@@ -294,6 +295,16 @@ export const executeSkillDebugRealtimeRun = async ({
         stoppedByUser,
         workflowRuntimeSummary
       });
+      if (shutdownFields.interruptedByShutdown && Boolean(activeCheckpoint)) {
+        return settleWorkerShutdownInterruption({
+          input,
+          ...chatSource,
+          claimTerminalAuthority,
+          generationGuard,
+          setResult: runtimeOptions.setResult,
+          markFinalized
+        });
+      }
       const aiResponse: AIChatItemType & { dataId?: string } = {
         dataId: input.responseChatItemId,
         obj: ChatRoleEnum.AI,
