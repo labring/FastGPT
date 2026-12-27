@@ -254,6 +254,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       memoryContext: iterationMemoryContext,
       variableContext: iterationVariableState,
       checkpointContext: bodyCheckpointContext,
+      stepMemoContext: currentWorkflowContext.stepMemoContext?.forkScope(`iter:${iteration}`),
       runtimeControl: {
         callStack: pushWorkflowCallFrame(currentWorkflowContext.runtimeControl, {
           kind: 'container'
@@ -293,7 +294,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     props.nodeSummary.mergeNodeSummary({
       llmInputTokens: childRuntimeSummary.llmInputTokens,
       llmOutputTokens: childRuntimeSummary.llmOutputTokens,
-      totalPoints: iterationTotalPoints,
+      totalPoints: Math.max(childRuntimeSummary.totalPoints ?? 0, iterationTotalPoints),
       citeCollectionIds: childRuntimeSummary.citeCollectionIds
     });
     collectResponseFeedbacks(response, customFeedbacks);

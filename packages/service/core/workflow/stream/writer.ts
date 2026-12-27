@@ -2,13 +2,16 @@ import {
   WORKFLOW_STREAM_ACTIVE_TTL_SECONDS,
   WORKFLOW_STREAM_TERMINAL_TTL_SECONDS,
   workflowStreamStore,
+  type ParsedWorkflowStreamEntry,
   type WorkflowStreamSseItem,
   type WorkflowStreamStore,
   type WorkflowStreamTerminalPayload
 } from '@fastgpt/dal/redis/workflow/stream';
+import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { ensureStreamRedisRuntimeConfigured } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
+import { isVisibleWorkflowStreamSseItem } from '../memo/policy';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
@@ -29,6 +32,7 @@ const IMMEDIATE_FLUSH_EVENTS = new Set<string>([
   SseResponseEventEnum.updateVariables,
   SseResponseEventEnum.sandboxStatus,
   SseResponseEventEnum.skillCall,
+  SseResponseEventEnum.streamReset,
   'chatTitle',
   'done'
 ]);
@@ -36,12 +40,70 @@ const IMMEDIATE_FLUSH_EVENTS = new Set<string>([
 const CAP_EXEMPT_EVENTS = new Set<string>([
   SseResponseEventEnum.interactive,
   SseResponseEventEnum.error,
+  SseResponseEventEnum.streamReset,
   'chatTitle',
   'done'
 ]);
 
 const isAnswerStopData = (data: string): boolean =>
   data === '[DONE]' || data.includes('"finish_reason":"stop"');
+
+/**
+ * 从已过审流帧中提取已输出给客户端的部分可见回答/思考文本，供 Worker 硬崩红线接管时保留半截输出。
+ * 所有已写入 `wf:stream:{runId}:{epoch}` 的文本增量均已经过输出审核并下发过客户端，直接回填不引入未审泄漏。
+ */
+export const extractPartialAssistantResponsesFromStreamEntries = (
+  entries: readonly ParsedWorkflowStreamEntry[]
+): AIChatItemValueItemType[] => {
+  let reasoningContent = '';
+  let textContent = '';
+
+  for (const entry of entries) {
+    if (entry.kind !== 'sse') continue;
+    for (const item of entry.payload.items) {
+      if (item.event === SseResponseEventEnum.streamReset) {
+        reasoningContent = '';
+        textContent = '';
+        continue;
+      }
+      if (
+        item.event !== undefined &&
+        item.event !== SseResponseEventEnum.answer &&
+        item.event !== SseResponseEventEnum.fastAnswer
+      ) {
+        continue;
+      }
+      if (!item.data || item.data === '[DONE]') continue;
+      try {
+        const parsed: unknown = JSON.parse(item.data);
+        if (typeof parsed !== 'object' || parsed === null || !('choices' in parsed)) continue;
+        const rawChoices = parsed.choices;
+        if (!Array.isArray(rawChoices)) continue;
+        for (const choice of rawChoices) {
+          if (typeof choice !== 'object' || choice === null || !('delta' in choice)) continue;
+          const delta = choice.delta;
+          if (typeof delta !== 'object' || delta === null) continue;
+          if ('reasoning_content' in delta && typeof delta.reasoning_content === 'string') {
+            reasoningContent += delta.reasoning_content;
+          }
+          if ('content' in delta && typeof delta.content === 'string') {
+            textContent += delta.content;
+          }
+        }
+      } catch {
+        // 忽略非 JSON 控制帧
+      }
+    }
+  }
+
+  if (!reasoningContent && !textContent) return [];
+  return [
+    {
+      ...(reasoningContent ? { reasoning: { content: reasoningContent } } : {}),
+      ...(textContent ? { text: { content: textContent } } : {})
+    }
+  ];
+};
 
 export type WorkflowStreamWriterOptions = {
   runId: string;
@@ -57,6 +119,8 @@ export type WorkflowStreamWriterOptions = {
   throttleTier2Bytes?: number;
   throttleTier2IntervalMs?: number;
   hardCapBytes?: number;
+  /** 向 Redis Stream 写出含用户可见内容的批次前触发的同步前置钩子（严守 happens-before 与 fail-closed）。 */
+  onBeforeVisibleStreamWrite?: () => Promise<void>;
   onLocalFrame?: (frame: {
     seq: number;
     kind: 'started' | 'sse' | 'terminal';
@@ -82,6 +146,7 @@ export class WorkflowStreamWriter {
   private readonly throttleTier2Bytes: number;
   private readonly throttleTier2IntervalMs: number;
   private readonly hardCapBytes: number;
+  private onBeforeVisibleStreamWrite?: () => Promise<void>;
   private readonly onLocalFrame?: WorkflowStreamWriterOptions['onLocalFrame'];
 
   private seq = 0;
@@ -90,6 +155,7 @@ export class WorkflowStreamWriter {
   private cumulativeBytes = 0;
   private capWarningLogged = false;
   private truncated = false;
+  private visibleStreamGateFailed = false;
   private lastTtlTouchAt = 0;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
   private keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -112,6 +178,7 @@ export class WorkflowStreamWriter {
     throttleTier2Bytes = WORKFLOW_STREAM_THROTTLE_TIER2_BYTES,
     throttleTier2IntervalMs = WORKFLOW_STREAM_THROTTLE_TIER2_INTERVAL_MS,
     hardCapBytes = WORKFLOW_STREAM_HARD_CAP_BYTES,
+    onBeforeVisibleStreamWrite,
     onLocalFrame
   }: WorkflowStreamWriterOptions) {
     this.runId = runId;
@@ -127,8 +194,14 @@ export class WorkflowStreamWriter {
     this.throttleTier2Bytes = throttleTier2Bytes;
     this.throttleTier2IntervalMs = throttleTier2IntervalMs;
     this.hardCapBytes = hardCapBytes;
+    this.onBeforeVisibleStreamWrite = onBeforeVisibleStreamWrite;
     this.onLocalFrame = onLocalFrame;
     if (!onLocalFrame && store === workflowStreamStore) ensureStreamRedisRuntimeConfigured();
+  }
+
+  /** 动态挂接可见流落盘前置钩子（供 `workerRunner` 在创建 `stepMemoContext` 后绑定 happens-before 守卫）。 */
+  setBeforeVisibleStreamWriteHook(hook?: () => Promise<void>): void {
+    this.onBeforeVisibleStreamWrite = hook;
   }
 
   getCumulativeBytes(): number {
@@ -194,16 +267,42 @@ export class WorkflowStreamWriter {
     return 0;
   }
 
+  private async ensureVisibleStreamGateArmed(): Promise<void> {
+    if (!this.onBeforeVisibleStreamWrite) return;
+    if (this.visibleStreamGateFailed) {
+      throw new Error(
+        `Visible stream gate previously failed (runId=${this.runId}, epoch=${this.epoch}); blocking visible output`
+      );
+    }
+    try {
+      await this.onBeforeVisibleStreamWrite();
+    } catch (error) {
+      this.visibleStreamGateFailed = true;
+      throw error;
+    }
+  }
+
   private dispatchFrame(
     kind: 'started' | 'sse' | 'terminal',
     payload: unknown,
-    ttlSeconds: number
+    ttlSeconds: number,
+    containsVisibleStream = false
   ): Promise<void> {
     const seq = this.seq++;
     if (this.onLocalFrame) {
-      return this.enqueueWrite(async () => this.onLocalFrame?.({ seq, kind, payload }));
+      return this.enqueueWrite(async () => {
+        if (containsVisibleStream) {
+          await this.ensureVisibleStreamGateArmed();
+        }
+        this.onLocalFrame?.({ seq, kind, payload });
+      });
     }
     return this.enqueueWrite(async () => {
+      // 严守 happens-before 与 fail-closed：仅在主 Redis 确认置位 `inFlightVisibleStream = 1` 后才下发可见流帧；
+      // 置位失败必须阻断当前与后续所有可见流帧下发，绝不放行未置位流导致纯追加客户端拼字。
+      if (containsVisibleStream) {
+        await this.ensureVisibleStreamGateArmed();
+      }
       await this.store.appendFrameAndNotify({
         runId: this.runId,
         epoch: this.epoch,
@@ -234,7 +333,8 @@ export class WorkflowStreamWriter {
     const items = this.pendingItems;
     this.pendingItems = [];
     this.pendingBytes = 0;
-    return this.dispatchFrame('sse', { items }, this.shouldTouchActiveTtl());
+    const containsVisibleStream = items.some(isVisibleWorkflowStreamSseItem);
+    return this.dispatchFrame('sse', { items }, this.shouldTouchActiveTtl(), containsVisibleStream);
   }
 
   private appendSseItem({
@@ -307,6 +407,16 @@ export class WorkflowStreamWriter {
   }): void {
     if (this.closed) return;
     this.appendSseItem({ event, data, immediate, bypassCap: true });
+  }
+
+  /**
+   * 刷出当前已入缓冲的待写 SSE 帧并等待写队列落盘，返回截至目前是否全部确认成功写入（无写失败/截断）。
+   * 供节点备忘完成后在清回 `inFlightVisibleStream` 前调用，确保纯追加客户端不会因 25ms 缓冲尾帧丢失而缺字。
+   */
+  async flushVisibleFrames(): Promise<boolean> {
+    await this.flushPendingBuffer();
+    await this.writeQueue;
+    return !this.truncated;
   }
 
   async fence(): Promise<void> {

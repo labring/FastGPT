@@ -69,6 +69,11 @@ export type ChatGeneratingConflictRecovery = {
   canReusePreviousAi: boolean;
 };
 
+export type ChatStreamDisconnectRecovery = {
+  /** 断流瞬间对应的当前 AI 消息 ID，用于切往 `/resume` 后对齐并清泡重放。 */
+  responseChatItemId: string;
+};
+
 export type ComponentRef = {
   restartChat: () => void;
   scrollToBottom: (behavior?: 'smooth' | 'auto') => void;

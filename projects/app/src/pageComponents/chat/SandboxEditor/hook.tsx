@@ -45,7 +45,8 @@ import {
   isValidSandboxPathSegment,
   type SandboxMoveOperation
 } from './utils';
-import { createSandboxReconnectController, subscribeNetworkChangeOnce } from './reconnect';
+import { subscribeNetworkChangeOnce } from '@/web/common/utils/reconnectBackoff';
+import { createSandboxReconnectController } from './reconnect';
 
 const SYSTEM_FILE_NAMES = ['.DS_Store'];
 const INITIAL_TREE_MAX_DEPTH = 20;

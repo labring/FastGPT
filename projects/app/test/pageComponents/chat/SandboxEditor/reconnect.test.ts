@@ -10,8 +10,7 @@ const parseRpcRequestId = (raw: string) => RpcRequestIdSchema.parse(JSON.parse(r
 import {
   SANDBOX_WS_INITIAL_RETRY_DELAY_MS,
   SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS,
-  createSandboxReconnectController,
-  subscribeNetworkChangeOnce
+  createSandboxReconnectController
 } from '@/pageComponents/chat/SandboxEditor/reconnect';
 
 const apiMocks = vi.hoisted(() => ({
@@ -38,28 +37,6 @@ afterAll(() => {
   dom.window.close();
   vi.unstubAllGlobals();
 });
-
-class FakeEventTarget<TEvent extends string> {
-  private listeners = new Map<TEvent, Set<() => void>>();
-
-  addEventListener(type: TEvent, listener: () => void) {
-    const set = this.listeners.get(type) ?? new Set();
-    set.add(listener);
-    this.listeners.set(type, set);
-  }
-
-  removeEventListener(type: TEvent, listener: () => void) {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  dispatch(type: TEvent) {
-    Array.from(this.listeners.get(type) ?? []).forEach((listener) => listener());
-  }
-
-  listenerCount(type: TEvent) {
-    return this.listeners.get(type)?.size ?? 0;
-  }
-}
 
 class FakeWebSocket {
   static OPEN = 1;
@@ -139,58 +116,6 @@ describe('createSandboxReconnectController', () => {
     now =
       SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS + 1 + SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS - 2_000;
     expect(controller.nextDelay()).toBeNull();
-  });
-});
-
-describe('subscribeNetworkChangeOnce', () => {
-  it('triggers once on online and detaches both window and connection listeners', () => {
-    const windowTarget = new FakeEventTarget<'online'>();
-    const connection = new FakeEventTarget<'change'>();
-    const onNetworkChange = vi.fn();
-
-    subscribeNetworkChangeOnce({
-      onNetworkChange,
-      windowTarget,
-      connection,
-      isOnline: () => true
-    });
-
-    expect(windowTarget.listenerCount('online')).toBe(1);
-    expect(connection.listenerCount('change')).toBe(1);
-
-    windowTarget.dispatch('online');
-    connection.dispatch('change');
-
-    expect(onNetworkChange).toHaveBeenCalledTimes(1);
-    expect(windowTarget.listenerCount('online')).toBe(0);
-    expect(connection.listenerCount('change')).toBe(0);
-  });
-
-  it('ignores connection change while offline and triggers once back online', () => {
-    const windowTarget = new FakeEventTarget<'online'>();
-    const connection = new FakeEventTarget<'change'>();
-    const onNetworkChange = vi.fn();
-    let online = false;
-
-    const unsubscribe = subscribeNetworkChangeOnce({
-      onNetworkChange,
-      windowTarget,
-      connection,
-      isOnline: () => online
-    });
-
-    connection.dispatch('change');
-    expect(onNetworkChange).not.toHaveBeenCalled();
-    expect(connection.listenerCount('change')).toBe(1);
-
-    online = true;
-    connection.dispatch('change');
-    expect(onNetworkChange).toHaveBeenCalledTimes(1);
-    expect(windowTarget.listenerCount('online')).toBe(0);
-    expect(connection.listenerCount('change')).toBe(0);
-
-    // 重复清理安全无副作用。
-    unsubscribe();
   });
 });
 

@@ -1,9 +1,16 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { workflowRealtimeMQService } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
 import {
+  MAX_WORKFLOW_RECOVERY_EPOCHS,
+  workflowRunStateStore,
+  type WorkflowRunRecoveryTrigger
+} from '@fastgpt/dal/redis/workflow/runState';
+import {
   resolveWorkflowRunQuery,
+  WORKFLOW_RUN_RESULT_MAX_BYTES,
   workflowRunPayloadStore,
   type WorkflowAppChatRunInput,
   type WorkflowAppTestRunInput,
@@ -20,10 +27,15 @@ import type { AppChatConfigType, AppResourcesType } from '@fastgpt/global/core/a
 import {
   ChatRoleEnum,
   ChatSourceEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  isSkipSaveChatId
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
-import type { AIChatItemType, HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
+import type {
+  AIChatItemType,
+  ChatHistoryItemResType,
+  HistoricalChatItemType
+} from '@fastgpt/global/core/chat/type';
 import {
   removeEmptyUserInput,
   stripModerationRecordsFromNodeResponses
@@ -48,6 +60,8 @@ import {
   updateWorkflowToolInputByVariables
 } from '@fastgpt/service/core/app/tool/workflowTool/utils';
 import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
+import { renewChatGenerationLeaseByToken } from '@fastgpt/service/core/chat/generationLease';
+import { composeNodeResponseDetail } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import type { Props as SaveChatProps } from '@fastgpt/service/core/chat/saveChat';
 import {
   createGeneratedChatTitleSender,
@@ -63,12 +77,18 @@ import {
   type WorkflowRealtimeLoopbackExecutor
 } from '@fastgpt/service/core/workflow/transport';
 import { getWorkflowServiceUnavailableI18nMessage } from '@fastgpt/service/core/workflow/transport/errors';
+import { shouldWorkflowStop } from '@fastgpt/service/core/chat/stop';
+import { resolveWorkflowEpochJobEntry } from '@fastgpt/service/core/workflow/transport/recovery';
 import {
   buildShutdownInterruptedFields,
+  canUsePersistedChatEpochRecovery,
   commitWorkerChatRound,
   loadWorkerPersistedHistories,
   runRealtimeWorkerLifecycle,
-  getScheduleFailure
+  getScheduleFailure,
+  settleInterruptedRealtimeRun,
+  tryHandoffWorkerOnShutdown,
+  type RealtimeWorkerExecutionOptions
 } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { updateApiKeyUsageById } from '@fastgpt/service/support/openapi/tools';
 import { addOutLinkUsage, pushResult2Remote } from '@fastgpt/service/support/outLink/tools';
@@ -81,15 +101,10 @@ import {
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
-type RealtimeRunExecutionProps<T extends WorkflowAppChatRunInput | WorkflowAppTestRunInput> = {
-  input: T;
-  writer: WorkflowStreamWriter;
-  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
-  abortSignal?: AbortSignal;
-  leaseLostSignal?: AbortSignal;
-  releaseLocalLease?: () => Promise<void> | void;
-  isLocalExecution?: boolean;
-};
+type RealtimeRunExecutionProps<T extends WorkflowAppChatRunInput | WorkflowAppTestRunInput> =
+  RealtimeWorkerExecutionOptions & {
+    input: T;
+  };
 
 /** 公共应用工作流运行态准备（`appChat` 与 `appTest` 共享）：还原插件输入、构造运行时节点/边/写流器与断点上下文。 */
 const prepareAppWorkflowExecution = ({
@@ -174,12 +189,7 @@ const prepareAppWorkflowExecution = ({
 /** 执行已发布应用实时对话（`/v1/chat/completions` 与 `/v2/chat/completions`）的 Worker 内核。 */
 export const executeAppChatRealtimeRun = async ({
   input,
-  writer,
-  setResult,
-  abortSignal,
-  leaseLostSignal,
-  releaseLocalLease,
-  isLocalExecution
+  ...runtimeOptions
 }: RealtimeRunExecutionProps<WorkflowAppChatRunInput>): Promise<void> => {
   const startTime = Date.now();
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
@@ -188,15 +198,20 @@ export const executeAppChatRealtimeRun = async ({
   await runRealtimeWorkerLifecycle({
     input,
     ...chatSource,
-    writer,
-    setResult,
-    abortSignal,
-    leaseLostSignal,
-    releaseLocalLease,
-    isLocalExecution,
+    ...runtimeOptions,
     onCleanupBeforeError: () => titleSender?.close(),
-    listenRunScopedStopSignal: input.apiVersion === 'v1',
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
+    execute: async ({
+      externalStopSignal,
+      isLeaseLost,
+      markFinalized,
+      claimTerminalAuthority,
+      generationGuard,
+      stepMemoContext,
+      deferStopSignalCleanup,
+      reusedUsageId: activeReusedUsageId,
+      onUsageIdCreated,
+      tryShutdownHandoff
+    }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) throw new Error(`App not found: ${input.appId}`);
 
@@ -224,7 +239,7 @@ export const executeAppChatRealtimeRun = async ({
         nodes,
         edges,
         input,
-        writer,
+        writer: runtimeOptions.writer,
         detail: input.detail,
         stream: input.stream,
         showRunningStatus: input.showRunningStatus
@@ -271,7 +286,7 @@ export const executeAppChatRealtimeRun = async ({
           shareId: input.shareId,
           authType: input.authType as `${AuthUserTypeEnum}`
         }),
-        usageId: prepared.activeCheckpoint?.usageId,
+        usageId: activeReusedUsageId ?? prepared.activeCheckpoint?.usageId,
         runningAppInfo: {
           ...chatSource,
           name: app.name,
@@ -310,10 +325,14 @@ export const executeAppChatRealtimeRun = async ({
         },
         entryModerationChecked: input.entryModerationChecked,
         authorizedFileManifest: input.authorizedFiles,
-        externalStopSignal
+        runId: input.runId,
+        ...(deferStopSignalCleanup ? { deferStopSignalCleanup: true } : {}),
+        externalStopSignal,
+        stepMemoContext,
+        onUsageIdCreated
       });
 
-      await writer.fence();
+      await runtimeOptions.writer.fence();
 
       // 明确失租后严禁 DB 写入、用量记录、标题发帧或后置计费回调，杜绝脑裂覆盖新轮次。
       if (isLeaseLost()) {
@@ -323,8 +342,23 @@ export const executeAppChatRealtimeRun = async ({
         };
       }
 
+      if (
+        await tryHandoffWorkerOnShutdown({
+          stopped: dispatchRes.stopped,
+          stoppedByUser: dispatchRes.stoppedByUser,
+          tryShutdownHandoff
+        })
+      ) {
+        titleSender.close();
+        return {
+          handedOff: true,
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
+        };
+      }
+
       const shutdownFields = buildShutdownInterruptedFields({
         stopped: dispatchRes.stopped,
+        stoppedByUser: dispatchRes.stoppedByUser,
         metadata: input.metadata,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
@@ -357,16 +391,26 @@ export const executeAppChatRealtimeRun = async ({
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
-        stopped: dispatchRes.stopped
+        stopped: dispatchRes.stopped,
+        ...(generationGuard ? { generationGuard } : {})
       };
 
-      await commitWorkerChatRound({
-        saveParams,
-        activeCheckpoint: prepared.activeCheckpoint,
-        answeringInterrupt: prepared.answeringInterrupt,
-        shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
-        markFinalized
-      });
+      if (
+        !(await commitWorkerChatRound({
+          claimTerminalAuthority,
+          saveParams,
+          activeCheckpoint: prepared.activeCheckpoint,
+          answeringInterrupt: prepared.answeringInterrupt,
+          shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
+          markFinalized
+        }))
+      ) {
+        titleSender.close();
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
+        };
+      }
 
       if (!input.shareId && input.source === ChatSourceEnum.online) {
         await appRecordService.recordUsage({
@@ -378,16 +422,76 @@ export const executeAppChatRealtimeRun = async ({
 
       logger.info(`completions running time: ${(Date.now() - startTime) / 1000}s`);
 
-      const finalResponseData = getWorkflowFinalResponseData({
+      const scheduleFailure = input.stream
+        ? getScheduleFailure(dispatchRes, input.responseChatItemId)
+        : undefined;
+      const shouldStoreResultPayload =
+        !input.stream || (!scheduleFailure && !input.shouldPersistChatRound && input.detail);
+
+      let finalResponseData = getWorkflowFinalResponseData({
         flatNodeResponses: dispatchRes.flatNodeResponses,
         shouldCollect: needFlowResponsesInMemory
       });
+      // 先基于当前权威代次内存结果裁定 finalError，避免跨代续跑出现详情降级落库失败（P1-5）时
+      // 回读 DB 中残留的旧代次失败行反向污染本次已成功代次的 finalError。
       const finalError = getWorkflowFinalResponseError({
         workflowRuntimeSummary: saveParams.workflowRuntimeSummary,
         finalResponseData
       });
       const finalErrorText =
         typeof finalError === 'string' && finalError.length > 0 ? finalError : undefined;
+
+      // 跨代续跑命中备忘的节点不进入当前代次 flatNodeResponses：
+      // 回读 DB 中非当前代次的历史行并与当前代次权威内存行归并，既补全前序备忘节点详情，
+      // 又确保当前代次详情降级落库失败（P1-5）时内存成功结果覆盖旧代次失败行，同时避免正常落库行被重复累加。
+      if (
+        ((!input.stream && shouldStoreResultPayload) || Boolean(input.shareId)) &&
+        needFlowResponsesInMemory &&
+        runtimeOptions.isRecovery &&
+        input.shouldPersistChatRound &&
+        input.chatId &&
+        !isSkipSaveChatId(input.chatId)
+      ) {
+        try {
+          const persistedRows = await injectRepo(ChatItemResponseRepoToken).listByChatItemDataIds({
+            ...chatSource,
+            chatId: input.chatId,
+            chatItemDataIds: [input.responseChatItemId],
+            mode: 'full'
+          });
+          const historicalPersistedRows = persistedRows.filter(
+            (row) => row.data?.runId !== input.runId || row.data?.runEpoch !== input.epoch
+          );
+          if (historicalPersistedRows.length > 0) {
+            const inMemoryRows = (dispatchRes.flatNodeResponses ?? []).map((response) => {
+              const stamped: ChatHistoryItemResType & { runId?: string; runEpoch?: number } =
+                response;
+              return {
+                data: {
+                  ...stamped,
+                  ...(stamped.runId === undefined ? { runId: input.runId } : {}),
+                  ...(stamped.runEpoch === undefined ? { runEpoch: input.epoch } : {})
+                }
+              };
+            });
+            finalResponseData = composeNodeResponseDetail([
+              ...historicalPersistedRows,
+              ...inMemoryRows
+            ]);
+          }
+        } catch (error) {
+          logger.warn(
+            'Failed to backfill persisted node responses for recovery; falling back to in-memory responses',
+            {
+              runId: input.runId,
+              epoch: input.epoch,
+              chatId: input.chatId,
+              responseChatItemId: input.responseChatItemId,
+              error
+            }
+          );
+        }
+      }
 
       let generatedTitle: string | undefined;
       if (input.stream) {
@@ -397,13 +501,8 @@ export const executeAppChatRealtimeRun = async ({
       }
       titleSender.close();
 
-      const scheduleFailure = input.stream
-        ? getScheduleFailure(dispatchRes, input.responseChatItemId)
-        : undefined;
-      const shouldStoreResultPayload =
-        !input.stream || (!scheduleFailure && !input.shouldPersistChatRound && input.detail);
       if (shouldStoreResultPayload) {
-        await setResult({
+        const baseResultPayload: WorkflowRunResultPayload = {
           runId: input.runId,
           epoch: input.epoch,
           status: dispatchRes.stopped ? 'stopped' : 'completed',
@@ -411,15 +510,40 @@ export const executeAppChatRealtimeRun = async ({
           newVariables: dispatchRes.newVariables,
           ...(generatedTitle !== undefined ? { generatedTitle } : {}),
           ...(finalError !== undefined ? { finalError } : {}),
-          ...(needFlowResponsesInMemory ? { flowResponses: finalResponseData } : {}),
           durationSeconds: dispatchRes.durationSeconds,
           stopped: Boolean(dispatchRes.stopped)
-        });
+        };
+        let resultPayload: WorkflowRunResultPayload = needFlowResponsesInMemory
+          ? { ...baseResultPayload, flowResponses: finalResponseData }
+          : baseResultPayload;
+        if (
+          needFlowResponsesInMemory &&
+          input.shouldPersistChatRound &&
+          Buffer.byteLength(JSON.stringify(resultPayload), 'utf8') > WORKFLOW_RUN_RESULT_MAX_BYTES
+        ) {
+          logger.warn(
+            'Workflow non-stream flowResponses exceeded wf:result max bytes; omitting from Redis so HTTP backfills from DB',
+            {
+              runId: input.runId,
+              epoch: input.epoch,
+              chatId: input.chatId,
+              maxBytes: WORKFLOW_RUN_RESULT_MAX_BYTES
+            }
+          );
+          resultPayload = baseResultPayload;
+        }
+        await runtimeOptions.setResult(resultPayload);
       }
 
-      const totalPoints = dispatchRes.flowUsages.reduce(
+      const flowUsagePoints = dispatchRes.flowUsages.reduce(
         (sum, item) => sum + (item.totalPoints || 0),
         0
+      );
+      // 跨代续跑命中备忘的节点跳过 usagePush，优先从包含全轮节点的 workflowRuntimeSummary.totalPoints 读取积分，
+      // 防止外链与 API Key 额度统计漏算前一代已备忘节点消耗。
+      const totalPoints = Math.max(
+        dispatchRes.workflowRuntimeSummary?.totalPoints ?? 0,
+        flowUsagePoints
       );
       return {
         writeBeforeTerminal:
@@ -459,25 +583,26 @@ export const executeAppChatRealtimeRun = async ({
 /** 执行编辑器临时草稿测试（`chatTest`）的 Worker 内核。 */
 export const executeAppTestRealtimeRun = async ({
   input,
-  writer,
-  setResult,
-  abortSignal,
-  leaseLostSignal,
-  releaseLocalLease,
-  isLocalExecution
+  ...runtimeOptions
 }: RealtimeRunExecutionProps<WorkflowAppTestRunInput>): Promise<void> => {
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
 
   await runRealtimeWorkerLifecycle({
     input,
     ...chatSource,
-    writer,
-    setResult,
-    abortSignal,
-    leaseLostSignal,
-    releaseLocalLease,
-    isLocalExecution,
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
+    ...runtimeOptions,
+    execute: async ({
+      externalStopSignal,
+      isLeaseLost,
+      markFinalized,
+      claimTerminalAuthority,
+      generationGuard,
+      stepMemoContext,
+      deferStopSignalCleanup,
+      reusedUsageId: activeReusedUsageId,
+      onUsageIdCreated,
+      tryShutdownHandoff
+    }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) throw new Error(`App not found: ${input.appId}`);
 
@@ -507,7 +632,7 @@ export const executeAppTestRealtimeRun = async ({
         nodes,
         edges,
         input,
-        writer,
+        writer: runtimeOptions.writer,
         detail: true,
         stream: true,
         showRunningStatus: true
@@ -520,7 +645,7 @@ export const executeAppTestRealtimeRun = async ({
         requestId: input.requestContext.requestId,
         mode: 'test',
         usageSource: UsageSourceEnum.fastgpt,
-        usageId: prepared.activeCheckpoint?.usageId,
+        usageId: activeReusedUsageId ?? prepared.activeCheckpoint?.usageId,
         uid: input.uid,
         runningAppInfo: {
           ...chatSource,
@@ -554,10 +679,14 @@ export const executeAppTestRealtimeRun = async ({
         }),
         entryModerationChecked: input.entryModerationChecked,
         authorizedFileManifest: input.authorizedFiles,
-        externalStopSignal
+        runId: input.runId,
+        ...(deferStopSignalCleanup ? { deferStopSignalCleanup: true } : {}),
+        externalStopSignal,
+        stepMemoContext,
+        onUsageIdCreated
       });
 
-      await writer.fence();
+      await runtimeOptions.writer.fence();
 
       if (isLeaseLost()) {
         return {
@@ -565,8 +694,22 @@ export const executeAppTestRealtimeRun = async ({
         };
       }
 
+      if (
+        await tryHandoffWorkerOnShutdown({
+          stopped: dispatchRes.stopped,
+          stoppedByUser: dispatchRes.stoppedByUser,
+          tryShutdownHandoff
+        })
+      ) {
+        return {
+          handedOff: true,
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
+        };
+      }
+
       const shutdownFields = buildShutdownInterruptedFields({
         stopped: dispatchRes.stopped,
+        stoppedByUser: dispatchRes.stoppedByUser,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
       const saveParams: SaveChatProps = {
@@ -596,16 +739,25 @@ export const executeAppTestRealtimeRun = async ({
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
-        stopped: dispatchRes.stopped
+        stopped: dispatchRes.stopped,
+        ...(generationGuard ? { generationGuard } : {})
       };
 
-      await commitWorkerChatRound({
-        saveParams,
-        activeCheckpoint: prepared.activeCheckpoint,
-        answeringInterrupt: prepared.answeringInterrupt,
-        shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
-        markFinalized
-      });
+      if (
+        !(await commitWorkerChatRound({
+          claimTerminalAuthority,
+          saveParams,
+          activeCheckpoint: prepared.activeCheckpoint,
+          answeringInterrupt: prepared.answeringInterrupt,
+          shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
+          markFinalized
+        }))
+      ) {
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
+        };
+      }
 
       const scheduleFailure = getScheduleFailure(dispatchRes, input.responseChatItemId);
       if (scheduleFailure) return { terminalPayload: scheduleFailure };
@@ -625,7 +777,7 @@ const appChatLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async (params) 
   if (params.input.kind !== 'appChat') return;
   await executeAppChatRealtimeRun({
     ...params,
-    input: params.input as Extract<WorkflowRunInputPayload, { kind: 'appChat' }>
+    input: params.input
   });
 };
 
@@ -633,7 +785,7 @@ const appTestLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async (params) 
   if (params.input.kind !== 'appTest') return;
   await executeAppTestRealtimeRun({
     ...params,
-    input: params.input as Extract<WorkflowRunInputPayload, { kind: 'appTest' }>
+    input: params.input
   });
 };
 
@@ -645,41 +797,200 @@ export const ensureAppWorkflowLoopbackRegistered = () => {
 
 ensureAppWorkflowLoopbackRegistered();
 
-/** 处理单条在线实时工作流队列任务（供 `initWorkflowRealtimeWorker` 注册与单测直调）。 */
+const resolveRealtimeInputSource = (
+  input: WorkflowRunInputPayload
+): { sourceType: ChatSourceTypeEnum; sourceId: string } =>
+  input.kind === 'skillDebug'
+    ? { sourceType: ChatSourceTypeEnum.skillEdit, sourceId: input.skillId }
+    : { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
+
+const setWorkflowRealtimeResult = (result: WorkflowRunResultPayload) =>
+  workflowRunPayloadStore.setResult(result);
+
+const loadRealtimeInputOrEmitError = async (job: {
+  id?: string;
+  data: { runId: string; epoch: number; kind: string };
+}): Promise<WorkflowRunInputPayload | undefined> => {
+  const { runId, epoch, kind } = job.data;
+  const input = await workflowRunPayloadStore.getInput(runId);
+  if (input) return input;
+
+  const writer = new WorkflowStreamWriter({ runId, epoch });
+  logger.warn('Workflow realtime run input payload missing or expired; emitting terminal error', {
+    jobId: job.id,
+    runId,
+    epoch,
+    kind
+  });
+  await writer.finish({
+    status: 'error',
+    error: {
+      code: 500,
+      httpStatus: 500,
+      statusText: 'error',
+      message: getWorkflowServiceUnavailableI18nMessage('queue_timeout')
+    }
+  });
+  return undefined;
+};
+
+const dispatchRealtimeInput = async ({
+  effectiveInput,
+  isRecovery,
+  recoveryReason,
+  recoveredWithDirtyVisibleStream,
+  reusedUsageId
+}: {
+  effectiveInput: WorkflowRunInputPayload;
+  isRecovery: boolean;
+  recoveryReason?: WorkflowRunRecoveryTrigger;
+  recoveredWithDirtyVisibleStream?: boolean;
+  reusedUsageId?: string;
+}) => {
+  const writer = new WorkflowStreamWriter({
+    runId: effectiveInput.runId,
+    epoch: effectiveInput.epoch
+  });
+  const common = {
+    writer,
+    setResult: setWorkflowRealtimeResult,
+    isRecovery,
+    recoveryReason,
+    recoveredWithDirtyVisibleStream,
+    ownsRunState: true,
+    reusedUsageId
+  };
+  if (effectiveInput.kind === 'appChat') {
+    await executeAppChatRealtimeRun({ input: effectiveInput, ...common });
+  } else if (effectiveInput.kind === 'appTest') {
+    await executeAppTestRealtimeRun({ input: effectiveInput, ...common });
+  } else {
+    await executeSkillDebugRealtimeRun({ input: effectiveInput, ...common });
+  }
+};
+
+const toRecoveryTrigger = (reason: string | undefined): WorkflowRunRecoveryTrigger | undefined =>
+  reason === 'shutdown' || reason === 'stall' ? reason : undefined;
+
+/**
+ * 处理单条在线实时工作流队列任务（每代次独立对应 `job(runId, epoch)`）：
+ * 1. `attemptsStarted === 1 && epoch === 1`：原子初始化 `wf:run:{runId}` 并执行首代；
+ * 2. `attemptsStarted === 1 && epoch > 1`：原子激活 `scheduled(epoch) → running(epoch)` 并执行续跑代次；
+ * 3. `attemptsStarted > 1`（BullMQ 硬崩 stall 触发）：绝不在旧 Job 内硬跑下一代，而是走统一 `scheduleWorkflowEpochRecovery`
+ *    投递全新 `job(runId, epoch + 1)`（默认最多自动续跑 3 次）或立即收敛落盘 `interrupted` 释租并推终止帧解锁前端。
+ */
 export const processWorkflowRealtimeJob = async (job: {
   id?: string;
+  attemptsStarted?: number;
   data: { runId: string; epoch: number; kind: string };
 }): Promise<void> => {
   const { runId, epoch } = job.data;
-  const writer = new WorkflowStreamWriter({ runId, epoch });
-  const input = await workflowRunPayloadStore.getInput(runId);
-  if (!input) {
-    logger.warn('Workflow realtime run input payload missing or expired; emitting terminal error', {
+  const input = await loadRealtimeInputOrEmitError(job);
+  if (!input) return;
+
+  const { sourceType, sourceId } = resolveRealtimeInputSource(input);
+  const maxEpochs = canUsePersistedChatEpochRecovery(input) ? MAX_WORKFLOW_RECOVERY_EPOCHS : 1;
+  const entry = await resolveWorkflowEpochJobEntry({
+    runId,
+    epoch,
+    attemptsStarted: job.attemptsStarted,
+    maxEpochs,
+    initRun: () =>
+      workflowRunStateStore.initRun({
+        runId,
+        epoch: 1,
+        leaseExpectedValue: input.lease?.expectedValue ?? '',
+        usageId: (input.activeCheckpoint as ChatCheckpointDomainDTO | undefined)?.usageId ?? ''
+      }),
+    checkStopped:
+      input.chatId && !isSkipSaveChatId(input.chatId)
+        ? () =>
+            shouldWorkflowStop({
+              sourceType,
+              sourceId,
+              chatId: input.chatId,
+              runId
+            })
+        : undefined,
+    touchSharedPayload: async () => {
+      const state = input.lease
+        ? await workflowRunStateStore.getState(runId).catch(() => undefined)
+        : undefined;
+      const leaseExpectedValue = state?.leaseExpectedValue ?? input.lease?.expectedValue;
+      await Promise.allSettled([
+        workflowRunPayloadStore.touchInput(runId),
+        ...(input.lease && leaseExpectedValue
+          ? [
+              renewChatGenerationLeaseByToken({
+                sourceType: input.lease.sourceType,
+                sourceId: input.lease.sourceId,
+                chatId: input.lease.chatId,
+                expectedValue: leaseExpectedValue
+              })
+            ]
+          : [])
+      ]);
+    },
+    enqueueNextEpoch: (nextEpoch) =>
+      workflowRealtimeMQService.enqueueRun({
+        runId,
+        epoch: nextEpoch,
+        kind: input.kind
+      }),
+    hasNextJob: (nextEpoch) => workflowRealtimeMQService.hasJob({ runId, epoch: nextEpoch })
+  });
+
+  if (entry.action === 'skip') {
+    logger.info('Workflow realtime job skipped after epoch ownership check', {
       jobId: job.id,
       runId,
       epoch,
-      kind: job.data.kind
-    });
-    await writer.finish({
-      status: 'error',
-      error: {
-        code: 500,
-        httpStatus: 500,
-        statusText: 'error',
-        message: getWorkflowServiceUnavailableI18nMessage('queue_timeout')
-      }
+      attemptsStarted: job.attemptsStarted ?? 1
     });
     return;
   }
 
-  const setResult = (result: WorkflowRunResultPayload) => workflowRunPayloadStore.setResult(result);
-  if (input.kind === 'appChat') {
-    await executeAppChatRealtimeRun({ input, writer, setResult });
-  } else if (input.kind === 'appTest') {
-    await executeAppTestRealtimeRun({ input, writer, setResult });
-  } else {
-    await executeSkillDebugRealtimeRun({ input, writer, setResult });
+  if (entry.action === 'settle_interrupted') {
+    await settleInterruptedRealtimeRun({
+      input,
+      sourceType,
+      sourceId,
+      effectiveEpoch: entry.effectiveEpoch,
+      previousEpoch: entry.previousEpoch,
+      reason: entry.reason,
+      state: entry.state,
+      setResult: setWorkflowRealtimeResult
+    });
+    return;
   }
+
+  if (!entry.isRecovery) {
+    await dispatchRealtimeInput({
+      effectiveInput: { ...input, epoch: entry.epoch },
+      isRecovery: false
+    });
+    return;
+  }
+
+  const effectiveInput: WorkflowRunInputPayload = {
+    ...input,
+    epoch: entry.epoch,
+    ...(input.lease && entry.state?.leaseExpectedValue
+      ? {
+          lease: {
+            ...input.lease,
+            expectedValue: entry.state.leaseExpectedValue
+          }
+        }
+      : {})
+  };
+  await dispatchRealtimeInput({
+    effectiveInput,
+    isRecovery: true,
+    recoveryReason: toRecoveryTrigger(entry.state?.reason),
+    recoveredWithDirtyVisibleStream: Boolean(entry.state?.recoveredWithDirtyVisibleStream),
+    reusedUsageId: entry.state?.usageId
+  });
 };
 
 /** 注册 `workflowRealtime` BullMQ Worker（纳入两阶段优雅停机排空）。 */
