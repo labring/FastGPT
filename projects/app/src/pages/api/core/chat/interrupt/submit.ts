@@ -417,6 +417,10 @@ async function handler(
             });
 
             if (enqueueRes.status === 'accepted') {
+              // 写库后二次复核停止标记，关闭与 /api/v2/chat/stop 并发时的假 200 空窗。
+              if (await shouldWorkflowStop({ ...chatSource, chatId, runId: activeLease.runId })) {
+                throw ChatErrEnum.chatIsGenerating;
+              }
               void notifyWorkflowCommandWake(activeLease.runId);
               return SubmitChatInterruptResponseSchema.parse({
                 runId: activeLease.runId,

@@ -2335,4 +2335,43 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       redisMarkSpy.mockRestore();
     }
   });
+
+  it('stops hotInterruptController listening immediately on stopSignal abort before slow branches drain', async () => {
+    const abort = new AbortController();
+    const slowStarted = Promise.withResolvers<void>();
+    const slowGate = Promise.withResolvers<void>();
+    let slowDone = false;
+    const slowSpy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.toolParams)
+      .mockImplementationOnce(async () => {
+        slowStarted.resolve();
+        await slowGate.promise;
+        slowDone = true;
+        return {};
+      });
+    const { controller } = await createInMemoryHotInterruptController();
+    const stopSpy = vi.spyOn(controller, 'stopListening');
+    const startNode = makeDiamondInteractiveGraph().nodes[0];
+    try {
+      const runPromise = runGraph({
+        nodes: [
+          startNode,
+          graphNode({ id: 'slow', name: 'Slow', type: FlowNodeTypeEnum.toolParams, outputs: [] })
+        ],
+        edges: [graphEdge({ source: 'start', target: 'slow' })],
+        overrides: { stopSignal: abort.signal, hotInterruptController: controller }
+      });
+      await slowStarted.promise;
+      expect(stopSpy).not.toHaveBeenCalled();
+      abort.abort();
+      await Promise.resolve();
+      expect(slowDone).toBe(false);
+      expect(stopSpy).toHaveBeenCalled();
+      slowGate.resolve();
+      await runPromise;
+    } finally {
+      slowGate.resolve();
+      slowSpy.mockRestore();
+    }
+  });
 });

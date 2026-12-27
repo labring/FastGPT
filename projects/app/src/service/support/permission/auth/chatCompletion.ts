@@ -146,14 +146,16 @@ export const authChatCompletionHeaderRequest = async ({
       })
     : null;
 
+  const effectiveIsRoot = isProxy ? false : isRoot;
+
   if (
     chat &&
     (String(chat.teamId) !== teamId ||
       // 空字符串按旧协议属于默认身份；已有外部身份时省略或清空也不能改绑。
       (chat.outLinkUid || undefined) !== (customUid || undefined) ||
       (apiKeyType !== ApiKeyTypeEnum.app &&
-        !permission.hasReadChatLogPer &&
-        String(chat.tmbId) !== effectiveTmbId))
+        !effectiveIsRoot &&
+        (!chat.tmbId || String(chat.tmbId) !== effectiveTmbId)))
   ) {
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
@@ -174,7 +176,7 @@ export const authChatCompletionHeaderRequest = async ({
     showCite: true,
     showSkillReferences,
     hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app,
-    isRoot: isProxy ? false : isRoot,
+    isRoot: effectiveIsRoot,
     isProxy,
     apiKeyType,
     chat,

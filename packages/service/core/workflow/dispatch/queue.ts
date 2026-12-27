@@ -824,12 +824,19 @@ export class WorkflowQueue {
       : abort.signal;
     const stopSignal = this.stopSignal;
     let cleanupStopListener: (() => void) | undefined;
+    const stopHotListening = () => {
+      void this.hotInterruptController?.stopListening().catch(() => undefined);
+    };
     const stopAbortPromise = new Promise<'stop_aborted'>((resolveAbort) => {
       if (this.isStopping()) {
+        stopHotListening();
         resolveAbort('stop_aborted');
         return;
       }
-      const onAbort = () => resolveAbort('stop_aborted');
+      const onAbort = () => {
+        stopHotListening();
+        resolveAbort('stop_aborted');
+      };
       stopSignal.addEventListener('abort', onAbort, { once: true });
       cleanupStopListener = () => stopSignal.removeEventListener('abort', onAbort);
     });
@@ -1107,10 +1114,10 @@ export class WorkflowQueue {
       }
     } finally {
       cleanupStopListener?.();
-      await Promise.allSettled(running);
-      // 队列收尾仅停止本地 Pub/Sub 监听；DB activeRun 清理统一收口到 workerRunner 在确认持有终态权后执行，
-      // 防止失权旧 Epoch 或 DAL I3 未知提交异常在 finally 中误删新 Epoch 的 activeRun。
+      // 队列收尾立即停止本地 Pub/Sub 监听（早于慢分支排空，阻断 stop 后探活误报存活）；
+      // DB activeRun 清理仍统一收口到 workerRunner 确认终态权后执行，防失权旧 Epoch 误删新 Epoch。
       await this.hotInterruptController?.stopListening().catch(() => undefined);
+      await Promise.allSettled(running);
       if (!fatalUnknownError && budget.exhausted) fail(new UserError(budget.exhausted));
       this.closed = true;
     }

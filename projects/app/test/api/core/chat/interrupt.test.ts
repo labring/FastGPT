@@ -1558,6 +1558,21 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     await expect(runHotProbe({ runId: 'run-stopping' })).rejects.toBe(ChatErrEnum.chatIsGenerating);
     expect(mocks.enqueueActiveRunAnswers).not.toHaveBeenCalled();
 
+    // 窗口 A：写前未停止但 enqueueActiveRunAnswers 返回 accepted 后写后复核命中 stopSign，绝不唤醒或返 200
+    mocks.shouldWorkflowStop.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    mocks.enqueueActiveRunAnswers.mockResolvedValueOnce({
+      status: 'accepted',
+      acceptedInterruptIds: ['int-hot-1'],
+      runId: 'run-stop-after-enq'
+    });
+    mocks.notifyWorkflowCommandWake.mockClear();
+    await expect(runHotProbe({ runId: 'run-stop-after-enq' })).rejects.toBe(
+      ChatErrEnum.chatIsGenerating
+    );
+    expect(mocks.enqueueActiveRunAnswers).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyWorkflowCommandWake).not.toHaveBeenCalled();
+    mocks.enqueueActiveRunAnswers.mockClear();
+
     const mkPub = () => vi.fn<() => Promise<number>>();
     for (const [runId, publish] of [
       ['run-dead', mkPub().mockResolvedValue(0)],
