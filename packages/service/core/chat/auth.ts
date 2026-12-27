@@ -133,7 +133,7 @@ export const assertChatInterruptWriteAccess = ({
     }
     return;
   }
-  if (!isRoot && (!chat.tmbId || String(chat.tmbId) !== String(tmbId))) {
+  if ((!isRoot || isProxy) && (!chat.tmbId || String(chat.tmbId) !== String(tmbId))) {
     throw ChatErrEnum.unAuthChat;
   }
 };

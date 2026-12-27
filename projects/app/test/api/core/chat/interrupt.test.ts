@@ -16,9 +16,14 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
 import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import type { startLocalFallbackWorkflowRun } from '@fastgpt/service/core/workflow/transport';
-import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { getUser } from '@test/datas/users';
+import { insertAppDoc } from '@test/utils/appFixture';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 
 const mocks = vi.hoisted(() => ({
   authChatTargetCrud: vi.fn(),
@@ -94,10 +99,18 @@ vi.mock('@fastgpt/service/core/chat/stop', () => ({
   setAgentRuntimeStop: mocks.setAgentRuntimeStop,
   shouldWorkflowStop: mocks.shouldWorkflowStop
 }));
-vi.mock('@/service/support/permission/auth/chatCompletion', () => ({
-  authChatCompletionHeaderRequest: mocks.authChatCompletionHeaderRequest,
-  authShareChatRequest: mocks.authShareChatRequest
-}));
+const realAuthHeaderRef: {
+  fn?: typeof import('@/service/support/permission/auth/chatCompletion').authChatCompletionHeaderRequest;
+} = vi.hoisted(() => ({}));
+vi.mock('@/service/support/permission/auth/chatCompletion', async (importOriginal) => {
+  realAuthHeaderRef.fn = (
+    await importOriginal<typeof import('@/service/support/permission/auth/chatCompletion')>()
+  ).authChatCompletionHeaderRequest;
+  return {
+    authChatCompletionHeaderRequest: mocks.authChatCompletionHeaderRequest,
+    authShareChatRequest: mocks.authShareChatRequest
+  };
+});
 vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   LimitTypeEnum: { chat: 'chat' },
   teamFrequencyLimit: mocks.teamFrequencyLimit
@@ -1695,5 +1708,67 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     expect(releaseLease).not.toHaveBeenCalled();
     await adoptedRelease?.();
     expect(releaseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks root authProxy ReadChatLog on foreign chat and strips isRoot on cold recovery', async () => {
+    const o = await getUser('int-proxy-o');
+    const m = await getUser('int-proxy-m', o.teamId);
+    const n = await getUser('int-proxy-n', o.teamId);
+    const { teamId: tid, tmbId: oid } = o;
+    const p = await insertAppDoc({
+      name: 'p',
+      type: AppTypeEnum.workflow,
+      teamId: tid,
+      tmbId: oid
+    });
+    const appId = String(p._id);
+    await insertResourcePermissionDoc({
+      teamId: tid,
+      tmbId: m.tmbId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appId,
+      permission: AppReadChatLogRoleVal
+    });
+    mocks.authChatCompletionHeaderRequest.mockImplementation((x) => realAuthHeaderRef.fn!(x));
+    const auth = {
+      ...o,
+      isRoot: true,
+      authType: AuthUserTypeEnum.apikey,
+      apiKeyType: ApiKeyTypeEnum.personal,
+      apikey: 'k',
+      apiKeyAuthProxy: true
+    };
+    const answers = [{ interruptId: 'i1', payload: 'Yes' }];
+    const send = (b: Record<string, unknown>) =>
+      submitHandler(Object.assign(createReq({ appId, answers, ...b }), { auth }), createRes());
+    const src = ChatSourceEnum.api;
+    const doc = (t: string) => ({ _id: createEntityId(), teamId: tid, tmbId: t, source: src });
+
+    const proxy = { tmbId: m.tmbId };
+    const hot = { status: ChatGenerateStatusEnum.generating, runId: 'r-hot', epoch: 1 };
+    mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce(doc(n.tmbId));
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce(hot);
+    await expect(send({ chatId: 'c-n', authProxy: proxy })).rejects.toBe(ChatErrEnum.unAuthChat);
+    const sideEffects = [mocks.enqueueActiveRunAnswers, mocks.enqueue, mocks.preChatRound];
+    expect(sideEffects.map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
+
+    const answering = [{ entry: makeSelectEntry('i1'), payload: 'Yes', isStructuredAnswer: true }];
+    const done = { status: ChatGenerateStatusEnum.done };
+    for (const c of [
+      { own: m.tmbId, runId: 'r-m', proxy, isRoot: false, tmbId: m.tmbId },
+      { own: n.tmbId, runId: 'r-root', proxy: undefined, isRoot: true, tmbId: oid }
+    ]) {
+      mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce(doc(c.own));
+      mocks.getChatGenerationLeaseState.mockResolvedValueOnce(done);
+      mocks.preChatRound.mockResolvedValueOnce(
+        makePreparedRound({ chatId: c.runId, runId: c.runId, answeringInterrupts: answering })
+      );
+      const body = { chatId: c.runId, ...(c.proxy ? { authProxy: c.proxy } : {}) };
+      await expect(send(body)).resolves.toMatchObject({ runId: c.runId, streamMode: 'attach' });
+      expect(mocks.enqueue.mock.lastCall?.[0]?.input).toMatchObject({
+        tmbId: c.tmbId,
+        authPolicy: { isRoot: c.isRoot }
+      });
+    }
   });
 });

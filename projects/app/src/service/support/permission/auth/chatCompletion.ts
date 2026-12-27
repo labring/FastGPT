@@ -32,6 +32,7 @@ import { AppPermission } from '@fastgpt/global/support/permission/app/controller
 type ChatCompletionAuthResult = Omit<AuthResponseType, 'app'> & {
   app: AppEntityType;
   isRoot?: boolean;
+  isProxy?: boolean;
   apiKeyType?: ApiKeyTypeEnum;
   chat?: ChatAuthCheckDTO | null;
   isTestChat: boolean;
@@ -84,7 +85,7 @@ export const authChatCompletionHeaderRequest = async ({
     throw ChatErrEnum.unAuthChat;
   }
 
-  const { tmbId: effectiveTmbId } = await resolveChatProxyMember({
+  const { tmbId: effectiveTmbId, isProxy } = await resolveChatProxyMember({
     authType,
     authProxy,
     teamId,
@@ -173,7 +174,8 @@ export const authChatCompletionHeaderRequest = async ({
     showCite: true,
     showSkillReferences,
     hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app,
-    isRoot,
+    isRoot: isProxy ? false : isRoot,
+    isProxy,
     apiKeyType,
     chat,
     isTestChat: isTestChatRecord(chat),
@@ -251,6 +253,7 @@ export const authShareChatRequest = async ({
     outLinkUserId: uid,
     hasVerifiedMember,
     isRoot,
+    isProxy: false,
     isAnonymousVisitor: !hasVerifiedMember,
     showRunningStatus,
     showSkillReferences,

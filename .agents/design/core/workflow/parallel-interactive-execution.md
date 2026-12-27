@@ -138,7 +138,7 @@ version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
 ### 4.3 0-状态 Redis 门铃与 `WorkflowCommandMux`（`packages/service/core/workflow/interrupt/hotChannel.ts`）
 
 - **纯唤醒加速器**：API 在 `enqueueActiveRunAnswers` 成功后 fire-and-forget 发布 `streamRedisCacheAdapter.publish('wf:cmd:{runId}', 'wake')`；Worker 单例 `WorkflowCommandMux` 复用 1 条动态 Pub/Sub 连接订阅本机活跃 `runId`，并配备 `1000ms` 本地兜底定时器。
-- **Redis 完全宕机仍 100% 正确**：即使 Redis Pub/Sub 订阅或发布完全失败，`WorkflowCommandMux` 仍保留本地 `1000ms` 兜底定时器定时唤醒 Worker 从 MongoDB Durable Inbox 拉取答卷，且静止收口时 `trySealActiveRun` 必然扫空 `queuedAnswers`。
+- **已落盘热答卷消费与新热提交探活边界**：已写入 MongoDB `activeRun.queuedAnswers` 的答卷即使 Redis Pub/Sub 订阅或发布完全失败，仍由 `WorkflowCommandMux` 的本地 `1000ms` 兜底定时器定时唤醒存活 Worker 拉取并在静止收口 `trySealActiveRun` 时扫空，100% 不丢失；而新发起的热提交（`POST /api/core/chat/interrupt/submit`）在写库前必须经 Redis Pub/Sub `probeWorkflowCommandSubscribers` 探活，订阅者 `<= 0` 或流 Redis 不可用时 Fail-Closed 返回 `409 chatIsGenerating`（阻断崩溃 Worker 残余租约期假 200 吞答卷），待原运行封口或租约收敛后再转入冷恢复。
 - **早推卡与原地热唤醒**：`WorkflowQueue` 在 `priority === 1` 的 `submit` 类交互挂起时立即调 `registerActiveInterrupt` 并早推 `pending` SSE 卡片；收到热答卷后在主循环串行调用 `applyHotInterruptAnswers` 重新入队对应分支，仅在叶节点实际调用 `consumeLeafInterrupt` 消费热答卷后才经根流回推 `submitted` SSE 卡片并记录落盘（避免消费前欠费提前发出不可撤回的虚假回执）；若容器节点运行中先收到同根兄弟答卷则暂存 `bufferedHotAnswers` 待容器重挂起即刻消费。
 
 ---

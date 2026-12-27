@@ -33,13 +33,15 @@ const createApiKeyAuth = ({
   appId,
   legacyAppId,
   parsedAppId,
-  apiKeyAuthProxy = true
+  apiKeyAuthProxy = true,
+  isRoot
 }: {
   owner: TestUser;
   appId?: string;
   legacyAppId?: string;
   parsedAppId?: string;
   apiKeyAuthProxy?: boolean;
+  isRoot?: boolean;
 }) => ({
   ...owner,
   appId: appId || '',
@@ -49,7 +51,8 @@ const createApiKeyAuth = ({
   parsedAppId: parsedAppId || '',
   authType: AuthUserTypeEnum.apikey,
   apikey: 'test-api-key',
-  apiKeyAuthProxy
+  apiKeyAuthProxy,
+  ...(isRoot !== undefined ? { isRoot } : {})
 });
 
 const grantAppReadPermission = async ({
@@ -88,7 +91,8 @@ describe('authChatCompletionHeaderRequest', () => {
     const result = await authChatCompletionHeaderRequest({
       req: {
         auth: createApiKeyAuth({
-          owner
+          owner,
+          isRoot: true
         })
       } as any,
       appId: String(app._id),
@@ -99,6 +103,8 @@ describe('authChatCompletionHeaderRequest', () => {
     });
 
     expect(result.tmbId).toBe(member.tmbId);
+    expect(result.isRoot).toBe(false);
+    expect(result.isProxy).toBe(true);
     expect(result.teamId).toBe(owner.teamId);
     expect(result.apikey).toBe('test-api-key');
     expect(result.canReadModerationRecords).toBe(false);

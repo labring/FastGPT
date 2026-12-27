@@ -140,6 +140,7 @@ async function handler(
       authType,
       apiKeyType,
       isRoot,
+      isProxy,
       sourceName,
       publishSource,
       responseAllData,
@@ -239,7 +240,7 @@ async function handler(
       apiKeyType,
       tmbId: String(tmbId),
       isRoot: Boolean(isRoot),
-      isProxy: Boolean(authProxy),
+      isProxy: Boolean(isProxy ?? authProxy),
       canWrite: Boolean(canWrite)
     });
 

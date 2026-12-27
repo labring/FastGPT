@@ -1034,4 +1034,19 @@ describe('assertChatInterruptWriteAccess', () => {
       })
     ).not.toThrow();
   });
+
+  it('rejects proxied cross-member write even when isRoot is true', () => {
+    const base = {
+      chat: { tmbId: 'other-tmb', source: ChatSourceEnum.api },
+      authType: AuthUserTypeEnum.apikey,
+      apiKeyType: ApiKeyTypeEnum.personal,
+      tmbId: 'proxied-member',
+      isRoot: true,
+      canWrite: true
+    };
+    expect(() => assertChatInterruptWriteAccess({ ...base, isProxy: true })).toThrow(
+      ChatErrEnum.unAuthChat
+    );
+    expect(() => assertChatInterruptWriteAccess({ ...base, isProxy: false })).not.toThrow();
+  });
 });
