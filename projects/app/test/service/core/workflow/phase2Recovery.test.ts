@@ -3195,14 +3195,19 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
         : undefined;
 
     for (const kind of ['appChat', 'appTest'] as const) {
-      for (const mode of ['shutdown', 'user_stop', 'stall', 'fresh'] as const) {
+      for (const mode of ['shutdown', 'user_stop', 'stall', 'fresh', 'query_shutdown'] as const) {
         enqueueSpy.mockClear();
         outLinkUsageSpy.mockClear();
         pushRemoteSpy.mockClear();
         apiKeyUsageSpy.mockClear();
         const tag = `${kind}-${mode}-${createEntityId()}`;
         const [cid, aiId, runId] = [`c-${tag}`, `ai-${tag}`, `r-${tag}`];
-        const [fresh, stall] = [mode === 'fresh', mode === 'stall'];
+        const [fresh, stall, queryMode] = [
+          mode === 'fresh',
+          mode === 'stall',
+          mode === 'query_shutdown'
+        ];
+        const oldAiId = `old-${aiId}`;
         const scope = { teamId, appVersionId: versionId, ...appScope(cid), aiChatItemDataId: aiId };
         const fileKey = `chat/${ChatSourceTypeEnum.app}/${appId}/${tmbId}/${cid}/doc.pdf`;
         const formFile = {
@@ -3247,6 +3252,52 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
             minioKey: fileKey,
             expiredTime: new Date(Date.now() + 60 * 60 * 1000)
           });
+        } else if (queryMode) {
+          const opts = [
+            { summary: 'A', value: 'A' },
+            { summary: 'B', value: 'B' }
+          ];
+          const args = JSON.stringify({
+            reason: 'Confirm',
+            blockerType: 'user_choice',
+            questions: [{ question: 'Pick?', options: opts }]
+          });
+          const askEntry = {
+            interruptId: 'int-ask-q',
+            scopePath: 'root/ask',
+            priority: 1 as const,
+            rootEntryNodeId: 'ask',
+            sourceNodeId: 'ask',
+            prompt: { type: 'agentAsk' as const, params: { toolCallId: 'tc-q', arguments: args } }
+          };
+          await (await preRound(cid, oldAiId, 'q0', `s-${tag}`)).releaseGenerationLease?.();
+          const askCard = {
+            interactive: { ...askEntry.prompt, interruptId: 'int-ask-q', status: 'pending' }
+          };
+          const f = { chatId: cid, dataId: oldAiId, obj: ChatRoleEnum.AI };
+          await chatItems.updateOne(f, { $set: { value: [askCard] } });
+          const d = {
+            ...scope,
+            aiChatItemDataId: oldAiId,
+            scopes: {},
+            pendingInterrupts: [askEntry]
+          };
+          await ckptRepo.upsertByChat({ data: d });
+          prep = await preChatRound({
+            ...appScope(cid),
+            teamId,
+            tmbId,
+            source: kind === 'appTest' ? ChatSourceEnum.test : ChatSourceEnum.online,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'my answer' } }] },
+            responseChatItemId: aiId,
+            resolveInteractiveCheckpoint: true,
+            interruptId: 'int-ask-q',
+            runId
+          });
+          expect([Boolean(prep.activeCheckpoint), prep.shouldFinalizePreparedRound]).toEqual([
+            true,
+            true
+          ]);
         } else {
           await (await preRound(cid, aiId, 'i', `s-${tag}`)).releaseGenerationLease?.();
           const filter = { chatId: cid, dataId: aiId, obj: ChatRoleEnum.AI };
@@ -3258,7 +3309,7 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
         }
         if (!stall) {
           mocks.dispatchWorkFlow.mockImplementationOnce(async (p) => {
-            if (fresh) await p.hotInterruptController?.registerActiveInterrupt(entryA);
+            if (fresh || queryMode) await p.hotInterruptController?.registerActiveInterrupt(entryA);
             if (mode !== 'user_stop') triggerWorkflowShutdownStop();
             const assistantResponses = fresh
               ? [
@@ -3269,7 +3320,9 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
                   submittedFileCard,
                   askWithHiddenTool
                 ]
-              : [{ text: { content: 'ignore cold' } }];
+              : queryMode
+                ? [{ text: { content: 'approved query partial' } }, cards[0]]
+                : [{ text: { content: 'ignore cold' } }];
             return {
               ...okWorkflowResult(''),
               assistantResponses,
@@ -3281,17 +3334,15 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
         }
         prep.handoffGenerationLease?.();
         const lv = prep.getGenerationLeaseValue!();
-        const channel =
-          kind === 'appChat' && (fresh || mode === 'shutdown')
-            ? { shareId: `sh-${tag}`, apiKeyId: `ak-${tag}` }
-            : {};
+        const tracksUsage = kind === 'appChat' && (fresh || mode === 'shutdown' || queryMode);
+        const channel = tracksUsage ? { shareId: `sh-${tag}`, apiKeyId: `ak-${tag}` } : {};
         const base = {
           ...tpl,
           ...channel,
           runId,
           chatId: cid,
           responseChatItemId: aiId,
-          shouldFinalizePreparedRound: fresh,
+          shouldFinalizePreparedRound: prep.shouldFinalizePreparedRound,
           chatEpochArmed: prep.chatEpochArmed ?? true,
           lease: { ...appScope(cid), expectedValue: lv, recovery: { responseChatItemId: aiId } },
           activeCheckpoint: prep.activeCheckpoint,
@@ -3345,6 +3396,24 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
             ChatGenerateStatusEnum.done,
             []
           ]);
+        } else if (queryMode) {
+          const { ai: oldAi } = await readAiRound(cid, oldAiId);
+          const oldStatus = Array.isArray(oldAi?.value)
+            ? oldAi.value[0]?.interactive?.status
+            : undefined;
+          expect([
+            oldStatus,
+            ckpt,
+            Boolean(ai?.errorMsg),
+            ai?.value,
+            chat?.metadata?.terminationReason
+          ]).toEqual([
+            'submitted',
+            null,
+            true,
+            [{ text: { content: 'approved query partial' } }],
+            'shutdown'
+          ]);
         } else if (mode === 'user_stop') {
           expect([ckpt, cardBOf(ai?.value)]).toEqual([null, 'expired']);
           const retry = { cid, aiId, id: 'int-b', runId: `rb-${tag}` };
@@ -3367,7 +3436,7 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
           expect(retryB.answeringInterrupt?.interruptId).toBe('int-b');
           await retryB.releaseGenerationLease?.();
         }
-        if (kind === 'appChat' && (fresh || mode === 'shutdown')) {
+        if (tracksUsage) {
           expect(outLinkUsageSpy).toHaveBeenCalledTimes(1);
           expect(outLinkUsageSpy).toHaveBeenCalledWith({ shareId: `sh-${tag}`, totalPoints: 7 });
           expect(apiKeyUsageSpy).toHaveBeenCalledTimes(1);

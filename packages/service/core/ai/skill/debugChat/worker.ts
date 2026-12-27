@@ -302,7 +302,8 @@ export const executeSkillDebugRealtimeRun = async ({
           claimTerminalAuthority,
           generationGuard,
           setResult: runtimeOptions.setResult,
-          markFinalized
+          markFinalized,
+          partialAiValue: assistantResponses
         });
       }
       const aiResponse: AIChatItemType & { dataId?: string } = {

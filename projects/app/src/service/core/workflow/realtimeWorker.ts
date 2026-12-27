@@ -510,7 +510,7 @@ export const executeAppChatRealtimeRun = async ({
           generationGuard,
           setResult: runtimeOptions.setResult,
           markFinalized,
-          partialAiValue: !prepared.activeCheckpoint ? dispatchRes.assistantResponses : undefined,
+          partialAiValue: dispatchRes.assistantResponses,
           afterFinish: () => recordAppChatChannelUsage({ input, dispatchRes })
         });
       }
@@ -889,7 +889,7 @@ export const executeAppTestRealtimeRun = async ({
           generationGuard,
           setResult: runtimeOptions.setResult,
           markFinalized,
-          partialAiValue: !prepared.activeCheckpoint ? dispatchRes.assistantResponses : undefined
+          partialAiValue: dispatchRes.assistantResponses
         });
       }
       const mergedAnsweringInterrupts = mergeAnsweringInterrupts(

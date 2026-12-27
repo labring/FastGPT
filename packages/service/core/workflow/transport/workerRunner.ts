@@ -553,7 +553,6 @@ export const settleWorkerShutdownInterruption = async ({
     hasResultPayload: !input.stream,
     responseChatItemId
   };
-  let settled = true;
   if (isPersistedChatRound(input)) {
     const base = { sourceType, sourceId, chatId, error };
     const sanitizedPartial = shouldFinalizePreparedRound
@@ -583,7 +582,6 @@ export const settleWorkerShutdownInterruption = async ({
           )?.status ?? 'settled');
     if (status === 'superseded' || status === 'already_committed') return suppressed;
     if (status === 'unknown') return { suppressedByUnknownOutcome: true, terminalPayload };
-    settled = status === 'settled';
   }
   markFinalized();
   if (!input.stream) {
@@ -593,7 +591,7 @@ export const settleWorkerShutdownInterruption = async ({
       error: serialized
     });
   }
-  return { terminalPayload, ...(settled && afterFinish ? { afterFinish } : {}) };
+  return { terminalPayload, ...(afterFinish ? { afterFinish } : {}) };
 };
 
 /**
