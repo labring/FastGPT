@@ -1,4 +1,5 @@
 import { getWorkflowContext, isWorkflowStopping } from '../context';
+import { injectIdempotencyHeaderIfAbsent } from '../../memo/policy';
 import {
   contentTypeMap,
   ContentTypes,
@@ -305,10 +306,14 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       return {};
     }
     // 只转换请求边界的失败，避免将后续输出处理中的内部异常一起降级。
+    const requestHeaders = injectIdempotencyHeaderIfAbsent(
+      { ...sensitiveHeaders, ...publicHeaders },
+      workflowContext.nodeIdempotencyKey
+    );
     const { formatResponse, rawResponse } = await fetchData({
       method: httpMethod,
       url: requestUrl,
-      headers: { ...sensitiveHeaders, ...publicHeaders },
+      headers: requestHeaders,
       body: requestBody,
       params,
       timeout: httpTimeout,

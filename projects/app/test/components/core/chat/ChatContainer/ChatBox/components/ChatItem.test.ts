@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 import { ChakraProvider } from '@chakra-ui/react';
 import { useContextSelector } from 'use-context-selector';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
@@ -27,7 +28,8 @@ vi.mock('next-i18next', () => ({
       ({
         'workflow:workflow_builder_preview_confirm': '确认并开始搭建',
         'workflow:workflow_builder_preview_revise': '修改方案',
-        'workflow:workflow_builder_preview_cancel': '取消本次搭建'
+        'workflow:workflow_builder_preview_cancel': '取消本次搭建',
+        'common:api_error.network_error': '网络连接异常'
       })[key] ?? key
   })
 }));
@@ -171,6 +173,16 @@ describe('ChatItem interactive replies', () => {
     expect(cards[0].querySelector('[data-ai-message]')).not.toBeNull();
     expect(dom.window.document.querySelector('.chakra-card')).toBeNull();
     dom.window.close();
+
+    const networkErrDom = renderChatItem({
+      ...answeredAsk,
+      errorMsg: i18nT('common:api_error.network_error')
+    });
+    expect(networkErrDom.window.document.body.textContent).toContain('网络连接异常');
+    expect(networkErrDom.window.document.body.textContent).not.toContain(
+      'common:api_error.network_error'
+    );
+    networkErrDom.window.close();
   });
 
   it('uses the same readonly question/answer layout for custom and skipped Ask answers', () => {

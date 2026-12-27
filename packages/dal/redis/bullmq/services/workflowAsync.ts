@@ -14,6 +14,8 @@ export type WorkflowAsyncScheduleTriggerJobData = {
   slotTime: number;
   /** 扫描抢槽时参与 CAS 的发布版本指针（历史无发布指针的应用为 undefined）。 */
   publishedVersionId?: string;
+  /** 可选执行代次（初始投递省略视为 1；优雅停机交接或硬崩接管时显式递增）。 */
+  epoch?: number;
 };
 
 export type WorkflowAsyncJobData = WorkflowAsyncScheduleTriggerJobData;
@@ -26,11 +28,18 @@ export const WORKFLOW_ASYNC_DEFAULT_CONCURRENCY = 10;
  */
 export const buildWorkflowScheduleJobId = ({
   appId,
-  slotTime
+  slotTime,
+  epoch
 }: {
   appId: string;
   slotTime: number;
-}): string => `workflow-schedule-${normalizeEntityId(String(appId))}-${slotTime}`;
+  epoch?: number;
+}): string => {
+  const normalizedAppId = normalizeEntityId(String(appId));
+  return epoch !== undefined && epoch > 1
+    ? `workflow-schedule-${normalizedAppId}-${slotTime}-e${epoch}`
+    : `workflow-schedule-${normalizedAppId}-${slotTime}`;
+};
 
 /**
  * 后台异步工作流队列服务（定时触发等非实时工作流，与在线实时对话队列物理隔离）。
@@ -38,7 +47,7 @@ export const buildWorkflowScheduleJobId = ({
 export class WorkflowAsyncMQService {
   constructor(private readonly binding: BullMQBinding = bullMQ) {}
 
-  /** 获取后台异步工作流队列（`attempts: 1`，禁止静默重放非幂等工作流）。 */
+  /** 获取后台异步工作流队列（`workflowAsync`）。 */
   getQueue(): Queue<WorkflowAsyncJobData> {
     return this.binding.getQueue<WorkflowAsyncJobData>(
       QueueNames.workflowAsync,
@@ -47,7 +56,7 @@ export class WorkflowAsyncMQService {
   }
 
   /**
-   * 创建后台异步工作流 Worker（默认并发 10、`maxStalledCount: 0`、`lockDuration: 120_000`）。
+   * 创建后台异步工作流 Worker（`workflowAsync`，默认并发 10、`maxStalledCount: 1`、`lockDuration: 30_000`）。
    */
   getWorker(
     processor: Processor<WorkflowAsyncJobData>,
@@ -60,6 +69,24 @@ export class WorkflowAsyncMQService {
     });
   }
 
+  /** 检查指定代次的定时触发任务是否已存在于 `workflowAsync` 队列，供交接入队回执丢失后的归属核验。 */
+  async hasScheduleJob({
+    appId,
+    slotTime,
+    epoch
+  }: {
+    appId: string;
+    slotTime: number;
+    epoch?: number;
+  }): Promise<boolean> {
+    const jobId = buildWorkflowScheduleJobId({
+      appId: String(appId),
+      slotTime,
+      epoch
+    });
+    return Boolean(await this.getQueue().getJob(jobId));
+  }
+
   /**
    * 按 `(appId, slotTime)` 投递轻量定时触发工作流任务：
    * - 随载荷透传抢槽时的 `publishedVersionId`，供消费者在计费/执行前核对版本是否已变更；
@@ -69,18 +96,21 @@ export class WorkflowAsyncMQService {
   enqueueScheduleTrigger({
     appId,
     slotTime,
-    publishedVersionId
+    publishedVersionId,
+    epoch
   }: {
     appId: string;
     slotTime: number;
     publishedVersionId?: string;
+    epoch?: number;
   }): Promise<Job<WorkflowAsyncJobData>> {
     const normalizedAppId = normalizeEntityId(String(appId));
     const normalizedPublishedVersionId =
       publishedVersionId !== undefined ? normalizeEntityId(String(publishedVersionId)) : undefined;
     const jobId = buildWorkflowScheduleJobId({
       appId: normalizedAppId,
-      slotTime
+      slotTime,
+      epoch
     });
     const payload: WorkflowAsyncScheduleTriggerJobData = {
       kind: 'scheduleTrigger',
@@ -88,7 +118,8 @@ export class WorkflowAsyncMQService {
       slotTime,
       ...(normalizedPublishedVersionId !== undefined
         ? { publishedVersionId: normalizedPublishedVersionId }
-        : {})
+        : {}),
+      ...(epoch !== undefined && epoch > 1 ? { epoch } : {})
     };
 
     return this.getQueue().add(WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME, payload, {

@@ -90,7 +90,6 @@ const RESOURCE_PERMISSION_SELECT_COLUMNS = [
   'team_id',
   'resource_type',
   'resource_id',
-  'resource_id_is_null',
   'resource_name',
   'collaborator_type',
   'collaborator_id',
@@ -172,12 +171,8 @@ export class OceanBaseResourcePermissionRepository
       teamId: row.team_id,
       resourceType: row.resource_type,
       permission: parseOceanBaseIntegerColumn(row.permission),
-      // 与 MongoDB 原始文档及 ReadSchema 保持一致：显式 null 透传 null，缺失字段省略属性。
-      ...(resourceId !== EMPTY_SENTINEL
-        ? { resourceId }
-        : row.resource_id_is_null === 1
-          ? { resourceId: null }
-          : {}),
+      // 方案 A 两态语义：空字节串哨兵统一省略 resourceId，经 ReadSchema 归一化为 undefined。
+      ...(resourceId !== EMPTY_SENTINEL ? { resourceId } : {}),
       ...(resourceName !== EMPTY_SENTINEL ? { resourceName } : {}),
       ...buildCollaboratorIdSpread(row.collaborator_type, row.collaborator_id)
     };
@@ -329,14 +324,12 @@ export class OceanBaseResourcePermissionRepository
     teamId,
     resourceType,
     resourceId = EMPTY_SENTINEL,
-    resourceIdIsNull = 0,
     collaborator,
     permission
   }: {
     teamId: string;
     resourceType: PerResourceTypeEnum;
     resourceId?: string;
-    resourceIdIsNull?: 0 | 1;
     collaborator: ResolvedCollaborator;
     permission: number;
   }): ResourcePermissionSelectedRow {
@@ -345,7 +338,6 @@ export class OceanBaseResourcePermissionRepository
       team_id: teamId,
       resource_type: resourceType,
       resource_id: encodeBinaryKey(resourceId),
-      resource_id_is_null: resourceIdIsNull,
       resource_name: EMPTY_BINARY_SENTINEL,
       collaborator_type: collaborator.type,
       collaborator_id: collaborator.id,
@@ -823,7 +815,6 @@ export class OceanBaseResourcePermissionRepository
       .where((eb) =>
         eb.or([
           sql<SqlBool>`OCTET_LENGTH(\`resource_id\`) > 0`,
-          eb('resource_id_is_null', '=', 1),
           sql<SqlBool>`OCTET_LENGTH(\`resource_name\`) > 0`
         ])
       )
@@ -1221,8 +1212,6 @@ export class OceanBaseResourcePermissionRepository
               teamId: normalizedTeamId,
               resourceType: parsedType,
               resourceId: normalizedResourceId,
-              // 团队级首次 upsert 写入显式 null 存在性标记；冲突更新不覆写该列，保留 replaceTeam 缺失态。
-              resourceIdIsNull: hasResourceId ? 0 : 1,
               collaborator: resolvedCollaborator,
               permission: parsedPermission
             })

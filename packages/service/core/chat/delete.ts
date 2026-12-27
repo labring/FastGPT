@@ -9,8 +9,10 @@ import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import type {
@@ -136,7 +138,7 @@ const getChatResourceUid = (chat: Pick<ChatAccessRecordDTO, 'outLinkUid' | 'tmbI
   return uid ? String(uid) : undefined;
 };
 
-/** 消息、响应和子代理表共用单批预算；会话和断点按最多 100 个会话收尾。 */
+/** 消息、响应、子代理和步骤备忘表共用单批预算；会话和断点按最多 100 个会话收尾。 */
 const DELETE_PAGE_SIZE = 2000;
 const cleanupRepos = [
   ChatRepoToken,
@@ -150,6 +152,13 @@ const cleanupRepos = [
 export const CHAT_WHOLE_SOURCE_CLEANUP_TX_REPOS = cleanupRepos;
 type ChildPage = { table: number; afterKey?: string };
 
+/** 统一按当前生效方言判定是否将 `chat_step_memos` 纳入分页清理（事务声明与实际注入共用同一结果）。 */
+const supportsStepMemoCleanup = (tx?: DbSession): boolean =>
+  ChatStepMemoRepoToken.supportsDialect(tx?.dialect ?? getDbRuntime().dialect);
+
+const resolveChatPageCleanupTxRepos = (): readonly DialectAwareRepoToken[] =>
+  supportsStepMemoCleanup() ? [...cleanupRepos, ChatStepMemoRepoToken] : cleanupRepos;
+
 /** 从上次填满预算的表开始，绕回检查所有子表后才允许释放会话 ID，覆盖在途工作流的迟到写入。 */
 async function deleteChildPage(
   source: ChatSourceParams,
@@ -158,7 +167,8 @@ async function deleteChildPage(
   const repos = [
     injectRepo(ChatItemResponseRepoToken),
     injectRepo(ChatSubagentItemRepoToken),
-    injectRepo(ChatItemRepoToken)
+    injectRepo(ChatItemRepoToken),
+    ...(supportsStepMemoCleanup(tx) ? [injectRepo(ChatStepMemoRepoToken)] : [])
   ];
   let remaining = DELETE_PAGE_SIZE;
   for (let offset = 0; offset < repos.length; offset++) {
@@ -254,7 +264,7 @@ async function finishCleanupBatch(
         if (!rows.length) return;
         return deleteChatPage(source, { chats: rows.map(toDeleteItem), tx, page: current });
       },
-      { repos: cleanupRepos }
+      { repos: resolveChatPageCleanupTxRepos() }
     );
   }
 }
@@ -357,7 +367,7 @@ export async function deleteChatBatchBySource(
         if (matched !== chatIds.length) throw new Error('Chat cleanup ownership changed');
         return { batch, next };
       },
-      { repos: cleanupRepos }
+      { repos: resolveChatPageCleanupTxRepos() }
     );
     if (pending) await finishCleanupBatch(pending.batch, { page: pending.next });
   }
@@ -493,7 +503,7 @@ async function deleteOrphans(source: ChatSourceParams, chatIds?: string[]) {
           await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({ ...source, tx });
         }
       },
-      { repos: cleanupRepos }
+      { repos: resolveChatPageCleanupTxRepos() }
     );
   }
 }

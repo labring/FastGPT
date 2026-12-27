@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import {
   WORKFLOW_REALTIME_DEFAULT_CONCURRENCY,
   workflowRealtimeMQService,
   type WorkflowRealtimeMQService
 } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
+import { workflowRunStateStore } from '@fastgpt/dal/redis/workflow/runState';
 import {
   assertWorkflowRunInputSizeWithinLimit,
   workflowRunPayloadStore,
@@ -90,7 +92,10 @@ export type WorkflowRunTransport = {
   /** 探测无租约（如无持久化 v1）任务在底层调度器中是否仍存活；探测异常原样上抛供调用方下轮重试。 */
   isRunAlive: (params: { runId: string; epoch: number }) => Promise<boolean>;
   subscribeStream: (options: WorkflowStreamSubscribeOptions) => Promise<WorkflowStreamSubscription>;
-  getResult: (runId: string) => Promise<WorkflowRunResultPayload | undefined>;
+  getResult: (
+    runId: string,
+    expectedEpoch?: number
+  ) => Promise<WorkflowRunResultPayload | undefined>;
   deleteInput: (runId: string) => Promise<boolean>;
 };
 
@@ -98,13 +103,11 @@ export type WorkflowRealtimeLoopbackExecutor = (params: {
   input: WorkflowRunInputPayload;
   writer: WorkflowStreamWriter;
   setResult: (result: WorkflowRunResultPayload) => Promise<void>;
-  /** 本机直跑模式下的内存中止信号（v1 客户端主动断连时同步触发）。 */
-  abortSignal?: AbortSignal;
   /** 本机降级直跑模式下由 HTTP 持租端透传的明确失租信号（续租 CAS 返回 false）。 */
   leaseLostSignal?: AbortSignal;
   /** 本机降级直跑模式下由执行器在 DB 落盘后立即调用的幂等释租回调（独立于慢客户端读流速度）。 */
   releaseLocalLease?: () => Promise<void> | void;
-  /** 标识进程内执行（未写 Redis `wf:input`，`v1` 断连走内存 `abortSignal`），跳过冗余 Redis 读写。 */
+  /** 标识进程内执行（未写 Redis `wf:input`），跳过冗余 Redis 读写。 */
   isLocalExecution?: boolean;
 }) => Promise<void>;
 
@@ -194,16 +197,23 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
     return this.mqService.removePendingJob(params);
   }
 
-  isRunAlive(params: { runId: string; epoch: number }): Promise<boolean> {
-    return this.mqService.isJobAlive(params);
+  async isRunAlive(params: { runId: string; epoch: number }): Promise<boolean> {
+    if (await this.mqService.isJobAlive(params)) return true;
+    const state = await workflowRunStateStore.getState(params.runId).catch(() => undefined);
+    if (!state || state.phase === 'terminal_sealed') return false;
+    const activeEpoch = state.phase === 'scheduled' ? state.scheduledEpoch : state.epoch;
+    if (activeEpoch > 0 && activeEpoch !== params.epoch) {
+      return this.mqService.isJobAlive({ runId: params.runId, epoch: activeEpoch });
+    }
+    return false;
   }
 
   subscribeStream(options: WorkflowStreamSubscribeOptions): Promise<WorkflowStreamSubscription> {
     return this.getMux().subscribe(options);
   }
 
-  getResult(runId: string): Promise<WorkflowRunResultPayload | undefined> {
-    return this.payloadStore.getResult(runId);
+  getResult(runId: string, expectedEpoch?: number): Promise<WorkflowRunResultPayload | undefined> {
+    return this.payloadStore.getResult(runId, expectedEpoch);
   }
 
   deleteInput(runId: string): Promise<boolean> {
@@ -292,15 +302,15 @@ export type LocalFallbackHttpResponse = {
 };
 
 export type LocalFallbackExecutionHandle = {
-  /** HTTP 侧断连时调用：立刻清空本地背压缓冲与监听器，按需触发 v1 内存 AbortSignal 中止执行器。 */
-  detach: (options?: { abortExecutor?: boolean }) => void;
+  /** HTTP 侧断连时调用：立刻清空本地背压缓冲与监听器（不中止后台执行器，遵循统一 V1/V2 断连语义）。 */
+  detach: () => void;
   promise: Promise<
     | {
         kind: 'terminal';
         terminal: WorkflowStreamTerminalPayload;
         result?: WorkflowRunResultPayload;
       }
-    | { kind: 'disconnected'; cancelledBeforeStart: false }
+    | { kind: 'disconnected' }
   >;
 };
 
@@ -323,6 +333,7 @@ export const startLocalFallbackWorkflowRun = ({
   runInRequestContext,
   leaseLostSignal,
   adoptLocalLease,
+  handoffLocalLease,
   onStarted,
   writeSseItem,
   onTerminal
@@ -338,6 +349,8 @@ export const startLocalFallbackWorkflowRun = ({
   runInRequestContext: <T>(fn: () => T) => T;
   leaseLostSignal?: AbortSignal;
   adoptLocalLease?: () => (() => Promise<void> | void) | undefined;
+  /** DAL I3：执行器遇到事务结果未知错误时停止本地续租、保留租约至 TTL，防止提前释租。 */
+  handoffLocalLease?: () => void;
   onStarted?: () => Promise<void> | void;
   writeSseItem?: (item: WorkflowStreamSseItem) => boolean | void;
   onTerminal?: (params: {
@@ -382,15 +395,13 @@ export const startLocalFallbackWorkflowRun = ({
         await Promise.resolve(rawReleaseLocalLease()).catch(() => undefined);
       }
     : undefined;
-  const abortController = new AbortController();
-
   const httpDeferred = Promise.withResolvers<
     | {
         kind: 'terminal';
         terminal: WorkflowStreamTerminalPayload;
         result?: WorkflowRunResultPayload;
       }
-    | { kind: 'disconnected'; cancelledBeforeStart: false }
+    | { kind: 'disconnected' }
   >();
   httpDeferred.promise.catch(() => undefined);
 
@@ -545,6 +556,7 @@ export const startLocalFallbackWorkflowRun = ({
     }
   };
 
+  let terminalReceived = false;
   const writer = new WorkflowStreamWriter({
     runId: localInput.runId,
     epoch: localInput.epoch,
@@ -553,6 +565,9 @@ export const startLocalFallbackWorkflowRun = ({
     throttleTier2IntervalMs: 0,
     hardCapBytes: Number.POSITIVE_INFINITY,
     onLocalFrame: ({ seq, kind, payload }) => {
+      if (kind === 'terminal') {
+        terminalReceived = true;
+      }
       if (httpDetached || (!stream && kind === 'sse')) return;
       if (kind === 'terminal') {
         terminalResult = localResult;
@@ -583,11 +598,11 @@ export const startLocalFallbackWorkflowRun = ({
   queueMicrotask(() =>
     runOutsideAsyncLocalStorage(() => {
       void (async () => {
+        let outcomeUnknownError: unknown;
         try {
           await executor({
             input: localInput,
             writer,
-            abortSignal: abortController.signal,
             leaseLostSignal,
             releaseLocalLease,
             isLocalExecution: true,
@@ -596,6 +611,20 @@ export const startLocalFallbackWorkflowRun = ({
             }
           });
         } catch (error) {
+          if (isDbTransactionOutcomeUnknownError(error)) {
+            outcomeUnknownError = error;
+            logger.error('Local fallback workflow executor hit unknown DB transaction outcome', {
+              runId: localInput.runId,
+              error
+            });
+            handoffLocalLease?.();
+            if (!httpDetached) {
+              httpDetached = true;
+              cleanupHttp();
+              httpDeferred.reject(error);
+            }
+            return;
+          }
           logger.error('Local fallback workflow executor threw unhandled error', {
             runId: localInput.runId,
             error
@@ -606,8 +635,20 @@ export const startLocalFallbackWorkflowRun = ({
             error: { message: error instanceof Error ? error.message : String(error) }
           });
         } finally {
+          // 防止 executor 提前 return 且未写 terminal 帧时导致 httpDeferred 永久悬空死锁；
+          // DAL I3 事务结果未知时保留租约并跳过常规错误终态帧与兜底释租。
+          if (outcomeUnknownError === undefined && !terminalReceived && !httpDetached) {
+            await writer
+              .finish({
+                status: 'error',
+                error: { message: 'Workflow local executor exited without emitting terminal frame' }
+              })
+              .catch(() => undefined);
+          }
           writer.dispose();
-          await Promise.resolve(releaseLocalLease?.()).catch(() => undefined);
+          if (outcomeUnknownError === undefined) {
+            await Promise.resolve(releaseLocalLease?.()).catch(() => undefined);
+          }
           localResult = undefined;
           registry.activeLocalRuns.delete(runDone.promise);
           runDone.resolve();
@@ -617,14 +658,11 @@ export const startLocalFallbackWorkflowRun = ({
   );
 
   return {
-    detach: ({ abortExecutor = false } = {}) => {
-      if (abortExecutor && !abortController.signal.aborted) {
-        abortController.abort('client_disconnected');
-      }
+    detach: () => {
       if (httpDetached) return;
       httpDetached = true;
       cleanupHttp();
-      httpDeferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false });
+      httpDeferred.resolve({ kind: 'disconnected' });
     },
     promise: httpDeferred.promise
   };
@@ -757,12 +795,25 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
             const parsed = WorkflowRunResultPayloadSchema.parse(JSON.parse(JSON.stringify(result)));
             this.results.set(parsed.runId, parsed);
           }
-        }).catch((error) => {
-          void writer.finish({
-            status: 'error',
-            error: { message: error instanceof Error ? error.message : String(error) }
-          });
-        });
+        })
+          .then(
+            () => {
+              if (!state.finished) {
+                return writer.finish({
+                  status: 'error',
+                  error: {
+                    message: 'Workflow loopback executor exited without emitting terminal frame'
+                  }
+                });
+              }
+            },
+            (error) =>
+              writer.finish({
+                status: 'error',
+                error: { message: error instanceof Error ? error.message : String(error) }
+              })
+          )
+          .catch(() => undefined);
       })
     );
   }
@@ -824,7 +875,8 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
           this.runs.delete(key);
           this.results.delete(state.runId);
         }
-      }
+      },
+      getEpoch: () => options.epoch
     };
     options.onSubscription?.(handle);
     if (state) {
@@ -837,8 +889,14 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
     return handle;
   }
 
-  async getResult(runId: string): Promise<WorkflowRunResultPayload | undefined> {
-    return this.results.get(runId);
+  async getResult(
+    runId: string,
+    expectedEpoch?: number
+  ): Promise<WorkflowRunResultPayload | undefined> {
+    const result = this.results.get(runId);
+    if (!result) return undefined;
+    if (expectedEpoch !== undefined && result.epoch !== expectedEpoch) return undefined;
+    return result;
   }
 
   async deleteInput(runId: string): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowNodeResponseContext } from '../../context/nodeResponse';
 import type { WorkflowRuntimeSummaryType } from '../../type';
@@ -18,6 +19,7 @@ export const createAgentNodeResponseCollector = ({
 }) => {
   let workflowRuntimeSummary: WorkflowRuntimeSummaryType = createWorkflowRuntimeSummary();
   let writeQueue = Promise.resolve();
+  let firstUnknownOutcomeError: unknown;
 
   const appendNodeResponse = (nodeResponse: ChatHistoryItemResType) => {
     workflowRuntimeSummary = summarizeRuntimeNodeResponses(workflowRuntimeSummary, [nodeResponse]);
@@ -36,13 +38,24 @@ export const createAgentNodeResponseCollector = ({
       )
       .then(
         () => undefined,
-        () => undefined
+        (error) => {
+          // 保留首个未知提交异常（6225），不被后续异步写覆盖并在 flush() 原样上抛，阻止外层继续落成功 Memo；
+          // 普通详情失败仍保持降级语义，不阻断主流程与业务备忘。
+          if (firstUnknownOutcomeError === undefined && isDbTransactionOutcomeUnknownError(error)) {
+            firstUnknownOutcomeError = error;
+          }
+        }
       );
   };
 
   return {
     appendNodeResponse,
-    flush: () => writeQueue,
+    flush: async () => {
+      await writeQueue;
+      if (firstUnknownOutcomeError !== undefined) {
+        throw firstUnknownOutcomeError;
+      }
+    },
     getWorkflowRuntimeSummary: () => workflowRuntimeSummary
   };
 };

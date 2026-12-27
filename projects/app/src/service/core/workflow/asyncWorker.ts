@@ -33,19 +33,22 @@ const onWorkflowAsyncJobFailed = (
  * 后台异步工作流队列任务处理器（按 `kind` 分发定时触发等纯异步工作流任务）。
  */
 export const processWorkflowAsyncJob = async (
-  job: Pick<Job<WorkflowAsyncJobData>, 'id' | 'data'>
+  job: Pick<Job<WorkflowAsyncJobData>, 'id' | 'data'> & { attemptsStarted?: number }
 ): Promise<void> => {
   if (job.data.kind === 'scheduleTrigger') {
     await runScheduledTriggerApp({
       appId: job.data.appId,
       slotTime: job.data.slotTime,
-      publishedVersionId: job.data.publishedVersionId
+      publishedVersionId: job.data.publishedVersionId,
+      epoch: job.data.epoch ?? 1,
+      attemptsStarted: job.attemptsStarted ?? 1,
+      enableRecovery: true
     });
   }
 };
 
 /**
- * 注册并启动后台异步工作流 Worker（`QueueNames.workflowAsync`，首版使用固定并发常量，幂等挂载失败监听）。
+ * 注册并启动后台异步工作流 Worker（`QueueNames.workflowAsync`，纳入两阶段优雅停机排空）。
  */
 export const initWorkflowAsyncWorker = (): Worker<WorkflowAsyncJobData> => {
   const worker = workflowAsyncMQService.getWorker(processWorkflowAsyncJob, {

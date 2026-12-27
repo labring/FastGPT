@@ -188,6 +188,22 @@ describe('createChatStopController', () => {
     expect(cleanedController.checkIsStopping()).toBe(false);
     expect(cleanedController.stopSignal.aborted).toBe(false);
   });
+
+  it('isolates in-process localStopEmitter events by runId without detaching listeners for other runs', async () => {
+    vi.spyOn(WorkflowStopSignalCache.prototype, 'set').mockResolvedValue(undefined);
+    const controllerRun1 = await createChatStopController({ ...params, runId: 'run-1' });
+    const controllerRun2 = await createChatStopController({ ...params, runId: 'run-2' });
+    controllers.push(controllerRun1, controllerRun2);
+
+    // 针对 run-1 的停止请求不得中止或摘除 run-2 的监听器
+    await setAgentRuntimeStop({ ...params, runId: 'run-1' });
+    expect(controllerRun1.checkIsStopping()).toBe(true);
+    expect(controllerRun2.checkIsStopping()).toBe(false);
+
+    // 随后针对 run-2 的停止请求依然能够立即命中 run-2
+    await setAgentRuntimeStop({ ...params, runId: 'run-2' });
+    expect(controllerRun2.checkIsStopping()).toBe(true);
+  });
 });
 
 describe('Workflow Status Redis Functions', () => {
@@ -256,6 +272,23 @@ describe('Workflow Status Redis Functions', () => {
     // 停止标志应该存在
     const shouldStop = await shouldWorkflowStop(statusParams);
     expect(shouldStop).toBe(true);
+  });
+
+  test('prevents stale run cleanup from deleting a newer run stop signal in Redis', async () => {
+    const run1Params = { ...statusParams, runId: 'run-old-1' };
+    const run2Params = { ...statusParams, runId: 'run-new-2' };
+
+    await setAgentRuntimeStop(run2Params);
+    expect(await shouldWorkflowStop(run1Params)).toBe(false);
+    expect(await shouldWorkflowStop(run2Params)).toBe(true);
+
+    // 旧代次清理绝不能误删新一轮 run-new-2 的停止信号
+    await delAgentRuntimeStopSign(run1Params);
+    expect(await shouldWorkflowStop(run2Params)).toBe(true);
+
+    // 新一轮自身清理可精确删除
+    await delAgentRuntimeStopSign(run2Params);
+    expect(await shouldWorkflowStop(run2Params)).toBe(false);
   });
 });
 

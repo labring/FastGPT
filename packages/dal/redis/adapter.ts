@@ -934,9 +934,15 @@ export class RedisCacheAdapter {
     });
   };
 
-  /** 刷新 Stream key 的秒级 TTL，0/1 以外的返回值视为协议错误。 */
-  expireStream = ({ key, ttlSeconds }: { key: RedisLogicalKey; ttlSeconds: number }) => {
-    const operation = 'stream.expire';
+  private expireKey = ({
+    key,
+    ttlSeconds,
+    operation
+  }: {
+    key: RedisLogicalKey;
+    ttlSeconds: number;
+    operation: 'key.expire' | 'stream.expire';
+  }): Promise<boolean> => {
     const parsedTtlSeconds = parsePositiveInteger({
       value: ttlSeconds,
       operation,
@@ -956,9 +962,24 @@ export class RedisCacheAdapter {
             message: 'Redis EXPIRE returned an unsupported response'
           });
         }
+        return result === 1;
       }
     });
   };
+
+  /** 刷新指定 logical key 的秒级 TTL，key 存在返回 true，不存在返回 false。 */
+  expire = ({ key, ttlSeconds }: { key: RedisLogicalKey; ttlSeconds: number }) =>
+    this.expireKey({ key, ttlSeconds, operation: 'key.expire' });
+
+  /** 刷新 Stream key 的秒级 TTL，0/1 以外的返回值视为协议错误。 */
+  expireStream = ({
+    key,
+    ttlSeconds
+  }: {
+    key: RedisLogicalKey;
+    ttlSeconds: number;
+  }): Promise<void> =>
+    this.expireKey({ key, ttlSeconds, operation: 'stream.expire' }).then(() => undefined);
 
   /** 分页读取 Stream history，并将 Redis 的交替 field 数组解析为 typed entry。 */
   rangeStream = ({
