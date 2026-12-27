@@ -13,6 +13,10 @@ import {
 } from '@fastgpt/dal/redis/adapter';
 import { getConfiguredRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { getConfiguredStreamRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
+import {
+  markWorkflowRunNonReplayable,
+  type WorkflowRunStateMutationStatus
+} from '@fastgpt/dal/redis/workflow/runState';
 import { delay } from '@fastgpt/global/common/system/utils';
 import type {
   PendingInterruptEntry,
@@ -20,6 +24,7 @@ import type {
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { ensureStreamRedisRuntimeConfigured } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
+import { WorkflowEpochSupersededError } from '../transport/epochAuthority';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
@@ -125,6 +130,8 @@ export type WorkflowHotInterruptController = {
   waitForWakeSignal: () => Promise<void>;
   /** 原子尝试封口 DB `activeRun`（无未消费答卷则移除 `activeRun` 或删空壳；有则原样返回）。 */
   tryBeginClosing: () => Promise<HotInterruptCloseResult>;
+  /** 返回本轮运行是否已触达热交互态（写入过 DB `activeRun`），用于阻断跨 Epoch 自动重放。 */
+  hasTouchedActiveRun: () => boolean;
   /** 停止本地订阅监听并唤醒等待者（不修改 DB `activeRun`）。 */
   stopListening: () => Promise<void>;
   /** 释放监听并在未正常封口（如取消/异常中止）时按 `runId` 精确清理 DB `activeRun`。 */
@@ -362,17 +369,23 @@ export const createWorkflowHotInterruptController = async ({
   aiChatItemDataId,
   appVersionId,
   runId,
+  epoch = 1,
+  ownsRunState = false,
   enabled = true,
   initialActiveEntries = [],
   initialConsumedIds = [],
   checkpointRepo: providedCheckpointRepo,
-  mux: providedMux
+  mux: providedMux,
+  markRunNonReplayable: providedMarkRunNonReplayable
 }: ActiveRunBootstrapMeta & {
+  epoch?: number;
+  ownsRunState?: boolean;
   enabled?: boolean;
   initialActiveEntries?: readonly PendingInterruptEntry[];
   initialConsumedIds?: readonly string[];
   checkpointRepo?: HotChannelCheckpointRepo;
   mux?: Pick<WorkflowCommandMux, 'subscribe'>;
+  markRunNonReplayable?: (runId: string, epoch?: number) => Promise<WorkflowRunStateMutationStatus>;
 }): Promise<WorkflowHotInterruptController | undefined> => {
   if (!enabled || !runId || !chatId) return undefined;
 
@@ -410,8 +423,10 @@ export const createWorkflowHotInterruptController = async ({
     runId
   };
   const initialActiveIds = new Set<string>(initialActiveEntries.map((entry) => entry.interruptId));
-  let activeRunInitialized = initialActiveEntries.length > 0;
-  let hadDbWriteAttempt = initialActiveEntries.length > 0;
+  let activeRunInitialized = false;
+  let hadDbWriteAttempt = false;
+  let touchedActiveRun = false;
+  let nonReplayableMarked = false;
   let sealed = false;
   let stopped = false;
   let unsubscribe: (() => Promise<void>) | undefined;
@@ -421,6 +436,42 @@ export const createWorkflowHotInterruptController = async ({
   const ackedIds = new Set<string>();
   /** 进程内串行链：消除同 Worker 多并行分支同时早推触发 DB 单文档 CAS 互相竞争耗尽。 */
   let registerChain: Promise<void> = Promise.resolve();
+
+  /**
+   * 写入 MongoDB `activeRun` 前先单调标记当前 run 不可跨 Epoch 重放（即使写完即 SIGKILL 也不重放）：
+   * - `ownsRunState === true`（或显式注入测试 hook）时严格带 `epoch` 写入并 Fail-Closed（非 `'ok'` 绝不写 DB `activeRun`）：
+   *   仅 `'conflict'` 抛出 `WorkflowEpochSupersededError`；`'missing'` 抛出普通故障错误；Redis 瞬态异常原样重抛，
+   *   使故障路径走 `workerRunner` 正常 `claimTerminal('error')` 结算，不静默挂死租约；
+   * - `ownsRunState === false`（本地 fallback 无 `wf:run` 键）时跳过 Redis 标记，仅置 `touchedActiveRun = true`。
+   */
+  const markTouchedAndNonReplayable = async (): Promise<void> => {
+    if (nonReplayableMarked) {
+      touchedActiveRun = true;
+      return;
+    }
+    if (providedMarkRunNonReplayable || ownsRunState) {
+      const status = providedMarkRunNonReplayable
+        ? await providedMarkRunNonReplayable(runId, epoch)
+        : await markWorkflowRunNonReplayable(runId, epoch);
+      if (status === 'conflict') {
+        logger.warn(
+          'Workflow run non-replayable mark rejected (epoch superseded or sealed); failing closed',
+          { runId, epoch }
+        );
+        throw new WorkflowEpochSupersededError(runId, epoch);
+      }
+      if (status !== 'ok') {
+        logger.warn('Workflow run state missing before hot interrupt write; failing run cleanly', {
+          runId,
+          epoch,
+          status
+        });
+        throw new Error('Workflow run state missing before hot interrupt write');
+      }
+    }
+    touchedActiveRun = true;
+    nonReplayableMarked = true;
+  };
 
   const notifyWaiters = () => {
     wakeQueued = true;
@@ -462,18 +513,26 @@ export const createWorkflowHotInterruptController = async ({
   unsubscribe = await mux.subscribe(runId, notifyWaiters);
 
   if (initialActiveEntries.length > 0) {
+    let initAttempted = false;
     try {
+      await markTouchedAndNonReplayable();
+      initAttempted = true;
+      hadDbWriteAttempt = true;
       await checkpointRepo.initActiveRun({
         ...bootstrapMeta,
         initialActiveEntries,
         initialConsumedIds
       });
+      activeRunInitialized = true;
     } catch (error) {
       const unsub = unsubscribe;
       unsubscribe = undefined;
       await unsub?.().catch(() => undefined);
-      // 防止 initActiveRun 已落库但应答丢失后继续无控运行：尽力清理同 runId activeRun 并向上抛出中止。
-      await checkpointRepo.clearActiveRun({ ...scope, runId }).catch(() => undefined);
+      // 仅当真正发起过 initActiveRun 写库尝试后才尽力清理同 runId activeRun；
+      // 若在 markTouchedAndNonReplayable 即 Fail-Closed 失权，绝不触碰 DB activeRun（防误删新 Epoch）。
+      if (initAttempted) {
+        await checkpointRepo.clearActiveRun({ ...scope, runId }).catch(() => undefined);
+      }
       throw error;
     }
   }
@@ -487,9 +546,10 @@ export const createWorkflowHotInterruptController = async ({
 
     async registerActiveInterrupt(entry) {
       if (stopped || sealed) return false;
-      hadDbWriteAttempt = true;
       const runTask = async (): Promise<boolean> => {
         if (stopped || sealed) return false;
+        await markTouchedAndNonReplayable();
+        hadDbWriteAttempt = true;
         try {
           const registered = await checkpointRepo.registerActiveRunInterrupt({
             ...bootstrapMeta,
@@ -586,6 +646,10 @@ export const createWorkflowHotInterruptController = async ({
       sealed = true;
       notifyWaiters();
       return { status: 'closing' };
+    },
+
+    hasTouchedActiveRun() {
+      return touchedActiveRun;
     },
 
     async stopListening() {

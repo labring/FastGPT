@@ -74,6 +74,47 @@ export const invalidateInterruptSession = <TDraftInput>(
   return session.epoch;
 };
 
+/** 原子消费延迟挂接标记 `pendingAttach`：仅当 `attach()` 真正发起挂接时清空标记，避免失败丢单。 */
+export const drainPendingInterruptAttach = <TDraftInput>({
+  session,
+  canAttach = true,
+  attach
+}: {
+  session: InterruptSessionState<TDraftInput>;
+  canAttach?: boolean;
+  attach: () => boolean;
+}): boolean => {
+  if (!session.pendingAttach || !canAttach) return false;
+  session.pendingAttach = false;
+  if (attach()) {
+    return true;
+  }
+  session.pendingAttach = true;
+  return false;
+};
+
+/**
+ * 恢复流收尾（`onResumeSettled`）兜底排空 `pendingAttach`：
+ * 前次 `resumeController` 已释放但 React 尚未提交 `finishResumeAiRecord` / `mergeResumeCompletedChatRecords`，
+ * `isChatting` 仍可能陈旧为 `true`，因此仅凭活跃会话与无在途恢复控制器放行并透传 `allowWhenChatting: true`。
+ */
+export const drainPendingAttachOnResumeSettled = <TDraftInput>({
+  session,
+  isActiveTarget,
+  hasActiveResumeController,
+  attach
+}: {
+  session: InterruptSessionState<TDraftInput>;
+  isActiveTarget: boolean;
+  hasActiveResumeController: boolean;
+  attach: (options: { allowWhenChatting: boolean }) => boolean;
+}): boolean =>
+  drainPendingInterruptAttach({
+    session,
+    canAttach: isActiveTarget && !hasActiveResumeController,
+    attach: () => attach({ allowWhenChatting: true })
+  });
+
 /**
  * 停流与终止对话共用的互斥取消包装器：
  * 串行化并发停止/取消，防止后发起者递增 epoch 导致前者 finally 跳过复位造成死锁，

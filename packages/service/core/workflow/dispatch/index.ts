@@ -1,4 +1,3 @@
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { filterWorkflowEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { workflowScheduleMessages } from './schedule/messages';
@@ -60,7 +59,7 @@ import { ChatSourceTypeEnum, isSkipSaveChatId } from '@fastgpt/global/core/chat/
 import { isWorkflowSseResponseInitialized } from './context/streamResponse';
 import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
-import { WorkflowQueue } from './queue';
+import { isFatalRethrowError, WorkflowQueue } from './queue';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowMaxRunTimes, getWorkflowParallelMaxConcurrency } from '../constants';
 import { DEFAULT_WORKFLOW_MAX_CONCURRENCY } from './context/concurrency';
@@ -502,7 +501,7 @@ export async function dispatchWorkFlow({
               : {})
           };
         } catch (error) {
-          if (isDbTransactionOutcomeUnknownError(error)) {
+          if (isFatalRethrowError(error)) {
             await closeWorkflowSinks().catch(() => undefined);
           } else {
             await closeWorkflowSinks();
@@ -663,7 +662,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               runError = error;
               throw error;
             } finally {
-              if (isDbTransactionOutcomeUnknownError(runError)) {
+              if (isFatalRethrowError(runError)) {
                 await workflowQueue.flushUsage().catch(() => undefined);
               } else {
                 await workflowQueue.flushUsage();

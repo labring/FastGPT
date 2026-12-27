@@ -179,7 +179,8 @@ describe('chat interrupt service', () => {
       expect(mocks.setAgentRuntimeStop).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.app,
         sourceId,
-        chatId: 'chat-cancel'
+        chatId: 'chat-cancel',
+        runId: 'run-cancel-1'
       });
       expect(mocks.clearActiveRun).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.app,

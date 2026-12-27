@@ -1,8 +1,14 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
+import { workflowRealtimeMQService } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
+import {
+  markWorkflowRunNonReplayable,
+  workflowRunStateStore
+} from '@fastgpt/dal/redis/workflow/runState';
 import {
   workflowRunPayloadStore,
   type WorkflowAppChatRunInput,
@@ -39,6 +45,7 @@ import {
   toTransportUserContent
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { getWorkflowServiceUnavailableI18nMessage } from '@fastgpt/service/core/workflow/transport/errors';
+import { WorkflowEpochSupersededError } from '@fastgpt/service/core/workflow/transport/epochAuthority';
 import { WorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import { WorkflowStepMemoContext } from '@fastgpt/service/core/workflow/memo/context';
 import { buildDeterministicNodeResponseId } from '@fastgpt/service/core/workflow/memo/policy';
@@ -956,6 +963,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       ackAppliedAnswers: vi.fn(async () => undefined),
       waitForWakeSignal: vi.fn(async () => undefined),
       tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
+      hasTouchedActiveRun: vi.fn(() => false),
       stopListening: stopListeningSpy,
       cleanup: cleanupSpy
     };
@@ -991,6 +999,342 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       expect(order.indexOf('releaseLease')).toBeGreaterThan(order.indexOf('cleanup'));
     } finally {
       createHotSpy.mockRestore();
+    }
+  });
+
+  it('blocks shutdown handoff & epoch 2 replay after touching activeRun, settles with clearActiveRun preserving cold checkpoint, and skips cleanup on superseded epoch', async () => {
+    const hotChannelMod = await import('@fastgpt/service/core/workflow/interrupt/hotChannel');
+    const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+    const enqueueSpy = vi
+      .spyOn(workflowRealtimeMQService, 'enqueueRun')
+      .mockResolvedValue({} as Awaited<ReturnType<typeof workflowRealtimeMQService.enqueueRun>>);
+    const hasJobSpy = vi.spyOn(workflowRealtimeMQService, 'hasJob').mockResolvedValue(false);
+
+    try {
+      // 1. 触达热交互态后优雅停机拒绝交接（走本地终态结算 + cleanup），未触达热交互态的普通运行仍正常交接
+      for (const touched of [true, false] as const) {
+        enqueueSpy.mockClear();
+        mocks.finalizeChatRound.mockClear();
+        const runId = `run-handoff-hot-${touched ? 'blocked' : 'allowed'}`;
+        await workflowRunStateStore.initRun({ runId, epoch: 1 });
+        const cleanupSpy = vi.fn(async () => undefined);
+        const stopListeningSpy = vi.fn(async () => undefined);
+        const createHotSpy = vi
+          .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
+          .mockResolvedValueOnce({
+            enabled: true,
+            initialActiveIds: new Set<string>(),
+            registerActiveInterrupt: vi.fn(async () => true),
+            drainPendingAnswers: vi.fn(async () => []),
+            ackAppliedAnswers: vi.fn(async () => undefined),
+            waitForWakeSignal: vi.fn(async () => undefined),
+            tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
+            hasTouchedActiveRun: () => touched,
+            stopListening: stopListeningSpy,
+            cleanup: cleanupSpy
+          });
+        mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+          triggerWorkflowShutdownStop();
+          return {
+            flowUsages: [],
+            assistantResponses: [{ type: 'text', text: { content: 'partial' } }],
+            newVariables: {},
+            durationSeconds: 0.1,
+            flatNodeResponses: [],
+            stopped: true,
+            stoppedByUser: false
+          };
+        });
+        try {
+          await runAppChat(
+            { runId, epoch: 1, shouldGenerateTitle: false, stream: true },
+            { ownsRunState: true }
+          );
+          if (touched) {
+            expect(enqueueSpy).not.toHaveBeenCalled();
+            expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
+            expect(cleanupSpy).toHaveBeenCalled();
+          } else {
+            expect(enqueueSpy).toHaveBeenCalledWith(
+              expect.objectContaining({ runId, epoch: 2, kind: 'appChat' })
+            );
+            expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+            expect(cleanupSpy).not.toHaveBeenCalled();
+            expect(stopListeningSpy).toHaveBeenCalled();
+          }
+        } finally {
+          resetWorkflowShutdownStop();
+          createHotSpy.mockRestore();
+        }
+      }
+
+      // 2. 触达热交互标记 nonReplayable 后发生崩溃 stall：不重放 Epoch 2、不调 dispatchWorkFlow，
+      // 直接 settleInterruptedRealtimeRun 并清掉孤儿 activeRun，同时完整保留底层冷断点 pendingInterrupts
+      const [tid, aid, cid, runId] = [
+        createEntityId(),
+        createEntityId(),
+        `chat-nr-${createEntityId()}`,
+        `run-nr-${createEntityId()}`
+      ];
+      const coldEntry = {
+        interruptId: 'int-cold-keep',
+        scopePath: 'root/n1',
+        priority: 1 as const,
+        rootEntryNodeId: 'n1',
+        sourceNodeId: 'n1',
+        prompt: {
+          type: 'userSelect' as const,
+          params: { description: 'keep', userSelectOptions: [] }
+        }
+      };
+      await checkpointRepo.upsertByChat({
+        data: {
+          teamId: tid,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: aid,
+          chatId: cid,
+          aiChatItemDataId: 'ai-cold-1',
+          scopes: {},
+          pendingInterrupts: [coldEntry]
+        }
+      });
+      await checkpointRepo.initActiveRun?.({
+        teamId: tid,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: aid,
+        chatId: cid,
+        aiChatItemDataId: 'ai-cold-1',
+        runId,
+        initialActiveEntries: [coldEntry],
+        initialConsumedIds: []
+      });
+      await workflowRunStateStore.initRun({ runId, epoch: 1 });
+      await markWorkflowRunNonReplayable(runId);
+
+      const inputPayload: WorkflowAppChatRunInput = {
+        kind: 'appChat',
+        apiVersion: 'v2',
+        runId,
+        epoch: 1,
+        teamId: tid,
+        tmbId: tid,
+        uid: tid,
+        chatId: cid,
+        responseChatItemId: 'ai-cold-1',
+        stream: true,
+        enqueuedAt: Date.now(),
+        shouldPersistChatRound: true,
+        shouldFinalizePreparedRound: false,
+        chatEpochArmed: true,
+        shouldGenerateTitle: false,
+        requestContext: { lang: 'zh-CN' },
+        entryModerationChecked: { queryChecked: true, variablesChecked: true },
+        authorizedFiles: [],
+        maxFileAmount: 5,
+        maxBytesPerFile: 1024,
+        userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'hi' } }] },
+        historyLimit: 6,
+        appId: aid,
+        detail: false,
+        showCite: false,
+        showRunningStatus: true,
+        responseAllData: false,
+        workflowRetainDatasetCite: false,
+        jsonRetainDatasetCite: false,
+        authType: AuthUserTypeEnum.token,
+        source: ChatSourceEnum.online,
+        sourceName: '',
+        variables: {}
+      };
+      vi.spyOn(workflowRunPayloadStore, 'getInput').mockResolvedValueOnce(inputPayload);
+      mocks.dispatchWorkFlow.mockClear();
+      mocks.failChatRound.mockResolvedValueOnce({ status: 'settled' });
+      enqueueSpy.mockClear();
+
+      await processWorkflowRealtimeJob({
+        id: 'job-stall-nr',
+        attemptsStarted: 2,
+        data: { runId, epoch: 1, kind: 'appChat' }
+      });
+
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      expect(enqueueSpy).not.toHaveBeenCalled();
+      const afterCkpt = await checkpointRepo.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: aid,
+        chatId: cid,
+        teamId: tid
+      });
+      expect(afterCkpt?.activeRun).toBeUndefined();
+      expect(afterCkpt?.pendingInterrupts.map((e) => e.interruptId)).toEqual(['int-cold-keep']);
+
+      // 3. 被高代次接管（suppressedByGenerationConflict）的旧 Epoch 严禁调 cleanup() 误删新 Epoch 的 activeRun
+      const supCleanupSpy = vi.fn(async () => undefined);
+      const supStopListeningSpy = vi.fn(async () => undefined);
+      const supHotSpy = vi
+        .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
+        .mockResolvedValueOnce({
+          enabled: true,
+          initialActiveIds: new Set<string>(),
+          registerActiveInterrupt: vi.fn(async () => true),
+          drainPendingAnswers: vi.fn(async () => []),
+          ackAppliedAnswers: vi.fn(async () => undefined),
+          waitForWakeSignal: vi.fn(async () => undefined),
+          tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
+          hasTouchedActiveRun: () => true,
+          stopListening: supStopListeningSpy,
+          cleanup: supCleanupSpy
+        });
+      mocks.dispatchWorkFlow.mockResolvedValueOnce({
+        flowUsages: [],
+        assistantResponses: [{ type: 'text', text: { content: 'stale' } }],
+        newVariables: {},
+        durationSeconds: 0.1,
+        flatNodeResponses: [],
+        stopped: false
+      });
+      mocks.finalizeChatRound.mockImplementationOnce(
+        async (params: { onGenerationConflict?: () => void }) => {
+          params.onGenerationConflict?.();
+        }
+      );
+      try {
+        await runAppChat({
+          runId: 'run-sup-no-cleanup',
+          epoch: 1,
+          shouldGenerateTitle: false,
+          stream: true
+        });
+        expect(supCleanupSpy).not.toHaveBeenCalled();
+        expect(supStopListeningSpy).toHaveBeenCalled();
+      } finally {
+        supHotSpy.mockRestore();
+      }
+
+      // 4. ownsRunState=true 时向 createWorkflowHotInterruptController 严格透传 epoch+ownsRunState，
+      // 且 WorkflowEpochSupersededError 传播至 workerRunner 时跳过 onBeforeLeaseRelease(cleanup) 与 failChatRound
+      const supersededCleanupSpy = vi.fn(async () => undefined);
+      const supersededStopListeningSpy = vi.fn(async () => undefined);
+      const supersededHotSpy = vi
+        .spyOn(hotChannelMod, 'createWorkflowHotInterruptController')
+        .mockResolvedValueOnce({
+          enabled: true,
+          initialActiveIds: new Set<string>(),
+          registerActiveInterrupt: vi.fn(async () => true),
+          drainPendingAnswers: vi.fn(async () => []),
+          ackAppliedAnswers: vi.fn(async () => undefined),
+          waitForWakeSignal: vi.fn(async () => undefined),
+          tryBeginClosing: vi.fn(async () => ({ status: 'closing' as const })),
+          hasTouchedActiveRun: () => false,
+          stopListening: supersededStopListeningSpy,
+          cleanup: supersededCleanupSpy
+        });
+      mocks.failChatRound.mockClear();
+      mocks.dispatchWorkFlow.mockRejectedValueOnce(
+        new WorkflowEpochSupersededError('run-superseded-throw', 1)
+      );
+      try {
+        await workflowRunStateStore.initRun({ runId: 'run-superseded-throw', epoch: 1 });
+        await runAppChat(
+          {
+            runId: 'run-superseded-throw',
+            epoch: 1,
+            shouldGenerateTitle: false,
+            stream: true
+          },
+          { ownsRunState: true }
+        );
+        expect(supersededHotSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runId: 'run-superseded-throw',
+            epoch: 1,
+            ownsRunState: true
+          })
+        );
+        expect(supersededCleanupSpy).not.toHaveBeenCalled();
+        expect(mocks.failChatRound).not.toHaveBeenCalled();
+        expect(supersededStopListeningSpy).toHaveBeenCalled();
+      } finally {
+        supersededHotSpy.mockRestore();
+      }
+
+      // 5. P1 #1 真实端到端链路：wf:run 缺失(missing)或 Redis 瞬态报错时绝不伪装为 WorkflowEpochSupersededError 静默完成任务，
+      // 须 0 写 activeRun 并经 workerRunner 进入 claimTerminal('error') 故障路径
+      for (const mode of ['missing', 'redis_error'] as const) {
+        const errRunId = `run-nonreplay-${mode}-${createEntityId()}`;
+        const errChatId = `chat-nonreplay-${mode}-${createEntityId()}`;
+        mocks.failChatRound.mockClear();
+        await workflowRunStateStore.initRun({ runId: errRunId, epoch: 1 });
+        const markSpy =
+          mode === 'redis_error'
+            ? vi
+                .spyOn(workflowRunStateStore, 'markNonReplayable')
+                .mockRejectedValueOnce(new Error('redis ETIMEDOUT'))
+            : undefined;
+        mocks.dispatchWorkFlow.mockImplementationOnce(
+          async (props: {
+            hotInterruptController?: {
+              registerActiveInterrupt: (entry: typeof coldEntry) => Promise<boolean>;
+            };
+          }) => {
+            if (mode === 'missing') {
+              await workflowRunStateStore.deleteStateIfEpochMatches({
+                runId: errRunId,
+                expectedEpoch: 1
+              });
+            }
+            await props.hotInterruptController?.registerActiveInterrupt(coldEntry);
+            return {
+              flowUsages: [],
+              assistantResponses: [],
+              newVariables: {},
+              durationSeconds: 0.1,
+              flatNodeResponses: [],
+              stopped: false
+            };
+          }
+        );
+        try {
+          if (mode === 'missing') {
+            await expect(
+              runAppChat(
+                {
+                  runId: errRunId,
+                  chatId: errChatId,
+                  epoch: 1,
+                  shouldGenerateTitle: false,
+                  stream: true
+                },
+                { ownsRunState: true }
+              )
+            ).rejects.toThrow('Workflow run state missing before hot interrupt write');
+          } else {
+            await runAppChat(
+              {
+                runId: errRunId,
+                chatId: errChatId,
+                epoch: 1,
+                shouldGenerateTitle: false,
+                stream: true
+              },
+              { ownsRunState: true }
+            );
+            expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
+          }
+          const ckpt = await checkpointRepo.findByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: aid,
+            chatId: errChatId,
+            teamId: tid
+          });
+          expect(ckpt?.activeRun).toBeUndefined();
+        } finally {
+          markSpy?.mockRestore();
+        }
+      }
+    } finally {
+      enqueueSpy.mockRestore();
+      hasJobSpy.mockRestore();
     }
   });
 });

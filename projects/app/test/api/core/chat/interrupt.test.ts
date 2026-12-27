@@ -17,6 +17,7 @@ import {
 import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
+import type { startLocalFallbackWorkflowRun } from '@fastgpt/service/core/workflow/transport';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 const mocks = vi.hoisted(() => ({
@@ -39,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   updateChatItemInteractiveCardStatus: vi.fn(),
   enqueue: vi.fn(),
   shouldFallbackToLocal: vi.fn(),
+  startLocalFallbackWorkflowRun: vi.fn<typeof startLocalFallbackWorkflowRun>(),
   getChatGenerationLeaseState: vi.fn(),
   getChatGenerationStatuses: vi.fn(),
   tryStartChatGenerationLease: vi.fn(),
@@ -173,7 +175,7 @@ vi.mock('@fastgpt/service/core/workflow/transport', () => ({
     shouldFallbackToLocal: mocks.shouldFallbackToLocal,
     enqueue: mocks.enqueue
   }),
-  startLocalFallbackWorkflowRun: vi.fn()
+  startLocalFallbackWorkflowRun: mocks.startLocalFallbackWorkflowRun
 }));
 vi.mock('@/service/core/workflow/realtimeWorker', () => ({
   ensureAppWorkflowLoopbackRegistered: vi.fn()
@@ -1597,5 +1599,101 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       flakyPublish.mock.calls.length,
       mocks.enqueueActiveRunAnswers.mock.calls.length
     ]).toEqual([2, 1]);
+  });
+
+  it('passes supportsStreamReset: true on cold attach and hands off lease on enqueue_indeterminate', async () => {
+    const { WorkflowServiceUnavailableError } =
+      await import('@fastgpt/service/core/workflow/transport/errors');
+    mocks.getChatGenerationLeaseState.mockResolvedValue({
+      status: ChatGenerateStatusEnum.done
+    });
+    const handoffLease = vi.fn();
+    const releaseLease = vi.fn(async () => undefined);
+    const makeColdPrepared = (runId: string) =>
+      makePreparedRound({
+        chatId: 'chat-cold-stream-reset',
+        runId,
+        handoffGenerationLease: handoffLease,
+        releaseGenerationLease: releaseLease,
+        releaseGenerationLeaseIfOwned: releaseLease,
+        answeringInterrupts: [
+          { entry: makeSelectEntry('int-cold-1'), payload: 'Yes', isStructuredAnswer: true }
+        ]
+      });
+
+    // 1. 冷附着即使无 x-fastgpt-stream-reset 请求头也显式透传 supportsStreamReset: true
+    mocks.preChatRound.mockResolvedValueOnce(makeColdPrepared('run-cold-reset'));
+    mocks.enqueue.mockClear();
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-cold-stream-reset',
+          answers: [{ interruptId: 'int-cold-1', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).resolves.toMatchObject({ runId: 'run-cold-reset', streamMode: 'attach' });
+    expect(mocks.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          runId: 'run-cold-reset',
+          supportsStreamReset: true
+        })
+      })
+    );
+
+    // 2. enqueue_indeterminate 保留租约交接（handoffGenerationLease），绝不释租
+    handoffLease.mockClear();
+    releaseLease.mockClear();
+    mocks.preChatRound.mockResolvedValueOnce(makeColdPrepared('run-cold-indet'));
+    mocks.enqueue.mockRejectedValueOnce(
+      new WorkflowServiceUnavailableError({
+        reason: 'enqueue_indeterminate',
+        message: 'indeterminate enqueue'
+      })
+    );
+    const res = createRes();
+    await submitHandler(
+      createReq({
+        appId,
+        chatId: 'chat-cold-stream-reset',
+        answers: [{ interruptId: 'int-cold-1', payload: 'Yes' }]
+      }),
+      res
+    );
+    expect(handoffLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease).not.toHaveBeenCalled();
+
+    // 3. 本地 fallback 路径必须透传 adoptLocalLease 与 handoffLocalLease，遇 I3 未知事务结果时交接租约且不释租
+    handoffLease.mockClear();
+    releaseLease.mockClear();
+    mocks.startLocalFallbackWorkflowRun.mockClear();
+    mocks.startLocalFallbackWorkflowRun.mockReturnValueOnce({
+      promise: Promise.resolve({ kind: 'terminal', terminal: { status: 'completed' } }),
+      detach: () => undefined
+    });
+    mocks.shouldFallbackToLocal.mockReturnValueOnce(true);
+    mocks.preChatRound.mockResolvedValueOnce(makeColdPrepared('run-cold-local-fallback'));
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-cold-stream-reset',
+          answers: [{ interruptId: 'int-cold-1', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).resolves.toMatchObject({ runId: 'run-cold-local-fallback', streamMode: 'attach' });
+    const localCall = mocks.startLocalFallbackWorkflowRun.mock.calls[0]?.[0];
+    expect(localCall?.adoptLocalLease).toBeTypeOf('function');
+    expect(localCall?.handoffLocalLease).toBeTypeOf('function');
+    const adoptedRelease = localCall?.adoptLocalLease?.();
+    expect(adoptedRelease).toBeTypeOf('function');
+    localCall?.handoffLocalLease?.();
+    expect(handoffLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease).not.toHaveBeenCalled();
+    await adoptedRelease?.();
+    expect(releaseLease).toHaveBeenCalledTimes(1);
   });
 });

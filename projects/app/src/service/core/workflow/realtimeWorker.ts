@@ -213,6 +213,8 @@ const initRunHotInterruptController = ({
   aiChatItemDataId,
   appVersionId,
   runId,
+  epoch,
+  ownsRunState,
   enabled
 }: {
   prepared: Pick<
@@ -226,6 +228,8 @@ const initRunHotInterruptController = ({
   aiChatItemDataId: string;
   appVersionId?: string;
   runId: string;
+  epoch: number;
+  ownsRunState: boolean;
   enabled: boolean;
 }) => {
   const initialCarryoverHotInterrupts = prepared.activeCheckpoint
@@ -246,6 +250,8 @@ const initRunHotInterruptController = ({
     aiChatItemDataId,
     ...(appVersionId ? { appVersionId } : {}),
     runId,
+    epoch,
+    ownsRunState,
     enabled,
     initialActiveEntries: initialCarryoverHotInterrupts,
     initialConsumedIds: Array.from(prepared.checkpointContext.answeringInterrupts.keys())
@@ -365,6 +371,8 @@ export const executeAppChatRealtimeRun = async ({
         aiChatItemDataId: input.responseChatItemId,
         ...(versionId ? { appVersionId: String(versionId) } : {}),
         runId: input.runId,
+        epoch: input.epoch,
+        ownsRunState: Boolean(runtimeOptions.ownsRunState && !runtimeOptions.isLocalExecution),
         enabled: input.shouldPersistChatRound && input.stream
       });
 
@@ -439,6 +447,7 @@ export const executeAppChatRealtimeRun = async ({
         await tryHandoffWorkerOnShutdown({
           stopped: dispatchRes.stopped,
           stoppedByUser: dispatchRes.stoppedByUser,
+          allowHandoff: !hotInterruptController?.hasTouchedActiveRun(),
           tryShutdownHandoff
         })
       ) {
@@ -752,6 +761,8 @@ export const executeAppTestRealtimeRun = async ({
         chatId: input.chatId,
         aiChatItemDataId: input.responseChatItemId,
         runId: input.runId,
+        epoch: input.epoch,
+        ownsRunState: Boolean(runtimeOptions.ownsRunState && !runtimeOptions.isLocalExecution),
         enabled: input.shouldPersistChatRound
       });
 
@@ -816,6 +827,7 @@ export const executeAppTestRealtimeRun = async ({
         await tryHandoffWorkerOnShutdown({
           stopped: dispatchRes.stopped,
           stoppedByUser: dispatchRes.stoppedByUser,
+          allowHandoff: !hotInterruptController?.hasTouchedActiveRun(),
           tryShutdownHandoff
         })
       ) {

@@ -44,6 +44,8 @@ import {
   WorkflowCommandMux,
   type WorkflowHotInterruptController
 } from '@fastgpt/service/core/workflow/interrupt/hotChannel';
+import { WorkflowEpochSupersededError } from '@fastgpt/service/core/workflow/transport/epochAuthority';
+import * as workflowRunStateMod from '@fastgpt/dal/redis/workflow/runState';
 import { createInMemoryHotInterruptController } from './testUtils/inMemoryHotInterrupt';
 import {
   graphEdge,
@@ -1895,15 +1897,21 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     }
   });
 
-  it('serializes 12-way concurrent early-push interrupt registrations without CAS drops and cleans up activeRun immediately on stop', async () => {
+  it('serializes 12-way concurrent early-push interrupt registrations without CAS drops and delegates activeRun cleanup to workerRunner on stop', async () => {
     let activeWriters = 0;
     let maxConcurrentWriters = 0;
     const registeredIds: string[] = [];
 
+    const writeOrder: string[] = [];
+    const markNonReplaySpy = vi.fn(async () => {
+      writeOrder.push('markNonReplayable');
+      return 'ok' as const;
+    });
     const fakeRepo = {
       findActiveRunByChat: vi.fn(async () => null),
       initActiveRun: vi.fn(async () => undefined),
       registerActiveRunInterrupt: vi.fn(async ({ entry }: { entry: PendingInterruptEntry }) => {
+        if (writeOrder.length < 2) writeOrder.push('registerActiveRunInterrupt');
         activeWriters += 1;
         maxConcurrentWriters = Math.max(maxConcurrentWriters, activeWriters);
         await new Promise((r) => setTimeout(r, 2));
@@ -1927,9 +1935,12 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       runId: 'run-12-way',
       aiChatItemDataId: 'ai-12-way',
       checkpointRepo: fakeRepo,
-      mux: fakeMux
+      mux: fakeMux,
+      markRunNonReplayable: markNonReplaySpy
     }))!;
     expect(controller).toBeDefined();
+    expect(controller.hasTouchedActiveRun()).toBe(false);
+    expect(markNonReplaySpy).not.toHaveBeenCalled();
 
     const entries = Array.from({ length: 12 }, (_, idx) => ({
       interruptId: `int-fanout-${idx}`,
@@ -1949,8 +1960,12 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
     expect(results.every(Boolean)).toBe(true);
     expect(maxConcurrentWriters).toBe(1);
     expect(registeredIds).toHaveLength(12);
+    expect(controller.hasTouchedActiveRun()).toBe(true);
+    expect(markNonReplaySpy).toHaveBeenCalledTimes(1);
+    expect(writeOrder).toEqual(['markNonReplayable', 'registerActiveRunInterrupt']);
 
-    // 停流/取消中断时，queue 退出前主动清理 activeRun
+    // 停流/取消中断时，queue.finally 仅停本地 Pub/Sub 监听，绝不直接清 DB activeRun（由 workerRunner 获终态权后统一清理）
+    const stopListeningSpy = vi.spyOn(controller, 'stopListening');
     const cleanupSpy = vi.spyOn(controller, 'cleanup');
     const stopController = new AbortController();
     stopController.abort();
@@ -1963,10 +1978,9 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
         stopSignal: stopController.signal
       }
     });
-    expect(cleanupSpy).toHaveBeenCalled();
-    expect(fakeRepo.clearActiveRun).toHaveBeenCalledWith(
-      expect.objectContaining({ chatId: 'chat-12-way', runId: 'run-12-way' })
-    );
+    expect(stopListeningSpy).toHaveBeenCalled();
+    expect(cleanupSpy).not.toHaveBeenCalled();
+    expect(fakeRepo.clearActiveRun).not.toHaveBeenCalled();
 
     // #5a 瞬态失败重试与 registerChain 栅栏：首次 clearActiveRun 失败不置 sealed=true，二次 cleanup() 仍重试并成功后幂等；
     // cleanup()/tryBeginClosing() 调 DB 前等待在途 registerActiveInterrupt 完成。
@@ -2145,6 +2159,180 @@ describe('Parallel interactive workflow hot/cold dual-mode engine', () => {
       expect([spies[1].mock.calls.length, spies[2].mock.calls.length]).toEqual([2, 0]);
     } finally {
       spies.forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('fails closed on nonReplayable conflict/missing/error: throws WorkflowEpochSupersededError only on conflict, preserves ordinary errors for missing/Redis failure, and skips Redis when ownsRunState=false', async () => {
+    const fakeMux = {
+      subscribe: vi.fn(async () => async () => undefined)
+    };
+    const makeEntry = (interruptId: string): PendingInterruptEntry => ({
+      interruptId,
+      scopePath: 'root/a',
+      priority: 1,
+      rootEntryNodeId: 'a',
+      sourceNodeId: 'a',
+      prompt: {
+        type: 'userSelect',
+        params: { description: 'Pick', userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+      }
+    });
+    const makeRepo = () => ({
+      findActiveRunByChat: vi.fn(async () => null),
+      initActiveRun: vi.fn(async () => undefined),
+      registerActiveRunInterrupt: vi.fn(async () => true),
+      ackQueuedAnswers: vi.fn(async () => 0),
+      trySealActiveRun: vi.fn(async () => ({ status: 'sealed' as const })),
+      clearActiveRun: vi.fn(async () => undefined)
+    });
+
+    // 1a. initActiveRun 阶段 markNonReplayable 返回 conflict：抛 WorkflowEpochSupersededError，0 DB 写、0 clearActiveRun
+    const conflictRepo = makeRepo();
+    const conflictMark = vi.fn(async () => 'conflict' as const);
+    await expect(
+      createWorkflowHotInterruptController({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: '507f1f77bcf86cd799439011',
+        chatId: 'chat-fail-closed-init',
+        teamId: '507f1f77bcf86cd799439012',
+        runId: 'run-fail-closed-init',
+        epoch: 1,
+        ownsRunState: true,
+        aiChatItemDataId: 'ai-fail-closed-init',
+        initialActiveEntries: [makeEntry('int-init-1')],
+        checkpointRepo: conflictRepo,
+        mux: fakeMux,
+        markRunNonReplayable: conflictMark
+      })
+    ).rejects.toBeInstanceOf(WorkflowEpochSupersededError);
+    expect(conflictMark).toHaveBeenCalledWith('run-fail-closed-init', 1);
+    expect(conflictRepo.initActiveRun).not.toHaveBeenCalled();
+    expect(conflictRepo.clearActiveRun).not.toHaveBeenCalled();
+
+    // 1b. initActiveRun 阶段 markNonReplayable 返回 missing 或 Redis 瞬态报错：0 DB 写，但严禁误抛 WorkflowEpochSupersededError
+    for (const [label, markFn, expectedMsg] of [
+      ['missing', vi.fn(async () => 'missing' as const), 'Workflow run state missing'],
+      [
+        'redis-err',
+        vi.fn(async () => {
+          throw new Error('redis ETIMEDOUT');
+        }),
+        'redis ETIMEDOUT'
+      ]
+    ] as const) {
+      const repo = makeRepo();
+      const caught = await createWorkflowHotInterruptController({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: '507f1f77bcf86cd799439011',
+        chatId: `chat-fail-${label}`,
+        teamId: '507f1f77bcf86cd799439012',
+        runId: `run-fail-${label}`,
+        epoch: 1,
+        ownsRunState: true,
+        aiChatItemDataId: `ai-fail-${label}`,
+        initialActiveEntries: [makeEntry('int-init-1')],
+        checkpointRepo: repo,
+        mux: fakeMux,
+        markRunNonReplayable: markFn
+      }).catch((err: unknown) => err);
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(WorkflowEpochSupersededError);
+      expect((caught as Error).message).toContain(expectedMsg);
+      expect(repo.initActiveRun).not.toHaveBeenCalled();
+      expect(repo.clearActiveRun).not.toHaveBeenCalled();
+    }
+
+    // 2. registerActiveInterrupt 在 WorkflowQueue.run() 内被失权拦截：不吞错、不写 DB、不调 trySealActiveRun / clearActiveRun
+    const regRepo = makeRepo();
+    const staleMark = vi.fn(async () => 'conflict' as const);
+    const staleController = (await createWorkflowHotInterruptController({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '507f1f77bcf86cd799439011',
+      chatId: 'chat-fail-closed-reg',
+      teamId: '507f1f77bcf86cd799439012',
+      runId: 'run-fail-closed-reg',
+      epoch: 1,
+      ownsRunState: true,
+      aiChatItemDataId: 'ai-fail-closed-reg',
+      checkpointRepo: regRepo,
+      mux: fakeMux,
+      markRunNonReplayable: staleMark
+    }))!;
+    const sealSpy = vi.spyOn(staleController, 'tryBeginClosing');
+    const diamond = makeDiamondInteractiveGraph();
+    await expect(
+      runGraph({
+        nodes: structuredClone(diamond.nodes),
+        edges: structuredClone(diamond.edges),
+        overrides: { hotInterruptController: staleController }
+      })
+    ).rejects.toBeInstanceOf(WorkflowEpochSupersededError);
+    expect(staleMark).toHaveBeenCalledWith('run-fail-closed-reg', 1);
+    expect(staleController.hasTouchedActiveRun()).toBe(false);
+    expect(regRepo.registerActiveRunInterrupt).not.toHaveBeenCalled();
+    expect(regRepo.trySealActiveRun).not.toHaveBeenCalled();
+    expect(regRepo.clearActiveRun).not.toHaveBeenCalled();
+    expect(sealSpy).not.toHaveBeenCalled();
+
+    // 2b. 子节点/嵌套容器内抛出的 WorkflowEpochSupersededError 也必须被 isFatalRethrowError 原样上抛，严禁转为节点错误并进入 tryBeginClosing
+    const nestedToolSpy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.toolParams)
+      .mockRejectedValueOnce(new WorkflowEpochSupersededError('run-nested-superseded', 1));
+    const nestedSealSpy = vi.fn(async () => ({ status: 'closing' as const }));
+    try {
+      await expect(
+        runGraph({
+          nodes: [
+            graphNode({
+              id: 'start',
+              name: 'Start',
+              type: FlowNodeTypeEnum.workflowStart,
+              isEntry: true,
+              outputs: [NodeOutputKeyEnum.userChatInput]
+            }),
+            graphNode({
+              id: 'nestedNode',
+              name: 'Nested',
+              type: FlowNodeTypeEnum.toolParams,
+              outputs: []
+            })
+          ],
+          edges: [graphEdge({ source: 'start', target: 'nestedNode' })],
+          overrides: {
+            hotInterruptController: {
+              ...staleController,
+              tryBeginClosing: nestedSealSpy
+            }
+          }
+        })
+      ).rejects.toBeInstanceOf(WorkflowEpochSupersededError);
+      expect(nestedSealSpy).not.toHaveBeenCalled();
+    } finally {
+      nestedToolSpy.mockRestore();
+    }
+
+    // 3. ownsRunState=false（本地 fallback 无 wf:run 键）：跳过 Redis 标位但仍置 touchedActiveRun=true 并正常注册
+    const redisMarkSpy = vi.spyOn(workflowRunStateMod, 'markWorkflowRunNonReplayable');
+    try {
+      const localRepo = makeRepo();
+      const localController = (await createWorkflowHotInterruptController({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: '507f1f77bcf86cd799439011',
+        chatId: 'chat-local-no-runstate',
+        teamId: '507f1f77bcf86cd799439012',
+        runId: 'run-local-no-runstate',
+        epoch: 1,
+        ownsRunState: false,
+        aiChatItemDataId: 'ai-local-no-runstate',
+        checkpointRepo: localRepo,
+        mux: fakeMux
+      }))!;
+      expect(await localController.registerActiveInterrupt(makeEntry('int-local-1'))).toBe(true);
+      expect(redisMarkSpy).not.toHaveBeenCalled();
+      expect(localController.hasTouchedActiveRun()).toBe(true);
+      expect(localRepo.registerActiveRunInterrupt).toHaveBeenCalledTimes(1);
+    } finally {
+      redisMarkSpy.mockRestore();
     }
   });
 });

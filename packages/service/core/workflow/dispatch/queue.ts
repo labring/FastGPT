@@ -55,6 +55,7 @@ import type {
 } from '../checkpoint/type';
 import { sortPendingInterrupts } from '../checkpoint/context';
 import type { WorkflowHotInterruptController } from '../interrupt/hotChannel';
+import { WorkflowEpochSupersededError } from '../transport/epochAuthority';
 import {
   applyInteractiveAnswerToPersistedCard,
   buildClientInteractiveCardFromInterrupt,
@@ -156,6 +157,9 @@ type NodeResponseCompleteType = Omit<NodeResponseType, 'responseData'> & {
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
   failed?: boolean;
 };
+
+export const isFatalRethrowError = (error: unknown): boolean =>
+  isDbTransactionOutcomeUnknownError(error) || error instanceof WorkflowEpochSupersededError;
 
 /** 在 `streamReset` 清泡续跑命中已完成节点备忘时，按顺序回放已过审的可见输出到当前 SSE 流。 */
 const replayMemoizedVisibleOutput = ({
@@ -1064,8 +1068,8 @@ export class WorkflowQueue {
         schedule.claim(task);
         const job = this.dispatch(node, task)
           .catch((error) => {
-            if (isDbTransactionOutcomeUnknownError(error)) {
-              // DAL I3 提交结果未知异常（如 OB 6225）严禁吞进运行摘要 errorCount，必须立即中止并待在途任务收敛后原样上抛。
+            if (isFatalRethrowError(error)) {
+              // DAL I3 提交结果未知异常（如 OB 6225）或失权旧 Epoch 异常严禁吞进运行摘要，须立即中止并原样上抛。
               fatalUnknownError ??= error;
               this.halted = true;
               abort.abort();
@@ -1093,7 +1097,7 @@ export class WorkflowQueue {
         }
       }
     } catch (error) {
-      if (isDbTransactionOutcomeUnknownError(error)) {
+      if (isFatalRethrowError(error)) {
         fatalUnknownError ??= error;
         this.halted = true;
         abort.abort();
@@ -1104,15 +1108,9 @@ export class WorkflowQueue {
     } finally {
       cleanupStopListener?.();
       await Promise.allSettled(running);
-      // 主动停止、异常中断或预算耗尽跳过正常 tryBeginClosing 封口时，必须在 saveChat 与释放租约前立即清理 activeRun，
-      // 彻底封死并发热提交先返回 200 后静默丢答案的竞态窗口；若命中 DAL I3 未知提交异常则仅停本地监听，避免篡改共享状态。
-      if (fatalUnknownError !== undefined) {
-        await this.hotInterruptController?.stopListening().catch(() => undefined);
-      } else if (this.isStopping() || this.halted || budget.exhausted || this.fatalError) {
-        await this.hotInterruptController?.cleanup().catch(() => undefined);
-      } else {
-        await this.hotInterruptController?.stopListening().catch(() => undefined);
-      }
+      // 队列收尾仅停止本地 Pub/Sub 监听；DB activeRun 清理统一收口到 workerRunner 在确认持有终态权后执行，
+      // 防止失权旧 Epoch 或 DAL I3 未知提交异常在 finally 中误删新 Epoch 的 activeRun。
+      await this.hotInterruptController?.stopListening().catch(() => undefined);
       if (!fatalUnknownError && budget.exhausted) fail(new UserError(budget.exhausted));
       this.closed = true;
     }
@@ -1601,11 +1599,8 @@ export class WorkflowQueue {
               return {};
             }
             const result = raceResult.value;
-            // 兜底防御：任何节点即使将 DAL I3（6225）返回为 rawError，父队列也必须立即原样上抛，严禁按普通错误或 catchError 吞掉。
-            if (
-              Object.hasOwn(result, 'rawError') &&
-              isDbTransactionOutcomeUnknownError(result.rawError)
-            ) {
+            // 兜底防御：任何节点即使将 DAL I3（6225）或失权旧 Epoch 异常返回为 rawError，父队列也必须立即原样上抛，严禁按普通错误或 catchError 吞掉。
+            if (Object.hasOwn(result, 'rawError') && isFatalRethrowError(result.rawError)) {
               throw result.rawError;
             }
             // 原始异常缺少故障详情时补展示文本；错误分支的数据不参与异常判定。
@@ -1674,7 +1669,7 @@ export class WorkflowQueue {
               ).filter(Boolean)
             };
           } catch (error) {
-            if (isDbTransactionOutcomeUnknownError(error)) {
+            if (isFatalRethrowError(error)) {
               throw error;
             }
             const errorText = getErrText(error);

@@ -80,6 +80,8 @@ import { useChatAuthApiTarget } from '@/web/core/chat/utils';
 import {
   createCapturedStopHandlers,
   createInterruptSessionState,
+  drainPendingAttachOnResumeSettled,
+  drainPendingInterruptAttach,
   executeInterruptSubmit,
   invalidateInterruptSession,
   requestStopAndAbortClient,
@@ -495,14 +497,27 @@ const ChatBox = ({
   const recoverDisconnectedStreamRef = useRef<
     ((recovery: ChatStreamDisconnectRecovery) => boolean) | undefined
   >(undefined);
-  const handleStreamDisconnected = useMemoizedFn((recovery: ChatStreamDisconnectRecovery) =>
-    Boolean(recoverDisconnectedStreamRef.current?.(recovery))
+  const attachInterruptStreamRef = useRef<
+    ((options?: { allowWhenChatting?: boolean }) => boolean) | undefined
+  >(undefined);
+  const consumePendingAttachOnDisconnect = useMemoizedFn(() =>
+    drainPendingInterruptAttach({
+      session: interruptSessionRef.current,
+      attach: () => Boolean(attachInterruptStreamRef.current?.({ allowWhenChatting: true }))
+    })
   );
+  const handleStreamDisconnected = useMemoizedFn((recovery: ChatStreamDisconnectRecovery) => {
+    if (consumePendingAttachOnDisconnect()) {
+      return true;
+    }
+    return Boolean(recoverDisconnectedStreamRef.current?.(recovery));
+  });
 
   const {
     abortRequest,
     getActiveGenerateStopTarget,
     flushGeneratingMessages,
+    captureActiveAiBubbleBaseline,
     resetActiveAiBubble,
     resetStreamEpochTracker,
     generatingMessage,
@@ -615,6 +630,20 @@ const ChatBox = ({
       chatId: string;
       completedRecords?: ChatSiteItemType[];
     }) => {
+      const isActiveTarget =
+        activeSourceKeyRef.current === settledSourceKey &&
+        activeChatIdRef.current === settledChatId;
+      if (
+        drainPendingAttachOnResumeSettled({
+          session: interruptSessionRef.current,
+          isActiveTarget,
+          hasActiveResumeController: Boolean(resumeController.current),
+          attach: (options) => Boolean(attachInterruptStreamRef.current?.(options))
+        })
+      ) {
+        return;
+      }
+
       await settlePendingInterruptIds({
         targetSourceKey: settledSourceKey,
         targetChatId: settledChatId,
@@ -630,27 +659,32 @@ const ChatBox = ({
     recoverDisconnectedStream,
     attachInterruptStream,
     getActiveResumeStopTarget
-  } =
-    useChatResume({
-      enableAutoResume: resolvedFeatures.autoResume,
-      isReady,
-      resumeTargetAiDataId,
-      activeSourceKeyRef,
-      activeChatIdRef,
-      resumedChatTargetRef,
-      resumeControllerRef: resumeController,
-      generatingMessage,
-      flushGeneratingMessages,
-      resetActiveAiBubble,
-      resetStreamEpochTracker,
-      scrollToBottom: autoScrollToBottom,
-      finishChatGenerateStatus,
-      onChatGeneratingConflictRecovered,
-      onResumeSettled
-    });
+  } = useChatResume({
+    enableAutoResume: resolvedFeatures.autoResume,
+    isReady,
+    resumeTargetAiDataId,
+    activeSourceKeyRef,
+    activeChatIdRef,
+    resumedChatTargetRef,
+    resumeControllerRef: resumeController,
+    generatingMessage,
+    flushGeneratingMessages,
+    captureActiveAiBubbleBaseline,
+    resetActiveAiBubble,
+    resetStreamEpochTracker,
+    scrollToBottom: autoScrollToBottom,
+    finishChatGenerateStatus,
+    onResumeStart: () => {
+      interruptSessionRef.current.pendingAttach = false;
+    },
+    onBeforeReconnectBackoff: consumePendingAttachOnDisconnect,
+    onChatGeneratingConflictRecovered,
+    onResumeSettled
+  });
   useLayoutEffect(() => {
     recoverDisconnectedStreamRef.current = recoverDisconnectedStream;
-  }, [recoverDisconnectedStream]);
+    attachInterruptStreamRef.current = attachInterruptStream;
+  }, [recoverDisconnectedStream, attachInterruptStream]);
   const requestStopChat = useMemoizedFn(async () => {
     const targetSourceKey = sourceKey;
     const targetChatId = chatId;
@@ -708,11 +742,11 @@ const ChatBox = ({
   }, [chatGeneratingConflict, isChatting, recoverChatGeneratingConflict]);
 
   useEffect(() => {
-    if (!interruptSessionRef.current.pendingAttach || isChatting || resumeController.current)
-      return;
-
-    interruptSessionRef.current.pendingAttach = false;
-    attachInterruptStream();
+    drainPendingInterruptAttach({
+      session: interruptSessionRef.current,
+      canAttach: !isChatting && !resumeController.current,
+      attach: () => attachInterruptStream()
+    });
   }, [attachInterruptStream, chatBoxData.chatGenerateStatus, isChatting]);
 
   useEffect(() => {

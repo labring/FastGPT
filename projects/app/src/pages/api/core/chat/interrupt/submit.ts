@@ -387,7 +387,7 @@ async function handler(
           }
 
           // 写入热收件箱前再次确认当前轮次未被主动停止，杜绝与 /api/v2/chat/stop 并发时假成功返 200 后丢答案。
-          if (await shouldWorkflowStop({ ...chatSource, chatId })) {
+          if (await shouldWorkflowStop({ ...chatSource, chatId, runId: activeLease.runId })) {
             throw ChatErrEnum.chatIsGenerating;
           }
 
@@ -585,6 +585,7 @@ async function handler(
         isAnonymousVisitor,
         isPlugin,
         shouldGenerateTitle: false,
+        supportsStreamReset: true,
         originIp,
         workflowUserQuestion,
         newHistories: histories,
@@ -624,14 +625,33 @@ async function handler(
           if (!leaseValue || !releaseLease) return undefined;
           leaseHandedOff = true;
           return () => releaseLease();
+        },
+        handoffLocalLease: () => {
+          if (leaseValue && preparedRound?.handoffGenerationLease) {
+            leaseHandedOff = true;
+            preparedRound.handoffGenerationLease();
+          }
         }
       });
       void handle.promise.catch(() => undefined);
     } else {
-      await transport.enqueue({ input: runInput });
-      if (leaseValue && preparedRound.handoffGenerationLease) {
-        leaseHandedOff = true;
-        preparedRound.handoffGenerationLease();
+      try {
+        await transport.enqueue({ input: runInput });
+        if (leaseValue && preparedRound.handoffGenerationLease) {
+          leaseHandedOff = true;
+          preparedRound.handoffGenerationLease();
+        }
+      } catch (enqueueErr) {
+        if (
+          isWorkflowServiceUnavailableError(enqueueErr) &&
+          enqueueErr.reason === 'enqueue_indeterminate' &&
+          leaseValue &&
+          preparedRound.handoffGenerationLease
+        ) {
+          leaseHandedOff = true;
+          preparedRound.handoffGenerationLease();
+        }
+        throw enqueueErr;
       }
     }
 

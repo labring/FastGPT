@@ -1,4 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
   workflowRealtimeMQService,
@@ -134,14 +136,20 @@ export type RealtimeWorkerExecutionOptions = {
 export const tryHandoffWorkerOnShutdown = async ({
   stopped,
   stoppedByUser,
+  allowHandoff = true,
   tryShutdownHandoff
 }: {
   stopped?: boolean;
   stoppedByUser?: boolean;
+  allowHandoff?: boolean;
   tryShutdownHandoff: () => Promise<boolean>;
 }): Promise<boolean> =>
   Boolean(
-    stopped && !stoppedByUser && getWorkflowShutdownSignal().aborted && (await tryShutdownHandoff())
+    allowHandoff &&
+    stopped &&
+    !stoppedByUser &&
+    getWorkflowShutdownSignal().aborted &&
+    (await tryShutdownHandoff())
   );
 
 /**
@@ -421,7 +429,7 @@ export const settleInterruptedChatRound = async ({
       sourceType,
       sourceId,
       chatId,
-      responseChatItemId,
+      ...(shouldFinalizePreparedRound && responseChatItemId ? { responseChatItemId } : {}),
       error,
       generationGuard,
       metadataPatch: {
@@ -565,6 +573,20 @@ export const settleInterruptedRealtimeRun = async ({
         settlementStatus
       });
       return;
+    }
+
+    // 中断结算确认后在释租前清理死 activeRun（保留底层冷断点并物理删空壳），防止后续提交撞孤儿 activeRun 持续 409。
+    if (isPersistedChatRound(input)) {
+      try {
+        await injectRepo(ChatCheckpointRepoToken).clearActiveRun?.({
+          sourceType,
+          sourceId,
+          chatId: input.chatId,
+          runId: input.runId
+        });
+      } catch {
+        // best-effort 清理：不影响中断终态发布与释租。
+      }
     }
 
     const serializedError = serializeWorkflowTransportError(interruptError);

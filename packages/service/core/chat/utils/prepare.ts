@@ -704,7 +704,10 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       sourceId: params.sourceId,
       chatId
     });
-    const { stopped } = await runEntryModerationWithStop(responseChatItemId, runId);
+    const { stopped } = await runEntryModerationWithStop({
+      moderationResponseChatItemId: responseChatItemId,
+      runId
+    });
     return {
       chatId,
       responseChatItemId,

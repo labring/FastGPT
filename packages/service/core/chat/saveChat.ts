@@ -25,9 +25,11 @@ import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
-import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import type {
+  ChatItemInteractiveEntryPatch,
+  ChatItemProjectedDTO
+} from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import type { ChatItemInteractiveEntryPatch } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { PersistedInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';

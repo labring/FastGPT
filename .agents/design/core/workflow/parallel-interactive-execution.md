@@ -124,6 +124,7 @@ version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
 - **崩溃天然安全与 At-Most-Once 重启边界**：
   - 残余租约期内，`POST /api/core/chat/interrupt/submit` 写库前先向 `wf:cmd:{runId}` 发送无副作用 `'probe'` 探测存活订阅者（连续 2 次精确返回 `0` 判定原 Worker 已死，直接返 `409 chatIsGenerating`，绝不写 `queuedAnswers`/`consumedInterruptIds` 返假 200，也不误删他端租约防脑裂）；
   - 租约过期后，`preChatRound` 在确认抢占全新真实生成租约后通过 `clearActiveRun`（空壳兜底 CAS `deleteByChat`）清理崩溃残留的孤儿 `activeRun`：若底层存在冷断点（如 `[A, B]`）则完整保留 `pendingInterrupts`/`scopes` 正常冷接管并解除版本漂移清理阻断；若为全新轮次在途慢分支被 `SIGKILL` 遗留的空壳，按 FastGPT At-Most-Once 原则不重放慢分支，旧卡重提明确返 `409 chatInterruptExpired` 且自动清净孤儿文档。
+  - **跨 Epoch 重放安全边界（与 BullMQ Phase 2 协同）**：普通无交互运行与冷暂停后未触达热通道的运行 100% 保留 PR #9098 的 Step Memo Replay 与优雅停机交接；一旦某次运行写入 `activeRun`（`initActiveRun` / `registerActiveInterrupt`），写入前即原子在 `wf:run:{runId}` 置 `nonReplayable = '1'`，关闭该次运行的停机交接与 Epoch ≥ 2 自动重放，改走安全终态结算并通过 `clearActiveRun` 清理孤儿 `activeRun`、保留底层冷断点供用户显式重提。
 
 ### 4.2 单文档 `version` CAS 线性化原语
 

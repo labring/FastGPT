@@ -250,7 +250,8 @@ export const cancelChatActiveInterrupts = async ({
 
     await setAgentRuntimeStop({
       ...chatSource,
-      chatId
+      chatId,
+      ...(leaseState.runId ? { runId: leaseState.runId } : {})
     });
     triggeredStop = true;
     if (leaseState.runId) {

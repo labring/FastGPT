@@ -88,6 +88,8 @@ type BuildAppChatWorkflowRunInputParams = {
   isPlugin: boolean;
   pluginFixedTitle?: string;
   shouldGenerateTitle?: boolean;
+  /** 可选覆盖流重置能力声明（缺省按请求头 `x-fastgpt-stream-reset` 判定，供 `/interrupt/submit` 冷附着显式透传）。 */
+  supportsStreamReset?: boolean;
   originIp?: string;
   workflowUserQuestion: UserChatItemType;
   newHistories: HistoricalChatItemType[];
@@ -141,6 +143,7 @@ export const buildAppChatWorkflowRunInput = (
     isPlugin,
     pluginFixedTitle,
     shouldGenerateTitle = Boolean(preparedRound.shouldGenerateTitle),
+    supportsStreamReset,
     originIp,
     workflowUserQuestion,
     newHistories,
@@ -191,6 +194,10 @@ export const buildAppChatWorkflowRunInput = (
       ? String(publishSource.id)
       : undefined;
 
+  const resolvedSupportsStreamReset =
+    supportsStreamReset ??
+    (stream && req.headers[STREAM_RESET_REQUEST_HEADER] === STREAM_RESET_REQUEST_HEADER_ENABLED);
+
   const runInput: WorkflowAppChatRunInput = {
     kind: 'appChat',
     apiVersion,
@@ -208,9 +215,7 @@ export const buildAppChatWorkflowRunInput = (
     ...(preparedRound.chatEpochArmed !== undefined
       ? { chatEpochArmed: preparedRound.chatEpochArmed }
       : {}),
-    ...(stream && req.headers[STREAM_RESET_REQUEST_HEADER] === STREAM_RESET_REQUEST_HEADER_ENABLED
-      ? { supportsStreamReset: true }
-      : {}),
+    ...(resolvedSupportsStreamReset ? { supportsStreamReset: true } : {}),
     shouldGenerateTitle,
     ...(pluginFixedTitle ? { fixedTitle: pluginFixedTitle } : {}),
     ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
