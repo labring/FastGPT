@@ -2,11 +2,17 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
+import {
+  asRedisLogicalKey,
+  createRedisLogicalKey,
+  redisCacheAdapter,
+  type RedisCacheAdapter
+} from '../adapter';
 import { RedisInvalidArgumentError } from '../runtime/errors';
 import type { RedisCacheLogger } from '../types';
 
 const WORKFLOW_STOP_SIGNAL_PREFIX = 'agent_runtime_stopping';
+const WORKFLOW_STOP_RECEIPT_NAMESPACE = 'agent_runtime_stop_receipt';
 export const WORKFLOW_STOP_SIGNAL_TTL_SECONDS = 60;
 /** 绑定 `runId` 的停止信号 TTL（秒），与 `wf:run` / `wf:input` 对齐 600s，防止跨代排队/停机交接窗口过期失效。 */
 export const WORKFLOW_RUN_STOP_SIGNAL_TTL_SECONDS = 600;
@@ -37,6 +43,12 @@ export const WorkflowStopSignalParamsSchema = z.object({
 });
 
 export type WorkflowStopSignalParams = z.infer<typeof WorkflowStopSignalParamsSchema>;
+
+export const WorkflowRunStopReceiptParamsSchema = WorkflowStopSignalParamsSchema.extend({
+  runId: z.string().min(1)
+});
+
+export type WorkflowRunStopReceiptParams = z.infer<typeof WorkflowRunStopReceiptParamsSchema>;
 
 const buildRunScopedStopPrefix = (runId: string): string =>
   `${RUN_SCOPED_STOP_VALUE_PREFIX}${encodeURIComponent(runId)}:`;
@@ -86,6 +98,36 @@ export const getWorkflowStopSignalKey = ({
   );
 };
 
+/** 构造独立命名空间、按 runId 隔离的短 TTL 停止回执 logical key（RFC3986 逐段转义防碰撞，不被 clear 删除）。 */
+export const getWorkflowRunStopReceiptKey = ({
+  sourceType,
+  sourceId,
+  chatId,
+  runId
+}: WorkflowRunStopReceiptParams) => {
+  const parsed = WorkflowRunStopReceiptParamsSchema.safeParse({
+    sourceType,
+    sourceId,
+    chatId,
+    runId
+  });
+  if (!parsed.success) {
+    throw new RedisInvalidArgumentError({
+      operation: 'workflowStopSignal.receiptKey',
+      message: 'sourceType, sourceId, chatId and runId must be non-empty strings'
+    });
+  }
+  return createRedisLogicalKey({
+    namespace: WORKFLOW_STOP_RECEIPT_NAMESPACE,
+    segments: [
+      parsed.data.sourceType,
+      normalizeEntityId(parsed.data.sourceId),
+      parsed.data.chatId,
+      parsed.data.runId
+    ]
+  });
+};
+
 /**
  * workflow 与 auxiliary generation 共用的停止信号 Cache。
  *
@@ -101,41 +143,50 @@ export class WorkflowStopSignalCache {
     this.logger = logger;
   }
 
-  /** 设置停止标记（携带 `runId` 时 TTL 为 600s，传统纯 UUID 保持 60s），每次写入使用不同版本避免迟到清理误删；写入错误上抛。 */
+  /** 设置停止标记（携带 `runId` 时经单次 MULTI/EXEC 原子写入 600s 主停止键与 60s 停止回执，无 `runId` 保持 60s 单键）；写入错误上抛。 */
   async set(params: WorkflowStopSignalParams) {
     const key = getWorkflowStopSignalKey(params);
-    const hasRunId = params.runId !== undefined;
-    const value = hasRunId
-      ? `${buildRunScopedStopPrefix(params.runId!)}${randomUUID()}`
-      : randomUUID();
-    const ttlSeconds = hasRunId
-      ? WORKFLOW_RUN_STOP_SIGNAL_TTL_SECONDS
-      : WORKFLOW_STOP_SIGNAL_TTL_SECONDS;
+    const { runId } = params;
+    if (runId !== undefined) {
+      await this.redis.setPair({
+        first: {
+          key,
+          value: `${buildRunScopedStopPrefix(runId)}${randomUUID()}`,
+          ttlMs: WORKFLOW_RUN_STOP_SIGNAL_TTL_SECONDS * 1000
+        },
+        second: {
+          key: getWorkflowRunStopReceiptKey({ ...params, runId }),
+          value: '1',
+          ttlMs: WORKFLOW_STOP_SIGNAL_TTL_SECONDS * 1000
+        }
+      });
+      return;
+    }
     await this.redis.set({
       key,
-      value,
-      ttlMs: ttlSeconds * 1000
+      value: randomUUID(),
+      ttlMs: WORKFLOW_STOP_SIGNAL_TTL_SECONDS * 1000
     });
   }
 
   /**
    * 检查停止标记；Redis 读取故障按 false 降级。
    * 当写入侧与读取侧均携带 runId 时仅精确命中同 runId；任一侧未携带 runId 时按兼容模式放行（滚动升级平滑过渡）。
+   * 传 `includeRunReceipt: true` 时单次 MGET 同时读取主停止键与同 runId 短 TTL 停止回执。
    */
-  async isStopping(params: WorkflowStopSignalParams) {
+  async isStopping(params: WorkflowStopSignalParams, options?: { includeRunReceipt?: boolean }) {
     const key = getWorkflowStopSignalKey(params);
+    const { runId } = params;
     try {
-      const result = await this.redis.get(key);
-      if (result === null) {
-        return false;
+      const [result, receipt] =
+        options?.includeRunReceipt && runId !== undefined
+          ? await this.redis.getMany([key, getWorkflowRunStopReceiptKey({ ...params, runId })])
+          : [await this.redis.get(key), null];
+      if (result !== null) {
+        const signalRunId = runId !== undefined ? parseWorkflowStopSignalRunId(result) : undefined;
+        if (signalRunId === undefined || signalRunId === runId) return true;
       }
-      if (params.runId !== undefined) {
-        const signalRunId = parseWorkflowStopSignalRunId(result);
-        if (signalRunId !== undefined) {
-          return signalRunId === params.runId;
-        }
-      }
-      return true;
+      return receipt !== null;
     } catch (error) {
       this.logger.warn('Workflow stop signal read failed open', { key, error });
       return false;

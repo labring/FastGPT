@@ -95,10 +95,16 @@ vi.mock('@fastgpt/service/core/workflow/checkpoint/service', async (importOrigin
     deleteByChat: mocks.deleteCheckpointByChat
   }
 }));
-vi.mock('@fastgpt/service/core/chat/stop', () => ({
-  setAgentRuntimeStop: mocks.setAgentRuntimeStop,
-  shouldWorkflowStop: mocks.shouldWorkflowStop
-}));
+const realStopRef: {
+  mod?: typeof import('@fastgpt/service/core/chat/stop');
+} = vi.hoisted(() => ({}));
+vi.mock('@fastgpt/service/core/chat/stop', async (importOriginal) => {
+  realStopRef.mod = await importOriginal<typeof import('@fastgpt/service/core/chat/stop')>();
+  return {
+    setAgentRuntimeStop: mocks.setAgentRuntimeStop,
+    shouldWorkflowStop: mocks.shouldWorkflowStop
+  };
+});
 const realAuthHeaderRef: {
   fn?: typeof import('@/service/support/permission/auth/chatCompletion').authChatCompletionHeaderRequest;
 } = vi.hoisted(() => ({}));
@@ -1760,9 +1766,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     const doc = (t: string) => ({ _id: createEntityId(), teamId: tid, tmbId: t, source: src });
 
     const proxy = { tmbId: m.tmbId };
-    const hot = { status: ChatGenerateStatusEnum.generating, runId: 'r-hot', epoch: 1 };
     mocks.findAuthCheckBySourceChatId.mockResolvedValueOnce(doc(n.tmbId));
-    mocks.getChatGenerationLeaseState.mockResolvedValueOnce(hot);
     await expect(send({ chatId: 'c-n', authProxy: proxy })).rejects.toBe(ChatErrEnum.unAuthChat);
     const sideEffects = [mocks.enqueueActiveRunAnswers, mocks.enqueue, mocks.preChatRound];
     expect(sideEffects.map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
@@ -1785,5 +1789,88 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
         authPolicy: { isRoot: c.isRoot }
       });
     }
+  });
+
+  it('rejects delayed hot submit after stop+finally cleanup via runId receipt, keeps normal seal 200 and isolates next runId', async () => {
+    const realStop = realStopRef.mod!;
+    mocks.shouldWorkflowStop.mockImplementation((p, o) => realStop.shouldWorkflowStop(p, o));
+    const chatId = `chat-stop-receipt-${createEntityId()}`;
+    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: appId, chatId };
+    const setupHot = (runId: string) => {
+      mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+        status: ChatGenerateStatusEnum.generating,
+        runId,
+        epoch: 1
+      });
+      mocks.findActiveRunByChat.mockResolvedValueOnce({
+        runId,
+        activeInterrupts: [makeSelectEntry('int-hot-1')],
+        consumedInterruptIds: [],
+        queuedAnswers: []
+      });
+    };
+    const callHot = () =>
+      submitHandler(
+        createReq({ appId, chatId, answers: [{ interruptId: 'int-hot-1', payload: 'Yes' }] }),
+        createRes()
+      );
+
+    // 1. 停止丢弃延迟返回：写库暂停期间 stop 写入 + clearActiveRun + worker finally delAgentRuntimeStopSign 全部完成，写后复核仍凭 runId 回执拒 409
+    const runStopped = `run-stopped-${createEntityId()}`;
+    const enqEntered = Promise.withResolvers<void>();
+    const enqRelease = Promise.withResolvers<void>();
+    setupHot(runStopped);
+    mocks.notifyWorkflowCommandWake.mockClear();
+    mocks.enqueueActiveRunAnswers.mockImplementationOnce(async () => {
+      enqEntered.resolve();
+      await enqRelease.promise;
+      return { status: 'accepted', acceptedInterruptIds: ['int-hot-1'], runId: runStopped };
+    });
+    const stoppedSubmit = callHot();
+    await enqEntered.promise;
+    await realStop.setAgentRuntimeStop({ ...scope, runId: runStopped });
+    await realStop.delAgentRuntimeStopSign({ ...scope, runId: runStopped });
+    expect(await realStop.shouldWorkflowStop({ ...scope, runId: runStopped })).toBe(false);
+    enqRelease.resolve();
+    await expect(stoppedSubmit).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    expect(mocks.notifyWorkflowCommandWake).not.toHaveBeenCalled();
+
+    // 2. 正常消费封口延迟返回：Worker 正常消费并封口、退订(0 订阅者)、释租、finally 清理完毕，写后复核无停止回执仍返回 200
+    const runNormal = `run-normal-${createEntityId()}`;
+    const okEntered = Promise.withResolvers<void>();
+    const okRelease = Promise.withResolvers<void>();
+    setupHot(runNormal);
+    mocks.enqueueActiveRunAnswers.mockImplementationOnce(async () => {
+      okEntered.resolve();
+      await okRelease.promise;
+      return { status: 'accepted', acceptedInterruptIds: ['int-hot-1'], runId: runNormal };
+    });
+    const normalSubmit = callHot();
+    await okEntered.promise;
+    await realStop.delAgentRuntimeStopSign({ ...scope, runId: runNormal });
+    okRelease.resolve();
+    await expect(normalSubmit).resolves.toEqual({
+      runId: runNormal,
+      epoch: 1,
+      streamMode: 'existing',
+      acceptedInterruptIds: ['int-hot-1']
+    });
+
+    // 3. 同会话下一轮新 runId 对照：旧 runStopped 停止回执绝不污染新 runNext
+    const runNext = `run-next-${createEntityId()}`;
+    setupHot(runNext);
+    mocks.enqueueActiveRunAnswers.mockResolvedValueOnce({
+      status: 'accepted',
+      acceptedInterruptIds: ['int-hot-1'],
+      runId: runNext
+    });
+    expect(
+      await realStop.shouldWorkflowStop({ ...scope, runId: runNext }, { includeRunReceipt: true })
+    ).toBe(false);
+    await expect(callHot()).resolves.toMatchObject({
+      runId: runNext,
+      streamMode: 'existing',
+      acceptedInterruptIds: ['int-hot-1']
+    });
   });
 });

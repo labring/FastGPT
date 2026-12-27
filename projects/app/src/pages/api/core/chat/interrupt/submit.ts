@@ -388,7 +388,8 @@ async function handler(
           }
 
           // 写入热收件箱前再次确认当前轮次未被主动停止，杜绝与 /api/v2/chat/stop 并发时假成功返 200 后丢答案。
-          if (await shouldWorkflowStop({ ...chatSource, chatId, runId: activeLease.runId })) {
+          const stopScope = { ...chatSource, chatId, runId: activeLease.runId };
+          if (await shouldWorkflowStop(stopScope, { includeRunReceipt: true })) {
             throw ChatErrEnum.chatIsGenerating;
           }
 
@@ -417,8 +418,8 @@ async function handler(
             });
 
             if (enqueueRes.status === 'accepted') {
-              // 写库后二次复核停止标记，关闭与 /api/v2/chat/stop 并发时的假 200 空窗。
-              if (await shouldWorkflowStop({ ...chatSource, chatId, runId: activeLease.runId })) {
+              // 写库后二次复核停止标记（含 runId 短 TTL 停止回执），即使 Worker finally 已清理主键亦绝不误返 200。
+              if (await shouldWorkflowStop(stopScope, { includeRunReceipt: true })) {
                 throw ChatErrEnum.chatIsGenerating;
               }
               void notifyWorkflowCommandWake(activeLease.runId);
