@@ -1005,6 +1005,141 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
       'WRAPPED-AGENT-PLAIN'
     );
     expect(hydratedConfig.ordinaryText).toBe('keep-me-as-string');
+
+    // 4. 详情读取成功但保存/自动保存时工具预览加载失败（agentToolPreviews 为空）：
+    //    同源旧工具的非空字符串密码（含 config 与 systemInputConfig）仍被加密保留，不被清空；
+    //    普通字符串、显式清空与无历史来源的新节点仍保持原语义。
+    const storedWithSystemSecret = migrateWorkflowToCurrent({
+      nodes: [
+        {
+          nodeId: 'agent-1',
+          name: 'Agent',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              label: 'Tools',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: [
+                {
+                  id: 'plugin-legacy',
+                  name: 'Legacy Plugin',
+                  inputs: [
+                    { key: 'legacyPwd', mode: 'manual' },
+                    { key: 'ordinaryText', mode: 'manual' }
+                  ],
+                  config: {
+                    legacyPwd: 'LEGACY-AGENT-PLAIN',
+                    ordinaryText: 'keep-me-as-string',
+                    [NodeInputKeyEnum.systemInputConfig]: {
+                      type: 'manual',
+                      value: {
+                        apiToken: 'LEGACY-SYS-PLAIN'
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          outputs: []
+        }
+      ],
+      edges: []
+    });
+
+    const previewFailedNodes = [
+      {
+        nodeId: 'agent-1',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: [
+              {
+                ...serializedTool,
+                config: {
+                  legacyPwd: { secret: SecretMaskedValue },
+                  ordinaryText: 'keep-me-as-string',
+                  [NodeInputKeyEnum.systemInputConfig]: {
+                    type: 'manual',
+                    value: {
+                      apiToken: { secret: SecretMaskedValue }
+                    }
+                  }
+                }
+              },
+              {
+                id: 'copied-new-tool',
+                name: 'Copied Tool',
+                inputs: [{ key: 'legacyPwd', mode: 'manual' }],
+                config: {
+                  legacyPwd: { secret: SecretMaskedValue }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: previewFailedNodes,
+      previousNodes: storedWithSystemSecret.nodes,
+      agentToolPreviews: new Map()
+    });
+    const failedTools = previewFailedNodes[0].inputs[0].value;
+    expect(decryptSecret(getSecretCipherValue(failedTools[0].config.legacyPwd))).toBe(
+      'LEGACY-AGENT-PLAIN'
+    );
+    expect(failedTools[0].config.ordinaryText).toBe('keep-me-as-string');
+    const failedSysConfig = failedTools[0].config[NodeInputKeyEnum.systemInputConfig];
+    expect(
+      decryptSecret(
+        getSecretCipherValue(
+          typeof failedSysConfig === 'object' &&
+            failedSysConfig !== null &&
+            'value' in failedSysConfig &&
+            typeof failedSysConfig.value === 'object' &&
+            failedSysConfig.value !== null &&
+            'apiToken' in failedSysConfig.value
+            ? failedSysConfig.value.apiToken
+            : undefined
+        )
+      )
+    ).toBe('LEGACY-SYS-PLAIN');
+    // 无历史来源的新节点/复制工具仍清空未解析占位符
+    expect(failedTools[1].config.legacyPwd).toEqual({ value: '' });
+
+    // 显式清空在预览失败时仍按清空处理
+    const explicitClearNodes = [
+      {
+        nodeId: 'agent-1',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: [
+              {
+                ...serializedTool,
+                config: {
+                  legacyPwd: { value: '' },
+                  ordinaryText: 'keep-me-as-string'
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: explicitClearNodes,
+      previousNodes: storedWithSystemSecret.nodes,
+      agentToolPreviews: new Map()
+    });
+    expect(explicitClearNodes[0].inputs[0].value[0].config.legacyPwd).toEqual({ value: '' });
+    expect(explicitClearNodes[0].inputs[0].value[0].config.ordinaryText).toBe('keep-me-as-string');
   });
 
   it('preserves child headerSecret when renaming AND changing HTTP method on the same endpoint, rejects unlocatable masked headers, and allows explicit clear', async () => {

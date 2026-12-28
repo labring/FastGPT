@@ -50,7 +50,6 @@ async function handler(
         headerSecret,
         appId,
         url,
-        onUnresolvedMask: 'throw',
         loadSavedToolSet: async () => {
           const version = await getAppPublishedWorkflow({ appId: app._id, app, tx });
           const decodedNodes = decodeMcpToolSetNodesFromStorage(version.nodes);

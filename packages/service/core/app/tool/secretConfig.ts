@@ -39,6 +39,7 @@ import {
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
 import {
@@ -641,11 +642,15 @@ const hydrateToolConfigHeaderSecrets = ({
   if (!isPlainRecord(toolConfig)) return;
   const prevConfig = isPlainRecord(previousToolConfig) ? previousToolConfig : undefined;
 
-  const hydrateHeaders = (
-    current: unknown,
-    previousHeaderSecret?: StoreSecretValueType,
-    onUnresolvedMask: 'clear' | 'throw' = 'clear'
-  ): { usedStoredSecret: boolean } => {
+  const hydrateHeaders = ({
+    current,
+    previousHeaderSecret,
+    onUnresolvedMask = 'clear'
+  }: {
+    current: unknown;
+    previousHeaderSecret?: StoreSecretValueType;
+    onUnresolvedMask?: 'clear' | 'throw';
+  }): { usedStoredSecret: boolean } => {
     if (
       !isPlainRecord(current) ||
       current.headerSecret === undefined ||
@@ -681,7 +686,10 @@ const hydrateToolConfigHeaderSecrets = ({
         prevToolSet.headerSecret !== undefined
           ? StoreSecretValueTypeSchema.safeParse(prevToolSet.headerSecret).data
           : undefined;
-      const { usedStoredSecret } = hydrateHeaders(current, prevHeaderSecret);
+      const { usedStoredSecret } = hydrateHeaders({
+        current,
+        previousHeaderSecret: prevHeaderSecret
+      });
       if (
         usedStoredSecret &&
         typeof prevToolSet.url === 'string' &&
@@ -729,7 +737,7 @@ const hydrateToolConfigHeaderSecrets = ({
       const previousHeaderSecret = usingChildSecret
         ? matchedChild?.headerSecret
         : savedHttpToolSet?.headerSecret;
-      const { usedStoredSecret } = hydrateHeaders(current, previousHeaderSecret);
+      const { usedStoredSecret } = hydrateHeaders({ current, previousHeaderSecret });
       if (usedStoredSecret && savedHttpToolSet) {
         assertHttpToolTargetAuthorized({
           usingChildSecret,
@@ -747,7 +755,10 @@ const hydrateToolConfigHeaderSecrets = ({
       isPlainRecord(previous) && previous.headerSecret !== undefined
         ? StoreSecretValueTypeSchema.safeParse(previous.headerSecret).data
         : undefined;
-    const { usedStoredSecret } = hydrateHeaders(current, prevHeaderSecret);
+    const { usedStoredSecret } = hydrateHeaders({
+      current,
+      previousHeaderSecret: prevHeaderSecret
+    });
 
     if (usedStoredSecret && isPlainRecord(previous)) {
       if (
@@ -814,11 +825,11 @@ const hydrateToolConfigHeaderSecrets = ({
           throw new UserConfigError(AMBIGUOUS_HTTP_TOOL_MATCH_ERROR);
         }
         const prevTool = matchResult.status === 'matched' ? matchResult.entry : undefined;
-        const { usedStoredSecret: childUsedStored } = hydrateHeaders(
-          tool,
-          prevTool?.headerSecret,
-          isPlainRecord(previous) ? 'throw' : 'clear'
-        );
+        const { usedStoredSecret: childUsedStored } = hydrateHeaders({
+          current: tool,
+          previousHeaderSecret: prevTool?.headerSecret,
+          onUnresolvedMask: isPlainRecord(previous) ? 'throw' : 'clear'
+        });
         if (childUsedStored && prevTool?.path) {
           assertHttpToolEndpointUnchanged({
             savedBaseUrl: prevBaseUrl,
@@ -852,6 +863,7 @@ const hydrateSystemInputConfigValue = ({
     isPlainRecord(previousValue.value)
       ? previousValue.value
       : undefined;
+  const hasSchema = Array.isArray(inputList);
   const secretKeys = new Set(
     (inputList ?? []).filter((item) => item.inputType === 'secret').map((item) => item.key)
   );
@@ -859,9 +871,12 @@ const hydrateSystemInputConfigValue = ({
   const nextValues: Record<string, unknown> = { ...value.value };
   Object.entries(value.value).forEach(([fieldKey, fieldVal]) => {
     const rawPrevious = prevManualValues?.[fieldKey];
+    const shouldNormalizeLegacyPrevious = hasSchema
+      ? secretKeys.has(fieldKey)
+      : isMaskedSecretValue(fieldVal);
     const { resolved } = resolveClientSecretValue({
       value: fieldVal,
-      previousValue: secretKeys.has(fieldKey)
+      previousValue: shouldNormalizeLegacyPrevious
         ? normalizeDeclaredPasswordValue(rawPrevious)
         : rawPrevious,
       onUnresolvedMask: 'clear'
@@ -927,9 +942,19 @@ const hydrateInputsSecrets = ({
 };
 
 const getAgentToolKey = (tool: Record<string, unknown>): string | undefined => {
-  if (typeof tool.id === 'string' && tool.id) return tool.id;
-  if (typeof tool.pluginId === 'string' && tool.pluginId) return tool.pluginId;
-  return undefined;
+  const rawId =
+    typeof tool.pluginId === 'string' && tool.pluginId
+      ? tool.pluginId
+      : typeof tool.id === 'string' && tool.id
+        ? tool.id
+        : undefined;
+  if (!rawId) return undefined;
+  try {
+    const { source, pluginId } = splitCombineToolId(rawId);
+    return `${source}:${pluginId}`;
+  } catch {
+    return rawId;
+  }
 };
 
 /** 检查客户端传入的工作流节点、chatConfig 或变量中是否包含脱敏占位标记，用于按需加载草稿库。 */
@@ -1042,14 +1067,20 @@ export const hydrateClientWorkflowSecrets = ({
               const previewInputs = agentToolPreviews?.get(
                 getAgentToolPreviewKey(node.nodeId, toolIndex)
               )?.inputs;
-              const schemaInputs = [...(previewInputs ?? []), ...(toolInputs ?? [])];
+              const schemaInputs = [...(toolInputs ?? []), ...(previewInputs ?? [])];
               const systemConfigInput = schemaInputs.find(
                 (item) => item.key === NodeInputKeyEnum.systemInputConfig && item.inputList
               );
-              const passwordConfigKeys = new Set(
+              const declaredInputMap = new Map(
                 schemaInputs
-                  .filter((item) => item.renderTypeList?.includes(FlowNodeInputTypeEnum.password))
-                  .map((item) => item.key)
+                  .filter(
+                    (
+                      item
+                    ): item is SecretMaskInput & {
+                      renderTypeList: readonly FlowNodeInputTypeEnum[];
+                    } => Array.isArray(item.renderTypeList)
+                  )
+                  .map((item) => [item.key, item])
               );
               Object.entries(toolConfigRecord).forEach(([configKey, configVal]) => {
                 if (configKey === NodeInputKeyEnum.systemInputConfig && isPlainRecord(configVal)) {
@@ -1063,9 +1094,15 @@ export const hydrateClientWorkflowSecrets = ({
                 }
                 const rawPrevious =
                   prevToolConfigMap?.[configKey] ?? prevToolInputMap.get(configKey);
+                const declaredInput = declaredInputMap.get(configKey);
+                // 预览加载失败且客户端提交稀疏 inputs（无 renderTypeList）时，若匹配到同源旧工具且提交了脱敏占位符，
+                // 按历史字符串密码归一化并加密保留，避免自动保存静默清空旧凭据；普通字符串与显式清空均非占位符，不受影响。
+                const shouldNormalizeLegacyPrevious = declaredInput
+                  ? declaredInput.renderTypeList.includes(FlowNodeInputTypeEnum.password)
+                  : isMaskedSecretValue(configVal);
                 const { resolved } = resolveClientSecretValue({
                   value: configVal,
-                  previousValue: passwordConfigKeys.has(configKey)
+                  previousValue: shouldNormalizeLegacyPrevious
                     ? normalizeDeclaredPasswordValue(rawPrevious)
                     : rawPrevious,
                   onUnresolvedMask: 'clear'

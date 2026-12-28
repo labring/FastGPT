@@ -244,8 +244,7 @@ export const matchSavedHttpToolEntry = ({
   method,
   path,
   savedBaseUrl,
-  targetBaseUrl,
-  excludedIndices
+  targetBaseUrl
 }: {
   toolList: SavedHttpToolSecretEntry[];
   name?: string;
@@ -253,11 +252,8 @@ export const matchSavedHttpToolEntry = ({
   path?: string;
   savedBaseUrl?: string;
   targetBaseUrl?: string;
-  excludedIndices?: ReadonlySet<number>;
 }): SavedHttpToolMatchResult => {
-  const candidates = toolList
-    .map((entry, index) => ({ entry, index }))
-    .filter(({ index }) => !excludedIndices?.has(index));
+  const candidates = toolList.map((entry, index) => ({ entry, index }));
 
   if (name !== undefined) {
     const nameMatches = candidates.filter(({ entry }) => entry.name === name);
@@ -620,51 +616,43 @@ export const resolveHttpToolUpdateSecrets = async <
 /**
  * 解析 MCP 工具调试/拉取/更新时的 `headerSecret`：
  * - 硬拒绝客户端提交的真实密文；
- * - 复用脱敏占位标记时要求提供 `appId` 并由上层鉴权查库，且校验目标 URL 未发生变更。
+ * - 复用脱敏占位标记时要求提供 `appId` 并由上层鉴权查库，且校验目标 URL 未发生变更；找不到已存凭据时报错提示重填。
  */
 export const resolveMcpToolHeaderSecret = async ({
   headerSecret,
   appId,
   url,
-  onUnresolvedMask,
   loadSavedToolSet
 }: {
   headerSecret?: StoreSecretValueType;
   appId?: string;
   url: string;
-  onUnresolvedMask: 'clear' | 'throw';
   loadSavedToolSet: (appId: string) => Promise<SavedMcpToolSetSecretConfig | undefined>;
 }): Promise<StoreSecretValueType | undefined> => {
   if (headerSecret === undefined) return undefined;
   if (!hasMaskedEntry(headerSecret)) {
     return resolveClientStoreSecretValue({
       storeSecret: headerSecret,
-      onUnresolvedMask
+      onUnresolvedMask: 'throw'
     }).resolved;
   }
 
   if (!appId) {
-    if (onUnresolvedMask === 'throw') {
-      throw new UserConfigError('appId is required when reusing saved headerSecret');
-    }
-    return resolveClientStoreSecretValue({
-      storeSecret: headerSecret,
-      onUnresolvedMask: 'clear'
-    }).resolved;
+    throw new UserConfigError('appId is required when reusing saved headerSecret');
   }
 
   const savedToolSet = await loadSavedToolSet(appId);
-  if (!savedToolSet && onUnresolvedMask === 'throw') {
+  if (!savedToolSet) {
     throw new UserConfigError('Saved MCP toolset configuration not found');
   }
 
   const { resolved, usedStoredSecret } = resolveClientStoreSecretValue({
     storeSecret: headerSecret,
-    previousStoreSecret: savedToolSet?.headerSecret,
-    onUnresolvedMask
+    previousStoreSecret: savedToolSet.headerSecret,
+    onUnresolvedMask: 'throw'
   });
 
-  if (usedStoredSecret && savedToolSet?.url.trim()) {
+  if (usedStoredSecret && savedToolSet.url.trim()) {
     assertMcpCredentialTargetUnchanged({
       savedUrl: savedToolSet.url,
       targetUrl: url

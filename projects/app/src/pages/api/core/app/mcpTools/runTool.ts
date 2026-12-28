@@ -37,7 +37,6 @@ async function handler(req: ApiRequestProps<RunMcpToolBodyType>): Promise<RunMcp
     headerSecret,
     appId,
     url,
-    onUnresolvedMask: 'throw',
     loadSavedToolSet: async (targetAppId) => {
       const { app } = await authApp({
         req,

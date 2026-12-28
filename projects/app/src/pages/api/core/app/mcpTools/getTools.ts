@@ -42,7 +42,6 @@ async function handler(
     headerSecret,
     appId,
     url,
-    onUnresolvedMask: 'throw',
     loadSavedToolSet: async (targetAppId) => {
       const { app } = await authApp({
         req,
