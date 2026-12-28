@@ -3,11 +3,20 @@ import {
   decryptSecretValue,
   encryptSecretValue,
   getSecretValue,
+  resolveClientSecretValue,
+  resolveClientStoreSecretValue,
   resolveSecretValue,
   storeSecretValue
 } from '@fastgpt/service/common/secret/utils';
+import { HeaderSecretTypeEnum, SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
+import {
+  isMaskedSecretValue,
+  isRawSecretCipherValue,
+  maskSecretValue,
+  maskStoreSecretValue
+} from '@fastgpt/global/common/secret/utils';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { decryptSecret, encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
-import { HeaderSecretTypeEnum } from '@fastgpt/global/common/secret/constants';
 
 const reference = { ref: ['node', 'token'] as [string, string] };
 
@@ -160,5 +169,94 @@ describe('getSecretValue', () => {
         ).toThrow(`Secret header ${key || '<empty>'} must resolve to a string`);
       }
     }
+  });
+});
+describe('client secret masking and hydration', () => {
+  it('masks configured secrets without returning ciphertext and preserves refs and empty values', () => {
+    const cipher = encryptSecret('top-secret');
+    expect(maskSecretValue({ secret: cipher })).toEqual({ secret: SecretMaskedValue });
+    expect(maskSecretValue({ value: 'plain' })).toEqual({ secret: SecretMaskedValue });
+    expect(maskSecretValue({ value: '' })).toEqual({ value: '' });
+    expect(maskSecretValue(reference)).toEqual(reference);
+    expect(isMaskedSecretValue({ secret: SecretMaskedValue })).toBe(true);
+    expect(isRawSecretCipherValue({ secret: SecretMaskedValue })).toBe(false);
+    expect(isRawSecretCipherValue({ secret: cipher })).toBe(true);
+
+    expect(
+      maskStoreSecretValue({
+        Authorization: { secret: cipher },
+        Empty: { value: '' },
+        Ref: reference
+      })
+    ).toEqual({
+      Authorization: { secret: SecretMaskedValue },
+      Empty: { value: '' },
+      Ref: reference
+    });
+  });
+
+  it('rejects raw client ciphertext and hydrates masked secrets from stored values', () => {
+    const cipher = encryptSecret('saved-key');
+
+    expect(() =>
+      resolveClientSecretValue({
+        value: { secret: cipher },
+        previousValue: { secret: cipher }
+      })
+    ).toThrow(UserConfigError);
+
+    expect(
+      resolveClientSecretValue({
+        value: { secret: SecretMaskedValue },
+        previousValue: { secret: cipher }
+      })
+    ).toEqual({
+      resolved: { secret: cipher },
+      usedStoredSecret: true
+    });
+
+    expect(
+      resolveClientSecretValue({
+        value: { secret: SecretMaskedValue },
+        previousValue: undefined,
+        onUnresolvedMask: 'clear'
+      })
+    ).toEqual({
+      resolved: { value: '' },
+      usedStoredSecret: false
+    });
+
+    expect(() =>
+      resolveClientSecretValue({
+        value: { secret: SecretMaskedValue },
+        previousValue: undefined,
+        onUnresolvedMask: 'throw'
+      })
+    ).toThrow(UserConfigError);
+
+    expect(() => encryptSecretValue({ secret: SecretMaskedValue })).toThrow(UserConfigError);
+  });
+
+  it('hydrates store headers per key and tracks whether stored secrets were reused', () => {
+    const storedCipher = encryptSecret('stored-token');
+    expect(
+      resolveClientStoreSecretValue({
+        storeSecret: {
+          Authorization: { secret: SecretMaskedValue },
+          'X-New': { value: 'fresh' },
+          'X-Copied': { secret: SecretMaskedValue }
+        },
+        previousStoreSecret: {
+          Authorization: { secret: storedCipher }
+        },
+        onUnresolvedMask: 'clear'
+      })
+    ).toEqual({
+      resolved: {
+        Authorization: { secret: storedCipher },
+        'X-New': { value: 'fresh' }
+      },
+      usedStoredSecret: true
+    });
   });
 });

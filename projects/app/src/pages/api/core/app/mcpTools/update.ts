@@ -10,7 +10,10 @@ import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/
 import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/app/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { updateAppPublishedVersion } from '@fastgpt/service/core/app/version/controller';
+import {
+  getAppPublishedWorkflow,
+  updateAppPublishedVersion
+} from '@fastgpt/service/core/app/version/controller';
 import {
   UpdateMcpToolsBodySchema,
   UpdateMcpToolsResponseSchema,
@@ -18,7 +21,14 @@ import {
   type UpdateMcpToolsResponseType
 } from '@fastgpt/global/openapi/core/app/mcpTools/api';
 import { assertMCPUrlNotInternal } from '@fastgpt/service/core/app/mcp';
-import { encodeMcpToolSetNodesForStorage } from '@fastgpt/service/core/app/jsonSchemaStorage';
+import {
+  decodeMcpToolSetNodesFromStorage,
+  encodeMcpToolSetNodesForStorage
+} from '@fastgpt/service/core/app/jsonSchemaStorage';
+import {
+  parseSavedMcpToolSetSecretConfig,
+  resolveMcpToolHeaderSecret
+} from '@fastgpt/service/core/app/tool/toolSetSecrets';
 
 async function handler(
   req: ApiRequestProps<UpdateMcpToolsBodyType>
@@ -33,20 +43,33 @@ async function handler(
 
   await assertMCPUrlNotInternal(url);
 
-  const formatedHeaderAuth = storeSecretValue(headerSecret);
-
-  // create tool set node
-  const toolSetRuntimeNode = getMCPToolSetRuntimeNode({
-    url,
-    toolList,
-    headerSecret: formatedHeaderAuth,
-    name: app.name,
-    avatar: app.avatar ?? undefined
-  });
-  const storageNodes = encodeMcpToolSetNodesForStorage([toolSetRuntimeNode]);
-
   await runInTransaction(
     async (tx) => {
+      // 在同一事务快照内读取并回填脱敏凭据，确保并发更新与事务重试不会写回旧值（DAL §4.1 I2）。
+      const hydratedHeaderSecret = await resolveMcpToolHeaderSecret({
+        headerSecret,
+        appId,
+        url,
+        onUnresolvedMask: 'throw',
+        loadSavedToolSet: async () => {
+          const version = await getAppPublishedWorkflow({ appId: app._id, app, tx });
+          const decodedNodes = decodeMcpToolSetNodesFromStorage(version.nodes);
+          return parseSavedMcpToolSetSecretConfig(decodedNodes[0]?.toolConfig?.mcpToolSet);
+        }
+      });
+
+      const formatedHeaderAuth = storeSecretValue(hydratedHeaderSecret);
+
+      // create tool set node
+      const toolSetRuntimeNode = getMCPToolSetRuntimeNode({
+        url,
+        toolList,
+        headerSecret: formatedHeaderAuth,
+        name: app.name,
+        avatar: app.avatar ?? undefined
+      });
+      const storageNodes = encodeMcpToolSetNodesForStorage([toolSetRuntimeNode]);
+
       await updateAppPublishedVersion({
         appId,
         nodes: storageNodes,

@@ -6,6 +6,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
+import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import {
   FlowNodeInputTypeEnum,
@@ -230,6 +231,8 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: [
               {
                 id: toolAppId,
@@ -278,6 +281,8 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: [
               {
                 id: toolAppId,
@@ -418,6 +423,7 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'ordinary-node',
+        name: 'Ordinary node',
         flowNodeType: FlowNodeTypeEnum.textEditor,
         inputs: [input],
         outputs: []
@@ -438,6 +444,7 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'http-tool',
+        name: 'HTTP tool',
         flowNodeType: FlowNodeTypeEnum.httpRequest468,
         inputs: [
           {
@@ -498,6 +505,7 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'plugin-input',
+        name: 'Plugin input',
         flowNodeType: FlowNodeTypeEnum.pluginInput,
         inputs: [agentInput, explicitManualInput],
         outputs: []
@@ -541,6 +549,7 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'legacy-workflow-tool',
+        name: 'Workflow tool',
         flowNodeType: FlowNodeTypeEnum.pluginModule,
         pluginId: toolAppId,
         version: 'legacy-version-id',
@@ -746,6 +755,7 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'workflow-tool',
+        name: 'Workflow tool',
         flowNodeType: FlowNodeTypeEnum.pluginModule,
         pluginId: toolAppId,
         version: '',
@@ -811,6 +821,7 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
       const nodes = [
         toStoreNode({
           nodeId: 'workflow-tool',
+          name: 'Workflow tool',
           flowNodeType: FlowNodeTypeEnum.pluginModule,
           pluginId: toolAppId,
           version: '',
@@ -874,6 +885,7 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'fixed-workflow',
+        name: 'Fixed workflow',
         flowNodeType,
         pluginId: toolAppId,
         version: 'fixed-version-id',
@@ -929,6 +941,7 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'legacy-system-tool',
+        name: 'System tool',
         flowNodeType: FlowNodeTypeEnum.tool,
         pluginId: 'systemTool-bocha',
         version: '0.1.1',
@@ -1291,6 +1304,7 @@ describe('rewriteAppWorkflowToDetail - tool set descriptions', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool-set',
+        name: 'Tool set',
         flowNodeType: FlowNodeTypeEnum.toolSet,
         pluginId: 'systemTool-toolset',
         inputs: [],
@@ -1339,6 +1353,7 @@ describe('rewriteAppWorkflowToDetail - tool set descriptions', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool-set',
+        name: 'Tool set',
         flowNodeType: FlowNodeTypeEnum.toolSet,
         inputs: [],
         outputs: [],
@@ -1358,13 +1373,13 @@ describe('rewriteAppWorkflowToDetail - tool set descriptions', () => {
     if (!resultToolSet || !('headerSecret' in resultToolSet)) {
       throw new Error('HTTP toolset auth is missing');
     }
-    expect(resultToolSet.headerSecret?.Authorization).toMatchObject({
-      secret: expect.any(String)
+    expect(resultToolSet.headerSecret?.Authorization).toEqual({
+      secret: SecretMaskedValue
     });
     expect(JSON.stringify(nodes)).not.toContain(secret);
   });
 
-  it('preserves and encrypts per-tool auth on complete HTTP tool-set detail responses', async () => {
+  it('masks per-tool auth on complete HTTP tool-set detail responses without returning ciphertext', async () => {
     const secret = 'stored-http-tool-secret';
     const encryptedSecret = 'encrypted-http-tool-secret';
     const httpToolSet = {
@@ -1389,6 +1404,7 @@ describe('rewriteAppWorkflowToDetail - tool set descriptions', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool-set',
+        name: 'Tool set',
         flowNodeType: FlowNodeTypeEnum.toolSet,
         inputs: [],
         outputs: [],
@@ -1404,12 +1420,13 @@ describe('rewriteAppWorkflowToDetail - tool set descriptions', () => {
     });
 
     expect(nodes[0].toolConfig?.httpToolSet?.toolList?.[0]).toMatchObject({
-      headerSecret: { Authorization: { secret: encryptedSecret } }
+      headerSecret: { Authorization: { secret: SecretMaskedValue } }
     });
     expect(nodes[0].toolConfig?.httpToolSet?.toolList?.[1]).toMatchObject({
-      headerSecret: { Authorization: { secret: expect.any(String) } }
+      headerSecret: { Authorization: { secret: SecretMaskedValue } }
     });
     expect(JSON.stringify(nodes)).not.toContain(secret);
+    expect(JSON.stringify(nodes)).not.toContain(encryptedSecret);
   });
 });
 
@@ -1429,6 +1446,7 @@ describe('rewriteAppWorkflowToDetail - tool call inputs', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool-call',
+        name: 'Tool call',
         flowNodeType: FlowNodeTypeEnum.toolCall,
         inputs: [userQuestion],
         outputs: []
@@ -1483,6 +1501,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     ]);
     const skillsInput = {
       key: NodeInputKeyEnum.skills,
+      label: 'Skills',
+      renderTypeList: [],
       value: [
         {
           skillId: String(activeSkill._id)
@@ -1497,10 +1517,13 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: []
           },
           skillsInput
@@ -1575,6 +1598,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool',
+        name: 'Tool',
         flowNodeType: FlowNodeTypeEnum.tool,
         pluginId: 'mcp-app-1/tool',
         inputs: [
@@ -1639,6 +1663,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
       const nodes = [
         toStoreNode({
           nodeId: 'tool',
+          name: 'Search Tool',
           flowNodeType: FlowNodeTypeEnum.tool,
           pluginId,
           intro: originalIntro,
@@ -1678,6 +1703,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool',
+        name: 'Search Tool',
         flowNodeType: FlowNodeTypeEnum.tool,
         pluginId,
         intro: originalIntro,
@@ -1724,6 +1750,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool',
+        name: 'Search Tool',
         flowNodeType: FlowNodeTypeEnum.tool,
         pluginId: 'mcp-app-1/search',
         inputs: [
@@ -1788,6 +1815,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'tool',
+        name: 'Search Tool',
         flowNodeType: FlowNodeTypeEnum.tool,
         pluginId: 'mcp-app-1/search',
         inputs: [
@@ -1827,12 +1855,14 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const skillReferenceValue = ['source-node', 'skills'];
     const toolInput = {
       key: NodeInputKeyEnum.selectedTools,
+      label: 'Selected tools',
       renderTypeList: [FlowNodeInputTypeEnum.selectTool, FlowNodeInputTypeEnum.reference],
       selectedType: FlowNodeInputTypeEnum.reference,
       value: toolReferenceValue
     };
     const skillsInput = {
       key: NodeInputKeyEnum.skills,
+      label: 'Skills',
       renderTypeList: [FlowNodeInputTypeEnum.selectSkill, FlowNodeInputTypeEnum.reference],
       selectedType: FlowNodeInputTypeEnum.reference,
       value: skillReferenceValue
@@ -1840,6 +1870,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [toolInput, skillsInput],
         outputs: []
@@ -1875,10 +1906,13 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: [
               {
                 id: toolAppId,
@@ -1924,10 +1958,13 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: [{ id: 'invalid-tool' }, { id: validToolId, config: {} }]
           }
         ],
@@ -1971,6 +2008,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
     const toolInput = {
       key: NodeInputKeyEnum.selectedTools,
+      label: 'Selected tools',
+      renderTypeList: [],
       value: [
         {
           id: toolAppId,
@@ -1989,6 +2028,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [toolInput],
         outputs: []
@@ -2048,6 +2088,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
     const toolInput = {
       key: NodeInputKeyEnum.selectedTools,
+      label: 'Selected tools',
+      renderTypeList: [],
       value: [
         {
           id: toolAppId,
@@ -2058,6 +2100,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [toolInput],
         outputs: []
@@ -2115,6 +2158,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
     const toolInput = {
       key: NodeInputKeyEnum.selectedTools,
+      label: 'Selected tools',
+      renderTypeList: [],
       value: [
         {
           id: 'systemTool-bocha',
@@ -2125,6 +2170,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [toolInput],
         outputs: []
@@ -2174,6 +2220,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
     const toolInput = {
       key: NodeInputKeyEnum.selectedTools,
+      label: 'Selected tools',
+      renderTypeList: [],
       value: [
         {
           id: 'systemTool-weather',
@@ -2185,6 +2233,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [toolInput],
         outputs: []
@@ -2225,6 +2274,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const referenceValue = ['source-node', 'datasets'];
     const datasetSelectInput = {
       key: NodeInputKeyEnum.datasetSelectList,
+      label: 'Datasets',
       renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
       selectedType: FlowNodeInputTypeEnum.reference,
       value: referenceValue
@@ -2232,15 +2282,20 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: []
           },
           datasetSelectInput,
           {
             key: NodeInputKeyEnum.datasetParams,
+            label: 'Dataset params',
+            renderTypeList: [],
             value: {
               datasets: [
                 {
@@ -2272,7 +2327,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
   it('刷新 ChatAgent 的知识库参数快照信息', async () => {
     const user = await getUser(`agent-dataset-params-${getNanoid(6)}`);
-    const embeddingModel = getModelTestDefaults().embedding!;
+    const embeddingModel = getModelTestDefaults().embedding;
+    if (!embeddingModel) throw new Error('Embedding test model default is missing');
     const dataset = await injectRepo(DatasetRepoToken).create({
       data: {
         name: 'Current Dataset Name',
@@ -2284,6 +2340,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     });
     const datasetParamsInput = {
       key: NodeInputKeyEnum.datasetParams,
+      label: 'Dataset params',
+      renderTypeList: [],
       value: {
         datasets: [
           {
@@ -2300,10 +2358,13 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: []
           },
           datasetParamsInput
@@ -2340,7 +2401,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
   it('兼容旧版单对象知识库选择项并补齐详情快照', async () => {
     const user = await getUser(`legacy-single-dataset-detail-${getNanoid(6)}`);
-    const embeddingModel = getModelTestDefaults().embedding!;
+    const embeddingModel = getModelTestDefaults().embedding;
+    if (!embeddingModel) throw new Error('Embedding test model default is missing');
     const dataset = await injectRepo(DatasetRepoToken).create({
       data: {
         name: 'Legacy Dataset Name',
@@ -2352,6 +2414,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     });
     const datasetSelectInput = {
       key: NodeInputKeyEnum.datasetSelectList,
+      label: 'Datasets',
+      renderTypeList: [],
       value: {
         datasetId: String(dataset._id)
       }
@@ -2359,6 +2423,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'dataset-search',
+        name: 'Dataset search',
         flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
         inputs: [datasetSelectInput],
         outputs: []
@@ -2406,6 +2471,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const deletedDatasetId = String(deletedDataset._id);
     const datasetSelectInput = {
       key: NodeInputKeyEnum.datasetSelectList,
+      label: 'Datasets',
+      renderTypeList: [],
       value: [
         {
           datasetId: deletedDatasetId,
@@ -2420,10 +2487,13 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'agent',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [],
             value: []
           },
           datasetSelectInput
@@ -2471,6 +2541,8 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     });
     const datasetSelectInput = {
       key: NodeInputKeyEnum.datasetSelectList,
+      label: 'Datasets',
+      renderTypeList: [],
       value: [
         {
           datasetId: missingDatasetId,
@@ -2485,6 +2557,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
     const nodes = [
       toStoreNode({
         nodeId: 'dataset-search',
+        name: 'Dataset search',
         flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
         inputs: [datasetSelectInput],
         outputs: []

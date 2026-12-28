@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('use-context-selector', () => ({
   useContextSelector: (_context: unknown, select: (value: any) => unknown) =>
-    select({ appDetail: { _id: 'app-id' } })
+    select({ appId: 'app-id', appDetail: { _id: 'app-id' } })
 }));
 vi.mock('@/pageComponents/app/detail/context', () => ({ AppContext: {} }));
 vi.mock('@/pageComponents/app/detail/constants', () => ({ cardStyles: {} }));
@@ -102,6 +102,8 @@ describe('toolset debug page schema consumers', () => {
     expect(mocks.fields.find((field) => field.fieldName === 'query')?.required).toBe(true);
     await mocks.run({ query: 'debug' });
     expect(mocks.postHTTP).toHaveBeenCalledWith({
+      appId: 'app-id',
+      toolName: 'search',
       baseUrl: 'https://example.com',
       toolPath: '/draft',
       method: 'PUT',
@@ -126,6 +128,7 @@ describe('toolset debug page schema consumers', () => {
     expect(html).toContain('name="count"');
     await mocks.run({ query: 'debug', count: '3' });
     expect(mocks.postMCP).toHaveBeenCalledWith({
+      appId: 'app-id',
       url: 'https://example.com/mcp',
       toolName: 'search',
       params: { query: 'debug', count: 3 },

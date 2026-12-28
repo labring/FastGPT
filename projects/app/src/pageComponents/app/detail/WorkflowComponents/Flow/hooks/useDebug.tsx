@@ -26,6 +26,7 @@ import { getErrText } from '@fastgpt/global/common/error/utils';
 import dynamic from 'next/dynamic';
 import { type FieldErrors, useForm, useWatch } from 'react-hook-form';
 import { useContextSelector } from 'use-context-selector';
+import { AppContext } from '@/pageComponents/app/detail/context';
 import { useWorkflowPersistence } from '@/web/core/workflow/editor/session/workflowSession';
 import {
   useDocumentGetNodeById,
@@ -85,6 +86,7 @@ export const resetDebugNodeVariables = ({
 export const useDebug = () => {
   const { t } = useSafeTranslation();
   const { t: workflowT } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   const toast = useToast();
   const { maxUploadFileCount } = useFileUploadLimits();
   const debugFileMaxAmount = getUserFileAmountLimit({
@@ -321,7 +323,11 @@ export const useDebug = () => {
       setIsLoadingToolSet(true);
       setToolSetDebugError(undefined);
       setToolSetDebugData(undefined);
-      getToolSetDebugData(runtimeNode, { runtimeNodes, variables: debugVariables })
+      getToolSetDebugData(runtimeNode, {
+        runtimeNodes,
+        variables: debugVariables,
+        ...(appId ? { appId } : {})
+      })
         .then((data) => {
           if (cancelled) return;
           setToolIndex(0);

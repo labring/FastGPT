@@ -741,4 +741,105 @@ describe('dispatchRunPlugin', () => {
     expect('toolInput' in (nodeResponse ?? {})).toBe(false);
     expect(nodeResponse?.pluginOutput).toEqual({});
   });
+
+  it.each([
+    { label: 'omitted', params: {}, expectedQuery: 'default query' },
+    { label: 'explicit null', params: { query: null }, expectedQuery: 'default query' },
+    { label: 'explicit undefined', params: { query: undefined }, expectedQuery: 'default query' },
+    { label: 'explicit empty string', params: { query: '' }, expectedQuery: '' },
+    { label: 'explicit value', params: { query: 'custom query' }, expectedQuery: 'custom query' }
+  ])(
+    'preserves baseline defaultValue fallback semantics for non-password plugin input ($label)',
+    async ({ params, expectedQuery }) => {
+      getSystemToolWorkflowRuntimeMock.mockResolvedValueOnce({
+        id: 'commercial-workflow-tool',
+        name: 'Workflow Tool',
+        avatar: '',
+        nodes: [
+          {
+            nodeId: 'pluginInput',
+            name: 'Input',
+            avatar: '',
+            flowNodeType: FlowNodeTypeEnum.pluginInput,
+            showStatus: false,
+            isEntry: true,
+            inputs: [
+              {
+                key: 'query',
+                defaultValue: 'default query',
+                renderTypeList: ['input']
+              }
+            ],
+            outputs: []
+          },
+          {
+            nodeId: 'pluginOutput',
+            name: 'Output',
+            avatar: '',
+            flowNodeType: FlowNodeTypeEnum.pluginOutput,
+            showStatus: false,
+            isEntry: false,
+            inputs: [],
+            outputs: []
+          }
+        ],
+        edges: [],
+        chatConfig: { variables: [] },
+        currentCost: 0
+      });
+      runWorkflowMock.mockResolvedValueOnce({
+        flowUsages: [],
+        assistantResponses: [],
+        runTimes: 1,
+        workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [])
+      });
+
+      await dispatchRunPlugin({
+        node: {
+          nodeId: 'toolNode',
+          name: 'Tool',
+          avatar: '',
+          flowNodeType: FlowNodeTypeEnum.pluginModule,
+          pluginId: 'commercial-workflow-tool',
+          inputs: [],
+          outputs: []
+        },
+        runningAppInfo: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'app-1',
+          name: 'app',
+          teamId: 'team',
+          tmbId: 'member'
+        },
+        runningUserInfo: {
+          username: 'user-1',
+          teamName: 'team',
+          memberName: 'member',
+          contact: '',
+          teamId: 'team',
+          tmbId: 'member'
+        },
+        externalProvider: {},
+        stream: false,
+        query: [],
+        params,
+        histories: [],
+        timezone: 'Asia/Shanghai',
+        uid: 'user-1',
+        chatId: 'chat-1',
+        responseChatItemId: 'response',
+        variableContext: await createVariableState(),
+        usagePush: vi.fn(),
+        runtimeNodes: [],
+        runtimeNodesMap: new Map(),
+        runtimeEdges: [],
+        nodeSummary: createNodeSummary()
+      });
+
+      const childInputs = runWorkflowMock.mock.calls.at(-1)?.[0]?.runtimeNodes?.[0]?.inputs;
+      expect(childInputs).toEqual([
+        expect.objectContaining({ key: 'query', value: expectedQuery })
+      ]);
+    }
+  );
 });

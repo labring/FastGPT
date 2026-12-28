@@ -117,6 +117,15 @@ export type GetApiSchemaByUrlResponseType = z.infer<typeof GetApiSchemaByUrlResp
  * ============================================================================ */
 export const RunHttpToolBodySchema = z
   .object({
+    appId: ObjectIdSchema.optional().meta({
+      example: '68ad85a7463006c963799a05',
+      description:
+        '所属 HTTP 工具集应用 ID；复用已保存的脱敏凭据时必传，用于服务端鉴权并查库解析密文'
+    }),
+    toolName: z.string().optional().meta({
+      example: 'search',
+      description: '子工具名称；复用子工具级脱敏凭据时用于匹配已保存的子工具配置'
+    }),
     apiSchemaStr: z.string().optional().meta({
       description: '导入工具的 OpenAPI 原文，用于恢复请求参数位置；手动工具不传',
       example: '{"openapi":"3.0.0","paths":{}}'
