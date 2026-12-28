@@ -35,6 +35,7 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import {
   CreateEvalItemWriteSchema,
+  DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT,
   DEFAULT_EVAL_ITEM_RETRY,
   MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT,
   MAX_EVAL_ITEM_PAGE_LIMIT
@@ -1299,6 +1300,11 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
             await expect(
               repo.findExportBatchByEvalId({ evalId: 'bad-id', tx: badTx })
             ).rejects.toThrow(pattern);
+            if (ctx.dialect === 'mongo') {
+              await expect(
+                repo.findExportKeysByEvalId!({ evalId: 'bad-id', tx: badTx })
+              ).rejects.toThrow(pattern);
+            }
             await expect(repo.getStatsByEvalIds({ evalIds: [], tx: badTx })).rejects.toThrow(
               pattern
             );
@@ -1683,6 +1689,51 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
 describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat & explain', () => {
   afterEach(async () => {
     await closeDbRuntime();
+  });
+
+  it('pages only variable names in the same order as export rows', async () => {
+    const harness = await createMongoTestHarness({ collections: [evalItemMongoCollection] });
+    try {
+      const repo = injectRepo(EvalItemRepoToken);
+      const model = harness.getModel(evalItemMongoCollection);
+      const evalId = createEntityId();
+      const page = repo.findExportKeysByEvalId!;
+      await expect(page({ evalId: '' })).rejects.toThrow('Invalid evaluation');
+      await expect(page({ evalId, cursor: '' })).rejects.toThrow('Invalid keyset cursor id');
+      expect(await page({ evalId })).toEqual({ items: [] });
+      const items = Array.from(
+        { length: DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT + 1 },
+        (_, index) => ({
+          _id: new Types.ObjectId(),
+          evalId: new Types.ObjectId(evalId),
+          question: 'Q',
+          expectedResponse: 'A',
+          globalVariables: index === 0 ? null : { ['field' + index]: 'value' }
+        })
+      );
+      await model.collection.insertMany([
+        ...items,
+        { ...items[0], _id: new Types.ObjectId(), evalId: new Types.ObjectId() }
+      ]);
+      const first = await page({ evalId });
+      expect(first.items).toHaveLength(DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT);
+      expect(first.items[0]).toEqual({ keys: [] });
+      expect(first.nextCursor).toBe((await repo.findExportBatchByEvalId({ evalId })).nextCursor);
+      expect(await page({ evalId, cursor: first.nextCursor })).toEqual({
+        items: [{ keys: ['field' + DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT] }]
+      });
+      for (const cursor of [undefined, first.nextCursor]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => page({ evalId, cursor })
+        });
+        expect(explain.usesIndex('fg_eval_items_eval_id')).toBe(true);
+        expect(explain.hasSort).toBe(false);
+      }
+    } finally {
+      await harness.close();
+    }
   });
 
   it('upgrades legacy index in place with zero drift, supports bidirectional old/new reads, and uses indexes cleanly', async () => {

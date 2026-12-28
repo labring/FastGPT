@@ -121,6 +121,45 @@ export class MongoEvalItemRepository
     });
   }
 
+  async findExportKeysByEvalId({
+    evalId,
+    cursor,
+    tx,
+    useReadReplica
+  }: {
+    evalId: string;
+    cursor?: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const evalOid = this.tryOid(evalId);
+    if (!evalOid) throw new RangeError('Invalid evaluation');
+    return this.findKeysetPage({
+      filter: applyKeysetCursor({
+        filter: { evalId: evalOid },
+        cursor: cursor !== undefined ? { id: cursor } : undefined,
+        direction: 'asc'
+      }),
+      projection: {
+        _id: 1,
+        keys: {
+          $map: {
+            input: { $objectToArray: { $ifNull: ['$globalVariables', {}] } },
+            as: 'variable',
+            in: '$$variable.k'
+          }
+        }
+      },
+      sort: { _id: 1 },
+      defaultLimit: DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+      maxLimit: MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+      cursorSchema: EVAL_ITEM_EXPORT_CURSOR_FROM_DOC_SCHEMA,
+      readSchema: z.object({ keys: z.array(z.string()) }),
+      readOpts
+    });
+  }
+
   async createMany({
     items,
     tx

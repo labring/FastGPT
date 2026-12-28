@@ -1367,6 +1367,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       for (const badTx of [foreignDialectTx.session, foreignLogTx.session]) {
         const expectedPattern =
           badTx === foreignDialectTx.session ? /dialect mismatch/i : /datasource mismatch/i;
+        if (ctx.dialect === 'mongo') {
+          await expect(repo.findExportPage!({ teamId: 'invalid', tx: badTx })).rejects.toThrow(
+            expectedPattern
+          );
+        }
         await expect(
           repo.findActiveTeamMemberIds({ teamId: 'invalid', tmbIds: [], tx: badTx })
         ).rejects.toThrow(expectedPattern);
@@ -2278,6 +2283,46 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
 });
 
 describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
+  it('pages members by ID within the requested team and preserves legacy defaults', async () => {
+    const harness = await createMongoTestHarness({ collections: [teamMemberMongoCollection] });
+    try {
+      const page = injectRepo(TeamMemberRepoToken).findExportPage!;
+      const model = harness.getModel(teamMemberMongoCollection);
+      const teamId = createEntityId();
+      await expect(page({ teamId: '' })).rejects.toThrow('Invalid team');
+      await expect(page({ teamId, cursor: '' })).rejects.toThrow('Invalid keyset cursor id');
+      expect(await page({ teamId })).toEqual({ items: [] });
+      const members = Array.from({ length: 501 }, () => ({
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        userId: new Types.ObjectId()
+      }));
+      await model.collection.insertMany([
+        ...members,
+        { _id: new Types.ObjectId(), teamId: new Types.ObjectId(), userId: new Types.ObjectId() }
+      ]);
+      const first = await page({ teamId });
+      expect(first.items).toHaveLength(500);
+      expect(first.nextCursor).toBe(String(members[499]._id));
+      const last = await page({ teamId, cursor: first.nextCursor });
+      expect(last.items).toMatchObject([
+        { _id: String(members[500]._id), name: 'Member', createTime: new Date(0) }
+      ]);
+      expect(last.nextCursor).toBeUndefined();
+      for (const cursor of [undefined, first.nextCursor]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => page({ teamId, cursor })
+        });
+        expect(explain.hasCollscan).toBe(false);
+        expect(explain.hasStage('IXSCAN')).toBe(true);
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('hits fg_team_member_status_sort with zero COLLSCAN and upgrades legacy indexes in-place', async () => {
     const harness = await createMongoTestHarness({
       collections: [teamMemberMongoCollection]
