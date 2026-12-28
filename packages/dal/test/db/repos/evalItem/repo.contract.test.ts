@@ -1712,12 +1712,22 @@ describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat & expl
         })
       );
       await model.collection.insertMany([
-        ...items,
+        items[0],
+        { ...items[1], globalVariables: 'invalid' },
+        { ...items[2], question: null },
+        { ...items[3], score: 'invalid' },
+        ...items.slice(4),
         { ...items[0], _id: new Types.ObjectId(), evalId: new Types.ObjectId() }
       ]);
       const first = await page({ evalId });
       expect(first.items).toHaveLength(DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT);
-      expect(first.items[0]).toEqual({ keys: [] });
+      expect(first.items.slice(0, 5).map((item) => item.keys)).toEqual([
+        [],
+        [],
+        [],
+        [],
+        ['field4']
+      ]);
       expect(first.nextCursor).toBe((await repo.findExportBatchByEvalId({ evalId })).nextCursor);
       expect(await page({ evalId, cursor: first.nextCursor })).toEqual({
         items: [{ keys: ['field' + DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT] }]

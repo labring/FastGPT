@@ -802,11 +802,9 @@ export const SearchDatasetTestResponseSchema = z.object({
 export type SearchDatasetTestResponse = z.infer<typeof SearchDatasetTestResponseSchema>;
 
 /* ============================================================================
- * API: 导出知识库全部数据
- * Route: GET /api/core/dataset/exportAll
- * Description: 流式输出 XLSX 文件
+ * API: 申请知识库全部数据的下载凭证
+ * Route: POST /api/core/dataset/exportAll/getDownloadTicket
  * ============================================================================ */
-/** 导出知识库全部数据的签票请求体。POST /api/core/dataset/exportAll/getDownloadTicket */
 export const ExportDatasetBodySchema = z.object({
   datasetId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',

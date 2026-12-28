@@ -98,7 +98,8 @@ export const HeaderProvider = ({ children }: { children: React.ReactNode }) => {
     }
   );
 
-  const download = useExportDownload(exportPaths.skill);
+  const currentSkillId = useContextSelector(SkillDetailContext, (v) => v.skillDetail?._id);
+  const download = useExportDownload(exportPaths.skill, currentSkillId);
   const { run: onExportSkill } = useRequest((skillId: string) => download({ skillId }), {
     errorToast: t('skill:export_failed')
   });

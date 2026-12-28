@@ -64,6 +64,26 @@ describe('writeDirectoryArchiveResponse', () => {
     expect(archive.destroy).not.toHaveBeenCalled();
   });
 
+  it('cancels the directory reader on response errors and removes its listeners', async () => {
+    const archive = new FakeArchive();
+    const res = new Writable() as NextApiResponse;
+    const outputError = new Error('connection failed');
+    mocks.addDirectoryToArchive.mockImplementationOnce(async ({ signal }) => {
+      res.emit('error', outputError);
+      expect(signal.reason).toBe(outputError);
+    });
+    await expect(
+      writeDirectoryArchiveResponse({
+        sandbox: {} as SandboxClient,
+        archive: archive as any,
+        res,
+        path: '/workspace'
+      })
+    ).rejects.toBe(outputError);
+    expect(archive.finalize).not.toHaveBeenCalled();
+    expect(res.listenerCount('error')).toBe(0);
+  });
+
   it('rejects archive errors instead of throwing from the event listener', async () => {
     const archive = new FakeArchive();
     const res = new Writable() as NextApiResponse;
@@ -94,32 +114,78 @@ it('returns exact single file bytes and refuses directories on the original POST
   mocks.resolveTarget
     .mockResolvedValueOnce({ providerPath: 'sample', isDirectory: false, size: bytes.length })
     .mockResolvedValueOnce({ providerPath: 'sample', isDirectory: true });
-  const result = await StreamCall(download, { body });
+  const result = await StreamCall(download, { method: 'POST', body });
   expect(result.buffer).toEqual(bytes);
   expect(result.headers['Content-Type']).toBe('application/octet-stream');
-  await expect(StreamCall(download, { body })).rejects.toMatchObject({ statusCode: 400 });
+  await expect(StreamCall(download, { method: 'POST', body })).rejects.toMatchObject({
+    statusCode: 400
+  });
   expect(readFileStream).toHaveBeenCalledOnce();
 });
-it('rejects sandbox replacement between signing and download', async () => {
-  const session = { teamId: 'team', uid: 'user', sourceType: 'app', sourceId: body.appId };
-  for (const id of ['first', 'replacement'])
-    mocks.getClient.mockResolvedValueOnce({ session, sandbox: { getSandboxId: () => id } });
-  mocks.resolveTarget.mockResolvedValue({ providerPath: 'sample', isDirectory: true });
-  let payload: string | null = null;
-  const save = vi.spyOn(redisCacheAdapter, 'set').mockImplementation(async ({ value }) => {
-    payload = value;
+it('rejects unsupported methods and missing file metadata before opening a download', async () => {
+  await expect(StreamCall(download, { method: 'GET', body })).rejects.toMatchObject({
+    statusCode: 405
   });
-  const consume = vi
-    .spyOn(redisCacheAdapter, 'getAndDelete')
-    .mockImplementation(async () => payload);
-  try {
+  expect(mocks.getClient).not.toHaveBeenCalled();
+  mocks.getClient.mockResolvedValue({ sandbox: {} });
+  mocks.resolveTarget.mockResolvedValue({ providerPath: 'sample' });
+  for (const route of [download, sign]) {
+    await expect(StreamCall(route, { method: 'POST', body })).rejects.toMatchObject({
+      statusCode: 404
+    });
+  }
+  expect(mocks.addDirectoryToArchive).not.toHaveBeenCalled();
+});
+
+describe('directory download tickets', () => {
+  beforeEach(() => {
+    let payload: string | null = null;
+    vi.spyOn(redisCacheAdapter, 'set').mockImplementation(async ({ value }) => {
+      payload = value;
+    });
+    vi.spyOn(redisCacheAdapter, 'getAndDelete').mockImplementation(async () => {
+      const saved = payload;
+      payload = null;
+      return saved;
+    });
+    return () => vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['/work/sessions/session/', '/work/sessions/session', 'workspace'],
+    ['./reports/.', '/work/sessions/session/reports', 'reports']
+  ])(
+    'uses the verified directory for the ZIP name and contents of %s',
+    async (path, providerPath, name) => {
+      const session = { teamId: 'team', uid: 'user', sourceType: 'app', sourceId: body.appId };
+      const sandbox = {
+        getSandboxId: () => 'same',
+        getRuntimePaths: () => ({
+          workspaceRoot: '/work',
+          sessionWorkDirectory: '/work/sessions/session'
+        })
+      };
+      mocks.getClient.mockResolvedValue({ session, sandbox });
+      mocks.resolveTarget.mockResolvedValue({ providerPath, isDirectory: true });
+      const result = await StreamCall(withDownloadTicket(sign, exportDirectory), {
+        body: { ...body, path }
+      });
+      expect(result.headers['Content-Disposition']).toContain(name + '-');
+      expect(mocks.addDirectoryToArchive).toHaveBeenCalledWith(
+        expect.objectContaining({ dirPath: providerPath })
+      );
+    }
+  );
+
+  it('rejects sandbox replacement between signing and download', async () => {
+    const session = { teamId: 'team', uid: 'user', sourceType: 'app', sourceId: body.appId };
+    for (const id of ['first', 'replacement'])
+      mocks.getClient.mockResolvedValueOnce({ session, sandbox: { getSandboxId: () => id } });
+    mocks.resolveTarget.mockResolvedValue({ providerPath: 'sample', isDirectory: true });
     await expect(StreamCall(withDownloadTicket(sign, exportDirectory), { body })).rejects.toBe(
       'archiveInvalidTicket'
     );
-    expect(consume).toHaveBeenCalledOnce();
+    expect(redisCacheAdapter.getAndDelete).toHaveBeenCalledOnce();
     expect(mocks.addDirectoryToArchive).not.toHaveBeenCalled();
-  } finally {
-    save.mockRestore();
-    consume.mockRestore();
-  }
+  });
 });

@@ -447,6 +447,44 @@ describe('skillEdit streaming packaging', () => {
     expect(mocks.disconnectSandbox).toHaveBeenCalledWith(opensandbox);
   });
 
+  it('keeps the response available for an archiveEmpty error when only symlinks remain', async () => {
+    const { PassThrough } = await import('node:stream');
+    const opensandbox = { readFiles: vi.fn() };
+    mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(
+      createResource('running', { teamId: 'team-1' })
+    );
+    mocks.getSandboxClient.mockResolvedValueOnce({
+      opensandbox,
+      runWithRecovery: (fn: () => Promise<unknown>) => fn()
+    });
+    const tar = await encodeTarZst([
+      { path: 'link', type: 'symlink', linkname: 'missing', mode: 0o777 }
+    ]);
+    mocks.packSandboxDirectory.mockResolvedValueOnce(Readable.from([tar]));
+    const outputStream = new PassThrough();
+    const onHeadersReady = vi.fn();
+    await expect(
+      streamSkillEditWorkspaceZip({
+        skillId: 'skill-1',
+        teamId: 'team-1',
+        outputStream,
+        createArchive: () => {
+          const archive = new PassThrough();
+          return Object.assign(archive, {
+            append: vi.fn(),
+            finalize: () => {
+              archive.end();
+            }
+          });
+        },
+        onHeadersReady
+      })
+    ).rejects.toMatchObject({ message: SkillErrEnum.archiveEmpty });
+    expect(onHeadersReady).not.toHaveBeenCalled();
+    expect(outputStream.destroyed).toBe(false);
+    expect(mocks.disconnectSandbox).toHaveBeenCalledWith(opensandbox);
+  });
+
   it('propagates pack HTTP errors and disconnects', async () => {
     const sandbox = createPackageSandbox();
     mocks.connectToOpenSandbox.mockResolvedValueOnce(sandbox);

@@ -174,8 +174,9 @@ export const authChatTargetCrud = async (
     per = ReadPermissionVal,
     ...props
   }: ChatTargetAuthParams,
-  verifiedShare?: { shareId: string; uid: string }
+  exportContext?: { verifiedShare?: { shareId: string; uid: string } }
 ): Promise<AuthChatTargetCrudResult> => {
+  const verifiedShare = exportContext?.verifiedShare;
   /** 资源 ID 已由权限或外链配置确认后再读取会话，空结果保留新会话语义。 */
   const loadChat = async (resolvedSourceId: string) =>
     chatId
@@ -201,7 +202,11 @@ export const authChatTargetCrud = async (
   ) {
     const { uid, appId, outLinkConfig } = verifiedShare
       ? await recheckExportShare(props.req, verifiedShare)
-      : await authOutLink({ ...outLinkAuthData!, req: props.req });
+      : await authOutLink({
+          ...outLinkAuthData!,
+          req: props.req,
+          ...(exportContext ? { checkExpiry: true } : {})
+        });
     const resolvedSourceId = String(appId);
     if (sourceId && sourceId !== resolvedSourceId) throw ChatErrEnum.unAuthChat;
     const chat = await loadChat(resolvedSourceId);

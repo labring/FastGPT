@@ -639,10 +639,7 @@ export async function streamSkillEditWorkspaceZip(params: {
         const effectiveSignal = AbortSignal.any([packSignal, streamController.signal]);
         const archive = params.createArchive();
         archive.on('error', (error) => streamController.abort(error));
-        const zipTask = pipeline(archive, params.outputStream);
-        zipTask.catch((error) => streamController.abort(error));
-
-        params.onHeadersReady();
+        let zipTask: Promise<void> | undefined;
 
         try {
           await parseTarZstStream({
@@ -653,6 +650,13 @@ export async function streamSkillEditWorkspaceZip(params: {
               // 容器打包已设 skipSymlinks，此处保留跳过逻辑以兼容未同步升级的旧版镜像。
               if (entry.type === 'symlink') {
                 return;
+              }
+              // 空包或首条目校验失败时保留 HTTP 响应，让调用方返回业务错误。
+              if (!zipTask) {
+                effectiveSignal.throwIfAborted();
+                params.onHeadersReady();
+                zipTask = pipeline(archive, params.outputStream, { signal: effectiveSignal });
+                void zipTask.catch((error) => streamController.abort(error));
               }
               const data = { name: entry.path, mode: entry.mode, date: entry.mtime };
               if (entry.type === 'directory') {
@@ -669,17 +673,14 @@ export async function streamSkillEditWorkspaceZip(params: {
               }
             }
           });
-          await archive.finalize();
-          await zipTask;
+          if (!zipTask) throw new UserError(SkillErrEnum.archiveEmpty);
+          await Promise.all([archive.finalize(), zipTask]);
         } catch (error) {
           const normalized = error instanceof Error ? error : new Error(String(error));
           streamController.abort(normalized);
           archive.destroy(normalized);
+          await zipTask?.catch(() => undefined);
           throw error;
-        } finally {
-          if (!tarZstStream.destroyed) {
-            tarZstStream.destroy();
-          }
         }
       } catch (error) {
         const mapped = mapSkillArchiveError(error);
@@ -698,6 +699,7 @@ export async function streamSkillEditWorkspaceZip(params: {
         }
         throw mapped;
       } finally {
+        tarZstStream?.destroy();
         await disconnectSandbox(client.opensandbox);
       }
     }

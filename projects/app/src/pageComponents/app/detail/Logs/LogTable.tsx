@@ -60,8 +60,6 @@ import UserIpTypeFilter from './UserIpTypeFilter';
 import ErrorCountFilter from './ErrorCountFilter';
 import UserFilter, { parseUserKey } from './UserFilter';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { useContextSelector } from 'use-context-selector';
-import { AppContext } from '../context';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import { batchDeleteChatHistories } from '@/web/core/chat/history/api';
 import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelect';
@@ -226,7 +224,7 @@ const LogTable = ({
   }, [userFilter]);
 
   // 失败提示和 loading 由 PopoverConfirm 统一处理，避免重复 toast。
-  const download = useExportDownload(exportPaths.exportLogs);
+  const download = useExportDownload(exportPaths.exportLogs, appId);
   const exportLogs = async () => {
     const enabledKeys = logKeys.filter((item) => item.enable).map((item) => item.key);
     const headerTitle = [

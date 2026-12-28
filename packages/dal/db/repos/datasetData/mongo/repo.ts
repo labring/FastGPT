@@ -1143,25 +1143,28 @@ export class MongoDatasetDataRepository
       maxLimit: 5000
     });
 
-    const filter: FilterQuery<DatasetDataMongoDoc> = {
-      teamId: teamOid,
-      datasetId: datasetOid,
-      collectionId: collectionOid,
-      ...(beforeUpdateTime !== undefined
-        ? {
-            $or: [
-              { updateTime: { $lt: beforeUpdateTime } },
-              { history: { $elemMatch: { updateTime: { $lt: beforeUpdateTime } } } }
-            ]
-          }
-        : {})
-    };
+    const filter = beforeUpdateTime
+      ? buildChatTimeWindowFilter({
+          teamOid,
+          datasetOid,
+          collectionOid,
+          beforeChatTime: beforeUpdateTime
+        })
+      : { teamId: teamOid, datasetId: datasetOid, collectionId: collectionOid };
+    // 与引用阅读器一致，历史按新到旧保存。只读第一条符合时间边界的历史正文。
+    const projection = beforeUpdateTime
+      ? {
+          ...DATASET_DATA_COLLECTION_EXPORT_PROJECTION,
+          updateTime: 1,
+          history: { $elemMatch: { updateTime: { $lte: beforeUpdateTime } } }
+        }
+      : DATASET_DATA_COLLECTION_EXPORT_PROJECTION;
 
     signal?.throwIfAborted();
     const cursor = this.model
-      .find(filter, DATASET_DATA_COLLECTION_EXPORT_PROJECTION, {
+      .find(filter, projection, {
         ...readOpts,
-        sort: { chunkIndex: 1 },
+        sort: { chunkIndex: 1, _id: 1 },
         limit: safeLimit
       })
       .lean()
@@ -1173,9 +1176,14 @@ export class MongoDatasetDataRepository
       signal?.throwIfAborted();
       for await (const doc of cursor) {
         signal?.throwIfAborted();
+        const row =
+          beforeUpdateTime &&
+          (!(doc.updateTime instanceof Date) || doc.updateTime > beforeUpdateTime)
+            ? doc.history?.[0]
+            : doc;
         yield DatasetDataCollectionExportRowReadSchema.parse({
-          q: typeof doc.q === 'string' ? doc.q : undefined,
-          a: typeof doc.a === 'string' ? doc.a : undefined
+          q: typeof row?.q === 'string' ? row.q : undefined,
+          a: typeof row?.a === 'string' ? row.a : undefined
         });
       }
     } catch (error) {

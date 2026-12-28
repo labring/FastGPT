@@ -288,6 +288,10 @@ it('keeps eleven internal ticket pairs out of System OpenAPI and preserves archi
       expect(JSON.stringify(paths[route])).not.toContain('x-fastgpt-sdk');
     }
   }
+  expect(paths[exportPaths.exportUsage]?.get?.responses?.[409]).toBeDefined();
+  expect(
+    paths[exportPaths.exportUsage + '/getDownloadTicket']?.post?.responses?.[409]
+  ).toBeDefined();
   expect(paths['/support/user/team/limit/exportDatasetLimit']).toBeUndefined();
   expect(paths['/core/ai/sandbox/download']?.post).toBeDefined();
   expect(

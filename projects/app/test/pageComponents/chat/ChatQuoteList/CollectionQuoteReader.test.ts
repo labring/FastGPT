@@ -12,6 +12,7 @@ import type { MenuItemData } from '@fastgpt/web/components/common/MyMenu';
 const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   downloadFetch: vi.fn(),
+  toast: vi.fn(),
   getDatasetPermission: vi.fn(),
   getCollectionQuotePage: vi.fn(),
   handleRead: vi.fn(),
@@ -59,32 +60,7 @@ vi.mock('@/web/core/dataset/hooks/readCollectionSource', () => ({
   }
 }));
 
-vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: (
-    fn: (...args: any[]) => Promise<any>,
-    options?: { manual?: boolean; refreshDeps?: unknown[] }
-  ) => {
-    const [data, setData] = React.useState<any>(undefined);
-    const fnRef = React.useRef(fn);
-    React.useEffect(() => {
-      fnRef.current = fn;
-    });
-    const runAsync = React.useCallback(async (...args: any[]) => {
-      const res = await fnRef.current(...args);
-      setData(res);
-      return res;
-    }, []);
-    const refreshKey = JSON.stringify(options?.refreshDeps ?? []);
-
-    React.useEffect(() => {
-      if (options?.manual === false) {
-        void runAsync();
-      }
-    }, [options?.manual, refreshKey, runAsync]);
-
-    return { data, loading: false, runAsync };
-  }
-}));
+vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 
 vi.mock('@fastgpt/web/hooks/useLinkedScroll', () => ({
   useLinkedScroll: (_fn: unknown, options: unknown) => {
@@ -392,6 +368,18 @@ describe('CollectionQuoteReader source action menu', () => {
       chatItemDataId: 'msg-1',
       collectionId: 'col-virtual'
     });
+  });
+
+  it('handles a rejected download once and lets the visitor retry', async () => {
+    mocks.userInfo = null;
+    mocks.downloadFetch.mockRejectedValueOnce(new Error('denied'));
+    await renderReader({});
+    const download = container.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+    await act(async () => download.click());
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({ status: 'error', title: 'denied' });
+    await act(async () => download.click());
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.toast).toHaveBeenCalledOnce();
   });
 
   it('does not render the source action menu when canDownloadSource is false', async () => {

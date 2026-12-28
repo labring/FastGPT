@@ -235,10 +235,12 @@ it('round-trips sparse backups at the restore limits and rejects them before dow
   const datasetId = String(dataset._id);
   const wide = await createFileCollection({ name: 'wide', owner, datasetId });
   const sparse = await createFileCollection({ name: 'sparse', owner, datasetId });
+  const longAnswer = '长文本<&>'.repeat(6000);
   await updateOneDatasetDataDoc(
     { collectionId: wide._id },
     {
       $set: {
+        a: longAnswer,
         indexes: [{ type: DatasetDataIndexTypeEnum.custom, dataId: 'custom', text: 'Index' }]
       }
     }
@@ -259,7 +261,7 @@ it('round-trips sparse backups at the restore limits and rejects them before dow
   const { xlsxRows = [] } = await restore();
   expect(xlsxRows).toHaveLength(3);
   expect(parseDatasetBackupRows({ rows: xlsxRows })).toMatchObject([
-    { q: 'wide-q', a: 'wide-a', indexes: ['Index'] },
+    { q: 'wide-q', a: longAnswer, indexes: ['Index'] },
     { q: 'sparse-q', a: 'sparse-a', metadata: { count: 1 } }
   ]);
   expect([...xlsxRows[0].values()]).toEqual(['q', 'a', 'index', 'metadata']);
@@ -314,7 +316,12 @@ describe('export dataset respects collection permission', () => {
     await grantDataset({ datasetId: String(dataset._id), user: member, permission: WriteRoleVal });
     await grantCollection({ collectionId: String(allowed._id), user: member });
 
-    const res = await StreamCall(handler, {
+    // 签票后新增权限，不应扩大已申请备份的可读集合。
+    const exportAfterGrant = withDownloadTicket(signExport, async (req, res) => {
+      await grantCollection({ collectionId: String(restricted._id), user: member });
+      return downloadExport(req, res);
+    });
+    const res = await StreamCall(exportAfterGrant, {
       auth: member,
       query: { datasetId: String(dataset._id) }
     });
@@ -324,7 +331,6 @@ describe('export dataset respects collection permission', () => {
       ['q', 'a'],
       ['allowed-q', 'allowed-a']
     ]);
-    void restricted;
   });
 
   it('exports headers only when the collaborator can read no collection', async () => {

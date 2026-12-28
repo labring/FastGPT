@@ -1,3 +1,4 @@
+import { getRootUser } from '@test/datas/users';
 import { readXlsxRows } from '@test/utils/xlsx';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
@@ -150,6 +151,74 @@ describe('logs list API - errorFilter', () => {
       tmbId: testTmbId,
       isRoot: false
     };
+  });
+
+  it('跨团队 root 导出日志时按应用所属团队补齐授权成员名', async () => {
+    const root = await getRootUser();
+    expect(root.teamId).not.toBe(testTeamId);
+    await insertChatDoc({
+      appId: testAppId,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.online,
+      chatId: 'cross-team-export',
+      title: 'cross-team',
+      updateTime: new Date()
+    });
+    const result = await StreamCall(exportLogs, {
+      auth: root,
+      headers: {},
+      body: {
+        appId: testAppId,
+        dateStart: '2020-01-01',
+        dateEnd: '2099-01-01',
+        title: '授权人',
+        sourcesMap: {},
+        logKeys: [AppLogKeysEnum.AUTH_USER]
+      }
+    });
+    expect(result.code, String(result.error)).toBe(200);
+    expect(readXlsxRows(result.buffer)[1][0]).toBe(`${testTmbId}:Test Member Logs List`);
+  });
+
+  it('断开连接使游标提前结束时不再为最后一批日志查询积分', async () => {
+    const closed = Promise.withResolvers<void>();
+    const close = vi.fn(async () => closed.resolve());
+    const sumPoints = vi.fn().mockResolvedValue(new Map());
+    chatItemResponseRepoOverrides.sumPointsByChatIds = sumPoints;
+    try {
+      await StreamCall(
+        (req, res) => {
+          chatRepoOverrides.openAppLogExportStream = () => ({
+            close,
+            async *[Symbol.asyncIterator]() {
+              yield { _id: testAppId, chatId: 'partial', source: ChatSourceEnum.online };
+              res.destroy();
+              await closed.promise;
+            }
+          });
+          return exportLogs(req, res);
+        },
+        {
+          auth: authUser,
+          headers: {},
+          body: {
+            appId: testAppId,
+            dateStart: '2020-01-01',
+            dateEnd: '2099-01-01',
+            title: '积分',
+            sourcesMap: {},
+            logKeys: [AppLogKeysEnum.POINTS]
+          }
+        }
+      );
+      expect(close).toHaveBeenCalled();
+      expect(sumPoints).not.toHaveBeenCalled();
+    } finally {
+      resetDalRepoOverrides(chatRepoOverrides);
+      resetDalRepoOverrides(chatItemResponseRepoOverrides);
+    }
   });
 
   it('历史日志按游标翻页、列表计数与导出保留同一批有效记录', async () => {

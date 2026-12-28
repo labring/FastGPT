@@ -387,9 +387,10 @@ describe('resolveSandboxRuntimePath', () => {
 describe('resolveSandboxDownloadTarget', () => {
   it.each([
     { path: 'src', isDirectory: true, size: undefined },
+    { path: './src/', isDirectory: true, size: undefined },
     { path: 'main.py', isDirectory: false, size: 42 }
   ])('根据 provider 信息解析 $path 的类型与体积', async ({ path, isDirectory, size }) => {
-    const providerPath = resolveSessionPath(path);
+    const providerPath = resolveSessionPath(path.replace(/\/$/, ''));
     const getFileInfo = vi
       .fn()
       .mockResolvedValue(makeFileInfoMap(providerPath, { isDirectory, size }));
@@ -403,15 +404,14 @@ describe('resolveSandboxDownloadTarget', () => {
     expect(getFileInfo).toHaveBeenCalledWith([providerPath]);
   });
 
-  it('fileInfo 不存在时按路径形态兜底判断目录', async () => {
+  it('取不到元数据时不根据路径猜测类型，避免签发失效的目录票据', async () => {
     const sandbox = makeSandbox({
       getFileInfo: vi.fn().mockResolvedValue(new Map())
     });
 
-    expect((await resolveSandboxDownloadTarget(sandbox, '.')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, '')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, 'workspace/')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, 'main.py')).isDirectory).toBe(false);
+    for (const path of ['.', '', 'workspace/', 'main.py']) {
+      expect((await resolveSandboxDownloadTarget(sandbox, path)).isDirectory).toBeUndefined();
+    }
   });
 
   it('在 getFileInfo 遇到可恢复连接异常时通过 SandboxClient 自愈重试', async () => {

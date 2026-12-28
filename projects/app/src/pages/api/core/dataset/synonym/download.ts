@@ -61,11 +61,14 @@ async function handler(
   const repo = injectRepo(DatasetSynonymMappingRepoToken);
   if (!repo.findExportPage) throw new Error('Synonym export pagination unavailable');
   const findExportPage = repo.findExportPage;
+  function checkConnection(signal?: AbortSignal) {
+    if (res.destroyed) throw new Error('Download closed');
+    signal?.throwIfAborted();
+  }
   async function* pages(signal?: AbortSignal) {
     let cursor: string | undefined;
     do {
-      if (res.destroyed) throw new Error('Download closed');
-      signal?.throwIfAborted();
+      checkConnection(signal);
       const page = await findExportPage({
         teamId,
         datasetId: config.datasetId,
@@ -75,6 +78,7 @@ async function handler(
       cursor = page.nextCursor;
       yield page.items;
     } while (cursor !== undefined);
+    checkConnection(signal);
     const latest = await datasetSynonymService.getConfigById({ id, useReadReplica: false });
     if (
       !latest?.enabled ||

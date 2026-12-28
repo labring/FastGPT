@@ -44,6 +44,10 @@ export function createExportPaths({
   body?: z.ZodType;
   zip?: boolean;
 }): OpenAPIPath {
+  const conflicts =
+    path === exportPaths.exportUsage
+      ? { 409: { description: 'USAGE_PERMISSION_CHANGED 或 USAGE_FILTER_CHANGED' } }
+      : {};
   return {
     [path + '/getDownloadTicket']: {
       post: {
@@ -57,9 +61,7 @@ export function createExportPaths({
             content: { 'application/json': { schema: DownloadTicketSchema } }
           },
           400: { description: '参数或导出条件不满足' },
-          ...(path === exportPaths.exportUsage
-            ? { 409: { description: 'USAGE_PERMISSION_CHANGED 或 USAGE_FILTER_CHANGED' } }
-            : {})
+          ...conflicts
         }
       }
     },
@@ -76,6 +78,7 @@ export function createExportPaths({
               ? { 'application/zip': { schema: BatchDownloadDatasetCollectionsResponseSchema } }
               : { [XLSX_CONTENT_TYPE]: { schema: XlsxDownloadResponseSchema } }
           },
+          ...conflicts,
           410: { description: '下载凭证已失效' }
         }
       }

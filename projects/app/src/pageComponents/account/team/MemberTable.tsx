@@ -142,7 +142,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
     member: MemberTransferTarget;
   } | null>(null);
 
-  const download = useExportDownload(exportPaths.member);
+  const download = useExportDownload(exportPaths.member, userInfo?.team?.teamId);
   const { run: exportMembers, loading: exporting } = useRequest(() => download());
   const { runAsync: onSyncMember, loading: isSyncing } = useRequest(postSyncMembers, {
     onSuccess: onRefreshMembers,

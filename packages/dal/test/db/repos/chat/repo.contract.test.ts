@@ -1816,6 +1816,18 @@ describe('ChatRepository live contract', () => {
           expect(cursorListPlan.explain.hasSort).toBe(false);
           expect(cursorListPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
 
+          await repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'other-app-log',
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          });
           const exportFilteredPlan = await captureAndExplainMongoQuery({
             model,
             method: 'find',
@@ -1831,9 +1843,11 @@ describe('ChatRepository live contract', () => {
           });
           expect(exportFilteredPlan.explain.hasCollscan).toBe(false);
           expect(exportFilteredPlan.explain.hasSort).toBe(false);
-          expect(
-            exportFilteredPlan.explain.usesIndex('appId_1_hasGoodFeedback_1_updateTime_-1')
-          ).toBe(true);
+          expect(exportFilteredPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
+          const stats = exportFilteredPlan.explain.explain.executionStats;
+          expect(stats.nReturned).toBe(1);
+          expect(stats.totalDocsExamined).toBeLessThanOrEqual(6);
+          expect(stats.totalKeysExamined).toBeLessThanOrEqual(7);
 
           const historyPlan = await captureAndExplainMongoQuery({
             model,
@@ -4015,14 +4029,14 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         });
         expect(ascP2.map((r) => r.chatId)).toEqual(['asc-13', 'asc-12', 'asc-11']);
 
-        // OceanBase 索引含 _id 稳定按 _id 决胜；Mongo 无 cursor 场景保持原冻结索引排序，不额外引入边界回表排序。
-        if (backend.dialect === 'oceanbase') {
-          for (const extra of [
-            { tmbIds: [tmbId] },
-            { feedbackType: 'good' as const },
-            { feedbackType: 'bad' as const },
-            { errorFilter: 'has_error' as const }
-          ]) {
+        for (const extra of [
+          { tmbIds: [tmbId] },
+          { feedbackType: 'good' as const },
+          { feedbackType: 'bad' as const },
+          { errorFilter: 'has_error' as const }
+        ]) {
+          // Mongo 无游标的列表保持原索引排序。导出流在两库都用 _id 决定同一毫秒的顺序。
+          if (backend.dialect === 'oceanbase') {
             const pages = [
               ...(await chatRepo.listAppLogsPage({
                 filter: { ...sortFilter, ...extra },
@@ -4041,19 +4055,21 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               }))
             ];
             expect(pages.map((r) => r.chatId)).toEqual(expectedDesc);
-
-            const expAll = await Array.fromAsync(
-              chatRepo.openAppLogExportStream({
-                filter: { ...sortFilter, ...extra },
-                needVersionName: false,
-                needVariables: false,
-                limit: 6,
-                batchSize: 2
-              })
-            );
-            expect(expAll.map((r) => r.chatId)).toEqual(expectedDesc);
           }
 
+          const expAll = await Array.fromAsync(
+            chatRepo.openAppLogExportStream({
+              filter: { ...sortFilter, ...extra },
+              needVersionName: false,
+              needVariables: false,
+              limit: 6,
+              batchSize: 2
+            })
+          );
+          expect(expAll.map((r) => r.chatId)).toEqual(expectedDesc);
+        }
+
+        if (backend.dialect === 'oceanbase') {
           const ascNoTmb = await chatRepo.listAppLogsPage({
             filter: sortFilter,
             sort: { updateTime: 1 },

@@ -8,7 +8,8 @@ import downloadExport from '@/pages/api/core/ai/skill/export';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { getRootUser } from '@test/datas/users';
+import { getRootUser, getUser } from '@test/datas/users';
+import { getSkillEditRuntimeContext } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/runtime';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -184,6 +185,45 @@ describe('GET /api/core/ai/skill/export', () => {
         params: expect.objectContaining({ skillName: 'workspace-skill' })
       })
     );
+  });
+
+  it('跨团队 root 按技能所属团队检查和读取工作区，保留操作者审计', async () => {
+    const root = await getRootUser();
+    const owner = await getUser('workspace-owner');
+    const skill = await createPersonalSkill({ user: owner, name: 'cross-team' });
+    const skillId = String(skill._id);
+    skillExportMocks.streamSkillEditWorkspaceZipMock.mockImplementationOnce(
+      async ({ onLeaseAcquired }) => onLeaseAcquired()
+    );
+    await handler(makeMockReq({ auth: root, query: { skillId } }), makeMockRes());
+    expect(vi.mocked(getSkillEditRuntimeContext).mock.calls).toEqual(
+      Array(3).fill([{ skillId, teamId: owner.teamId }])
+    );
+    expect(skillExportMocks.streamSkillEditWorkspaceZipMock).toHaveBeenCalledWith(
+      expect.objectContaining({ skillId, teamId: owner.teamId })
+    );
+    expect(addAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ teamId: root.teamId, tmbId: root.tmbId })
+    );
+  });
+
+  it('无团队工作区的系统技能在签票时拒绝导出', async () => {
+    const user = await getRootUser();
+    const skill = await insertAgentSkillDoc({
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.system,
+      name: 'system-without-workspace',
+      description: '',
+      category: []
+    });
+    createdSkillIds.push(String(skill._id));
+
+    await expect(
+      handler(makeMockReq({ auth: user, query: { skillId: String(skill._id) } }), makeMockRes())
+    ).resolves.toMatchObject({ error: { statusCode: 400, message: SkillErrEnum.noStorage } });
+    expect(getSkillEditRuntimeContext).not.toHaveBeenCalled();
+    expect(skillExportMocks.streamSkillEditWorkspaceZipMock).not.toHaveBeenCalled();
+    expect(addAuditLog).not.toHaveBeenCalled();
   });
 
   it('工作区打包失败时应透传原始错误交由 NextAPI 处理', async () => {

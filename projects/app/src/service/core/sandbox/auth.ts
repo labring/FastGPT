@@ -76,7 +76,7 @@ export async function authSandboxSession({
       outLinkAuthData,
       per: isAppSandboxFileWrite && !authProxy ? ReadPermissionVal : per
     },
-    ...(verifiedShare ? [verifiedShare] : [])
+    ...(exportDirectory ? [{ verifiedShare }] : [])
   );
   if (
     exportDirectory &&

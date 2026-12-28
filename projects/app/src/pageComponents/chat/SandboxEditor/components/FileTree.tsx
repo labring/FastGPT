@@ -87,6 +87,7 @@ export type TreeNode = FileItem & {
 
 type Props = {
   width?: number;
+  fileTree: TreeNode[];
   filteredTree: TreeNode[];
   searchQuery: string;
   setSearchQuery: (query: string) => void;
@@ -188,6 +189,7 @@ const DroppableRootBox = ({
 };
 
 const FileTree = ({
+  fileTree,
   filteredTree,
   searchQuery,
   setSearchQuery,
@@ -636,7 +638,17 @@ const FileTree = ({
     })();
   };
 
-  const download = useExportDownload(exportPaths.sandbox);
+  const download = useExportDownload(
+    exportPaths.sandbox,
+    JSON.stringify([
+      sandboxTarget.sourceType,
+      sandboxTarget.appId,
+      sandboxTarget.skillId,
+      chatId,
+      outLinkAuthData?.shareId,
+      outLinkAuthData?.outLinkUid
+    ])
+  );
   const handleCtxDownload = async () => {
     if (!contextMenu) return;
     const paths = getContextSelectedPaths();
@@ -646,8 +658,9 @@ const FileTree = ({
     try {
       await Promise.all(
         paths.map(async (path) => {
+          // 搜索只过滤展示，已选目录仍需从完整文件树判断下载方式。
           const node =
-            path === contextMenu.node.path ? contextMenu.node : findNodeByPath(filteredTree, path);
+            path === contextMenu.node.path ? contextMenu.node : findNodeByPath(fileTree, path);
           if (!node) throw new Error(t('chat:sandbox_download_failed'));
           const body = { ...sandboxTarget, chatId, outLinkAuthData, path };
           if (node.type === 'directory')

@@ -84,7 +84,10 @@ export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
     message: 'app:export_log_filename',
     params: { name: app.name }
   });
-  return { scope: [teamId, tmbId, appId], data: { body, locale: getLocale(req), filename } };
+  return {
+    scope: [teamId, tmbId, appId, app.teamId],
+    data: { body, locale: getLocale(req), filename }
+  };
 });
 async function handler(
   req: ApiRequestProps,
@@ -110,7 +113,7 @@ async function handler(
   } = data.body;
   const timezoneCode = getTimezoneCodeFromStr(dateStart);
   const { teamId, tmbId, app, appId } = await authorize(req, requestedAppId);
-  assertExportScope(scope, [teamId, tmbId, appId]);
+  assertExportScope(scope, [teamId, tmbId, appId, app.teamId]);
   const { chatConfig } = await getAppLatestVersion(appId, app);
   const variables = (chatConfig.variables || []).filter(
     (item) => item.type !== VariableInputEnum.password
@@ -279,7 +282,8 @@ async function handler(
   async function* formatBatch(batch: AppChatLogExportDoc[]) {
     const batchChatIds = Array.from(new Set(batch.map((doc) => doc.chatId).filter(Boolean)));
     const [rows, , itemStatsMap, responsePointsMap, memberDisplayMap] = await Promise.all([
-      extendChatPublishSources({ list: batch, teamId, appId }),
+      // root 可跨团队读日志，渠道和成员均属于应用团队，审计仍记录发起身份。
+      extendChatPublishSources({ list: batch, teamId: app.teamId, appId }),
       needVersionName
         ? versionNameLoader.preload(batch.map((doc) => doc.appVersionId))
         : Promise.resolve(),
@@ -296,7 +300,7 @@ async function handler(
         ? findChatResponsePointsMap({ appId, chatIds: batchChatIds })
         : Promise.resolve(new Map<string, number>()),
       getTeamMemberMap({
-        teamId,
+        teamId: app.teamId,
         fields: '_id name',
         memberIds: [...new Set(batch.flatMap((doc) => (doc.tmbId ? [String(doc.tmbId)] : [])))]
       })
@@ -345,6 +349,8 @@ async function handler(
         batch = [];
       }
     }
+    // 断开连接时 close() 也可能让游标正常结束，不能继续补查最后一批。
+    signal.throwIfAborted();
     if (batch.length) yield* formatBatch(batch);
   }
 

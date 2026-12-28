@@ -104,6 +104,30 @@ describe('authOutLink', () => {
     expect(parseHeaderCert).not.toHaveBeenCalled();
   });
 
+  it('refuses an expired export share before invoking the visitor hook and when consuming a ticket', async () => {
+    const { req } = createNextHttpContext({ method: 'POST' });
+    const expired = await authOutLinkValid({ shareId: 'share-id' });
+    vi.mocked(authOutLinkValid).mockResolvedValue({
+      ...expired,
+      outLinkConfig: {
+        ...expired.outLinkConfig,
+        limit: { ...expired.outLinkConfig.limit, expiredTime: new Date(0) }
+      }
+    });
+    await expect(
+      authOutLink({
+        req,
+        shareId: 'share-id',
+        outLinkUid: 'raw-uid',
+        checkExpiry: true
+      })
+    ).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
+    await expect(
+      recheckExportShare(req, { shareId: 'share-id', uid: 'verified-uid' })
+    ).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
+    expect(authOutLinkInit).not.toHaveBeenCalled();
+  });
+
   it('keeps anonymous links accessible without a login', async () => {
     const result = await authOutLink({
       shareId: 'share-id',

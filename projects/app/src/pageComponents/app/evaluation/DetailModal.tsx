@@ -415,8 +415,8 @@ const EvaluationDetailModal = ({
     [t]
   );
 
-  const download = useExportDownload(exportPaths.exportItems);
-  const { runAsync: exportEval, loading: isDownloading } = useRequest(async () => {
+  const download = useExportDownload(exportPaths.exportItems, evalDetail._id);
+  const { run: exportEval, loading: isDownloading } = useRequest(async () => {
     await download({
       evalId: evalDetail._id,
       title: t('dashboard_evaluation:evaluation_export_title'),
@@ -565,9 +565,7 @@ const EvaluationDetailModal = ({
                 <Button
                   variant={'whitePrimary'}
                   leftIcon={<MyIcon name={'export'} w={4} />}
-                  onClick={async () => {
-                    await exportEval();
-                  }}
+                  onClick={() => exportEval()}
                   isLoading={isDownloading}
                 >
                   {t('dashboard_evaluation:export')}

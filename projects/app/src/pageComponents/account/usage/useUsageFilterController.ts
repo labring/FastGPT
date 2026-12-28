@@ -112,7 +112,7 @@ export const useUsageFilterController = ({
     search: '',
     open: false
   });
-  const exportIdRef = useRef(0);
+  const exportRef = useRef<{ isCurrent: () => boolean; pending: boolean } | null>(null);
 
   const getLatest = useMemoizedFn(() => ({
     teamId,
@@ -142,7 +142,7 @@ export const useUsageFilterController = ({
       search: '',
       open: false
     });
-    exportIdRef.current += 1;
+    exportRef.current = null;
     cancelOptions();
     setOptions([]);
   });
@@ -336,8 +336,14 @@ export const useUsageFilterController = ({
   const download = useExportDownload(exportPaths.exportUsage);
   const exportUsage = useMemoizedFn(
     async (mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'title'>) => {
-      const isExportCurrent = captureSnapshot({ filters: true, subject: true });
-      const exportId = ++exportIdRef.current;
+      if (exportRef.current?.pending && exportRef.current.isCurrent()) return;
+      const submission = {
+        isCurrent: captureSnapshot({ filters: true, subject: true }),
+        pending: true
+      };
+      exportRef.current = submission;
+      // 下载交接后仍可能收到 409，同一筛选再次提交也须使旧的校验结果失效。
+      const isExportCurrent = () => exportRef.current === submission && submission.isCurrent();
       const requestCommonFilters = commonFilters;
       setExporting(true);
       const handleError = async (cause: unknown) => {
@@ -354,7 +360,20 @@ export const useUsageFilterController = ({
             }
             return undefined;
           });
-          if (refreshed && isExportCurrent()) syncQueryContext(refreshed.context);
+          if (refreshed && isExportCurrent()) {
+            const { context } = refreshed;
+            syncQueryContext(context);
+            // 组或部门仍存在但成员集合已变化时，重新校验可能没有失效通知。
+            if (!context.notices.length) {
+              toast({
+                status: 'warning',
+                title:
+                  message === 'USAGE_PERMISSION_CHANGED'
+                    ? t('account_usage:permission_changed')
+                    : t('account_usage:organization_updated')
+              });
+            }
+          }
           return;
         }
         toast({ status: 'error', title: message });
@@ -373,7 +392,8 @@ export const useUsageFilterController = ({
       } catch (cause) {
         await handleError(cause);
       } finally {
-        if (exportIdRef.current === exportId) setExporting(false);
+        submission.pending = false;
+        if (exportRef.current === submission) setExporting(false);
       }
     }
   );

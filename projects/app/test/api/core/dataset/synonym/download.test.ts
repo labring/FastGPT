@@ -42,6 +42,23 @@ describe('dataset synonym download API', () => {
     });
   });
 
+  it('stops before the final version lookup when the last mapping page disconnects', async () => {
+    mockGetConfigById.mockResolvedValue({ teamId, datasetId, version: 3, enabled: true });
+    const result = StreamCall(
+      (req, res) => {
+        mockGetDatasetSynonymMappings.mockImplementationOnce(async () => {
+          res.destroy();
+          return { items: [{ standardizedTerm: 'A', synonymTerms: ['a'] }] };
+        });
+        return downloadHandler(req, res);
+      },
+      { body: { id: synonymId } }
+    );
+    await expect(result).rejects.toThrow();
+    expect(mockGetDatasetSynonymMappings).toHaveBeenCalledOnce();
+    expect(mockGetConfigById).toHaveBeenCalledTimes(2);
+  });
+
   it('computes the header from later pages and keeps the same cursor order and version on both passes', async () => {
     mockGetConfigById.mockResolvedValue({ teamId, datasetId, version: 3, enabled: true });
     mockGetDatasetSynonymMappings.mockImplementation(async ({ cursor }) =>

@@ -46,10 +46,12 @@ async function authorize(req: ApiRequestProps, skillId: string) {
 
   if (skill.type !== AgentSkillTypeEnum.skill)
     throw new ApiHttpError(400, 'common:api_error.validation_error');
-  if (!isDeployableAgentSkill(skill))
+  const skillTeamId = skill.teamId;
+  if (!skillTeamId || !isDeployableAgentSkill(skill))
     throw new ApiHttpError(400, skill.creationError || SkillErrEnum.noStorage);
-  await getSkillEditRuntimeContext({ skillId, teamId });
-  return { scope: [teamId, tmbId], teamId, tmbId, skill };
+  // root 可跨团队读取，工作区按 Skill 的实际归属寻址。
+  await getSkillEditRuntimeContext({ skillId, teamId: skillTeamId });
+  return { scope: [teamId, tmbId, skillTeamId], teamId, tmbId, skill, skillTeamId };
 }
 export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
   const { body } = parseApiInput({ req, bodySchema: ExportSkillBodySchema });
@@ -77,12 +79,13 @@ async function handler(
       abortController.abort();
     }
   };
+  if (res.destroyed) return;
   res.once('close', onResponseClose);
 
   try {
     await streamSkillEditWorkspaceZip({
       skillId,
-      teamId,
+      teamId: current.skillTeamId,
       signal: abortController.signal,
       outputStream: res,
       onLeaseAcquired: async () => {

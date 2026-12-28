@@ -1,7 +1,7 @@
 import { useExportDownload } from '@/web/common/system/useExportDownload';
 import { exportPaths } from '@fastgpt/global/openapi/download';
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { postChangeOwner, resumeInheritPer } from '@/web/core/dataset/api';
 import ReferencedAppsPopover from '@/pageComponents/dashboard/ReferencedAppsPopover';
 import { Box, Flex, Grid, HStack, Checkbox } from '@chakra-ui/react';
@@ -155,21 +155,20 @@ function List() {
     [editPerDatasetId, myDatasets]
   );
 
-  const download = useExportDownload(exportPaths.exportAll);
-  const { runAsync: exportDataset } = useRequest(
-    async ({ _id }: { _id: string; name: string }) => download({ datasetId: _id }),
-    {
-      manual: true,
-      onBefore: () => {
-        setLoading(true);
-      },
-      onFinally() {
-        setLoading(false);
-      },
-
-      errorToast: t('common:dataset.Export Dataset Limit Error')
-    }
+  const download = useExportDownload(exportPaths.exportAll, parentId ?? '');
+  const { run: exportDataset, loading: isExporting } = useRequest(
+    (datasetId: string) => download({ datasetId }, { key: datasetId }),
+    { errorToast: t('common:dataset.Export Dataset Limit Error') }
   );
+
+  // 列表卸载会取消请求回调，遮罩要随列表一起释放。
+  useEffect(() => {
+    if (!isExporting) return;
+    setLoading(true);
+    return () => {
+      setLoading(false);
+    };
+  }, [isExporting, setLoading]);
 
   const { openConfirm, ConfirmModal } = useConfirm({
     type: 'delete'
@@ -419,7 +418,7 @@ function List() {
                                   icon: 'export',
                                   label: t('common:Export'),
                                   onClick: () => {
-                                    exportDataset(dataset);
+                                    exportDataset(dataset._id);
                                   }
                                 }
                               ]

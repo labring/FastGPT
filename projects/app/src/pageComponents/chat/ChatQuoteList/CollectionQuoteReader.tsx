@@ -296,8 +296,8 @@ const CollectionReader = ({
     [canDownloadSource, chatAuthTarget, chatItemDataId, metadata.chatId]
   );
 
-  const download = useExportDownload(exportPaths.collection);
-  const { runAsync: handleDownload } = useRequest(async () => {
+  const download = useExportDownload(exportPaths.collection, mediaPaginationScopeKey);
+  const { run: handleDownload } = useRequest(async () => {
     if (!canShowSourceActions) return;
 
     await download({

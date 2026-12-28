@@ -230,7 +230,7 @@ describe('authSandboxSession', () => {
     ).rejects.toBe(AppErrEnum.unAuthApp);
     expect(authChatTargetCrud).toHaveBeenLastCalledWith(
       expect.objectContaining({ chatId: 'chat' }),
-      verifiedShare
+      { verifiedShare }
     );
   });
 

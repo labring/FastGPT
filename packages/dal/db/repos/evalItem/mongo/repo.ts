@@ -145,7 +145,23 @@ export class MongoEvalItemRepository
         _id: 1,
         keys: {
           $map: {
-            input: { $objectToArray: { $ifNull: ['$globalVariables', {}] } },
+            // 与第二遍 EvalItemExportReadSchema 的坏行跳过规则保持一致，仍用原始 _id 推进游标。
+            input: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: [{ $type: '$globalVariables' }, 'object'] },
+                    { $eq: [{ $type: '$question' }, 'string'] },
+                    { $eq: [{ $type: '$expectedResponse' }, 'string'] },
+                    { $in: [{ $type: '$response' }, ['string', 'null', 'missing']] },
+                    { $in: [{ $type: '$errorMessage' }, ['string', 'null', 'missing']] },
+                    { $in: [{ $type: '$score' }, ['double', 'int', 'long', 'null', 'missing']] }
+                  ]
+                },
+                { $objectToArray: '$globalVariables' },
+                []
+              ]
+            },
             as: 'variable',
             in: '$$variable.k'
           }

@@ -873,7 +873,7 @@ const isMongoCollationOptions = (value: unknown): value is MongoExplainCollation
   isPlainRecord(value) && typeof value.locale === 'string';
 
 /**
- * 拦截真实发出的 Mongoose 查询/更新命令，提取真实 `filter`（及可选 `sort`、`collation`）并执行 `explain('executionStats')`，
+ * 拦截真实发出的 Mongoose 查询/更新命令，提取真实 `filter`（及可选 `sort`、`collation`、查询选项中的 `hint`）并执行 `explain('executionStats')`，
  * 防止手抄伪造 filter 导致索引测试失真。
  */
 export const captureAndExplainMongoQuery = async <TDoc>({
@@ -893,6 +893,7 @@ export const captureAndExplainMongoQuery = async <TDoc>({
   let capturedFilter: Record<string, unknown> | undefined;
   let capturedSort: Record<string, unknown> | undefined;
   let capturedCollation: MongoExplainCollationOptions | undefined;
+  let capturedHint: string | Record<string, unknown> | undefined;
 
   const original = model[method] as (...args: unknown[]) => unknown;
   const patched = function (this: unknown, ...args: unknown[]) {
@@ -900,6 +901,12 @@ export const captureAndExplainMongoQuery = async <TDoc>({
     if (isFirstCall) {
       capturedFilter = isPlainRecord(args[0]) ? { ...args[0] } : {};
       const optionsArg = method === 'find' || method === 'findOne' ? args[2] : args[1];
+      if (
+        isPlainRecord(optionsArg) &&
+        (typeof optionsArg.hint === 'string' || isPlainRecord(optionsArg.hint))
+      ) {
+        capturedHint = optionsArg.hint;
+      }
       if (isPlainRecord(optionsArg) && isPlainRecord(optionsArg.sort)) {
         capturedSort = { ...optionsArg.sort };
       }
@@ -960,6 +967,7 @@ export const captureAndExplainMongoQuery = async <TDoc>({
     { _id: 1 },
     capturedSort !== undefined ? { sort: capturedSort } : {}
   );
+  if (capturedHint !== undefined) explainQuery.hint(capturedHint);
   if (capturedCollation !== undefined) {
     explainQuery.collation(capturedCollation);
   }

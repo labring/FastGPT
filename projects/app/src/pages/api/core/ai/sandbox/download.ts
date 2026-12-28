@@ -39,6 +39,7 @@ const writeFileStreamResponse = async ({
 };
 
 async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void> {
+  if (req.method !== 'POST') throw new ApiHttpError(405, 'Method not allowed');
   const { customUid, authProxy, sourceType, sourceId, chatId, path, outLinkAuthData } =
     parseApiInput({
       req,
@@ -58,6 +59,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
 
   const { providerPath, isDirectory, size } = await resolveSandboxDownloadTarget(sandbox, path);
 
+  if (isDirectory === undefined) throw new ApiHttpError(404, 'common:data_not_found');
   if (isDirectory) throw new ApiHttpError(400, 'common:api_error.validation_error');
   await writeFileStreamResponse({ sandbox, res, providerPath, fileSize: size });
 }

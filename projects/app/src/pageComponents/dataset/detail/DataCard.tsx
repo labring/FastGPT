@@ -366,8 +366,8 @@ const DataCard = () => {
     }
   });
 
-  const download = useExportDownload(exportPaths.collection);
-  const { runAsync: onExportAllChunks, loading: isExportChunksLoading } = useRequest(
+  const download = useExportDownload(exportPaths.collection, collectionId);
+  const { run: onExportAllChunks, loading: isExportChunksLoading } = useRequest(
     async (collectionId: string) => {
       await download({
         collectionId

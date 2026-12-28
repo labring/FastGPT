@@ -11,6 +11,9 @@ const fixture = vi.hoisted(() => ({
   teamRepoOverrides: {} as Partial<TeamRepository>
 }));
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
+vi.mock('@fastgpt/service/support/permission/collection/auth', () => ({
+  resolveReadableCollectionIds: async () => undefined
+}));
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
   authDataset: async () => ({
     teamId: 'team-owned',

@@ -6,6 +6,7 @@ import {
 import { exportPaths } from '@fastgpt/global/openapi/download';
 import { z } from 'zod';
 import type { NextApiResponse } from 'next';
+import { posix } from 'node:path';
 import { finished } from 'node:stream/promises';
 
 import { NextAPI } from '@/service/middleware/entry';
@@ -39,6 +40,7 @@ async function authorize(
     exportDirectory: true
   });
   const { isDirectory, providerPath } = await resolveSandboxDownloadTarget(sandbox, body.path);
+  if (isDirectory === undefined) throw new ApiHttpError(404, 'common:data_not_found');
   if (!isDirectory) throw new ApiHttpError(400, 'common:api_error.validation_error');
   const share =
     'outLinkAuthData' in body && body.outLinkAuthData
@@ -59,6 +61,7 @@ async function authorize(
   return {
     scope,
     sandbox,
+    providerPath,
     data: {
       path: body.path,
       chatId: body.chatId,
@@ -82,19 +85,22 @@ async function handler(
 ) {
   const current = await authorize(req, data);
   assertExportScope(scope, current.scope);
-  const { path } = data;
+  const { sandbox, providerPath } = current;
+  const { sessionWorkDirectory, workspaceRoot } = sandbox.getRuntimePaths();
   const name =
-    path === '.' || !path ? 'workspace' : path.split('/').filter(Boolean).pop() || 'workspace';
+    providerPath === sessionWorkDirectory || providerPath === workspaceRoot
+      ? 'workspace'
+      : posix.basename(providerPath);
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader(
     'Content-Disposition',
     getContentDisposition({ filename: `${name}-${Date.now()}.zip`, type: 'attachment' })
   );
   await writeDirectoryArchiveResponse({
-    sandbox: current.sandbox,
+    sandbox,
     archive: new ZipArchive({ highWaterMark: 64 * 1024, zlib: { level: 9 } }),
     res,
-    path
+    path: providerPath
   });
 }
 export const config = { api: { responseLimit: false } };
@@ -117,10 +123,12 @@ export const writeDirectoryArchiveResponse = async ({
     if (!res.writableFinished) controller.abort();
   };
   res.once('close', closed);
+  res.on('error', stop);
   archive.on('error', stop);
-  archive.pipe(res);
   try {
     if (res.destroyed) closed();
+    controller.signal.throwIfAborted();
+    archive.pipe(res);
     await addDirectoryToArchive({
       sandbox,
       archive,
@@ -139,6 +147,7 @@ export const writeDirectoryArchiveResponse = async ({
     throw error;
   } finally {
     res.off('close', closed);
+    res.off('error', stop);
     archive.off('error', stop);
   }
 };

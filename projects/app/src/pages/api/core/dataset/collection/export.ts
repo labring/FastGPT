@@ -18,6 +18,9 @@ import {
   MemberRateLimitPolicy
 } from '@fastgpt/service/common/rateLimit/interface/member';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { EntityIdStringSchema, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
@@ -33,13 +36,16 @@ import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionExportAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
 import { ExportChatTargetSchema, getExportSessionScope } from '@/service/core/chat/export';
 import type { ExportCollectionRuntimeBodyType } from '@fastgpt/global/openapi/core/dataset/collection/api';
-const schema = z.union([
+
+// 用判别字段区分两类票据，损坏的聊天参数不能被解析成普通集合导出。
+const schema = z.discriminatedUnion('entry', [
   ExportChatTargetSchema.extend({
-    collectionId: z.string(),
-    chatTime: z.coerce.date().optional(),
-    chatItemDataId: z.string()
+    entry: z.literal('quote'),
+    collectionId: EntityIdStringSchema,
+    chatTime: z.coerce.date(),
+    chatItemDataId: z.string().min(1)
   }),
-  z.object({ collectionId: z.string() })
+  z.object({ entry: z.literal('collection'), collectionId: EntityIdStringSchema })
 ]);
 const ticket = createExportTicket({ path: exportPaths.collection, schema });
 async function authorize(
@@ -47,15 +53,7 @@ async function authorize(
   parseBody: ExportCollectionRuntimeBodyType | z.output<typeof schema>
 ) {
   const { collectionId } = parseBody;
-  const {
-    collection,
-    teamId: userTeamId,
-    tmbId,
-    chatTime,
-    authType,
-    scope,
-    data
-  } = await (async () => {
+  const { collection, tmbId, chatTime, authType, scope, data } = await (async () => {
     if (!('chatItemDataId' in parseBody)) {
       const result = await authDatasetCollection({
         req,
@@ -66,13 +64,18 @@ async function authorize(
       });
       return {
         ...result,
-        scope: [result.teamId, result.tmbId, String(result.collection.datasetId)],
-        data: { collectionId },
+        scope: [
+          result.teamId,
+          result.tmbId,
+          result.collection.teamId,
+          String(result.collection.datasetId)
+        ],
+        data: { entry: 'collection' as const, collectionId },
         chatTime: undefined
       };
     }
 
-    const { customUid, authProxy, sourceType, sourceId, chatId, chatTime } = parseBody;
+    const { customUid, authProxy, sourceType, sourceId, chatId, chatItemDataId } = parseBody;
     const outLinkAuthData = 'outLinkAuthData' in parseBody ? parseBody.outLinkAuthData : undefined;
     const verifiedShare = 'verifiedShare' in parseBody ? parseBody.verifiedShare : undefined;
     /*
@@ -92,13 +95,26 @@ async function authorize(
         chatId,
         outLinkAuthData
       },
-      verifiedShare
+      { verifiedShare }
     );
-    if (!authRes.chat) throw DatasetErrEnum.unAuthDatasetFile;
+    if (!authRes.chat || !authRes.canDownloadSource) throw DatasetErrEnum.unAuthDatasetFile;
+    let share = verifiedShare;
+    if (outLinkAuthData) {
+      if (!authRes.uid) throw DatasetErrEnum.unAuthDatasetFile;
+      share = { shareId: outLinkAuthData.shareId, uid: authRes.uid };
+    }
     const resolvedSourceId = authRes.sourceId;
 
-    const [collection] = await Promise.all([
+    const [collection, item] = await Promise.all([
       getCollectionWithDataset(collectionId),
+      injectRepo(ChatItemRepoToken).findByDataId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        dataId: chatItemDataId,
+        obj: ChatRoleEnum.AI,
+        fields: ['time', 'citeCollectionIds']
+      }),
       authCollectionInChat({
         sourceType,
         sourceId: resolvedSourceId,
@@ -107,9 +123,16 @@ async function authorize(
       })
     ]);
 
-    if (!authRes.canDownloadSource) {
-      return Promise.reject(DatasetErrEnum.unAuthDatasetFile);
+    // 会话级引用窗口不能证明当前消息仍引用该集合。客户端时间只能进一步缩小范围。
+    if (
+      collection.teamId !== authRes.teamId ||
+      !item?.time ||
+      !item.citeCollectionIds?.some((id) => normalizeEntityId(id) === collectionId)
+    ) {
+      throw DatasetErrEnum.unAuthDatasetFile;
     }
+    const chatTime =
+      parseBody.chatTime && parseBody.chatTime < item.time ? parseBody.chatTime : item.time;
 
     return {
       ...authRes,
@@ -123,17 +146,16 @@ async function authorize(
         ...(authRes.authType === AuthUserTypeEnum.outLink ? await getExportSessionScope(req) : [])
       ],
       data: {
+        entry: 'quote' as const,
         collectionId,
         sourceType,
         sourceId: resolvedSourceId,
         chatId,
-        chatItemDataId: parseBody.chatItemDataId,
+        chatItemDataId,
         chatTime,
         customUid,
         authProxy,
-        verifiedShare: outLinkAuthData
-          ? { shareId: outLinkAuthData.shareId, uid: authRes.uid }
-          : verifiedShare
+        verifiedShare: share
       },
       collection,
       chatTime
@@ -144,7 +166,7 @@ async function authorize(
     return Promise.reject(CommonErrEnum.invalidParams);
   }
 
-  return { scope, data, collection, userTeamId, tmbId, chatTime, authType };
+  return { scope, data, collection, tmbId, chatTime, authType };
 }
 export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
   const { body } = parseApiInput({ req, bodySchema: ExportCollectionBodySchema });
@@ -163,7 +185,7 @@ async function handler(
   const { collectionId } = parseBody;
   const current = await authorize(req, parseBody);
   assertExportScope(scope, current.scope);
-  const { collection, userTeamId, tmbId, chatTime, authType } = current;
+  const { collection, tmbId, chatTime, authType } = current;
   const shouldAuditExport =
     !('chatItemDataId' in parseBody) &&
     (authType === AuthUserTypeEnum.token || authType === AuthUserTypeEnum.root);
@@ -171,7 +193,7 @@ async function handler(
   async function* rows(signal: AbortSignal) {
     yield ['q', 'a'];
     const iterator = injectRepo(DatasetDataRepoToken).iterateCollectionExportRows({
-      teamId: String(userTeamId),
+      teamId: collection.teamId,
       datasetId: String(collection.datasetId),
       collectionId: String(collectionId),
       beforeUpdateTime: chatTime ? new Date(chatTime) : undefined,

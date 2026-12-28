@@ -21,8 +21,8 @@ let dom: JSDOM;
 const response = (ticket: string) => ({
   json: async () => ({ data: { ticket, expiresAt: new Date().toISOString() } })
 });
-function Harness() {
-  const submit = useExportDownload(exportPaths.sandbox);
+function Harness({ scope }: { scope?: string }) {
+  const submit = useExportDownload(exportPaths.sandbox, scope);
   React.useEffect(() => {
     download = submit;
   }, [submit]);
@@ -79,6 +79,51 @@ it('shares double clicks, keeps directory handoffs independent and never include
   expect(mocks.toast).toHaveBeenLastCalledWith({ status: 'error', title: 'denied' });
   expect(document.querySelector('iframe')).toBeNull();
 });
+it('limits directory handoffs and skips queued paths after a session change', async () => {
+  const start = (path: string) => download({ path }, { key: path });
+  const requests = ['a', 'b', 'c', 'd', 'e'].map(start);
+  await vi.advanceTimersByTimeAsync(1);
+  const posted = () => mocks.post.mock.calls.map(([{ body }]) => body.path);
+  expect(posted()).toEqual(['a', 'b']);
+  expect(document.querySelectorAll('iframe')).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(posted()).toEqual(['a', 'b', 'c', 'd']);
+  act(() => root.render(React.createElement(Harness, { scope: 'next' })));
+  const next = start('e');
+  await vi.advanceTimersByTimeAsync(3000);
+  await Promise.all([...requests, next]);
+  expect(posted()).toEqual(['a', 'b', 'c', 'd', 'e']);
+  expect(mocks.toast).toHaveBeenCalledTimes(3);
+});
+
+it('ignores a delayed ticket when the same component switches to a new resource', async () => {
+  const previous = download({ chatId: 'old' });
+  act(() => root.render(React.createElement(Harness, { scope: 'new' })));
+  mocks.post.mockResolvedValueOnce(response('new-ticket'));
+  const next = download({ chatId: 'new' });
+  await vi.advanceTimersByTimeAsync(3000);
+  await Promise.all([previous, next]);
+  expect(mocks.post).toHaveBeenCalledTimes(2);
+  expect(document.querySelectorAll('iframe')).toHaveLength(1);
+  const frame = document.querySelector('iframe')!;
+  expect(frame.src).toContain('?ticket=new-ticket');
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(frame.isConnected).toBe(false);
+  expect(frame.onload).toBeNull();
+  expect(frame.onerror).toBeNull();
+});
+
+it('does not merge a new filter submission with a stale one', async () => {
+  let active = true;
+  const previous = download({}, { isCurrent: () => active });
+  active = false;
+  const next = download();
+  await vi.advanceTimersByTimeAsync(3000);
+  await Promise.all([previous, next]);
+  expect(mocks.post).toHaveBeenCalledTimes(2);
+  expect(document.querySelectorAll('iframe')).toHaveLength(1);
+});
+
 it('can retry after precheck failure and ignores signing responses after unmount', async () => {
   mocks.post.mockRejectedValueOnce(new Error('limit'));
   await expect(download()).rejects.toThrow('limit');

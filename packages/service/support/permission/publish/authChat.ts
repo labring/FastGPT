@@ -54,14 +54,18 @@ const authOutLinkAppAccess = async ({
   return { tmbId: memberTmbId, isRoot: false };
 };
 
+function checkShareExpiry(config: ShareOutLinkSchemaType) {
+  const expiresAt = config.limit?.expiredTime;
+  if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) throw OutLinkErrEnum.linkUnInvalid;
+}
+
 /** 仅接收已原子消费的导出票内身份，避免把访客钩子令牌保存下来再提交。 */
 export async function recheckExportShare(
   req: NodeHttpRequest,
   share: { shareId: string; uid: string }
 ) {
   const result = await authOutLinkValid({ shareId: share.shareId });
-  const expiresAt = result.outLinkConfig.limit?.expiredTime;
-  if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) throw OutLinkErrEnum.linkUnInvalid;
+  checkShareExpiry(result.outLinkConfig);
   const access = await authOutLinkAppAccess({ req, outLinkConfig: result.outLinkConfig });
   if (access && access.tmbId !== share.uid) throw OutLinkErrEnum.unAuthUser;
   return { ...result, uid: share.uid };
@@ -70,8 +74,9 @@ export async function recheckExportShare(
 export const authOutLink = async ({
   shareId,
   outLinkUid,
-  req
-}: ShareChatAuthProps & { req: NodeHttpRequest }): Promise<{
+  req,
+  checkExpiry = false
+}: ShareChatAuthProps & { req: NodeHttpRequest; checkExpiry?: boolean }): Promise<{
   uid: string;
   appId: string;
   outLinkConfig: ShareOutLinkSchemaType;
@@ -80,6 +85,7 @@ export const authOutLink = async ({
     return Promise.reject(OutLinkErrEnum.linkUnInvalid);
   }
   const result = await authOutLinkValid({ shareId });
+  if (checkExpiry) checkShareExpiry(result.outLinkConfig);
   const appAccess = await authOutLinkAppAccess({ req, outLinkConfig: result.outLinkConfig });
 
   const { uid } = await authOutLinkInit({
