@@ -1,0 +1,299 @@
+name: Security
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 18 * * 0"
+  push:
+    branches:
+      - "main"
+    tags:
+      - "v*.*.*"
+    paths-ignore:
+      - "**/*.md"
+  pull_request:
+    branches:
+      - "**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The scan runs as the runner's own user, so that git accepts the checkout.
+      # gitleaks v8.30.1
+      - name: Scan the new commits for secrets
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          # A pull request is scanned by its own commits, a push by the commits
+          # it adds, and the weekly run by the commits of the last two weeks.
+          range=""
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE..$PR_HEAD" =~ ^[0-9a-f]{40}[.][.][0-9a-f]{40}$ ]]; then
+            range="$BASE..$PR_HEAD"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE..$AFTER" =~ ^[0-9a-f]{40}[.][.][0-9a-f]{40}$ ]] \
+               && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$AFTER"
+          fi
+          if [ -n "$range" ]; then
+            range_opts="--log-opts=$range"
+          else
+            range_opts="--log-opts=--since=14.days"
+          fi
+
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$GITHUB_WORKSPACE:/repo" \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --verbose --no-banner --redact \
+            --report-format sarif --report-path /repo/gitleaks.sarif "$range_opts" /repo \
+            2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
+
+          # gitleaks stops without a word of error when git writes to stderr, and exits with 0.
+          if grep -q "stderr is not empty" "$RUNNER_TEMP/gitleaks.log"; then
+            echo "::error::gitleaks stopped because git wrote to stderr"
+            exit 1
+          fi
+          # A range that saw no commit found nothing only because it looked at nothing.
+          if [ -n "$range" ] && grep -qE "(^|[^0-9])0 commits scanned" "$RUNNER_TEMP/gitleaks.log"; then
+            echo "::error::gitleaks scanned no commit of this change"
+            exit 1
+          fi
+
+      - name: Upload the findings to code scanning
+        if: ${{ always() && hashFiles('gitleaks.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+  misconfig:
+    name: Misconfiguration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    # The rules are pinned and the code changes only through a pull request or a push, so the
+    # weekly run is left to the checks whose findings change while the code does not.
+    if: ${{ github.event_name != 'schedule' }}
+    # A finding fails this job. On a pull request the workflow stays green, so that this job
+    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A finding fails this job; the report names what and where.
+      - name: Scan the manifests, charts, and Dockerfiles
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: misconfig
+          severity: CRITICAL,HIGH
+          timeout: 10m
+          hide-progress: true
+          version: v0.77.0
+          skip-dirs: "node_modules,**/node_modules,vendor,**/vendor,bin,**/bin"
+          exit-code: "1"
+          format: table
+
+      # The same scan again, as a report for code scanning. That mode never fails the job.
+      - name: Collect the findings
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: misconfig
+          severity: CRITICAL,HIGH
+          timeout: 10m
+          hide-progress: true
+          version: v0.77.0
+          skip-dirs: "node_modules,**/node_modules,vendor,**/vendor,bin,**/bin"
+          exit-code: "0"
+          format: sarif
+          output: trivy-misconfig.sarif
+          limit-severities-for-sarif: true
+          skip-setup-trivy: true
+
+      - name: Upload the findings to code scanning
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && hashFiles('trivy-misconfig.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-misconfig.sarif
+          category: trivy-misconfig
+
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    # A finding fails this job. On a pull request the workflow stays green, so that this job
+    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A finding fails this job; the report names what and where.
+      - name: Scan the dependencies for known vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          vuln-type: library
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          timeout: 10m
+          hide-progress: true
+          version: v0.77.0
+          exit-code: "1"
+          format: table
+
+      # The same scan again, as a report for code scanning. That mode never fails the job.
+      - name: Collect the findings
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          vuln-type: library
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          timeout: 10m
+          hide-progress: true
+          version: v0.77.0
+          exit-code: "0"
+          format: sarif
+          output: trivy-dependencies.sarif
+          limit-severities-for-sarif: true
+          skip-setup-trivy: true
+
+      - name: Upload the findings to code scanning
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && hashFiles('trivy-dependencies.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-dependencies.sarif
+          category: trivy-dependencies
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    # The rules are pinned and the code changes only through a pull request or a push, so the
+    # weekly run is left to the checks whose findings change while the code does not.
+    if: ${{ github.event_name != 'schedule' }}
+    # A finding fails this job. On a pull request the workflow stays green, so that this job
+    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A warning or an error fails this job, which names the file and line of each finding.
+      - name: Audit the workflows
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          min-severity: medium
+          advanced-security: false
+
+      # The same audit again, as a report for code scanning. That mode never fails the job.
+      - name: Upload the findings to code scanning
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          min-severity: medium
+
+  dependency-review:
+    name: Dependency review
+    # Only a pull request has a change of dependencies to review.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To add what it found as a comment to the pull request.
+      pull-requests: write
+    # A vulnerable dependency that the change adds fails this job, and the
+    # workflow stays green, as it does for the other jobs on a pull request.
+    continue-on-error: true
+    steps:
+      - name: Review the dependencies the change adds or updates
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          show-patched-versions: true
+          comment-summary-in-pr: on-failure
+
+  govulncheck:
+    name: ${{ matrix.module.dir == '.' && 'govulncheck' || format('govulncheck ({0})', matrix.module.dir) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # A finding fails this job. On a pull request the workflow stays green, so that this job
+    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - dir: "sdk/go"
+          - dir: "projects/code-sandbox/native/python-sandbox"
+            apt: "libseccomp-dev"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # What a module needs to load besides Go, such as the headers a cgo binding includes.
+      - name: Install what the module needs to build
+        if: matrix.module.apt
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ${{ matrix.module.apt }}
+
+      # The action installs Go and govulncheck, and fails this job on a vulnerability
+      # the code reaches and on any error of the scan. No module cache: the code
+      # of a pull request runs here, and a cache it wrote would be restored by
+      # later runs.
+      - name: Scan the module for vulnerabilities that the code reaches
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-input: stable
+          cache: false
+          work-dir: ${{ matrix.module.dir }}
