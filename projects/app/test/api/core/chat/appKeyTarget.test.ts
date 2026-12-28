@@ -5,6 +5,7 @@ import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { insertAppDocs } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDocs } from '@test/utils/chatFixture';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { ChatSourceTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -127,7 +128,9 @@ describe('app API key implicit targets through real request handlers', () => {
       message: ChatErrEnum.unAuthChat,
       displayMessage: 'common:code_error.chat_error.personal_key_custom_uid'
     };
-    const req = { headers: { authorization: `${personal.authorization}-${appId}` } } as any;
+    const { req } = createNextHttpContext({
+      headers: { authorization: `${personal.authorization}-${appId}` }
+    });
     await expect(authChatCompletionHeaderRequest({ req })).resolves.toMatchObject({
       apiKeyType: ApiKeyTypeEnum.personal
     });
@@ -169,10 +172,8 @@ describe('app API key implicit targets through real request handlers', () => {
 
   it('uses the binding for completions, history and log requests even with a conflicting appId or SDK suffix', async () => {
     for (const authorization of [headers.authorization, `${headers.authorization}-${otherAppId}`]) {
-      const auth = await authChatCompletionHeaderRequest({
-        req: { headers: { authorization } } as any,
-        appId: otherAppId
-      });
+      const { req } = createNextHttpContext({ headers: { authorization } });
+      const auth = await authChatCompletionHeaderRequest({ req, appId: otherAppId });
       expect(String(auth.app._id)).toBe(appId);
     }
     const list = await Call(getHistories, { headers, body: { appId: otherAppId } });
