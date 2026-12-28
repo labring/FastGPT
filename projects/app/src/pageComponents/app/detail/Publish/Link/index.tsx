@@ -48,26 +48,8 @@ import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useShareLinkSelection } from './useShareLinkSelection';
-import { useContextSelector } from 'use-context-selector';
-import { AppContext } from '../../context';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { getAgentDatasetParams } from '@fastgpt/global/common/workflow/model/parse';
-import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 
 const SelectUsingWayModal = dynamic(() => import('./SelectUsingWayModal'));
-
-const hasAuthTmbIdInNodes = (nodes?: StoreNodeItemType[]): boolean =>
-  Boolean(
-    nodes?.some((node) => {
-      const agentDatasetParams = getAgentDatasetParams(node);
-      if (agentDatasetParams) {
-        return agentDatasetParams[NodeInputKeyEnum.authTmbId] === true;
-      }
-      return node.inputs?.some(
-        (input) => input.key === NodeInputKeyEnum.authTmbId && input.value === true
-      );
-    })
-  );
 
 const Share = ({
   appId,
@@ -82,8 +64,6 @@ const Share = ({
   const { copyData } = useCopyData();
   const [editLinkData, setEditLinkData] = useState<OutLinkEditType>();
   const { toast } = useToast();
-  const publishedNodes = useContextSelector(AppContext, (v) => v?.appLatestVersion?.nodes);
-  const hasAuthTmbId = useMemo(() => hasAuthTmbIdInNodes(publishedNodes), [publishedNodes]);
   const { ConfirmModal, openConfirm } = useConfirm({
     content: t('common:support.outlink.Delete link tip'),
     type: 'delete'
@@ -224,7 +204,6 @@ const Share = ({
                               setEditLinkData({
                                 _id: item._id,
                                 name: item.name,
-                                allowAnonymous: item.allowAnonymous !== false,
                                 showCite: item.showCite,
                                 canDownloadSource: item.canDownloadSource,
                                 showFullText: item.showFullText,
@@ -261,7 +240,6 @@ const Share = ({
           appId={appId}
           type={PublishChannelEnum.share}
           defaultData={editLinkData}
-          hasAuthTmbId={hasAuthTmbId}
           onCreate={(id) => {
             const url = `${location.origin}/chat/share?shareId=${id}`;
             copyData(url, t('common:core.app.share.Create link tip'));
@@ -292,11 +270,10 @@ const Share = ({
 };
 
 // edit link modal
-export function EditLinkModal({
+function EditLinkModal({
   appId,
   type,
   defaultData,
-  hasAuthTmbId = false,
   onClose,
   onCreate,
   onEdit
@@ -304,14 +281,12 @@ export function EditLinkModal({
   appId: string;
   type: PublishChannelEnum.share;
   defaultData: OutLinkEditType;
-  hasAuthTmbId?: boolean;
   onClose: () => void;
   onCreate: (id: string) => void;
   onEdit: () => void;
 }) {
   const { feConfigs } = useSystemStore();
   const { t } = useSafeTranslation();
-  const initialAllowAnonymous = defaultData.allowAnonymous !== false;
   const {
     register,
     setValue,
@@ -319,15 +294,12 @@ export function EditLinkModal({
     formState: { errors },
     handleSubmit: submitShareChat
   } = useForm<OutLinkEditType>({
-    defaultValues: {
-      ...defaultData,
-      allowAnonymous: initialAllowAnonymous
-    }
+    defaultValues: defaultData
   });
 
-  const [allowAnonymous, showCite, showFullText, canDownloadSource] = useWatch({
+  const [showCite, showFullText, canDownloadSource] = useWatch({
     control,
-    name: ['allowAnonymous', 'showCite', 'showFullText', 'canDownloadSource']
+    name: ['showCite', 'showFullText', 'canDownloadSource']
   });
 
   const isEdit = useMemo(() => !!defaultData._id, [defaultData]);
@@ -365,23 +337,9 @@ export function EditLinkModal({
           </Button>
           <Button
             isLoading={creating || updating}
-            onClick={submitShareChat((data) => {
-              if (isEdit && data._id) {
-                const currentAllowAnonymous = data.allowAnonymous !== false;
-                const { allowAnonymous: _allowAnonymous, ...rest } = data;
-                return onclickUpdate({
-                  ...rest,
-                  _id: data._id,
-                  ...(currentAllowAnonymous !== initialAllowAnonymous
-                    ? { allowAnonymous: currentAllowAnonymous }
-                    : {})
-                });
-              }
-              return onclickCreate({
-                ...data,
-                allowAnonymous: data.allowAnonymous !== false
-              });
-            })}
+            onClick={submitShareChat((data) =>
+              isEdit && data._id ? onclickUpdate({ ...data, _id: data._id }) : onclickCreate(data)
+            )}
           >
             {t('common:Confirm')}
           </Button>
@@ -477,28 +435,6 @@ export function EditLinkModal({
           <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.600'}>
             {t('publish:private_config')}
           </Box>
-          <Flex alignItems={'center'} mt={4} justify={'space-between'} height={'36px'}>
-            <Flex alignItems={'center'}>
-              <FormLabel>{t('publish:allow_anonymous')}</FormLabel>
-              <QuestionTip ml={1} label={t('publish:allow_anonymous_tips')} />
-            </Flex>
-            <Switch {...register('allowAnonymous')} isChecked={allowAnonymous !== false} />
-          </Flex>
-          {hasAuthTmbId && allowAnonymous !== false && (
-            <Box
-              mt={2}
-              px={3}
-              py={2}
-              fontSize={'xs'}
-              color={'yellow.700'}
-              bg={'yellow.50'}
-              borderRadius={'md'}
-              border={'1px solid'}
-              borderColor={'yellow.200'}
-            >
-              {t('publish:allow_anonymous_auth_tmb_warning')}
-            </Box>
-          )}
           <Flex alignItems={'center'} mt={4} justify={'space-between'} height={'36px'}>
             <FormLabel>{t('publish:show_node')}</FormLabel>
             <Switch {...register('showRunningStatus')} />

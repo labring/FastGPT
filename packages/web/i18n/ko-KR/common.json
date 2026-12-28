@@ -334,7 +334,7 @@
   "core.app.Set a name for your app": "앱 이름을 설정하세요",
   "core.app.Share link": "무로그인 창",
   "core.app.Share link desc": "공유 가능한 링크를 만들고 무로그인 사용을 지원합니다",
-  "core.app.Share link desc detail": "이 앱을 다른 사용자와 공유하여 대화할 수 있습니다. '비로그인 접근 허용'이 켜져 있으면 로그인 없이 사용할 수 있고, 끄면 권한이 있는 로그인된 팀 멤버만 사용할 수 있습니다. 이 기능은 계정 잔액을 소모하므로 링크를 안전하게 보관해 주세요!",
+  "core.app.Share link desc detail": "이 모델을 다른 사용자와 직접 공유하여 대화할 수 있으며, 사용자는 로그인 없이 바로 사용할 수 있습니다. 이 기능은 계정 잔액을 소모하므로 링크를 안전하게 보관해 주세요!",
   "core.app.TTS": "음성 재생",
   "core.app.TTS Tip": "활성화하면 각 대화 후 음성 재생 기능을 사용할 수 있습니다. 이 기능 사용 시 추가 비용이 발생할 수 있습니다.",
   "core.app.TTS start": "내용 읽기",

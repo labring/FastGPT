@@ -35,14 +35,19 @@ type OutLinkUpdateRequestBodyType = z.input<typeof OutLinkUpdateBodySchema>;
 type TypedOutLinkListItem<T extends OutlinkAppType> = CoreOutLinkSchemaType<T> &
   Pick<OutLinkListResponseType[number], 'sourceMember'>;
 
-export function createShareChat(data: OutLinkCreateRequestBodyType) {
+type LegacyOutLinkCreateBodyType =
+  | Omit<
+      Extract<OutLinkCreateRequestBodyType, { type: PublishChannelEnum.share }>,
+      'allowAnonymous'
+    >
+  | Exclude<OutLinkCreateRequestBodyType, { type: PublishChannelEnum.share }>;
+
+export function createShareChat(data: LegacyOutLinkCreateBodyType) {
   return POST<OutLinkCreateResponseType>({
     url: `/support/outLink/create`,
     data: {
       ...data,
-      ...(data.type === PublishChannelEnum.share
-        ? { allowAnonymous: data.allowAnonymous ?? true }
-        : {})
+      ...(data.type === PublishChannelEnum.share ? { allowAnonymous: true } : {})
     }
   });
 }

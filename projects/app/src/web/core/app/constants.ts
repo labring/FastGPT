@@ -26,7 +26,6 @@ export const defaultApp: AppDetailType = {
 
 export const defaultOutLinkForm: Omit<OutLinkEditType, 'app'> = {
   name: '',
-  allowAnonymous: true,
   showRunningStatus: true,
   showSkillReferences: false,
   showCite: false,
