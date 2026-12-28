@@ -29,7 +29,6 @@ export type TeamSubscriptionOceanBaseRow = {
   total_points: number | null;
   surplus_points: number | null;
   current_extra_dataset_size: number | null;
-  explicit_null_mask: string | number;
 };
 
 export type TeamSubscriptionDatabase = {
@@ -41,7 +40,6 @@ export type TeamSubscriptionDatabase = {
  *
  * - 通过可空哨兵列 `standard_sub_level` 与 `UNIQUE KEY fg_tsub_team_std_level (team_id, standard_sub_level)`
  *   精确模拟 MongoDB `type = 'standard'` 部分唯一索引（非 `standard` 类型置 `NULL` 允许多行并存）；
- * - 通过 `explicit_null_mask` 区分日期、配额及积分字段的显式 `null` 与缺省 `undefined`；
  * - 显式声明 `utf8mb4_bin` 排序并配置全套定时/后台/扣费查询索引（前缀 `fg_`）。
  */
 export const TEAM_SUBSCRIPTION_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`team_subscriptions\` (
@@ -73,7 +71,6 @@ export const TEAM_SUBSCRIPTION_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`tea
   \`total_points\` DOUBLE NULL,
   \`surplus_points\` DOUBLE NULL,
   \`current_extra_dataset_size\` DOUBLE NULL,
-  \`explicit_null_mask\` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tsub_team_std_level\` (\`team_id\`, \`standard_sub_level\`),
   KEY \`fg_tsub_team_type_exp\` (\`team_id\`, \`type\`, \`expired_time\`, \`_id\`),
