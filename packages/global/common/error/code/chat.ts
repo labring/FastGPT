@@ -5,7 +5,9 @@ import { MODERATION_BLOCKED_ERROR_MESSAGE } from '../../../core/plugin/moderatio
 export enum ChatErrEnum {
   unAuthChat = 'unAuthChat',
   chatIsGenerating = 'chatIsGenerating',
-  chatEntryModerationBlocked = 'chatEntryModerationBlocked'
+  chatEntryModerationBlocked = 'chatEntryModerationBlocked',
+  chatInterruptExpired = 'chatInterruptExpired',
+  chatInterruptVersionChanged = 'chatInterruptVersionChanged'
 }
 const errList: Array<{
   statusText: ChatErrEnum;
@@ -26,6 +28,16 @@ const errList: Array<{
     statusText: ChatErrEnum.chatEntryModerationBlocked,
     message: MODERATION_BLOCKED_ERROR_MESSAGE,
     httpStatus: 400
+  },
+  {
+    statusText: ChatErrEnum.chatInterruptExpired,
+    message: i18nT('chat:interactive.error.expired'),
+    httpStatus: 409
+  },
+  {
+    statusText: ChatErrEnum.chatInterruptVersionChanged,
+    message: i18nT('chat:interactive.error.version_changed'),
+    httpStatus: 409
   }
 ];
 export default errList.reduce((acc, cur, index) => {

@@ -1,3 +1,4 @@
+import { trackProxyCloseListeners } from '../../utils/proxyResponse';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
@@ -137,6 +138,7 @@ describe('Marketplace response lifecycle', () => {
     if (!address || typeof address === 'string') throw new Error('Missing server port');
     return {
       port: address.port,
+      server,
       close: async () => {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -157,7 +159,8 @@ describe('Marketplace response lifecycle', () => {
             new Response(body, { status, headers: { 'Content-Type': 'application/json' } })
           )
       );
-      const { port, close } = await startMarketplaceServer();
+      const { port, close, server } = await startMarketplaceServer();
+      const checkCloseListeners = trackProxyCloseListeners(server);
       try {
         const actual = await new Promise<{ status: number; body: string }>((resolve, reject) => {
           const client = request(
@@ -175,6 +178,7 @@ describe('Marketplace response lifecycle', () => {
           client.end();
         });
         expect(actual).toEqual({ status, body });
+        checkCloseListeners();
       } finally {
         await close();
         vi.unstubAllGlobals();

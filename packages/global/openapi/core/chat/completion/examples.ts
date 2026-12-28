@@ -114,6 +114,8 @@ const createInteractiveUserSelectResponseExample = (includeLegacyType: boolean) 
             ...(includeLegacyType && { type: 'interactive' }),
             interactive: {
               type: 'userSelect',
+              interruptId: 'int_user_select_1',
+              status: 'pending',
               params: {
                 description: '测试',
                 userSelectOptions: [
@@ -145,6 +147,8 @@ const createInteractiveUserInputResponseExample = (includeLegacyType: boolean) =
             ...(includeLegacyType && { type: 'interactive' }),
             interactive: {
               type: 'userInput',
+              interruptId: 'int_user_input_1',
+              status: 'pending',
               params: {
                 description: '测试',
                 inputForm: [
@@ -370,7 +374,7 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
       name: 'interactive',
       label: '交互配置',
       description:
-        '分别展示用户选择、表单、Agent 追问和欠费暂停四类扁平交互卡片（顶层保持 type / params，不含内部工作流运行态字段；嵌套子流程交互同样展平下发，各分支不会在同一轮依次出现）。',
+        '以下示例分别展示用户选择、表单输入、Agent 追问和欠费暂停。嵌套流程也返回扁平卡片。同一轮可收到多张卡片。续跑时保持同一 `chatId`，在 `interruptAnswers` 中用各卡的 `interruptId` 对应各自的答卷。',
       data: { interactive: userSelectSseInteractive },
       // Workflow Builder 的 preview 是专用入口载荷，不作为 completions 的交互分支展示。
       variants: [

@@ -1,4 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
   workflowRealtimeMQService,
@@ -23,6 +25,10 @@ import {
   type WorkflowTransportErrorPayload
 } from '@fastgpt/dal/redis/workflow/stream';
 import { isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  hasAIChatSemanticValue,
+  hideInternalOnlyAIChatValue
+} from '@fastgpt/global/core/chat/adapt';
 import {
   ChatGenerateStatusEnum,
   isSkipSaveChatId,
@@ -64,6 +70,7 @@ import {
 import { delAgentRuntimeStopSign, shouldWorkflowStop } from '../../chat/stop';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { AnsweringInterruptInput } from '../checkpoint/type';
 import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
@@ -133,14 +140,20 @@ export type RealtimeWorkerExecutionOptions = {
 export const tryHandoffWorkerOnShutdown = async ({
   stopped,
   stoppedByUser,
+  allowHandoff = true,
   tryShutdownHandoff
 }: {
   stopped?: boolean;
   stoppedByUser?: boolean;
+  allowHandoff?: boolean;
   tryShutdownHandoff: () => Promise<boolean>;
 }): Promise<boolean> =>
   Boolean(
-    stopped && !stoppedByUser && getWorkflowShutdownSignal().aborted && (await tryShutdownHandoff())
+    allowHandoff &&
+    stopped &&
+    !stoppedByUser &&
+    getWorkflowShutdownSignal().aborted &&
+    (await tryShutdownHandoff())
   );
 
 /**
@@ -154,6 +167,7 @@ export const commitWorkerChatRound = async ({
   saveParams,
   activeCheckpoint,
   answeringInterrupt,
+  answeringInterrupts,
   shouldFinalizePreparedRound,
   markFinalized
 }: {
@@ -161,6 +175,7 @@ export const commitWorkerChatRound = async ({
   saveParams: SaveChatProps;
   activeCheckpoint?: ChatCheckpointDomainDTO;
   answeringInterrupt?: PendingInterruptEntry;
+  answeringInterrupts?: AnsweringInterruptInput[];
   shouldFinalizePreparedRound: boolean;
   markFinalized: () => void;
 }): Promise<boolean> => {
@@ -186,6 +201,7 @@ export const commitWorkerChatRound = async ({
     await updateInteractiveChat({
       activeCheckpoint,
       answeringInterrupt,
+      answeringInterrupts,
       shouldFinalizePreparedRound,
       ...guardedSaveParams
     });
@@ -301,9 +317,25 @@ export type RealtimeWorkerLifecycleResult = {
   afterFinish?: () => Promise<void> | void;
   /** 为 true 时表示落库阶段命中代次 CAS 失配（被更新代次/轮次接管），须静默收口不发终态帧也不删共享载荷。 */
   suppressedByGenerationConflict?: boolean;
+  /** 为 true 时表示停机中断结算返回 `unknown`（DB 结果未明），队列模式须保留共享载荷/租约保护并抛错，本地降级模式仍须收敛响应。 */
+  suppressedByUnknownOutcome?: boolean;
   /** 为 true 时表示优雅停机超时且双闸门安全放行，已主动交接给 `epoch + 1`，保留租约与 Redis 载荷静默退出。 */
   handedOff?: boolean;
 };
+
+const writeWorkflowErrorResult = async (
+  setResult: ((result: WorkflowRunResultPayload) => Promise<void>) | undefined,
+  { runId, epoch, error }: { runId: string; epoch: number; error: WorkflowTransportErrorPayload }
+) =>
+  setResult?.({
+    runId,
+    epoch,
+    status: 'error',
+    error,
+    errorMessage: error.message,
+    errorCode: error.code,
+    errorData: error.data
+  }).catch(() => undefined);
 
 /** 从指定代次流中分批拉取已过审的可见部分回答文本，供硬崩红线中断收敛时回填 `chatitems.value`。 */
 const collectPartialAssistantResponsesFromPreviousEpoch = async ({
@@ -385,10 +417,12 @@ export const settleInterruptedChatRound = async ({
   responseChatItemId,
   shouldFinalizePreparedRound,
   useEpochCas,
+  skipEpochClaim = false,
   generationGuard,
   error,
   terminationReason,
-  partialAiValue
+  partialAiValue,
+  uid
 }: {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -396,20 +430,23 @@ export const settleInterruptedChatRound = async ({
   responseChatItemId?: string;
   shouldFinalizePreparedRound: boolean;
   useEpochCas: boolean;
+  skipEpochClaim?: boolean;
   generationGuard?: ChatGenerationEpochGuard;
   error: Error;
   terminationReason: string;
   partialAiValue?: AIChatItemValueItemType[];
+  uid?: string;
 }): Promise<InterruptedChatRoundSettlementStatus> => {
+  const metadataPatch = { terminationStatus: 'interrupted', terminationReason };
   if (useEpochCas && generationGuard) {
-    const epochClaimed = await claimChatGenerationEpoch({
+    const claimParams = {
       sourceType,
       sourceId,
       chatId,
       genRunId: generationGuard.genRunId,
       genEpoch: generationGuard.genEpoch
-    });
-    if (!epochClaimed) {
+    };
+    if (!skipEpochClaim && !(await claimChatGenerationEpoch(claimParams))) {
       return 'superseded';
     }
     let conflicted = false;
@@ -417,14 +454,12 @@ export const settleInterruptedChatRound = async ({
       sourceType,
       sourceId,
       chatId,
-      responseChatItemId,
+      ...(shouldFinalizePreparedRound && responseChatItemId ? { responseChatItemId } : {}),
       error,
       generationGuard,
-      metadataPatch: {
-        terminationStatus: 'interrupted',
-        terminationReason
-      },
+      metadataPatch,
       ...(partialAiValue?.length ? { partialAiValue } : {}),
+      ...(uid ? { uid } : {}),
       onGenerationConflict: () => {
         conflicted = true;
       }
@@ -443,13 +478,120 @@ export const settleInterruptedChatRound = async ({
     responseChatItemId,
     error,
     onlyIfPending: true,
-    metadataPatch: {
-      terminationStatus: 'interrupted',
-      terminationReason
-    },
-    ...(partialAiValue?.length ? { partialAiValue } : {})
+    metadataPatch,
+    ...(partialAiValue?.length ? { partialAiValue } : {}),
+    ...(uid ? { uid } : {})
   });
   return outcome?.status ?? 'settled';
+};
+
+const sanitizeShutdownPartialAiValue = (
+  responses?: AIChatItemValueItemType[]
+): AIChatItemValueItemType[] => {
+  if (!responses?.length) return [];
+  const cleaned: AIChatItemValueItemType[] = [];
+  for (const item of responses) {
+    if (!item.interactive || item.interactive.status === 'submitted') {
+      if (hasAIChatSemanticValue(item)) {
+        cleaned.push(item);
+      }
+      continue;
+    }
+    const { interactive: provisional, ...rest } = item;
+    const provisionalToolCallId =
+      provisional.type === 'agentAsk' || provisional.type === 'workflowBuilderPreview'
+        ? provisional.params.toolCallId
+        : undefined;
+    if (provisionalToolCallId && rest.toolCallIds?.length) {
+      const remaining = rest.toolCallIds.filter((id) => id !== provisionalToolCallId);
+      if (remaining.length > 0) {
+        rest.toolCallIds = remaining;
+      } else {
+        delete rest.toolCallIds;
+      }
+    }
+    if (hasAIChatSemanticValue(rest)) {
+      cleaned.push(hideInternalOnlyAIChatValue(rest));
+    }
+  }
+  return cleaned;
+};
+
+/** 优雅停机未交接时的共享中断结算：复用 `settleInterruptedChatRound`/`failChatRound`，严禁删除既有冷断点。 */
+export const settleWorkerShutdownInterruption = async ({
+  input,
+  sourceType,
+  sourceId,
+  claimTerminalAuthority,
+  generationGuard,
+  setResult,
+  markFinalized,
+  partialAiValue,
+  afterFinish
+}: {
+  input: WorkflowRunInputPayload;
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  claimTerminalAuthority: () => Promise<boolean>;
+  generationGuard?: ChatGenerationEpochGuard;
+  setResult?: (result: WorkflowRunResultPayload) => Promise<void>;
+  markFinalized: () => void;
+  partialAiValue?: AIChatItemValueItemType[];
+  afterFinish?: () => Promise<void> | void;
+}): Promise<RealtimeWorkerLifecycleResult> => {
+  const { chatId, responseChatItemId, shouldFinalizePreparedRound } = input;
+  const suppressed: RealtimeWorkerLifecycleResult = {
+    suppressedByGenerationConflict: true,
+    terminalPayload: { status: 'stopped', responseChatItemId }
+  };
+  if (!(await claimTerminalAuthority())) return suppressed;
+  const error = new Error(WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR);
+  const serialized = serializeWorkflowTransportError(error);
+  const terminalPayload: WorkflowStreamTerminalPayload = {
+    status: 'error',
+    error: serialized,
+    hasResultPayload: !input.stream,
+    responseChatItemId
+  };
+  if (isPersistedChatRound(input)) {
+    const base = { sourceType, sourceId, chatId, error };
+    const sanitizedPartial = shouldFinalizePreparedRound
+      ? sanitizeShutdownPartialAiValue(partialAiValue)
+      : [];
+    const uid = String(('outLinkUid' in input && input.outLinkUid) || input.tmbId);
+    const status =
+      generationGuard || shouldFinalizePreparedRound
+        ? await settleInterruptedChatRound({
+            ...base,
+            responseChatItemId,
+            shouldFinalizePreparedRound,
+            useEpochCas: Boolean(generationGuard),
+            skipEpochClaim: true,
+            generationGuard,
+            terminationReason: WORKFLOW_SHUTDOWN_STOP_REASON,
+            ...(sanitizedPartial.length > 0 ? { partialAiValue: sanitizedPartial, uid } : {})
+          })
+        : ((
+            await failChatRound({
+              ...base,
+              metadataPatch: {
+                terminationStatus: 'interrupted',
+                terminationReason: WORKFLOW_SHUTDOWN_STOP_REASON
+              }
+            })
+          )?.status ?? 'settled');
+    if (status === 'superseded' || status === 'already_committed') return suppressed;
+    if (status === 'unknown') return { suppressedByUnknownOutcome: true, terminalPayload };
+  }
+  markFinalized();
+  if (!input.stream) {
+    await writeWorkflowErrorResult(setResult, {
+      runId: input.runId,
+      epoch: input.epoch,
+      error: serialized
+    });
+  }
+  return { terminalPayload, ...(afterFinish ? { afterFinish } : {}) };
 };
 
 /**
@@ -563,17 +705,27 @@ export const settleInterruptedRealtimeRun = async ({
       return;
     }
 
+    // 中断结算确认后在释租前清理死 activeRun（保留底层冷断点并物理删空壳），防止后续提交撞孤儿 activeRun 持续 409。
+    if (isPersistedChatRound(input)) {
+      try {
+        await injectRepo(ChatCheckpointRepoToken).clearActiveRun?.({
+          sourceType,
+          sourceId,
+          chatId: input.chatId,
+          runId: input.runId
+        });
+      } catch {
+        // best-effort 清理：不影响中断终态发布与释租。
+      }
+    }
+
     const serializedError = serializeWorkflowTransportError(interruptError);
     if (!input.stream) {
-      await setResult({
+      await writeWorkflowErrorResult(setResult, {
         runId: input.runId,
         epoch: effectiveEpoch,
-        status: 'error',
-        error: serializedError,
-        errorMessage: serializedError.message,
-        errorCode: serializedError.code,
-        errorData: serializedError.data
-      }).catch(() => undefined);
+        error: serializedError
+      });
     }
 
     await releaseLease();
@@ -633,6 +785,7 @@ export const runRealtimeWorkerLifecycle = async ({
   setResult,
   execute,
   onCleanupBeforeError,
+  onBeforeLeaseRelease,
   leaseLostSignal,
   releaseLocalLease,
   isLocalExecution = false,
@@ -661,6 +814,8 @@ export const runRealtimeWorkerLifecycle = async ({
     tryShutdownHandoff: () => Promise<boolean>;
   }) => Promise<RealtimeWorkerLifecycleResult>;
   onCleanupBeforeError?: () => void;
+  /** 可选：在释放生成租约及 failChatRound 之前执行清理（并在 finally 幂等兜底，供热中断控制面按 runId 精确清理 DB activeRun）。 */
+  onBeforeLeaseRelease?: () => Promise<void> | void;
   /** 可选覆盖优雅停机交接重投函数（单测可注入桩函数）。 */
   enqueueHandoffRun?: (params: WorkflowRealtimeJobData) => Promise<unknown>;
   /** 可选覆盖交接入队回执丢失时的任务存在性探测（单测可注入桩函数）。 */
@@ -1114,6 +1269,26 @@ export const runRealtimeWorkerLifecycle = async ({
         return;
       }
 
+      if (outcome.suppressedByUnknownOutcome) {
+        if (ownsRunState && !isLocalExecution) {
+          authority.markUnknown();
+          throw new Error(WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR);
+        }
+        finalized = true;
+        if (
+          !input.stream &&
+          outcome.terminalPayload.status === 'error' &&
+          outcome.terminalPayload.error
+        ) {
+          const error = outcome.terminalPayload.error;
+          await writeWorkflowErrorResult(setResult, {
+            runId: input.runId,
+            epoch: input.epoch,
+            error
+          });
+        }
+      }
+
       // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，经终态认领后再向本轮流收尾错误帧防观察者干等。
       if (isLeaseLost()) {
         await finishLeaseLost();
@@ -1125,14 +1300,26 @@ export const runRealtimeWorkerLifecycle = async ({
         return;
       }
 
-      // 终态落库后先释放生成租约（不依赖客户端读流速度），避免客户端立即发起下一轮撞 409。
+      // 终态落库后先清理未封口热通道，再释放生成租约（不依赖客户端读流速度），避免客户端立即发起下一轮撞 409 或命中失效热收件箱。
+      await Promise.resolve(onBeforeLeaseRelease?.()).catch(() => undefined);
       await releaseOwnedLease();
 
       // 写入 answerStop 等终态前控制帧，再写入终止帧并将流 TTL 缩至 30s。
       outcome.writeBeforeTerminal?.();
       await writer.finish(outcome.terminalPayload);
 
-      await outcome.afterFinish?.();
+      if (outcome.afterFinish) {
+        try {
+          await outcome.afterFinish();
+        } catch (afterFinishError) {
+          logger.warn('Workflow afterFinish callback failed after terminal emission', {
+            runId: input.runId,
+            epoch: input.epoch,
+            chatId: input.chatId,
+            error: afterFinishError
+          });
+        }
+      }
     } catch (error) {
       onCleanupBeforeError?.();
       await writer.fence();
@@ -1187,6 +1374,10 @@ export const runRealtimeWorkerLifecycle = async ({
         writer.dispose();
         return;
       }
+
+      // 确认持有当前代次终态权后，在 failChatRound 与释放生成租约前先清理未封口 activeRun，
+      // 杜绝 dispatchWorkFlow 入口前抛错或异常早停期间敞开热收件箱，同时避免被接管旧代次误删高代 activeRun。
+      await Promise.resolve(onBeforeLeaseRelease?.()).catch(() => undefined);
 
       let effectiveError: unknown = error;
       // 已明确失去生成租约时严禁再回写 DB，防止脑裂旧 Worker 覆写新接管轮次或历史消息状态。
@@ -1248,15 +1439,11 @@ export const runRealtimeWorkerLifecycle = async ({
 
       const serializedError = serializeWorkflowTransportError(effectiveError);
       if (!input.stream) {
-        await setResult({
+        await writeWorkflowErrorResult(setResult, {
           runId: input.runId,
           epoch: input.epoch,
-          status: 'error',
-          error: serializedError,
-          errorMessage: serializedError.message,
-          errorCode: serializedError.code,
-          errorData: serializedError.data
-        }).catch(() => undefined);
+          error: serializedError
+        });
       }
 
       await releaseOwnedLease();
@@ -1271,8 +1458,11 @@ export const runRealtimeWorkerLifecycle = async ({
         payloadHeartbeatTimer = undefined;
       }
       if (authority.shouldPreserveSharedResources()) {
+        onCleanupBeforeError?.();
         workerLease?.handoff();
       } else {
+        // 首次清理已在释租前执行；finally 仅作早退路径与首次 clearActiveRun 瞬时失败的幂等补偿。
+        await Promise.resolve(onBeforeLeaseRelease?.()).catch(() => undefined);
         await releaseOwnedLease();
       }
       if (!isLocalExecution && !isLeaseLost() && authority.shouldCleanupOwnedResources()) {

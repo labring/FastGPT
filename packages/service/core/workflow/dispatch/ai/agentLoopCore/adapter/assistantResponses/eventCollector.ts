@@ -226,10 +226,13 @@ export const createAgentLoopCoreAssistantEventCollector = ({
             : undefined;
         const subAgentRef = parsedSubAgentRef?.success ? parsedSubAgentRef.data : undefined;
         if (event.resumed) {
+          const functionName = event.call.function.name || undefined;
           assistantResponses.push({
+            ...(event.modelResponseId ? { modelResponseId: event.modelResponseId } : {}),
             toolResponses: [
               {
                 id: event.call.id,
+                ...(functionName ? { functionName } : {}),
                 response: event.response,
                 ...(content?.length ? { content } : {}),
                 ...(subAgentRef ? { subAgentRef } : {})
@@ -299,7 +302,8 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         group.interactive = {
           ...interactive,
           interruptId: interactive.params.toolCallId,
-          status: 'pending'
+          status: 'pending',
+          ...(group.modelResponseId ? { parentModelResponseId: group.modelResponseId } : {})
         };
         group.toolCallIds ??= [event.call.id];
         refreshVisibility(group);

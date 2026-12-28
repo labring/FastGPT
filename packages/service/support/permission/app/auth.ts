@@ -182,8 +182,14 @@ export const authApp = async ({
   const app = await (async () => {
     if (result.apiKeyType === ApiKeyTypeEnum.app) {
       const app = await getAppByApiKey(result);
-      // 这表示凭证可读应用基础信息，不把归属成员伪装成 owner；对话管理范围由可信 Key 类型表达。
-      return { ...app, permission: new AppPermission({ role: ReadRoleVal }) };
+      // 应用 Key 仅授予绑定应用的基础读与对话日志权限，绝不放行写/管理/所有者权限，且不伪装归属成员为 owner。
+      const permission = new AppPermission({
+        role: sumPer(ReadRoleVal, AppReadChatLogRoleVal)
+      });
+      if (!permission.checkPer(per)) {
+        return Promise.reject(AppErrEnum.unAuthApp);
+      }
+      return { ...app, permission };
     }
     if (!appId) throw AppErrEnum.unExist;
     return (

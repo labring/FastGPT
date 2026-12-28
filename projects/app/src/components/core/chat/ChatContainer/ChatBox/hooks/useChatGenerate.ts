@@ -1,4 +1,5 @@
 import { type MutableRefObject, useEffect, useMemo, useRef } from 'react';
+import { cloneDeep } from 'lodash-es';
 import { useContextSelector } from 'use-context-selector';
 import { useTranslation } from 'next-i18next';
 import { useMemoizedFn } from 'ahooks';
@@ -6,7 +7,12 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import type { SandboxStatusPhase, UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
+import type {
+  AIChatItemValueItemType,
+  ChatHistoryItemResType,
+  SandboxStatusPhase,
+  UserChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
@@ -28,11 +34,15 @@ import { WorkflowRuntimeContext } from '../../context/workflowRuntimeContext';
 import { ChatBoxContext } from '../Provider';
 import { formatChatValue2InputType, stripChatValueFileUrls } from '../utils/chatValue';
 import {
-  getInteractiveByHistories,
   refreshSubmittedFormInteractiveValues,
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '../utils/interactive';
+import {
+  findAllActivePendingInteractives,
+  isPendingInteractiveCard,
+  parseClientInteractiveCard
+} from '../utils/interactiveCard';
 import { getLastAiDataId } from '../utils/resume';
 import { applyChatStreamEvent } from '../utils/streamValues';
 import { isTerminalToolWithoutSubAgentRef } from '../utils/subAgentStreamStore';
@@ -124,6 +134,106 @@ const isAbortByLeave = (reason: unknown) => {
   return reason === 'leave' || (reason instanceof Error && reason.message === 'leave');
 };
 
+type AiBubbleBaselineSnapshot = {
+  dataId: string;
+  value: AIChatItemValueItemType[];
+  responseData: ChatHistoryItemResType[];
+  durationSeconds?: number;
+};
+
+export type CaptureActiveAiBubbleBaselineOptions = {
+  targetAiDataId?: string;
+  record?: ChatSiteItemType;
+  force?: boolean;
+};
+
+const isEmptyTextPlaceholderOnly = (values: readonly AIChatItemValueItemType[]): boolean =>
+  values.length === 1 &&
+  values[0].text !== undefined &&
+  values[0].text !== null &&
+  !values[0].text.content &&
+  !values[0].reasoning &&
+  !values[0].interactive &&
+  !values[0].tools?.length &&
+  !values[0].tool &&
+  !values[0].skills?.length &&
+  !values[0].plan;
+
+/**
+ * 构造 `streamReset` / 断流重连首帧重置后的 AI 气泡 `value`：
+ * - 回滚至本轮基线快照（全新轮为空占位、`submit` 续跑保留暂停前文本/已回复卡/兄弟待办卡）；
+ * - 同步保活当前气泡内已有的活跃 `interactive` 项（按 `interruptId` 去重、绝不把已提交/已过期降级回 `pending`），
+ *   避免重连追帧清空 `mountedDockCards` 卸载 `<PendingInterruptDock />` 销毁未提交表单草稿与选中状态。
+ */
+const buildResetAiBubbleValue = ({
+  baselineValue,
+  currentValue
+}: {
+  baselineValue: readonly AIChatItemValueItemType[];
+  currentValue: readonly AIChatItemValueItemType[];
+}): AIChatItemValueItemType[] => {
+  const nextValues = cloneDeep([...baselineValue]);
+  const baselineIndexByInterruptId = new Map<string, number>();
+  nextValues.forEach((entry, index) => {
+    const id = !entry.displayOnly ? entry.interactive?.interruptId : undefined;
+    if (id) baselineIndexByInterruptId.set(id, index);
+  });
+
+  const extraActiveInteractiveEntries: AIChatItemValueItemType[] = [];
+  const extraIndexByInterruptId = new Map<string, number>();
+  for (const entry of currentValue) {
+    if (entry.displayOnly || !entry.interactive) continue;
+    const currentCard = parseClientInteractiveCard(entry.interactive);
+    if (!currentCard) continue;
+
+    const baselineIndex = baselineIndexByInterruptId.get(currentCard.interruptId);
+    if (baselineIndex !== undefined) {
+      const existingCard = parseClientInteractiveCard(nextValues[baselineIndex].interactive);
+      if (
+        existingCard &&
+        isPendingInteractiveCard(existingCard) &&
+        !isPendingInteractiveCard(currentCard)
+      ) {
+        nextValues[baselineIndex] = {
+          ...nextValues[baselineIndex],
+          interactive: cloneDeep(entry.interactive)
+        };
+      }
+      continue;
+    }
+
+    const extraIndex = extraIndexByInterruptId.get(currentCard.interruptId);
+    if (extraIndex !== undefined) {
+      const existingExtraCard = parseClientInteractiveCard(
+        extraActiveInteractiveEntries[extraIndex].interactive
+      );
+      if (
+        existingExtraCard &&
+        isPendingInteractiveCard(existingExtraCard) &&
+        !isPendingInteractiveCard(currentCard)
+      ) {
+        extraActiveInteractiveEntries[extraIndex] = {
+          interactive: cloneDeep(entry.interactive)
+        };
+      }
+      continue;
+    }
+
+    if (isPendingInteractiveCard(currentCard) || currentCard.status === 'submitted') {
+      extraIndexByInterruptId.set(currentCard.interruptId, extraActiveInteractiveEntries.length);
+      extraActiveInteractiveEntries.push({ interactive: cloneDeep(entry.interactive) });
+    }
+  }
+
+  if (extraActiveInteractiveEntries.length === 0) {
+    return nextValues.length > 0 ? nextValues : [{ text: { content: '' } }];
+  }
+  if (isEmptyTextPlaceholderOnly(nextValues)) {
+    return [...extraActiveInteractiveEntries, { text: { content: '' } }];
+  }
+  return [...nextValues, ...extraActiveInteractiveEntries];
+};
+
 /**
  * 管理 ChatBox 的普通发送和 SSE 增量生成流程。
  *
@@ -196,6 +306,8 @@ export const useChatGenerate = ({
   const subAgentMessageQueueRef = useRef<SubAgentStreamMessage[]>([]);
   // 按单调递增 epoch 对 `streamReset` 控制事件去重，切会话或新一轮发送时清零。
   const lastAppliedResetEpochRef = useRef(0);
+  // 按 responseChatId 记录本轮开始前的 AI 气泡基线快照（供 `resetActiveAiBubble` 无损回滚）。
+  const aiBubbleBaselineRef = useRef<AiBubbleBaselineSnapshot | undefined>(undefined);
   // React 状态提交前也要同步锁住发送，避免同一渲染周期创建两条本地生成流。
   const chatRequestActiveRef = useRef(false);
   const activeStreamPromiseRef = useRef<Promise<void>>();
@@ -384,6 +496,42 @@ export const useChatGenerate = ({
     lastAppliedResetEpochRef.current = 0;
   });
 
+  const captureActiveAiBubbleBaseline = useMemoizedFn(
+    (options?: CaptureActiveAiBubbleBaselineOptions) => {
+      const captureFromRecords = (records: readonly ChatSiteItemType[]) => {
+        const candidate =
+          options?.record ??
+          (options?.targetAiDataId
+            ? [...records]
+                .reverse()
+                .find(
+                  (item) => item.obj === ChatRoleEnum.AI && item.dataId === options.targetAiDataId
+                )
+            : records.at(-1));
+        if (!candidate || candidate.obj !== ChatRoleEnum.AI || !candidate.dataId) return;
+        if (options?.targetAiDataId && candidate.dataId !== options.targetAiDataId) return;
+        if (!options?.force && aiBubbleBaselineRef.current?.dataId === candidate.dataId) return;
+        aiBubbleBaselineRef.current = {
+          dataId: candidate.dataId,
+          value: cloneDeep(candidate.value),
+          responseData: cloneDeep(candidate.responseData ?? []),
+          durationSeconds: candidate.durationSeconds
+        };
+      };
+
+      if (options?.record) {
+        captureFromRecords([]);
+        return;
+      }
+
+      // 通过状态队列读取 React 最新已排队记录，规避 use-context-selector 跨层同步滞后 1 帧读到未提交旧值；原样返回 state 不触发多余重渲染。
+      setChatRecords((state) => {
+        captureFromRecords(state);
+        return state;
+      });
+    }
+  );
+
   /** 静默重置当前正在生成的 AI 气泡（供 `streamReset` 续跑与断流重连 `/resume` 首次追平共用，防止重放内容重复拼接）。 */
   const resetActiveAiBubble = useMemoizedFn((targetAiDataId?: string) => {
     cancelGeneratingMessageQueue();
@@ -393,20 +541,22 @@ export const useChatGenerate = ({
       const lastItem = state[lastIndex];
       if (!lastItem || lastItem.obj !== ChatRoleEnum.AI) return state;
       if (targetAiDataId && lastItem.dataId !== targetAiDataId) return state;
+      const baseline =
+        lastItem.dataId && aiBubbleBaselineRef.current?.dataId === lastItem.dataId
+          ? aiBubbleBaselineRef.current
+          : undefined;
+      const nextValue = buildResetAiBubbleValue({
+        baselineValue: baseline?.value ?? [{ text: { content: '' } }],
+        currentValue: lastItem.value
+      });
       return state.map((item, index) =>
         index !== lastIndex
           ? item
           : {
-              ...item,
-              value: [
-                {
-                  text: {
-                    content: ''
-                  }
-                }
-              ],
-              responseData: [],
-              durationSeconds: undefined,
+              ...lastItem,
+              value: nextValue,
+              responseData: baseline ? cloneDeep(baseline.responseData) : [],
+              durationSeconds: baseline?.durationSeconds,
               moduleName: undefined,
               errorMsg: undefined,
               status: ChatStatusEnum.loading
@@ -417,6 +567,7 @@ export const useChatGenerate = ({
 
   useEffect(() => {
     lastAppliedResetEpochRef.current = 0;
+    aiBubbleBaselineRef.current = undefined;
   }, [sourceKey, chatId]);
 
   /** 子 Agent 事件全程走独立队列与 subAgentStreamStore，零触碰根 chatRecords 与滚动。 */
@@ -538,14 +689,17 @@ export const useChatGenerate = ({
       history = chatRecords,
       interactive,
       interruptId,
+      interruptAnswers,
       select,
       autoTTSResponse = false,
       hideInUI = false,
-      clearInput = false
+      clearInput = false,
+      submittedInput
     }) => {
       // 变量校验可能异步完成，发送快照必须在点击时固定，避免期间编辑的内容被清掉。
-      const submission = clearInput ? captureSubmittedInput({ text, files }) : undefined;
-      variablesForm.handleSubmit(
+      const submission =
+        submittedInput ?? (clearInput ? captureSubmittedInput({ text, files }) : undefined);
+      return variablesForm.handleSubmit(
         async ({ variables = {} }) => {
           if (!onStartChat) return;
           if (
@@ -568,7 +722,12 @@ export const useChatGenerate = ({
 
           text = text.trim();
 
-          if (!text && files.length === 0 && !select) {
+          if (
+            !text &&
+            files.length === 0 &&
+            !select &&
+            !(interruptAnswers && interruptAnswers.length > 0)
+          ) {
             toast({
               title: t('chat:content_empty'),
               status: 'warning'
@@ -672,15 +831,28 @@ export const useChatGenerate = ({
             targetChatId: chatId
           });
 
-          setChatRecords(
-            interactive
-              ? rewriteHistoriesByInteractiveResponse({
-                  histories: newChatList,
-                  interactive,
-                  interactiveVal: text
-                })
-              : newChatList
-          );
+          const nextChatRecords = interactive
+            ? rewriteHistoriesByInteractiveResponse({
+                histories: newChatList,
+                interactive,
+                interactiveVal: text,
+                interruptAnswers
+              })
+            : newChatList;
+          const nextTargetAi = nextChatRecords.at(-1);
+          aiBubbleBaselineRef.current =
+            nextTargetAi &&
+            nextTargetAi.obj === ChatRoleEnum.AI &&
+            nextTargetAi.dataId === responseChatId
+              ? {
+                  dataId: responseChatId,
+                  value: cloneDeep(nextTargetAi.value),
+                  responseData: cloneDeep(nextTargetAi.responseData ?? []),
+                  durationSeconds: nextTargetAi.durationSeconds
+                }
+              : undefined;
+
+          setChatRecords(nextChatRecords);
 
           if (submission) clearSubmittedInput(submission);
           setQuestionGuide([]);
@@ -718,6 +890,7 @@ export const useChatGenerate = ({
               responseChatItemId: responseChatId,
               interactive,
               ...(requestInterruptId ? { interruptId: requestInterruptId } : {}),
+              ...(interruptAnswers && interruptAnswers.length > 0 ? { interruptAnswers } : {}),
               controller: abortSignal,
               generatingMessage: (e) => generatingMessage({ ...e, autoTTSResponse }),
               variables: requestVariables
@@ -729,6 +902,7 @@ export const useChatGenerate = ({
             flushGeneratingMessageQueue();
 
             let newChatHistories: ChatSiteItemType[] = [];
+            aiBubbleBaselineRef.current = undefined;
             setChatRecords((state) => {
               newChatHistories = state.map((item, index) => {
                 if (index !== state.length - 1) return item;
@@ -755,10 +929,10 @@ export const useChatGenerate = ({
                 };
               });
 
-              const { interactive: lastInteractive } = getInteractiveByHistories(state);
               if (
-                lastInteractive?.type === 'paymentPause' &&
-                lastInteractive.status === 'pending'
+                findAllActivePendingInteractives(state).some(
+                  ({ card }) => card.type === 'paymentPause'
+                )
               ) {
                 setNotSufficientModalType(TeamErrEnum.aiPointsNotEnough);
               }
@@ -767,7 +941,7 @@ export const useChatGenerate = ({
             });
 
             setTimeout(() => {
-              if (!getInteractiveByHistories(newChatHistories).interactive) {
+              if (findAllActivePendingInteractives(newChatHistories).length === 0) {
                 createQuestionGuide();
               }
 
@@ -815,7 +989,8 @@ export const useChatGenerate = ({
             flushGeneratingMessageQueue();
 
             if (isChatGeneratingError(err) && onChatGeneratingConflict) {
-              // 服务端已有生成任务，本轮并未真正创建；回滚占位消息后再恢复原有流。
+              // 服务端已有生成任务，本轮并未真正创建；回滚占位消息与乐观基线后再恢复原有流。
+              aiBubbleBaselineRef.current = undefined;
               setChatRecords(history);
               if (shouldRestoreSubmittedChatInput({ clearInput })) {
                 if (submission) restoreSubmittedInput(submission);
@@ -842,11 +1017,12 @@ export const useChatGenerate = ({
             const errorMsg = t(getErrText(err, t('common:core.chat.error.Chat error') as any));
 
             if (isChatEntryModerationError(err)) {
-              // 仅在服务端明确标识入口审核拦截且尚未创建轮次时，弹出提示、回滚占位消息并恢复草稿输入。
+              // 仅在服务端明确标识入口审核拦截且尚未创建轮次时，弹出提示、回滚占位消息与乐观基线并恢复草稿输入。
               toast({
                 title: errorMsg,
                 status: 'warning'
               });
+              aiBubbleBaselineRef.current = undefined;
               setChatRecords(history);
               if (shouldRestoreSubmittedChatInput({ clearInput })) {
                 if (submission) restoreSubmittedInput(submission);
@@ -865,6 +1041,7 @@ export const useChatGenerate = ({
               return;
             }
 
+            aiBubbleBaselineRef.current = undefined;
             setChatRecords((state) =>
               state.map((item, index) => {
                 if (index !== state.length - 1) return item;
@@ -917,6 +1094,7 @@ export const useChatGenerate = ({
     abortRequest,
     getActiveGenerateStopTarget,
     flushGeneratingMessages: flushGeneratingMessageQueue,
+    captureActiveAiBubbleBaseline,
     resetActiveAiBubble,
     resetStreamEpochTracker,
     generatingMessage,

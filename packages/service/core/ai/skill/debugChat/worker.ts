@@ -30,7 +30,10 @@ import { assertAuthModels } from '../../../../support/permission/model/auth';
 import { getRunningUserInfoByTmbId } from '../../../../support/user/team/utils';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
 import type { Props as SaveChatProps } from '../../../chat/saveChat';
-import { createWorkflowCheckpointContext } from '../../../workflow/checkpoint/context';
+import {
+  createWorkflowCheckpointContext,
+  resolveAnsweringInterruptInputs
+} from '../../../workflow/checkpoint/context';
 import { dispatchWorkFlow } from '../../../workflow/dispatch';
 import { createRegisterSkillScanDirectoriesAction } from '../../../workflow/dispatch/ai/agent/sub/sandbox/prepare';
 import { createWorkflowResourceContext } from '../../../workflow/dispatch/context/resource';
@@ -45,6 +48,7 @@ import {
   getScheduleFailure,
   loadWorkerPersistedHistories,
   runRealtimeWorkerLifecycle,
+  settleWorkerShutdownInterruption,
   tryHandoffWorkerOnShutdown,
   type RealtimeWorkerExecutionOptions
 } from '../../../workflow/transport/workerRunner';
@@ -127,11 +131,17 @@ export const executeSkillDebugRealtimeRun = async ({
 
       const activeCheckpoint = input.activeCheckpoint as ChatCheckpointDomainDTO | undefined;
       const answeringInterrupt = input.answeringInterrupt as PendingInterruptEntry | undefined;
+      const answeringInterrupts = resolveAnsweringInterruptInputs({
+        checkpoint: activeCheckpoint,
+        answeringInterrupt,
+        interruptAnswers: input.interruptAnswers
+      });
       const checkpointContext = createWorkflowCheckpointContext(
         activeCheckpoint
           ? {
               checkpoint: activeCheckpoint,
-              answeringInterrupt
+              answeringInterrupt,
+              answeringInterrupts
             }
           : undefined
       );
@@ -285,6 +295,17 @@ export const executeSkillDebugRealtimeRun = async ({
         stoppedByUser,
         workflowRuntimeSummary
       });
+      if (shutdownFields.interruptedByShutdown && Boolean(activeCheckpoint)) {
+        return settleWorkerShutdownInterruption({
+          input,
+          ...chatSource,
+          claimTerminalAuthority,
+          generationGuard,
+          setResult: runtimeOptions.setResult,
+          markFinalized,
+          partialAiValue: assistantResponses
+        });
+      }
       const aiResponse: AIChatItemType & { dataId?: string } = {
         dataId: input.responseChatItemId,
         obj: ChatRoleEnum.AI,
@@ -320,7 +341,8 @@ export const executeSkillDebugRealtimeRun = async ({
           claimTerminalAuthority,
           saveParams,
           activeCheckpoint,
-          answeringInterrupt,
+          answeringInterrupt: answeringInterrupt ?? answeringInterrupts?.[0]?.entry,
+          answeringInterrupts,
           shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
           markFinalized
         }))

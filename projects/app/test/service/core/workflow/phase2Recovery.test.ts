@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { workflowAsyncMQService } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import { workflowRealtimeMQService } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
 import { FASTGPT_REDIS_PREFIX, getRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -21,6 +23,7 @@ import {
   type WorkflowAppChatRunInput
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import {
+  markWorkflowRunNonReplayable,
   MAX_WORKFLOW_RECOVERY_EPOCHS,
   workflowRunStateStore
 } from '@fastgpt/dal/redis/workflow/runState';
@@ -35,7 +38,10 @@ import {
   chatSourceResponseOptions,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   SseResponseEventEnum,
   StreamResumeCompletedEvent,
@@ -43,6 +49,7 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
   resetWorkflowShutdownStop,
   triggerWorkflowShutdownStop
@@ -68,6 +75,8 @@ import { resetWorkflowStreamMuxForTest } from '@fastgpt/service/core/workflow/st
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
 import { resolveZombieTimeoutRound } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { scheduleWorkflowEpochRecovery } from '@fastgpt/service/core/workflow/transport/recovery';
+import * as outLinkToolsMod from '@fastgpt/service/support/outLink/tools';
+import * as openApiToolsMod from '@fastgpt/service/support/openapi/tools';
 import { APP_COLLECTION_NAME, deleteAppDocs } from '@test/utils/appFixture';
 import { apiI18n } from '@/service/middleware/i18n';
 import resumeHandler from '@/pages/api/core/chat/resume';
@@ -128,7 +137,8 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
     await Promise.all([
       deleteAppDocs({}),
       connectionMongo.connection.collection('chats').deleteMany({}),
-      connectionMongo.connection.collection('chatitems').deleteMany({})
+      connectionMongo.connection.collection('chatitems').deleteMany({}),
+      connectionMongo.connection.collection('chatcheckpoints').deleteMany({})
     ]);
 
     await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
@@ -3129,6 +3139,311 @@ describe('Workflow BullMQ Phase 2 unified per-epoch recovery, 3-resume cap, and 
       const { ai, chat } = await readAiRound(cid, r);
       const got = [res.status, Boolean(ai?.errorMsg), chat?.genEpoch, chat?.genFinalized];
       expect(got).toEqual([ok ? 'failed' : 'unknown', ok, ep, ok]);
+    }
+  });
+
+  it('Scenario 11h (#5065979944/#5066290244): appChat/appTest shutdown preserves cold checkpoint [A,B], fresh partial text (no dead card), and channel usage while user stop deletes checkpoint', async () => {
+    const ckptRepo = injectRepo(ChatCheckpointRepoToken);
+    const chatItems = connectionMongo.connection.collection('chatitems');
+    const enqueueSpy = vi.spyOn(workflowRealtimeMQService, 'enqueueRun');
+    const outLinkUsageSpy = vi.spyOn(outLinkToolsMod, 'addOutLinkUsage').mockResolvedValue();
+    const pushRemoteSpy = vi.spyOn(outLinkToolsMod, 'pushResult2Remote').mockResolvedValue();
+    const apiKeyUsageSpy = vi.spyOn(openApiToolsMod, 'updateApiKeyUsageById').mockResolvedValue();
+    const { input: tpl, prepared: tplPrep } = await prepareRealtimeFixture(`t-${createEntityId()}`);
+    await tplPrep.releaseGenerationLease?.();
+    const mk = (id: string) => ({
+      interruptId: id,
+      scopePath: `root/${id}`,
+      priority: 1 as const,
+      rootEntryNodeId: id,
+      sourceNodeId: id,
+      prompt: { type: 'userSelect' as const, params: { description: id, userSelectOptions: [] } }
+    });
+    const [entryA, entryB] = [mk('int-a'), mk('int-b')];
+    const cards = [entryA, entryB].map((e) => ({
+      interactive: { ...e.prompt, interruptId: e.interruptId, status: 'pending' }
+    }));
+    const submitInt = (
+      kind: 'appChat' | 'appTest',
+      q: { cid: string; aiId: string; id: string; runId: string }
+    ) =>
+      preChatRound({
+        ...appScope(q.cid),
+        teamId,
+        tmbId,
+        source: kind === 'appTest' ? ChatSourceEnum.test : ChatSourceEnum.online,
+        userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] },
+        responseChatItemId: q.aiId,
+        resolveInteractiveCheckpoint: true,
+        interruptId: q.id,
+        interruptAnswers: [{ interruptId: q.id, payload: 'Yes' }],
+        runId: q.runId
+      });
+    const tExtra = {
+      kind: 'appTest' as const,
+      appName: 'P2',
+      isRoot: true,
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      resources: [],
+      appSandboxEnabled: false
+    };
+    const cardBOf = (v: unknown): string | undefined =>
+      Array.isArray(v)
+        ? v.find((i) => i?.interactive?.interruptId === 'int-b')?.interactive?.status
+        : undefined;
+
+    for (const kind of ['appChat', 'appTest'] as const) {
+      for (const mode of ['shutdown', 'user_stop', 'stall', 'fresh', 'query_shutdown'] as const) {
+        enqueueSpy.mockClear();
+        outLinkUsageSpy.mockClear();
+        pushRemoteSpy.mockClear();
+        apiKeyUsageSpy.mockClear();
+        const tag = `${kind}-${mode}-${createEntityId()}`;
+        const [cid, aiId, runId] = [`c-${tag}`, `ai-${tag}`, `r-${tag}`];
+        const [fresh, stall, queryMode] = [
+          mode === 'fresh',
+          mode === 'stall',
+          mode === 'query_shutdown'
+        ];
+        const oldAiId = `old-${aiId}`;
+        const scope = { teamId, appVersionId: versionId, ...appScope(cid), aiChatItemDataId: aiId };
+        const fileKey = `chat/${ChatSourceTypeEnum.app}/${appId}/${tmbId}/${cid}/doc.pdf`;
+        const formFile = {
+          type: FlowNodeInputTypeEnum.fileSelect,
+          key: 'f',
+          label: 'f',
+          value: [{ type: 'file', name: 'doc.pdf', key: fileKey, url: '' }]
+        };
+        const submittedFileCard = {
+          interactive: {
+            type: 'userInput' as const,
+            interruptId: 'int-file-sub',
+            status: 'submitted' as const,
+            params: { description: 'u', submitted: true, inputForm: [formFile] }
+          }
+        };
+        const hiddenTool = {
+          id: 'tc-hidden',
+          toolName: 'internal',
+          toolAvatar: '',
+          functionName: 'internal',
+          params: '{}',
+          response: 'ok',
+          hideInUI: true
+        };
+        const askWithHiddenTool = {
+          modelResponseId: 'm-ask',
+          toolCallIds: ['tc-hidden', 'tc-ask'],
+          tools: [hiddenTool],
+          interactive: {
+            type: 'agentAsk' as const,
+            interruptId: 'int-ask-pending',
+            status: 'pending' as const,
+            params: { toolCallId: 'tc-ask', questions: [] }
+          }
+        };
+        let prep: Awaited<ReturnType<typeof preChatRound>>;
+        if (fresh) {
+          prep = await preRound(cid, aiId, 'hello', runId);
+          await injectRepo(S3TtlRepoToken).create({
+            bucketName: S3Buckets.private,
+            minioKey: fileKey,
+            expiredTime: new Date(Date.now() + 60 * 60 * 1000)
+          });
+        } else if (queryMode) {
+          const opts = [
+            { summary: 'A', value: 'A' },
+            { summary: 'B', value: 'B' }
+          ];
+          const args = JSON.stringify({
+            reason: 'Confirm',
+            blockerType: 'user_choice',
+            questions: [{ question: 'Pick?', options: opts }]
+          });
+          const askEntry = {
+            interruptId: 'int-ask-q',
+            scopePath: 'root/ask',
+            priority: 1 as const,
+            rootEntryNodeId: 'ask',
+            sourceNodeId: 'ask',
+            prompt: { type: 'agentAsk' as const, params: { toolCallId: 'tc-q', arguments: args } }
+          };
+          await (await preRound(cid, oldAiId, 'q0', `s-${tag}`)).releaseGenerationLease?.();
+          const askCard = {
+            interactive: { ...askEntry.prompt, interruptId: 'int-ask-q', status: 'pending' }
+          };
+          const f = { chatId: cid, dataId: oldAiId, obj: ChatRoleEnum.AI };
+          await chatItems.updateOne(f, { $set: { value: [askCard] } });
+          const d = {
+            ...scope,
+            aiChatItemDataId: oldAiId,
+            scopes: {},
+            pendingInterrupts: [askEntry]
+          };
+          await ckptRepo.upsertByChat({ data: d });
+          prep = await preChatRound({
+            ...appScope(cid),
+            teamId,
+            tmbId,
+            source: kind === 'appTest' ? ChatSourceEnum.test : ChatSourceEnum.online,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'my answer' } }] },
+            responseChatItemId: aiId,
+            resolveInteractiveCheckpoint: true,
+            interruptId: 'int-ask-q',
+            runId
+          });
+          expect([Boolean(prep.activeCheckpoint), prep.shouldFinalizePreparedRound]).toEqual([
+            true,
+            true
+          ]);
+        } else {
+          await (await preRound(cid, aiId, 'i', `s-${tag}`)).releaseGenerationLease?.();
+          const filter = { chatId: cid, dataId: aiId, obj: ChatRoleEnum.AI };
+          await chatItems.updateOne(filter, { $set: { value: cards } });
+          await ckptRepo.upsertByChat({
+            data: { ...scope, scopes: {}, pendingInterrupts: [entryA, entryB] }
+          });
+          prep = await submitInt(kind, { cid, aiId, id: 'int-a', runId });
+        }
+        if (!stall) {
+          mocks.dispatchWorkFlow.mockImplementationOnce(async (p) => {
+            if (fresh || queryMode) await p.hotInterruptController?.registerActiveInterrupt(entryA);
+            if (mode !== 'user_stop') triggerWorkflowShutdownStop();
+            const assistantResponses = fresh
+              ? [
+                  { text: { content: 'approved partial' } },
+                  { text: { content: '' } },
+                  { modelResponseId: 'm-empty' },
+                  cards[0],
+                  submittedFileCard,
+                  askWithHiddenTool
+                ]
+              : queryMode
+                ? [{ text: { content: 'approved query partial' } }, cards[0]]
+                : [{ text: { content: 'ignore cold' } }];
+            return {
+              ...okWorkflowResult(''),
+              assistantResponses,
+              flowUsages: [{ totalPoints: 7 }],
+              stopped: true,
+              stoppedByUser: mode === 'user_stop'
+            };
+          });
+        }
+        prep.handoffGenerationLease?.();
+        const lv = prep.getGenerationLeaseValue!();
+        const tracksUsage = kind === 'appChat' && (fresh || mode === 'shutdown' || queryMode);
+        const channel = tracksUsage ? { shareId: `sh-${tag}`, apiKeyId: `ak-${tag}` } : {};
+        const base = {
+          ...tpl,
+          ...channel,
+          runId,
+          chatId: cid,
+          responseChatItemId: aiId,
+          shouldFinalizePreparedRound: prep.shouldFinalizePreparedRound,
+          chatEpochArmed: prep.chatEpochArmed ?? true,
+          lease: { ...appScope(cid), expectedValue: lv, recovery: { responseChatItemId: aiId } },
+          activeCheckpoint: prep.activeCheckpoint,
+          answeringInterrupt: prep.answeringInterrupt,
+          answeringInterrupts: prep.answeringInterrupts
+        };
+        await workflowRunPayloadStore.setInput(kind === 'appTest' ? { ...base, ...tExtra } : base);
+        if (stall) {
+          await workflowRunStateStore.initRun({ runId, epoch: 1, leaseExpectedValue: lv });
+          const init = {
+            ...scope,
+            runId,
+            initialActiveEntries: [entryB],
+            initialConsumedIds: ['int-a']
+          };
+          await ckptRepo.initActiveRun?.(init);
+          await markWorkflowRunNonReplayable(runId, 1);
+        }
+        const job = {
+          id: `j-${runId}`,
+          attemptsStarted: stall ? 2 : 1,
+          data: { runId, epoch: 1, kind }
+        };
+        await processWorkflowRealtimeJob(job);
+        resetWorkflowShutdownStop();
+
+        const ckpt = await ckptRepo.findByChat({ ...appScope(cid), teamId });
+        const { ai, chat } = await readAiRound(cid, aiId);
+        expect([enqueueSpy.mock.calls.length, chat?.genFinalized]).toEqual([0, true]);
+        if (fresh) {
+          const [ls, pendingTtl] = await Promise.all([
+            leaseStatus(cid),
+            injectRepo(S3TtlRepoToken).findPendingKeys({
+              bucketName: S3Buckets.private,
+              keys: [fileKey]
+            })
+          ]);
+          expect([Boolean(ai?.errorMsg), ai?.value, ckpt, ls, pendingTtl]).toEqual([
+            true,
+            [
+              { text: { content: 'approved partial' } },
+              submittedFileCard,
+              {
+                modelResponseId: 'm-ask',
+                toolCallIds: ['tc-hidden'],
+                tools: [hiddenTool],
+                hideInUI: true
+              }
+            ],
+            null,
+            ChatGenerateStatusEnum.done,
+            []
+          ]);
+        } else if (queryMode) {
+          const { ai: oldAi } = await readAiRound(cid, oldAiId);
+          const oldStatus = Array.isArray(oldAi?.value)
+            ? oldAi.value[0]?.interactive?.status
+            : undefined;
+          expect([
+            oldStatus,
+            ckpt,
+            Boolean(ai?.errorMsg),
+            ai?.value,
+            chat?.metadata?.terminationReason
+          ]).toEqual([
+            'submitted',
+            null,
+            true,
+            [{ text: { content: 'approved query partial' } }],
+            'shutdown'
+          ]);
+        } else if (mode === 'user_stop') {
+          expect([ckpt, cardBOf(ai?.value)]).toEqual([null, 'expired']);
+          const retry = { cid, aiId, id: 'int-b', runId: `rb-${tag}` };
+          await expect(submitInt(kind, retry)).rejects.toThrow(ChatErrEnum.chatInterruptExpired);
+        } else {
+          const ids = ckpt?.pendingInterrupts.map((e) => e.interruptId);
+          expect([ckpt?.activeRun, ids, cardBOf(ai?.value)]).toEqual([
+            undefined,
+            ['int-a', 'int-b'],
+            'pending'
+          ]);
+          if (mode === 'shutdown') {
+            const rq = { runId, epoch: 1, start: '-', end: '+', count: 20 };
+            const term = (await workflowStreamStore.rangeEntries(rq)).find(
+              (f) => f.kind === 'terminal'
+            );
+            expect(term?.kind === 'terminal' ? term.payload.status : undefined).toBe('error');
+          }
+          const retryB = await submitInt(kind, { cid, aiId, id: 'int-b', runId: `rb-${tag}` });
+          expect(retryB.answeringInterrupt?.interruptId).toBe('int-b');
+          await retryB.releaseGenerationLease?.();
+        }
+        if (tracksUsage) {
+          expect(outLinkUsageSpy).toHaveBeenCalledTimes(1);
+          expect(outLinkUsageSpy).toHaveBeenCalledWith({ shareId: `sh-${tag}`, totalPoints: 7 });
+          expect(apiKeyUsageSpy).toHaveBeenCalledTimes(1);
+          expect(apiKeyUsageSpy).toHaveBeenCalledWith({ apiKeyId: `ak-${tag}`, totalPoints: 7 });
+          expect(pushRemoteSpy).not.toHaveBeenCalled();
+        }
+      }
     }
   });
 });

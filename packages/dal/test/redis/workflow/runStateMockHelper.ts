@@ -32,6 +32,7 @@ export const evalWorkflowRunStateScriptInMemory = ({
     hash.set('scheduledEpoch', '0');
     hash.set('inFlightVisibleStream', '0');
     hash.set('recoveredWithDirtyVisibleStream', '0');
+    hash.set('nonReplayable', '0');
     hash.set('reason', '');
     hash.set('leaseExpectedValue', args[2] ?? '');
     hash.set('usageId', args[3] ?? '');
@@ -52,6 +53,20 @@ export const evalWorkflowRunStateScriptInMemory = ({
       return { handled: true, result: 0 };
     }
     hash.set('inFlightVisibleStream', args[2] ?? '0');
+    setExpiryMs?.(key, Number(args[1]) * 1000);
+    return { handled: true, result: 1 };
+  }
+
+  if (script.includes('-- wf:run:non_replayable')) {
+    const hash = getHash(key);
+    if (!hash) return { handled: true, result: -1 };
+    if (hash.get('phase') !== 'running') {
+      return { handled: true, result: 0 };
+    }
+    if (args[0] && Number(hash.get('epoch') ?? '0') !== Number(args[0])) {
+      return { handled: true, result: 0 };
+    }
+    hash.set('nonReplayable', '1');
     setExpiryMs?.(key, Number(args[1]) * 1000);
     return { handled: true, result: 1 };
   }
@@ -79,7 +94,21 @@ export const evalWorkflowRunStateScriptInMemory = ({
     if (!hash) {
       return {
         handled: true,
-        result: ['missing', 'missing', String(fromEpoch + 1), '', '0', '0', '', '', '', '', '', '']
+        result: [
+          'missing',
+          'missing',
+          String(fromEpoch + 1),
+          '',
+          '0',
+          '0',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '0'
+        ]
       };
     }
     const phase = hash.get('phase') ?? '';
@@ -87,6 +116,7 @@ export const evalWorkflowRunStateScriptInMemory = ({
     const scheduledEpoch = Number(hash.get('scheduledEpoch') ?? '0');
     const inFlightVisible = hash.get('inFlightVisibleStream') ?? '0';
     const recoveredDirty = hash.get('recoveredWithDirtyVisibleStream') ?? '0';
+    const nonReplayable = hash.get('nonReplayable') ?? '0';
     const prevReason = hash.get('reason') ?? '';
     let leaseVal = hash.get('leaseExpectedValue') ?? '';
     const usageId = hash.get('usageId') ?? '';
@@ -114,7 +144,8 @@ export const evalWorkflowRunStateScriptInMemory = ({
         usageId,
         chatId,
         responseChatItemId,
-        humanDataId
+        humanDataId,
+        nonReplayable
       ]
     });
 
@@ -164,6 +195,25 @@ export const evalWorkflowRunStateScriptInMemory = ({
 
     if (phase !== 'running') {
       return tuple('stale_epoch', 'stale_epoch', curEpoch, phase, prevReason);
+    }
+
+    if (nonReplayable === '1') {
+      if (trigger === 'shutdown') {
+        return tuple('rejected', 'non_replayable', curEpoch, phase, prevReason);
+      }
+      const nextEpoch = fromEpoch + 1;
+      hash.set('epoch', String(nextEpoch));
+      hash.set('scheduledEpoch', '0');
+      hash.set('phase', 'terminal_sealed');
+      hash.set('reason', 'non_replayable');
+      setExpiryMs?.(key, ttlSeconds * 1000);
+      return tuple(
+        'settle_interrupted',
+        'non_replayable',
+        nextEpoch,
+        'terminal_sealed',
+        'non_replayable'
+      );
     }
 
     if (fromEpoch >= maxEpochs) {
@@ -216,7 +266,21 @@ export const evalWorkflowRunStateScriptInMemory = ({
     if (!hash) {
       return {
         handled: true,
-        result: ['missing', 'missing', String(targetEpoch), '', '0', '0', '', '', '', '', '', '']
+        result: [
+          'missing',
+          'missing',
+          String(targetEpoch),
+          '',
+          '0',
+          '0',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '0'
+        ]
       };
     }
     const phase = hash.get('phase') ?? '';
@@ -224,6 +288,7 @@ export const evalWorkflowRunStateScriptInMemory = ({
     const scheduledEpoch = Number(hash.get('scheduledEpoch') ?? '0');
     const prevInFlightVisible = hash.get('inFlightVisibleStream') ?? '0';
     const prevRecoveredDirty = hash.get('recoveredWithDirtyVisibleStream') ?? '0';
+    const nonReplayable = hash.get('nonReplayable') ?? '0';
     const prevReason = hash.get('reason') ?? '';
     const leaseVal = hash.get('leaseExpectedValue') ?? '';
     const usageId = hash.get('usageId') ?? '';
@@ -253,7 +318,8 @@ export const evalWorkflowRunStateScriptInMemory = ({
         usageId,
         chatId,
         responseChatItemId,
-        humanDataId
+        humanDataId,
+        nonReplayable
       ]
     });
 
@@ -313,6 +379,7 @@ export const evalWorkflowRunStateScriptInMemory = ({
       hash.set('scheduledEpoch', '0');
       hash.set('inFlightVisibleStream', '0');
       hash.set('recoveredWithDirtyVisibleStream', '0');
+      hash.set('nonReplayable', '0');
       hash.set('reason', args[0] ?? 'terminal');
     } else {
       hash.set('phase', 'terminal_sealed');

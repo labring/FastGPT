@@ -130,7 +130,20 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
     };
   }
 
-  const { text: userSelectedVal } = chatValue2RuntimePrompt(query);
+  const userSelectedVal: string | undefined = (() => {
+    const answerPayload = consumedInterrupt.answerPayload;
+    if (answerPayload !== undefined) {
+      if (typeof answerPayload === 'string') return answerPayload;
+      if (typeof answerPayload.value === 'string') return answerPayload.value;
+      return undefined;
+    }
+    // 结构化多中断与热唤醒路径严禁回退读取共享 query，防止缺失载荷时误读兄弟分支答卷。
+    if (consumedInterrupt.isStructuredAnswer) {
+      return undefined;
+    }
+    // 兼容旧单卡入口：无独立 answerPayload 时回退读取共享 query 文本。
+    return chatValue2RuntimePrompt(query).text;
+  })();
   const manualOptions = userSelectOptions as UserSelectOptionItemType[];
 
   // Error status

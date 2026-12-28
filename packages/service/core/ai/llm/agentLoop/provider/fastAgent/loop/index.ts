@@ -381,6 +381,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       hideInUI,
       internalOnly,
       resumed,
+      modelResponseId,
       interactive
     }) => {
       pushAgentLoopUsages(runtime, usages);
@@ -388,6 +389,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       emitAgentLoopEvent(runtime, {
         type: 'tool_run_end',
         resumed,
+        ...(modelResponseId ? { modelResponseId } : {}),
         hideInUI: hideInUI || controlToolNames.has(call.function.name),
         ...(internalOnly ? { internalOnly: true } : {}),
         call,

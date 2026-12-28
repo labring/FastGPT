@@ -353,6 +353,41 @@ export const preserveUnknownPersistedTtsConfig = ({
   };
 };
 
+/** 按权威发布指针与最新版本索引查询应用当前正式发布版本 ID（仅查 ID 零大字段开销）。 */
+export const getAppPublishedVersionId = async ({
+  appId,
+  tx
+}: {
+  appId: string;
+  tx?: DbSession;
+}): Promise<string | undefined> => {
+  const normalizedAppId = String(appId);
+  if (!isValidEntityId(normalizedAppId)) return undefined;
+  const app = await injectRepo(AppRepoToken).findPublishedPointerById({
+    id: normalizedAppId,
+    tx,
+    useReadReplica: false
+  });
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+  const pointerVersionId =
+    app?.publishedVersionId && isValidEntityId(String(app.publishedVersionId))
+      ? await appVersionRepo.findIdByIdAndAppId({
+          id: String(app.publishedVersionId),
+          appId: normalizedAppId,
+          tx,
+          useReadReplica: false
+        })
+      : null;
+  const versionId =
+    pointerVersionId ??
+    (await appVersionRepo.findLatestPublishedIdByAppId({
+      appId: normalizedAppId,
+      tx,
+      useReadReplica: false
+    }));
+  return versionId ? String(versionId) : undefined;
+};
+
 /** 在同一事务内读取应用当前正式发布版本（优先 `publishedVersionId`，回退最新 `isPublish` 版本）。 */
 export const getAppPublishedVersion = async ({
   appId,

@@ -39,6 +39,8 @@ export type WorkflowRunState = {
   inFlightVisibleStream: boolean;
   /** 进入本续跑代次时，上一代中断瞬间是否残留未落备忘的在途可见流（区分场景 1 中途崩与场景 2 已备忘后崩）。 */
   recoveredWithDirtyVisibleStream: boolean;
+  /** 触达热交互态（写入 `activeRun`）后置 true，关闭跨 Epoch 同 `runId` 自动重放并改走安全中断结算。 */
+  nonReplayable?: boolean;
   reason?: string;
   leaseExpectedValue?: string;
   usageId?: string;
@@ -58,6 +60,7 @@ type WorkflowRunRecoveryPlanDecision =
 export type WorkflowRunRecoveryReason =
   | 'ok'
   | 'max_epochs'
+  | 'non_replayable'
   | 'terminal_sealed'
   | 'stale_epoch'
   | 'missing';
@@ -79,7 +82,7 @@ type WorkflowRunActivationResult = {
 };
 
 /** 按代次更新或终态认领状态的三态返回：显式区分「已生效」「确定冲突（代次或阶段变更）」「键缺失（状态未决）」。 */
-type WorkflowRunStateMutationStatus = 'ok' | 'conflict' | 'missing';
+export type WorkflowRunStateMutationStatus = 'ok' | 'conflict' | 'missing';
 
 const INIT_WORKFLOW_RUN_STATE_SCRIPT = `
 -- wf:run:init
@@ -94,6 +97,7 @@ redis.call(
   "scheduledEpoch", "0",
   "inFlightVisibleStream", "0",
   "recoveredWithDirtyVisibleStream", "0",
+  "nonReplayable", "0",
   "reason", "",
   "leaseExpectedValue", ARGV[3],
   "usageId", ARGV[4],
@@ -118,6 +122,22 @@ if curEpoch ~= tonumber(ARGV[1]) then
   return 0
 end
 redis.call("HSET", KEYS[1], "inFlightVisibleStream", ARGV[3])
+redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2]))
+return 1
+`;
+
+const MARK_NON_REPLAYABLE_SCRIPT = `
+-- wf:run:non_replayable
+if redis.call("EXISTS", KEYS[1]) == 0 then
+  return -1
+end
+if redis.call("HGET", KEYS[1], "phase") ~= "running" then
+  return 0
+end
+if ARGV[1] ~= "" and tonumber(redis.call("HGET", KEYS[1], "epoch") or "0") ~= tonumber(ARGV[1]) then
+  return 0
+end
+redis.call("HSET", KEYS[1], "nonReplayable", "1")
 redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2]))
 return 1
 `;
@@ -149,13 +169,14 @@ local trigger = ARGV[3]
 local nextLease = ARGV[4]
 local ttlSeconds = tonumber(ARGV[5])
 if redis.call("EXISTS", KEYS[1]) == 0 then
-  return {"missing", "missing", tostring(fromEpoch + 1), "", "0", "0", "", "", "", "", "", ""}
+  return {"missing", "missing", tostring(fromEpoch + 1), "", "0", "0", "", "", "", "", "", "", "0"}
 end
 local phase = redis.call("HGET", KEYS[1], "phase") or ""
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
 local scheduledEpoch = tonumber(redis.call("HGET", KEYS[1], "scheduledEpoch") or "0")
 local inFlightVisible = redis.call("HGET", KEYS[1], "inFlightVisibleStream") or "0"
 local recoveredDirty = redis.call("HGET", KEYS[1], "recoveredWithDirtyVisibleStream") or "0"
+local nonReplayable = redis.call("HGET", KEYS[1], "nonReplayable") or "0"
 local prevReason = redis.call("HGET", KEYS[1], "reason") or ""
 local leaseVal = redis.call("HGET", KEYS[1], "leaseExpectedValue") or ""
 local usageId = redis.call("HGET", KEYS[1], "usageId") or ""
@@ -164,7 +185,7 @@ local responseChatItemId = redis.call("HGET", KEYS[1], "responseChatItemId") or 
 local humanDataId = redis.call("HGET", KEYS[1], "humanDataId") or ""
 
 if curEpoch ~= fromEpoch then
-  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 end
 
 if phase == "scheduled" then
@@ -173,38 +194,48 @@ if phase == "scheduled" then
     if fromEpoch >= maxEpochs then
       redis.call("HSET", KEYS[1], "epoch", tostring(scheduledEpoch), "scheduledEpoch", "0", "phase", "terminal_sealed", "reason", "max_epochs")
       redis.call("EXPIRE", KEYS[1], ttlSeconds)
-      return {"settle_interrupted", "max_epochs", tostring(scheduledEpoch), "terminal_sealed", inFlightVisible, recoveredDirty, "max_epochs", leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+      return {"settle_interrupted", "max_epochs", tostring(scheduledEpoch), "terminal_sealed", inFlightVisible, recoveredDirty, "max_epochs", leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
     end
     redis.call("EXPIRE", KEYS[1], ttlSeconds)
-    return {"already_scheduled", "ok", tostring(scheduledEpoch), "scheduled", inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+    return {"already_scheduled", "ok", tostring(scheduledEpoch), "scheduled", inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
   end
-  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 end
 
 if phase == "terminal_sealed" then
   if trigger == "shutdown" or prevReason == "zombie_timeout" then
-    return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+    return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
   end
   -- 上代 Worker 在 claimTerminal 封口后、DB 提交前硬崩：推进代次并走中断收敛，由 DB 代次 CAS 决定是否补记中断。
   local nextEpoch = fromEpoch + 1
   redis.call("HSET", KEYS[1], "epoch", tostring(nextEpoch), "scheduledEpoch", "0", "phase", "terminal_sealed")
   redis.call("EXPIRE", KEYS[1], ttlSeconds)
-  return {"settle_interrupted", "terminal_sealed", tostring(nextEpoch), "terminal_sealed", inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+  return {"settle_interrupted", "terminal_sealed", tostring(nextEpoch), "terminal_sealed", inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 end
 
 if phase ~= "running" then
-  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
+end
+
+if nonReplayable == "1" then
+  if trigger == "shutdown" then
+    return {"rejected", "non_replayable", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
+  end
+  local nextEpoch = fromEpoch + 1
+  redis.call("HSET", KEYS[1], "epoch", tostring(nextEpoch), "scheduledEpoch", "0", "phase", "terminal_sealed", "reason", "non_replayable")
+  redis.call("EXPIRE", KEYS[1], ttlSeconds)
+  return {"settle_interrupted", "non_replayable", tostring(nextEpoch), "terminal_sealed", inFlightVisible, recoveredDirty, "non_replayable", leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 end
 
 if fromEpoch >= maxEpochs then
   if trigger == "shutdown" then
     -- 优雅停机达到续跑上限时保持 running 态，由当前存活 Worker 立即用内存结果执行 claimTerminal + 落盘 interrupted。
-    return {"rejected", "max_epochs", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+    return {"rejected", "max_epochs", tostring(curEpoch), phase, inFlightVisible, recoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
   end
   local nextEpoch = fromEpoch + 1
   redis.call("HSET", KEYS[1], "epoch", tostring(nextEpoch), "scheduledEpoch", "0", "phase", "terminal_sealed", "reason", "max_epochs")
   redis.call("EXPIRE", KEYS[1], ttlSeconds)
-  return {"settle_interrupted", "max_epochs", tostring(nextEpoch), "terminal_sealed", inFlightVisible, recoveredDirty, "max_epochs", leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+  return {"settle_interrupted", "max_epochs", tostring(nextEpoch), "terminal_sealed", inFlightVisible, recoveredDirty, "max_epochs", leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 end
 
 local nextEpoch = fromEpoch + 1
@@ -214,7 +245,7 @@ if nextLease ~= "" then
   leaseVal = nextLease
 end
 redis.call("EXPIRE", KEYS[1], ttlSeconds)
-return {"schedule", "ok", tostring(nextEpoch), "scheduled", inFlightVisible, recoveredDirty, trigger, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+return {"schedule", "ok", tostring(nextEpoch), "scheduled", inFlightVisible, recoveredDirty, trigger, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 `;
 
 const ROLLBACK_SCHEDULED_RECOVERY_SCRIPT = `
@@ -241,13 +272,14 @@ const ACTIVATE_SCHEDULED_EPOCH_SCRIPT = `
 local targetEpoch = tonumber(ARGV[1])
 local ttlSeconds = tonumber(ARGV[2])
 if redis.call("EXISTS", KEYS[1]) == 0 then
-  return {"missing", "missing", tostring(targetEpoch), "", "0", "0", "", "", "", "", "", ""}
+  return {"missing", "missing", tostring(targetEpoch), "", "0", "0", "", "", "", "", "", "", "0"}
 end
 local phase = redis.call("HGET", KEYS[1], "phase") or ""
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
 local scheduledEpoch = tonumber(redis.call("HGET", KEYS[1], "scheduledEpoch") or "0")
 local prevInFlightVisible = redis.call("HGET", KEYS[1], "inFlightVisibleStream") or "0"
 local prevRecoveredDirty = redis.call("HGET", KEYS[1], "recoveredWithDirtyVisibleStream") or "0"
+local nonReplayable = redis.call("HGET", KEYS[1], "nonReplayable") or "0"
 local prevReason = redis.call("HGET", KEYS[1], "reason") or ""
 local leaseVal = redis.call("HGET", KEYS[1], "leaseExpectedValue") or ""
 local usageId = redis.call("HGET", KEYS[1], "usageId") or ""
@@ -256,7 +288,7 @@ local responseChatItemId = redis.call("HGET", KEYS[1], "responseChatItemId") or 
 local humanDataId = redis.call("HGET", KEYS[1], "humanDataId") or ""
 
 if phase ~= "scheduled" or scheduledEpoch ~= targetEpoch then
-  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, prevInFlightVisible, prevRecoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+  return {"stale_epoch", "stale_epoch", tostring(curEpoch), phase, prevInFlightVisible, prevRecoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 end
 
 local nextRecoveredDirty = (prevInFlightVisible == "1" or prevRecoveredDirty == "1") and "1" or "0"
@@ -270,7 +302,7 @@ redis.call(
   "recoveredWithDirtyVisibleStream", nextRecoveredDirty
 )
 redis.call("EXPIRE", KEYS[1], ttlSeconds)
-return {"activated", "ok", tostring(targetEpoch), "running", "0", nextRecoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+return {"activated", "ok", tostring(targetEpoch), "running", "0", nextRecoveredDirty, prevReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId, nonReplayable}
 `;
 
 const CLAIM_TERMINAL_IF_EPOCH_MATCHES_SCRIPT = `
@@ -319,6 +351,7 @@ if redis.call("EXISTS", KEYS[1]) == 0 then
     "scheduledEpoch", "0",
     "inFlightVisibleStream", "0",
     "recoveredWithDirtyVisibleStream", "0",
+    "nonReplayable", "0",
     "reason", ARGV[1]
   )
 else
@@ -389,6 +422,7 @@ const parseHashToRunState = (fields: Record<string, string>): WorkflowRunState |
     scheduledEpoch,
     inFlightVisibleStream: fields.inFlightVisibleStream === '1',
     recoveredWithDirtyVisibleStream: fields.recoveredWithDirtyVisibleStream === '1',
+    nonReplayable: fields.nonReplayable === '1',
     ...(parseOptionalNonEmpty(fields.reason) ? { reason: fields.reason } : {}),
     ...(parseOptionalNonEmpty(fields.leaseExpectedValue)
       ? { leaseExpectedValue: fields.leaseExpectedValue }
@@ -438,6 +472,7 @@ const parseTupleState = ({
       scheduledEpoch,
       inFlightVisibleStream: String(result[4]) === '1',
       recoveredWithDirtyVisibleStream: String(result[5]) === '1',
+      nonReplayable: String(result[12] ?? '0') === '1',
       ...(reason ? { reason } : {}),
       ...(leaseExpectedValue ? { leaseExpectedValue } : {}),
       ...(usageId ? { usageId } : {}),
@@ -527,6 +562,17 @@ export class WorkflowRunStateStore {
       args: [epoch, this.ttlSeconds, inFlight ? '1' : '0']
     });
     return result === 1;
+  }
+
+  /** 原子标记当前运行已触达热交互态不可跨 Epoch 重放（单调置 `'1'`，显式区分 `ok` / `conflict` / `missing`）。 */
+  async markNonReplayable(runId: string, epoch?: number): Promise<WorkflowRunStateMutationStatus> {
+    if (!runId) return 'missing';
+    const result = await this.redis.evalScript({
+      script: MARK_NON_REPLAYABLE_SCRIPT,
+      keys: [getWorkflowRunStateKey(runId)],
+      args: [epoch !== undefined ? String(epoch) : '', this.ttlSeconds]
+    });
+    return parseStateMutationStatus(result, 'workflowRunState.markNonReplayable');
   }
 
   /** 按代次增量更新跨代续跑元数据（显式区分 `ok` / `conflict` / `missing`）。 */
@@ -724,3 +770,8 @@ export class WorkflowRunStateStore {
 }
 
 export const workflowRunStateStore = new WorkflowRunStateStore();
+
+export const markWorkflowRunNonReplayable = (
+  runId: string,
+  epoch?: number
+): Promise<WorkflowRunStateMutationStatus> => workflowRunStateStore.markNonReplayable(runId, epoch);

@@ -792,3 +792,135 @@ func TestChatStreamManualNextOwnershipAndFinalResult(t *testing.T) {
 		t.Fatalf("ChatGeneratingConflict() = (%+v, %v), want sse-turn-9", conflict, ok)
 	}
 }
+
+func TestParallelInteractiveTrackingInStreamAndExtract(t *testing.T) {
+	int1Pending := map[string]any{
+		"type":        "userSelect",
+		"interruptId": "int_1",
+		"status":      "pending",
+		"params": map[string]any{
+			"description":       "Branch A",
+			"userSelectOptions": []any{map[string]any{"key": "a", "value": "A"}},
+		},
+	}
+	int2Submitted := map[string]any{
+		"type":        "userSelect",
+		"interruptId": "int_2",
+		"status":      "submitted",
+		"params": map[string]any{
+			"description":       "Branch B",
+			"userSelectOptions": []any{map[string]any{"key": "b", "value": "B"}},
+			"userSelectedVal":   "B",
+		},
+	}
+
+	mixed := map[string]any{
+		"choices": []any{
+			map[string]any{
+				"message": map[string]any{
+					"role": "assistant",
+					"content": []any{
+						map[string]any{"interactive": int2Submitted},
+						map[string]any{"interactive": int1Pending},
+					},
+				},
+			},
+		},
+	}
+	if card := ExtractInteractive(mixed); card == nil || card.InterruptID != "int_1" || !IsInteractivePending(mixed) {
+		t.Fatalf("ExtractInteractive(mixed) = %+v, pending=%v, want int_1 pending", card, IsInteractivePending(mixed))
+	}
+
+	chunks := [][]byte{
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_1","status":"pending","params":{"userSelectOptions":[{"key":"a","value":"A"}]}}}` + "\n\n"),
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_2","status":"pending","params":{"userSelectOptions":[{"key":"b","value":"B"}]}}}` + "\n\n"),
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_2","status":"submitted","params":{"userSelectOptions":[{"key":"b","value":"B"}],"userSelectedVal":"B"}}}` + "\n\n"),
+		[]byte("data: [DONE]\n\n"),
+	}
+	resp, raw := mockSSEResponse(newChunkedReadCloser(chunks...))
+	stream := newChatStream(t.Context(), resp, raw, true, nil)
+	res, err := stream.FinalResult()
+	if err != nil {
+		t.Fatalf("FinalResult() err = %v", err)
+	}
+	if res.Interactive == nil || res.Interactive.InterruptID != "int_1" || !IsInteractivePending(res) {
+		t.Fatalf("FinalResult().Interactive = %+v, pending=%v, want int_1 pending", res.Interactive, IsInteractivePending(res))
+	}
+
+	// priority=0: pending paymentPause overrides earlier pending userSelect; once submitted, falls back to userSelect.
+	payPending := map[string]any{
+		"type":        "paymentPause",
+		"interruptId": "int_pay",
+		"status":      "pending",
+		"params":      map[string]any{"description": "Insufficient balance"},
+	}
+	paySubmitted := map[string]any{
+		"type":        "paymentPause",
+		"interruptId": "int_pay",
+		"status":      "submitted",
+		"params":      map[string]any{"description": "Insufficient balance"},
+	}
+	withPay := map[string]any{
+		"choices": []any{
+			map[string]any{
+				"message": map[string]any{
+					"role": "assistant",
+					"content": []any{
+						map[string]any{"interactive": int1Pending},
+						map[string]any{"interactive": payPending},
+					},
+				},
+			},
+		},
+	}
+	if card := ExtractInteractive(withPay); card == nil || card.Type != InteractiveTypePaymentPause || card.InterruptID != "int_pay" {
+		t.Fatalf("ExtractInteractive(withPay) = %+v, want paymentPause int_pay", card)
+	}
+	payResolved := map[string]any{
+		"choices": []any{
+			map[string]any{
+				"message": map[string]any{
+					"role": "assistant",
+					"content": []any{
+						map[string]any{"interactive": int1Pending},
+						map[string]any{"interactive": paySubmitted},
+					},
+				},
+			},
+		},
+	}
+	if card := ExtractInteractive(payResolved); card == nil || card.InterruptID != "int_1" || !IsInteractivePending(payResolved) {
+		t.Fatalf("ExtractInteractive(payResolved) = %+v, want pending int_1", card)
+	}
+
+	payTakeoverChunks := [][]byte{
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_1","status":"pending","params":{"userSelectOptions":[{"key":"a","value":"A"}]}}}` + "\n\n"),
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"paymentPause","interruptId":"int_pay","status":"pending","params":{"description":"Insufficient balance"}}}` + "\n\n"),
+		[]byte("data: [DONE]\n\n"),
+	}
+	payResp, payRaw := mockSSEResponse(newChunkedReadCloser(payTakeoverChunks...))
+	payStream := newChatStream(t.Context(), payResp, payRaw, true, nil)
+	payFinal, err := payStream.FinalResult()
+	if err != nil {
+		t.Fatalf("payStream.FinalResult() err = %v", err)
+	}
+	if payFinal.Interactive == nil || payFinal.Interactive.Type != InteractiveTypePaymentPause || payFinal.Interactive.InterruptID != "int_pay" || !IsInteractivePending(payFinal) {
+		t.Fatalf("payFinal.Interactive = %+v, want pending paymentPause int_pay", payFinal.Interactive)
+	}
+
+	payDoneChunks := [][]byte{
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_1","status":"pending","params":{"userSelectOptions":[{"key":"a","value":"A"}]}}}` + "\n\n"),
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"paymentPause","interruptId":"int_pay","status":"pending","params":{"description":"Insufficient balance"}}}` + "\n\n"),
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"paymentPause","interruptId":"int_pay","status":"submitted","params":{"description":"Insufficient balance"}}}` + "\n\n"),
+		[]byte("data: [DONE]\n\n"),
+	}
+	doneResp, doneRaw := mockSSEResponse(newChunkedReadCloser(payDoneChunks...))
+	doneStream := newChatStream(t.Context(), doneResp, doneRaw, true, nil)
+	doneFinal, err := doneStream.FinalResult()
+	if err != nil {
+		t.Fatalf("doneStream.FinalResult() err = %v", err)
+	}
+	if doneFinal.Interactive == nil || doneFinal.Interactive.InterruptID != "int_1" || !IsInteractivePending(doneFinal) {
+		t.Fatalf("doneFinal.Interactive = %+v, want pending int_1 fallback", doneFinal.Interactive)
+	}
+}

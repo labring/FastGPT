@@ -1,4 +1,15 @@
-import { createServer, request, type IncomingMessage, type Server } from 'node:http';
+import { trackProxyCloseListeners } from '../../utils/proxyResponse';
+import {
+  createServer,
+  request,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse
+} from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { gunzipSync } from 'node:zlib';
+import { releaseCompressionStream } from 'next/dist/server/lib/release-compression-stream';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseContentDispositionFilename } from '@fastgpt/global/common/file/tools';
@@ -38,6 +49,10 @@ vi.mock('@fastgpt/service/common/system/constants', () => ({
 
 import handler from '@/pages/api/proApi/[...path]';
 
+// Next 内置的 compression 未提供类型声明，使用与 Next 路由相同的默认配置。
+const compression: () => (req: IncomingMessage, res: ServerResponse, next: () => void) => void =
+  createRequire(import.meta.url)('next/dist/compiled/compression');
+
 describe('proApi response forwarding', () => {
   let server: Server;
   let port: number;
@@ -55,7 +70,7 @@ describe('proApi response forwarding', () => {
     method?: string;
     headers?: Record<string, string>;
     path?: string;
-    onChunk?: (response: IncomingMessage) => void;
+    onChunk?: (response: IncomingMessage, chunk: Buffer) => void;
   } = {}) =>
     new Promise<{
       status: number;
@@ -78,7 +93,7 @@ describe('proApi response forwarding', () => {
           const chunks: Buffer[] = [];
           response.on('data', (chunk: Buffer) => {
             chunks.push(chunk);
-            onChunk?.(response);
+            onChunk?.(response, chunk);
           });
           response.on('error', reject);
           response.on('aborted', () => reject(new Error('Response aborted')));
@@ -377,11 +392,67 @@ describe('proApi response forwarding', () => {
     });
     fetchUpstream.mockResolvedValue(new Response(body));
 
+    const checkCloseListeners = trackProxyCloseListeners(server);
     const response = await sendRequest({ onChunk: release });
+    checkCloseListeners();
 
     expect(response.body).toBe('success');
     expect(jsonResponses).toEqual([]);
     expect(handlerErrors).toEqual([]);
+  });
+
+  it('waits for gzip drain before forwarding more data to a slow client', async () => {
+    const chunk = Buffer.from(randomBytes(96 * 1024).toString('base64'));
+    const count = 16;
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+        if (++sent === count) controller.close();
+      }
+    });
+    fetchUpstream.mockResolvedValue(
+      new Response(body, { headers: { 'Content-Type': 'text/plain' } })
+    );
+
+    let blocked = false;
+    let pauses = 0;
+    let prematureWrites = 0;
+    server.prependOnceListener('request', (req, res) => {
+      compression()(req, res, () => {});
+      res.once('close', () => {
+        if (!res.writableFinished) releaseCompressionStream(res);
+      });
+      const write = res.write.bind(res);
+      res.on('drain', () => {
+        blocked = false;
+      });
+      res.write = (data: Uint8Array) => {
+        if (blocked) prematureWrites++;
+        const ready = write(data);
+        blocked = !ready;
+        if (blocked) pauses++;
+        return ready;
+      };
+    });
+    const checkCloseListeners = trackProxyCloseListeners(server);
+    const received: Buffer[] = [];
+    const response = await sendRequest({
+      headers: { 'accept-encoding': 'gzip' },
+      onChunk(res, data) {
+        received.push(data);
+        res.pause();
+        setImmediate(() => res.resume());
+      }
+    });
+
+    expect(response.status).toBe(200);
+    expect(pauses).toBeGreaterThan(0);
+    expect(prematureWrites).toBe(0);
+    expect(
+      gunzipSync(Buffer.concat(received)).equals(Buffer.concat(Array(count).fill(chunk)))
+    ).toBe(true);
+    checkCloseListeners();
   });
 
   it.each(['GET', 'HEAD'])('preserves an empty %s response and upstream status', async (method) => {

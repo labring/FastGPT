@@ -1,4 +1,7 @@
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
@@ -33,13 +36,15 @@ const createApiKeyAuth = ({
   appId,
   legacyAppId,
   parsedAppId,
-  apiKeyAuthProxy = true
+  apiKeyAuthProxy = true,
+  isRoot
 }: {
   owner: TestUser;
   appId?: string;
   legacyAppId?: string;
   parsedAppId?: string;
   apiKeyAuthProxy?: boolean;
+  isRoot?: boolean;
 }) => ({
   ...owner,
   appId: appId || '',
@@ -49,7 +54,8 @@ const createApiKeyAuth = ({
   parsedAppId: parsedAppId || '',
   authType: AuthUserTypeEnum.apikey,
   apikey: 'test-api-key',
-  apiKeyAuthProxy
+  apiKeyAuthProxy,
+  ...(isRoot !== undefined ? { isRoot } : {})
 });
 
 const grantAppReadPermission = async ({
@@ -88,7 +94,8 @@ describe('authChatCompletionHeaderRequest', () => {
     const result = await authChatCompletionHeaderRequest({
       req: {
         auth: createApiKeyAuth({
-          owner
+          owner,
+          isRoot: true
         })
       } as any,
       appId: String(app._id),
@@ -99,6 +106,8 @@ describe('authChatCompletionHeaderRequest', () => {
     });
 
     expect(result.tmbId).toBe(member.tmbId);
+    expect(result.isRoot).toBe(false);
+    expect(result.isProxy).toBe(true);
     expect(result.teamId).toBe(owner.teamId);
     expect(result.apikey).toBe('test-api-key');
     expect(result.canReadModerationRecords).toBe(false);
@@ -399,5 +408,57 @@ describe('authChatCompletionHeaderRequest', () => {
       personalKeyInvoke.invokeToken
     ).getDatasetReadSession();
     expect(personalKeySession.hasVerifiedMember).toBe(true);
+  });
+
+  it('rejects ReadChatLog collaborator on foreign online chat while keeping root, owner, and App API Key', async () => {
+    const o = await getUser('completion-header-rcl-owner');
+    const r = await getUser('completion-header-rcl-reader', o.teamId);
+    const v = await getUser('completion-header-rcl-victim', o.teamId);
+    const app = await createApiApp(o);
+    const appId = String(app._id);
+    const chatId = 'victim-online-chat';
+    await insertResourcePermissionDoc({
+      teamId: o.teamId,
+      tmbId: r.tmbId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appId,
+      permission: AppReadChatLogRoleVal
+    });
+    await grantAppReadPermission({ teamId: o.teamId, tmbId: v.tmbId, appId });
+    await insertChatDoc({
+      appId: app._id,
+      chatId,
+      teamId: o.teamId,
+      tmbId: v.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.online
+    });
+    const call = (opts: Parameters<typeof createApiKeyAuth>[0], authProxy?: { tmbId: string }) =>
+      authChatCompletionHeaderRequest({
+        req: Object.assign(new IncomingMessage(new Socket()), {
+          query: {},
+          cookies: {},
+          body: {},
+          env: {},
+          auth: createApiKeyAuth(opts)
+        }),
+        appId,
+        chatId,
+        ...(authProxy ? { authProxy } : {})
+      });
+    const rootOpts = { owner: o, isRoot: true };
+
+    await expect(call(rootOpts, { tmbId: r.tmbId })).rejects.toBe(ChatErrEnum.unAuthChat);
+    await expect(call({ owner: r })).rejects.toBe(ChatErrEnum.unAuthChat);
+    await expect(call(rootOpts)).resolves.toMatchObject({ tmbId: o.tmbId, isRoot: true });
+    await expect(call(rootOpts, { tmbId: v.tmbId })).resolves.toMatchObject({
+      tmbId: v.tmbId,
+      isRoot: false,
+      isProxy: true
+    });
+    await expect(call({ owner: o, appId, legacyAppId: appId })).resolves.toMatchObject({
+      tmbId: o.tmbId,
+      isProxy: false
+    });
   });
 });

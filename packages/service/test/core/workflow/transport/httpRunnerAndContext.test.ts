@@ -3,6 +3,7 @@ import { Socket } from 'node:net';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import type { ChatCheckpointRepository } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -10,7 +11,8 @@ import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const dalRepoOverrides = vi.hoisted(() => ({
   chatItem: {} as Partial<ChatItemRepository>,
-  chat: { findGenerationStateBySourceChatId: async () => null } as Partial<ChatRepository>
+  chat: { findGenerationStateBySourceChatId: async () => null } as Partial<ChatRepository>,
+  chatCheckpoint: {} as Partial<ChatCheckpointRepository>
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -21,9 +23,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const wrap = (a: typeof actual, tokenName: string, overrides: object) =>
     createDalRepoContainerMock({ actual: a, tokenName, overrides });
   return wrap(
-    wrap(actual, 'ChatItemRepository', dalRepoOverrides.chatItem),
-    'ChatRepository',
-    dalRepoOverrides.chat
+    wrap(
+      wrap(actual, 'ChatItemRepository', dalRepoOverrides.chatItem),
+      'ChatRepository',
+      dalRepoOverrides.chat
+    ),
+    'ChatCheckpointRepository',
+    dalRepoOverrides.chatCheckpoint
   );
 });
 
@@ -1283,8 +1289,12 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
       ['run-gen', 1, { status: 'superseded' as const }, 'unknown'],
       ['run-gen', 0, { status: 'settled' as const }, 'failed']
     ] as const;
+    const clearActiveRunSpy = vi.fn(async () => undefined);
+    dalRepoOverrides.chatCheckpoint.clearActiveRun = clearActiveRunSpy;
+    onTestFinished(() => resetDalRepoOverrides(dalRepoOverrides.chatCheckpoint));
     for (const [genRunId, genEpoch, failRes, status] of gCases) {
       failSpy.mockClear();
+      clearActiveRunSpy.mockClear();
       findByDataId.mockResolvedValueOnce(emptyAi);
       if (failRes?.status === 'superseded') findByDataId.mockResolvedValueOnce(emptyAi);
       findGen.mockResolvedValueOnce({ genRunId, genEpoch, genFinalized: false });
@@ -1294,6 +1304,16 @@ describe('runWorkflowViaTransport guardrails 1-4 and local fallback', () => {
       const got = [r.status, failSpy.mock.calls.length, a?.generationGuard, a?.fenceRunId];
       const guard = failRes ? { genRunId, genEpoch } : undefined;
       expect(got).toEqual([status, failRes ? 1 : 0, guard, undefined]);
+      if (status === 'failed') {
+        expect(clearActiveRunSpy).toHaveBeenCalledWith({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'app-z',
+          chatId: 'chat-z',
+          runId: 'run-gen'
+        });
+      } else {
+        expect(clearActiveRunSpy).not.toHaveBeenCalled();
+      }
     }
     dalRepoOverrides.chat.findGenerationStateBySourceChatId = origGen;
     onTestFinished(() => (claimOkSpy.mockRestore(), deleteInputSpy.mockRestore()));

@@ -1389,6 +1389,90 @@ describe('attachClientInteractiveCard', () => {
     expect(values[1]).toEqual({ interactive: childAsk });
     expect(values[2]).toEqual({ interactive: selectCard });
   });
+
+  it('attaches parallel direct agentAsk(call_0) cards to their own modelResponseId without overwriting sibling formal cards', () => {
+    const values: AIChatItemValueItemType[] = [
+      { modelResponseId: 'resp-ask-a', toolCallIds: ['call_0'] },
+      { modelResponseId: 'resp-ask-b', toolCallIds: ['call_0'] }
+    ];
+    const askA: PersistedInteractiveCard = {
+      type: 'agentAsk',
+      params: { toolCallId: 'call_0', arguments: askArgs },
+      interruptId: 'int-ask-a',
+      parentModelResponseId: 'resp-ask-a',
+      status: 'pending'
+    };
+    const askB: PersistedInteractiveCard = {
+      type: 'agentAsk',
+      params: { toolCallId: 'call_0', arguments: askArgs },
+      interruptId: 'int-ask-b',
+      parentModelResponseId: 'resp-ask-b',
+      status: 'pending'
+    };
+
+    // 乱序挂载 [B, A]：各自精确落到所属 modelResponseId 分组
+    attachClientInteractiveCard(values, askB);
+    attachClientInteractiveCard(values, askA);
+    expect(values).toHaveLength(2);
+    expect(values[0]).toMatchObject({
+      modelResponseId: 'resp-ask-a',
+      interactive: { interruptId: 'int-ask-a', parentModelResponseId: 'resp-ask-a' }
+    });
+    expect(values[1]).toMatchObject({
+      modelResponseId: 'resp-ask-b',
+      interactive: { interruptId: 'int-ask-b', parentModelResponseId: 'resp-ask-b' }
+    });
+
+    // 无 parentModelResponseId 的兼容卡片挂载时，绝不覆盖已挂载不同正式 interruptId 的兄弟槽位
+    const legacyValues: AIChatItemValueItemType[] = [
+      { modelResponseId: 'resp-legacy-a', toolCallIds: ['call_0'] },
+      { modelResponseId: 'resp-legacy-b', toolCallIds: ['call_0'] }
+    ];
+    attachClientInteractiveCard(legacyValues, {
+      type: 'agentAsk',
+      params: { toolCallId: 'call_0', arguments: askArgs },
+      interruptId: 'int-legacy-a',
+      status: 'pending'
+    });
+    attachClientInteractiveCard(legacyValues, {
+      type: 'agentAsk',
+      params: { toolCallId: 'call_0', arguments: askArgs },
+      interruptId: 'int-legacy-b',
+      status: 'pending'
+    });
+    expect(legacyValues).toHaveLength(2);
+    expect(legacyValues.map((v) => v.interactive?.interruptId)).toEqual([
+      'int-legacy-a',
+      'int-legacy-b'
+    ]);
+
+    // 滚动升级无 parentModelResponseId 的旧 Ask 绝不误挂入已承载同 toolCallId 普通工具调用的分组
+    const normalToolValues: AIChatItemValueItemType[] = [
+      {
+        modelResponseId: 'resp-weather',
+        toolCallIds: ['call_0'],
+        tools: [
+          {
+            id: 'call_0',
+            functionName: 'weather',
+            toolName: 'Weather',
+            toolAvatar: '',
+            params: '{}',
+            response: 'Sunny'
+          }
+        ]
+      }
+    ];
+    attachClientInteractiveCard(normalToolValues, {
+      type: 'agentAsk',
+      params: { toolCallId: 'call_0', arguments: askArgs },
+      interruptId: 'int-carryover-legacy',
+      status: 'pending'
+    });
+    expect(normalToolValues).toHaveLength(2);
+    expect(normalToolValues[0].interactive).toBeUndefined();
+    expect(normalToolValues[1].interactive?.interruptId).toBe('int-carryover-legacy');
+  });
 });
 
 describe('checkpoint key encoding helpers', () => {

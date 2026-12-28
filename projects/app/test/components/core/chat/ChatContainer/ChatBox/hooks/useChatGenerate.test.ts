@@ -14,8 +14,12 @@ import { useChatResume } from '@/components/core/chat/ChatContainer/ChatBox/hook
 import { useChatRecordActions } from '@/components/core/chat/ChatContainer/ChatBox/hooks/useChatRecordActions';
 import {
   createCapturedStopHandlers,
+  createInterruptSessionState,
+  drainPendingAttachOnResumeSettled,
+  drainPendingInterruptAttach,
   requestStopAndAbortClient
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/stop';
+import { findAllActivePendingInteractives } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
 import ChatInput from '@/components/core/chat/ChatContainer/ChatBox/Input/ChatInput';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
 import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
@@ -34,7 +38,10 @@ import type {
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { clearChatInputDrafts, readChatInputDraft } from '@/web/core/chat/inputDraft/storage';
 import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
@@ -60,6 +67,8 @@ const mocks = vi.hoisted(() => ({
   finishAudio: vi.fn(),
   notifyStatus: vi.fn(),
   finishStatus: vi.fn(),
+  onResumeStart: vi.fn(),
+  onResumeSettled: vi.fn(),
   createGuide: vi.fn(),
   splitAudio: vi.fn(),
   scroll: vi.fn(),
@@ -128,7 +137,9 @@ describe('useChatGenerate.sendPrompt', () => {
     tmbId,
     withComposer,
     resume,
-    onStreamDisconnected
+    onStreamDisconnected,
+    onBeforeReconnectBackoff,
+    onResumeSettled
   }: {
     chatId: string;
     pending: boolean;
@@ -136,6 +147,14 @@ describe('useChatGenerate.sendPrompt', () => {
     withComposer: boolean;
     resume: boolean;
     onStreamDisconnected?: (recovery: ChatStreamDisconnectRecovery) => boolean;
+    onBeforeReconnectBackoff?: () => boolean;
+    onResumeSettled?: (outcome: {
+      finalStatus: ChatGenerateStatusEnum;
+      sourceKey: string;
+      chatId: string;
+      completedRecords?: ChatSiteItemType[];
+      hasActiveResumeController: boolean;
+    }) => void;
   }) => {
     const textarea = useRef<HTMLTextAreaElement>(null);
     const activeSource = useRef<string | undefined>(sourceKey);
@@ -196,10 +215,20 @@ describe('useChatGenerate.sendPrompt', () => {
       resumeControllerRef: resumeController,
       generatingMessage: generate.generatingMessage,
       flushGeneratingMessages: generate.flushGeneratingMessages,
+      captureActiveAiBubbleBaseline: generate.captureActiveAiBubbleBaseline,
       resetActiveAiBubble: generate.resetActiveAiBubble,
       resetStreamEpochTracker: generate.resetStreamEpochTracker,
       scrollToBottom: mocks.scroll,
-      finishChatGenerateStatus: mocks.finishStatus
+      finishChatGenerateStatus: mocks.finishStatus,
+      onResumeStart: mocks.onResumeStart,
+      onBeforeReconnectBackoff,
+      onResumeSettled: (outcome) => {
+        mocks.onResumeSettled(outcome);
+        onResumeSettled?.({
+          ...outcome,
+          hasActiveResumeController: Boolean(resumeController.current)
+        });
+      }
     });
     const { recoverChatGeneratingConflict, recoverDisconnectedStream } = resumeHook;
     useLayoutEffect(() => {
@@ -232,7 +261,10 @@ describe('useChatGenerate.sendPrompt', () => {
     tmbId,
     withComposer,
     resume,
-    onStreamDisconnected
+    deriveIsChatting,
+    onStreamDisconnected,
+    onBeforeReconnectBackoff,
+    onResumeSettled
   }: {
     chatId: string;
     required: boolean;
@@ -240,7 +272,16 @@ describe('useChatGenerate.sendPrompt', () => {
     tmbId: string;
     withComposer: boolean;
     resume: boolean;
+    deriveIsChatting: boolean;
     onStreamDisconnected?: (recovery: ChatStreamDisconnectRecovery) => boolean;
+    onBeforeReconnectBackoff?: () => boolean;
+    onResumeSettled?: (outcome: {
+      finalStatus: ChatGenerateStatusEnum;
+      sourceKey: string;
+      chatId: string;
+      completedRecords?: ChatSiteItemType[];
+      hasActiveResumeController: boolean;
+    }) => void;
   }) => {
     const variablesForm = useForm<ChatBoxInputFormType>({
       defaultValues: { input: '', files: [], chatStarted: false, variables: { required: '' } }
@@ -329,7 +370,11 @@ describe('useChatGenerate.sendPrompt', () => {
       questionGuide: { open: false },
       ttsConfig: { type: 'none' },
       autoTTSResponse: false,
-      isChatting: false,
+      isChatting: deriveIsChatting
+        ? Boolean(
+            chatRecords.length > 0 && chatRecords[chatRecords.length - 1]?.status !== 'finish'
+          )
+        : false,
       audioLoading: false,
       audioPlaying: false,
       hasAudio: false,
@@ -362,7 +407,9 @@ describe('useChatGenerate.sendPrompt', () => {
               tmbId,
               withComposer,
               resume,
-              onStreamDisconnected
+              onStreamDisconnected,
+              onBeforeReconnectBackoff,
+              onResumeSettled
             })
           })
         })
@@ -378,7 +425,10 @@ describe('useChatGenerate.sendPrompt', () => {
     tmbId = identity.tmbId,
     withComposer = false,
     resume = false,
-    onStreamDisconnected
+    deriveIsChatting = false,
+    onStreamDisconnected,
+    onBeforeReconnectBackoff,
+    onResumeSettled
   }: {
     chatId?: string;
     required?: boolean;
@@ -386,7 +436,16 @@ describe('useChatGenerate.sendPrompt', () => {
     tmbId?: string;
     withComposer?: boolean;
     resume?: boolean;
+    deriveIsChatting?: boolean;
     onStreamDisconnected?: (recovery: ChatStreamDisconnectRecovery) => boolean;
+    onBeforeReconnectBackoff?: () => boolean;
+    onResumeSettled?: (outcome: {
+      finalStatus: ChatGenerateStatusEnum;
+      sourceKey: string;
+      chatId: string;
+      completedRecords?: ChatSiteItemType[];
+      hasActiveResumeController: boolean;
+    }) => void;
   } = {}) =>
     act(async () =>
       root.render(
@@ -397,7 +456,10 @@ describe('useChatGenerate.sendPrompt', () => {
           tmbId,
           withComposer,
           resume,
-          onStreamDisconnected
+          deriveIsChatting,
+          onStreamDisconnected,
+          onBeforeReconnectBackoff,
+          onResumeSettled
         })
       )
     );
@@ -682,7 +744,9 @@ describe('useChatGenerate.sendPrompt', () => {
       };
       const originalAi = structuredClone(sourceAi);
       await act(async () => setRecords([sourceAi]));
-      await act(async () => generate.sendPrompt({ select, interactive }));
+      await act(async () => {
+        void generate.sendPrompt({ select, interactive });
+      });
       expect(records.map(({ obj }) => obj)).toEqual([
         ChatRoleEnum.AI,
         ChatRoleEnum.Human,
@@ -1749,7 +1813,9 @@ describe('useChatGenerate.sendPrompt', () => {
     mocks.start.mockReturnValueOnce(request.promise);
     await render();
 
-    await act(async () => generate.sendPrompt({ text: 'hello' }));
+    await act(async () => {
+      void generate.sendPrompt({ text: 'hello' });
+    });
     await act(async () => {
       generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'half-epoch-1 ' });
       generate.generatingMessage({
@@ -2023,5 +2089,729 @@ describe('useChatGenerate.sendPrompt', () => {
     expect(records.at(-1)?.status).toBe(ChatStatusEnum.loading);
     expect(records.at(-1)?.errorMsg).toBeUndefined();
     expect(mocks.finishStatus).not.toHaveBeenCalled();
+  });
+
+  it('reports finalStatus and authoritative completedRecords across completedChat, live [DONE], stream error, and mid-run disconnect', async () => {
+    const makeCompletedChat = (statusA: 'pending' | 'submitted') => ({
+      responseText: '',
+      completedChat: {
+        chatGenerateStatus: ChatGenerateStatusEnum.done,
+        records: {
+          list: [
+            {
+              id: 'ai-1',
+              dataId: 'ai-1',
+              obj: ChatRoleEnum.AI,
+              value: (['int-a', 'int-b'] as const).map((id, idx) => ({
+                interactive: {
+                  type: 'userInput' as const,
+                  interruptId: id,
+                  status: idx === 0 ? statusA : ('pending' as const),
+                  params: {
+                    description: '',
+                    inputForm: [
+                      {
+                        type: FlowNodeInputTypeEnum.input,
+                        key: 'field',
+                        label: 'Field',
+                        required: true,
+                        value: idx === 0 && statusA === 'submitted' ? 'alpha' : ''
+                      }
+                    ]
+                  }
+                }
+              }))
+            }
+          ]
+        }
+      }
+    });
+
+    await render({ resume: false });
+
+    // 1) completedChat 返回服务端权威快照：pending 保留待办、submitted 自动移出活跃列表
+    for (const [statusA, expectedPendingIds] of [
+      ['pending', ['int-a', 'int-b']],
+      ['submitted', ['int-b']]
+    ] as const) {
+      mocks.resume.mockResolvedValueOnce(makeCompletedChat(statusA));
+      await act(async () => {
+        expect(resumeHook.attachInterruptStream()).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const outcome = mocks.onResumeSettled.mock.calls.at(-1)?.[0];
+      expect(outcome).toMatchObject({
+        finalStatus: ChatGenerateStatusEnum.done
+      });
+      expect(
+        findAllActivePendingInteractives(outcome.completedRecords).map(
+          (item) => item.card.interruptId
+        )
+      ).toEqual(expectedPendingIds);
+    }
+
+    // 2) 实时流 [DONE] 收尾（无 completedRecords）：finalStatus=done，由上层 refreshChatRecords 对齐 DB
+    mocks.resume.mockResolvedValueOnce({ responseText: 'finished' });
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.onResumeSettled.mock.calls.at(-1)?.[0]).toMatchObject({
+      finalStatus: ChatGenerateStatusEnum.done,
+      completedRecords: undefined
+    });
+
+    // 3) 恢复流明确报错（isStreamError=true）：finalStatus=done；中途网络断流（非 streamError）：finalStatus=generating
+    mocks.resume.mockRejectedValueOnce(
+      Object.assign(
+        createStreamFetchError({
+          error: { statusText: 'error', message: 'worker failed' },
+          fallbackMessage: 'Error',
+          responseText: ''
+        }),
+        { isStreamError: true }
+      )
+    );
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.onResumeSettled.mock.calls.at(-1)?.[0]).toMatchObject({
+      finalStatus: ChatGenerateStatusEnum.done,
+      completedRecords: undefined
+    });
+
+    mocks.resume.mockRejectedValueOnce(new Error('network reset'));
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.onResumeSettled.mock.calls.at(-1)?.[0]).toMatchObject({
+      finalStatus: ChatGenerateStatusEnum.generating,
+      completedRecords: undefined
+    });
+  });
+
+  it('preserves submit-resume baseline & active pending interactives across resetActiveAiBubble without duplicating replayed cards', async () => {
+    const makeSelectCard = (id: string, status: 'pending' | 'submitted' = 'pending') => ({
+      type: 'userSelect' as const,
+      interruptId: id,
+      status,
+      params: {
+        description: `Pick ${id}`,
+        userSelectOptions: [{ key: 'y', value: 'Yes' }],
+        ...(status === 'submitted' ? { userSelectedVal: 'Yes' } : {})
+      }
+    });
+
+    // 1. submit 续跑场景：streamReset 回滚至续跑基线（保留暂停前文本、已提交卡、兄弟待办卡、既有 responseData）并保活早推 pending 卡
+    const reqSubmit = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(reqSubmit.promise);
+    const pausedAiRecord: ChatSiteItemType = {
+      dataId: 'ai-paused-1',
+      obj: ChatRoleEnum.AI,
+      status: ChatStatusEnum.finish,
+      value: [
+        { text: { content: 'before-pause ' } },
+        { interactive: makeSelectCard('int-a', 'pending') },
+        { interactive: makeSelectCard('int-b', 'pending') }
+      ],
+      responseData: [
+        {
+          id: 'nr-before',
+          nodeId: 'n-before',
+          moduleName: 'Before',
+          moduleType: FlowNodeTypeEnum.chatNode
+        }
+      ]
+    };
+    await render();
+    await act(async () => setRecords([pausedAiRecord]));
+
+    await act(async () => {
+      void generate.sendPrompt({
+        text: 'Yes',
+        interactive: makeSelectCard('int-a', 'pending'),
+        interruptId: 'int-a',
+        interruptAnswers: [{ interruptId: 'int-a', payload: 'Yes' }]
+      });
+    });
+    await act(async () => {
+      generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'half-epoch1 ' });
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-c', 'pending')
+      });
+      generate.flushGeneratingMessages();
+    });
+
+    await act(async () => {
+      generate.generatingMessage({
+        event: SseResponseEventEnum.streamReset,
+        epoch: 2,
+        reason: 'stall'
+      });
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-c', 'pending')
+      });
+      generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'clean-epoch2' });
+      generate.flushGeneratingMessages();
+    });
+
+    const settled = records.at(-1);
+    expect(settled?.obj).toBe(ChatRoleEnum.AI);
+    if (settled?.obj === ChatRoleEnum.AI) {
+      expect(settled.responseData).toEqual([expect.objectContaining({ id: 'nr-before' })]);
+      expect(settled.value.map((v) => v.text?.content).filter(Boolean)).toEqual([
+        'before-pause ',
+        'clean-epoch2'
+      ]);
+      const cardIds = settled.value.map((v) => v.interactive?.interruptId).filter(Boolean);
+      expect(cardIds).toEqual(['int-a', 'int-b', 'int-c']);
+    }
+    expect(findAllActivePendingInteractives(records).map((item) => item.card.interruptId)).toEqual([
+      'int-b',
+      'int-c'
+    ]);
+
+    await act(async () => reqSubmit.resolve({ responseText: 'clean-epoch2' }));
+
+    // 2. 全新轮次早推 pending 卡后断流重连：resetActiveAiBubble 保留活跃卡不清空 Dock，重放同卡按 interruptId 去重
+    await act(async () => setRecords([]));
+    const reqFresh = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(reqFresh.promise);
+    await act(async () => {
+      void generate.sendPrompt({ text: 'fresh run' });
+    });
+    await act(async () => {
+      generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'half ' });
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-fresh-1', 'pending')
+      });
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-fresh-done', 'submitted')
+      });
+      generate.flushGeneratingMessages();
+    });
+    await act(async () => {
+      generate.resetActiveAiBubble();
+    });
+    expect(findAllActivePendingInteractives(records).map((item) => item.card.interruptId)).toEqual([
+      'int-fresh-1'
+    ]);
+    await act(async () => {
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-fresh-1', 'pending')
+      });
+      // 重放早期 pending 帧严禁将已确认 submitted 的基线外热卡短暂降级回 pending
+      generate.generatingMessage({
+        event: SseResponseEventEnum.interactive,
+        interactive: makeSelectCard('int-fresh-done', 'pending')
+      });
+      generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'replayed' });
+      generate.flushGeneratingMessages();
+    });
+    const freshSettled = records.at(-1);
+    expect(freshSettled?.obj).toBe(ChatRoleEnum.AI);
+    if (freshSettled?.obj === ChatRoleEnum.AI) {
+      expect(
+        freshSettled.value.filter((v) => v.interactive?.interruptId === 'int-fresh-1')
+      ).toHaveLength(1);
+      expect(
+        freshSettled.value.find((v) => v.interactive?.interruptId === 'int-fresh-done')?.interactive
+          ?.status
+      ).toBe('submitted');
+      expect(freshSettled.value.map((v) => v.text?.content).filter(Boolean)).toEqual(['replayed']);
+    }
+    await act(async () => reqFresh.resolve({ responseText: 'replayed' }));
+  });
+
+  it('settles reconnect terminal with fromResume + onResumeSettled and lets attachInterruptStream preempt backoff timer & clear pendingAttach', async () => {
+    await render({ resume: false });
+    await render({ resume: true });
+
+    // 1. 退避预算耗尽收口：必须透传 fromResume: true 且对称调用 onResumeSettled 解锁 submittingIds
+    mocks.finishStatus.mockClear();
+    mocks.onResumeSettled.mockClear();
+    mocks.start.mockRejectedValueOnce({
+      message: 'drop 503',
+      responseText: '',
+      isTransportError: true,
+      streamOpened: true
+    });
+    mocks.resume.mockRejectedValue({
+      message: 'still down',
+      isTransportError: true,
+      streamOpened: false
+    });
+    await act(async () => {
+      void generate.sendPrompt({ text: 'reconnect settle' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    for (const delayMs of [5_000, 10_000, 20_000, 40_000, 80_000, 145_000]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delayMs);
+      });
+    }
+    expect(mocks.finishStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ status: ChatGenerateStatusEnum.done, fromResume: true })
+    );
+    expect(mocks.onResumeSettled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        finalStatus: ChatGenerateStatusEnum.done,
+        sourceKey: 'app:app',
+        chatId: 'A'
+      })
+    );
+
+    // 2. 退避等待期内调用 attachInterruptStream：抢占旧退避定时器、立刻挂接 /resume、触发 onResumeStart 且首帧不清空气泡
+    mocks.resume.mockClear();
+    mocks.onResumeStart.mockClear();
+    mocks.start.mockImplementationOnce(async ({ generatingMessage }) => {
+      generatingMessage({ event: SseResponseEventEnum.answer, text: 'keep-me-' });
+      generate.flushGeneratingMessages();
+      throw {
+        message: 'disconnected',
+        responseText: 'keep-me-',
+        isTransportError: true,
+        streamOpened: true
+      };
+    });
+    mocks.resume.mockImplementationOnce(async ({ onmessage }) => {
+      onmessage?.({ event: SseResponseEventEnum.answer, text: 'attached' });
+      return { responseText: 'attached' };
+    });
+
+    await act(async () => {
+      void generate.sendPrompt({ text: 'preempt backoff' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.resume).toHaveBeenCalledTimes(0);
+
+    // 尚未到 5s 退避点即调用 attachInterruptStream 应直接返回 true 并抢占挂接
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.onResumeStart).toHaveBeenCalledTimes(1);
+    expect(mocks.resume).toHaveBeenCalledTimes(1);
+    expect(records.at(-1)?.value).toEqual([{ text: { content: 'keep-me-attached' } }]);
+
+    // 推进原 5s 定时器窗口，确认旧退避定时器已被彻底取消、不会重复发起第二次 /resume
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(mocks.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles duplicate extra interruptIds without TypeError, preserves auto-resume persisted baseline, clears stale optimistic baseline on 409/moderation, and drains pendingAttach on disconnect/settle', async () => {
+    const makeSelectCard = (id: string, status: 'pending' | 'submitted' = 'pending') => ({
+      type: 'userSelect' as const,
+      interruptId: id,
+      status,
+      params: {
+        description: `Pick ${id}`,
+        userSelectOptions: [{ key: 'y', value: 'Yes' }],
+        ...(status === 'submitted' ? { userSelectedVal: 'Yes' } : {})
+      }
+    });
+
+    // 1. P1 #3 + Note 3: 重复 extra interruptId 原地更新不越界抛 TypeError，且保留基线 durationSeconds
+    await render();
+    await act(async () => {
+      setRecords([
+        {
+          dataId: 'ai-dup-1',
+          obj: ChatRoleEnum.AI,
+          status: ChatStatusEnum.finish,
+          durationSeconds: 3.5,
+          value: [{ text: { content: 'base-text ' } }],
+          responseData: []
+        }
+      ]);
+    });
+    await act(async () => {
+      generate.captureActiveAiBubbleBaseline({ targetAiDataId: 'ai-dup-1', force: true });
+      setRecords([
+        {
+          dataId: 'ai-dup-1',
+          obj: ChatRoleEnum.AI,
+          status: ChatStatusEnum.loading,
+          durationSeconds: 9.9,
+          value: [
+            { text: { content: 'base-text partial' } },
+            { interactive: makeSelectCard('int-dup', 'pending') },
+            { interactive: makeSelectCard('int-dup', 'submitted') }
+          ],
+          responseData: []
+        }
+      ]);
+    });
+    await act(async () => {
+      generate.resetActiveAiBubble('ai-dup-1');
+    });
+    const dupAi = records.at(-1);
+    expect(dupAi?.obj).toBe(ChatRoleEnum.AI);
+    if (dupAi?.obj === ChatRoleEnum.AI) {
+      expect(dupAi.durationSeconds).toBe(3.5);
+      const dupCards = dupAi.value.filter((v) => v.interactive?.interruptId === 'int-dup');
+      expect(dupCards).toHaveLength(1);
+      expect(dupCards[0]?.interactive?.status).toBe('submitted');
+    }
+
+    // 2. P1 #4 + #5: 409 冲突回滚清掉乐观 submitted 基线，随后冲突恢复刷新捕获持久化基线（保留 pending 卡、历史文本与 responseData）
+    const persistedPausedAi: ChatSiteItemType = {
+      dataId: 'ai-conflict-1',
+      obj: ChatRoleEnum.AI,
+      status: ChatStatusEnum.finish,
+      durationSeconds: 2.25,
+      value: [
+        { text: { content: 'persisted-prefix ' } },
+        { interactive: makeSelectCard('int-live', 'pending') }
+      ],
+      responseData: [
+        {
+          id: 'nr-persisted',
+          nodeId: 'n1',
+          moduleName: 'Persisted',
+          moduleType: FlowNodeTypeEnum.chatNode
+        }
+      ]
+    };
+    const refreshDeferred = Promise.withResolvers<ChatSiteItemType[]>();
+    mocks.refreshRecords.mockReturnValueOnce(refreshDeferred.promise);
+    mocks.resume.mockImplementationOnce(async ({ onmessage }) => {
+      onmessage?.({
+        event: SseResponseEventEnum.streamReset,
+        epoch: 2,
+        reason: 'stall'
+      });
+      onmessage?.({ event: SseResponseEventEnum.answer, text: 'after-reset' });
+      return { responseText: 'after-reset' };
+    });
+    mocks.start.mockRejectedValueOnce({
+      code: 500,
+      statusText: ChatErrEnum.chatIsGenerating,
+      data: { responseChatItemId: 'ai-conflict-1', reusePreviousAi: true }
+    });
+    await render({ chatId: 'C409', resume: true });
+    await act(async () => {
+      setBoxData((prev) => ({
+        ...prev,
+        chatId: 'C409',
+        chatGenerateStatus: ChatGenerateStatusEnum.done
+      }));
+      setRecords([persistedPausedAi]);
+    });
+    await act(async () => {
+      void generate.sendPrompt({
+        text: 'Yes',
+        interactive: makeSelectCard('int-live', 'pending'),
+        interruptId: 'int-live',
+        interruptAnswers: [{ interruptId: 'int-live', payload: 'Yes' }]
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // 409 回滚后立即 resetActiveAiBubble（在 refreshRecords 返回前）：乐观 submitted 基线已清，活 pending 卡绝不被覆写
+    await act(async () => {
+      generate.resetActiveAiBubble('ai-conflict-1');
+    });
+    const resetAi = records.at(-1);
+    expect(resetAi?.obj).toBe(ChatRoleEnum.AI);
+    if (resetAi?.obj === ChatRoleEnum.AI) {
+      expect(
+        resetAi.value.find((v) => v.interactive?.interruptId === 'int-live')?.interactive?.status
+      ).toBe('pending');
+    }
+    await act(async () => {
+      refreshDeferred.resolve([persistedPausedAi]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    const conflictAi = records.at(-1);
+    expect(conflictAi?.obj).toBe(ChatRoleEnum.AI);
+    if (conflictAi?.obj === ChatRoleEnum.AI) {
+      expect(conflictAi.durationSeconds).toBe(2.25);
+      expect(conflictAi.responseData).toEqual([expect.objectContaining({ id: 'nr-persisted' })]);
+      expect(conflictAi.value.map((v) => v.text?.content).filter(Boolean)).toEqual([
+        'persisted-prefix ',
+        'after-reset'
+      ]);
+      // 409 回滚必须清除乐观 submitted 基线，否则 streamReset 会把活 pending 卡误覆写为 submitted
+      expect(
+        conflictAi.value.find((v) => v.interactive?.interruptId === 'int-live')?.interactive?.status
+      ).toBe('pending');
+    }
+
+    // P1 #5 对称校验：入口审核拦截回滚也清除乐观 submitted 基线
+    mocks.start.mockRejectedValueOnce({
+      code: 500,
+      statusText: ChatErrEnum.chatEntryModerationBlocked,
+      message: MODERATION_BLOCKED_ERROR_MESSAGE
+    });
+    await act(async () => {
+      setRecords([persistedPausedAi]);
+    });
+    await act(async () => {
+      void generate.sendPrompt({
+        text: 'Yes',
+        interactive: makeSelectCard('int-live', 'pending'),
+        interruptId: 'int-live',
+        interruptAnswers: [{ interruptId: 'int-live', payload: 'Yes' }]
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      generate.resetActiveAiBubble('ai-conflict-1');
+    });
+    const moderationResetAi = records.at(-1);
+    expect(moderationResetAi?.obj).toBe(ChatRoleEnum.AI);
+    if (moderationResetAi?.obj === ChatRoleEnum.AI) {
+      expect(
+        moderationResetAi.value.find((v) => v.interactive?.interruptId === 'int-live')?.interactive
+          ?.status
+      ).toBe('pending');
+    }
+
+    // P1 #4 非刷新路径：页面刷新/切回后自动续连（!shouldRefreshRecords）进入 /resume 前捕获持久化基线，遇 streamReset 保留暂停前文本与卡
+    mocks.resume.mockClear();
+    mocks.resume.mockImplementationOnce(async ({ onmessage }) => {
+      onmessage?.({
+        event: SseResponseEventEnum.streamReset,
+        epoch: 2,
+        reason: 'stall'
+      });
+      onmessage?.({ event: SseResponseEventEnum.answer, text: 'reloaded-tail' });
+      return { responseText: 'reloaded-tail' };
+    });
+    await render({ chatId: 'CAUTO', resume: false });
+    await act(async () => {
+      setRecords([
+        {
+          ...persistedPausedAi,
+          dataId: 'ai-auto-1'
+        }
+      ]);
+      setBoxData((prev) => ({
+        ...prev,
+        chatId: 'CAUTO',
+        chatGenerateStatus: ChatGenerateStatusEnum.generating
+      }));
+    });
+    await render({ chatId: 'CAUTO', resume: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    const autoAi = records.at(-1);
+    expect(autoAi?.obj).toBe(ChatRoleEnum.AI);
+    if (autoAi?.obj === ChatRoleEnum.AI) {
+      expect(autoAi.value.map((v) => v.text?.content).filter(Boolean)).toEqual([
+        'persisted-prefix ',
+        'reloaded-tail'
+      ]);
+      expect(autoAi.responseData).toEqual([expect.objectContaining({ id: 'nr-persisted' })]);
+    }
+
+    // 3. P1 #6: 卡死流断连时优先消费 pendingAttach，不进 5s 退避且不抹除 Run 1 暂停前内容
+    const session = createInterruptSessionState();
+    session.pendingAttach = true;
+    const consumePendingAttach = () =>
+      drainPendingInterruptAttach({
+        session,
+        attach: () => resumeHook.attachInterruptStream({ allowWhenChatting: true })
+      });
+    mocks.resume.mockClear();
+    mocks.resume.mockImplementationOnce(async ({ onmessage }) => {
+      onmessage?.({ event: SseResponseEventEnum.answer, text: 'run2-reply' });
+      return { responseText: 'run2-reply' };
+    });
+    mocks.start.mockImplementationOnce(async ({ generatingMessage }) => {
+      generatingMessage({ event: SseResponseEventEnum.answer, text: 'run1-prefix ' });
+      generate.flushGeneratingMessages();
+      throw {
+        message: 'stalled stream drop',
+        responseText: 'run1-prefix ',
+        isTransportError: true,
+        streamOpened: true
+      };
+    });
+    await render({
+      chatId: 'CPEND',
+      resume: false,
+      onStreamDisconnected: () => consumePendingAttach(),
+      onBeforeReconnectBackoff: consumePendingAttach
+    });
+    await act(async () => {
+      void generate.sendPrompt({ text: 'start run 1' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(session.pendingAttach).toBe(false);
+    expect(mocks.resume).toHaveBeenCalledTimes(1);
+    expect(records.at(-1)?.value).toEqual([{ text: { content: 'run1-prefix run2-reply' } }]);
+
+    // /resume 流自身传输断连时也优先回调 onBeforeReconnectBackoff（即使 enableAutoResume=false）
+    mocks.resume.mockClear();
+    session.pendingAttach = true;
+    mocks.resume
+      .mockRejectedValueOnce({
+        message: 'resume stalled drop',
+        isTransportError: true,
+        streamOpened: true
+      })
+      .mockImplementationOnce(async ({ onmessage }) => {
+        onmessage?.({ event: SseResponseEventEnum.answer, text: '-resumed' });
+        return { responseText: '-resumed' };
+      });
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(session.pendingAttach).toBe(false);
+    expect(mocks.resume).toHaveBeenCalledTimes(2);
+    expect(records.at(-1)?.value).toEqual([
+      { text: { content: 'run1-prefix run2-reply-resumed' } }
+    ]);
+
+    // 4. P1 #7: drainPendingInterruptAttach 在 onResumeSettled 场景排空 pendingAttach，且 attach 失败时不丢标记
+    const drainSession = createInterruptSessionState();
+    drainSession.pendingAttach = true;
+    expect(
+      drainPendingInterruptAttach({
+        session: drainSession,
+        canAttach: false,
+        attach: () => true
+      })
+    ).toBe(false);
+    expect(drainSession.pendingAttach).toBe(true);
+    expect(
+      drainPendingInterruptAttach({
+        session: drainSession,
+        canAttach: true,
+        attach: () => false
+      })
+    ).toBe(false);
+    expect(drainSession.pendingAttach).toBe(true);
+    expect(
+      drainPendingInterruptAttach({
+        session: drainSession,
+        canAttach: true,
+        attach: () => true
+      })
+    ).toBe(true);
+    expect(drainSession.pendingAttach).toBe(false);
+
+    // 5. P1 #2 真实集成回归：动态推导 isChatting=chatRecords.at(-1).status!=='finish'，
+    // Run 1 /resume 以 completedChat 收尾瞬间 isChattingRef 仍陈旧为 true；
+    // onResumeSettled 经 drainPendingAttachOnResumeSettled 立即挂载 Run 2（不提前解锁 submittingIds），
+    // 且 Run 2 在 React 提交 completedChat 后再捕获基线，遇 streamReset 完整保留 Run 1 落库内容而非陈旧 partial。
+    const settledSession = createInterruptSessionState();
+    settledSession.submittingIds.add('int-b');
+    const unlockedSnapshots: boolean[] = [];
+    const run1Deferred = Promise.withResolvers<Awaited<ReturnType<typeof streamResumeFetch>>>();
+    mocks.resume.mockClear();
+    mocks.resume
+      .mockReturnValueOnce(run1Deferred.promise)
+      .mockImplementationOnce(async ({ onmessage }) => {
+        onmessage?.({
+          event: SseResponseEventEnum.streamReset,
+          epoch: 2,
+          reason: 'stall'
+        });
+        onmessage?.({ event: SseResponseEventEnum.answer, text: 'run2-after-reset' });
+        return { responseText: 'run2-after-reset' };
+      });
+    await render({
+      chatId: 'CSETTLE',
+      resume: false,
+      deriveIsChatting: true,
+      onResumeSettled: ({ hasActiveResumeController }) => {
+        if (
+          drainPendingAttachOnResumeSettled({
+            session: settledSession,
+            isActiveTarget: true,
+            hasActiveResumeController,
+            attach: (opts) => resumeHook.attachInterruptStream(opts)
+          })
+        ) {
+          unlockedSnapshots.push(false);
+          return;
+        }
+        settledSession.submittingIds.delete('int-b');
+        unlockedSnapshots.push(true);
+      }
+    });
+    await act(async () => {
+      setRecords([
+        {
+          dataId: 'ai-settle-1',
+          obj: ChatRoleEnum.AI,
+          status: ChatStatusEnum.loading,
+          value: [{ text: { content: 'stale-uncommitted-partial' } }],
+          responseData: []
+        }
+      ]);
+      setBoxData((prev) => ({
+        ...prev,
+        chatId: 'CSETTLE',
+        chatGenerateStatus: ChatGenerateStatusEnum.generating
+      }));
+    });
+    // 启动 Run 1 /resume（此时 isChatting=true，且运行中途用户冷提交 cardB 置位 pendingAttach=true）
+    await act(async () => {
+      expect(resumeHook.attachInterruptStream({ allowWhenChatting: true })).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.resume).toHaveBeenCalledTimes(1);
+    settledSession.pendingAttach = true;
+
+    // Run 1 返回 completedChat（提交前 isChatting 仍为 true），onResumeSettled 必须立刻排空 pendingAttach 并挂载 Run 2
+    await act(async () => {
+      run1Deferred.resolve({
+        responseText: '',
+        completedChat: {
+          chatGenerateStatus: ChatGenerateStatusEnum.done,
+          hasBeenRead: true,
+          records: {
+            total: 1,
+            hasMorePrev: false,
+            hasMoreNext: false,
+            list: [
+              {
+                id: 'ai-settle-1',
+                dataId: 'ai-settle-1',
+                obj: ChatRoleEnum.AI,
+                value: [
+                  { text: { content: 'run1-committed ' } },
+                  { interactive: makeSelectCard('int-a', 'submitted') },
+                  { interactive: makeSelectCard('int-b', 'pending') }
+                ]
+              }
+            ]
+          }
+        }
+      });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(settledSession.pendingAttach).toBe(false);
+    expect(mocks.resume).toHaveBeenCalledTimes(2);
+    // Run 1 收尾被 drain 接管跳过过早解锁(false)，仅在 Run 2 完成后真正解锁(true)
+    expect(unlockedSnapshots).toEqual([false, true]);
+    expect(settledSession.submittingIds.has('int-b')).toBe(false);
+    const run2Ai = records.at(-1);
+    expect(run2Ai?.obj).toBe(ChatRoleEnum.AI);
+    if (run2Ai?.obj === ChatRoleEnum.AI) {
+      expect(run2Ai.value.map((v) => v.text?.content).filter(Boolean)).toEqual([
+        'run1-committed ',
+        'run2-after-reset'
+      ]);
+      expect(run2Ai.value.map((v) => v.interactive?.interruptId).filter(Boolean)).toEqual([
+        'int-a',
+        'int-b'
+      ]);
+    }
   });
 });

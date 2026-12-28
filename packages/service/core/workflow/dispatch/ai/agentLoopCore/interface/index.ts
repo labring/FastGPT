@@ -20,7 +20,8 @@ export {
 
 export {
   buildAgentLoopCoreFinalAssistantOutput,
-  getAgentLoopCorePersistedTextOutput
+  getAgentLoopCorePersistedTextOutput,
+  resolvePausedToolOwnershipFromValues
 } from '../application/output/assistantResponses';
 
 export {

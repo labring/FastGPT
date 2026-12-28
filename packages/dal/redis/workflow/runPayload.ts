@@ -7,6 +7,7 @@ import {
   UserChatItemValueItemSchema,
   type UserChatItemValueItemType
 } from '@fastgpt/global/core/chat/type';
+import { WorkflowInterruptAnswerItemSchema } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   createRedisLogicalKey,
   redisCacheAdapter,
@@ -128,6 +129,7 @@ const workflowRunInputCommonFields = {
   authPolicy: WorkflowRunAuthPolicySchema.optional(),
   activeCheckpoint: z.unknown().optional(),
   answeringInterrupt: z.unknown().optional(),
+  interruptAnswers: z.array(WorkflowInterruptAnswerItemSchema).optional(),
   requestContext: WorkflowRunRequestContextSchema,
   lease: WorkflowRunLeaseHandoverSchema.optional(),
   entryModerationChecked: WorkflowRunEntryModerationStateSchema,

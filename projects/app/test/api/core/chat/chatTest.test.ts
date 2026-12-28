@@ -1,3 +1,5 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import { AppReadSchema, type AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
@@ -21,6 +23,9 @@ const mocks = vi.hoisted(() => ({
   sseErrRes: vi.fn(),
   chatRepoOverrides: {
     findVariablesBySourceChatId: vi.fn<ChatRepository['findVariablesBySourceChatId']>(
+      async () => null
+    ),
+    findAuthCheckBySourceChatId: vi.fn<ChatRepository['findAuthCheckBySourceChatId']>(
       async () => null
     )
   } satisfies Partial<ChatRepository>,
@@ -170,6 +175,85 @@ describe('chatTest API permission', () => {
       expect.objectContaining({ appId, per: WritePermissionVal })
     );
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-test, cross-member, or cross-team chatId before reading history or variables', async () => {
+    const app = AppReadSchema.parse({
+      _id: appId,
+      name: 'test-app',
+      type: AppTypeEnum.workflow,
+      teamId: '68ad85a7463006c963799a01',
+      tmbId: '68ad85a7463006c963799a02'
+    });
+    mocks.authApp.mockResolvedValue({
+      app,
+      teamId: app.teamId,
+      tmbId: app.tmbId,
+      isRoot: false
+    });
+
+    for (const existingChat of [
+      {
+        _id: 'chat-doc-1',
+        teamId: app.teamId,
+        tmbId: app.tmbId,
+        source: 'share',
+        publishSource: { type: 'share' }
+      },
+      {
+        _id: 'chat-doc-2',
+        teamId: app.teamId,
+        tmbId: app.tmbId,
+        source: 'online',
+        publishSource: { type: 'online' }
+      },
+      {
+        _id: 'chat-doc-3',
+        teamId: app.teamId,
+        tmbId: '68ad85a7463006c963799a99',
+        source: 'test',
+        publishSource: { type: 'test' }
+      },
+      {
+        _id: 'chat-doc-4',
+        teamId: '68ad85a7463006c963799a88',
+        tmbId: app.tmbId,
+        source: 'test',
+        publishSource: { type: 'test' }
+      }
+    ]) {
+      vi.mocked(getChatItems).mockClear();
+      mocks.chatRepoOverrides.findVariablesBySourceChatId.mockClear();
+      mocks.dispatchWorkFlow.mockClear();
+      mocks.chatRepoOverrides.findAuthCheckBySourceChatId.mockResolvedValueOnce(
+        existingChat as Awaited<ReturnType<ChatRepository['findAuthCheckBySourceChatId']>>
+      );
+      const statusSpy = vi.fn();
+      const jsonSpy = vi.fn();
+      const req = Object.assign(new IncomingMessage(new Socket()), {
+        query: {},
+        cookies: {},
+        env: {},
+        ...buildRequest({ chatId: 'victim-chat-id' })
+      });
+      const res = Object.assign(new ServerResponse(new IncomingMessage(new Socket())), {
+        send: vi.fn().mockReturnThis(),
+        json: jsonSpy.mockReturnThis(),
+        status: statusSpy.mockReturnThis(),
+        redirect: vi.fn().mockReturnThis(),
+        setDraftMode: vi.fn().mockReturnThis(),
+        setPreviewData: vi.fn().mockReturnThis(),
+        clearPreviewData: vi.fn().mockReturnThis(),
+        revalidate: vi.fn(async () => undefined)
+      });
+
+      await handler(req, res);
+
+      expect(statusSpy).toHaveBeenCalledWith(403);
+      expect(getChatItems).not.toHaveBeenCalled();
+      expect(mocks.chatRepoOverrides.findVariablesBySourceChatId).not.toHaveBeenCalled();
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    }
   });
 
   it('passes appSandboxEnabled into preChatRound before dispatchWorkFlow across Round 1 ON and Round 2 OFF', async () => {
