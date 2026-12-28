@@ -1,5 +1,6 @@
 import type { NextApiResponse } from 'next';
-import { Writable } from 'node:stream';
+import { Readable } from 'node:stream';
+import type { ReadableStream } from 'node:stream/web';
 import { finished } from 'node:stream/promises';
 
 const CLIENT_ABORT_ERROR_CODES = new Set([
@@ -20,9 +21,7 @@ const isAbortOrPrematureCloseError = (error: unknown): boolean => {
 /**
  * 监听下游响应连接关闭，用于在客户端主动断开时取消上游代理请求并区分于真实上游故障。
  *
- * 注意：当上游流主动报错导致下游响应被销毁时，`res` 会先置 `res.errored`
- * 再触发 `close`；因此仅在 `!res.writableFinished && !res.errored` 时视为客户端断连，且仅对
- * `AbortError` / `ERR_STREAM_PREMATURE_CLOSE` / `ERR_STREAM_UNABLE_TO_PIPE` 静默收敛，避免掩盖上游错误。
+ * 正常写完或响应本身已报错时不标记为客户端断开。即使发生断连，也只静默处理取消类错误。
  */
 export const createProxyClientAbortGuard = (res: NextApiResponse) => {
   const controller = new AbortController();
@@ -52,13 +51,23 @@ export const createProxyClientAbortGuard = (res: NextApiResponse) => {
   };
 };
 
-/** 直接转发 fetch 的 Web 流，保留背压和双向中止，避免 Node pipeline 在响应上重复订阅 close。 */
+/** Next 压缩会同时代理 write 和 drain，由 pipe 按同一层的写入结果暂停和恢复上游。 */
 export const forwardProxyBody = async (body: Response['body'], res: NextApiResponse) => {
-  if (body) {
-    await body.pipeTo(Writable.toWeb(res));
+  if (!body) {
+    res.end();
+    await finished(res, { cleanup: true });
     return;
   }
 
-  res.end();
-  await finished(res, { cleanup: true });
+  const source = Readable.fromWeb(body as ReadableStream<Uint8Array>);
+  // pipe 不转发源流错误。先监听两端，再开始消费，任一端失败时关闭另一端。
+  const done = Promise.all([finished(source, { cleanup: true }), finished(res, { cleanup: true })]);
+  try {
+    source.pipe(res);
+    await done;
+  } catch (error) {
+    source.destroy();
+    res.destroy();
+    throw error;
+  }
 };
