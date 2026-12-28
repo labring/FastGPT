@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import { formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import {
@@ -37,7 +39,7 @@ import { isEqual } from 'lodash-es';
 import SyncLogKeysPopover from './SyncLogKeysPopover';
 import LogKeysConfigPopover from './LogKeysConfigPopover';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import { useVirtualListView } from '@fastgpt/web/hooks/useVirtualView';
 import VirtualTableBody from '@fastgpt/web/components/common/VirtualList/VirtualTableBody';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -158,7 +160,6 @@ const LogTable = ({
   const labels = useCommonFilterLabels();
   const { feConfigs } = useSystemStore();
 
-  const appName = useContextSelector(AppContext, (v) => v.appDetail.name);
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
   const [userIpType, setUserIpType] = useState<AppLogIpDisplayType>('all');
   const [feedbackType, setFeedbackType] = useState<'all' | 'has_feedback' | 'good' | 'bad'>('all');
@@ -225,38 +226,35 @@ const LogTable = ({
   }, [userFilter]);
 
   // 失败提示和 loading 由 PopoverConfirm 统一处理，避免重复 toast。
+  const download = useExportDownload(exportPaths.exportLogs);
   const exportLogs = async () => {
     const enabledKeys = logKeys.filter((item) => item.enable).map((item) => item.key);
     const headerTitle = [
       ...enabledKeys.map((k) => t(AppLogKeysEnumMap[k])),
       t('app:logs_keys_chatDetails')
     ].join(',');
-    await downloadFetch({
-      url: '/api/core/app/logs/exportLogs',
-      filename: t('app:export_log_filename', { name: appName }),
-      body: {
-        appId,
-        dateStart: formatToISOWithTimezone(dateRange.from),
-        dateEnd: formatToISOWithTimezone(dateRange.to),
-        sources: toMultiSelectFilterQuery(sourceFilter),
-        tmbIds,
-        outLinkUids,
-        chatSearch: searchQuery,
-        searchType,
-        title: headerTitle,
-        logKeys: enabledKeys,
-        sourcesMap: Object.fromEntries(
-          Object.entries(ChatSourceMap).map(([key, config]) => [
-            key,
-            {
-              label: t(config.name)
-            }
-          ])
-        ),
-        feedbackType,
-        unreadOnly,
-        errorFilter: errorFilter === 'all' ? undefined : errorFilter
-      }
+    await download({
+      appId,
+      dateStart: formatToISOWithTimezone(dateRange.from),
+      dateEnd: formatToISOWithTimezone(dateRange.to),
+      sources: toMultiSelectFilterQuery(sourceFilter),
+      tmbIds,
+      outLinkUids,
+      chatSearch: searchQuery,
+      searchType,
+      title: headerTitle,
+      logKeys: enabledKeys,
+      sourcesMap: Object.fromEntries(
+        Object.entries(ChatSourceMap).map(([key, config]) => [
+          key,
+          {
+            label: t(config.name)
+          }
+        ])
+      ),
+      feedbackType,
+      unreadOnly,
+      errorFilter: errorFilter === 'all' ? undefined : errorFilter
     });
   };
   const params = useMemoEnhance<SearchAppChatLogsBody>(

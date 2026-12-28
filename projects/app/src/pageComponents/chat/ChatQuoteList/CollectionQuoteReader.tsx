@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { Box, Flex } from '@chakra-ui/react';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
@@ -17,7 +19,7 @@ import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
 import DownloadButton from './DownloadButton';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import {
   useCallback,
   useEffect,
@@ -294,18 +296,15 @@ const CollectionReader = ({
     [canDownloadSource, chatAuthTarget, chatItemDataId, metadata.chatId]
   );
 
+  const download = useExportDownload(exportPaths.collection);
   const { runAsync: handleDownload } = useRequest(async () => {
     if (!canShowSourceActions) return;
 
-    await downloadFetch({
-      url: '/api/core/dataset/collection/export',
-      filename: 'data.xlsx',
-      body: {
-        ...chatAuthTarget,
-        chatId: metadata.chatId,
-        chatItemDataId,
-        collectionId
-      }
+    await download({
+      ...chatAuthTarget,
+      chatId: metadata.chatId,
+      chatItemDataId,
+      collectionId
     });
   });
 

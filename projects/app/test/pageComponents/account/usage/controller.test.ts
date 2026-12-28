@@ -31,7 +31,9 @@ vi.mock('@/web/support/wallet/usage/api', () => ({
   getDashboardData: mocks.getDashboardData,
   getUsageFilterOptions: mocks.options
 }));
-vi.mock('@/web/common/system/utils', () => ({ downloadFetch: mocks.downloadFetch }));
+vi.mock('@/web/common/system/useExportDownload', () => ({
+  useExportDownload: () => mocks.downloadFetch
+}));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: mocks.t })
@@ -256,8 +258,8 @@ describe('useUsageFilterController', () => {
     expect(controller.subjectFilter).toEqual({ type: 'member', ids: [] });
 
     await render({ canManage: true });
-    const pendingValidate = deferred<UsageFilterOptionsResponse>();
-    mocks.options.mockImplementationOnce(() => pendingValidate.promise);
+    const signing = deferred<void>();
+    mocks.downloadFetch.mockImplementationOnce(() => signing.promise);
     let pendingExport!: Promise<void>;
     await act(async () => {
       pendingExport = controller.exportUsage(mapping);
@@ -270,16 +272,10 @@ describe('useUsageFilterController', () => {
       }
     });
     await act(async () => {
-      pendingValidate.resolve(
-        optionsFor({
-          intent: 'validate',
-          subjectFilter: { type: 'member', ids: [] },
-          expectedScope: 'team'
-        })
-      );
+      signing.resolve();
       await pendingExport;
     });
-    expect(mocks.downloadFetch).not.toHaveBeenCalled();
+    expect(mocks.downloadFetch.mock.calls[0][1].isCurrent()).toBe(false);
   });
 
   it('consumes paired dashboard data and context from a single request without separate validation races', async () => {
@@ -555,7 +551,9 @@ describe('useUsageFilterController', () => {
     });
   });
 
-  it('stops export when pre-validation detects a scope or filter change', async () => {
+  it('refreshes the selection once when signing returns a filter conflict', async () => {
+    mocks.downloadFetch.mockRejectedValueOnce(new Error('USAGE_FILTER_CHANGED'));
+    mocks.options.mockClear();
     mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
       context: {
@@ -567,7 +565,8 @@ describe('useUsageFilterController', () => {
     }));
     await act(async () => controller.exportUsage(mapping));
     await flush();
-    expect(mocks.downloadFetch).not.toHaveBeenCalled();
+    expect(mocks.downloadFetch).toHaveBeenCalledOnce();
+    expect(mocks.options).toHaveBeenCalledOnce();
     expect(mocks.toast).toHaveBeenCalledWith({
       status: 'warning',
       title: 'account_usage:group_invalid'
@@ -578,17 +577,18 @@ describe('useUsageFilterController', () => {
     await render({ canManage: false });
 
     let resolveDashboard!: (value: unknown) => void;
-    let resolveValidate!: (value: UsageFilterOptionsResponse) => void;
+    let finishSigning!: () => void;
     mocks.getDashboardData.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveDashboard = resolve;
         })
     );
-    mocks.options.mockImplementationOnce(
+    mocks.options.mockClear();
+    mocks.downloadFetch.mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
-          resolveValidate = resolve;
+        new Promise<void>((resolve) => {
+          finishSigning = resolve;
         })
     );
 
@@ -607,32 +607,21 @@ describe('useUsageFilterController', () => {
     });
 
     await act(async () => {
-      resolveValidate(
-        optionsFor(
-          {
-            intent: 'validate',
-            subjectFilter: { type: 'member', ids: [] },
-            expectedScope: 'self'
-          },
-          false
-        )
-      );
+      expect(mocks.options).not.toHaveBeenCalled();
+      expect(mocks.downloadFetch.mock.calls[0][1].isCurrent()).toBe(true);
+      finishSigning();
       await pendingExport;
     });
 
     expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
     expect(mocks.downloadFetch).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: expect.objectContaining({
-          subjectFilter: { type: 'member', ids: [] },
-          expectedScope: 'self'
-        })
-      })
+        subjectFilter: { type: 'member', ids: [] },
+        expectedScope: 'self'
+      }),
+      expect.objectContaining({ isCurrent: expect.any(Function) })
     );
 
-    mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) =>
-      optionsFor(body, false)
-    );
     mocks.downloadFetch.mockRejectedValueOnce(new Error('CSV stream broken'));
     await act(async () => {
       await controller.exportUsage(mapping);

@@ -1,4 +1,4 @@
-import { XLSX_CONTENT_TYPE } from '../../../../common/file/constants';
+import { createExportPaths, exportPaths } from '../../../download';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import {
@@ -6,8 +6,6 @@ import {
   DeleteEvaluationItemQuerySchema,
   DeleteEvaluationQuerySchema,
   ExportEvaluationItemsBodySchema,
-  ExportEvaluationItemsQuerySchema,
-  ExportEvaluationItemsResponseSchema,
   ListEvaluationItemsBodySchema,
   ListEvaluationItemsResponseSchema,
   ListEvaluationsBodySchema,
@@ -69,33 +67,13 @@ export const AppEvaluationPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/core/app/evaluation/exportItems': {
-    post: {
-      summary: '导出应用评测项',
-      description: '将评测任务的评测项导出为 XLSX 文件',
-      tags: [DevApiTagsMap.appEvaluation],
-      requestParams: {
-        query: ExportEvaluationItemsQuerySchema
-      },
-      requestBody: {
-        content: {
-          'application/json': {
-            schema: ExportEvaluationItemsBodySchema
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: '成功导出应用评测项',
-          content: {
-            [XLSX_CONTENT_TYPE]: {
-              schema: ExportEvaluationItemsResponseSchema
-            }
-          }
-        }
-      }
-    }
-  },
+  ...createExportPaths({
+    path: exportPaths.exportItems,
+    summary: '导出应用评测项',
+    description: '将评测任务的评测项导出为 XLSX 文件',
+    tags: [DevApiTagsMap.appEvaluation],
+    body: ExportEvaluationItemsBodySchema
+  }),
   '/proApi/core/app/evaluation/list': {
     post: {
       summary: '获取应用评测列表',

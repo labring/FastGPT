@@ -1,3 +1,10 @@
+import {
+  assertExportScope,
+  createExportTicket,
+  nativeDownloadOptions
+} from '@fastgpt/service/common/http/exportTicket';
+import { exportPaths } from '@fastgpt/global/openapi/download';
+import { z } from 'zod';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { NextAPI } from '@/service/middleware/entry';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -24,16 +31,30 @@ import { ExportCollectionBodySchema } from '@fastgpt/global/openapi/core/dataset
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionExportAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
-async function handler(req: ApiRequestProps, res: NextApiResponse) {
-  const parseBody = parseApiInput({ req, bodySchema: ExportCollectionBodySchema }).body;
-  const collectionId = parseBody.collectionId;
-
+import { ExportChatTargetSchema, getExportSessionScope } from '@/service/core/chat/export';
+import type { ExportCollectionRuntimeBodyType } from '@fastgpt/global/openapi/core/dataset/collection/api';
+const schema = z.union([
+  ExportChatTargetSchema.extend({
+    collectionId: z.string(),
+    chatTime: z.coerce.date().optional(),
+    chatItemDataId: z.string()
+  }),
+  z.object({ collectionId: z.string() })
+]);
+const ticket = createExportTicket({ path: exportPaths.collection, schema });
+async function authorize(
+  req: ApiRequestProps,
+  parseBody: ExportCollectionRuntimeBodyType | z.output<typeof schema>
+) {
+  const { collectionId } = parseBody;
   const {
     collection,
     teamId: userTeamId,
     tmbId,
     chatTime,
-    authType
+    authType,
+    scope,
+    data
   } = await (async () => {
     if (!('chatItemDataId' in parseBody)) {
       const result = await authDatasetCollection({
@@ -45,28 +66,35 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       });
       return {
         ...result,
+        scope: [result.teamId, result.tmbId, String(result.collection.datasetId)],
+        data: { collectionId },
         chatTime: undefined
       };
     }
 
-    const { customUid, authProxy, sourceType, sourceId, chatId, outLinkAuthData, chatTime } =
-      parseBody;
+    const { customUid, authProxy, sourceType, sourceId, chatId, chatTime } = parseBody;
+    const outLinkAuthData = 'outLinkAuthData' in parseBody ? parseBody.outLinkAuthData : undefined;
+    const verifiedShare = 'verifiedShare' in parseBody ? parseBody.verifiedShare : undefined;
     /*
       1. auth chat read permission
       2. auth collection quote in chat
       3. auth outlink open show quote
     */
-    const authRes = await authChatTargetCrud({
-      customUid,
-      authProxy,
-      req,
-      authToken: true,
-      authApiKey: true,
-      sourceType,
-      sourceId,
-      chatId,
-      outLinkAuthData
-    });
+    const authRes = await authChatTargetCrud(
+      {
+        customUid,
+        authProxy,
+        req,
+        authToken: true,
+        authApiKey: true,
+        sourceType,
+        sourceId,
+        chatId,
+        outLinkAuthData
+      },
+      verifiedShare
+    );
+    if (!authRes.chat) throw DatasetErrEnum.unAuthDatasetFile;
     const resolvedSourceId = authRes.sourceId;
 
     const [collection] = await Promise.all([
@@ -85,6 +113,28 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
 
     return {
       ...authRes,
+      scope: [
+        authRes.teamId,
+        authRes.tmbId,
+        authRes.sourceId,
+        authRes.uid ?? authRes.tmbId,
+        String(collection.datasetId),
+        ...(authRes.publishSource?.id ? [authRes.publishSource.id] : []),
+        ...(authRes.authType === AuthUserTypeEnum.outLink ? await getExportSessionScope(req) : [])
+      ],
+      data: {
+        collectionId,
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        chatItemDataId: parseBody.chatItemDataId,
+        chatTime,
+        customUid,
+        authProxy,
+        verifiedShare: outLinkAuthData
+          ? { shareId: outLinkAuthData.shareId, uid: authRes.uid }
+          : verifiedShare
+      },
       collection,
       chatTime
     };
@@ -94,14 +144,29 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }
 
-  const shouldAuditExport =
-    !('chatItemDataId' in parseBody) &&
-    (authType === AuthUserTypeEnum.token || authType === AuthUserTypeEnum.root);
-
+  return { scope, data, collection, userTeamId, tmbId, chatTime, authType };
+}
+export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
+  const { body } = parseApiInput({ req, bodySchema: ExportCollectionBodySchema });
+  const { scope, data, tmbId } = await authorize(req, body);
   await assertMemberRateLimit({
     policy: MemberRateLimitPolicy.ExportDataset,
     memberId: String(tmbId)
   });
+  return { scope, data };
+});
+async function handler(
+  req: ApiRequestProps,
+  res: NextApiResponse,
+  { scope, data: parseBody }: { scope: string[]; data: z.output<typeof schema> }
+) {
+  const { collectionId } = parseBody;
+  const current = await authorize(req, parseBody);
+  assertExportScope(scope, current.scope);
+  const { collection, userTeamId, tmbId, chatTime, authType } = current;
+  const shouldAuditExport =
+    !('chatItemDataId' in parseBody) &&
+    (authType === AuthUserTypeEnum.token || authType === AuthUserTypeEnum.root);
 
   async function* rows(signal: AbortSignal) {
     yield ['q', 'a'];
@@ -125,7 +190,11 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
   }
 
   try {
-    await writeXlsxResponse({ res, filename: 'data.xlsx', sheet: { name: 'Data', rows } });
+    await writeXlsxResponse({
+      res,
+      filename: 'chatItemDataId' in parseBody ? 'data.xlsx' : `${collection.name}.xlsx`,
+      sheet: { name: 'Data', rows }
+    });
   } finally {
     if (shouldAuditExport) {
       void addAuditLog(
@@ -140,4 +209,4 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
 }
 
 export const config = { api: { responseLimit: false } };
-export default NextAPI(handler);
+export default NextAPI(ticket.download(handler), nativeDownloadOptions);

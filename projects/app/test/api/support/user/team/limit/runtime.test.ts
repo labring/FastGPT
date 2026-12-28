@@ -15,7 +15,12 @@ vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
   authDataset: async () => ({
     teamId: 'team-owned',
     tmbId: 'member-owned',
-    dataset: { name: 'owned', type: 'dataset' }
+    dataset: {
+      teamId: 'team-owned',
+      _id: '68ad85a7463006c963799a05',
+      name: 'owned',
+      type: 'dataset'
+    }
   })
 }));
 vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
@@ -38,7 +43,11 @@ vi.mock('@fastgpt/service/support/user/audit/util', () => ({
   getI18nDatasetType: vi.fn()
 }));
 
-import exportLimit from '@/pages/api/support/user/team/limit/exportDatasetLimit';
+vi.mock('@fastgpt/service/common/rateLimit/interface/member', () => ({
+  assertMemberRateLimit: vi.fn(),
+  MemberRateLimitPolicy: { ExportDataset: 'export' }
+}));
+import exportLimit from '@/pages/api/core/dataset/exportAll/getDownloadTicket';
 import syncLimit from '@/pages/api/support/user/team/limit/webSyncLimit';
 
 beforeEach(() => {
@@ -77,8 +86,16 @@ describe('team cooldown APIs consume current resource configuration', () => {
   ] as const)(
     '%s drives the real check, including zero and the inclusive cooldown boundary',
     async (field, timestamp, handler) => {
-      const req = { query: { datasetId: 'owned-dataset' }, headers: {} };
-      const invoke = async (): Promise<unknown> => Reflect.apply(handler, undefined, [req, {}]);
+      const req = {
+        method: 'POST',
+        body: { datasetId: '68ad85a7463006c963799a05' },
+        query: {},
+        headers: {}
+      };
+      const invoke = async (): Promise<void> => {
+        const result = await Reflect.apply(handler, undefined, [req, {}]);
+        if (handler === exportLimit) expect(result).toHaveProperty('ticket');
+      };
       const resource = global.systemInstanceConfig!.resource;
       for (const minutes of [0, 2, 5]) {
         resource[field] = minutes;

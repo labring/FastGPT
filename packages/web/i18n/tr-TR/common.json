@@ -1,4 +1,5 @@
 {
+  "download_started": "İndirme başladı",
   "not_set": "Ayarlanmasın",
   "share_brand": "{{systemName}} filigranını göster",
   "share_brand_control": "Herkese açık paylaşım bağlantılarında marka logosunun gösterilip gösterilmeyeceğini belirle",

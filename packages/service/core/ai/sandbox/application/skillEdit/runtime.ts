@@ -4,6 +4,7 @@
  * 统一依赖 OpenSandbox + 持久化 PVC 与单行迁移门禁：运行中或已停止实例升级镜像时，
  * 直接在 `getSandboxClient` 内完成同 PVC 静默重建，不再需要独立升级状态/弹窗流程。
  */
+import { once } from 'node:events';
 import { PassThrough, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -592,6 +593,7 @@ export async function streamSkillEditWorkspaceZip(params: {
   outputStream: NodeJS.WritableStream;
   createArchive: () => SkillExportZipArchive;
   onHeadersReady: () => void;
+  onLeaseAcquired?: () => Promise<void>;
 }): Promise<void> {
   const maxTotalBytes = getSkillPackageMaxBytes();
   const sessionId = getEditDebugSandboxId(params.skillId);
@@ -601,6 +603,7 @@ export async function streamSkillEditWorkspaceZip(params: {
     label: `skill-edit:export:${sessionId}`,
     signal: params.signal,
     fn: async (lease) => {
+      await params.onLeaseAcquired?.();
       let sandboxInfo = await getRunningSkillEditSandbox(params);
       if (!sandboxInfo) {
         const context = await getSkillEditRuntimeContext(params);
@@ -654,10 +657,15 @@ export async function streamSkillEditWorkspaceZip(params: {
               const data = { name: entry.path, mode: entry.mode, date: entry.mtime };
               if (entry.type === 'directory') {
                 archive.append(Buffer.alloc(0), data);
+                await once(archive, 'entry', { signal: effectiveSignal });
               } else {
                 const body = new PassThrough();
                 archive.append(body, data);
-                await pipeline(entry.stream, body, { signal: effectiveSignal });
+                // 等归档器消费当前条目，避免小文件被提前缓存在内部队列。
+                await Promise.all([
+                  pipeline(entry.stream, body, { signal: effectiveSignal }),
+                  once(archive, 'entry', { signal: effectiveSignal })
+                ]);
               }
             }
           });

@@ -1,5 +1,4 @@
-import { XLSX_CONTENT_TYPE } from '../../../../common/file/constants';
-import { XlsxDownloadResponseSchema } from '../../../api';
+import { createExportPaths, exportPaths } from '../../../download';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap, SystemOpenApiTagMap } from '../../../tag';
 import {
@@ -368,26 +367,13 @@ export const DatasetCollectionPath: OpenAPIPath = {
       }
     }
   },
-  '/core/dataset/collection/export': {
-    post: {
-      summary: '下载集合的所有数据块',
-      description: '下载集合的所有数据块',
-      tags: [DevApiTagsMap.datasetCollection],
-      requestBody: {
-        content: {
-          'application/json': {
-            schema: ExportCollectionBodyRawSchema
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: '流式返回集合数据块的 XLSX 文件',
-          content: { [XLSX_CONTENT_TYPE]: { schema: XlsxDownloadResponseSchema } }
-        }
-      }
-    }
-  },
+  ...createExportPaths({
+    path: exportPaths.collection,
+    summary: '下载集合的所有数据块',
+    description: '下载集合的所有数据块',
+    tags: [DevApiTagsMap.datasetCollection],
+    body: ExportCollectionBodyRawSchema
+  }),
   '/core/dataset/collection/trainingDetail': {
     get: {
       summary: '获取集合训练详情',

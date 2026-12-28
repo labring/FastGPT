@@ -1,4 +1,4 @@
-import { XLSX_CONTENT_TYPE } from '../../../../common/file/constants';
+import { createExportPaths, exportPaths } from '../../../download';
 import { createChatTargetQueryParameters } from '../../chat/api';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap, SystemOpenApiTagMap } from '../../../tag';
@@ -8,7 +8,6 @@ import {
   SearchAppChatLogsBodySchema,
   SearchAppChatLogsResponseSchema,
   ExportChatLogsBodySchema,
-  ExportChatLogsResponseSchema,
   GetChartDataBodySchema,
   GetChartDataResponseSchema,
   GetTotalDataQuerySchema,
@@ -119,30 +118,13 @@ export const AppLogPath: OpenAPIPath = {
       }
     }
   },
-  '/core/app/logs/exportLogs': {
-    post: {
-      summary: '导出应用日志',
-      description: '导出应用的对话日志为 XLSX 文件，支持自定义导出字段和筛选条件',
-      tags: [DevApiTagsMap.appLog],
-      requestBody: {
-        content: {
-          'application/json': {
-            schema: ExportChatLogsBodySchema
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: '成功导出应用日志，返回 XLSX 文件',
-          content: {
-            [XLSX_CONTENT_TYPE]: {
-              schema: ExportChatLogsResponseSchema
-            }
-          }
-        }
-      }
-    }
-  },
+  ...createExportPaths({
+    path: exportPaths.exportLogs,
+    summary: '导出应用日志',
+    description: '导出应用的对话日志为 XLSX 文件，支持自定义导出字段和筛选条件',
+    tags: [DevApiTagsMap.appLog],
+    body: ExportChatLogsBodySchema
+  }),
   '/proApi/core/app/logs/getTotalData': {
     get: {
       summary: '获取应用总体数据统计',

@@ -1,5 +1,11 @@
+vi.mock('@fastgpt/service/common/rateLimit/interface/member', async (load) => ({
+  ...(await load<typeof import('@fastgpt/service/common/rateLimit/interface/member')>()),
+  assertMemberRateLimit: vi.fn()
+}));
 import { rm, stat } from 'node:fs/promises';
-import handler from '@/pages/api/core/dataset/exportAll';
+import { withDownloadTicket } from '@test/utils/exportDownload';
+import signExport from '@/pages/api/core/dataset/exportAll/getDownloadTicket';
+import downloadExport from '@/pages/api/core/dataset/exportAll';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum,
@@ -29,8 +35,8 @@ import { insertDatasetDataDoc, updateOneDatasetDataDoc } from '@test/utils/datas
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import * as multipart from '@fastgpt/service/common/file/multerCore';
 import * as fileParseResource from '@fastgpt/service/worker/fileParseResource';
-import { readRawContentFromSource } from '@fastgpt/service/worker/function';
 import {
+  validateDatasetBackupFile,
   readXlsxRawText,
   XLSX_PARSE_LIMITS
 } from '@fastgpt/service/worker/readFile/extension/xlsx';
@@ -38,29 +44,20 @@ import { getFakeUsers, getUser } from '@test/datas/users';
 import { StreamCall } from '@test/utils/request';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
+import { parseDatasetBackupRows } from '@fastgpt/service/core/dataset/read';
 import { readXlsxRows } from '@test/utils/xlsx';
+
+const handler = withDownloadTicket(signExport, downloadExport);
 
 vi.mock('node:fs/promises', async (loadFs) => {
   const fs = await loadFs<typeof import('node:fs/promises')>();
   return { ...fs, rm: vi.fn(fs.rm) };
 });
 
-vi.mock('@fastgpt/service/worker/function', async (loadWorker) => {
-  const worker = await loadWorker<typeof import('@fastgpt/service/worker/function')>();
-  return {
-    ...worker,
-    readRawContentFromSource: vi.fn<typeof worker.readRawContentFromSource>(
-      async ({ source, sparseXlsxRows }) => {
-        const { buffer } = await source.materialize({ signal: new AbortController().signal });
-        return readXlsxRawText(
-          { extension: 'xlsx', buffer, encoding: 'utf-8' },
-          { sparseRows: sparseXlsxRows }
-        );
-      }
-    )
-  };
+vi.mock('@fastgpt/service/worker/readFile/extension/xlsx', async (load) => {
+  const actual = await load<typeof import('@fastgpt/service/worker/readFile/extension/xlsx')>();
+  return { ...actual, validateDatasetBackupFile: vi.fn(actual.validateDatasetBackupFile) };
 });
-
 type TestUser = { teamId: string; tmbId: string };
 const defaultWorkerLimits = { ...XLSX_PARSE_LIMITS };
 
@@ -195,7 +192,7 @@ it('cancels backup validation and removes the temporary backup on disconnect', a
   const removeBackup = vi.mocked(rm);
   const response = await StreamCall(
     (req, res) => {
-      vi.mocked(readRawContentFromSource).mockImplementationOnce(({ signal }) => {
+      vi.mocked(validateDatasetBackupFile).mockImplementationOnce(({ signal }) => {
         return new Promise((_, reject) => {
           signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
           res.destroy();
@@ -217,7 +214,7 @@ it('preserves the validation error when temporary backup removal fails', async (
   const dataset = await createDataset({ name: 'failed-backup', owner });
   const error = new Error('Backup validation failed');
   const removeBackup = vi.mocked(rm).mockRejectedValueOnce(new Error('Backup removal failed'));
-  vi.mocked(readRawContentFromSource).mockRejectedValueOnce(error);
+  vi.mocked(validateDatasetBackupFile).mockRejectedValueOnce(error);
 
   try {
     const response = await StreamCall(handler, {
@@ -261,6 +258,10 @@ it('round-trips sparse backups at the restore limits and rejects them before dow
     );
   const { xlsxRows = [] } = await restore();
   expect(xlsxRows).toHaveLength(3);
+  expect(parseDatasetBackupRows({ rows: xlsxRows })).toMatchObject([
+    { q: 'wide-q', a: 'wide-a', indexes: ['Index'] },
+    { q: 'sparse-q', a: 'sparse-a', metadata: { count: 1 } }
+  ]);
   expect([...xlsxRows[0].values()]).toEqual(['q', 'a', 'index', 'metadata']);
   expect(xlsxRows[1].get(2)).toBe('Index');
   expect([...xlsxRows[2]]).toEqual([

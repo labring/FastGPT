@@ -171,7 +171,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
   }
 }
 
-export default NextAPI(handler);
+export default NextAPI(handler, { proProxy: true, redactQueryParams: ['ticket'] });
 
 export const config = {
   api: {

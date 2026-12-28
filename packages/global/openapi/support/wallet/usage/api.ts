@@ -165,6 +165,7 @@ export const GetUsageDashboardResponseSchema = z
   });
 export type GetUsageDashboardResponseType = z.infer<typeof GetUsageDashboardResponseSchema>;
 
+/** 导出使用记录的签票请求体。POST /api/proApi/support/wallet/usage/exportUsage/getDownloadTicket */
 export const ExportUsageBodySchema = UsageFilterSchema.extend({
   dateStart: DateSchema.meta({
     example: '2026-01-01T00:00:00+08:00',
@@ -189,13 +190,6 @@ export const ExportUsageBodySchema = UsageFilterSchema.extend({
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({ description: '使用记录导出参数' });
 export type ExportUsageBodyType = z.infer<typeof ExportUsageBodySchema>;
-
-export const ExportUsageContentSchema = z.string().meta({
-  description: '使用记录 XLSX 文件',
-  format: 'binary'
-});
-
-export type ExportUsageContentType = z.infer<typeof ExportUsageContentSchema>;
 
 export const UsageFilterOptionsBodySchema = z.object({
   intent: strictEnum(['options', 'validate'], {

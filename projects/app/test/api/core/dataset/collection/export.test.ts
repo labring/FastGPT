@@ -1,3 +1,4 @@
+import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { readXlsxRows } from '@test/utils/xlsx';
 import { StreamCall } from '@test/utils/request';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,7 +56,10 @@ vi.mock('@fastgpt/service/common/s3/utils/preview', () => ({
 }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: mocks.addAuditLog }));
 
-import handler from '@/pages/api/core/dataset/collection/export';
+import { withDownloadTicket } from '@test/utils/exportDownload';
+import signExport from '@/pages/api/core/dataset/collection/export/getDownloadTicket';
+import downloadExport from '@/pages/api/core/dataset/collection/export';
+const handler = withDownloadTicket(signExport, downloadExport);
 
 const collection = {
   _id: '507f1f77bcf86cd799439011',
@@ -74,7 +78,7 @@ const chatBody = {
   outLinkAuthData: { shareId: 'share-1', outLinkUid: 'visitor-1' }
 };
 
-describe('POST /core/dataset/collection/export audit scope', () => {
+describe('Collection export audit scope', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.iterateCollectionExportRows.mockImplementation(async function* () {
@@ -93,6 +97,7 @@ describe('POST /core/dataset/collection/export audit scope', () => {
       tmbId: 'publisher-member',
       uid: 'external-visitor',
       authType: AuthUserTypeEnum.outLink,
+      chat: {},
       canDownloadSource: true
     });
     mocks.authCollectionInChat.mockResolvedValue(undefined);
@@ -126,13 +131,42 @@ describe('POST /core/dataset/collection/export audit scope', () => {
   });
 
   it('does not audit exports initiated from a chat quote, including external links', async () => {
-    await StreamCall(handler, { body: chatBody });
+    const stored = vi.spyOn(redisCacheAdapter, 'set');
+    try {
+      await StreamCall(handler, { body: chatBody });
+      expect(stored).toHaveBeenCalledOnce();
+      expect(stored.mock.calls[0][0].value).not.toContain(chatBody.outLinkAuthData.outLinkUid);
+      expect(mocks.authChatTargetCrud).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ outLinkAuthData: undefined }),
+        { shareId: 'share-1', uid: 'external-visitor' }
+      );
+      expect(mocks.assertMemberRateLimit).toHaveBeenCalledOnce();
+      expect(mocks.addAuditLog).not.toHaveBeenCalled();
+    } finally {
+      stored.mockRestore();
+    }
+  });
 
-    expect(mocks.addAuditLog).not.toHaveBeenCalled();
+  it('refuses a revoked chat source before looking up any rows', async () => {
+    mocks.authChatTargetCrud
+      .mockResolvedValueOnce({
+        sourceId: chatBody.appId,
+        teamId: 'dataset-team',
+        tmbId: 'publisher-member',
+        uid: 'external-visitor',
+        authType: AuthUserTypeEnum.outLink,
+        chat: {},
+        canDownloadSource: true
+      })
+      .mockResolvedValueOnce({ chat: {}, sourceId: chatBody.appId, canDownloadSource: false });
+    await expect(StreamCall(handler, { body: chatBody })).rejects.toBeDefined();
+    expect(mocks.authChatTargetCrud).toHaveBeenCalledTimes(2);
+    expect(mocks.iterateCollectionExportRows).not.toHaveBeenCalled();
   });
 
   it('does not audit collection exports authenticated by an API key', async () => {
-    mocks.authDatasetCollection.mockResolvedValueOnce({
+    mocks.authDatasetCollection.mockResolvedValue({
       collection,
       teamId: 'dataset-team',
       tmbId: 'api-key-member',

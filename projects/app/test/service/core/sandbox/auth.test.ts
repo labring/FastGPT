@@ -201,6 +201,39 @@ describe('authSandboxSession', () => {
     );
   });
 
+  it('denies the directory ticket when a shared chat no longer allows source downloads', async () => {
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      teamId: 'team',
+      tmbId: 'publisher',
+      uid: 'visitor',
+      isRoot: false,
+      canWrite: false,
+      showCite: true,
+      showRunningStatus: true,
+      showSkillReferences: false,
+      showFullText: false,
+      authType: AuthUserTypeEnum.outLink,
+      canDownloadSource: false
+    });
+    const verifiedShare = { shareId: 'share', uid: 'visitor' };
+    await expect(
+      authSandboxSession({
+        req: createNextHttpContext().req,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        chatId: 'chat',
+        exportDirectory: true,
+        verifiedShare
+      })
+    ).rejects.toBe(AppErrEnum.unAuthApp);
+    expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: 'chat' }),
+      verifiedShare
+    );
+  });
+
   it('preserves undefined uid for existing app chats with missing identity', async () => {
     vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
       sourceType: ChatSourceTypeEnum.app,

@@ -1,7 +1,9 @@
 import { readXlsxRows } from '@test/utils/xlsx';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
-import exportLogs from '@/pages/api/core/app/logs/exportLogs';
+import { withDownloadTicket } from '@test/utils/exportDownload';
+import signExport from '@/pages/api/core/app/logs/exportLogs/getDownloadTicket';
+import downloadExport from '@/pages/api/core/app/logs/exportLogs';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
@@ -47,6 +49,8 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+
+const exportLogs = withDownloadTicket(signExport, downloadExport);
 
 vi.unmock('@fastgpt/service/common/response');
 const chatRepoOverrides = vi.hoisted((): Partial<ChatRepository> => ({}));

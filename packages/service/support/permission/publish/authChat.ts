@@ -54,6 +54,18 @@ const authOutLinkAppAccess = async ({
   return { tmbId: memberTmbId, isRoot: false };
 };
 
+/** 仅接收已原子消费的导出票内身份，避免把访客钩子令牌保存下来再提交。 */
+export async function recheckExportShare(
+  req: NodeHttpRequest,
+  share: { shareId: string; uid: string }
+) {
+  const result = await authOutLinkValid({ shareId: share.shareId });
+  const expiresAt = result.outLinkConfig.limit?.expiredTime;
+  if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) throw OutLinkErrEnum.linkUnInvalid;
+  const access = await authOutLinkAppAccess({ req, outLinkConfig: result.outLinkConfig });
+  if (access && access.tmbId !== share.uid) throw OutLinkErrEnum.unAuthUser;
+  return { ...result, uid: share.uid };
+}
 /** 校验外链及应用访问资格，再通过发布配置中的身份钩子解析可信会话 UID。 */
 export const authOutLink = async ({
   shareId,

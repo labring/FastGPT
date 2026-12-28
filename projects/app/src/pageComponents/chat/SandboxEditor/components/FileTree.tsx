@@ -1,3 +1,6 @@
+import pLimit from 'p-limit';
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Box,
@@ -65,7 +68,7 @@ const customCollisionDetection: CollisionDetection = (args) => {
 
   return rectCollisions;
 };
-import { downloadSandbox, extractSandboxZip } from '../api';
+import { normalizeSandboxRequest, downloadSandbox, extractSandboxZip } from '../api';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 
 export type FileItem = {
@@ -633,19 +636,25 @@ const FileTree = ({
     })();
   };
 
+  const download = useExportDownload(exportPaths.sandbox);
   const handleCtxDownload = async () => {
     if (!contextMenu) return;
     const paths = getContextSelectedPaths();
     setContextMenu(null);
+    // 单文件仍走原有字节读取，串行下载以免同时保留多个 Blob。
+    const singleFile = pLimit(1);
     try {
-      for (const path of paths) {
-        await downloadSandbox({
-          ...sandboxTarget,
-          chatId,
-          outLinkAuthData,
-          path
-        });
-      }
+      await Promise.all(
+        paths.map(async (path) => {
+          const node =
+            path === contextMenu.node.path ? contextMenu.node : findNodeByPath(filteredTree, path);
+          if (!node) throw new Error(t('chat:sandbox_download_failed'));
+          const body = { ...sandboxTarget, chatId, outLinkAuthData, path };
+          if (node.type === 'directory')
+            await download(normalizeSandboxRequest(body), { key: path });
+          else await singleFile(() => downloadSandbox(body));
+        })
+      );
     } catch (error) {
       toast({
         title: t('chat:sandbox_download_failed'),

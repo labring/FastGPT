@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useMemo, useRef, useState } from 'react';
 import { postChangeOwner, resumeInheritPer } from '@/web/core/dataset/api';
@@ -15,8 +17,7 @@ import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { checkTeamExportDatasetLimit } from '@/web/support/user/team/api';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dynamic from 'next/dynamic';
 import { useContextSelector } from 'use-context-selector';
@@ -154,15 +155,9 @@ function List() {
     [editPerDatasetId, myDatasets]
   );
 
+  const download = useExportDownload(exportPaths.exportAll);
   const { runAsync: exportDataset } = useRequest(
-    async ({ _id, name }: { _id: string; name: string }) => {
-      await checkTeamExportDatasetLimit(_id);
-
-      await downloadFetch({
-        url: `/api/core/dataset/exportAll?datasetId=${_id}`,
-        filename: `${name}.xlsx`
-      });
-    },
+    async ({ _id }: { _id: string; name: string }) => download({ datasetId: _id }),
     {
       manual: true,
       onBefore: () => {
@@ -171,7 +166,7 @@ function List() {
       onFinally() {
         setLoading(false);
       },
-      successToast: t('common:core.dataset.Start export'),
+
       errorToast: t('common:dataset.Export Dataset Limit Error')
     }
   );

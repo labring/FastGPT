@@ -6,7 +6,15 @@ import { createApiEntry, type ApiHandler } from '@fastgpt/service/common/http/en
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { apiI18n } from '@/service/middleware/i18n';
 
+import { exportPaths } from '@fastgpt/global/openapi/download';
+
+const proDownloads = new Set(
+  Object.values(exportPaths)
+    .filter((path) => path.startsWith('/proApi/'))
+    .map((path) => path.slice('/proApi/'.length))
+);
 type NextAPIOptions = {
+  proProxy?: boolean;
   csrf?: boolean;
   redactQueryParams?: string[];
 };
@@ -43,7 +51,14 @@ export const NextAPI = (
 
     await withNextCors({ req, res, allowedOrigins });
 
-    if (options.csrf !== false && security?.csrfEnabled !== false) {
+    const nativeProDownload =
+      options.proProxy &&
+      req.method === 'GET' &&
+      Array.isArray(req.query.path) &&
+      proDownloads.has(req.query.path.join('/')) &&
+      typeof req.query.ticket === 'string' &&
+      req.query.ticket.length > 0;
+    if (!nativeProDownload && options.csrf !== false && security?.csrfEnabled !== false) {
       await checkCsrf({ req, res });
     }
   };

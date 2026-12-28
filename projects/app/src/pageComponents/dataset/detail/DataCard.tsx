@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import React, { useState, useMemo, useCallback, useRef } from 'react';
 import { Box, Card, IconButton, Flex, Button, Skeleton, SkeletonText } from '@chakra-ui/react';
@@ -52,7 +54,7 @@ import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConf
 import { formatFileSize } from '@fastgpt/global/common/file/tools';
 import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import dynamic from 'next/dynamic';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import {
   canOpenCollectionTrainingStates,
   getCollectionTrainingStatusColorSchema,
@@ -364,14 +366,11 @@ const DataCard = () => {
     }
   });
 
+  const download = useExportDownload(exportPaths.collection);
   const { runAsync: onExportAllChunks, loading: isExportChunksLoading } = useRequest(
     async (collectionId: string) => {
-      await downloadFetch({
-        url: '/api/core/dataset/collection/export',
-        filename: `${collection?.name}.xlsx`,
-        body: {
-          collectionId
-        }
+      await download({
+        collectionId
       });
     },
     {

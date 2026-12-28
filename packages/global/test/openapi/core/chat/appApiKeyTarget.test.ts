@@ -111,12 +111,16 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['/core/ai/agent/v2/createQuestionGuide', CreateQuestionGuideV2BodySchema, chat],
   ['/core/chat/inputGuide/query', QueryChatInputGuideBodySchema, { searchKey: '' }],
   ['/core/dataset/collection/read', ReadCollectionSourceBodySchema, { ...quote, collectionId: id }],
-  ['/core/dataset/collection/export', ExportCollectionBodySchema, { ...quote, collectionId: id }],
+  [
+    '/core/dataset/collection/export/getDownloadTicket',
+    ExportCollectionBodySchema,
+    { ...quote, collectionId: id }
+  ],
   ['/core/dataset/data/getQuoteData', GetQuoteDataBodySchema, { ...quote, id }],
   ['/core/app/logs/list', log.GetAppChatLogsBodySchema, dates],
   ['/core/app/logs/search', log.SearchAppChatLogsBodySchema, dates],
   [
-    '/core/app/logs/exportLogs',
+    '/core/app/logs/exportLogs/getDownloadTicket',
     log.ExportChatLogsBodySchema,
     { ...dates, title: 'logs', sourcesMap: {}, logKeys: [] }
   ],

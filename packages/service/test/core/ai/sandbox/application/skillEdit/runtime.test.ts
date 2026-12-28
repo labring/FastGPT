@@ -416,7 +416,10 @@ describe('skillEdit streaming packaging', () => {
         return Object.assign(archiveStream, {
           append: (src: Buffer | Readable, data: { name: string }) => {
             appended.push(data.name);
-            if (!Buffer.isBuffer(src)) {
+            if (Buffer.isBuffer(src)) {
+              queueMicrotask(() => archiveStream.emit('entry'));
+            } else {
+              src.once('end', () => archiveStream.emit('entry'));
               src.resume();
             }
           },

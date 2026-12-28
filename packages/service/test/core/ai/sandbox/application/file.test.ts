@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
@@ -481,10 +482,13 @@ describe('resolveSandboxDownloadTarget', () => {
 
 describe('addDirectoryToArchive', () => {
   function makeArchive(): ArchiveTarget {
-    const partial: Partial<ArchiveTarget> = {
-      append: vi.fn<ArchiveTarget['append']>().mockReturnThis()
-    };
-    return partial as ArchiveTarget;
+    const events = new EventEmitter();
+    return Object.assign(events, {
+      append: vi.fn<ArchiveTarget['append']>().mockImplementation((source) => {
+        source.once('end', () => events.emit('entry'));
+        source.resume();
+      })
+    });
   }
 
   it('逐文件把 provider download stream 交给 archive', async () => {
@@ -506,6 +510,43 @@ describe('addDirectoryToArchive', () => {
     expect(archive.append).toHaveBeenCalledTimes(2);
     expect(archive.append).toHaveBeenCalledWith(expect.anything(), { name: 'ok.py' });
     expect(readFileStream).toHaveBeenCalledWith('/workspace/ok.py');
+  });
+
+  it('下游暂停时不打开下一份文件，断连后关闭当前读取', async () => {
+    const abort = new AbortController();
+    const entries = ['one', 'two'].map((name) =>
+      makeDirectoryEntry(name, { path: '/workspace/' + name })
+    );
+    const readFileStream = vi.fn(async function* () {
+      yield new Uint8Array(1024);
+    });
+    const sandbox = makeSandbox({
+      listDirectory: vi.fn().mockResolvedValue(entries),
+      readFileStream
+    });
+    let capture!: (stream: Readable) => void;
+    const first = new Promise<Readable>((resolve) => {
+      capture = resolve;
+    });
+    const run = addDirectoryToArchive({
+      sandbox,
+      archive: Object.assign(new EventEmitter(), {
+        append: (source: Readable) => {
+          capture(source);
+          source.resume();
+        }
+      }),
+      dirPath: '/workspace',
+      archivePath: '',
+      signal: abort.signal
+    });
+    const stream = await first;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(readFileStream).toHaveBeenCalledTimes(1);
+    abort.abort();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    expect(stream.destroyed).toBe(true);
+    expect(readFileStream).toHaveBeenCalledTimes(1);
   });
 
   it('深层嵌套目录递归正确', async () => {

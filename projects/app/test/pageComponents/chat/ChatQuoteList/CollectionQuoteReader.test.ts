@@ -36,8 +36,8 @@ vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
 }));
 
-vi.mock('@/web/common/system/utils', () => ({
-  downloadFetch: mocks.downloadFetch
+vi.mock('@/web/common/system/useExportDownload', () => ({
+  useExportDownload: () => mocks.downloadFetch
 }));
 
 vi.mock('@/web/core/dataset/api', () => ({
@@ -271,14 +271,10 @@ describe('CollectionQuoteReader source action menu', () => {
     });
     expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
     expect(mocks.downloadFetch).toHaveBeenCalledWith({
-      url: '/api/core/dataset/collection/export',
-      filename: 'data.xlsx',
-      body: {
-        appId: 'app-1',
-        chatId: 'chat-1',
-        chatItemDataId: 'msg-1',
-        collectionId: 'col-virtual'
-      }
+      appId: 'app-1',
+      chatId: 'chat-1',
+      chatItemDataId: 'msg-1',
+      collectionId: 'col-virtual'
     });
 
     await act(async () => {
@@ -391,14 +387,10 @@ describe('CollectionQuoteReader source action menu', () => {
     });
     expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
     expect(mocks.downloadFetch).toHaveBeenCalledWith({
-      url: '/api/core/dataset/collection/export',
-      filename: 'data.xlsx',
-      body: {
-        outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' },
-        chatId: 'chat-1',
-        chatItemDataId: 'msg-1',
-        collectionId: 'col-virtual'
-      }
+      outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' },
+      chatId: 'chat-1',
+      chatItemDataId: 'msg-1',
+      collectionId: 'col-virtual'
     });
   });
 

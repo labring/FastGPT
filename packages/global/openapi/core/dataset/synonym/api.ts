@@ -89,9 +89,11 @@ export const DeleteDatasetSynonymQuerySchema = z.object({
     description: '页面读取到的文件版本，用于乐观并发校验'
   })
 });
-export const DownloadDatasetSynonymQuerySchema = DeleteDatasetSynonymQuerySchema.omit({
+/** 下载知识库同义词文件的签票请求体。POST /api/core/dataset/synonym/download/getDownloadTicket */
+export const DownloadDatasetSynonymBodySchema = DeleteDatasetSynonymQuerySchema.omit({
   oldFileVersion: true
 });
+export type DownloadDatasetSynonymBody = z.infer<typeof DownloadDatasetSynonymBodySchema>;
 export const DeleteDatasetSynonymResponseSchema = DatasetSynonymMutationResponseSchema.omit({
   fileName: true,
   size: true,

@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMemoizedFn } from 'ahooks';
@@ -21,7 +23,7 @@ import {
   getUsageFilterOptions,
   getUserUsages
 } from '@/web/support/wallet/usage/api';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import { toMultiSelectFilterQuery } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -330,35 +332,15 @@ export const useUsageFilterController = ({
     }));
   });
 
-  /** 导出前先校验最新范围与权限；若发生变更则刷新筛选状态并中止本次下载。 */
+  /** 签票同时校验范围与权限，只有 409 冲突时才刷新筛选状态。 */
+  const download = useExportDownload(exportPaths.exportUsage);
   const exportUsage = useMemoizedFn(
     async (mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'title'>) => {
-      const isExportCurrent = captureSnapshot({ filters: true });
+      const isExportCurrent = captureSnapshot({ filters: true, subject: true });
       const exportId = ++exportIdRef.current;
       const requestCommonFilters = commonFilters;
       setExporting(true);
-      try {
-        if (!isExportCurrent()) return;
-        const isValidateCurrent = captureSnapshot({ filters: true, subject: true });
-        const validated = await getUsageFilterOptions({
-          intent: 'validate',
-          subjectFilter: stateRef.current.subject,
-          expectedScope: stateRef.current.scope
-        });
-        if (!isValidateCurrent()) return;
-        syncQueryContext(validated.context);
-        if (validated.context.scopeChanged || validated.context.selectionChanged) return;
-        await downloadFetch({
-          url: '/api/proApi/support/wallet/usage/exportUsage',
-          filename: 'usage.xlsx',
-          body: {
-            ...requestCommonFilters,
-            ...mapping,
-            subjectFilter: stateRef.current.subject,
-            expectedScope: stateRef.current.scope
-          }
-        });
-      } catch (cause) {
+      const handleError = async (cause: unknown) => {
         if (!isExportCurrent()) return;
         const message = getErrorMessage(cause);
         if (message === 'USAGE_PERMISSION_CHANGED' || message === 'USAGE_FILTER_CHANGED') {
@@ -376,6 +358,20 @@ export const useUsageFilterController = ({
           return;
         }
         toast({ status: 'error', title: message });
+      };
+      try {
+        if (!isExportCurrent()) return;
+        await download(
+          {
+            ...requestCommonFilters,
+            ...mapping,
+            subjectFilter: stateRef.current.subject,
+            expectedScope: stateRef.current.scope
+          },
+          { isCurrent: isExportCurrent, onLateError: handleError }
+        );
+      } catch (cause) {
+        await handleError(cause);
       } finally {
         if (exportIdRef.current === exportId) setExporting(false);
       }

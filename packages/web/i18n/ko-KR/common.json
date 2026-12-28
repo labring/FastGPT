@@ -1,4 +1,5 @@
 {
+  "download_started": "다운로드가 시작되었습니다",
   "not_set": "설정 안 함",
   "share_brand": "{{systemName}} 워터마크",
   "share_brand_control": "로그인 없는 공유 링크의 브랜드 표시 제어",

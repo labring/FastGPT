@@ -116,7 +116,7 @@ const SandboxBaseShape = {
 };
 
 /**
- * 下载文件或目录 - 请求体（响应为文件流或 ZIP）
+ * 单文件下载和目录签票共用目标路径，服务端分别校验文件类型。
  */
 export const SandboxDownloadBodyRawSchema = createOutLinkChatTargetInputSchema({
   ...SandboxBaseShape,
@@ -130,7 +130,7 @@ export type SandboxDownloadRuntimeBody = z.output<typeof SandboxDownloadBodySche
 
 export const SandboxDownloadResponseSchema = z
   .string()
-  .meta({ format: 'binary', description: '文件流或 ZIP 包' });
+  .meta({ format: 'binary', description: '单文件字节流' });
 
 /* ============================================================================
  * API: 上传文件到沙盒工作区

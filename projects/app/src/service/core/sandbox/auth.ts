@@ -24,10 +24,14 @@ export type AuthSandboxSessionParams = {
   authProxy?: ChatAuthProxy;
   outLinkAuthData?: OutLinkChatAuthProps;
   per?: number;
+  exportDirectory?: boolean;
+  verifiedShare?: { shareId: string; uid: string };
 };
 
 export type SandboxSessionAuthResult = {
   uid?: string;
+  tmbId?: string;
+  shareId?: string;
   teamId: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -47,6 +51,8 @@ export async function authSandboxSession({
   customUid,
   authProxy,
   outLinkAuthData,
+  exportDirectory,
+  verifiedShare,
   per = ReadPermissionVal
 }: AuthSandboxSessionParams): Promise<SandboxSessionAuthResult> {
   if (sourceType === ChatSourceTypeEnum.skillEdit && chatId !== EDIT_DEBUG_SANDBOX_CHAT_ID) {
@@ -56,19 +62,28 @@ export async function authSandboxSession({
   // 普通 App 沙盒文件写操作区分于通用应用编辑权限：先在会话鉴权阶段按读权限解析可信凭据与绑定应用，
   // 再按实际凭据类型放行单应用 API Key 的绑定会话沙盒写，其余凭据继续严格校验应用权限，外链始终只读。
   const isAppSandboxFileWrite = sourceType === ChatSourceTypeEnum.app && per === WritePermissionVal;
-  const authResult = await authChatTargetCrud({
-    allowMissingChat: true,
-    req,
-    authToken: true,
-    authApiKey: true,
-    sourceType,
-    sourceId,
-    chatId,
-    customUid,
-    authProxy,
-    outLinkAuthData,
-    per: isAppSandboxFileWrite && !authProxy ? ReadPermissionVal : per
-  });
+  const authResult = await authChatTargetCrud(
+    {
+      allowMissingChat: true,
+      req,
+      authToken: true,
+      authApiKey: true,
+      sourceType,
+      sourceId,
+      chatId,
+      customUid,
+      authProxy,
+      outLinkAuthData,
+      per: isAppSandboxFileWrite && !authProxy ? ReadPermissionVal : per
+    },
+    ...(verifiedShare ? [verifiedShare] : [])
+  );
+  if (
+    exportDirectory &&
+    authResult.authType === AuthUserTypeEnum.outLink &&
+    (!authResult.chat || !authResult.canDownloadSource)
+  )
+    throw AppErrEnum.unAuthApp;
 
   if (
     sourceType === ChatSourceTypeEnum.app &&
@@ -81,6 +96,7 @@ export async function authSandboxSession({
   }
 
   return {
+    ...(exportDirectory ? { tmbId: authResult.tmbId, shareId: authResult.publishSource?.id } : {}),
     uid: authResult.uid,
     teamId: authResult.teamId,
     sourceType: authResult.sourceType,

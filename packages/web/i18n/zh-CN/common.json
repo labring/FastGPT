@@ -1,4 +1,5 @@
 {
+  "download_started": "已开始下载",
   "not_set": "不设置",
   "share_brand": "显示{{systemName}}标识",
   "share_brand_control": "控制是否展示免登录品牌标识",

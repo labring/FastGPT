@@ -1,4 +1,5 @@
 {
+  "download_started": "Download started",
   "not_set": "Not set",
   "share_brand": "{{systemName}} watermark",
   "share_brand_control": "Control branding display on public share links",

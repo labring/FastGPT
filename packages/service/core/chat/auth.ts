@@ -20,7 +20,7 @@ import type { AuthModeType } from '../../support/permission/type';
 import { authApp, authAppByTmbId } from '../../support/permission/app/auth';
 import { assertChatCustomUid, resolveChatProxyMember } from './identity';
 import { authSkill } from '../../support/permission/skill/auth';
-import { authOutLink } from '../../support/permission/publish/authChat';
+import { authOutLink, recheckExportShare } from '../../support/permission/publish/authChat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
 
@@ -162,17 +162,20 @@ export const assertChatAccess = ({
  * 仅应用 Key 能用 customUid 限制会话使用者；该模式缺失父会话默认拒绝，仅创建前入口显式放行。
  * 未传 customUid 保留缺失会话的兼容语义，需要已有会话的操作仍应检查返回的 chat。
  */
-export const authChatTargetCrud = async ({
-  sourceType,
-  sourceId,
-  chatId,
-  customUid,
-  authProxy,
-  allowMissingChat = false,
-  outLinkAuthData,
-  per = ReadPermissionVal,
-  ...props
-}: ChatTargetAuthParams): Promise<AuthChatTargetCrudResult> => {
+export const authChatTargetCrud = async (
+  {
+    sourceType,
+    sourceId,
+    chatId,
+    customUid,
+    authProxy,
+    allowMissingChat = false,
+    outLinkAuthData,
+    per = ReadPermissionVal,
+    ...props
+  }: ChatTargetAuthParams,
+  verifiedShare?: { shareId: string; uid: string }
+): Promise<AuthChatTargetCrudResult> => {
   /** 资源 ID 已由权限或外链配置确认后再读取会话，空结果保留新会话语义。 */
   const loadChat = async (resolvedSourceId: string) =>
     chatId
@@ -186,7 +189,7 @@ export const authChatTargetCrud = async ({
   // 使用者范围仅用于 API Key 的普通 App；不能在外链或辅助来源中被静默忽略。
   if (
     (customUid !== undefined || authProxy !== undefined) &&
-    (sourceType !== ChatSourceTypeEnum.app || outLinkAuthData)
+    (sourceType !== ChatSourceTypeEnum.app || outLinkAuthData || verifiedShare)
   ) {
     throw ChatErrEnum.unAuthChat;
   }
@@ -194,10 +197,11 @@ export const authChatTargetCrud = async ({
 
   if (
     sourceType === ChatSourceTypeEnum.app &&
-    outLinkAuthData?.shareId &&
-    outLinkAuthData.outLinkUid
+    (verifiedShare || (outLinkAuthData?.shareId && outLinkAuthData.outLinkUid))
   ) {
-    const { uid, appId, outLinkConfig } = await authOutLink({ ...outLinkAuthData, req: props.req });
+    const { uid, appId, outLinkConfig } = verifiedShare
+      ? await recheckExportShare(props.req, verifiedShare)
+      : await authOutLink({ ...outLinkAuthData!, req: props.req });
     const resolvedSourceId = String(appId);
     if (sourceId && sourceId !== resolvedSourceId) throw ChatErrEnum.unAuthChat;
     const chat = await loadChat(resolvedSourceId);

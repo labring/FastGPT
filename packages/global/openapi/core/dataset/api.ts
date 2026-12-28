@@ -806,13 +806,14 @@ export type SearchDatasetTestResponse = z.infer<typeof SearchDatasetTestResponse
  * Route: GET /api/core/dataset/exportAll
  * Description: 流式输出 XLSX 文件
  * ============================================================================ */
-export const ExportDatasetQuerySchema = z.object({
+/** 导出知识库全部数据的签票请求体。POST /api/core/dataset/exportAll/getDownloadTicket */
+export const ExportDatasetBodySchema = z.object({
   datasetId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',
     description: '知识库 ID'
   })
 });
-export type ExportDatasetQuery = z.infer<typeof ExportDatasetQuerySchema>;
+export type ExportDatasetBody = z.infer<typeof ExportDatasetBodySchema>;
 
 /* ============================================================================
  * API: 获取知识库引用权限

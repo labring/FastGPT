@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
@@ -6,6 +7,7 @@ import { authOutLinkValid } from '@fastgpt/service/support/permission/publish/au
 import { authOutLinkInit, authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth';
 import {
   authOutLink,
+  recheckExportShare,
   authOutLinkChatStart
 } from '@fastgpt/service/support/permission/publish/authChat';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
@@ -89,6 +91,17 @@ describe('authOutLink', () => {
 
   afterEach(() => {
     resetDalRepoOverrides(teamMemberRepoOverrides);
+  });
+
+  it('rechecks shared exports without replaying visitor credentials and rejects revoked links', async () => {
+    const { req } = createNextHttpContext({ method: 'GET' });
+    const share = { shareId: 'share-id', uid: 'verified-uid' };
+    await expect(recheckExportShare(req, share)).resolves.toMatchObject({ uid: share.uid });
+    vi.mocked(authOutLinkValid).mockRejectedValueOnce(OutLinkErrEnum.linkUnInvalid);
+    await expect(recheckExportShare(req, share)).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
+    expect(authOutLinkValid).toHaveBeenCalledTimes(2);
+    expect(authOutLinkInit).not.toHaveBeenCalled();
+    expect(parseHeaderCert).not.toHaveBeenCalled();
   });
 
   it('keeps anonymous links accessible without a login', async () => {

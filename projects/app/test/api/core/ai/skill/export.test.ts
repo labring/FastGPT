@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import JSZip from 'jszip';
-import handler from '@/pages/api/core/ai/skill/export';
+import { withDownloadTicket } from '@test/utils/exportDownload';
+import signExport from '@/pages/api/core/ai/skill/export/getDownloadTicket';
+import downloadExport from '@/pages/api/core/ai/skill/export';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -12,6 +14,8 @@ import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+
+const handler = withDownloadTicket(signExport, downloadExport);
 
 const skillExportMocks = vi.hoisted(() => ({
   streamSkillEditWorkspaceZipMock: vi.fn()
@@ -26,6 +30,7 @@ vi.mock(
       >();
     return {
       ...actual,
+      getSkillEditRuntimeContext: vi.fn(),
       streamSkillEditWorkspaceZip: skillExportMocks.streamSkillEditWorkspaceZipMock
     };
   }
@@ -45,6 +50,7 @@ function makeMockRes() {
 
   const res: any = Object.defineProperties(
     Object.assign(stream, {
+      removeHeader: vi.fn(),
       setHeader: vi.fn((key: string, value: any) => {
         headers[key] = value;
       }),
@@ -121,7 +127,8 @@ describe('GET /api/core/ai/skill/export', () => {
     const skillId = String(skill._id);
 
     skillExportMocks.streamSkillEditWorkspaceZipMock.mockImplementationOnce(
-      async ({ createArchive, onHeadersReady, outputStream }) => {
+      async ({ createArchive, onHeadersReady, outputStream, onLeaseAcquired }) => {
+        await onLeaseAcquired();
         onHeadersReady();
         const archive = createArchive();
         const task = pipeline(archive, outputStream);
@@ -155,9 +162,9 @@ describe('GET /api/core/ai/skill/export', () => {
     expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'application/zip');
     expect(res.setHeader).toHaveBeenCalledWith(
       'Content-Disposition',
-      expect.stringContaining("attachment; filename*=UTF-8''")
+      expect.stringContaining("filename*=UTF-8''")
     );
-    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store, no-transform');
     expect(res.status).toHaveBeenCalledWith(200);
     const exportedZip = await JSZip.loadAsync(res.bodyBuffer);
     expect(await exportedZip.file('skills/demo/SKILL.md')?.async('string')).toBe(
@@ -227,11 +234,8 @@ describe('GET /api/core/ai/skill/export', () => {
     const res = makeMockRes();
     const req = makeMockReq({ auth: user, query: { skillId: String(skill._id) } });
 
-    await handler(req, res);
-
-    expect(mockJsonRes).toHaveBeenCalledWith(res, {
-      code: 400,
-      error: 'Unsupported skill type cannot be exported'
+    await expect(handler(req, res)).resolves.toMatchObject({
+      error: { statusCode: 400, message: 'common:api_error.validation_error' }
     });
     expect(skillExportMocks.streamSkillEditWorkspaceZipMock).not.toHaveBeenCalled();
   });
@@ -246,11 +250,8 @@ describe('GET /api/core/ai/skill/export', () => {
     const res = makeMockRes();
     const req = makeMockReq({ auth: user, query: { skillId: String(skill._id) } });
 
-    await handler(req, res);
-
-    expect(mockJsonRes).toHaveBeenCalledWith(res, {
-      code: 400,
-      error: SkillErrEnum.noStorage
+    await expect(handler(req, res)).resolves.toMatchObject({
+      error: { statusCode: 400, message: SkillErrEnum.noStorage }
     });
     expect(skillExportMocks.streamSkillEditWorkspaceZipMock).not.toHaveBeenCalled();
   });

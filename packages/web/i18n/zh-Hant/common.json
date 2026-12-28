@@ -1,4 +1,5 @@
 {
+  "download_started": "已開始下載",
   "not_set": "不設定",
   "share_brand": "{{systemName}}浮水印",
   "share_brand_control": "控制是否顯示免登入品牌標識",
