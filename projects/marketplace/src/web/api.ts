@@ -3,6 +3,7 @@ import type { ToolDetailResponse } from '@/pages/api/tool/detail';
 import type { ToolListResponse as ToolVersionListResponse } from '@/pages/api/tool/versions';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import { getCurrentRequestAbortController } from '@fastgpt/web/hooks/usePaginatedRequest';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 
 export const getMarketplaceTools = async (body: ToolListBody, cancelToken?: AbortController) => {
   const signal = (cancelToken ?? getCurrentRequestAbortController())?.signal;
@@ -22,7 +23,7 @@ export const getMarketplaceToolDetail = async ({
 }: {
   toolId: string;
   version?: string;
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
 }) => {
   const params = new URLSearchParams({ toolId });
   if (version) {
@@ -38,7 +39,7 @@ export const getMarketplaceToolDetail = async ({
   return res.data as ToolDetailResponse;
 };
 
-export const getMarketplaceToolVersions = async (toolId?: string, type?: 'tool' | 'moderation') => {
+export const getMarketplaceToolVersions = async (toolId?: string, type?: MarketplacePluginType) => {
   const params = new URLSearchParams();
   if (toolId) {
     params.set('toolId', toolId);
@@ -65,7 +66,7 @@ export const getDownloadURL = async ({
 }: {
   toolId: string;
   version?: string;
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
 }) => {
   const params = new URLSearchParams({ toolId });
   if (version) {

@@ -423,7 +423,7 @@ public final class DatasetsCollectionsListRes {
 
     /**
      * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown".
+     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video", "unknown".
      */
     @JsonProperty("type")
     public String type() {

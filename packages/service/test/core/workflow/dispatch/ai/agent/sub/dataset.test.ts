@@ -4,7 +4,11 @@ import type {
   EmbeddingModelDataType,
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
-import { DatasetSearchModeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetSearchModeEnum,
+  DatasetTypeEnum,
+  SearchScoreTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,7 +38,32 @@ const {
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
-  defaultSearchDatasetData: defaultSearchDatasetDataMock
+  defaultSearchDatasetData: async (props: any) => {
+    const result = await defaultSearchDatasetDataMock(props);
+    if (result && props?.onStageUsage) {
+      if (result.queryExtensionResult) {
+        props.onStageUsage({ queryExtensionResult: result.queryExtensionResult });
+      }
+      if (result.imageCaptionResult) {
+        props.onStageUsage({ imageCaptionResult: result.imageCaptionResult });
+      }
+      if (Array.isArray(result.embeddingUsages) && result.embeddingUsages.length > 0) {
+        props.onStageUsage({ embeddingUsages: result.embeddingUsages });
+      } else if (
+        typeof result.embeddingTokens === 'number' &&
+        result.embeddingTokens > 0 &&
+        props.model
+      ) {
+        props.onStageUsage({
+          embeddingUsages: [{ model: props.model, inputTokens: result.embeddingTokens }]
+        });
+      }
+      if (typeof result.reRankInputTokens === 'number' && result.reRankInputTokens > 0) {
+        props.onStageUsage({ reRankInputTokens: result.reRankInputTokens });
+      }
+    }
+    return result;
+  }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search/vlm', () => ({
@@ -1165,6 +1194,130 @@ describe('dispatchAgentDatasetSearch', () => {
     expect(stoppedRes.usages).toEqual([
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 11 })
     ]);
+  });
+
+  it('settles completed stage usages once on Agent hybrid recall failure and forwards explicit collectionFilterMatch', async () => {
+    const embedA: EmbeddingModelDataType = {
+      modelId: 'embed-a',
+      model: 'embed-a',
+      name: 'Embed A',
+      provider: 'p',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { defaultToken: 512, maxToken: 8192, weight: 0 }
+    };
+    const rerankModel: RerankModelDataType = {
+      modelId: 'rerank-default',
+      model: 'rerank-default',
+      name: 'Rerank Default',
+      provider: 'p',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const modelHandle = createModelHandle({
+      models: [embedA, rerankModel],
+      configuredDefaultModelIds: { rerank: rerankModel.modelId },
+      revision: 1,
+      version: 'v1'
+    });
+    formatModelChars2PointsMock.mockImplementation(({ inputTokens }: { inputTokens: number }) => ({
+      totalPoints: inputTokens,
+      modelName: 'model'
+    }));
+
+    // 1. Agent 子检索原生 + 外部并行召回失败：已产生用量必须随错误返回被结算一次
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      {
+        _id: 'native_1',
+        type: 'dataset',
+        vectorModelId: embedA.modelId,
+        vectorModel: embedA.model
+      },
+      { _id: 'ext_1', type: 'externalDataset' }
+    ]);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(rerankModel);
+    defaultSearchDatasetDataMock.mockImplementationOnce(async (props) => {
+      props.onStageUsage?.({
+        embeddingUsages: [{ model: embedA, inputTokens: 45 }]
+      });
+      throw new Error('external search rejected');
+    });
+
+    const failedRes = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['hybrid failure'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'native_1',
+            name: 'Native KB',
+            type: DatasetTypeEnum.dataset,
+            vectorModel: { model: 'embed-a' }
+          },
+          {
+            datasetId: 'ext_1',
+            name: 'External KB',
+            type: DatasetTypeEnum.externalDataset,
+            vectorModel: { model: '' }
+          }
+        ],
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(failedRes.errorMessage).toContain('external search rejected');
+    expect(failedRes.usages).toEqual([
+      expect.objectContaining({ modelId: 'embed-a', inputTokens: 45 })
+    ]);
+
+    // 2. Agent 子检索显式过滤条件完整送达 defaultSearchDatasetData（不再被 externalFilter: undefined 吞掉）
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'ext_1', type: 'externalDataset' }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const explicitFilter = JSON.stringify({ tags: { $and: ['finance'] } });
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['filter check'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'ext_1',
+            name: 'External KB',
+            type: DatasetTypeEnum.externalDataset,
+            vectorModel: { model: '' }
+          }
+        ],
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        collectionFilterMatch: explicitFilter
+      }
+    });
+
+    const lastCall = defaultSearchDatasetDataMock.mock.calls.at(-1)?.[0];
+    expect(lastCall?.collectionFilterMatch).toContain('finance');
+    expect(lastCall).not.toHaveProperty('externalFilter');
   });
 });
 

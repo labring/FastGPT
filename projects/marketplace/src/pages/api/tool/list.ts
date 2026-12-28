@@ -10,6 +10,7 @@ import {
   MarketplaceOfficialSource,
   type MarketplaceSourceFilterType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 export type ToolListQuery = Record<string, never>;
@@ -17,11 +18,11 @@ export type ToolListBody = PaginationProps<{
   searchKey?: string;
   tags?: string[];
   source?: MarketplaceSourceFilterType;
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
 }>;
 
 export type ToolListItem = Omit<ToolListItemType, 'type'> & {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   downloadCount: number;
   downloadUrl: string;
   toolId: string;

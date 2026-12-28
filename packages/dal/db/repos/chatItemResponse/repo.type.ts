@@ -59,6 +59,19 @@ const ChatItemResponseQuoteEntityIdSchema = z
   .optional()
   .catch(undefined);
 
+const ChatItemResponseExternalQuoteMetadataSchema = z
+  .custom<Record<string, unknown>>(isPlainObject)
+  .pipe(
+    z.object({
+      remoteChunkId: z.string().trim().min(1).optional().catch(undefined)
+    })
+  )
+  .transform((meta): Record<string, unknown> | undefined =>
+    meta.remoteChunkId ? { remoteChunkId: meta.remoteChunkId } : undefined
+  )
+  .optional()
+  .catch(undefined);
+
 const chatItemResponsePreviewQuoteShape = {
   id: ChatItemResponseQuoteEntityIdSchema,
   collectionId: ChatItemResponseQuoteEntityIdSchema,
@@ -66,6 +79,16 @@ const chatItemResponsePreviewQuoteShape = {
   datasetId: z.string().optional().catch(undefined),
   sourceId: z.string().optional().catch(undefined),
   sourceName: z.string().optional().catch(undefined),
+  sourceUrl: z.string().optional().catch(undefined),
+  isExternalDataset: z.boolean().optional().catch(undefined),
+  remoteDocumentId: z.string().optional().catch(undefined),
+  canReadExternalSource: z.boolean().optional().catch(undefined),
+  canReadExternalChunk: z.boolean().optional().catch(undefined),
+  canDownloadExternalSource: z.boolean().optional().catch(undefined),
+  externalDatasetPluginName: z
+    .union([z.string(), z.record(z.string(), z.string())])
+    .optional()
+    .catch(undefined),
   chunkIndex: z.number().optional().catch(undefined),
   score: SearchDataResponseQuoteScoreSchema.optional().catch(undefined),
   metadata: z.record(z.string(), z.unknown()).optional().catch(undefined)
@@ -74,7 +97,26 @@ const chatItemResponsePreviewQuoteShape = {
 const ChatItemResponsePreviewQuoteItemSchema = z
   .custom<Record<string, unknown>>(isPlainObject)
   .pipe(z.object(chatItemResponsePreviewQuoteShape))
-  .transform(omitUndefinedEntries);
+  .transform((item) => {
+    const normalized = omitUndefinedEntries(item);
+    // 第三方只读知识库在 preview 中不回传分块正文 q（改由按需透传读取），并将 metadata 裁剪为仅含定位字段 remoteChunkId；
+    // 原生知识库剥离外部专属字段，保留音视频时间轴 metadata 供预览播放。
+    if (normalized.isExternalDataset === true) {
+      const sanitizedMeta = ChatItemResponseExternalQuoteMetadataSchema.parse(normalized.metadata);
+      if (sanitizedMeta) {
+        normalized.metadata = sanitizedMeta;
+      } else {
+        delete normalized.metadata;
+      }
+    } else {
+      delete normalized.remoteDocumentId;
+      delete normalized.canReadExternalSource;
+      delete normalized.canReadExternalChunk;
+      delete normalized.canDownloadExternalSource;
+      delete normalized.externalDatasetPluginName;
+    }
+    return normalized;
+  });
 export type ChatItemResponsePreviewQuoteItem = z.infer<
   typeof ChatItemResponsePreviewQuoteItemSchema
 >;
@@ -92,6 +134,9 @@ const ChatItemResponseReadQuoteItemSchema = z
   .pipe(
     z.looseObject({
       ...chatItemResponsePreviewQuoteShape,
+      q: z.string().optional().catch(undefined),
+      metadata: z.record(z.string(), z.unknown()).optional().catch(undefined),
+      externalTargetFingerprint: z.string().optional().catch(undefined),
       retrievalRank: z.number().optional().catch(undefined)
     })
   )
@@ -322,10 +367,34 @@ const ChatItemResponseQuoteAuthQuoteItemSchema = z
   .pipe(
     z.object({
       id: ChatItemResponseQuoteEntityIdSchema,
-      collectionId: ChatItemResponseQuoteEntityIdSchema
+      collectionId: ChatItemResponseQuoteEntityIdSchema,
+      datasetId: z.string().optional().catch(undefined),
+      isExternalDataset: z.boolean().optional().catch(undefined),
+      remoteDocumentId: z.string().optional().catch(undefined),
+      canReadExternalChunk: z.boolean().optional().catch(undefined),
+      canDownloadExternalSource: z.boolean().optional().catch(undefined),
+      externalTargetFingerprint: z.string().optional().catch(undefined),
+      chunkIndex: z.number().optional().catch(undefined),
+      sourceName: z.string().optional().catch(undefined),
+      metadata: ChatItemResponseExternalQuoteMetadataSchema
     })
   )
-  .transform(omitUndefinedEntries);
+  .transform((item) => {
+    const normalized = omitUndefinedEntries(item);
+    // 原生知识库引文鉴权仅需 id/collectionId；第三方外部知识库额外保留目标绑定校验与原文/分块定位最小字段。
+    if (normalized.isExternalDataset !== true) {
+      delete normalized.datasetId;
+      delete normalized.isExternalDataset;
+      delete normalized.remoteDocumentId;
+      delete normalized.canReadExternalChunk;
+      delete normalized.canDownloadExternalSource;
+      delete normalized.externalTargetFingerprint;
+      delete normalized.chunkIndex;
+      delete normalized.sourceName;
+      delete normalized.metadata;
+    }
+    return normalized;
+  });
 export type ChatItemResponseQuoteAuthQuoteItem = z.infer<
   typeof ChatItemResponseQuoteAuthQuoteItemSchema
 >;

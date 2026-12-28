@@ -13,6 +13,7 @@ import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
+import type { ExternalDatasetSearchTarget } from './externalDataset';
 
 export type DatasetSearchActor = { teamId: string; tmbId: string; isRoot: boolean };
 
@@ -21,7 +22,15 @@ export type DatasetSearchCapabilities = { metadataFilter: boolean };
 
 export type DatasetSearchDataset = Pick<
   DatasetSchemaType,
-  '_id' | 'teamId' | 'name' | 'type' | 'vectorModelId' | 'vectorModel' | 'vlmModelId' | 'vlmModel'
+  | '_id'
+  | 'teamId'
+  | 'name'
+  | 'type'
+  | 'vectorModelId'
+  | 'vectorModel'
+  | 'vlmModelId'
+  | 'vlmModel'
+  | 'externalDatasetConfig'
 >;
 
 /** 搜索只使用解析后的模型，不依赖模型目录、缓存或权限实现。 */
@@ -106,16 +115,32 @@ export type DatasetSearchEmbeddingUsage = {
   inputTokens: number;
 };
 
+/** 检索各已完成阶段的增量用量，供入口统一归集并在成功/失败/取消任一出口恰好结算一次。 */
+export type DatasetSearchCompletedStageUsage = {
+  queryExtensionResult?: SearchDatasetDataResponse['queryExtensionResult'];
+  imageCaptionResult?: SearchDatasetDataResponse['imageCaptionResult'];
+  embeddingUsages?: DatasetSearchEmbeddingUsage[];
+  reRankInputTokens?: number;
+};
+
 export type SearchDatasetDataProps = {
   histories: ChatItemMiniType[];
   teamId: string;
   uid?: string;
   tmbId?: string;
-  model: EmbeddingModelDataType;
+  model?: EmbeddingModelDataType;
   vlmModel?: LLMModelDataType;
   datasetIds: string[];
   /** 多 Embedding 模型联合检索时，按知识库指定各自的已校验 Embedding 模型；缺省时全部沿用 `model`。 */
   datasetModels?: DatasetSearchModelTarget[];
+  /** 参与本次联合召回的外部只读知识库列表；与原生库或其它外部库同轨并行召回并在统一精排阶段融合。 */
+  externalDatasets?: ExternalDatasetSearchTarget[];
+  /** 仅用于外部知识库的结构化过滤条件（当插件声明支持 `filter` 时透传，否则按能力门禁拒绝）。 */
+  externalFilter?: Record<string, unknown>;
+  /** 仅用于单外部知识库未开启本地重排时透传给插件的相似度阈值；工作流/Agent 场景传 `undefined` 以沿用上游默认阈值。 */
+  externalSimilarity?: number;
+  /** true（默认，开放检索 API）：插件不支持图片时显式拒绝；false（对话/工作流多模态）：存在文本或原生库时忽略外部库图片门禁。 */
+  strictExternalImageGate?: boolean;
   reRankQuery: string;
   // 工作流入口归一化后的文本 query。
   textQueries: string[];
@@ -167,6 +192,8 @@ export type SearchDatasetDataProps = {
   // 由检索入口经 resolveReadableCollectionIds 解析后传入，与 metadata 过滤条件取交集。
   readableCollectionIdList?: string[];
   stopSignal?: AbortSignal;
+  /** 任一检索阶段（查询扩展、图片描述、向量召回、重排）完成时即时上报增量用量，防止后续失败丢单。 */
+  onStageUsage?: (usage: DatasetSearchCompletedStageUsage) => void;
 };
 
 export type SearchDatasetDataResponse = {

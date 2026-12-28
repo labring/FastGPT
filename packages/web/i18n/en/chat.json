@@ -337,5 +337,16 @@
   "view_citations": "View Citations",
   "sandbox_connection_closed": "Sandbox connection closed",
   "sandbox_invalid_file_name": "Invalid file name",
-  "processing_parallel_tools": "Running {{count}} tools in parallel"
+  "processing_parallel_tools": "Running {{count}} tools in parallel",
+  "external_dataset_no_full_text_tip": "External knowledge bases do not support viewing full documents",
+  "external_source_load_failed": "Failed to load original source",
+  "external_source_open_link": "Open source in new tab",
+  "external_source_view": "View source",
+  "external_source_retry": "Retry",
+  "external_source_open_raw_unsupported": "This third-party knowledge base does not support opening the original file",
+  "external_source_download_failed": "Failed to download original file",
+  "external_chunk_read_unsupported": "This third-party knowledge base does not support viewing chunk content",
+  "external_chunk_not_found": "This chunk no longer exists in the third-party knowledge base",
+  "external_chunk_unavailable": "The external knowledge base plugin or configuration is unavailable",
+  "external_chunk_load_failed": "Failed to load chunk. Please try again later"
 }

@@ -1,4 +1,5 @@
 import type { ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { GetMarketplaceToolDetailQueryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getDownloadCounts } from '../downloadCount';
@@ -6,7 +7,7 @@ import { compareVersions, MARKETPLACE_TOOL_LIST_CACHE_TTL_MS, pluginRepo } from 
 import type { MarketplaceToolManifestSchemaType } from '../mongo/models/tool';
 
 export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   toolId: string;
   id: string;
   downloadCount: number;
@@ -22,7 +23,7 @@ declare global {
   var expire: Date;
 }
 
-export const getToolVersionList = async (toolId?: string, type?: 'tool' | 'moderation') => {
+export const getToolVersionList = async (toolId?: string, type?: MarketplacePluginType) => {
   const displayRecords = await (type
     ? pluginRepo.listToolVersionIndexes(toolId, type)
     : pluginRepo.listToolVersionIndexes(toolId));
@@ -78,7 +79,7 @@ const getMarketplaceChildToolsFromRecord = ({
   record: MarketplaceToolManifestSchemaType;
   isLatestVersion?: boolean;
 }) => {
-  if (record.type === 'moderation') return [];
+  if (record.type !== 'tool') return [];
   const tool = record.tool as ToolDetailType;
 
   return (tool.children ?? []).map((child) => {
@@ -114,7 +115,7 @@ const getToolListFromRepo = async ({
   version,
   latestOnly = true
 }: {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   toolId?: string;
   version?: string;
   latestOnly?: boolean;
@@ -144,7 +145,7 @@ export const getToolList = async ({
   toolId,
   version
 }: {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   toolId?: string;
   version?: string;
 } = {}) => {
@@ -153,8 +154,8 @@ export const getToolList = async ({
     return getToolListFromRepo({ type, toolId, version, latestOnly: !version });
   }
 
-  if (type === 'moderation') {
-    return getToolListFromRepo({ type: 'moderation', latestOnly: true });
+  if (type && type !== 'tool') {
+    return getToolListFromRepo({ type, latestOnly: true });
   }
 
   if (!global.toolListData || global.toolListData.length === 0 || global.expire < new Date()) {

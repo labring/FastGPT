@@ -557,7 +557,7 @@
   "core.dataset.search.ReRank": "结果重排",
   "core.dataset.search.ReRank desc": "使用重排模型来进行二次排序，可增强综合排名。",
   "core.dataset.search.auto_rerank_label": "自动",
-  "core.dataset.search.multi_embedding_auto_rerank_desc": "已选知识库包含多个索引模型，检索时将自动使用系统默认重排模型融合结果，且不应用原向量最低相关度过滤。",
+  "core.dataset.search.multi_embedding_auto_rerank_desc": "已选知识库包含多个召回源，检索时将自动使用系统默认重排模型融合结果，且不应用原向量最低相关度过滤。",
   "core.dataset.search.multi_embedding_auto_rerank_tip": "含多个索引模型，检索时将自动重排融合",
   "core.dataset.search.multi_embedding_rerank_unconfigured_tip": "系统未配置默认重排模型，请先配置或开启结果重排",
   "core.dataset.search.multi_embedding_rerank_unauthorized_tip": "无权使用默认重排模型，请先授权或开启结果重排",

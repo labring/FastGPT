@@ -1637,5 +1637,15 @@
   "team_model_max_models_per_member": "حد نماذج الفريق لكل عضو",
   "team_model_max_models_per_member_tooltip": "الحد الأقصى لعدد نماذج الفريق الخاصة التي يمكن لكل عضو تثبيتها (الافتراضي 100، والحد الأقصى 1000). يسري التغيير فورًا.",
   "team_model_max_channels_per_member": "حد قنوات الفريق لكل عضو",
-  "team_model_max_channels_per_member_tooltip": "الحد الأقصى لعدد قنوات النماذج الخاصة التي يمكن لكل عضو إنشاؤها (الافتراضي 20، والحد الأقصى 200). يسري التغيير فورًا."
+  "team_model_max_channels_per_member_tooltip": "الحد الأقصى لعدد قنوات النماذج الخاصة التي يمكن لكل عضو إنشاؤها (الافتراضي 20، والحد الأقصى 200). يسري التغيير فورًا.",
+  "account_cancellation": "إلغاء الحساب",
+  "menu_external_datasets": "قواعد المعرفة الخارجية",
+  "external_dataset_search_placeholder": "ابحث باسم أو معرّف ملحق قاعدة المعرفة الخارجية",
+  "external_dataset_install": "تثبيت ملحق",
+  "external_dataset_referenced_count": "قواعد المعرفة المرتبطة",
+  "external_dataset_status_disabled": "معطّل",
+  "external_dataset_confirm_disable": "عند التعطيل لن يمكن استخدام هذا الملحق لإنشاء أو البحث في قواعد المعرفة الخارجية. هل تريد المتابعة؟",
+  "external_dataset_disable_success": "تم تعطيل ملحق قاعدة المعرفة الخارجية",
+  "external_dataset_restore_success": "تمت استعادة ملحق قاعدة المعرفة الخارجية",
+  "external_dataset_no_plugins": "لا توجد ملحقات مثبتة لقواعد المعرفة الخارجية"
 }

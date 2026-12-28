@@ -52,7 +52,11 @@ export const isRouteVisible = (
   ) {
     return true;
   }
-  if (route === '/admin/resources/model' || route === '/admin/resources/tool') {
+  if (
+    route === '/admin/resources/model' ||
+    route === '/admin/resources/tool' ||
+    route === '/admin/resources/external_dataset'
+  ) {
     return true;
   }
   if (route === '/admin/resources/app_template') {

@@ -20,6 +20,7 @@ import { useContextSelector } from 'use-context-selector';
 import NextHead from '@/components/common/NextHead';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 const CollectionCard = dynamic(
   () => import('@/pageComponents/dataset/detail/CollectionCard/index')
@@ -103,6 +104,15 @@ const Detail = ({ datasetId, currentTab }: Props) => {
   );
   const queryParentId = router.query.parentId;
   const parentId = typeof queryParentId === 'string' ? queryParentId : '';
+  const isDetailLoaded = Boolean(datasetDetail._id && datasetDetail._id === datasetId);
+  const isExternalDataset = datasetDetail.type === DatasetTypeEnum.externalDataset;
+  const effectiveTab =
+    isExternalDataset &&
+    (currentTab === TabEnum.collectionCard ||
+      currentTab === TabEnum.dataCard ||
+      currentTab === TabEnum.import)
+      ? TabEnum.test
+      : currentTab;
 
   useRequest(
     () => {
@@ -129,37 +139,37 @@ const Detail = ({ datasetId, currentTab }: Props) => {
       {isPc ? (
         <Flex h={'100%'} py={3} pl={1} pr={3} gap={2}>
           <Flex flex={1} w={0} bg={'white'} flexDir={'column'} boxShadow={'2'} borderRadius={'md'}>
-            {currentTab !== TabEnum.import && <NavBar currentTab={currentTab} />}
+            {effectiveTab !== TabEnum.import && <NavBar currentTab={effectiveTab} />}
             {switchingNotice}
             <Box flex={'1'} overflowY={'auto'}>
-              {currentTab === TabEnum.collectionCard && (
+              {isDetailLoaded && effectiveTab === TabEnum.collectionCard && (
                 <CollectionPageContextProvider>
                   <CollectionCard />
                 </CollectionPageContextProvider>
               )}
-              {currentTab === TabEnum.test && <Test datasetId={datasetId} />}
-              {currentTab === TabEnum.dataCard && <DataCard />}
-              {currentTab === TabEnum.import && <Import />}
+              {effectiveTab === TabEnum.test && <Test datasetId={datasetId} />}
+              {isDetailLoaded && effectiveTab === TabEnum.dataCard && <DataCard />}
+              {isDetailLoaded && effectiveTab === TabEnum.import && <Import />}
             </Box>
           </Flex>
 
           {/* Slider */}
           <>
-            {currentTab === TabEnum.dataCard && (
+            {effectiveTab === TabEnum.dataCard && (
               <Flex {...sliderStyles} flex={'0 0 20rem'}>
                 <MetaDataCard datasetId={datasetId} />
               </Flex>
             )}
             {/* 仅导航目录（无真实权限）和路径未加载时不展示右栏，避免请求目录详情被拒绝后跳回根目录 */}
-            {[TabEnum.collectionCard, TabEnum.test].includes(currentTab) &&
+            {[TabEnum.collectionCard, TabEnum.test].includes(effectiveTab) &&
               !(
-                currentTab === TabEnum.collectionCard &&
+                effectiveTab === TabEnum.collectionCard &&
                 parentId &&
                 collectionFolderAccessMode !== 'read'
               ) && (
                 <Flex {...sliderStyles} flex={'0 0 17rem'}>
                   {/* 子目录浏览态右栏=该目录自身；知识库根目录右栏=知识库 Info（不变） */}
-                  {currentTab === TabEnum.collectionCard && parentId ? (
+                  {effectiveTab === TabEnum.collectionCard && parentId ? (
                     <CollectionFolderCard datasetId={datasetId} collectionId={parentId} />
                   ) : (
                     <Info datasetId={datasetId} />
@@ -171,20 +181,20 @@ const Detail = ({ datasetId, currentTab }: Props) => {
       ) : (
         <PageContainer insertProps={{ bg: 'white' }}>
           <MyBox display={'flex'} flexDirection={'column'} h={'100%'} pt={1}>
-            <NavBar currentTab={currentTab} />
+            <NavBar currentTab={effectiveTab} />
             {switchingNotice}
 
             {!!datasetDetail._id && (
               <Box flex={'1 0 0'} pb={0} overflow={'auto'}>
-                {currentTab === TabEnum.collectionCard && (
+                {effectiveTab === TabEnum.collectionCard && (
                   <CollectionPageContextProvider>
                     <CollectionCard />
                   </CollectionPageContextProvider>
                 )}
-                {currentTab === TabEnum.dataCard && <DataCard />}
-                {currentTab === TabEnum.test && <Test datasetId={datasetId} />}
-                {currentTab === TabEnum.info && <Info datasetId={datasetId} />}
-                {currentTab === TabEnum.import && <Import />}
+                {effectiveTab === TabEnum.dataCard && <DataCard />}
+                {effectiveTab === TabEnum.test && <Test datasetId={datasetId} />}
+                {effectiveTab === TabEnum.info && <Info datasetId={datasetId} />}
+                {effectiveTab === TabEnum.import && <Import />}
               </Box>
             )}
           </MyBox>

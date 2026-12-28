@@ -6,6 +6,10 @@ import type {
   GetQuoteResponseType,
   GetCollectionQuoteBodyType,
   GetCollectionQuoteResType,
+  GetExternalQuoteSourceBodyType,
+  GetExternalQuoteSourceResponseType,
+  GetExternalQuoteChunksBodyType,
+  GetExternalQuoteChunksResponseType,
   GetCollectionMediaTimelineBodyType,
   GetCollectionMediaTimelineResType,
   GetRecordsV2BodyType,
@@ -69,6 +73,18 @@ export const getCollectionQuote = (
   POST<GetCollectionQuoteResType>({
     config: { cancelToken },
     url: `/core/chat/record/getCollectionQuote`,
+    data
+  });
+
+export const getExternalQuoteSource = (data: GetExternalQuoteSourceBodyType) =>
+  POST<GetExternalQuoteSourceResponseType>({
+    url: `/core/chat/record/getExternalQuoteSource`,
+    data
+  });
+
+export const getExternalQuoteChunks = (data: GetExternalQuoteChunksBodyType) =>
+  POST<GetExternalQuoteChunksResponseType>({
+    url: `/core/chat/record/getExternalQuoteChunks`,
     data
   });
 

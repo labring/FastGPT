@@ -125,7 +125,7 @@ export const queryExtension = async ({
   query: string;
   histories: ChatItemMiniType[];
   llmModel: LLMModelDataType;
-  embeddingModel: EmbeddingModelDataType;
+  embeddingModel?: EmbeddingModelDataType;
   userKey?: OpenaiAccountType;
   teamId: string;
   generateCount?: number;
@@ -205,7 +205,7 @@ export const queryExtension = async ({
         rawQuery: query,
         extensionQueries: [],
         llmModel: llmModel.model,
-        embeddingModel: embeddingModel.model,
+        embeddingModel: embeddingModel?.model ?? '',
         requestId,
         seconds: getSeconds(),
         inputTokens: inputTokens,
@@ -232,7 +232,7 @@ export const queryExtension = async ({
         rawQuery: query,
         extensionQueries: [],
         llmModel: llmModel.model,
-        embeddingModel: embeddingModel.model,
+        embeddingModel: embeddingModel?.model ?? '',
         requestId,
         seconds: getSeconds(),
         inputTokens,
@@ -251,7 +251,25 @@ export const queryExtension = async ({
         rawQuery: query,
         extensionQueries: [],
         llmModel: llmModel.model,
-        embeddingModel: embeddingModel.model,
+        embeddingModel: embeddingModel?.model ?? '',
+        requestId,
+        seconds: getSeconds(),
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens,
+        usedUserOpenAIKey,
+        embeddingTokens: 0
+      };
+    }
+
+    // 无本地向量模型时（如第三方外部知识库）跳过向量子模优选，直接返回前 3 条改写词
+    if (!embeddingModel) {
+      return {
+        rawQuery: query,
+        extensionQueries: queries.slice(0, 3),
+        llmModel: llmModel.model,
+        embeddingModel: '',
         requestId,
         seconds: getSeconds(),
         inputTokens,
@@ -299,7 +317,7 @@ export const queryExtension = async ({
         rawQuery: query,
         extensionQueries: [],
         llmModel: llmModel.model,
-        embeddingModel: embeddingModel.model,
+        embeddingModel: embeddingModel?.model ?? '',
         requestId,
         seconds: getSeconds(),
         inputTokens,

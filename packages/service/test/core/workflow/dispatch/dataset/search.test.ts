@@ -118,7 +118,32 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
-  defaultSearchDatasetData: defaultSearchDatasetDataMock
+  defaultSearchDatasetData: async (props: any) => {
+    const result = await defaultSearchDatasetDataMock(props);
+    if (result && props?.onStageUsage) {
+      if (result.queryExtensionResult) {
+        props.onStageUsage({ queryExtensionResult: result.queryExtensionResult });
+      }
+      if (result.imageCaptionResult) {
+        props.onStageUsage({ imageCaptionResult: result.imageCaptionResult });
+      }
+      if (Array.isArray(result.embeddingUsages) && result.embeddingUsages.length > 0) {
+        props.onStageUsage({ embeddingUsages: result.embeddingUsages });
+      } else if (
+        typeof result.embeddingTokens === 'number' &&
+        result.embeddingTokens > 0 &&
+        props.model
+      ) {
+        props.onStageUsage({
+          embeddingUsages: [{ model: props.model, inputTokens: result.embeddingTokens }]
+        });
+      }
+      if (typeof result.reRankInputTokens === 'number' && result.reRankInputTokens > 0) {
+        props.onStageUsage({ reRankInputTokens: result.reRankInputTokens });
+      }
+    }
+    return result;
+  }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search/vlm', () => ({
@@ -1345,6 +1370,116 @@ describe('dispatchDatasetSearch', () => {
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 12 })
     ]);
     expect(pushTrack.datasetSearch).not.toHaveBeenCalled();
+  });
+
+  it('settles completed stage usages once on hybrid recall failure and forwards explicit collectionFilterMatch for external precheck', async () => {
+    const embedA: EmbeddingModelDataType = {
+      modelId: 'embed-a',
+      model: 'embed-a',
+      name: 'Embed A',
+      provider: 'p',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { defaultToken: 512, maxToken: 8192, weight: 0 }
+    };
+    const rerankModel: RerankModelDataType = {
+      modelId: 'rerank-default',
+      model: 'rerank-default',
+      name: 'Rerank Default',
+      provider: 'p',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const modelHandle = createModelHandle({
+      models: [embedA, rerankModel],
+      configuredDefaultModelIds: { rerank: rerankModel.modelId },
+      revision: 1,
+      version: 'v1'
+    });
+    formatModelChars2PointsMock.mockImplementation(({ inputTokens }: { inputTokens: number }) => ({
+      totalPoints: inputTokens,
+      modelName: 'model'
+    }));
+
+    // 1. 混合召回（原生 + 外部）：原生向量已完成并上报 stage usage，外部阶段随后抛错 -> 已产生用量必须结算一次且不丢失
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'native_1', type: DatasetTypeEnum.dataset, vectorModelId: embedA.modelId },
+      { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
+    ]);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(rerankModel);
+    defaultSearchDatasetDataMock.mockImplementationOnce(async (props) => {
+      props.onStageUsage?.({
+        embeddingUsages: [{ model: embedA, inputTokens: 88 }]
+      });
+      throw new Error('external plugin failed');
+    });
+
+    usagePushMock.mockClear();
+    const errRes = await runSearch({
+      datasets: [{ datasetId: 'native_1' }, { datasetId: 'ext_1' }],
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: false
+    });
+    expect(errRes[DispatchNodeResponseKeyEnum.nodeResponse]?.errorText).toBe(
+      'external plugin failed'
+    );
+    expect(usagePushMock).toHaveBeenCalledTimes(1);
+    expect(usagePushMock).toHaveBeenCalledWith([
+      expect.objectContaining({ modelId: 'embed-a', inputTokens: 88 })
+    ]);
+
+    // 2. 本地 collectionFilterMatch 仅作用于原生库（不设 externalFilter），且输出变量 quoteQA / toolResponse 剥离内部 externalTargetFingerprint
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
+    ]);
+    const internalQuote = {
+      id: 'ext-chunk-1',
+      datasetId: 'ext_1',
+      collectionId: 'external:ext_1:doc-1',
+      sourceName: 'Remote.md',
+      q: 'External snippet',
+      a: '',
+      chunkIndex: 0,
+      score: [],
+      updateTime: new Date(),
+      isExternalDataset: true,
+      externalTargetFingerprint: 'v1:must-never-leak-to-tool-output'
+    };
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [internalQuote],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const explicitFilter = JSON.stringify({ tags: { $and: ['ops'] } });
+    const searchOut = await runSearch({
+      datasets: [{ datasetId: 'ext_1' }],
+      collectionFilterMatch: explicitFilter,
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: false
+    });
+
+    const lastSearchCall = defaultSearchDatasetDataMock.mock.calls.at(-1)?.[0];
+    expect(lastSearchCall?.collectionFilterMatch).toBe(explicitFilter);
+    expect(lastSearchCall).not.toHaveProperty('externalFilter');
+    // 工作流输出变量（供 workflowTool / pluginOutput 消费）与 toolResponse 绝不可含内部指纹
+    expect(searchOut.data?.quoteQA).toHaveLength(1);
+    expect(searchOut.data?.quoteQA?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(JSON.stringify(searchOut[DispatchNodeResponseKeyEnum.toolResponse])).not.toContain(
+      'externalTargetFingerprint'
+    );
+    // nodeResponse.quoteList 保留供 DB quoteAuth 持久化（出站层统一裁剪）
+    expect(searchOut[DispatchNodeResponseKeyEnum.nodeResponse]?.quoteList?.[0]).toMatchObject({
+      id: 'ext-chunk-1',
+      externalTargetFingerprint: 'v1:must-never-leak-to-tool-output'
+    });
   });
 });
 

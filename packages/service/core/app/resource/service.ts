@@ -730,12 +730,17 @@ export const extractSelectedToolResources = async ({
   return resources;
 };
 
+type AutoRerankCandidateGroup = {
+  datasetIds: string[];
+  isFullTextRecall: boolean;
+};
+
 /**
- * 扫描静态绑定 >=2 个知识库且未显式开启重排、非纯全文模式的节点，
- * 收集可能触发跨 Embedding 自动默认重排的知识库 ID 分组（与 `workflow-core` 共用同一份节点扫描逻辑）。
+ * 扫描静态绑定 >=2 个知识库且未显式开启重排的节点，
+ * 收集可能触发多召回源自动默认重排的知识库 ID 分组（含全文模式标记，待查库拿到真实 `dataset.type` 后精确判定）。
  */
-const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] => {
-  const groups: string[][] = [];
+const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): AutoRerankCandidateGroup[] => {
+  const groups: AutoRerankCandidateGroup[] = [];
 
   for (const node of nodes) {
     if (!isPlainObjectRecord(node)) continue;
@@ -743,13 +748,13 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
       .map(toExtractableInput)
       .filter((input): input is FlowNodeInputItemType => Boolean(input));
 
-    for (const { value } of collectStaticAutoRerankDatasetInputs({
+    for (const { value, isFullTextRecall } of collectStaticAutoRerankDatasetInputs({
       flowNodeType: node.flowNodeType,
       inputs: extractableInputs
     })) {
       const datasetIds = extractDatasetIdValues(value);
       if (datasetIds.length >= 2) {
-        groups.push(datasetIds);
+        groups.push({ datasetIds, isFullTextRecall: Boolean(isFullTextRecall) });
       }
     }
   }
@@ -757,20 +762,25 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
   return groups;
 };
 
-/** 判断候选知识库组中是否存在至少一组包含 `>= 2` 种不同 Embedding 模型的活跃知识库。 */
+/**
+ * 判断候选知识库组中是否存在至少一组需要自动默认重排的活跃知识库组合：
+ * - 非全文模式：同一组内存在 `>= 2` 个独立召回源（不同 Embedding 模型或外部知识库）；
+ * - 全文模式：仅凭数据库真实 `dataset.type` 判定——纯原生知识库合并为 1 个召回源无需重排，
+ *   含外部知识库的跨源组合（原生+外部或多外部，共 `>= 2` 个召回源）即使省略静态 `type` 也必须纳入自动重排快照。
+ */
 const hasCrossEmbeddingDatasetGroup = async ({
   candidateGroups,
   teamId,
   resolveHandle,
   tx
 }: {
-  candidateGroups: readonly string[][];
+  candidateGroups: readonly AutoRerankCandidateGroup[];
   teamId: string;
   resolveHandle: ModelHandle;
   tx?: DbSession;
 }): Promise<boolean> => {
   if (candidateGroups.length === 0) return false;
-  const allDatasetIds = Array.from(new Set(candidateGroups.flat()));
+  const allDatasetIds = Array.from(new Set(candidateGroups.flatMap((group) => group.datasetIds)));
   if (allDatasetIds.length < 2) return false;
 
   const datasetModelRefs = await injectRepo(DatasetRepoToken).listActiveIndexModelRefsByIds({
@@ -782,8 +792,17 @@ const hasCrossEmbeddingDatasetGroup = async ({
     return false;
   }
 
-  const datasetModelIdMap = new Map<string, string>();
+  const datasetSourceKeyMap = new Map<string, string>();
+  const externalDatasetIdSet = new Set<string>();
+  const nativeDatasetIdSet = new Set<string>();
   for (const dataset of datasetModelRefs) {
+    const normalizedId = normalizeEntityId(String(dataset._id));
+    if (dataset.type === 'externalDataset') {
+      externalDatasetIdSet.add(normalizedId);
+      datasetSourceKeyMap.set(normalizedId, `external:${normalizedId}`);
+      continue;
+    }
+    nativeDatasetIdSet.add(normalizedId);
     const ref = {
       modelId: dataset.vectorModelId,
       model: dataset.vectorModel
@@ -794,17 +813,31 @@ const hasCrossEmbeddingDatasetGroup = async ({
         ? normalizeEntityId(dataset.vectorModelId)
         : dataset.vectorModel?.trim());
     if (resolvedModelId) {
-      datasetModelIdMap.set(normalizeEntityId(String(dataset._id)), resolvedModelId);
+      datasetSourceKeyMap.set(normalizedId, `embedding:${resolvedModelId}`);
     }
   }
 
-  return candidateGroups.some((groupIds) => {
-    const distinctModels = new Set<string>();
-    for (const id of groupIds) {
-      const modelId = datasetModelIdMap.get(id);
-      if (modelId) {
-        distinctModels.add(modelId);
-        if (distinctModels.size >= 2) return true;
+  return candidateGroups.some(({ datasetIds, isFullTextRecall }) => {
+    if (isFullTextRecall) {
+      let hasNative = false;
+      let externalCount = 0;
+      for (const id of datasetIds) {
+        if (externalDatasetIdSet.has(id)) {
+          externalCount += 1;
+        } else if (nativeDatasetIdSet.has(id)) {
+          hasNative = true;
+        }
+      }
+      // 纯原生全文模式（externalCount === 0）不要求自动重排；含外部库且总源数 >= 2 时必须记录默认重排快照。
+      return externalCount > 0 && (hasNative ? 1 : 0) + externalCount >= 2;
+    }
+
+    const distinctSources = new Set<string>();
+    for (const id of datasetIds) {
+      const sourceKey = datasetSourceKeyMap.get(id);
+      if (sourceKey) {
+        distinctSources.add(sourceKey);
+        if (distinctSources.size >= 2) return true;
       }
     }
     return false;
@@ -812,9 +845,9 @@ const hasCrossEmbeddingDatasetGroup = async ({
 };
 
 /**
- * 为静态绑定多 Embedding 知识库且未显式开启重排的节点/工具补录全局系统默认 Rerank 到应用资源快照：
- * 1. 仅当存在静态 >=2 库非全文节点或工具配置时才批量窄投影查询 1 次知识库索引模型；
- * 2. 确认同一节点/工具配置内确有 >=2 种不同 Embedding 模型后，严格读取全局系统默认 Rerank（不回退次选模型）；
+ * 为静态绑定多召回源知识库且未显式开启重排的节点/工具补录全局系统默认 Rerank 到应用资源快照：
+ * 1. 仅当存在静态 >=2 库未显式开启重排的节点或工具配置时才批量窄投影查询 1 次知识库索引模型；
+ * 2. 基于数据库真实 `dataset.type` 与 Embedding 模型确认同一组确需自动重排后，严格读取全局系统默认 Rerank（不回退次选模型）；
  * 3. `requireAutoRerank = true`（正式发布/调试）：未配置全局默认重排时直接抛配置错误阻断；
  * 4. 只要系统已配置全局默认重排，草稿保存与正式发布均统一提取该依赖，再交由 `resolveAppResourcesByPermission`
  *    按基线区分继承（kept）与新增（added：草稿静默过滤、发布阻断报错），避免协作者自动保存误删已继承的默认重排授权。
@@ -838,7 +871,10 @@ const extractAutoRerankResources = async ({
     return { resources: [] };
   }
 
-  const candidateGroups = [...collectAutoRerankDatasetGroups(nodes), ...extraDatasetGroups];
+  const candidateGroups: AutoRerankCandidateGroup[] = [
+    ...collectAutoRerankDatasetGroups(nodes),
+    ...extraDatasetGroups.map((datasetIds) => ({ datasetIds, isFullTextRecall: false }))
+  ];
   if (candidateGroups.length === 0) {
     return { resources: [] };
   }
@@ -1090,7 +1126,10 @@ const resolvePreservedUnresolvedToolResources = async ({
       if (
         baselineModelIds.has(normalizedDefaultId) &&
         (await hasCrossEmbeddingDatasetGroup({
-          candidateGroups: preservedDatasetGroups,
+          candidateGroups: preservedDatasetGroups.map((datasetIds) => ({
+            datasetIds,
+            isFullTextRecall: false
+          })),
           teamId,
           resolveHandle,
           tx

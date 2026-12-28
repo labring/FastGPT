@@ -79,6 +79,7 @@ const ProcessingGroup = ({
   isLastChild,
   isChatting,
   allowedCitationIds,
+  externalQuoteMap,
   onOpenCiteModal
 }: AIChatBubbleContentProps & {
   items: IndexedAIChatValue[];
@@ -121,6 +122,7 @@ const ProcessingGroup = ({
               isChatting={isChatting}
               onOpenCiteModal={onOpenCiteModal}
               allowedCitationIds={allowedCitationIds}
+              externalQuoteMap={externalQuoteMap}
               wrapProcessing={false}
               showAnswer={false}
               showInteractive={false}

@@ -186,6 +186,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'node-1',
+            nodeId: 'node-1',
+            moduleName: 'AI Chat',
             moduleType: FlowNodeTypeEnum.chatNode,
             errorText: 'Different error'
           }
@@ -200,6 +202,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'llm-node',
+            nodeId: 'llm-node',
+            moduleName: 'AI Chat',
             moduleType: FlowNodeTypeEnum.chatNode,
             error: { message: 'OpenAI API key expired' }
           }
@@ -214,11 +218,80 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'sandbox-tool-node',
+            nodeId: 'sandbox-tool-node',
+            moduleName: 'Tool',
             moduleType: FlowNodeTypeEnum.tool,
             errorText: 'Tool error: file not found'
           }
         ]
       })
     ).toBeUndefined();
+  });
+});
+
+describe('workflowTool public share quote clipping and internal fingerprint stripping (#1/#16)', () => {
+  const externalQuote = {
+    id: 'ext-1',
+    datasetId: '507f1f77bcf86cd799439011',
+    collectionId: 'external:507f1f77bcf86cd799439011:doc-1',
+    sourceName: 'Remote.md',
+    q: 'external secret snippet',
+    a: '',
+    chunkIndex: 0,
+    score: [],
+    isExternalDataset: true,
+    sourceUrl: 'https://internal.example.org/doc-1',
+    externalTargetFingerprint: 'v1:internal-fp',
+    metadata: { remoteChunkId: 'rc-1', internalNote: 'sample' }
+  };
+
+  const toolNode: ChatHistoryItemResType = {
+    id: 'tool-ds-1',
+    nodeId: 'ds-node',
+    moduleName: '知识库搜索',
+    moduleType: FlowNodeTypeEnum.datasetSearchNode,
+    runningTime: 0.4,
+    pluginOutput: { answer: 'done' },
+    quoteList: [externalQuote],
+    retrievalResults: [{ ...externalQuote, id: 'ext-cand' }]
+  };
+
+  it('prunes uncited external quotes, metadata and internal fingerprint for workflowTool public share while keeping tool output', () => {
+    const restricted = filterWorkflowFinalResponseData({
+      responseData: [toolNode],
+      responseAllData: true,
+      isPublicShare: true,
+      responseDetail: true,
+      showFullText: false,
+      aiResponseValue: [{ text: { content: 'done without citations' } }]
+    });
+
+    expect(restricted[0]?.pluginOutput).toEqual({ answer: 'done' });
+    expect(restricted[0]?.quoteList).toEqual([]);
+    expect(restricted[0]?.retrievalResults).toBeUndefined();
+
+    const hiddenCite = filterWorkflowFinalResponseData({
+      responseData: [toolNode],
+      responseAllData: true,
+      isPublicShare: true,
+      responseDetail: false,
+      showFullText: false,
+      aiResponseValue: [{ text: { content: 'cited [ext-1](CITE)' } }]
+    });
+    expect(hiddenCite[0]?.quoteList).toBeUndefined();
+    expect(hiddenCite[0]?.retrievalResults).toBeUndefined();
+  });
+
+  it('strips internal externalTargetFingerprint on authenticated full workflow responses', () => {
+    const internal = filterWorkflowFinalResponseData({
+      responseData: [toolNode],
+      responseAllData: true,
+      isPublicShare: false,
+      canReadModerationRecords: true
+    });
+
+    expect(internal[0]?.quoteList?.[0]?.id).toBe('ext-1');
+    expect(internal[0]?.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(internal[0]?.retrievalResults?.[0]).not.toHaveProperty('externalTargetFingerprint');
   });
 });

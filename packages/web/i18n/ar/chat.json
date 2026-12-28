@@ -337,5 +337,16 @@
   "view_citations": "عرض الاستشهادات",
   "sandbox_connection_closed": "أُغلق اتصال البيئة المعزولة",
   "sandbox_invalid_file_name": "اسم الملف غير صالح",
-  "processing_parallel_tools": "جارٍ تشغيل {{count}} أدوات بالتوازي"
+  "processing_parallel_tools": "جارٍ تشغيل {{count}} أدوات بالتوازي",
+  "external_dataset_no_full_text_tip": "لا تدعم قواعد المعرفة الخارجية عرض المستند الأصلي",
+  "external_source_load_failed": "تعذر تحميل النص الأصلي",
+  "external_source_open_link": "فتح المصدر في علامة تبويب جديدة",
+  "external_source_view": "عرض المصدر",
+  "external_source_retry": "إعادة المحاولة",
+  "external_source_open_raw_unsupported": "لا تدعم قاعدة المعرفة الخارجية هذه فتح الملف الأصلي",
+  "external_source_download_failed": "تعذر تنزيل الملف الأصلي",
+  "external_chunk_read_unsupported": "لا تدعم قاعدة المعرفة الخارجية هذه عرض محتوى الأجزاء",
+  "external_chunk_not_found": "لم يعد هذا الجزء موجودًا في قاعدة المعرفة الخارجية",
+  "external_chunk_unavailable": "إضافة أو إعدادات قاعدة المعرفة الخارجية غير متاحة لقراءة الجزء",
+  "external_chunk_load_failed": "تعذر تحميل الجزء، يُرجى المحاولة لاحقًا"
 }

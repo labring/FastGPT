@@ -557,7 +557,7 @@
   "core.dataset.search.ReRank": "Yeniden sıralama",
   "core.dataset.search.ReRank desc": "İkincil sıralama için rerank modeli kullanır, genel sıralamayı iyileştirebilir.",
   "core.dataset.search.auto_rerank_label": "Otomatik",
-  "core.dataset.search.multi_embedding_auto_rerank_desc": "Seçilen bilgi tabanları birden fazla gömme modeli kullanıyor. Arama, ham vektör benzerlik eşiğini uygulamadan sonuçları sistem varsayılan yeniden sıralama modeliyle otomatik olarak birleştirir.",
+  "core.dataset.search.multi_embedding_auto_rerank_desc": "Seçilen bilgi tabanları birden fazla geri getirme kaynağı içeriyor. Arama, ham vektör benzerlik eşiğini uygulamadan sonuçları sistem varsayılan yeniden sıralama modeliyle otomatik olarak birleştirir.",
   "core.dataset.search.multi_embedding_auto_rerank_tip": "Birden fazla gömme modeli seçildi; aramada sonuçlar otomatik yeniden sıralanır.",
   "core.dataset.search.multi_embedding_rerank_unconfigured_tip": "Varsayılan yeniden sıralama modeli yok; önce yapılandırın veya yeniden sıralamayı açın",
   "core.dataset.search.multi_embedding_rerank_unauthorized_tip": "Varsayılan yeniden sıralama modeli izni yok; izin isteyin veya yeniden sıralamayı açın",

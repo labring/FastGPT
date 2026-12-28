@@ -1,0 +1,43 @@
+import { NextAPI } from '@/service/middleware/entry';
+import {
+  GetAdminExternalDatasetPluginListResponseSchema,
+  type GetAdminExternalDatasetPluginListResponseType
+} from '@fastgpt/global/openapi/core/plugin/admin/externalDataset/api';
+import type { ApiRequestProps } from '@fastgpt/next/type';
+import { getLocale } from '@fastgpt/service/common/middle/i18n';
+import {
+  countExternalDatasetsByPluginId,
+  getExternalDatasetPluginOrder,
+  sortExternalDatasetPlugins
+} from '@fastgpt/service/core/dataset/externalDataset/service';
+import { listExternalDatasetPlugins } from '@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset';
+import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
+
+/** 管理员查看全部已安装（含已停用）第三方知识库插件及当前被引用的知识库数量。 */
+export async function handler(
+  req: ApiRequestProps
+): Promise<GetAdminExternalDatasetPluginListResponseType> {
+  await authSystemAdmin({ req });
+  const lang = req.headers ? getLocale(req) : undefined;
+  const [plugins, pluginOrder] = await Promise.all([
+    listExternalDatasetPlugins({ lang, includeDisabled: true }),
+    getExternalDatasetPluginOrder()
+  ]);
+  const orderedPlugins = sortExternalDatasetPlugins(plugins, pluginOrder);
+
+  const list = await Promise.all(
+    orderedPlugins.map(async (plugin) => ({
+      pluginId: plugin.pluginId,
+      version: plugin.version,
+      name: plugin.name,
+      description: plugin.description,
+      avatar: 'icon' in plugin ? (plugin as { icon?: string }).icon : undefined,
+      installationStatus: plugin.installationStatus,
+      referencedDatasetCount: await countExternalDatasetsByPluginId(plugin.pluginId)
+    }))
+  );
+
+  return GetAdminExternalDatasetPluginListResponseSchema.parse(list);
+}
+
+export default NextAPI(handler);

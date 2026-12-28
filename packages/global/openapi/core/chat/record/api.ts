@@ -169,6 +169,200 @@ export const GetCollectionQuoteResSchema = z.object({
 export type GetCollectionQuoteResType = z.infer<typeof GetCollectionQuoteResSchema>;
 
 /* ============================================================================
+ * API: 按需代理拉取外部知识库引用原文
+ * Route: POST /api/core/chat/record/getExternalQuoteSource
+ * Method: POST
+ * Description: 校验对话权限、全文可见性及当条消息引用白名单后，通过外部知识库插件按需拉取原文分块、纯文本或安全预览链接
+ * Tags: ['Chat', 'Read']
+ * ============================================================================ */
+
+const ExternalQuoteSourceBodyPropsSchema = {
+  chatId: ChatIdSchema.min(1).meta({ example: 'chat_abc123', description: '会话 ID' }),
+  chatItemDataId: z.string().min(1).max(256).meta({
+    example: 'item_abc123',
+    description: '对话消息 dataId'
+  }),
+  datasetId: ObjectIdSchema.meta({
+    example: '68ad85a7463006c963799a05',
+    description: '外部知识库 ID'
+  }),
+  documentId: z.string().trim().min(1).max(512).meta({
+    example: 'doc-12345',
+    description: '外部知识库远端文档 ID'
+  }),
+  quoteId: z.string().trim().min(1).max(256).optional().meta({
+    example: 'ext-12345678-abcdef0123456789',
+    description: '命中的外部引用分块 ID（用于定位与高亮）'
+  }),
+  page: z.number().int().min(1).default(1).meta({
+    example: 1,
+    description: '分页页码（从 1 开始）'
+  }),
+  pageSize: z.number().int().min(1).max(50).default(20).meta({
+    example: 20,
+    description: '每页分块数，默认 20，范围 [1, 50]'
+  })
+};
+
+export const GetExternalQuoteSourceBodyRawSchema = createOutLinkChatTargetInputSchema(
+  ExternalQuoteSourceBodyPropsSchema
+);
+export const GetExternalQuoteSourceBodySchema = GetExternalQuoteSourceBodyRawSchema.transform(
+  transformChatAuthTargetInput
+);
+export type GetExternalQuoteSourceBodyType = z.infer<typeof GetExternalQuoteSourceBodyRawSchema>;
+export type GetExternalQuoteSourceBodyRuntimeType = z.infer<
+  typeof GetExternalQuoteSourceBodySchema
+>;
+
+const ExternalQuoteSourcePreviewChunkSchema = z.object({
+  id: z.string().optional().meta({ description: '远端分块 ID（用于命中高亮定位）' }),
+  content: z.string().meta({ description: '分块正文内容' }),
+  chunkIndex: z.number().int().optional().meta({ description: '分块序号' }),
+  title: z.string().optional().meta({ description: '分块标题' })
+});
+
+const ExternalQuoteSourceMimeTypeSchema = strictEnum(['text/plain', 'text/markdown'] as const, {
+  reason: '外部原文纯文本预览仅支持明确声明的文本或 Markdown MIME 类型'
+});
+
+export const GetExternalQuoteSourceResponseSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('chunks'),
+      documentId: z.string().meta({ description: '远端文档 ID' }),
+      title: z.string().optional().meta({ description: '文档标题' }),
+      sourceUrl: z.string().optional().meta({ description: '安全的 http/https 原文链接' }),
+      chunks: z
+        .array(ExternalQuoteSourcePreviewChunkSchema)
+        .meta({ description: '分页原文分块列表' }),
+      total: z.number().int().optional().meta({ description: '总分块数' }),
+      page: z.number().int().optional().meta({ description: '当前页码' }),
+      pageSize: z.number().int().optional().meta({ description: '每页分块数' }),
+      hasMore: z.boolean().optional().meta({ description: '是否还有下一页' })
+    }),
+    z.object({
+      kind: z.literal('text'),
+      documentId: z.string().meta({ description: '远端文档 ID' }),
+      title: z.string().optional().meta({ description: '文档标题' }),
+      sourceUrl: z.string().optional().meta({ description: '安全的 http/https 原文链接' }),
+      content: z.string().meta({ description: '原文纯文本或 Markdown 内容' }),
+      mimeType: ExternalQuoteSourceMimeTypeSchema.optional().meta({ description: '文本 MIME 类型' })
+    }),
+    z.object({
+      kind: z.literal('url'),
+      documentId: z.string().meta({ description: '远端文档 ID' }),
+      title: z.string().optional().meta({ description: '文档标题' }),
+      url: z.string().meta({ description: '安全的 http/https 原文预览链接' })
+    })
+  ])
+  .meta({ description: '经服务端白名单裁剪后的外部知识库原文预览响应' });
+export type GetExternalQuoteSourceResponseType = z.infer<
+  typeof GetExternalQuoteSourceResponseSchema
+>;
+
+/* ============================================================================
+ * API: 按需透传读取外部知识库单个或多个命中分块正文
+ * Route: POST /api/core/chat/record/getExternalQuoteChunks
+ * Method: POST
+ * Description: 校验对话权限与消息实际引用白名单后，由服务端按 quoteId 还原远端分块身份并直接透传外部知识库插件 getChunk 返回正文（无服务端缓存）
+ * Tags: ['Chat', 'Read']
+ * ============================================================================ */
+
+const ExternalQuoteChunksBodyPropsSchema = {
+  chatId: ChatIdSchema.min(1).meta({ example: 'chat_abc123', description: '会话 ID' }),
+  chatItemDataId: z.string().min(1).max(256).meta({
+    example: 'item_abc123',
+    description: '对话消息 dataId'
+  }),
+  quoteIds: z
+    .array(z.string().trim().min(1).max(256))
+    .min(1)
+    .max(30)
+    .meta({
+      example: ['ext-12345678-abcdef0123456789'],
+      description: '要按需读取正文的外部引用分块 ID 列表（最多 30 条）'
+    })
+};
+
+export const GetExternalQuoteChunksBodyRawSchema = createOutLinkChatTargetInputSchema(
+  ExternalQuoteChunksBodyPropsSchema
+);
+export const GetExternalQuoteChunksBodySchema = GetExternalQuoteChunksBodyRawSchema.transform(
+  transformChatAuthTargetInput
+);
+export type GetExternalQuoteChunksBodyType = z.infer<typeof GetExternalQuoteChunksBodyRawSchema>;
+
+const ExternalQuoteChunkStatusSchema = strictEnum(
+  ['ok', 'unsupported', 'not_found', 'unavailable', 'error'] as const,
+  {
+    reason: '外部知识库分块透传结果状态决定前端展示策略，不可静默降级'
+  }
+);
+
+const ExternalQuoteChunkItemSchema = z.object({
+  quoteId: z.string().meta({
+    example: 'ext-12345678-abcdef0123456789',
+    description: '引用分块 ID'
+  }),
+  status: ExternalQuoteChunkStatusSchema.meta({
+    example: 'ok',
+    description: '分块透传读取结果状态'
+  }),
+  q: z.string().optional().meta({
+    example: '差旅报销需在出差返程后 15 个自然日内提交。',
+    description: '分块正文内容（status=ok 时返回）'
+  }),
+  title: z.string().optional().meta({ example: '第三章 报销时限', description: '分块标题' }),
+  chunkIndex: z.number().int().optional().meta({ example: 1, description: '分块序号' }),
+  sourceName: z.string().optional().meta({ example: '差旅制度.pdf', description: '来源文档名称' })
+});
+export type ExternalQuoteChunkItemType = z.infer<typeof ExternalQuoteChunkItemSchema>;
+
+export const GetExternalQuoteChunksResponseSchema = z
+  .object({
+    items: z.array(ExternalQuoteChunkItemSchema).meta({ description: '按请求顺序返回的分块结果' })
+  })
+  .meta({ description: '外部知识库分块按需透传读取响应' });
+export type GetExternalQuoteChunksResponseType = z.infer<
+  typeof GetExternalQuoteChunksResponseSchema
+>;
+
+/* ============================================================================
+ * API: 代理下载外部知识库引用文档原始文件
+ * Route: POST /api/core/chat/record/downloadExternalQuoteSource
+ * Method: POST
+ * Description: 校验对话权限、全文展示与原文下载开关及消息实际引用白名单后，由服务端通过外部知识库插件 downloadDocument 下载原始文件流
+ * Tags: ['Chat', 'Read']
+ * ============================================================================ */
+
+const DownloadExternalQuoteSourceBodyPropsSchema = {
+  chatId: ChatIdSchema.min(1).meta({ example: 'chat_abc123', description: '会话 ID' }),
+  chatItemDataId: z.string().min(1).max(256).meta({
+    example: 'item_abc123',
+    description: '对话消息 dataId'
+  }),
+  datasetId: ObjectIdSchema.meta({
+    example: '68ad85a7463006c963799a05',
+    description: '外部知识库 ID'
+  }),
+  documentId: z.string().trim().min(1).max(512).meta({
+    example: 'doc-12345',
+    description: '外部知识库远端文档 ID'
+  }),
+  quoteId: z.string().trim().min(1).max(256).optional().meta({
+    example: 'ext-12345678-abcdef0123456789',
+    description: '命中的外部引用分块 ID'
+  })
+};
+
+export const DownloadExternalQuoteSourceBodyRawSchema = createOutLinkChatTargetInputSchema(
+  DownloadExternalQuoteSourceBodyPropsSchema
+);
+export const DownloadExternalQuoteSourceBodySchema =
+  DownloadExternalQuoteSourceBodyRawSchema.transform(transformChatAuthTargetInput);
+
+/* ============================================================================
  * API: 获取对话引用集合轻量音视频时间轴
  * Route: POST /api/core/chat/record/getCollectionMediaTimeline
  * Method: POST

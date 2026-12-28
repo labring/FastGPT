@@ -2,6 +2,7 @@ import type { AppResource } from '@fastgpt/global/core/app/type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ModelHandle } from '../ai/model/catalog/handle';
 import { findDatasetIndexModelReferences } from './entity';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type {
   EmbeddingModelDataType,
@@ -12,11 +13,11 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isProVersion } from '../../common/system/constants';
 import { getTeamModelHandle } from '../ai/model/catalog/service';
 import { computeDatasetModelIssues, createReferenceModelLookup } from '../ai/model/issue';
 import type { DatasetModelAuthContext } from './collection/controller';
+import { assertWritableDataset } from './externalDataset/service';
 import { getAuthorizedModelIds } from '../../support/permission/model/auth';
 
 type DatasetModelFields = Pick<
@@ -106,6 +107,7 @@ export const getDatasetModelAuthContext = async ({
   tmbId: string;
   isRoot: boolean;
 }): Promise<DatasetModelAuthContext> => {
+  assertWritableDataset(dataset);
   const modelHandle = await getTeamModelHandle({ teamId });
   const authorizedIds = await getAuthorizedModelIds({
     actor: { teamId, tmbId, isRoot },
@@ -160,6 +162,8 @@ export const assertAppDatasetIndexModelsAvailable = async ({
   const datasets = await findDatasetIndexModelReferences({ datasetIds, teamId, tx });
 
   datasets.forEach((dataset) => {
+    // 第三方只读知识库无本地向量索引模型，跳过 embedding 校验。
+    if (dataset.type === DatasetTypeEnum.externalDataset) return;
     embeddingModels.set(
       normalizeEntityId(String(dataset._id)),
       modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {

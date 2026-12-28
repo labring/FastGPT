@@ -325,12 +325,14 @@ export const buildMarketplaceDisplayTools = ({
   tools,
   allTags,
   language,
+  activeTab,
   installedFilter = false,
   systemInstalledPlugins
 }: {
   tools?: readonly MarketplaceToolListItemType[];
   allTags: readonly SystemPluginToolTagType[];
   language: string;
+  activeTab?: MarketplacePluginType;
   installedFilter?: boolean;
   systemInstalledPlugins?: MarketplaceInstalledPlugins<MarketplaceDisplayInstalledPlugin>;
 }): ToolCardItemType[] => {
@@ -339,6 +341,10 @@ export const buildMarketplaceDisplayTools = ({
   return tools
     .flatMap((tool): ToolCardItemType[] => {
       if (tool.type === UNKNOWN_ENUM_VALUE) {
+        return [];
+      }
+      // 兼容旧版未实现 type 筛选的远端市场：防止在外部知识库/内容审核 Tab 下错展示系统工具
+      if (activeTab && tool.type !== activeTab) {
         return [];
       }
 

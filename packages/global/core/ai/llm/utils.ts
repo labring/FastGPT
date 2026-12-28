@@ -8,7 +8,9 @@ export const removeDatasetCiteText = (text: string, retainDatasetCite: DatasetCi
   const visible =
     retainDatasetCite === true
       ? content
-      : content.replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '');
+      : content
+          .replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '')
+          .replace(/[\[【][^\[\]【】()\s]+[\]】]\((?:CITE|QUOTE)\)/gi, '');
   return visible.replace(/[\[【]id[\]】]\(CITE\)/g, '');
 };
 

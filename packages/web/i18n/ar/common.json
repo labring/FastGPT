@@ -557,7 +557,7 @@
   "core.dataset.search.ReRank": "إعادة الترتيب",
   "core.dataset.search.ReRank desc": "استخدم نموذج إعادة الترتيب للفرز الثانوي لتحسين الترتيب الشامل.",
   "core.dataset.search.auto_rerank_label": "تلقائي",
-  "core.dataset.search.multi_embedding_auto_rerank_desc": "تستخدم قواعد المعرفة المحددة عدة نماذج تضمين. سيقوم البحث تلقائياً بدمج النتائج باستخدام نموذج إعادة الترتيب الافتراضي للنظام دون تطبيق حد التشابه المتجهي الأصلي.",
+  "core.dataset.search.multi_embedding_auto_rerank_desc": "تشتمل قواعد المعرفة المحددة على عدة مصادر استرجاع. سيقوم البحث تلقائياً بدمج النتائج باستخدام نموذج إعادة الترتيب الافتراضي للنظام دون تطبيق حد التشابه المتجهي الأصلي.",
   "core.dataset.search.multi_embedding_auto_rerank_tip": "تم تحديد عدة نماذج تضمين؛ سيتم إعادة ترتيب النتائج ودمجها تلقائيًا عند البحث.",
   "core.dataset.search.multi_embedding_rerank_unconfigured_tip": "لم يتم تكوين نموذج إعادة ترتيب افتراضي؛ قم بتكوينه أو فعّل إعادة الترتيب أولاً",
   "core.dataset.search.multi_embedding_rerank_unauthorized_tip": "لا يوجد إذن لنموذج إعادة الترتيب الافتراضي؛ اطلب الصلاحية أو فعّل إعادة الترتيب أولاً",

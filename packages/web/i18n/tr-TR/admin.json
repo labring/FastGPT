@@ -1642,5 +1642,15 @@
   "team_model_max_models_per_member": "Üye başına ekip modeli sınırı",
   "team_model_max_models_per_member_tooltip": "Her ekip üyesinin kurabileceği maksimum özel ekip modeli sayısı (varsayılan 100, en fazla 1000). Değişiklik hemen geçerli olur.",
   "team_model_max_channels_per_member": "Üye başına ekip kanalı sınırı",
-  "team_model_max_channels_per_member_tooltip": "Her ekip üyesinin oluşturabileceği maksimum özel model kanalı sayısı (varsayılan 20, en fazla 200). Değişiklik hemen geçerli olur."
+  "team_model_max_channels_per_member_tooltip": "Her ekip üyesinin oluşturabileceği maksimum özel model kanalı sayısı (varsayılan 20, en fazla 200). Değişiklik hemen geçerli olur.",
+  "account_cancellation": "Hesap silme",
+  "menu_external_datasets": "Harici Bilgi Tabanları",
+  "external_dataset_search_placeholder": "Harici bilgi tabanı eklenti adı veya ID ara",
+  "external_dataset_install": "Eklenti Kur",
+  "external_dataset_referenced_count": "Bağlı Bilgi Tabanları",
+  "external_dataset_status_disabled": "Devre Dışı",
+  "external_dataset_confirm_disable": "Devre dışı bırakıldığında bu eklenti harici bilgi tabanları oluşturmak veya aramak için kullanılamaz. Devam edilsin mi?",
+  "external_dataset_disable_success": "Harici bilgi tabanı eklentisi devre dışı bırakıldı",
+  "external_dataset_restore_success": "Harici bilgi tabanı eklentisi geri yüklendi",
+  "external_dataset_no_plugins": "Yüklü harici bilgi tabanı eklentisi yok"
 }

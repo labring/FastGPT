@@ -1104,7 +1104,8 @@ const MarketplaceAdminPage = () => {
                     [
                       { value: 'all', label: t('marketplace:admin_all_types') },
                       { value: 'tool', label: t('marketplace:tab_system_tool') },
-                      { value: 'moderation', label: t('marketplace:tab_moderation') }
+                      { value: 'moderation', label: t('marketplace:tab_moderation') },
+                      { value: 'externalDataset', label: t('marketplace:tab_external_dataset') }
                     ] as const
                   ).map((option) => (
                     <Button

@@ -8,6 +8,7 @@ import {
 import { DatasetSynonymMutationTypeEnum } from '@fastgpt/global/core/dataset/synonym';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
   assertDatasetSynonymEnabled,
@@ -25,13 +26,14 @@ async function handler(req: ApiRequestProps): Promise<DeleteDatasetSynonymRespon
   const config = await datasetSynonymService.getConfigById({ id });
   if (!config) throw new Error('同义词配置不存在');
   const datasetId = config.datasetId;
-  const { teamId, tmbId } = await authDataset({
+  const { teamId, tmbId, dataset } = await authDataset({
     req,
     authToken: true,
     authApiKey: true,
     datasetId,
     per: WritePermissionVal
   });
+  assertWritableDataset(dataset);
   if (config.teamId !== teamId) throw new Error('无权删除该同义词配置');
   const result = await createDatasetSynonymMutation({
     req,

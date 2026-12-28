@@ -557,7 +557,7 @@
   "core.dataset.search.ReRank": "Reranking",
   "core.dataset.search.ReRank desc": "Use the rerank model for secondary sorting to enhance the comprehensive ranking.",
   "core.dataset.search.auto_rerank_label": "Auto",
-  "core.dataset.search.multi_embedding_auto_rerank_desc": "Selected datasets use multiple embedding models. Search will automatically fuse results with the system default rerank model without applying the raw vector similarity threshold.",
+  "core.dataset.search.multi_embedding_auto_rerank_desc": "Selected datasets span multiple retrieval sources. Search will automatically fuse results with the system default rerank model without applying the raw vector similarity threshold.",
   "core.dataset.search.multi_embedding_auto_rerank_tip": "Multiple embedding models selected; results will auto-rerank on search.",
   "core.dataset.search.multi_embedding_rerank_unconfigured_tip": "No default rerank model configured; configure one or enable reranking first",
   "core.dataset.search.multi_embedding_rerank_unauthorized_tip": "No permission for default rerank model; request access or enable reranking first",

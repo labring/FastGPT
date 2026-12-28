@@ -92,6 +92,7 @@ import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { getDeletableParseRawTextS3Key } from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
+import { assertWritableDataset } from '../externalDataset/service';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 
@@ -592,6 +593,8 @@ const prepareCollectionInsertInput = async ({
   maxChunks?: number;
   estimatedChunkCount?: number;
 }) => {
+  assertWritableDataset(dataset);
+
   const {
     agentModelData,
     embeddingModelData,
@@ -723,6 +726,8 @@ export const createCollectionAndInsertData = async ({
 
   tx?: DbSession;
 }): Promise<CreateCollectionWithResultResponseType> => {
+  assertWritableDataset(dataset);
+
   const needsParse = !rawText && !importedTable && !imageIds;
   if (asyncStaging && !needsParse) {
     if (tx) {

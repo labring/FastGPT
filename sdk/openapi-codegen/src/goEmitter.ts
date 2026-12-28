@@ -588,7 +588,7 @@ const isQuoteItemUnion = (schema: IrSchema): boolean => {
     v0?.kind === 'object' &&
     v1?.kind === 'object' &&
     v0.properties.some((p) => p.name === 'q' && p.required) &&
-    !v1.properties.some((p) => p.name === 'q') &&
+    !v1.properties.some((p) => p.name === 'q' && p.required) &&
     v1.properties.some((p) => p.name === 'chunkIndex')
   );
 };
@@ -2673,11 +2673,12 @@ const describeVariantsForOutputUnion = ({
     });
   }
 
-  // 5. QuoteItem 风格：完整引用含 q 字段 vs 精简引用不含 q 字段
+  // 5. QuoteItem 风格：完整引用含必选 q 字段 vs 精简引用不含必选 q 字段（精简变体可含可选外部快照 q）
   if (
-    variants.length === 2 &&
-    variants[0]!.properties.some((p) => p.name === 'q' && p.required) &&
-    !variants[1]!.properties.some((p) => p.name === 'q')
+    isQuoteItemUnion({
+      kind: 'union',
+      variants
+    })
   ) {
     return [
       {

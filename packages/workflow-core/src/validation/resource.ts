@@ -2,6 +2,7 @@ import { WorkflowCheckIssueCodeEnum } from '@fastgpt/global/core/workflow/diagno
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   hasMultipleDatasetEmbeddingModels,
   type AutoRerankStatus
@@ -137,15 +138,22 @@ export const checkAgentResourceIssues = ({
   return issues;
 };
 
-/** 收集节点内静态绑定多 Embedding 知识库且未显式开启重排（非全文）的输入键。 */
+/** 收集节点内静态绑定多召回源知识库且未显式开启重排（排除纯原生全文）的输入键。 */
 export const collectMultiEmbeddingAutoRerankInputKeys = (
   data: Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>
 ): string[] =>
   collectStaticAutoRerankDatasetInputs(data)
-    .filter(
-      ({ value }) =>
-        Array.isArray(value) && hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(value))
-    )
+    .filter(({ value, isFullTextRecall }) => {
+      if (!Array.isArray(value)) return false;
+      const normalized = normalizeSelectedDatasets(value);
+      if (
+        isFullTextRecall &&
+        !normalized.some((item) => item.type === DatasetTypeEnum.externalDataset)
+      ) {
+        return false;
+      }
+      return hasMultipleDatasetEmbeddingModels(normalized);
+    })
     .map(({ inputKey }) => inputKey);
 
 /** 判断节点是否依赖系统默认重排模型（用于按需读取模型目录中的 `autoRerankStatus`）。 */

@@ -4,6 +4,7 @@ import React, { useMemo } from 'react';
 import { type ChatControllerProps } from './ChatController';
 import styles from '../index.module.scss';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
+import type { ExternalCiteQuoteData } from '@/components/Markdown/components/A';
 import { ChatBoxContext } from '../Provider';
 import { useContextSelector } from 'use-context-selector';
 import { WorkflowRuntimeContext } from '../../context/workflowRuntimeContext';
@@ -109,6 +110,24 @@ const ChatItem = (props: Props) => {
       sourceQuoteList.map((item) => (item.id ? normalizeEntityId(item.id) : '')).filter(Boolean)
     );
   }, [statisticalChatItem.totalQuoteList]);
+  const externalQuoteMap = useMemoEnhance(() => {
+    const map = new Map<string, ExternalCiteQuoteData>();
+    for (const item of statisticalChatItem.totalQuoteList ?? []) {
+      if (!item.isExternalDataset || !item.id) continue;
+      map.set(normalizeEntityId(item.id), {
+        id: item.id,
+        sourceName: item.sourceName,
+        sourceId: item.sourceId,
+        datasetId: item.datasetId,
+        collectionId: item.collectionId,
+        canReadExternalChunk: Boolean(item.canReadExternalChunk),
+        canReadExternalSource: Boolean(item.canReadExternalSource && item.remoteDocumentId),
+        canDownloadExternalSource: Boolean(item.canDownloadExternalSource && item.remoteDocumentId),
+        remoteDocumentId: item.remoteDocumentId
+      });
+    }
+    return map.size > 0 ? map : undefined;
+  }, [statisticalChatItem.totalQuoteList]);
   const mediaQuoteMap = useMemoEnhance(
     () => buildMediaQuoteMap(statisticalChatItem.totalQuoteList),
     [statisticalChatItem.totalQuoteList]
@@ -191,31 +210,75 @@ const ChatItem = (props: Props) => {
     const collectionIdList = collectionId
       ? [collectionId]
       : [...new Set(quoteList.map((quote) => quote.collectionId))];
+    const isExternalCollection =
+      !!collectionId &&
+      (item?.isExternalDataset === true ||
+        quoteList.some((quote) => quote.collectionId === collectionId && quote.isExternalDataset));
+    const matchedExternalQuote = isExternalCollection
+      ? (selectedQuote ??
+        quoteList.find(
+          (quote) =>
+            quote.collectionId === collectionId &&
+            quote.isExternalDataset &&
+            quote.canReadExternalSource &&
+            quote.remoteDocumentId
+        ))
+      : undefined;
+    const remoteDocumentId = item?.remoteDocumentId ?? matchedExternalQuote?.remoteDocumentId;
+    const canReadExternalSource = Boolean(
+      (item?.canReadExternalSource ?? matchedExternalQuote?.canReadExternalSource) &&
+      remoteDocumentId
+    );
+    const canDownloadExternalSource = Boolean(
+      (item?.canDownloadExternalSource ?? matchedExternalQuote?.canDownloadExternalSource) &&
+      remoteDocumentId
+    );
+    const resolvedDatasetId =
+      item?.datasetId ?? matchedExternalQuote?.datasetId ?? selectedQuote?.datasetId ?? '';
 
     setCiteModalData({
       rawSearch,
       singleQuote: isSingleQuote,
       metadata:
-        collectionId && isShowFullText
+        isExternalCollection &&
+        !isSingleQuote &&
+        isShowFullText &&
+        canReadExternalSource &&
+        remoteDocumentId &&
+        collectionId &&
+        resolvedDatasetId
           ? {
               ...chatAuthTarget,
               chatId,
               chatItemDataId: chat.dataId,
               collectionId,
-              collectionIdList,
-              sourceId: item?.sourceId ?? selectedQuote?.sourceId ?? '',
-              sourceName: item?.sourceName ?? selectedQuote?.sourceName ?? '',
-              datasetId: item?.datasetId ?? selectedQuote?.datasetId ?? '',
-              quoteId: normalizedQuoteId
+              datasetId: resolvedDatasetId,
+              remoteDocumentId,
+              sourceName: item?.sourceName ?? matchedExternalQuote?.sourceName ?? '',
+              sourceUrl: matchedExternalQuote?.sourceUrl,
+              canDownloadExternalSource,
+              quoteId: normalizedQuoteId ?? matchedExternalQuote?.id
             }
-          : {
-              ...chatAuthTarget,
-              chatId,
-              chatItemDataId: chat.dataId,
-              collectionIdList,
-              sourceId: item?.sourceId ?? selectedQuote?.sourceId,
-              sourceName: item?.sourceName ?? selectedQuote?.sourceName
-            }
+          : collectionId && isShowFullText && !isExternalCollection
+            ? {
+                ...chatAuthTarget,
+                chatId,
+                chatItemDataId: chat.dataId,
+                collectionId,
+                collectionIdList,
+                sourceId: item?.sourceId ?? selectedQuote?.sourceId ?? '',
+                sourceName: item?.sourceName ?? selectedQuote?.sourceName ?? '',
+                datasetId: resolvedDatasetId,
+                quoteId: normalizedQuoteId
+              }
+            : {
+                ...chatAuthTarget,
+                chatId,
+                chatItemDataId: chat.dataId,
+                collectionIdList,
+                sourceId: item?.sourceId ?? selectedQuote?.sourceId,
+                sourceName: item?.sourceName ?? selectedQuote?.sourceName
+              }
     });
   });
 
@@ -334,6 +397,7 @@ const ChatItem = (props: Props) => {
               questionGuides={questionGuides}
               enableSandbox={enableSandbox}
               allowedCitationIds={allowedCitationIds}
+              externalQuoteMap={externalQuoteMap}
               mediaQuoteMap={mediaQuoteMap}
               onOpenCiteModal={onOpenCiteModal}
               chatControllerProps={{

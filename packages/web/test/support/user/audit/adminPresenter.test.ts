@@ -422,6 +422,14 @@ describe('adminAudit presenter & event lists', () => {
 
     expect(
       formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_EXTERNAL_DATASET_ORDER,
+        metadata: { pluginIds: ['custom-http-dataset', 'dify-dataset'] },
+        t
+      })
+    ).toBe('排序顺序：custom-http-dataset, dify-dataset');
+
+    expect(
+      formatAdminAuditSummary({
         event: AdminAuditEventEnum.ADMIN_DELETE_MODEL,
         metadata: { modelIds: ['68ad85a7463006c963799a01'] },
         t

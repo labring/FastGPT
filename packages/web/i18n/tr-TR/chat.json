@@ -337,5 +337,16 @@
   "view_citations": "Alıntıları gör",
   "sandbox_connection_closed": "Sandbox bağlantısı kesildi",
   "sandbox_invalid_file_name": "Dosya adı geçerli değil",
-  "processing_parallel_tools": "{{count}} araç paralel çalışıyor"
+  "processing_parallel_tools": "{{count}} araç paralel çalışıyor",
+  "external_dataset_no_full_text_tip": "Harici bilgi tabanları tam belge görüntülemeyi desteklemez",
+  "external_source_load_failed": "Kaynak belge yüklenemedi",
+  "external_source_open_link": "Kaynağı yeni sekmede aç",
+  "external_source_view": "Kaynağı görüntüle",
+  "external_source_retry": "Tekrar dene",
+  "external_source_open_raw_unsupported": "Bu üçüncü taraf bilgi tabanı orijinal dosyayı açmayı desteklemiyor",
+  "external_source_download_failed": "Orijinal dosya indirilemedi",
+  "external_chunk_read_unsupported": "Bu üçüncü taraf bilgi tabanı parça içeriğini görüntülemeyi desteklemiyor",
+  "external_chunk_not_found": "Bu parça artık üçüncü taraf bilgi tabanında mevcut değil",
+  "external_chunk_unavailable": "Harici bilgi tabanı eklentisi veya yapılandırması kullanılamıyor",
+  "external_chunk_load_failed": "Parça yüklenemedi. Lütfen daha sonra tekrar deneyin"
 }

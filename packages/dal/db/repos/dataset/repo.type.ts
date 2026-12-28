@@ -26,6 +26,7 @@ import {
 import {
   DatasetSchema,
   ChunkSettingsSchema,
+  ExternalDatasetConfigSchema,
   sangforFileParseConfigSchema
 } from '@fastgpt/global/core/dataset/type';
 import {
@@ -40,6 +41,9 @@ import type { DbReadOptions, DbWriteOptions } from '../../types';
 const DatasetTypeWriteSchema = strictEnum(DatasetTypeEnum, {
   reason: '知识库类型决定目录树结构、权限继承与同步分发分支，不可静默降级'
 });
+
+/** 知识库类型可选读枚举（供窄引用视图兼容缺失、null 与历史未知类型值，未知值降级为 undefined 而非阻断整条记录读取）。 */
+const DatasetTypeOptionalReadSchema = optionalFallbackEnum(DatasetTypeEnum);
 
 /** 向量索引提供商名称严格枚举（写路径定位字段，不可静默降级）。 */
 export const DatasetVectorIndexFieldSchema = strictEnum(['pgIndex', 'openGaussIndex'] as const, {
@@ -203,6 +207,7 @@ export const DatasetReadSchema = z.object({
   collectionPermissionEnabled: optionalNullToUndefined(z.boolean()),
   vectorData: optionalNullToUndefined(DatasetVectorDataReadSchema),
   apiDatasetServer: optionalNullToUndefined(DatasetApiDatasetServerReadSchema),
+  externalDatasetConfig: tolerantLegacyObjectField(ExternalDatasetConfigSchema),
   deleteTime: PersistedDateSchema.nullish(),
   autoSync: optionalNullToUndefined(z.boolean()),
   syncAll: optionalNullToUndefined(z.boolean()),
@@ -265,7 +270,8 @@ export const DatasetSearchTargetReadSchema = DatasetReadSchema.pick({
   vectorModelId: true,
   vectorModel: true,
   vlmModelId: true,
-  vlmModel: true
+  vlmModel: true,
+  externalDatasetConfig: true
 });
 /** 知识库检索目标窄 DTO。 */
 export type DatasetSearchTargetDTO = z.infer<typeof DatasetSearchTargetReadSchema>;
@@ -310,6 +316,8 @@ export const DatasetDetailRefReadSchema = DatasetReadSchema.pick({
   name: true,
   vectorModelId: true,
   vectorModel: true
+}).extend({
+  type: DatasetTypeOptionalReadSchema
 });
 export type DatasetDetailRefDTO = z.infer<typeof DatasetDetailRefReadSchema>;
 
@@ -324,7 +332,7 @@ export const DatasetAccessibleCardReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetAccessibleCardDTO = z.infer<typeof DatasetAccessibleCardReadSchema>;
 
-/** 知识库列表项窄 Read Schema（覆盖 list / listV2 所需字段）。 */
+/** 知识库列表项窄 Read Schema（覆盖 list / listV2 所需字段；externalDatasetConfig 仅投影 pluginId，不读密钥）。 */
 export const DatasetListItemReadSchema = DatasetReadSchema.pick({
   _id: true,
   parentId: true,
@@ -346,6 +354,12 @@ export const DatasetListItemReadSchema = DatasetReadSchema.pick({
   createTime: true,
   updateTime: true,
   apiDatasetServer: true
+}).extend({
+  externalDatasetConfig: tolerantLegacyObjectField(
+    z.object({
+      pluginId: optionalNullToUndefined(z.string())
+    })
+  )
 });
 export type DatasetListItemDTO = z.infer<typeof DatasetListItemReadSchema>;
 
@@ -472,7 +486,7 @@ export const DatasetTypeApiServerReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSchema>;
 
-/** 配置更新事务锁后决策所需的权限、模型及分块配置。 */
+/** 配置更新事务锁后决策所需的权限、模型、外部库配置及分块配置。 */
 export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   collectionPermissionTask: true,
   chunkSettings: true,
@@ -484,7 +498,8 @@ export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   videoModelId: true,
   vectorModelId: true,
   collectionPermissionEnabled: true,
-  apiDatasetServer: true
+  apiDatasetServer: true,
+  externalDatasetConfig: true
 });
 export type DatasetPermissionUpdateLockDTO = z.infer<typeof DatasetPermissionUpdateLockReadSchema>;
 
@@ -513,6 +528,8 @@ export const DatasetIndexModelRefReadSchema = DatasetReadSchema.pick({
   _id: true,
   vectorModelId: true,
   vectorModel: true
+}).extend({
+  type: DatasetTypeOptionalReadSchema
 });
 export type DatasetIndexModelRefDTO = z.infer<typeof DatasetIndexModelRefReadSchema>;
 
@@ -658,6 +675,7 @@ export const CreateDatasetWriteSchema = z.object({
   chunkSettings: ChunkSettingsSchema.optional(),
   sangforFileParseConfig: sangforFileParseConfigSchema.optional(),
   apiDatasetServer: ApiDatasetServerPatchSchema.optional(),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional(),
   inheritPermission: z.boolean().optional(),
   collectionPermissionEnabled: z.boolean().optional(),
   autoSync: z.boolean().optional(),
@@ -695,6 +713,7 @@ export const UpdateDatasetConfigWriteSchema = z.object({
   syncAll: z.boolean().optional(),
   sangforFileParseConfig: sangforFileParseConfigSchema.optional(),
   apiDatasetServerPatch: ApiDatasetServerPatchSchema.optional(),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional(),
   updateTime: PersistedDateSchema.optional()
 });
 export type UpdateDatasetConfigWriteInput = z.input<typeof UpdateDatasetConfigWriteSchema>;
@@ -1072,6 +1091,9 @@ export type DatasetRepository = {
   listActiveIndexModelRefsByIds: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetIndexModelRefDTO[]>;
+
+  /** 统计未软删除且引用指定第三方知识库插件的知识库数量（用于停用/卸载前提示；独立 OceanBase 适配前仅 Mongo 实现）。 */
+  countActiveByExternalPluginId?: (params: { pluginId: string } & DbReadOptions) => Promise<number>;
 
   /** 读取切换向量模型所需的知识库窄快照（支持按批量替换模式控制是否投影历史模型名字段）。 */
   findActiveForEmbeddingSwitch: (

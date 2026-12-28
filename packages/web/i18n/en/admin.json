@@ -1637,5 +1637,15 @@
   "team_model_max_models_per_member": "Team models per member",
   "team_model_max_models_per_member_tooltip": "Maximum number of private team models each member can install (default 100, max 1000). Takes effect immediately.",
   "team_model_max_channels_per_member": "Team channels per member",
-  "team_model_max_channels_per_member_tooltip": "Maximum number of private model channels each member can create (default 20, max 200). Takes effect immediately."
+  "team_model_max_channels_per_member_tooltip": "Maximum number of private model channels each member can create (default 20, max 200). Takes effect immediately.",
+  "account_cancellation": "Account Cancellation",
+  "menu_external_datasets": "External Datasets",
+  "external_dataset_search_placeholder": "Search external dataset plugin name or ID",
+  "external_dataset_install": "Install Plugin",
+  "external_dataset_referenced_count": "Linked Datasets",
+  "external_dataset_status_disabled": "Disabled",
+  "external_dataset_confirm_disable": "Once disabled, this plugin cannot be used to create or search external datasets. Continue?",
+  "external_dataset_disable_success": "External dataset plugin disabled",
+  "external_dataset_restore_success": "External dataset plugin restored",
+  "external_dataset_no_plugins": "No external dataset plugins installed"
 }

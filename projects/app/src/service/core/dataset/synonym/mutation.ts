@@ -24,6 +24,7 @@ import {
   invalidateDatasetSynonymMatcherCache
 } from '@fastgpt/service/core/dataset/synonym/service';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 import path from 'node:path';
 import { registerRebuild, runRebuild } from '@fastgpt/service/core/dataset/training/rebuild';
 
@@ -74,15 +75,19 @@ export const createDatasetSynonymMutation = async ({
 }: DatasetSynonymMutationProps) => {
   assertDatasetSynonymEnabled();
 
-  const { teamId, tmbId } =
-    preAuthed ??
-    (await authDataset({
-      req,
-      authToken: true,
-      authApiKey: true,
-      datasetId,
-      per: WritePermissionVal
-    }));
+  const { teamId, tmbId } = preAuthed
+    ? preAuthed
+    : await (async () => {
+        const authed = await authDataset({
+          req,
+          authToken: true,
+          authApiKey: true,
+          datasetId,
+          per: WritePermissionVal
+        });
+        assertWritableDataset(authed.dataset);
+        return authed;
+      })();
   const current =
     preloadedCurrent !== undefined
       ? preloadedCurrent

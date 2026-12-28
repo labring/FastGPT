@@ -7,6 +7,10 @@ import {
   type ToolDetailType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
+  MARKETPLACE_PLUGIN_TYPES,
+  type MarketplacePluginType
+} from '@fastgpt/global/core/plugin/marketplace/type';
+import {
   MarketplaceOfficialSource,
   MarketplacePkgSourceSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
@@ -105,7 +109,7 @@ export const uploadMarketplacePkg = async ({
   }
 
   const pluginType = (parsedPkg.info as { type?: string }).type;
-  if (pluginType !== 'tool' && pluginType !== 'moderation') {
+  if (!pluginType || !MARKETPLACE_PLUGIN_TYPES.includes(pluginType as MarketplacePluginType)) {
     throw new Error(`Unsupported plugin type: ${pluginType}`);
   }
 

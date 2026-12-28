@@ -205,6 +205,55 @@ export const sangforFileParseConfigSchema = z
   .meta({ description: '外部文档解析配置' });
 export type IultmzhFileParseConfigType = z.infer<typeof sangforFileParseConfigSchema>;
 
+/* ===== External Dataset (Plugin-based Read-only KB) ===== */
+export const ExternalDatasetConfigSchema = z
+  .object({
+    pluginId: z.string().min(1).meta({ description: '第三方知识库插件 ID' }),
+    source: z.string().optional().meta({ description: '插件来源，默认 system' }),
+    remoteDatasetId: z
+      .string()
+      .optional()
+      .meta({ description: '远端平台知识库 ID（支持 listDatasets 的插件）' }),
+    remoteDatasetName: z.string().optional().meta({ description: '远端平台知识库名称（仅展示）' }),
+    secrets: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta({ description: '插件实例配置（密文字段入库加密、接口返回脱敏）' })
+  })
+  .meta({ description: '第三方只读知识库插件配置' });
+export type ExternalDatasetConfigType = z.infer<typeof ExternalDatasetConfigSchema>;
+
+const ExternalDatasetSupportedEventReadSchema = fallbackEnum([
+  'search',
+  'validate',
+  'listDatasets',
+  'getDocument',
+  'getChunk',
+  'downloadDocument'
+] as const);
+
+export const ExternalDatasetRuntimeMetaSchema = z
+  .object({
+    available: z.boolean().meta({ description: '绑定插件当前是否处于激活可用状态' }),
+    reason: z.string().optional().meta({ description: '不可用原因说明' }),
+    pluginName: z.any().optional().meta({ description: '插件多语言名称' }),
+    pluginAvatar: z.string().optional().meta({ description: '插件图标 URL' }),
+    secretSchema: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta({ description: '插件单层配置 Schema' }),
+    inputSchema: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta({ description: '插件检索参数能力 Schema' }),
+    supportedEvents: z
+      .array(ExternalDatasetSupportedEventReadSchema)
+      .optional()
+      .meta({ description: '插件声明支持的运行时事件集合' })
+  })
+  .meta({ description: '第三方知识库关联插件的实时元信息' });
+export type ExternalDatasetRuntimeMetaType = z.infer<typeof ExternalDatasetRuntimeMetaSchema>;
+
 /* ===== Dataset ===== */
 export const DatasetTypeWriteSchema = strictEnum(DatasetTypeEnum, {
   reason: '知识库创建、持久化实体与类型筛选入参必须指定受支持的知识库类型'
@@ -270,6 +319,9 @@ export const DatasetSchema = z
       .meta({ description: '外部文档解析配置' }),
 
     apiDatasetServer: ApiDatasetServerSchema.optional().meta({ description: 'API 服务器配置' }),
+    externalDatasetConfig: ExternalDatasetConfigSchema.optional().meta({
+      description: '第三方只读知识库插件配置'
+    }),
 
     deleteTime: z.coerce.date().nullish().meta({ description: '删除时间' }),
 
@@ -691,6 +743,14 @@ export const DatasetListItemSchema = z.object({
     example: 'navigate',
     description: '文件夹访问方式；navigate 仅允许浏览可读后代，不授予真实读取权限'
   }),
+  externalDatasetPluginName: z
+    .string()
+    .optional()
+    .meta({ description: '外部知识库关联插件展示名称（如 Dify 知识库）' }),
+  externalDatasetPluginAvatar: z
+    .string()
+    .optional()
+    .meta({ description: '外部知识库关联插件图标' }),
   sourceMember: SourceMemberSchema.optional().meta({ description: '来源成员' })
 });
 export type DatasetListItemType = z.infer<typeof DatasetListItemSchema>;
@@ -724,6 +784,9 @@ export const DatasetItemSchema = DatasetSchema.omit({
   vlmModel: LLMModelDataSchema.optional().meta({ description: '视觉语言模型' }),
   audioModel: LLMModelDataSchema.optional().meta({ description: '音频理解模型' }),
   videoModel: LLMModelDataSchema.optional().meta({ description: '视频理解模型' }),
+  externalDatasetMeta: ExternalDatasetRuntimeMetaSchema.optional().meta({
+    description: '第三方知识库关联插件的实时可用状态与能力声明'
+  }),
   permission: PermissionSchema
 });
 export type DatasetItemType = z.infer<typeof DatasetItemSchema>;
@@ -887,6 +950,14 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   metadata: true
 })
   .extend({
+    id: z
+      .string()
+      .min(1)
+      .meta({ description: '数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）' }),
+    collectionId: z
+      .string()
+      .min(1)
+      .meta({ description: '集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）' }),
     collectionType: optionalFallbackEnum(DatasetCollectionTypeEnum).meta({
       description: '集合类型'
     }),
@@ -897,10 +968,40 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
     synonymMappings: z
       .record(z.string(), z.string())
       .optional()
-      .meta({ description: '分块或用户问题中出现的原词到标准词映射' })
+      .meta({ description: '分块或用户问题中出现的原词到标准词映射' }),
+    sourceUrl: z.string().optional().meta({ description: '外部知识库原文链接（安全 http/https）' }),
+    isExternalDataset: z
+      .boolean()
+      .optional()
+      .meta({ description: '是否来自第三方只读知识库（本地无分块记录）' }),
+    remoteDocumentId: z
+      .string()
+      .optional()
+      .meta({ description: '外部知识库远端文档 ID（用于服务端按需代理拉取原文）' }),
+    canReadExternalSource: z
+      .boolean()
+      .optional()
+      .meta({ description: '外部知识库引用是否支持服务端按需拉取原文' }),
+    canReadExternalChunk: z
+      .boolean()
+      .optional()
+      .meta({ description: '外部知识库引用是否支持按需透传读取单个分块正文' }),
+    canDownloadExternalSource: z
+      .boolean()
+      .optional()
+      .meta({ description: '外部知识库引用是否支持服务端代理下载原始文件' }),
+    externalDatasetPluginName: z
+      .any()
+      .optional()
+      .meta({ description: '外部知识库所属插件多语言名称（仅展示）' })
   })
   .meta({ description: '搜索数据响应项' });
 export type SearchDataResponseItemType = z.infer<typeof SearchDataResponseItemSchema>;
+
+/** 服务端内部检索结果类型：仅在召回落库与服务端 `quoteAuth` 校验阶段携带目标身份指纹，严禁进入公开出站 DTO。 */
+export type InternalSearchDataResponseItemType = SearchDataResponseItemType & {
+  externalTargetFingerprint?: string;
+};
 
 /** 引用快照评分契约：兼容现行结构化评分数组与历史标量数值评分。 */
 export const SearchDataResponseQuoteScoreSchema = z
@@ -916,16 +1017,32 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   collectionType: true,
   sourceId: true,
   sourceName: true,
+  sourceUrl: true,
+  isExternalDataset: true,
+  remoteDocumentId: true,
+  canReadExternalSource: true,
+  canReadExternalChunk: true,
+  canDownloadExternalSource: true,
+  externalDatasetPluginName: true,
   retrievalRank: true
 })
   .extend({
-    metadata: DatasetDataMediaMetaSchema.optional().meta({
-      description: '音视频片段时间轴元数据'
-    }),
+    q: z
+      .string()
+      .optional()
+      .meta({ description: '历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）' }),
+    metadata: DatasetDataMediaMetaSchema.partial()
+      .catchall(z.any())
+      .optional()
+      .meta({ description: '引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据）' }),
     score: SearchDataResponseQuoteScoreSchema
   })
   .meta({ description: '搜索数据引用响应项（精简）' });
 export type SearchDataResponseQuoteItemType = z.infer<typeof SearchDataResponseQuoteItemSchema>;
+
+export type InternalSearchDataResponseQuoteItemType = SearchDataResponseQuoteItemType & {
+  externalTargetFingerprint?: string;
+};
 
 /** 聊天引用完整快照契约：保留正文与详情字段，同时兼容历史缺失 updateTime 与标量数值评分。 */
 export const SearchDataResponseFullQuoteItemSchema = SearchDataResponseItemSchema.extend({

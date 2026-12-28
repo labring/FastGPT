@@ -1,8 +1,10 @@
 import React, { useCallback, useMemo } from 'react';
 import type { RenderInputProps } from '../type';
 import { useContextSelector } from 'use-context-selector';
-import { Button } from '@chakra-ui/react';
+import { Box, Button } from '@chakra-ui/react';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   createEmptyTagFilterValue,
@@ -55,6 +57,12 @@ const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
     valueType: WorkflowIOValueTypeEnum.any
   });
   const datasetIds = useMemo(() => getStaticDatasetIds(datasetSelectInput), [datasetSelectInput]);
+  const hasExternalDataset = useMemo(() => {
+    const selected = Array.isArray(datasetSelectInput?.value) ? datasetSelectInput.value : [];
+    return normalizeSelectedDatasets(selected).some(
+      (d) => d?.type === DatasetTypeEnum.externalDataset
+    );
+  }, [datasetSelectInput]);
 
   const editorVariables = useMemoEnhance(() => {
     if (!workflow || !graph) return [];
@@ -93,6 +101,11 @@ const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
   if (isLegacyNode) {
     return (
       <WorkflowFieldScope nodeId={nodeId} fieldKey={item.key}>
+        {hasExternalDataset && (
+          <Box mb={2} fontSize={'xs'} color={'myGray.500'}>
+            {t('dataset:external_dataset_tag_filter_native_only_tip')}
+          </Box>
+        )}
         <DatasetTagFilterDeprecated
           value={normalizeLegacyDatasetTagFilterValue(currentInput.value)}
           onChange={onChange}
@@ -105,6 +118,11 @@ const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
 
   return (
     <WorkflowFieldScope nodeId={nodeId} fieldKey={item.key}>
+      {hasExternalDataset && (
+        <Box mb={2} fontSize={'xs'} color={'myGray.500'}>
+          {t('dataset:external_dataset_tag_filter_native_only_tip')}
+        </Box>
+      )}
       <DatasetTagFilterRows
         value={currentInput.value}
         onChange={onChange}

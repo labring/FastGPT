@@ -15,6 +15,7 @@ import {
 } from '@fastgpt/global/core/dataset/type';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetModelAuthContext } from '@fastgpt/service/core/dataset/model';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -50,6 +51,7 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     collectionId: inputCollectionId,
     per: WritePermissionVal
   });
+  assertWritableDataset(collection.dataset);
   // 目录、图片集与音视频集合没有可供文档解析器按文本分段参数重新切分的原文。
   if (
     checkCollectionIsFolder(collection.type) ||

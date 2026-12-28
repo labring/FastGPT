@@ -22,6 +22,7 @@ import {
   type PresignDatasetFilePostUrlResponse
 } from '@fastgpt/global/openapi/core/dataset/file/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 
 async function handler(
   req: ApiRequestProps<PresignDatasetFilePostUrlBody>
@@ -43,6 +44,7 @@ async function handler(
     authToken: true,
     authApiKey: true
   });
+  assertWritableDataset(dataset);
 
   if (fileCategory === 'audio' || fileCategory === 'video') {
     if (!isProVersion()) {

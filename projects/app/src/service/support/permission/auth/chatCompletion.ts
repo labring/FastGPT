@@ -208,6 +208,7 @@ export const authShareChatRequest = async ({
     appId,
     authType,
     showCite,
+    showFullText,
     showRunningStatus,
     showSkillReferences,
     uid,
@@ -250,6 +251,7 @@ export const authShareChatRequest = async ({
     // 工作流工具的分享运行需要把完整节点链路返回给运行面板；普通对话仍按公开字段过滤。
     responseAllData: app.type === AppTypeEnum.workflowTool,
     showCite,
+    showFullText: Boolean(showFullText),
     outLinkUserId: uid,
     hasVerifiedMember,
     isRoot,

@@ -4,6 +4,7 @@ import { withDatasetSearchPerf } from '../../../common/opsPerf/datasetSearch';
 import { getVectorCount } from '../../../common/vectorDB/controller';
 import type { DefaultSearchDatasetDataProps, SearchDatasetDataResponse } from './type';
 import { searchDatasetData } from './defaultRecall';
+import { prepareExternalDatasetSearchTargets } from './externalDataset';
 import { datasetSearchQueryExtension } from './utils';
 
 export * from './type';
@@ -11,8 +12,8 @@ export * from './type';
 /**
  * 知识库搜索统一入口。
  *
- * 入口层负责搜索前置编排：文本 query extension（全请求仅执行 1 次）、rerank query 生成，以及后续搜索方式分发。
- * 当前只接入默认召回实现，调用方不直接依赖具体 recall 目录。
+ * 入口层负责搜索前置编排：外部插件能力门禁预检、文本 query extension（全请求仅执行 1 次）、
+ * rerank query 生成，以及后续统一多源召回分发。
  */
 export const defaultSearchDatasetData = async ({
   datasetSearchUsingExtensionQuery,
@@ -22,7 +23,13 @@ export const defaultSearchDatasetData = async ({
   ...props
 }: DefaultSearchDatasetDataProps): Promise<SearchDatasetDataResponse> => {
   const teamId = normalizeEntityId(String(props.teamId));
-  const datasetIds = toUniqueNormalizedIds(props.datasetIds);
+  const nativeDatasetIds = toUniqueNormalizedIds(props.datasetIds);
+  const externalDatasets = props.externalDatasets ?? [];
+  const allDatasetIds = toUniqueNormalizedIds([
+    ...nativeDatasetIds,
+    ...externalDatasets.map((item) => String(item._id))
+  ]);
+  const nativeDatasetIdSet = new Set(nativeDatasetIds);
   const textQueries = props.textQueries.map((query) => query.trim()).filter(Boolean);
   const query = textQueries.join('\n');
   const uniqueEmbeddingModels =
@@ -30,7 +37,9 @@ export const defaultSearchDatasetData = async ({
       ? Array.from(
           new Map(props.datasetModels.map((item) => [item.model.modelId, item.model])).values()
         )
-      : [props.model];
+      : props.model
+        ? [props.model]
+        : [];
   const perfEmbeddingModel =
     uniqueEmbeddingModels.length > 1
       ? {
@@ -43,7 +52,7 @@ export const defaultSearchDatasetData = async ({
   return withDatasetSearchPerf(
     {
       teamId,
-      datasetIds,
+      datasetIds: allDatasetIds,
       textQueries,
       queryChars: query.length,
       imageQueryCount: props.imageQueries?.length ?? 0,
@@ -54,9 +63,24 @@ export const defaultSearchDatasetData = async ({
       rerankModel: props.rerankModel,
       extensionModel: datasetSearchExtensionModel,
       fetchVectorCount: ({ teamId, datasetId }) =>
-        getVectorCount({ teamId, datasetId }, { notifyDatasetCounted: false })
+        nativeDatasetIdSet.has(normalizeEntityId(datasetId))
+          ? getVectorCount({ teamId, datasetId }, { notifyDatasetCounted: false })
+          : Promise.resolve(0)
     },
     async () => {
+      // 在 Query Extension 之前完成外部插件可用性与显式 filter/image 能力门禁预检（本地 collectionFilterMatch 仅作用于原生库）。
+      const preparedExternalTargets =
+        externalDatasets.length > 0
+          ? await prepareExternalDatasetSearchTargets({
+              datasets: externalDatasets,
+              textQueries,
+              imageQueries: props.imageQueries,
+              filter: props.externalFilter,
+              strictImageGate: props.strictExternalImageGate,
+              hasNativeDatasets: nativeDatasetIds.length > 0
+            })
+          : [];
+
       const { searchQueries, reRankQuery, aiExtensionResult } = query
         ? await datasetSearchQueryExtension({
             query,
@@ -64,7 +88,7 @@ export const defaultSearchDatasetData = async ({
             embeddingModel: props.model,
             extensionBg: datasetSearchExtensionBg,
             histories: props.histories,
-            datasetIds,
+            datasetIds: nativeDatasetIds,
             userKey,
             teamId,
             stopSignal: props.stopSignal
@@ -75,10 +99,32 @@ export const defaultSearchDatasetData = async ({
             aiExtensionResult: undefined
           };
 
+      const queryExtensionResult = aiExtensionResult
+        ? {
+            llmModel: aiExtensionResult.llmModel,
+            requestId: aiExtensionResult.requestId,
+            seconds: aiExtensionResult.seconds,
+            inputTokens: aiExtensionResult.inputTokens,
+            outputTokens: aiExtensionResult.outputTokens,
+            cacheReadTokens: aiExtensionResult.cacheReadTokens,
+            cacheCreationTokens: aiExtensionResult.cacheCreationTokens,
+            usedUserOpenAIKey: aiExtensionResult.usedUserOpenAIKey,
+            embeddingModel: aiExtensionResult.embeddingModel,
+            embeddingTokens: aiExtensionResult.embeddingTokens,
+            query: searchQueries.join('\n')
+          }
+        : undefined;
+
+      if (queryExtensionResult) {
+        props.onStageUsage?.({ queryExtensionResult });
+      }
+
       const result = await searchDatasetData({
         ...props,
         teamId,
-        datasetIds,
+        datasetIds: nativeDatasetIds,
+        externalDatasets,
+        preparedExternalTargets,
         userKey,
         reRankQuery,
         textQueries: searchQueries,
@@ -89,21 +135,7 @@ export const defaultSearchDatasetData = async ({
 
       return {
         ...result,
-        queryExtensionResult: aiExtensionResult
-          ? {
-              llmModel: aiExtensionResult.llmModel,
-              requestId: aiExtensionResult.requestId,
-              seconds: aiExtensionResult.seconds,
-              inputTokens: aiExtensionResult.inputTokens,
-              outputTokens: aiExtensionResult.outputTokens,
-              cacheReadTokens: aiExtensionResult.cacheReadTokens,
-              cacheCreationTokens: aiExtensionResult.cacheCreationTokens,
-              usedUserOpenAIKey: aiExtensionResult.usedUserOpenAIKey,
-              embeddingModel: aiExtensionResult.embeddingModel,
-              embeddingTokens: aiExtensionResult.embeddingTokens,
-              query: searchQueries.join('\n')
-            }
-          : undefined
+        queryExtensionResult
       };
     }
   );

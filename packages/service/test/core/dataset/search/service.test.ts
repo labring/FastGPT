@@ -74,7 +74,32 @@ const run = (
         key.startsWith(`temp/${teamId}/`),
       createQueryUrl: mocks.signImage
     },
-    recall: mocks.recall,
+    recall: async (recallProps: Parameters<DatasetSearchProps['deps']['recall']>[0]) => {
+      const result = await mocks.recall(recallProps);
+      if (result && recallProps.onStageUsage) {
+        if (result.queryExtensionResult) {
+          recallProps.onStageUsage({ queryExtensionResult: result.queryExtensionResult });
+        }
+        if (result.imageCaptionResult) {
+          recallProps.onStageUsage({ imageCaptionResult: result.imageCaptionResult });
+        }
+        if (Array.isArray(result.embeddingUsages) && result.embeddingUsages.length > 0) {
+          recallProps.onStageUsage({ embeddingUsages: result.embeddingUsages });
+        } else if (
+          typeof result.embeddingTokens === 'number' &&
+          result.embeddingTokens > 0 &&
+          recallProps.model
+        ) {
+          recallProps.onStageUsage({
+            embeddingUsages: [{ model: recallProps.model, inputTokens: result.embeddingTokens }]
+          });
+        }
+        if (typeof result.reRankInputTokens === 'number' && result.reRankInputTokens > 0) {
+          recallProps.onStageUsage({ reRankInputTokens: result.reRankInputTokens });
+        }
+      }
+      return result;
+    },
     beforeSearch: vi.fn(async () => {}),
     onUsage: vi.fn<DatasetSearchProps['deps']['onUsage']>(async () => {}),
     onSearched: vi.fn(async () => {}),
@@ -897,5 +922,181 @@ describe('member knowledge search orchestration', () => {
     expect(deps.beforeSearch).not.toHaveBeenCalled();
     expect(mocks.recall).not.toHaveBeenCalled();
     expect(deps.onUsage).not.toHaveBeenCalled();
+  });
+
+  it('strips internal externalTargetFingerprint from search() outbound list and settles single-source stage usages once (#3/#16)', async () => {
+    const extId = '507f1f77bcf86cd799439099';
+    mocks.auth.mockResolvedValue({
+      _id: extId,
+      teamId: actor.teamId,
+      name: 'External KB',
+      type: 'externalDataset'
+    });
+    mocks.models.mockResolvedValue({
+      embeddings: [],
+      rerank: undefined
+    });
+    mocks.recall.mockResolvedValueOnce({
+      searchRes: [
+        {
+          id: 'ext-1',
+          q: 'Remote snippet',
+          a: '',
+          datasetId: extId,
+          collectionId: `external:${extId}:doc-1`,
+          sourceName: 'Remote.md',
+          chunkIndex: 0,
+          score: [],
+          updateTime: new Date(),
+          isExternalDataset: true,
+          externalTargetFingerprint: 'v1:must-be-stripped'
+        }
+      ],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      searchMode: 'embedding',
+      limit: 5000,
+      similarity: 0,
+      usingReRank: false,
+      usingSimilarityFilter: false
+    });
+
+    const { deps, promise } = run({
+      scope: { datasetIds: [extId] },
+      query: { text: 'question' }
+    });
+    const res = await promise;
+    expect(res.list).toHaveLength(1);
+    expect(res.list[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(DatasetSearchResultSchema.parse(res).list[0]).not.toHaveProperty(
+      'externalTargetFingerprint'
+    );
+    expect(deps.onUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports mixing native and external datasets with auto-rerank and rejects explicit rerank disable', async () => {
+    const nativeId = '507f1f77bcf86cd799439011';
+    const extId = '507f1f77bcf86cd799439099';
+    mocks.auth.mockImplementation(async ({ datasetId }: { datasetId: string }) =>
+      datasetId === extId
+        ? { _id: extId, teamId: actor.teamId, name: 'External KB', type: 'externalDataset' }
+        : { _id: nativeId, teamId: actor.teamId, name: 'Native KB', type: 'dataset' }
+    );
+    mocks.models.mockResolvedValue({
+      embeddings: [embedding],
+      rerank
+    });
+    mocks.recall.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 12,
+      embeddingUsages: [{ model: embedding, inputTokens: 12 }],
+      reRankInputTokens: 34,
+      searchMode: 'embedding',
+      limit: 5000,
+      similarity: 0,
+      usingReRank: true,
+      usingSimilarityFilter: false
+    });
+
+    const { deps, promise } = run({
+      scope: { datasetIds: [nativeId, extId] },
+      query: { text: 'hybrid search' }
+    });
+    const res = await promise;
+
+    expect(res.meta.usingReRank).toBe(true);
+    expect(mocks.models).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowAutoRerank: true
+      })
+    );
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: [nativeId],
+        externalDatasets: [expect.objectContaining({ _id: extId })],
+        usingReRank: true,
+        isAutoReRank: true,
+        rerankModel: rerank,
+        rerankWeight: 1
+      })
+    );
+    expect(deps.onUsage).toHaveBeenCalledWith({
+      items: [
+        {
+          phase: 'embedding',
+          model: embedding,
+          inputTokens: 12,
+          outputTokens: 0,
+          usedUserOpenAIKey: false
+        },
+        {
+          phase: 'rerank',
+          model: rerank,
+          inputTokens: 34,
+          outputTokens: 0,
+          usedUserOpenAIKey: false
+        }
+      ]
+    });
+
+    // 显式关闭 rerank 时直接拒绝多源检索
+    mocks.models.mockResolvedValueOnce({ embeddings: [embedding] });
+    await expect(
+      run({
+        scope: { datasetIds: [nativeId, extId] },
+        query: { text: 'hybrid search' },
+        rerank: { enabled: false }
+      }).promise
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_multi_embedding_rerank_required'
+    });
+  });
+
+  it('triggers auto-rerank when searching across multiple external datasets without native embeddings', async () => {
+    const ext1 = '507f1f77bcf86cd799439098';
+    const ext2 = '507f1f77bcf86cd799439099';
+    mocks.auth.mockImplementation(async ({ datasetId }: { datasetId: string }) => ({
+      _id: datasetId,
+      teamId: actor.teamId,
+      name: `External ${datasetId}`,
+      type: 'externalDataset'
+    }));
+    mocks.models.mockResolvedValue({
+      embeddings: [],
+      rerank
+    });
+    mocks.recall.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      embeddingUsages: [],
+      reRankInputTokens: 20,
+      searchMode: 'embedding',
+      limit: 5000,
+      similarity: 0,
+      usingReRank: true,
+      usingSimilarityFilter: false
+    });
+
+    const { promise } = run({
+      scope: { datasetIds: [ext1, ext2] },
+      query: { text: 'multi external' }
+    });
+    const res = await promise;
+
+    expect(res.meta.usingReRank).toBe(true);
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: [],
+        model: undefined,
+        externalDatasets: [
+          expect.objectContaining({ _id: ext1 }),
+          expect.objectContaining({ _id: ext2 })
+        ],
+        usingReRank: true,
+        isAutoReRank: true,
+        rerankModel: rerank
+      })
+    );
   });
 });

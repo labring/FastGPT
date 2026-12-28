@@ -174,7 +174,8 @@ export const embeddingRecall = async ({
   limit,
   forbidCollectionIdList,
   filterCollectionIdList,
-  stopSignal
+  stopSignal,
+  onEmbeddingUsage
 }: {
   teamId: string;
   datasetIds: string[];
@@ -186,6 +187,8 @@ export const embeddingRecall = async ({
   forbidCollectionIdList: string[];
   filterCollectionIdList?: string[];
   stopSignal?: AbortSignal;
+  /** 向量模型响应返回有效 tokens 后立即触发，保证后续路由/向量读/回表失败或中止时不丢账。 */
+  onEmbeddingUsage?: (usage: { model: EmbeddingModelDataType; inputTokens: number }) => void;
 }): Promise<
   ReturnType<typeof emptyEmbeddingRecallResult> & {
     tokens: number;
@@ -207,6 +210,9 @@ export const embeddingRecall = async ({
       stopSignal
     })
   );
+  if (tokens > 0) {
+    onEmbeddingUsage?.({ model, inputTokens: tokens });
+  }
 
   if (tasks.length === 0 || stopSignal?.aborted) {
     return {

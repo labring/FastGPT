@@ -800,7 +800,10 @@ const DATASETS_CREATE_SPEC: OperationSpec = {
     'agentModel',
     'vlmModelId',
     'vlmModel',
+    'audioModelId',
+    'videoModelId',
     'apiDatasetServer',
+    'externalDatasetConfig',
     'sangforFileParseConfig',
     'inheritPermission'
   ]
@@ -878,7 +881,7 @@ const DATASETS_DATA_UPDATE_SPEC: OperationSpec = {
   identityCarrier: null,
   pathParams: [],
   queryParams: [],
-  bodyParams: ['dataId', 'q', 'a', 'indexes', 'imageId', 'indexPrefix']
+  bodyParams: ['dataId', 'q', 'a', 'indexes', 'imageId', 'indexPrefix', 'title']
 };
 
 const DATASETS_DELETE_SPEC: OperationSpec = {
@@ -965,9 +968,12 @@ const DATASETS_UPDATE_SPEC: OperationSpec = {
     'agentModel',
     'vlmModelId',
     'vlmModel',
+    'audioModelId',
+    'videoModelId',
     'websiteConfig',
     'externalReadUrl',
     'apiDatasetServer',
+    'externalDatasetConfig',
     'autoSync',
     'syncAll',
     'chunkSettings',

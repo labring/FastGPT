@@ -14,6 +14,8 @@ import {
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
 import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
+import { getFlatAppResponses } from '@fastgpt/global/core/chat/utils';
+import { getExternalTargetFingerprint } from '@fastgpt/global/core/dataset/search/utils';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
@@ -266,4 +268,213 @@ export const assertCitedQuotesInChatItem = async ({
   }
 
   return includeTime && chatItemTime !== undefined ? { chatItemTime } : {};
+};
+
+/**
+ * 校验外部知识库原文代理请求中的 `(datasetId, documentId, quoteId)` 是否确属该条 AI 消息实际向用户展示的引用，
+ * 防止客户端伪造任意 `documentId` 越权拉取未被引用的外部知识库原文（Anti-IDOR）。
+ */
+export const assertExternalQuoteInChatItem = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  chatItemDataId,
+  datasetId,
+  documentId,
+  quoteId
+}: {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  chatItemDataId: string;
+  datasetId: string;
+  documentId: string;
+  quoteId?: string;
+}): Promise<{
+  externalTargetFingerprint: string;
+  remoteChunkId?: string;
+  chunkIndex?: number;
+  sourceName?: string;
+}> => {
+  const normalizedSourceId = normalizeEntityId(String(sourceId));
+  const normalizedDatasetId = normalizeEntityId(String(datasetId));
+  const normalizedQuoteId = quoteId ? normalizeEntityId(quoteId) : undefined;
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
+
+  const [chatData, responseRows] = await Promise.all([
+    chatItemRepo.findByDataId({
+      sourceType,
+      sourceId: normalizedSourceId,
+      chatId,
+      dataId: chatItemDataId,
+      obj: ChatRoleEnum.AI,
+      includeDeleted: true,
+      fields: ['obj', 'value']
+    }),
+    getChatItemResponseRows({
+      sourceType,
+      sourceId: normalizedSourceId,
+      chatId,
+      chatItemDataId,
+      mode: 'quoteAuth'
+    })
+  ]);
+
+  if (chatData?.obj !== ChatRoleEnum.AI || responseRows.length === 0) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  const flowResponses = composeChatItemResponseData({ rows: responseRows });
+  const citedQuotes = getCitedQuotesFromResponses({
+    value: chatData.value,
+    responseData: flowResponses
+  });
+
+  const matched = citedQuotes.find((quote) => {
+    if (!quote.isExternalDataset) return false;
+    if (normalizeEntityId(String(quote.datasetId)) !== normalizedDatasetId) return false;
+    if (quote.remoteDocumentId !== documentId) return false;
+    if (normalizedQuoteId && normalizeEntityId(quote.id) !== normalizedQuoteId) return false;
+    return true;
+  });
+
+  if (!matched) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  const externalTargetFingerprint = getExternalTargetFingerprint(matched);
+  if (!externalTargetFingerprint) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  const metadata =
+    matched.metadata && typeof matched.metadata === 'object'
+      ? (matched.metadata as Record<string, unknown>)
+      : undefined;
+  const remoteChunkId =
+    typeof metadata?.remoteChunkId === 'string' && metadata.remoteChunkId.trim()
+      ? metadata.remoteChunkId.trim()
+      : undefined;
+
+  return {
+    externalTargetFingerprint,
+    remoteChunkId,
+    chunkIndex: matched.chunkIndex,
+    sourceName: matched.sourceName
+  };
+};
+
+export type VerifiedExternalQuoteChunkLocator = {
+  quoteId: string;
+  datasetId: string;
+  documentId?: string;
+  remoteChunkId?: string;
+  expectedTargetFingerprint?: string;
+  chunkIndex?: number;
+  sourceName?: string;
+};
+
+/**
+ * 校验按需透传读取分块请求中的 `quoteIds` 是否全部归属当前 AI 消息允许访问的外部引用：
+ * - `allowAllQuoteList === false`（未开启全文展示）：仅允许 AI 回复正文实际引用的外部 quote；
+ * - `allowAllQuoteList === true`（允许全文/运行详情）：允许当条消息所有 `datasetSearchNode.quoteList`
+ *   中的外部 quote（仍严格排除 `retrievalResults`）；
+ * - 远端 `(datasetId, documentId, remoteChunkId, externalTargetFingerprint)` 全量由服务端从历史响应还原，
+ *   不信任客户端提交的任何远端标识（Anti-IDOR）。
+ */
+export const assertExternalQuotesForChunksInChatItem = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  chatItemDataId,
+  quoteIds,
+  allowAllQuoteList
+}: {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  chatItemDataId: string;
+  quoteIds: readonly string[];
+  allowAllQuoteList: boolean;
+}): Promise<VerifiedExternalQuoteChunkLocator[]> => {
+  if (quoteIds.length === 0) return [];
+
+  const normalizedSourceId = normalizeEntityId(String(sourceId));
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
+
+  const [chatData, responseRows] = await Promise.all([
+    chatItemRepo.findByDataId({
+      sourceType,
+      sourceId: normalizedSourceId,
+      chatId,
+      dataId: chatItemDataId,
+      obj: ChatRoleEnum.AI,
+      includeDeleted: true,
+      fields: ['obj', 'value']
+    }),
+    getChatItemResponseRows({
+      sourceType,
+      sourceId: normalizedSourceId,
+      chatId,
+      chatItemDataId,
+      mode: 'quoteAuth'
+    })
+  ]);
+
+  if (chatData?.obj !== ChatRoleEnum.AI || responseRows.length === 0) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  const flowResponses = composeChatItemResponseData({ rows: responseRows });
+  const candidateQuotes: SearchDataResponseQuoteListItemType[] = allowAllQuoteList
+    ? getFlatAppResponses(flowResponses).flatMap((node) =>
+        node.moduleType === FlowNodeTypeEnum.datasetSearchNode && Array.isArray(node.quoteList)
+          ? node.quoteList
+          : []
+      )
+    : getCitedQuotesFromResponses({
+        value: chatData.value,
+        responseData: flowResponses
+      });
+
+  const allowedExternalMap = new Map<string, SearchDataResponseQuoteListItemType>();
+  for (const quote of candidateQuotes) {
+    if (!quote?.isExternalDataset || !quote.id) continue;
+    const normalizedId = normalizeEntityId(quote.id);
+    if (!allowedExternalMap.has(normalizedId)) {
+      allowedExternalMap.set(normalizedId, quote);
+    }
+  }
+
+  const verified: VerifiedExternalQuoteChunkLocator[] = [];
+  for (const rawQuoteId of quoteIds) {
+    const normalizedId = normalizeEntityId(rawQuoteId);
+    const matched = allowedExternalMap.get(normalizedId);
+    if (!matched || !matched.datasetId) {
+      return Promise.reject(ChatErrEnum.unAuthChat);
+    }
+
+    const metadata =
+      matched.metadata && typeof matched.metadata === 'object'
+        ? (matched.metadata as Record<string, unknown>)
+        : undefined;
+    const remoteChunkId =
+      typeof metadata?.remoteChunkId === 'string' && metadata.remoteChunkId.trim()
+        ? metadata.remoteChunkId.trim()
+        : undefined;
+
+    verified.push({
+      quoteId: rawQuoteId,
+      datasetId: normalizeEntityId(String(matched.datasetId)),
+      ...(matched.remoteDocumentId ? { documentId: matched.remoteDocumentId } : {}),
+      ...(remoteChunkId ? { remoteChunkId } : {}),
+      ...(getExternalTargetFingerprint(matched)
+        ? { expectedTargetFingerprint: getExternalTargetFingerprint(matched) }
+        : {}),
+      chunkIndex: matched.chunkIndex,
+      sourceName: matched.sourceName
+    });
+  }
+
+  return verified;
 };

@@ -27,6 +27,7 @@ import { DatasetPermission } from '@fastgpt/global/support/permission/dataset/co
 import { CollectionPermission } from '@fastgpt/global/support/permission/collection/controller';
 import { getCollectionWithDataset } from '../../../core/dataset/controller';
 import { assertDatasetDataWritable } from '../../../core/dataset/data/utils';
+import { assertWritableDataset } from '../../../core/dataset/externalDataset/service';
 import {
   assertDatasetCollectionWritableDuringSync,
   assertDatasetNotRebuilding
@@ -190,6 +191,8 @@ export const authDatasetCollectionCreate = async ({
       datasetId,
       per: WritePermissionVal
     });
+    // 外部只读知识库在模型校验、上传限流和 S3 写入前立即拒绝，避免误报模型不存在或白耗限流额度。
+    assertWritableDataset(auth.dataset);
     await assertDatasetNotRebuilding({ teamId: auth.dataset.teamId, datasetId });
     return auth;
   }
@@ -212,6 +215,7 @@ export const authDatasetCollectionCreate = async ({
     isRoot: result.isRoot
   });
 
+  assertWritableDataset(dataset);
   await assertDatasetNotRebuilding({ teamId: dataset.teamId, datasetId });
   return {
     ...result,

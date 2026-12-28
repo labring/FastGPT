@@ -2,6 +2,7 @@ import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import {
   ApiRequestInputParseError,
   getZodParseErrorInputSource
@@ -343,4 +344,21 @@ describe('POST /api/core/dataset/collection/create/images', () => {
       expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
     }
   );
+
+  it('rejects read-only externalDataset at authDatasetCollectionCreate before upload rate limit, index limit, model lookup or S3 upload', async () => {
+    mockAuthDatasetCollectionCreate.mockRejectedValueOnce(
+      new UserConfigError('External datasets are read-only', 'dataset:external_dataset_readonly')
+    );
+
+    await expect(invokeHandler()).rejects.toMatchObject({
+      name: UserConfigError.name,
+      displayMessage: 'dataset:external_dataset_readonly'
+    });
+    expect(mockAssertUploadRateLimit).not.toHaveBeenCalled();
+    expect(mockCheckDatasetIndexLimit).not.toHaveBeenCalled();
+    expect(mockGetDatasetEmbeddingModel).not.toHaveBeenCalled();
+    expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
+    expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
+    expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
+  });
 });

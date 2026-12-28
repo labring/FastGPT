@@ -82,6 +82,7 @@ const MarkdownRender = ({
 
   chatAuthData,
   allowedCitationIds,
+  externalQuoteMap,
   mediaQuoteMap,
   canDownloadMediaSource,
   onOpenCiteModal,
@@ -108,6 +109,7 @@ const MarkdownRender = ({
       markdownClassName: className,
       chatAuthData,
       allowedCitationIds: normalizedAllowedCitationIds,
+      externalQuoteMap,
       mediaQuoteMap,
       canDownloadMediaSource,
       onOpenCiteModal,
@@ -121,6 +123,7 @@ const MarkdownRender = ({
       canDownloadMediaSource,
       chatAuthData,
       className,
+      externalQuoteMap,
       mediaQuoteMap,
       onOpenCiteModal,
       onSendQuestion,

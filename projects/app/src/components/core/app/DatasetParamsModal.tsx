@@ -39,7 +39,8 @@ import SelectAiModel from '@/components/Select/AIModelSelector';
 import { type AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import {
   normalizeRerankCandidateNum,
-  rerankCandidateNumRange
+  rerankCandidateNumRange,
+  isAutoDatasetReRank
 } from '@fastgpt/global/core/dataset/search/utils';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -104,6 +105,7 @@ const DatasetParamsModal = ({
   canSwitchTagFilterMode = false,
   datasetIds,
   hasMultiEmbeddingModels = false,
+  hasExternalDataset = false,
   tagFilterReferenceList = [],
   maxTokens,
   appId,
@@ -114,6 +116,7 @@ const DatasetParamsModal = ({
   canSwitchTagFilterMode?: boolean;
   datasetIds?: string[];
   hasMultiEmbeddingModels?: boolean;
+  hasExternalDataset?: boolean;
   tagFilterReferenceList?: TagFilterReferenceList;
   maxTokens?: number; // limit max tokens
   appId?: string;
@@ -172,9 +175,12 @@ const DatasetParamsModal = ({
 
   const isAutoReRank =
     showReRank &&
-    !usingReRankWatch &&
-    hasMultiEmbeddingModels &&
-    searchModeWatch !== DatasetSearchModeEnum.fullTextRecall;
+    isAutoDatasetReRank({
+      usingReRank: usingReRankWatch,
+      hasMultiEmbeddingModels,
+      hasExternalDataset,
+      searchMode: searchModeWatch
+    });
 
   const showSimilarity = useMemo(() => {
     if (similarity === undefined) return false;
@@ -564,6 +570,11 @@ const DatasetParamsModal = ({
                     )}
                   </Flex>
                 </Box>
+                {hasExternalDataset && (
+                  <Box mt={1.5} fontSize={'xs'} color={'myGray.500'}>
+                    {t('dataset:external_dataset_tag_filter_native_only_tip')}
+                  </Box>
+                )}
                 {isTagFilterOpen &&
                   (isTagFilterReference ? (
                     <Box mt={2}>

@@ -21,6 +21,7 @@ import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
+import { prepareExternalDatasetConfigForSave } from '@fastgpt/service/core/dataset/externalDataset/service';
 
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -56,6 +57,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     audioModelId,
     videoModelId,
     apiDatasetServer,
+    externalDatasetConfig: incomingExternalDatasetConfig,
     sangforFileParseConfig,
     inheritPermission
   } = parseApiInput({ req, bodySchema: CreateDatasetBodySchema }).body;
@@ -85,36 +87,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     isFolderType: (parentType) => parentType === DatasetTypeEnum.folder
   });
 
-  // check model valid & permission
-  const modelHandle = await getTeamModelHandle({ teamId });
-  const authorizedIds = await getAuthorizedModelIds({
-    actor: { teamId, tmbId, isRoot },
-    handle: modelHandle
-  });
-  const vectorModelStore =
-    modelHandle.getModelData(
-      { modelId: vectorModelId, model: vectorModel },
-      { type: 'embedding', optional: true, authorizedIds }
-    ) ?? modelHandle.getDefaultModelData('embedding', { authorizedIds });
-  const agentModelStore =
-    modelHandle.getModelData(
-      { modelId: agentModelId, model: agentModel },
-      { type: 'llm', optional: true, authorizedIds }
-    ) ?? modelHandle.getDefaultModelData('llm', { authorizedIds });
-  // 显式空值表示“不设置”，不能再补系统默认或按旧名称恢复；仅未传引用时沿用默认（无权限默认 VLM 自动降级为 undefined）。
-  const vlmModelStore = (() => {
-    if (vlmModelId !== undefined)
-      return modelHandle.getModelData(
-        { modelId: vlmModelId },
-        { type: 'llm', vision: true, optional: true, authorizedIds }
-      );
-    if (vlmModel !== undefined)
-      return modelHandle.getModelData(
-        { model: vlmModel },
-        { type: 'llm', vision: true, optional: true, authorizedIds }
-      );
-    return modelHandle.getDefaultModelData('datasetImageLLM', { authorizedIds });
-  })();
+  const isExternalDataset = type === DatasetTypeEnum.externalDataset;
   // 音频/视频理解模型仅商业版通用知识库可用且默认为空，仅显式传入非空 ID 时校验商业版、库类型、能力与权限。
   const hasAudioModelInput = typeof audioModelId === 'string' && audioModelId.length > 0;
   const hasVideoModelInput = typeof videoModelId === 'string' && videoModelId.length > 0;
@@ -126,16 +99,70 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
       return Promise.reject(CommonErrEnum.invalidParams);
     }
   }
-  const audioModelStore = modelHandle.getModelData(
-    { modelId: audioModelId },
-    { type: 'llm', audio: true, optional: true, authorizedIds }
-  );
-  const videoModelStore = modelHandle.getModelData(
-    { modelId: videoModelId },
-    { type: 'llm', video: true, optional: true, authorizedIds }
-  );
+  if (
+    isExternalDataset &&
+    (!incomingExternalDatasetConfig || apiDatasetServer || sangforFileParseConfig)
+  ) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
+  const preparedExternalDataset = isExternalDataset
+    ? await prepareExternalDatasetConfigForSave({
+        incoming: incomingExternalDatasetConfig!
+      })
+    : undefined;
 
   const isFolder = type === DatasetTypeEnum.folder;
+  // check model valid & permission (第三方只读知识库不依赖本地向量/文本/视觉/音视频模型)
+  const datasetModelFields = isExternalDataset
+    ? {}
+    : await (async () => {
+        const modelHandle = await getTeamModelHandle({ teamId });
+        const authorizedIds = await getAuthorizedModelIds({
+          actor: { teamId, tmbId, isRoot },
+          handle: modelHandle
+        });
+        const vectorModelStore =
+          modelHandle.getModelData(
+            { modelId: vectorModelId, model: vectorModel },
+            { type: 'embedding', optional: true, authorizedIds }
+          ) ?? modelHandle.getDefaultModelData('embedding', { authorizedIds });
+        const agentModelStore =
+          modelHandle.getModelData(
+            { modelId: agentModelId, model: agentModel },
+            { type: 'llm', optional: true, authorizedIds }
+          ) ?? modelHandle.getDefaultModelData('llm', { authorizedIds });
+        // 显式空值表示“不设置”，不能再补系统默认或按旧名称恢复；仅未传引用时沿用默认（无权限默认 VLM 自动降级为 undefined）。
+        const vlmModelStore = (() => {
+          if (vlmModelId !== undefined)
+            return modelHandle.getModelData(
+              { modelId: vlmModelId },
+              { type: 'llm', vision: true, optional: true, authorizedIds }
+            );
+          if (vlmModel !== undefined)
+            return modelHandle.getModelData(
+              { model: vlmModel },
+              { type: 'llm', vision: true, optional: true, authorizedIds }
+            );
+          return modelHandle.getDefaultModelData('datasetImageLLM', { authorizedIds });
+        })();
+        const audioModelStore = modelHandle.getModelData(
+          { modelId: audioModelId },
+          { type: 'llm', audio: true, optional: true, authorizedIds }
+        );
+        const videoModelStore = modelHandle.getModelData(
+          { modelId: videoModelId },
+          { type: 'llm', video: true, optional: true, authorizedIds }
+        );
+
+        return buildDatasetModelFields({
+          agent: agentModelStore,
+          embedding: vectorModelStore,
+          vlm: vlmModelStore,
+          audio: audioModelStore,
+          video: videoModelStore,
+          isFolder
+        });
+      })();
   const datasetId = await withTeamResourceQuotaLock(
     { teamId, resource: isFolder ? 'datasetFolder' : 'dataset' },
     async (lease) => {
@@ -173,22 +200,19 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
             intro,
             teamId: String(teamId),
             tmbId: String(tmbId),
-            ...buildDatasetModelFields({
-              agent: agentModelStore,
-              embedding: vectorModelStore,
-              vlm: vlmModelStore,
-              audio: audioModelStore,
-              video: videoModelStore,
-              isFolder
-            }),
-            avatar,
+            ...datasetModelFields,
+            avatar: avatar ?? preparedExternalDataset?.pluginDetail.icon,
             type,
-            apiDatasetServer,
+            ...(!isExternalDataset && apiDatasetServer ? { apiDatasetServer } : {}),
+            ...(preparedExternalDataset && {
+              externalDatasetConfig: preparedExternalDataset.config
+            }),
             // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
-            // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
-            ...(apiDatasetServer?.permissionSync === true &&
+            // folder 与 externalDataset 不开启 collection 权限。
+            ...(!isExternalDataset &&
+              apiDatasetServer?.permissionSync === true &&
               !isFolder && { collectionPermissionEnabled: true }),
-            ...(sangforFileParseConfig && { sangforFileParseConfig }),
+            ...(!isExternalDataset && sangforFileParseConfig && { sangforFileParseConfig }),
             // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
             inheritPermission
           },
