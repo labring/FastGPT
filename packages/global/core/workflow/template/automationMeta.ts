@@ -128,7 +128,8 @@ const automationMetaMap: Record<string, NodeTemplateAutomationMeta> = {
         valueSchema: z.toJSONSchema(z.array(StoredSelectedDatasetSchema), { io: 'input' })
       },
       [NodeInputKeyEnum.datasetSearchRerankModelId]: remoteModelInput,
-      [NodeInputKeyEnum.datasetSearchExtensionModelId]: remoteModelInput
+      [NodeInputKeyEnum.datasetSearchExtensionModelId]: remoteModelInput,
+      [NodeInputKeyEnum.collectionFilterModelId]: remoteModelInput
     }
   },
   'builtin:question-optimization': {

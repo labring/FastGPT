@@ -420,5 +420,9 @@
   "workflow_builder_preview_flow": "流程預覽",
   "collection_filter_model": "標籤模型",
   "collection_filter_model_tip": "根據用戶問題自動生成標籤過濾條件的模型",
-  "tag_filter_auto_tip": "根據用戶問題自動生成標籤過濾條件"
-}\n
+  "tag_filter_auto_tip": "根據用戶問題自動生成標籤過濾條件",
+  "tag_filter_closed": "關閉",
+  "tag_filter_auto": "自動過濾",
+  "tag_filter_manual": "手動輸入",
+  "tag_filter_auto_tip_agent": "根據用戶問題和知識庫標籤自動生成過濾條件，複用當前 Agent 節點的主模型。"
+}

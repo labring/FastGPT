@@ -349,4 +349,4 @@
   "external_chunk_unavailable": "外部知识库插件或配置不可用，无法读取分块",
   "external_chunk_load_failed": "分块加载失败，请稍后重试",
   "auto_generated_tag_filter": "自动生成标签过滤"
-}\n
+}

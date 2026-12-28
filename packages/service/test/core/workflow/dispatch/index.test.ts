@@ -1483,6 +1483,37 @@ describe('getWorkflowNodeRunParams', () => {
     });
   });
 
+  it('preserves automatic tag filter markers for node inputs and nested Agent params', () => {
+    const autoFilter = { logic: 'AND', mode: 'auto', conditions: [] };
+    const node = createNode('agent', FlowNodeTypeEnum.agent);
+    node.inputs = [
+      {
+        key: NodeInputKeyEnum.collectionFilterMatch,
+        label: '',
+        renderTypeList: [FlowNodeInputTypeEnum.datasetTagFilterAuto],
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: autoFilter
+      },
+      {
+        key: NodeInputKeyEnum.datasetParams,
+        label: '',
+        renderTypeList: [FlowNodeInputTypeEnum.hidden],
+        value: { datasets: [{ datasetId: 'dataset-1' }], collectionFilterMatch: autoFilter }
+      }
+    ];
+
+    const params = getWorkflowNodeRunParams({
+      node,
+      runtimeNodesMap: new Map(),
+      variableState: createVariableState().state
+    });
+    expect(params[NodeInputKeyEnum.collectionFilterMatch]).toEqual(autoFilter);
+    expect(params[NodeInputKeyEnum.datasetParams]).toEqual({
+      datasets: [{ datasetId: 'dataset-1' }],
+      collectionFilterMatch: autoFilter
+    });
+  });
+
   it('静态 input 不应构造 runtimeVariables', () => {
     const variableState = createVariableState({ name: 'Ada' });
     const node = createNode('node1', FlowNodeTypeEnum.textEditor);

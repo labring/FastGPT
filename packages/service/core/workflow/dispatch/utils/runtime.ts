@@ -35,7 +35,10 @@ import {
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
-import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter';
+import {
+  formatCollectionFilterMatchParam,
+  isAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter';
 import { replaceEditorVariable } from './replaceEditorVariable';
 
 type RuntimeReferenceGraph = {
@@ -429,32 +432,37 @@ export const getWorkflowNodeRunParams = ({
       !Array.isArray(value)
     ) {
       const datasetParams = value as Record<string, unknown>;
+      // 自动过滤仅保存模式标记，需原样传给 dispatch 生成条件；静态条件仍按原逻辑序列化。
       value = {
         ...datasetParams,
-        collectionFilterMatch: formatCollectionFilterMatchParam({
-          value: datasetParams.collectionFilterMatch,
-          resolveReference: (refValue) =>
-            getReferenceVariableValue({
-              value: refValue as ReferenceValueType,
-              nodesMap: runtimeNodesMap,
-              variables: getRuntimeVariables(),
-              isReferenceVal: true
+        collectionFilterMatch: isAutoDatasetTagFilterValue(datasetParams.collectionFilterMatch)
+          ? datasetParams.collectionFilterMatch
+          : formatCollectionFilterMatchParam({
+              value: datasetParams.collectionFilterMatch,
+              resolveReference: (refValue) =>
+                getReferenceVariableValue({
+                  value: refValue as ReferenceValueType,
+                  nodesMap: runtimeNodesMap,
+                  variables: getRuntimeVariables(),
+                  isReferenceVal: true
+                })
             })
-        })
       };
     }
 
     if (input.key === NodeInputKeyEnum.collectionFilterMatch) {
-      const formatted = formatCollectionFilterMatchParam({
-        value,
-        resolveReference: (refValue) =>
-          getReferenceVariableValue({
-            value: refValue as ReferenceValueType,
-            nodesMap: runtimeNodesMap,
-            variables: getRuntimeVariables(),
-            isReferenceVal: true
-          })
-      });
+      const formatted = isAutoDatasetTagFilterValue(value)
+        ? value
+        : formatCollectionFilterMatchParam({
+            value,
+            resolveReference: (refValue) =>
+              getReferenceVariableValue({
+                value: refValue as ReferenceValueType,
+                nodesMap: runtimeNodesMap,
+                variables: getRuntimeVariables(),
+                isReferenceVal: true
+              })
+          });
       if (input.canEdit && dynamicInput && params[dynamicInput.key]) {
         params[dynamicInput.key][input.key] = formatted;
       }

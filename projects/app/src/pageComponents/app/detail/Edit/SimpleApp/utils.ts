@@ -202,6 +202,10 @@ export const appWorkflow2Form = ({
         node.inputs,
         NodeInputKeyEnum.collectionFilterMatch
       );
+      defaultAppForm.dataset.collectionFilterModelId = findInputValueByKey(
+        node.inputs,
+        NodeInputKeyEnum.collectionFilterModelId
+      );
     } else if (
       node.flowNodeType === FlowNodeTypeEnum.pluginModule ||
       node.flowNodeType === FlowNodeTypeEnum.appModule ||
@@ -631,6 +635,14 @@ export function form2AppWorkflow(
           isPro: true,
           description: i18nT('workflow:tag_filter_description'),
           value: formData.dataset.collectionFilterMatch
+        },
+        {
+          // 自动过滤复用 AI 配置中的大模型
+          key: NodeInputKeyEnum.collectionFilterModelId,
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          label: '',
+          valueType: WorkflowIOValueTypeEnum.string,
+          value: formData.aiSettings.modelId
         },
         {
           ...Input_Template_UserChatInput,

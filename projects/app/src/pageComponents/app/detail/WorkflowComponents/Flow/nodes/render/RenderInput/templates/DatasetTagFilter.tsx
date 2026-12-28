@@ -137,9 +137,9 @@ const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
 export const DatasetTagFilterAutoTip = () => {
   const { t } = useTranslation();
   return (
-    <Button variant={'link'} size={'sm'} pointerEvents={'none'}>
+    <Box fontSize={'xs'} color={'myGray.500'} whiteSpace={'normal'}>
       {t('workflow:tag_filter_auto_tip')}
-    </Button>
+    </Box>
   );
 };
 
@@ -172,8 +172,11 @@ export const DatasetTagFilterLogic = React.memo(function DatasetTagFilterLogic({
         onUpgrade={async () => {
           const upgradedInput = {
             ...item,
-            renderTypeList: [
+            renderTypeList: DatasetSearchModule.inputs.find((input) => input.key === item.key)
+              ?.renderTypeList ?? [
               FlowNodeInputTypeEnum.datasetTagFilter,
+              FlowNodeInputTypeEnum.datasetTagFilterAuto,
+              FlowNodeInputTypeEnum.off,
               FlowNodeInputTypeEnum.reference
             ],
             selectedType: FlowNodeInputTypeEnum.datasetTagFilter,

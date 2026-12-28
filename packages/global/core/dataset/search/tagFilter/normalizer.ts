@@ -420,15 +420,26 @@ export const formatCollectionFilterMatchParam = ({
   return undefined;
 };
 
+/** 是否为「自动过滤」值：条件在检索时按用户问题动态生成。 */
+export const isAutoDatasetTagFilterValue = (
+  value: unknown
+): value is DatasetTagFilterValue & { mode: 'auto' } => {
+  const parsed = parseDatasetTagFilterValue(value);
+  return parsed?.mode === 'auto';
+};
+
 /**
  * 判断标签过滤是否处于开启状态。
  * - 变量引用模式下，数组形式（含已开启待选的空数组）视为开启；
+ * - 自动过滤模式无需静态条件，默认开启；显式 open=false 视为关闭；
  * - 手动输入模式下，以开关状态 open 为准；缺省 open 的历史数据复用序列化结果判定。
  */
 export const isDatasetTagFilterOpen = (value: unknown): boolean => {
   if (Array.isArray(value)) return true;
   const parsed = parseDatasetTagFilterValue(value);
   if (!parsed) return false;
+  if (parsed.open === false) return false;
+  if (parsed.mode === 'auto') return true;
   return parsed.open ?? Boolean(serializeDatasetTagFilterValue(parsed));
 };
 

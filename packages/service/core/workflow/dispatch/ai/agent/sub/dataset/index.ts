@@ -335,6 +335,7 @@ export const dispatchAgentDatasetSearch = async ({
         }
       | undefined;
     if (
+      isProVersion() &&
       datasetParams.collectionFilterMatch &&
       typeof datasetParams.collectionFilterMatch === 'object' &&
       !Array.isArray(datasetParams.collectionFilterMatch) &&

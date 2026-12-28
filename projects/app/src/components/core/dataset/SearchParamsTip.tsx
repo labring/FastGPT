@@ -4,7 +4,10 @@ import { useModelSummary } from '@/web/core/ai/model/useModelSummary';
 import { Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
+import {
+  isAutoDatasetTagFilterValue,
+  isDatasetTagFilterOpen
+} from '@fastgpt/global/core/dataset/search/tagFilter';
 import { isAutoDatasetReRank } from '@/web/core/dataset/search';
 import type { AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import { useTranslation } from 'next-i18next';
@@ -55,6 +58,7 @@ const SearchParamsTip = ({
   const hasSimilarityMode =
     usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);
   const isTagFilterEnabled = isDatasetTagFilterOpen(collectionFilterMatch);
+  const isAutoTagFilter = isAutoDatasetTagFilterValue(collectionFilterMatch);
   const searchModeLabel = {
     [DatasetSearchModeEnum.embedding]: t('common:core.dataset.search.mode.embedding'),
     [DatasetSearchModeEnum.fullTextRecall]: t('common:core.dataset.search.mode.fullTextRecall'),
@@ -137,9 +141,13 @@ const SearchParamsTip = ({
             </Td>
             {showTagFilter && (
               <Td pt={0} pb={2}>
-                {isTagFilterEnabled ? (
+                {!isTagFilterEnabled ? (
+                  t('common:core.app.whisper.Close')
+                ) : (
                   <Flex alignItems={'center'}>
-                    {t('common:core.app.whisper.Open')}
+                    {isAutoTagFilter
+                      ? t('workflow:tag_filter_auto')
+                      : t('workflow:tag_filter_manual')}
                     {hasExternalDataset && (
                       <QuestionTip
                         ml={1}
@@ -147,8 +155,6 @@ const SearchParamsTip = ({
                       />
                     )}
                   </Flex>
-                ) : (
-                  t('common:core.app.whisper.Close')
                 )}
               </Td>
             )}

@@ -144,9 +144,9 @@ export const DatasetSearchModule: FlowNodeTemplateType = {
     {
       key: NodeInputKeyEnum.collectionFilterMatch,
       renderTypeList: [
-        FlowNodeInputTypeEnum.off,
-        FlowNodeInputTypeEnum.datasetTagFilterAuto,
         FlowNodeInputTypeEnum.datasetTagFilter,
+        FlowNodeInputTypeEnum.datasetTagFilterAuto,
+        FlowNodeInputTypeEnum.off,
         FlowNodeInputTypeEnum.reference
       ],
       label: i18nT('workflow:tag_filter'),

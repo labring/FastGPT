@@ -349,4 +349,4 @@
   "external_chunk_unavailable": "The external knowledge base plugin or configuration is unavailable",
   "external_chunk_load_failed": "Failed to load chunk. Please try again later",
   "auto_generated_tag_filter": "Automatically generated tag filter"
-}\n
+}

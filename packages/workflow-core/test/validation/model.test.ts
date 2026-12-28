@@ -209,6 +209,43 @@ describe('checkWorkflowModels', () => {
     ).toEqual(item.expected);
   });
 
+  it('requires the tag filter model only when automatic tag filtering is enabled', () => {
+    const baseInputs = [
+      makeInput(NodeInputKeyEnum.datasetSelectList, { value: [{ datasetId: 'dataset' }] }),
+      makeInput(NodeInputKeyEnum.collectionFilterMatch, {
+        value: { logic: 'AND', mode: 'auto', conditions: [] }
+      }),
+      makeInput(NodeInputKeyEnum.collectionFilterModelId, {
+        renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
+      })
+    ];
+    expect(
+      check(makeDocument(baseInputs, FlowNodeTypeEnum.datasetSearchNode)).map((issue) => [
+        issue.code,
+        issue.inputKey,
+        issue.params?.slotKey
+      ])
+    ).toEqual([
+      [
+        WorkflowDiagnosticCodeEnum.modelRequired,
+        NodeInputKeyEnum.collectionFilterModelId,
+        NodeInputKeyEnum.collectionFilterModelId
+      ]
+    ]);
+
+    const autoWithModel = baseInputs.map((input) =>
+      input.key === NodeInputKeyEnum.collectionFilterModelId ? { ...input, value: 'llm-id' } : input
+    );
+    expect(check(makeDocument(autoWithModel, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
+
+    const manualFilter = baseInputs.map((input) =>
+      input.key === NodeInputKeyEnum.collectionFilterMatch
+        ? { ...input, value: { logic: 'AND', conditions: [] } }
+        : input
+    );
+    expect(check(makeDocument(manualFilter, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
+  });
+
   it('keeps Web defaults for auxiliary slots and ignores retired search fields', () => {
     const inputs = [
       makeInput(NodeInputKeyEnum.datasetSearchUsingReRank, { value: true }),

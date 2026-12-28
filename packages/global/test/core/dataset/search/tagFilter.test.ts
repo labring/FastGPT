@@ -15,6 +15,7 @@ import {
   formatCollectionFilterMatchParam,
   getNextDatasetTagFilterValue,
   getTagFilterOpsByCondition,
+  isAutoDatasetTagFilterValue,
   intersectWorkflowTagOptions,
   isDatasetTagFilterOpen,
   isWorkflowTagFilterTagType,
@@ -512,6 +513,17 @@ describe('isDatasetTagFilterOpen & getNextDatasetTagFilterValue', () => {
     // Empty filter without open is closed by default
     expect(isDatasetTagFilterOpen(createEmptyTagFilterValue())).toBe(false);
     expect(isDatasetTagFilterOpen(undefined)).toBe(false);
+
+    // 自动过滤仅保存模式标记，默认开启；显式关闭仍视为关闭
+    const autoFilter = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      mode: 'auto' as const,
+      conditions: []
+    };
+    expect(isAutoDatasetTagFilterValue(autoFilter)).toBe(true);
+    expect(isAutoDatasetTagFilterValue({ ...autoFilter, mode: undefined })).toBe(false);
+    expect(isDatasetTagFilterOpen(autoFilter)).toBe(true);
+    expect(isDatasetTagFilterOpen({ ...autoFilter, open: false })).toBe(false);
 
     expect(
       getNextDatasetTagFilterValue({

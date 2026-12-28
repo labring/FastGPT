@@ -15,7 +15,10 @@ import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { useTranslation } from 'next-i18next';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
-import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
+import {
+  isAutoDatasetTagFilterValue,
+  isDatasetTagFilterOpen
+} from '@fastgpt/global/core/dataset/search/tagFilter';
 import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 
 const RenderList: Record<
@@ -185,17 +188,28 @@ const RenderInput = ({
     });
   }, [feConfigs?.isPlus, flowInputList]);
 
+  const collectionFilterInput = useMemoEnhance(
+    () => flowInputList.find((input) => input.key === NodeInputKeyEnum.collectionFilterMatch),
+    [flowInputList]
+  );
+  const isAutoCollectionFilter = useMemoEnhance(
+    () =>
+      !!collectionFilterInput &&
+      isAutoDatasetTagFilterValue(collectionFilterInput.value) &&
+      isDatasetTagFilterOpen(collectionFilterInput.value),
+    [collectionFilterInput]
+  );
+
   const filterInputs = useMemoEnhance(() => {
-    const collectionFilter = flowInputList.find(
-      (input) => input.key === NodeInputKeyEnum.collectionFilterMatch
-    );
-    const isAutoCollectionFilter =
-      collectionFilter?.value &&
-      typeof collectionFilter.value === 'object' &&
-      !Array.isArray(collectionFilter.value) &&
-      (collectionFilter.value as { mode?: unknown }).mode === 'auto';
     return filterProInputs.filter((input) => {
-      const renderType = getSelectedInputRenderType(input);
+      const rawRenderType = getSelectedInputRenderType(input);
+      const renderType =
+        input.key === NodeInputKeyEnum.collectionFilterMatch &&
+        rawRenderType === FlowNodeInputTypeEnum.off
+          ? isAutoDatasetTagFilterValue(input.value)
+            ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+            : FlowNodeInputTypeEnum.datasetTagFilter
+          : rawRenderType;
       const isDynamic = !!input.canEdit;
 
       // Agent 的过滤来源由知识库参数弹窗编辑，引用模式也不重复生成独立输入行。
@@ -225,12 +239,19 @@ const RenderInput = ({
 
       return true;
     });
-  }, [canUseSandbox, filterProInputs, flowInputList]);
+  }, [canUseSandbox, filterProInputs, flowInputList, isAutoCollectionFilter]);
 
   return (
     <>
       {filterInputs.map((input) => {
-        const renderType = getSelectedInputRenderType(input) ?? FlowNodeInputTypeEnum.custom;
+        const rawRenderType = getSelectedInputRenderType(input);
+        const renderType =
+          input.key === NodeInputKeyEnum.collectionFilterMatch &&
+          rawRenderType === FlowNodeInputTypeEnum.off
+            ? isAutoDatasetTagFilterValue(input.value)
+              ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+              : FlowNodeInputTypeEnum.datasetTagFilter
+            : (rawRenderType ?? FlowNodeInputTypeEnum.custom);
         const agentGeneratedDeveloperType =
           input.renderTypeList.find((type) => type !== FlowNodeInputTypeEnum.agentGenerated) ??
           FlowNodeInputTypeEnum.input;
@@ -277,11 +298,7 @@ const RenderInput = ({
           const isFilterOpen =
             !isCollectionFilter ||
             datasetSearchUsesLegacyFilter(filterProInputs) ||
-            isDatasetTagFilterOpen(renderInput.value) ||
-            (renderInput.value &&
-              typeof renderInput.value === 'object' &&
-              !Array.isArray(renderInput.value) &&
-              (renderInput.value as { mode?: unknown }).mode === 'auto');
+            isDatasetTagFilterOpen(renderInput.value);
           const LableRightComponent = isCollectionFilter
             ? RenderList[FlowNodeInputTypeEnum.datasetTagFilter]?.LableRightComponent
             : isDatasetSelect

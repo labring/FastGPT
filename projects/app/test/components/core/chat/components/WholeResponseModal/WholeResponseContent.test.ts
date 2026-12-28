@@ -1,0 +1,95 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ChakraProvider } from '@chakra-ui/react';
+import { describe, expect, it, vi } from 'vitest';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { WholeResponseContent } from '@/components/core/chat/components/WholeResponseModal/WholeResponseContent';
+
+const translations: Record<string, string> = {
+  'chat:auto_generated_tag_filter': '自动生成标签过滤',
+  'workflow:tag_filter_op_eq': '等于',
+  'workflow:tag_filter_op_gt': '大于',
+  'workflow:tag_filter_input_value': '输入值'
+};
+
+vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
+  useSafeTranslation: () => ({ t: (key: string) => translations[key] ?? key })
+}));
+vi.mock('@/components/Markdown', () => ({
+  default: ({ source }: { source: string }) => React.createElement('span', null, source)
+}));
+vi.mock('@/components/core/chat/components/WholeResponseModal/ResponseRows', () => ({
+  AiChatRows: () => null,
+  CommonInfoRows: () => null,
+  DatasetSearchRows: () => null,
+  WorkflowResultRows: () => null
+}));
+
+const renderContent = (activeModule: ChatHistoryItemResType) =>
+  renderToStaticMarkup(
+    React.createElement(
+      ChakraProvider,
+      null,
+      React.createElement(WholeResponseContent, { activeModule })
+    )
+  );
+
+const baseModule: ChatHistoryItemResType = {
+  id: 'res-1',
+  nodeId: 'node-1',
+  moduleName: 'Dataset Search',
+  moduleType: FlowNodeTypeEnum.datasetSearchNode
+};
+
+describe('WholeResponseContent automatic tag filter log', () => {
+  it('renders generated conditions, operators, logic and extraction time', () => {
+    const html = renderContent({
+      ...baseModule,
+      collectionFilterMatch: {
+        logic: 'AND',
+        mode: 'auto',
+        filterTime: 1.234,
+        conditions: [
+          { tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' },
+          { tag: '评分', tagType: 'number', op: '$gt', value: 9 }
+        ]
+      }
+    } as ChatHistoryItemResType);
+
+    expect(html).toContain('自动生成标签过滤');
+    expect(html).toContain('物料编码');
+    expect(html).toContain('等于');
+    expect(html).toContain('A-1001');
+    expect(html).toContain('评分');
+    expect(html).toContain('大于');
+    expect(html).toContain('>9<');
+    expect(html).toContain('AND');
+    expect(html).toContain('1.23s');
+  });
+
+  it('renders reference values and hides rows for manual filters', () => {
+    const referenceHtml = renderContent({
+      ...baseModule,
+      collectionFilterMatch: {
+        logic: 'OR',
+        mode: 'auto',
+        conditions: [
+          { tag: '物料编码', tagType: 'string', op: '$eq', valueMode: 'reference' },
+          { tag: '状态', tagType: 'string', op: '$empty' }
+        ]
+      }
+    } as ChatHistoryItemResType);
+    expect(referenceHtml).toContain('输入值');
+    expect(referenceHtml).toContain('OR');
+
+    const manualHtml = renderContent({
+      ...baseModule,
+      collectionFilterMatch: {
+        logic: 'AND',
+        conditions: [{ tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' }]
+      }
+    } as ChatHistoryItemResType);
+    expect(manualHtml).not.toContain('自动生成标签过滤');
+  });
+});

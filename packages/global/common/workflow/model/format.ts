@@ -3,7 +3,7 @@ import { ModelTypeEnum } from '../../../core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '../../../core/ai/model/reference';
 import { isSystemModel } from '../../../core/ai/model/utils';
 import type { AppChatConfigType } from '../../../core/app/type';
-import { WorkflowIOValueTypeEnum } from '../../../core/workflow/constants';
+import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '../../../core/workflow/constants';
 import {
   workflowDatasetParamModelSlots,
   workflowSystemModelSlots
@@ -16,6 +16,7 @@ import { FlowNodeInputTypeEnum } from '../../../core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
 import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
+import { isAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter';
 import {
   getAgentDatasetParams,
   getWorkflowNodeModelInputs,
@@ -30,7 +31,8 @@ const featureNames: Record<WorkflowModelFeature, string> = {
   question_guide: 'Question guide',
   rerank: 'Rerank',
   tts: 'TTS',
-  node_model: 'Model'
+  node_model: 'Model',
+  collection_filter: 'Tag filter'
 };
 
 const isDynamicModelValue = (value: unknown) =>
@@ -176,24 +178,25 @@ export const formatModels = ({
     feature
   }: {
     config?: Record<string, unknown>;
-    legacyKey?: string;
+    legacyKey?: string | null;
     modelIdKey?: string;
     type: ModelTypeEnum;
     featureEnabled: boolean;
     feature: WorkflowModelFeature;
   }) => {
     if (!config) return;
+    const resolvedLegacyKey = legacyKey === null ? undefined : (legacyKey ?? 'model');
     const modelId = config[modelIdKey];
-    const model = config[legacyKey];
+    const model = resolvedLegacyKey ? config[resolvedLegacyKey] : undefined;
     if (modelId === undefined && model === undefined && (!canMaterializeDefault || !featureEnabled))
       return;
     if (isDynamicModelValue(modelId)) {
-      delete config[legacyKey];
+      if (resolvedLegacyKey) delete config[resolvedLegacyKey];
       return;
     }
     if (modelId === undefined && isDynamicModelValue(model)) {
       config[modelIdKey] = model;
-      delete config[legacyKey];
+      if (resolvedLegacyKey) delete config[resolvedLegacyKey];
       return;
     }
 
@@ -205,7 +208,7 @@ export const formatModels = ({
       defaultWhenEmpty: true,
       feature
     });
-    delete config[legacyKey];
+    if (resolvedLegacyKey) delete config[resolvedLegacyKey];
   };
 
   formatConfigModelReference({
@@ -265,7 +268,8 @@ export const formatModels = ({
         if (!nodeInputIsReference(targetInput) && !isDynamicModelValue(targetInput.value)) {
           targetInput.value = resolveModelId({
             modelId: targetInput.key === modelIdKey ? targetInput.value : undefined,
-            model: targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel,
+            model:
+              legacyKey && targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel,
             type,
             featureEnabled,
             defaultWhenEmpty,
@@ -276,7 +280,7 @@ export const formatModels = ({
       }
       if (synthesizedInput) {
         node.inputs.push(synthesizedInput);
-      } else {
+      } else if (legacyKey) {
         node.inputs = node.inputs.filter(
           (input) => !(input.key === legacyKey && isWorkflowSystemModelInput({ node, input }))
         );
@@ -291,10 +295,14 @@ export const formatModels = ({
     for (const slot of workflowDatasetParamModelSlots) {
       formatConfigModelReference({
         config: datasetParams,
-        legacyKey: slot.legacyKey,
+        legacyKey: slot.legacyKey ?? null,
         modelIdKey: slot.modelIdKey,
         type: slot.type,
-        featureEnabled: hasSelectedAgentDataset && datasetParams[slot.featureKey] === true,
+        featureEnabled:
+          hasSelectedAgentDataset &&
+          (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId
+            ? isAutoDatasetTagFilterValue(datasetParams[NodeInputKeyEnum.collectionFilterMatch])
+            : datasetParams[slot.featureKey] === true),
         feature: slot.feature
       });
     }

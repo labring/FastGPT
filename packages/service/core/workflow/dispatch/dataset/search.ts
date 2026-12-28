@@ -237,6 +237,7 @@ export const dispatchDatasetSearch = async (
         }
       | undefined;
     if (
+      isProVersion() &&
       collectionFilterMatch &&
       typeof collectionFilterMatch === 'object' &&
       (collectionFilterMatch as { mode?: unknown }).mode === 'auto'

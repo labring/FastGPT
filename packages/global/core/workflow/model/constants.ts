@@ -29,14 +29,25 @@ export const workflowSystemModelSlots = [
     feature: 'query_extension',
     featureKey: NodeInputKeyEnum.datasetSearchUsingExtensionQuery,
     defaultWhenEmpty: true
+  },
+  {
+    // 自动标签过滤模型无 legacy 名称字段，仅在标签过滤切换到自动模式时启用。
+    legacyKey: undefined,
+    modelIdKey: NodeInputKeyEnum.collectionFilterModelId,
+    label: i18nT('workflow:collection_filter_model'),
+    type: ModelTypeEnum.llm,
+    feature: 'collection_filter',
+    featureKey: NodeInputKeyEnum.collectionFilterMatch,
+    defaultWhenEmpty: false
   }
 ] as const;
 
 export const workflowDatasetParamModelSlots = [
   workflowSystemModelSlots[1],
-  workflowSystemModelSlots[2]
+  workflowSystemModelSlots[2],
+  workflowSystemModelSlots[3]
 ] as const;
 
-export const workflowModelKeyMappings = workflowSystemModelSlots.map(
-  ({ legacyKey, modelIdKey }) => [legacyKey, modelIdKey] as const
+export const workflowModelKeyMappings = workflowSystemModelSlots.flatMap(
+  ({ legacyKey, modelIdKey }) => (legacyKey ? [[legacyKey, modelIdKey] as const] : [])
 );

@@ -9,6 +9,7 @@ import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../../core/workflow/
 import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
 import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
+import { isAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter';
 
 /** 工作流模型格式化与导出共用的最小模型目录项契约。 */
 export type WorkflowModelCatalogItem = {
@@ -142,6 +143,10 @@ export const isWorkflowSystemModelInput = ({
     );
   }
 
+  if (input.key === NodeInputKeyEnum.collectionFilterModelId) {
+    return node.flowNodeType === FlowNodeTypeEnum.datasetSearchNode;
+  }
+
   return false;
 };
 
@@ -156,9 +161,11 @@ export const getWorkflowNodeModelInputs = ({
   const modelIdInputs = node.inputs.filter(
     (input) => input.key === slot.modelIdKey && isWorkflowSystemModelInput({ node, input })
   );
-  const legacyInputs = node.inputs.filter(
-    (input) => input.key === slot.legacyKey && isWorkflowSystemModelInput({ node, input })
-  );
+  const legacyInputs = slot.legacyKey
+    ? node.inputs.filter(
+        (input) => input.key === slot.legacyKey && isWorkflowSystemModelInput({ node, input })
+      )
+    : [];
   return { modelIdInputs, legacyInputs };
 };
 
@@ -167,21 +174,35 @@ export const isWorkflowModelSlotEnabled = ({
   node,
   slot
 }: {
-  node: Pick<StoreNodeItemType, 'inputs'>;
+  node: Pick<StoreNodeItemType, 'inputs'> & { flowNodeType?: FlowNodeTypeEnum };
   slot: (typeof workflowSystemModelSlots)[number];
 }) => {
   if (!slot.featureKey) return true;
+  if (
+    slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId &&
+    node.flowNodeType &&
+    node.flowNodeType !== FlowNodeTypeEnum.datasetSearchNode
+  ) {
+    return false;
+  }
   const dataset = node.inputs.find((input) => input.key === NodeInputKeyEnum.datasetSelectList);
   const hasDataset =
     !dataset ||
     nodeInputIsReference(dataset) ||
     (Array.isArray(dataset.value) && dataset.value.length > 0);
-  return (
-    hasDataset &&
-    node.inputs.some(
-      (input) =>
-        input.key === slot.featureKey && !nodeInputIsReference(input) && input.value === true
-    )
+  if (!hasDataset) return false;
+  if (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId) {
+    const filterInput = node.inputs.find(
+      (input) => input.key === NodeInputKeyEnum.collectionFilterMatch
+    );
+    return (
+      !!filterInput &&
+      !nodeInputIsReference(filterInput) &&
+      isAutoDatasetTagFilterValue(filterInput.value)
+    );
+  }
+  return node.inputs.some(
+    (input) => input.key === slot.featureKey && !nodeInputIsReference(input) && input.value === true
   );
 };
 
