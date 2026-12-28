@@ -28,13 +28,13 @@ The v1 chat completions endpoint follows the OpenAI Chat Completions format. Sta
 
 **Important Notes**
 
-- Only callers using an app key can pass `customUid` to identify end users (forwarded to workflow `userId` ). It does not change the authenticating member and is mutually exclusive with `authProxy` (max 1024 chars; empty string uses the default member; FastGPT \>= 4.18.0).
+- Only application keys can pass `customUid` to identify an end user. FastGPT forwards the value to the workflow as `userId` and keeps the authenticated member unchanged. Use either `customUid` or `authProxy` . The limit is 1,024 characters. An empty string selects the default user for a new chat. Available from FastGPT 4.18.0.
 - Request parameters such as `model` and `temperature` are ignored because model settings are defined by the published workflow.
-- Standard `usage` tokens are placeholder values; set `detail=true` and sum `tokens` in `responseData` if needed.
+- Standard `usage` tokens are placeholder values. Set `detail=true` and sum `tokens` in `responseData` if needed.
 
 **`chatId` Behavior**
 
-- Omitted or empty: Server-side conversation memory is disabled; context comes solely from `messages` .
+- Omitted or empty: Server-side conversation memory is disabled. Context comes solely from `messages` .
 - Non-empty string: Loads existing conversation context for `chatId` and reads only the final entry of `messages` as the user prompt (earlier messages are ignored). Ensure `chatId` is unique (max 1024 chars).
 
 **`stream` / `detail` Combinations**
@@ -46,17 +46,17 @@ The v1 chat completions endpoint follows the OpenAI Chat Completions format. Sta
 
 **Interactive Nodes**
 
-If the workflow includes interactive nodes, set `detail=true` :
+Set `detail=true` for workflows with interactive nodes.
 
-- `stream=true` : Read interactive payloads from `event: interactive` .
-- `stream=false` : Read the `interactive` entry inside `choices[].message.content` .
+- With `stream=true` , read the `interactive` field in each `event: interactive` frame.
+- With `stream=false` , read `choices[].message.content[].interactive` .
 
-Non-streaming `interactive` payloads unwrap nested `children` / `loop` / `tool` wrappers down to the innermost prompt and strip internal runtime fields ( `entryNodeIds` , `memoryEdges` , `nodeOutputs` ). SSE frames may preserve wrapper envelopes whose inner payload sits under `params.childrenResponse` .
+FastGPT stores execution state in `chat_checkpoints` . Top-level workflows, nested workflows, loops and tool calls all return flat cards over SSE and JSON. Each card includes `type` , `params` , `interruptId` and `status` . It may also include `nodeName` . Internal state and nested wrappers stay on the server.
 
-To resume execution after rendering the interactive UI, call this endpoint again with the same `chatId` :
+Render the card, collect the answer and call this endpoint again with the same `chatId` . You can pass `interruptId` to target a specific card.
 
-- User selection: Pass the selected value directly as the user message `content` .
-- Form input: Serialize the form object as a JSON string in the user message `content` .
+- For a selection, send the selected value as the user message `content` .
+- For a form, serialize the field values as a JSON string and send it as the user message `content` .
 
 ## Request Parameters
 
@@ -64,17 +64,21 @@ To resume execution after rendering the interactive UI, call this endpoint again
 
 #### Shared Parameters Across Branches
 
-| Field                 | Type       | Required | Default | Constraints & Description                                                                                                       |
-| --------------------- | ---------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `chatId`              | `string`   | No       | -       | Chat session ID; automatically generated if omitted or empty. maxLength: 1024                                                   |
-| `metadata`            | `object`   | No       | -       | Metadata                                                                                                                        |
-| `messages`            | `object[]` | No       | `[]`    | Messages list                                                                                                                   |
-| `stream`              | `boolean`  | No       | `false` | Whether to stream the response via SSE                                                                                          |
-| `variables`           | `object`   | No       | `{}`    | Global workflow variables or plugin inputs                                                                                      |
-| `responseChatItemId`  | `string`   | No       | -       | Custom ID for the assistant response message; auto-generated if omitted                                                         |
-| `detail`              | `boolean`  | No       | `false` | Whether to include detailed execution metadata such as `responseData` , `reasoning_content` , `tool_calls` , and `newVariables` |
-| `retainDatasetCite`   | `boolean`  | No       | `false` | Whether to retain dataset citations                                                                                             |
-| `showSkillReferences` | `boolean`  | No       | `false` | Whether to include skill references                                                                                             |
+| Field                            | Type               | Required | Default | Constraints & Description                                                                                                       |
+| -------------------------------- | ------------------ | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `chatId`                         | `string`           | No       | -       | Chat session ID; automatically generated if omitted or empty. maxLength: 1024                                                   |
+| `metadata`                       | `object`           | No       | -       | Metadata                                                                                                                        |
+| `messages`                       | `object[]`         | No       | `[]`    | Messages list                                                                                                                   |
+| `stream`                         | `boolean`          | No       | `false` | Whether to stream the response via SSE                                                                                          |
+| `variables`                      | `object`           | No       | `{}`    | Global workflow variables or plugin inputs                                                                                      |
+| `responseChatItemId`             | `string`           | No       | -       | Custom ID for the assistant response message; auto-generated if omitted                                                         |
+| `detail`                         | `boolean`          | No       | `false` | Whether to include detailed execution metadata such as `responseData` , `reasoning_content` , `tool_calls` , and `newVariables` |
+| `retainDatasetCite`              | `boolean`          | No       | `false` | Whether to retain dataset citations                                                                                             |
+| `showSkillReferences`            | `boolean`          | No       | `false` | Whether to include skill references                                                                                             |
+| `interruptId`                    | `string`           | No       | -       | Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs. minLength: 1                       |
+| `interruptAnswers`               | `object[]`         | No       | -       | Structured answers for parallel branches. Each entry identifies the interaction by interruptId. minItems: 1; maxItems: 50       |
+| `interruptAnswers[].interruptId` | `string`           | Yes      | -       | ID of the pending interaction to answer. minLength: 1                                                                           |
+| `interruptAnswers[].payload`     | `string \| object` | No       | -       | The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.        |
 
 **Mutually Exclusive Branches ( `anyOf` )**
 
@@ -88,19 +92,19 @@ Identify the application via `appId` and authenticate with an API Key or login s
 
 **Default Identity** : Omit `customUid` and `authProxy` to execute using the team member identity associated with the credential.
 
-**Custom end user ( `customUid` )**: Only app keys can send `customUid` to identify an external user. This leaves the authenticating member and permissions unchanged. Passed as workflow `userId` and used to scope chat management.
+**Custom end user ( `customUid` )**: Only application keys support customUid. It identifies the end user and supplies the workflow userId for chat completions. It scopes chat management to that user and leaves the authenticated member and permissions unchanged.
 
-| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                                                                       |
-| ----------- | -------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `customUid` | `string` | Yes      | -       | External user ID supplied with an app key only (FastGPT \>= 4.18.0, max 1024 chars); does not alter member permissions and is mutually exclusive with `authProxy` . New chats treat empty string as default user; existing chats bound to a `customUid` reject missing, empty, or mismatched values. Share-link calls use `outLinkAuthData.outLinkUid` instead. maxLength: 1024 |
+| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------- | -------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customUid` | `string` | Yes      | -       | Business user ID for application keys only. Supported from FastGPT 4.18.0. Maximum 1,024 characters. The authenticated member stays the same. This field is mutually exclusive with authProxy. An empty string selects the default user for a new chat. Existing chats must keep the original user. Once a customUid is bound, omitting, clearing or changing it is rejected. Share links use `outLinkAuthData.outLinkUid` instead. maxLength: 1024 |
 
 **Proxy Team Member ( `authProxy` )**: Act on behalf of another member in the same team via `authProxy` . Available only on personal API keys with `authProxy` enabled; mutually exclusive with `customUid` .
 
-| Field                | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                     |
-| -------------------- | -------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `authProxy`          | `object` | Yes      | -       | Team member to act as with a proxy-enabled personal key (mutually exclusive with `customUid` ; unsupported on share-link chats). Specify `tmbId` or `username` ; if both are sent, `tmbId` takes precedence without falling back to `username` on invalid ID. |
-| `authProxy.tmbId`    | `string` | Yes      | -       | **Branch: By Team Member ID** . Proxied team member ID ( `tmbId` ), takes precedence over `username` . pattern: `^[0-9a-fA-F]{24}$`                                                                                                                           |
-| `authProxy.username` | `string` | Yes      | -       | **Branch: By Username** . Proxied team member username. minLength: 1; maxLength: 128                                                                                                                                                                          |
+| Field                | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                            |
+| -------------------- | -------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `authProxy`          | `object` | Yes      | -       | Only available for personal keys with proxy access enabled. Mutually exclusive with customUid and unavailable for share links. Specify a team member ID or username. If both are provided, tmbId takes precedence and username is ignored even if the ID is invalid. |
+| `authProxy.tmbId`    | `string` | Yes      | -       | **Branch: By Team Member ID** . Proxied team member ID ( `tmbId` ), takes precedence over `username` . pattern: `^[0-9a-fA-F]{24}$`                                                                                                                                  |
+| `authProxy.username` | `string` | Yes      | -       | **Branch: By Username** . Proxied team member username. minLength: 1; maxLength: 128                                                                                                                                                                                 |
 
 - **App API Key (no appId required)**
 
@@ -108,11 +112,11 @@ When using an app-bound App API Key, `appId` is omitted and resolved from the ke
 
 **Default Identity** : Omit `customUid` and `authProxy` to execute using the team member identity associated with the credential.
 
-**Custom end user ( `customUid` )**: Only app keys can send `customUid` to identify an external user. This leaves the authenticating member and permissions unchanged. Passed as workflow `userId` and used to scope chat management.
+**Custom end user ( `customUid` )**: Only application keys support customUid. It identifies the end user and supplies the workflow userId for chat completions. It scopes chat management to that user and leaves the authenticated member and permissions unchanged.
 
-| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                                                                       |
-| ----------- | -------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `customUid` | `string` | Yes      | -       | External user ID supplied with an app key only (FastGPT \>= 4.18.0, max 1024 chars); does not alter member permissions and is mutually exclusive with `authProxy` . New chats treat empty string as default user; existing chats bound to a `customUid` reject missing, empty, or mismatched values. Share-link calls use `outLinkAuthData.outLinkUid` instead. maxLength: 1024 |
+| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------- | -------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customUid` | `string` | Yes      | -       | Business user ID for application keys only. Supported from FastGPT 4.18.0. Maximum 1,024 characters. The authenticated member stays the same. This field is mutually exclusive with authProxy. An empty string selects the default user for a new chat. Existing chats must keep the original user. Once a customUid is bound, omitting, clearing or changing it is rejected. Share links use `outLinkAuthData.outLinkUid` instead. maxLength: 1024 |
 
 - **Share-Link Chat**
 
@@ -162,24 +166,24 @@ curl --fail-with-body -X POST "https://cloud.fastgpt.io/api/v1/chat/completions"
 
 **Content-Type** : `application/json`
 
-| Field                                 | Type              | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                    |
-| ------------------------------------- | ----------------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                                  | `string`          | Yes      | -       | Conversation ID ( `chatId` )                                                                                                                                                                                                                                                                                                 |
-| `title`                               | `string`          | No       | -       | Auto-generated title returned when naming an untitled conversation                                                                                                                                                                                                                                                           |
-| `model`                               | `""`              | Yes      | -       | Model name (always empty string in v1). Fixed: `""`                                                                                                                                                                                                                                                                          |
-| `usage`                               | `object`          | Yes      | -       | Token usage summary (placeholder in v1; compute actual tokens from `responseData` when `detail=true` )                                                                                                                                                                                                                       |
-| `usage.prompt_tokens`                 | `1`               | Yes      | -       | Fixed placeholder `1` ; compute per-node token usage from `responseData` when `detail=true` . Fixed: `1`                                                                                                                                                                                                                     |
-| `usage.completion_tokens`             | `1`               | Yes      | -       | Fixed placeholder `1` ; compute per-node token usage from `responseData` when `detail=true` . Fixed: `1`                                                                                                                                                                                                                     |
-| `usage.total_tokens`                  | `1`               | Yes      | -       | Fixed placeholder `1` ; compute per-node token usage from `responseData` when `detail=true` . Fixed: `1`                                                                                                                                                                                                                     |
-| `choices`                             | `object[]`        | Yes      | -       | Completion choices list                                                                                                                                                                                                                                                                                                      |
-| `choices[].message`                   | `object`          | Yes      | -       | Assistant message                                                                                                                                                                                                                                                                                                            |
-| `choices[].message.role`              | `"assistant"`     | Yes      | -       | Message role. Fixed: `"assistant"`                                                                                                                                                                                                                                                                                           |
-| `choices[].message.content`           | `string \| array` | Yes      | -       | Message content. Plain string for standard replies, or an array of typed blocks ( `text` , `interactive` , `tool` , `file` , `reasoning` ) when `detail=true` or an interactive Node.js pauses execution. v1 adds an explicit `type` field on each block while v2 omits it; interactive items strip internal runtime fields. |
-| `choices[].message.reasoning_content` | `string`          | No       | -       | Reasoning trace content (for reasoning models only)                                                                                                                                                                                                                                                                          |
-| `choices[].finish_reason`             | `string`          | Yes      | -       | Completion finish reason, e.g. `stop`                                                                                                                                                                                                                                                                                        |
-| `choices[].index`                     | `number`          | Yes      | -       | Choice index                                                                                                                                                                                                                                                                                                                 |
-| `responseData`                        | `object[]`        | No       | -       | Per-node workflow execution details (returned only when `detail=true` ), including `moduleName` , `moduleType` , `runningTime` , `quoteList` , etc.                                                                                                                                                                          |
-| `newVariables`                        | `object`          | No       | -       | Workflow variables updated during execution (returned only when `detail=true` )                                                                                                                                                                                                                                              |
+| Field                                 | Type              | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------- | ----------------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                  | `string`          | Yes      | -       | Conversation ID ( `chatId` )                                                                                                                                                                                                                                                                                                                                                                                     |
+| `title`                               | `string`          | No       | -       | Auto-generated title returned when naming an untitled conversation                                                                                                                                                                                                                                                                                                                                               |
+| `model`                               | `""`              | Yes      | -       | Model name (always empty string in v1). Fixed: `""`                                                                                                                                                                                                                                                                                                                                                              |
+| `usage`                               | `object`          | Yes      | -       | Token usage summary (placeholder in v1; compute actual tokens from `responseData` when `detail=true` )                                                                                                                                                                                                                                                                                                           |
+| `usage.prompt_tokens`                 | `1`               | Yes      | -       | Fixed placeholder `1` ; compute per-node token usage from `responseData` when `detail=true` . Fixed: `1`                                                                                                                                                                                                                                                                                                         |
+| `usage.completion_tokens`             | `1`               | Yes      | -       | Fixed placeholder `1` ; compute per-node token usage from `responseData` when `detail=true` . Fixed: `1`                                                                                                                                                                                                                                                                                                         |
+| `usage.total_tokens`                  | `1`               | Yes      | -       | Fixed placeholder `1` ; compute per-node token usage from `responseData` when `detail=true` . Fixed: `1`                                                                                                                                                                                                                                                                                                         |
+| `choices`                             | `object[]`        | Yes      | -       | Completion choices list                                                                                                                                                                                                                                                                                                                                                                                          |
+| `choices[].message`                   | `object`          | Yes      | -       | Assistant message                                                                                                                                                                                                                                                                                                                                                                                                |
+| `choices[].message.role`              | `"assistant"`     | Yes      | -       | Message role. Fixed: `"assistant"`                                                                                                                                                                                                                                                                                                                                                                               |
+| `choices[].message.content`           | `string \| array` | Yes      | -       | The message content is normally a string. With detail=true or an interactive node, it can be an array of objects distinguished by the text, interactive, tool, file or reasoning field. v1 also sets type to the field name. v2 omits that outer type. The interactive field contains a flat client card (\{ type, params, interruptId, status, nodeName? \}) without server checkpoints or internal references. |
+| `choices[].message.reasoning_content` | `string`          | No       | -       | Reasoning trace content (for reasoning models only)                                                                                                                                                                                                                                                                                                                                                              |
+| `choices[].finish_reason`             | `string`          | Yes      | -       | Completion finish reason, e.g. `stop`                                                                                                                                                                                                                                                                                                                                                                            |
+| `choices[].index`                     | `number`          | Yes      | -       | Choice index                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `responseData`                        | `object[]`        | No       | -       | Per-node workflow execution details (returned only when `detail=true` ), including `moduleName` , `moduleType` , `runningTime` , `quoteList` , etc.                                                                                                                                                                                                                                                              |
+| `newVariables`                        | `object`          | No       | -       | Workflow variables updated during execution (returned only when `detail=true` )                                                                                                                                                                                                                                                                                                                                  |
 
 **Content-Type** : `text/event-stream`
 
@@ -329,6 +333,8 @@ Rejects the request when the conversation already has an active generation witho
             "type": "interactive",
             "interactive": {
               "type": "userSelect",
+              "interruptId": "int_user_select_1",
+              "status": "pending",
               "params": {
                 "description": "Test prompt",
                 "userSelectOptions": [
@@ -375,6 +381,8 @@ Rejects the request when the conversation already has an active generation witho
             "type": "interactive",
             "interactive": {
               "type": "userInput",
+              "interruptId": "int_user_input_1",
+              "status": "pending",
               "params": {
                 "description": "Test prompt",
                 "inputForm": [
@@ -385,7 +393,6 @@ Rejects the request when the conversation already has an active generation witho
                     "description": "",
                     "value": "",
                     "defaultValue": "",
-                    "valueType": "string",
                     "required": false,
                     "list": [
                       {
@@ -401,7 +408,6 @@ Rejects the request when the conversation already has an active generation witho
                     "description": "",
                     "value": "",
                     "defaultValue": "",
-                    "valueType": "number",
                     "required": false,
                     "list": [
                       {
@@ -480,7 +486,7 @@ data: [DONE]
 
 ```text
 event: interactive
-data: {"interactive":{"type":"userSelect","params":{"description":"Test prompt","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
+data: {"interactive":{"type":"userSelect","interruptId":"interrupt-select-1","status":"pending","params":{"description":"Test","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
 
 event: answer
 data: [DONE]
@@ -492,7 +498,7 @@ data: [DONE]
 
 ```text
 event: interactive
-data: {"interactive":{"type":"userInput","params":{"description":"Test prompt","inputForm":[{"type":"input","key":"Test 1","label":"Test 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"Test 2","label":"Test 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}}}
+data: {"interactive":{"type":"userInput","interruptId":"interrupt-input-1","status":"pending","params":{"description":"Test","inputForm":[{"type":"input","key":"Test 1","label":"Test 1","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"Test 2","label":"Test 2","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]}]}}}
 
 event: answer
 data: [DONE]
@@ -624,54 +630,24 @@ data: {"title":"Suzume Director"}
 
 #### `interactive` · Interactive Prompt
 
-Demonstrates user selection, form input, agent follow-up questions, billing pause, and sub-workflow wrappers (read inner prompts from `params.childrenResponse` ). Internal runtime fields are omitted, and variants are mutually exclusive.
+These examples show user selection, form input, an agent follow-up and a pause for insufficient credits. Nested workflows also return flat cards. One turn can return multiple cards. To resume, keep the same `chatId` and match each answer to its card by `interruptId` in `interruptAnswers` .
 
 ```text
-: 1. User selection: userSelect
+: 1. User selection - userSelect
 event: interactive
-data: {"interactive":{"type":"userSelect","params":{"description":"Test prompt","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
+data: {"interactive":{"type":"userSelect","interruptId":"interrupt-select-1","status":"pending","params":{"description":"Test","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
 
-: 2. Form input: userInput
+: 2. Form input - userInput
 event: interactive
-data: {"interactive":{"type":"userInput","params":{"description":"Test prompt","inputForm":[{"type":"input","key":"Test 1","label":"Test 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"Test 2","label":"Test 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}}}
+data: {"interactive":{"type":"userInput","interruptId":"interrupt-input-1","status":"pending","params":{"description":"Test","inputForm":[{"type":"input","key":"Test 1","label":"Test 1","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"Test 2","label":"Test 2","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]}]}}}
 
-: 3. Agent follow-up: agentAsk
+: 3. Agent follow-up - agentAsk
 event: interactive
-data: {"interactive":{"type":"agentAsk","params":{"toolCallId":"ask-1","arguments":"{\"reason\":\"Confirm the search scope to continue.\",\"blockerType\":\"user_choice\",\"questions\":[{\"question\":\"Which scope should be queried?\",\"options\":[{\"summary\":\"Current film only\",\"value\":\"current_movie\"},{\"summary\":\"All works by this director\",\"value\":\"all_movies\"}]}]}"}}}
+data: {"interactive":{"type":"agentAsk","params":{"toolCallId":"ask-1","arguments":"{\"reason\":\"Confirm the search scope to continue.\",\"blockerType\":\"user_choice\",\"questions\":[{\"question\":\"What should I search?\",\"options\":[{\"summary\":\"Only this movie\",\"value\":\"current_movie\"},{\"summary\":\"All films by this director\",\"value\":\"all_movies\"}]}]}"},"interruptId":"interrupt-ask-1","status":"pending"}}
 
-: 4. Payment pause: paymentPause
+: 4. Insufficient credits - paymentPause
 event: interactive
-data: {"interactive":{"type":"paymentPause","params":{"description":"Insufficient credits. Please top up to continue."}}}
-
-: 5. Sub-workflow wrapper: childrenInteractive
-event: interactive
-data: {"interactive":{"type":"childrenInteractive","params":{"childrenResponse":{"type":"userSelect","params":{"description":"Test prompt","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}}}
-
-: 6. Tool sub-workflow wrapper: toolChildrenInteractive
-event: interactive
-data: {"interactive":{"type":"toolChildrenInteractive","params":{"childrenResponse":{"type":"userInput","params":{"description":"Test prompt","inputForm":[{"type":"input","key":"Test 1","label":"Test 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"Test 2","label":"Test 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}},"toolCallId":"call-search-1"}}}
-
-: 7. Loop sub-workflow wrapper: loopInteractive
-event: interactive
-data: {"interactive":{"type":"loopInteractive","params":{"childrenResponse":{"type":"userSelect","params":{"description":"Test prompt","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}},"currentIndex":0,"loopResult":[]}}}
-
-: 8. Loop run wrapper: loopRunInteractive
-event: interactive
-data: {"interactive":{"type":"loopRunInteractive","params":{"childrenResponse":{"type":"userInput","params":{"description":"Test prompt","inputForm":[{"type":"input","key":"Test 1","label":"Test 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"Test 2","label":"Test 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}},"iteration":1,"loopHistory":[]}}}
-```
-
-#### `planStatus` · Plan Generation Status
-
-Emitted only when planning is enabled; shows `generating` and `updating` statuses.
-
-```text
-: 1. Generating plan
-event: planStatus
-data: {"planStatus":{"status":"generating"}}
-
-: 2. Updating plan
-event: planStatus
-data: {"planStatus":{"status":"updating"}}
+data: {"interactive":{"type":"paymentPause","params":{"description":"Insufficient credits. Top up to continue."},"interruptId":"interrupt-payment-1","status":"pending"}}
 ```
 
 #### `plan` · Agent Plan
@@ -690,6 +666,24 @@ Emitted when loading skill instructions, only when skill capabilities are enable
 ```text
 event: skillCall
 data: {"skill":{"id":"skill-call-1","skillName":"Reference Lookup","skillAvatar":"/icon/logo.svg","description":"Search related reference documents","skillMdPath":"/skills/search/SKILL.md"}}
+```
+
+#### `subAgentEvent` · Subagent event
+
+Sent only with detail=true and running status enabled. toolCallPath identifies the nested tool call. Supported events are answer, fastAnswer, toolCall, toolParams, toolResponse, plan and skillCall.
+
+```text
+: 1. Subagent answer delta - answer
+event: subAgentEvent
+data: {"toolCallPath":["call-subagent-1"],"event":"answer","responseValueId":"sub-answer-1","data":{"choices":[{"delta":{"role":"assistant","content":"The director is Makoto Shinkai."},"index":0,"finish_reason":null}]}}
+
+: 2. Subagent tool call - toolCall
+event: subAgentEvent
+data: {"toolCallPath":["call-subagent-1"],"event":"toolCall","responseValueId":"call-search-1","data":{"tool":{"id":"call-search-1","toolName":"Knowledge base search","toolAvatar":"/imgs/workflow/db.png","functionName":"dataset_search","params":"{\"query\":\"director of Suzume\"}"}}}
+
+: 3. Nested subagent plan - plan
+event: subAgentEvent
+data: {"toolCallPath":["call-subagent-1","call-nested-2"],"event":"plan","data":{"plan":{"planId":"sub-plan-1","name":"Verify credits","steps":[{"id":"step-1","name":"Look up the director","status":"in_progress"}]}}}
 ```
 
 #### `sandboxStatus` · Sandbox Status
@@ -753,9 +747,9 @@ Error emitted after the SSE stream opens, including plain `message` errors or st
 ```text
 : 1. General error
 event: error
-data: {"message":"Model request failed, please try again later"}
+data: {"message":"Model request failed. Please try again later."}
 
 : 2. Business error
 event: error
-data: {"code":510001,"statusText":"agentSandboxInitializing","message":"Sandbox is initializing, please try again later","data":null,"httpStatus":409}
+data: {"code":511001,"statusText":"agentSandboxInitializing","message":"The sandbox is starting. Please try again later.","data":null,"httpStatus":409}
 ```

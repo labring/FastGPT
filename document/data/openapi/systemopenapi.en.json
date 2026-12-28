@@ -2512,7 +2512,7 @@
           "streamMethod": "completionsV2Stream"
         },
         "summary": "Create Chat Completion (v2)",
-        "description": "The v2 chat completions endpoint follows the OpenAI Chat Completions schema.\n\n**API Key Usage**\n\n- Authenticate with an API Key. When calling `chat/completions` with a personal key, passing `body.appId` in the request body is recommended.\n- For OpenAI SDK compatibility, `Authorization: Bearer <apiKey>-<appId>` is also supported without passing `body.appId`.\n- Some SDKs append `/v1` to `baseURL` while others do not; if you receive a 404, try adjusting `/v1` in `baseURL`.\n- `appId` resolution precedence: `body.appId` > `<apiKey>-<appId>` header suffix > legacy key-bound `appId`.\n\n**Important Notes**\n\n- Backend callers can pass `customUid` to identify their end users (passed to workflow `userId`). It does not change the authenticating member and is mutually exclusive with `authProxy` (max 1024 chars; empty string uses the default member; supported in FastGPT >= 4.18.0).\n- To impersonate a team member via `authProxy`, a team owner must enable `authProxy` on the personal API key; the proxied member must still have access to the target app and chat session (FastGPT >= v4.15.0).\n- Request fields such as `model` and `temperature` are ignored because model and inference parameters are controlled by the published app workflow.\n- Standard `usage` tokens are placeholder values; set `detail=true` and sum `tokens` in `responseData` if you need per-node token usage.\n\n**`chatId` Behavior**\n\n- Omitted or empty: FastGPT server-side history is disabled; context is constructed solely from the request `messages` array.\n- Non-empty string: FastGPT loads existing conversation history for `chatId` from storage and uses only the last message in `messages` as the user prompt (earlier entries are ignored). Ensure `chatId` is unique (max 1024 chars).\n\n**`stream` / `detail` Combinations**\n\n- `detail=false, stream=false`: Returns compact OpenAI-compatible JSON (`choices`, `usage`, `id`).\n- `detail=false, stream=true`: Returns an OpenAI-compatible SSE stream with answer deltas and `[DONE]`.\n- `detail=true, stream=false`: Includes `responseData` (per-node execution details) and `newVariables` in the JSON response.\n- `detail=true, stream=true`: Returns a multi-event SSE stream (`answer`, `flowNodeStatus`, `flowNodeResponse`, `workflowDuration`, etc.).\n\nShare-link calls use the same per-node SSE protocol with public fields filtered by share settings (`showCite`, `showRunningStatus`, `showSkillReferences`, and download permissions).\n\n**Interactive Nodes**\n\nIf the workflow includes interactive nodes, set `detail=true`:\n\n- `stream=true`: Read interactive payloads from `event: interactive`.\n- `stream=false`: Read the `interactive` entry from `choices[].message.content`.\n\nNon-streaming `interactive` payloads unwrap nested `children` / `loop` / `tool` wrappers down to the innermost prompt and strip internal runtime fields (`entryNodeIds`, `memoryEdges`, `nodeOutputs`). SSE frames may preserve wrapper envelopes whose inner payload sits under `params.childrenResponse`.\n\nTo resume execution after rendering the interactive prompt to the user, call this endpoint again with the same `chatId`:\n\n- User selection: Send the selected option value directly as the user message `content`.\n- Form input: Serialize the form key-value map as a JSON string in the user message `content`.\n",
+        "description": "The v2 chat completions endpoint follows the OpenAI Chat Completions schema.\n\n**API Key Usage**\n\n- Authenticate with an API Key. When calling `chat/completions`, passing `body.appId` in the request body is recommended.\n- For OpenAI SDK compatibility, `Authorization: Bearer <apiKey>-<appId>` is also supported without passing `body.appId`.\n- Some SDKs append `/v1` to `baseURL` while others do not. If you receive a 404, try adjusting `/v1` in `baseURL`.\n- `appId` resolution precedence: `body.appId` > `<apiKey>-<appId>` header suffix > legacy key-bound `appId`.\n\n**Important Notes**\n\n- Only application keys can pass `customUid` to identify an end user. FastGPT forwards the value to the workflow as `userId` and keeps the authenticated member unchanged. Use either `customUid` or `authProxy`. The limit is 1,024 characters. An empty string selects the default user for a new chat. Available from FastGPT 4.18.0.\n- To impersonate a team member via `authProxy`, a team owner must enable `authProxy` on the personal API key. The proxied member must still have access to the target app and chat session (FastGPT >= v4.15.0).\n- Request fields such as `model` and `temperature` are ignored because model and inference parameters are controlled by the published app workflow.\n- Standard `usage` tokens are placeholder values. Set `detail=true` and sum `tokens` in `responseData` if you need per-node token usage.\n\n**`chatId` Behavior**\n\n- Omitted or empty: FastGPT server-side history is disabled. Context is constructed solely from the request `messages` array.\n- Non-empty string: FastGPT loads existing conversation history for `chatId` from storage and uses only the last message in `messages` as the user prompt (earlier entries are ignored). Ensure `chatId` is unique (max 1024 chars).\n\n**`stream` / `detail` Combinations**\n\n- `detail=false, stream=false`: Returns compact OpenAI-compatible JSON (`choices`, `usage`, `id`).\n- `detail=false, stream=true`: Returns an OpenAI-compatible SSE stream with answer deltas and `[DONE]`.\n- `detail=true, stream=false`: Includes `responseData` (per-node execution details) and `newVariables` in the JSON response.\n- `detail=true, stream=true`: Returns a multi-event SSE stream (`answer`, `flowNodeStatus`, `flowNodeResponse`, `workflowDuration`, etc.).\n\nShare-link calls use the same per-node SSE protocol with public fields filtered by share settings (`showCite`, `showRunningStatus`, `showSkillReferences`, and download permissions).\n\n**Interactive Nodes**\n\nSet `detail=true` for workflows with interactive nodes.\n\n- With `stream=true`, read the `interactive` field in each `event: interactive` frame.\n- With `stream=false`, read `choices[].message.content[].interactive`.\n\nFastGPT stores execution state in `chat_checkpoints`. Top-level workflows, nested workflows, loops and tool calls all return flat cards over SSE and JSON. Each card includes `type`, `params`, `interruptId` and `status`. It may also include `nodeName`. Internal state and nested wrappers stay on the server.\n\nRender the card, collect the answer and call this endpoint again with the same `chatId`. You can pass `interruptId` to target a specific card.\n\n- For a selection, send the selected value as the user message `content`.\n- For a form, serialize the field values as a JSON string and send it as the user message `content`.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3457,7 +3457,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "Interactive response (FastGPT extension)"
+                                              "deprecated": true,
+                                              "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -3806,6 +3807,49 @@
                                 "description": "Whether to include skill references",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "ID of the pending interaction to answer"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [],
@@ -3819,7 +3863,7 @@
                                 "allOf": [
                                   {
                                     "example": "customer-42",
-                                    "description": "End-user ID supplied by your backend during API Key calls (FastGPT >= 4.18.0, max 1024 chars); does not alter member permissions and is mutually exclusive with `authProxy`. New chats treat empty string as default user; existing chats bound to a `customUid` reject missing, empty, or mismatched values. Share-link calls use `outLinkAuthData.outLinkUid` instead.",
+                                    "description": "Business user ID for application keys only. Supported from FastGPT 4.18.0. Maximum 1,024 characters. The authenticated member stays the same. This field is mutually exclusive with authProxy. An empty string selects the default user for a new chat. Existing chats must keep the original user. Once a customUid is bound, omitting, clearing or changing it is rejected. Share links use outLinkAuthData.outLinkUid instead.",
                                     "type": "string",
                                     "maxLength": 1024
                                   }
@@ -4740,7 +4784,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "Interactive response (FastGPT extension)"
+                                              "deprecated": true,
+                                              "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -5089,13 +5134,56 @@
                                 "description": "Whether to include skill references",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "ID of the pending interaction to answer"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
                               "customUid"
                             ],
                             "title": "Custom End-User (`customUid`)",
-                            "description": "Tag end users from your own system via `customUid` without changing the authenticating member or permissions. Passed as workflow `userId` and used to scope chat management."
+                            "description": "Only application keys support customUid. It identifies the end user and supplies the workflow userId for chat completions. It scopes chat management to that user and leaves the authenticated member and permissions unchanged."
                           },
                           {
                             "type": "object",
@@ -5103,7 +5191,7 @@
                               "authProxy": {
                                 "allOf": [
                                   {
-                                    "description": "Team member identity to proxy via API Key (mutually exclusive with `customUid`; unsupported on share-link chats). Specify `tmbId` or `username`; if both are sent, `tmbId` takes precedence without falling back to `username` on invalid ID.",
+                                    "description": "Only available for personal keys with proxy access enabled. Mutually exclusive with customUid and unavailable for share links. Specify a team member ID or username. If both are provided, tmbId takes precedence and username is ignored even if the ID is invalid.",
                                     "anyOf": [
                                       {
                                         "type": "object",
@@ -6074,7 +6162,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "Interactive response (FastGPT extension)"
+                                              "deprecated": true,
+                                              "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -6423,6 +6512,49 @@
                                 "description": "Whether to include skill references",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "ID of the pending interaction to answer"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -7355,7 +7487,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "Interactive response (FastGPT extension)"
+                                          "deprecated": true,
+                                          "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -7704,6 +7837,49 @@
                             "description": "Whether to include skill references",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "ID of the pending interaction to answer"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "Default Identity",
@@ -7717,7 +7893,7 @@
                             "allOf": [
                               {
                                 "example": "customer-42",
-                                "description": "End-user ID supplied by your backend during API Key calls (FastGPT >= 4.18.0, max 1024 chars); does not alter member permissions and is mutually exclusive with `authProxy`. New chats treat empty string as default user; existing chats bound to a `customUid` reject missing, empty, or mismatched values. Share-link calls use `outLinkAuthData.outLinkUid` instead.",
+                                "description": "Business user ID for application keys only. Supported from FastGPT 4.18.0. Maximum 1,024 characters. The authenticated member stays the same. This field is mutually exclusive with authProxy. An empty string selects the default user for a new chat. Existing chats must keep the original user. Once a customUid is bound, omitting, clearing or changing it is rejected. Share links use outLinkAuthData.outLinkUid instead.",
                                 "type": "string",
                                 "maxLength": 1024
                               }
@@ -8638,7 +8814,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "Interactive response (FastGPT extension)"
+                                          "deprecated": true,
+                                          "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -8987,10 +9164,53 @@
                             "description": "Whether to include skill references",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "ID of the pending interaction to answer"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "Custom End-User (`customUid`)",
-                        "description": "Tag end users from your own system via `customUid` without changing the authenticating member or permissions. Passed as workflow `userId` and used to scope chat management.",
+                        "description": "Only application keys support customUid. It identifies the end user and supplies the workflow userId for chat completions. It scopes chat management to that user and leaves the authenticated member and permissions unchanged.",
                         "required": [
                           "customUid"
                         ]
@@ -9939,7 +10159,8 @@
                                     {
                                       "type": "object",
                                       "additionalProperties": true,
-                                      "description": "Interactive response (FastGPT extension)"
+                                      "deprecated": true,
+                                      "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                     }
                                   ],
                                   "x-fastgpt-union-parameter": {
@@ -10288,6 +10509,49 @@
                         "description": "Whether to include skill references",
                         "default": false,
                         "type": "boolean"
+                      },
+                      "interruptId": {
+                        "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "interruptAnswers": {
+                        "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "interruptId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "example": "int_abc123",
+                              "description": "ID of the pending interaction to answer"
+                            },
+                            "payload": {
+                              "example": {
+                                "name": "Alice"
+                              },
+                              "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "additionalProperties": {}
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "interruptId"
+                          ]
+                        }
                       }
                     },
                     "required": [
@@ -10377,7 +10641,7 @@
                                     }
                                   }
                                 ],
-                                "description": "Message content. Plain string for standard replies, or an array of typed blocks (`text`, `interactive`, `tool`, `file`, `reasoning`) when `detail=true` or an interactive node pauses execution. v1 adds an explicit `type` field on each block while v2 omits it; interactive items strip internal runtime fields."
+                                "description": "The message content is normally a string. With detail=true or an interactive node, it can be an array of objects distinguished by the text, interactive, tool, file or reasoning field. v1 also sets type to the field name. v2 omits that outer type. The interactive field contains a flat client card ({ type, params, interruptId, status, nodeName? }) without server checkpoints or internal references."
                               },
                               "reasoning_content": {
                                 "description": "Reasoning trace content (for reasoning models only)",
@@ -10555,6 +10819,8 @@
                               {
                                 "interactive": {
                                   "type": "userSelect",
+                                  "interruptId": "int_user_select_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "Test prompt",
                                     "userSelectOptions": [
@@ -10597,6 +10863,8 @@
                               {
                                 "interactive": {
                                   "type": "userInput",
+                                  "interruptId": "int_user_input_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "Test prompt",
                                     "inputForm": [
@@ -10607,7 +10875,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "string",
                                         "required": false,
                                         "list": [
                                           {
@@ -10623,7 +10890,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "number",
                                         "required": false,
                                         "list": [
                                           {
@@ -10666,12 +10932,12 @@
                   "interactiveUserSelect": {
                     "summary": "User Selection",
                     "description": "`detail=true`; display options upon receiving `interactive`, then submit the chosen value to resume.",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "interactiveUserInput": {
                     "summary": "Form Input",
                     "description": "`detail=true`; render the form upon receiving `interactive`, then submit a serialized JSON string to resume.",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "event_answer": {
                     "summary": "answer · Answer Delta",
@@ -10725,13 +10991,8 @@
                   },
                   "event_interactive": {
                     "summary": "interactive · Interactive Prompt",
-                    "description": "Demonstrates user selection, form input, agent follow-up questions, billing pause, and sub-workflow wrappers (read inner prompts from `params.childrenResponse`). Internal runtime fields are omitted, and variants are mutually exclusive.",
-                    "value": ": 1. User selection: userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. Form input: userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent follow-up: agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"Confirm the search scope to continue.\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"Which scope should be queried?\\\",\\\"options\\\":[{\\\"summary\\\":\\\"Current film only\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"All works by this director\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"}}}\n\n: 4. Payment pause: paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"Insufficient credits. Please top up to continue.\"}}}\n\n: 5. Sub-workflow wrapper: childrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"childrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}}}\n\n: 6. Tool sub-workflow wrapper: toolChildrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"toolChildrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"toolCallId\":\"call-search-1\"}}}\n\n: 7. Loop sub-workflow wrapper: loopInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}},\"currentIndex\":0,\"loopResult\":[]}}}\n\n: 8. Loop run wrapper: loopRunInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopRunInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"iteration\":1,\"loopHistory\":[]}}}\n\n"
-                  },
-                  "event_planStatus": {
-                    "summary": "planStatus · Plan Generation Status",
-                    "description": "Emitted only when planning is enabled; shows `generating` and `updating` statuses.",
-                    "value": ": 1. Generating plan\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"generating\"}}\n\n: 2. Updating plan\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"updating\"}}\n\n"
+                    "description": "These examples show user selection, form input, an agent follow-up and a pause for insufficient credits. Nested workflows also return flat cards. One turn can return multiple cards. To resume, keep the same `chatId` and match each answer to its card by `interruptId` in `interruptAnswers`.",
+                    "value": ": 1. User selection - userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. Form input - userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent follow-up - agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"Confirm the search scope to continue.\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"What should I search?\\\",\\\"options\\\":[{\\\"summary\\\":\\\"Only this movie\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"All films by this director\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"},\"interruptId\":\"interrupt-ask-1\",\"status\":\"pending\"}}\n\n: 4. Insufficient credits - paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"Insufficient credits. Top up to continue.\"},\"interruptId\":\"interrupt-payment-1\",\"status\":\"pending\"}}\n\n"
                   },
                   "event_plan": {
                     "summary": "plan · Agent Plan",
@@ -10743,6 +11004,11 @@
                     "description": "Emitted when loading skill instructions, only when skill capabilities are enabled.",
                     "value": "event: skillCall\ndata: {\"skill\":{\"id\":\"skill-call-1\",\"skillName\":\"Reference Lookup\",\"skillAvatar\":\"/icon/logo.svg\",\"description\":\"Search related reference documents\",\"skillMdPath\":\"/skills/search/SKILL.md\"}}\n\n"
                   },
+                  "event_subAgentEvent": {
+                    "summary": "subAgentEvent · Subagent event",
+                    "description": "Sent only with detail=true and running status enabled. toolCallPath identifies the nested tool call. Supported events are answer, fastAnswer, toolCall, toolParams, toolResponse, plan and skillCall.",
+                    "value": ": 1. Subagent answer delta - answer\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"answer\",\"responseValueId\":\"sub-answer-1\",\"data\":{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"The director is Makoto Shinkai.\"},\"index\":0,\"finish_reason\":null}]}}\n\n: 2. Subagent tool call - toolCall\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"toolCall\",\"responseValueId\":\"call-search-1\",\"data\":{\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"Knowledge base search\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"{\\\"query\\\":\\\"director of Suzume\\\"}\"}}}\n\n: 3. Nested subagent plan - plan\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\",\"call-nested-2\"],\"event\":\"plan\",\"data\":{\"plan\":{\"planId\":\"sub-plan-1\",\"name\":\"Verify credits\",\"steps\":[{\"id\":\"step-1\",\"name\":\"Look up the director\",\"status\":\"in_progress\"}]}}}\n\n"
+                  },
                   "event_sandboxStatus": {
                     "summary": "sandboxStatus · Sandbox Status",
                     "description": "Shows visible sandbox lifecycle phases (`ready` allows tool execution, `failed` may carry `message`, skill deployment phases may include `skillName`). Phases represent distinct states rather than a fixed sequence.",
@@ -10751,7 +11017,7 @@
                   "event_error": {
                     "summary": "error · Stream Error",
                     "description": "Error emitted after the SSE stream opens, including plain `message` errors or structured business errors with `code`, `statusText`, and `data`. Do not rely on HTTP 200 alone.",
-                    "value": ": 1. General error\nevent: error\ndata: {\"message\":\"Model request failed, please try again later\"}\n\n: 2. Business error\nevent: error\ndata: {\"code\":510001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"Sandbox is initializing, please try again later\",\"data\":null,\"httpStatus\":409}\n\n"
+                    "value": ": 1. General error\nevent: error\ndata: {\"message\":\"Model request failed. Please try again later.\"}\n\n: 2. Business error\nevent: error\ndata: {\"code\":511001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"The sandbox is starting. Please try again later.\",\"data\":null,\"httpStatus\":409}\n\n"
                   }
                 }
               }
@@ -11230,7 +11496,7 @@
         ],
         "deprecated": true,
         "summary": "Create Chat Completion (v1)",
-        "description": "The v1 chat completions endpoint follows the OpenAI Chat Completions format. Standard OpenAI clients can point `baseURL` and `Authorization` to a FastGPT app.\n\n**Important Notes**\n\n- Backend callers can pass `customUid` to identify end users (forwarded to workflow `userId`). It does not change the authenticating member and is mutually exclusive with `authProxy` (max 1024 chars; empty string uses the default member; FastGPT >= 4.18.0).\n- Request parameters such as `model` and `temperature` are ignored because model settings are defined by the published workflow.\n- Standard `usage` tokens are placeholder values; set `detail=true` and sum `tokens` in `responseData` if needed.\n\n**`chatId` Behavior**\n\n- Omitted or empty: Server-side conversation memory is disabled; context comes solely from `messages`.\n- Non-empty string: Loads existing conversation context for `chatId` and reads only the final entry of `messages` as the user prompt (earlier messages are ignored). Ensure `chatId` is unique (max 1024 chars).\n\n**`stream` / `detail` Combinations**\n\n- `detail=false, stream=false`: Returns compact OpenAI-compatible JSON (`choices`, `usage`, `id`).\n- `detail=false, stream=true`: Returns an OpenAI-compatible SSE stream with answer deltas and `[DONE]`.\n- `detail=true, stream=false`: Includes `responseData` and `newVariables` in the JSON payload.\n- `detail=true, stream=true`: Returns a multi-event SSE stream (`answer`, `flowNodeStatus`, `flowResponses`, etc.).\n\n**Interactive Nodes**\n\nIf the workflow includes interactive nodes, set `detail=true`:\n\n- `stream=true`: Read interactive payloads from `event: interactive`.\n- `stream=false`: Read the `interactive` entry inside `choices[].message.content`.\n\nNon-streaming `interactive` payloads unwrap nested `children` / `loop` / `tool` wrappers down to the innermost prompt and strip internal runtime fields (`entryNodeIds`, `memoryEdges`, `nodeOutputs`). SSE frames may preserve wrapper envelopes whose inner payload sits under `params.childrenResponse`.\n\nTo resume execution after rendering the interactive UI, call this endpoint again with the same `chatId`:\n\n- User selection: Pass the selected value directly as the user message `content`.\n- Form input: Serialize the form object as a JSON string in the user message `content`.\n",
+        "description": "The v1 chat completions endpoint follows the OpenAI Chat Completions format. Standard OpenAI clients can point `baseURL` and `Authorization` to a FastGPT app.\n\n**Important Notes**\n\n- Only application keys can pass `customUid` to identify an end user. FastGPT forwards the value to the workflow as `userId` and keeps the authenticated member unchanged. Use either `customUid` or `authProxy`. The limit is 1,024 characters. An empty string selects the default user for a new chat. Available from FastGPT 4.18.0.\n- Request parameters such as `model` and `temperature` are ignored because model settings are defined by the published workflow.\n- Standard `usage` tokens are placeholder values. Set `detail=true` and sum `tokens` in `responseData` if needed.\n\n**`chatId` Behavior**\n\n- Omitted or empty: Server-side conversation memory is disabled. Context comes solely from `messages`.\n- Non-empty string: Loads existing conversation context for `chatId` and reads only the final entry of `messages` as the user prompt (earlier messages are ignored). Ensure `chatId` is unique (max 1024 chars).\n\n**`stream` / `detail` Combinations**\n\n- `detail=false, stream=false`: Returns compact OpenAI-compatible JSON (`choices`, `usage`, `id`).\n- `detail=false, stream=true`: Returns an OpenAI-compatible SSE stream with answer deltas and `[DONE]`.\n- `detail=true, stream=false`: Includes `responseData` and `newVariables` in the JSON payload.\n- `detail=true, stream=true`: Returns a multi-event SSE stream (`answer`, `flowNodeStatus`, `flowResponses`, etc.).\n\n**Interactive Nodes**\n\nSet `detail=true` for workflows with interactive nodes.\n\n- With `stream=true`, read the `interactive` field in each `event: interactive` frame.\n- With `stream=false`, read `choices[].message.content[].interactive`.\n\nFastGPT stores execution state in `chat_checkpoints`. Top-level workflows, nested workflows, loops and tool calls all return flat cards over SSE and JSON. Each card includes `type`, `params`, `interruptId` and `status`. It may also include `nodeName`. Internal state and nested wrappers stay on the server.\n\nRender the card, collect the answer and call this endpoint again with the same `chatId`. You can pass `interruptId` to target a specific card.\n\n- For a selection, send the selected value as the user message `content`.\n- For a form, serialize the field values as a JSON string and send it as the user message `content`.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -12175,7 +12441,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "Interactive response (FastGPT extension)"
+                                              "deprecated": true,
+                                              "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -12524,6 +12791,49 @@
                                 "description": "Whether to include skill references",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "ID of the pending interaction to answer"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [],
@@ -12537,7 +12847,7 @@
                                 "allOf": [
                                   {
                                     "example": "customer-42",
-                                    "description": "End-user ID supplied by your backend during API Key calls (FastGPT >= 4.18.0, max 1024 chars); does not alter member permissions and is mutually exclusive with `authProxy`. New chats treat empty string as default user; existing chats bound to a `customUid` reject missing, empty, or mismatched values. Share-link calls use `outLinkAuthData.outLinkUid` instead.",
+                                    "description": "Business user ID for application keys only. Supported from FastGPT 4.18.0. Maximum 1,024 characters. The authenticated member stays the same. This field is mutually exclusive with authProxy. An empty string selects the default user for a new chat. Existing chats must keep the original user. Once a customUid is bound, omitting, clearing or changing it is rejected. Share links use outLinkAuthData.outLinkUid instead.",
                                     "type": "string",
                                     "maxLength": 1024
                                   }
@@ -13458,7 +13768,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "Interactive response (FastGPT extension)"
+                                              "deprecated": true,
+                                              "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -13807,13 +14118,56 @@
                                 "description": "Whether to include skill references",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "ID of the pending interaction to answer"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
                               "customUid"
                             ],
                             "title": "Custom End-User (`customUid`)",
-                            "description": "Tag end users from your own system via `customUid` without changing the authenticating member or permissions. Passed as workflow `userId` and used to scope chat management."
+                            "description": "Only application keys support customUid. It identifies the end user and supplies the workflow userId for chat completions. It scopes chat management to that user and leaves the authenticated member and permissions unchanged."
                           },
                           {
                             "type": "object",
@@ -13821,7 +14175,7 @@
                               "authProxy": {
                                 "allOf": [
                                   {
-                                    "description": "Team member identity to proxy via API Key (mutually exclusive with `customUid`; unsupported on share-link chats). Specify `tmbId` or `username`; if both are sent, `tmbId` takes precedence without falling back to `username` on invalid ID.",
+                                    "description": "Only available for personal keys with proxy access enabled. Mutually exclusive with customUid and unavailable for share links. Specify a team member ID or username. If both are provided, tmbId takes precedence and username is ignored even if the ID is invalid.",
                                     "anyOf": [
                                       {
                                         "type": "object",
@@ -14792,7 +15146,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "Interactive response (FastGPT extension)"
+                                              "deprecated": true,
+                                              "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -15141,6 +15496,49 @@
                                 "description": "Whether to include skill references",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "ID of the pending interaction to answer"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -16073,7 +16471,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "Interactive response (FastGPT extension)"
+                                          "deprecated": true,
+                                          "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -16422,6 +16821,49 @@
                             "description": "Whether to include skill references",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "ID of the pending interaction to answer"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "Default Identity",
@@ -16435,7 +16877,7 @@
                             "allOf": [
                               {
                                 "example": "customer-42",
-                                "description": "End-user ID supplied by your backend during API Key calls (FastGPT >= 4.18.0, max 1024 chars); does not alter member permissions and is mutually exclusive with `authProxy`. New chats treat empty string as default user; existing chats bound to a `customUid` reject missing, empty, or mismatched values. Share-link calls use `outLinkAuthData.outLinkUid` instead.",
+                                "description": "Business user ID for application keys only. Supported from FastGPT 4.18.0. Maximum 1,024 characters. The authenticated member stays the same. This field is mutually exclusive with authProxy. An empty string selects the default user for a new chat. Existing chats must keep the original user. Once a customUid is bound, omitting, clearing or changing it is rejected. Share links use outLinkAuthData.outLinkUid instead.",
                                 "type": "string",
                                 "maxLength": 1024
                               }
@@ -17356,7 +17798,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "Interactive response (FastGPT extension)"
+                                          "deprecated": true,
+                                          "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -17705,10 +18148,53 @@
                             "description": "Whether to include skill references",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "ID of the pending interaction to answer"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "Custom End-User (`customUid`)",
-                        "description": "Tag end users from your own system via `customUid` without changing the authenticating member or permissions. Passed as workflow `userId` and used to scope chat management.",
+                        "description": "Only application keys support customUid. It identifies the end user and supplies the workflow userId for chat completions. It scopes chat management to that user and leaves the authenticated member and permissions unchanged.",
                         "required": [
                           "customUid"
                         ]
@@ -18657,7 +19143,8 @@
                                     {
                                       "type": "object",
                                       "additionalProperties": true,
-                                      "description": "Interactive response (FastGPT extension)"
+                                      "deprecated": true,
+                                      "description": "Deprecated. The server ignores incoming interactive payloads when resuming a workflow."
                                     }
                                   ],
                                   "x-fastgpt-union-parameter": {
@@ -19006,6 +19493,49 @@
                         "description": "Whether to include skill references",
                         "default": false,
                         "type": "boolean"
+                      },
+                      "interruptId": {
+                        "description": "Server-issued ID of the interaction to resume. The server rejects expired or mismatched IDs.",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "interruptAnswers": {
+                        "description": "Structured answers for parallel branches. Each entry identifies the interaction by interruptId.",
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "interruptId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "example": "int_abc123",
+                              "description": "ID of the pending interaction to answer"
+                            },
+                            "payload": {
+                              "example": {
+                                "name": "Alice"
+                              },
+                              "description": "The selected text or an object containing form field values. Optional for resume-only interactions such as paymentPause.",
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "additionalProperties": {}
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "interruptId"
+                          ]
+                        }
                       }
                     },
                     "required": [
@@ -19095,7 +19625,7 @@
                                     }
                                   }
                                 ],
-                                "description": "Message content. Plain string for standard replies, or an array of typed blocks (`text`, `interactive`, `tool`, `file`, `reasoning`) when `detail=true` or an interactive node pauses execution. v1 adds an explicit `type` field on each block while v2 omits it; interactive items strip internal runtime fields."
+                                "description": "The message content is normally a string. With detail=true or an interactive node, it can be an array of objects distinguished by the text, interactive, tool, file or reasoning field. v1 also sets type to the field name. v2 omits that outer type. The interactive field contains a flat client card ({ type, params, interruptId, status, nodeName? }) without server checkpoints or internal references."
                               },
                               "reasoning_content": {
                                 "description": "Reasoning trace content (for reasoning models only)",
@@ -19274,6 +19804,8 @@
                                 "type": "interactive",
                                 "interactive": {
                                   "type": "userSelect",
+                                  "interruptId": "int_user_select_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "Test prompt",
                                     "userSelectOptions": [
@@ -19317,6 +19849,8 @@
                                 "type": "interactive",
                                 "interactive": {
                                   "type": "userInput",
+                                  "interruptId": "int_user_input_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "Test prompt",
                                     "inputForm": [
@@ -19327,7 +19861,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "string",
                                         "required": false,
                                         "list": [
                                           {
@@ -19343,7 +19876,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "number",
                                         "required": false,
                                         "list": [
                                           {
@@ -19386,12 +19918,12 @@
                   "interactiveUserSelect": {
                     "summary": "User Selection",
                     "description": "`detail=true`; display options upon receiving `interactive`, then submit the chosen value to resume.",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "interactiveUserInput": {
                     "summary": "Form Input",
                     "description": "`detail=true`; render the form upon receiving `interactive`, then submit a serialized JSON string to resume.",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "event_answer": {
                     "summary": "answer · Answer Delta",
@@ -19445,13 +19977,8 @@
                   },
                   "event_interactive": {
                     "summary": "interactive · Interactive Prompt",
-                    "description": "Demonstrates user selection, form input, agent follow-up questions, billing pause, and sub-workflow wrappers (read inner prompts from `params.childrenResponse`). Internal runtime fields are omitted, and variants are mutually exclusive.",
-                    "value": ": 1. User selection: userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. Form input: userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent follow-up: agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"Confirm the search scope to continue.\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"Which scope should be queried?\\\",\\\"options\\\":[{\\\"summary\\\":\\\"Current film only\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"All works by this director\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"}}}\n\n: 4. Payment pause: paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"Insufficient credits. Please top up to continue.\"}}}\n\n: 5. Sub-workflow wrapper: childrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"childrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}}}\n\n: 6. Tool sub-workflow wrapper: toolChildrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"toolChildrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"toolCallId\":\"call-search-1\"}}}\n\n: 7. Loop sub-workflow wrapper: loopInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"Test prompt\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}},\"currentIndex\":0,\"loopResult\":[]}}}\n\n: 8. Loop run wrapper: loopRunInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopRunInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"iteration\":1,\"loopHistory\":[]}}}\n\n"
-                  },
-                  "event_planStatus": {
-                    "summary": "planStatus · Plan Generation Status",
-                    "description": "Emitted only when planning is enabled; shows `generating` and `updating` statuses.",
-                    "value": ": 1. Generating plan\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"generating\"}}\n\n: 2. Updating plan\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"updating\"}}\n\n"
+                    "description": "These examples show user selection, form input, an agent follow-up and a pause for insufficient credits. Nested workflows also return flat cards. One turn can return multiple cards. To resume, keep the same `chatId` and match each answer to its card by `interruptId` in `interruptAnswers`.",
+                    "value": ": 1. User selection - userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. Form input - userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"Test\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent follow-up - agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"Confirm the search scope to continue.\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"What should I search?\\\",\\\"options\\\":[{\\\"summary\\\":\\\"Only this movie\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"All films by this director\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"},\"interruptId\":\"interrupt-ask-1\",\"status\":\"pending\"}}\n\n: 4. Insufficient credits - paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"Insufficient credits. Top up to continue.\"},\"interruptId\":\"interrupt-payment-1\",\"status\":\"pending\"}}\n\n"
                   },
                   "event_plan": {
                     "summary": "plan · Agent Plan",
@@ -19463,6 +19990,11 @@
                     "description": "Emitted when loading skill instructions, only when skill capabilities are enabled.",
                     "value": "event: skillCall\ndata: {\"skill\":{\"id\":\"skill-call-1\",\"skillName\":\"Reference Lookup\",\"skillAvatar\":\"/icon/logo.svg\",\"description\":\"Search related reference documents\",\"skillMdPath\":\"/skills/search/SKILL.md\"}}\n\n"
                   },
+                  "event_subAgentEvent": {
+                    "summary": "subAgentEvent · Subagent event",
+                    "description": "Sent only with detail=true and running status enabled. toolCallPath identifies the nested tool call. Supported events are answer, fastAnswer, toolCall, toolParams, toolResponse, plan and skillCall.",
+                    "value": ": 1. Subagent answer delta - answer\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"answer\",\"responseValueId\":\"sub-answer-1\",\"data\":{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"The director is Makoto Shinkai.\"},\"index\":0,\"finish_reason\":null}]}}\n\n: 2. Subagent tool call - toolCall\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"toolCall\",\"responseValueId\":\"call-search-1\",\"data\":{\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"Knowledge base search\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"{\\\"query\\\":\\\"director of Suzume\\\"}\"}}}\n\n: 3. Nested subagent plan - plan\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\",\"call-nested-2\"],\"event\":\"plan\",\"data\":{\"plan\":{\"planId\":\"sub-plan-1\",\"name\":\"Verify credits\",\"steps\":[{\"id\":\"step-1\",\"name\":\"Look up the director\",\"status\":\"in_progress\"}]}}}\n\n"
+                  },
                   "event_sandboxStatus": {
                     "summary": "sandboxStatus · Sandbox Status",
                     "description": "Shows visible sandbox lifecycle phases (`ready` allows tool execution, `failed` may carry `message`, skill deployment phases may include `skillName`). Phases represent distinct states rather than a fixed sequence.",
@@ -19471,7 +20003,7 @@
                   "event_error": {
                     "summary": "error · Stream Error",
                     "description": "Error emitted after the SSE stream opens, including plain `message` errors or structured business errors with `code`, `statusText`, and `data`. Do not rely on HTTP 200 alone.",
-                    "value": ": 1. General error\nevent: error\ndata: {\"message\":\"Model request failed, please try again later\"}\n\n: 2. Business error\nevent: error\ndata: {\"code\":510001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"Sandbox is initializing, please try again later\",\"data\":null,\"httpStatus\":409}\n\n"
+                    "value": ": 1. General error\nevent: error\ndata: {\"message\":\"Model request failed. Please try again later.\"}\n\n: 2. Business error\nevent: error\ndata: {\"code\":511001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"The sandbox is starting. Please try again later.\",\"data\":null,\"httpStatus\":409}\n\n"
                   }
                 }
               }
