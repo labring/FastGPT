@@ -103,34 +103,32 @@ describe('legacy MCP resource compatibility after Version migration', () => {
         update: { $set: { publishedVersionId: publishedVersion._id } }
       });
       const sourceIds = [parent._id];
-      if (generation !== 'inline-empty-id') {
-        const child = await insertAppDoc({
-          name: 'search',
-          avatar: 'mcp.svg',
-          teamId: auth.teamId,
-          tmbId: auth.tmbId,
-          parentId: parent._id,
-          type: AppTypeEnum.tool,
-          version: 'v2',
-          modules: [
-            {
-              nodeId: 'legacy-child',
-              name: 'Search',
-              flowNodeType: FlowNodeTypeEnum.tool,
-              outputs: [],
-              inputs: [
-                {
-                  key: NodeInputKeyEnum.toolData,
-                  label: 'Tool Data',
-                  renderTypeList: [FlowNodeInputTypeEnum.hidden],
-                  value: { ...tool, url, headerSecret: childHeaders }
-                }
-              ]
-            }
-          ]
-        });
-        sourceIds.push(child._id);
-      }
+      const child = await insertAppDoc({
+        name: 'search',
+        avatar: 'mcp.svg',
+        teamId: auth.teamId,
+        tmbId: auth.tmbId,
+        parentId: parent._id,
+        type: AppTypeEnum.tool,
+        version: 'v2',
+        modules: [
+          {
+            nodeId: 'legacy-child',
+            name: 'Search',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.toolData,
+                label: 'Tool Data',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                value: { ...tool, url, headerSecret: childHeaders }
+              }
+            ]
+          }
+        ]
+      });
+      sourceIds.push(child._id);
       const sourceQuery = { _id: { $in: sourceIds } };
       const sourceBefore = await findAppDocs(sourceQuery, { sort: { _id: 1 } });
       const sourceId = String(parent._id);
@@ -171,13 +169,23 @@ describe('legacy MCP resource compatibility after Version migration', () => {
       );
       expect(JSON.stringify(stored!.nodes)).not.toContain('inputSchema');
       const nodes = storeNodes2RuntimeNodes(stored!.nodes ?? [], ['set-node', 'single-node']);
-      await rewriteRuntimeWorkFlow({ teamId: auth.teamId, tmbId: auth.tmbId, nodes, edges: [] });
+      await rewriteRuntimeWorkFlow({
+        teamId: auth.teamId,
+        tmbId: auth.tmbId,
+        hasVerifiedMember: true,
+        nodes,
+        edges: []
+      });
       expect(nodes).toHaveLength(2);
       nodes.forEach((node) =>
         expect(node.jsonSchema?.properties?.query?.pattern).toBe('^allowed$')
       );
       const runningAppInfo = { teamId: auth.teamId, tmbId: auth.tmbId, name: 'Workflow' };
-      const runningUserInfo = { teamId: auth.teamId, tmbId: auth.tmbId };
+      const runningUserInfo = {
+        teamId: auth.teamId,
+        tmbId: auth.tmbId,
+        hasVerifiedMember: true
+      };
       const result = await dispatchRunTool({
         node: nodes[0],
         params: { query: 'allowed' },
