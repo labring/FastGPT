@@ -20,16 +20,6 @@ import createDatasetWithFilesHandler from '@/pages/api/core/dataset/createWithFi
 import createOutLinkHandler from '@/pages/api/support/outLink/create';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const createDeferred = <T = void>() => {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
-
 type MockStorageClient = {
   __putObject: (key: string, obj: { body: Buffer } & Record<string, unknown>) => void;
 };
@@ -83,8 +73,8 @@ describe('production create APIs with member write barrier', () => {
     });
 
     const origRunInTx = dalTransaction.runInTransaction;
-    const appEntered = createDeferred();
-    const allowAppCommit = createDeferred();
+    const appEntered = Promise.withResolvers<void>();
+    const allowAppCommit = Promise.withResolvers<void>();
     let pausedAppCreate = false;
     const txSpy = vi
       .spyOn(dalTransaction, 'runInTransaction')

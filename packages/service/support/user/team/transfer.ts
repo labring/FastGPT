@@ -406,9 +406,9 @@ export async function transferTeamMemberResources({
         withTeamLock(normalizedTeamId, () =>
           runInTransaction(
             async (activeTx) => {
-              fence.assertValid();
+              await fence.verifyValid();
               const result = await execute(activeTx);
-              fence.assertValid();
+              await fence.verifyValid();
               return result;
             },
             {

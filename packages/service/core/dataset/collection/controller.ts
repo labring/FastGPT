@@ -27,7 +27,7 @@ import { delImgByRelatedId } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { isRedisError } from '@fastgpt/dal/redis/runtime';
+import { isRedisError } from '@fastgpt/dal/redis/runtime/errors';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { scheduleBatchVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
@@ -104,7 +104,7 @@ import {
   withMemberResourceWriteBarrier,
   type MemberWriteBarrierCheckMode
 } from '../../../support/user/memberWriteBarrier';
-import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches/lease';
+import type { MemberWriteBarrierContext } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 
@@ -261,7 +261,7 @@ export const bulkInsertFolderCollections = async ({
                 tx: writeTx,
                 mode: memberWriteCheckMode
               });
-              barrier.assertValid();
+              await barrier.verifyValid();
             }, withMongoCommitTimeout(repos))
         });
       }
@@ -846,7 +846,7 @@ export const createCollectionAndInsertData = async ({
                 tx: activeTx,
                 mode: memberWriteCheckMode
               });
-              barrier.assertValid();
+              await barrier.verifyValid();
               return createdId;
             },
             withMongoCommitTimeout(
@@ -1002,7 +1002,7 @@ export const createCollectionAndInsertData = async ({
             tx: activeTx,
             mode: memberWriteCheckMode
           });
-          barrier.assertValid();
+          await barrier.verifyValid();
           return created;
         },
         withMongoCommitTimeout(
@@ -1312,7 +1312,7 @@ export async function createCollections({
 
   const runUnderBarriers = (
     index: number,
-    barriers: RedisLeaseContext[]
+    barriers: MemberWriteBarrierContext[]
   ): Promise<DatasetCollectionDTO[]> => {
     const target = memberTargets[index];
     if (!target) {
@@ -1327,7 +1327,7 @@ export async function createCollections({
           });
         }
         for (const barrier of barriers) {
-          barrier.assertValid();
+          await barrier.verifyValid();
         }
         return created;
       }, withMongoCommitTimeout(repos));
@@ -1541,7 +1541,7 @@ export const createApiFileCollectionsBatch = async ({
             tx: writeTx,
             mode: memberWriteCheckMode
           });
-          barrier.assertValid();
+          await barrier.verifyValid();
           return created;
         },
         withMongoCommitTimeout(

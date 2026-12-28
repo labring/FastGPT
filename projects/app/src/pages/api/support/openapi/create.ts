@@ -5,7 +5,7 @@ import {
   assertActiveMemberInTx,
   withMemberResourceWriteBarrier
 } from '@fastgpt/service/support/user/memberWriteBarrier';
-import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches/lease';
+import type { MemberWriteBarrierContext } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -51,7 +51,7 @@ export async function handler(
     bodySchema: CreateApiKeyBodySchema
   }).body;
   /** 权限复查、额度统计和写入同处成员写屏障与团队锁内，不能在交接完成后再创建归属离职者的 Key。 */
-  const createKey = async (barrier: RedisLeaseContext) => {
+  const createKey = async (barrier: MemberWriteBarrierContext) => {
     const { teamId, tmbId, permission } = await authUserPer({
       req,
       authToken: true,
@@ -98,7 +98,7 @@ export async function handler(
       : [];
 
     await assertActiveMemberInTx({ teamId, tmbId });
-    barrier.assertValid();
+    await barrier.verifyValid();
 
     const key = await openApiRepo.create({
       data: {

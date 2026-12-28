@@ -119,7 +119,7 @@ async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<v
               resource: app,
               resourceType: PerResourceTypeEnum.app
             });
-            barrier.assertValid();
+            await barrier.verifyValid();
             lease.assertValid();
             return app;
           },

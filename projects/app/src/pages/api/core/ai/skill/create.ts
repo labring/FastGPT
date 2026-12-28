@@ -137,7 +137,7 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
           });
 
           await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-          barrier.assertValid();
+          await barrier.verifyValid();
 
           return newSkillId;
         },

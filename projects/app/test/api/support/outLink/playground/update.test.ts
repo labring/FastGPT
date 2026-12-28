@@ -20,16 +20,6 @@ import { Call } from '@test/utils/request';
 import handler from '@/pages/api/support/outLink/playground/update';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const createDeferred = <T = void>() => {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
-
 describe('POST /api/support/outLink/playground/update write barrier', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -66,8 +56,8 @@ describe('POST /api/support/outLink/playground/update write barrier', () => {
 
     const outLinkRepo = injectRepo(OutLinkRepoToken);
     const origRunInTx = dalTransaction.runInTransaction;
-    const entered = createDeferred();
-    const allowFinish = createDeferred();
+    const entered = Promise.withResolvers<void>();
+    const allowFinish = Promise.withResolvers<void>();
     let pausedFirst = false;
     const txSpy = vi
       .spyOn(dalTransaction, 'runInTransaction')
@@ -216,8 +206,8 @@ describe('POST /api/support/outLink/playground/update write barrier', () => {
     expect(outLink?.showWholeResponse).toBe(true);
 
     // 成员处于离职栅栏期间被拒绝。
-    const held = createDeferred();
-    const release = createDeferred();
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const fence = withMemberLeaveWriteFence({
       teamId,
       tmbId: editorB.tmbId,

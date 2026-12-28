@@ -232,7 +232,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
 
           // Promote temporary avatar to permanent (remove TTL)
           await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-          barrier.assertValid();
+          await barrier.verifyValid();
 
           return newId;
         },

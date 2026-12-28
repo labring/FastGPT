@@ -722,7 +722,7 @@ export const createApiDatasetCollection = async ({
                 tx,
                 mode: memberWriteCheckMode
               });
-              barrier.assertValid();
+              await barrier.verifyValid();
               return batchRes;
             },
             // 整批（4w 量级）一个事务，默认 60s 提交上限不够

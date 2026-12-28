@@ -71,7 +71,7 @@ async function handler(
             },
             tx
           });
-          barrier.assertValid();
+          await barrier.verifyValid();
         },
         {
           repos: [TeamMemberRepoToken, OutLinkRepoToken]

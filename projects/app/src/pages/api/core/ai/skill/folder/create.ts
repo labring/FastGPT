@@ -92,7 +92,7 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
             resource: folder,
             resourceType: PerResourceTypeEnum.agentSkill
           });
-          barrier.assertValid();
+          await barrier.verifyValid();
 
           return folder._id.toString();
         },

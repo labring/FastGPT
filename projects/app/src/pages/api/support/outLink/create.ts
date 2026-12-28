@@ -86,7 +86,7 @@ export async function handler(
             throw OutLinkErrEnum.exceedLimit;
           }
           await assertActiveMemberInTx({ teamId, tmbId });
-          barrier.assertValid();
+          await barrier.verifyValid();
           assertValid();
           await repo.create({
             data: {

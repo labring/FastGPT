@@ -113,7 +113,17 @@ end
 return remaining
 `;
 
-// 5. 仅当 fenceKey 仍等于自身 fenceToken 时删除，避免误删后续持有者。
+// 5. 仅当 fenceKey 仍等于自身 fenceToken 时刷新 TTL（用于心跳续租与提交前实时核验持有权）。
+const RENEW_FENCE_SCRIPT = `
+-- member-write-barrier:renew-fence
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[2]))
+  return 1
+end
+return 0
+`;
+
+// 6. 仅当 fenceKey 仍等于自身 fenceToken 时删除，避免误删后续持有者。
 const RELEASE_FENCE_SCRIPT = `
 -- member-write-barrier:release-fence
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -160,6 +170,14 @@ type MemberWriteBarrierOptions = {
   logger?: MemberWriteBarrierLogger;
 };
 
+export type MemberWriteBarrierContext = RedisLeaseContext & {
+  /**
+   * 向 Redis 实时核实当前写槽位 / 离职栅栏 token 仍被本实例持有并顺延 TTL。
+   * 用于数据库事务提交前 / 直接落库前消除心跳间隔内的失租盲区（如键被删除、驱逐或重启丢失）。
+   */
+  verifyValid: () => Promise<void>;
+};
+
 export type WithLeaveFenceOptions<T> = {
   teamId: string;
   tmbId: string;
@@ -170,7 +188,7 @@ export type WithLeaveFenceOptions<T> = {
   pollIntervalMs?: number;
   /** 等待被其他离职流程占用的栅栏期间每轮触发，可用于提前复核成员状态并发变更。 */
   onFenceContention?: () => Promise<void>;
-  fn: (context: RedisLeaseContext) => Promise<T>;
+  fn: (context: MemberWriteBarrierContext) => Promise<T>;
 };
 
 const parseMemberTarget = ({
@@ -307,7 +325,7 @@ export class MemberWriteBarrier {
     tmbId: string;
     ttlMs?: number;
     renewIntervalMs?: number;
-    fn: (context: RedisLeaseContext) => Promise<T>;
+    fn: (context: MemberWriteBarrierContext) => Promise<T>;
   }): Promise<T> {
     const operation = 'memberWriteBarrier.writeSlot';
     const target = parseMemberTarget({ teamId, tmbId, operation });
@@ -542,24 +560,37 @@ export class MemberWriteBarrier {
       }
     }
 
-    // 3. 在途写已清零：携带自动续租心跳执行离职临界区，退出时保证安全释放栅栏。
+    // 3. 在途写已清零：携带自动续租心跳与实时核验执行离职临界区，退出时保证安全释放栅栏。
     return this.runWithHeartbeat({
       key: fenceKey,
       label,
       ttlMs: parsedTtlMs,
       renewIntervalMs: parsedRenewIntervalMs,
       initialExpiresAt: fenceExpiresAt,
-      renew: async () => (await evalFenceScript(0)) >= 0,
+      renew: async () => {
+        const renewed = await this.redis.evalScript({
+          script: RENEW_FENCE_SCRIPT,
+          keys: [fenceKey],
+          args: [fenceToken, parsedTtlMs]
+        });
+        if (renewed !== 0 && renewed !== 1) {
+          throw new RedisInvalidResponseError({
+            operation,
+            message: 'Member write barrier fence renew script returned an unsupported response'
+          });
+        }
+        return renewed === 1;
+      },
       release: releaseFence,
       fn
     });
   }
 
   /**
-   * 写槽位与离职栅栏共用同一套心跳续租、本地到期看门狗、AbortSignal 与安全释放生命周期。
+   * 写槽位与离职栅栏共用同一套心跳续租、提交前实时核验、本地到期看门狗、AbortSignal 与安全释放生命周期。
    *
    * 语义边界（严禁 Redis 租约覆盖数据库真实提交结果）：
-   * - 进入 `fn` 前以及数据库事务提交前由调用方显式执行 `assertValid()`，失租立即拒绝/回滚；
+   * - 进入 `fn` 前校验本地租约，数据库事务提交前 / 直接落库前由调用方显式执行 `await verifyValid()` 实时核验 Redis 持有权，失租立即拒绝/回滚；
    * - `fn` 正常返回代表数据库事务已提交，若提交后才检测到租约过期仅记高优 warn 并保留已提交结果，
    *   绝不伪造回滚异常触发外层 S3 立即删除等破坏性补偿；
    * - `fn` 抛出任何异常（尤其是 `DbTransactionOutcomeUnknownError`）时原样透传，绝不用失租异常覆盖原错误。
@@ -581,7 +612,7 @@ export class MemberWriteBarrier {
     initialExpiresAt: number;
     renew: () => Promise<boolean>;
     release: () => Promise<void>;
-    fn: (context: RedisLeaseContext) => Promise<T>;
+    fn: (context: MemberWriteBarrierContext) => Promise<T>;
   }): Promise<T> {
     let leaseLostError: RedisLeaseLostError | undefined;
     let leaseExpiresAt = initialExpiresAt;
@@ -624,6 +655,36 @@ export class MemberWriteBarrier {
       if (leaseLostError) throw leaseLostError;
     };
 
+    const verifyValid = async () => {
+      assertValid();
+      const verifyStartedAt = nowMs();
+      let verified: boolean;
+      try {
+        verified = await renew();
+      } catch (error) {
+        const lost = markLeaseLost();
+        this.getLogger().warn('Member write barrier live verify failed', { key, label, error });
+        throw lost;
+      }
+      if (!verified) {
+        const lost = markLeaseLost();
+        this.getLogger().warn(
+          'Member write barrier live verify failed because token no longer matches',
+          { key, label }
+        );
+        throw lost;
+      }
+      if (leaseLostError) {
+        throw leaseLostError;
+      }
+      const nextExpiresAt = verifyStartedAt + ttlMs;
+      if (nowMs() >= nextExpiresAt) {
+        throw markLeaseLost();
+      }
+      leaseExpiresAt = Math.max(leaseExpiresAt, nextExpiresAt);
+      scheduleExpiryCheck();
+    };
+
     const scheduleExpiryCheck = () => {
       clearExpiryTimer();
       if (!active || leaseLostError) return;
@@ -659,7 +720,12 @@ export class MemberWriteBarrier {
         if (!active || leaseLostError) return;
 
         if (renewed) {
-          leaseExpiresAt = renewStartedAt + ttlMs;
+          const nextExpiresAt = renewStartedAt + ttlMs;
+          if (nowMs() >= nextExpiresAt) {
+            markLeaseLost();
+            return;
+          }
+          leaseExpiresAt = Math.max(leaseExpiresAt, nextExpiresAt);
           scheduleExpiryCheck();
           return;
         }
@@ -710,7 +776,7 @@ export class MemberWriteBarrier {
 
     try {
       assertValid();
-      const result = await fn({ signal: abortController.signal, assertValid });
+      const result = await fn({ signal: abortController.signal, assertValid, verifyValid });
       if (isLeaseExpired()) {
         markLeaseLost();
         this.getLogger().warn(

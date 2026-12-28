@@ -13,7 +13,12 @@ import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { RedisLeaseAcquireError, RedisLeaseLostError } from '@fastgpt/dal/redis/caches/lease';
-import { memberWriteBarrier } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
+import {
+  memberWriteBarrier,
+  MemberWriteBarrierDrainTimeoutError,
+  MemberWriteBarrierFenceUnavailableError
+} from '@fastgpt/dal/redis/lease/memberWriteBarrier';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -53,16 +58,6 @@ import { findAppById } from '@test/utils/appFixture';
 import { findResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const createDeferred = <T = void>() => {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
-
 describe('memberWriteBarrier service orchestration', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -75,8 +70,8 @@ describe('memberWriteBarrier service orchestration', () => {
     } = await getFakeUsers(2);
     const teamId = owner.teamId;
 
-    const writeEntered = createDeferred();
-    const allowWriteCommit = createDeferred();
+    const writeEntered = Promise.withResolvers<void>();
+    const allowWriteCommit = Promise.withResolvers<void>();
     const events: string[] = [];
 
     const baseDataset = await injectRepo(DatasetRepoToken).create({
@@ -140,7 +135,7 @@ describe('memberWriteBarrier service orchestration', () => {
               },
               tx
             });
-            barrier.assertValid();
+            await barrier.verifyValid();
             tx.afterCommit(() => {
               events.push('create-committed');
             });
@@ -306,8 +301,8 @@ describe('memberWriteBarrier service orchestration', () => {
       }
     });
 
-    const fenceHeld = createDeferred();
-    const releaseFence = createDeferred();
+    const fenceHeld = Promise.withResolvers<void>();
+    const releaseFence = Promise.withResolvers<void>();
 
     const fencePromise = withMemberLeaveWriteFence({
       teamId,
@@ -374,7 +369,7 @@ describe('memberWriteBarrier service orchestration', () => {
                 tmbId: member.tmbId,
                 tx
               });
-              barrier.assertValid();
+              await barrier.verifyValid();
               throw new Error('simulated-tx-rollback');
             },
             { repos: [TeamMemberRepoToken, AppRepoToken, ResourcePermissionRepoToken] }
@@ -400,7 +395,7 @@ describe('memberWriteBarrier service orchestration', () => {
       })
     ).resolves.toBe('drained-immediately');
 
-    // 2. 提交前失租时 barrier.assertValid() 触发事务回滚：按预分配 skillId 精确核对 Skill、版本与 ACL 全部零残留。
+    // 2. 提交前失租时 await barrier.verifyValid() 触发事务回滚：按预分配 skillId 精确核对 Skill、版本与 ACL 全部零残留。
     const preallocatedSkillId = createEntityId();
     vi.spyOn(memberWriteBarrier, 'withWriteSlot').mockImplementationOnce(async ({ fn }) =>
       fn({
@@ -408,6 +403,9 @@ describe('memberWriteBarrier service orchestration', () => {
           new RedisLeaseLostError({ key: 'member-write-inflight:test', label: 'test' })
         ),
         assertValid: () => {
+          throw new RedisLeaseLostError({ key: 'member-write-inflight:test', label: 'test' });
+        },
+        verifyValid: async () => {
           throw new RedisLeaseLostError({ key: 'member-write-inflight:test', label: 'test' });
         }
       })
@@ -457,7 +455,7 @@ describe('memberWriteBarrier service orchestration', () => {
                 tmbId: member.tmbId,
                 tx
               });
-              barrier.assertValid();
+              await barrier.verifyValid();
             },
             {
               repos: [
@@ -756,5 +754,29 @@ describe('memberWriteBarrier service orchestration', () => {
         );
       }
     }
+  });
+
+  it('maps fence contention timeout and drain timeout uniformly to HTTP 409 in withMemberLeaveWriteFence', async () => {
+    vi.spyOn(memberWriteBarrier, 'withLeaveFence').mockRejectedValueOnce(
+      new MemberWriteBarrierFenceUnavailableError({ teamId: 't1', tmbId: 'm1' })
+    );
+    await expect(
+      withMemberLeaveWriteFence({
+        teamId: 't1',
+        tmbId: 'm1',
+        fn: async () => 'never'
+      })
+    ).rejects.toMatchObject({ name: ApiHttpError.name, statusCode: 409 });
+
+    vi.spyOn(memberWriteBarrier, 'withLeaveFence').mockRejectedValueOnce(
+      new MemberWriteBarrierDrainTimeoutError({ teamId: 't1', tmbId: 'm1', remaining: 2 })
+    );
+    await expect(
+      withMemberLeaveWriteFence({
+        teamId: 't1',
+        tmbId: 'm1',
+        fn: async () => 'never'
+      })
+    ).rejects.toMatchObject({ name: ApiHttpError.name, statusCode: 409 });
   });
 });

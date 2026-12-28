@@ -1,16 +1,20 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches/lease';
 import {
   memberWriteBarrier,
+  MemberWriteBarrierDrainTimeoutError,
   MemberWriteBarrierFencedError,
+  MemberWriteBarrierFenceUnavailableError,
+  type MemberWriteBarrierContext,
   type WithLeaveFenceOptions
 } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { ApiHttpError } from '../../common/http/apiError';
 
 /**
  * 成员写屏障事务内状态核验策略：
@@ -99,7 +103,7 @@ export const withMemberResourceWriteBarrier = async <T>({
   teamId: string;
   tmbId: string;
   ttlMs?: number;
-  fn: (barrier: RedisLeaseContext) => Promise<T>;
+  fn: (barrier: MemberWriteBarrierContext) => Promise<T>;
 }): Promise<T> => {
   try {
     return await memberWriteBarrier.withWriteSlot({
@@ -118,7 +122,21 @@ export const withMemberResourceWriteBarrier = async <T>({
 
 /**
  * 成员离职排空栅栏（严格位于 `withTeamLock` 与数据库事务之外）：
- * 先阻断该成员一切后续资源创建，排空先进入的在途写槽位后，在心跳保护下执行离职交接。
+ * 先阻断该成员一切后续资源创建，排空先进入的在途写槽位后，在心跳保护下执行离职交接；
+ * 栅栏抢占超时或在途写排空超时统一映射为 HTTP 409（`operation_in_progress`），保持主仓与 Pro 语义一致。
  */
-export const withMemberLeaveWriteFence = <T>(options: WithLeaveFenceOptions<T>): Promise<T> =>
-  memberWriteBarrier.withLeaveFence(options);
+export const withMemberLeaveWriteFence = async <T>(
+  options: WithLeaveFenceOptions<T>
+): Promise<T> => {
+  try {
+    return await memberWriteBarrier.withLeaveFence(options);
+  } catch (error) {
+    if (
+      error instanceof MemberWriteBarrierFenceUnavailableError ||
+      error instanceof MemberWriteBarrierDrainTimeoutError
+    ) {
+      throw new ApiHttpError(409, i18nT('common:code_error.team_error.operation_in_progress'));
+    }
+    throw error;
+  }
+};

@@ -464,4 +464,81 @@ describe('MemberWriteBarrier unit behavior', () => {
       expect.objectContaining({ error: expect.any(Error) })
     );
   });
+
+  it('verifies live Redis token ownership on verifyValid for both write slots and leave fences without waiting for heartbeat', async () => {
+    const mock = createInMemoryAdapter();
+    const barrier = new MemberWriteBarrier({ redis: mock, logger });
+
+    // 1. 写槽位在远早于 5s 心跳间隔时键被删除，verifyValid 立即向 Redis 核验并抛出 RedisLeaseLostError。
+    const writeTarget = { teamId: 'team-verify-w', tmbId: 'tmb-verify-w' };
+    const inflightPhysical = toPhysicalRedisKey(getMemberWriteInflightKey(writeTarget));
+    let writeSignal: AbortSignal | undefined;
+    await expect(
+      barrier.withWriteSlot({
+        ...writeTarget,
+        ttlMs: 30_000,
+        renewIntervalMs: 5_000,
+        fn: async ({ signal, verifyValid }) => {
+          writeSignal = signal;
+          await verifyValid();
+          expect(signal.aborted).toBe(false);
+          mock.zsets.delete(inflightPhysical);
+          await verifyValid();
+          return 'never';
+        }
+      })
+    ).rejects.toBeInstanceOf(RedisLeaseLostError);
+    expect(writeSignal?.aborted).toBe(true);
+    expect(writeSignal?.reason).toBeInstanceOf(RedisLeaseLostError);
+
+    // 2. 离职栅栏在远早于 5s 心跳间隔时键被替换或删除，verifyValid 立即运行 renew-fence 并抛出 RedisLeaseLostError。
+    const fenceTarget = { teamId: 'team-verify-f', tmbId: 'tmb-verify-f' };
+    const fencePhysical = toPhysicalRedisKey(getMemberWriteFenceKey(fenceTarget));
+    let fenceSignal: AbortSignal | undefined;
+    await expect(
+      barrier.withLeaveFence({
+        ...fenceTarget,
+        ttlMs: 30_000,
+        renewIntervalMs: 5_000,
+        fn: async ({ signal, verifyValid }) => {
+          fenceSignal = signal;
+          await verifyValid();
+          expect(signal.aborted).toBe(false);
+          mock.strings.set(fencePhysical, 'other-token');
+          await verifyValid();
+          return 'never';
+        }
+      })
+    ).rejects.toBeInstanceOf(RedisLeaseLostError);
+    expect(fenceSignal?.aborted).toBe(true);
+    expect(fenceSignal?.reason).toBeInstanceOf(RedisLeaseLostError);
+
+    // 3. verifyValid 执行 Redis 脚本抛底层异常时，立即标记失租、中止 signal 并抛 RedisLeaseLostError。
+    let failRenew = false;
+    const flakyRedis = {
+      evalScript: vi.fn(async (input: Parameters<typeof mock.evalScript>[0]) => {
+        if (failRenew && input.script.includes('renew-write')) {
+          throw new Error('redis timeout');
+        }
+        return mock.evalScript(input);
+      })
+    };
+    const flakyBarrier = new MemberWriteBarrier({ redis: flakyRedis, logger });
+    let errSignal: AbortSignal | undefined;
+    await expect(
+      flakyBarrier.withWriteSlot({
+        teamId: 'team-verify-err',
+        tmbId: 'tmb-verify-err',
+        ttlMs: 30_000,
+        renewIntervalMs: 5_000,
+        fn: async ({ signal, verifyValid }) => {
+          errSignal = signal;
+          failRenew = true;
+          await verifyValid();
+          return 'never';
+        }
+      })
+    ).rejects.toBeInstanceOf(RedisLeaseLostError);
+    expect(errSignal?.aborted).toBe(true);
+  });
 });

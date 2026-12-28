@@ -63,6 +63,7 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
   '@fastgpt/dal/db/oceanbase/ttl/registry',
   '@fastgpt/dal/redis',
   '@fastgpt/dal/redis/runtime',
+  '@fastgpt/dal/redis/runtime/errors',
   '@fastgpt/dal/redis/bullmq',
   '@fastgpt/dal/redis/caches/lease',
   '@fastgpt/dal/redis/lease/memberWriteBarrier',

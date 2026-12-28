@@ -144,7 +144,7 @@ export async function importSkill({
           });
           await removeSkillPackageTTL(storageInfo.key, tx);
           await getS3AvatarSource().refreshAvatar(skill.avatar, undefined, tx);
-          barrier.assertValid();
+          await barrier.verifyValid();
 
           return newSkillId;
         },

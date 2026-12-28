@@ -92,7 +92,7 @@ async function handler(req: ApiRequestProps): Promise<McpCreateResponseType> {
           tmbId,
           mode: resolveMemberWriteCheckModeFromAuthType(authType)
         });
-        barrier.assertValid();
+        await barrier.verifyValid();
 
         await mcpKeyRepo.create({
           data: {

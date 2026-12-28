@@ -115,7 +115,7 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
               resource: dataset,
               resourceType: PerResourceTypeEnum.dataset
             });
-            barrier.assertValid();
+            await barrier.verifyValid();
             lease.assertValid();
             return dataset;
           },

@@ -326,7 +326,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
             collections.push({ _id: collectionId, name: file.name });
           }
 
-          barrier.assertValid();
+          await barrier.verifyValid();
           lease.assertValid();
 
           return {

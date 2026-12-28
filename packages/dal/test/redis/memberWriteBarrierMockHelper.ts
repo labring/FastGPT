@@ -1,7 +1,7 @@
 /**
  * 单一事实源的 `member-write-barrier` 内存 Lua 语义模拟器（仅测试用）：
- * 供根 `test/mocks/common/redis.ts` 在单测无真实 Redis 环境下准确模拟 5 条原子脚本，
- * 真实 Lua 语法与 Redis 服务端 `TIME` 语义由 `packages/dal/test/redis/memberWriteBarrier.test.ts` 直连真实 Redis 7 校验。
+ * 供根 `test/mocks/common/redis.ts` 在单测无真实 Redis 环境下准确模拟 6 条原子脚本，
+ * 真实 Lua 语法与 Redis 服务端 `TIME` 语义由 `packages/dal/test/integrations/redis/memberWriteBarrier.integration.test.ts` 直连真实 Redis 7 校验。
  */
 export const evalMemberWriteBarrierScriptInMemory = ({
   script,
@@ -106,6 +106,15 @@ export const evalMemberWriteBarrierScriptInMemory = ({
       }
     }
     return { handled: true, result: zset?.size ?? 0 };
+  }
+
+  if (script.includes('-- member-write-barrier:renew-fence')) {
+    const [fenceKey] = keys;
+    if (getString(fenceKey) !== args[0]) {
+      return { handled: true, result: 0 };
+    }
+    setStringWithPx(fenceKey, args[0], Number(args[1]));
+    return { handled: true, result: 1 };
   }
 
   if (script.includes('-- member-write-barrier:release-fence')) {

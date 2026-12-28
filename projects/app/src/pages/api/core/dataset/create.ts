@@ -222,7 +222,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
             });
 
             await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-            barrier.assertValid();
+            await barrier.verifyValid();
             lease.assertValid();
 
             return dataset._id;

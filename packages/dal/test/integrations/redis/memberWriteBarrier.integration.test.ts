@@ -12,16 +12,6 @@ import {
 } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
 import { toPhysicalRedisKey } from '@fastgpt/dal/redis/runtime/keyspace';
 
-const createDeferred = <T = void>() => {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
-
 // 严格仅读取显式集成变量 REDIS_INTEGRATION_URL，与同目录其他 Redis 集成测试保持一致，杜绝误连开发库。
 const redisUrl = process.env.REDIS_INTEGRATION_URL;
 const describeWithRedis = redisUrl ? describe : describe.skip;
@@ -65,8 +55,8 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
 
   it('allows 10 concurrent write slots for the same active member with zero serialization', async () => {
     const target = trackTarget({ teamId, tmbId: mkTmb('concurrent-10') });
-    const allEntered = createDeferred();
-    const releaseAll = createDeferred();
+    const allEntered = Promise.withResolvers<void>();
+    const releaseAll = Promise.withResolvers<void>();
     let active = 0;
     let peak = 0;
 
@@ -102,8 +92,8 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
     const leavingTarget = trackTarget({ teamId, tmbId: mkTmb('leaving-a') });
     const activeTarget = trackTarget({ teamId, tmbId: mkTmb('active-b') });
 
-    const fenceEntered = createDeferred();
-    const releaseFence = createDeferred();
+    const fenceEntered = Promise.withResolvers<void>();
+    const releaseFence = Promise.withResolvers<void>();
 
     const leavePromise = barrier.withLeaveFence({
       ...leavingTarget,
@@ -135,8 +125,8 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
 
   it('immediately fences new writes while waiting for prior in-flight writes to drain', async () => {
     const target = trackTarget({ teamId, tmbId: mkTmb('drain-order') });
-    const inFlightEntered = createDeferred();
-    const releaseInFlight = createDeferred();
+    const inFlightEntered = Promise.withResolvers<void>();
+    const releaseInFlight = Promise.withResolvers<void>();
     const events: string[] = [];
 
     const writePromise = barrier.withWriteSlot({
@@ -205,8 +195,8 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
 
   it('times out draining long-running writes and releases fence cleanly', async () => {
     const target = trackTarget({ teamId, tmbId: mkTmb('drain-timeout') });
-    const entered = createDeferred();
-    const release = createDeferred();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
 
     const longWrite = barrier.withWriteSlot({
       ...target,
@@ -240,8 +230,8 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
   it('handles concurrent leave fence contention and never deletes another holder fence on release', async () => {
     const target = trackTarget({ teamId, tmbId: mkTmb('fence-contention') });
     const fencePhysical = toPhysicalRedisKey(getMemberWriteFenceKey(target));
-    const entered = createDeferred();
-    const releaseFirst = createDeferred();
+    const entered = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
     const contentionCalls: number[] = [];
 
     const first = barrier.withLeaveFence({
@@ -280,8 +270,8 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
     await expect(second).resolves.toBe('second-done');
 
     // 验证提交前失租触发 assertValid 抛 RedisLeaseLostError，且退出 finally 时绝不误删新持有者的 fenceToken。
-    const lostEntered = createDeferred();
-    const releaseLost = createDeferred();
+    const lostEntered = Promise.withResolvers<void>();
+    const releaseLost = Promise.withResolvers<void>();
     const oldHolder = barrier.withLeaveFence({
       ...target,
       ttlMs: 300,
@@ -369,5 +359,85 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
       'Member write barrier lease lost after callback completed; preserving committed result',
       expect.objectContaining({ key: getMemberWriteInflightKey(target) })
     );
+  });
+
+  it('detects deleted inflight and fence keys immediately via verifyValid well before heartbeat interval', async () => {
+    // 1. 写入刚进入槽位（远早于 5s 心跳），删除 inflight 键 → 离职侧立即排空进入 → 原写入 verifyValid 立即报 RedisLeaseLostError。
+    const writeTarget = trackTarget({ teamId, tmbId: mkTmb('live-verify-write') });
+    const inflightPhysical = toPhysicalRedisKey(getMemberWriteInflightKey(writeTarget));
+    const writeEntered = Promise.withResolvers<void>();
+    const allowWriteVerify = Promise.withResolvers<void>();
+    let writeSignal: AbortSignal | undefined;
+
+    const writePromise = barrier.withWriteSlot({
+      ...writeTarget,
+      ttlMs: 30_000,
+      renewIntervalMs: 5_000,
+      fn: async ({ signal, verifyValid }) => {
+        writeSignal = signal;
+        writeEntered.resolve();
+        await allowWriteVerify.promise;
+        await verifyValid();
+        return 'should-not-commit';
+      }
+    });
+    const writeRejection = writePromise.catch((error) => error);
+    await writeEntered.promise;
+
+    await client.del(inflightPhysical);
+    // 离职侧此时应立即排空完成并进入临界区。
+    await expect(
+      barrier.withLeaveFence({
+        ...writeTarget,
+        ttlMs: 5_000,
+        drainTimeoutMs: 500,
+        fn: async ({ verifyValid }) => {
+          await verifyValid();
+          return 'drained-immediately';
+        }
+      })
+    ).resolves.toBe('drained-immediately');
+
+    allowWriteVerify.resolve();
+    expect(await writeRejection).toBeInstanceOf(RedisLeaseLostError);
+    expect(writeSignal?.aborted).toBe(true);
+
+    // 2. 离职刚拿到 fence（远早于 5s 心跳），删除 fence 键 → 新写入立即进入 → 原离职 verifyValid 立即报 RedisLeaseLostError。
+    const fenceTarget = trackTarget({ teamId, tmbId: mkTmb('live-verify-fence') });
+    const fencePhysical = toPhysicalRedisKey(getMemberWriteFenceKey(fenceTarget));
+    const fenceEntered = Promise.withResolvers<void>();
+    const allowFenceVerify = Promise.withResolvers<void>();
+    let fenceSignal: AbortSignal | undefined;
+
+    const leavePromise = barrier.withLeaveFence({
+      ...fenceTarget,
+      ttlMs: 30_000,
+      renewIntervalMs: 5_000,
+      fn: async ({ signal, verifyValid }) => {
+        fenceSignal = signal;
+        fenceEntered.resolve();
+        await allowFenceVerify.promise;
+        await verifyValid();
+        return 'should-not-commit-leave';
+      }
+    });
+    const leaveRejection = leavePromise.catch((error) => error);
+    await fenceEntered.promise;
+
+    await client.del(fencePhysical);
+    await expect(
+      barrier.withWriteSlot({
+        ...fenceTarget,
+        ttlMs: 5_000,
+        fn: async ({ verifyValid }) => {
+          await verifyValid();
+          return 'new-write-entered';
+        }
+      })
+    ).resolves.toBe('new-write-entered');
+
+    allowFenceVerify.resolve();
+    expect(await leaveRejection).toBeInstanceOf(RedisLeaseLostError);
+    expect(fenceSignal?.aborted).toBe(true);
   });
 });

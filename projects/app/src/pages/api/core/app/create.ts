@@ -470,7 +470,7 @@ export const onCreateApp = async ({
             });
 
             await getS3AvatarSource().refreshAvatar(finalAvatar, undefined, tx);
-            barrier.assertValid();
+            await barrier.verifyValid();
             lease.assertValid();
 
             return { app: createdApp, resolvedAvatar: finalAvatar };

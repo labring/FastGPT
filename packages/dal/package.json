@@ -32,6 +32,7 @@
     "./redis/types": "./redis/types.ts",
     "./redis/runtime": "./redis/runtime/index.ts",
     "./redis/runtime/connection": "./redis/runtime/connection.ts",
+    "./redis/runtime/errors": "./redis/runtime/errors.ts",
     "./db/types": "./db/types.ts",
     "./db/base": "./db/base.ts",
     "./db/errors": "./db/errors.ts",

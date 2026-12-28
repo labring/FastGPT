@@ -29,7 +29,6 @@ export {
   PositiveSafeIntegerSchema
 } from './schema';
 export {
-  isRedisError,
   isRedisOperationError,
   RedisInvalidArgumentError,
   RedisInvalidResponseError,
