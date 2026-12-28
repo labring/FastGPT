@@ -15,6 +15,10 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { createNextHttpContext } from '@test/utils/httpFixture';
+
+// 全局初始化会预加载应用 Key 的鉴权模块，重新加载后才能复用下方的 MongoApp 查询夹具。
+vi.hoisted(() => vi.resetModules());
 
 const { mockFindOne, mockGetTmbInfoByTmbId, mockGetTmbPermission, mockCheckIsAgentUser } =
   vi.hoisted(() => ({
@@ -94,6 +98,39 @@ describe('authApp', () => {
     expect(result.appId).toBe(appId);
     expect(String(result.app._id)).toBe(result.appId);
     expect(mockFindOne).toHaveBeenCalledWith({ _id: requestedAppId, deleteTime: null });
+  });
+
+  it('enforces ReadRoleVal and AppReadChatLogRoleVal only for app API keys', async () => {
+    setup();
+    const makeReq = () =>
+      Object.assign(createNextHttpContext().req, {
+        auth: {
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyType: ApiKeyTypeEnum.app,
+          apiKeyId: '507f1f77bcf86cd799439099',
+          boundAppId: appId,
+          teamId: 'team-a',
+          tmbId: 'member-tmb'
+        }
+      });
+
+    for (const per of [ReadPermissionVal, AppReadChatLogPerVal]) {
+      const result = await authApp({ req: makeReq(), authAppApiKey: true, per });
+      expect(result.appId).toBe(appId);
+      expect(result.permission).toMatchObject({
+        hasReadPer: true,
+        hasReadChatLogPer: true,
+        hasWritePer: false,
+        hasManagePer: false,
+        isOwner: false
+      });
+    }
+
+    for (const per of [WritePermissionVal, ManagePermissionVal, OwnerPermissionVal]) {
+      await expect(authApp({ req: makeReq(), authAppApiKey: true, per })).rejects.toBe(
+        AppErrEnum.unAuthApp
+      );
+    }
   });
 });
 

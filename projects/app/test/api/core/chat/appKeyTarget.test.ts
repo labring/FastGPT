@@ -1,35 +1,62 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 import { ChatSourceTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getFakeUsers } from '@test/datas/users';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { Call } from '@test/utils/request';
 import getHistories from '@/pages/api/core/chat/history/getHistories';
 import updateHistory from '@/pages/api/core/chat/history/updateHistory';
 import clearHistories from '@/pages/api/core/chat/history/clearHistories';
 import listLogs from '@/pages/api/core/app/logs/list';
+import sandboxUpload from '@/pages/api/core/ai/sandbox/upload';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
 
-// 此文件保留真实凭证、应用及会话鉴权和 Mongo 查询，只隔离本轮无关的 Redis 运行状态。
+const getSandboxClient = vi.hoisted(() => vi.fn());
+
+// 此文件保留真实凭证、应用及会话鉴权和 Mongo 查询，只隔离本轮无关的 Redis/OpenSandbox 运行状态。
 vi.unmock('@fastgpt/service/support/permission/auth/common');
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
   getChatGenerationStatuses: vi.fn(async () => new Map())
 }));
+vi.mock('@fastgpt/service/core/ai/sandbox/application/availability', () => ({
+  resolveAppSandboxAvailability: vi.fn(async () => ({ available: true })),
+  assertSandboxAvailable: vi.fn(async () => undefined)
+}));
+vi.mock('@fastgpt/service/core/ai/sandbox/application/quota', () => ({
+  assertDockerSandboxWorkspaceWritable: vi.fn(async () => undefined),
+  rethrowSandboxDiskQuotaExceededError: vi.fn((err: unknown) => {
+    throw err;
+  })
+}));
+vi.mock('@fastgpt/service/core/ai/sandbox/application/diskCheck', () => ({
+  enqueueSandboxDiskCheck: vi.fn()
+}));
+vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', () => ({
+  getSandboxClient
+}));
+
+const origSandboxEnabled = getTestInstanceConfig().subservice.agentSandbox.enabled;
 
 let appId: string;
 let otherAppId: string;
 const headers = { authorization: 'Bearer app-target-fixture-key' };
+let owner: Awaited<ReturnType<typeof getFakeUsers>>['owner'];
 let user: Awaited<ReturnType<typeof getFakeUsers>>['members'][number];
 
 beforeEach(async () => {
-  const { owner, members } = await getFakeUsers(1);
-  user = members[0];
+  const fakeUsers = await getFakeUsers(1);
+  owner = fakeUsers.owner;
+  user = fakeUsers.members[0];
   const apps = await MongoApp.create(
     ['bound', 'other'].map((name) => ({
       teamId: owner.teamId,
@@ -88,6 +115,10 @@ beforeEach(async () => {
       updateTime: new Date()
     }))
   );
+});
+
+afterEach(() => {
+  getTestInstanceConfig().subservice.agentSandbox.enabled = origSandboxEnabled;
 });
 
 describe('app API key implicit targets through real request handlers', () => {
@@ -261,5 +292,84 @@ describe('app API key implicit targets through real request handlers', () => {
           .lean()
       )?.deleteTime
     ).toBeFalsy();
+  });
+
+  it('allows bound-session sandbox upload for app API keys while blocking read-only personal keys', async () => {
+    getTestInstanceConfig().subservice.agentSandbox.enabled = true;
+    getSandboxClient.mockReset().mockResolvedValue({
+      opensandbox: {
+        sandboxId: 'sandbox-1',
+        sourceType: ChatSourceTypeEnum.app,
+        createDirectories: vi.fn(async () => undefined),
+        writeFiles: vi.fn(async ([entry]) => [{ path: entry.path, bytesWritten: 5, error: null }])
+      },
+      getEventContext: () => ({}),
+      runWithRecovery: async (fn: () => Promise<unknown>) => fn(),
+      resolveRuntimePath: (path: string) => `/workspace/sessions/${path}`
+    });
+
+    const uploadFile = async (
+      reqHeaders: Record<string, string>,
+      query: Record<string, string | undefined>
+    ) => {
+      const { req, res } = createNextHttpContext({
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': '5',
+          ...reqHeaders
+        },
+        query
+      });
+      req.push(Buffer.from('hello'));
+      req.push(null);
+      return sandboxUpload(req, res);
+    };
+
+    // 1. 无写 ACL 的应用 Key 可上传到绑定会话，且传冲突 otherAppId 时仍锁死 boundAppId。
+    for (const query of [
+      { chatId: 'bound-api', customUid: 'customer-42', path: 'test.txt' },
+      { appId: otherAppId, chatId: 'other-api', path: 'test.txt' }
+    ]) {
+      await expect(uploadFile(headers, query)).resolves.toMatchObject({
+        code: 200,
+        data: { path: 'test.txt', bytesWritten: 5 }
+      });
+      expect(getSandboxClient).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: query.chatId
+        })
+      );
+    }
+
+    // 2. 授予 ReadRoleVal 的个人 Key 对本人会话发起上传，越过 ReadPermissionVal 后被 !canWrite 拦截。
+    await MongoResourcePermission.create({
+      teamId: owner.teamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appId,
+      tmbId: user.tmbId,
+      permission: ReadRoleVal
+    });
+    await MongoChat.create([
+      {
+        appId,
+        chatId: 'member-readonly-api',
+        teamId: owner.teamId,
+        tmbId: user.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.api,
+        publishSource: { type: ChatSourceEnum.api },
+        title: 'member-readonly-api'
+      }
+    ]);
+    getSandboxClient.mockClear();
+    await expect(
+      uploadFile(
+        { authorization: 'Bearer personal-target-fixture-key' },
+        { appId, chatId: 'member-readonly-api', path: 'test.txt' }
+      )
+    ).resolves.toMatchObject({ error: AppErrEnum.unAuthApp });
+    expect(getSandboxClient).not.toHaveBeenCalled();
   });
 });

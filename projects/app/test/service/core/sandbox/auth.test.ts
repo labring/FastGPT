@@ -1,9 +1,16 @@
-import { authApp } from '@fastgpt/service/support/permission/app/auth';
-import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import {
+  AuthUserTypeEnum,
+  ManagePermissionVal,
+  ReadPermissionVal,
+  WritePermissionVal
+} from '@fastgpt/global/support/permission/constant';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
   AGENT_SANDBOX_PROXY_HEADER,
   authAgentSandboxProxy,
@@ -13,10 +20,6 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 
 vi.mock('@fastgpt/service/core/chat/auth', () => ({
   authChatTargetCrud: vi.fn()
-}));
-
-vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
-  authApp: vi.fn()
 }));
 
 const originalSecret = getTestInstanceConfig().subservice.agentSandbox.proxy.secret;
@@ -90,9 +93,64 @@ describe('authSandboxSession', () => {
         per: WritePermissionVal
       })
     ).resolves.toMatchObject({ uid: 'member-B' });
-    expect(authApp).not.toHaveBeenCalled();
     expect(authChatTargetCrud).toHaveBeenCalledWith(
       expect.objectContaining({ per: WritePermissionVal, authProxy: { tmbId: 'member-B' } })
+    );
+  });
+
+  it('distinguishes app API key sandbox file writes from personal/outLink/non-write permissions', async () => {
+    const base = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'bound-app',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      uid: 'api-user',
+      isRoot: false,
+      canWrite: false,
+      showCite: true,
+      showRunningStatus: true,
+      showSkillReferences: false,
+      showFullText: false,
+      canDownloadSource: false
+    };
+    const callWrite = (per = WritePermissionVal) =>
+      authSandboxSession({
+        req: createNextHttpContext().req,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'bound-app',
+        chatId: 'chat-1',
+        per
+      });
+
+    // 单应用 Key 沙盒文件写按 ReadPermissionVal 鉴权放行；具备写权限的个人 Key 放行。
+    for (const auth of [
+      { ...base, authType: AuthUserTypeEnum.apikey, apiKeyType: ApiKeyTypeEnum.app },
+      {
+        ...base,
+        authType: AuthUserTypeEnum.apikey,
+        apiKeyType: ApiKeyTypeEnum.personal,
+        canWrite: true
+      }
+    ]) {
+      vi.mocked(authChatTargetCrud).mockResolvedValueOnce(auth);
+      await expect(callWrite()).resolves.toMatchObject({ sourceId: 'bound-app', uid: 'api-user' });
+      expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+        expect.objectContaining({ per: ReadPermissionVal })
+      );
+    }
+
+    // 无写权限个人 Key（仅触发 !canWrite）与外链写（canWrite: true 独立触发 outLink 拦截）均拒绝；非文件写权限原样透传。
+    for (const denied of [
+      { ...base, authType: AuthUserTypeEnum.apikey, apiKeyType: ApiKeyTypeEnum.personal },
+      { ...base, authType: AuthUserTypeEnum.outLink, canWrite: true }
+    ]) {
+      vi.mocked(authChatTargetCrud).mockResolvedValueOnce(denied);
+      await expect(callWrite()).rejects.toBe(AppErrEnum.unAuthApp);
+    }
+    vi.mocked(authChatTargetCrud).mockRejectedValueOnce(AppErrEnum.unAuthApp);
+    await expect(callWrite(ManagePermissionVal)).rejects.toBe(AppErrEnum.unAuthApp);
+    expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+      expect.objectContaining({ per: ManagePermissionVal })
     );
   });
 
@@ -103,6 +161,8 @@ describe('authSandboxSession', () => {
       teamId: 'team-id',
       tmbId: 'tmb-id',
       uid: 'share-user-id',
+      isRoot: false,
+      canWrite: false,
       showCite: true,
       showRunningStatus: true,
       showSkillReferences: false,
