@@ -17,7 +17,10 @@ import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { resolveReadableCollectionIds } from '../../../../support/permission/collection/auth';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
 import { getTeamModelHandle } from '../../../ai/model/catalog/service';
-import { extractMetadataFilter } from '../../../ai/functions/metadataFilter';
+import {
+  extractMetadataFilter,
+  type MetadataFilterExtractResult
+} from '../../../ai/functions/metadataFilter';
 import { defaultSearchDatasetData } from '../../../dataset/search';
 import {
   filterExternalSearchDatasets,
@@ -232,7 +235,7 @@ export const dispatchDatasetSearch = async (
       | {
           logic: 'AND' | 'OR';
           mode: 'auto';
-          conditions: unknown[];
+          conditions: MetadataFilterExtractResult['value']['conditions'];
           filterTime?: number;
         }
       | undefined;

@@ -21,7 +21,10 @@ import { resolveReadableCollectionIds } from '../../../../../../../support/permi
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import { calculateCompressionThresholds } from '../../../../../../ai/llm/compress/constants';
 import { createLLMResponse } from '../../../../../../ai/llm/request';
-import { extractMetadataFilter } from '../../../../../../ai/functions/metadataFilter';
+import {
+  extractMetadataFilter,
+  type MetadataFilterExtractResult
+} from '../../../../../../ai/functions/metadataFilter';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
 import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
@@ -330,7 +333,7 @@ export const dispatchAgentDatasetSearch = async ({
       | {
           logic: 'AND' | 'OR';
           mode: 'auto';
-          conditions: unknown[];
+          conditions: MetadataFilterExtractResult['value']['conditions'];
           filterTime?: number;
         }
       | undefined;

@@ -4,8 +4,10 @@ import type { DatasetCollectionTagV2Record } from '@fastgpt/dal/db/repos/dataset
 import { getLowestReasoningEffort } from '@fastgpt/global/core/ai/llm/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
+  DatasetTagFilterValueSchema,
   serializeDatasetTagFilterValue,
-  type DatasetTagFilterRawValue
+  type DatasetTagFilterRawValue,
+  type DatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter';
 import { createLLMResponse } from '../llm/request';
 import { parseJsonArgs } from '../utils';
@@ -39,7 +41,7 @@ const MetadataFilterResultSchema = {
 export type MetadataFilterCondition = DatasetTagFilterRawValue['conditions'][number];
 
 export type MetadataFilterExtractResult = {
-  value: DatasetTagFilterRawValue;
+  value: DatasetTagFilterValue;
   filter?: string;
   requestId: string;
   seconds: number;
@@ -69,36 +71,45 @@ const listTagDefinitions = async ({
   return [...unique.values()];
 };
 
+const allowedMetadataOps = new Set([
+  '$eq',
+  '$ne',
+  '$contains',
+  '$notContains',
+  '$startsWith',
+  '$endsWith',
+  '$gt',
+  '$gte',
+  '$lt',
+  '$lte',
+  '$empty',
+  '$notEmpty'
+]);
+
 const normalizeConditions = (
   value: DatasetTagFilterRawValue,
   definitions: DatasetCollectionTagV2Record[]
-): DatasetTagFilterRawValue => {
+): DatasetTagFilterValue => {
   const definitionMap = new Map(
     definitions.map((item) => [`${item.tag}\u0000${item.tagType}`, item])
   );
-  const conditions = value.conditions.filter((condition) => {
+  const conditions = value.conditions.flatMap((condition) => {
     const tag = typeof condition.tag === 'string' ? condition.tag : '';
     const tagType = typeof condition.tagType === 'string' ? condition.tagType : '';
     const op = typeof condition.op === 'string' ? condition.op : '';
-    return (
-      definitionMap.has(`${tag}\u0000${tagType}`) &&
-      new Set([
-        '$eq',
-        '$ne',
-        '$contains',
-        '$notContains',
-        '$startsWith',
-        '$endsWith',
-        '$gt',
-        '$gte',
-        '$lt',
-        '$lte',
-        '$empty',
-        '$notEmpty'
-      ]).has(op)
-    );
+    const definition = definitionMap.get(`${tag}\u0000${tagType}`);
+    if (!definition || !allowedMetadataOps.has(op)) return [];
+    return [
+      {
+        tag,
+        tagType: definition.tagType,
+        op,
+        ...(condition.value !== undefined ? { value: condition.value } : {})
+      }
+    ];
   });
-  return { logic: value.logic, conditions };
+  const parsed = DatasetTagFilterValueSchema.safeParse({ logic: value.logic, conditions });
+  return parsed.success ? parsed.data : { logic: value.logic, conditions: [] };
 };
 
 export const extractMetadataFilter = async ({

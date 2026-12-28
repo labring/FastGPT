@@ -10,6 +10,7 @@ import {
 } from '@fastgpt/global/core/dataset/search/tagFilter';
 import { isAutoDatasetReRank } from '@/web/core/dataset/search';
 import type { AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
+import type { ReferenceItemValueType } from '@fastgpt/global/core/workflow/type/io';
 import { useTranslation } from 'next-i18next';
 import React from 'react';
 
@@ -40,7 +41,8 @@ const SearchParamsTip = ({
   usingExtensionQuery?: boolean;
   queryExtensionModel?: string;
   showTagFilter?: boolean;
-  collectionFilterMatch?: AppDatasetSearchParamsType['collectionFilterMatch'];
+  collectionFilterMatch?:
+    AppDatasetSearchParamsType['collectionFilterMatch'] | ReferenceItemValueType | [];
 }) => {
   const { t } = useTranslation();
   const detailState = useModelSummary({
