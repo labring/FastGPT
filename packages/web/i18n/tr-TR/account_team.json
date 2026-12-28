@@ -563,7 +563,7 @@
   "leave_time": "Ayrılış tarihi: {{time}}",
   "handover_submit": "Tamam",
   "confirm_handover_popover_tip": "Devri onaylıyor musunuz?\nBu işlem geri alınamaz, lütfen dikkatli olun.",
-  "handover_success": "Kaynaklar başarıyla devredildi",
+  "handover_success": "Temel kaynaklar devredildi. Devredilecek belge izinleri varsa arka planda işlenmeye devam edecektir",
   "no_transfer_member_found": "Seçilebilir üye yok",
   "forbid_team_member": "Üyeyi Devre Dışı Bırak",
   "log_forbid_team_member": "【{{name}}】üye【{{memberName}}】kişisini devre dışı bıraktı",

@@ -23,6 +23,7 @@ import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { TeamDiscountCouponRepoToken } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberLeaveTaskRepoToken } from '@fastgpt/dal/db/repos/teamMemberLeaveTask/repo';
 import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
@@ -34,6 +35,7 @@ import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delet
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { clearMemberModelsCache } from '../../../permission/model/cache';
 import { withTeamLock } from '../../lock';
+import { supportsTeamMemberLeaveTask } from '../leaveHandover/processor';
 
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
 
@@ -131,6 +133,11 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
 
       // 清理团队模型权限缓存
       await clearMemberModelsCache({ teamId: normalizedTeamId });
+
+      // 清理该团队残余的成员离职异步交接任务（OceanBase 过渡期按方言能力短路）
+      if (supportsTeamMemberLeaveTask()) {
+        await injectRepo(TeamMemberLeaveTaskRepoToken).deleteByTeam({ teamId: normalizedTeamId });
+      }
 
       // 7. 删除成员 session 和成员信息
       const teamMemberRepo = injectRepo(TeamMemberRepoToken);

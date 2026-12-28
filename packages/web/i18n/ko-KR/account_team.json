@@ -563,7 +563,7 @@
   "leave_time": "퇴사일: {{time}}",
   "handover_submit": "확인",
   "confirm_handover_popover_tip": "리소스를 이관하시겠습니까?\n이 작업은 되돌릴 수 없으니 신중히 진행하세요.",
-  "handover_success": "리소스 인수인계가 완료되었습니다",
+  "handover_success": "핵심 리소스가 인수인계되었습니다. 이전할 문서 권한이 있는 경우 백그라운드에서 계속 처리됩니다",
   "no_transfer_member_found": "선택 가능한 멤버가 없습니다",
   "forbid_team_member": "멤버 비활성화",
   "log_forbid_team_member": "【{{name}}】님이 멤버【{{memberName}}】님을 비활성화함",

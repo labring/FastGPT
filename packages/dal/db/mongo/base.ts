@@ -677,6 +677,95 @@ export abstract class MongoRepositoryBase<
     };
   }
 
+  /**
+   * 带损坏行元数据的键集分页（供离职交接等严禁静默跳过坏行的任务使用）：
+   * 保留 `rawPageCount`、`corruptedRowIds` 与 `cursorCorrupted`，便于编排层在页内出现坏行或坏游标时阻断错误完成。
+   */
+  protected async findKeysetPageWithMeta<
+    TCursorSchema extends z.ZodTypeAny,
+    TSchema extends z.ZodTypeAny = TReadSchema
+  >({
+    filter,
+    projection,
+    sort,
+    limit,
+    defaultLimit,
+    maxLimit,
+    allowDiskUse = false,
+    cursorSchema,
+    transformRaw,
+    readSchema,
+    readOpts
+  }: MongoKeysetPageOptions<TDoc, TCursorSchema> & { readSchema?: TSchema }): Promise<{
+    items: Array<z.output<TSchema>>;
+    nextCursor?: z.output<TCursorSchema>;
+    rawPageCount?: number;
+    corruptedRowIds?: string[];
+    cursorCorrupted?: boolean;
+  }> {
+    const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
+
+    const query = this.model.find(filter, projection, {
+      ...readOpts,
+      sort,
+      limit: safeLimit + 1
+    });
+    if (allowDiskUse) {
+      query.allowDiskUse(true);
+    }
+    const rawDocs = await query.lean();
+
+    const hasMore = rawDocs.length > safeLimit;
+    const pageRawDocs = hasMore ? rawDocs.slice(0, safeLimit) : rawDocs;
+
+    let nextCursor: z.output<TCursorSchema> | undefined;
+    let cursorCorrupted = false;
+    if (hasMore && pageRawDocs.length > 0) {
+      const tailRaw = pageRawDocs[pageRawDocs.length - 1];
+      if (tailRaw !== undefined) {
+        const parsedCursor = cursorSchema.safeParse(tailRaw);
+        if (parsedCursor.success) {
+          nextCursor = parsedCursor.data;
+        } else {
+          cursorCorrupted = true;
+        }
+      } else {
+        cursorCorrupted = true;
+      }
+    }
+
+    const schema = readSchema ?? this.readSchema;
+    const items: Array<z.output<TSchema>> = [];
+    const corruptedRowIds: string[] = [];
+
+    for (const rawDoc of pageRawDocs) {
+      const docToParse =
+        transformRaw !== undefined && isNonNullObject(rawDoc) ? transformRaw(rawDoc) : rawDoc;
+      const parsed = schema.safeParse(docToParse);
+      if (parsed.success) {
+        items.push(parsed.data as z.output<TSchema>);
+      } else {
+        const rawId =
+          isNonNullObject(rawDoc) && '_id' in rawDoc
+            ? (rawDoc as { _id?: unknown })._id
+            : undefined;
+        corruptedRowIds.push(rawId !== undefined && rawId !== null ? String(rawId) : 'unknown');
+      }
+    }
+
+    return {
+      items,
+      ...(nextCursor !== undefined ? { nextCursor } : {}),
+      ...(corruptedRowIds.length > 0 || cursorCorrupted
+        ? {
+            rawPageCount: pageRawDocs.length,
+            corruptedRowIds,
+            cursorCorrupted
+          }
+        : {})
+    };
+  }
+
   protected async deleteOneCount(filter: FilterQuery<TDoc>, txOpts: MongoTxOpts): Promise<number> {
     const res = await this.model.deleteOne(filter, txOpts);
     return res.deletedCount ?? 0;

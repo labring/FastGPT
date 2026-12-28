@@ -41,6 +41,7 @@ import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
@@ -56,8 +57,11 @@ import {
   type ResourcePermissionRawDocInput
 } from '@test/utils/resourcePermissionFixture';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
+  hasPendingCollectionHandoverInTx,
+  transferCoreMemberResourcesInTx,
   transferTeamMemberResources
 } from '@fastgpt/service/support/user/team/transfer';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -902,5 +906,144 @@ describe('transferTeamMemberResources', () => {
     expect(
       (await groupMemberRepo.findByGroupAndTmb({ groupId: group._id, tmbId: target.tmbId }))?.role
     ).toBe(GroupMemberRole.owner);
+  });
+
+  it('transferCoreMemberResourcesInTx hands over core resources while leaving collections untouched and accurately probes pending collection handover', async () => {
+    const {
+      owner,
+      members: [leaving, target, thirdParty]
+    } = await getFakeUsers(3);
+    const teamId = owner.teamId;
+    const seed = createTeamHelpers(teamId);
+
+    const ownedApp = await seed.app(leaving.tmbId, 'Core Only App');
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const enabledDs = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId: leaving.tmbId,
+        name: 'Core Only Ds',
+        type: DatasetTypeEnum.dataset,
+        collectionPermissionEnabled: true
+      }
+    });
+    const ownedCol = await seed.col(leaving.tmbId, enabledDs._id, 'Deferred Owned Col');
+    const thirdPartyCol = await seed.col(thirdParty.tmbId, enabledDs._id, 'Third Party Owned Col');
+    await seed.perms([
+      {
+        tmbId: leaving.tmbId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: ownedCol._id,
+        permission: OwnerRoleVal
+      },
+      // 模拟来源残留的陈旧 Owner ACL（但集合实际 Owner 已是第三人）。
+      {
+        tmbId: leaving.tmbId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: thirdPartyCol._id,
+        permission: OwnerRoleVal
+      }
+    ]);
+
+    const { coreResult, hasPendingBefore, hasPendingForCleanMember } = await runInTransaction(
+      async (tx) => {
+        const res = await transferCoreMemberResourcesInTx({
+          teamId,
+          fromTmbId: leaving.tmbId,
+          toTmbId: target.tmbId,
+          tx
+        });
+        const pendingLeaving = await hasPendingCollectionHandoverInTx({
+          teamId,
+          tmbId: leaving.tmbId,
+          tx
+        });
+        const pendingTarget = await hasPendingCollectionHandoverInTx({
+          teamId,
+          tmbId: target.tmbId,
+          tx
+        });
+        return {
+          coreResult: res,
+          hasPendingBefore: pendingLeaving,
+          hasPendingForCleanMember: pendingTarget
+        };
+      },
+      { repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS }
+    );
+
+    expect(coreResult.targetTmbId).toBe(target.tmbId);
+    expect(await ownerOf(ownedApp._id)).toBe(target.tmbId);
+    expect((await datasetRepo.findById({ id: enabledDs._id }))?.tmbId).toBe(target.tmbId);
+    // 集合与集合 ACL 留给异步阶段处理，Stage 0 不改写。
+    expect((await collectionRepo.findById({ id: ownedCol._id }))?.tmbId).toBe(leaving.tmbId);
+    expect(hasPendingBefore).toBe(true);
+    expect(hasPendingForCleanMember).toBe(false);
+
+    // 即使成员唯一集合缺失 datasetId 或唯一集合 ACL 的 resourceId 损坏，探测仍必须返回 true（严禁漏建任务）。
+    const {
+      members: [badColMember, badAclMember]
+    } = await getFakeUsers(2);
+    await connectionMongo.connection.collection('dataset_collections').insertOne({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(badColMember.tmbId),
+      type: DatasetCollectionTypeEnum.virtual,
+      name: 'missing-ds-col',
+      nameSortKey: 'missing-ds-col'
+    });
+    await connectionMongo.connection.collection('resource_permissions').insertOne({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(teamId),
+      resourceType: PerResourceTypeEnum.collection,
+      tmbId: new Types.ObjectId(badAclMember.tmbId),
+      resourceId: 'corrupted-resource-id',
+      permission: ReadRoleVal
+    });
+    const { badColPending, badAclPending } = await runInTransaction(
+      async (tx) => ({
+        badColPending: await hasPendingCollectionHandoverInTx({
+          teamId,
+          tmbId: badColMember.tmbId,
+          tx
+        }),
+        badAclPending: await hasPendingCollectionHandoverInTx({
+          teamId,
+          tmbId: badAclMember.tmbId,
+          tx
+        })
+      }),
+      { repos: [DatasetCollectionRepoToken, ResourcePermissionRepoToken] }
+    );
+    expect(badColPending).toBe(true);
+    expect(badAclPending).toBe(true);
+
+    // 同步 transferTeamMemberResources 遇到来源残留陈旧 Owner ACL 时，仅清理来源记录，绝不将 Owner 权限合并给接收人。
+    await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+    expect((await collectionRepo.findById({ id: ownedCol._id }))?.tmbId).toBe(target.tmbId);
+    expect((await collectionRepo.findById({ id: thirdPartyCol._id }))?.tmbId).toBe(
+      thirdParty.tmbId
+    );
+    expect(
+      await permOf({
+        teamId,
+        tmbId: leaving.tmbId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: thirdPartyCol._id
+      })
+    ).toBeNull();
+    expect(
+      await permOf({
+        teamId,
+        tmbId: target.tmbId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: thirdPartyCol._id
+      })
+    ).toBeNull();
   });
 });

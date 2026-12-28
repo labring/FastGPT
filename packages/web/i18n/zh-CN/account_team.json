@@ -563,7 +563,7 @@
   "leave_time": "离职时间：{{time}}",
   "handover_submit": "确定",
   "confirm_handover_popover_tip": "是否确认移交？\n该操作无法撤回，请谨慎",
-  "handover_success": "资源交接成功",
+  "handover_success": "核心资源已交接，如有文档权限待移交，将在后台继续处理",
   "no_transfer_member_found": "暂无可选成员",
   "forbid_team_member": "停用成员",
   "log_forbid_team_member": "【{{name}}】停用了成员【{{memberName}}】",

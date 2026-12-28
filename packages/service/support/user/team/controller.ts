@@ -413,17 +413,21 @@ export async function countEffectiveTeamMembers(
 
 /**
  * 查询非 root 所属租户团队中的 root 代管成员信息，用于对普通租户成员隐藏 root 记录。
- * 若当前团队本就归 root 所有，返回 `null`（不隐藏）。
+ * 若当前团队本就归 root 所有，返回 `null`（不隐藏）；支持在已有事务会话内顺序读取。
  */
-export async function getForeignRootMemberInfo(teamId: string): Promise<{
+export async function getForeignRootMemberInfo(
+  teamId: string,
+  tx?: DbSession
+): Promise<{
   rootUserId: string;
   rootTmbId?: string;
   rootStatus?: string;
 } | null> {
-  const [team, rootUserId] = await Promise.all([
-    injectRepo(TeamRepoToken).findOwnerById({ id: teamId }),
-    injectRepo(UserRepoToken).findIdByUsername({ username: 'root' })
-  ]);
+  const [team, rootUserId] = await runTransactionalReadPair({
+    tx,
+    runFirst: () => injectRepo(TeamRepoToken).findOwnerById({ id: teamId, tx }),
+    runSecond: () => injectRepo(UserRepoToken).findIdByUsername({ username: 'root', tx })
+  });
 
   if (!rootUserId || String(team?.ownerId) === rootUserId) {
     return null;
@@ -431,7 +435,8 @@ export async function getForeignRootMemberInfo(teamId: string): Promise<{
 
   const rootTmb = await injectRepo(TeamMemberRepoToken).findStatusByTeamAndUser({
     teamId: String(teamId),
-    userId: rootUserId
+    userId: rootUserId,
+    tx
   });
 
   return {

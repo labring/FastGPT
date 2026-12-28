@@ -24,6 +24,10 @@ import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permissi
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberLeaveTaskRepoToken } from '@fastgpt/dal/db/repos/teamMemberLeaveTask/repo';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { processTeamMemberLeaveHandoverTask } from '@fastgpt/service/support/user/team/leaveHandover/processor';
 import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -2111,5 +2115,138 @@ describe('configured move depth', () => {
     } finally {
       setTestLicenseActive(true);
     }
+  });
+
+  it('reopens pending team member leave handover tasks in the same transaction when disabling external permissionSync', async () => {
+    const {
+      owner,
+      members: [leaving, target, isolatedLeaving]
+    } = await getFakeUsers(3);
+    const teamId = String(owner.teamId);
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const taskRepo = injectRepo(TeamMemberLeaveTaskRepoToken);
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+
+    await teamMemberRepo.updateStatusByTeamAndId({
+      teamId,
+      id: leaving.tmbId,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
+    await teamMemberRepo.updateStatusByTeamAndId({
+      teamId,
+      id: isolatedLeaving.tmbId,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
+
+    const syncedDs = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId: owner.tmbId,
+        name: 'Disable Sync Reopen Ds',
+        type: DatasetTypeEnum.apiDataset,
+        collectionPermissionEnabled: true,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com' },
+          permissionSync: true
+        }
+      }
+    });
+    await runInTransaction((tx) =>
+      createResourceDefaultCollaborators({
+        resource: {
+          _id: String(syncedDs._id),
+          type: syncedDs.type,
+          teamId
+        },
+        resourceType: PerResourceTypeEnum.dataset,
+        tmbId: owner.tmbId,
+        tx
+      })
+    );
+    const zeroAclCol = await createCollectionDoc({
+      teamId,
+      datasetId: syncedDs._id,
+      tmbId: leaving.tmbId,
+      name: 'zero-acl-owned-by-leaving',
+      type: DatasetCollectionTypeEnum.file
+    });
+
+    // 模拟任务已处于 verifySkippedSync 阶段（且 syncedDs 已在前一批被弹出，仅剩另一托管库待复核）
+    const pendingTask = await taskRepo.create({
+      data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
+    });
+    await taskRepo.claimExecution({
+      id: pendingTask._id,
+      teamId,
+      runId: 'run-verify-phase',
+      leaseMs: 60_000
+    });
+    await taskRepo.advanceProgress({
+      id: pendingTask._id,
+      teamId,
+      runId: 'run-verify-phase',
+      leaseMs: 60_000,
+      stage: 'collectionOwners',
+      expectedOwnerCursor: null,
+      markOwnersCompleted: true,
+      addSkippedSyncDatasetIds: [new Types.ObjectId().toHexString()]
+    });
+    await taskRepo.advanceProgress({
+      id: pendingTask._id,
+      teamId,
+      runId: 'run-verify-phase',
+      leaseMs: 60_000,
+      stage: 'collectionAcls',
+      expectedAclCursor: null,
+      markAclsScanned: true
+    });
+
+    // 对照：已隔离任务绝不应被关闭托管误重开
+    const isolatedTask = await taskRepo.create({
+      data: { teamId, tmbId: isolatedLeaving.tmbId, targetTmbId: target.tmbId }
+    });
+    await taskRepo.isolateTask({
+      id: isolatedTask._id,
+      teamId,
+      reason: 'corrupted_keep_isolated'
+    });
+
+    // 通过真实 dataset/update API 关闭外部权限托管
+    const disableRes = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: {
+        id: syncedDs._id,
+        apiDatasetServer: {
+          permissionSync: false
+        }
+      }
+    });
+    expect(disableRes.error).toBeUndefined();
+    expect(disableRes.code).toBe(200);
+
+    // 未完成非隔离任务进度已同事务重置，已隔离任务保持隔离
+    const afterDisablePending = await taskRepo.findById({ id: pendingTask._id, teamId });
+    expect(afterDisablePending?.collectionOwnersCompletedAt).toBeUndefined();
+    expect(afterDisablePending?.collectionAclsScannedAt).toBeUndefined();
+    expect(afterDisablePending?.skippedSyncDatasetIds).toBeUndefined();
+    expect(afterDisablePending?.collectionsCompletedAt).toBeUndefined();
+    expect((await taskRepo.findById({ id: isolatedTask._id, teamId }))?.isolatedAt).toBeInstanceOf(
+      Date
+    );
+
+    // 租约过期后 Worker 接管并重跑阶段 1，完整交接 zeroAclCol 并删除任务
+    await connectionMongo.connection
+      .collection('team_member_leave_tasks')
+      .updateOne(
+        { _id: new Types.ObjectId(pendingTask._id) },
+        { $set: { leaseUntil: new Date(Date.now() - 60_000) } }
+      );
+    await processTeamMemberLeaveHandoverTask({ taskId: pendingTask._id, teamId });
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: zeroAclCol._id }))?.tmbId
+    ).toBe(target.tmbId);
+    expect(await taskRepo.findById({ id: pendingTask._id, teamId })).toBeNull();
   });
 });

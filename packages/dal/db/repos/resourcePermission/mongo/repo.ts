@@ -767,6 +767,9 @@ export class MongoResourcePermissionRepository
   } & DbReadOptions): Promise<{
     items: ResourcePermissionCollaboratorResourceItemDTO[];
     nextCursor?: string;
+    rawPageCount?: number;
+    corruptedRowIds?: string[];
+    cursorCorrupted?: boolean;
   }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
@@ -786,7 +789,7 @@ export class MongoResourcePermissionRepository
       ...(afterId !== undefined ? { cursor: { id: afterId } } : {})
     });
 
-    return this.findKeysetPage({
+    return this.findKeysetPageWithMeta({
       filter,
       projection: RESOURCE_PERMISSION_PAGE_PROJECTION,
       sort: { _id: 1 },
@@ -801,6 +804,34 @@ export class MongoResourcePermissionRepository
       readSchema: ResourcePermissionCollaboratorResourceItemReadSchema,
       readOpts
     });
+  }
+
+  async existsCollectionCollaboratorAcl({
+    teamId,
+    tmbId,
+    tx,
+    useReadReplica
+  }: { teamId: string; tmbId: string } & DbReadOptions): Promise<boolean> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const tmbOid = this.tryOid(tmbId);
+    if (teamOid === null || tmbOid === null) {
+      return false;
+    }
+
+    const doc = await this.model
+      .findOne(
+        {
+          teamId: teamOid,
+          resourceType: PerResourceTypeEnum.collection,
+          tmbId: tmbOid,
+          resourceId: { $exists: true, $ne: null }
+        },
+        { _id: 1 },
+        readOpts
+      )
+      .lean();
+    return doc !== null;
   }
 
   async listByTeamAndTmbs({

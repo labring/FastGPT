@@ -563,7 +563,7 @@
   "leave_time": "تاريخ المغادرة: {{time}}",
   "handover_submit": "تأكيد",
   "confirm_handover_popover_tip": "هل تؤكد نقل الموارد؟\nلا يمكن التراجع عن هذا الإجراء. يُرجى المتابعة بحذر.",
-  "handover_success": "تم تسليم الموارد",
+  "handover_success": "تم تسليم الموارد الأساسية. إذا كانت هناك صلاحيات مستندات بانتظار النقل، فسيتم متابعة معالجتها في الخلفية",
   "no_transfer_member_found": "لا يوجد أعضاء متاحون",
   "forbid_team_member": "تعطيل العضو",
   "log_forbid_team_member": "【{{name}}】عطّل العضو【{{memberName}}】",

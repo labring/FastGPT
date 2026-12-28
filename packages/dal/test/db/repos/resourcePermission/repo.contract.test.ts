@@ -2699,11 +2699,16 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
         client: harness.client,
         collection: resourcePermissionMongoCollection,
         legacyIndexes: legacyResourcePermissionIndexes,
-        expectedCreatedIndexNames: ['fg_rp_dataset_page', 'fg_rp_team_group', 'fg_rp_team_org']
+        expectedCreatedIndexNames: [
+          'fg_rp_dataset_page',
+          'fg_rp_team_group',
+          'fg_rp_team_org',
+          'fg_rp_collection_tmb_page'
+        ]
       });
 
-      // _id_ + 15 条存量冻结索引 + 2 条协作主体索引 + 1 条知识库授权分页索引
-      expect(liveIndexes).toHaveLength(19);
+      // _id_ + 15 条存量冻结索引 + 2 条协作主体索引 + 1 条知识库授权分页索引 + 1 条集合成员授权分页索引
+      expect(liveIndexes).toHaveLength(20);
     } finally {
       await harness.close();
     }

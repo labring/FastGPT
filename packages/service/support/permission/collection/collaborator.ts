@@ -1,12 +1,19 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import { getChangedCollaborators } from '@fastgpt/global/support/permission/utils';
 import { datasetCollectionResourceTreePermissionAdapter } from '../../../core/dataset/collection/service';
+import { withTeamLock } from '../../user/lock';
+import { assertCollaboratorMembersNotLeft } from '../collaboratorGuard';
 import { getResourceOwnedClbs } from '../controller';
 import { resourcePermissionService } from '../resourcePermissionService';
 import {
@@ -38,58 +45,96 @@ export async function updateCollectionCollaboratorsWithAuth({
   collaborators: CollaboratorItemType[];
   authorize: (changedClbs: ReturnType<typeof getChangedCollaborators>) => void | Promise<void>;
 }) {
-  return runInTransaction(
-    async (tx: DbSession) => {
-      // 托管模式下 ACL 由外部同步全量替换：事务内再断言一次，路由层守卫漏掉的内部调用也拦得住。
-      await assertCollectionPermissionEditable({
-        teamId: collection.teamId,
-        datasetId: collection.datasetId,
-        tx
-      });
-      // 配置是启用态下的操作：关闭态不存在 collection 快照，必须先拒绝而不是隐式开启。
-      await assertDatasetCollectionPermissionEnabled({
-        teamId: collection.teamId,
-        datasetId: collection.datasetId,
-        tx
-      });
+  return withTeamLock(
+    { teamId: collection.teamId, waitTimeoutMs: 5000, conflictAsHttp409: true },
+    async (lock) =>
+      runInTransaction(
+        async (tx: DbSession) => {
+          // 托管模式下 ACL 由外部同步全量替换：事务内再断言一次，路由层守卫漏掉的内部调用也拦得住。
+          await assertCollectionPermissionEditable({
+            teamId: collection.teamId,
+            datasetId: collection.datasetId,
+            tx
+          });
+          // 配置是启用态下的操作：关闭态不存在 collection 快照，必须先拒绝而不是隐式开启。
+          await assertDatasetCollectionPermissionEnabled({
+            teamId: collection.teamId,
+            datasetId: collection.datasetId,
+            tx
+          });
 
-      const parentClbs = await resolveCollectionParentClbs({
-        teamId: collection.teamId,
-        datasetId: collection.datasetId,
-        parentId: collection.parentId,
-        tx
-      });
-      const oldChildClbs = await getResourceOwnedClbs({
-        resourceType: PerResourceTypeEnum.collection,
-        teamId: collection.teamId,
-        resourceId: String(collection._id),
-        tx
-      });
-      const changedClbs = getChangedCollaborators({
-        newRealClbs: collaborators,
-        oldRealClbs: oldChildClbs
-      });
-      await authorize(changedClbs);
+          // 锁 Dataset 版本后事务内重读集合权威 Owner 与继承态，阻断并发换主/离职交接后旧快照写回旧 Owner ACL。
+          const [latestCollection] = await injectRepo(
+            DatasetCollectionRepoToken
+          ).listPermissionItemsByIds({
+            teamId: collection.teamId,
+            datasetId: collection.datasetId,
+            ids: [String(collection._id)],
+            tx
+          });
+          if (!latestCollection) {
+            return Promise.reject(DatasetErrEnum.unExist);
+          }
+          if (
+            normalizeEntityId(String(latestCollection.tmbId)) !==
+            normalizeEntityId(String(collection.tmbId))
+          ) {
+            return Promise.reject(TeamErrEnum.ownerTransferConflict);
+          }
+          const authoritativeCollection: CollectionMoveResourceType = {
+            ...collection,
+            parentId: latestCollection.parentId ?? null,
+            inheritPermission: latestCollection.inheritPermission,
+            tmbId: latestCollection.tmbId
+          };
 
-      if (changedClbs.length === 0) return { changedClbs, collaborators, updated: false };
+          const parentClbs = await resolveCollectionParentClbs({
+            teamId: authoritativeCollection.teamId,
+            datasetId: authoritativeCollection.datasetId,
+            parentId: authoritativeCollection.parentId,
+            tx
+          });
+          const oldChildClbs = await getResourceOwnedClbs({
+            resourceType: PerResourceTypeEnum.collection,
+            teamId: authoritativeCollection.teamId,
+            resourceId: String(authoritativeCollection._id),
+            tx
+          });
+          const changedClbs = getChangedCollaborators({
+            newRealClbs: collaborators,
+            oldRealClbs: oldChildClbs
+          });
+          await authorize(changedClbs);
 
-      await resourcePermissionService.updateResourceCollaborators({
-        newCollaborators: collaborators,
-        resourceType: PerResourceTypeEnum.collection,
-        resource: collection,
-        resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
-        oldCollaborators: oldChildClbs,
-        parentCollaborators: parentClbs,
-        tx
-      });
+          if (changedClbs.length === 0) return { changedClbs, collaborators, updated: false };
 
-      return { changedClbs, collaborators, updated: true };
-    },
-    withMongoCommitTimeout([
-      DatasetRepoToken,
-      DatasetCollectionRepoToken,
-      ResourcePermissionRepoToken
-    ])
+          // 团队锁与写事务内禁止向已离职（leave）成员新增或写回个人 ACL，避免与离职事务交错残留。
+          await assertCollaboratorMembersNotLeft({
+            teamId: authoritativeCollection.teamId,
+            tmbIds: collaborators.map((clb) => clb.tmbId),
+            tx
+          });
+
+          await resourcePermissionService.updateResourceCollaborators({
+            newCollaborators: collaborators,
+            resourceType: PerResourceTypeEnum.collection,
+            resource: authoritativeCollection,
+            resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
+            oldCollaborators: oldChildClbs,
+            parentCollaborators: parentClbs,
+            tx
+          });
+
+          lock.assertValid();
+          return { changedClbs, collaborators, updated: true };
+        },
+        withMongoCommitTimeout([
+          DatasetRepoToken,
+          DatasetCollectionRepoToken,
+          ResourcePermissionRepoToken,
+          TeamMemberRepoToken
+        ])
+      )
   );
 }
 

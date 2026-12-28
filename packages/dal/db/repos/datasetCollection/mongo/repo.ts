@@ -1612,7 +1612,13 @@ export class MongoDatasetCollectionRepository
     tmbId: string;
     afterId?: string;
     limit: number;
-  } & DbReadOptions): Promise<{ items: DatasetCollectionIdDatasetDTO[]; nextCursor?: string }> {
+  } & DbReadOptions): Promise<{
+    items: DatasetCollectionIdDatasetDTO[];
+    nextCursor?: string;
+    rawPageCount?: number;
+    corruptedRowIds?: string[];
+    cursorCorrupted?: boolean;
+  }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const tmbOid = this.tryOid(tmbId);
@@ -1621,7 +1627,7 @@ export class MongoDatasetCollectionRepository
       return { items: [] };
     }
 
-    const { items, nextCursor } = await this.findKeysetPage({
+    return this.findKeysetPageWithMeta({
       filter: {
         teamId: teamOid,
         tmbId: tmbOid,
@@ -1636,10 +1642,24 @@ export class MongoDatasetCollectionRepository
       readSchema: DatasetCollectionIdDatasetReadSchema,
       readOpts
     });
-    return {
-      items,
-      ...(nextCursor !== undefined ? { nextCursor } : {})
-    };
+  }
+
+  async existsOwnedByMember({
+    teamId,
+    tmbId,
+    tx,
+    useReadReplica
+  }: { teamId: string; tmbId: string } & DbReadOptions): Promise<boolean> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const tmbOid = this.tryOid(tmbId);
+    if (teamOid === null || tmbOid === null) {
+      return false;
+    }
+    const doc = await this.model
+      .findOne({ teamId: teamOid, tmbId: tmbOid }, { _id: 1 }, readOpts)
+      .lean();
+    return doc !== null;
   }
 
   async transferOwnerById({

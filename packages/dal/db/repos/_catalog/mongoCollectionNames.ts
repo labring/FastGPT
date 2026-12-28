@@ -19,6 +19,7 @@ export const DAL_MONGO_COLLECTION_NAMES = {
   orgMembers: 'team_org_members',
   orgs: 'team_orgs',
   teamMembers: 'team_members',
+  teamMemberLeaveTasks: 'team_member_leave_tasks',
   teams: 'teams',
   users: 'users'
 } as const;

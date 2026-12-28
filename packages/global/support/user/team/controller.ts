@@ -1,3 +1,4 @@
+import type { UpdateTeamMemberInviteBodyType } from '../../../openapi/support/user/team/member/api';
 import type { PointReminder } from '../../wallet/sub/type';
 import type { TeamMetaType } from '../type';
 import type { TeamMemberRoleEnum } from './constant';
@@ -37,10 +38,7 @@ export type InviteMemberProps = {
   teamId: string;
   usernames: string[];
 };
-export type UpdateInviteProps = {
-  tmbId: string;
-  status: TeamMemberSchema['status'];
-};
+export type UpdateInviteProps = UpdateTeamMemberInviteBodyType;
 
 export type InviteMemberResponse = Record<
   'invite' | 'inValid' | 'inTeam',

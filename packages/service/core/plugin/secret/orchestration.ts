@@ -3,7 +3,9 @@ import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { PluginToolSecretRepoToken } from '@fastgpt/dal/db/repos/pluginToolSecret/repo';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isSecretValueConfigured } from '@fastgpt/global/common/secret/utils';
@@ -47,6 +49,7 @@ const buildCollaboratorAuditSummary = (
     ...(orgList.length > 0 ? { orgList } : {})
   };
 };
+import { assertCollaboratorMembersNotLeft } from '../../../support/permission/collaboratorGuard';
 import {
   getClbsInfo,
   getResourceOwnedClbs,
@@ -56,6 +59,7 @@ import {
   getSharedToolSecretIds,
   isToolSecretOwner
 } from '../../../support/permission/toolSecret/auth';
+import { withTeamLock } from '../../../support/user/lock';
 import { isProVersion } from '../../../common/system/constants';
 import { getTeamMemberMap } from '../../../support/user/team/utils';
 import {
@@ -533,9 +537,10 @@ export const createPluginToolSecret = async ({
       })
     : [];
 
+  const hasPersonalCollaboratorWrite = dedupedClbs.some((clb) => Boolean(clb.tmbId));
   const created = await (async (): Promise<PluginToolSecretDomainDTO> => {
-    try {
-      return await runInTransaction(
+    const runCreateTx = async (lock?: RedisLeaseContext) =>
+      runInTransaction(
         async (tx) => {
           const doc = await secretService.create({
             data: {
@@ -551,6 +556,13 @@ export const createPluginToolSecret = async ({
           });
 
           if (dedupedClbs.length > 0) {
+            if (hasPersonalCollaboratorWrite) {
+              await assertCollaboratorMembersNotLeft({
+                teamId,
+                tmbIds: dedupedClbs.map((clb) => clb.tmbId),
+                tx
+              });
+            }
             await injectRepo(ResourcePermissionRepoToken).replaceResource({
               teamId,
               resourceType: PerResourceTypeEnum.toolSecret,
@@ -560,10 +572,22 @@ export const createPluginToolSecret = async ({
             });
           }
 
+          lock?.assertValid();
           return doc;
         },
-        { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
+        {
+          repos: hasPersonalCollaboratorWrite
+            ? [PluginToolSecretRepoToken, ResourcePermissionRepoToken, TeamMemberRepoToken]
+            : [PluginToolSecretRepoToken, ResourcePermissionRepoToken]
+        }
       );
+
+    try {
+      return hasPersonalCollaboratorWrite
+        ? await withTeamLock({ teamId, waitTimeoutMs: 5000, conflictAsHttp409: true }, (lock) =>
+            runCreateTx(lock)
+          )
+        : await runCreateTx();
     } catch (error) {
       if (error instanceof DbUniqueConflictError) {
         throw createToolSecretUserError({
@@ -650,12 +674,14 @@ export const updatePluginToolSecret = async ({
       ? dedupeCollaboratorTargets({ collaborators, ownerTmbId: tmbId })
       : undefined;
 
+  const hasPersonalCollaboratorWrite =
+    dedupedClbs !== undefined && dedupedClbs.some((clb) => Boolean(clb.tmbId));
   const updateResult = await (async (): Promise<{
     doc: PluginToolSecretDomainDTO;
     rotatedSecret: boolean;
   } | null> => {
-    try {
-      return await runInTransaction(
+    const runUpdateTx = async (lock?: RedisLeaseContext) =>
+      runInTransaction(
         async (tx) => {
           // 事务内重读最新密文，避免并发部分更新时按事务前旧快照合并占位符覆盖先提交字段。
           const current = await secretService.findById({ id, teamId, tx });
@@ -692,6 +718,13 @@ export const updatePluginToolSecret = async ({
           }
 
           if (dedupedClbs !== undefined) {
+            if (hasPersonalCollaboratorWrite) {
+              await assertCollaboratorMembersNotLeft({
+                teamId,
+                tmbIds: dedupedClbs.map((clb) => clb.tmbId),
+                tx
+              });
+            }
             await injectRepo(ResourcePermissionRepoToken).replaceResource({
               teamId,
               resourceType: PerResourceTypeEnum.toolSecret,
@@ -701,10 +734,22 @@ export const updatePluginToolSecret = async ({
             });
           }
 
+          lock?.assertValid();
           return { doc, rotatedSecret: secretUpdate?.rotatedSecret ?? false };
         },
-        { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
+        {
+          repos: hasPersonalCollaboratorWrite
+            ? [PluginToolSecretRepoToken, ResourcePermissionRepoToken, TeamMemberRepoToken]
+            : [PluginToolSecretRepoToken, ResourcePermissionRepoToken]
+        }
       );
+
+    try {
+      return hasPersonalCollaboratorWrite
+        ? await withTeamLock({ teamId, waitTimeoutMs: 5000, conflictAsHttp409: true }, (lock) =>
+            runUpdateTx(lock)
+          )
+        : await runUpdateTx();
     } catch (error) {
       if (error instanceof DbUniqueConflictError) {
         throw createToolSecretUserError({

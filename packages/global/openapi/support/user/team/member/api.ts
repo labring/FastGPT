@@ -204,7 +204,10 @@ export type RestoreTeamMemberBodyType = z.infer<typeof RestoreTeamMemberBodySche
 
 export const UpdateTeamMemberInviteBodySchema = z.object({
   tmbId: TeamMemberIdSchema,
-  status: TeamMemberStatusFilterSchema
+  status: z.literal(TeamMemberStatusEnum.active).meta({
+    example: TeamMemberStatusEnum.active,
+    description: '目标成员状态（仅允许历史 waiting 邀请接受并迁移至 active）'
+  })
 });
 export type UpdateTeamMemberInviteBodyType = z.infer<typeof UpdateTeamMemberInviteBodySchema>;
 /* ============================================================================

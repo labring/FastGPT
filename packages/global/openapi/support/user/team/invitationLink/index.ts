@@ -34,6 +34,9 @@ export const TeamInvitationLinkPath: OpenAPIPath = {
               schema: AcceptInvitationWithMemberNameResponseSchema
             }
           }
+        },
+        409: {
+          description: '成员离职异步交接尚在进行中（memberHandoverInProgress），暂不允许复邀'
         }
       }
     }

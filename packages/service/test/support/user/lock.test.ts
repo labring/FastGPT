@@ -4,6 +4,8 @@ import {
   RedisLeaseUnavailableError,
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { withTeamLock, withUserLock } from '@fastgpt/service/support/user/lock';
 
 const createLeaseContext = (): RedisLeaseContext => ({
@@ -20,7 +22,9 @@ describe('user and team locks', () => {
     withLease.mockImplementation(async ({ fn }) => fn(createLeaseContext()));
   });
 
-  it('holds a team-scoped lease around the callback and returns its result', async () => {
+  it('holds a team-scoped lease around the callback, forwards RedisLeaseContext, and returns its result', async () => {
+    const leaseContext = createLeaseContext();
+    withLease.mockImplementationOnce(async ({ fn }) => fn(leaseContext));
     const callback = vi.fn().mockResolvedValue('done');
 
     await expect(withTeamLock('team-1', callback)).resolves.toBe('done');
@@ -32,6 +36,60 @@ describe('user and team locks', () => {
       fn: expect.any(Function)
     });
     expect(callback).toHaveBeenCalledOnce();
+    expect(callback).toHaveBeenCalledWith(leaseContext);
+  });
+
+  it('supports bounded wait and HTTP 409 conflict mapping on withTeamLock while keeping default fast-fail', async () => {
+    const contention = new RedisLeaseUnavailableError({
+      key: 'team:team-1',
+      label: 'team-operation'
+    });
+
+    // 1. 默认行为保持立即失败，原样抛出 RedisLeaseUnavailableError
+    withLease.mockRejectedValueOnce(contention);
+    await expect(withTeamLock('team-1', vi.fn())).rejects.toBe(contention);
+    expect(withLease).toHaveBeenCalledTimes(1);
+
+    // 2. 开启有界等待后，短暂争用在超时前自动重入成功
+    withLease.mockClear();
+    withLease.mockRejectedValueOnce(contention);
+    const recoveredCb = vi.fn().mockResolvedValue('acquired');
+    await expect(
+      withTeamLock({ teamId: 'team-1', waitTimeoutMs: 200, conflictAsHttp409: true }, recoveredCb)
+    ).resolves.toBe('acquired');
+    expect(withLease).toHaveBeenCalledTimes(2);
+    expect(recoveredCb).toHaveBeenCalledOnce();
+
+    // 3. 超时仍无法抢到锁且开启 conflictAsHttp409 时，映射为 HTTP 409 业务冲突
+    withLease.mockClear();
+    withLease.mockRejectedValue(contention);
+    await expect(
+      withTeamLock({ teamId: 'team-1', waitTimeoutMs: 30, conflictAsHttp409: true }, vi.fn())
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: i18nT('common:code_error.team_error.operation_in_progress')
+    });
+    await expect(
+      withTeamLock({ teamId: 'team-1', waitTimeoutMs: 0, conflictAsHttp409: true }, vi.fn())
+    ).rejects.toBeInstanceOf(ApiHttpError);
+
+    // 4. 已进入临界区后业务回调抛出 RedisLeaseUnavailableError 或 Redis 故障绝不重试也不转 409
+    withLease.mockReset();
+    withLease.mockImplementation(async ({ fn }) => fn(createLeaseContext()));
+    await expect(
+      withTeamLock({ teamId: 'team-1', waitTimeoutMs: 200, conflictAsHttp409: true }, async () => {
+        throw contention;
+      })
+    ).rejects.toBe(contention);
+    expect(withLease).toHaveBeenCalledTimes(1);
+
+    withLease.mockClear();
+    const infraErr = new Error('redis connection lost');
+    withLease.mockRejectedValueOnce(infraErr);
+    await expect(
+      withTeamLock({ teamId: 'team-1', waitTimeoutMs: 200, conflictAsHttp409: true }, vi.fn())
+    ).rejects.toBe(infraErr);
+    expect(withLease).toHaveBeenCalledTimes(1);
   });
 
   it('waits by default when bare userId contends with a concurrent holder such as session refresh', async () => {
