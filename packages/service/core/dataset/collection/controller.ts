@@ -726,10 +726,6 @@ export const prepareCollectionInsertInput = async ({
   };
 };
 
-export type PreparedCollectionInsertInput = Awaited<
-  ReturnType<typeof prepareCollectionInsertInput>
->;
-
 export const createCollectionAndInsertData = async ({
   dataset,
   rawText,
@@ -752,7 +748,7 @@ export const createCollectionAndInsertData = async ({
   createCollectionParams: CreateOneCollectionParams;
   modelAuthContext?: DatasetModelAuthContext;
   /** 事务外预计算好的模型、分块与向量额度校验结果；传入后事务内不再重复访问外部向量统计。 */
-  prepared?: PreparedCollectionInsertInput;
+  prepared?: Awaited<ReturnType<typeof prepareCollectionInsertInput>>;
 
   backupParse?: boolean;
   /** 同步写入上限（用于已弃用的 V1 模板/备份接口兜底，超出后拒绝并提示迁移至异步 V2 接口）。 */

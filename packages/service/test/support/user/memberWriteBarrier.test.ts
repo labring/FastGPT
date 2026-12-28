@@ -11,6 +11,7 @@ import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermi
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { RedisLeaseAcquireError, RedisLeaseLostError } from '@fastgpt/dal/redis/caches/lease';
 import { memberWriteBarrier } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -278,6 +279,10 @@ describe('memberWriteBarrier service orchestration', () => {
 
     const remainingSkills = await findAgentSkillDocs({ teamId });
     expect(remainingSkills).toHaveLength(0);
+    const remainingVersions = await connectionMongo.connection
+      .db!.collection('agent_skills_versions')
+      .countDocuments({ tmbId: new Types.ObjectId(leaving.tmbId) });
+    expect(remainingVersions).toBe(0);
     const perms = await findResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.agentSkill,
@@ -514,81 +519,118 @@ describe('memberWriteBarrier service orchestration', () => {
       .spyOn(trainingRuntime, 'enqueueDatasetTrainingBatch')
       .mockResolvedValue(undefined);
 
-    // 1. 事务提交成功后才触发失租（真实 MemberWriteBarrier.withWriteSlot）：
-    //    必须保留已提交 collectionId、继续投递训练队列，且严禁调用 scheduleS3Deletion(delayMs: 0) 误删已转正正文。
-    const origRunInTx = dalTransaction.runInTransaction;
-    const postCommitDelaySpy = vi
-      .spyOn(dalTransaction, 'runInTransaction')
-      .mockImplementationOnce(async (fn, options) => {
-        const res = await origRunInTx(fn, options);
-        // 事务已提交，模拟返回前短暂抖动导致短 TTL 过期。
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        return res;
-      });
-    const shortTtlSpy = vi.spyOn(memberWriteBarrier, 'withWriteSlot');
-    const origWithWriteSlot = memberWriteBarrier.withWriteSlot.bind(memberWriteBarrier);
-    shortTtlSpy.mockImplementationOnce((opts) =>
-      origWithWriteSlot({ ...opts, ttlMs: 30, renewIntervalMs: 5 })
-    );
-
-    const created = await createCollectionAndInsertData({
-      dataset,
-      rawText: 'Promoted website body text',
-      asyncStaging: true,
-      createCollectionParams: {
-        teamId,
-        tmbId: member.tmbId,
-        datasetId: String(dataset._id),
-        name: 'Committed Page',
-        type: DatasetCollectionTypeEnum.link,
-        rawLink: 'https://example.com/committed'
+    // 通过拦截 renew-write 脚本返回 0，确定性触发真实心跳失租与 signal.abort（不再依赖模糊 sleep）。
+    let failRenewScript = false;
+    const origEvalScript = redisCacheAdapter.evalScript.bind(redisCacheAdapter);
+    const evalSpy = vi.spyOn(redisCacheAdapter, 'evalScript').mockImplementation(async (params) => {
+      if (failRenewScript && params.script.includes('member-write-barrier:renew-write')) {
+        return 0;
       }
+      return origEvalScript(params);
     });
-    expect(created.collectionId).toBeTruthy();
-    expect(scheduleDeleteSpy).not.toHaveBeenCalled();
-    expect(enqueueSpy).toHaveBeenCalledExactlyOnceWith({
-      teamId,
-      collectionIds: [created.collectionId]
-    });
-    postCommitDelaySpy.mockRestore();
 
-    // 2. 数据库提交抛 DbTransactionOutcomeUnknownError 且租约同时失效：
-    //    原样透传 DbTransactionOutcomeUnknownError（绝不被 RedisLeaseLostError 覆盖），且不触发 S3 立即删除。
-    scheduleDeleteSpy.mockClear();
-    enqueueSpy.mockClear();
-    const unknownOutcomeErr = new DbTransactionOutcomeUnknownError({
-      dialect: 'mongo',
-      datasource: 'main',
-      message: 'commit outcome unknown'
-    });
-    const unknownTxSpy = vi
-      .spyOn(dalTransaction, 'runInTransaction')
-      .mockImplementationOnce(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        throw unknownOutcomeErr;
+    const origWithWriteSlot = memberWriteBarrier.withWriteSlot.bind(memberWriteBarrier);
+    const slotSpy = vi.spyOn(memberWriteBarrier, 'withWriteSlot');
+
+    const waitUntilAborted = (signal: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve();
+        signal.addEventListener('abort', () => resolve(), { once: true });
       });
-    shortTtlSpy.mockImplementationOnce((opts) =>
-      origWithWriteSlot({ ...opts, ttlMs: 30, renewIntervalMs: 5 })
-    );
 
-    await expect(
-      createCollectionAndInsertData({
+    try {
+      // 1. 事务提交成功后确定性触发失租（signal.aborted === true）：
+      //    必须保留已提交 collectionId、继续投递训练队列，且严禁调用 scheduleS3Deletion(delayMs: 0) 误删已转正正文。
+      let postCommitSignal: AbortSignal | undefined;
+      failRenewScript = false;
+      slotSpy.mockImplementationOnce((opts) =>
+        origWithWriteSlot({
+          ...opts,
+          ttlMs: 120,
+          renewIntervalMs: 15,
+          fn: async (ctx) => {
+            postCommitSignal = ctx.signal;
+            const res = await opts.fn(ctx);
+            // 事务已真实提交，此刻主动令下次心跳续租返回 0 并等待真实 AbortSignal 触发。
+            failRenewScript = true;
+            await waitUntilAborted(ctx.signal);
+            return res;
+          }
+        })
+      );
+
+      const created = await createCollectionAndInsertData({
         dataset,
-        rawText: 'Ambiguous commit body text',
+        rawText: 'Promoted website body text',
         asyncStaging: true,
         createCollectionParams: {
           teamId,
           tmbId: member.tmbId,
           datasetId: String(dataset._id),
-          name: 'Unknown Outcome Page',
+          name: 'Committed Page',
           type: DatasetCollectionTypeEnum.link,
-          rawLink: 'https://example.com/unknown'
+          rawLink: 'https://example.com/committed'
         }
-      })
-    ).rejects.toBe(unknownOutcomeErr);
-    expect(scheduleDeleteSpy).not.toHaveBeenCalled();
-    expect(enqueueSpy).not.toHaveBeenCalled();
-    unknownTxSpy.mockRestore();
+      });
+
+      expect(postCommitSignal?.aborted).toBe(true);
+      expect(postCommitSignal?.reason).toBeInstanceOf(RedisLeaseLostError);
+      expect(created.collectionId).toBeTruthy();
+      expect(scheduleDeleteSpy).not.toHaveBeenCalled();
+      expect(enqueueSpy).toHaveBeenCalledExactlyOnceWith({
+        teamId,
+        collectionIds: [created.collectionId]
+      });
+
+      // 2. 数据库提交抛 DbTransactionOutcomeUnknownError 且确定性触发失租（signal.aborted === true）：
+      //    原样透传 DbTransactionOutcomeUnknownError（绝不被 RedisLeaseLostError 覆盖），且不触发 S3 立即删除。
+      scheduleDeleteSpy.mockClear();
+      enqueueSpy.mockClear();
+      let unknownOutcomeSignal: AbortSignal | undefined;
+      failRenewScript = false;
+      const unknownOutcomeErr = new DbTransactionOutcomeUnknownError({
+        dialect: 'mongo',
+        datasource: 'main',
+        message: 'commit outcome unknown'
+      });
+      slotSpy.mockImplementationOnce((opts) =>
+        origWithWriteSlot({
+          ...opts,
+          ttlMs: 120,
+          renewIntervalMs: 15,
+          fn: async (ctx) => {
+            unknownOutcomeSignal = ctx.signal;
+            failRenewScript = true;
+            await waitUntilAborted(ctx.signal);
+            throw unknownOutcomeErr;
+          }
+        })
+      );
+
+      await expect(
+        createCollectionAndInsertData({
+          dataset,
+          rawText: 'Ambiguous commit body text',
+          asyncStaging: true,
+          createCollectionParams: {
+            teamId,
+            tmbId: member.tmbId,
+            datasetId: String(dataset._id),
+            name: 'Unknown Outcome Page',
+            type: DatasetCollectionTypeEnum.link,
+            rawLink: 'https://example.com/unknown'
+          }
+        })
+      ).rejects.toBe(unknownOutcomeErr);
+
+      expect(unknownOutcomeSignal?.aborted).toBe(true);
+      expect(unknownOutcomeSignal?.reason).toBeInstanceOf(RedisLeaseLostError);
+      expect(scheduleDeleteSpy).not.toHaveBeenCalled();
+      expect(enqueueSpy).not.toHaveBeenCalled();
+    } finally {
+      evalSpy.mockRestore();
+      slotSpy.mockRestore();
+    }
   });
 
   it('propagates Redis barrier errors and unknown commit outcomes from bulkInsertFolderCollections without downgrading to failedApiFileIds', async () => {

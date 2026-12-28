@@ -328,7 +328,78 @@ describe('MemberWriteBarrier unit behavior', () => {
       expect(pollCount).toBe(2);
       expect(mock.strings.has(toPhysicalRedisKey(getMemberWriteFenceKey(drainTarget)))).toBe(false);
 
-      // 3. 等待被占用的栅栏时达到 waitFenceTimeoutMs 立即失败，不无限重试。
+      // 3. 迟到的成功响应超 deadline：
+      // 3a. 排空最后一次轮询返回 0（已清零）但响应到达时已超过 drainDeadline，必须释放栅栏且不进入 fn。
+      const lateDrainTarget = { teamId: 'team-late-drain', tmbId: 'tmb-late-drain' };
+      const lateInflightPhysical = toPhysicalRedisKey(getMemberWriteInflightKey(lateDrainTarget));
+      mock.zsets.set(lateInflightPhysical, new Map([['draining-token', Date.now() + 60_000]]));
+      let lateDrainPolls = 0;
+      const lateDrainFn = vi.fn(async () => 'should-not-run');
+      const lateDrainRedis = {
+        evalScript: vi.fn(async (input: Parameters<typeof mock.evalScript>[0]) => {
+          if (input.script.includes('acquire-or-renew-fence')) {
+            lateDrainPolls += 1;
+            if (lateDrainPolls === 2) {
+              // 模拟在途写入刚结束，但该次 Redis 响应返回时已超出 drainDeadline。
+              mock.zsets.delete(lateInflightPhysical);
+              monotonicNow += 250;
+            }
+          }
+          return mock.evalScript(input);
+        })
+      };
+      const lateDrainBarrier = new MemberWriteBarrier({ redis: lateDrainRedis, logger });
+      await expect(
+        lateDrainBarrier.withLeaveFence({
+          ...lateDrainTarget,
+          ttlMs: 5_000,
+          drainTimeoutMs: 200,
+          pollIntervalMs: 10,
+          fn: lateDrainFn
+        })
+      ).rejects.toBeInstanceOf(MemberWriteBarrierDrainTimeoutError);
+      expect(lateDrainFn).not.toHaveBeenCalled();
+      expect(mock.strings.has(toPhysicalRedisKey(getMemberWriteFenceKey(lateDrainTarget)))).toBe(
+        false
+      );
+
+      // 3b. 抢占栅栏在 waitFenceTimeoutMs > 0 下迟到返回成功（超过 waitFenceDeadline），必须释放栅栏且不进入 fn；
+      //     但 waitFenceTimeoutMs: 0 仍允许首次立即尝试成功。
+      const lateAcquireTarget = { teamId: 'team-late-acquire', tmbId: 'tmb-late-acquire' };
+      const lateAcquireFn = vi.fn(async () => 'should-not-run');
+      const lateAcquireRedis = {
+        evalScript: vi.fn(async (input: Parameters<typeof mock.evalScript>[0]) => {
+          const res = await mock.evalScript(input);
+          if (input.script.includes('acquire-or-renew-fence')) {
+            monotonicNow += 150;
+          }
+          return res;
+        })
+      };
+      const lateAcquireBarrier = new MemberWriteBarrier({ redis: lateAcquireRedis, logger });
+      await expect(
+        lateAcquireBarrier.withLeaveFence({
+          ...lateAcquireTarget,
+          ttlMs: 5_000,
+          waitFenceTimeoutMs: 100,
+          fn: lateAcquireFn
+        })
+      ).rejects.toBeInstanceOf(MemberWriteBarrierFenceUnavailableError);
+      expect(lateAcquireFn).not.toHaveBeenCalled();
+      expect(mock.strings.has(toPhysicalRedisKey(getMemberWriteFenceKey(lateAcquireTarget)))).toBe(
+        false
+      );
+
+      await expect(
+        lateAcquireBarrier.withLeaveFence({
+          ...lateAcquireTarget,
+          ttlMs: 5_000,
+          waitFenceTimeoutMs: 0,
+          fn: async () => 'immediate-ok'
+        })
+      ).resolves.toBe('immediate-ok');
+
+      // 4. 等待被占用的栅栏时达到 waitFenceTimeoutMs 立即失败，不无限重试。
       const busyTarget = { teamId: 'team-busy', tmbId: 'tmb-busy' };
       mock.strings.set(toPhysicalRedisKey(getMemberWriteFenceKey(busyTarget)), 'other-holder');
       const waitBarrier = new MemberWriteBarrier({ redis: mock, logger });

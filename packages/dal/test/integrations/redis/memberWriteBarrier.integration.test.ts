@@ -58,9 +58,8 @@ describeWithRedis('MemberWriteBarrier Redis integration', () => {
 
   afterAll(async () => {
     if (!client) return;
-    if (cleanupPhysicalKeys.length > 0) {
-      await client.del(...cleanupPhysicalKeys);
-    }
+    // 按单 key 清理，避免多成员 key 在 Redis Cluster 模式下跨槽触发 CROSSSLOT。
+    await Promise.all(cleanupPhysicalKeys.map((key) => client.del(key)));
     await client.quit();
   });
 

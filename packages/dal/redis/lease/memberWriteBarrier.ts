@@ -149,7 +149,7 @@ export class MemberWriteBarrierDrainTimeoutError extends RedisError {
   }
 }
 
-export type MemberWriteBarrierTarget = {
+type MemberWriteBarrierTarget = {
   teamId: string;
   tmbId: string;
 };
@@ -160,13 +160,9 @@ type MemberWriteBarrierOptions = {
   logger?: MemberWriteBarrierLogger;
 };
 
-export type WithWriteSlotOptions<T> = MemberWriteBarrierTarget & {
-  ttlMs?: number;
-  renewIntervalMs?: number;
-  fn: (context: RedisLeaseContext) => Promise<T>;
-};
-
-export type WithLeaveFenceOptions<T> = MemberWriteBarrierTarget & {
+export type WithLeaveFenceOptions<T> = {
+  teamId: string;
+  tmbId: string;
   ttlMs?: number;
   renewIntervalMs?: number;
   drainTimeoutMs?: number;
@@ -200,7 +196,7 @@ const parseMemberTarget = ({
  * - 按归一化 `teamId + tmbId` 物理隔离，绝不跨成员互斥；
  * - 使用 `{teamId:tmbId}` Hash Tag，保证与在途计数 key 在 Redis Cluster 下落入同一槽位。
  */
-export const getMemberWriteFenceKey = (target: MemberWriteBarrierTarget) => {
+export const getMemberWriteFenceKey = (target: { teamId: string; tmbId: string }) => {
   const { teamId, tmbId } = parseMemberTarget({
     ...target,
     operation: 'memberWriteBarrier.key'
@@ -215,7 +211,7 @@ export const getMemberWriteFenceKey = (target: MemberWriteBarrierTarget) => {
  * 生成成员在途资源写入 ZSET 的逻辑 key：
  * 与 `getMemberWriteFenceKey` 共享 `{teamId:tmbId}` Hash Tag，满足 Redis Cluster 多键原子脚本同槽约束。
  */
-export const getMemberWriteInflightKey = (target: MemberWriteBarrierTarget) => {
+export const getMemberWriteInflightKey = (target: { teamId: string; tmbId: string }) => {
   const { teamId, tmbId } = parseMemberTarget({
     ...target,
     operation: 'memberWriteBarrier.key'
@@ -306,7 +302,13 @@ export class MemberWriteBarrier {
     ttlMs = DEFAULT_WRITE_TTL_MS,
     renewIntervalMs,
     fn
-  }: WithWriteSlotOptions<T>): Promise<T> {
+  }: {
+    teamId: string;
+    tmbId: string;
+    ttlMs?: number;
+    renewIntervalMs?: number;
+    fn: (context: RedisLeaseContext) => Promise<T>;
+  }): Promise<T> {
     const operation = 'memberWriteBarrier.writeSlot';
     const target = parseMemberTarget({ teamId, tmbId, operation });
     const { parsedTtlMs, parsedRenewIntervalMs } = parseHeartbeatTiming({
@@ -475,6 +477,11 @@ export class MemberWriteBarrier {
           await releaseFence();
           throw new RedisLeaseLostError({ key: fenceKey, label });
         }
+        // 非零等待预算下，若最后一次成功抢占返回时已超过 waitFenceDeadline，释放栅栏避免超预算进入临界区。
+        if (parsedWaitFenceTimeoutMs > 0 && nowMs() > waitFenceDeadline) {
+          await releaseFence();
+          throw new MemberWriteBarrierFenceUnavailableError(target);
+        }
         remainingInflight = count;
         break;
       }
@@ -521,7 +528,8 @@ export class MemberWriteBarrier {
           if (nowMs() >= fenceExpiresAt) {
             throw new RedisLeaseLostError({ key: fenceKey, label });
           }
-          if (remainingInflight > 0 && nowMs() >= drainDeadline) {
+          // 无论最后一次轮询返回 0 还是 >0，只要响应到达时已超出排空预算，均拒绝超预算进入离职临界区。
+          if (nowMs() >= drainDeadline) {
             throw new MemberWriteBarrierDrainTimeoutError({
               ...target,
               remaining: remainingInflight
