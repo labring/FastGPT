@@ -1,3 +1,8 @@
+import { getWorkflowInputReferences } from '@fastgpt/global/common/workflow/reference';
+import {
+  AiChatQuoteSettings,
+  AiChatQuotePrompt
+} from '@fastgpt/global/core/workflow/template/system/aiChat';
 import {
   DatasetTagFilterLogicEnum,
   DatasetTagFilterValueModeEnum
@@ -165,6 +170,25 @@ describe('workflow reference codec', () => {
     expect(formInput?.value).toEqual(encodedForms);
     expect(formInput?.defaultValue).toEqual(encodedForms);
     expect(decodeWorkflowNodeReferences(encoded)).toEqual(nodes);
+  });
+
+  it('仅旧引用提示词解析节点引用，补充规则按原文保存', () => {
+    const text = '示例 {{$code.result$}} / {{$missing.result$}}';
+    const flowNodeType = FlowNodeTypeEnum.chatNode;
+    const input = { ...AiChatQuoteSettings, value: { additionalRules: text } };
+    const nodes = createNodes();
+    nodes.push({
+      nodeId: 'chat',
+      name: 'Chat',
+      flowNodeType,
+      inputs: [input, { ...AiChatQuotePrompt, value: text }],
+      outputs: []
+    });
+
+    const inputs = encodeWorkflowNodeReferences(nodes).at(-1)?.inputs;
+    expect(inputs?.[0].value).toEqual(input.value);
+    expect(getWorkflowInputReferences({ input, flowNodeType })).toEqual([]);
+    expect(inputs?.[1].value).toBe('示例 {{$code.qLUQfhG0ILRX$}} / {{$missing.result$}}');
   });
 
   it('does not rewrite manual user-select text that looks like interpolation', () => {

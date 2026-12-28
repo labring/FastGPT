@@ -18,14 +18,10 @@ import { WorkflowStart } from '@fastgpt/global/core/workflow/template/system/wor
 import { userFilesInput } from '@fastgpt/global/core/workflow/template/output';
 import {
   AiChatModule,
-  AiChatQuotePrompt,
   AiChatQuoteRole,
-  AiChatQuoteTemplate
+  AiChatQuoteSettings
 } from '@fastgpt/global/core/workflow/template/system/aiChat/index';
-import {
-  parseAiChatQuoteRole,
-  resolveAiChatQuoteRole
-} from '@fastgpt/global/core/workflow/template/system/aiChat/type';
+import { parseAiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import { DatasetSearchModule } from '@fastgpt/global/core/workflow/template/system/datasetSearch';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -125,9 +121,21 @@ export const appWorkflow2Form = ({
         node.inputs,
         NodeInputKeyEnum.sandboxEntrypoint
       );
-      defaultAppForm.aiSettings.aiChatQuoteRole = parseAiChatQuoteRole(
+      /** @deprecated 旧简易应用可能保存了引用角色。 */
+      const role = parseAiChatQuoteRole(
         findInputValueByKey(node.inputs, NodeInputKeyEnum.aiChatQuoteRole)
       );
+      defaultAppForm.aiSettings.aiChatQuoteRole = role;
+      if (node.flowNodeType === FlowNodeTypeEnum.chatNode) {
+        // 表单已有角色字段。仅透传其余引用配置和无法识别的旧角色。
+        defaultAppForm.aiSettings.rawQuoteInputs = node.inputs.filter(
+          ({ key }) =>
+            (!role && key === NodeInputKeyEnum.aiChatQuoteRole) ||
+            key === NodeInputKeyEnum.aiChatQuoteTemplate ||
+            key === NodeInputKeyEnum.aiChatQuotePrompt ||
+            key === NodeInputKeyEnum.aiChatQuoteSettings
+        );
+      }
     } else if (node.flowNodeType === FlowNodeTypeEnum.datasetSearchNode) {
       defaultAppForm.dataset.datasets = findInputValueByKey(
         node.inputs,
@@ -302,6 +310,11 @@ export function form2AppWorkflow(
     };
   }
   function aiChatTemplate(formData: AppFormEditFormType): StoreNodeItemType {
+    /** @deprecated 旧简易应用可能保存了引用角色。 */
+    const role = parseAiChatQuoteRole(formData.aiSettings.aiChatQuoteRole);
+    const quoteInputs =
+      formData.aiSettings.rawQuoteInputs ??
+      (role ? [] : [{ ...AiChatQuoteSettings, value: AiChatQuoteSettings.defaultValue }]);
     return {
       nodeId: aiChatNodeId,
       name: t(AiChatModule.name),
@@ -343,13 +356,8 @@ export function form2AppWorkflow(
           value: true,
           valueType: WorkflowIOValueTypeEnum.boolean
         },
-        // 存量简易应用可能显式保存了 system 角色；编辑保存往返经统一契约归一化，非法或缺失值回退默认 user。
-        {
-          ...AiChatQuoteRole,
-          value: resolveAiChatQuoteRole(formData.aiSettings.aiChatQuoteRole)
-        },
-        AiChatQuoteTemplate,
-        AiChatQuotePrompt,
+        ...(role ? [{ ...AiChatQuoteRole, value: role }] : []),
+        ...quoteInputs,
         {
           key: NodeInputKeyEnum.aiSystemPrompt,
           renderTypeList: [FlowNodeInputTypeEnum.textarea, FlowNodeInputTypeEnum.reference],

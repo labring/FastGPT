@@ -182,6 +182,7 @@ export const normalizeSimpleImportForm = (config: Record<string, unknown>) => {
   const { type: _type, name: _name, intro: _intro, ...formConfig } = config;
   const defaultForm = getDefaultAppForm();
   const rawAiSettings = (config.aiSettings as Record<string, unknown> | undefined) || {};
+  /** @deprecated 兼容旧简易应用模板的引用角色。 */
   const aiChatQuoteRole = parseAiChatQuoteRole(rawAiSettings.aiChatQuoteRole);
   const aiChatReasoningEffort = ReasoningEffortLevelReadSchema.parse(
     rawAiSettings.aiChatReasoningEffort
@@ -191,6 +192,7 @@ export const normalizeSimpleImportForm = (config: Record<string, unknown>) => {
     aiChatReasoningEffort: _ignoredReasoningEffort,
     // 内部编辑器保留键仅允许由已持久化工作流派生，外部导入 JSON 一律剔除防止注入脏值。
     rawAiChatReasoningEffort: _ignoredRawReasoningEffort,
+    rawQuoteInputs: _ignoredQuoteInputs,
     ...restAiSettings
   } = rawAiSettings;
   const form = {
@@ -306,6 +308,7 @@ const parseSimpleImportWorkflow = ({
     throw new Error(t('app:type_not_recognized'));
   }
 
+  /** @deprecated 兼容旧简易应用模板的引用角色。 */
   const rawQuoteRole = (config.aiSettings as Record<string, unknown>).aiChatQuoteRole;
   if (rawQuoteRole !== undefined && parseAiChatQuoteRole(rawQuoteRole) === undefined) {
     throw new Error(t('app:type_not_recognized'));
