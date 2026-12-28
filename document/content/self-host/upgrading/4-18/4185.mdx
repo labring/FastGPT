@@ -7,7 +7,7 @@ upgradeTags:
 
 ## 升级指南
 
-从 V4.18.5 起，只有应用 API Key 可以在对话和会话管理接口中传入 `customUid`。使用个人 API Key 传入该参数时，非流式请求返回 HTTP 403，流式请求的 SSE 错误帧中会包含 `httpStatus: 403`。
+为防范潜在的越权访问风险，从 V4.18.5 起，只有应用 API Key 可以在对话和会话管理接口中传入 `customUid`。使用个人 API Key 传入该参数时，非流式请求返回 HTTP 403，流式请求的 SSE 错误帧中会包含 `httpStatus: 403`。
 
 如果你的服务使用个人 API Key 传入 `customUid`，请在升级前换用绑定同一应用的应用 API Key。继续已有对话时，请沿用原来的 `chatId` 和 `customUid`。无需迁移历史会话。
 
