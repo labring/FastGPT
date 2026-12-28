@@ -97,8 +97,8 @@ export const AuditListItemSchema = z
         z.string(),
         z.preprocess(
           (value) => (value instanceof Date ? value.toISOString() : value),
-          z.union([z.string(), z.array(z.string()), z.boolean()]).meta({
-            description: '操作附加信息值，支持字符串、字符串数组和布尔值'
+          z.union([z.string(), z.array(z.string()), z.boolean(), z.number()]).meta({
+            description: '操作附加信息值，支持字符串、字符串数组、布尔值和数值'
           })
         )
       )
@@ -106,7 +106,8 @@ export const AuditListItemSchema = z
         example: {
           name: '张三',
           channelName: '客服 MCP',
-          authProxy: false
+          authProxy: false,
+          sharedCount: 0
         },
         description: '操作附加信息'
       })
