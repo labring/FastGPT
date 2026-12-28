@@ -7,10 +7,13 @@ export function getCollectionIcon({
   name = '',
   sourceId
 }: {
-  type?: DatasetCollectionTypeEnum;
+  type?: DatasetCollectionTypeEnum | 'unknown';
   name?: string;
   sourceId?: string;
 }) {
+  if (type === 'unknown') {
+    return 'file/fill/file';
+  }
   if (type === DatasetCollectionTypeEnum.folder) {
     return 'common/folderFill';
   }

@@ -1,4 +1,5 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
+import { GetQuoteDataResponseSchema } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataItemType } from '@fastgpt/global/core/dataset/type';
 import type {
   GetDatasetDataListBody as GetDatasetDataListProps,
@@ -50,5 +51,7 @@ export const deleteDatasetDataIndex = (data: DeleteDatasetDataIndexBody) =>
   POST<DeleteDatasetDataIndexResponse>({ url: '/core/dataset/data/index/delete', data });
 
 // Get quote data
-export const getQuoteData = (data: GetQuoteDataProps) =>
-  POST<GetQuoteDataResponse>({ url: `/core/dataset/data/getQuoteData`, data });
+export const getQuoteData = async (data: GetQuoteDataProps): Promise<GetQuoteDataResponse> =>
+  GetQuoteDataResponseSchema.parse(
+    await POST<GetQuoteDataResponse>({ url: `/core/dataset/data/getQuoteData`, data })
+  );

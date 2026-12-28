@@ -20,7 +20,7 @@ import { getQuoteData } from '@/web/core/dataset/api/data';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 import Markdown from '..';
-import { getSourceNameIcon } from '@fastgpt/global/core/dataset/utils';
+import { getCollectionIcon } from '@fastgpt/global/core/dataset/utils';
 import { isObjectId } from '@fastgpt/global/common/string/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isSafeHref } from '@fastgpt/global/common/string/url';
@@ -101,8 +101,13 @@ const CiteLink = React.memo(function CiteLink({
     [datasetCiteData?.collection]
   );
   const icon = useMemo(
-    () => getSourceNameIcon({ sourceId: sourceData.sourceId, sourceName: sourceData.sourceName }),
-    [sourceData]
+    () =>
+      getCollectionIcon({
+        type: datasetCiteData?.collection.type,
+        name: sourceData.sourceName,
+        sourceId: sourceData.sourceId
+      }),
+    [datasetCiteData?.collection.type, sourceData]
   );
 
   const handleOpenMobileQuote = () => {
