@@ -107,5 +107,9 @@
   "migrations.20261229_cleanup_legacy_data.name": "Eski hatalı verileri temizle",
   "migrations.20261229_cleanup_legacy_data.description": "Yedek alın, App, Pro ve diğer tüm yazma süreçlerini yükseltip yeniden başlatın. Önceki yazma işlemleri bitince Sürüm Yükseltme bölümünden geçişi çalıştırın. Sistem ayarlarında, planlarda ve ekip aboneliklerinde dosya boyutu (MB) ve yükleme başına dosya sayısı yuvarlanır. Sistem alt sınırı 1’dir. Plan ve aboneliklerde 0 üst sınırı devralır.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "Dosya yükleme sınırlarını düzenle",
-  "migrations.20261229_cleanup_legacy_data.result": "{{scanned}} kayıt kontrol edildi, {{updated}} kayıt güncellendi."
+  "migrations.20261229_cleanup_legacy_data.result": "{{scanned}} kayıt kontrol edildi, {{updated}} kayıt güncellendi.",
+  "migrations.20261225_isolate_external_sandbox_principals.name": "Mevcut harici sandbox örneklerini izole ad alanlarına taşı",
+  "migrations.20261225_isolate_external_sandbox_principals.description": "Elle çalıştırmadan önce tüm App, Pro ve Worker düğümlerinin yeni sürüme yükseltilip yeniden başlatıldığını ve eski yazmaların sona erdiğini doğrulayın (harici yazmaların duraklatılması önerilir). Dahili 24 karakterli hex üye sandbox örneklerine dokunmadan mevcut harici App sandbox örneklerini kararlı bir imleçle tarar. Önce eski örnekler güvenle arşivlenir; yükseltme penceresinde hedef izole kimlikte yeni oluşturulmuş çakışan bir sandbox varsa önce yeni örnek tamamen silinir (çakışan yeni örnekteki benzersiz dosyalar korunmaz) ve mevcut S3 arşivi korunarak eski örnek yerinde taşınır. Çözümlenemeyen kayıtlar güvenle atlanır ve işlem idempotent biçimde yeniden çalıştırılabilir.",
+  "migrations.20261225_isolate_external_sandbox_principals.migrate": "Harici sandbox ad alanlarını taşı",
+  "migrations.20261225_isolate_external_sandbox_principals.result": "{{scannedCount}} eski harici sandbox tarandı: {{migratedCount}} örnek izole ad alanlarına taşındı ve {{skippedCount}} çözümlenemeyen veya silinmekte olan kayıt güvenle atlandı."
 }
