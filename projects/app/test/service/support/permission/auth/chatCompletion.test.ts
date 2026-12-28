@@ -18,6 +18,8 @@ import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { InvokeProcessor, prepareSystemToolInvoke } from '@fastgpt/service/support/invoke/invoke';
+import { SANDBOX_USER_ID_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
 
 type TestUser = Awaited<ReturnType<typeof getUser>>;
@@ -410,7 +412,7 @@ describe('authChatCompletionHeaderRequest', () => {
     expect(personalKeySession.hasVerifiedMember).toBe(true);
   });
 
-  it('rejects ReadChatLog collaborator on foreign online chat while keeping root, owner, and App API Key', async () => {
+  it('rejects ReadChatLog collaborator, un-proxied personal key, and App API Key on foreign online chat while allowing proxy/token root', async () => {
     const o = await getUser('completion-header-rcl-owner');
     const r = await getUser('completion-header-rcl-reader', o.teamId);
     const v = await getUser('completion-header-rcl-victim', o.teamId);
@@ -451,14 +453,106 @@ describe('authChatCompletionHeaderRequest', () => {
     await expect(call(rootOpts, { tmbId: r.tmbId })).rejects.toBe(ChatErrEnum.unAuthChat);
     await expect(call({ owner: r })).rejects.toBe(ChatErrEnum.unAuthChat);
     await expect(call(rootOpts)).resolves.toMatchObject({ tmbId: o.tmbId, isRoot: true });
+    await expect(call({ owner: o, appId, legacyAppId: appId })).rejects.toBe(
+      ChatErrEnum.unAuthChat
+    );
     await expect(call(rootOpts, { tmbId: v.tmbId })).resolves.toMatchObject({
       tmbId: v.tmbId,
+      sandboxUserId: v.tmbId,
       isRoot: false,
       isProxy: true
     });
-    await expect(call({ owner: o, appId, legacyAppId: appId })).resolves.toMatchObject({
-      tmbId: o.tmbId,
-      isProxy: false
+
+    // 同应用轮换 Key 续聊隔离会话放行；token/root/authProxy 严禁跨主体续聊站外沙盒；root 续聊成员复用原成员。
+    const makeReq = (auth: Record<string, unknown>) =>
+      Object.assign(new IncomingMessage(new Socket()), {
+        query: {},
+        cookies: {},
+        body: {},
+        env: {},
+        auth
+      });
+    const tokenAuth = (user: TestUser, isRoot = false) => ({
+      ...user,
+      authType: AuthUserTypeEnum.token,
+      isRoot
     });
+    const appCustomSandboxId = resolveAppSandboxUserId({
+      type: 'appApiKey',
+      appId,
+      customUid: 'ext-42'
+    });
+    const baseDoc = {
+      appId: app._id,
+      teamId: o.teamId,
+      tmbId: v.tmbId,
+      sourceType: ChatSourceTypeEnum.app
+    };
+    const sbMeta = (id: string) => ({ metadata: { [SANDBOX_USER_ID_CHAT_METADATA_KEY]: id } });
+    for (const extra of [
+      {
+        chatId: 'api-isolated-chat',
+        tmbId: o.tmbId,
+        source: ChatSourceEnum.api,
+        outLinkUid: 'ext-42',
+        ...sbMeta(appCustomSandboxId)
+      },
+      {
+        chatId: 'stored-apikey-chat',
+        source: ChatSourceEnum.api,
+        ...sbMeta('app-apikey:11111111111111111111111111111111')
+      },
+      {
+        chatId: 'stored-outlink-chat',
+        source: ChatSourceEnum.mcpPublish,
+        ...sbMeta('outlink:22222222222222222222222222222222')
+      },
+      {
+        chatId: 'stored-channel-chat',
+        source: ChatSourceEnum.feishu,
+        ...sbMeta('channel:33333333333333333333333333333333')
+      },
+      {
+        chatId: 'legacy-mcp-publish-chat',
+        source: ChatSourceEnum.mcpPublish,
+        publishSource: { type: ChatSourceEnum.mcpPublish, id: '507f1f77bcf86cd799439088' }
+      },
+      { chatId: 'stored-member-chat', source: ChatSourceEnum.online, ...sbMeta(v.tmbId) },
+      { chatId: 'legacy-member-chat', source: ChatSourceEnum.online }
+    ]) {
+      await insertChatDoc({ ...baseDoc, ...extra });
+    }
+    await expect(
+      authChatCompletionHeaderRequest({
+        req: makeReq({
+          ...createApiKeyAuth({ owner: o, appId, legacyAppId: appId }),
+          apiKeyId: '507f1f77bcf86cd799439099'
+        }),
+        appId,
+        chatId: 'api-isolated-chat',
+        customUid: 'ext-42'
+      })
+    ).resolves.toMatchObject({ sandboxUserId: appCustomSandboxId });
+    for (const cid of [
+      'stored-apikey-chat',
+      'stored-outlink-chat',
+      'stored-channel-chat',
+      'legacy-mcp-publish-chat'
+    ]) {
+      for (const reqParams of [
+        { req: makeReq(tokenAuth(v)) },
+        { req: makeReq(tokenAuth(o, true)) },
+        { req: makeReq(createApiKeyAuth(rootOpts)), authProxy: { tmbId: v.tmbId } }
+      ]) {
+        await expect(
+          authChatCompletionHeaderRequest({ ...reqParams, appId, chatId: cid })
+        ).rejects.toBe(ChatErrEnum.unAuthChat);
+      }
+    }
+    for (const cid of ['stored-member-chat', 'legacy-member-chat']) {
+      await expect(
+        authChatCompletionHeaderRequest({ req: makeReq(tokenAuth(o, true)), appId, chatId: cid })
+      ).resolves.toMatchObject({ tmbId: o.tmbId, isRoot: true, sandboxUserId: v.tmbId });
+    }
   });
 });

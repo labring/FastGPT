@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { authSandboxRuntimeSession } from '@/service/core/sandbox/access';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
@@ -16,7 +17,10 @@ import {
   rethrowSandboxDiskQuotaExceededError
 } from '@fastgpt/service/core/ai/sandbox/application/quota';
 import { enqueueSandboxDiskCheck } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
-import { prepareSandboxFileParentDirectories } from '@fastgpt/service/core/ai/sandbox/application/file';
+import {
+  assertAuthorizedSandboxRequestPath,
+  prepareSandboxFileParentDirectories
+} from '@fastgpt/service/core/ai/sandbox/application/file';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
 import { Readable } from 'node:stream';
@@ -39,6 +43,7 @@ async function handler(
     chatId,
     per: WritePermissionVal
   });
+  assertAuthorizedSandboxRequestPath({ sourceType: session.sourceType, chatId, path });
 
   const maxFileBytes = getAgentSandboxDiskBytes(session.sourceType);
   const contentLengthHeader = req.headers['content-length'];
@@ -64,7 +69,9 @@ async function handler(
     })
   );
 
-  const providerPath = sandbox.resolveRuntimePath(path, { allowAbsolutePath: true });
+  const providerPath = sandbox.resolveRuntimePath(path, {
+    allowAbsolutePath: session.sourceType !== ChatSourceTypeEnum.app
+  });
   await sandbox.runWithRecovery(async () => {
     await assertDockerSandboxWorkspaceWritable(sandbox.opensandbox, sandbox.getEventContext());
     await prepareSandboxFileParentDirectories(sandbox.opensandbox, [providerPath]).catch((error) =>

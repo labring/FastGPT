@@ -49,6 +49,14 @@ const PlainRecordSchema = z.custom<Record<string, unknown>>(isPlainRecord, {
   message: 'Expected a plain object'
 });
 
+/** 兼容历史非对象 `metadata` 脏值（如字符串/数组/数值），非普通对象归一为 `undefined` 防阻断会话读取。 */
+const OptionalTolerantPlainRecordSchema = z
+  .unknown()
+  .optional()
+  .transform((value): Record<string, unknown> | undefined =>
+    isPlainRecord(value) ? value : undefined
+  );
+
 const LooseVariableListSchema = z.custom<VariableItemType[]>((val) => Array.isArray(val), {
   message: 'Expected VariableItemType array'
 });
@@ -144,7 +152,7 @@ export const ChatInitDetailReadSchema = z
     welcomeText: optionalNullToUndefined(z.string()),
     variables: optionalNullToUndefined(PlainRecordSchema),
     pluginInputs: optionalNullToUndefined(LoosePluginInputsSchema),
-    metadata: optionalNullToUndefined(PlainRecordSchema)
+    metadata: OptionalTolerantPlainRecordSchema
   })
   .transform(({ _id, chatId, teamId, sourceType, sourceId, ...rest }) => ({
     _id,
@@ -156,7 +164,7 @@ export const ChatInitDetailReadSchema = z
   }));
 export type ChatInitDetailDTO = z.infer<typeof ChatInitDetailReadSchema>;
 
-/** 极窄鉴权校验读模型（仅投影 `_id`/`teamId`/`tmbId`/`outLinkUid`/`publishSource`/`source`）。 */
+/** 极窄鉴权校验读模型（仅投影 `_id`/`teamId`/`tmbId`/`outLinkUid`/`publishSource`/`source`/`metadata`）。 */
 export const ChatAuthCheckReadSchema = z
   .object({
     _id: EntityIdSchema,
@@ -164,7 +172,8 @@ export const ChatAuthCheckReadSchema = z
     tmbId: OptionalStringifiedIdSchema,
     outLinkUid: optionalNullToUndefined(z.string()),
     publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema),
-    source: OptionalTolerantStringSchema
+    source: OptionalTolerantStringSchema,
+    metadata: OptionalTolerantPlainRecordSchema
   })
   .transform(({ _id, teamId, ...rest }) => ({
     _id,
@@ -211,7 +220,7 @@ export type ChatVariablesDTO = z.infer<typeof ChatVariablesReadSchema>;
 export const ChatMetadataReadSchema = z
   .object({
     _id: EntityIdSchema,
-    metadata: optionalNullToUndefined(PlainRecordSchema)
+    metadata: OptionalTolerantPlainRecordSchema
   })
   .transform(({ _id, ...rest }) => ({
     _id,
@@ -458,6 +467,8 @@ export const CreatePublishSourceChatWriteSchema = z.object({
   sourceName: z.string().optional(),
   outLinkUid: z.string().optional(),
   appSandboxEnabled: z.boolean().optional(),
+  /** 可选：服务端写时落盘的不可变沙盒运行主体 ID（写入 `metadata.sandboxUserId`）。 */
+  sandboxUserId: z.string().min(1).optional(),
   /** 可选：preChatRound 持租预锚定本轮权威运行 ID（写入 `{ genRunId, genEpoch: 0, genFinalized: false }`）。 */
   genRunId: z.string().min(1).optional(),
   now: PersistedDateSchema
@@ -486,6 +497,8 @@ export const CompareAndSetPublishSourceWriteSchema = z.object({
   sourceName: z.string().optional(),
   outLinkUid: z.string().optional(),
   appSandboxEnabled: z.boolean().optional(),
+  /** 可选：服务端写时落盘的不可变沙盒运行主体 ID（仅在库中缺失或为空时补写，绝不覆盖既有非空值）。 */
+  sandboxUserId: z.string().min(1).optional(),
   /** 可选：preChatRound 持租预锚定本轮权威运行 ID（覆盖上一轮水位并重置 `{ genEpoch: 0, genFinalized: false }`）。 */
   genRunId: z.string().min(1).optional(),
   /** 可选：写入 `genRunId` 时的前置代次快照守卫，防止入口失租后的迟到预锚定覆写新轮次的活跃 `genRunId`。 */

@@ -3,12 +3,19 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { getAuthorizedSandboxClient } from '@/service/core/sandbox/runtime';
-import type { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import { authSandboxRuntimeSession } from '@/service/core/sandbox/access';
+import {
+  getSandboxClient,
+  type SandboxClient
+} from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { SandboxDownloadBodySchema } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { resolveSandboxDownloadTarget } from '@fastgpt/service/core/ai/sandbox/application/file';
+import {
+  assertAuthorizedSandboxRequestPath,
+  resolveSandboxDownloadTarget
+} from '@fastgpt/service/core/ai/sandbox/application/file';
 
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 
@@ -46,7 +53,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
       bodySchema: SandboxDownloadBodySchema
     }).body;
 
-  const { sandbox } = await getAuthorizedSandboxClient({
+  const session = await authSandboxRuntimeSession({
     customUid,
     authProxy,
     req,
@@ -56,6 +63,15 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
     outLinkAuthData,
     per: ReadPermissionVal
   });
+  assertAuthorizedSandboxRequestPath({ sourceType: session.sourceType, chatId, path });
+  const sandbox = await getSandboxClient(
+    buildSandboxClientQueryFromChatSource({
+      sourceType: session.sourceType,
+      sourceId: session.sourceId,
+      userId: session.uid,
+      chatId
+    })
+  );
 
   const { providerPath, isDirectory, size } = await resolveSandboxDownloadTarget(sandbox, path);
 

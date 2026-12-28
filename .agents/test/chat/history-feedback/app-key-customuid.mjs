@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { success, permissionDenied, poll } from '../../support/scenario.mjs';
 import {
   chatFixture,
@@ -11,7 +12,7 @@ import {
 } from './app-key-chat-fixture.mjs';
 import { openEventStream } from '../../support/stream.mjs';
 import { redisTools } from '../../support/private.mjs';
-import { roles } from '../../support/app-key.mjs';
+import { appKeyService, roles } from '../../support/app-key.mjs';
 
 /** 使用真实 API/存储建立身份对照，字段真值从本轮白名单快照获得。 */
 async function userScope(w, context) {
@@ -519,16 +520,23 @@ async function runtimeScope(w, context) {
         }
       })
     );
-    // 由具备写权限的 owner 个人 Key 预置文件后，验证单应用 Key 按 customUid 正常只读下载。
+    // 个人 Key 不可跨主体写入单应用 Key 的隔离沙盒；通过服务侧夹具写入 app-apikey: 沙盒后，验证单应用 Key 按 customUid 正常只读下载。
     const ownerKey = await w.createKey('owner');
-    const seeded = await uploadToSandbox(ownerKey.value, {
+    permissionDenied(
+      await uploadToSandbox(ownerKey.value, {
+        appId: w.W,
+        chatId: f.chatId,
+        path: sandboxPath
+      })
+    );
+    const seeded = await appKeyService(context, w.c, 'seed-app-key-sandbox-file', {
       appId: w.W,
       chatId: f.chatId,
-      path: sandboxPath
+      customUid: f.chat.uid,
+      path: sandboxPath,
+      contentBase64: bytes.toString('base64')
     });
-    assert.equal(seeded.http, 200);
-    assert.equal(seeded.json.code, 200);
-    assert.equal(seeded.json.data.bytesWritten, bytes.length);
+    assert.equal(seeded.bytesWritten, bytes.length);
   }
   const download = await w.c.request({
     role: 'A',
@@ -544,9 +552,15 @@ async function runtimeScope(w, context) {
     .collection('agent_sandbox_instances_v3')
     .find({ sourceType: 'app', sourceId: w.W })
     .toArray();
+  const expectedSandboxUserId =
+    proxy?.tmbId ??
+    `app-apikey:${createHash('sha256')
+      .update(`${w.W.toLowerCase()}\0${f.chat.uid}`)
+      .digest('hex')
+      .slice(0, 32)}`;
   assert.deepEqual(
     instances.map((row) => row.userId),
-    [proxy?.tmbId ?? f.chat.uid]
+    [expectedSandboxUserId]
   );
   w.c.record('真实 Sandbox 使用者及文件链路', {
     userId: instances[0].userId,
@@ -565,7 +579,7 @@ async function runtimeScope(w, context) {
   });
   return proxy
     ? '真实运行中错误代理无法恢复/停止，正确代理 B 完成并释放租约；真实 TTS/STT 成功，沙盒读写均按 B 身份校验并落实例 userId=B'
-    : '真实运行中错误 UID 无法恢复/停止，正确 UID 完成并释放租约；真实 TTS/STT 成功且错误 UID 拒绝，单应用 Key 沙盒写拒绝、只读入口均在下游前校验用户并落实例 userId=U1';
+    : '真实运行中错误 UID 无法恢复/停止，正确 UID 完成并释放租约；真实 TTS/STT 成功且错误 UID 拒绝，单应用 Key 沙盒写拒绝、只读入口均在下游前校验用户并落实例 app-apikey: 隔离主体';
 }
 
 export async function runCustomUidCoverage(w, context) {

@@ -20,8 +20,13 @@ import type {
 import { removeAIResponseCite } from '@fastgpt/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import type { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import {
+  resolveAppApiKeySandboxUserId,
+  resolveAppSandboxUserId,
+  resolveShareSandboxUserId
+} from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { markProfileError } from '@fastgpt/service/common/profiling';
@@ -66,6 +71,7 @@ type BuildAppChatWorkflowRunInputParams = {
   teamId: string;
   tmbId: string;
   uid: string;
+  sandboxUserId?: string;
   runningAppId: string;
   versionId?: string;
   saveChatId: string;
@@ -123,6 +129,7 @@ export const buildAppChatWorkflowRunInput = (
     teamId,
     tmbId,
     uid,
+    sandboxUserId,
     runningAppId,
     versionId,
     saveChatId,
@@ -199,6 +206,20 @@ export const buildAppChatWorkflowRunInput = (
     publishSource?.type === ChatSourceEnum.api && publishSource.id
       ? String(publishSource.id)
       : undefined;
+  const resolvedSandboxUserId =
+    sandboxUserId ??
+    (shareId
+      ? publishSource?.id
+        ? resolveShareSandboxUserId({
+            hasVerifiedMember: Boolean(hasVerifiedMember),
+            tmbId,
+            outLinkId: String(publishSource.id),
+            uid
+          })
+        : undefined
+      : apiKeyType === ApiKeyTypeEnum.app
+        ? resolveAppApiKeySandboxUserId({ appId: runningAppId, customUid: outLinkUserId })
+        : resolveAppSandboxUserId({ type: 'member', tmbId }));
 
   const resolvedSupportsStreamReset =
     supportsStreamReset ??
@@ -286,6 +307,7 @@ export const buildAppChatWorkflowRunInput = (
     ...(preparedRound.publishSource ? { publishSource: preparedRound.publishSource } : {}),
     ...(shareId ? { shareId } : {}),
     ...(outLinkUserId ? { outLinkUid: outLinkUserId } : {}),
+    ...(resolvedSandboxUserId ? { sandboxUserId: resolvedSandboxUserId } : {}),
     ...(apiKeyId ? { apiKeyId } : {}),
     variables: runtimeVariables,
     ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),

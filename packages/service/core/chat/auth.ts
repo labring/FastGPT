@@ -10,6 +10,7 @@ import {
   chatSourceResponseOptions
 } from '@fastgpt/global/core/chat/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { ApiHttpError } from '../../common/http/apiError';
 import {
   AuthUserTypeEnum,
   ReadPermissionVal,
@@ -21,8 +22,141 @@ import { authApp, authAppByTmbId } from '../../support/permission/app/auth';
 import { assertChatCustomUid, resolveChatProxyMember } from './identity';
 import { authSkill } from '../../support/permission/skill/auth';
 import { authOutLink, recheckExportShare } from '../../support/permission/publish/authChat';
+import { getChatPublishSourceType } from '@fastgpt/global/common/chat/publishSource';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
+import {
+  getStoredChatSandboxUserId,
+  isSandboxChannelChatSource,
+  resolveAppApiKeySandboxUserId,
+  resolveAppSandboxUserId,
+  resolveShareSandboxUserId
+} from '../ai/sandbox/utils/id';
+
+const KNOWN_INTERNAL_CHAT_SOURCES = new Set<string>([
+  ChatSourceEnum.online,
+  ChatSourceEnum.test,
+  ChatSourceEnum.cronJob,
+  ChatSourceEnum.mcp
+]);
+const LEGACY_MEMBER_CHAT_SOURCES = new Set<string>([
+  ChatSourceEnum.online,
+  ChatSourceEnum.test,
+  ChatSourceEnum.api
+]);
+const memberSandboxId = (tmbId?: string) =>
+  tmbId ? resolveAppSandboxUserId({ type: 'member', tmbId }) : undefined;
+
+/** 纯内存解析 App 会话沙盒主体（0 跨表 DB IO；新会话直读 metadata，老会话按白名单 publishSource + outLinkUid 兜底）。 */
+const resolveAppChatSandboxUserId = (p: {
+  sourceType: ChatSourceTypeEnum;
+  resolvedSourceId: string;
+  uid?: string;
+  customUid?: string;
+  chat?: ChatInitDetailDTO;
+  resource: { tmbId: string; apiKeyType?: ApiKeyTypeEnum };
+}): string | undefined => {
+  if (p.sourceType !== ChatSourceTypeEnum.app) return p.uid;
+  if (p.resource.apiKeyType === ApiKeyTypeEnum.app)
+    return resolveAppApiKeySandboxUserId({ appId: p.resolvedSourceId, customUid: p.customUid });
+  if (!p.chat) return memberSandboxId(p.resource.tmbId);
+  const stored = getStoredChatSandboxUserId(p.chat.metadata);
+  if (stored) return stored;
+
+  const chatSource = getChatPublishSourceType(p.chat);
+  const psId = p.chat.publishSource?.id ? String(p.chat.publishSource.id) : undefined;
+  const chatOutLinkUid = p.chat.outLinkUid || undefined;
+  const chatTmbId = p.chat.tmbId ? normalizeEntityId(String(p.chat.tmbId)) : undefined;
+
+  if (chatSource === ChatSourceEnum.api)
+    return chatOutLinkUid
+      ? resolveAppApiKeySandboxUserId({ appId: p.resolvedSourceId, customUid: chatOutLinkUid })
+      : memberSandboxId(chatTmbId);
+  if (chatSource === ChatSourceEnum.share) {
+    if (
+      chatOutLinkUid &&
+      chatTmbId &&
+      isValidEntityId(chatOutLinkUid) &&
+      normalizeEntityId(chatOutLinkUid) === chatTmbId
+    )
+      return memberSandboxId(chatTmbId);
+    return psId
+      ? resolveAppSandboxUserId({ type: 'outlink', outLinkId: psId, uid: chatOutLinkUid })
+      : undefined;
+  }
+  if (chatSource === ChatSourceEnum.mcpPublish)
+    return psId ? resolveAppSandboxUserId({ type: 'outlink', outLinkId: psId }) : undefined;
+  if (isSandboxChannelChatSource(chatSource)) {
+    const trimmedUid = chatOutLinkUid?.trim();
+    return trimmedUid || psId
+      ? resolveAppSandboxUserId({
+          type: 'channel',
+          appId: p.resolvedSourceId,
+          ...(trimmedUid ? { uid: trimmedUid } : { outLinkId: psId })
+        })
+      : undefined;
+  }
+  if (chatOutLinkUid || !chatSource || !KNOWN_INTERNAL_CHAT_SOURCES.has(chatSource))
+    return undefined;
+  return memberSandboxId(chatTmbId);
+};
+
+/** App 会话跨主体归属守卫（v1/v2 completions 与 App 沙盒共用，0 额外查库）。 */
+export const assertApiKeyAppChatOwnership = (p: {
+  chat: Pick<ChatInitDetailDTO, 'tmbId' | 'outLinkUid' | 'source' | 'publishSource' | 'metadata'>;
+  appId: string;
+  authType?: `${AuthUserTypeEnum}`;
+  apiKeyType?: ApiKeyTypeEnum;
+  tmbId?: string;
+  customUid?: string;
+  isRoot?: boolean;
+  isProxy?: boolean;
+  /** 对话写入口、沙盒写入口、authProxy 与无 ReadChatLog 登录态均传 true；仅具 ReadChatLog 登录态只读审计传 false。 */
+  enforceMemberCallers?: boolean;
+}): void => {
+  const { chat, appId, authType, apiKeyType, tmbId, customUid, isRoot, isProxy } = p;
+  if (
+    !p.enforceMemberCallers &&
+    apiKeyType !== ApiKeyTypeEnum.app &&
+    authType !== AuthUserTypeEnum.apikey
+  )
+    return;
+  if (apiKeyType !== ApiKeyTypeEnum.app && customUid !== undefined) throw ChatErrEnum.unAuthChat;
+
+  const callerCustomUid = customUid || undefined;
+  const effectiveIsRoot = Boolean(isRoot) && !isProxy;
+  const stored = getStoredChatSandboxUserId(chat.metadata);
+  if (stored) {
+    if (apiKeyType !== ApiKeyTypeEnum.app && effectiveIsRoot && isValidEntityId(stored)) return;
+    const caller =
+      apiKeyType === ApiKeyTypeEnum.app
+        ? resolveAppApiKeySandboxUserId({ appId, customUid: callerCustomUid })
+        : memberSandboxId(tmbId);
+    if (!caller || caller !== stored) throw ChatErrEnum.unAuthChat;
+    return;
+  }
+
+  const chatSource = getChatPublishSourceType(chat);
+  const chatOutLinkUid = chat.outLinkUid || undefined;
+  if (apiKeyType === ApiKeyTypeEnum.app) {
+    if (chatSource !== ChatSourceEnum.api || chatOutLinkUid !== callerCustomUid)
+      throw ChatErrEnum.unAuthChat;
+    return;
+  }
+  const ownerMismatch =
+    !effectiveIsRoot &&
+    (!tmbId ||
+      !chat.tmbId ||
+      normalizeEntityId(String(chat.tmbId)) !== normalizeEntityId(String(tmbId)));
+  if (
+    chatOutLinkUid !== undefined ||
+    ownerMismatch ||
+    !chatSource ||
+    !LEGACY_MEMBER_CHAT_SOURCES.has(chatSource)
+  )
+    throw ChatErrEnum.unAuthChat;
+};
 
 /** 已通过资源鉴权的会话访问范围；省略成员表示允许同团队访问，outLinkUid 在该范围内进一步精确限制外部使用者。 */
 export type ChatAccessScope = {
@@ -37,8 +171,10 @@ type ChatTargetAuthParams = AuthModeType & {
   chatId?: string;
   customUid?: string;
   authProxy?: ChatAuthProxy;
-  /** 仅初始化/首次上传等创建前入口可接受尚不存在的会话。 */
+  /** 显式传 false 时全部鉴权分支均要求父会话已存在；true 放行缺失会话；省略保留历史兼容语义。 */
   allowMissingChat?: boolean;
+  /** 是否同步解析经命名空间隔离的 `sandboxUserId`（仅沙盒入口启用）。 */
+  resolveSandboxUserId?: boolean;
   outLinkAuthData?: OutLinkChatAuthProps;
 };
 
@@ -52,12 +188,14 @@ type AuthChatTargetCrudResult = {
   teamId: string;
   tmbId: string;
   uid?: string;
+  sandboxUserId?: string;
   chat?: ChatInitDetailDTO;
   /** 登录成员的访问范围；外链按已验证的 uid 和发布配置限制访问。 */
   scope?: ChatAccessScope;
   publishSource?: ChatPublishSourceType;
   isRoot: boolean;
   canWrite: boolean;
+  hasReadChatLogPer?: boolean;
   authType?: `${AuthUserTypeEnum}`;
   apiKeyType?: ApiKeyTypeEnum;
   isProxy?: boolean;
@@ -169,7 +307,8 @@ export const authChatTargetCrud = async (
     chatId,
     customUid,
     authProxy,
-    allowMissingChat = false,
+    allowMissingChat,
+    resolveSandboxUserId = false,
     outLinkAuthData,
     per = ReadPermissionVal,
     ...props
@@ -177,9 +316,13 @@ export const authChatTargetCrud = async (
   exportContext?: { verifiedShare?: { shareId: string; uid: string } }
 ): Promise<AuthChatTargetCrudResult> => {
   const verifiedShare = exportContext?.verifiedShare;
+  const missingChatErr = () =>
+    chatId?.trim()
+      ? ChatErrEnum.unAuthChat
+      : new ApiHttpError(400, 'common:api_error.validation_error');
   /** 资源 ID 已由权限或外链配置确认后再读取会话，空结果保留新会话语义。 */
   const loadChat = async (resolvedSourceId: string) =>
-    chatId
+    chatId?.trim()
       ? ((await injectRepo(ChatRepoToken).findInitDetailBySourceChatId({
           sourceType,
           sourceId: resolvedSourceId,
@@ -210,9 +353,24 @@ export const authChatTargetCrud = async (
     const resolvedSourceId = String(appId);
     if (sourceId && sourceId !== resolvedSourceId) throw ChatErrEnum.unAuthChat;
     const chat = await loadChat(resolvedSourceId);
+    if (allowMissingChat === false && !chat) throw missingChatErr();
     if (chat && chat.outLinkUid !== uid) throw ChatErrEnum.unAuthChat;
     const publishSource = { type: ChatSourceEnum.share, id: String(outLinkConfig._id) };
     if (chat) assertChatPublishSource({ previous: chat.publishSource, current: publishSource });
+
+    const storedSandboxUserId = getStoredChatSandboxUserId(chat?.metadata);
+    const callerSandboxUserId =
+      resolveSandboxUserId || storedSandboxUserId
+        ? resolveShareSandboxUserId({
+            hasVerifiedMember: outLinkConfig.allowAnonymous === false,
+            tmbId: uid,
+            outLinkId: publishSource.id,
+            uid
+          })
+        : undefined;
+    if (storedSandboxUserId && callerSandboxUserId && storedSandboxUserId !== callerSandboxUserId) {
+      throw ChatErrEnum.unAuthChat;
+    }
 
     return {
       sourceType,
@@ -220,10 +378,12 @@ export const authChatTargetCrud = async (
       teamId: String(outLinkConfig.teamId),
       tmbId: String(outLinkConfig.tmbId),
       uid,
+      sandboxUserId: resolveSandboxUserId ? callerSandboxUserId : undefined,
       publishSource,
       chat,
       isRoot: false,
       canWrite: false,
+      hasReadChatLogPer: false,
       authType: AuthUserTypeEnum.outLink,
       showCite: outLinkConfig.showCite ?? false,
       showRunningStatus: outLinkConfig.showRunningStatus ?? true,
@@ -290,11 +450,16 @@ export const authChatTargetCrud = async (
 
   assertChatCustomUid({ customUid, authType: resource.authType, apiKeyType: resource.apiKeyType });
 
+  const hasReadChatLogPer = Boolean(
+    resource.permission &&
+    'hasReadChatLogPer' in resource.permission &&
+    resource.permission.hasReadChatLogPer
+  );
   const memberOnly =
     sourceType === ChatSourceTypeEnum.workflowBuilder ||
     (sourceType !== ChatSourceTypeEnum.skillEdit &&
       resource.apiKeyType !== ApiKeyTypeEnum.app &&
-      !('hasReadChatLogPer' in resource.permission && resource.permission.hasReadChatLogPer));
+      !hasReadChatLogPer);
   const scope: ChatAccessScope = {
     teamId: resource.teamId,
     ...(memberOnly ? { tmbId: resource.tmbId } : {}),
@@ -303,7 +468,8 @@ export const authChatTargetCrud = async (
   const resolvedSourceId = resource.app ? resource.appId! : sourceId!;
   const chat = await loadChat(resolvedSourceId);
   if (chat) assertChatAccess({ chat, scope });
-  if ((customUid !== undefined || resource.isProxy) && chatId && !chat && !allowMissingChat)
+  if (allowMissingChat === false && !chat) throw missingChatErr();
+  if (allowMissingChat !== true && (customUid !== undefined || resource.isProxy) && chatId && !chat)
     throw ChatErrEnum.unAuthChat;
 
   const uid = (() => {
@@ -313,6 +479,17 @@ export const authChatTargetCrud = async (
     return resource.tmbId;
   })();
 
+  const sandboxUserId = resolveSandboxUserId
+    ? resolveAppChatSandboxUserId({
+        sourceType,
+        resolvedSourceId,
+        uid,
+        customUid,
+        chat,
+        resource
+      })
+    : undefined;
+
   return {
     sourceType,
     sourceId: resolvedSourceId,
@@ -320,6 +497,7 @@ export const authChatTargetCrud = async (
     teamId: resource.teamId,
     tmbId: resource.tmbId,
     uid,
+    sandboxUserId,
     chat,
     scope,
     app: resource.app,
@@ -327,6 +505,7 @@ export const authChatTargetCrud = async (
     isRoot: resource.isRoot,
     // 缺少权限上下文时默认隐藏审核记录，不影响已有会话读取流程。
     canWrite: resource.permission?.hasWritePer ?? false,
+    hasReadChatLogPer,
     authType: resource.authType,
     apiKeyType: resource.apiKeyType,
     isProxy: resource.isProxy,

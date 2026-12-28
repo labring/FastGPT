@@ -181,6 +181,8 @@ export enum SandboxUnavailableReasonEnum {
 
 /** Chat Test 保存本轮实际 Sandbox 开关的 metadata key。 */
 export const APP_SANDBOX_ENABLED_CHAT_METADATA_KEY = 'appSandboxEnabled';
+/** 服务端写时落盘的不可变沙盒运行主体 ID（禁止客户端写入或覆盖）。 */
+export const SANDBOX_USER_ID_CHAT_METADATA_KEY = 'sandboxUserId';
 
 // ---- 沙盒异常事件域枚举（级别、时间范围、保留天数与关键词上限统一复用 common/opsEvent） ----
 export const SandboxEventOperationValues = [

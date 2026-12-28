@@ -1,12 +1,17 @@
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import * as commonAuth from '@fastgpt/service/support/permission/auth/common';
 import * as chatIdentity from '@fastgpt/service/core/chat/identity';
 import { MarkChatReadBodySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
+  assertApiKeyAppChatOwnership,
   assertChatInterruptWriteAccess,
   authChatTargetCrud,
   assertChatAccess
 } from '@fastgpt/service/core/chat/auth';
+import { SANDBOX_USER_ID_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import {
   AuthUserTypeEnum,
@@ -16,7 +21,10 @@ import {
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
-import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
+import {
+  authOutLink,
+  recheckExportShare
+} from '@fastgpt/service/support/permission/publish/authChat';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
@@ -24,7 +32,9 @@ import type { ShareOutLinkSchemaType } from '@fastgpt/global/support/outLink/typ
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const chatRepoMocks = vi.hoisted(() => ({
-  findInitDetailBySourceChatId: vi.fn()
+  findInitDetailBySourceChatId: vi.fn(),
+  authApp: vi.fn(),
+  authAppByTmbId: vi.fn()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -40,7 +50,10 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/support/permission/app/auth');
+vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
+  authApp: chatRepoMocks.authApp,
+  authAppByTmbId: chatRepoMocks.authAppByTmbId
+}));
 vi.mock('@fastgpt/service/support/permission/skill/auth');
 vi.mock('@fastgpt/service/support/permission/publish/authChat');
 
@@ -1049,5 +1062,202 @@ describe('assertChatInterruptWriteAccess', () => {
       ChatErrEnum.unAuthChat
     );
     expect(() => assertChatInterruptWriteAccess({ ...base, isProxy: false })).not.toThrow();
+  });
+});
+
+describe('sandbox principal resolution and cross-principal ownership guard', () => {
+  const [appId, teamId, memberTmbId, otherTmbId, outLinkId, apiKeyId, rotatedKeyId] = Array.from(
+    { length: 7 },
+    (_, i) => `507f1f77bcf86cd79943901${i + 1}`
+  );
+  const adminAuth = {
+    teamId,
+    tmbId: memberTmbId,
+    appId,
+    app: { _id: appId },
+    permission: new AppPermission({ role: AppReadChatLogPerVal }),
+    authType: AuthUserTypeEnum.token,
+    isRoot: false
+  };
+  const mkChat = (source: ChatSourceEnum, opts: { id?: string; uid?: string } = {}) => ({
+    tmbId: otherTmbId,
+    source,
+    ...(opts.id ? { publishSource: { type: source, id: opts.id } } : {}),
+    ...(opts.uid !== undefined ? { outLinkUid: opts.uid } : {})
+  });
+  const baseCrud = {
+    req: new IncomingMessage(new Socket()),
+    authToken: true,
+    sourceType: ChatSourceTypeEnum.app,
+    resolveSandboxUserId: true
+  };
+  const [SB, rId, S] = [SANDBOX_USER_ID_CHAT_METADATA_KEY, resolveAppSandboxUserId, ChatSourceEnum];
+  const findChat = chatRepoMocks.findInitDetailBySourceChatId;
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it('enforces allowMissingChat=false symmetrically, verifiedShare symmetry, and rejects outLink allowAnonymous flip', async () => {
+    const shareAuth = (allowAnonymous: boolean, uid = memberTmbId) => ({
+      uid,
+      appId,
+      outLinkConfig: buildOutLinkConfig({
+        _id: outLinkId,
+        teamId,
+        tmbId: memberTmbId,
+        allowAnonymous
+      })
+    });
+    const loginShareChat = {
+      _id: 'chat-doc-1',
+      chatId: 'flip-chat',
+      teamId,
+      tmbId: memberTmbId,
+      outLinkUid: memberTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      publishSource: { type: S.share, id: outLinkId },
+      metadata: { [SB]: memberTmbId }
+    };
+    const callShare = (chatId: string) =>
+      authChatTargetCrud({
+        ...baseCrud,
+        chatId,
+        allowMissingChat: false,
+        outLinkAuthData: { shareId: 'share1', outLinkUid: memberTmbId }
+      });
+
+    vi.mocked(authOutLink).mockResolvedValue(shareAuth(true));
+    findChat.mockResolvedValueOnce(null);
+    await expect(callShare('missing-share')).rejects.toBe(ChatErrEnum.unAuthChat);
+    await expect(callShare('')).rejects.toMatchObject({ statusCode: 400 });
+    findChat.mockResolvedValueOnce(loginShareChat);
+    await expect(callShare('flip-chat')).rejects.toBe(ChatErrEnum.unAuthChat);
+    vi.mocked(authOutLink).mockResolvedValueOnce(shareAuth(false));
+    findChat.mockResolvedValueOnce(loginShareChat);
+    await expect(callShare('flip-chat')).resolves.toMatchObject({ sandboxUserId: memberTmbId });
+
+    chatRepoMocks.authApp.mockResolvedValue(adminAuth);
+    findChat.mockResolvedValueOnce(null);
+    const callApp = (chatId: string) =>
+      authChatTargetCrud({ ...baseCrud, sourceId: appId, chatId, allowMissingChat: false });
+    await expect(callApp('missing')).rejects.toBe(ChatErrEnum.unAuthChat);
+    await expect(callApp(' ')).rejects.toMatchObject({ statusCode: 400 });
+
+    const anonSb = rId({ type: 'outlink', outLinkId, uid: 'visitor-1' });
+    const anonChat = { ...loginShareChat, outLinkUid: 'visitor-1', metadata: { [SB]: anonSb } };
+    for (const [allowAnon, uid, chat, expSb] of [
+      [true, 'visitor-1', anonChat, anonSb],
+      [false, memberTmbId, loginShareChat, memberTmbId]
+    ] as const) {
+      vi.mocked(recheckExportShare).mockResolvedValueOnce(shareAuth(allowAnon, uid));
+      findChat.mockResolvedValueOnce(chat);
+      await expect(
+        authChatTargetCrud(
+          { ...baseCrud, chatId: 'export-chat', allowMissingChat: false },
+          { verifiedShare: { shareId: 'share1', uid } }
+        )
+      ).resolves.toMatchObject({ uid, sandboxUserId: expSb });
+    }
+  });
+
+  const storedMeta = 'outlink:deadbeefdeadbeefdeadbeefdeadbeef';
+  const [expApi, expSh, expCh, expChWs, expMcp] = [
+    rId({ type: 'appApiKey', appId, customUid: 'cust-1' }),
+    rId({ type: 'outlink', outLinkId, uid: 'anon-v' }),
+    rId({ type: 'channel', appId, uid: 'ou_123' }),
+    rId({ type: 'channel', appId, outLinkId }),
+    rId({ type: 'outlink', outLinkId })
+  ];
+  const legacyCases: Array<[string, Record<string, unknown>, string | undefined]> = [
+    [
+      'stored meta',
+      { source: S.share, outLinkUid: 'g1', metadata: { [SB]: storedMeta } },
+      storedMeta
+    ],
+    ['legacy api', mkChat(S.api, { id: apiKeyId, uid: 'cust-1' }), expApi],
+    ['legacy login share', mkChat(S.share, { id: outLinkId, uid: otherTmbId }), otherTmbId],
+    ['legacy anon share', mkChat(S.share, { id: outLinkId, uid: 'anon-v' }), expSh],
+    ['legacy chan w/ id', mkChat(S.feishu, { id: outLinkId, uid: 'ou_123' }), expCh],
+    ['legacy chan no id', mkChat(S.feishu, { uid: 'ou_123' }), expCh],
+    ['legacy chan ws', mkChat(S.wecom, { id: outLinkId, uid: '   ' }), expChWs],
+    ['legacy chan empty', mkChat(S.feishu), undefined],
+    ['legacy mcpPublish', mkChat(S.mcpPublish, { id: outLinkId }), expMcp],
+    ['legacy share no id', mkChat(S.share, { uid: 'guest-1' }), undefined],
+    ['unbackfilled team', { tmbId: otherTmbId, source: 'team', outLinkUid: 'u1' }, undefined],
+    ['custom label', { tmbId: otherTmbId, source: '客服链接' }, undefined],
+    [
+      'custom unknown',
+      { tmbId: otherTmbId, source: '客服链接', publishSource: { type: S.unknown } },
+      undefined
+    ],
+    ['unknown source', { tmbId: otherTmbId, source: S.unknown }, undefined],
+    ['empty source', { tmbId: otherTmbId, source: '' }, undefined],
+    ['internal online', mkChat(S.online), otherTmbId]
+  ];
+  it('admin log lookup resolves all legacy/stored chat variants with zero extra DB IO', async () => {
+    for (const [name, chat, expected] of legacyCases) {
+      chatRepoMocks.authApp.mockResolvedValueOnce(adminAuth);
+      chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
+        _id: 'chat-doc-1',
+        chatId: 'log-chat',
+        teamId,
+        tmbId: memberTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        ...chat
+      });
+      const res = await authChatTargetCrud({ ...baseCrud, sourceId: appId, chatId: 'log-chat' });
+      expect(res.sandboxUserId, name).toBe(expected);
+    }
+  });
+
+  it('enforces 1-line stored invariant and legacy cross-key guards in assertApiKeyAppChatOwnership', () => {
+    const [appCust, appDef, chanId] = [
+      rId({ type: 'appApiKey', appId, customUid: 'u1' }),
+      rId({ type: 'appApiKey', appId }),
+      rId({ type: 'channel', appId, uid: 'u1' })
+    ];
+    const meta = (v: string) => ({ metadata: { [SB]: v } });
+    const check = (
+      p: Omit<Parameters<typeof assertApiKeyAppChatOwnership>[0], 'appId' | 'authType'>
+    ) => assertApiKeyAppChatOwnership({ appId, authType: AuthUserTypeEnum.apikey, ...p });
+    const [kApp, kPer] = [ApiKeyTypeEnum.app, ApiKeyTypeEnum.personal];
+    const per = (chat: Record<string, unknown>, extra?: Record<string, unknown>) => ({
+      chat,
+      apiKeyType: kPer,
+      tmbId: memberTmbId,
+      ...extra
+    });
+    const badSrc = (source: string, psType?: ChatSourceEnum) =>
+      per({ tmbId: memberTmbId, source, ...(psType ? { publishSource: { type: psType } } : {}) });
+
+    for (const ok of [
+      { chat: meta(appCust), apiKeyType: kApp, customUid: 'u1' },
+      { chat: meta(appDef), apiKeyType: kApp },
+      { chat: mkChat(S.api, { id: rotatedKeyId }), apiKeyType: kApp },
+      per(meta(memberTmbId)),
+      { chat: mkChat(S.api, { id: rotatedKeyId, uid: 'u1' }), apiKeyType: kApp, customUid: 'u1' },
+      per({ tmbId: memberTmbId, source: S.online })
+    ]) {
+      expect(() => check(ok)).not.toThrow();
+    }
+
+    for (const bad of [
+      { chat: meta(appCust), apiKeyType: kApp, customUid: 'u2' },
+      { chat: meta(appDef), apiKeyType: kApp, customUid: 'u1' },
+      per(meta(appCust)),
+      per(meta(appDef)),
+      per(meta(appCust), { isProxy: true }),
+      per(meta(memberTmbId), { customUid: '' }),
+      per(meta(otherTmbId)),
+      { chat: meta(chanId), apiKeyType: kApp, customUid: 'u1' },
+      per(meta(chanId), { isRoot: true }),
+      per({ ...mkChat(S.feishu, { id: outLinkId }), tmbId: memberTmbId }),
+      badSrc('客服链接', S.unknown),
+      badSrc(S.unknown),
+      badSrc('')
+    ]) {
+      expect(() => check(bad)).toThrow(ChatErrEnum.unAuthChat);
+    }
   });
 });

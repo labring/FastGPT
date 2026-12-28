@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { runNodeCase } from '../../support/runtime.mjs';
-import { appKeyWorld, roles } from '../../support/app-key.mjs';
+import { appKeyService, appKeyWorld, roles } from '../../support/app-key.mjs';
 import { success, poll } from '../../support/scenario.mjs';
 import { runningFixture } from './app-key-chat-fixture.mjs';
 import { openEventStream } from '../../support/stream.mjs';
@@ -273,14 +273,29 @@ async function execute(context) {
         }
       })
     );
-    // 由具备写权限的 owner 个人 Key 预置沙盒文件，再验证单应用 Key 的只读能力保持正常。
+    // 个人 Key 不可跨主体写入单应用 Key 的隔离沙盒；通过服务侧夹具写入 app-apikey: 隔离沙盒后，
+    // 验证单应用 Key 省略 customUid 被拒绝，传入匹配 customUid 的只读能力保持正常。
     const ownerKey = await w.createKey('owner');
+    await w.denied(await upload(ownerKey.value, true));
+    const seeded = await appKeyService(context, c, 'seed-app-key-sandbox-file', {
+      appId: W,
+      chatId: first.chatId,
+      customUid: first.uid,
+      path: filePath,
+      contentBase64: f.bytes.toString('base64')
+    });
+    assert.equal(seeded.bytesWritten, f.bytes.length);
+    for (const [ep, body] of [
+      ['checkExist', { chatId: first.chatId }],
+      ['getTicket', { chatId: first.chatId, channel: 'fs', permission: 'read' }],
+      ['download', { chatId: first.chatId, path: filePath }]
+    ]) {
+      const req = { role: 'A', kind: 'key', keyValue: Ka.value, metadataOnly: true, body };
+      await w.denied(await c.request({ ...req, route: '/api/core/ai/sandbox/' + ep }));
+    }
     assert.equal(
-      success({ ...(await upload(ownerKey.value, true)), events: [] }).bytesWritten,
-      f.bytes.length
-    );
-    assert.equal(
-      (await call('/core/ai/sandbox/checkExist', { chatId: first.chatId })).exists,
+      (await call('/core/ai/sandbox/checkExist', { chatId: first.chatId, customUid: first.uid }))
+        .exists,
       true
     );
     const readTicket = success(
@@ -292,6 +307,7 @@ async function execute(context) {
         route: '/api/core/ai/sandbox/getTicket',
         body: {
           chatId: first.chatId,
+          customUid: first.uid,
           channel: 'fs',
           permission: 'read'
         }
@@ -304,7 +320,7 @@ async function execute(context) {
       kind: 'key',
       keyValue: Ka.value,
       route: '/api/core/ai/sandbox/download',
-      body: { chatId: first.chatId, path: filePath },
+      body: { chatId: first.chatId, customUid: first.uid, path: filePath },
       raw: true
     });
     assert.equal(downloaded.status, 200);
@@ -322,6 +338,7 @@ async function execute(context) {
       .updateOne({ _id: version._id }, { $set: { nodes: version.nodes } });
     const disabled = await w.keyRequest(Ka, '/api/core/ai/sandbox/download', {
       chatId: first.chatId,
+      customUid: first.uid,
       path: filePath
     });
     assert.equal(disabled.error, true);

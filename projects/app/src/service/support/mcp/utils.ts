@@ -45,6 +45,8 @@ import {
   finalizeChatRound,
   type Props as SaveChatProps
 } from '@fastgpt/service/core/chat/saveChat';
+import { SANDBOX_USER_ID_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
@@ -216,7 +218,8 @@ export const runMcpApp = async ({
   inputs,
   effectiveTmbId,
   publishSource,
-  sourceName
+  sourceName,
+  isAuthProxy = false
 }: {
   app: AppEntityType;
   version: Awaited<ReturnType<typeof getAppLatestVersion>>;
@@ -224,6 +227,7 @@ export const runMcpApp = async ({
   effectiveTmbId: string;
   publishSource: { type: ChatSourceEnum.mcp | ChatSourceEnum.mcpPublish; id: string };
   sourceName: string;
+  isAuthProxy?: boolean;
 }): Promise<{ text: string; workflowFailed: boolean; totalPoints?: number }> => {
   const isPlugin = app.type === AppTypeEnum.workflowTool;
   const pluginFixedTitle = isPlugin ? 'Mcp call' : undefined;
@@ -288,6 +292,10 @@ export const runMcpApp = async ({
     ...userQuestion,
     value: workflowQuery
   };
+  const sandboxUserId =
+    source === ChatSourceEnum.mcpPublish && !isAuthProxy
+      ? resolveAppSandboxUserId({ type: 'outlink', outLinkId: publishSource.id })
+      : resolveAppSandboxUserId({ type: 'member', tmbId: effectiveTmbId });
   const preparedRound = await profileStage({ event: 'chat.prepare' }, () =>
     preChatRound({
       ...chatSource,
@@ -297,6 +305,7 @@ export const runMcpApp = async ({
       source,
       publishSource,
       sourceName,
+      sandboxUserId,
       userContent: workflowUserQuestion,
       variables: entryVariables,
       responseChatItemId,
@@ -345,6 +354,7 @@ export const runMcpApp = async ({
           },
           runningUserInfo,
           uid: effectiveTmbId,
+          sandboxUserId,
           runtimeNodes,
           runtimeEdges: storeEdges2RuntimeEdges(edges),
           resourceContext,
@@ -392,6 +402,7 @@ export const runMcpApp = async ({
       sourceName,
       userContent: workflowUserQuestion,
       aiContent: aiResponse,
+      systemMetadata: { [SANDBOX_USER_ID_CHAT_METADATA_KEY]: sandboxUserId },
       durationSeconds,
       workflowRuntimeSummary
     };

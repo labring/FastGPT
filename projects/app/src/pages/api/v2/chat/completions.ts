@@ -123,6 +123,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       canDownloadSource,
       authType,
       apiKeyType,
+      sandboxUserId,
       isRoot,
       sourceName,
       publishSource,
@@ -319,6 +320,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       publishSource,
       sourceName: sourceName || '',
       outLinkUid: outLinkUserId,
+      ...(sandboxUserId ? { sandboxUserId } : {}),
       userContent: workflowUserQuestion,
       variables: entryVariables,
       requestId:
@@ -367,6 +369,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       teamId,
       tmbId: String(tmbId),
       uid: String(outLinkUserId || tmbId),
+      ...(sandboxUserId ? { sandboxUserId } : {}),
       runningAppId,
       versionId: versionId ? String(versionId) : undefined,
       saveChatId,

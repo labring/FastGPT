@@ -130,6 +130,8 @@ type Props = Pick<
   runId?: string;
   /** 可选：由外层多代次 Worker 在权威终态落库后统一清理 `runId` 停止信号，避免 `dispatchWorkFlow` 返回后至 DB 提交前崩机丢失停止意图。 */
   deferStopSignalCleanup?: boolean;
+  /** 可选：经命名空间隔离后的沙盒运行主体 ID，与业务 `uid` 解耦；未传时回落 `uid`（如站内成员调用）。 */
+  sandboxUserId?: string;
   /** 可选：外部停止信号（如 Worker CAS 失租中止信号或 v1 run 级断连信号），与内部 stopSignal 合并传播。 */
   externalStopSignal?: AbortSignal;
   /** 可选：阶段二节点级备忘上下文（提供 runId/epoch 级备忘短路、确定性 ID 与三态恢复上下文）。 */
@@ -193,6 +195,7 @@ export async function dispatchWorkFlow({
   authorizedFileManifest,
   runId,
   deferStopSignalCleanup,
+  sandboxUserId,
   externalStopSignal,
   stepMemoContext,
   onUsageIdCreated,
@@ -479,7 +482,7 @@ export async function dispatchWorkFlow({
           sourceType: runningAppInfo.sourceType,
           sourceId: runningAppInfo.sourceId,
           teamId: runningAppInfo.teamId,
-          userId: data.uid,
+          userId: sandboxUserId ?? data.uid,
           chatId,
           responseChatItemId
         }

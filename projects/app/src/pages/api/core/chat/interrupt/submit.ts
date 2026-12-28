@@ -141,6 +141,7 @@ async function handler(
       canDownloadSource,
       authType,
       apiKeyType,
+      sandboxUserId,
       isRoot,
       isProxy,
       sourceName,
@@ -531,6 +532,7 @@ async function handler(
       publishSource,
       sourceName: sourceName || '',
       outLinkUid: outLinkUserId,
+      ...(sandboxUserId ? { sandboxUserId } : {}),
       userContent: workflowUserQuestion,
       variables: entryVariables,
       requestId:
@@ -570,6 +572,7 @@ async function handler(
         teamId,
         tmbId: String(tmbId),
         uid,
+        ...(sandboxUserId ? { sandboxUserId } : {}),
         runningAppId,
         versionId: versionId ? String(versionId) : undefined,
         saveChatId: preparedRound.chatId,

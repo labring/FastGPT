@@ -20,7 +20,11 @@ import {
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
-import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  APP_SANDBOX_ENABLED_CHAT_METADATA_KEY,
+  SANDBOX_USER_ID_CHAT_METADATA_KEY
+} from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import type { AppChatConfigType, AppResourcesType } from '@fastgpt/global/core/app/type';
@@ -470,6 +474,7 @@ export const executeAppChatRealtimeRun = async ({
           ...(input.isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
         },
         uid: input.uid,
+        ...(input.sandboxUserId ? { sandboxUserId: input.sandboxUserId } : {}),
         chatId: input.chatId,
         responseChatItemId: input.responseChatItemId,
         runtimeNodes: prepared.runtimeNodes,
@@ -590,7 +595,12 @@ export const executeAppChatRealtimeRun = async ({
         userContent: prepared.effectiveUserContent,
         aiContent: aiResponse,
         metadata: shutdownFields.metadata,
-        systemMetadata: { originIp: input.requestContext.originIp },
+        systemMetadata: {
+          originIp: input.requestContext.originIp,
+          ...(input.sandboxUserId
+            ? { [SANDBOX_USER_ID_CHAT_METADATA_KEY]: input.sandboxUserId }
+            : {})
+        },
         durationSeconds: dispatchRes.durationSeconds,
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
         ...(mergedAnsweringInterrupts ? { answeringInterrupts: mergedAnsweringInterrupts } : {}),
@@ -1019,7 +1029,11 @@ export const executeAppTestRealtimeRun = async ({
         durationSeconds: dispatchRes.durationSeconds,
         systemMetadata: {
           originIp: input.requestContext.originIp,
-          [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: input.appSandboxEnabled
+          [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: input.appSandboxEnabled,
+          [SANDBOX_USER_ID_CHAT_METADATA_KEY]: resolveAppSandboxUserId({
+            type: 'member',
+            tmbId: input.tmbId
+          })
         },
         ...(shutdownFields.metadata ? { metadata: shutdownFields.metadata } : {}),
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,

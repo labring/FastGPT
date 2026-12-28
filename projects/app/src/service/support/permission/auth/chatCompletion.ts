@@ -22,7 +22,13 @@ import {
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { isTestChatRecord } from '@fastgpt/service/core/chat/auth';
+import { assertApiKeyAppChatOwnership, isTestChatRecord } from '@fastgpt/service/core/chat/auth';
+import {
+  getStoredChatSandboxUserId,
+  resolveAppApiKeySandboxUserId,
+  resolveAppSandboxUserId,
+  resolveShareSandboxUserId
+} from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
@@ -33,6 +39,7 @@ type ChatCompletionAuthResult = Omit<AuthResponseType, 'app'> & {
   isRoot?: boolean;
   isProxy?: boolean;
   apiKeyType?: ApiKeyTypeEnum;
+  sandboxUserId?: string;
   chat?: ChatAuthCheckDTO | null;
   isTestChat: boolean;
   canWrite: boolean;
@@ -145,17 +152,41 @@ export const authChatCompletionHeaderRequest = async ({
 
   const effectiveIsRoot = isProxy ? false : isRoot;
 
-  if (
-    chat &&
-    (String(chat.teamId) !== teamId ||
+  if (chat) {
+    if (
+      String(chat.teamId) !== teamId ||
       // 空字符串按旧协议属于默认身份；已有外部身份时省略或清空也不能改绑。
       (chat.outLinkUid || undefined) !== (customUid || undefined) ||
       (apiKeyType !== ApiKeyTypeEnum.app &&
         !effectiveIsRoot &&
-        (!chat.tmbId || String(chat.tmbId) !== effectiveTmbId)))
-  ) {
-    return Promise.reject(ChatErrEnum.unAuthChat);
+        (!chat.tmbId || String(chat.tmbId) !== effectiveTmbId))
+    ) {
+      return Promise.reject(ChatErrEnum.unAuthChat);
+    }
+
+    assertApiKeyAppChatOwnership({
+      chat,
+      appId,
+      authType,
+      apiKeyType,
+      tmbId: effectiveTmbId,
+      customUid,
+      isRoot: effectiveIsRoot,
+      isProxy,
+      enforceMemberCallers: true
+    });
   }
+
+  const sandboxUserId =
+    apiKeyType === ApiKeyTypeEnum.app
+      ? resolveAppApiKeySandboxUserId({ appId, customUid })
+      : chat && effectiveIsRoot
+        ? (getStoredChatSandboxUserId(chat.metadata) ??
+          resolveAppSandboxUserId({
+            type: 'member',
+            tmbId: chat.tmbId ? String(chat.tmbId) : effectiveTmbId
+          }))
+        : resolveAppSandboxUserId({ type: 'member', tmbId: effectiveTmbId });
 
   return {
     teamId,
@@ -176,6 +207,7 @@ export const authChatCompletionHeaderRequest = async ({
     isRoot: effectiveIsRoot,
     isProxy,
     apiKeyType,
+    sandboxUserId,
     chat,
     isTestChat: isTestChatRecord(chat),
     canWrite: permission.hasWritePer
@@ -225,6 +257,12 @@ export const authShareChatRequest = async ({
     return Promise.reject('app is empty');
   }
 
+  const sandboxUserId = resolveShareSandboxUserId({
+    hasVerifiedMember,
+    tmbId,
+    outLinkId: publishSource.id,
+    uid
+  });
   const chat = chatId
     ? await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
         sourceType: ChatSourceTypeEnum.app,
@@ -235,6 +273,10 @@ export const authShareChatRequest = async ({
   if (chat) {
     assertChatPublishSource({ previous: chat.publishSource, current: publishSource });
     if (chat.outLinkUid !== uid) {
+      return Promise.reject(ChatErrEnum.unAuthChat);
+    }
+    const storedSandboxUserId = getStoredChatSandboxUserId(chat.metadata);
+    if (storedSandboxUserId && storedSandboxUserId !== sandboxUserId) {
       return Promise.reject(ChatErrEnum.unAuthChat);
     }
   }
@@ -260,6 +302,7 @@ export const authShareChatRequest = async ({
     isAnonymousVisitor: !hasVerifiedMember,
     showRunningStatus,
     showSkillReferences,
+    sandboxUserId,
     chat,
     isTestChat: isTestChatRecord(chat),
     canWrite: false

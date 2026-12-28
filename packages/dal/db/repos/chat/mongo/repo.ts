@@ -2,7 +2,10 @@ import type { FilterQuery, ProjectionType } from 'mongoose';
 import z from 'zod';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  APP_SANDBOX_ENABLED_CHAT_METADATA_KEY,
+  SANDBOX_USER_ID_CHAT_METADATA_KEY
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   AppLogErrorFilterWriteSchema,
   AppLogFeedbackTypeWriteSchema,
@@ -124,7 +127,8 @@ const CHAT_AUTH_CHECK_PROJECTION: ProjectionType<ChatMongoDoc> = {
   tmbId: 1,
   outLinkUid: 1,
   publishSource: 1,
-  source: 1
+  source: 1,
+  metadata: 1
 };
 
 const CHAT_PUBLISH_SOURCE_GUARD_PROJECTION: ProjectionType<ChatMongoDoc> = {
@@ -1017,6 +1021,14 @@ export class MongoChatRepository
       ...(parsed.publishSource.id !== undefined ? { id: this.oid(parsed.publishSource.id) } : {})
     };
 
+    const initialMetadata: Record<string, unknown> = {
+      ...(parsed.appSandboxEnabled !== undefined
+        ? { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled }
+        : {}),
+      ...(parsed.sandboxUserId !== undefined
+        ? { [SANDBOX_USER_ID_CHAT_METADATA_KEY]: parsed.sandboxUserId }
+        : {})
+    };
     const docToCreate: Record<string, unknown> = {
       sourceType: parsed.sourceType,
       appId: this.oid(parsed.sourceId),
@@ -1027,9 +1039,7 @@ export class MongoChatRepository
       source: parsed.source,
       ...(parsed.sourceName !== undefined ? { sourceName: parsed.sourceName } : {}),
       ...(parsed.outLinkUid !== undefined ? { outLinkUid: parsed.outLinkUid } : {}),
-      ...(parsed.appSandboxEnabled !== undefined
-        ? { metadata: { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled } }
-        : {}),
+      ...(Object.keys(initialMetadata).length > 0 ? { metadata: initialMetadata } : {}),
       ...(parsed.genRunId !== undefined
         ? { genRunId: parsed.genRunId, genEpoch: 0, genFinalized: false }
         : {}),
@@ -1082,40 +1092,71 @@ export class MongoChatRepository
       ...(parsed.publishSource.id !== undefined ? { id: this.oid(parsed.publishSource.id) } : {})
     };
 
+    const unsetKeys = [
+      ...(parsed.sourceName === undefined ? ['sourceName'] : []),
+      ...(parsed.outLinkUid === undefined ? ['outLinkUid'] : [])
+    ];
+    const hasSandboxUserId = parsed.sandboxUserId !== undefined;
+    const lit = (value: string) => (hasSandboxUserId ? { $literal: value } : value);
     const setFields: Record<string, unknown> = {
       sourceType: parsed.sourceType,
       appId: this.oid(parsed.sourceId),
-      chatId: parsed.chatId,
+      chatId: lit(parsed.chatId),
       teamId: this.oid(parsed.teamId),
       tmbId: this.oid(parsed.tmbId),
-      publishSource: publishSourceDoc,
+      publishSource: hasSandboxUserId ? { $literal: publishSourceDoc } : publishSourceDoc,
       source: parsed.source,
-      ...(parsed.sourceName !== undefined ? { sourceName: parsed.sourceName } : {}),
-      ...(parsed.outLinkUid !== undefined ? { outLinkUid: parsed.outLinkUid } : {}),
+      ...(parsed.sourceName !== undefined ? { sourceName: lit(parsed.sourceName) } : {}),
+      ...(parsed.outLinkUid !== undefined ? { outLinkUid: lit(parsed.outLinkUid) } : {}),
       updateTime: parsed.now,
       hasBeenRead: false,
-      ...(parsed.appSandboxEnabled !== undefined
-        ? { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: parsed.appSandboxEnabled }
-        : {}),
       ...(parsed.genRunId !== undefined
-        ? { genRunId: parsed.genRunId, genEpoch: 0, genFinalized: false }
+        ? { genRunId: lit(parsed.genRunId), genEpoch: 0, genFinalized: false }
         : {})
     };
-
-    const unsetFields: Record<string, ''> = {
-      ...(parsed.sourceName === undefined ? { sourceName: '' } : {}),
-      ...(parsed.outLinkUid === undefined ? { outLinkUid: '' } : {})
-    };
+    const existing = `$metadata.${SANDBOX_USER_ID_CHAT_METADATA_KEY}`;
+    const update = hasSandboxUserId
+      ? [
+          {
+            $set: {
+              ...setFields,
+              metadata: {
+                $mergeObjects: [
+                  { $cond: [{ $eq: [{ $type: '$metadata' }, 'object'] }, '$metadata', {}] },
+                  {
+                    [SANDBOX_USER_ID_CHAT_METADATA_KEY]: {
+                      $cond: [
+                        {
+                          $and: [{ $eq: [{ $type: existing }, 'string'] }, { $ne: [existing, ''] }]
+                        },
+                        existing,
+                        { $literal: parsed.sandboxUserId }
+                      ]
+                    },
+                    ...(parsed.appSandboxEnabled !== undefined
+                      ? { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled }
+                      : {})
+                  }
+                ]
+              }
+            }
+          },
+          ...(unsetKeys.length > 0 ? [{ $unset: unsetKeys }] : [])
+        ]
+      : {
+          $set: {
+            ...setFields,
+            ...(parsed.appSandboxEnabled !== undefined
+              ? { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: parsed.appSandboxEnabled }
+              : {})
+          },
+          ...(unsetKeys.length > 0
+            ? { $unset: Object.fromEntries(unsetKeys.map((key) => [key, ''])) }
+            : {})
+        };
 
     const res = await this.withUniqueConflict(() =>
-      this.model.updateOne(
-        filter,
-        {
-          $set: setFields,
-          ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
-        },
-        { ...txOpts, ignoreUndefined: true }
-      )
+      this.model.updateOne(filter, update, { ...txOpts, ignoreUndefined: true })
     );
     return (res.matchedCount ?? 0) > 0;
   }

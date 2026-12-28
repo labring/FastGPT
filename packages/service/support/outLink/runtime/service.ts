@@ -37,6 +37,8 @@ import {
   finalizeChatRound,
   type Props as SaveChatProps
 } from '../../../core/chat/saveChat';
+import { SANDBOX_USER_ID_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '../../../core/ai/sandbox/utils/id';
 import { preChatRound, type PreChatRoundResult } from '../../../core/chat/utils/prepare';
 import { dispatchWorkFlow } from '../../../core/workflow/dispatch';
 import {
@@ -395,6 +397,13 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
       obj: ChatRoleEnum.Human,
       value: workflowQuery
     };
+    const normalizedChatUserId = chatUserId?.trim() || undefined;
+    const sandboxUserId = resolveAppSandboxUserId({
+      type: 'channel',
+      appId: String(app._id),
+      outLinkId: String(outLinkConfig._id),
+      uid: normalizedChatUserId
+    });
     const preparedRound = await preChatRound({
       ...chatSource,
       chatId,
@@ -407,6 +416,7 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
       },
       sourceName: outLinkConfig.name,
       outLinkUid: chatUserId,
+      sandboxUserId,
       userContent,
       variables,
       responseChatItemId: messageId
@@ -436,7 +446,8 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
         ...(await getRunningUserInfoByTmbId(app.tmbId)),
         isAnonymousVisitor: true
       },
-      uid: chatUserId || outLinkConfig.tmbId,
+      uid: normalizedChatUserId || sandboxUserId,
+      sandboxUserId,
       chatId: preparedRound.chatId,
       responseChatItemId: preparedRound.responseChatItemId,
       resourceContext: createWorkflowResourceContext({
@@ -512,6 +523,7 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
         memories: system_memories
       },
       metadata: {},
+      systemMetadata: { [SANDBOX_USER_ID_CHAT_METADATA_KEY]: sandboxUserId },
       durationSeconds,
       errorMsg: respondResult.success ? undefined : getErrText(respondResult.error),
       workflowRuntimeSummary

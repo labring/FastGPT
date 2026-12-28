@@ -137,6 +137,8 @@ export type PreChatRoundParams = Omit<
   fixedTitle?: string;
   /** Chat Test 调试本轮节点沙盒开关；仅在 test 来源 preChat 建/改会话时同步落库。 */
   appSandboxEnabled?: boolean;
+  /** 服务端权威沙盒运行主体 ID；首次建会话即落盘至 `metadata.sandboxUserId` 且写后不可变。 */
+  sandboxUserId?: string;
   /** 固定标题语言；无请求上下文的入口缺省并由标题模块回退 zh-CN。 */
   locale?: localeType;
   /** 可选：将首轮自动标题生成延后至 Worker 侧统一入流（防 HTTP/Worker 双写交错）。 */

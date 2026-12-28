@@ -365,10 +365,17 @@ describe('app API key implicit targets through real request handlers', () => {
     expect(writeTicket.error).toBe(AppErrEnum.unAuthApp);
     expect(getSandboxClient).not.toHaveBeenCalled();
 
-    // 2. 单应用 Key 调用沙盒只读接口（getTicket read，可省略 appId）保持正常放行。
-    const readTicket = await Call(sandboxGetTicket, {
+    // 2. 单应用 Key 调用沙盒只读接口（getTicket read，可省略 appId）需匹配对应 customUid；缺省 customUid 跨主体访问被拒绝。
+    const mismatchedReadTicket = await Call(sandboxGetTicket, {
       headers,
       body: { chatId: 'bound-api', channel: 'fs', permission: 'read' }
+    });
+    expect(mismatchedReadTicket.error).toBe(ChatErrEnum.unAuthChat);
+    expect(getSandboxClient).not.toHaveBeenCalled();
+
+    const readTicket = await Call(sandboxGetTicket, {
+      headers,
+      body: { chatId: 'bound-api', customUid: 'customer-42', channel: 'fs', permission: 'read' }
     });
     expect(readTicket.error).toBeUndefined();
     expect(readTicket.data.wsUrl).toMatch(/^wss:\/\/sandbox-proxy\.example\.com\/fs\?ticket=/);

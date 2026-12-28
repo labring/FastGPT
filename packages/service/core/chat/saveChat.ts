@@ -59,7 +59,11 @@ import {
 } from './utils/persistChatFiles';
 import type { ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
-import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  APP_SANDBOX_ENABLED_CHAT_METADATA_KEY,
+  SANDBOX_USER_ID_CHAT_METADATA_KEY
+} from '@fastgpt/global/core/ai/sandbox/constants';
+import { getStoredChatSandboxUserId } from '../ai/sandbox/utils/id';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
 import { chatCheckpointService } from '../workflow/checkpoint/service';
 import type { AnsweringInterruptInput, WorkflowSuspendResult } from '../workflow/checkpoint/type';
@@ -71,6 +75,7 @@ const logger = getLogger(LogCategories.MODULE.CHAT);
 export type ChatSystemMetadata = {
   originIp?: string;
   [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]?: boolean;
+  [SANDBOX_USER_ID_CHAT_METADATA_KEY]?: string;
 };
 
 export type Props = ChatSourceParams & {
@@ -475,6 +480,7 @@ const mergeChatMetadata = ({
   const {
     originIp: _clientOriginIp,
     [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: _clientSandboxEnabled,
+    [SANDBOX_USER_ID_CHAT_METADATA_KEY]: _clientSandboxUserId,
     ...sanitizedClientMetadata
   } = metadata;
 
@@ -490,6 +496,15 @@ const mergeChatMetadata = ({
     merged.originIp = resolvedOriginIp;
   } else {
     delete merged.originIp;
+  }
+
+  // sandboxUserId 写后不可变：优先保留库中既有非空值，缺失时写入服务端权威 systemMetadata，严禁客户端伪造或覆盖。
+  const resolvedSandboxUserId =
+    getStoredChatSandboxUserId(existingMetadata) ?? getStoredChatSandboxUserId(systemMetadata);
+  if (resolvedSandboxUserId !== undefined) {
+    merged[SANDBOX_USER_ID_CHAT_METADATA_KEY] = resolvedSandboxUserId;
+  } else {
+    delete merged[SANDBOX_USER_ID_CHAT_METADATA_KEY];
   }
 
   if (source === ChatSourceEnum.test) {
