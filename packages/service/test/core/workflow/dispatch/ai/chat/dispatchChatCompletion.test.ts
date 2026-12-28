@@ -1,3 +1,7 @@
+import { useLLMResponseAccumulator } from '@fastgpt/service/core/ai/llm/request/hooks/useLLMResponseAccumulator';
+import { createStreamResponse } from '@fastgpt/service/core/ai/llm/request/response/stream';
+import { createCompleteResponse } from '@fastgpt/service/core/ai/llm/request/response/complete';
+import { AiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { dispatchChatCompletion } from '@fastgpt/service/core/workflow/dispatch/ai/chat/dispatchChatCompletion';
@@ -25,7 +29,11 @@ import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/typ
 import { loadRequestMessages } from '@fastgpt/service/core/ai/llm/utils';
 import { stripGeneratedMediaAttachmentAnchors } from '@fastgpt/service/core/ai/llm/mediaAttachmentAnchor';
 import * as moderationChecker from '@fastgpt/service/core/plugin/moderation/checker';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import {
+  createTestWorkflowFileContext,
+  runInTestWorkflowContext,
+  runWithTestWorkflowContext as runWithContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { axios } from '@fastgpt/service/common/api/axios';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
@@ -405,6 +413,186 @@ describe('dispatchChatCompletion media file inputs', () => {
     };
   };
 
+  const cite = '[0123456789abcdef01234567](CITE)';
+  const media =
+    '<video data-cite-ids="0123456789abcdef01234567"></video><audio data-cite-ids="abcdef0123456789abcdef01"></audio>';
+
+  it.each([
+    { source: 'reasoning_content', retain: true },
+    { source: 'reasoning_content', retain: false },
+    { source: 'think', retain: true },
+    { source: 'think', retain: false },
+    { source: 'reasoning_content', retain: false, legacy: true }
+  ])(
+    '关闭角标时，$source 与正文的分片、节点输出和本轮历史按调用方设置 $retain 保留媒体',
+    async ({ source, retain, legacy }) => {
+      fixture.useRealFileFlow = true;
+      fixture.useRealDatasetCite = true;
+      const workflowStreamResponse = vi.fn();
+      requestMock.mockImplementationOnce(async ({ body, onStreaming, onReasoning }) => {
+        const reasoning = `思考${cite}${media}[`;
+        const result = await createStreamResponse({
+          body,
+          response: (async function* () {
+            const tagged = source === 'think';
+            if (!tagged) {
+              for (const reasoning_content of reasoning) {
+                yield { choices: [{ delta: { reasoning_content } }] };
+              }
+            }
+            const prefix = tagged ? `<think>${reasoning}</think>` : '';
+            for (const content of `${prefix}参考${cite}资料${media}`) {
+              yield { choices: [{ delta: { content } }] };
+            }
+          })(),
+          onStreaming,
+          onReasoning
+        });
+        const accumulator = useLLMResponseAccumulator();
+        accumulator.appendResponse(result);
+        return {
+          ...result,
+          completeMessages: [
+            { role: 'assistant', content: '上轮' + cite, reasoning_content: '推理' + cite },
+            { role: 'user', content: '问题' },
+            accumulator.buildAssistantMessage()
+          ],
+          requestId: 'req',
+          usage: { inputTokens: 1, outputTokens: 1 }
+        };
+      });
+      const props = createMediaChatProps({
+        bindFileUrlInput: false,
+        params: { quoteQA: [], aiChatQuoteSettings: { replyLanguage: '中文', showCite: false } }
+      });
+      if (legacy) props.node.inputs.push({ ...AiChatQuoteRole, value: 'user' });
+      const result = await runWithContext(
+        {
+          fileContext: await createTestWorkflowFileContext(),
+          checkIsStopping: () => false,
+          mcpClientMemory: {},
+          workflowStreamResponse
+        },
+        () => dispatchChatCompletion({ ...props, stream: true, retainDatasetCite: retain })
+      );
+      const expected = '参考资料' + (retain ? media : '');
+      const expectedReasoning = '思考' + (retain ? media : '') + '[';
+      const deltas = workflowStreamResponse.mock.calls.map(
+        ([event]) => event.data.choices[0].delta
+      );
+      expect(deltas.map((delta) => delta.content).join('')).toBe(expected);
+      expect(deltas.map((delta) => delta.reasoning_content).join('')).toBe(expectedReasoning);
+      expect(result[DispatchNodeResponseKeyEnum.reasoningText]).toBe(expectedReasoning);
+      expect(result.data?.reasoningText).toBe(expectedReasoning);
+      expect(
+        result.data?.history.map(({ value }) =>
+          'reasoning' in value[0] ? value[0].reasoning?.content : undefined
+        )
+      ).toEqual(['推理' + cite, undefined, expectedReasoning]);
+      expect(result[DispatchNodeResponseKeyEnum.answerText]).toBe(expected);
+      expect(result.data?.answerText).toBe(expected);
+      expect(result[DispatchNodeResponseKeyEnum.toolResponse]).toBe(expected);
+      expect(result.data?.history.map(({ value }) => value[0].text?.content)).toEqual([
+        '上轮' + cite,
+        '问题',
+        expected
+      ]);
+    }
+  );
+
+  it.each([
+    { showCite: true, retain: true, expected: true },
+    { showCite: false, retain: true, expected: false },
+    { showCite: true, retain: false, expected: false },
+    { showCite: false, retain: false, expected: false },
+    { showCite: false, retain: true, expected: true, legacy: true }
+  ])(
+    '角标开关 $showCite、调用方设置 $retain 和旧节点兼容（%#）',
+    async ({ showCite, retain, expected, legacy }) => {
+      fixture.useRealFileFlow = true;
+      fixture.useRealDatasetCite = true;
+      requestMock.mockClear().mockImplementationOnce(async ({ body }) => ({
+        ...(await createCompleteResponse({
+          body,
+          response: {
+            id: 'req',
+            created: 0,
+            object: 'chat.completion',
+            model: 'test',
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                logprobs: null,
+                message: {
+                  role: 'assistant',
+                  content: '联系客户服务' + cite + media,
+                  refusal: null
+                }
+              }
+            ]
+          }
+        })),
+        completeMessages: [],
+        requestId: 'req',
+        usage: { inputTokens: 1, outputTokens: 1 }
+      }));
+      const props = createMediaChatProps({
+        bindFileUrlInput: false,
+        params: {
+          userChatInput: '怎么申请退款？',
+          systemPrompt: '系统提示',
+          aiChatQuoteSettings: { replyLanguage: '英文', showCite },
+          quoteQA: [
+            {
+              id: '0123456789abcdef01234567',
+              datasetId: 'ds',
+              collectionId: 'col',
+              sourceName: '退款规则',
+              chunkIndex: 0,
+              q: '联系客户服务',
+              a: '',
+              updateTime: new Date(),
+              score: []
+            }
+          ]
+        }
+      });
+      if (legacy) {
+        props.node.inputs.push({ ...AiChatQuoteRole, value: 'system' });
+        props.params.aiChatQuoteRole = 'system';
+        props.params.quoteTemplate = '{{q}}';
+        props.params.quotePrompt = '旧模板：{{quote}}';
+      }
+      const result = await runInTestWorkflowContext(() =>
+        dispatchChatCompletion({ ...props, retainDatasetCite: retain })
+      );
+      expect(result.error).toBeUndefined();
+      expect(requestMock).toHaveBeenCalledTimes(1);
+      const body = requestMock.mock.calls[0][0].body;
+      expect(result[DispatchNodeResponseKeyEnum.answerText]).toBe(
+        '联系客户服务' + (expected ? cite : '') + (retain ? media : '')
+      );
+      const outbound = await loadRequestMessages(body);
+      if (legacy) {
+        expect(outbound).toEqual([
+          { role: 'system', content: expect.stringContaining('旧模板：联系客户服务') },
+          { role: 'user', content: '怎么申请退款？' }
+        ]);
+        return;
+      }
+      expect(outbound).toEqual([
+        { role: 'system', content: '系统提示' },
+        { role: 'user', content: expect.stringContaining('怎么申请退款？') }
+      ]);
+      const message = String(outbound[1].content);
+      expect(message).toContain('联系客户服务');
+      expect(message).toContain('- 使用英文回答。');
+      expect(message).not.toContain('## 补充规则');
+      expect(message.includes('(CITE)')).toBe(showCite);
+    }
+  );
+
   it('仅音频文件名命中模型输入审核时在调用模型前拦截，且历史与被过滤附件免审', async () => {
     fixture.useRealFileFlow = true;
     fixture.modelSupportsAudio = true;
@@ -697,6 +885,7 @@ describe('dispatchChatCompletion empty input guard', () => {
 
     const result = await runDispatch({
       userChatInput: '',
+      aiChatQuoteSettings: { replyLanguage: '英文', showCite: false, additionalRules: '补充规则' },
       quoteQA: []
     });
 

@@ -66,9 +66,10 @@ asyncio.run(main())
 ### End-User Identity Isolation (`with_identity`) & Per-Request Overrides
 
 ```python
+# Only app keys support custom_uid. Use a proxy-enabled personal key for auth_proxy.
 user_client = client.with_identity(custom_uid="customer_42")
 
-# Automatically injects default_app_id + customUid into JSON body or query params
+# Automatically injects customUid into JSON body or query params
 histories = user_client.chat.histories.list(page_size=20)
 
 # Derived clients share the parent httpx pool; per-request overrides use request_options

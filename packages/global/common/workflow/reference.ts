@@ -349,6 +349,13 @@ export const mapWorkflowInputReferenceValues = ({
   value: unknown;
   mapValue: (value: unknown, includeCanonicalReferences: boolean) => unknown;
 }): unknown => {
+  // AI 对话的补充规则是纯文本，旧 quotePrompt 仍按工作流变量解析。
+  if (
+    flowNodeType === FlowNodeTypeEnum.chatNode &&
+    input.key === NodeInputKeyEnum.aiChatQuoteSettings
+  )
+    return value;
+
   // 手填选项逐字展示，不能收集或重写其中看起来像引用的文本。
   if (
     flowNodeType === FlowNodeTypeEnum.userSelect &&

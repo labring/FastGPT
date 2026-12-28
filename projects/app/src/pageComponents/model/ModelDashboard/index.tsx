@@ -418,6 +418,7 @@ const ModelDashboard = ({
             flexShrink={0}
             defaultDate={filterProps.dateRange}
             dateRange={filterProps.dateRange}
+            historyLimitDays={channelType === 'team' ? 89 : undefined}
             onSuccess={handleDateRangeChange}
           />
           <SingleSelectFilter

@@ -43,21 +43,21 @@ routes:
 related:
   - "FG-CHAT-HISTORY-FEEDBACK-001"
   - "FG-INFRA-RUNTIME-002"
-baseline: "dd3cc357757bfb7c11a607c279a69a5f73a48c74"
+baseline: "3628e9e0d80c83fd4b8b3a8db698628e73eac999"
 ---
 
 # API customUid 透传与鉴权身份边界
 
 ## 用例简介
 
-接入方后端用同一个 API Key 为多个用户调用应用，通过 customUid 传递使用者身份。本例验证工作流和存档使用该值，同时应用权限仍取实际鉴权成员；authProxy 与 customUid 互斥，代理调用按被代理成员校验权限。
+接入方后端用同一个应用 Key 为多个用户调用应用，通过 customUid 传递使用者身份。本例验证工作流和存档使用该值，应用授权来自绑定关系，个人密钥不能传 customUid；authProxy 与 customUid 互斥，代理调用按被代理成员校验权限。
 
 ## 前置准备
 
-- 脚本配置：按执行 skill 的 `references/api-cases.md` 提供仓库外 `FASTGPT_TEST_FIXTURE`，其中登记本例独立应用、A/B/owner/proxy 凭证引用、跨团队与离职成员、回显模板及主/日志库只读连接。脚本逐行执行所选完整场景，缺少该行必要配置时记录阻塞；写入应用必须登记在 `lifecycle.disposeApps` 且名称以 `FG-TEST-` 开头；结束后经正常会话与应用删除入口回收本轮独立应用、消息和统计。
+- 脚本配置：按执行 skill 的 `references/api-cases.md` 提供仓库外 `FASTGPT_TEST_FIXTURE`，其中登记本例独立应用、A/B/owner/proxy/identityApp 凭证引用、跨团队与离职成员、回显模板及主/日志库只读连接。脚本逐行执行所选完整场景，缺少该行必要配置时记录阻塞；写入应用必须登记在 `lifecycle.disposeApps` 且名称以 `FG-TEST-` 开头；结束后经正常会话与应用删除入口回收本轮独立应用、消息和统计。
 
 - 环境 D0：FastGPT 4.18.0 及以上、真实 App/Redis/Mongo；记录 BASE_URL、部署版本和 RUN=`uid-日期-随机串`。代码沙箱如被回显工作流使用，须已连通；不需要真实模型生成自然语言。
-- 团队 T：有效成员 A、B，B 可读取临时应用 W，但无全应用日志管理权限；另备应用 X（B 可读、A 不可读）和 Y（B 不可读、Kp 创建者可读）。使用团队 owner 创建且 authProxy 已开启的无旧 appId 绑定 Key Kp，以及 A 的普通 Key Ka。凭证仅保存在环境变量中，截图与证据脱敏。
+- 团队 T：有效成员 A、B，B 可读取临时应用 W，但无全应用日志管理权限；另备应用 X（B 可读、A 不可读）和 Y（B 不可读、Kp 创建者可读）。使用团队 owner 创建且 authProxy 已开启的无旧 appId 绑定 Key Kp，A 的个人密钥（可读 W、未开启代理），以及归属 A 且绑定 W 的应用 Key Ka（actors.identityApp）。凭证仅保存在环境变量中，截图与证据脱敏。
 - W：从工作流编辑器变量选择器将系统变量 userId 接到固定回复节点，输出 `RUN + userId`；若使用代码运行节点，仅将该变量映射为输入并原样返回，不读取代码沙箱进程身份。发布后导出配置，记录真实 nodeId/appId/teamId/tmbId。
 - 基本请求：Authorization 为 Ka，body 为 `{"appId":"W","chatId":"RUN-Cx","customUid":"RUN-u1","messages":[{"role":"user","content":"probe"}],"detail":true,"stream":false}`。每个独立变体用新的 chatId，续聊行承接前一步。不要把业务别名 W 直接发送为 ID。
 - 证据：保存请求脱敏副本、HTTP 状态、完整 JSON/SSE、x-request-id（响应提供时）以及下方数据库快照。JSON completions 为根对象，不套统一 data；HTTP 200 的业务 error 或 SSE error 不能算成功。
@@ -84,10 +84,10 @@ db.app_chat_logs.find({ teamId: ObjectId(T), appId: appOid, chatId: { $in: chatI
 | C2 | 基础；新会话；续聊承接 | 同 Ka，分别以 RUN-u1、RUN-u2 开新会话，再以相同 UID 各续聊一轮。 |
 | C3 | 兼容；独立新会话 | customUid 分别省略、null、空字符串；均不传 authProxy。 |
 | C4 | 边界；独立新会话 | 使用包含中文与两侧空格的 UID、1024 个 ASCII 字符、等于 B 的真实 tmbId 的字符串；逐一调用。 |
-| C5 | 异常；各变体从 D0 新 chatId | customUid 为 1025 个 ASCII 字符、数字或对象；另测 customUid=RUN-u1 与合法 authProxy 同传，以及空字符串 customUid 与 authProxy 同传。 |
-| C6 | 权限；D0 新 chatId | Ka 携带 customUid=B.tmbId 请求 X；另用无效 Key、有效 customUid 请求 W。 |
+| C5 | 异常；各变体从 D0 新 chatId | A 的个人密钥传入 customUid 为 1025 个 ASCII 字符、数字或对象；另测 customUid=RUN-u1 与合法 authProxy 同传，以及空字符串 customUid 与 authProxy 同传。 |
+| C6 | 权限；D0 新 chatId | A 的个人密钥对 W 省略 customUid 成功，传入 RUN-u1 或空字符串拒绝，再携带 customUid=B.tmbId 请求 X；另用无效 Key、有效 customUid 请求 W。 |
 | C7 | 代理；使用 Kp，省略 customUid | authProxy 分别只传 B.tmbId、只传 B 的有效 username；两者同时存在时给有效 B.tmbId 和另一成员 username。 |
-| C8 | 代理拒绝；独立新 chatId | Kp 代理一个合法格式但不属于 T/已离职的成员 ID；有效 B.tmbId 请求 B 无权访问的 Y；普通未启用代理 Key 请求合法 authProxy。 |
+| C8 | 代理拒绝；独立新 chatId | Kp 代理一个合法格式但不属于 T/已离职的成员 ID；有效 B.tmbId 请求 B 无权访问的 Y；A 的个人密钥未开启代理，请求合法 authProxy。 |
 
 ## 预期结果
 
@@ -100,6 +100,6 @@ db.app_chat_logs.find({ teamId: ObjectId(T), appId: appOid, chatId: { $in: chatI
 | C3 | 工作流及统计 userId=A.tmbId；outLinkUid 不为有效非空外部 UID；仍能调用。 | 回显与快照；允许缺失/null/空串的兼容存储形态。 |
 | C4 | UID 原值透传，不 trim、不转成 B 的成员身份；1024 字符合法。 | 逐字对比输出与 outLinkUid；B ID 字符串不改变 tmbId=A。 |
 | C5 | 请求入参校验失败，HTTP 400 / code=400；不进入工作流，包括空字符串与 authProxy 同传。 | JSON 校验错误、主库/统计前后差集为空。 |
-| C6 | 原有应用/凭证鉴权拒绝，不能凭 customUid 冒充 B 或绕过无效 Key；不产生新消息。 | 业务拒绝响应及该 chatId 的精确查无记录。 |
+| C6 | 个人密钥仅省略 customUid 时成功，指定使用者或使用无效 Key 均拒绝；不产生新消息。 | 业务拒绝响应及该 chatId 的精确查无记录。 |
 | C7 | 有效成员按 ID/username 解析为 B，工作流 userId=B.tmbId、chats.tmbId=B；ID 与 username 同传只使用 ID。 | 输出与 DB，不能仅凭 Ka/Kp 创建者身份断言。 |
 | C8 | 成员不存在/离职/跨团队、代理成员无应用权限、Key 未开启代理均拒绝；不回退到 Key 创建者执行。 | 拒绝响应与新记录差集。 |

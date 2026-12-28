@@ -294,6 +294,88 @@ describe('support user OpenAPI contracts', () => {
     }
   );
 
+  it.each([
+    {
+      caseName: 'CREATE_TOOL_SECRET with private sharedCount 0',
+      event: AuditEventEnum.CREATE_TOOL_SECRET,
+      metadata: {
+        secretId: objectId,
+        secretName: 'bocha-private',
+        pluginId: 'bocha',
+        source: 'systemTool',
+        sharedCount: 0
+      }
+    },
+    {
+      caseName: 'UPDATE_TOOL_SECRET with shared collaborators and count',
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      metadata: {
+        secretId: objectId,
+        secretName: 'bocha-shared',
+        pluginId: 'bocha',
+        source: 'systemTool',
+        rotatedSecret: true,
+        collaboratorsUpdated: true,
+        sharedCount: 2,
+        tmbList: ['member-a', 'member-b']
+      }
+    },
+    {
+      caseName: 'UPDATE_TOOL_SECRET clearing collaborators to sharedCount 0',
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      metadata: {
+        secretId: objectId,
+        secretName: 'bocha-shared',
+        pluginId: 'bocha',
+        source: 'systemTool',
+        rotatedSecret: false,
+        collaboratorsUpdated: true,
+        sharedCount: 0
+      }
+    }
+  ])('preserves numeric metadata values in list responses for $caseName', ({ event, metadata }) => {
+    const response = AuditListResponseSchema.parse({
+      total: 1,
+      list: [
+        {
+          _id: objectId,
+          sourceMember: { name: '张三', status: TeamMemberStatusEnum.active },
+          event,
+          timestamp: '2026-01-02T00:00:00.000Z',
+          metadata
+        }
+      ]
+    });
+
+    expect(response.list[0].metadata).toEqual(metadata);
+    expect(typeof response.list[0].metadata.sharedCount).toBe('number');
+  });
+
+  it.each([
+    { caseName: 'NaN', invalidValue: Number.NaN },
+    { caseName: 'Infinity', invalidValue: Number.POSITIVE_INFINITY },
+    { caseName: 'null', invalidValue: null },
+    { caseName: 'nested object', invalidValue: { count: 1 } }
+  ])('rejects unsupported metadata value ($caseName) in list responses', ({ invalidValue }) => {
+    const parsed = AuditListResponseSchema.safeParse({
+      total: 1,
+      list: [
+        {
+          _id: objectId,
+          sourceMember: { name: '张三', status: TeamMemberStatusEnum.active },
+          event: AuditEventEnum.CREATE_TOOL_SECRET,
+          timestamp: '2026-01-02T00:00:00.000Z',
+          metadata: { sharedCount: invalidValue }
+        }
+      ]
+    });
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues[0]?.path).toEqual(['list', 0, 'metadata', 'sharedCount']);
+    }
+  });
+
   it('parses inform list, unread summary, and read query', () => {
     expect(GetUserInformListBodySchema.parse({ pageSize: '10', pageNum: '2' })).toEqual({
       pageSize: 10,

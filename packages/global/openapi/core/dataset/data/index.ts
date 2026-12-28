@@ -5,6 +5,7 @@ import {
   UpdateDatasetDataBodySchema,
   DeleteDatasetDataQuerySchema,
   GetQuoteDataBodyRawSchema,
+  GetQuoteDataResponseSchema,
   InsertDataBodySchema,
   InsertImagesBodySchema,
   PushDataBodySchema,
@@ -244,7 +245,12 @@ export const DatasetDataPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '成功返回引用数据和所属集合信息'
+          description: '成功返回引用数据和所属集合最小展示信息',
+          content: {
+            'application/json': {
+              schema: GetQuoteDataResponseSchema
+            }
+          }
         }
       }
     }

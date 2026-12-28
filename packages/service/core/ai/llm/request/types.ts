@@ -9,6 +9,7 @@ import type {
   ChatCompletionMessageToolCall,
   ChatCompletionTool,
   CompletionFinishReason,
+  DatasetCiteMode,
   LLMCompletionUsage,
   StreamResponseType,
   UnStreamResponseType
@@ -57,7 +58,7 @@ export type LLMRequestBodyType<T> = Omit<
   tools?: ChatCompletionTool[];
 
   // Custom field
-  retainDatasetCite?: boolean;
+  retainDatasetCite?: DatasetCiteMode;
   toolCallMode?: 'toolChoice' | 'prompt';
   useVision?: boolean;
   useAudio?: boolean;

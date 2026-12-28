@@ -15,7 +15,7 @@ public final class Identity {
     this.authProxy = authProxy;
   }
 
-  /** Constructs an {@link Identity} scoped to an external end-user ID ({@code customUid}). */
+  /** Constructs an {@link Identity} for an external end user. Requires an app API key. */
   public static Identity customUid(String customUid) {
     if (customUid == null || customUid.trim().isEmpty()) {
       throw new IllegalArgumentException("Identity customUid must not be blank");

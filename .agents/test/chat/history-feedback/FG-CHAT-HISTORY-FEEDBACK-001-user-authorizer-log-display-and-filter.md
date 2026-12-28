@@ -49,7 +49,7 @@ routes:
 related:
   - "FG-INTEGRATION-OPENAPI-001"
   - "FG-CHAT-HISTORY-FEEDBACK-002"
-baseline: "dd3cc357757bfb7c11a607c279a69a5f73a48c74"
+baseline: "3628e9e0d80c83fd4b8b3a8db698628e73eac999"
 ---
 
 # 对话日志使用者与鉴权者的展示、筛选和导出
@@ -63,7 +63,7 @@ baseline: "dd3cc357757bfb7c11a607c279a69a5f73a48c74"
 - API 脚本仅覆盖 C3/C4/C6；C1/C2/C5 的真实页面列、hover、刷新与下载继续按原 UI 步骤执行。`FASTGPT_TEST_FIXTURE` 的 logs 配置登记完整 D1 manifest、精确时间窗、搜索前缀及跨团队应用；logViewer 使用有日志权限的 API Key，N 使用无日志权限的有效 Key。脚本先核验 D1 数据再查询，不用伪造权限错误或参数错误代替鉴权拒绝，配置见执行 skill 的 `references/api-cases.md`。
 
 - 环境：沿用 FG-INTEGRATION-OPENAPI-001 的 D0 资源准备；只复用准备与基础调用，不必重跑其参数/代理矩阵。日志操作用对 W 有日志读取权限的登录成员 L，并准备无该权限的成员 N。
-- 在独立 W 生成清单 D1：R1=A 鉴权/无 customUid；R2=A/RUN-u1；R3=A/RUN-u2；R4=B/RUN-u1；R5=A/customUid=B.tmbId。另在受保护分享链接下让有 W 权限的成员 B 访问生成 R6；旧分享访客夹具 R7 的 tmbId=A、outLinkUid=B.tmbId、source=share，用于验证旧展示语义，夹具仅限独立测试库并记录原始 BSON。
+- 使用归属 A、B 且分别绑定同一独立应用 W 的应用 Key 生成清单 D1：R1=A 鉴权/无 customUid；R2=A/RUN-u1；R3=A/RUN-u2；R4=B/RUN-u1；R5=A/customUid=B.tmbId。另在受保护分享链接下让有 W 权限的成员 B 访问生成 R6；旧分享访客夹具 R7 的 tmbId=A、outLinkUid=B.tmbId、source=share，用于验证旧展示语义，夹具仅限独立测试库并记录原始 BSON。
 - 每条记录独立 chatId，一次成功运行并等待 app_chat_logs 可见。为 R2 加一个有效好评，为 R3 的 chatId 加搜索前缀，记录时间窗和精确 manifest `{chatId,tmbId,outLinkUid,source}`。不要依赖列表默认排序推断归属。
 - 观察查询复用 OPENAPI-001；UI 入口为“应用详情 → 对话日志”，依据可见的“使用者”“鉴权者”、列设置和筛选菜单定位，不假造 selector。启用会话 ID 列用于将 UI 行与 manifest 对应。
 - 默认列用全新测试成员偏好，或先保存再恢复其列配置。getLogKeys/updateLogKeys 的 appId、logKeys 按契约提交；XLSX 从页面导出，保留其 sourcesMap/title/logKeys 请求，避免手造错误表头。

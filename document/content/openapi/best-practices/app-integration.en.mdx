@@ -46,6 +46,12 @@ export FASTGPT_APP_KEY='YOUR_APP_API_KEY'
 
 ## 2. Map your users
 
+Only app keys support `customUid`. Sending it with a personal key returns the following message.
+
+`Personal API keys cannot use the customUid parameter. Use an app API key instead.`
+
+Switch to an app key bound to the same app. Keep the original `chatId` and `customUid` when continuing a conversation.
+
 Pass a stable user identifier from your platform as `customUid`. You do not need to create a FastGPT team member for every user.
 
 | Field       | Purpose                                            | Example                        |
