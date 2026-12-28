@@ -53,6 +53,11 @@ import {
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
+import {
+  assertActiveMemberInTx,
+  withMemberResourceWriteBarrier,
+  type MemberWriteBarrierCheckMode
+} from '../../../support/user/memberWriteBarrier';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetRepoToken);
@@ -208,6 +213,7 @@ export const createApiDatasetCollection = async ({
   teamId,
   tmbId,
   dataset,
+  memberWriteCheckMode = 'active',
   // 请求体 parentId 被忽略（V2 本地树镜像 server 树），仅显式传入的 targetParentId 生效（供 V1 路由使用）
   parentId: _requestParentId,
   targetParentId,
@@ -221,6 +227,7 @@ export const createApiDatasetCollection = async ({
     modelAuthContext?: DatasetModelAuthContext;
     teamId: string;
     tmbId: string;
+    memberWriteCheckMode?: MemberWriteBarrierCheckMode;
     /** 仅供 V1 内部调用指定落位，V2 HTTP 入参不开放此字段。 */
     targetParentId?: CreateApiCollectionV2BodyType['parentId'];
     dataset: DatasetEntityType & {
@@ -594,7 +601,13 @@ export const createApiDatasetCollection = async ({
     ...parentOptions,
     inheritPermissionOf,
     insertFolders: (docs) =>
-      bulkInsertFolderCollections({ teamId, tmbId, datasetId: String(dataset._id), docs })
+      bulkInsertFolderCollections({
+        teamId,
+        tmbId,
+        datasetId: String(dataset._id),
+        docs,
+        memberWriteCheckMode
+      })
   });
   successCount += folderResult.createdIds.length;
   failedCount += folderResult.failedIds.length + folderResult.skippedIds.length;
@@ -665,37 +678,51 @@ export const createApiDatasetCollection = async ({
     });
     let createdCollectionIds: string[] = [];
     try {
-      const result = await runInTransaction(
-        (tx) =>
-          createApiFileCollectionsBatch({
-            dataset,
-            files: writable.map(({ record, parentId }) => ({
-              name: record.name,
-              apiFileId: record.apiFileId,
-              // 归一：无 server 父级时不写该字段，与单条路径 createOneCollection 的落库形态一致
-              apiFileParentId: record.apiFileParentId ?? undefined,
-              parentId: parentId ?? undefined,
-              inheritPermission: inheritPermissionOf(record),
-              permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
-              metadata: { relatedImgId: record.apiFileId }
-            })),
-            createCollectionParams: {
-              ...body,
-              tags: requestedTags,
-              teamId,
-              tmbId,
-              type: DatasetCollectionTypeEnum.apiFile,
-              customPdfParse
+      const result = await withMemberResourceWriteBarrier({
+        teamId,
+        tmbId,
+        fn: (barrier) =>
+          runInTransaction(
+            async (tx) => {
+              const batchRes = await createApiFileCollectionsBatch({
+                dataset,
+                files: writable.map(({ record, parentId }) => ({
+                  name: record.name,
+                  apiFileId: record.apiFileId,
+                  // 归一：无 server 父级时不写该字段，与单条路径 createOneCollection 的落库形态一致
+                  apiFileParentId: record.apiFileParentId ?? undefined,
+                  parentId: parentId ?? undefined,
+                  inheritPermission: inheritPermissionOf(record),
+                  permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
+                  metadata: { relatedImgId: record.apiFileId }
+                })),
+                createCollectionParams: {
+                  ...body,
+                  tags: requestedTags,
+                  teamId,
+                  tmbId,
+                  type: DatasetCollectionTypeEnum.apiFile,
+                  customPdfParse
+                },
+                modelAuthContext,
+                tx
+              });
+              await assertActiveMemberInTx({
+                teamId,
+                tmbId,
+                tx,
+                mode: memberWriteCheckMode
+              });
+              barrier.assertValid();
+              return batchRes;
             },
-            modelAuthContext,
-            tx
-          }),
-        // 整批（4w 量级）一个事务，默认 60s 提交上限不够
-        {
-          ...withMongoCommitTimeout(txRepos),
-          timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS
-        }
-      );
+            // 整批（4w 量级）一个事务，默认 60s 提交上限不够
+            {
+              ...withMongoCommitTimeout(txRepos),
+              timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS
+            }
+          )
+      });
       successCount += writable.length;
       createdCollectionIds = result.collectionIds;
     } catch (error) {

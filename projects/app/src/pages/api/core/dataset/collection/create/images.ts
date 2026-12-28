@@ -26,6 +26,7 @@ import { validateUploadFile } from '@fastgpt/service/common/s3/validation/upload
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
+import { resolveMemberWriteCheckModeFromAuthType } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';
 import { addDays } from 'date-fns';
@@ -53,7 +54,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       bodySchema: CreateImageCollectionFormSchema
     }).body;
 
-    const { dataset, teamId, tmbId, isRoot } = await authDatasetCollectionCreate({
+    const { dataset, teamId, tmbId, isRoot, authType } = await authDatasetCollectionCreate({
       datasetId,
       parentId,
       req,
@@ -128,6 +129,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       dataset,
       imageIds,
       modelAuthContext: { modelHandle, authorizedIds },
+      memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType),
       createCollectionParams: {
         parentId,
         teamId,

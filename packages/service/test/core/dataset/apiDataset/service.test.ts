@@ -20,7 +20,8 @@ const {
   mockRunInTransaction,
   mockEnqueueDatasetPermissionSync,
   mockLoggerWarn,
-  mockLoggerError
+  mockLoggerError,
+  mockFindActiveMemberId
 } = vi.hoisted(() => ({
   actualRunInTransaction: {
     current: undefined as typeof import('@fastgpt/dal/db/transaction').runInTransaction | undefined
@@ -37,7 +38,8 @@ const {
   mockRunInTransaction: vi.fn(),
   mockEnqueueDatasetPermissionSync: vi.fn(),
   mockLoggerWarn: vi.fn(),
-  mockLoggerError: vi.fn()
+  mockLoggerError: vi.fn(),
+  mockFindActiveMemberId: vi.fn(async ({ id }: { id: string }) => id)
 }));
 
 vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
@@ -61,8 +63,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       updateSyncScope: mockUpdateSyncScope
     }
   });
-  return createDalRepoContainerMock({
+  const withTeamMember = createDalRepoContainerMock({
     actual: withDataset,
+    tokenName: 'TeamMemberRepository',
+    overrides: {
+      findActiveIdByIdAndTeam: mockFindActiveMemberId
+    }
+  });
+  return createDalRepoContainerMock({
+    actual: withTeamMember,
     tokenName: 'DatasetCollectionRepository',
     overrides: {
       listApiCollectionsForImport: mockListApiCollectionsForImport,

@@ -1,4 +1,5 @@
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
+import { resolveMemberWriteCheckModeFromAuthType } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { createOneCollection } from '@fastgpt/service/core/dataset/collection/controller';
 import { NextAPI } from '@/service/middleware/entry';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
@@ -15,7 +16,7 @@ import {
 async function handler(req: ApiRequestProps): Promise<CreateCollectionResponseType> {
   const body = parseApiInput({ req, bodySchema: CreateCollectionBodySchema }).body;
 
-  const { teamId, tmbId, dataset } = await authDatasetCollectionCreate({
+  const { teamId, tmbId, authType, dataset } = await authDatasetCollectionCreate({
     req,
     authToken: true,
     authApiKey: true,
@@ -29,7 +30,8 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionResponseTy
     inheritPermission:
       body.type === DatasetCollectionTypeEnum.folder ? body.inheritPermission : true,
     teamId,
-    tmbId
+    tmbId,
+    memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType)
   });
 
   void addAuditLog(

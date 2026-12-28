@@ -1,5 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
+import { resolveMemberWriteCheckModeFromAuthType } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
@@ -35,7 +36,7 @@ async function handler(
   const filename = query.filename.split(/[\\/]/).pop() ?? query.filename;
 
   // 在消费请求头大小或读取文件流前完成权限校验，避免未授权请求探测容量上限或占用对象存储上传带宽。
-  const { teamId, tmbId } = query.parentId
+  const { teamId, tmbId, authType } = query.parentId
     ? await authSkillNode({
         req,
         authToken: true,
@@ -75,7 +76,8 @@ async function handler(
     tmbId,
     packageStream: req,
     contentLength,
-    parentId: query.parentId || null
+    parentId: query.parentId || null,
+    memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType)
   });
 
   updateParentFoldersUpdateTime({ parentId: query.parentId });

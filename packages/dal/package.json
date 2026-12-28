@@ -21,6 +21,7 @@
     "./redis/session/oauth/oauthGrant": "./redis/session/oauth/oauthGrant.ts",
     "./redis/lease/chat/chatGenerationLease": "./redis/lease/chat/chatGenerationLease.ts",
     "./redis/lease/chat/streamResume": "./redis/lease/chat/streamResume.ts",
+    "./redis/lease/memberWriteBarrier": "./redis/lease/memberWriteBarrier.ts",
     "./redis/lease/quotaLock": "./redis/lease/quotaLock.ts",
     "./redis/caches/lease": "./redis/caches/lease.ts",
     "./redis/caches/sandboxArchiveRun": "./redis/caches/sandboxArchiveRun.ts",

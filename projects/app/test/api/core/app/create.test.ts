@@ -31,6 +31,7 @@ import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
@@ -934,6 +935,9 @@ describe('commercial template app creation avatar lifecycle', () => {
       // 2. 混合模式下携带缺失模型引用（需 AIModelRepoToken）与 S3 copyAvatar：
       // AIModelRepoToken 已适配 OceanBase，头像复制后事务应统一路由至主方言并在 OB 内查询已删模型。
       const { db, queries } = createMockOceanBaseKysely((query) => {
+        if (query.sql.includes('from `team_members`')) {
+          return { rows: [{ _id: owner.tmbId }] };
+        }
         if (query.sql.toLowerCase().includes('count(*)')) {
           return { rows: [{ total: 0 }] };
         }
@@ -993,6 +997,7 @@ describe('commercial template app creation avatar lifecycle', () => {
           .find((call) => call[1]?.repos?.includes(AIModelRepoToken));
         expect(appCreateCall).toBeDefined();
         expect(appCreateCall?.[1]?.repos).toEqual([
+          TeamMemberRepoToken,
           AppRepoToken,
           ResourcePermissionRepoToken,
           AppVersionRepoToken,

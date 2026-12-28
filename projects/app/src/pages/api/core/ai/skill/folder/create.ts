@@ -7,6 +7,7 @@ import {
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   createSkillFolder,
   updateParentFoldersUpdateTime
@@ -14,6 +15,11 @@ import {
 import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
+import {
+  assertActiveMemberInTx,
+  resolveMemberWriteCheckModeFromAuthType,
+  withMemberResourceWriteBarrier
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import {
   CreateSkillFolderBodySchema,
@@ -37,7 +43,7 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
   }
 
   // If parentId is provided, verify write permission on the parent; otherwise check team permission
-  const { teamId, tmbId } = parentId
+  const { teamId, tmbId, authType } = parentId
     ? await authSkillNode({
         req,
         skillId: parentId,
@@ -52,33 +58,47 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
         per: TeamSkillCreatePermissionVal
       });
 
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
   // Create the folder within a transaction and copy collaborators from parent
-  const folderId = await runInTransaction(
-    async (tx) => {
-      const folder = await createSkillFolder(
-        {
-          name,
-          description,
-          parentId,
-          teamId,
-          tmbId,
-          inheritPermission
+  const folderId = await withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      runInTransaction(
+        async (tx) => {
+          await assertActiveMemberInTx({
+            teamId,
+            tmbId,
+            tx,
+            mode: memberWriteCheckMode
+          });
+
+          const folder = await createSkillFolder(
+            {
+              name,
+              description,
+              parentId,
+              teamId,
+              tmbId,
+              inheritPermission
+            },
+            tx
+          );
+
+          // Create default collaborators (copy from parent if exists)
+          await createResourceDefaultCollaborators({
+            tmbId,
+            tx,
+            resource: folder,
+            resourceType: PerResourceTypeEnum.agentSkill
+          });
+          barrier.assertValid();
+
+          return folder._id.toString();
         },
-        tx
-      );
-
-      // Create default collaborators (copy from parent if exists)
-      await createResourceDefaultCollaborators({
-        tmbId,
-        tx,
-        resource: folder,
-        resourceType: PerResourceTypeEnum.agentSkill
-      });
-
-      return folder._id.toString();
-    },
-    { repos: [AgentSkillRepoToken, ResourcePermissionRepoToken] }
-  );
+        { repos: [TeamMemberRepoToken, AgentSkillRepoToken, ResourcePermissionRepoToken] }
+      )
+  });
 
   updateParentFoldersUpdateTime({ parentId });
 

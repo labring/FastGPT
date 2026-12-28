@@ -1,0 +1,688 @@
+import { randomUUID } from 'node:crypto';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
+import {
+  RedisLeaseAcquireError,
+  RedisLeaseLostError,
+  type RedisLeaseContext
+} from '../caches/lease';
+import { getConfiguredRedisRuntime } from '../runtime/connection';
+import {
+  RedisError,
+  RedisInvalidArgumentError,
+  RedisInvalidResponseError
+} from '../runtime/errors';
+import { createRedisLogicalKey } from '../runtime/keyspace';
+import { NonNegativeSafeIntegerSchema } from '../runtime/schema';
+import { parsePositiveInteger } from '../runtime/validation';
+import type { RedisCacheLogger } from '../types';
+
+type MemberWriteBarrierLogger = RedisCacheLogger<'warn'>;
+type MemberWriteBarrierRedis = Pick<RedisCacheAdapter, 'evalScript'>;
+
+const silentLogger: MemberWriteBarrierLogger = {
+  warn: () => undefined
+};
+
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+export const MEMBER_WRITE_BARRIER_WRITE_TTL_MS = 30_000;
+export const MEMBER_WRITE_BARRIER_FENCE_TTL_MS = 30_000;
+export const MEMBER_WRITE_BARRIER_DRAIN_TIMEOUT_MS = 5_000;
+export const MEMBER_WRITE_BARRIER_WAIT_FENCE_TIMEOUT_MS = 10_000;
+export const MEMBER_WRITE_BARRIER_POLL_INTERVAL_MS = 25;
+
+// 1. 若离职栅栏存在立即拒绝新写入；否则以 Redis 服务端 TIME 清理超时残骸并登记当前在途 token。
+const ENTER_WRITE_SCRIPT = `
+-- member-write-barrier:enter-write
+if redis.call("EXISTS", KEYS[1]) == 1 then
+  return 0
+end
+local clock = redis.call("TIME")
+local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+local ttl = tonumber(ARGV[2])
+redis.call("ZREMRANGEBYSCORE", KEYS[2], "-inf", now)
+redis.call("ZADD", KEYS[2], now + ttl, ARGV[1])
+local last = redis.call("ZREVRANGE", KEYS[2], 0, 0, "WITHSCORES")
+if last[2] then
+  redis.call("PEXPIREAT", KEYS[2], last[2])
+end
+return 1
+`;
+
+// 2. 仅当在途 token 仍在且按 Redis 服务端 TIME 未过期时延长 TTL；不拦截早于栅栏进入的在途写入。
+const RENEW_WRITE_SCRIPT = `
+-- member-write-barrier:renew-write
+local clock = redis.call("TIME")
+local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+local expires = redis.call("ZSCORE", KEYS[1], ARGV[1])
+if not expires then
+  return 0
+end
+if tonumber(expires) <= now then
+  redis.call("ZREM", KEYS[1], ARGV[1])
+  return 0
+end
+local ttl = tonumber(ARGV[2])
+redis.call("ZADD", KEYS[1], now + ttl, ARGV[1])
+local last = redis.call("ZREVRANGE", KEYS[1], 0, 0, "WITHSCORES")
+if last[2] then
+  redis.call("PEXPIREAT", KEYS[1], last[2])
+end
+return 1
+`;
+
+// 3. 精确移除自身在途 token，并同步收敛 ZSET 过期时间或删除空集合。
+const EXIT_WRITE_SCRIPT = `
+-- member-write-barrier:exit-write
+local removed = redis.call("ZREM", KEYS[1], ARGV[1])
+local last = redis.call("ZREVRANGE", KEYS[1], 0, 0, "WITHSCORES")
+if last[2] then
+  redis.call("PEXPIREAT", KEYS[1], last[2])
+else
+  redis.call("DEL", KEYS[1])
+end
+return removed
+`;
+
+// 4. 原子抢占或续租离职栅栏，并按 Redis 服务端 TIME 清理超时在途残骸后返回剩余在途数。
+//    ARGV[3] == "1" 允许首次建栅栏；ARGV[3] == "0" 要求当前已由本 fenceToken 持有（失租返回 -2，被他人占用返回 -1）。
+const ACQUIRE_OR_RENEW_FENCE_AND_COUNT_INFLIGHT_SCRIPT = `
+-- member-write-barrier:acquire-or-renew-fence
+local current = redis.call("GET", KEYS[1])
+if current then
+  if current ~= ARGV[1] then
+    return -1
+  end
+elseif ARGV[3] ~= "1" then
+  return -2
+end
+local ttl = tonumber(ARGV[2])
+redis.call("SET", KEYS[1], ARGV[1], "PX", ttl)
+local clock = redis.call("TIME")
+local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+redis.call("ZREMRANGEBYSCORE", KEYS[2], "-inf", now)
+local remaining = redis.call("ZCARD", KEYS[2])
+if remaining == 0 then
+  redis.call("DEL", KEYS[2])
+end
+return remaining
+`;
+
+// 5. 仅当 fenceKey 仍等于自身 fenceToken 时删除，避免误删后续持有者。
+const RELEASE_FENCE_SCRIPT = `
+-- member-write-barrier:release-fence
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+export class MemberWriteBarrierFencedError extends RedisError {
+  constructor({ teamId, tmbId }: { teamId: string; tmbId: string }) {
+    super({
+      message: `Member write barrier is fenced for team=${teamId} tmb=${tmbId}`,
+      code: 'MEMBER_WRITE_BARRIER_FENCED'
+    });
+  }
+}
+
+export class MemberWriteBarrierFenceUnavailableError extends RedisError {
+  constructor({ teamId, tmbId }: { teamId: string; tmbId: string }) {
+    super({
+      message: `Timed out waiting for member leave write fence for team=${teamId} tmb=${tmbId}`,
+      code: 'MEMBER_WRITE_BARRIER_FENCE_UNAVAILABLE'
+    });
+  }
+}
+
+export class MemberWriteBarrierDrainTimeoutError extends RedisError {
+  constructor({ teamId, tmbId, remaining }: { teamId: string; tmbId: string; remaining: number }) {
+    super({
+      message: `Timed out draining ${remaining} in-flight member writes for team=${teamId} tmb=${tmbId}`,
+      code: 'MEMBER_WRITE_BARRIER_DRAIN_TIMEOUT'
+    });
+  }
+}
+
+export type MemberWriteBarrierTarget = {
+  teamId: string;
+  tmbId: string;
+};
+
+export type MemberWriteBarrierOptions = {
+  redis?: MemberWriteBarrierRedis;
+  /** 可选日志端口；缺省惰性复用当前已配置 `RedisRuntime` 的 logger，保持 DAL 零 OTel 直接依赖。 */
+  logger?: MemberWriteBarrierLogger;
+};
+
+export type WithWriteSlotOptions<T> = MemberWriteBarrierTarget & {
+  ttlMs?: number;
+  renewIntervalMs?: number;
+  fn: (context: RedisLeaseContext) => Promise<T>;
+};
+
+export type WithLeaveFenceOptions<T> = MemberWriteBarrierTarget & {
+  ttlMs?: number;
+  renewIntervalMs?: number;
+  drainTimeoutMs?: number;
+  waitFenceTimeoutMs?: number;
+  pollIntervalMs?: number;
+  /** 等待被其他离职流程占用的栅栏期间每轮触发，可用于提前复核成员状态并发变更。 */
+  onFenceContention?: () => Promise<void>;
+  fn: (context: RedisLeaseContext) => Promise<T>;
+};
+
+const parseMemberTarget = ({
+  teamId,
+  tmbId,
+  operation
+}: MemberWriteBarrierTarget & { operation: string }) => {
+  const normalizedTeamId =
+    typeof teamId === 'string' && teamId.trim().length > 0 ? normalizeEntityId(teamId.trim()) : '';
+  const normalizedTmbId =
+    typeof tmbId === 'string' && tmbId.trim().length > 0 ? normalizeEntityId(tmbId.trim()) : '';
+  if (!normalizedTeamId || !normalizedTmbId) {
+    throw new RedisInvalidArgumentError({
+      operation,
+      message: 'teamId and tmbId must be non-empty strings'
+    });
+  }
+  return { teamId: normalizedTeamId, tmbId: normalizedTmbId };
+};
+
+/** 生成成员离职排空栅栏的逻辑 key（按归一化 `teamId + tmbId` 物理隔离，绝不跨成员互斥）。 */
+export const getMemberWriteFenceKey = (target: MemberWriteBarrierTarget) => {
+  const { teamId, tmbId } = parseMemberTarget({
+    ...target,
+    operation: 'memberWriteBarrier.key'
+  });
+  return createRedisLogicalKey({
+    namespace: 'member-write-fence',
+    segments: [teamId, tmbId]
+  });
+};
+
+/** 生成成员在途资源写入 ZSET 的逻辑 key（按归一化 `teamId + tmbId` 物理隔离）。 */
+export const getMemberWriteInflightKey = (target: MemberWriteBarrierTarget) => {
+  const { teamId, tmbId } = parseMemberTarget({
+    ...target,
+    operation: 'memberWriteBarrier.key'
+  });
+  return createRedisLogicalKey({
+    namespace: 'member-write-inflight',
+    segments: [teamId, tmbId]
+  });
+};
+
+const parseNonNegativeInteger = ({
+  value,
+  operation,
+  field
+}: {
+  value: unknown;
+  operation: string;
+  field: string;
+}) => {
+  const parsed = NonNegativeSafeIntegerSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new RedisInvalidArgumentError({
+      operation,
+      message: `${field} must be a non-negative safe integer`
+    });
+  }
+  return parsed.data;
+};
+
+const parseHeartbeatTiming = ({
+  ttlMs,
+  renewIntervalMs,
+  operation
+}: {
+  ttlMs: number;
+  renewIntervalMs?: number;
+  operation: string;
+}) => {
+  const parsedTtlMs = parsePositiveInteger({ value: ttlMs, operation, field: 'ttlMs' });
+  const parsedRenewIntervalMs = parsePositiveInteger({
+    value: renewIntervalMs ?? Math.max(1, Math.floor(parsedTtlMs / 6)),
+    operation,
+    field: 'renewIntervalMs'
+  });
+  // 心跳间隔必须严格小于 TTL / 3，确保单次续租抖动仍有足够缓冲窗口。
+  if (parsedRenewIntervalMs * 3 >= parsedTtlMs) {
+    throw new RedisInvalidArgumentError({
+      operation,
+      message: 'renewIntervalMs must be strictly smaller than ttlMs / 3'
+    });
+  }
+  return { parsedTtlMs, parsedRenewIntervalMs };
+};
+
+const sleepMs = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, Math.max(0, Math.min(ms, MAX_TIMER_DELAY_MS)));
+  });
+
+/**
+ * 团队成员级读-写屏障（Redis 共享在途计数 + 离职排空栅栏）。
+ *
+ * - 资源创建侧调用 `withWriteSlot`：同成员多路并发互不阻塞，跨成员完全隔离；命中离职栅栏立即拒绝。
+ * - 离职侧调用 `withLeaveFence`：先立栅栏拦截所有新创建，再轮询等待先进入的在途创建全部退出后执行离职事务。
+ */
+export class MemberWriteBarrier {
+  private readonly redis: MemberWriteBarrierRedis;
+  private readonly logger?: MemberWriteBarrierLogger;
+
+  constructor({ redis = redisCacheAdapter, logger }: MemberWriteBarrierOptions = {}) {
+    this.redis = redis;
+    this.logger = logger;
+  }
+
+  private getLogger(): MemberWriteBarrierLogger {
+    return this.logger ?? getConfiguredRedisRuntime()?.getLogger() ?? silentLogger;
+  }
+
+  /**
+   * 登记单个在途资源写槽位并维持心跳续租：
+   * - 同成员并发写入完全共享不互斥；
+   * - 若成员已被离职栅栏拦截，直接抛出 `MemberWriteBarrierFencedError`；
+   * - 结束时在 `finally` 释放 token，释放失败仅记 warn 不遮蔽主结果。
+   */
+  async withWriteSlot<T>({
+    teamId,
+    tmbId,
+    ttlMs = MEMBER_WRITE_BARRIER_WRITE_TTL_MS,
+    renewIntervalMs,
+    fn
+  }: WithWriteSlotOptions<T>): Promise<T> {
+    const operation = 'memberWriteBarrier.writeSlot';
+    const target = parseMemberTarget({ teamId, tmbId, operation });
+    const { parsedTtlMs, parsedRenewIntervalMs } = parseHeartbeatTiming({
+      ttlMs,
+      renewIntervalMs,
+      operation
+    });
+    const fenceKey = getMemberWriteFenceKey(target);
+    const inflightKey = getMemberWriteInflightKey(target);
+    const label = `member-write-slot:${target.teamId}:${target.tmbId}`;
+    const token = randomUUID();
+
+    const acquireStartedAt = Date.now();
+    let enteredRaw: unknown;
+    try {
+      enteredRaw = await this.redis.evalScript({
+        script: ENTER_WRITE_SCRIPT,
+        keys: [fenceKey, inflightKey],
+        args: [token, parsedTtlMs]
+      });
+    } catch (error) {
+      this.getLogger().warn('Member write barrier slot enter failed', {
+        key: inflightKey,
+        label,
+        error
+      });
+      throw new RedisLeaseAcquireError({ key: inflightKey, label, cause: error });
+    }
+
+    if (enteredRaw !== 0 && enteredRaw !== 1) {
+      throw new RedisInvalidResponseError({
+        operation,
+        message: 'Member write barrier enter script returned an unsupported response'
+      });
+    }
+    if (enteredRaw === 0) {
+      throw new MemberWriteBarrierFencedError(target);
+    }
+
+    return this.runWithHeartbeat({
+      key: inflightKey,
+      label,
+      ttlMs: parsedTtlMs,
+      renewIntervalMs: parsedRenewIntervalMs,
+      initialExpiresAt: acquireStartedAt + parsedTtlMs,
+      renew: async () => {
+        const renewed = await this.redis.evalScript({
+          script: RENEW_WRITE_SCRIPT,
+          keys: [inflightKey],
+          args: [token, parsedTtlMs]
+        });
+        if (renewed !== 0 && renewed !== 1) {
+          throw new RedisInvalidResponseError({
+            operation,
+            message: 'Member write barrier renew script returned an unsupported response'
+          });
+        }
+        return renewed === 1;
+      },
+      release: async () => {
+        await this.redis.evalScript({
+          script: EXIT_WRITE_SCRIPT,
+          keys: [inflightKey],
+          args: [token]
+        });
+      },
+      fn
+    });
+  }
+
+  /**
+   * 抢占成员离职排空栅栏，拦截所有后续新创建，排空先进入的在途写入后在心跳保护下执行离职临界区。
+   * 排空超时、失租或业务异常均会在 `finally` 中仅释放自身 `fenceToken`，绝不误删他人栅栏。
+   */
+  async withLeaveFence<T>({
+    teamId,
+    tmbId,
+    ttlMs = MEMBER_WRITE_BARRIER_FENCE_TTL_MS,
+    renewIntervalMs,
+    drainTimeoutMs = MEMBER_WRITE_BARRIER_DRAIN_TIMEOUT_MS,
+    waitFenceTimeoutMs = MEMBER_WRITE_BARRIER_WAIT_FENCE_TIMEOUT_MS,
+    pollIntervalMs = MEMBER_WRITE_BARRIER_POLL_INTERVAL_MS,
+    onFenceContention,
+    fn
+  }: WithLeaveFenceOptions<T>): Promise<T> {
+    const operation = 'memberWriteBarrier.leaveFence';
+    const target = parseMemberTarget({ teamId, tmbId, operation });
+    const { parsedTtlMs, parsedRenewIntervalMs } = parseHeartbeatTiming({
+      ttlMs,
+      renewIntervalMs,
+      operation
+    });
+    const parsedDrainTimeoutMs = parsePositiveInteger({
+      value: drainTimeoutMs,
+      operation,
+      field: 'drainTimeoutMs'
+    });
+    const parsedWaitFenceTimeoutMs = parseNonNegativeInteger({
+      value: waitFenceTimeoutMs,
+      operation,
+      field: 'waitFenceTimeoutMs'
+    });
+    const parsedPollIntervalMs = parsePositiveInteger({
+      value: pollIntervalMs,
+      operation,
+      field: 'pollIntervalMs'
+    });
+
+    const fenceKey = getMemberWriteFenceKey(target);
+    const inflightKey = getMemberWriteInflightKey(target);
+    const label = `member-leave-fence:${target.teamId}:${target.tmbId}`;
+    const fenceToken = randomUUID();
+
+    const evalFenceScript = async (allowCreate: 0 | 1): Promise<number> => {
+      const raw = await this.redis.evalScript({
+        script: ACQUIRE_OR_RENEW_FENCE_AND_COUNT_INFLIGHT_SCRIPT,
+        keys: [fenceKey, inflightKey],
+        args: [fenceToken, parsedTtlMs, allowCreate]
+      });
+      if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < -2) {
+        throw new RedisInvalidResponseError({
+          operation,
+          message: 'Member write barrier fence script returned an unsupported response'
+        });
+      }
+      return raw;
+    };
+
+    const releaseFence = async () => {
+      try {
+        await this.redis.evalScript({
+          script: RELEASE_FENCE_SCRIPT,
+          keys: [fenceKey],
+          args: [fenceToken]
+        });
+      } catch (error) {
+        this.getLogger().warn('Member write barrier fence release failed', {
+          key: fenceKey,
+          label,
+          error
+        });
+      }
+    };
+
+    // 1. 抢占离职栅栏：被其他离职流程占用时有界等待，Redis 故障 fail-closed 不重试。
+    const waitFenceDeadline = Date.now() + parsedWaitFenceTimeoutMs;
+    let fenceExpiresAt = 0;
+    let remainingInflight = -1;
+    while (true) {
+      const attemptStartedAt = Date.now();
+      let count: number;
+      try {
+        count = await evalFenceScript(1);
+      } catch (error) {
+        this.getLogger().warn('Member write barrier fence acquire failed', {
+          key: fenceKey,
+          label,
+          error
+        });
+        throw new RedisLeaseAcquireError({ key: fenceKey, label, cause: error });
+      }
+      if (count >= 0) {
+        fenceExpiresAt = attemptStartedAt + parsedTtlMs;
+        remainingInflight = count;
+        break;
+      }
+
+      if (onFenceContention) {
+        await onFenceContention();
+      }
+
+      const remainingWaitMs = waitFenceDeadline - Date.now();
+      if (remainingWaitMs <= 0) {
+        throw new MemberWriteBarrierFenceUnavailableError(target);
+      }
+      await sleepMs(Math.min(parsedPollIntervalMs, remainingWaitMs));
+    }
+
+    // 2. 排空先于栅栏进入的全部在途创建：期间持续以严格 token 匹配续租 fence，防止长排空失租。
+    if (remainingInflight > 0) {
+      const drainDeadline = Date.now() + parsedDrainTimeoutMs;
+      try {
+        while (remainingInflight > 0) {
+          if (Date.now() >= fenceExpiresAt) {
+            throw new RedisLeaseLostError({ key: fenceKey, label });
+          }
+          const remainingDrainMs = drainDeadline - Date.now();
+          if (remainingDrainMs <= 0) {
+            throw new MemberWriteBarrierDrainTimeoutError({
+              ...target,
+              remaining: remainingInflight
+            });
+          }
+
+          await sleepMs(Math.min(parsedPollIntervalMs, remainingDrainMs));
+
+          const pollStartedAt = Date.now();
+          const nextRemaining = await evalFenceScript(0);
+          if (nextRemaining < 0) {
+            throw new RedisLeaseLostError({ key: fenceKey, label });
+          }
+          fenceExpiresAt = pollStartedAt + parsedTtlMs;
+          remainingInflight = nextRemaining;
+        }
+      } catch (error) {
+        await releaseFence();
+        throw error;
+      }
+    }
+
+    // 3. 在途写已清零：携带自动续租心跳执行离职临界区，退出时保证安全释放栅栏。
+    return this.runWithHeartbeat({
+      key: fenceKey,
+      label,
+      ttlMs: parsedTtlMs,
+      renewIntervalMs: parsedRenewIntervalMs,
+      initialExpiresAt: fenceExpiresAt,
+      renew: async () => (await evalFenceScript(0)) >= 0,
+      release: releaseFence,
+      fn
+    });
+  }
+
+  /**
+   * 写槽位与离职栅栏共用同一套心跳续租、本地到期看门狗、AbortSignal 与安全释放生命周期。
+   */
+  private async runWithHeartbeat<T>({
+    key,
+    label,
+    ttlMs,
+    renewIntervalMs,
+    initialExpiresAt,
+    renew,
+    release,
+    fn
+  }: {
+    key: string;
+    label: string;
+    ttlMs: number;
+    renewIntervalMs: number;
+    initialExpiresAt: number;
+    renew: () => Promise<boolean>;
+    release: () => Promise<void>;
+    fn: (context: RedisLeaseContext) => Promise<T>;
+  }): Promise<T> {
+    let leaseLostError: RedisLeaseLostError | undefined;
+    let leaseExpiresAt = initialExpiresAt;
+    let active = true;
+    let renewalInFlight = false;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    let renewTimer: ReturnType<typeof setTimeout> | undefined;
+    const abortController = new AbortController();
+
+    const clearExpiryTimer = () => {
+      if (expiryTimer !== undefined) {
+        clearTimeout(expiryTimer);
+        expiryTimer = undefined;
+      }
+    };
+
+    const clearRenewTimer = () => {
+      if (renewTimer !== undefined) {
+        clearTimeout(renewTimer);
+        renewTimer = undefined;
+      }
+    };
+
+    const markLeaseLost = () => {
+      leaseLostError ??= new RedisLeaseLostError({ key, label });
+      clearExpiryTimer();
+      clearRenewTimer();
+      if (!abortController.signal.aborted) {
+        abortController.abort(leaseLostError);
+      }
+      return leaseLostError;
+    };
+
+    const assertValid = () => {
+      if (!leaseLostError && Date.now() >= leaseExpiresAt) {
+        markLeaseLost();
+      }
+      if (leaseLostError) throw leaseLostError;
+    };
+
+    const scheduleExpiryCheck = () => {
+      clearExpiryTimer();
+      if (!active || leaseLostError) return;
+
+      const remainingMs = leaseExpiresAt - Date.now();
+      if (remainingMs <= 0) {
+        markLeaseLost();
+        return;
+      }
+
+      expiryTimer = setTimeout(
+        () => {
+          expiryTimer = undefined;
+          if (!active || leaseLostError) return;
+          if (Date.now() >= leaseExpiresAt) {
+            markLeaseLost();
+          } else {
+            scheduleExpiryCheck();
+          }
+        },
+        Math.max(0, Math.min(remainingMs, MAX_TIMER_DELAY_MS))
+      );
+      expiryTimer.unref?.();
+    };
+
+    const runRenewal = async () => {
+      if (!active || leaseLostError || renewalInFlight) return;
+
+      renewalInFlight = true;
+      const renewStartedAt = Date.now();
+      try {
+        const renewed = await renew();
+        if (!active || leaseLostError) return;
+
+        if (renewed) {
+          leaseExpiresAt = renewStartedAt + ttlMs;
+          scheduleExpiryCheck();
+          return;
+        }
+
+        markLeaseLost();
+        this.getLogger().warn('Member write barrier renew failed because token no longer matches', {
+          key,
+          label
+        });
+      } catch (error) {
+        this.getLogger().warn('Member write barrier renew failed', { key, label, error });
+        if (Date.now() >= leaseExpiresAt) {
+          markLeaseLost();
+        }
+      } finally {
+        renewalInFlight = false;
+      }
+    };
+
+    const scheduleRenewal = (remainingMs = renewIntervalMs) => {
+      clearRenewTimer();
+      if (!active || leaseLostError) return;
+
+      const delayMs = Math.min(remainingMs, MAX_TIMER_DELAY_MS);
+      renewTimer = setTimeout(() => {
+        renewTimer = undefined;
+        if (!active || leaseLostError) return;
+        if (remainingMs > MAX_TIMER_DELAY_MS) {
+          scheduleRenewal(remainingMs - MAX_TIMER_DELAY_MS);
+          return;
+        }
+
+        void runRenewal()
+          .finally(() => scheduleRenewal())
+          .catch((error) => {
+            this.getLogger().warn('Member write barrier renewal scheduler failed', {
+              key,
+              label,
+              error
+            });
+          });
+      }, delayMs);
+      renewTimer.unref?.();
+    };
+
+    scheduleExpiryCheck();
+    scheduleRenewal();
+
+    try {
+      assertValid();
+      const result = await fn({ signal: abortController.signal, assertValid });
+      assertValid();
+      return result;
+    } catch (error) {
+      assertValid();
+      throw error;
+    } finally {
+      active = false;
+      clearRenewTimer();
+      clearExpiryTimer();
+      try {
+        await release();
+      } catch (error) {
+        this.getLogger().warn('Member write barrier release failed', { key, label, error });
+      }
+    }
+  }
+}
+
+export const memberWriteBarrier = new MemberWriteBarrier();

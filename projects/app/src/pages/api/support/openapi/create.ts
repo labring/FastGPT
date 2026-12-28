@@ -1,6 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { withTeamLock } from '@fastgpt/service/support/user/lock';
+import {
+  assertActiveMemberInTx,
+  withMemberResourceWriteBarrier
+} from '@fastgpt/service/support/user/memberWriteBarrier';
+import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches/lease';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -45,8 +50,8 @@ export async function handler(
     req,
     bodySchema: CreateApiKeyBodySchema
   }).body;
-  /** 权限复查、额度统计和写入同处团队锁内，不能在交接完成后再创建归属离职者的 Key。 */
-  const createKey = async () => {
+  /** 权限复查、额度统计和写入同处成员写屏障与团队锁内，不能在交接完成后再创建归属离职者的 Key。 */
+  const createKey = async (barrier: RedisLeaseContext) => {
     const { teamId, tmbId, permission } = await authUserPer({
       req,
       authToken: true,
@@ -92,6 +97,9 @@ export async function handler(
         })
       : [];
 
+    await assertActiveMemberInTx({ teamId, tmbId });
+    barrier.assertValid();
+
     const key = await openApiRepo.create({
       data: {
         teamId,
@@ -131,9 +139,13 @@ export async function handler(
 
     return CreateApiKeyResponseSchema.parse(apiKey);
   };
-  const { teamId } = await parseHeaderCert({ req, authToken: true });
-  // 个人 Key 与应用 Key 共用团队锁，防止离职批量停用/交接完成后并发落库漏停或归属离职者。
-  return withTeamLock(teamId, createKey);
+  const { teamId, tmbId } = await parseHeaderCert({ req, authToken: true });
+  // 锁顺序严格固定为：成员写屏障 → 团队锁，防止与离职侧（离职栅栏 → 团队锁）形成死锁。
+  return withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) => withTeamLock(teamId, () => createKey(barrier))
+  });
 }
 
 export default NextAPI(handler);

@@ -9,6 +9,8 @@ import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import * as sandboxSourceCleanupModule from '@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup';
 import * as skillUpdateModule from '@fastgpt/service/core/ai/skill/manage/update';
 import {
@@ -69,8 +71,17 @@ describe('AgentSkill Controller', () => {
       deleteResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
-      })
+      }),
+      injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId: testTeamId })
     ]);
+    await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        _id: testTmbId,
+        teamId: testTeamId,
+        userId: new Types.ObjectId().toHexString(),
+        status: TeamMemberStatusEnum.active
+      }
+    });
   });
 
   afterAll(async () => {
@@ -84,11 +95,10 @@ describe('AgentSkill Controller', () => {
       deleteResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
-      })
+      }),
+      injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId: testTeamId })
     ]);
   });
-
-  // ==================== Create Skill ====================
   describe('createSkill', () => {
     it('should create a personal skill with valid data', async () => {
       const skillData = {

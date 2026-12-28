@@ -63,6 +63,12 @@ import {
   withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
+import {
+  assertActiveMemberInTx,
+  resolveMemberWriteCheckModeFromAuthType,
+  withMemberResourceWriteBarrier,
+  type MemberWriteBarrierCheckMode
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
@@ -94,7 +100,7 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
   } = body;
 
   // 凭证校验
-  const { teamId, tmbId, isRoot } = parentId
+  const { teamId, tmbId, isRoot, authType } = parentId
     ? await authApp({
         req,
         appId: parentId,
@@ -131,7 +137,8 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     username: creatorUser?.username,
     templateId,
     inheritPermission,
-    isRoot
+    isRoot,
+    memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType)
   });
 
   pushTrack.createApp({
@@ -234,7 +241,8 @@ export const onCreateApp = async ({
   templateId,
   inheritPermission,
   isRoot,
-  copyAvatar = false
+  copyAvatar = false,
+  memberWriteCheckMode = 'active'
 }: {
   parentId?: ParentIdType;
   name?: string;
@@ -256,6 +264,7 @@ export const onCreateApp = async ({
   isRoot?: boolean;
   /** 为复制/转换新建复用源头像时开启：S3 头像锁外带 TTL 预拷，旧版 Mongo 头像留在事务内拷贝。 */
   copyAvatar?: boolean;
+  memberWriteCheckMode?: MemberWriteBarrierCheckMode;
 }) => {
   const quotaResource = getAppQuotaResource(type);
   const isFolder = quotaResource === 'appFolder';
@@ -339,6 +348,7 @@ export const onCreateApp = async ({
     modelLookup !== undefined &&
     getAppResourceModelIds(preparedVersion.resources).some((id) => !modelLookup.byId.has(id));
   const repos: DialectAwareRepoToken[] = [
+    TeamMemberRepoToken,
     AppRepoToken,
     ResourcePermissionRepoToken,
     ...(preparedVersion ? [AppVersionRepoToken] : []),
@@ -359,105 +369,116 @@ export const onCreateApp = async ({
         })
       : sourceAvatar;
 
-  const { app, resolvedAvatar } = await withTeamResourceQuotaLock(
-    { teamId, resource: quotaResource },
-    async (lease) => {
-      // 配额属于新增资源的约束，放在共享入口并在配额锁内与落库事务串行执行。
-      await checkTeamAppTypeLimit({
-        teamId,
-        appCheckType
-      });
+  // 锁顺序严格固定为：成员写屏障 → 配额锁 → DB 事务；屏障不包住上方模型查询与 S3 预拷。
+  const { app, resolvedAvatar } = await withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      withTeamResourceQuotaLock({ teamId, resource: quotaResource }, async (lease) => {
+        // 配额属于新增资源的约束，放在共享入口并在配额锁内与落库事务串行执行。
+        await checkTeamAppTypeLimit({
+          teamId,
+          appCheckType
+        });
 
-      return runInTransaction(
-        async (tx) => {
-          const ancestorIds = isFolder
-            ? await getFolderAncestorIdsFromParentId({
-                parentId: parentId ? String(parentId) : null,
-                findFolder: (id) =>
-                  appRepo.findFolderParentLink({
-                    id: String(id),
-                    teamId,
-                    type,
-                    tx
-                  })
-              })
-            : undefined;
-
-          const finalAvatar =
-            shouldCopyAvatar && preparedAvatar
-              ? await copyLegacyMongoAvatar({
-                  teamId,
-                  imageUrl: preparedAvatar,
-                  tx
-                })
-              : preparedAvatar;
-
-          const createdApp = await appRepo.create({
-            data: {
-              parentId: resolveOptionalAppParentId(parentId),
-              ...(ancestorIds ? { ancestorIds } : {}),
-              avatar: finalAvatar ?? undefined,
-              name: name ?? '',
-              intro: intro ?? undefined,
+        return runInTransaction(
+          async (tx) => {
+            await assertActiveMemberInTx({
               teamId,
               tmbId,
-              type,
-              version: 'v2',
-              pluginData,
-              templateId,
-              inheritPermission: inheritPermission ?? true
-            },
-            tx
-          });
-
-          const appId = String(createdApp._id);
-
-          if (preparedVersion && modelLookup) {
-            const modelIssues = await computeCurrentAppModelIssues({
-              teamId,
-              resources: preparedVersion.resources,
-              lookup: modelLookup,
-              tx
+              tx,
+              mode: memberWriteCheckMode
             });
-            const version = await injectRepo(AppVersionRepoToken).create({
+
+            const ancestorIds = isFolder
+              ? await getFolderAncestorIdsFromParentId({
+                  parentId: parentId ? String(parentId) : null,
+                  findFolder: (id) =>
+                    appRepo.findFolderParentLink({
+                      id: String(id),
+                      teamId,
+                      type,
+                      tx
+                    })
+                })
+              : undefined;
+
+            const finalAvatar =
+              shouldCopyAvatar && preparedAvatar
+                ? await copyLegacyMongoAvatar({
+                    teamId,
+                    imageUrl: preparedAvatar,
+                    tx
+                  })
+                : preparedAvatar;
+
+            const createdApp = await appRepo.create({
               data: {
+                parentId: resolveOptionalAppParentId(parentId),
+                ...(ancestorIds ? { ancestorIds } : {}),
+                avatar: finalAvatar ?? undefined,
+                name: name ?? '',
+                intro: intro ?? undefined,
+                teamId,
                 tmbId,
-                appId,
-                nodes: storageNodes ?? preparedVersion.workflow.nodes,
-                edges: preparedVersion.workflow.edges,
-                chatConfig: preparedVersion.workflow.chatConfig,
-                referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
-                versionName: name,
-                isPublish: preparedVersion.isPublish,
-                resources: preparedVersion.resources
+                type,
+                version: 'v2',
+                pluginData,
+                templateId,
+                inheritPermission: inheritPermission ?? true
               },
               tx
             });
-            if (preparedVersion.isPublish)
-              await appRepo.updatePublishedVersionAndNodeVersion({
-                id: appId,
-                versionId: version._id,
-                modelIssues,
+
+            const appId = String(createdApp._id);
+
+            if (preparedVersion && modelLookup) {
+              const modelIssues = await computeCurrentAppModelIssues({
+                teamId,
+                resources: preparedVersion.resources,
+                lookup: modelLookup,
                 tx
               });
-          }
+              const version = await injectRepo(AppVersionRepoToken).create({
+                data: {
+                  tmbId,
+                  appId,
+                  nodes: storageNodes ?? preparedVersion.workflow.nodes,
+                  edges: preparedVersion.workflow.edges,
+                  chatConfig: preparedVersion.workflow.chatConfig,
+                  referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
+                  versionName: name,
+                  isPublish: preparedVersion.isPublish,
+                  resources: preparedVersion.resources
+                },
+                tx
+              });
+              if (preparedVersion.isPublish)
+                await appRepo.updatePublishedVersionAndNodeVersion({
+                  id: appId,
+                  versionId: version._id,
+                  modelIssues,
+                  tx
+                });
+            }
 
-          await createResourceDefaultCollaborators({
-            resource: createdApp,
-            resourceType: PerResourceTypeEnum.app,
-            tmbId,
-            tx
-          });
+            await createResourceDefaultCollaborators({
+              resource: createdApp,
+              resourceType: PerResourceTypeEnum.app,
+              tmbId,
+              tx
+            });
 
-          await getS3AvatarSource().refreshAvatar(finalAvatar, undefined, tx);
-          lease.assertValid();
+            await getS3AvatarSource().refreshAvatar(finalAvatar, undefined, tx);
+            barrier.assertValid();
+            lease.assertValid();
 
-          return { app: createdApp, resolvedAvatar: finalAvatar };
-        },
-        { repos }
-      );
-    }
-  );
+            return { app: createdApp, resolvedAvatar: finalAvatar };
+          },
+          { repos }
+        );
+      })
+  });
 
   const appId = String(app._id);
 

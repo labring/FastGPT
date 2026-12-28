@@ -4,6 +4,7 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   createSkill,
   updateParentFoldersUpdateTime,
@@ -28,6 +29,11 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import {
+  assertActiveMemberInTx,
+  resolveMemberWriteCheckModeFromAuthType,
+  withMemberResourceWriteBarrier
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -56,7 +62,7 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
   const requestedDescription = description?.trim() || '';
 
   // Authenticate user: if parentId exists, verify parent folder permission
-  const { teamId, tmbId } = parentId
+  const { teamId, tmbId, authType } = parentId
     ? await authSkillNode({
         req,
         skillId: parentId,
@@ -88,44 +94,63 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
 
   // Create a visible pending skill first. The slow package generation is handled by BullMQ.
   // E11000 from concurrent duplicate creation propagates as-is (409-like conflict)
-  const skillId = await runInTransaction(
-    async (tx) => {
-      const newSkillId = await createSkill(
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
+  const skillId = await withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      runInTransaction(
+        async (tx) => {
+          await assertActiveMemberInTx({
+            teamId,
+            tmbId,
+            tx,
+            mode: memberWriteCheckMode
+          });
+
+          const newSkillId = await createSkill(
+            {
+              parentId: parentId || null,
+              name: requestedName,
+              description: requestedDescription,
+              category: category.length > 0 ? category : [AgentSkillCategoryEnum.other],
+              avatar,
+              teamId,
+              tmbId,
+              inheritPermission: inheritPermissionValue,
+              creationStatus: AgentSkillCreationStatusEnum.creating
+            },
+            tx
+          );
+
+          await resourcePermissionService.createResourcePermissions({
+            resource: {
+              _id: newSkillId,
+              type: AgentSkillTypeEnum.skill,
+              teamId,
+              inheritPermission: inheritPermissionValue,
+              ...(parentId ? { parentId } : {})
+            },
+            tmbId,
+            resourceType: PerResourceTypeEnum.agentSkill,
+            tx
+          });
+
+          await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+          barrier.assertValid();
+
+          return newSkillId;
+        },
         {
-          parentId: parentId || null,
-          name: requestedName,
-          description: requestedDescription,
-          category: category.length > 0 ? category : [AgentSkillCategoryEnum.other],
-          avatar,
-          teamId,
-          tmbId,
-          inheritPermission: inheritPermissionValue,
-          creationStatus: AgentSkillCreationStatusEnum.creating
-        },
-        tx
-      );
-
-      await resourcePermissionService.createResourcePermissions({
-        resource: {
-          _id: newSkillId,
-          type: AgentSkillTypeEnum.skill,
-          teamId,
-          inheritPermission: inheritPermissionValue,
-          ...(parentId ? { parentId } : {})
-        },
-        tmbId,
-        resourceType: PerResourceTypeEnum.agentSkill,
-        tx
-      });
-
-      await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-
-      return newSkillId;
-    },
-    {
-      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken]
-    }
-  );
+          repos: [
+            TeamMemberRepoToken,
+            AgentSkillRepoToken,
+            ResourcePermissionRepoToken,
+            S3TtlRepoToken
+          ]
+        }
+      )
+  });
 
   updateParentFoldersUpdateTime({ parentId });
 

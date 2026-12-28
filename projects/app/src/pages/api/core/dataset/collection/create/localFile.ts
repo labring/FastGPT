@@ -1,5 +1,6 @@
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
+import { resolveMemberWriteCheckModeFromAuthType } from '@fastgpt/service/support/user/memberWriteBarrier';
 import {
   CreateCollectionByLocalFileBodySchema,
   type CreateCollectionWithResultResponseType
@@ -34,7 +35,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       req: { body: formData.data },
       bodySchema: CreateCollectionByLocalFileBodySchema
     });
-    const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({
+    const { teamId, tmbId, isRoot, authType, dataset } = await authDatasetCollectionCreate({
       req,
       authToken: true,
       authApiKey: true,
@@ -68,6 +69,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
     const collectionResult = await createCollectionAndInsertData({
       dataset,
       modelAuthContext,
+      memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType),
       createCollectionParams: {
         ...collectionData,
         datasetId: dataset._id,

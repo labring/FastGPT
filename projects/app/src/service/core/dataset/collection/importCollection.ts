@@ -2,6 +2,10 @@ import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemIn
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
+import {
+  resolveMemberWriteCheckModeFromAuthType,
+  type MemberWriteBarrierCheckMode
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
 import { getDatasetModelAuthContext } from '@fastgpt/service/core/dataset/model';
 import {
@@ -47,6 +51,7 @@ type PreparedImportRequest = {
   autoIndexes?: boolean;
   teamId: string;
   tmbId: string;
+  memberWriteCheckMode: MemberWriteBarrierCheckMode;
   dataset: Awaited<ReturnType<typeof authDatasetCollectionCreate>>['dataset'];
   modelAuthContext: Awaited<ReturnType<typeof getDatasetModelAuthContext>>;
   fileId: string;
@@ -85,7 +90,7 @@ const prepareStructuredImportRequest = async (
       };
 
   const { datasetId, parentId, tags, autoIndexes } = parsedBody;
-  const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({
+  const { teamId, tmbId, isRoot, authType, dataset } = await authDatasetCollectionCreate({
     req,
     authToken: true,
     authApiKey: true,
@@ -131,6 +136,7 @@ const prepareStructuredImportRequest = async (
     autoIndexes,
     teamId,
     tmbId,
+    memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType),
     dataset,
     modelAuthContext,
     fileId,
@@ -172,6 +178,7 @@ export const handleLegacySyncDatasetImport = async (
       dataset: prepared.dataset,
       ...importData,
       modelAuthContext: prepared.modelAuthContext,
+      memberWriteCheckMode: prepared.memberWriteCheckMode,
       backupParse: true,
       maxChunks: LEGACY_SYNC_IMPORT_MAX_CHUNKS,
       createCollectionParams: {
@@ -251,6 +258,7 @@ export const handleAsyncDatasetImportV2 = async (
     const collectionResult = await createCollectionAndInsertData({
       dataset: prepared.dataset,
       modelAuthContext: prepared.modelAuthContext,
+      memberWriteCheckMode: prepared.memberWriteCheckMode,
       estimatedChunkCount: chunkCount,
       createCollectionParams: {
         teamId: prepared.teamId,

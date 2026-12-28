@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -17,6 +18,11 @@ import {
   withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
+import {
+  assertActiveMemberInTx,
+  resolveMemberWriteCheckModeFromAuthType,
+  withMemberResourceWriteBarrier
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -35,7 +41,7 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
     bodySchema: CreateDatasetFolderBodySchema
   }).body;
 
-  const { teamId, tmbId } = parentId
+  const { teamId, tmbId, authType } = parentId
     ? await authDataset({
         req,
         datasetId: parentId,
@@ -58,54 +64,69 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
     isFolderType: (parentType) => parentType === DatasetTypeEnum.folder
   });
 
-  const createdDataset = await withTeamResourceQuotaLock(
-    { teamId, resource: 'datasetFolder' },
-    async (lease) => {
-      await checkTeamDatasetFolderLimit({ teamId });
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
+  const createdDataset = await withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      withTeamResourceQuotaLock({ teamId, resource: 'datasetFolder' }, async (lease) => {
+        await checkTeamDatasetFolderLimit({ teamId });
 
-      return runInTransaction(
-        async (tx) => {
-          // parentId 是权威来源，兼容尚未完成回填的历史目录。
-          const ancestorIds = await getFolderAncestorIdsFromParentId({
-            parentId: parentId ? String(parentId) : null,
-            findFolder: (id) =>
-              datasetRepo.findParentLinkById({
-                id: String(id),
-                teamId: String(teamId),
-                folderOnly: true,
-                tx
-              })
-          });
+        return runInTransaction(
+          async (tx) => {
+            await assertActiveMemberInTx({
+              teamId,
+              tmbId,
+              tx,
+              mode: memberWriteCheckMode
+            });
 
-          const dataset = await datasetRepo.create({
-            data: {
+            // parentId 是权威来源，兼容尚未完成回填的历史目录。
+            const ancestorIds = await getFolderAncestorIdsFromParentId({
               parentId: parentId ? String(parentId) : null,
-              ancestorIds,
-              avatar: FolderImgUrl,
-              name,
-              intro,
-              teamId: String(teamId),
-              tmbId: String(tmbId),
-              type: DatasetTypeEnum.folder,
-              // 独立态创建（sangfor 专用）：下级建权不合并父级快照，只写 owner
-              inheritPermission
-            },
-            tx
-          });
+              findFolder: (id) =>
+                datasetRepo.findParentLinkById({
+                  id: String(id),
+                  teamId: String(teamId),
+                  folderOnly: true,
+                  tx
+                })
+            });
 
-          await createResourceDefaultCollaborators({
-            tmbId,
-            tx,
-            resource: dataset,
-            resourceType: PerResourceTypeEnum.dataset
-          });
-          lease.assertValid();
-          return dataset;
-        },
-        withMongoCommitTimeout([DatasetRepoToken, ResourcePermissionRepoToken])
-      );
-    }
-  );
+            const dataset = await datasetRepo.create({
+              data: {
+                parentId: parentId ? String(parentId) : null,
+                ancestorIds,
+                avatar: FolderImgUrl,
+                name,
+                intro,
+                teamId: String(teamId),
+                tmbId: String(tmbId),
+                type: DatasetTypeEnum.folder,
+                // 独立态创建（sangfor 专用）：下级建权不合并父级快照，只写 owner
+                inheritPermission
+              },
+              tx
+            });
+
+            await createResourceDefaultCollaborators({
+              tmbId,
+              tx,
+              resource: dataset,
+              resourceType: PerResourceTypeEnum.dataset
+            });
+            barrier.assertValid();
+            lease.assertValid();
+            return dataset;
+          },
+          withMongoCommitTimeout([
+            TeamMemberRepoToken,
+            DatasetRepoToken,
+            ResourcePermissionRepoToken
+          ])
+        );
+      })
+  });
   (async () => {
     addAuditLog({
       tmbId,
