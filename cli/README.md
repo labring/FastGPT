@@ -67,7 +67,7 @@ fastgpt workflow-build skills changesets-and-plans --format text
 | `chat record list`          | 游标分页读取对话消息，默认读取最新一页                           | `--id`, `--chat-id`, `--page-size`, `--prev-id` / `--next-id` / `--initial-id`                                              |
 | `chat record detail`        | 读取某条 AI 回复的详细响应                                       | `--id`, `--chat-id`, `--data-id`                                                                                            |
 
-对话命令对接 OpenAPI。应用 API Key 可省略 `--id`，使用其绑定的应用；个人 API Key 和登录态需指定 `--id`（`agent run` 也支持位置参数 `<agentId>`）。API Key 可用 `--custom-uid` 指定对话使用者；已启用代理权限的个人 API Key 可用 `--auth-proxy`，两者互斥。完整参数通过各命令的 `--help` 查看。
+对话命令对接 OpenAPI。应用 API Key 可省略 `--id`，使用其绑定的应用；个人 API Key 和登录态需指定 `--id`（`agent run` 也支持位置参数 `<agentId>`）。仅应用 API Key 可用 `--custom-uid` 指定对话使用者；已启用代理权限的个人 API Key 可用 `--auth-proxy`，两者互斥。完整参数通过各命令的 `--help` 查看。
 
 `chat record list` 不传游标时读取最新消息，返回的消息按时间正序排列，每次仅查询一页。将 `meta.prevCursor` 传给 `--prev-id` 读取更早的轮次，或将 `meta.nextCursor` 传给 `--next-id` 读取更新的轮次；`--initial-id` 定位指定 `dataId` 的 AI 回复附近。三个 ID 参数互斥，角色由服务端按方向确定。`--page-size` 是参考消息条数，为补齐轮次边界，实际返回条数可能略超。
 

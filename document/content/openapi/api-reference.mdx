@@ -24,7 +24,7 @@ System OpenAPI 统一通过 HTTP 请求头传递 API Key：
 Authorization: Bearer <apiKey>
 ```
 
-- **个人 API Key**：在 **账号 → API 密钥** 创建，按归属成员在当前团队中的资源权限执行。调用应用对话等接口时需显式传入 `appId`（或使用 OpenAI SDK 兼容格式 `Bearer <apiKey>-<appId>`）。支持开启 `authProxy`（FastGPT >= v4.15.0）代理同团队成员身份，详见[身份代理](/zh-CN/openapi/identity-proxy)。
+- **个人 API Key**：在 **账号 → API 密钥** 创建，按归属成员在当前团队中的资源权限执行。调用应用对话等接口时需显式传入 `appId`（或使用 OpenAI SDK 兼容格式 `Bearer <apiKey>-<appId>`）。个人密钥不能传 `customUid`。支持开启 `authProxy`（FastGPT >= v4.15.0）代理同团队成员身份，详见[身份代理](/zh-CN/openapi/identity-proxy)。
 - **应用 API Key**（FastGPT >= v4.18.0）：在 **工作台 → 目标应用 → 发布渠道 → API 访问 → 应用 Key** 创建，绑定单个应用，可用于该应用的对话、会话管理与日志接口且无需传 `appId`。支持通过 `customUid` 标记外部业务用户。
 - **首次接入**：如需端到端示例与 OpenAI SDK 配置，请先阅读 [API 入门：完成首次请求](/zh-CN/openapi/intro)。
 

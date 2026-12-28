@@ -11,7 +11,7 @@ export type AuthProxyIdentity =
   | { username: string; tmbId?: never };
 
 export type FastGptIdentity = {
-  /** 业务侧终端用户标识（与 authProxy 互斥，最长 1024 字符） */
+  /** 业务侧终端用户标识（仅应用 Key 可用，与 authProxy 互斥，最长 1024 字符） */
   customUid?: string;
   /** 团队成员身份代理（仅开启代理权限的个人密钥可用，与 customUid 互斥） */
   authProxy?: AuthProxyIdentity;
@@ -92,7 +92,7 @@ export type FastGptClientOptions = {
 export type RequestOptions = {
   /** 覆盖当前请求的 API Key */
   apiKey?: string;
-  /** 覆盖当前请求的外部使用者 ID（与 authProxy 互斥） */
+  /** 覆盖当前请求的外部使用者 ID（仅应用 Key 可用，与 authProxy 互斥） */
   customUid?: string;
   /** 覆盖当前请求的成员代理身份（与 customUid 互斥） */
   authProxy?: AuthProxyIdentity;

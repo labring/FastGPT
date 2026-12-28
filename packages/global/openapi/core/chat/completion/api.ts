@@ -60,7 +60,7 @@ const WebCompletionsSchema = z.object({
   customUid: optionalNullToUndefined(z.string().max(1024)).meta({
     example: 'customer-42',
     description:
-      'API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段'
+      '仅应用 Key 可传入的业务用户 ID，个人密钥不能传入，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段'
   }),
   metadata: optionalNullToUndefined(z.record(z.string(), z.any())).meta({
     description: '元数据'
@@ -81,7 +81,7 @@ const CompletionsBodySchema = WebCompletionsSchema.extend({
   ...ChatCompletionCreateParamsSchema.shape,
   authProxy: optionalNullToUndefined(ChatAuthProxySchema).meta({
     description:
-      'API Key 代理调用身份，与 customUid 互斥，外链会话不支持。按团队成员 ID 或用户名指定；二者同时传入时优先使用 tmbId，解析时过滤 username；tmbId 无效时不回退到用户名'
+      '仅开启代理权限的个人密钥可用，与 customUid 互斥，外链会话不支持。按团队成员 ID 或用户名指定；二者同时传入时优先使用 tmbId，解析时过滤 username；tmbId 无效时不回退到用户名'
   }),
   variables: nullishToUndefined(z.record(z.string(), z.any()).default({})).meta({
     description: '全局变量或插件输入'

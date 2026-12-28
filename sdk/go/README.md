@@ -65,7 +65,7 @@ func main() {
 
 ### End-User Identity Isolation (`WithIdentity`) & Per-Request Overrides
 
-FastGPT accepts `customUid` (end-user isolation) or `authProxy` (team member proxy for personal keys) in `query` or `body` depending on the endpoint. `client.WithIdentity(...)` injects the identity automatically while sharing the underlying `*http.Client` connection pool:
+FastGPT accepts `customUid` (app keys only) or `authProxy` (proxy-enabled personal keys only) in `query` or `body` depending on the endpoint. `client.WithIdentity(...)` injects the identity automatically while sharing the underlying `*http.Client` connection pool:
 
 ```go
 userClient := client.WithIdentity(fastgpt.IdentityCustomUID("customer_42"))

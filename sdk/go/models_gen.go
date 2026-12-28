@@ -890,7 +890,7 @@ type ChatCompletionsV2Params struct {
 	RetainDatasetCite Opt[bool] `json:"retainDatasetCite,omitzero"`
 	// 是否显示技能引用
 	ShowSkillReferences Opt[bool] `json:"showSkillReferences,omitzero"`
-	// API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
+	// 仅应用 Key 可传入的业务用户 ID，个人密钥不能传入，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -1040,7 +1040,7 @@ type ChatFeedbacksUpdateUserParams struct {
 	UserGoodFeedback Opt[string] `json:"userGoodFeedback,omitzero"`
 	// 用户差评反馈内容
 	UserBadFeedback Opt[string] `json:"userBadFeedback,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -1079,7 +1079,7 @@ func AuthProxyString(raw string) Opt[AuthProxyInput] {
 type ChatHistoriesClearParams struct {
 	// 应用 ID，使用接口允许的请求头凭证鉴权。
 	AppID Opt[string] `json:"appId,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string] `json:"customUid,omitzero"`
 	// 代理身份的 JSON 字符串，例如 {"tmbId":"团队成员ID"} 或 {"username":"用户名"}
 	AuthProxy Opt[AuthProxyInput] `json:"authProxy,omitzero"`
@@ -1091,7 +1091,7 @@ type ChatHistoriesDeleteParams struct {
 	AppID Opt[string] `json:"appId,omitzero"`
 	// 会话ID
 	ChatID string `json:"chatId"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string] `json:"customUid,omitzero"`
 	// 代理身份的 JSON 字符串，例如 {"tmbId":"团队成员ID"} 或 {"username":"用户名"}
 	AuthProxy Opt[AuthProxyInput] `json:"authProxy,omitzero"`
@@ -1103,7 +1103,7 @@ type ChatHistoriesGetStatusParams struct {
 	AppID Opt[string] `json:"appId,omitzero"`
 	// 需要刷新状态的会话 ID 列表
 	ChatIDs []string `json:"chatIds"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -1143,7 +1143,7 @@ type ChatHistoriesListParams struct {
 	EndUpdateTime Opt[string] `json:"endUpdateTime,omitzero"`
 	// 页码，从 1 开始；传入 offset 时忽略
 	PageNum Opt[int] `json:"pageNum,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -1365,7 +1365,7 @@ type ChatHistoriesMarkReadParams struct {
 	AppID Opt[string] `json:"appId,omitzero"`
 	// 会话ID
 	ChatID string `json:"chatId"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -1382,7 +1382,7 @@ type ChatHistoriesUpdateParams struct {
 	CustomTitle Opt[string] `json:"customTitle,omitzero"`
 	// 是否置顶
 	Top Opt[bool] `json:"top,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -1395,7 +1395,7 @@ type ChatInitParams struct {
 	ChatID string `json:"chatId"`
 	// 是否加载自定义反馈
 	LoadCustomFeedbacks Opt[bool] `json:"loadCustomFeedbacks,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string] `json:"customUid,omitzero"`
 	// 代理身份的 JSON 字符串，例如 {"tmbId":"团队成员ID"} 或 {"username":"用户名"}
 	AuthProxy Opt[AuthProxyInput] `json:"authProxy,omitzero"`
@@ -2346,7 +2346,7 @@ type ChatRecordsDeleteParams struct {
 	ContentID Opt[string] `json:"contentId,omitzero"`
 	// 要删除的消息 ID 列表
 	ContentIDs Opt[[]string] `json:"contentIds,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -2371,7 +2371,7 @@ type ChatRecordsGetCollectionQuotesParams struct {
 	NextID Opt[string] `json:"nextId,omitzero"`
 	// 向前翻页的游标 ID
 	PrevID Opt[string] `json:"prevId,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -2431,7 +2431,7 @@ type ChatRecordsGetQuotesParams struct {
 	DatasetDataIDList []string `json:"datasetDataIdList"`
 	// 集合 ID 列表
 	CollectionIDList []string `json:"collectionIdList"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -2467,7 +2467,7 @@ type ChatRecordsGetResponseDataParams struct {
 	ChatID Opt[string] `json:"chatId,omitzero"`
 	// 对话数据ID
 	DataID string `json:"dataId"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string] `json:"customUid,omitzero"`
 	// 代理身份的 JSON 字符串，例如 {"tmbId":"团队成员ID"} 或 {"username":"用户名"}
 	AuthProxy Opt[AuthProxyInput] `json:"authProxy,omitzero"`
@@ -3064,7 +3064,7 @@ type ChatRecordsListParams struct {
 	IncludeDeleted Opt[bool] `json:"includeDeleted,omitzero"`
 	// 页码，从 1 开始；传入 offset 时忽略
 	PageNum Opt[int] `json:"pageNum,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }
@@ -3090,7 +3090,7 @@ type ChatRecordsListByAnchorParams struct {
 	Type Opt[string] `json:"type,omitzero"`
 	// 是否包含已删除的记录
 	IncludeDeleted Opt[bool] `json:"includeDeleted,omitzero"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 	// 每页参考消息条数，默认 20，最多 500；为补齐轮次边界，实际返回条数可能略超
@@ -4965,7 +4965,7 @@ type ChatStopParams struct {
 	AppID Opt[string] `json:"appId,omitzero"`
 	// 会话ID
 	ChatID string `json:"chatId"`
-	// 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+	// 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
 }

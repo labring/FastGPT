@@ -102,15 +102,19 @@ func main() {
 Both `client.WithIdentity(...)` and `client.WithOptions(...)` **share the parent client's `*http.Client` connection pool**, making it cheap to derive scoped clients per tenant or end user:
 
 ```go
-// 1. Track external end users via CustomUID (App API key or Personal API key)
-userClient := client.WithIdentity(fastgpt.IdentityCustomUID("tenant-01:user-42"))
+// 1. Track external end users via CustomUID (App API key only)
+appClient := client.WithOptions(fastgpt.WithAPIKey(os.Getenv("FASTGPT_APP_KEY")))
+userClient := appClient.WithIdentity(fastgpt.IdentityCustomUID("tenant-01:user-42"))
 histories, err := userClient.Chat.Histories.List(ctx, fastgpt.ChatHistoriesListParams{
 	PageSize: fastgpt.Int(20),
 })
 
 // 2. Act on behalf of a team member with Personal API key and AuthProxy enabled
-memberClient := client.WithIdentity(fastgpt.IdentityAuthProxy(fastgpt.AuthProxyByUsername("alice")))
+personalClient := client.WithOptions(fastgpt.WithAPIKey(os.Getenv("FASTGPT_PERSONAL_KEY")))
+memberClient := personalClient.WithIdentity(fastgpt.IdentityAuthProxy(fastgpt.AuthProxyByUsername("alice")))
 ```
+
+Only app keys support `CustomUID`. Personal keys must omit it. Use a separate personal key with identity proxy enabled for `AuthProxy`.
 
 `CustomUID` and `AuthProxy` (as well as `TmbID` and `Username` inside `AuthProxy`) are mutually exclusive and fail fast with `ErrBadRequest` before sending a request. See [Identity Proxy](/en/openapi/identity-proxy) for server-side setup.
 

@@ -36,7 +36,9 @@ Legacy keys that store an `appId` remain personal keys. That ID is only the defa
 | App key      | Chat and chat management endpoints for its bound app, including chat logs, chat files, and Sandbox files | App administrators view, create, and manage all keys on the same app |
 | Personal key | Team resources accessible to the owning member on endpoints that accept API keys                         | Members manage their own keys                                        |
 
-An app key grants access independently of its owning member's app permissions as long as the key, member, team, and bound app remain valid. Personal keys support `authProxy` when enabled by the team owner (FastGPT >= v4.15.0; see [identity proxy](/en/openapi/identity-proxy)), while app keys identify external users via `customUid`. When the team has an active subscription usage plan, you can configure **Max usage points** and **Expiration time** when creating or editing a key. Store keys on a trusted server or in a secret manager.
+An app key grants access independently of its owning member's app permissions as long as the key, member, team, and bound app remain valid. Personal keys support `authProxy` when enabled by the team owner (FastGPT >= v4.15.0; see [identity proxy](/en/openapi/identity-proxy)). Only app keys can send `customUid` to identify external users. Specifying an app does not enable this field for personal keys.
+
+When the team has an active subscription usage plan, you can configure **Max usage points** and **Expiration time** when creating or editing a key. Store keys on a trusted server or in a secret manager.
 
 ## First request
 

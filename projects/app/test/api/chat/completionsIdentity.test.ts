@@ -14,6 +14,9 @@ import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { Call } from '@test/utils/request';
+import { createApiI18n } from '@fastgpt/service/common/i18n/request';
+import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { jsonRes, sseErrRes } from '@fastgpt/service/common/response';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
@@ -23,6 +26,8 @@ vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   LimitTypeEnum: { chat: 'chat' },
   teamFrequencyLimit: vi.fn(async () => true)
 }));
+
+const withApiI18n = createApiI18n(generatedLoaders);
 
 describe.each([
   ['v1', v1],
@@ -76,6 +81,7 @@ describe.each([
       tmbId: String(member._id),
       authType: 'apikey',
       apiKeyId: String(key._id),
+      apiKeyType: ApiKeyTypeEnum.personal,
       apiKeyAuthProxy: true,
       isRoot: false
     };
@@ -89,14 +95,71 @@ describe.each([
     } as any);
   });
 
+  it.each([
+    { customUid: '', stream: false },
+    { customUid: 'customer-42', stream: true }
+  ])(
+    'explains why personal keys cannot send customUid (stream=$stream)',
+    async ({ customUid, stream }) => {
+      const response = await vi.importActual<typeof import('@fastgpt/service/common/response')>(
+        '@fastgpt/service/common/response'
+      );
+      const http = createNextHttpContext({ headers: { 'x-fastgpt-language': 'zh-CN' } });
+      const expected = {
+        statusText: ChatErrEnum.unAuthChat,
+        message: '禁止个人 API Key 使用 customUid 参数，请使用应用 API Key。'
+      };
+      await withApiI18n(http, async () => {
+        await Call(handler, {
+          auth,
+          headers: {},
+          body: {
+            appId,
+            chatId: 'denied',
+            customUid,
+            stream,
+            messages: [{ role: 'user', content: 'hi' }]
+          }
+        });
+        expect(stream ? sseErrRes : jsonRes).toHaveBeenCalledTimes(1);
+        if (stream) {
+          const [, error] = vi.mocked(sseErrRes).mock.calls[0];
+          const frame = response.getSseErrorResponse(error, http.res);
+          expect(JSON.parse(frame.data)).toMatchObject({ ...expected, httpStatus: 403 });
+        } else {
+          const [, props] = vi.mocked(jsonRes).mock.calls[0];
+          response.jsonRes(http.res, props);
+          expect(http.res.statusCode).toBe(403);
+          expect(http.res.json).toHaveBeenCalledWith(expect.objectContaining(expected));
+        }
+      });
+      expect(dispatchWorkFlow).not.toHaveBeenCalled();
+      expect(await MongoChat.countDocuments()).toBe(0);
+    }
+  );
+
   it.each([undefined, '', '0', 'customer-42'])(
     'runs and persists customUid=%j without changing authorizer',
     async (customUid) => {
-      const result = await Call(handler, {
-        auth,
-        headers: {},
-        body: {
+      const key = await injectRepo(OpenApiRepoToken).create({
+        data: {
+          type: ApiKeyTypeEnum.app,
+          teamId: auth.teamId,
+          tmbId: auth.tmbId,
           appId,
+          apiKey: 'identity-app-key'
+        }
+      });
+      const result = await Call(handler, {
+        headers: {},
+        auth: {
+          ...auth,
+          apiKeyType: ApiKeyTypeEnum.app,
+          apiKeyId: String(key._id),
+          apiKeyAuthProxy: false,
+          boundAppId: appId
+        },
+        body: {
           chatId: 'identity-chat',
           customUid,
           messages: [{ role: 'user', content: 'hi' }]

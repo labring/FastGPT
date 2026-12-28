@@ -24,7 +24,7 @@ Pass your API key in the standard `Authorization` HTTP header:
 Authorization: Bearer <apiKey>
 ```
 
-- **Personal API Key**: Created under **Account → API Keys**, executing with the issuing team member's resource permissions. Pass `appId` explicitly when calling application chat endpoints (or use the OpenAI SDK compatibility suffix `Bearer <apiKey>-<appId>`). Supports `authProxy` (FastGPT >= v4.15.0) to delegate identity to another active team member; see [API and MCP identity proxy](/en/openapi/identity-proxy).
+- **Personal API Key**: Created under **Account → API Keys**, executing with the issuing team member's resource permissions. Pass `appId` explicitly when calling application chat endpoints (or use the OpenAI SDK compatibility suffix `Bearer <apiKey>-<appId>`). Personal keys cannot send `customUid`. They support `authProxy` (FastGPT >= v4.15.0) to delegate identity to another active team member; see [API and MCP identity proxy](/en/openapi/identity-proxy).
 - **App API Key** (FastGPT >= v4.18.0): Created under **Studio → Target App → Publish Channels → API Access → App keys**. Bound to a single application for chat, history, and log endpoints without passing `appId`, and supports `customUid` to identify external end users.
 - **First Integration**: Start with [API getting started: make your first request](/en/openapi/intro) for end-to-end cURL and OpenAI SDK examples.
 

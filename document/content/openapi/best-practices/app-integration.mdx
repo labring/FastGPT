@@ -46,6 +46,12 @@ export FASTGPT_APP_KEY='YOUR_APP_API_KEY'
 
 ## 2. 对接自己的用户
 
+仅应用 Key 支持 `customUid`。传入该参数时，个人密钥会收到以下提示。
+
+`禁止个人 API Key 使用 customUid 参数，请使用应用 API Key。`
+
+请改用绑定同一应用的应用 Key，续聊时保留原来的 `chatId` 和 `customUid`。
+
 用 `customUid` 传入你平台的稳定用户标识。FastGPT 不需要为每位业务用户创建团队成员。
 
 | 字段        | 用途                               | 示例                |

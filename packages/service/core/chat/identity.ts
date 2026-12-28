@@ -1,10 +1,33 @@
 import type { ChatAuthProxy } from '@fastgpt/global/support/permission/chat';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { notLeaveStatus } from '@fastgpt/global/support/user/team/constant';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { MongoUser } from '../../support/user/schema';
 import { MongoTeamMember } from '../../support/user/team/teamMemberSchema';
+
+/** 仅绑定应用的 Key 可以指定外部使用者，个人密钥的默认应用或 SDK 后缀不改变凭证类型。 */
+export const assertChatCustomUid = ({
+  customUid,
+  authType,
+  apiKeyType
+}: {
+  customUid?: string;
+  authType?: `${AuthUserTypeEnum}`;
+  apiKeyType?: ApiKeyTypeEnum;
+}) => {
+  if (customUid === undefined) return;
+  if (authType !== AuthUserTypeEnum.apikey) throw ChatErrEnum.unAuthChat;
+  if (apiKeyType === ApiKeyTypeEnum.personal) {
+    throw new UserError(
+      ChatErrEnum.unAuthChat,
+      i18nT('common:code_error.chat_error.personal_key_custom_uid')
+    );
+  }
+  if (apiKeyType !== ApiKeyTypeEnum.app) throw ChatErrEnum.unAuthChat;
+};
 
 /**
  * 解析所有 Chat 请求的有效成员；普通身份保留凭证成员，代理身份返回同团队在职成员及用户 ID。

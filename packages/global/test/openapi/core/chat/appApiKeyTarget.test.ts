@@ -193,6 +193,9 @@ describe('application API key targets across dialogue APIs', () => {
     /** 检查最终文档的整棵输入 Schema，覆盖分页交集和 Query 对象包装中的来源分支。 */
     const checkBranches = (value: unknown, location: keyof typeof checked, path: string) => {
       if (!value || typeof value !== 'object') return;
+      if ('title' in value && value.title === '自定义使用者') {
+        expect(value, path).toMatchObject({ description: expect.stringContaining('仅应用 Key') });
+      }
       if (
         'title' in value &&
         ['Skill 调试会话', '外链会话', '直接访问资源'].includes(String(value.title))
@@ -236,6 +239,9 @@ describe('application API key targets across dialogue APIs', () => {
   });
 
   it('retains invalid-target guards and keeps draft/editor uploads explicit', () => {
+    const draft = openAPIDocument.paths?.['/core/chat/file/presignDraftChatFilePostUrl']?.post;
+    expect(JSON.stringify(draft?.requestBody)).toContain('"authProxy":');
+    expect(JSON.stringify(draft?.requestBody)).not.toContain('"customUid":');
     for (const input of [
       { appId: 'invalid' },
       { skillId: 'invalid' },

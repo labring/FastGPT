@@ -40,7 +40,7 @@ routes:
   - "POST /api/core/ai/sandbox/getTicket"
 related:
   - "FG-INTEGRATION-OPENAPI-001"
-baseline: "0552d2a20d40265ae851dba2d2d4bee882c516a3"
+baseline: "3628e9e0d80c83fd4b8b3a8db698628e73eac999"
 ---
 
 # customUid 在工作流与沙箱中保持使用者归属
@@ -51,7 +51,7 @@ baseline: "0552d2a20d40265ae851dba2d2d4bee882c516a3"
 
 ## 前置准备
 
-- 复用 OPENAPI-001 的身份准备，在独立应用 Ws 中启用 Agent 沙箱，节点调用一次固定的文件写入/读取工具：写当前 session 目录的 `RUN-marker.txt`，内容取系统 userId，随后原样读取。不得仅检查模型声称“写入成功”。记录实际导出的工作流及工具调用证据。
+- 复用 OPENAPI-001 的身份准备，Ka 改为归属 A 且绑定 Ws 的应用 Key，在独立应用 Ws 中启用 Agent 沙箱，节点调用一次固定的文件写入/读取工具：写当前 session 目录的 `RUN-marker.txt`，内容取系统 userId，随后原样读取。不得仅检查模型声称“写入成功”。记录实际导出的工作流及工具调用证据。
 - 使用真实可用的 provider、Redis、Mongo 与 sandbox proxy，启用 App 沙箱功能；仅引用已配置的环境变量，不在文档保存 URL 中的 ticket 或共享密钥。若环境仅有无状态“代码运行”服务而没有 Agent 沙箱，本例阻塞，不误判为代码沙箱失败。
 - 每 2 秒轮询本例实例记录及运行状态，最长 120 秒；运行报错或超时保留真实状态。getTicket 使用 `{appId: Ws, chatId, channel: "fs", permission: "read"}`（OpenAPI 原始入参使用 `appId`，由服务端 `transformChatAuthTargetInput` 归一化为 `{sourceType: "app", sourceId: Ws}`），不尝试 App 不支持的 terminal 通道。
 - 保存 appId、chatId、uid、sandboxId、工具返回及实际文件内容。Mongo 只读查询：`db.agent_sandbox_instances_v3.find({sourceType:"app",sourceId:Ws,userId:{$in:[u1,u2,A]}},{sandboxId:1,userId:1,sourceId:1,status:1})`，同时用 OPENAPI-001 查询本次 chats。

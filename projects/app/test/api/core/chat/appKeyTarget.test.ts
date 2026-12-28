@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { ChatSourceTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -59,6 +62,7 @@ beforeEach(async () => {
       {
         appId,
         chatId: 'bound-api',
+        outLinkUid: 'customer-42',
         source: ChatSourceEnum.api,
         publishSource: { type: ChatSourceEnum.api, id: String(key._id) }
       },
@@ -111,6 +115,63 @@ describe('app API key implicit targets through real request handlers', () => {
     ]);
   });
 
+  it('only accepts customUid with an app key, even for a personal key owned by the app owner', async () => {
+    const chat = await MongoChat.findOne({ appId, chatId: 'bound-api' }).lean();
+    const personalKey = await injectRepo(OpenApiRepoToken).create({
+      data: {
+        teamId: user.teamId,
+        tmbId: String(chat!.tmbId),
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'personal-owner-fixture-key'
+      }
+    });
+    const personal = { authorization: 'Bearer personal-owner-fixture-key' };
+    const target = { appId, customUid: 'customer-42' };
+    const expectedError = {
+      message: ChatErrEnum.unAuthChat,
+      displayMessage: 'common:code_error.chat_error.personal_key_custom_uid'
+    };
+    const { req } = createNextHttpContext({
+      headers: { authorization: `${personal.authorization}-${appId}` }
+    });
+    await expect(
+      parseHeaderCert({ req, authApiKey: true, authAppApiKey: true })
+    ).resolves.toMatchObject({
+      apiKeyType: ApiKeyTypeEnum.personal
+    });
+    await expect(authChatCompletionHeaderRequest({ req })).resolves.toMatchObject({
+      hasVerifiedMember: true
+    });
+    await expect(
+      authChatCompletionHeaderRequest({ req, customUid: target.customUid })
+    ).rejects.toMatchObject(expectedError);
+    // 旧会话由个人密钥创建，改用同一应用的应用密钥后仍可沿用原 chatId 和 customUid。
+    await MongoChat.updateOne(
+      { appId, chatId: 'bound-api' },
+      { $set: { 'publishSource.id': personalKey._id } }
+    );
+    const appRequest = createNextHttpContext({ headers });
+    await expect(
+      authChatCompletionHeaderRequest({
+        req: appRequest.req,
+        chatId: 'bound-api',
+        customUid: target.customUid
+      })
+    ).resolves.toMatchObject({ hasVerifiedMember: false });
+    const list = await Call(getHistories, { headers, body: target });
+    expect(list.data.list.map((row: { chatId: string }) => row.chatId)).toEqual(['bound-api']);
+    const own = await Call(getHistories, { headers: personal, body: { appId } });
+    expect(own.error).toBeUndefined();
+    const denied = await Call(getHistories, { headers: personal, body: target });
+    expect(denied.error).toMatchObject(expectedError);
+    const clear = await Call(clearHistories, { headers: personal, query: target });
+    expect(clear.error).toMatchObject(expectedError);
+    expect(
+      (await MongoChat.findOne({ appId, chatId: 'bound-api' }).select('+deleteTime').lean())
+        ?.deleteTime
+    ).toBeFalsy();
+  });
+
   it('rejects non-App targets and implicit personal/session targets', async () => {
     for (const body of [
       { skillId: otherAppId },
@@ -132,10 +193,8 @@ describe('app API key implicit targets through real request handlers', () => {
 
   it('uses the binding for completions, history and log requests even with a conflicting appId or SDK suffix', async () => {
     for (const authorization of [headers.authorization, `${headers.authorization}-${otherAppId}`]) {
-      const auth = await authChatCompletionHeaderRequest({
-        req: { headers: { authorization } } as any,
-        appId: otherAppId
-      });
+      const { req } = createNextHttpContext({ headers: { authorization } });
+      const auth = await authChatCompletionHeaderRequest({ req, appId: otherAppId });
       expect(String(auth.app._id)).toBe(appId);
     }
     const list = await Call(getHistories, { headers, body: { appId: otherAppId } });

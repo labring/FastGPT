@@ -156,6 +156,7 @@
   "code_error.app_error.parent_folder_type_mismatch": "Üst klasör türü uyuşmuyor: normal uygulamalar yalnızca uygulama klasörlerine, araçlar yalnızca araç klasörlerine konabilir",
   "code_error.app_error.un_auth_app": "Bu uygulama üzerinde işlem yapma iznin yok",
   "code_error.chat_error.chat_generating": "Bu sohbet şu an yanıt oluşturuyor, yeni bir istek göndermeden önce tamamlanmasını bekle",
+  "code_error.chat_error.personal_key_custom_uid": "Kişisel API anahtarıyla customUid parametresini kullanamazsın. Uygulama API anahtarını kullan.",
   "code_error.chat_error.un_auth": "Bu sohbet geçmişi üzerinde işlem yapma iznin yok",
   "code_error.error_code.400": "İstek başarısız",
   "code_error.error_code.401": "Erişim izni yok",

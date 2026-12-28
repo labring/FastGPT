@@ -131,20 +131,24 @@ import cn.fastgpt.sdk.Identity;
 import cn.fastgpt.sdk.RequestOptions;
 import cn.fastgpt.sdk.generated.models.ChatHistoriesListParams;
 
-// 1. Track external end users per request (App API key or Personal API key)
+// 1. Track external end users per request (App API key only)
 var histories = client.chat().histories().list(
     ChatHistoriesListParams.builder().pageSize(20L).build(),
     RequestOptions.builder()
+        .apiKey(System.getenv("FASTGPT_APP_KEY"))
         .identity(Identity.customUid("tenant-01:user-42"))
         .build());
 
 // 2. Act as a team member using a derived client with a Personal API key and AuthProxy enabled
 try (var memberClient = client.withOptions(opts ->
-    opts.identity(Identity.authProxy(AuthProxy.byUsername("alice"))))) {
+    opts.apiKey(System.getenv("FASTGPT_PERSONAL_KEY"))
+        .identity(Identity.authProxy(AuthProxy.byUsername("alice"))))) {
   var memberHistories = memberClient.chat().histories().list(
       ChatHistoriesListParams.builder().pageSize(20L).build());
 }
 ```
+
+Only app keys support `Identity.customUid`. Personal keys must omit it. Use a separate personal key with identity proxy enabled for `Identity.authProxy`.
 
 `Identity.customUid(...)` and `Identity.authProxy(...)` are strictly mutually exclusive; see [Identity Proxy](/en/openapi/identity-proxy) for server-side rules.
 
@@ -175,14 +179,14 @@ var detail = client.datasets().detail(
         .build());
 System.out.println(detail.name() + " status=" + rawRef.get().statusCode());
 
-// Override identity on supported chat endpoints; Personal API keys can also switch appId per call
+// Use an app key for this request
 var reply = client.chat().completionsV2(
     ChatCompletionsV2Params.builder()
         .chatId("chat_001")
         .messages(List.of(ChatMessage.user("Hello")))
         .build(),
     RequestOptions.builder()
-        .appId("68ad85a7463006c963799a01") // Personal API key only; omit for App API keys
+        .apiKey(System.getenv("FASTGPT_APP_KEY"))
         .identity(Identity.customUid("tenant-01:user-42"))
         .build());
 ```

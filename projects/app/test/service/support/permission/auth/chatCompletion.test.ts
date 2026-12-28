@@ -183,7 +183,7 @@ describe('authChatCompletionHeaderRequest', () => {
   });
 
   it.each(['personal', 'app'])(
-    'keeps the first external user binding for %s keys',
+    'only accepts matching customUid on existing chats with app credentials (%s)',
     async (type) => {
       const owner = await getUser('completion-fixed-uid-' + type);
       const app = await createApiApp(owner);
@@ -207,7 +207,14 @@ describe('authChatCompletionHeaderRequest', () => {
         appId: String(app._id),
         chatId
       };
-      for (const customUid of [undefined, '', 'u2']) {
+      await expect(authChatCompletionHeaderRequest(params)).rejects.toBe(ChatErrEnum.unAuthChat);
+      if (type === 'personal') {
+        await expect(
+          authChatCompletionHeaderRequest({ ...params, customUid: 'u1' })
+        ).rejects.toThrow(ChatErrEnum.unAuthChat);
+        return;
+      }
+      for (const customUid of ['', 'u2']) {
         await expect(authChatCompletionHeaderRequest({ ...params, customUid })).rejects.toBe(
           ChatErrEnum.unAuthChat
         );
