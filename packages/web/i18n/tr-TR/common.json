@@ -336,7 +336,7 @@
   "core.app.Set a name for your app": "Uygulamana bir ad ver",
   "core.app.Share link": "Giriş gerektirmeyen pencere",
   "core.app.Share link desc": "Paylaşılabilir bağlantılar oluştur; oturum açmadan kullanımı destekler",
-  "core.app.Share link desc detail": "Bu modeli diğer kullanıcılarla doğrudan sohbet etmeleri için paylaşabilirsin; karşı taraf giriş yapmadan sohbet edebilir. Dikkat: bu özellik hesabının bakiyesini harcar, bağlantıyı güvende tut!",
+  "core.app.Share link desc detail": "Bu uygulamayı sohbet için başkalarıyla paylaşabilirsin. Anonim erişim açıkken ziyaretçiler giriş yapmadan sohbet edebilir; kapalıyken yalnızca erişim izni olan oturum açmış ekip üyeleri kullanabilir. Bu özellik hesabının bakiyesini harcar, bağlantıyı güvende tut!",
   "core.app.TTS": "Sesli oynatma",
   "core.app.TTS Tip": "Açıldığında her sohbetten sonra sesli oynatma kullanılabilir. Bu özelliği kullanmak ek ücrete neden olabilir.",
   "core.app.TTS start": "İçeriği sesli oku",

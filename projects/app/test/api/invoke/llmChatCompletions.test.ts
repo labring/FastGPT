@@ -1660,18 +1660,21 @@ describe('POST /api/invoke/llm/chat/completions', () => {
           permissions: [PluginPermissionEnum['model:invoke']]
         }).generateToken();
 
-        const ctx = createMockHttpContext({
-          authorization: `Bearer ${token}`,
+        const { req, res } = createNextHttpContext({
+          url: '/api/invoke/llm/chat/completions',
+          headers: {
+            authorization: `Bearer ${token}`
+          },
           body: {
             model: ACTIVE_SYSTEM_LLM_ID,
             messages: [{ role: 'user', content: 'Hello' }]
           }
         });
 
-        await completionsRoute(ctx.req as any, ctx.res as any);
+        await completionsRoute(req, res);
 
-        expect(ctx.res.statusCode).toBe(403);
-        expect(ctx.getJsonPayload()).toEqual({
+        expect(res.statusCode).toBe(403);
+        expect(res.json).toHaveBeenCalledWith({
           error: {
             message: expect.any(String),
             type: 'permission_error',

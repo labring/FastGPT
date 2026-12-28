@@ -1193,10 +1193,19 @@ describe('dispatchAgentDatasetSearch', () => {
         ...caller,
         llmModel: llmModelData('gpt-main'),
         datasetParams: {
-          datasets: [{ datasetId: 'dataset_1' }],
+          datasets: [
+            {
+              datasetId: 'dataset_1',
+              name: 'KB 1',
+              vectorModel: { modelId: 'embed-a', model: 'embed-a' }
+            }
+          ],
+          limit: 5000,
+          similarity: 0.4,
+          usingReRank: false,
           searchMode: DatasetSearchModeEnum.embedding,
           authTmbId: true
-        } as any
+        }
       });
 
       expect(result).toEqual({

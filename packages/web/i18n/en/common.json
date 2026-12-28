@@ -336,7 +336,7 @@
   "core.app.Set a name for your app": "Set a Name for Your App",
   "core.app.Share link": "Login-Free Window",
   "core.app.Share link desc": "Create shareable links and support login-free use",
-  "core.app.Share link desc detail": "You can directly share this model with other users for conversation, they can use it directly without logging in. Note, this feature will consume your account balance, please keep the link safe!",
+  "core.app.Share link desc detail": "Share this app with others to chat. When Allow anonymous access is enabled, visitors can chat without signing in; when disabled, only signed-in team members with access can use it. Note that this consumes your account balance, so keep the link safe!",
   "core.app.TTS": "Voice Playback",
   "core.app.TTS Tip": "After enabling, you can use the voice playback function after each conversation. Using this feature may incur additional costs.",
   "core.app.TTS start": "Read Content",

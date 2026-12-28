@@ -1353,10 +1353,28 @@ describe('dispatchDatasetSearch', () => {
 
   it('fails closed on authTmbId: true for anonymous share links, bot channels, and app-scoped API keys', async () => {
     const resolveReadableSpy = vi.spyOn(collectionAuth, 'resolveReadableCollectionIds');
+    const typedNode: RuntimeNodeItemType = {
+      nodeId: 'node_1',
+      name: 'Dataset Search',
+      avatar: '',
+      flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+      showStatus: false,
+      isEntry: false,
+      inputs: [],
+      outputs: []
+    };
+    const baseUserInfo = {
+      username: 'visitor',
+      teamName: 'Team 1',
+      memberName: 'Visitor',
+      contact: '',
+      teamId: 'team_1',
+      tmbId: 'team_owner_tmb'
+    };
     const unverifiedCallers = [
-      { tmbId: 'team_owner_tmb', hasVerifiedMember: false, isAnonymousVisitor: true },
-      { tmbId: 'team_owner_tmb', isAnonymousVisitor: true },
-      { tmbId: 'team_owner_tmb', hasVerifiedMember: false }
+      { ...baseUserInfo, hasVerifiedMember: false, isAnonymousVisitor: true },
+      { ...baseUserInfo, isAnonymousVisitor: true },
+      { ...baseUserInfo, hasVerifiedMember: false }
     ];
 
     try {
@@ -1368,20 +1386,50 @@ describe('dispatchDatasetSearch', () => {
 
         const result = await runInTestWorkflowContext(() =>
           dispatchDatasetSearch({
-            runningAppInfo: { teamId: 'team_1' },
+            timezone: 'UTC',
+            runningAppInfo: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: 'app_1',
+              teamId: 'team_1',
+              tmbId: 'team_owner_tmb',
+              name: 'Test App'
+            },
             runningUserInfo,
+            uid: 'anon_uid_1',
+            chatId: 'chat_1',
+            responseChatItemId: 'item_1',
+            stream: false,
             externalProvider: {},
             histories: [],
-            node: { name: 'Dataset Search' },
+            query: [],
+            node: typedNode,
+            runtimeNodes: [typedNode],
+            runtimeNodesMap: new Map([[typedNode.nodeId, typedNode]]),
+            runtimeEdges: [],
             params: {
-              datasets: [{ datasetId: 'dataset_1' }],
+              datasets: [
+                {
+                  datasetId: 'dataset_1',
+                  name: 'Dataset A',
+                  vectorModel: {
+                    model: 'embedding-model',
+                    modelId: '68ad85a7463006c963799a01'
+                  }
+                }
+              ],
+              similarity: 0.4,
+              limit: 5000,
               userChatInput: 'restricted doc query',
               authTmbId: true,
-              searchMode: DatasetSearchModeEnum.embedding
+              searchMode: DatasetSearchModeEnum.embedding,
+              usingReRank: false,
+              collectionFilterMatch: '',
+              datasetSearchUsingExtensionQuery: false,
+              datasetSearchExtensionBg: ''
             },
             nodeSummary: createNodeSummary(),
             usagePush: usagePushMock
-          } as any)
+          })
         );
 
         expect(result.data?.quoteQA).toEqual([]);

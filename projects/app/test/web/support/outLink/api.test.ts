@@ -329,4 +329,11 @@ it('sends only edited limits instead of saving displayed defaults', async () => 
     ...data,
     limit: { expiredTime: null }
   });
+
+  await updateShareChat({ ...data, allowAnonymous: false, limit: initial }, initial);
+  expect(mocks.put.mock.lastCall?.[0].data).toStrictEqual({ ...data, allowAnonymous: false });
+
+  await updateShareChat({ ...data, limit: initial }, initial);
+  expect(mocks.put.mock.lastCall?.[0].data).toStrictEqual(data);
+  expect('allowAnonymous' in mocks.put.mock.lastCall?.[0].data).toBe(false);
 });
