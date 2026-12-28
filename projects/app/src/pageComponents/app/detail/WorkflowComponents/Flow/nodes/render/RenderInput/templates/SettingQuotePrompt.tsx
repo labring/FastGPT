@@ -21,7 +21,6 @@ import ModalV2 from '@fastgpt/web/components/v2/common/MyModal';
 import { useForm, useWatch } from 'react-hook-form';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import MyTag from '@fastgpt/web/components/common/Tag';
 import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { legacyQuotePrompts, legacyQuoteTemplate } from '@fastgpt/global/core/ai/prompt/AIChat';
@@ -419,11 +418,16 @@ const LegacyQuoteModal = ({
   const promptHint = t('workflow:quote_prompt_tip', {
     default: legacyQuotePrompts[aiChatQuoteRole]
   });
-  const deprecatedBadge = (
-    <MyTag ml="auto" colorSchema="adora" px={1.5}>
-      {t('workflow:quote_deprecated')}
-    </MyTag>
-  );
+  const switchToNewSettings = () => {
+    // 一次替换整组输入，EditModal 会随节点更新切换到新版弹窗。
+    const quoteKeys: readonly string[] = [...legacyQuoteKeys, AiChatQuoteSettings.key];
+    nodeActions?.updateNode(({ inputs }) => ({
+      inputs: [
+        ...inputs.filter(({ key }) => !quoteKeys.includes(key)),
+        { ...AiChatQuoteSettings, value: { ...AiChatQuoteSettings.defaultValue } }
+      ]
+    }));
+  };
 
   return (
     <MyModal
@@ -437,6 +441,18 @@ const LegacyQuoteModal = ({
       isCentered
     >
       <ModalBody overflow="auto">
+        <LightTip
+          as="button"
+          color="adora.600"
+          bgColor="adora.50"
+          w="full"
+          mb={4}
+          textAlign="start"
+          text={t('workflow:quote_deprecated')}
+          _hover={{ textDecoration: 'underline' }}
+          _focusVisible={{ outline: '2px solid currentColor', outlineOffset: '2px' }}
+          onClick={switchToNewSettings}
+        />
         {quoteRoleInput && (
           <Flex {...LabelStyles} alignItems={'center'} flexWrap={'wrap'} gap={2} mb={4}>
             <FormLabel>{t('workflow:dataset_quote_role')}</FormLabel>
@@ -467,7 +483,6 @@ const LegacyQuoteModal = ({
                 <LightTip text={t('workflow:quote_role_system_tip')} />
               )}
             </Box>
-            {deprecatedBadge}
           </Flex>
         )}
         {quoteTemplateInput && (
@@ -480,7 +495,6 @@ const LegacyQuoteModal = ({
                   default: legacyQuoteTemplate
                 })}
               />
-              {deprecatedBadge}
             </Flex>
 
             <PromptEditor
@@ -503,7 +517,6 @@ const LegacyQuoteModal = ({
               <Box order={[1, 0]} ml={[0, 4]} mt={[2, 0]}>
                 <LightTip text={t('workflow:quote_cite_tip')} />
               </Box>
-              {deprecatedBadge}
             </Flex>
             <PromptEditor
               variables={quotePromptVariables}
