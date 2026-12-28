@@ -24,6 +24,7 @@ async function handler(req: ApiRequestProps<CreateChannelBody>): Promise<CreateC
   return CreateChannelResponseSchema.parse(
     await createChannel({
       channelType,
+      teamId,
       tmbId,
       channelData,
       audit: { userId, teamId, tmbId }

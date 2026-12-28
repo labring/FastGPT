@@ -1,11 +1,15 @@
 import { getModelProviderMetadata } from '../provider/controller';
-import type { AiproxyChannel, AiproxyGroupChannel } from '../../../../thirdProvider/aiproxy/type';
+import type {
+  AiproxyChannel,
+  AiproxyChannelListItem,
+  AiproxyGroupChannel
+} from '../../../../thirdProvider/aiproxy/type';
 import { tolerateNotFound } from '../../../../thirdProvider/aiproxy/error';
 import { getAiproxyClientByGroupId, getAiproxyClientByScope } from './client';
 
 /** 将 AI Proxy 渠道转换为模型管理界面使用的稳定摘要结构。 */
 export const formatChannelSummaryItems = (
-  channels: Array<AiproxyChannel | AiproxyGroupChannel> = []
+  channels: Array<AiproxyChannel | AiproxyGroupChannel | AiproxyChannelListItem> = []
 ) => {
   const metadata = getModelProviderMetadata();
   const protocolMap = new Map(
@@ -15,7 +19,7 @@ export const formatChannelSummaryItems = (
   return [...channels]
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0) || b.id - a.id)
     .map((channel) => {
-      const protocol = protocolMap.get(channel.type);
+      const protocol = channel.type !== undefined ? protocolMap.get(channel.type) : undefined;
       return {
         models: channel.models ?? [],
         summary: {
@@ -25,9 +29,9 @@ export const formatChannelSummaryItems = (
             ? { name: protocol.name, avatar: protocol.avatar }
             : {
                 name: {
-                  en: channel.name || String(channel.type),
-                  'zh-CN': channel.name || String(channel.type),
-                  'zh-Hant': channel.name || String(channel.type)
+                  en: channel.name || String(channel.type ?? ''),
+                  'zh-CN': channel.name || String(channel.type ?? ''),
+                  'zh-Hant': channel.name || String(channel.type ?? '')
                 },
                 avatar: 'model/openai'
               },

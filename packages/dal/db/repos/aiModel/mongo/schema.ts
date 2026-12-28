@@ -147,6 +147,16 @@ export const aiModelMongoCollection = defineMongoCollection<AIModelMongoDoc>({
       options: {
         partialFilterExpression: { scope: ModelScopeEnum.team }
       }
+    },
+    {
+      key: { scope: 1, teamId: 1, _id: 1 },
+      options: {
+        name: 'fg_ai_model_team_active_id',
+        partialFilterExpression: {
+          scope: ModelScopeEnum.team,
+          deleteTime: null
+        }
+      }
     }
   ]
 });

@@ -1,4 +1,5 @@
 import z from 'zod';
+import { ChannelStatusReadSchema } from '@fastgpt/global/core/ai/model/channel';
 
 export const AIPROXY_LIST_PAGE_SIZE = 100;
 export const MAX_AIPROXY_LIST_ALL_PAGES = 50;
@@ -53,6 +54,39 @@ export type AiproxyChannelModel = z.infer<typeof AiproxyChannelModelSchema>;
 export type AiproxyGroupChannel = AiproxyChannel & {
   group_id: string;
 };
+
+const optionalNullable = <T extends z.ZodTypeAny>(schema: T) =>
+  schema
+    .nullable()
+    .transform((value) => value ?? undefined)
+    .optional();
+
+/**
+ * `listAll` 全量拉取校验后的渠道列表项契约：
+ * - 强制要求正整数 `id` 与字符串 `name`（覆盖清理删除与创建后按名反查 ID 契约）；
+ * - 其余字段允许精简搜索响应缺省，并容忍 Go 序列化输出的 `null` 切片/映射归一为 `undefined`。
+ */
+export const AiproxyChannelListItemSchema = z.looseObject({
+  id: z.number().int().positive(),
+  name: z.string(),
+  type: optionalNullable(z.number().int()),
+  key: optionalNullable(z.string()),
+  base_url: optionalNullable(z.string()),
+  models: optionalNullable(z.array(z.string())),
+  model_mapping: optionalNullable(z.record(z.string(), z.string())),
+  priority: optionalNullable(z.number()),
+  status: optionalNullable(ChannelStatusReadSchema),
+  sets: optionalNullable(z.array(z.string())),
+  configs: optionalNullable(z.record(z.string(), z.unknown())),
+  used_amount: optionalNullable(z.number()),
+  request_count: optionalNullable(z.number()),
+  retry_count: optionalNullable(z.number()),
+  balance: optionalNullable(z.number()),
+  created_at: optionalNullable(z.number()),
+  accessed_at: optionalNullable(z.number()),
+  group_id: optionalNullable(z.string())
+});
+export type AiproxyChannelListItem = z.infer<typeof AiproxyChannelListItemSchema>;
 
 /** Write payload (aiproxy AddChannelRequest) */
 export type AddChannelData = {

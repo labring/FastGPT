@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { RedisLeaseLostError } from '@fastgpt/dal/redis/caches/lease';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
@@ -51,6 +57,7 @@ import {
   getChannelTypeMetas
 } from '@fastgpt/service/core/ai/model/channel/service';
 import { resetChannelCache } from '@fastgpt/service/core/ai/model/channel/cache';
+import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { resolveChannelObservabilityScope } from '@fastgpt/service/core/ai/model/channel/resolve';
 import {
   getMemberGroupId,
@@ -165,9 +172,24 @@ describe('getChannelTypeMetas', () => {
 });
 
 describe('channel service', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     global.systemInstanceConfig = createDefaultInstanceConfig();
+    const teamRepo = injectRepo(TeamRepoToken);
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    await Promise.all([
+      teamRepo.deleteById({ id: TEAM_ID }),
+      teamMemberRepo.deleteByTeam({ teamId: TEAM_ID })
+    ]);
+    await teamRepo.create({ data: { _id: TEAM_ID, name: 'Test Channel Team' } });
+    await teamMemberRepo.create({
+      data: {
+        _id: TMB_ID,
+        teamId: TEAM_ID,
+        userId: createEntityId(),
+        status: TeamMemberStatusEnum.active
+      }
+    });
     mocks.group.list.mockResolvedValue({ channels: [], total: 0 });
     mocks.group.listAll.mockResolvedValue([]);
     mocks.group.batchUpdateStatus.mockImplementation(async (ids: number[]) => ({
@@ -924,6 +946,41 @@ describe('channel service', () => {
           models: [...fullModels, 'm-legacy-1']
         })
       );
+    });
+  });
+
+  describe('channel write lock ownership', () => {
+    it('does not mis-normalize nested channel id=12 lease-lost error under outer channel id=1 lock, while still normalizing own lease loss (P3-1)', async () => {
+      const otherChannelLeaseLost = new RedisLeaseLostError({
+        key: 'lock:concurrency:model-channel-write:system:12',
+        label: 'model-channel-write'
+      });
+
+      await expect(
+        withChannelWriteLock({
+          channelId: 1,
+          channelType: 'system',
+          tmbId: TMB_ID,
+          fn: async () => {
+            throw otherChannelLeaseLost;
+          }
+        })
+      ).rejects.toBe(otherChannelLeaseLost);
+
+      const ownLeaseLost = new RedisLeaseLostError({
+        key: 'lock:concurrency:model-channel-write:system:1',
+        label: 'model-channel-write'
+      });
+      const ownError = await withChannelWriteLock({
+        channelId: 1,
+        channelType: 'system',
+        tmbId: TMB_ID,
+        fn: async () => {
+          throw ownLeaseLost;
+        }
+      }).catch((error) => error);
+      expect(ownError).toBeInstanceOf(UserError);
+      expect(ownError.message).toBe(ModelErrEnum.channelWriteBusy);
     });
   });
 });

@@ -5,8 +5,12 @@ import type {
   AIModelSummaryDTO
 } from '@fastgpt/dal/db/repos/aiModel/repo.type';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
@@ -95,6 +99,32 @@ const assertTeamModelQuota = ({
   const maxModelsPerMember = getSystemInstanceConfig().resource.teamModel.maxModelsPerMember;
   if (existingCount + addCount > maxModelsPerMember) {
     throw new UserError(ModelErrEnum.teamModelLimitExceeded);
+  }
+};
+
+/** 复核操作成员与所属团队均处于活跃状态，阻断离职或团队标记注销后的模型创建与模板绑定。 */
+const assertActiveTeamModelOwner = async ({
+  filter,
+  tx
+}: {
+  filter: AIModelScopeFilter;
+  tx?: DbSession;
+}) => {
+  if (filter.scope !== ModelScopeEnum.team || !filter.tmbId) return;
+  const activeId = await injectRepo(TeamMemberRepoToken).findActiveIdByIdAndTeam({
+    id: filter.tmbId,
+    teamId: filter.teamId,
+    tx
+  });
+  if (!activeId) {
+    throw new UserError(TeamErrEnum.userNotActive);
+  }
+  const teamActive = await injectRepo(TeamRepoToken).existsActiveById({
+    id: filter.teamId,
+    tx
+  });
+  if (!teamActive) {
+    throw new UserError(TeamErrEnum.userNotActive);
   }
 };
 
@@ -349,6 +379,7 @@ export const createModel = async ({
     ...data
   } = normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(modelData));
   const model = await runModelTransaction(context, async (tx) => {
+    await assertActiveTeamModelOwner({ filter, tx });
     const aiModelRepo = injectRepo(AIModelRepoToken);
     if (await aiModelRepo.existsByModelNameInScope({ scope: filter, model: data.model, tx })) {
       throw new UserError(ModelErrEnum.alreadyExists);
@@ -439,6 +470,11 @@ export const createModelsFromTemplates = async ({
     await Promise.all(candidateMissing.map((template) => assertTeamModelRequestUrlSafe(template)));
   }
 
+  if (candidateMissing.length === 0 && context.scope === ModelScopeEnum.team) {
+    // 模板已全部安装、仅追加渠道绑定时同样须校验成员与团队仍处于活跃态，避免离职或团队标删后继续写 AI Proxy 绑定。
+    await assertActiveTeamModelOwner({ filter });
+  }
+
   const { models, existingByModel, insertedTemplates } =
     candidateMissing.length === 0
       ? {
@@ -447,6 +483,7 @@ export const createModelsFromTemplates = async ({
           insertedTemplates: [] as typeof selected
         }
       : await runModelTransaction(context, async (tx) => {
+          await assertActiveTeamModelOwner({ filter, tx });
           // 事务内重新读取已安装项与总量，防止并发模板安装绕过成员模型上限；仅插入已校验的 candidateMissing，不修改外部变量保持可重放。
           const txExisting = await aiModelRepo.listSummariesByModelNamesInScope({
             scope: filter,

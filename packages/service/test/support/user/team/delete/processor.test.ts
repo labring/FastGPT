@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import type { AgentSkillRepository } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
@@ -19,15 +20,35 @@ import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
+import { RedisLeaseLostError } from '@fastgpt/dal/redis/caches';
 import type { AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
+import {
+  PerResourceTypeEnum,
+  ReadPermissionVal
+} from '@fastgpt/global/support/permission/constant';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import * as aiConfig from '@fastgpt/service/core/ai/config';
 import { setMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
 import { getTmpData } from '@fastgpt/service/support/tmpData/controller';
+import { aiProxyClient } from '@fastgpt/service/thirdProvider/aiproxy/client';
+import { getMemberGroupId } from '@fastgpt/service/thirdProvider/aiproxy/group';
+import {
+  countResourcePermissionDocs,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 
 const mocks = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
@@ -188,19 +209,24 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
   };
 });
 
-import { teamDeleteProcessor } from '@fastgpt/service/support/user/team/delete/processor';
+import {
+  teamDeleteProcessor,
+  type TeamDeleteProcessorJob
+} from '@fastgpt/service/support/user/team/delete/processor';
 
-const createJob = (attemptsMade: number) =>
-  ({
-    data: { teamId: 'team-1' },
-    attemptsMade,
-    opts: { attempts: 10 }
-  }) as Parameters<typeof teamDeleteProcessor>[0];
+const createJob = (attemptsMade: number, teamId = 'team-1'): TeamDeleteProcessorJob => ({
+  data: { teamId },
+  attemptsMade,
+  opts: { attempts: 10 }
+});
 
 describe('teamDeleteProcessor failure logging', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.withTeamLock.mockImplementation(async (_teamId, callback) => callback());
+    vi.spyOn(aiConfig, 'getAiProxyBaseUrl').mockReturnValue(undefined);
+    mocks.withTeamLock.mockImplementation(async (_teamId, callback) =>
+      callback({ signal: new AbortController().signal, assertValid: vi.fn() })
+    );
     mocks.existsTeamById.mockResolvedValue(true);
     mocks.clearTeamSensitiveFieldsById.mockResolvedValue(true);
     mocks.deleteTeamById.mockResolvedValue(true);
@@ -387,7 +413,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
 
     expect(await injectRepo(MemberGroupRepoToken).listIdsByTeam({ teamId })).toEqual([]);
     expect(
@@ -432,7 +458,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
 
     expect(mocks.existsTeamById).toHaveBeenCalledWith({ id: teamId });
     expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId });
@@ -459,7 +485,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
     expect(mocks.deleteTrainingPauseByTeam).not.toHaveBeenCalled();
     expect(mocks.findTrainingPauseState).not.toHaveBeenCalled();
 
@@ -476,7 +502,7 @@ describe('teamDeleteProcessor failure logging', () => {
       data: { teamId },
       attemptsMade: 0,
       opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    });
     expect(mocks.deleteTrainingPauseByTeam).toHaveBeenCalledWith(
       expect.objectContaining({ teamId })
     );
@@ -752,11 +778,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.countDatasets.mockResolvedValueOnce(0);
     mocks.hasPending.mockResolvedValueOnce(false);
 
-    await teamDeleteProcessor({
-      data: { teamId: deletedTeamId },
-      attemptsMade: 0,
-      opts: { attempts: 10 }
-    } as Parameters<typeof teamDeleteProcessor>[0]);
+    await teamDeleteProcessor(createJob(0, deletedTeamId));
 
     expect(
       await getTmpData({
@@ -770,5 +792,374 @@ describe('teamDeleteProcessor failure logging', () => {
         metadata: { teamId: otherTeamId, tmbId: otherTmbId }
       })
     ).not.toBeNull();
+  });
+
+  it('soft-deletes team models and synchronously clears all member AI Proxy channels before deleting team members, keeping members intact on 503 for retry', async () => {
+    const deletedTeamId = new Types.ObjectId().toHexString();
+    const otherTeamId = new Types.ObjectId().toHexString();
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const probeRepo = injectRepo(ModelStatusProbeRecordRepoToken);
+
+    const [memberA, memberB, otherMember] = await Promise.all([
+      teamMemberRepo.create({
+        data: {
+          teamId: deletedTeamId,
+          userId: new Types.ObjectId().toHexString(),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      }),
+      teamMemberRepo.create({
+        data: {
+          teamId: deletedTeamId,
+          userId: new Types.ObjectId().toHexString(),
+          status: TeamMemberStatusEnum.leave
+        }
+      }),
+      teamMemberRepo.create({
+        data: {
+          teamId: otherTeamId,
+          userId: new Types.ObjectId().toHexString(),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      })
+    ]);
+
+    const [deletedTeamModel, otherTeamModel] = await Promise.all([
+      aiModelRepo.create({
+        data: {
+          model: `deleted-team-model-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Deleted Team Model',
+          scope: ModelScopeEnum.team,
+          teamId: deletedTeamId,
+          tmbId: memberA._id
+        }
+      }),
+      aiModelRepo.create({
+        data: {
+          model: `other-team-model-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Other Team Model',
+          scope: ModelScopeEnum.team,
+          teamId: otherTeamId,
+          tmbId: otherMember._id
+        }
+      })
+    ]);
+    const now = new Date();
+    await probeRepo.create({
+      data: {
+        modelId: deletedTeamModel._id,
+        name: deletedTeamModel.name,
+        model: deletedTeamModel.model,
+        provider: deletedTeamModel.provider,
+        type: ModelTypeEnum.llm,
+        status: ModelStatusProbeStatusEnum.green,
+        latencyMs: 60,
+        attempts: 1,
+        startedAt: now,
+        requestStartedAt: now,
+        requestEndedAt: now
+      }
+    });
+
+    const groupA = getMemberGroupId(memberA._id);
+    const groupB = getMemberGroupId(memberB._id);
+    const otherGroup = getMemberGroupId(otherMember._id);
+    const channelStore = new Map<string, number[]>([
+      [groupA, [101, 102]],
+      [groupB, [201]],
+      [otherGroup, [301]]
+    ]);
+    let failGroupAOnce = true;
+    let inTeamLock = false;
+    const lockStatesDuringAiproxy: boolean[] = [];
+    mocks.withTeamLock.mockImplementation(async (_teamId, callback) => {
+      inTeamLock = true;
+      try {
+        return await callback({ signal: new AbortController().signal, assertValid: vi.fn() });
+      } finally {
+        inTeamLock = false;
+      }
+    });
+    const baseUrlSpy = vi
+      .spyOn(aiConfig, 'getAiProxyBaseUrl')
+      .mockReturnValue('https://aiproxy.test/v1');
+    const originalGroup = aiProxyClient.group.bind(aiProxyClient);
+    const groupSpy = vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+      const base = originalGroup(gid);
+      return {
+        ...base,
+        channels: {
+          ...base.channels,
+          listAll: vi.fn(async () => {
+            lockStatesDuringAiproxy.push(inTeamLock);
+            return (channelStore.get(gid) ?? []).map((id) => ({
+              id,
+              name: `ch-${id}`,
+              group_id: gid
+            }));
+          }),
+          batchDelete: vi.fn(async (ids: number[]) => {
+            lockStatesDuringAiproxy.push(inTeamLock);
+            if (gid === groupA && failGroupAOnce) {
+              failGroupAOnce = false;
+              throw new Error('aiproxy 503 during team delete');
+            }
+            const idSet = new Set(ids);
+            channelStore.set(
+              gid,
+              (channelStore.get(gid) ?? []).filter((id) => !idSet.has(id))
+            );
+          })
+        }
+      };
+    });
+
+    try {
+      // 1. 首次删队命中 AI Proxy 503：抛错中止且保留 team_members 供队列重试；AI Proxy HTTP 全程在 withTeamLock 外执行
+      mocks.existsTeamById.mockResolvedValue(true);
+      mocks.countApps.mockResolvedValueOnce(0);
+      mocks.countDatasets.mockResolvedValueOnce(0);
+      mocks.countSkills.mockResolvedValueOnce(0);
+      mocks.hasPending.mockResolvedValueOnce(false);
+      await expect(teamDeleteProcessor(createJob(0, deletedTeamId))).rejects.toThrow(
+        'aiproxy 503 during team delete'
+      );
+      expect(lockStatesDuringAiproxy.length).toBeGreaterThan(0);
+      expect(lockStatesDuringAiproxy.every((held) => held === false)).toBe(true);
+      expect(await teamMemberRepo.listIdsByTeam({ teamId: deletedTeamId })).toHaveLength(2);
+      expect(channelStore.get(groupA)).toEqual([101, 102]);
+
+      // 2. 重试恢复：清空全部成员 AI Proxy 渠道、模型与探测记录后再删除成员
+      mocks.countApps.mockResolvedValueOnce(0);
+      mocks.countDatasets.mockResolvedValueOnce(0);
+      mocks.countSkills.mockResolvedValueOnce(0);
+      mocks.hasPending.mockResolvedValueOnce(false);
+      await teamDeleteProcessor(createJob(1, deletedTeamId));
+      expect(lockStatesDuringAiproxy.every((held) => held === false)).toBe(true);
+    } finally {
+      groupSpy.mockRestore();
+      baseUrlSpy.mockRestore();
+    }
+
+    expect(await teamMemberRepo.listIdsByTeam({ teamId: deletedTeamId })).toEqual([]);
+    expect(
+      await aiModelRepo.listSortOrdersInScope({
+        scope: { scope: ModelScopeEnum.team, teamId: deletedTeamId }
+      })
+    ).toEqual([]);
+    expect(
+      await probeRepo.findLatestStatusByModelId({
+        modelId: deletedTeamModel._id,
+        minRequestEndedAt: new Date(now.getTime() - 60_000)
+      })
+    ).toBeNull();
+    expect(channelStore.get(groupA)).toEqual([]);
+    expect(channelStore.get(groupB)).toEqual([]);
+
+    // 其他团队模型与 AI Proxy 渠道完全隔离
+    expect(
+      await aiModelRepo.findByIdInScope({
+        modelId: otherTeamModel._id,
+        scope: { scope: ModelScopeEnum.team, teamId: otherTeamId }
+      })
+    ).not.toBeNull();
+    expect(channelStore.get(otherGroup)).toEqual([301]);
+  });
+
+  it('runs team model cleanup before deleting team-wide ACLs so model batch rollback preserves model ACLs', async () => {
+    const deletedTeamId = new Types.ObjectId().toHexString();
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const probeRepo = resolveRepoInstance(ModelStatusProbeRecordRepoToken);
+
+    const member = await teamMemberRepo.create({
+      data: {
+        teamId: deletedTeamId,
+        userId: new Types.ObjectId().toHexString(),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    const model = await aiModelRepo.create({
+      data: {
+        model: `rollback-acl-model-${Date.now()}`,
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        name: 'Rollback ACL Model',
+        scope: ModelScopeEnum.team,
+        teamId: deletedTeamId,
+        tmbId: member._id
+      }
+    });
+    await insertResourcePermissionDocs([
+      {
+        teamId: deletedTeamId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: model._id,
+        tmbId: member._id,
+        permission: ReadPermissionVal
+      }
+    ]);
+
+    const probeDeleteSpy = vi
+      .spyOn(probeRepo, 'deleteByModelIds')
+      .mockRejectedValueOnce(new Error('probe delete failed mid-batch'));
+
+    try {
+      mocks.existsTeamById.mockResolvedValueOnce(true);
+      mocks.countApps.mockResolvedValueOnce(0);
+      mocks.countDatasets.mockResolvedValueOnce(0);
+      mocks.countSkills.mockResolvedValueOnce(0);
+      mocks.hasPending.mockResolvedValueOnce(false);
+      await expect(teamDeleteProcessor(createJob(0, deletedTeamId))).rejects.toThrow(
+        'probe delete failed mid-batch'
+      );
+
+      // 批次事务回滚后，模型与其 ACL 均完整保留（未被全队 deleteByTeam 提前清空）
+      expect(
+        await aiModelRepo.findByIdInScope({
+          modelId: model._id,
+          scope: { scope: ModelScopeEnum.team, teamId: deletedTeamId }
+        })
+      ).not.toBeNull();
+      expect(
+        await countResourcePermissionDocs({
+          teamId: deletedTeamId,
+          resourceType: PerResourceTypeEnum.model,
+          resourceId: model._id
+        })
+      ).toBe(1);
+    } finally {
+      probeDeleteSpy.mockRestore();
+    }
+  });
+
+  it('aborts teamDeleteProcessor before deleting ACLs, members, or team when team lock loses lease in finalization phase, and completes on retry', async () => {
+    const deletedTeamId = new Types.ObjectId().toHexString();
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    await teamMemberRepo.create({
+      data: {
+        teamId: deletedTeamId,
+        userId: new Types.ObjectId().toHexString(),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+
+    const baseUrlSpy = vi
+      .spyOn(aiConfig, 'getAiProxyBaseUrl')
+      .mockReturnValue('https://aiproxy.test/v1');
+    const originalGroup = aiProxyClient.group.bind(aiProxyClient);
+    const lostError = new RedisLeaseLostError({
+      key: `lock:team:${deletedTeamId}`,
+      label: 'team-operation'
+    });
+    const abortController = new AbortController();
+
+    const groupSpy = vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+      const base = originalGroup(gid);
+      return {
+        ...base,
+        channels: {
+          ...base.channels,
+          listAll: vi.fn(async () => [])
+        }
+      };
+    });
+
+    try {
+      // 阶段 1 团队锁正常完成模型清理后释放；阶段 2 锁外清渠；阶段 3 重新拿锁收尾时团队锁失租 -> 中止且保留成员与团队
+      mocks.withTeamLock
+        .mockImplementationOnce(async (_teamId, callback) =>
+          callback({ signal: new AbortController().signal, assertValid: vi.fn() })
+        )
+        .mockImplementationOnce(async (_teamId, callback) =>
+          callback({
+            signal: abortController.signal,
+            assertValid: () => {
+              if (!abortController.signal.aborted) {
+                abortController.abort(lostError);
+              }
+              throw lostError;
+            }
+          })
+        );
+      mocks.existsTeamById.mockResolvedValue(true);
+      mocks.countApps.mockResolvedValueOnce(0);
+      mocks.countDatasets.mockResolvedValueOnce(0);
+      mocks.countSkills.mockResolvedValueOnce(0);
+      mocks.hasPending.mockResolvedValueOnce(false);
+
+      await expect(teamDeleteProcessor(createJob(0, deletedTeamId))).rejects.toBe(lostError);
+      expect(await teamMemberRepo.listIdsByTeam({ teamId: deletedTeamId })).toHaveLength(1);
+      expect(mocks.deleteTeamById).not.toHaveBeenCalled();
+
+      // 重新获取有效团队锁后重跑，完整删除成员并调用 deleteTeamById
+      mocks.countApps.mockResolvedValueOnce(0);
+      mocks.countDatasets.mockResolvedValueOnce(0);
+      mocks.countSkills.mockResolvedValueOnce(0);
+      mocks.hasPending.mockResolvedValueOnce(false);
+      await teamDeleteProcessor(createJob(1, deletedTeamId));
+      expect(await teamMemberRepo.listIdsByTeam({ teamId: deletedTeamId })).toEqual([]);
+      expect(mocks.deleteTeamById).toHaveBeenCalledTimes(1);
+    } finally {
+      groupSpy.mockRestore();
+      baseUrlSpy.mockRestore();
+    }
+  });
+
+  it('keeps existing empty team deletion working without unbounded reads when bounded DAL pagination methods are not yet available on active dialect', async () => {
+    const deletedTeamId = new Types.ObjectId().toHexString();
+    const aiModelInstance = resolveRepoInstance(AIModelRepoToken);
+    const teamMemberInstance = resolveRepoInstance(TeamMemberRepoToken);
+    const unboundedModelSpy = vi.spyOn(aiModelInstance, 'listSortOrdersInScope');
+    const unboundedMemberSpy = vi.spyOn(teamMemberInstance, 'listIdsByTeam');
+    const origModelBatch = aiModelInstance.listIdsBatchInScope;
+    const origMemberPage = teamMemberInstance.listIdPageByTeam;
+    const baseUrlSpy = vi
+      .spyOn(aiConfig, 'getAiProxyBaseUrl')
+      .mockReturnValue('https://aiproxy.test/v1');
+
+    try {
+      Object.defineProperty(aiModelInstance, 'listIdsBatchInScope', {
+        value: undefined,
+        configurable: true,
+        writable: true
+      });
+      Object.defineProperty(teamMemberInstance, 'listIdPageByTeam', {
+        value: undefined,
+        configurable: true,
+        writable: true
+      });
+      mocks.existsTeamById.mockResolvedValue(true);
+      mocks.countApps.mockResolvedValueOnce(0);
+      mocks.countDatasets.mockResolvedValueOnce(0);
+      mocks.countSkills.mockResolvedValueOnce(0);
+      mocks.hasPending.mockResolvedValueOnce(false);
+
+      await expect(teamDeleteProcessor(createJob(0, deletedTeamId))).resolves.toBeUndefined();
+      expect(mocks.deleteTeamById).toHaveBeenCalledTimes(1);
+      expect(unboundedModelSpy).not.toHaveBeenCalled();
+      expect(unboundedMemberSpy).not.toHaveBeenCalled();
+    } finally {
+      baseUrlSpy.mockRestore();
+      Object.defineProperty(aiModelInstance, 'listIdsBatchInScope', {
+        value: origModelBatch,
+        configurable: true,
+        writable: true
+      });
+      Object.defineProperty(teamMemberInstance, 'listIdPageByTeam', {
+        value: origMemberPage,
+        configurable: true,
+        writable: true
+      });
+    }
   });
 });

@@ -5,6 +5,14 @@ import { isAxiosError } from 'axios';
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
+/** 判断是否为 AI Proxy 严格 HTTP 404 错误（不把 HTTP 500 文本匹配误判为空分组）。 */
+export const isAiproxyHttpNotFoundError = (error: unknown): boolean => {
+  if (!isRecord(error)) return false;
+  const response = isRecord(error.response) ? error.response : undefined;
+  const status = error.status ?? response?.status;
+  return status === 404;
+};
+
 /** 判断是否为 AI Proxy 404 / 资源不存在错误 */
 export const isAiproxyNotFoundError = (error: unknown): boolean => {
   if (!isRecord(error)) return false;
