@@ -3693,7 +3693,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(findListPagePlans[0]).toContain('fg_app_team_pin_sort_id');
       expect(findListPagePlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
-      // 大集合 JSON_TABLE EXPLAIN（> 1,200 appIds）
+      // 大集合 JSON_TABLE EXPLAIN（> 900 appIds）
       const jsonTableIds = [
         specialApp._id,
         ...Array.from({ length: 1_250 }, () => createEntityId())
@@ -3935,12 +3935,16 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
 
       const dominantTeamId = createEntityId();
       const dominantTmbId = createEntityId();
+      const secondaryTmbId = createEntityId();
+      const probeFolderIds = Array.from({ length: 1_250 }, () => createEntityId());
       const dominantFixture = Array.from({ length: 4_000 }, (_, i) => {
         const isDominant = i < 3_600;
         const isPublished = isDominant ? i < 30 : i % 20 === 0;
         const isHiddenTarget = isDominant && i === 3_599;
+        const isFolderTarget = isDominant && i >= 3_579 && i < 3_599;
         const isTargetHit = isDominant && i < 230;
         const isPinned = isDominant && i % 10 === 0;
+        const isMainOwner = isDominant && (i < 190 || (i >= 230 && i < 3_118));
         const type = isHiddenTarget
           ? AppTypeEnum.hidden
           : isDominant
@@ -3982,15 +3986,17 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           issues,
           row: {
             _id: createEntityId(),
-            parent_id: null,
+            parent_id: isFolderTarget ? probeFolderIds[(i - 3_579) % 3]! : null,
             ancestor_ids: null,
             team_id: isDominant ? dominantTeamId : createEntityId(),
-            tmb_id: isDominant ? dominantTmbId : createEntityId(),
+            tmb_id: isDominant ? (isMainOwner ? dominantTmbId : secondaryTmbId) : createEntityId(),
             name: isHiddenTarget
               ? 'Target-hidden-excluded'
               : isTargetHit
                 ? `Target-dominant-${i}`
-                : `dominant-${i}`,
+                : isFolderTarget
+                  ? `Target-folder-${i}`
+                  : `dominant-${i}`,
             type,
             update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
             create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
@@ -4222,25 +4228,34 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
 
       // 大团队 90% 占比下有命中的置顶搜索（对标 listV2 团队所有者搜索：searchKey='Target'、excludeHidden=true、rootOrParentIds([])、pinnedFirst=true，命中 230 条含 23 条置顶 + 1 条被排除的 hidden）：
       // 断言首页与续页（含跨置顶/非置顶边界页、深页与越界页）重复 3 次 EXPLAIN 均保留单语句一致快照，总数、ID 顺序精确且整条 SQL（含计数 c 与明细 p）零全表扫描
-      const expectedDominantTargetPinnedIds = dominantRows
-        .slice(0, 230)
-        .sort((left, right) => {
-          const pinDiff = (right.is_pinned === 1 ? 1 : 0) - (left.is_pinned === 1 ? 1 : 0);
-          if (pinDiff !== 0) return pinDiff;
-          const leftTime = (left.is_pinned === 1 ? left.pinned_at : left.update_time)!.getTime();
-          const rightTime = (
-            right.is_pinned === 1 ? right.pinned_at : right.update_time
-          )!.getTime();
-          const timeDiff = rightTime - leftTime;
-          return timeDiff !== 0
-            ? timeDiff
-            : right._id > left._id
-              ? 1
-              : right._id < left._id
-                ? -1
-                : 0;
-        })
-        .map((row) => row._id);
+      const sortDominantExpectedIds = (rows: typeof dominantRows, pinnedFirst: boolean) =>
+        [...rows]
+          .sort((left, right) => {
+            if (pinnedFirst) {
+              const pinDiff = (right.is_pinned === 1 ? 1 : 0) - (left.is_pinned === 1 ? 1 : 0);
+              if (pinDiff !== 0) return pinDiff;
+            }
+            const leftTime = (
+              pinnedFirst && left.is_pinned === 1 ? left.pinned_at : left.update_time
+            )!.getTime();
+            const rightTime = (
+              pinnedFirst && right.is_pinned === 1 ? right.pinned_at : right.update_time
+            )!.getTime();
+            const timeDiff = rightTime - leftTime;
+            return timeDiff !== 0
+              ? timeDiff
+              : right._id > left._id
+                ? 1
+                : right._id < left._id
+                  ? -1
+                  : 0;
+          })
+          .map((row) => row._id);
+
+      const expectedDominantTargetPinnedIds = sortDominantExpectedIds(
+        dominantRows.slice(0, 230),
+        true
+      );
 
       const pinnedSearchFilter = {
         teamId: dominantTeamId,
@@ -4289,9 +4304,18 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           limit: 10
         });
       });
-      expect(dominantNoParentSearchRes.total).toBe(230);
+      const expectedDominantAllTargetPinnedIds = sortDominantExpectedIds(
+        dominantRows.filter(
+          (row) =>
+            row.team_id === dominantTeamId &&
+            row.type !== AppTypeEnum.hidden &&
+            row.name.startsWith('Target-')
+        ),
+        true
+      );
+      expect(dominantNoParentSearchRes.total).toBe(250);
       expect(dominantNoParentSearchRes.list.map((item) => item._id)).toEqual(
-        expectedDominantTargetPinnedIds.slice(0, 10)
+        expectedDominantAllTargetPinnedIds.slice(0, 10)
       );
       expect(dominantNoParentSearchPlans).toHaveLength(1);
       expect(dominantNoParentSearchPlans[0]).toMatch(
@@ -4340,7 +4364,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           limit: 10
         });
       });
-      expect(dominantRootNoSearchRes.total).toBe(3_599);
+      expect(dominantRootNoSearchRes.total).toBe(3_579);
       expect(dominantRootNoSearchRes.list).toHaveLength(10);
       expect(dominantRootNoSearchPlans).toHaveLength(1);
       expect(dominantRootNoSearchPlans[0]).toMatch(
@@ -4348,34 +4372,410 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(dominantRootNoSearchPlans[0]).not.toMatch(/TABLE FULL SCAN|TOP-N SORT/i);
 
-      let dominantScopedSearchRes: { list: Array<{ _id: string }>; total: number } = {
+      const dominantScopedIds = [dominantRows[0]!._id, dominantRows[1]!._id];
+      for (const offset of [0, 1]) {
+        let dominantScopedSearchRes: { list: Array<{ _id: string }>; total: number } = {
+          list: [],
+          total: 0
+        };
+        const dominantScopedSearchPlans = await explainNonTx(async () => {
+          dominantScopedSearchRes = await repo.findListPage({
+            filter: {
+              ...pinnedSearchFilter,
+              appIds: dominantScopedIds
+            },
+            pinnedFirst: true,
+            offset,
+            limit: 1
+          });
+        });
+        expect(dominantScopedSearchRes.total).toBe(2);
+        expect(dominantScopedSearchRes.list.map((item) => item._id)).toEqual([
+          dominantScopedIds[offset]!
+        ]);
+        expect(dominantScopedSearchPlans).toHaveLength(1);
+        expect(dominantScopedSearchPlans[0]).toMatch(
+          /TABLE (?:GET|RANGE SCAN)\s*\|\s*apps(?:\(PRIMARY\))?\s*\|/
+        );
+        expect(dominantScopedSearchPlans[0]).not.toMatch(
+          /TABLE FULL SCAN|fg_app_team_parent_del_id|fg_app_team_del_pub_id|fg_app_team_pin_sort_id/i
+        );
+      }
+
+      // 常见类型（types=['simple']）、主要创建者（tmbIds=[dominantTmbId]，占 3,078/3,600）、大集合 allowedIds（650 & 1,250 走 JSON_TABLE）
+      // 与 0 / 1 / 3 / 650 / 1,250 个目录集合在首页与第 2 页的 EXPLAIN 与结果精确核验（c 与 p 均零全表扫描）
+      const dominantSimpleTargetRows = dominantRows
+        .slice(0, 230)
+        .filter((row) => row.type === AppTypeEnum.simple);
+      const expectedSimplePinnedIds = sortDominantExpectedIds(dominantSimpleTargetRows, true);
+      const expectedSimpleUnpinnedIds = sortDominantExpectedIds(dominantSimpleTargetRows, false);
+      const simpleSearchFilter = {
+        teamId: dominantTeamId,
+        types: [AppTypeEnum.simple],
+        excludeHidden: false,
+        searchKey: 'Target',
+        parentScope: { kind: 'rootOrParentIds' as const, parentIds: [] as string[] }
+      };
+      for (const offset of [0, 10]) {
+        for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+          let pageRes: { list: Array<{ _id: string }>; total: number } = { list: [], total: 0 };
+          const plans = await explainNonTx(async () => {
+            pageRes = await repo.findListPage({
+              filter: simpleSearchFilter,
+              pinnedFirst: true,
+              offset,
+              limit: 10
+            });
+          });
+          expect(pageRes.total).toBe(dominantSimpleTargetRows.length);
+          expect(pageRes.list.map((item) => item._id)).toEqual(
+            expectedSimplePinnedIds.slice(offset, offset + 10)
+          );
+          expect(plans).toHaveLength(1);
+          expect(plans[0]).toMatch(/TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_type_del_id\)\s*\|/);
+          expect(plans[0]).toMatch(
+            /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_pin_sort_id,Reverse\)\s*\|/
+          );
+          expect(plans[0]).not.toMatch(/TABLE FULL SCAN|TOP-N SORT/i);
+        }
+
+        let unpinnedRes: { list: Array<{ _id: string }>; total: number } = { list: [], total: 0 };
+        const unpinnedPlans = await explainNonTx(async () => {
+          unpinnedRes = await repo.findListPage({
+            filter: simpleSearchFilter,
+            pinnedFirst: false,
+            offset,
+            limit: 10
+          });
+        });
+        expect(unpinnedRes.total).toBe(dominantSimpleTargetRows.length);
+        expect(unpinnedRes.list.map((item) => item._id)).toEqual(
+          expectedSimpleUnpinnedIds.slice(offset, offset + 10)
+        );
+        expect(unpinnedPlans).toHaveLength(2);
+        expect(unpinnedPlans[0]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_type_del_id\)\s*\|/
+        );
+        expect(unpinnedPlans[1]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+        );
+      }
+
+      const dominantOwnerTargetRows = dominantRows
+        .slice(0, 230)
+        .filter((row) => row.tmb_id === dominantTmbId);
+      expect(dominantOwnerTargetRows).toHaveLength(190);
+      const expectedOwnerPinnedIds = sortDominantExpectedIds(dominantOwnerTargetRows, true);
+      const expectedOwnerUnpinnedIds = sortDominantExpectedIds(dominantOwnerTargetRows, false);
+      const ownerSearchFilter = {
+        ...pinnedSearchFilter,
+        tmbIds: [dominantTmbId]
+      };
+      for (const offset of [0, 10]) {
+        for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+          let pageRes: { list: Array<{ _id: string }>; total: number } = { list: [], total: 0 };
+          const plans = await explainNonTx(async () => {
+            pageRes = await repo.findListPage({
+              filter: ownerSearchFilter,
+              pinnedFirst: true,
+              offset,
+              limit: 10
+            });
+          });
+          expect(pageRes.total).toBe(190);
+          expect(pageRes.list.map((item) => item._id)).toEqual(
+            expectedOwnerPinnedIds.slice(offset, offset + 10)
+          );
+          expect(plans).toHaveLength(1);
+          expect(plans[0]).toMatch(/TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_tmb_id\)\s*\|/);
+          expect(plans[0]).toMatch(
+            /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_pin_sort_id,Reverse\)\s*\|/
+          );
+          expect(plans[0]).not.toMatch(/TABLE FULL SCAN|TOP-N SORT/i);
+        }
+
+        let unpinnedRes: { list: Array<{ _id: string }>; total: number } = { list: [], total: 0 };
+        const unpinnedPlans = await explainNonTx(async () => {
+          unpinnedRes = await repo.findListPage({
+            filter: ownerSearchFilter,
+            pinnedFirst: false,
+            offset,
+            limit: 10
+          });
+        });
+        expect(unpinnedRes.total).toBe(190);
+        expect(unpinnedRes.list.map((item) => item._id)).toEqual(
+          expectedOwnerUnpinnedIds.slice(offset, offset + 10)
+        );
+        expect(unpinnedPlans).toHaveLength(2);
+        expect(unpinnedPlans[0]).toMatch(/TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_tmb_id\)\s*\|/);
+        expect(unpinnedPlans[1]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+        );
+      }
+
+      // 大集合 allowedIds（650 与 1,250 均命中 230 条，走 JSON_TABLE）下 c 与 p 首页/第 2 页均走团队前缀索引且零全表扫
+      const expectedDominantTargetUnpinnedIds = sortDominantExpectedIds(
+        dominantRows.slice(0, 230),
+        false
+      );
+      for (const allowedSize of [650, 1_250]) {
+        const largeAllowedIds = dominantRows.slice(0, allowedSize).map((row) => row._id);
+        for (const offset of [0, 10]) {
+          for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+            let pageRes: { list: Array<{ _id: string }>; total: number } = { list: [], total: 0 };
+            const plans = await explainNonTx(async () => {
+              pageRes = await repo.findListPage({
+                filter: {
+                  ...pinnedSearchFilter,
+                  allowedIds: largeAllowedIds
+                },
+                pinnedFirst: true,
+                offset,
+                limit: 10
+              });
+            });
+            expect(pageRes.total).toBe(230);
+            expect(pageRes.list.map((item) => item._id)).toEqual(
+              expectedDominantTargetPinnedIds.slice(offset, offset + 10)
+            );
+            expect(plans).toHaveLength(1);
+            expect(plans[0]).toMatch(
+              /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_parent_del_id\)\s*\|/
+            );
+            expect(plans[0]).toMatch(
+              /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_pin_sort_id,Reverse\)\s*\|/
+            );
+            expect(plans[0]).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          if (allowedSize === 1_250) {
+            let unpinnedRes: { list: Array<{ _id: string }>; total: number } = {
+              list: [],
+              total: 0
+            };
+            const unpinnedPlans = await explainNonTx(async () => {
+              unpinnedRes = await repo.findListPage({
+                filter: {
+                  ...pinnedSearchFilter,
+                  allowedIds: largeAllowedIds
+                },
+                pinnedFirst: false,
+                offset,
+                limit: 10
+              });
+            });
+            expect(unpinnedRes.total).toBe(230);
+            expect(unpinnedRes.list.map((item) => item._id)).toEqual(
+              expectedDominantTargetUnpinnedIds.slice(offset, offset + 10)
+            );
+            expect(unpinnedPlans).toHaveLength(2);
+            expect(unpinnedPlans[0]).toMatch(
+              /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_parent_del_id\)\s*\|/
+            );
+            expect(unpinnedPlans[1]).toMatch(
+              /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+            );
+            expect(unpinnedPlans.join('\n')).not.toMatch(/TABLE FULL SCAN/i);
+          }
+        }
+      }
+
+      // 1 / 3 / 650 / 1,250 个目录集合（rootOrParentIds 与大集合 parentIds，均命中真实入库子目录行）首页/第 2 页 c 与 p 均零全表扫
+      for (const folderCount of [1, 3, 650, 1_250]) {
+        const folderSlice = probeFolderIds.slice(0, folderCount);
+        const folderSet = new Set(folderSlice);
+        const expectedFolderScopePinnedIds = sortDominantExpectedIds(
+          dominantRows.filter(
+            (row) =>
+              row.team_id === dominantTeamId &&
+              row.type !== AppTypeEnum.hidden &&
+              row.name.startsWith('Target-') &&
+              (row.parent_id === null || folderSet.has(row.parent_id))
+          ),
+          true
+        );
+        const expectedCountIdx =
+          folderCount > 450 ? 'fg_app_team_del_pub_id' : 'fg_app_team_parent_del_id';
+        for (const offset of [0, 10]) {
+          let folderPageRes: { list: Array<{ _id: string }>; total: number } = {
+            list: [],
+            total: 0
+          };
+          const folderPlans = await explainNonTx(async () => {
+            folderPageRes = await repo.findListPage({
+              filter: {
+                teamId: dominantTeamId,
+                searchKey: 'Target',
+                excludeHidden: true,
+                parentScope: { kind: 'rootOrParentIds', parentIds: folderSlice }
+              },
+              pinnedFirst: true,
+              offset,
+              limit: 10
+            });
+          });
+          expect(folderPageRes.total).toBe(expectedFolderScopePinnedIds.length);
+          expect(folderPageRes.list.map((item) => item._id)).toEqual(
+            expectedFolderScopePinnedIds.slice(offset, offset + 10)
+          );
+          expect(folderPlans).toHaveLength(1);
+          expect(folderPlans[0]).toContain(expectedCountIdx);
+          expect(folderPlans[0]).toContain('fg_app_team_pin_sort_id');
+          expect(folderPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+        }
+      }
+
+      const expectedParentOnlyPinnedIds = sortDominantExpectedIds(
+        dominantRows.filter(
+          (row) =>
+            row.team_id === dominantTeamId &&
+            row.type !== AppTypeEnum.hidden &&
+            row.parent_id !== null &&
+            row.name.startsWith('Target-')
+        ),
+        true
+      );
+      expect(expectedParentOnlyPinnedIds).toHaveLength(20);
+      for (const folderCount of [650, 1_250]) {
+        for (const offset of [0, 10]) {
+          let parentOnlyRes: { list: Array<{ _id: string }>; total: number } = {
+            list: [],
+            total: 0
+          };
+          const parentOnlyPlans = await explainNonTx(async () => {
+            parentOnlyRes = await repo.findListPage({
+              filter: {
+                teamId: dominantTeamId,
+                searchKey: 'Target',
+                excludeHidden: true,
+                parentScope: {
+                  kind: 'parentIds',
+                  parentIds: probeFolderIds.slice(0, folderCount)
+                }
+              },
+              pinnedFirst: true,
+              offset,
+              limit: 10
+            });
+          });
+          expect(parentOnlyRes.total).toBe(20);
+          expect(parentOnlyRes.list.map((item) => item._id)).toEqual(
+            expectedParentOnlyPinnedIds.slice(offset, offset + 10)
+          );
+          expect(parentOnlyPlans).toHaveLength(1);
+          expect(parentOnlyPlans[0]).toContain('fg_app_team_del_pub_id');
+          expect(parentOnlyPlans[0]).toContain('fg_app_team_pin_sort_id');
+          expect(parentOnlyPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+        }
+      }
+
+      // 对称核验：非默认排序（pinnedFirst + createTimeAsc）、SeekDB 1,000 项 IN 改写边界（allowedIds=1,000 与 1,250）及无 limit findList 均零全表扫
+      const expectedCreateSortPinnedIds = [...dominantRows.slice(0, 230)]
+        .sort((left, right) => {
+          const pinDiff = (right.is_pinned === 1 ? 1 : 0) - (left.is_pinned === 1 ? 1 : 0);
+          if (pinDiff !== 0) return pinDiff;
+          const timeDiff = left.create_time.getTime() - right.create_time.getTime();
+          return timeDiff !== 0
+            ? timeDiff
+            : right._id > left._id
+              ? 1
+              : right._id < left._id
+                ? -1
+                : 0;
+        })
+        .map((row) => row._id);
+      let dominantCreateSortRes: { list: Array<{ _id: string }>; total: number } = {
         list: [],
         total: 0
       };
-      const dominantScopedIds = [dominantRows[0]!._id, dominantRows[1]!._id];
-      const dominantScopedSearchPlans = await explainNonTx(async () => {
-        dominantScopedSearchRes = await repo.findListPage({
-          filter: {
-            ...pinnedSearchFilter,
-            appIds: dominantScopedIds
-          },
+      const dominantCreateSortPlans = await explainNonTx(async () => {
+        dominantCreateSortRes = await repo.findListPage({
+          filter: pinnedSearchFilter,
+          sort: AppListSortEnum.createTimeAsc,
           pinnedFirst: true,
           offset: 0,
           limit: 10
         });
       });
-      expect(dominantScopedSearchRes.total).toBe(2);
-      expect(dominantScopedSearchRes.list.map((item) => item._id)).toEqual([
-        dominantRows[0]!._id,
-        dominantRows[1]!._id
-      ]);
-      expect(dominantScopedSearchPlans).toHaveLength(1);
-      expect(dominantScopedSearchPlans[0]).toMatch(
-        /TABLE (?:GET|RANGE SCAN)\s*\|\s*apps(?:\(PRIMARY\))?\s*\|/
+      expect(dominantCreateSortRes.total).toBe(230);
+      expect(dominantCreateSortRes.list.map((item) => item._id)).toEqual(
+        expectedCreateSortPinnedIds.slice(0, 10)
       );
-      expect(dominantScopedSearchPlans[0]).not.toMatch(
-        /TABLE FULL SCAN|fg_app_team_parent_del_id|fg_app_team_del_pub_id/i
+      expect(dominantCreateSortPlans).toHaveLength(1);
+      expect(dominantCreateSortPlans[0]).toContain('fg_app_team_pin_sort_id');
+      expect(dominantCreateSortPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+
+      for (const largeSize of [1_000, 1_250]) {
+        const largeAllowedIds = dominantRows.slice(0, largeSize).map((row) => row._id);
+        let dominantTreeLinks: Array<{ _id: string }> = [];
+        const dominantTreePlans = await explainNonTx(async () => {
+          dominantTreeLinks = await repo.listTreeLinksForFilter({
+            filter: {
+              teamId: dominantTeamId,
+              allowedIds: largeAllowedIds,
+              excludeHidden: true,
+              parentScope: { kind: 'rootOnly' }
+            }
+          });
+        });
+        expect(dominantTreeLinks).toHaveLength(largeSize);
+        expect(dominantTreePlans[0]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_parent_del_id\)\s*\|/
+        );
+        expect(dominantTreePlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+      }
+
+      // SeekDB 1,000 项原生 IN -> VALUES_TABLE 悬崖回归：allowedIds=1,000（无 searchKey、pinnedFirst=false）首页与第 2 页均切 JSON_TABLE 并走团队前缀索引零全扫
+      const allowedIds1000 = dominantRows.slice(0, 1_000).map((row) => row._id);
+      const expectedAllowed1000UnpinnedIds = sortDominantExpectedIds(
+        dominantRows.slice(0, 1_000),
+        false
       );
+      for (const offset of [0, 10]) {
+        let allowed1000PageRes: { list: Array<{ _id: string }>; total: number } = {
+          list: [],
+          total: 0
+        };
+        const allowed1000PagePlans = await explainNonTx(async () => {
+          allowed1000PageRes = await repo.findListPage({
+            filter: {
+              teamId: dominantTeamId,
+              allowedIds: allowedIds1000,
+              excludeHidden: true,
+              parentScope: { kind: 'rootOnly' }
+            },
+            pinnedFirst: false,
+            offset,
+            limit: 10
+          });
+        });
+        expect(allowed1000PageRes.total).toBe(1_000);
+        expect(allowed1000PageRes.list.map((item) => item._id)).toEqual(
+          expectedAllowed1000UnpinnedIds.slice(offset, offset + 10)
+        );
+        expect(allowed1000PagePlans).toHaveLength(2);
+        expect(allowed1000PagePlans[0]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_parent_del_id\)\s*\|/
+        );
+        expect(allowed1000PagePlans[1]).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+        );
+        expect(allowed1000PagePlans.join('\n')).not.toMatch(/TABLE FULL SCAN/i);
+      }
+
+      let dominantFindListRows: Array<{ _id: string }> = [];
+      const dominantFindListPlans = await explainNonTx(async () => {
+        dominantFindListRows = await repo.findList({
+          filter: simpleSearchFilter,
+          pinnedFirst: true
+        });
+      });
+      expect(dominantFindListRows.map((row) => row._id)).toEqual(expectedSimplePinnedIds);
+      expect(dominantFindListPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_pin_sort_id,Reverse\)\s*\|/
+      );
+      expect(dominantFindListPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
     } finally {
       await harness.close();
     }

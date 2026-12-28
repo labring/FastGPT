@@ -1,4 +1,11 @@
-import { sql, type Kysely, type RawBuilder, type SelectQueryBuilder, type SqlBool } from 'kysely';
+import {
+  sql,
+  type AliasedRawBuilder,
+  type Kysely,
+  type RawBuilder,
+  type SelectQueryBuilder,
+  type SqlBool
+} from 'kysely';
 import type z from 'zod';
 import {
   createEntityId,
@@ -125,7 +132,9 @@ const PUBLISHED_MODEL_APP_TYPES: readonly AppTypeEnum[] = [
   AppTypeEnum.workflowTool
 ];
 const APP_FIELD_SET = new Set<string>(AppFieldNames);
-const LARGE_IN_BUDGET_THRESHOLD = 1_200;
+// 严格低于 SeekDB 1,000 项原生 IN -> VALUES_TABLE + HASH JOIN 改写悬崖（单语句 900、pinnedFirst 双子查询半预算 450），
+// 避免 1,000..1,196 项大集合未切 JSON_TABLE 时丢失 PRIMARY 点查并退化为 TABLE FULL SCAN | apps。
+const LARGE_IN_BUDGET_THRESHOLD = 900;
 const LARGE_IN_CHUNK_SIZE = 400;
 const DELETION_ROOT_BATCH_SIZE = 100;
 // 与 OceanBase DATETIME(3) 合法下界对齐（同 team/oceanbase/repo.ts），让软删首批扫描走 fg_app_del_id 范围扫描而非 MIN..MAX 全索引扫。
@@ -165,8 +174,7 @@ const APP_FULL_COLUMNS = [
   'delete_time'
 ] as const;
 
-const BASE_LIST_ITEM_COLUMNS = [
-  '_id',
+const BASE_LIST_ITEM_REST_COLUMNS = [
   'parent_id',
   'avatar',
   'type',
@@ -180,7 +188,15 @@ const BASE_LIST_ITEM_COLUMNS = [
   'published_version_id'
 ] as const;
 
-const PINNED_LIST_ITEM_COLUMNS = [...BASE_LIST_ITEM_COLUMNS, 'is_pinned', 'pinned_at'] as const;
+const BASE_LIST_ITEM_COLUMNS = ['_id', ...BASE_LIST_ITEM_REST_COLUMNS] as const;
+
+const PINNED_LIST_ITEM_REST_COLUMNS = [
+  ...BASE_LIST_ITEM_REST_COLUMNS,
+  'is_pinned',
+  'pinned_at'
+] as const;
+
+const PINNED_LIST_ITEM_COLUMNS = ['_id', ...PINNED_LIST_ITEM_REST_COLUMNS] as const;
 
 const PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS = [
   'parent_id',
@@ -237,10 +253,49 @@ const TEAM_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS = [
   ...MODEL_ISSUE_SCAN_REST_COLUMNS
 ] as const;
 
-// 大团队（如占全表 90%）下，findListPage 计数分支在无更高选择性过滤（_id / tmb_id / 显式 types）且存在非覆盖过滤（searchKey 或 excludeHidden+parentScope）时，
-// 回表占比高会诱导 SeekDB CBO 退化为 TABLE FULL SCAN | apps；按是否带原生 parent_id 范围条件分别固定团队前缀索引，避免统一加提示影响高选择性查询。
-const LIST_COUNT_TEAM_PARENT_INDEX_HINT = sql<string>`/*+ INDEX(apps fg_app_team_parent_del_id) */ COUNT(*)`;
-const LIST_COUNT_TEAM_DEL_INDEX_HINT = sql<string>`/*+ INDEX(apps fg_app_team_del_pub_id) */ COUNT(*)`;
+// 大团队（如占全表 90%）下，带 team_id 锚点的列表计数、明细分页、列表及目录树查询在非覆盖过滤（searchKey / types / tmbIds / parentScope）
+// 或大集合 JSON_TABLE 改写下可能诱导 SeekDB CBO 退化为 TABLE FULL SCAN | apps；
+// 除原生 _id = / _id IN（保留 PRIMARY 点查）外，统一通过纯静态团队前缀索引提示收口全部计数与明细路径，保持零全扫与单语句快照。
+type AppTeamUnorderedListIndex =
+  | 'fg_app_team_parent_del_id'
+  | 'fg_app_team_tmb_id'
+  | 'fg_app_team_type_del_id'
+  | 'fg_app_team_del_pub_id';
+
+type AppTeamOrderedListIndex =
+  | 'fg_app_team_pin_sort_id'
+  | 'fg_app_team_update_id'
+  | 'fg_app_team_create_id';
+
+const LIST_COUNT_INDEX_HINTS: Record<AppTeamUnorderedListIndex, RawBuilder<string>> = {
+  fg_app_team_parent_del_id: sql<string>`/*+ INDEX(apps fg_app_team_parent_del_id) */ COUNT(*)`,
+  fg_app_team_tmb_id: sql<string>`/*+ INDEX(apps fg_app_team_tmb_id) */ COUNT(*)`,
+  fg_app_team_type_del_id: sql<string>`/*+ INDEX(apps fg_app_team_type_del_id) */ COUNT(*)`,
+  fg_app_team_del_pub_id: sql<string>`/*+ INDEX(apps fg_app_team_del_pub_id) */ COUNT(*)`
+};
+
+const LIST_ID_INDEX_HINTS: Record<
+  AppTeamUnorderedListIndex | AppTeamOrderedListIndex,
+  AliasedRawBuilder<string, '_id'>
+> = {
+  fg_app_team_parent_del_id:
+    sql<string>`/*+ INDEX(apps fg_app_team_parent_del_id) */ ${sql.ref('_id')}`.as('_id'),
+  fg_app_team_tmb_id: sql<string>`/*+ INDEX(apps fg_app_team_tmb_id) */ ${sql.ref('_id')}`.as(
+    '_id'
+  ),
+  fg_app_team_type_del_id:
+    sql<string>`/*+ INDEX(apps fg_app_team_type_del_id) */ ${sql.ref('_id')}`.as('_id'),
+  fg_app_team_del_pub_id:
+    sql<string>`/*+ INDEX(apps fg_app_team_del_pub_id) */ ${sql.ref('_id')}`.as('_id'),
+  fg_app_team_pin_sort_id:
+    sql<string>`/*+ INDEX(apps fg_app_team_pin_sort_id) */ ${sql.ref('_id')}`.as('_id'),
+  fg_app_team_update_id: sql<string>`/*+ INDEX(apps fg_app_team_update_id) */ ${sql.ref('_id')}`.as(
+    '_id'
+  ),
+  fg_app_team_create_id: sql<string>`/*+ INDEX(apps fg_app_team_create_id) */ ${sql.ref('_id')}`.as(
+    '_id'
+  )
+};
 
 const SCHEDULED_TRIGGER_DUE_COLUMNS = [
   '_id',
@@ -263,7 +318,8 @@ const WORKFLOW_TOOL_SUMMARY_COLUMNS = [
   'inherit_permission'
 ] as const;
 const FOLDER_SCOPE_COLUMNS = ['_id', 'parent_id', 'type', 'ancestor_ids'] as const;
-const FOLDER_STRUCTURE_COLUMNS = ['_id', 'parent_id', 'type'] as const;
+const FOLDER_STRUCTURE_REST_COLUMNS = ['parent_id', 'type'] as const;
+const FOLDER_STRUCTURE_COLUMNS = ['_id', ...FOLDER_STRUCTURE_REST_COLUMNS] as const;
 const FOLDER_PATH_COLUMNS = ['_id', 'parent_id', 'name'] as const;
 const PARENT_LINK_COLUMNS = ['_id', 'parent_id'] as const;
 const TREE_NODE_COLUMNS = ['_id', 'parent_id', 'inherit_permission'] as const;
@@ -818,35 +874,67 @@ export class OceanBaseAppRepository
     return q;
   }
 
-  private selectListCountExpression(
+  private selectListUnorderedIndex(
     normalized: NormalizedListFilter,
     useJsonTable: boolean
-  ): RawBuilder<string> | undefined {
-    // 存在更高选择性过滤（_id / tmb_id / 显式 types）时保留 CBO 默认选路（PRIMARY / fg_app_team_tmb_id / fg_app_team_type_del_id）。
+  ): AppTeamUnorderedListIndex | undefined {
+    // 原生 _id = / _id IN 走 PRIMARY 点查，不覆盖 CBO 选路；大集合改走 JSON_TABLE 时由团队前缀索引兜底防全扫。
     if (
-      normalized.scopedIds !== undefined ||
-      normalized.tmbIds !== undefined ||
-      normalized.types !== undefined
+      normalized.scopedIds !== undefined &&
+      (!useJsonTable || normalized.scopedIds.length === 1)
     ) {
       return undefined;
     }
 
-    const hasNativeParentRange =
-      normalized.parentScope !== undefined &&
-      normalized.parentScope.kind !== 'none' &&
-      !(
-        useJsonTable &&
-        (normalized.parentScope.kind === 'parentIds' ||
-          normalized.parentScope.kind === 'rootOrParentIds')
-      );
+    const parentScope = normalized.parentScope;
+    const hasNativeStrictParent =
+      parentScope !== undefined &&
+      (parentScope.kind === 'singleParent' ||
+        (parentScope.kind === 'parentIds' &&
+          (!useJsonTable || parentScope.parentIds.length === 1)));
+    if (hasNativeStrictParent) {
+      return 'fg_app_team_parent_del_id';
+    }
+    if (normalized.tmbIds !== undefined && (!useJsonTable || normalized.tmbIds.length === 1)) {
+      return 'fg_app_team_tmb_id';
+    }
+    if (normalized.types !== undefined) {
+      return 'fg_app_team_type_del_id';
+    }
+    const hasNativeRootParent =
+      parentScope !== undefined &&
+      (parentScope.kind === 'rootOnly' ||
+        (parentScope.kind === 'rootOrParentIds' &&
+          (!useJsonTable || parentScope.parentIds.length <= 1)));
+    if (hasNativeRootParent) {
+      return 'fg_app_team_parent_del_id';
+    }
+    return 'fg_app_team_del_pub_id';
+  }
 
-    if (hasNativeParentRange && (normalized.searchKey !== undefined || normalized.excludeHidden)) {
-      return LIST_COUNT_TEAM_PARENT_INDEX_HINT;
+  private selectListOrderedIndex({
+    normalized,
+    sort,
+    pinnedFirst,
+    useJsonTable
+  }: {
+    normalized: NormalizedListFilter;
+    sort?: AppListSortEnum;
+    pinnedFirst: boolean;
+    useJsonTable: boolean;
+  }): AppTeamOrderedListIndex | undefined {
+    // 原生 _id = / _id IN 走 PRIMARY 点查，不覆盖 CBO 选路；其余场景（含 JSON_TABLE 与非默认排序）固定对应团队有序索引。
+    if (
+      normalized.scopedIds !== undefined &&
+      (!useJsonTable || normalized.scopedIds.length === 1)
+    ) {
+      return undefined;
     }
-    if (normalized.searchKey !== undefined) {
-      return LIST_COUNT_TEAM_DEL_INDEX_HINT;
+    if (pinnedFirst) {
+      return 'fg_app_team_pin_sort_id';
     }
-    return undefined;
+    const [field] = getAppListSortSpec(sort);
+    return field === 'createTime' ? 'fg_app_team_create_id' : 'fg_app_team_update_id';
   }
 
   private applyListSort<TO>(
@@ -2573,11 +2661,16 @@ export class OceanBaseAppRepository
     }
 
     const useJsonTable = this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD;
-    const rows = await this.applyNormalizedListFilter(
-      executor.selectFrom(AppTableName).select(FOLDER_STRUCTURE_COLUMNS),
-      normalized,
-      { useJsonTableForLargeSets: useJsonTable }
-    ).execute();
+    const indexName = this.selectListUnorderedIndex(normalized, useJsonTable);
+    const selectQuery =
+      indexName !== undefined
+        ? executor
+            .selectFrom(AppTableName)
+            .select([LIST_ID_INDEX_HINTS[indexName], ...FOLDER_STRUCTURE_REST_COLUMNS])
+        : executor.selectFrom(AppTableName).select(FOLDER_STRUCTURE_COLUMNS);
+    const rows = await this.applyNormalizedListFilter(selectQuery, normalized, {
+      useJsonTableForLargeSets: useJsonTable
+    }).execute();
 
     return this.parseStrictRows(
       rows.map((row) => ({ _id: row._id, parentId: row.parent_id, type: row.type })),
@@ -2649,15 +2742,24 @@ export class OceanBaseAppRepository
     const boundedLimit =
       truncatedLimit !== undefined && truncatedLimit > 0 ? truncatedLimit : undefined;
     const useJsonTable = this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD;
+    const indexName = this.selectListOrderedIndex({
+      normalized,
+      sort,
+      pinnedFirst,
+      useJsonTable
+    });
+    const restColumns = includePinnedFields
+      ? PINNED_LIST_ITEM_REST_COLUMNS
+      : BASE_LIST_ITEM_REST_COLUMNS;
+    const selectQuery =
+      indexName !== undefined
+        ? executor.selectFrom(AppTableName).select([LIST_ID_INDEX_HINTS[indexName], ...restColumns])
+        : executor.selectFrom(AppTableName).select(columns);
 
     const baseQuery = this.applyListSort(
-      this.applyNormalizedListFilter(
-        executor.selectFrom(AppTableName).select(columns),
-        normalized,
-        {
-          useJsonTableForLargeSets: useJsonTable
-        }
-      ),
+      this.applyNormalizedListFilter(selectQuery, normalized, {
+        useJsonTableForLargeSets: useJsonTable
+      }),
       sort,
       pinnedFirst
     );
@@ -2703,10 +2805,18 @@ export class OceanBaseAppRepository
       ? Math.floor(LARGE_IN_BUDGET_THRESHOLD / 2)
       : LARGE_IN_BUDGET_THRESHOLD;
     const filterOptions = { useJsonTableForLargeSets: totalParams > chunkThreshold };
-    const countIndexHint = this.selectListCountExpression(
+    const countIndex = this.selectListUnorderedIndex(
       normalized,
       filterOptions.useJsonTableForLargeSets
     );
+    const countIndexHint =
+      countIndex !== undefined ? LIST_COUNT_INDEX_HINTS[countIndex] : undefined;
+    const pageIndex = this.selectListOrderedIndex({
+      normalized,
+      sort,
+      pinnedFirst,
+      useJsonTable: filterOptions.useJsonTableForLargeSets
+    });
 
     if (pinnedFirst) {
       // offset 达到安全整数上界时直接仅统计 total，避免 LIMIT/OFFSET 相加溢出 SeekDB INT64。
@@ -2737,7 +2847,11 @@ export class OceanBaseAppRepository
           (eb) =>
             this.applyListSort(
               this.applyNormalizedListFilter(
-                eb.selectFrom(AppTableName).select(PINNED_LIST_ITEM_COLUMNS),
+                pageIndex !== undefined
+                  ? eb
+                      .selectFrom(AppTableName)
+                      .select([LIST_ID_INDEX_HINTS[pageIndex], ...PINNED_LIST_ITEM_REST_COLUMNS])
+                  : eb.selectFrom(AppTableName).select(PINNED_LIST_ITEM_COLUMNS),
                 normalized,
                 filterOptions
               ),
@@ -2828,12 +2942,15 @@ export class OceanBaseAppRepository
     }
 
     const effectiveLimit = Math.min(safeLimit, Number.MAX_SAFE_INTEGER - safeOffset);
+    const restColumns = includePinnedFields
+      ? PINNED_LIST_ITEM_REST_COLUMNS
+      : BASE_LIST_ITEM_REST_COLUMNS;
+    const pageSelect =
+      pageIndex !== undefined
+        ? executor.selectFrom(AppTableName).select([LIST_ID_INDEX_HINTS[pageIndex], ...restColumns])
+        : executor.selectFrom(AppTableName).select(columns);
     const rows = await this.applyListSort(
-      this.applyNormalizedListFilter(
-        executor.selectFrom(AppTableName).select(columns),
-        normalized,
-        filterOptions
-      ),
+      this.applyNormalizedListFilter(pageSelect, normalized, filterOptions),
       sort,
       false
     )
