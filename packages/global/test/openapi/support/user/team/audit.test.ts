@@ -12,9 +12,15 @@ import {
   AuditFilterSchema,
   AuditListBodySchema,
   AuditListItemSchema,
-  AuditExportBodySchema
+  AuditExportBodySchema,
+  type AuditListItemType
 } from '@fastgpt/global/openapi/support/user/team/audit/api';
-import { AdminAuditEventEnum, AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import {
+  AdminAuditEventEnum,
+  AuditEventEnum,
+  type AuditEventParamsType,
+  type DatasetAuditEventParamsType
+} from '@fastgpt/global/support/user/audit/constants';
 import {
   AuditResourceTypeEnum,
   normalizeAuditListResources
@@ -447,9 +453,37 @@ describe('team audit date contracts', () => {
         event: {
           type: 'string',
           enum: expect.arrayContaining([AuditEventEnum.LOGIN, UNKNOWN_ENUM_VALUE])
+        },
+        metadata: {
+          type: 'object',
+          additionalProperties: {
+            anyOf: expect.arrayContaining([
+              expect.objectContaining({ type: 'string' }),
+              expect.objectContaining({ type: 'array', items: { type: 'string' } }),
+              expect.objectContaining({ type: 'boolean' }),
+              expect.objectContaining({ type: 'number' })
+            ])
+          }
         }
       }
     });
+
+    // 编译期防回归守卫：确保所有团队审计事件参数（Date 经 preprocess 转为 string 后）均被响应契约 metadata 覆盖。
+    type ExtractNormalizedValues<TMap> = {
+      [K in keyof TMap]: {
+        [P in keyof TMap[K]]-?: Exclude<TMap[K][P], undefined> extends infer V
+          ? V extends Date
+            ? string
+            : V
+          : never;
+      }[keyof TMap[K]];
+    }[keyof TMap];
+    type AllTeamAuditParamValue =
+      | ExtractNormalizedValues<AuditEventParamsType>
+      | ExtractNormalizedValues<DatasetAuditEventParamsType>;
+    type AssertAllTeamAuditMetadataSupported<T extends AuditListItemType['metadata'][string]> = T;
+    const _assertMetadataUnionCoversAllTeamEvents: AssertAllTeamAuditMetadataSupported<AllTeamAuditParamValue> = 0;
+    expect(_assertMetadataUnionCoversAllTeamEvents).toBe(0);
 
     const adminRes = createSchema(AdminAuditListItemSchema, {
       io: 'output',

@@ -125,7 +125,7 @@ const rotatingClient = new FastGPT({
 
 ### 派生隔离客户端（`withIdentity` / `withOptions`）
 
-在多租户后端中，建议全局维护一个基础 `FastGPT` 单例，按需用 `client.withIdentity(...)` 或 `client.withOptions(...)` 轻量派生新实例（复用配置且不修改原实例）。`customUid`（终端用户隔离）与 `authProxy`（仅开启代理权限的个人密钥可用）互斥，同时传入会立即抛出 `FastGptBadRequestError`。
+在多租户后端中，建议全局维护一个基础 `FastGPT` 单例，按需用 `client.withIdentity(...)` 或 `client.withOptions(...)` 轻量派生新实例（复用配置且不修改原实例）。`customUid`（仅应用 Key 可用）与 `authProxy`（仅开启代理权限的个人密钥可用）互斥，同时传入会立即抛出 `FastGptBadRequestError`。
 
 <Alert context="info">
 
@@ -135,14 +135,16 @@ SDK 仅会在 OpenAPI 契约声明了身份载体的接口（`chat.*` 及其子�
 
 ```ts
 // 外部终端用户隔离
-const userClient = client.withIdentity({ customUid: 'customer_42' });
+const appClient = client.withOptions({ apiKey: process.env.FASTGPT_APP_KEY });
+const userClient = appClient.withIdentity({ customUid: 'customer_42' });
 const histories = await userClient.chat.histories.list({ pageSize: 20 });
 
 // 团队成员身份代理（仅限开启代理权限的个人 API Key）
-const proxyClient = client.withIdentity({ authProxy: { username: 'alice' } });
+const personalClient = client.withOptions({ apiKey: process.env.FASTGPT_PERSONAL_KEY });
+const proxyClient = personalClient.withIdentity({ authProxy: { username: 'alice' } });
 
 // 派生覆盖配置的新实例（如临时切换应用或超时）
-const appBClient = client.withOptions({
+const appBClient = personalClient.withOptions({
   defaultAppId: '68ad85a7463006c963799a09',
   timeoutMs: 30_000
 });
@@ -173,10 +175,9 @@ const publicModels = await client.models.list({
 });
 console.log(publicModels.models.length);
 
-// 在支持身份的对话接口中单次覆盖 customUid（使用独立会话 ID）；个人 Key 也可在首参中切换 appId
-const reply = await client.chat.completionsV2(
+// 此请求使用应用 Key
+const reply = await appClient.chat.completionsV2(
   {
-    appId: '68ad85a7463006c963799a01', // 仅个人 API Key 可切换应用；应用 Key 请省略
     chatId: 'chat_override_001',
     messages: [{ role: 'user', content: 'Hello' }]
   },

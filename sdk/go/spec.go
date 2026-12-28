@@ -112,7 +112,7 @@ type Identity struct {
 	AuthProxy *AuthProxy
 }
 
-// IdentityCustomUID constructs an Identity using an external end-user ID.
+// IdentityCustomUID identifies an external user. Only app API keys support this identity.
 func IdentityCustomUID(uid string) Identity {
 	return Identity{CustomUID: uid}
 }

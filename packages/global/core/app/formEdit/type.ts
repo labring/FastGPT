@@ -1,4 +1,4 @@
-import { SelectedDatasetSchema } from '../../workflow/type/io';
+import { SelectedDatasetSchema, type FlowNodeInputItemType } from '../../workflow/type/io';
 import z from 'zod';
 import { AppChatConfigTypeSchema, AppDatasetSearchParamsTypeSchema } from '../type';
 import { FlowNodeTemplateTypeSchema } from '../../workflow/type/node';
@@ -49,7 +49,8 @@ export const AppFormEditFormV1TypeSchema = z.object({
     [NodeInputKeyEnum.aiChatTemperature]: z.number().optional(),
     [NodeInputKeyEnum.aiChatMaxToken]: z.number().optional(),
     [NodeInputKeyEnum.aiChatIsResponseText]: z.boolean(),
-    [NodeInputKeyEnum.aiChatQuoteRole]: AiChatQuoteRoleSchema.optional(),
+    /** @deprecated 仅兼容旧节点。 */
+    [NodeInputKeyEnum.aiChatQuoteRole]: AiChatQuoteRoleSchema.optional().meta({ deprecated: true }),
     maxHistories: z.int().min(0).max(100),
     [NodeInputKeyEnum.aiChatVision]: z.boolean().optional(),
     [NodeInputKeyEnum.aiChatAudio]: z.boolean().optional(),
@@ -75,6 +76,8 @@ export type AppFormEditFormType = z.infer<typeof AppFormEditFormV1TypeSchema> & 
   aiSettings: z.infer<typeof AppFormEditFormV1TypeSchema>['aiSettings'] & {
     /** 仅用于编辑器态保留当前版本无法识别的原始持久化思考等级（如未来等级）；未显式修改时原样写回工作流节点，不写入模板写契约。 */
     rawAiChatReasoningEffort?: string;
+    /** 仅保留已存工作流中简易应用无法编辑的引用设置。 */
+    rawQuoteInputs?: FlowNodeInputItemType[];
   };
 };
 

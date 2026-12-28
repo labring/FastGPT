@@ -62,7 +62,8 @@ async function execute(context) {
         }
       // B 是普通成员，对 W/X 均有实际应用权限，验证个人密钥仍使用 body 优先。
       await w.completion(w.personal('B'), W, {
-        body: { appId: W },
+        uid: c.actor('B').tmbId,
+        body: { appId: W, customUid: undefined },
         credential: w.personal('B').value + '-' + X
       });
       return 'v1/v2 全部显式/省略/后缀冲突均执行 W；X/Y 零差集，个人密钥保留 body 优先';

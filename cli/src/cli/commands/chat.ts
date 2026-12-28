@@ -60,7 +60,7 @@ export function createChatCommandSpecs(): CliCommandSpec[] {
     value({
       name: 'customUid',
       description:
-        'Agent conversation user ID (API Keys only; mutually exclusive with --auth-proxy)'
+        'Agent conversation user ID (App API Key only, mutually exclusive with --auth-proxy)'
     }),
     value({
       name: 'authProxy',

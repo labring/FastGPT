@@ -7,7 +7,7 @@ const LightTip = ({
   ...props
 }: {
   icon?: string;
-  text: string;
+  text: React.ReactNode;
 } & StackProps) => {
   return (
     <HStack

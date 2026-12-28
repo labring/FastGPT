@@ -1178,7 +1178,6 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`team_id\` VARCHAR(24) NOT NULL,
   \`resource_type\` VARCHAR(32) NOT NULL,
   \`resource_id\` VARBINARY(512) NOT NULL DEFAULT '',
-  \`resource_id_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`resource_name\` VARBINARY(1020) NOT NULL DEFAULT '',
   \`resource_unique_name\` VARBINARY(1020) GENERATED ALWAYS AS (IF(LENGTH(\`resource_id\`) > 0, UNHEX(''), \`resource_name\`)) STORED NOT NULL,
   \`collaborator_type\` VARCHAR(16) NOT NULL,

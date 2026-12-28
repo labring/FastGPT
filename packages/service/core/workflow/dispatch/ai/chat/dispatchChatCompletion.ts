@@ -1,6 +1,7 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { getQuoteTemplate } from '@fastgpt/global/core/ai/prompt/AIChat';
-import { DEFAULT_AI_CHAT_QUOTE_ROLE } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
+import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
+import { hasLegacyQuoteInputs } from '@fastgpt/global/core/workflow/template/system/aiChat';
+import { AiChatQuoteSettingsSchema } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
 import { getHistoryPreview } from '@fastgpt/global/core/chat/utils';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -33,7 +34,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
     retainDatasetCite = true,
     externalProvider,
     histories,
-    node: { name, version, inputs },
+    node: { name, inputs },
     runningAppInfo,
     runningUserInfo,
     chatConfig,
@@ -46,7 +47,9 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       userChatInput: rawUserChatInput = '',
       isResponseAnswerText = true,
       systemPrompt: rawSystemPrompt = '',
-      aiChatQuoteRole = DEFAULT_AI_CHAT_QUOTE_ROLE,
+      aiChatQuoteSettings,
+      /** @deprecated 旧节点的三个引用字段。 */
+      aiChatQuoteRole,
       quoteTemplate,
       quotePrompt,
       aiChatReasoning = true,
@@ -86,16 +89,22 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
 
     const chatHistories = getHistories(history, histories);
     quoteQA = checkQuoteQAValue(quoteQA);
+    const quoteSettings =
+      quoteQA && aiChatQuoteSettings && !hasLegacyQuoteInputs(inputs)
+        ? AiChatQuoteSettingsSchema.parse(aiChatQuoteSettings)
+        : undefined;
 
+    // 调用方控制全部引用，节点只能隐藏行内角标。
+    const citeMode = retainDatasetCite && (quoteSettings?.showCite === false ? 'mediaOnly' : true);
     const [datasetCiteData, userFiles] = await Promise.all([
       getDatasetCiteData({
         quoteQA,
         model: modelConstantsData,
-        quoteTemplate: quoteTemplate || getQuoteTemplate(version),
+        quoteSettings,
+        quoteTemplate,
         aiChatQuoteRole,
         datasetQuotePrompt: quotePrompt,
         userChatInput,
-        version,
         useDatasetQuote: quoteQA !== undefined
       }),
       getInputFiles({
@@ -160,7 +169,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
     const {
       completeMessages,
       reasoningText,
-      answerText,
+      answerText: rawAnswerText,
       finish_reason,
       responseEmptyTip,
       usage,
@@ -182,7 +191,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
           type: aiChatResponseFormat,
           json_schema: aiChatJsonSchema
         },
-        retainDatasetCite,
+        retainDatasetCite: citeMode,
         useVision: aiChatVision,
         useAudio: aiChatAudio,
         useVideo: aiChatVideo,
@@ -243,6 +252,13 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       }
     ]);
 
+    // 流式请求保留原始正文，推理已在分片解析时过滤。新旧节点均按本轮策略写入答案和历史。
+    const answerText =
+      citeMode === true ? rawAnswerText : removeDatasetCiteText(rawAnswerText, citeMode);
+    const last = completeMessages.at(-1);
+    if (answerText !== rawAnswerText && last?.role === 'assistant') {
+      last.content = answerText;
+    }
     const chatCompleteMessages = GPTMessages2Chats({ messages: completeMessages });
 
     if (error) {
@@ -273,7 +289,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
 
     return {
       data: {
-        answerText: answerText,
+        answerText,
         reasoningText,
         history: chatCompleteMessages
       },

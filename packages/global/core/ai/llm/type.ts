@@ -10,6 +10,9 @@ import { UserChatSelectSchema } from '../../chat/input/type';
 import { ChatFileTypeEnum } from '../../chat/constants';
 
 /* 通用类型 */
+/** 模型响应内部过滤模式。调用方禁止引用时为 false，节点仅关闭角标时保留音视频。 */
+export type DatasetCiteMode = boolean | 'mediaOnly';
+
 export const ChatCompletionContentPartTextSchema = z.object({
   type: z.literal('text'),
   text: z.string(),

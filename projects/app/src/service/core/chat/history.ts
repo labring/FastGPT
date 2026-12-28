@@ -156,9 +156,7 @@ export async function buildClearChatHistoriesMatch({
   if (authType === AuthUserTypeEnum.apikey) {
     // 普通 App 的 API 清空保留原有整应用 api 记录语义。
     return {
-      ...(apiKeyType === ApiKeyTypeEnum.app || customUid !== undefined || authProxy !== undefined
-        ? match
-        : {}),
+      ...(apiKeyType === ApiKeyTypeEnum.app || authProxy !== undefined ? match : {}),
       sourceType: resolvedSourceType,
       sourceId: resolvedSourceId,
       sources: [ChatSourceEnum.api]

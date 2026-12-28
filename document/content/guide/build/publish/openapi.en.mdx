@@ -1,6 +1,6 @@
 ---
 title: Access App via API
-description: "Create application API keys and invoke published FastGPT applications through the OpenAI-compatible chat and workflow endpoints."
+description: 'Create application API keys and invoke published FastGPT applications through the OpenAI-compatible chat and workflow endpoints.'
 ---
 
 import { Alert } from '@/components/docs/Alert';
@@ -22,7 +22,7 @@ The APIKey list is empty in this example. The displayed service root ends in `/a
 
 **Requires FastGPT 4.18.0 or later.**
 
-Keep the API key on your backend. After authenticating a user, pass your user ID as `customUid`. This example uses an app key and omits `appId`:
+Keep the API key on your backend. After authenticating a user, pass their ID as `customUid` only with an app key. Omit this field with personal keys. This example uses an app key and omits `appId`:
 
 ```json
 {
@@ -31,7 +31,7 @@ Keep the API key on your backend. After authenticating a user, pass your user ID
 }
 ```
 
-`customUid` accepts up to `1,024` characters. FastGPT forwards the value unchanged to the Workflow's `userId` and records it as the user in chat logs. An omitted, `null`, or empty value uses the default member identity while keeping the API key's authenticated member and scope unchanged. Personal keys support `authProxy`, which is mutually exclusive with `customUid` (providing both returns a parameter error); app keys identify external users via `customUid`.
+When you start a chat with an app key, `customUid` accepts up to `1,024` characters. FastGPT forwards the value unchanged to the Workflow's `userId` and records it as the user in chat logs. An omitted, `null`, or empty value uses the default member identity while keeping the API key's authenticated member and scope unchanged. Personal keys support `authProxy`, which is mutually exclusive with `customUid` (providing both returns a parameter error); app keys identify external users via `customUid`.
 
 Chat logs display the user by default. Enable the hidden **Authorizer** column in column settings to view the authenticated member; CSV exports follow your selected columns. Your backend remains responsible for user authentication and session access control.
 
@@ -40,11 +40,14 @@ Chat logs display the user by default. Enable the hidden **Authorizer** column i
 Go to App -> **Publishing Channels** -> **API Access**, select the key type, and click **New** in the upper-right corner. Creating an app key requires app administrator permissions on the app; personal keys follow the team's **Create API Keys** permission setting.
 
 <Alert icon="⚠️" context="warning">
-  Keep keys on your backend, away from browsers and client apps. To copy a key again later, use the copy button in the API list.
+  Keep keys on your backend, away from browsers and client apps. To copy a key again later, use the
+  copy button in the API list.
 </Alert>
 
 <Alert icon="🍅" context="success">
-  Quota and expiration controls depend on commercial capability configuration; see [API getting started](/en/openapi/intro). Store keys on a trusted server and revoke exposed credentials promptly.
+  Quota and expiration controls depend on commercial capability configuration; see [API getting
+  started](/en/openapi/intro). Store keys on a trusted server and revoke exposed credentials
+  promptly.
 </Alert>
 
 ## Replace Variables in Third-Party Apps

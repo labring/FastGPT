@@ -1,5 +1,5 @@
 import type { ChatAuthProxy } from '@fastgpt/global/support/permission/chat';
-import { resolveChatProxyMember } from '@fastgpt/service/core/chat/identity';
+import { assertChatCustomUid, resolveChatProxyMember } from '@fastgpt/service/core/chat/identity';
 import type { NextApiRequest } from 'next';
 import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import type { AuthResponseType } from '@fastgpt/global/openapi/core/chat/completion/api';
@@ -81,9 +81,7 @@ export const authChatCompletionHeaderRequest = async ({
     authAppApiKey: true
   });
 
-  if (customUid && (authType !== AuthUserTypeEnum.apikey || authProxy)) {
-    throw ChatErrEnum.unAuthChat;
-  }
+  assertChatCustomUid({ customUid, authType, apiKeyType });
 
   const { tmbId: effectiveTmbId, isProxy } = await resolveChatProxyMember({
     authType,

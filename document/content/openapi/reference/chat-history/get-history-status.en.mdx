@@ -39,11 +39,11 @@ Identify the conversation via `appId` . When both API Key and login session are 
 
 **Default Identity** : Omit `customUid` and `authProxy` to execute using the team member identity associated with the credential.
 
-**Custom end user ( `customUid` )**: Tag end users from your own system via `customUid` without changing the authenticating member or permissions. Passed as workflow `userId` and used to scope chat management.
+**Custom end user ( `customUid` )**: Only app keys can send `customUid` to identify an external user. This leaves the authenticating member and permissions unchanged. Passed as workflow `userId` and used to scope chat management.
 
-| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                      |
-| ----------- | -------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `customUid` | `string` | Yes      | -       | Supported only for standard app API Key calls. Exact match against the external user ID ( `outLinkUid` , not `tmbId` ). Omit to keep full scope or pass to restrict reads, updates, and deletions (max 1024 chars, cannot be empty or `null` , does not change member identity). minLength: 1; maxLength: 1024 |
+| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                     |
+| ----------- | -------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customUid` | `string` | Yes      | -       | Only app keys support this field. Omit it with personal keys. Exact match against the external user ID ( `outLinkUid` , not `tmbId` ). Omit to keep full scope or pass to restrict reads, updates, and deletions (max 1024 chars, cannot be empty or `null` , does not change member identity). minLength: 1; maxLength: 1024 |
 
 **Proxy Team Member ( `authProxy` )**: Act on behalf of another member in the same team via `authProxy` . Available only on personal API keys with `authProxy` enabled; mutually exclusive with `customUid` .
 
@@ -77,11 +77,11 @@ When authorizing with an app-bound App API Key, omit `appId` and `sourceType` ; 
 
 **Default Identity** : Omit `customUid` and `authProxy` to execute using the team member identity associated with the credential.
 
-**Custom end user ( `customUid` )**: Tag end users from your own system via `customUid` without changing the authenticating member or permissions. Passed as workflow `userId` and used to scope chat management.
+**Custom end user ( `customUid` )**: Only app keys can send `customUid` to identify an external user. This leaves the authenticating member and permissions unchanged. Passed as workflow `userId` and used to scope chat management.
 
-| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                      |
-| ----------- | -------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `customUid` | `string` | Yes      | -       | Supported only for standard app API Key calls. Exact match against the external user ID ( `outLinkUid` , not `tmbId` ). Omit to keep full scope or pass to restrict reads, updates, and deletions (max 1024 chars, cannot be empty or `null` , does not change member identity). minLength: 1; maxLength: 1024 |
+| Field       | Type     | Required | Default | Constraints & Description                                                                                                                                                                                                                                                                                                     |
+| ----------- | -------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customUid` | `string` | Yes      | -       | Only app keys support this field. Omit it with personal keys. Exact match against the external user ID ( `outLinkUid` , not `tmbId` ). Omit to keep full scope or pass to restrict reads, updates, and deletions (max 1024 chars, cannot be empty or `null` , does not change member identity). minLength: 1; maxLength: 1024 |
 
 ## Request Examples
 

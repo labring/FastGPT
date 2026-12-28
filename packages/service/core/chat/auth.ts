@@ -18,7 +18,7 @@ import {
 import type { ChatSchemaType } from '@fastgpt/global/core/chat/type';
 import type { AuthModeType } from '../../support/permission/type';
 import { authApp, authAppByTmbId } from '../../support/permission/app/auth';
-import { resolveChatProxyMember } from './identity';
+import { assertChatCustomUid, resolveChatProxyMember } from './identity';
 import { authSkill } from '../../support/permission/skill/auth';
 import { authOutLink } from '../../support/permission/publish/authChat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -159,7 +159,7 @@ export const assertChatAccess = ({
  * Chat 唯一业务鉴权入口，统一登录用户、API Key 和外链身份，供主站及 Pro 复用。
  * Builder 固定要求写权限且会话限本人；App/Helper 按日志权限决定跨成员访问，Skill 保留团队级访问。
  * 返回 App/Skill 元数据、可信身份、会话、访问范围和展示权限，调用方无需选择另一个入口。
- * customUid 进一步限制 API 会话使用者；该模式缺失父会话默认拒绝，仅创建前入口显式放行。
+ * 仅应用 Key 能用 customUid 限制会话使用者；该模式缺失父会话默认拒绝，仅创建前入口显式放行。
  * 未传 customUid 保留缺失会话的兼容语义，需要已有会话的操作仍应检查返回的 chat。
  */
 export const authChatTargetCrud = async ({
@@ -279,8 +279,7 @@ export const authChatTargetCrud = async ({
   if (resource.apiKeyType === ApiKeyTypeEnum.app && sourceType !== ChatSourceTypeEnum.app)
     throw ChatErrEnum.unAuthChat;
 
-  if (customUid !== undefined && resource.authType !== AuthUserTypeEnum.apikey)
-    throw ChatErrEnum.unAuthChat;
+  assertChatCustomUid({ customUid, authType: resource.authType, apiKeyType: resource.apiKeyType });
 
   const memberOnly =
     sourceType === ChatSourceTypeEnum.workflowBuilder ||

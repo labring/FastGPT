@@ -871,6 +871,7 @@ describe('authChatTargetCrud resource context', () => {
       teamId: 'team-1',
       tmbId: 'member-1',
       authType: AuthUserTypeEnum.apikey,
+      apiKeyType: 'app',
       app: { _id: 'app-1' },
       appId: 'app-1',
       permission: new AppPermission({ isOwner: true })

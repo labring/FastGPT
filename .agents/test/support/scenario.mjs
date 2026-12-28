@@ -248,7 +248,7 @@ export function createScenario(context, appCleanups = context.cleanups) {
       .collection('openapis')
       .findOne(
         { apiKey: secret(identity.keyEnv) },
-        { projection: { teamId: 1, tmbId: 1, appId: 1, authProxy: 1 } }
+        { projection: { teamId: 1, tmbId: 1, appId: 1, type: 1, authProxy: 1 } }
       );
     record('Key 夹具元数据', { role, ...value });
     if (!value || String(value.teamId) !== fixture.teamId || String(value.tmbId) !== identity.tmbId)
