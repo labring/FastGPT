@@ -744,5 +744,25 @@ describe('SSRF Vulnerability Fix Tests', () => {
       expect(result.errorMsg).toBe(PRIVATE_URL_TEXT);
       expect(result.data).toBeUndefined();
     });
+
+    it('passes undefined baseURL to axios when baseUrl is empty', async () => {
+      getTestInstanceConfig().security.checkInternalIp = false;
+      axiosMock.mockResolvedValueOnce({ data: { ok: true } });
+
+      const result = await runHTTPTool({
+        baseUrl: '',
+        toolPath: 'https://8.8.8.8/api/test',
+        method: 'GET',
+        params: {}
+      });
+
+      expect(result).toEqual({ data: { ok: true } });
+      expect(axiosMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseURL: undefined,
+          url: 'https://8.8.8.8/api/test'
+        })
+      );
+    });
   });
 });
