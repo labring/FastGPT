@@ -1097,7 +1097,6 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`total_points\` DOUBLE NULL,
   \`surplus_points\` DOUBLE NULL,
   \`current_extra_dataset_size\` DOUBLE NULL,
-  \`explicit_null_mask\` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tsub_team_std_level\` (\`team_id\`, \`standard_sub_level\`),
   KEY \`fg_tsub_team_type_exp\` (\`team_id\`, \`type\`, \`expired_time\`, \`_id\`),
