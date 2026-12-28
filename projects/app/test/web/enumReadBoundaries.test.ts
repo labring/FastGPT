@@ -87,6 +87,7 @@ import {
   createDatasetDataIndex,
   getDatasetDataItemById,
   getDatasetDataList,
+  getQuoteData,
   updateDatasetDataIndex
 } from '@/web/core/dataset/api/data';
 import {
@@ -97,7 +98,7 @@ import {
 } from '@/web/core/dataset/api/training';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { isDatasetDataEditableStatus } from '@fastgpt/global/core/dataset/data/utils';
-import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
+import { getCollectionIcon, isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
 import { canEditTrainingErrorItem } from '@/pageComponents/dataset/detail/CollectionCard/trainingErrorUtils';
 import {
   getSkillDetail,
@@ -153,7 +154,10 @@ import { postWorkflowDebug } from '@/web/core/workflow/api';
 import { failDebugStep } from '@/web/core/workflow/editor/debug/workflowDebugOverlay';
 import { loadWorkflowBuilderVersion } from '@/pageComponents/app/detail/WorkflowComponents/WorkflowBuilder/api';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTypeEnum,
+  DatasetSearchModeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { WORKFLOW_DOCUMENT_SCHEMA_VERSION } from '@fastgpt/global/core/workflow/type/document';
@@ -1212,6 +1216,46 @@ describe('frontend HTTP read boundary enum normalization', () => {
         })
       ).index.type
     ).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      q: 'Cited question',
+      a: 'Cited answer',
+      collection: {
+        _id: '68ad85a7463006c963799a06',
+        datasetId: '68ad85a7463006c963799a09',
+        name: 'guide.pdf',
+        type: 'futureType'
+      }
+    });
+    const unknownQuote = await getQuoteData({ id: '68ad85a7463006c963799a05' });
+    expect(unknownQuote.q).toBe('Cited question');
+    expect(unknownQuote.a).toBe('Cited answer');
+    expect(unknownQuote.collection.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(
+      getCollectionIcon({
+        type: unknownQuote.collection.type,
+        name: unknownQuote.collection.name
+      })
+    ).toBe('file/fill/file');
+
+    mocks.post.mockResolvedValueOnce({
+      q: 'Link question',
+      a: 'Link answer',
+      collection: {
+        _id: '68ad85a7463006c963799a06',
+        datasetId: '68ad85a7463006c963799a09',
+        name: 'Product Docs',
+        type: DatasetCollectionTypeEnum.link
+      }
+    });
+    const knownQuote = await getQuoteData({ id: '68ad85a7463006c963799a05' });
+    expect(knownQuote.collection.type).toBe(DatasetCollectionTypeEnum.link);
+    expect(
+      getCollectionIcon({
+        type: knownQuote.collection.type,
+        name: knownQuote.collection.name
+      })
+    ).toBe('common/linkBlue');
 
     mocks.post.mockResolvedValueOnce({
       total: 1,
