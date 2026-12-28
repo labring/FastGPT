@@ -1,4 +1,8 @@
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -31,12 +35,17 @@ import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillF
 import { APP_COLLECTION_NAME, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import * as aiConfig from '@fastgpt/service/core/ai/config';
+import { aiProxyClient } from '@fastgpt/service/thirdProvider/aiproxy/client';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
@@ -48,6 +57,7 @@ import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import { getMemberGroupId } from '@fastgpt/service/thirdProvider/aiproxy/group';
 import {
   countResourcePermissionDocs,
   findOneResourcePermissionDoc,
@@ -56,13 +66,14 @@ import {
   type ResourcePermissionRawDocInput
 } from '@test/utils/resourcePermissionFixture';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { LeaseCache, RedisLeaseLostError } from '@fastgpt/dal/redis/caches/lease';
 import {
   TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
   transferTeamMemberResources
 } from '@fastgpt/service/support/user/team/transfer';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getFakeUsers } from '@test/datas/users';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { datasetRepoOverrides, realDatasetRepo } = vi.hoisted(() => ({
   datasetRepoOverrides: {} as Partial<DatasetRepository>,
@@ -83,7 +94,12 @@ vi.mock('@fastgpt/dal/db/container', async () => {
   });
 });
 
+beforeEach(() => {
+  vi.spyOn(aiConfig, 'getAiProxyBaseUrl').mockReturnValue(undefined);
+});
+
 afterEach(async () => {
+  vi.restoreAllMocks();
   resetDalRepoOverrides(datasetRepoOverrides);
   await closeDbRuntime();
   configureDalRuntime({ dialect: 'mongo' });
@@ -851,6 +867,9 @@ describe('transferTeamMemberResources', () => {
       expect(getDbRuntime().dialect).toBe('oceanbase');
       expect(getDbRuntime('mongo').dialect).toBe('mongo');
       expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(TmpDataRepoToken);
+      expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(AIModelRepoToken);
+      expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(AIModelCatalogRepoToken);
+      expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(ModelStatusProbeRecordRepoToken);
 
       const transferAttempt = transferTeamMemberResources({
         teamId,
@@ -902,5 +921,249 @@ describe('transferTeamMemberResources', () => {
     expect(
       (await groupMemberRepo.findByGroupAndTmb({ groupId: group._id, tmbId: target.tmbId }))?.role
     ).toBe(GroupMemberRole.owner);
+  });
+
+  it('deletes leaving member private team models, cleans their ACL and probe history, clears AI Proxy channels synchronously, and preserves target models and shared model ACLs', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    const seed = createTeamHelpers(teamId);
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const probeRepo = injectRepo(ModelStatusProbeRecordRepoToken);
+    const leavingGroupId = getMemberGroupId(leaving.tmbId);
+    const targetGroupId = getMemberGroupId(target.tmbId);
+    const channelStore = new Map<string, number[]>([
+      [leavingGroupId, [501, 502]],
+      [targetGroupId, [601]]
+    ]);
+    const baseUrlSpy = vi
+      .spyOn(aiConfig, 'getAiProxyBaseUrl')
+      .mockReturnValue('https://aiproxy.test/v1');
+    const originalGroup = aiProxyClient.group.bind(aiProxyClient);
+    const groupSpy = vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+      const base = originalGroup(gid);
+      return {
+        ...base,
+        channels: {
+          ...base.channels,
+          listAll: vi.fn(async () =>
+            (channelStore.get(gid) ?? []).map((id) => ({
+              id,
+              name: `ch-${id}`,
+              group_id: gid
+            }))
+          ),
+          batchDelete: vi.fn(async (ids: number[]) => {
+            const idSet = new Set(ids);
+            channelStore.set(
+              gid,
+              (channelStore.get(gid) ?? []).filter((id) => !idSet.has(id))
+            );
+          })
+        }
+      };
+    });
+
+    const [leavingPrivateModel, targetPrivateModel] = await Promise.all([
+      aiModelRepo.create({
+        data: {
+          model: `leaving-private-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Leaving Private LLM',
+          scope: ModelScopeEnum.team,
+          teamId,
+          tmbId: leaving.tmbId
+        }
+      }),
+      aiModelRepo.create({
+        data: {
+          model: `target-private-${Date.now()}`,
+          type: ModelTypeEnum.llm,
+          provider: 'OpenAI',
+          name: 'Target Private LLM',
+          scope: ModelScopeEnum.team,
+          teamId,
+          tmbId: target.tmbId
+        }
+      })
+    ]);
+
+    const probeTime = new Date();
+    await probeRepo.create({
+      data: {
+        modelId: leavingPrivateModel._id,
+        name: leavingPrivateModel.name,
+        model: leavingPrivateModel.model,
+        provider: leavingPrivateModel.provider,
+        type: ModelTypeEnum.llm,
+        status: ModelStatusProbeStatusEnum.green,
+        latencyMs: 85,
+        attempts: 1,
+        startedAt: probeTime,
+        requestStartedAt: probeTime,
+        requestEndedAt: probeTime
+      }
+    });
+    await seed.perms([
+      {
+        tmbId: leaving.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: leavingPrivateModel._id,
+        permission: OwnerRoleVal
+      },
+      {
+        tmbId: target.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: leavingPrivateModel._id,
+        permission: ReadPermissionVal
+      },
+      {
+        tmbId: leaving.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceName: 'gpt-4o-shared',
+        permission: ReadPermissionVal
+      }
+    ]);
+
+    try {
+      await transferTeamMemberResources({
+        teamId,
+        fromTmbId: leaving.tmbId,
+        toTmbId: target.tmbId
+      });
+    } finally {
+      groupSpy.mockRestore();
+      baseUrlSpy.mockRestore();
+    }
+
+    // 离职成员的私有模型被软删且不转移，关联 ACL、探测记录与 AI Proxy 分组渠道一并清除
+    expect(
+      await aiModelRepo.findByIdInScope({
+        modelId: leavingPrivateModel._id,
+        scope: { scope: ModelScopeEnum.team, teamId }
+      })
+    ).toBeNull();
+    expect(
+      await countResourcePermissionDocs({
+        teamId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: new Types.ObjectId(leavingPrivateModel._id)
+      })
+    ).toBe(0);
+    expect(
+      await probeRepo.findLatestStatusByModelId({
+        modelId: leavingPrivateModel._id,
+        minRequestEndedAt: new Date(probeTime.getTime() - 60_000)
+      })
+    ).toBeNull();
+    expect(channelStore.get(leavingGroupId)).toEqual([]);
+
+    // 接收人自有私有模型、AI Proxy 渠道不受影响，离职成员对共享/系统模型的 ACL 照常转移
+    expect(
+      await aiModelRepo.findByIdInScope({
+        modelId: targetPrivateModel._id,
+        scope: { scope: ModelScopeEnum.team, teamId, tmbId: target.tmbId }
+      })
+    ).not.toBeNull();
+    expect(channelStore.get(targetGroupId)).toEqual([601]);
+    expect(
+      await permOf({
+        teamId,
+        tmbId: target.tmbId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceName: 'gpt-4o-shared'
+      })
+    ).toBe(ReadPermissionVal);
+  });
+
+  it('aborts and rolls back self-managed transfer transaction when member channel lock loses lease before commit', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+
+    const app = await insertAppDoc({
+      teamId,
+      tmbId: leaving.tmbId,
+      name: 'Lease Lost Transfer App',
+      type: AppTypeEnum.simple
+    });
+    const privateModel = await aiModelRepo.create({
+      data: {
+        model: `lease-lost-private-${Date.now()}`,
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        name: 'Lease Lost Private LLM',
+        scope: ModelScopeEnum.team,
+        teamId,
+        tmbId: leaving.tmbId
+      }
+    });
+
+    const baseUrlSpy = vi
+      .spyOn(aiConfig, 'getAiProxyBaseUrl')
+      .mockReturnValue('https://aiproxy.test/v1');
+    const originalGroup = aiProxyClient.group.bind(aiProxyClient);
+    const groupSpy = vi.spyOn(aiProxyClient, 'group').mockImplementation((gid: string) => {
+      const base = originalGroup(gid);
+      return {
+        ...base,
+        channels: {
+          ...base.channels,
+          listAll: vi.fn(async () => [])
+        }
+      };
+    });
+    let assertCount = 0;
+    const leaseSpy = vi
+      .spyOn(LeaseCache.prototype, 'withConcurrency')
+      .mockImplementationOnce(async ({ key, label, fn }) => {
+        const controller = new AbortController();
+        const lostError = new RedisLeaseLostError({
+          key: `lock:concurrency:${key}`,
+          label
+        });
+        return fn({
+          signal: controller.signal,
+          assertValid: () => {
+            assertCount += 1;
+            // 前两次校验位于清渠阶段（listAll 前后），第 3 次位于事务提交前，确保触发真实 DB 事务回滚
+            if (assertCount <= 2) return;
+            if (!controller.signal.aborted) {
+              controller.abort(lostError);
+            }
+            throw lostError;
+          }
+        });
+      });
+
+    try {
+      const err = await transferTeamMemberResources({
+        teamId,
+        fromTmbId: leaving.tmbId,
+        toTmbId: target.tmbId
+      }).catch((error) => error);
+      expect(err).toBeInstanceOf(UserError);
+      expect(err.message).toBe(ModelErrEnum.channelWriteBusy);
+      expect(assertCount).toBe(3);
+    } finally {
+      leaseSpy.mockRestore();
+      groupSpy.mockRestore();
+      baseUrlSpy.mockRestore();
+    }
+
+    // 事务已完整回滚：应用仍归属原成员、私有模型未被软删
+    expect(await ownerOf(app._id)).toBe(leaving.tmbId);
+    expect(
+      await aiModelRepo.findByIdInScope({
+        modelId: privateModel._id,
+        scope: { scope: ModelScopeEnum.team, teamId, tmbId: leaving.tmbId }
+      })
+    ).not.toBeNull();
   });
 });

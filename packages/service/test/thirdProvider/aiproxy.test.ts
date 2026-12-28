@@ -358,6 +358,170 @@ describe('AIProxyClient', () => {
       ).rejects.toThrow('could not be resolved uniquely');
     });
 
+    it('rejects listAll and create fallback explicitly when a returned channel is missing name instead of throwing a trim TypeError', async () => {
+      mockAxiosWithoutSSRF.mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            channels: [{ id: 611, type: 1, status: 1, models: ['gpt-4'] }],
+            total: 1
+          }
+        }
+      });
+      await expect(client.group(groupId).channels.listAll()).rejects.toThrow(
+        'Invalid AIProxy channel list response:'
+      );
+
+      mockAxiosWithoutSSRF
+        .mockResolvedValueOnce({ data: { success: true, data: null } })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: {
+              channels: [{ id: 611, type: 1, status: 1, models: ['gpt-4'] }],
+              total: 1
+            }
+          }
+        });
+      await expect(
+        client.group(groupId).channels.create({ name: 'target', type: 1, key: 'sk', models: [] })
+      ).rejects.toThrow('Invalid AIProxy channel list response:');
+
+      mockAxiosWithoutSSRF
+        .mockResolvedValueOnce({ data: { success: true, data: null } })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: {
+              channels: [
+                {
+                  id: 611,
+                  name: 'target',
+                  type: 1,
+                  status: 1,
+                  models: null,
+                  sets: null,
+                  model_mapping: null,
+                  configs: null
+                }
+              ],
+              total: 1
+            }
+          }
+        });
+      await expect(
+        client.group(groupId).channels.create({ name: 'target', type: 1, key: 'sk', models: [] })
+      ).resolves.toEqual({ id: 611 });
+    });
+
+    it('accepts unknown (0), auto-disabled (3), and future numeric status codes via ChannelStatusReadSchema in listAll', async () => {
+      mockAxiosWithoutSSRF.mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            channels: [
+              { id: 701, name: 'ch-unknown', status: 0, created_at: 1000 },
+              { id: 702, name: 'ch-auto-disabled', status: 3, created_at: 1000 },
+              { id: 703, name: 'ch-future-status', status: 99, created_at: 1000 }
+            ],
+            total: 3
+          }
+        }
+      });
+
+      const list = await client.group(groupId).channels.listAll();
+      expect(list.map((item) => ({ id: item.id, status: item.status }))).toEqual([
+        { id: 701, status: 0 },
+        { id: 702, status: 3 },
+        { id: 703, status: 0 }
+      ]);
+    });
+
+    it('rejects page > 1 404 without letting tolerateNotFound swallow it, and rejects duplicate IDs or shrinking/overflowing total across pages', async () => {
+      // 1. 续页（page > 1）命中 404 必须抛出明确分页中断错误，且绝不被外层 tolerateNotFound 吞掉
+      mockAxiosWithoutSSRF
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { channels: [{ id: 801, name: 'p1', status: 1 }], total: 2 }
+          }
+        })
+        .mockRejectedValueOnce({ response: { status: 404 } });
+      await expect(
+        tolerateNotFound(() => client.group(groupId).channels.listAll(), [])
+      ).rejects.toThrow('AIProxy channel list pagination interrupted at page 2 (1/2)');
+
+      // 2. 跨页重复 channel.id 必须拒收
+      mockAxiosWithoutSSRF
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { channels: [{ id: 811, name: 'dup', status: 1 }], total: 2 }
+          }
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { channels: [{ id: 811, name: 'dup', status: 1 }], total: 2 }
+          }
+        });
+      await expect(client.group(groupId).channels.listAll()).rejects.toThrow(
+        'Invalid AIProxy channel list response: duplicate channel id 811 across pages'
+      );
+
+      // 3. 续页 total 缩水必须拒收
+      mockAxiosWithoutSSRF
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { channels: [{ id: 821, name: 'a', status: 1 }], total: 3 }
+          }
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { channels: [{ id: 822, name: 'b', status: 1 }], total: 2 }
+          }
+        });
+      await expect(client.group(groupId).channels.listAll()).rejects.toThrow(
+        'Invalid AIProxy channel list response: inconsistent total count across pages (2 < 3)'
+      );
+
+      // 4. 累计返回条数超出当页 total 必须拒收
+      mockAxiosWithoutSSRF.mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            channels: [
+              { id: 831, name: 'a', status: 1 },
+              { id: 832, name: 'b', status: 1 }
+            ],
+            total: 1
+          }
+        }
+      });
+      await expect(client.group(groupId).channels.listAll()).rejects.toThrow(
+        'Invalid AIProxy channel list response: inconsistent total count across pages (2 > 1)'
+      );
+
+      // 5. 首页或续页 HTTP 500 含 "record not found" 绝不可误判为空分组（与单渠道详情接口的 500 兼容隔离）
+      const err500RecordNotFound = Object.assign(new AxiosError('Request failed with status 500'), {
+        response: { status: 500, data: { message: 'group_channel record not found' } }
+      });
+      mockAxiosWithoutSSRF.mockRejectedValueOnce(err500RecordNotFound);
+      await expect(client.group(groupId).channels.listAll()).rejects.toBe(err500RecordNotFound);
+
+      mockAxiosWithoutSSRF
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { channels: [{ id: 841, name: 'p1', status: 1 }], total: 2 }
+          }
+        })
+        .mockRejectedValueOnce(err500RecordNotFound);
+      await expect(client.group(groupId).channels.listAll()).rejects.toBe(err500RecordNotFound);
+    });
+
     it('batchDelete posts to group batch_delete endpoint', async () => {
       mockAxiosWithoutSSRF.mockResolvedValueOnce({
         data: { success: true, data: null }

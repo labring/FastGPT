@@ -1,9 +1,14 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   REASONING_FIELD_MAPPING_CHANNEL_TYPES,
   CHAT_UPSTREAM_PROTOCOL_CHANNEL_TYPES,
   type ChannelConfig
 } from '@fastgpt/global/core/ai/model/channel';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { aiProxyClient } from '../../../../thirdProvider/aiproxy/client';
 import { isAiproxyNotImplementedError } from '../../../../thirdProvider/aiproxy/error';
@@ -117,14 +122,43 @@ const assertChannelNameUnique = async ({
   }
 };
 
+/** 在成员渠道创建锁内从主库复核成员与所属团队均处于有效活跃状态，不满足则抛 `userNotActive`。 */
+const assertActiveTeamMemberForChannel = async ({
+  teamId,
+  tmbId
+}: {
+  teamId?: string;
+  tmbId: string;
+}) => {
+  const activeMember = await injectRepo(TeamMemberRepoToken).findActiveOrPendingLeaveSessionById({
+    id: tmbId,
+    allowPendingLeave: false
+  });
+  if (
+    !activeMember ||
+    (teamId !== undefined && activeMember.teamId !== normalizeEntityId(String(teamId)))
+  ) {
+    throw new UserError(TeamErrEnum.userNotActive);
+  }
+  const teamActive = await injectRepo(TeamRepoToken).existsActiveById({
+    id: activeMember.teamId
+  });
+  if (!teamActive) {
+    throw new UserError(TeamErrEnum.userNotActive);
+  }
+  return activeMember;
+};
+
 /** 创建渠道；分组归属始终由当前会话成员推导，调用方不能传入 groupId。 */
 export const createChannel = async ({
   channelType,
+  teamId,
   tmbId,
   channelData,
   audit
 }: {
   channelType: ChannelType;
+  teamId?: string;
   tmbId: string;
   channelData: ChannelConfig;
   audit?: ModelAuditActor;
@@ -149,6 +183,7 @@ export const createChannel = async ({
   };
   const executeCreate = async (assertValid?: () => void) => {
     if (channelType === 'team') {
+      await assertActiveTeamMemberForChannel({ teamId, tmbId });
       const maxChannelsPerMember =
         getSystemInstanceConfig().resource.teamModel.maxChannelsPerMember;
       // perPage=1 仅获取 total，无需拉取全量渠道。
@@ -158,6 +193,11 @@ export const createChannel = async ({
       }
     }
     await assertChannelNameUnique({ client, name: data.name });
+    if (channelType === 'team') {
+      // 外部配额/重名 HTTP 查询结束后、真正写 AI Proxy 前再次复核成员与团队活跃态，收窄与团队标删的并发窗口；
+      // 建渠不持全队独占锁 withTeamLock（避免团队内成员间建渠互相阻塞），若极短窗口内仍有写落库，后续 teamDeleteProcessor 会持成员锁彻底清零。
+      await assertActiveTeamMemberForChannel({ teamId, tmbId });
+    }
     assertValid?.();
     try {
       return await client.create(data);

@@ -45,7 +45,12 @@ import {
   createModelsFromTemplates,
   updateModel
 } from '@fastgpt/service/core/ai/model/service';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { updateChannel } from '@fastgpt/service/core/ai/model/channel/service';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -70,8 +75,24 @@ describe('channel binding write serialization', () => {
     return channel;
   };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    const teamRepo = injectRepo(TeamRepoToken);
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const defaultTeamId = '60000000000000000000000b';
+    await Promise.all([
+      teamRepo.deleteById({ id: defaultTeamId }),
+      teamMemberRepo.deleteByTeam({ teamId: defaultTeamId })
+    ]);
+    await teamRepo.create({ data: { _id: defaultTeamId, name: 'Binding Test Team' } });
+    await teamMemberRepo.create({
+      data: {
+        _id: TMB_ID,
+        teamId: defaultTeamId,
+        userId: createEntityId(),
+        status: TeamMemberStatusEnum.active
+      }
+    });
     channels = new Map();
     mocks.group.list.mockImplementation(async () => ({
       channels: Array.from(channels.values()),

@@ -12,7 +12,7 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -87,6 +87,9 @@ const TEAM_MEMBER_FULL_PROJECTION = {
 } as const;
 
 const TEAM_MEMBER_ID_PROJECTION = { _id: 1 } as const;
+const TEAM_MEMBER_ID_CURSOR_FROM_DOC_SCHEMA = TeamMemberIdReadSchema.transform((doc) => doc._id);
+const DEFAULT_TEAM_MEMBER_ID_PAGE_LIMIT = 200;
+const MAX_TEAM_MEMBER_ID_PAGE_LIMIT = 1_000;
 const TEAM_MEMBER_USER_ID_PROJECTION = { _id: 1, userId: 1 } as const;
 const TEAM_MEMBER_TEAM_ID_PROJECTION = { _id: 1, teamId: 1 } as const;
 const TEAM_MEMBER_AVATAR_PROJECTION = { _id: 1, avatar: 1 } as const;
@@ -1171,6 +1174,50 @@ export class MongoTeamMemberRepository
       )
       .lean();
     return this.parseList(docs, TeamMemberIdReadSchema).map((item) => item._id);
+  }
+
+  async listIdPageByTeam({
+    teamId,
+    afterId,
+    limit,
+    tx,
+    useReadReplica
+  }: { teamId: string; afterId?: string; limit: number } & DbReadOptions): Promise<{
+    items: string[];
+    nextCursor?: string;
+  }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const afterOid = afterId !== undefined ? this.tryOid(afterId) : undefined;
+    if (
+      teamOid === null ||
+      (afterId !== undefined && afterOid === null) ||
+      !Number.isInteger(limit) ||
+      limit <= 0
+    ) {
+      return { items: [] };
+    }
+
+    const filter = applyKeysetCursor({
+      filter: { teamId: teamOid },
+      cursor: afterId !== undefined ? { id: afterId } : undefined,
+      direction: 'asc'
+    });
+    const page = await this.findKeysetPage({
+      filter,
+      projection: TEAM_MEMBER_ID_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: DEFAULT_TEAM_MEMBER_ID_PAGE_LIMIT,
+      maxLimit: MAX_TEAM_MEMBER_ID_PAGE_LIMIT,
+      cursorSchema: TEAM_MEMBER_ID_CURSOR_FROM_DOC_SCHEMA,
+      readSchema: TeamMemberIdReadSchema,
+      readOpts
+    });
+    return {
+      items: page.items.map((item) => item._id),
+      ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {})
+    };
   }
 
   async listUserIdsByTeam({

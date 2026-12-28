@@ -20,7 +20,9 @@ describe('user and team locks', () => {
     withLease.mockImplementation(async ({ fn }) => fn(createLeaseContext()));
   });
 
-  it('holds a team-scoped lease around the callback and returns its result', async () => {
+  it('holds a team-scoped lease around the callback, forwards RedisLeaseContext, and returns its result', async () => {
+    const context = createLeaseContext();
+    withLease.mockImplementationOnce(async ({ fn }) => fn(context));
     const callback = vi.fn().mockResolvedValue('done');
 
     await expect(withTeamLock('team-1', callback)).resolves.toBe('done');
@@ -32,6 +34,7 @@ describe('user and team locks', () => {
       fn: expect.any(Function)
     });
     expect(callback).toHaveBeenCalledOnce();
+    expect(callback).toHaveBeenCalledWith(context);
   });
 
   it('waits by default when bare userId contends with a concurrent holder such as session refresh', async () => {

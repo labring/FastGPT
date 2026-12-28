@@ -1,14 +1,17 @@
 import pLimit from 'p-limit';
+import z from 'zod';
 import { axiosWithoutSSRF } from '../../common/api/axios';
-import { isAiproxyNotFoundError } from './error';
+import { isAiproxyHttpNotFoundError, isAiproxyNotFoundError } from './error';
 import { getAIProxyAdminConfig } from './config';
 import {
   AIPROXY_BATCH_STATUS_CONCURRENCY,
   AIPROXY_LIST_PAGE_SIZE,
+  AiproxyChannelListItemSchema,
   AiproxyChannelModelsSchema,
   MAX_AIPROXY_LIST_ALL_PAGES,
   type AddChannelData,
   type AiproxyChannel,
+  type AiproxyChannelListItem,
   type AiproxyChannelModel,
   type AiproxyDashboardParams,
   type AiproxyDashboardPoint,
@@ -48,13 +51,42 @@ const buildChannelListUrl = (
 };
 
 const normalizeListResult = <T>(data?: ChannelListResult<T>): ChannelListResult<T> => {
-  if (!data || !data.channels) {
+  if (!data || !Array.isArray(data.channels)) {
     return { channels: [], total: 0 };
   }
   return {
     channels: data.channels,
     total: data.total ?? data.channels.length
   };
+};
+
+const StrictChannelListPageSchema = z.looseObject({
+  channels: z.array(AiproxyChannelListItemSchema).nullable().optional(),
+  total: z.number().int().nonnegative()
+});
+
+/**
+ * 严格校验完整拉取（`listAll`）的单页原始响应（以 `unknown` 入口经 Zod 收窄为 `AiproxyChannelListItem[]`）：
+ * - 展示分页（`list`）继续走 `normalizeListResult` 容忍 `{ channels: null, total: 1 }` 空页降级；
+ * - 清理确认与全量拉取严禁将缺失 `data`、缺失/非法 `total`、缺失/非数组 `channels`（非明确 `total: 0`）
+ *   或缺少有效正整数 `id` / 字符串 `name` 的渠道项静默放行，确保返回类型与运行时校验完全一致。
+ */
+const parseStrictListResult = (raw: unknown): ChannelListResult<AiproxyChannelListItem> => {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid AIProxy channel list response: missing data payload');
+  }
+  const parsed = StrictChannelListPageSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`Invalid AIProxy channel list response: ${parsed.error.message}`);
+  }
+  const { channels, total } = parsed.data;
+  if (!Array.isArray(channels)) {
+    if (total === 0) {
+      return { channels: [], total: 0 };
+    }
+    throw new Error('Invalid AIProxy channel list response: channels array is missing');
+  }
+  return { channels, total };
 };
 
 const toQueryString = (params: Record<string, string | number | boolean | undefined>): string => {
@@ -136,18 +168,67 @@ export class AIProxyClient {
       }
     };
 
-    const listAll = async (params: Pick<ChannelListParams, 'search'> = {}): Promise<T[]> => {
-      const all: T[] = [];
+    const listAll = async (
+      params: Pick<ChannelListParams, 'search'> = {}
+    ): Promise<AiproxyChannelListItem[]> => {
+      const all: AiproxyChannelListItem[] = [];
+      const seenIds = new Set<number>();
       let page = 1;
+      let knownTotal: number | undefined;
       for (;;) {
-        const { channels, total } = await list({
-          ...params,
-          page,
-          perPage: AIPROXY_LIST_PAGE_SIZE
-        });
-        if (!Array.isArray(channels)) break;
-        all.push(...channels);
-        if (channels.length === 0 || all.length >= total) break;
+        let pageResult: ChannelListResult<AiproxyChannelListItem>;
+        try {
+          pageResult = parseStrictListResult(
+            await this.get<unknown>(
+              buildChannelListUrl(`${basePath}/channels`, {
+                ...params,
+                page,
+                perPage: AIPROXY_LIST_PAGE_SIZE
+              })
+            )
+          );
+        } catch (error) {
+          // 严格全量拉取仅将真实 HTTP 404 视为不存在空分组，绝不把 HTTP 500（即使含 record not found）误判为空列表。
+          if (isAiproxyHttpNotFoundError(error)) {
+            if (page === 1 && options?.fallbackEmptyOnNotFound) {
+              return [];
+            }
+            if (page > 1) {
+              throw new Error(
+                `AIProxy channel list pagination interrupted at page ${page} (${all.length}/${knownTotal ?? 'unknown'})`,
+                { cause: error }
+              );
+            }
+          }
+          throw error;
+        }
+        const { channels, total } = pageResult;
+        if (knownTotal !== undefined && total < knownTotal) {
+          throw new Error(
+            `Invalid AIProxy channel list response: inconsistent total count across pages (${total} < ${knownTotal})`
+          );
+        }
+        knownTotal = knownTotal === undefined ? total : Math.max(knownTotal, total);
+        for (const channel of channels) {
+          if (seenIds.has(channel.id)) {
+            throw new Error(
+              `Invalid AIProxy channel list response: duplicate channel id ${channel.id} across pages`
+            );
+          }
+          seenIds.add(channel.id);
+          all.push(channel);
+        }
+        if (all.length > total) {
+          throw new Error(
+            `Invalid AIProxy channel list response: inconsistent total count across pages (${all.length} > ${total})`
+          );
+        }
+        if (all.length >= knownTotal) break;
+        if (channels.length === 0) {
+          throw new Error(
+            `Invalid AIProxy channel list response: empty page before reaching total (${all.length}/${knownTotal})`
+          );
+        }
         if (page >= MAX_AIPROXY_LIST_ALL_PAGES) {
           throw new Error(
             `AIProxy channel list exceeded maximum page limit (${MAX_AIPROXY_LIST_ALL_PAGES})`
