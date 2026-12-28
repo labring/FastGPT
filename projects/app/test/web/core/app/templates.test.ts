@@ -3,6 +3,22 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getEmptyAppsTemplate, parsePluginFromCurlString } from '@/web/core/app/templates';
 
 describe('getEmptyAppsTemplate', () => {
+  it('新建简易应用默认跟随问题语言，省略三个旧引用字段', () => {
+    const template = getEmptyAppsTemplate((key: string) => key)[AppTypeEnum.simple];
+    const inputs = template.nodes.find((node) => node.flowNodeType === 'chatNode')?.inputs;
+    expect(inputs).toContainEqual(
+      expect.objectContaining({
+        key: 'aiChatQuoteSettings',
+        value: { replyLanguage: '与问题相同的语言', showCite: true }
+      })
+    );
+    expect(
+      inputs?.some(
+        ({ key }) => key === 'aiChatQuoteRole' || key === 'quoteTemplate' || key === 'quotePrompt'
+      )
+    ).toBe(false);
+  });
+
   it('创建空应用时按当前语言初始化节点标题和描述', () => {
     const templates = getEmptyAppsTemplate((key: string) => `translated:${key}`);
     const nodes = [

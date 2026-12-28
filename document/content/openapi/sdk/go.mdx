@@ -107,15 +107,19 @@ func main() {
 `client.WithIdentity(...)` 和 `client.WithOptions(...)` 会**共享父客户端底层 `*http.Client` 连接池**，可安全地为每个请求或租户派生轻量子客户端：
 
 ```go
-// 1. 绑定外部终端用户（应用 Key / 个人 Key 均适用）
-userClient := client.WithIdentity(fastgpt.IdentityCustomUID("tenant-01:user-42"))
+// 1. 绑定外部终端用户（仅限应用 Key）
+appClient := client.WithOptions(fastgpt.WithAPIKey(os.Getenv("FASTGPT_APP_KEY")))
+userClient := appClient.WithIdentity(fastgpt.IdentityCustomUID("tenant-01:user-42"))
 histories, err := userClient.Chat.Histories.List(ctx, fastgpt.ChatHistoriesListParams{
 	PageSize: fastgpt.Int(20),
 })
 
 // 2. 团队所有者开启身份代理后，使用个人密钥代理团队成员
-memberClient := client.WithIdentity(fastgpt.IdentityAuthProxy(fastgpt.AuthProxyByUsername("alice")))
+personalClient := client.WithOptions(fastgpt.WithAPIKey(os.Getenv("FASTGPT_PERSONAL_KEY")))
+memberClient := personalClient.WithIdentity(fastgpt.IdentityAuthProxy(fastgpt.AuthProxyByUsername("alice")))
 ```
+
+仅应用 Key 支持 `CustomUID`，个人密钥不能传入。使用 `AuthProxy` 时，请换用已开启代理权限的个人密钥。
 
 `CustomUID` 与 `AuthProxy`（以及 `AuthProxy` 内的 `TmbID` 与 `Username`）严格互斥，违反互斥约束会在发请求前直接返回 `ErrBadRequest`。身份代理机制参见 [身份代理机制](/openapi/identity-proxy)。
 

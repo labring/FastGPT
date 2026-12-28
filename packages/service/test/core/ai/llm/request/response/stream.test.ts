@@ -180,8 +180,11 @@ describe('createStreamResponse', () => {
   it.each(modes)('should filter citation-only deltas in $mode', async ({ body, prefix }) => {
     const callbacks = createCallbacks();
     const { response } = createStream([
-      chunk({ content: `${prefix}visible` }),
-      chunk({ content: '[0123456789abcdef01234567](CITE)' }),
+      chunk({ content: `${prefix}visible`, reasoning_content: 'thinking[012345' }),
+      chunk({
+        content: '[0123456789abcdef01234567](CITE)',
+        reasoning_content: '6789abcdef01234567](CITE)'
+      }),
       chunk({}, 'stop')
     ]);
     const result = await createStreamResponse({
@@ -191,6 +194,8 @@ describe('createStreamResponse', () => {
     });
     expect(textOf(callbacks.onStreaming)).toBe('visible');
     expect(result.answerText).toContain('visible');
+    expect(textOf(callbacks.onReasoning)).toBe('thinking');
+    expect(result.reasoningText).toBe('thinking');
     expect(result.finish_reason).toBe('stop');
   });
 

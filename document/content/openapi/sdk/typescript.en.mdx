@@ -125,7 +125,7 @@ const rotatingClient = new FastGPT({
 
 ### Derived Clients (`withIdentity` / `withOptions`)
 
-Keep a shared `FastGPT` singleton and use `withIdentity(...)` or `withOptions(...)` to derive lightweight scoped instances without mutating the parent client. `customUid` (end-user isolation) and `authProxy` (proxy-enabled Personal API keys only) are mutually exclusive; setting both throws `FastGptBadRequestError`.
+Keep a shared `FastGPT` singleton and use `withIdentity(...)` or `withOptions(...)` to derive lightweight scoped instances without mutating the parent client. `customUid` (App API keys only) and `authProxy` (proxy-enabled Personal API keys only) are mutually exclusive; setting both throws `FastGptBadRequestError`.
 
 <Alert context="info">
 
@@ -135,14 +135,16 @@ The SDK injects `customUid` or `authProxy` into the exact contract carrier (`que
 
 ```ts
 // End-user isolation
-const userClient = client.withIdentity({ customUid: 'customer_42' });
+const appClient = client.withOptions({ apiKey: process.env.FASTGPT_APP_KEY });
+const userClient = appClient.withIdentity({ customUid: 'customer_42' });
 const histories = await userClient.chat.histories.list({ pageSize: 20 });
 
 // Team member proxy (Personal API key with proxy permission enabled)
-const proxyClient = client.withIdentity({ authProxy: { username: 'alice' } });
+const personalClient = client.withOptions({ apiKey: process.env.FASTGPT_PERSONAL_KEY });
+const proxyClient = personalClient.withIdentity({ authProxy: { username: 'alice' } });
 
 // Derived client with overridden options (such as another defaultAppId or timeout)
-const appBClient = client.withOptions({
+const appBClient = personalClient.withOptions({
   defaultAppId: '68ad85a7463006c963799a09',
   timeoutMs: 30_000
 });
@@ -173,11 +175,9 @@ const publicModels = await client.models.list({
 });
 console.log(publicModels.models.length);
 
-// Override customUid per request on an identity-enabled chat endpoint (using a separate chatId);
-// Personal API keys can also override appId in the request payload
-const reply = await client.chat.completionsV2(
+// Use an app key for this request
+const reply = await appClient.chat.completionsV2(
   {
-    appId: '68ad85a7463006c963799a01', // Personal API key only; omit for App API keys
     chatId: 'chat_override_001',
     messages: [{ role: 'user', content: 'Hello' }]
   },

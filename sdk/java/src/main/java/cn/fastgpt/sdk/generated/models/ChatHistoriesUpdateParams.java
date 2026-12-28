@@ -113,7 +113,7 @@ public final class ChatHistoriesUpdateParams {
   }
 
   /**
-   * 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+   * 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
    */
   @JsonProperty("customUid")
   public JsonField<String> customUid() {
@@ -237,7 +237,7 @@ public final class ChatHistoriesUpdateParams {
     }
 
     /**
-     * 仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
+     * 仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。
      */
     public Builder customUid(String value) {
       this.customUid = JsonField.ofNullable(value);

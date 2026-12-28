@@ -20,7 +20,7 @@
 | 管理权限 | 仅当前应用管理员可查看、创建和管理；管理员之间可互相操作 | 沿用本人管理和团队创建限制 |
 | 调用授权 | Key 本身授权绑定应用的对话与对话管理，不依赖归属成员的应用权限 | 按成员权限校验具体操作 |
 | 归属成员 | 创建时为当前成员，交接时更新为接收人 | 本人，不随应用转交 |
-| 代表团队成员执行 | 不支持 authProxy；支持 customUid | 沿用 authProxy，且与 customUid 互斥 |
+| 代表团队成员执行 | 不支持 authProxy；支持 customUid | 仅开启代理权限时支持 authProxy，禁止传 customUid |
 
 **本期范围：只包括应用对话与对话管理。**
 
@@ -67,6 +67,8 @@
 
 - 应用 Key 的 **绑定 appId 是权威值**。请求中的 appId 或 `Bearer key-appId` 后缀都不覆盖绑定；即使不同，也只执行 Key 绑定应用，不因 ID 不一致报错。
 - 所有接受应用 Key 的对话、对话管理、日志和配套文件接口都允许省略 appId；鉴权统一读取 Key 绑定，返回固定的 `sourceType=app` 和 `sourceId=绑定 appId`，下游只使用该鉴权结果。语音和输入引导的旧 sourceType/sourceId 协议继续兼容。
+- 仅凭证解析为应用 Key 时允许传入 `customUid`。个人密钥即使绑定了历史默认应用、使用 SDK 后缀或具备应用管理权限，指定该字段也会被拒绝。对话补全的 `null` 沿用省略语义，空字符串仍属于显式传值。会话管理、文件、沙盒等入口共用该限制。
+- 升级前，将依赖 `customUid` 的调用切换到同一应用的应用 Key，沿用原 `chatId` 与 `customUid`。不迁移已有记录。滚动升级过程中旧实例仍接受原调用，所有实例更新后限制才完全生效。回滚后旧行为恢复。
 - 个人密钥保持现有解析规则：completions 使用 `body.appId > key-appId 后缀`，其他应用接口使用个人密钥或登录态时仍显式传 appId。
 - 两类 Key 的调用渠道都仍是“API调用”，渠道 ID 都是 OpenApi 记录的 `_id`；无需新增来源类型。渠道名、Tooltip、鉴权者/使用者沿用前两阶段规则。
 - API 会话不增加“必须由同一 Key 续聊”的限制；有效应用 Key 可访问绑定应用的对话，个人密钥继续按成员权限访问。原有 MCP、分享链接来源校验不变。
@@ -148,7 +150,7 @@ authAppApiKey?: boolean; // 接受应用 Key，默认 false
 
 | 入口 | 实施要求 |
 | --- | --- |
-| v1/v2 completions 共用 authChatCompletionHeaderRequest | 开启 authAppApiKey；统一绑定检查；跳过成员应用 ACL；应用 Key 拒绝 authProxy；保留 customUid 及互斥规则 |
+| v1/v2 completions 共用 authChatCompletionHeaderRequest | 开启 authAppApiKey；统一绑定检查；跳过成员应用 ACL；应用 Key 拒绝 authProxy；仅应用 Key 可传 customUid |
 | authChatTargetCrud 与 history 服务 | 仅 sourceType=app 开启；应用 Key 使用团队+绑定应用范围，不按成员或 Key ID 筛会话；Skill/Builder/Helper 不放行 |
 | 日志 list/getUsers、导出、Pro 统计 | 应用 Key 校验绑定应用后直接获得该应用的对话日志访问；个人密钥/登录态仍要求 AppReadChatLogPerVal；补齐当前仅登录态的导出支持 |
 | 用户/管理反馈、批量删除与清空 | 应用 Key 在绑定应用内可执行；查询与更新必须带 teamId/appId；个人密钥/登录态保留原权限检查 |

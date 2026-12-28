@@ -50,12 +50,12 @@ console.log(catalog.version, catalog.data?.models.length ?? 0);
 
 ### End-User Identity Isolation (`withIdentity`) & Per-Request Overrides
 
-FastGPT accepts `customUid` (external end-user isolation) or `authProxy` (team member proxy for personal keys with proxy enabled) in `query` or `body` depending on the endpoint. `client.withIdentity(...)` injects the identity into the exact contract carrier automatically:
+FastGPT accepts `customUid` (app keys only) or `authProxy` (team member proxy for personal keys with proxy enabled) in `query` or `body` depending on the endpoint. `client.withIdentity(...)` injects the identity into the exact contract carrier automatically:
 
 ```ts
 const userClient = client.withIdentity({ customUid: 'customer_42' });
 
-// Automatically injects defaultAppId + customUid into JSON body or query params
+// With an app key, the SDK injects customUid into JSON body or query params
 const histories = await userClient.chat.histories.list({ pageSize: 20 });
 
 // Per-request overrides via the 2nd argument (RequestOptions)

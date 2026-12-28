@@ -3,7 +3,8 @@ import { normalizeListResponse } from '@/web/common/api/readBoundary';
 import {
   normalizeDatasetDataIndexResponse,
   normalizeDatasetDataItem,
-  normalizeDatasetDataListItem
+  normalizeDatasetDataListItem,
+  normalizeQuoteDataResponse
 } from '@/web/core/dataset/readBoundary';
 import type { DatasetDataItemType } from '@fastgpt/global/core/dataset/type';
 import type {
@@ -81,5 +82,7 @@ export const deleteDatasetDataIndex = (data: DeleteDatasetDataIndexBody) =>
   POST<DeleteDatasetDataIndexResponse>({ url: '/core/dataset/data/index/delete', data });
 
 // Get quote data
-export const getQuoteData = (data: GetQuoteDataProps) =>
-  POST<GetQuoteDataResponse>({ url: `/core/dataset/data/getQuoteData`, data });
+export const getQuoteData = async (data: GetQuoteDataProps): Promise<GetQuoteDataResponse> =>
+  normalizeQuoteDataResponse(
+    await POST<GetQuoteDataResponse>({ url: `/core/dataset/data/getQuoteData`, data })
+  );

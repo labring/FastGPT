@@ -545,4 +545,126 @@ describe('getQuoteData handler', () => {
     expect(res.data?.a).toBe('World');
     expect(res.data?.collection?.name).toBe('my-col');
   });
+
+  it('strips internal collection fields for both member and outLink, and gates source fields by canDownloadSource', async () => {
+    const fullCollection = makeCollection({
+      name: 'FastGPT Docs',
+      type: 'link',
+      fileId: 'dataset/file-1.pdf',
+      rawLink: 'https://internal.example.com/doc',
+      externalFileId: 'ext-file-1',
+      externalFileUrl: 'https://internal.example.com/ext',
+      apiFileId: 'api-file-1',
+      apiFileParentId: 'api-parent-1',
+      qaPrompt: 'internal-secret-prompt',
+      metadata: { internalToken: 'secret' },
+      tags: ['tag-1'],
+      forbid: false,
+      inheritPermission: true,
+      chunkSize: 512
+    });
+    const internalKeys = [
+      'tmbId',
+      'teamId',
+      'metadata',
+      'qaPrompt',
+      'chunkSize',
+      'apiFileParentId',
+      'tags',
+      'forbid',
+      'inheritPermission',
+      'createTime',
+      'updateTime'
+    ];
+    const sourceKeys = ['fileId', 'rawLink', 'externalFileId', 'externalFileUrl', 'apiFileId'];
+
+    // 1. Symmetric chat modes: (outLink/member) x (canDownloadSource false/true)
+    const chatCases = [
+      {
+        body: {
+          id: VALID_ID,
+          chatId: 'chat_123',
+          chatItemDataId: 'item_456',
+          outLinkAuthData: { shareId: 'share_abc', outLinkUid: 'uid_xyz' }
+        },
+        canDownloadSource: false
+      },
+      {
+        body: {
+          id: VALID_ID,
+          chatId: 'chat_123',
+          chatItemDataId: 'item_456',
+          outLinkAuthData: { shareId: 'share_abc', outLinkUid: 'uid_xyz' }
+        },
+        canDownloadSource: true
+      },
+      {
+        body: {
+          id: VALID_ID,
+          appId: VALID_APP_ID,
+          chatId: 'chat_123',
+          chatItemDataId: 'item_456'
+        },
+        canDownloadSource: false
+      },
+      {
+        body: {
+          id: VALID_ID,
+          appId: VALID_APP_ID,
+          chatId: 'chat_123',
+          chatItemDataId: 'item_456'
+        },
+        canDownloadSource: true
+      }
+    ];
+    for (const { body, canDownloadSource } of chatCases) {
+      findByIdDatasetDataMock.mockResolvedValueOnce({
+        _id: VALID_ID,
+        collectionId: VALID_COLLECTION_ID,
+        q: 'Q',
+        a: 'A'
+      });
+      findByIdCollectionMock.mockResolvedValueOnce(fullCollection);
+      authChatTargetCrudMock.mockResolvedValueOnce({
+        sourceId: VALID_APP_ID,
+        showCite: true,
+        showFullText: true,
+        canDownloadSource
+      });
+      authCollectionInChatMock.mockResolvedValueOnce(undefined);
+
+      const res = await Call(handler, { body });
+      expect(res.code).toBe(200);
+      expect(res.data?.collection).toEqual({
+        _id: fullCollection._id,
+        datasetId: fullCollection.datasetId,
+        name: 'FastGPT Docs',
+        type: 'link',
+        ...(canDownloadSource
+          ? {
+              fileId: 'dataset/file-1.pdf',
+              rawLink: 'https://internal.example.com/doc',
+              externalFileId: 'ext-file-1',
+              externalFileUrl: 'https://internal.example.com/ext',
+              apiFileId: 'api-file-1'
+            }
+          : {})
+      });
+      for (const key of canDownloadSource ? internalKeys : [...internalKeys, ...sourceKeys]) {
+        expect(res.data?.collection).not.toHaveProperty(key);
+      }
+    }
+
+    // 2. Direct dataset API mode -> keeps source fields, strips internal fields
+    authDatasetDataMock.mockResolvedValueOnce({
+      datasetData: { q: 'Q', a: 'A' },
+      collection: fullCollection
+    });
+    const directRes = await Call(handler, { body: { id: VALID_ID } });
+    expect(directRes.code).toBe(200);
+    expect(directRes.data?.collection?.rawLink).toBe('https://internal.example.com/doc');
+    for (const key of internalKeys) {
+      expect(directRes.data?.collection).not.toHaveProperty(key);
+    }
+  });
 });
