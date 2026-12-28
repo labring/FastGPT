@@ -84,15 +84,12 @@ const DEFAULT_OPTIONS = {
 } satisfies Required<PdfTextPostprocessOptions>;
 
 /**
- * 将 LiteParse 的坐标文本项恢复为更适合知识库切分的纯文本。
+ * PDF 文本后处理的唯一入口：将坐标文本项恢复为更适合知识库切分的纯文本，
+ * 同时返回「每一页正文在结果文本中的起始字符偏移」。
  *
- * 该函数只做低风险文本整理：按 y/x 坐标重组行、结合跨页重复与相对位置过滤
- * 页眉页脚、删除纯页码，并保守合并 PDF 视觉换行。页面边缘的唯一文本默认保留，
- * 避免把紧贴页边的正文误判成页眉页脚。它不做 OCR、不提取图片，也不把页面
- * 截图插入文本，避免改变普通 PDF 解析的成本模型和返回契约。
- */
-/**
- * PDF 文本后处理的唯一入口：返回结果文本 + 「每一页正文在结果文本中的起始字符偏移」。
+ * 只做低风险文本整理：按 y/x 坐标重组行、结合跨页重复与相对位置过滤页眉页脚、
+ * 删除纯页码、保守合并 PDF 视觉换行；页面边缘的唯一文本默认保留。它不做 OCR、
+ * 不提取图片，也不把页面截图插入文本。
  * 页来源来自后处理前的逐页行模型（line.pageIndex），不是事后猜的；空页/整页被裁掉的页为 undefined。
  */
 export const postprocessPdfPagesWithPageStarts = (
@@ -126,7 +123,7 @@ export const postprocessPdfPagesWithPageStarts = (
  * 将单页文本项按视觉坐标重组成文本行。
  *
  * 单页没有足够证据判断页眉页脚，因此这里保留所有边缘文本；跨页噪声识别由
- * `postprocessPdfPages` 在拿到完整页面集合后统一处理。
+ * `postprocessPdfPagesWithPageStarts` 在拿到完整页面集合后统一处理。
  */
 export const extractPageLines = (
   page: Pick<ParsedPage, 'height' | 'textItems'>,

@@ -147,7 +147,9 @@ export type ApiDatasetServerType = z.infer<typeof ApiDatasetServerSchema>;
 // Api dataset api
 export const ApiFileReadContentResponseSchema = z.object({
   title: z.string().optional(),
-  rawText: z.string()
+  rawText: z.string(),
+  /** 解析侧给出的 page_boundaries（可选）：用于分块页码换算 */
+  pageBoundaries: z.array(z.number()).optional()
 });
 export type ApiFileReadContentResponseType = z.infer<typeof ApiFileReadContentResponseSchema>;
 export type ApiFileReadContentResponse = ApiFileReadContentResponseType;

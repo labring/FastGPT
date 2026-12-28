@@ -42,6 +42,7 @@ import {
   type DatasetDataIndexDraft
 } from '@/service/core/dataset/data/dataIndex';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   getCachedDatasetSynonymConfig,
   getDatasetSynonymMatcher,
@@ -435,6 +436,11 @@ export class DatasetDataOperation {
     const hasUpdateS3Ttl =
       getChunkImageReferences([{ q: nextQ, a: nextA, imageId: nextImageId, indexes: newIndexes }])
         .size > 0;
+    // QA 拆分集合：页码只跟随问题文本变化
+    const collectionTrainingType = (
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId })
+    )?.trainingType;
+    const isQaTraining = collectionTrainingType === DatasetCollectionDataProcessModeEnum.qa;
     const updateRepos: DialectAwareRepoToken[] = [
       ...(!commit ? [DatasetRepoToken, DatasetCollectionRepoToken] : []),
       DatasetDataRepoToken,
@@ -463,14 +469,17 @@ export class DatasetDataOperation {
         const documentTraining =
           !commit && isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
         // 重试只改变状态、不更新 updateTime；失败修复还需校验状态，不能覆盖已恢复的任务。
-        const isContentChanged = nextQ !== (mongoData.q ?? '') || nextA !== (mongoData.a ?? '');
+        const qChanged = nextQ !== (mongoData.q ?? '');
+        const isContentChanged = qChanged || nextA !== (mongoData.a ?? '');
+        const clearPageRange = isContentChanged && (!isQaTraining || qChanged);
         const modifiedCount = await datasetDataRepo.updateContentAndIndexes({
           id: mongoData._id,
           q: nextQ,
           a: nextA,
           indexes: newIndexes,
-          // 正文真变了才清页码（页内定位/页码失效，与正文写入同一原子更新）；只改 indexes 不清
-          ...(isContentChanged ? { clearPageRange: true } : {}),
+          // 页码失效判定：QA 拆分集合只看问题是否变化（只改答案保留页码），普通分块按正文内容变化；
+          // 与正文写入同一原子更新；只改 indexes 不清
+          ...(clearPageRange ? { clearPageRange: true } : {}),
           ...(metadata !== undefined ? { metadata } : {}),
           ...(imageDescMap !== undefined ? { imageDescMap } : {}),
           ...(isContentChanged
@@ -787,7 +796,14 @@ export class DatasetDataOperation {
     });
     // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
     const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
-    const isDataChanged = nextQ !== mongoData.q || nextA !== mongoData.a;
+    const qChanged = nextQ !== (mongoData.q ?? '');
+    const isDataChanged = qChanged || nextA !== (mongoData.a ?? '');
+    // QA 拆分集合只看问题是否变化（只改答案保留页码），普通分块按正文内容变化
+    const collectionTrainingType = (
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId })
+    )?.trainingType;
+    const clearPageRange =
+      isDataChanged && (collectionTrainingType === DatasetCollectionDataProcessModeEnum.qa ? qChanged : true);
     const { tokens, writingId } = await this.indexOperation.insertVectorForPatch({
       patchResult,
       teamId,
@@ -869,7 +885,7 @@ export class DatasetDataOperation {
         a: nextA,
         ...(metadata !== undefined ? { metadata } : {}),
         // 正文真变了才清页码（与正文写入同一原子更新）；只改 indexes 不清
-        ...(isDataChanged ? { clearPageRange: true } : {}),
+        ...(clearPageRange ? { clearPageRange: true } : {}),
         ...(isDataChanged
           ? {
               history: [

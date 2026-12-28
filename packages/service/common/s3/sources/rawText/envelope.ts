@@ -9,11 +9,15 @@ const RawTextCacheEnvelopeSchema = z.object({
   pageBoundaries: z.array(z.number().int().nonnegative()).optional()
 });
 
-export const serializeRawTextCache = (text: string, pageBoundaries: number[]) =>
+/**
+ * 写 rawText 缓存信封。无页界时也走同一信封（显式编码「无页界」状态），
+ * 写端统一覆盖同一个优先键（-pb），不依赖删除旧对象。
+ */
+export const serializeRawTextCache = (text: string, pageBoundaries?: number[]) =>
   `${RAW_TEXT_CACHE_ENVELOPE_PREFIX}${JSON.stringify({
     __fgRawTextCache: 2,
     text,
-    pageBoundaries
+    ...(pageBoundaries?.length ? { pageBoundaries } : {})
   })}`;
 
 /**

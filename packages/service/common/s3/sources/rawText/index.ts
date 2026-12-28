@@ -63,17 +63,17 @@ export class S3RawTextSource extends S3PrivateBucket {
 
     // 因为 Key 唯一对应一个 Object 所以不需要根据文件内容计算 Hash 直接用 Key 计算 Hash 就行了
     const hash = createHash('md5').update(sourceId).digest('hex');
-    const hasPageBoundaries = Boolean(pageBoundaries?.length);
-    // 带页码边界的信封走独立 V2 key：旧版本读端（直接读纯文本）不会命中它，避免把信封当正文。
+    // 新版读写统一使用 V2 优先键（-pb）：有无页界都写「信封」，无页界也显式编码（覆盖旧 -pb 即可生效，
+    // 不依赖异步删除/对象存储生命周期）。旧纯文本 key 仅保留读兼容，过期由 TTL 回收。
     const key = getFileS3Key.rawText({
       hash,
       customPdfParse,
       sangforFileParseConfig,
-      ...(hasPageBoundaries ? { pageBoundaries: true } : {})
+      withPageBoundaries: true
     });
     // page_boundaries 与正文一起放对象体（带 framing 的信封 JSON），不能写对象头：S3 用户元数据
-    // 上限 2KB，长文档（数百页）的边界数组会超限导致整个缓存写入失败。无边界时保持纯文本。
-    const payload = hasPageBoundaries ? serializeRawTextCache(text, pageBoundaries!) : text;
+    // 上限 2KB，长文档（数百页）的边界数组会超限导致整个缓存写入失败。
+    const payload = serializeRawTextCache(text, pageBoundaries);
     await this.uploadStreamWithMultipart({
       key,
       body: createTextReadable(payload),
@@ -94,13 +94,16 @@ export class S3RawTextSource extends S3PrivateBucket {
       hash,
       customPdfParse,
       sangforFileParseConfig,
-      pageBoundaries: true
+      withPageBoundaries: true
     });
 
-    // 先读带页码的 V2 key（信封），没有再回退旧纯文本 key（兼容旧版本写入）。
-    const hasPageKey = await this.isObjectExists(pageKey);
+    // 先读带页码的 V2 key（信封），没有再回退旧纯文本 key（兼容旧版本写入）；两次 HEAD 并行。
+    const [hasPageKey, hasBaseKey] = await Promise.all([
+      this.isObjectExists(pageKey),
+      this.isObjectExists(baseKey)
+    ]);
+    if (!hasPageKey && !hasBaseKey) return null;
     const key = hasPageKey ? pageKey : baseKey;
-    if (!hasPageKey && !(await this.isObjectExists(baseKey))) return null;
 
     const [downloadResponse, fileMetadata] = await Promise.all([
       this.client.downloadObject({ key }),
@@ -126,7 +129,8 @@ export class S3RawTextSource extends S3PrivateBucket {
     for (const chunk of textChunks) raw += chunk;
     textChunks.length = 0;
 
-    // V2 key 是信封 JSON（正文 + pageBoundaries）；旧 key 是纯文本，原样兼容。
+    // V2 key 是新版唯一写入键，内容恒为信封 JSON（正文 + 可选 pageBoundaries）；
+    // 旧 base key 是旧版写入的纯文本，仅作兼容回读。
     // 前缀命中但信封损坏（undefined）不能把信封串当正文，按缓存 miss 返回 null 触发重解析。
     const parsedCache = parseRawTextCache(raw);
     if (parsedCache === undefined) return null;

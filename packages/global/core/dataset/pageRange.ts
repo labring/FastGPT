@@ -1,10 +1,12 @@
 import z from 'zod';
-import { strictEnum } from '../../common/zod/enum';
+import { fallbackEnum } from '../../common/zod/enum';
 
-/** 解析结果的系统页码状态；仅用于内部持久化，不属于用户自定义 metadata。 */
-export const DatasetPageInfoStatusSchema = strictEnum(['done', 'stale', 'skipped'], {
-  reason: '页码系统状态是内部持久化契约，未知状态必须显式暴露并阻止页码展示'
-});
+/**
+ * 解析结果的系统页码状态；仅用于内部持久化，不属于用户自定义 metadata。
+ * 用 fallbackEnum：未知/未来的状态值降级为 'unknown'，避免一条脏状态让整行集合读失败；
+ * 消费方（getCollectionPageBoundaries）把非 'done' 一律当无边界（fail-closed 隐藏页码）。
+ */
+export const DatasetPageInfoStatusSchema = fallbackEnum(['done', 'stale', 'skipped']);
 export type DatasetPageInfoStatus = z.infer<typeof DatasetPageInfoStatusSchema>;
 
 /** 集合级原文页码边界，和用户 metadata 分开保存。 */
@@ -34,5 +36,14 @@ export const TolerantSystemPageRangeReadSchema = z
   .optional()
   .transform((val) => {
     const parsed = DatasetDataSystemPageRangeSchema.safeParse(val);
+    return parsed.success ? parsed.data : undefined;
+  });
+
+/** 集合级系统页码信息的容错读：脏数据/未知结构降级为 undefined（不连坐整行集合读），写校验仍用严格 Schema。 */
+export const TolerantSystemPageInfoReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => {
+    const parsed = DatasetCollectionSystemPageInfoSchema.safeParse(val);
     return parsed.success ? parsed.data : undefined;
   });

@@ -43,6 +43,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
+import { serializeRawTextCache } from '../../../common/s3/sources/rawText/envelope';
 import { scheduleS3Deletion } from '../../../common/s3/utils';
 import { scheduleParseRawTextDeletion } from '../training/mongo/progress';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
@@ -439,6 +440,8 @@ export const syncCollection = async (
     prefetchedSource?: {
       rawText: string;
       title?: string;
+      /** 预取解析结果同样要带上页界（无则保持省略） */
+      pageBoundaries?: number[];
     };
   }
 ) => {
@@ -449,10 +452,11 @@ export const syncCollection = async (
   }
 
   // Get new text
-  const { title, rawText } = options?.prefetchedSource
+  const { title, rawText, pageBoundaries } = options?.prefetchedSource
     ? {
         title: options.prefetchedSource.title ?? '',
-        rawText: options.prefetchedSource.rawText
+        rawText: options.prefetchedSource.rawText,
+        pageBoundaries: options.prefetchedSource.pageBoundaries
       }
     : await (async () => {
         const sourceReadType = (() => {
@@ -636,9 +640,14 @@ export const syncCollection = async (
     optional: true
   });
 
+  // 与 rawText 缓存同样的信封：带 pageBoundaries 时一起落临时对象；无边界保持纯文本（旧读端兼容）。
+  const rawTextPayload =
+    pageBoundaries && pageBoundaries.length > 0
+      ? serializeRawTextCache(rawText, pageBoundaries)
+      : rawText;
   const rawTextS3Key = await getS3DatasetSource().upload({
     datasetId,
-    buffer: Buffer.from(rawText, 'utf-8'),
+    buffer: Buffer.from(rawTextPayload, 'utf-8'),
     filename: 'parse-source.txt',
     contentType: 'text/plain; charset=UTF-8'
   });

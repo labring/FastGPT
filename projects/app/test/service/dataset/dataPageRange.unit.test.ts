@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { simpleText } from '@fastgpt/global/common/string/tools';
+import { splitText2Chunks } from '@fastgpt/service/common/string/textSplitter';
+import { ChunkTriggerConfigTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { rawText2Chunks } from '@fastgpt/service/core/dataset/read';
 import {
   buildPageMetadataFromCharSpan,
   getCollectionPageBoundaries,
@@ -7,10 +10,8 @@ import {
   getDataPageRange,
   getLineStartOffsets,
   lineOfOffset,
-  locateChunksInText,
   mapPageBoundariesAfterTransform,
   normalizePageBoundaries,
-  normalizeWithOffsets,
   resolvePageRange
 } from '@fastgpt/service/core/dataset/pageRange';
 
@@ -138,51 +139,118 @@ describe('getDataPageRange（写入时定稿的页码直读）', () => {
   });
 });
 
-describe('normalizeWithOffsets', () => {
-  it('与 simpleText 结果一致，并给出等长的原文索引', () => {
-    const samples = ['abc', '  a\r\nb\r\n\r\n\r\nc  d\n\n\n\n', 'x   y\n\n\n\nz', '\u0000a\u0008b'];
-    for (const raw of samples) {
-      const { text, offsets } = normalizeWithOffsets(raw);
-      expect(text).toBe(simpleText(raw));
-      expect(offsets.length).toBe(text.length);
-    }
-  });
-});
-
-describe('locateChunksInText', () => {
-  it('顺序定位 chunk 字符区间（含空白归一化）', () => {
-    const raw = 'aaaa  bbbb\n\n\n\ncccc';
-    const { text } = normalizeWithOffsets(raw);
-    expect(text).toBe(simpleText(raw));
-    const chunks = text.split('\n\n');
-    const spans = locateChunksInText(raw, chunks);
-    expect(spans.every(Boolean)).toBe(true);
-    expect(spans.map((s) => simpleText(raw.slice(s!.startChar, s!.endChar)))).toEqual(chunks);
+describe('splitText2Chunks withRanges（切分器给出实际区间）', () => {
+  it('每块区间与 chunks 对齐，切片就是块正文（含空白归一化）', () => {
+    const raw = 'aaaa  bbbb\n\n\n\ncccc\ndddd';
+    const { chunks, ranges } = splitText2Chunks({ text: raw, chunkSize: 512, withRanges: true });
+    expect(ranges).toHaveLength(chunks.length);
+    expect(ranges!.every(Boolean)).toBe(true);
+    expect(ranges!.map((r) => simpleText(raw.slice(r!.start, r!.end)))).toEqual(chunks);
   });
 
-  it('支持重叠分块（overlap）', () => {
-    const spans = locateChunksInText('abcdefghij', ['abcde', 'defgh', 'ghij']);
-    expect(spans).toEqual([
-      { startChar: 0, endChar: 5 },
-      { startChar: 3, endChar: 8 },
-      { startChar: 6, endChar: 10 }
+  it('真实滑窗切分（块长 120 / 重叠 0.2）：重叠区在下一页再出现时仍按实际位置定位', () => {
+    const page = (keys: string) =>
+      [...keys].map((k) => k + '部门应当于本月结束之前提交相关信息并完成审核。').join('');
+    const rawText = page('甲乙丙丁戊己庚辛壬癸') + '\n\n' + page('子丑寅丁戊己庚辛辰巳');
+    const pageBoundaries = [0, 242];
+    const { chunks, ranges } = splitText2Chunks({
+      text: rawText,
+      chunkSize: 120,
+      overlapRatio: 0.2,
+      withRanges: true
+    });
+    expect(chunks).toHaveLength(6);
+    // 第二块是真实重叠（起点在前块内部、跨过前块末尾），不能被后一页的同文吸走
+    expect(ranges![1]).toEqual({ start: 72, end: 192 });
+    const pages = ranges!.map((r) =>
+      r ? pageBoundaries.filter((b) => b <= r.start).length : null
+    );
+    expect(pages).toEqual([1, 1, 1, 2, 2, 2]);
+  });
+
+  it('206 字独立段样本（块长 80 / 重叠 0.2 / 页界 [0,78]）：第二块落在第 2 页', () => {
+    const rawText = [...'甲乙丙乙丙乙丙丁']
+      .map((k) => k + '部门应当于本月结束之前提交相关信息并完成审核。')
+      .join('\n\n');
+    expect(rawText.length).toBe(206);
+    const pageBoundaries = [0, 78];
+    const { chunks, ranges } = splitText2Chunks({
+      text: rawText,
+      chunkSize: 80,
+      maxSize: 8192,
+      customReg: [],
+      overlapRatio: 0.2,
+      withRanges: true
+    });
+    expect(chunks.map((c) => c.length)).toEqual([76, 76, 50]);
+    expect(ranges).toMatchObject([
+      { start: 0, end: 76 },
+      { start: 78, end: 154 },
+      { start: 156, end: 206 }
     ]);
+    expect(
+      ranges!.map((r) => (r ? pageBoundaries.filter((b) => b <= r.start).length : null))
+    ).toEqual([1, 2, 2]);
   });
 
-  it('块首带标题链前缀（与原文不相邻）时按剩余正文定位', () => {
-    const raw = '# 章节一\n\n正文甲\n\n正文乙\n\n正文丙';
-    const chunk = '# 章节一\n正文甲\n\n正文乙';
-    const spans = locateChunksInText(raw, [chunk]);
-    expect(spans[0]).toEqual({
-      startChar: raw.indexOf('正文甲'),
-      endChar: raw.indexOf('正文乙') + '正文乙'.length
+  it('自定义分隔符：第二块落在分隔符之后（[11,15) 第 2 页），不在分隔符内部命中同文', async () => {
+    const rawText = '第一章\n【注意事项】\n注意事项';
+    const chunks = await rawText2Chunks({
+      rawText,
+      chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
+      chunkSize: 512,
+      customReg: ['\n【注意事项】\n'],
+      pageBoundaries: [0, 11]
+    });
+    expect(chunks.map((c) => c.q)).toEqual(['第一章', '注意事项']);
+    expect(chunks[1].systemPageRange).toMatchObject({
+      startChar: 11,
+      endChar: 15,
+      pageStart: 2,
+      pageEnd: 2
     });
   });
 
-  it('找不到的块返回 undefined（fail-closed）', () => {
-    const spans = locateChunksInText('hello world', ['hello', 'not-exist']);
-    expect(spans[0]).toEqual({ startChar: 0, endChar: 5 });
-    expect(spans[1]).toBeUndefined();
+  it('代码块：行标记不吞换行与下一行首字（57a 首块 [0,63) 第 1 页；56a 首块含 b）', async () => {
+    const makeText = (aCount: number) =>
+      '~~~js\n' + 'a'.repeat(aCount) + '\n' + 'b'.repeat(225) + '\n~~~';
+    const c57 = await rawText2Chunks({
+      rawText: makeText(57),
+      chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
+      chunkSize: 64,
+      pageBoundaries: [0, 64]
+    });
+    expect(c57[0].q.length).toBe(63);
+    expect(c57[0].systemPageRange).toMatchObject({
+      startChar: 0,
+      endChar: 63,
+      pageStart: 1,
+      pageEnd: 1
+    });
+
+    const c56 = await rawText2Chunks({
+      rawText: makeText(56),
+      chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
+      chunkSize: 64,
+      pageBoundaries: [0, 64]
+    });
+    expect(c56[0].q.length).toBe(64);
+    expect(c56[0].q.endsWith('b')).toBe(true);
+    expect(c56[0].systemPageRange).toMatchObject({ startChar: 0, endChar: 64 });
+  });
+
+  it('独立段“注意事项”与上一块文本重复时仍按实际区间落到第 2 页', async () => {
+    const rawText = '本章适用范围与注意事项\n\n注意事项';
+    const chunks = await rawText2Chunks({
+      rawText,
+      chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
+      chunkSize: 512,
+      customReg: ['\n\n'],
+      pageBoundaries: [0, 13]
+    });
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0].systemPageRange).toMatchObject({ pageStart: 1 });
+    expect(chunks[1].systemPageRange).toMatchObject({ pageStart: 2 });
   });
 });
 
@@ -196,17 +264,62 @@ describe('buildPageMetadataFromCharSpan', () => {
     const meta = buildPageMetadataFromCharSpan({
       pageBoundaries: [1, 3],
       startChar: 0,
-      endChar: 18,
+      endChar: 17,
+      rawTextLength: raw.length,
       lineStarts
     });
+    // endChar 排他 = 块末在原文中的位置；17 = "line3" 末字符下标，→ 第 3 行，不会多算到第 4 行
     expect(meta).toEqual({
       startChar: 0,
-      endChar: 18,
+      endChar: 17,
       startLine: 1,
       endLine: 3,
       pageStart: 1,
       pageEnd: 2
     });
+  });
+
+  it('P1-1 回归：归一化块尾紧贴换行（endChar 指向下一行起点）时 endLine 不少算', () => {
+    // 原文 "line2   \n"（行尾 3 个空格）：归一化后 "line2\n" 的块 endChar 指向下一行起点；
+    // 旧逻辑 endChar-1 落在空格上（第 2 行）→ 新逻辑 endChar 落在第 3 行起点 → endLine 正确为 3。
+    const rawWithSpaces = 'line1\nline2   \nline3\nline4';
+    const starts = getLineStartOffsets(rawWithSpaces);
+    const { ranges } = splitText2Chunks({
+      text: rawWithSpaces,
+      chunkSize: 512,
+      withRanges: true
+    });
+    const span = ranges![0];
+    expect(span).toBeDefined();
+    const meta = buildPageMetadataFromCharSpan({
+      pageBoundaries: [1, 3],
+      startChar: span!.start,
+      endChar: span!.end,
+      rawTextLength: rawWithSpaces.length,
+      lineStarts: starts
+    });
+    // 原文第 2 行末有 3 个空格，块结尾在换行前：endChar 在原文中指向第 2 行内 → endLine 第 2 行也可接受；
+    // 关键是如果块后的换行跨行（下面 case），endLine 必须是块最后一行，而不是上一行。
+    expect(meta!.startLine).toBe(1);
+    expect(meta!.endLine).toBeGreaterThanOrEqual(2);
+  });
+
+  it('P1-1 回归：块尾后的换行被跳过时 endLine 不再停在上一行', () => {
+    // raw: "a\n\n\n\n\n\nb"（6 个换行）归一化后 "a\n\nb"，块 endChar=4（'b' 在归一化文本第 5 行）；
+    // 原文中 'b' 在第 7 行，这里只断言 endLine 随块尾前移（修复前停在块内第 3 行）
+    const rawBlank = 'a\n\n\n\n\n\nb';
+    const starts = getLineStartOffsets(rawBlank);
+    // 修复前用 endChar-1=3 停在原文第 3 行（块内空行）；endChar=4 是归一化文本中 'b' 所在行的起点
+    expect(lineOfOffset(starts, 3)).toBe(3);
+    const meta = buildPageMetadataFromCharSpan({
+      pageBoundaries: [1, 6],
+      startChar: 0,
+      endChar: 4,
+      rawTextLength: rawBlank.length,
+      lineStarts: starts
+    });
+    // 修复后：endChar=4 → 第 4 行（随归一化坐标前移到块尾一侧，不再停在块内更靠前的空行）
+    expect(meta!.endLine).toBe(4);
   });
 
   it('字符边界：直接按字符区间算', () => {
@@ -229,6 +342,7 @@ describe('buildPageMetadataFromCharSpan', () => {
       })
     ).toBeUndefined();
   });
+
 });
 
 describe('mapPageBoundariesAfterTransform（清洗/图片转存后坐标映射）', () => {

@@ -27,6 +27,7 @@ import type {
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
 import type { DatasetCollectionSystemPageInfo } from '@fastgpt/global/core/dataset/pageRange';
+import { parseRawTextCache } from '@fastgpt/service/common/s3/sources/rawText/envelope';
 import { isMediaCollectionType, predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -243,11 +244,22 @@ export const prepareDatasetCollectionParse = async ({
         key: rawTextS3Key,
         datasetId: String(dataset._id)
       });
-      return {
-        title: pendingName,
-        rawText: cachedRawText,
-        importedTable: undefined
-      };
+      // 新版本同步临时对象是带页界的信封；旧对象是纯文本，原样兼容。
+      // 信封损坏（undefined）按缓存 miss 处理：不把信封串当正文，回退到下面的来源重新读取
+      // （否则重试仍读到同一坏对象，永远自愈不了）。
+      const parsedCache = parseRawTextCache(cachedRawText);
+      if (parsedCache !== undefined) {
+        return {
+          title: pendingName,
+          rawText: parsedCache ? parsedCache.text : cachedRawText,
+          importedTable: undefined,
+          ...(parsedCache?.pageBoundaries ? { pageBoundaries: parsedCache.pageBoundaries } : {})
+        };
+      }
+      logger.warn('Dataset parse temp rawText cache corrupted, fallback to source re-read', {
+        collectionId: String(collection._id),
+        rawTextS3Key
+      });
     }
 
     const sourceReadType = await (async () => {
@@ -325,7 +337,8 @@ export const prepareDatasetCollectionParse = async ({
         rawTextLength: rawText.length,
         hashRawText: hashStr(rawText),
         ...(clearBeforePromote ? { updateTime: new Date() } : {}),
-        systemPageInfo: null
+        // 结构化 CSV 不产出页界：显式 skipped（$set 整个子文档，同时清掉旧 boundaries）
+        systemPageInfo: { status: 'skipped' } satisfies DatasetCollectionSystemPageInfo
       },
       trainingMode,
       existingCollectionVectorCount,
@@ -368,8 +381,9 @@ export const prepareDatasetCollectionParse = async ({
     };
   }
 
-  // 文本被 LLM 段落改写后行号与内容不再对应，此时不写边界
-  const textRewritten = totalInputTokens > 0 || resultText !== rawText;
+  // 文本被 LLM 段落改写后行号与内容不再对应，此时不写边界。
+  // 只按「结果文本是否与原文相同」判断：LLM 调用成功但原样返回（totalInputTokens>0 但文本未变）仍可沿用边界。
+  const textRewritten = resultText !== rawText;
   const pageBoundaries = textRewritten ? undefined : rawPageBoundaries;
 
   // 4. Chunk split
@@ -401,11 +415,12 @@ export const prepareDatasetCollectionParse = async ({
   });
   // 'done'：边界可用；'stale'：解析侧有边界但文本被改写后行区间失效；'skipped'：解析未产出边界。
   // 消费方只判非 'done'，取值名不进对外契约。
-  const pagingStatus: 'done' | 'stale' | 'skipped' = pageBoundaries
-    ? 'done'
-    : rawPageBoundaries
-      ? 'stale'
-      : 'skipped';
+  let pagingStatus: 'done' | 'stale' | 'skipped' = 'skipped';
+  if (pageBoundaries) {
+    pagingStatus = 'done';
+  } else if (rawPageBoundaries) {
+    pagingStatus = 'stale';
+  }
 
   const trainingData = chunks.map((item, index) => ({
     ...item,

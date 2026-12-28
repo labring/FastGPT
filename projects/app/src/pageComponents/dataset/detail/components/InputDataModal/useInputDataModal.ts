@@ -115,7 +115,14 @@ const formatDataForForm = (
   data: Partial<
     Pick<
       InputDataType,
-      'q' | 'a' | 'imagePreivewUrl' | 'indexStatus' | 'indexErrorMsg' | 'metadata' | 'pageStart' | 'pageEnd'
+      | 'q'
+      | 'a'
+      | 'imagePreivewUrl'
+      | 'indexStatus'
+      | 'indexErrorMsg'
+      | 'metadata'
+      | 'pageStart'
+      | 'pageEnd'
     >
   > & {
     indexes?: DatasetDataIndexItemReadType[];
@@ -134,9 +141,9 @@ const formatDataForForm = (
     // 保存后的详情状态需随回调同步到卡片；显式 undefined 可清除旧错误信息。
     indexStatus: data.indexStatus,
     indexErrorMsg: data.indexErrorMsg,
-  // 页码（含 null）随保存回调带回卡片：编辑正文后服务端已清空，卡片不能还留着旧页码。
-  pageStart: data.pageStart ?? null,
-  pageEnd: data.pageEnd ?? null,
+    // 页码（含 null）随保存回调带回卡片：编辑正文后服务端已清空，卡片不能还留着旧页码。
+    pageStart: data.pageStart ?? null,
+    pageEnd: data.pageEnd ?? null,
     indexes: formatIndexesForForm(data.indexes, previousIndexes)
   };
 };

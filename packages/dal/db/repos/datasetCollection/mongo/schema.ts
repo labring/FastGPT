@@ -23,6 +23,19 @@ import {
 import { defineMongoCollection, type MongoCollectionIndexDef } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
+/** 集合系统页码子文档（systemPageInfo 与 training.parse.pendingSystemPageInfo 共用，避免两处漂移）。 */
+const DatasetSystemPageInfoMongoSchema = new Schema(
+  {
+    boundaries: [Number],
+    status: {
+      type: String,
+      enum: DatasetPageInfoStatusSchema.unwrap().options,
+      required: true
+    }
+  },
+  { _id: false }
+);
+
 export const DatasetColCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetCollections;
 
 export type DatasetCollectionParseMongoDoc = {
@@ -159,17 +172,7 @@ const CollectionParseMongoSchema = new Schema(
     nextPromoteSeq: Number,
     pendingHashRawText: String,
     pendingSystemPageInfo: {
-      type: new Schema(
-        {
-          boundaries: [Number],
-          status: {
-            type: String,
-            enum: DatasetPageInfoStatusSchema.options,
-            required: true
-          }
-        },
-        { _id: false }
-      ),
+      type: DatasetSystemPageInfoMongoSchema,
       default: undefined
     }
   },
@@ -262,17 +265,7 @@ const DatasetCollectionMongoSchema = new Schema(
     hashRawText: String,
     parseIncomplete: Boolean,
     systemPageInfo: {
-      type: new Schema(
-        {
-          boundaries: [Number],
-          status: {
-            type: String,
-            enum: DatasetPageInfoStatusSchema.options,
-            required: true
-          }
-        },
-        { _id: false }
-      )
+      type: DatasetSystemPageInfoMongoSchema
     },
 
     metadata: {

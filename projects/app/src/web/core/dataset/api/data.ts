@@ -6,8 +6,8 @@ import {
   normalizeDatasetDataListItem,
   normalizeQuoteDataResponse
 } from '@/web/core/dataset/readBoundary';
-import type { DatasetDataItemType } from '@fastgpt/global/core/dataset/type';
 import type {
+  GetDatasetDataDetailResponse,
   GetDatasetDataListBody as GetDatasetDataListProps,
   GetDatasetDataListResponse as GetDatasetDataListRes,
   GetDatasetDataMediaTimelineBody,
@@ -41,14 +41,9 @@ export const getDatasetDataList = async (
 export const getDatasetCollectionMediaTimeline = (data: GetDatasetDataMediaTimelineBody) =>
   POST<GetDatasetDataMediaTimelineResponse>({ url: `/core/dataset/data/mediaTimeline`, data });
 
-export type DatasetDataDetailType = DatasetDataItemType & {
-  pageStart?: number | null;
-  pageEnd?: number | null;
-};
-
-export const getDatasetDataItemById = async (id: string): Promise<DatasetDataDetailType> =>
+export const getDatasetDataItemById = async (id: string): Promise<GetDatasetDataDetailResponse> =>
   normalizeDatasetDataItem(
-    await GET<DatasetDataDetailType>({ url: `/core/dataset/data/detail`, params: { id } })
+    await GET<GetDatasetDataDetailResponse>({ url: `/core/dataset/data/detail`, params: { id } })
   );
 
 /**

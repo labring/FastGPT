@@ -30,7 +30,11 @@ type InternalSplitContext = {
    * 由标题层回退为“只保留一次标题 + 完整预算切分正文/表格”。
    */
   fullTokenBudgetForTableHeader?: number;
+  /** withRanges 时收集每个分块在「预处理前 props.text」坐标系下的区间（拿不到则 undefined） */
+  rangeSink?: Array<{ start: number; end: number } | undefined>;
 };
+
+type RangedChunk = { text: string; start?: number; end?: number };
 
 type FenceInfo = {
   fenceChar: '`' | '~';
@@ -190,6 +194,8 @@ export type SplitProps = {
   customReg?: string[];
   lengthUnit?: 'char' | 'token';
   maxChunks?: number;
+  /** 返回每个分块在原文中的字符区间（默认不返回；拿不到区间的块为 undefined） */
+  withRanges?: boolean;
 };
 export type TextSplitProps = Omit<SplitProps, 'text' | 'chunkSize'> & {
   chunkSize?: number;
@@ -198,6 +204,8 @@ export type TextSplitProps = Omit<SplitProps, 'text' | 'chunkSize'> & {
 export type SplitResponse = {
   chunks: string[];
   chars: number;
+  /** withRanges 时的每块原文区间（与 chunks 对齐；无法确定时为 undefined） */
+  ranges?: Array<{ start: number; end: number } | undefined>;
 };
 
 type TextLengthCounter = (text: string) => number;
@@ -207,6 +215,8 @@ type SplitTextByLengthLimit = (props: {
   stepLength: number;
   countLength: TextLengthCounter;
   maxChunks?: number;
+  /** 可选输出：每片在 text 中的 UTF-16 起始偏移（与返回数组对齐） */
+  offsets?: number[];
 }) => string[];
 
 const assertChunkLimit = (count: number, maxChunks?: number) => {
@@ -258,7 +268,8 @@ const splitTextByCharLengthLimit: SplitTextByLengthLimit = ({
   text,
   maxLength,
   stepLength,
-  maxChunks
+  maxChunks,
+  offsets
 }) => {
   const chunks: string[] = [];
   const chunkLength = Math.max(1, Math.floor(maxLength));
@@ -272,6 +283,7 @@ const splitTextByCharLengthLimit: SplitTextByLengthLimit = ({
   assertChunkLimit(chunkCount, maxChunks);
 
   for (let i = 0; i < chunkCount; i++) {
+    offsets?.push(i * chunkStep);
     chunks.push(text.slice(i * chunkStep, i * chunkStep + chunkLength));
   }
 
@@ -404,13 +416,19 @@ const splitTextByCounterLengthLimit: SplitTextByLengthLimit = ({
   maxLength,
   stepLength,
   countLength,
-  maxChunks
+  maxChunks,
+  offsets
 }) => {
   if (!text) return [];
   if (!Number.isFinite(maxLength) || maxLength <= 0) return [text];
 
   const chunks: string[] = [];
   const textChars = Array.from(text);
+  // code point 下标 → UTF-16 偏移（offsets 需要）
+  const utf16Offsets: number[] = [0];
+  if (offsets) {
+    for (const ch of textChars) utf16Offsets.push(utf16Offsets[utf16Offsets.length - 1] + ch.length);
+  }
   let start = 0;
   // token 模式下 overlap 也必须按同一个计数器计算，不能退回字符长度。
   const overlapLength = Math.max(0, maxLength - Math.max(1, stepLength));
@@ -428,6 +446,7 @@ const splitTextByCounterLengthLimit: SplitTextByLengthLimit = ({
       throw new SingleCharExceedsTokenLimitError();
     }
 
+    offsets?.push(utf16Offsets[start] ?? 0);
     pushChunks(chunks, [safeText], maxChunks);
     if (end >= textChars.length) break;
 
@@ -576,9 +595,23 @@ const markdownTableSplit = (props: SplitProps, context?: InternalSplitContext): 
   // split by rows
   const splitText2Lines = text.split('\n').filter((line) => line.trim());
 
+  // withRanges：记录保留行在 props.text 中的起点（与 splitText2Lines 对齐）
+  const lineOffsets: number[] = [];
+  if (props.withRanges) {
+    let lineCursor = 0;
+    for (const line of text.split('\n')) {
+      if (line.trim()) lineOffsets.push(lineCursor);
+      lineCursor += line.length + 1;
+    }
+  }
+
   // If there are not enough rows to form a table, return directly
   if (splitText2Lines.length < 2) {
-    return { chunks: [text], chars: text.length };
+    return {
+      chunks: [text],
+      chars: text.length,
+      ...(props.withRanges ? { ranges: [{ start: 0, end: text.length }] } : {})
+    };
   }
 
   const header = splitText2Lines[0];
@@ -593,8 +626,45 @@ ${mdSplitString}
   // 只有表头和分隔行，没有数据行的 markdown table 不生成分块。
   // 这种 chunk 没有可检索内容，继续入库只会生成空语义索引。
   if (splitText2Lines.length === 2) {
-    return { chunks: [], chars: 0 };
+    return { chunks: [], chars: 0, ...(props.withRanges ? { ranges: [] } : {}) };
   }
+
+  const chunkRanges: Array<{ start: number; end: number } | undefined> = [];
+  const pushTableChunks = (
+    items: string[],
+    itemRanges: Array<{ start: number; end: number } | undefined>
+  ) => {
+    pushChunks(chunks, items, maxChunks);
+    if (props.withRanges) chunkRanges.push(...itemRanges);
+  };
+
+  const lineOffsetFor = (lineIndex: number): number | undefined =>
+    props.withRanges ? lineOffsets[lineIndex] : undefined;
+
+  // 当前累积块覆盖的行区间（首个分块含表头行，初始 start 取表头起点；推出后重置）
+  let chunkStart: number | undefined = lineOffsetFor(0);
+  let chunkEnd: number | undefined;
+  const currentChunkRange = (): { start: number; end: number } | undefined =>
+    chunkStart !== undefined && chunkEnd !== undefined && chunkEnd > chunkStart
+      ? { start: chunkStart, end: chunkEnd }
+      : undefined;
+
+  // 单行被再切分时的区间：pieces 是该行的子串（表头前缀忽略），按顺序在该行内定位
+  const linePieceRanges = (
+    line: string,
+    lineOffset: number,
+    pieces: string[]
+  ): Array<{ start: number; end: number } | undefined> => {
+    let cursorInLine = 0;
+    return pieces.map((piece) => {
+      const probe = piece.startsWith(defaultChunk) ? piece.slice(defaultChunk.length) : piece;
+      if (!probe) return undefined;
+      const at = line.indexOf(probe, cursorInLine);
+      if (at < 0) return undefined;
+      cursorInLine = at + probe.length;
+      return { start: lineOffset + at, end: lineOffset + at + probe.length };
+    });
+  };
 
   /**
    * 表头预算不足时的降级：不再拼回表头，直接按长度安全切分，保证内容不丢且每块不超过上限。
@@ -678,11 +748,19 @@ ${mdSplitString}
 
     if (props.lengthUnit === 'token' && defaultChunkLength + nextLineLength > chunkSize) {
       if (chunk !== defaultChunk) {
-        pushChunks(chunks, [chunk], maxChunks);
+        pushTableChunks([chunk], [currentChunkRange()]);
       }
 
-      pushChunks(chunks, splitTableLineWithHeader(splitText2Lines[i]), maxChunks);
+      const linePieces = splitTableLineWithHeader(splitText2Lines[i]);
+      pushTableChunks(
+        linePieces,
+        lineOffsetFor(i) !== undefined
+          ? linePieceRanges(splitText2Lines[i], lineOffsetFor(i)!, linePieces)
+          : linePieces.map(() => undefined)
+      );
       chunk = defaultChunk;
+      chunkStart = undefined;
+      chunkEnd = undefined;
       continue;
     }
 
@@ -694,25 +772,33 @@ ${mdSplitString}
           ...props,
           text: chunk.replace(defaultChunk, '').trim()
         }).chunks;
-        pushChunks(chunks, newChunks, maxChunks);
+        pushTableChunks(
+          newChunks,
+          newChunks.map(() => undefined)
+        );
       } else if (chunk !== defaultChunk) {
         // 第一条表格数据行就超过 chunkSize 时，chunk 仍然只有表头。
         // 这时不能先推出 header-only chunk，否则会生成没有可检索内容的分块。
-        pushChunks(chunks, [chunk], maxChunks);
+        pushTableChunks([chunk], [currentChunkRange()]);
       }
 
       chunk = defaultChunk;
+      chunkStart = undefined;
+      chunkEnd = undefined;
     }
     chunk += `${splitText2Lines[i]}\n`;
+    if (chunkStart === undefined) chunkStart = lineOffsetFor(i);
+    chunkEnd = lineOffsetFor(i) !== undefined ? lineOffsetFor(i)! + splitText2Lines[i].length : undefined;
   }
 
   if (chunk && (chunk !== defaultChunk || chunks.length === 0)) {
-    pushChunks(chunks, [chunk], maxChunks);
+    pushTableChunks([chunk], [currentChunkRange()]);
   }
 
   return {
     chunks,
-    chars: chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+    chars: chunks.reduce((sum, chunk) => sum + chunk.length, 0),
+    ...(props.withRanges ? { ranges: chunkRanges } : {})
   };
 };
 
@@ -778,6 +864,63 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
     text = text.replace(/(\r?\n|\r){3,}/g, '\n\n\n');
   }
 
+  // 预处理会改变文本长度（代码块行标记 22 字符 / 连续换行压缩）：withRanges 时构建「预处理后 → props.text」的偏移映射
+  let processedOffsetMap: number[] | undefined;
+  let offsetMapUnusable = false;
+  if (props.withRanges && text !== rawText) {
+    const map = new Array<number>(text.length + 1);
+    let matched = true;
+    let ri = 0;
+    for (let j = 0; j < text.length; j++) {
+      // 代码块标记（预处理把换行换成了 marker）必须先于「跳过换行」判断：
+      // 否则 while 会把原换行跳过去，标记就落到下一行首字，区间多吞一个换行 + 下一行首字。
+      if (text.startsWith(codeBlockMarker, j)) {
+        map[j] = ri;
+        for (let k = 1; k < codeBlockMarker.length; k++) map[j + k] = ri;
+        j += codeBlockMarker.length - 1;
+        if (rawText[ri] === '\r') ri++;
+        if (rawText[ri] === '\n') ri++;
+        continue;
+      }
+      while (
+        ri < rawText.length &&
+        rawText[ri] !== text[j] &&
+        (rawText[ri] === '\n' || rawText[ri] === '\r')
+      ) {
+        ri++;
+      }
+      if (ri < rawText.length && rawText[ri] === text[j]) {
+        map[j] = ri;
+        ri++;
+        continue;
+      }
+      matched = false;
+      break;
+    }
+    if (matched) {
+      map[text.length] = rawText.length;
+      processedOffsetMap = map;
+    } else {
+      offsetMapUnusable = true;
+    }
+  }
+
+  const toRawRange = (start: number, end: number): { start: number; end: number } | undefined => {
+    if (offsetMapUnusable) return undefined;
+    if (!processedOffsetMap) return { start, end };
+    const rawStart = processedOffsetMap[start];
+    const rawLast = end - 1 >= 0 ? processedOffsetMap[end - 1] : undefined;
+    if (rawStart === undefined || rawLast === undefined) return undefined;
+    const rawEnd = rawLast + 1;
+    if (rawEnd <= rawStart) return undefined;
+    return { start: rawStart, end: rawEnd };
+  };
+
+  const pushRanged = (target: RangedChunk[], items: RangedChunk[], limit?: number) => {
+    if (limit !== undefined) assertChunkLimit(target.length + items.length, limit);
+    target.push(...items);
+  };
+
   // The larger maxLen is, the next sentence is less likely to trigger splitting
   const customRegLen = customReg.length;
   const markdownIndex = paragraphChunkDeep - 1;
@@ -835,11 +978,11 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
    */
   const splitByCodeBlocks = (input: string, maxLen: number) => {
     if (!input.includes('```') && !input.includes('~~~')) {
-      return input.trim() ? [{ text: input, title: '', chunkMaxSize: chunkSize }] : [];
+      return input.trim() ? [{ text: input, title: '', chunkMaxSize: chunkSize, start: 0 }] : [];
     }
 
     const lines = input.split('\n');
-    const items: { text: string; title: string; chunkMaxSize: number }[] = [];
+    const items: { text: string; title: string; chunkMaxSize: number; start?: number }[] = [];
     let bufferLines: string[] = [];
 
     const flushBuffer = () => {
@@ -875,6 +1018,19 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
     }
 
     flushBuffer();
+    // 顺序回查每段在原始 input 里的起点（段为原文切片；无法对齐则保持 undefined）
+    if (props.withRanges) {
+      let cursor = 0;
+      for (const item of items) {
+        const probe = item.text.trimStart();
+        const at = probe ? input.indexOf(probe, cursor) : -1;
+        if (at >= 0) {
+          // item.text 带前缀（'\n' 或前导空白）：起点要往回退 prefix 长度
+          item.start = Math.max(0, at - (item.text.length - probe.length));
+          cursor = at + probe.length;
+        }
+      }
+    }
     return items;
   };
 
@@ -885,7 +1041,8 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
         {
           text,
           title: '',
-          chunkMaxSize: chunkSize
+          chunkMaxSize: chunkSize,
+          start: 0
         }
       ];
     }
@@ -941,19 +1098,63 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
 
     const splitTexts = replaceText.split(splitMarker).filter((part) => part.trim());
 
+    // 自定义分隔符步：分隔符被 replaceAll 删掉后，indexOf 从上一段末尾回查可能在分隔符内部命中同文。
+    // 直接按原文扫描分隔符，得到每段在原文中的真实区间（段与原文顺序一致）。
+    const customSegments: Array<{ start: number; end: number }> = [];
+    if (props.withRanges && isCustomStep && typeof reg === 'string') {
+      const seps = reg.split('|').filter(Boolean).map((sep) => sep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      if (seps.length) {
+        const sepRe = new RegExp(seps.join('|'), 'g');
+        let segStart = 0;
+        let match: RegExpExecArray | null;
+        while ((match = sepRe.exec(text))) {
+          customSegments.push({ start: segStart, end: match.index });
+          segStart = match.index + match[0].length;
+          if (match[0].length === 0) sepRe.lastIndex++;
+        }
+        customSegments.push({ start: segStart, end: text.length });
+      }
+    }
+    let customSegCursor = 0;
+
+    // split 丢了位置：按顺序回查每段在原始 text 中的起点（段与原文顺序一致，title 留在原处）
+    let cursor = 0;
     return splitTexts
-      .map((text) => {
-        const matchTitle = isMarkdownSplit ? text.match(reg)?.[0] || '' : '';
+      .map((part) => {
+        const matchTitle = isMarkdownSplit ? part.match(reg)?.[0] || '' : '';
         // 如果一个分块没有匹配到，则使用默认块大小，否则使用最大块大小
         const chunkMaxSize = (() => {
           if (isCustomStep) return maxLen;
-          return text.match(reg) === null ? chunkSize : maxLen;
+          return part.match(reg) === null ? chunkSize : maxLen;
         })();
+        const body = isMarkdownSplit ? part.replace(matchTitle, '') : part;
+
+        let start: number | undefined;
+        if (props.withRanges) {
+          if (isCustomStep) {
+            // 自定义分隔符：取原文扫描出的对应段起点（内容完全相等才算）
+            while (customSegCursor < customSegments.length) {
+              const seg = customSegments[customSegCursor++];
+              if (text.slice(seg.start, seg.end) === part) {
+                start = seg.start;
+                break;
+              }
+            }
+          } else {
+            const probe = matchTitle + body;
+            const at = probe ? text.indexOf(probe, cursor) : -1;
+            if (at >= 0) {
+              start = at + matchTitle.length;
+              cursor = at + probe.length;
+            }
+          }
+        }
 
         return {
-          text: isMarkdownSplit ? text.replace(matchTitle, '') : text,
+          text: body,
           title: matchTitle,
-          chunkMaxSize
+          chunkMaxSize,
+          start
         };
       })
       .filter((item) => !!item.title || !!item.text?.trim());
@@ -1015,14 +1216,16 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
     bodyText: string;
     fullTitle: string;
     remainingMaxChunks?: number;
-  }): string[] => {
+  }): RangedChunk[] => {
     const trimmedBody = bodyText.trim();
     if (!trimmedBody) {
-      return splitSingleTitleChunks(fullTitle, remainingMaxChunks);
+      return splitSingleTitleChunks(fullTitle, remainingMaxChunks).map((t) => ({ text: t }));
     }
 
     // 表格小节（无论标题与表格间是否有空行）去除前导空行以便进入 markdownTableSplit 保留表头。
     const normalizedBody = strIsMdTable(trimmedBody) ? bodyText.trimStart() : bodyText;
+    // 正文区间相对 bodyText 的偏移（normalizedBody 可能去掉了前导空白）
+    const bodyBase = bodyText.length - normalizedBody.length;
     const titleLen = getPrefixTokenOverhead(fullTitle, countLength);
     const bodyChunkBudget = tokenTargetLimit - titleLen;
     const bodyMaxBudget = tokenHardLimit - titleLen;
@@ -1030,6 +1233,7 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
     const titledChunks = (() => {
       if (bodyChunkBudget <= 0 || bodyMaxBudget <= 0) return undefined;
 
+      const bodyRangeSink: Array<{ start: number; end: number } | undefined> = [];
       let bodyChunks: string[];
       try {
         bodyChunks = splitCommonChunks(
@@ -1045,7 +1249,8 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
           {
             countLength,
             skipPreprocess: true,
-            fullTokenBudgetForTableHeader: tokenTargetLimit
+            fullTokenBudgetForTableHeader: tokenTargetLimit,
+            ...(props.withRanges ? { rangeSink: bodyRangeSink } : {})
           }
         );
       } catch (err) {
@@ -1059,15 +1264,24 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       }
 
       if (bodyChunks.length === 0) {
-        return splitSingleTitleChunks(fullTitle, remainingMaxChunks);
+        return splitSingleTitleChunks(fullTitle, remainingMaxChunks).map((t) => ({ text: t }));
       }
 
-      const result: string[] = [];
-      for (const chunk of bodyChunks) {
+      const result: RangedChunk[] = [];
+      for (let ci = 0; ci < bodyChunks.length; ci++) {
+        const chunk = bodyChunks[ci];
+        const bodyRange = bodyRangeSink[ci];
+        const range = bodyRange
+          ? { start: bodyRange.start + bodyBase, end: bodyRange.end + bodyBase }
+          : undefined;
         const restoredChunk = chunk.replaceAll(codeBlockMarker, '\n');
         // 未超限时保留原 chunk（含未还原的 codeBlockMarker），避免外层 customReg 回传时把代码内 # 注释误判为标题。
         if (countLength(`${fullTitle}${restoredChunk}`) <= tokenHardLimit) {
-          pushChunks(result, [`${fullTitle}${chunk}`], remainingMaxChunks);
+          pushRanged(
+            result,
+            [{ text: `${fullTitle}${chunk}`, start: range?.start, end: range?.end }],
+            remainingMaxChunks
+          );
           continue;
         }
 
@@ -1082,7 +1296,11 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
               : undefined
         });
         if (!fitted) return undefined;
-        pushChunks(result, fitted, remainingMaxChunks);
+        pushRanged(
+          result,
+          fitted.map((chunkText) => ({ text: chunkText })),
+          remainingMaxChunks
+        );
       }
 
       return result;
@@ -1095,6 +1313,7 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       remainingMaxChunks !== undefined
         ? Math.max(1, remainingMaxChunks - titleChunks.length)
         : undefined;
+    const bodyRangeSink: Array<{ start: number; end: number } | undefined> = [];
     const bodyChunks = splitCommonChunks(
       {
         ...props,
@@ -1105,10 +1324,20 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
         customReg: [],
         maxChunks: bodyRemainingMaxChunks
       },
-      { countLength, skipPreprocess: true }
+      {
+        countLength,
+        skipPreprocess: true,
+        ...(props.withRanges ? { rangeSink: bodyRangeSink } : {})
+      }
     );
+    const bodyRanged: RangedChunk[] = bodyChunks.map((chunkText, ci) => {
+      const bodyRange = bodyRangeSink[ci];
+      return bodyRange
+        ? { text: chunkText, start: bodyRange.start + bodyBase, end: bodyRange.end + bodyBase }
+        : { text: chunkText };
+    });
     if (bodyChunks.length === 0) {
-      return titleChunks;
+      return titleChunks.map((t) => ({ text: t }));
     }
     if (
       titleChunks.length === 1 &&
@@ -1116,49 +1345,72 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       countLength(`${titleChunks[0]}${bodyChunks[0].replaceAll(codeBlockMarker, '\n')}`) <=
         tokenHardLimit
     ) {
-      return [`${titleChunks[0]}${bodyChunks[0]}`, ...bodyChunks.slice(1)];
+      return [
+        { text: `${titleChunks[0]}${bodyChunks[0]}`, start: bodyRanged[0].start, end: bodyRanged[0].end },
+        ...bodyRanged.slice(1)
+      ];
     }
-    return [...titleChunks, ...bodyChunks];
+    return [...titleChunks.map((t) => ({ text: t })), ...bodyRanged];
   };
 
   const splitTextRecursively = ({
     text = '',
     step,
     lastText,
-    parentTitle = ''
+    parentTitle = '',
+    baseOffset,
+    lastTextStart,
+    lastTextEnd
   }: {
     text: string;
     step: number;
     lastText: string; // 上一个分块末尾数据会通过这个参数传入。
     parentTitle: string;
-  }): string[] => {
+    /** text 在预处理后文本中的起点；undefined 表示未知（未知则产出的块不带区间） */
+    baseOffset?: number;
+    lastTextStart?: number;
+    lastTextEnd?: number;
+  }): RangedChunk[] => {
     const isMarkdownStep = checkIsMarkdownSplit(step);
     const isCustomStep = checkIsCustomStep(step);
     const forbidConcat = isCustomStep; // forbid=true 时各段独立入块，lastText 始终为空
     let lastTextIsOverlap = false;
+    let lastStart = lastTextStart;
+    let lastEnd = lastTextEnd;
 
     // Over step
     if (step >= stepReges.length) {
       // Merge lastText with current text to prevent data loss
       const combinedText = lastText + text;
+      const combinedStart = lastText ? lastStart : baseOffset;
+      const combinedEnd = baseOffset !== undefined ? baseOffset + text.length : undefined;
       const combinedLength = countLength(combinedText);
 
       if (combinedLength < maxSize) {
-        return [combinedText];
+        return [{ text: combinedText, start: combinedStart, end: combinedEnd }];
       }
-      return splitTextByLengthLimit({
+      // 这里的分片是重叠滑窗（stepLength = chunkSize - overlapLen），不能按上一片末尾回查字符串：
+      // 由切分函数直接给出每片 offsets（字符模式 i*step，token 模式 code point 累积偏移）。
+      const pieceOffsets: number[] = [];
+      const pieces = splitTextByLengthLimit({
         text: combinedText,
         maxLength: chunkSize,
         stepLength: chunkSize - overlapLen,
         countLength,
-        maxChunks
+        maxChunks,
+        offsets: pieceOffsets
+      });
+      return pieces.map((piece, index) => {
+        const at = pieceOffsets[index];
+        if (at === undefined || combinedStart === undefined) return { text: piece };
+        return { text: piece, start: combinedStart + at, end: combinedStart + at + piece.length };
       });
     }
 
     // split text by special char
     const splitTexts = getSplitTexts({ text, step });
 
-    const chunks: string[] = [];
+    const chunks: RangedChunk[] = [];
 
     for (let i = 0; i < splitTexts.length; i++) {
       const item = splitTexts[i];
@@ -1166,6 +1418,11 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       const maxLen = item.chunkMaxSize; // 当前块最大长度
       const currentText = item.text;
       const newText = lastText + currentText;
+      const itemStart =
+        item.start !== undefined && baseOffset !== undefined ? baseOffset + item.start : undefined;
+      const itemEnd = itemStart !== undefined ? itemStart + currentText.length : undefined;
+      const newStart = lastText ? lastStart : itemStart;
+      const newEnd = itemEnd;
 
       // Markdown 标题步骤属于容器级结构划分，必须优先于代码块/表格等叶子分支执行：
       // 先完成各级标题切分与 parentTitle 累积，再由最深标题层作为唯一出口拼回标题并控制 token 预算。
@@ -1176,13 +1433,17 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
           maxChunks !== undefined ? Math.max(1, maxChunks - chunks.length) : undefined;
 
         if (isDeepestMarkdownStep && isTokenMode && fullTitle) {
-          pushChunks(
+          pushRanged(
             chunks,
             splitTitledSectionInTokenMode({
               bodyText: newText,
               fullTitle,
               remainingMaxChunks
-            }),
+            }).map((chunk) =>
+              chunk.start !== undefined && chunk.end !== undefined && newStart !== undefined
+                ? { ...chunk, start: newStart + chunk.start, end: newStart + chunk.end }
+                : { text: chunk.text }
+            ),
             maxChunks
           );
           continue;
@@ -1192,20 +1453,25 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
           text: newText,
           step: step + 1,
           lastText: '',
-          parentTitle: fullTitle
+          parentTitle: fullTitle,
+          baseOffset: newStart
         });
 
         if (innerChunks.length === 0) {
           if (fullTitle) {
-            pushChunks(chunks, splitSingleTitleChunks(fullTitle, remainingMaxChunks), maxChunks);
+            pushRanged(
+              chunks,
+              splitSingleTitleChunks(fullTitle, remainingMaxChunks).map((t) => ({ text: t })),
+              maxChunks
+            );
           }
           continue;
         }
 
-        pushChunks(
+        pushRanged(
           chunks,
           isDeepestMarkdownStep && fullTitle
-            ? innerChunks.map((chunk) => `${fullTitle}${chunk}`)
+            ? innerChunks.map((chunk) => ({ ...chunk, text: `${fullTitle}${chunk.text}` }))
             : innerChunks,
           maxChunks
         );
@@ -1218,27 +1484,53 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       // 放在 countLength(newText) 之前，避免先对含 codeBlockMarker 的整段大代码块做无效分词。
       if (strIsCodeBlock(currentText)) {
         if (lastTextLen > 0) {
-          pushChunks(chunks, [lastText], maxChunks);
+          pushRanged(chunks, [{ text: lastText, start: lastStart, end: lastEnd }], maxChunks);
           lastText = '';
+          lastStart = undefined;
+          lastEnd = undefined;
           lastTextIsOverlap = false;
         }
 
         // 基于还原换行后的真实代码块长度判断上限，避免 codeBlockMarker 造成换行数虚高。
         const restoredCodeBlock = currentText.replaceAll(codeBlockMarker, '\n');
         if (countLength(restoredCodeBlock) > maxLen) {
-          pushChunks(
-            chunks,
-            splitTextByLengthLimit({
-              text: restoredCodeBlock,
-              maxLength: chunkSize,
-              stepLength: chunkSize,
-              countLength,
-              maxChunks
-            }),
+          const codeTexts = splitTextByLengthLimit({
+            text: restoredCodeBlock,
+            maxLength: chunkSize,
+            stepLength: chunkSize,
+            countLength,
             maxChunks
-          );
+          });
+          if (!props.withRanges) {
+            pushRanged(
+              chunks,
+              codeTexts.map((chunkText) => ({ text: chunkText })),
+              maxChunks
+            );
+            continue;
+          }
+          // restoredCodeBlock 的每个字符对应 currentText 的哪个下标（codeBlockMarker 整体对应一个 \n）
+          const restoredToSource: number[] = [];
+          for (let si = 0; si < currentText.length; ) {
+            restoredToSource.push(si);
+            si += currentText.startsWith(codeBlockMarker, si) ? codeBlockMarker.length : 1;
+          }
+          restoredToSource.push(currentText.length);
+          let restoredCursor = 0;
+          const codePieces = codeTexts.map((chunkText) => {
+            const at = restoredCodeBlock.indexOf(chunkText, restoredCursor);
+            if (at < 0) return { text: chunkText };
+            restoredCursor = at + chunkText.length;
+            const sourceStart = restoredToSource[at];
+            const sourceEnd = restoredToSource[restoredCursor];
+            if (itemStart === undefined || sourceStart === undefined || sourceEnd === undefined) {
+              return { text: chunkText };
+            }
+            return { text: chunkText, start: itemStart + sourceStart, end: itemStart + sourceEnd };
+          });
+          pushRanged(chunks, codePieces, maxChunks);
         } else {
-          pushChunks(chunks, [currentText], maxChunks);
+          pushRanged(chunks, [{ text: currentText, start: itemStart, end: itemEnd }], maxChunks);
         }
         continue;
       }
@@ -1248,18 +1540,21 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       // split the current table if it will exceed after adding
       if (strIsMdTable(currentText) && newTextLen > maxLen) {
         if (lastTextLen > 0) {
-          pushChunks(chunks, [lastText], maxChunks);
+          pushRanged(chunks, [{ text: lastText, start: lastStart, end: lastEnd }], maxChunks);
           lastText = '';
+          lastStart = undefined;
+          lastEnd = undefined;
           lastTextIsOverlap = false;
         }
 
-        const { chunks: tableChunks } = markdownTableSplit(
+        const tableResult = markdownTableSplit(
           {
             text: currentText,
             chunkSize: isTokenMode ? chunkSize : chunkSize * 1.2,
             maxSize,
             lengthUnit: props.lengthUnit,
-            maxChunks
+            maxChunks,
+            withRanges: props.withRanges
           },
           {
             countLength,
@@ -1267,7 +1562,15 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
           }
         );
 
-        pushChunks(chunks, tableChunks, maxChunks);
+        pushRanged(
+          chunks,
+          tableResult.chunks.map((chunkText, index) => {
+            const range = tableResult.ranges?.[index];
+            if (!range || itemStart === undefined) return { text: chunkText };
+            return { text: chunkText, start: itemStart + range.start, end: itemStart + range.end };
+          }),
+          maxChunks
+        );
         continue;
       }
 
@@ -1278,17 +1581,25 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
 
         // 新文本没有非常大，直接认为它是一个新的块
         if (newTextLen < maxChunkLen && (!isTokenMode || newTextLen <= maxSize)) {
-          pushChunks(chunks, [newText], maxChunks);
+          pushRanged(chunks, [{ text: newText, start: newStart, end: newEnd }], maxChunks);
           lastText = getOneTextOverlapText({ text: newText, step }); // next chunk will start with overlayText
           lastTextIsOverlap = true;
+          lastStart =
+            newStart !== undefined ? newStart + newText.length - lastText.length : undefined;
+          lastEnd = newEnd;
           continue;
         }
         // 上一个文本块已经挺大的，单独做一个块
         if (lastTextLen > minChunkLen) {
-          pushChunks(chunks, [lastText], maxChunks);
+          pushRanged(chunks, [{ text: lastText, start: lastStart, end: lastEnd }], maxChunks);
 
-          lastText = getOneTextOverlapText({ text: lastText, step }); // next chunk will start with overlayText
+          const previousLastText = lastText;
+          lastText = getOneTextOverlapText({ text: previousLastText, step }); // next chunk will start with overlayText
           lastTextIsOverlap = true;
+          lastStart =
+            lastStart !== undefined
+              ? lastStart + previousLastText.length - lastText.length
+              : undefined;
 
           i--;
           continue;
@@ -1301,7 +1612,10 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
           text: currentText,
           step: step + 1,
           lastText,
-          parentTitle: parentTitle + item.title
+          parentTitle: parentTitle + item.title,
+          baseOffset: itemStart,
+          lastTextStart: lastStart,
+          lastTextEnd: lastEnd
         });
         const lastChunk = innerChunks[innerChunks.length - 1];
 
@@ -1310,26 +1624,33 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
         // 自定义分隔符是硬边界：本段的递归结果全部入块，短尾块也不带入下一段，
         // 否则它会与下一段正文合并，并被归到下一段的标题下。
         if (forbidConcat) {
-          pushChunks(chunks, innerChunks, maxChunks);
+          pushRanged(chunks, innerChunks, maxChunks);
           continue;
         }
 
         // last chunk is too small, concat it to lastText(next chunk start)
-        if (countLength(lastChunk) < minChunkLen) {
-          pushChunks(chunks, innerChunks.slice(0, -1), maxChunks);
-          lastText = lastChunk;
+        if (countLength(lastChunk.text) < minChunkLen) {
+          pushRanged(chunks, innerChunks.slice(0, -1), maxChunks);
+          lastText = lastChunk.text;
+          lastStart = lastChunk.start;
+          lastEnd = lastChunk.end;
           lastTextIsOverlap = false;
           continue;
         }
 
         // Last chunk is large enough
-        pushChunks(chunks, innerChunks, maxChunks);
+        pushRanged(chunks, innerChunks, maxChunks);
         // compute new overlapText
         lastText = getOneTextOverlapText({
-          text: lastChunk,
+          text: lastChunk.text,
           step
         });
         lastTextIsOverlap = true;
+        lastStart =
+          lastChunk.start !== undefined
+            ? lastChunk.start + lastChunk.text.length - lastText.length
+            : undefined;
+        lastEnd = lastChunk.end;
         continue;
       }
 
@@ -1337,11 +1658,13 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
 
       // Not overlap
       if (forbidConcat) {
-        pushChunks(chunks, [currentText], maxChunks);
+        pushRanged(chunks, [{ text: currentText, start: itemStart, end: itemEnd }], maxChunks);
         continue;
       }
 
       lastText = newText;
+      lastStart = newStart;
+      lastEnd = newEnd;
       lastTextIsOverlap = false;
     }
 
@@ -1350,38 +1673,55 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
     // 有意设计：char 模式下，剩余文本只要已被上一个分块的结尾包含（含重复行）就不再入块，避免检索出现冗余分块。
     const shouldPushLastText =
       props.lengthUnit === 'token'
-        ? !lastTextIsOverlap || !lastChunk?.endsWith(lastText)
-        : !lastChunk?.endsWith(lastText);
+        ? !lastTextIsOverlap || !lastChunk?.text.endsWith(lastText)
+        : !lastChunk?.text.endsWith(lastText);
 
     if (lastText && lastChunk && shouldPushLastText) {
       if (
         countLength(lastText) < chunkSize * 0.4 &&
-        !strIsCodeBlock(lastChunk) &&
-        (props.lengthUnit !== 'token' || countLength(lastChunk + lastText) <= maxSize)
+        !strIsCodeBlock(lastChunk.text) &&
+        (props.lengthUnit !== 'token' || countLength(lastChunk.text + lastText) <= maxSize)
       ) {
-        chunks[chunks.length - 1] = lastChunk + lastText;
+        // lastText 并入后正文变长：lastEnd 未知时整块区间丢弃（不能用旧的偏短 end，否则漏算页码）
+        chunks[chunks.length - 1] = {
+          ...lastChunk,
+          text: lastChunk.text + lastText,
+          end: lastEnd
+        };
       } else {
-        pushChunks(chunks, [lastText], maxChunks);
+        pushRanged(chunks, [{ text: lastText, start: lastStart, end: lastEnd }], maxChunks);
       }
     } else if (lastText && chunks.length === 0) {
       // 只分出一个很小的块，则直接追加到末尾（如果大于 1 个块，说明这个小块内容已经被上一个块拿到了）
-      pushChunks(chunks, [lastText], maxChunks);
+      pushRanged(chunks, [{ text: lastText, start: lastStart, end: lastEnd }], maxChunks);
     }
 
     return chunks;
   };
 
-  return splitTextRecursively({
+  const rangedChunks = splitTextRecursively({
     text,
     step: 0,
     lastText: '',
-    parentTitle: ''
+    parentTitle: '',
+    baseOffset: 0
   });
+  if (props.withRanges && context?.rangeSink) {
+    for (const chunk of rangedChunks) {
+      context.rangeSink.push(
+        chunk.start !== undefined && chunk.end !== undefined && chunk.end > chunk.start
+          ? toRawRange(chunk.start, chunk.end)
+          : undefined
+      );
+    }
+  }
+  return rangedChunks.map((chunk) => chunk.text);
 };
 
 const commonSplit = (props: SplitProps): SplitResponse => {
   try {
-    const chunks = splitCommonChunks(props).map(
+    const rangeSink: Array<{ start: number; end: number } | undefined> = [];
+    const chunks = splitCommonChunks(props, props.withRanges ? { rangeSink } : undefined).map(
       (chunk) => chunk?.replaceAll(CODE_BLOCK_LINE_MARKER, '\n')?.trim() || ''
     ); // restore code block
 
@@ -1389,7 +1729,8 @@ const commonSplit = (props: SplitProps): SplitResponse => {
 
     return {
       chunks,
-      chars
+      chars,
+      ...(props.withRanges ? { ranges: rangeSink } : {})
     };
   } catch (err) {
     throw new Error(getErrText(err));
@@ -1411,12 +1752,32 @@ export const splitText2Chunks = (props: SplitProps): SplitResponse => {
   }
   const splitWithCustomSign = text.split(CUSTOM_SPLIT_SIGN);
 
-  const splitResult = splitWithCustomSign.map((item) => {
-    if (strIsMdTable(item)) {
-      return markdownTableSplit({ ...props, text: item });
+  // withRanges：按 split 顺序回查每段在原文中的起点（CUSTOM_SPLIT_SIGN 是字面量分隔符）
+  const partStarts: number[] = [];
+  if (props.withRanges) {
+    let cursor = 0;
+    for (const part of splitWithCustomSign) {
+      const at = text.indexOf(part, cursor);
+      partStarts.push(at >= 0 ? at : cursor);
+      cursor = at >= 0 ? at + part.length : cursor;
     }
+  }
 
-    return commonSplit({ ...props, text: item });
+  const splitResult = splitWithCustomSign.map((item, index) => {
+    const base = partStarts[index] ?? 0;
+    const result = strIsMdTable(item)
+      ? markdownTableSplit({ ...props, text: item })
+      : commonSplit({ ...props, text: item });
+
+    if (props.withRanges && result.ranges) {
+      return {
+        ...result,
+        ranges: result.ranges.map((range) =>
+          range ? { start: range.start + base, end: range.end + base } : undefined
+        )
+      };
+    }
+    return result;
   });
 
   const chunks = splitResult
@@ -1425,8 +1786,22 @@ export const splitText2Chunks = (props: SplitProps): SplitResponse => {
     .map((chunk) => simpleText(chunk));
   assertChunkLimit(chunks.length, maxChunks);
 
+  const ranges = splitResult
+    .map((item) => item.ranges ?? item.chunks.map(() => undefined))
+    .flat();
+  const rangesTrimmed = ranges
+    // 区间去除首尾空白（切分切片常带分隔符空白；与 simpleText 后的块内容对齐）
+    .map((range) => {
+      if (!range) return undefined;
+      let { start, end } = range;
+      while (end > start && /\s/.test(text[end - 1])) end--;
+      while (start < end && /\s/.test(text[start])) start++;
+      return end > start ? { start, end } : undefined;
+    });
+
   return {
     chunks,
-    chars: splitResult.reduce((sum, item) => sum + item.chars, 0)
+    chars: splitResult.reduce((sum, item) => sum + item.chars, 0),
+    ...(props.withRanges ? { ranges: rangesTrimmed } : {})
   };
 };

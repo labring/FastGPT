@@ -1,7 +1,9 @@
 import { setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import {
+  ChunkTriggerConfigTypeEnum,
   DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionSyncResultEnum,
   DatasetCollectionTypeEnum,
   ParagraphChunkAIModeEnum,
   TrainingModeEnum
@@ -48,6 +50,32 @@ vi.mock('@fastgpt/service/support/permission/teamLimit', async (importOriginal) 
   checkDatasetIndexLimit: mocks.checkDatasetIndexLimit
 }));
 import { prepareDatasetCollectionParse } from '@/service/core/dataset/queues/datasetParse';
+import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
+
+const s3Store = vi.hoisted(() => new Map<string, string>());
+vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
+  getS3DatasetSource: () => ({
+    upload: async ({
+      datasetId,
+      filename,
+      buffer
+    }: {
+      datasetId: string;
+      filename: string;
+      buffer?: Buffer;
+    }) => {
+      const key = `dataset/${datasetId}/handoff-${filename}`;
+      s3Store.set(key, (buffer ?? Buffer.alloc(0)).toString('utf-8'));
+      return key;
+    },
+    getDatasetRawTextObject: async ({ key, datasetId }: { key: string; datasetId: string }) => {
+      if (!key.startsWith(`dataset/${datasetId}/`)) throw new Error('Invalid dataset file key');
+      const value = s3Store.get(key);
+      if (value === undefined) throw new Error(`missing temp object: ${key}`);
+      return value;
+    }
+  })
+}));
 
 /** 创建真实的解析配置，模拟原文读取与 AI 请求。 */
 const createParse = async ({
@@ -386,5 +414,120 @@ describe('prepareDatasetCollectionParse media collections', () => {
     } finally {
       setModelTestMap(previousMap);
     }
+  });
+});
+
+describe('syncCollection → prepareDatasetCollectionParse pageBoundaries handoff', () => {
+  const setupSyncSource = async () => {
+    const user = await getRootUser();
+    const defaults = getModelTestDefaults();
+    const dataset = DatasetSchema.parse(
+      await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          name: 'handoff',
+          agentModelId: defaults.llm?.modelId,
+          vectorModelId: defaults.embedding?.modelId
+        }
+      })
+    );
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId: String(dataset._id),
+          name: 'handoff-doc',
+          nameSortKey: buildDatasetCollectionNameSortKey('handoff-doc'),
+          type: DatasetCollectionTypeEnum.link,
+          rawLink: 'https://example.com/handoff',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          paragraphChunkAIMode: ParagraphChunkAIModeEnum.forbid,
+          chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
+          chunkSize: 8
+        }
+      ]
+    });
+    return { user, dataset, collection };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    s3Store.clear();
+    mocks.checkDatasetIndexLimit.mockResolvedValue(undefined);
+    setTestLicenseActive(true);
+  });
+
+  it('writes the envelope into the temp object and the parser restores text + boundaries + page numbers', async () => {
+    const { user, dataset, collection } = await setupSyncSource();
+    const pageOne = '一页正文内容一页正文内容一页正文内容';
+    const pageTwo = '二页正文内容二页正文内容二页正文内容';
+    const handoffText = pageOne + '\n\n' + pageTwo;
+    const handoffBoundaries = [0, pageOne.length + 2];
+    mocks.read.mockResolvedValue({
+      title: 'handoff-doc',
+      rawText: handoffText,
+      pageBoundaries: handoffBoundaries
+    });
+
+    expect(await syncCollection({ ...collection, dataset })).toBe(
+      DatasetCollectionSyncResultEnum.success
+    );
+    const armed = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id,
+      teamId: String(user.teamId)
+    });
+    const rawTextS3Key = armed!.training!.parse!.rawTextS3Key!;
+    expect(s3Store.get(rawTextS3Key)).toContain('FGPT_RAW_TEXT_CACHE_V2');
+
+    const prepared = await prepareDatasetCollectionParse({
+      collection: armed!,
+      dataset,
+      teamId: String(user.teamId),
+      tmbId: String(user.tmbId),
+      usageId: String(new Types.ObjectId())
+    });
+    expect(prepared?.collectionUpdate).toMatchObject({
+      hashRawText: hashStr(handoffText),
+      systemPageInfo: { boundaries: handoffBoundaries, status: 'done' }
+    });
+    expect(prepared?.trainingData).toMatchObject([
+      { q: pageOne, systemPageRange: { pageStart: 1 } },
+      { q: pageTwo, systemPageRange: { pageStart: 2 } }
+    ]);
+  });
+
+  it('keeps old plain-text temp objects readable without page numbers', async () => {
+    const { user, dataset, collection } = await setupSyncSource();
+    const pageOne = '一页正文内容一页正文内容一页正文内容';
+    const pageTwo = '二页正文内容二页正文内容二页正文内容';
+    const handoffText = pageOne + '\n\n' + pageTwo;
+    mocks.read.mockResolvedValue({ title: 'handoff-doc', rawText: handoffText });
+
+    expect(await syncCollection({ ...collection, dataset })).toBe(
+      DatasetCollectionSyncResultEnum.success
+    );
+    const armed = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id,
+      teamId: String(user.teamId)
+    });
+    const rawTextS3Key = armed!.training!.parse!.rawTextS3Key!;
+    // 模拟旧版本写入的纯文本临时对象
+    expect(s3Store.get(rawTextS3Key)).toBe(handoffText);
+
+    const prepared = await prepareDatasetCollectionParse({
+      collection: armed!,
+      dataset,
+      teamId: String(user.teamId),
+      tmbId: String(user.tmbId),
+      usageId: String(new Types.ObjectId())
+    });
+    expect(prepared?.collectionUpdate).toMatchObject({
+      hashRawText: hashStr(handoffText),
+      systemPageInfo: { status: 'skipped' }
+    });
+    expect(prepared?.trainingData).toMatchObject([{ q: pageOne }, { q: pageTwo }]);
+    expect(prepared?.trainingData?.[0]).not.toHaveProperty('systemPageRange');
   });
 });

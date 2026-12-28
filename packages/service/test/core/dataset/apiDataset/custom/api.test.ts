@@ -36,6 +36,7 @@ const hierarchyCases = [
 beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   mocks.getBuffer.mockResolvedValue(undefined);
+  mocks.addBuffer.mockResolvedValue('cached-key');
   mocks.read.mockResolvedValue({ rawText: 'parsed' });
 });
 
@@ -276,6 +277,62 @@ describe('getFileContent', () => {
     if (expected) expect(content.title).toBe(expected);
     else expect(content.title).toEqual(expect.stringMatching(/\S+/));
   });
+  it('同 URL 冷读返回并缓存 pageBoundaries，命中缓存同样带回（解析只发生一次）', async () => {
+    const store = new Map<string, { filename: string; text: string; pageBoundaries?: number[] }>();
+    mocks.getBuffer.mockImplementation(async ({ sourceId }: { sourceId: string }) => store.get(sourceId));
+    mocks.addBuffer.mockImplementation(async (p: any) => {
+      store.set(p.sourceId, {
+        filename: p.sourceName,
+        text: p.text,
+        ...(p.pageBoundaries ? { pageBoundaries: p.pageBoundaries } : {})
+      });
+    });
+    mocks.request.mockResolvedValue(ok({ title: 'Report', previewUrl: 'https://example.com/report.pdf' }));
+    mocks.read.mockResolvedValue({ rawText: '页一\n\n页二', pageBoundaries: [0, 4] });
+
+    const cold = await provider().getFileContent(contentInput);
+    expect(cold).toEqual({ title: 'Report', rawText: '页一\n\n页二', pageBoundaries: [0, 4] });
+
+    const hit = await provider().getFileContent(contentInput);
+    expect(hit).toEqual({ title: 'Report', rawText: '页一\n\n页二', pageBoundaries: [0, 4] });
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the cache write before returning so an immediate second read hits', async () => {
+    let stored: { filename: string; text: string; pageBoundaries?: number[] } | undefined;
+    let writeDone = false;
+    mocks.getBuffer.mockImplementation(async () => stored);
+    mocks.addBuffer.mockImplementation(async (p: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      stored = {
+        filename: p.sourceName,
+        text: p.text,
+        ...(p.pageBoundaries ? { pageBoundaries: p.pageBoundaries } : {})
+      };
+      writeDone = true;
+      return 'cached-key';
+    });
+    mocks.request.mockResolvedValue(ok({ title: 'Report', previewUrl: 'https://example.com/report.pdf' }));
+    mocks.read.mockResolvedValue({ rawText: '页一\n\n页二', pageBoundaries: [0, 4] });
+
+    await provider().getFileContent(contentInput);
+    expect(writeDone).toBe(true);
+
+    const second = await provider().getFileContent(contentInput);
+    expect(second).toEqual({ title: 'Report', rawText: '页一\n\n页二', pageBoundaries: [0, 4] });
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('旧纯文本缓存（无边界）命中时保持省略 pageBoundaries', async () => {
+    mocks.request.mockResolvedValueOnce(ok({ title: 'Doc', previewUrl: 'https://example.com/doc.pdf' }));
+    mocks.getBuffer.mockResolvedValueOnce({ filename: 'doc.pdf', text: '旧缓存正文' });
+    await expect(provider().getFileContent(contentInput)).resolves.toEqual({
+      title: 'Doc',
+      rawText: '旧缓存正文'
+    });
+    expect(mocks.read).not.toHaveBeenCalled();
+  });
+
   it('拒绝缺少正文和下载地址的响应', async () => {
     mocks.request.mockResolvedValueOnce(ok({}));
     await expect(provider().getFileContent(contentInput)).rejects.toBe(

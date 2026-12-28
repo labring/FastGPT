@@ -738,6 +738,10 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
   });
 
   it('persists systemPageInfo through parse staging and completion (default keep / object replace / null clear)', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const usageId = createEntityId();
     const [doc] = await repo.createMany({
       items: [
         {
@@ -1926,13 +1930,18 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         mode: { kind: 'bump' }
       })
     ).toBe(true);
+    const emptyBatchOldInfo = { boundaries: [0, 10, 25], status: 'done' as const };
     expect(
       await repo.completeTrainingParse({
         collectionId: syncDoc._id,
         runId: 'run-sync-1',
-        expectedParseRunId: 'sync-parse-run'
+        expectedParseRunId: 'sync-parse-run',
+        update: { systemPageInfo: emptyBatchOldInfo }
       })
     ).toBe(true);
+    expect((await repo.findById({ id: syncDoc._id, teamId }))?.systemPageInfo).toEqual(
+      emptyBatchOldInfo
+    );
 
     // 空分块原地同步（stagedCount=0 + clearBeforePromote=true）由 finishTrainingParseClearing(completeParse=true) 直接收尾
     expect(
@@ -1955,17 +1964,28 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         collectionId: syncDoc._id,
         runId: 'run-sync-empty',
         parseRunId: 'sync-empty-run',
-        stagedCount: 0
+        stagedCount: 0,
+        update: { systemPageInfo: null }
       })
     ).toBe(true);
+    const emptyBatchState = await repo.findActiveTrainingParseState({
+      collectionId: syncDoc._id,
+      runId: 'run-sync-empty'
+    });
+    expect(emptyBatchState?.pendingSystemPageInfo).toBeNull();
     expect(
       await repo.finishTrainingParseClearing({
         collectionId: syncDoc._id,
         runId: 'run-sync-empty',
         parseRunId: 'sync-empty-run',
-        completeParse: true
+        completeParse: true,
+        ...(emptyBatchState?.pendingSystemPageInfo !== undefined
+          ? { systemPageInfo: emptyBatchState.pendingSystemPageInfo }
+          : {})
       })
     ).toBe(true);
+    // 空批收尾同样要清空顶层旧页界
+    expect((await repo.findById({ id: syncDoc._id, teamId }))?.systemPageInfo).toBeUndefined();
     expect(
       await repo.findActiveTrainingParseState({
         collectionId: syncDoc._id,

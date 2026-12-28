@@ -6,7 +6,7 @@
  *   起始位置（首元素 0 = 字符偏移 0-based，1 = 行号 1-based）；仅 `systemPageInfo.status === 'done'` 可用。
  * - 分块级（写入时定稿）：智能分块服务（外部 `/v1/chunk` 接口）
  *   在请求带 `page_boundaries` 时直接返回每块的 `page_start/page_end`，落到
- *   `systemPageRange.pageStart/pageEnd`；普通分块（auto/custom）由本模块 `locateChunksInText`
+ *   `systemPageRange.pageStart/pageEnd`；普通分块（auto/custom）由切分器给出的原文区间
  *   定位字符区间后用同一算法换算。
  * - 旧定位数据：`systemPageRange.startLine/endLine/startChar/endChar` + `boundaries` 的读时
  *   换算（`resolvePageRange`）继续保留。
@@ -172,147 +172,6 @@ export const lineOfOffset = (lineStarts: number[], offset: number): number => {
 };
 
 /**
- * 按 `simpleText` 的同一规则归一化文本，并给出每个归一化字符在原文中的索引。
- *
- * 普通分块的 chunk 文本是 `splitText2Chunks` 末尾 `simpleText()` 之后的结果（trim、
- * \r\n→\n、\n{3,}→\n\n、行内空白压缩、控制字符→空格），回到原文定位必须做同样的归一化。
- */
-export const normalizeWithOffsets = (raw: string): { text: string; offsets: number[] } => {
-  // 1) 统一换行：\r\n / \r → \n（记录每个归一化字符的原文索引）
-  const chars: string[] = [];
-  const charOffsets: number[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '\r') {
-      if (raw[i + 1] === '\n') i++;
-      chars.push('\n');
-      charOffsets.push(i);
-    } else {
-      chars.push(ch);
-      charOffsets.push(i);
-    }
-  }
-
-  // 2) trim 两端空白
-  let start = 0;
-  let end = chars.length;
-  while (start < end && /\s/.test(chars[start])) start++;
-  while (end > start && /\s/.test(chars[end - 1])) end--;
-
-  // 3) \n{3,} → \n\n；行内连续空白压缩；控制字符 → 空格
-  const out: string[] = [];
-  const offsets: number[] = [];
-  let i = start;
-  while (i < end) {
-    const ch = chars[i];
-
-    if (ch === '\n') {
-      let j = i;
-      while (j < end && chars[j] === '\n') j++;
-      const run = j - i;
-      if (run >= 3) {
-        out.push('\n', '\n');
-        offsets.push(charOffsets[i], charOffsets[i + 1]);
-      } else {
-        for (let k = 0; k < run; k++) {
-          out.push('\n');
-          offsets.push(charOffsets[i + k]);
-        }
-      }
-      i = j;
-      continue;
-    }
-
-    if (chars[i].charCodeAt(0) <= 8) {
-      out.push(' ');
-      offsets.push(charOffsets[i]);
-      i++;
-      continue;
-    }
-
-    if (/\s/.test(ch)) {
-      let j = i;
-      while (j < end && chars[j] !== '\n' && /\s/.test(chars[j])) j++;
-      const run = j - i;
-      const prevIsNonSpace = i > start && !/\s/.test(chars[i - 1]);
-      const nextIsNonSpace = j < end && !/\s/.test(chars[j]);
-      if (run >= 2 && prevIsNonSpace && nextIsNonSpace) {
-        out.push(' ');
-        offsets.push(charOffsets[i]);
-      } else {
-        for (let k = 0; k < run; k++) {
-          out.push(chars[i + k]);
-          offsets.push(charOffsets[i + k]);
-        }
-      }
-      i = j;
-      continue;
-    }
-
-    out.push(ch);
-    offsets.push(charOffsets[i]);
-    i++;
-  }
-  return { text: out.join(''), offsets };
-};
-
-/**
- * 在原文中顺序定位普通分块的字符区间 [startChar, endChar)（endChar 排他）。
- *
- * 在 `normalizeWithOffsets(rawText)` 上匹配（与 chunk 文本同规则归一化），命中后映射回
- * 原文偏移。分块可与上一块重叠（chunk 训练 overlapRatio>0），所以从上一块起点继续找。
- *
- * `splitText2Chunks` 会给块首拼上祖先标题链 / 表头前缀（`fullTitle`），原文里前缀与正文
- * 并不相邻 → 直接匹配失败时逐行去掉块首前缀再找正文（取能匹配到的最长剩余文本）。
- * 定位失败的块返回 undefined（fail-closed：该块不显示页码）。
- */
-export const locateChunksInText = (
-  rawText: string,
-  chunks: string[]
-): Array<{ startChar: number; endChar: number } | undefined> => {
-  if (chunks.length === 0) return [];
-  const { text, offsets } = normalizeWithOffsets(rawText);
-
-  const findChunkRange = (
-    chunk: string,
-    searchFrom: number
-  ): { idx: number; len: number } | undefined => {
-    const direct = text.indexOf(chunk, searchFrom);
-    if (direct >= 0) return { idx: direct, len: chunk.length };
-
-    // 标题链/表头前缀：逐行剥掉块首后重试（先 1 行、再 2 行…，优先保留更多上下文）
-    const lines = chunk.split('\n');
-    for (let k = 1; k < lines.length; k++) {
-      const candidate = lines.slice(k).join('\n').trim();
-      if (candidate.length < 8) break;
-      const idx = text.indexOf(candidate, searchFrom);
-      if (idx >= 0) return { idx, len: candidate.length };
-    }
-    return undefined;
-  };
-
-  const spans: Array<{ startChar: number; endChar: number } | undefined> = [];
-  let searchFrom = 0;
-  for (const chunk of chunks) {
-    if (!chunk) {
-      spans.push(undefined);
-      continue;
-    }
-    const hit = findChunkRange(chunk, searchFrom);
-    if (!hit) {
-      spans.push(undefined);
-      continue;
-    }
-    spans.push({
-      startChar: offsets[hit.idx],
-      endChar: offsets[hit.idx + hit.len - 1] + 1
-    });
-    searchFrom = hit.idx + 1;
-  }
-  return spans;
-};
-
-/**
  * 字符区间 → 分块页码元数据（写入独立的系统字段）。
  * 同时写两套单位（startChar/endChar 0-based 排他；startLine/endLine 1-based 含）与最终页码。
  */
@@ -320,16 +179,27 @@ export const buildPageMetadataFromCharSpan = ({
   pageBoundaries,
   startChar,
   endChar,
+  rawEndChar,
+  rawTextLength,
   lineStarts
 }: {
   pageBoundaries: number[];
   startChar: number;
   endChar: number;
+  /** 块尾之后在原文中的位置（排他 end 位置）：用于行号换算 */
+  rawEndChar?: number;
+  /** 原文长度：`rawEndChar` 缺省时用于把块尾夹到原文末尾（不会越界） */
+  rawTextLength?: number;
   lineStarts: number[];
 }): DataPageRangeMeta | undefined => {
   if (endChar <= startChar) return undefined;
   const startLine = lineOfOffset(lineStarts, startChar);
-  const endLine = lineOfOffset(lineStarts, Math.max(startChar, endChar - 1));
+  // 行号按原文算：块尾 = 原文中「块结束后第一个字符」的位置（`rawEndChar`），落在紧邻块尾的换行上 →
+  // endLine = 块尾所在行。直接用 `endChar-1`（归一化块尾）会落在块内偏左，块尾后若跟着被压缩的空行会少算行。
+  // 只影响行号，页码的字符边界仍用排他的 `endChar`。
+  const rawEnd = rawEndChar ?? endChar;
+  const endLineOffset = Math.max(startChar, Math.min(rawEnd, (rawTextLength ?? Infinity) - 1));
+  const endLine = lineOfOffset(lineStarts, endLineOffset);
   const range = resolvePageRange({ pageBoundaries, startChar, endChar, startLine, endLine });
   if (!range) return undefined;
   return {
@@ -540,4 +410,23 @@ export const mapPageBoundariesAfterTransform = ({
     mapped.push(next);
   }
   return normalizePageBoundaries(mapped);
+};
+
+/**
+ * 分块页码解析（list / detail 共用同一 fail-closed 口径）：
+ * 1) 优先用写入时已换算好的 systemPageRange（pageStart/pageEnd）
+ * 2) 否则用集合页界 + 该分块的字符/行区间现算
+ * 3) 都不行 → null（不渲染页码）
+ */
+export const resolveDataPageRange = ({
+  systemPageRange,
+  pageBoundaries
+}: {
+  systemPageRange: unknown;
+  pageBoundaries?: number[];
+}): { pageStart: number; pageEnd: number } | null => {
+  const stored = getDataPageRange(systemPageRange);
+  if (stored) return stored;
+  if (!pageBoundaries?.length) return null;
+  return resolvePageRange({ pageBoundaries, ...getDataPageLines(systemPageRange) });
 };

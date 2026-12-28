@@ -30,11 +30,7 @@ import {
 } from '../../common/file/read/source';
 import { getTeamFileSizeLimitBytes } from '../../support/permission/fileLimit';
 
-import {
-  buildPageMetadataFromCharSpan,
-  getLineStartOffsets,
-  locateChunksInText
-} from './pageRange';
+import { buildPageMetadataFromCharSpan, getLineStartOffsets } from './pageRange';
 import type { DatasetRawTextChunk } from './training/utils';
 
 const datasetCsvColumnTypes = new Set(['q', 'a', 'index', 'indexes', 'metadata']);
@@ -386,7 +382,8 @@ export const readDatasetSourceRawText = async ({
       pageBoundaries
     };
   } else if (type === DatasetSourceReadTypeEnum.apiFile) {
-    const { title, rawText } = await readApiServerFileContent({
+    // 直接返回完整结果（含 pageBoundaries），避免分块前丢页界
+    return readApiServerFileContent({
       apiDatasetServer,
       apiFileId: sourceId,
       teamId,
@@ -396,10 +393,6 @@ export const readDatasetSourceRawText = async ({
       datasetId,
       usageId
     });
-    return {
-      title,
-      rawText
-    };
   }
   return {
     title: '',
@@ -428,6 +421,7 @@ export const readApiServerFileContent = async ({
 }): Promise<{
   title?: string;
   rawText: string;
+  pageBoundaries?: number[];
 }> => {
   return (await getApiDatasetRequest(apiDatasetServer)).getFileContent({
     teamId,
@@ -829,16 +823,19 @@ export const rawText2Chunks = async ({
     return parseDatasetBackupRows({ rows: data, imageIdList });
   }
 
-  // 整篇只有一个分块时，页码 = 整篇的页码范围（有边界才写）
-  const wholePageMetadata = (() => {
+  // 行起点 / 整篇单块页码按需计算（多块路径与智能分块路径不需要，避免大文档重复 O(n) 扫描）
+  let lineStartsCache: number[] | undefined;
+  const getLineStarts = () => (lineStartsCache ??= getLineStartOffsets(rawText));
+  const getWholePageMetadata = () => {
     if (!pageBoundaries?.length || !rawText) return undefined;
     return buildPageMetadataFromCharSpan({
       pageBoundaries,
       startChar: 0,
       endChar: rawText.length,
-      lineStarts: getLineStartOffsets(rawText)
+      rawTextLength: rawText.length,
+      lineStarts: getLineStarts()
     });
-  })();
+  };
 
   // Chunk condition
   // 1. 选择最大值条件，只有超过了最大值(默认为模型的最大值*0.7），才会触发分块
@@ -851,7 +848,10 @@ export const rawText2Chunks = async ({
           q: rawText,
           a: '',
           imageIdList,
-          ...(wholePageMetadata ? { systemPageRange: wholePageMetadata } : {})
+          ...((): { systemPageRange?: ReturnType<typeof getWholePageMetadata> } => {
+            const wholePageMetadata = getWholePageMetadata();
+            return wholePageMetadata ? { systemPageRange: wholePageMetadata } : {};
+          })()
         }
       ];
     }
@@ -865,7 +865,10 @@ export const rawText2Chunks = async ({
           q: rawText,
           a: '',
           imageIdList,
-          ...(wholePageMetadata ? { systemPageRange: wholePageMetadata } : {})
+          ...((): { systemPageRange?: ReturnType<typeof getWholePageMetadata> } => {
+            const wholePageMetadata = getWholePageMetadata();
+            return wholePageMetadata ? { systemPageRange: wholePageMetadata } : {};
+          })()
         }
       ];
     }
@@ -888,24 +891,27 @@ export const rawText2Chunks = async ({
     });
   }
 
-  const { chunks } = await text2Chunks({
+  // 有页界时让切分器一并给出每块在原文中的实际字符区间（ranges），不再用字符串反查猜测位置：
+  // 重叠窗口 / 重复段落无法靠文本区分，必须由切分过程给出权威区间；拿不到区间的块 fail-closed 隐藏页码。
+  const { chunks, ranges } = await text2Chunks({
     text: rawText,
     chunkSize,
-    ...splitProps
+    ...splitProps,
+    ...(pageBoundaries?.length ? { withRanges: true } : {})
   });
 
-  // 普通分块（auto / custom）：切分器只返回纯字符串，按原文顺序定位出每个块的字符区间，
-  // 再用与智能分块同一套 page_boundaries 算法换算页码（定位失败 fail-closed → 不显示）。
+  // 普通分块（auto / custom）：用切分器给出的原文区间，套用与智能分块同一套 page_boundaries 算法换算页码。
   const pageMetadata = (() => {
     if (!pageBoundaries?.length) return undefined;
-    const lineStarts = getLineStartOffsets(rawText);
-    const spans = locateChunksInText(rawText, chunks);
-    return spans.map((span) =>
-      span
+    const lineStarts = getLineStarts();
+    return (ranges ?? []).map((range) =>
+      range
         ? buildPageMetadataFromCharSpan({
             pageBoundaries,
-            startChar: span.startChar,
-            endChar: span.endChar,
+            startChar: range.start,
+            endChar: range.end,
+            rawEndChar: range.end,
+            rawTextLength: rawText.length,
             lineStarts
           })
         : undefined

@@ -26,6 +26,7 @@ import {
 } from '@fastgpt/global/core/dataset/type';
 import {
   DatasetCollectionSystemPageInfoSchema,
+  TolerantSystemPageInfoReadSchema,
   type DatasetCollectionSystemPageInfo
 } from '@fastgpt/global/core/dataset/pageRange';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
@@ -190,7 +191,7 @@ export const DatasetCollectionReadSchema = z.object({
   rawTextLength: optionalNullToUndefined(z.number()),
   hashRawText: optionalNullToUndefined(z.string()),
   parseIncomplete: optionalNullToUndefined(z.boolean()),
-  systemPageInfo: optionalNullToUndefined(DatasetCollectionSystemPageInfoSchema),
+  systemPageInfo: TolerantSystemPageInfoReadSchema,
 
   metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
   forbid: optionalNullToUndefined(z.boolean()),

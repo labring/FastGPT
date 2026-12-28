@@ -9,6 +9,7 @@ import { getErrText } from '@fastgpt/global/common/error/utils';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { getAxiosContentType } from '@fastgpt/global/common/axios/utils';
 import type { DatasetRawTextChunk } from '../../core/dataset/training/utils';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.FILE_PARSE);
 
@@ -56,10 +57,13 @@ const normalizeChunkItem = (item: {
   page_end?: unknown;
 }): ChunkItem => ({
   text: item.text,
-  ...(isNonNegInt(item.start_char) && isNonNegInt(item.end_char)
+  // 与页码一致：除类型外还要校验顺序（字符区间是半开区间，必须 end > start；行号区间允许单行）
+  ...(isNonNegInt(item.start_char) &&
+  isNonNegInt(item.end_char) &&
+  item.end_char > item.start_char
     ? { startChar: item.start_char, endChar: item.end_char }
     : {}),
-  ...(isPositiveInt(item.start_line) && isPositiveInt(item.end_line)
+  ...(isPositiveInt(item.start_line) && isPositiveInt(item.end_line) && item.end_line >= item.start_line
     ? { startLine: item.start_line, endLine: item.end_line }
     : {}),
   ...(isPositiveInt(item.page_start) &&
@@ -453,6 +457,8 @@ export const chunkByIultmzh = async ({
 
   // 每次尝试都要新建请求体流（Readable 不可复用）。
   const attemptChunk = async (withPageBoundaries: boolean): Promise<ChunkResponseResult> => {
+    // 每次尝试各自计时：降级重试的 firstFrameMs 不能把首次 422 的往返算进去
+    const attemptStartedAt = Date.now();
     const outbound =
       withPageBoundaries && pageBoundaries?.length ? rawText : trimmedText;
     const response = await axiosWithoutSSRF.post<Readable>(
@@ -477,7 +483,7 @@ export const chunkByIultmzh = async ({
     return readChunkResponse({
       stream: responseStream,
       contentType: getAxiosContentType(response.headers?.['content-type']),
-      startedAt,
+      startedAt: attemptStartedAt,
       jsonLimit,
       ndjsonLimit
     });
@@ -570,7 +576,7 @@ export const chunkByIultmzh = async ({
     // 位置/页码写入独立系统字段，不能混入用户自定义 metadata。
     // 同时落两套单位：字符偏移（0-based）与行号（1-based）——边界可能是字符偏移
     // （office aligned / 内置 pdfjs）或行号（MinerU native），由消费方按边界单位选用。
-    const pageRange: Record<string, number> = {};
+    const pageRange: DatasetDataSystemPageRange = {};
     if (isNonNegInt(item.startChar) && isNonNegInt(item.endChar)) {
       pageRange.startChar = item.startChar;
       pageRange.endChar = item.endChar;

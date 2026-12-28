@@ -60,6 +60,21 @@ import {
 } from '@/web/core/dataset/trainingStatus';
 import { getDatasetDataIndexStatusMapData } from '@fastgpt/global/core/dataset/data/constants';
 import { useIndexingDataRefresh } from '@/web/core/dataset/hooks/useIndexingDataRefresh';
+
+/** 卡片底栏两个 chip（字符数 / 原始文件页码）共用样式 */
+const footerChipStyle = {
+  alignItems: 'center',
+  bg: 'white',
+  color: 'myGray.600',
+  borderRadius: 'sm',
+  border: '1px',
+  borderColor: 'myGray.200',
+  h: '24px',
+  px: 2,
+  fontSize: 'mini',
+  boxShadow: '1',
+  py: 1
+} as const;
 import {
   isDatasetDataEditableStatus,
   isDatasetDataProcessing
@@ -637,18 +652,8 @@ const DataCard = () => {
                 fontSize={'mini'}
               >
                 <Flex
-                  alignItems={'center'}
-                  bg={'white'}
-                  color={'myGray.600'}
-                  borderRadius={'sm'}
-                  border={'1px'}
-                  borderColor={'myGray.200'}
-                  h={'24px'}
-                  px={2}
-                  fontSize={'mini'}
-                  boxShadow={'1'}
-                  py={1}
-                  mr={canDeleteChunk ? 2 : 0}
+                  {...footerChipStyle}
+                  mr={2}
                 >
                   {item.imageSize ? (
                     <>{formatFileSize(item.imageSize)}</>
@@ -675,18 +680,8 @@ const DataCard = () => {
                   item.pageEnd !== null &&
                   item.pageEnd !== undefined && (
                     <Flex
-                      alignItems={'center'}
-                      bg={'white'}
-                      color={'myGray.600'}
-                      borderRadius={'sm'}
-                      border={'1px'}
-                      borderColor={'myGray.200'}
-                      h={'24px'}
-                      px={2}
-                      fontSize={'mini'}
-                      boxShadow={'1'}
-                      py={1}
-                      mr={2}
+                      {...footerChipStyle}
+                      mr={canDeleteChunk ? 2 : 0}
                     >
                       {item.pageStart === item.pageEnd
                         ? t('dataset:chunk_page', {

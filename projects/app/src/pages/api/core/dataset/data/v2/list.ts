@@ -24,9 +24,7 @@ import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { createS3DownloadAccessUrl } from '@fastgpt/service/common/s3/accessLink';
 import {
   getCollectionPageBoundaries,
-  getDataPageLines,
-  getDataPageRange,
-  resolvePageRange
+  resolveDataPageRange
 } from '@fastgpt/service/core/dataset/pageRange';
 import {
   createDatasetFileS3KeyFilter,
@@ -138,11 +136,10 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   // 分块页码。系统页码与用户 metadata 分开保存；定位信息缺失时不渲染页码。
   const pageBoundaries = getCollectionPageBoundaries(collection.systemPageInfo);
   const listWithPages = formatList.map((item) => {
-    const range =
-      getDataPageRange(item.systemPageRange) ??
-      (pageBoundaries
-        ? resolvePageRange({ pageBoundaries, ...getDataPageLines(item.systemPageRange) })
-        : null);
+    const range = resolveDataPageRange({
+      systemPageRange: item.systemPageRange,
+      pageBoundaries
+    });
     return { ...item, pageStart: range?.pageStart ?? null, pageEnd: range?.pageEnd ?? null };
   });
 
