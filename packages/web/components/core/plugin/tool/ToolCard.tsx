@@ -176,6 +176,7 @@ const ToolCard = ({
     <MyBox
       key={item.id}
       h={'full'}
+      minW={0}
       {...(isMarketplaceVariant
         ? {
             px: '17px',

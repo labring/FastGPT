@@ -132,8 +132,13 @@ describe('ToolCard', () => {
     const [teamAuthorEl, systemAuthorEl] = authorEls;
     const teamFooterEl = teamAuthorEl.parentElement as HTMLElement;
     const systemFooterEl = systemAuthorEl.parentElement as HTMLElement;
+    const teamCardEl = teamFooterEl.parentElement as HTMLElement;
+    const systemCardEl = systemFooterEl.parentElement as HTMLElement;
+    const gridEl = teamCardEl.parentElement as HTMLElement;
     const actionsContainer = uninstallBtn!.parentElement as HTMLElement;
 
+    const teamCardStyle = window.getComputedStyle(teamCardEl);
+    const systemCardStyle = window.getComputedStyle(systemCardEl);
     const teamFooterStyle = window.getComputedStyle(teamFooterEl);
     const systemFooterStyle = window.getComputedStyle(systemFooterEl);
     const authorStyle = window.getComputedStyle(teamAuthorEl);
@@ -143,6 +148,10 @@ describe('ToolCard', () => {
     const buttonHeight = Number.parseFloat(buttonStyle.height || buttonStyle.minHeight);
     const teamFooterHeight = Number.parseFloat(teamFooterStyle.height);
     const systemFooterHeight = Number.parseFloat(systemFooterStyle.height);
+
+    expect(Array.from(gridEl.children)).toEqual([teamCardEl, systemCardEl]);
+    expect(teamCardStyle.minWidth).toBe('0px');
+    expect(systemCardStyle.minWidth).toBe('0px');
 
     expect(buttonHeight).toBeGreaterThanOrEqual(32);
     expect(teamFooterHeight).toBeGreaterThanOrEqual(buttonHeight);
@@ -180,6 +189,7 @@ describe('ToolCard', () => {
     const cardEl = footerEl.parentElement as HTMLElement;
 
     expect(window.getComputedStyle(cardEl).height).toBe('178px');
+    expect(window.getComputedStyle(cardEl).minWidth).toBe('0px');
     expect(window.getComputedStyle(footerEl).height).toBe('30px');
     expect(window.getComputedStyle(authorEl!).whiteSpace).toBe('nowrap');
   });
