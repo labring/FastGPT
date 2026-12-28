@@ -39,7 +39,11 @@ import {
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
+import {
+  getAgentToolIdentityKey,
+  getPromptRefToolId,
+  type PromptRefTool
+} from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
 import {
@@ -941,20 +945,62 @@ const hydrateInputsSecrets = ({
   });
 };
 
-const getAgentToolKey = (tool: Record<string, unknown>): string | undefined => {
-  const rawId =
-    typeof tool.pluginId === 'string' && tool.pluginId
-      ? tool.pluginId
-      : typeof tool.id === 'string' && tool.id
-        ? tool.id
-        : undefined;
-  if (!rawId) return undefined;
-  try {
-    const { source, pluginId } = splitCombineToolId(rawId);
-    return `${source}:${pluginId}`;
-  } catch {
-    return rawId;
+const toPromptRefTool = (tool: Record<string, unknown>): PromptRefTool => {
+  const rawToolConfig = isPlainRecord(tool.toolConfig) ? tool.toolConfig : undefined;
+  const toolConfig: NodeToolConfigType | undefined = rawToolConfig
+    ? {
+        ...(isPlainRecord(rawToolConfig.mcpTool) && typeof rawToolConfig.mcpTool.toolId === 'string'
+          ? { mcpTool: { toolId: rawToolConfig.mcpTool.toolId } }
+          : {}),
+        ...(isPlainRecord(rawToolConfig.httpTool) &&
+        typeof rawToolConfig.httpTool.toolId === 'string'
+          ? { httpTool: { toolId: rawToolConfig.httpTool.toolId } }
+          : {}),
+        ...(isPlainRecord(rawToolConfig.systemTool) &&
+        typeof rawToolConfig.systemTool.source === 'string'
+          ? {
+              systemTool: {
+                toolId:
+                  typeof rawToolConfig.systemTool.toolId === 'string'
+                    ? rawToolConfig.systemTool.toolId
+                    : '',
+                source: rawToolConfig.systemTool.source
+              }
+            }
+          : {}),
+        ...(isPlainRecord(rawToolConfig.systemToolSet) &&
+        typeof rawToolConfig.systemToolSet.source === 'string'
+          ? {
+              systemToolSet: {
+                toolId:
+                  typeof rawToolConfig.systemToolSet.toolId === 'string'
+                    ? rawToolConfig.systemToolSet.toolId
+                    : '',
+                source: rawToolConfig.systemToolSet.source,
+                toolList: []
+              }
+            }
+          : {})
+      }
+    : undefined;
+
+  return {
+    id: typeof tool.id === 'string' ? tool.id : undefined,
+    pluginId: typeof tool.pluginId === 'string' ? tool.pluginId : undefined,
+    flowNodeType:
+      typeof tool.flowNodeType === 'string' ? parseFlowNodeType(tool.flowNodeType) : undefined,
+    source: typeof tool.source === 'string' ? tool.source : undefined,
+    toolConfig
+  };
+};
+
+/** 复用共享的 Agent 工具规范身份键（区分显式 source 与旧 toolConfig.source）；缺少工具 ID 时不匹配。 */
+const getAgentToolLookupKey = (tool: Record<string, unknown>): string | undefined => {
+  const promptRefTool = toPromptRefTool(tool);
+  if (!getPromptRefToolId(promptRefTool).trim()) {
+    return undefined;
   }
+  return getAgentToolIdentityKey(promptRefTool) || undefined;
 };
 
 /** 检查客户端传入的工作流节点、chatConfig 或变量中是否包含脱敏占位标记，用于按需加载草稿库。 */
@@ -1012,7 +1058,7 @@ export const hydrateClientWorkflowSecrets = ({
         if (Array.isArray(prevSelectedTools?.value)) {
           prevSelectedTools.value.forEach((tool) => {
             if (!isPlainRecord(tool)) return;
-            const key = getAgentToolKey(tool);
+            const key = getAgentToolLookupKey(tool);
             if (key) prevToolMap.set(key, tool);
           });
         }
@@ -1024,7 +1070,7 @@ export const hydrateClientWorkflowSecrets = ({
         ) {
           selectedTools.value.forEach((tool, toolIndex) => {
             if (!isPlainRecord(tool)) return;
-            const toolKey = getAgentToolKey(tool);
+            const toolKey = getAgentToolLookupKey(tool);
             const prevTool = toolKey ? prevToolMap.get(toolKey) : undefined;
             const prevToolConfigMap = isPlainRecord(prevTool?.config) ? prevTool.config : undefined;
             const toolFlowNodeType = parseFlowNodeType(tool.flowNodeType);

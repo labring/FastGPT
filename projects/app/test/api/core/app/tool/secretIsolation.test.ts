@@ -1376,5 +1376,174 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
       'LEGACY-AGENT-AUTOSAVE-PLAIN'
     );
     expect(savedToolConfig?.ordinaryText).toBe('keep-agent-text');
+
+    // 7. Agent 同时选择同 ID 的系统工具与团队工具（含旧 toolConfig.systemTool.source），
+    //    原样自动保存应各自保留独立凭据 [A, B]，不互相覆盖。
+    const sysCipherA = encryptSecret('AGENT-SAME-ID-SYS-A');
+    const teamCipherB = encryptSecret('AGENT-SAME-ID-TEAM-B');
+    const teamPluginSource = `teamId:${owner.teamId}`;
+    const multiSourceAgentAppId = await onCreateApp({
+      name: 'agent-same-id-multi-source',
+      type: AppTypeEnum.workflow,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      nodes: [],
+      edges: [],
+      chatConfig: {}
+    });
+    const multiSourceVersion = await injectRepo(AppVersionRepoToken).create({
+      data: {
+        tmbId: owner.tmbId,
+        appId: multiSourceAgentAppId,
+        versionName: 'multi-source-v1',
+        isPublish: true,
+        nodes: [
+          {
+            nodeId: 'agent-multi',
+            flowNodeType: FlowNodeTypeEnum.agent,
+            name: 'Agent',
+            inputs: [
+              {
+                key: NodeInputKeyEnum.selectedTools,
+                label: 'Selected Tools',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                value: [
+                  {
+                    id: 'systemTool-shared-demo',
+                    name: 'Shared System',
+                    inputs: [],
+                    config: {
+                      [NodeInputKeyEnum.systemInputConfig]: {
+                        type: 'manual',
+                        value: { apiKey: { secret: sysCipherA } }
+                      }
+                    }
+                  },
+                  {
+                    id: 'systemTool-shared-demo',
+                    name: 'Shared Team',
+                    toolConfig: {
+                      systemTool: {
+                        toolId: 'systemTool-shared-demo',
+                        source: teamPluginSource
+                      }
+                    },
+                    inputs: [],
+                    config: {
+                      [NodeInputKeyEnum.systemInputConfig]: {
+                        type: 'manual',
+                        value: { apiKey: { secret: teamCipherB } }
+                      }
+                    }
+                  }
+                ]
+              }
+            ],
+            outputs: []
+          }
+        ],
+        edges: [],
+        chatConfig: {},
+        time: new Date()
+      }
+    });
+
+    const multiSourcePreviewSpy = vi
+      .spyOn(clientToolUtils, 'getClientToolPreviewNode')
+      .mockImplementation(async ({ appId: toolAppId, source }) => ({
+        id: `preview-${source ?? 'system'}`,
+        pluginId: toolAppId,
+        source,
+        flowNodeType: FlowNodeTypeEnum.tool,
+        name: toolAppId,
+        avatar: '',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Auth',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }]
+          }
+        ],
+        outputs: []
+      }));
+    try {
+      const multiAutoSaveRes = await Call<
+        Record<string, unknown>,
+        { appId: string },
+        PublishAppResponseType
+      >(publishAppHandler, {
+        auth: owner,
+        query: { appId: multiSourceAgentAppId },
+        body: {
+          nodes: [
+            {
+              nodeId: 'agent-multi',
+              flowNodeType: FlowNodeTypeEnum.agent,
+              name: 'Agent',
+              inputs: [
+                {
+                  key: NodeInputKeyEnum.selectedTools,
+                  label: 'Selected Tools',
+                  renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                  value: [
+                    {
+                      id: 'systemTool-shared-demo',
+                      name: 'Shared System',
+                      source: 'system',
+                      inputs: [],
+                      config: {
+                        [NodeInputKeyEnum.systemInputConfig]: {
+                          type: 'manual',
+                          value: { apiKey: { secret: SecretMaskedValue } }
+                        }
+                      }
+                    },
+                    {
+                      id: 'systemTool-shared-demo',
+                      name: 'Shared Team',
+                      source: teamPluginSource,
+                      inputs: [],
+                      config: {
+                        [NodeInputKeyEnum.systemInputConfig]: {
+                          type: 'manual',
+                          value: { apiKey: { secret: SecretMaskedValue } }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              outputs: []
+            }
+          ],
+          edges: [],
+          chatConfig: {},
+          sourceVersionId: String(multiSourceVersion._id),
+          autoSave: true
+        }
+      });
+      expect(multiAutoSaveRes.code, String(multiAutoSaveRes.error)).toBe(200);
+    } finally {
+      multiSourcePreviewSpy.mockRestore();
+    }
+
+    const savedMultiDraft = await getAppDraftWorkflow(multiSourceAgentAppId);
+    const savedMultiTools = savedMultiDraft.nodes[0]?.inputs.find(
+      (item) => item.key === NodeInputKeyEnum.selectedTools
+    )?.value;
+    if (!Array.isArray(savedMultiTools) || savedMultiTools.length !== 2) {
+      throw new Error('Expected two saved multi-source tools');
+    }
+    const readSavedSysApiKey = (entry: unknown) => {
+      if (!isPlainRecord(entry) || !isPlainRecord(entry.config)) return undefined;
+      const sysCfg = entry.config[NodeInputKeyEnum.systemInputConfig];
+      if (!isPlainRecord(sysCfg) || !isPlainRecord(sysCfg.value)) return undefined;
+      return decryptSecret(readCipherFromValue(sysCfg.value.apiKey));
+    };
+    expect(savedMultiTools.map(readSavedSysApiKey)).toEqual([
+      'AGENT-SAME-ID-SYS-A',
+      'AGENT-SAME-ID-TEAM-B'
+    ]);
   });
 });

@@ -1142,6 +1142,212 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
     expect(explicitClearNodes[0].inputs[0].value[0].config.ordinaryText).toBe('keep-me-as-string');
   });
 
+  it('keeps distinct secrets for coexisting same-ID system and team tools regardless of order, including legacy toolConfig.systemTool.source, and never matches missing-ID tools', () => {
+    const cipherSystem = encryptSecret('SECRET-SYSTEM-A');
+    const cipherTeam = encryptSecret('SECRET-TEAM-B');
+    const teamSource = 'teamId:65f000000000000000000001';
+    const previewInputs: FlowNodeInputItemType[] = [
+      {
+        key: NodeInputKeyEnum.systemInputConfig,
+        label: 'Auth',
+        renderTypeList: [FlowNodeInputTypeEnum.hidden],
+        inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }]
+      }
+    ];
+
+    const runOrderCase = (order: 'system-first' | 'team-first') => {
+      const prevSystemTool = {
+        id: 'systemTool-shared',
+        name: 'Shared System Tool',
+        inputs: [],
+        config: {
+          [NodeInputKeyEnum.systemInputConfig]: {
+            type: 'manual',
+            value: { apiKey: { secret: cipherSystem } }
+          }
+        }
+      };
+      // 模拟历史数据仅在 toolConfig.systemTool.source 中保存团队来源
+      const prevTeamTool = {
+        id: 'systemTool-shared',
+        name: 'Shared Team Tool',
+        toolConfig: {
+          systemTool: {
+            toolId: 'systemTool-shared',
+            source: teamSource
+          }
+        },
+        inputs: [],
+        config: {
+          [NodeInputKeyEnum.systemInputConfig]: {
+            type: 'manual',
+            value: { apiKey: { secret: cipherTeam } }
+          }
+        }
+      };
+
+      const detailSystemTool = {
+        id: 'nanoid-sys',
+        pluginId: 'systemTool-shared',
+        source: 'system',
+        name: 'Shared System Tool',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            ...previewInputs[0],
+            value: {
+              type: 'manual',
+              value: { apiKey: { secret: cipherSystem } }
+            }
+          }
+        ],
+        outputs: []
+      };
+      const detailTeamTool = {
+        id: 'nanoid-team',
+        pluginId: 'systemTool-shared',
+        source: teamSource,
+        name: 'Shared Team Tool',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            ...previewInputs[0],
+            value: {
+              type: 'manual',
+              value: { apiKey: { secret: cipherTeam } }
+            }
+          }
+        ],
+        outputs: []
+      };
+
+      const detailList =
+        order === 'system-first'
+          ? [detailSystemTool, detailTeamTool]
+          : [detailTeamTool, detailSystemTool];
+      maskWorkflowNodesSecretsForDetail([
+        {
+          nodeId: 'agent-1',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: detailList
+            }
+          ]
+        }
+      ]);
+
+      const serializedList = detailList.map((tool) => serializeAgentTool({ tool }));
+      const submittedNodes = [
+        {
+          nodeId: 'agent-1',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: serializedList
+            }
+          ]
+        }
+      ];
+      const previousNodes = [
+        {
+          nodeId: 'agent-1',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value:
+                order === 'system-first'
+                  ? [prevSystemTool, prevTeamTool]
+                  : [prevTeamTool, prevSystemTool]
+            }
+          ]
+        }
+      ];
+
+      hydrateClientWorkflowSecrets({
+        nodes: submittedNodes,
+        previousNodes,
+        agentToolPreviews: new Map([
+          [getAgentToolPreviewKey('agent-1', 0), { inputs: previewInputs }],
+          [getAgentToolPreviewKey('agent-1', 1), { inputs: previewInputs }]
+        ])
+      });
+
+      const readApiKey = (entry: (typeof serializedList)[number]) => {
+        const sysCfg = entry.config[NodeInputKeyEnum.systemInputConfig];
+        const raw =
+          typeof sysCfg === 'object' &&
+          sysCfg !== null &&
+          'value' in sysCfg &&
+          typeof sysCfg.value === 'object' &&
+          sysCfg.value !== null &&
+          'apiKey' in sysCfg.value
+            ? sysCfg.value.apiKey
+            : undefined;
+        return decryptSecret(getSecretCipherValue(raw));
+      };
+
+      return serializedList.map(readApiKey);
+    };
+
+    expect(runOrderCase('system-first')).toEqual(['SECRET-SYSTEM-A', 'SECRET-TEAM-B']);
+    expect(runOrderCase('team-first')).toEqual(['SECRET-TEAM-B', 'SECRET-SYSTEM-A']);
+
+    // 缺少工具 ID 的条目绝不互相匹配或误复用其他无 ID 条目的凭据
+    const missingIdSubmitted = [
+      {
+        nodeId: 'agent-1',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: [
+              {
+                name: 'Unnamed Tool',
+                config: {
+                  apiKey: { secret: SecretMaskedValue }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: missingIdSubmitted,
+      previousNodes: [
+        {
+          nodeId: 'agent-1',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: [
+                {
+                  name: 'Old Unnamed Tool',
+                  config: {
+                    apiKey: { secret: cipherSystem }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    });
+    expect(missingIdSubmitted[0].inputs[0].value[0].config.apiKey).toEqual({ value: '' });
+  });
+
   it('preserves child headerSecret when renaming AND changing HTTP method on the same endpoint, rejects unlocatable masked headers, and allows explicit clear', async () => {
     const cipherA = encryptSecret('secret-combo');
     const savedToolSet = {
