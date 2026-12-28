@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { insertAppDocs } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDocs } from '@test/utils/chatFixture';
@@ -59,6 +60,7 @@ beforeEach(async () => {
       {
         appId,
         chatId: 'bound-api',
+        outLinkUid: 'customer-42',
         source: ChatSourceEnum.api,
         publishSource: { type: ChatSourceEnum.api, id: String(key._id) }
       },
@@ -107,6 +109,43 @@ describe('app API key implicit targets through real request handlers', () => {
       'bound-api',
       'bound-online'
     ]);
+  });
+
+  it('only accepts customUid with an app key, even for a personal key owned by the app owner', async () => {
+    const chat = await findOneChatDoc({ appId, chatId: 'bound-api' });
+    await injectRepo(OpenApiRepoToken).create({
+      data: {
+        teamId: user.teamId,
+        tmbId: String(chat!.tmbId),
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'personal-owner-fixture-key'
+      }
+    });
+    const personal = { authorization: 'Bearer personal-owner-fixture-key' };
+    const target = { appId, customUid: 'customer-42' };
+    const expectedError = {
+      message: ChatErrEnum.unAuthChat,
+      displayMessage: 'common:code_error.chat_error.personal_key_custom_uid'
+    };
+    const req = { headers: { authorization: `${personal.authorization}-${appId}` } } as any;
+    await expect(authChatCompletionHeaderRequest({ req })).resolves.toMatchObject({
+      apiKeyType: ApiKeyTypeEnum.personal
+    });
+    await expect(
+      authChatCompletionHeaderRequest({ req, customUid: target.customUid })
+    ).rejects.toMatchObject(expectedError);
+    const list = await Call(getHistories, { headers, body: target });
+    expect(list.data.list.map((row: { chatId: string }) => row.chatId)).toEqual(['bound-api']);
+    const own = await Call(getHistories, { headers: personal, body: { appId } });
+    expect(own.error).toBeUndefined();
+    const denied = await Call(getHistories, { headers: personal, body: target });
+    expect(denied.error).toMatchObject(expectedError);
+    const clear = await Call(clearHistories, { headers: personal, query: target });
+    expect(clear.error).toMatchObject(expectedError);
+    expect(
+      (await findOneChatDoc({ appId, chatId: 'bound-api' }, { projection: { deleteTime: 1 } }))
+        ?.deleteTime
+    ).toBeFalsy();
   });
 
   it('rejects non-App targets and implicit personal/session targets', async () => {

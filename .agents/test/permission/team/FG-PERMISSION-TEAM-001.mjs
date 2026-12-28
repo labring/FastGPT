@@ -465,8 +465,8 @@ async function execute(context) {
     await assertHandover(w, before, {});
     await assertPersonalState(w, beforePersonal, { disabled: false });
     await w.completion(w.personal, w.W, {
-      uid: w.label('pending-leave-personal'),
-      body: { appId: w.W }
+      uid: w.personal.tmbId,
+      body: { appId: w.W, customUid: undefined }
     });
     await readFileByKey(w, history.file);
     await w.completion(w.Ka, w.W, { uid: w.label('pending-leave-member') });
@@ -524,8 +524,8 @@ async function execute(context) {
     await assertHandover(w, before, {});
     await assertPersonalState(w, beforePersonal, { disabled: false });
     await w.completion(w.personal, w.W, {
-      uid: w.label('cancel-pending-leave-personal'),
-      body: { appId: w.W }
+      uid: w.personal.tmbId,
+      body: { appId: w.W, customUid: undefined }
     });
     await readFileByKey(w, history.file);
     await w.completion(w.Ka, w.W, { uid: w.label('cancel-pending-leave') });

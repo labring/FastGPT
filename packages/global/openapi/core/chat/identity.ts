@@ -18,7 +18,7 @@ export const createChatApiIdentitySchema = ({
     .max(1024)
     .meta({
       example: 'customer-42',
-      description: '外部使用者 ID，与 authProxy 互斥；不改变鉴权成员'
+      description: '仅应用 Key 可指定外部使用者 ID，与 authProxy 互斥；不改变鉴权成员'
     });
   const authProxy = query ? ChatAuthProxyQuerySchema : ChatAuthProxySchema;
   return z.union([
@@ -30,7 +30,7 @@ export const createChatApiIdentitySchema = ({
     z.object({ customUid, authProxy: absent }).meta({
       title: '自定义使用者',
       description:
-        '通过 customUid 对接自己平台的使用者，不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。'
+        '仅应用 Key 可通过 customUid 标识业务用户，个人密钥不能传入。该字段不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。'
     }),
     z.object({ customUid: absent, authProxy }).meta({
       title: '代理团队成员',
@@ -102,10 +102,16 @@ export const withChatApiIdentity = <T extends z.ZodType>(
         const required = common.required ?? [];
         for (const field of ['customUid', 'authProxy', ...hideFields]) delete properties[field];
         delete jsonSchema.allOf;
-        const options = identity.options;
+        const [defaultIdentity, customIdentity, proxyIdentity] = identity.options;
+        const options = [
+          { option: defaultIdentity, field: undefined },
+          ...(!hideFields.includes('customUid')
+            ? [{ option: customIdentity, field: 'customUid' }]
+            : []),
+          ...(showProxy ? [{ option: proxyIdentity, field: 'authProxy' }] : [])
+        ];
         const pagination = others.length === 1 ? others[0].anyOf : undefined;
-        jsonSchema.anyOf = options.slice(0, showProxy ? 3 : 2).map((option, index) => {
-          const field = index === 1 ? 'customUid' : index === 2 ? 'authProxy' : undefined;
+        jsonSchema.anyOf = options.map(({ option, field }) => {
           const contextRequired = field ? requiredIdentityFields : [];
           // 隐藏的身份字段仍须保留互斥约束，避免缺参请求匹配默认身份分支。
           // completion 的 null 等同省略，只有非 null 的禁用身份字段才排除该分支。

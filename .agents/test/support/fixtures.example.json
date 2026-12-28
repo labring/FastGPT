@@ -28,6 +28,10 @@
       "username": "A_USERNAME",
       "keyEnv": "FASTGPT_TEST_A_KEY"
     },
+    "identityApp": {
+      "tmbId": "A_MEMBER_ID",
+      "keyEnv": "FASTGPT_TEST_IDENTITY_APP_KEY"
+    },
     "B": {
       "tmbId": "B_MEMBER_ID",
       "name": "B_NAME",
