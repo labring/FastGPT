@@ -7,7 +7,7 @@ upgradeTags:
 
 ## Upgrade guide
 
-Starting in V4.18.5, only app API keys can specify `customUid` on chat and session management endpoints. If you send `customUid` with a personal API key, non-streaming requests return HTTP 403 and streaming requests include `httpStatus: 403` in the SSE error event.
+To reduce the risk of unauthorized access, FastGPT V4.18.5 and later allow only app API keys to specify `customUid` on chat and session management endpoints. If you send `customUid` with a personal API key, non-streaming requests return HTTP 403 and streaming requests include `httpStatus: 403` in the SSE error event.
 
 If your integration sends `customUid` with a personal API key, switch to an app API key bound to the same app before upgrading. Keep the original `chatId` and `customUid` to continue an existing chat. You don't need to migrate existing sessions.
 
