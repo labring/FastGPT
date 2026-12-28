@@ -1,3 +1,4 @@
+import { trackProxyCloseListeners } from '../../utils/proxyResponse';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -377,7 +378,9 @@ describe('proApi response forwarding', () => {
     });
     fetchUpstream.mockResolvedValue(new Response(body));
 
+    const checkCloseListeners = trackProxyCloseListeners(server);
     const response = await sendRequest({ onChunk: release });
+    checkCloseListeners();
 
     expect(response.body).toBe('success');
     expect(jsonResponses).toEqual([]);

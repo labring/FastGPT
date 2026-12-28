@@ -1,12 +1,10 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { jsonRes } from '@fastgpt/service/common/response';
-import { Readable } from 'stream';
-import { finished, pipeline } from 'node:stream/promises';
 import { authSystemAdmin, authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { buildSameOriginUrl } from '@fastgpt/service/common/security/network';
 import { serviceEnv } from '@fastgpt/service/env';
-import { createProxyClientAbortGuard } from '@/service/common/proxy';
+import { createProxyClientAbortGuard, forwardProxyBody } from '@/service/common/proxy';
 
 /** 转发市场响应并等待流结束，避免统一入口抢先写入默认 JSON 或覆盖上游状态码。 */
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void> {
@@ -75,13 +73,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
     res.status(response.status);
 
-    if (response.body) {
-      const nodeStream = Readable.fromWeb(response.body as any);
-      await pipeline(nodeStream, res);
-    } else {
-      res.end();
-      await finished(res, { cleanup: true });
-    }
+    await forwardProxyBody(response.body, res);
   } catch (error) {
     // 客户端主动断开属于正常中止，静默收敛，避免触发服务端流错误日志与异常告警。
     if (abortGuard.isClientAbortError(error)) {
