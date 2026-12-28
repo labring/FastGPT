@@ -181,7 +181,7 @@ class AuthProxyIdentity(_StrictAliasInputModel):
 
 
 class FastGPTIdentity(_StrictAliasInputModel):
-    """调用者终端身份上下文（custom_uid 与 auth_proxy 严格互斥）。"""
+    """仅应用 Key 支持 custom_uid，仅开启代理的个人密钥支持 auth_proxy，二者互斥。"""
 
     custom_uid: str | None = Field(
         default=None,

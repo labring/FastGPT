@@ -12,7 +12,7 @@
 
 使用已有本地 dev 及其配置，不新建应用实例、Mongo 或 Redis。复制 `.agents/test/support/fixtures.example.json` 到仓库外，填入真实测试资源，将路径设为 `FASTGPT_TEST_FIXTURE`。配置只保存环境变量名，不保存 Key、Cookie、数据库 URI。未选场景的额外配置可省略；选中行缺少必要配置时记录 blocked。配置的 BASE_URL 必须与报告一致，teamId 必须是实际团队 ID。
 
-- `actors.A/B`：原用例的鉴权成员；C7 需要两者真实用户名。`proxy` 是 owner 创建且开启代理的团队级 Key，tmbId 为 Key 创建者。普通 A Key 不开启代理。
+- `actors.A/B`：原用例的鉴权成员；C7 需要两者真实用户名。`proxy` 是 owner 创建且开启代理的团队级 Key，tmbId 为 Key 创建者。A 使用未开启代理且可读 W 的个人密钥。OPENAPI-001 C1–C4 使用 `actors.identityApp`，其 tmbId 为 A，keyEnv 指向绑定 W 的应用 Key。
 - `actors.owner.stateEnv` 指向已登录 owner 的 Playwright storage state 文件路径。owner 必须能清理所有测试应用内的运行记录。脚本不读取默认浏览器 Cookie 或自动发现环境凭证。
 - `apps.identity/deniedForA/deniedForB`：W/X/Y 三个独立应用，固定回复按 `echoTemplate` 输出。X 需 B 可读、A 不可读；Y 需代理 Key 创建者可读、B 不可读。C6/C8 先做真实正向访问，不能靠不存在应用或参数错误验证权限。
 - 默认固定回复节点会在回复前添加换行，示例 echoTemplate 因此包含 `\n`。按实际节点输出声明格式，脚本逐字比较，不用 trim 掩盖 UID 两侧空格或其他差异。

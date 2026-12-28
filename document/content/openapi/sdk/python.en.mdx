@@ -122,13 +122,17 @@ asyncio.run(main())
 Keep one shared parent client in your backend and derive lightweight per-request or per-user clients with `with_identity`. Derived clients reuse the parent's `httpx` connection pool and automatically inject identity fields into JSON bodies or query parameters per endpoint contract:
 
 ```python
-# 1. End-user tracking with custom_uid (App API key or Personal API key)
-user_client = client.with_identity(custom_uid="tenant-01:user-42")
+# 1. End-user tracking with custom_uid (App API key only)
+app_client = client.with_options(api_key=os.environ["FASTGPT_APP_KEY"])
+user_client = app_client.with_identity(custom_uid="tenant-01:user-42")
 histories = user_client.chat.histories.list(page_size=20)
 
 # 2. Acting as a team member with Personal API key and auth_proxy enabled
-member_client = client.with_identity(auth_proxy={"username": "alice"})
+personal_client = client.with_options(api_key=os.environ["FASTGPT_PERSONAL_KEY"])
+member_client = personal_client.with_identity(auth_proxy={"username": "alice"})
 ```
+
+Only app keys support `custom_uid`. Personal keys must omit it. Use a separate personal key with identity proxy enabled for `auth_proxy`.
 
 `custom_uid` and `auth_proxy` are strictly mutually exclusive; passing both raises a validation error before sending any request. See [Identity Proxy](/en/openapi/identity-proxy) for server-side rules.
 
@@ -147,9 +151,8 @@ detail = client.datasets.detail(
     },
 )
 
-# Pass custom_uid on identity-enabled chat calls; Personal API keys can also pass app_id
-reply = client.chat.completions_v2(
-    app_id="68ad85a7463006c963799a01",  # Personal API key only; omit for App API keys
+# Use an app key for this request
+reply = app_client.chat.completions_v2(
     chat_id="chat_001",
     messages=[{"role": "user", "content": "Hello"}],
     request_options={"custom_uid": "tenant-01:user-42"},

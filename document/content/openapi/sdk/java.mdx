@@ -137,20 +137,24 @@ import cn.fastgpt.sdk.Identity;
 import cn.fastgpt.sdk.RequestOptions;
 import cn.fastgpt.sdk.generated.models.ChatHistoriesListParams;
 
-// 1. 应用 Key 或个人 Key 场景：通过 RequestOptions 按请求传递 customUid
+// 1. 仅限应用 Key：通过 RequestOptions 按请求传递 customUid
 var histories = client.chat().histories().list(
     ChatHistoriesListParams.builder().pageSize(20L).build(),
     RequestOptions.builder()
+        .apiKey(System.getenv("FASTGPT_APP_KEY"))
         .identity(Identity.customUid("tenant-01:user-42"))
         .build());
 
 // 2. 团队所有者开启身份代理后的个人 Key 场景：使用 AuthProxy 代理团队成员
 try (var memberClient = client.withOptions(opts ->
-    opts.identity(Identity.authProxy(AuthProxy.byUsername("alice"))))) {
+    opts.apiKey(System.getenv("FASTGPT_PERSONAL_KEY"))
+        .identity(Identity.authProxy(AuthProxy.byUsername("alice"))))) {
   var memberHistories = memberClient.chat().histories().list(
       ChatHistoriesListParams.builder().pageSize(20L).build());
 }
 ```
+
+仅应用 Key 支持 `Identity.customUid`，个人密钥不能传入。使用 `Identity.authProxy` 时，请换用已开启代理权限的个人密钥。
 
 `Identity.customUid(...)` 与 `Identity.authProxy(...)` 严格互斥，身份代理规则参见 [身份代理机制](/openapi/identity-proxy)。
 
@@ -181,14 +185,14 @@ var detail = client.datasets().detail(
         .build());
 System.out.println(detail.name() + " status=" + rawRef.get().statusCode());
 
-// 在支持身份的对话接口中按请求覆盖 identity；使用个人 Key 时也可切换 appId
+// 此请求使用应用 Key
 var reply = client.chat().completionsV2(
     ChatCompletionsV2Params.builder()
         .chatId("chat_001")
         .messages(List.of(ChatMessage.user("Hello")))
         .build(),
     RequestOptions.builder()
-        .appId("68ad85a7463006c963799a01") // 仅个人 API Key 可切换应用；应用 Key 请省略
+        .apiKey(System.getenv("FASTGPT_APP_KEY"))
         .identity(Identity.customUid("tenant-01:user-42"))
         .build());
 ```

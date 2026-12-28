@@ -388,7 +388,7 @@ class ChatCompletionsV2Req(FastGPTRequestModel):
     retain_dataset_cite: bool | None = Field(default=None, validation_alias=AliasChoices("retain_dataset_cite", "retainDatasetCite"), serialization_alias="retainDatasetCite", description="是否保留数据集引用")
     show_skill_references: bool | None = Field(default=None, validation_alias=AliasChoices("show_skill_references", "showSkillReferences"), serialization_alias="showSkillReferences", description="是否显示技能引用")
     interrupt_id: str | None = Field(default=None, validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 可传入的业务用户 ID，个人密钥不能传入，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -430,7 +430,7 @@ class ChatFeedbacksUpdateUserReq(FastGPTRequestModel):
     data_id: str = Field(validation_alias=AliasChoices("data_id", "dataId"), serialization_alias="dataId", description="消息数据 ID")
     user_good_feedback: str | None = Field(default=None, validation_alias=AliasChoices("user_good_feedback", "userGoodFeedback"), serialization_alias="userGoodFeedback", description="用户好评反馈内容")
     user_bad_feedback: str | None = Field(default=None, validation_alias=AliasChoices("user_bad_feedback", "userBadFeedback"), serialization_alias="userBadFeedback", description="用户差评反馈内容")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -451,7 +451,7 @@ class ChatHistoriesClearReqAuthProxyVariant2(FastGPTRequestModel):
 class ChatHistoriesClearReq(FastGPTRequestModel):
     """清空会话 请求参数（DELETE /core/chat/history/clearHistories）"""
     app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，使用接口允许的请求头凭证鉴权。")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatHistoriesClearReqAuthProxyVariant1 | ChatHistoriesClearReqAuthProxyVariant2 | str | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy", description="代理身份的 JSON 字符串，例如 {\"tmbId\":\"团队成员ID\"} 或 {\"username\":\"用户名\"}")
 
 
@@ -459,7 +459,7 @@ class ChatHistoriesDeleteReq(FastGPTRequestModel):
     """删除单个会话 请求参数（DELETE /core/chat/history/delHistory）"""
     app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，使用接口允许的请求头凭证鉴权。")
     chat_id: str = Field(validation_alias=AliasChoices("chat_id", "chatId"), serialization_alias="chatId", description="会话ID")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatHistoriesClearReqAuthProxyVariant1 | ChatHistoriesClearReqAuthProxyVariant2 | str | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy", description="代理身份的 JSON 字符串，例如 {\"tmbId\":\"团队成员ID\"} 或 {\"username\":\"用户名\"}")
 
 
@@ -467,7 +467,7 @@ class ChatHistoriesGetStatusReq(FastGPTRequestModel):
     """批量获取会话状态（生成中/已读） 请求参数（POST /core/chat/history/getHistoryStatus）"""
     app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，使用接口允许的请求头凭证鉴权。")
     chat_ids: list[str] = Field(validation_alias=AliasChoices("chat_ids", "chatIds"), serialization_alias="chatIds", description="需要刷新状态的会话 ID 列表")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -494,7 +494,7 @@ class ChatHistoriesListReq(FastGPTRequestModel):
     start_update_time: str | None = Field(default=None, validation_alias=AliasChoices("start_update_time", "startUpdateTime"), serialization_alias="startUpdateTime", description="更新时间开始")
     end_update_time: str | None = Field(default=None, validation_alias=AliasChoices("end_update_time", "endUpdateTime"), serialization_alias="endUpdateTime", description="更新时间结束")
     page_num: int | None = Field(default=None, validation_alias=AliasChoices("page_num", "pageNum"), serialization_alias="pageNum", description="页码，从 1 开始；传入 offset 时忽略")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -557,7 +557,7 @@ class ChatHistoriesMarkReadReq(FastGPTRequestModel):
     """标记会话已读 请求参数（POST /core/chat/history/markRead）"""
     app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，使用接口允许的请求头凭证鉴权。")
     chat_id: str = Field(validation_alias=AliasChoices("chat_id", "chatId"), serialization_alias="chatId", description="会话ID")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -568,7 +568,7 @@ class ChatHistoriesUpdateReq(FastGPTRequestModel):
     title: str | None = Field(default=None, description="标题")
     custom_title: str | None = Field(default=None, validation_alias=AliasChoices("custom_title", "customTitle"), serialization_alias="customTitle", description="自定义标题")
     top: bool | None = Field(default=None, description="是否置顶")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -577,7 +577,7 @@ class ChatInitReq(FastGPTRequestModel):
     app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，使用接口允许的请求头凭证鉴权。")
     chat_id: str = Field(validation_alias=AliasChoices("chat_id", "chatId"), serialization_alias="chatId", description="会话ID")
     load_custom_feedbacks: bool | None = Field(default=None, validation_alias=AliasChoices("load_custom_feedbacks", "loadCustomFeedbacks"), serialization_alias="loadCustomFeedbacks", description="是否加载自定义反馈")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatHistoriesClearReqAuthProxyVariant1 | ChatHistoriesClearReqAuthProxyVariant2 | str | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy", description="代理身份的 JSON 字符串，例如 {\"tmbId\":\"团队成员ID\"} 或 {\"username\":\"用户名\"}")
 
 
@@ -891,7 +891,7 @@ class ChatRecordsDeleteReq(FastGPTRequestModel):
     chat_id: str = Field(validation_alias=AliasChoices("chat_id", "chatId"), serialization_alias="chatId", description="会话 ID")
     content_id: str | None = Field(default=None, validation_alias=AliasChoices("content_id", "contentId"), serialization_alias="contentId", description="要删除的消息 ID")
     content_ids: list[str] | None = Field(default=None, validation_alias=AliasChoices("content_ids", "contentIds"), serialization_alias="contentIds", description="要删除的消息 ID 列表")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -906,7 +906,7 @@ class ChatRecordsGetCollectionQuotesReq(FastGPTRequestModel):
     initial_id: str | None = Field(default=None, validation_alias=AliasChoices("initial_id", "initialId"), serialization_alias="initialId", description="初始定位数据 ID")
     next_id: str | None = Field(default=None, validation_alias=AliasChoices("next_id", "nextId"), serialization_alias="nextId", description="向后翻页的游标 ID")
     prev_id: str | None = Field(default=None, validation_alias=AliasChoices("prev_id", "prevId"), serialization_alias="prevId", description="向前翻页的游标 ID")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -944,7 +944,7 @@ class ChatRecordsGetQuotesReq(FastGPTRequestModel):
     chat_item_data_id: str = Field(validation_alias=AliasChoices("chat_item_data_id", "chatItemDataId"), serialization_alias="chatItemDataId", description="对话消息 dataId")
     dataset_data_id_list: list[str] = Field(validation_alias=AliasChoices("dataset_data_id_list", "datasetDataIdList"), serialization_alias="datasetDataIdList", description="数据集数据 ID 列表")
     collection_id_list: list[str] = Field(validation_alias=AliasChoices("collection_id_list", "collectionIdList"), serialization_alias="collectionIdList", description="集合 ID 列表")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -968,7 +968,7 @@ class ChatRecordsGetResponseDataReq(FastGPTRequestModel):
     app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，使用接口允许的请求头凭证鉴权。")
     chat_id: str | None = Field(default=None, validation_alias=AliasChoices("chat_id", "chatId"), serialization_alias="chatId", description="会话ID")
     data_id: str = Field(validation_alias=AliasChoices("data_id", "dataId"), serialization_alias="dataId", description="对话数据ID")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatHistoriesClearReqAuthProxyVariant1 | ChatHistoriesClearReqAuthProxyVariant2 | str | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy", description="代理身份的 JSON 字符串，例如 {\"tmbId\":\"团队成员ID\"} 或 {\"username\":\"用户名\"}")
 
 
@@ -1172,7 +1172,7 @@ class ChatRecordsListReq(FastGPTRequestModel):
     type: Literal["normal", "outLink", "home"] | None = Field(default=None, description="获取类型，影响数据过滤规则")
     include_deleted: bool | None = Field(default=None, validation_alias=AliasChoices("include_deleted", "includeDeleted"), serialization_alias="includeDeleted", description="是否包含已删除的记录")
     page_num: int | None = Field(default=None, validation_alias=AliasChoices("page_num", "pageNum"), serialization_alias="pageNum", description="页码，从 1 开始；传入 offset 时忽略")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
@@ -1189,7 +1189,7 @@ class ChatRecordsListByAnchorReq(FastGPTRequestModel):
     load_custom_feedbacks: bool | None = Field(default=None, validation_alias=AliasChoices("load_custom_feedbacks", "loadCustomFeedbacks"), serialization_alias="loadCustomFeedbacks", description="是否加载自定义反馈")
     type: Literal["normal", "outLink", "home"] | None = Field(default=None, description="获取类型，影响数据过滤规则")
     include_deleted: bool | None = Field(default=None, validation_alias=AliasChoices("include_deleted", "includeDeleted"), serialization_alias="includeDeleted", description="是否包含已删除的记录")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
     page_size: int | None = Field(default=None, validation_alias=AliasChoices("page_size", "pageSize"), serialization_alias="pageSize", description="每页参考消息条数，默认 20，最多 500；为补齐轮次边界，实际返回条数可能略超")
     anchor: Any | None = Field(default=None, description="当前锚点（如 chunkIndex）")
@@ -1726,7 +1726,7 @@ class ChatStopReq(FastGPTRequestModel):
     """停止会话 请求参数（POST /v2/chat/stop）"""
     app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，使用接口允许的请求头凭证鉴权。")
     chat_id: str = Field(validation_alias=AliasChoices("chat_id", "chatId"), serialization_alias="chatId", description="会话ID")
-    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅普通应用的 API Key 调用支持。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
+    custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="仅应用 Key 支持，个人密钥不能传入。精确匹配对话的外部使用者 ID（outLinkUid），不匹配 tmbId；省略时保留原访问范围，传入时限制读取、修改及删除。最长 1024 字符，不接受空字符串或 null，不改变鉴权成员。")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 

@@ -52,30 +52,24 @@ async function userScope(w, context) {
   assert.deepEqual(status.list.map((r) => r.chatId).sort(), [f.chatId, same.chatId].sort());
   const personal = w.personal();
   await w.acl('A', w.W, roles.manage);
-  const own = await f.call(
-    '/core/chat/history/getHistories',
-    { appId: w.W, customUid: uid },
-    'POST',
-    personal
-  );
-  assert.deepEqual(
-    own.list.map((r) => r.chatId),
-    [f.chatId]
-  );
-  await draftFile(w, {
+  const history = '/core/chat/history/getHistories';
+  const own = await f.call(history, { appId: w.W }, 'POST', personal);
+  assert.ok(own.list.some((row) => row.chatId === f.chatId));
+  permissionDenied(await f.request(history, { appId: w.W, customUid: uid }, 'POST', personal));
+  const draft = await draftFile(w, {
     context,
     key: personal,
     target: { appId: w.W },
     chatId: legacyId,
     uid: w.c.actor('A').tmbId
   });
-  const draft = await draftFile(w, {
-    context,
-    key: personal,
-    target: { appId: w.W, customUid: uid },
-    chatId: f.chatId,
-    uid
-  });
+  permissionDenied(
+    await w.keyRequest(personal, '/api/core/chat/file/presignDraftChatFilePostUrl', {
+      ...draft,
+      chatId: f.chatId,
+      customUid: uid
+    })
+  );
   await w.denied(
     await w.keyRequest(w.Ka, '/api/core/chat/file/presignDraftChatFilePostUrl', draft)
   );

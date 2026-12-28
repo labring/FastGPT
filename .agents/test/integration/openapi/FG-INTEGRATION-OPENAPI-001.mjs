@@ -13,7 +13,13 @@ async function execute(context) {
   const c = createScenario(context);
   const appId = required(c.fixture.apps?.identity, 'apps.identity');
   const a = required(c.actor('A').tmbId, 'actors.A.tmbId');
-  await c.keyInfo('A');
+  if (['C1', 'C2', 'C3', 'C4'].includes(context.itemId)) {
+    const key = await c.keyInfo('identityApp');
+    if (key.type !== 'app' || String(key.appId) !== appId || String(key.tmbId) !== a)
+      throw new Blocked('identityApp 必须是归属 A 且绑定 W 的应用 Key');
+  } else if ((await c.keyInfo('A')).type === 'app') {
+    throw new Blocked('A 必须使用个人密钥');
+  }
   if (['C5', 'C6', 'C7', 'C8'].includes(context.itemId)) await c.keyInfo('proxy');
   if (['C4', 'C5', 'C6', 'C7', 'C8'].includes(context.itemId)) {
     const b = await c.memberInfo(required(c.actor('B').tmbId, 'B.tmbId'));
@@ -37,7 +43,14 @@ async function execute(context) {
     );
     const target = options.appId ?? appId;
     await c.snapshot(target, [chatId]);
-    const response = await c.completion({ appId, ...options, uid: value, chatId, question });
+    const response = await c.completion({
+      appId,
+      role: 'identityApp',
+      ...options,
+      uid: value,
+      chatId,
+      question
+    });
     success(response);
     assert.equal(
       response.text,
@@ -133,9 +146,11 @@ async function execute(context) {
       const b = required(c.actor('B').tmbId, 'actors.B.tmbId');
       const x = required(c.fixture.apps?.deniedForA, 'apps.deniedForA');
       await allowed({ appId: x, role: 'proxy', uid: undefined, authProxy: { tmbId: b }, tmbId: b });
+      await allowed({ role: 'A', uid: undefined });
+      for (const customUid of [uid, '']) await denied({ body: { customUid } });
       await denied({ appId: x, body: { customUid: b } });
       await denied({ keyValue: 'fastgpt-invalid-' + c.run, body: { customUid: uid } });
-      return 'B 正向访问成立，A 的 customUid 不授予 B 权限；无效 Key 不执行工作流';
+      return 'B 正向访问成立，个人密钥省略 customUid 成功，传入时拒绝；无效 Key 不执行工作流';
     }
     case 'C7': {
       const b = c.actor('B');

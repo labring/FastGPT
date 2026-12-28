@@ -122,14 +122,18 @@ asyncio.run(main())
 业务后端通常全局维护一个客户端实例，再按当前登录用户派生轻量级实例。`with_identity` 会复用父客户端的底层 `httpx` 连接池，同时按接口契约自动将身份参数注入 JSON 请求体或 URL 查询参数：
 
 ```python
-# 1. 应用 Key 或个人 Key 场景：使用 custom_uid 标识外部业务用户
-user_client = client.with_identity(custom_uid="tenant-01:user-42")
+# 1. 仅限应用 Key：使用 custom_uid 标识外部业务用户
+app_client = client.with_options(api_key=os.environ["FASTGPT_APP_KEY"])
+user_client = app_client.with_identity(custom_uid="tenant-01:user-42")
 histories = user_client.chat.histories.list(page_size=20)
 
 # 2. 团队所有者开启身份代理后的个人 Key 场景：使用 auth_proxy 代理团队成员
 # 详细权限规则参见身份代理文档
-member_client = client.with_identity(auth_proxy={"username": "alice"})
+personal_client = client.with_options(api_key=os.environ["FASTGPT_PERSONAL_KEY"])
+member_client = personal_client.with_identity(auth_proxy={"username": "alice"})
 ```
+
+仅应用 Key 支持 `custom_uid`，个人密钥不能传入。使用 `auth_proxy` 时，请换用已开启代理权限的个人密钥。
 
 `custom_uid` 与 `auth_proxy` 严格互斥；若同时传递，SDK 会在发请求前抛出校验错误。身份代理说明参见 [身份代理机制](/openapi/identity-proxy)。
 
@@ -148,9 +152,8 @@ detail = client.datasets.detail(
     },
 )
 
-# 在支持身份隔离的对话接口中单次覆盖 custom_uid；使用个人 Key 时也可传 app_id 切换应用
-reply = client.chat.completions_v2(
-    app_id="68ad85a7463006c963799a01",  # 需个人 Key；应用 Key 省略即可
+# 此请求使用应用 Key
+reply = app_client.chat.completions_v2(
     chat_id="chat_001",
     messages=[{"role": "user", "content": "Hello"}],
     request_options={"custom_uid": "tenant-01:user-42"},
