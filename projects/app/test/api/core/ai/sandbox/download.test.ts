@@ -3,16 +3,19 @@ import { StreamCall } from '@test/utils/request';
 import { withDownloadTicket } from '@test/utils/exportDownload';
 import download from '@/pages/api/core/ai/sandbox/download';
 import sign from '@/pages/api/core/ai/sandbox/export/getDownloadTicket';
-import type { NextApiResponse } from 'next';
-import type { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
-import { Writable } from 'node:stream';
-import { EventEmitter } from 'node:events';
+import { createStreamingNextHttpContext } from '@test/utils/httpFixture';
+import { createTestSandboxPair } from '@fastgpt/service/test/core/ai/sandbox/application/runtime/testFixtures';
+import type { addDirectoryToArchive } from '@fastgpt/service/core/ai/sandbox/application/file';
+import exportDirectory, { writeDirectoryArchiveResponse } from '@/pages/api/core/ai/sandbox/export';
+import { ZipArchive } from 'archiver';
+import { once } from 'node:events';
+import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   getClient: vi.fn(),
   resolveTarget: vi.fn(),
-  addDirectoryToArchive: vi.fn()
+  addDirectoryToArchive: vi.fn<typeof addDirectoryToArchive>()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -26,83 +29,69 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/file', () => ({
   resolveSandboxDownloadTarget: mocks.resolveTarget
 }));
 
-class FakeArchive extends EventEmitter {
-  pipe = vi.fn((res: Writable) => res.end());
-  unpipe = vi.fn();
-  finalize = vi.fn(async () => undefined);
-  destroy = vi.fn();
-}
-
-import exportDirectory, { writeDirectoryArchiveResponse } from '@/pages/api/core/ai/sandbox/export';
-
 beforeEach(() => {
   vi.clearAllMocks();
 });
+
 describe('writeDirectoryArchiveResponse', () => {
-  it('pipes and finalizes the directory archive', async () => {
-    const archive = new FakeArchive();
-    const res = new Writable() as NextApiResponse;
-    const sandbox = {} as SandboxClient;
-    mocks.addDirectoryToArchive.mockResolvedValueOnce(undefined);
+  function createDownload() {
+    const { res, getRawResponseText } = createStreamingNextHttpContext();
+    const { sandboxClient: sandbox } = createTestSandboxPair();
+    const archive = new ZipArchive();
+    const write = () =>
+      writeDirectoryArchiveResponse({ sandbox, archive, res, path: '/workspace' });
+    return { res, archive, write, getRawResponseText };
+  }
 
-    await writeDirectoryArchiveResponse({
-      sandbox,
-      archive: archive as any,
-      res,
-      path: '/workspace'
+  it('streams a finalized ZIP through the HTTP response', async () => {
+    const { res, write, getRawResponseText } = createDownload();
+    mocks.addDirectoryToArchive.mockImplementationOnce(async ({ archive, dirPath }) => {
+      expect(dirPath).toBe('/workspace');
+      archive.append(Readable.from(['hello']), { name: 'sample.txt' });
     });
-
-    expect(archive.pipe).toHaveBeenCalledWith(res);
-    expect(mocks.addDirectoryToArchive).toHaveBeenCalledWith({
-      sandbox,
-      archive,
-      dirPath: '/workspace',
-      archivePath: '',
-      signal: expect.any(AbortSignal)
-    });
-    expect(archive.finalize).toHaveBeenCalledTimes(1);
-    expect(archive.destroy).not.toHaveBeenCalled();
+    await write();
+    expect(res.writableFinished).toBe(true);
+    expect(getRawResponseText()).toContain('sample.txt');
+    expect(getRawResponseText()).toContain('PK\x05\x06');
   });
 
-  it('cancels the directory reader on response errors and removes its listeners', async () => {
-    const archive = new FakeArchive();
-    const res = new Writable() as NextApiResponse;
-    const outputError = new Error('connection failed');
-    mocks.addDirectoryToArchive.mockImplementationOnce(async ({ signal }) => {
-      res.emit('error', outputError);
-      expect(signal.reason).toBe(outputError);
-    });
-    await expect(
-      writeDirectoryArchiveResponse({
-        sandbox: {} as SandboxClient,
-        archive: archive as any,
-        res,
-        path: '/workspace'
-      })
-    ).rejects.toBe(outputError);
-    expect(archive.finalize).not.toHaveBeenCalled();
-    expect(res.listenerCount('error')).toBe(0);
-  });
+  it.each(['error', 'close'])(
+    'cancels the directory reader on response %s and removes listeners',
+    async (event) => {
+      const { res, archive, write } = createDownload();
+      const finalize = vi.spyOn(archive, 'finalize');
+      const outputError = new Error('connection failed');
+      const errorListeners = res.listenerCount('error');
+      const closeListeners = res.listenerCount('close');
+      mocks.addDirectoryToArchive.mockImplementationOnce(async ({ signal }) => {
+        if (event === 'error') {
+          expect(() => res.emit('error', outputError)).not.toThrow();
+          expect(signal?.reason).toBe(outputError);
+        } else {
+          const closed = once(res, 'close');
+          res.destroy();
+          await closed;
+          expect(signal?.aborted).toBe(true);
+        }
+      });
+      if (event === 'error') await expect(write()).rejects.toBe(outputError);
+      else await expect(write()).rejects.toMatchObject({ name: 'AbortError' });
+      expect(finalize).not.toHaveBeenCalled();
+      expect(archive.destroyed).toBe(true);
+      expect(res.listenerCount('error')).toBe(errorListeners);
+      expect(res.listenerCount('close')).toBe(closeListeners);
+    }
+  );
 
   it('rejects archive errors instead of throwing from the event listener', async () => {
-    const archive = new FakeArchive();
-    const res = new Writable() as NextApiResponse;
-    const sandbox = {} as SandboxClient;
+    const { archive, write } = createDownload();
     const archiveError = new Error('zip failed');
-    mocks.addDirectoryToArchive.mockImplementationOnce(async () => {
-      archive.emit('error', archiveError);
+    mocks.addDirectoryToArchive.mockImplementationOnce(async ({ signal }) => {
+      expect(() => archive.emit('error', archiveError)).not.toThrow();
+      expect(signal?.reason).toBe(archiveError);
     });
-
-    await expect(
-      writeDirectoryArchiveResponse({
-        sandbox,
-        archive: archive as any,
-        res,
-        path: '/workspace'
-      })
-    ).rejects.toThrow('zip failed');
-
-    expect(archive.destroy).toHaveBeenCalledTimes(1);
+    await expect(write()).rejects.toBe(archiveError);
+    expect(archive.destroyed).toBe(true);
   });
 });
 

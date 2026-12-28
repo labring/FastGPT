@@ -1,6 +1,7 @@
 import {
   assertExportScope,
   createExportTicket,
+  type ExportDownloadContext,
   nativeDownloadOptions
 } from '@fastgpt/service/common/http/exportTicket';
 import { exportPaths } from '@fastgpt/global/openapi/download';
@@ -89,11 +90,12 @@ export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
     data: { body, locale: getLocale(req), filename }
   };
 });
-async function handler(
-  req: ApiRequestProps,
-  res: NextApiResponse,
-  { scope, data }: { scope: string[]; data: z.output<typeof schema> }
-) {
+async function handler({
+  req,
+  res,
+  scope,
+  data
+}: ExportDownloadContext<ApiRequestProps, NextApiResponse, z.output<typeof schema>>) {
   const { locale, filename } = data;
   const {
     appId: requestedAppId,
@@ -168,12 +170,17 @@ async function handler(
     ReturnType<typeof extendChatPublishSources<AppChatLogExportDoc>>
   >[number];
 
-  const renderRow = (
-    doc: ExportRenderRow,
-    itemStats: ExportChatItemBatchStats | undefined,
-    responsePoints: number,
-    memberDisplayMap: Awaited<ReturnType<typeof getTeamMemberMap>>
-  ) => {
+  const renderRow = ({
+    doc,
+    itemStats,
+    responsePoints,
+    memberDisplayMap
+  }: {
+    doc: ExportRenderRow;
+    itemStats: ExportChatItemBatchStats | undefined;
+    responsePoints: number;
+    memberDisplayMap: Awaited<ReturnType<typeof getTeamMemberMap>>;
+  }) => {
     const createdTime = doc.createTime
       ? formatDateWithOffset({
           time: doc.createTime,
@@ -306,12 +313,12 @@ async function handler(
       })
     ]);
     for (const row of rows) {
-      yield renderRow(
-        row,
-        itemStatsMap.get(row.chatId),
-        responsePointsMap.get(row.chatId) ?? 0,
+      yield renderRow({
+        doc: row,
+        itemStats: itemStatsMap.get(row.chatId),
+        responsePoints: responsePointsMap.get(row.chatId) ?? 0,
         memberDisplayMap
-      );
+      });
     }
   }
 

@@ -1,5 +1,5 @@
 import type { NextApiHandler } from '@fastgpt/next/type';
-import { DownloadTicketSchema } from '@fastgpt/global/openapi/download';
+import { GetDownloadTicketDatasetCollectionsResponseSchema } from '@fastgpt/global/openapi/core/dataset/collection/batchDownloadApi';
 import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 
 /** 走真实签票和消费，适配公共 NextAPI 测试入口和直接调用 handler 的套件。 */
@@ -17,7 +17,7 @@ export function withDownloadTicket(sign: NextApiHandler, download: NextApiHandle
       }
       return result;
     }
-    const { ticket } = DownloadTicketSchema.parse(
+    const { ticket } = GetDownloadTicketDatasetCollectionsResponseSchema.parse(
       result && typeof result === 'object' && 'data' in result ? result.data : result
     );
     return download({ ...req, method: 'GET', query: { ticket }, body: undefined }, res);

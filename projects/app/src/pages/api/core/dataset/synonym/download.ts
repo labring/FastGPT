@@ -1,14 +1,17 @@
 import {
   assertExportScope,
   createExportTicket,
+  type ExportDownloadContext,
   nativeDownloadOptions
 } from '@fastgpt/service/common/http/exportTicket';
 import { exportPaths } from '@fastgpt/global/openapi/download';
-import type { z } from 'zod';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
-import { DownloadDatasetSynonymBodySchema } from '@fastgpt/global/openapi/core/dataset/synonym/api';
+import {
+  DownloadDatasetSynonymBodySchema,
+  type DownloadDatasetSynonymBody
+} from '@fastgpt/global/openapi/core/dataset/synonym/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   assertDatasetSynonymEnabled,
@@ -16,10 +19,11 @@ import {
 } from '@fastgpt/service/core/dataset/synonym/service';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { writeXlsxResponse } from '@fastgpt/service/common/file/xlsx/response';
+import { iterateExportPages, writeXlsxResponse } from '@fastgpt/service/common/file/xlsx/response';
 import { getSynonymExportRows } from '@fastgpt/service/core/dataset/synonym/utils';
 
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo.type';
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
 import { XLSX_MAX_COLUMNS } from '@fastgpt/global/common/file/xlsx/workbook';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -47,37 +51,32 @@ export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
   const { scope } = await authorize(req, body.id);
   return { scope, data: body };
 });
-async function handler(
-  req: ApiRequestProps,
-  res: NextApiResponse,
-  {
-    scope,
-    data: { id }
-  }: { scope: string[]; data: z.output<typeof DownloadDatasetSynonymBodySchema> }
-) {
+async function handler({
+  req,
+  res,
+  scope,
+  data: { id }
+}: ExportDownloadContext<ApiRequestProps, NextApiResponse, DownloadDatasetSynonymBody>) {
   const current = await authorize(req, id);
   assertExportScope(scope, current.scope);
   const { config, teamId } = current;
   const repo = injectRepo(DatasetSynonymMappingRepoToken);
-  if (!repo.findExportPage) throw new Error('Synonym export pagination unavailable');
+  const filter = { teamId, datasetId: config.datasetId, fileVersion: config.version };
   const findExportPage = repo.findExportPage;
   function checkConnection(signal?: AbortSignal) {
     if (res.destroyed) throw new Error('Download closed');
     signal?.throwIfAborted();
   }
   async function* pages(signal?: AbortSignal) {
-    let cursor: string | undefined;
-    do {
-      checkConnection(signal);
-      const page = await findExportPage({
-        teamId,
-        datasetId: config.datasetId,
-        fileVersion: config.version,
-        cursor
-      });
-      cursor = page.nextCursor;
-      yield page.items;
-    } while (cursor !== undefined);
+    yield* iterateExportPages({
+      byCursor: findExportPage && ((cursor) => findExportPage({ ...filter, cursor })),
+      byOffset: async (offset, limit) => {
+        const { list, total } = await repo.searchPage({ ...filter, offset, limit });
+        return { items: list, total };
+      },
+      pageSize: MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
+      checkConnection: () => checkConnection(signal)
+    });
     checkConnection(signal);
     const latest = await datasetSynonymService.getConfigById({ id, useReadReplica: false });
     if (

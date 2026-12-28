@@ -8,12 +8,6 @@ import {
   GetDownloadTicketDatasetCollectionsResponseSchema
 } from './core/dataset/collection/batchDownloadApi';
 
-// POST */getDownloadTicket 与 GET * 共用原文件下载的短效凭证和附件格式。
-export const DownloadTicketSchema = GetDownloadTicketDatasetCollectionsResponseSchema;
-export type DownloadTicket = z.infer<typeof DownloadTicketSchema>;
-export const DownloadQuerySchema = BatchDownloadDatasetCollectionsQuerySchema;
-export type DownloadQuery = z.infer<typeof DownloadQuerySchema>;
-
 export const exportPaths = {
   exportLogs: '/core/app/logs/exportLogs',
   exportAll: '/core/dataset/exportAll',
@@ -58,7 +52,9 @@ export function createExportPaths({
         responses: {
           200: {
             description: '60 秒内可用的一次性下载凭证',
-            content: { 'application/json': { schema: DownloadTicketSchema } }
+            content: {
+              'application/json': { schema: GetDownloadTicketDatasetCollectionsResponseSchema }
+            }
           },
           400: { description: '参数或导出条件不满足' },
           ...conflicts
@@ -70,7 +66,7 @@ export function createExportPaths({
         summary,
         description: '原子消费凭证，复核实时权限后下载。失效时需重新申请。',
         tags,
-        requestParams: { query: DownloadQuerySchema },
+        requestParams: { query: BatchDownloadDatasetCollectionsQuerySchema },
         responses: {
           200: {
             description: zip ? 'ZIP 文件流' : 'XLSX 文件流',

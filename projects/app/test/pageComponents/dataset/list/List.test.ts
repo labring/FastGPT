@@ -77,7 +77,7 @@ it('allows retry after a rejected backup and releases the loading overlay on nav
     await submit();
     expect(mocks.post).toHaveBeenCalledTimes(2);
     const frame = document.querySelector('iframe');
-    expect(frame?.src).toContain('/api/core/dataset/exportAll?ticket=backup');
+    expect(frame?.srcdoc).toContain('/api/core/dataset/exportAll?ticket=backup');
     expect(useSystemStore.getState().loading).toBe(true);
     await act(async () => root.render(null));
     expect(useSystemStore.getState().loading).toBe(false);

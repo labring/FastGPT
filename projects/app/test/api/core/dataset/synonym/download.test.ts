@@ -1,17 +1,19 @@
 vi.mock('@fastgpt/dal/db/container', async (load) => ({
   ...(await load<typeof import('@fastgpt/dal/db/container')>()),
-  injectRepo: () => ({ findExportPage: mockGetDatasetSynonymMappings })
+  injectRepo: mockInjectRepo
 }));
 import { StreamCall } from '@test/utils/request';
 import { readXlsxRows } from '@test/utils/xlsx';
 import { XLSX_CONTENT_TYPE } from '@fastgpt/global/common/file/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockGetConfigById, mockAuthDataset, mockGetDatasetSynonymMappings } = vi.hoisted(() => ({
-  mockGetConfigById: vi.fn(),
-  mockAuthDataset: vi.fn(),
-  mockGetDatasetSynonymMappings: vi.fn()
-}));
+const { mockGetConfigById, mockAuthDataset, mockGetDatasetSynonymMappings, mockInjectRepo } =
+  vi.hoisted(() => ({
+    mockInjectRepo: vi.fn(),
+    mockGetConfigById: vi.fn(),
+    mockAuthDataset: vi.fn(),
+    mockGetDatasetSynonymMappings: vi.fn()
+  }));
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
@@ -36,6 +38,7 @@ const datasetId = '68ee0bd23d17260b7829b134';
 describe('dataset synonym download API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockInjectRepo.mockReturnValue({ findExportPage: mockGetDatasetSynonymMappings });
     mockAuthDataset.mockResolvedValue({ teamId, tmbId: teamId });
     mockGetDatasetSynonymMappings.mockResolvedValue({
       items: [{ standardizedTerm: '退款', synonymTerms: ['退,款'] }]
@@ -80,6 +83,28 @@ describe('dataset synonym download API', () => {
       ['A', 'a', ''],
       ['B', 'b', 'c']
     ]);
+  });
+
+  it('uses version-scoped search pages on both passes without the optional export cursor', async () => {
+    mockGetConfigById.mockResolvedValue({ teamId, datasetId, version: 3, enabled: true });
+    const searchPage = vi.fn(async ({ offset }: { offset: number }) => ({
+      total: 101,
+      list: offset
+        ? [{ standardizedTerm: 'B', synonymTerms: ['b', 'c'] }]
+        : Array.from({ length: 100 }, (_, i) => ({
+            standardizedTerm: 'A' + i,
+            synonymTerms: ['a']
+          }))
+    }));
+    mockInjectRepo.mockReturnValue({ searchPage });
+    const result = await StreamCall(downloadHandler, { body: { id: synonymId } });
+    expect(searchPage.mock.calls.map(([query]) => query)).toEqual(
+      [0, 100, 0, 100].map((offset) => ({ teamId, datasetId, fileVersion: 3, offset, limit: 100 }))
+    );
+    const rows = readXlsxRows(result.buffer);
+    expect(rows).toHaveLength(102);
+    expect(rows[0]).toEqual(['标准术语', '同义词', '同义词']);
+    expect(rows.at(-1)).toEqual(['B', 'b', 'c']);
   });
 
   it.each(['legacy.csv', 'legacy.xls', 'legacy.xlsx'])(

@@ -32,7 +32,7 @@ it('binds purpose and credentials, accepts 50,000 IDs and admits one concurrent 
   expect(JSON.stringify(saved)).not.toContain('test-session');
   const writer = vi.fn(async () => {});
   const download = createExportTicket({ path: exportPaths.audit, schema }).download(
-    async (_req, _res, { scope, data }) => {
+    async ({ scope, data }) => {
       assertExportScope(scope, ['team', 'member']);
       expect(data).toEqual(ids);
       await writer();
@@ -71,7 +71,7 @@ it('retains an unreserved ticket, clears attachment headers on failure and never
   ).rejects.toThrow('busy');
   const [req, res] = request(ticket);
   await expect(
-    issuer.download(async (_req, res, { consume }) => {
+    issuer.download(async ({ res, consume }) => {
       await consume();
       res.setHeader('Content-Disposition', 'attachment');
       res.setHeader('Content-Length', 100);
@@ -106,7 +106,7 @@ it('does not let another API key take a ticket or override a fixed selection', a
     createNextHttpContext({ headers: credentials }).req
   );
   const write = vi.fn(async () => {});
-  const download = api.download(async (_req, _res, { scope, data }) => {
+  const download = api.download(async ({ scope, data }) => {
     assertExportScope(scope, ['team', 'actor']);
     expect(data).toEqual(['selected']);
     await write();

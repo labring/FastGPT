@@ -568,13 +568,14 @@ describe('useUsageFilterController', () => {
   });
 
   it('ignores a late conflict refresh after a new export with identical filters', async () => {
-    await act(async () => controller.exportUsage(mapping));
+    mocks.downloadFetch.mockRejectedValueOnce(new Error('USAGE_PERMISSION_CHANGED'));
     const refresh = Promise.withResolvers<UsageFilterOptionsResponse>();
     mocks.options.mockClear().mockReturnValueOnce(refresh.promise);
     mocks.toast.mockClear();
-    const pending = mocks.downloadFetch.mock.calls[0][1].onLateError(
-      new Error('USAGE_PERMISSION_CHANGED')
-    );
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = controller.exportUsage(mapping);
+    });
     expect(mocks.options).toHaveBeenCalledOnce();
     await act(async () => controller.exportUsage(mapping));
     await act(async () => {

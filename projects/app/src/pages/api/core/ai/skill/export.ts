@@ -1,17 +1,20 @@
 import {
   assertExportScope,
   createExportTicket,
+  type ExportDownloadContext,
   nativeDownloadOptions
 } from '@fastgpt/service/common/http/exportTicket';
 import { exportPaths } from '@fastgpt/global/openapi/download';
-import type { z } from 'zod';
 import { ZipArchive } from 'archiver';
 import { NextAPI } from '@/service/middleware/entry';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { ExportSkillBodySchema } from '@fastgpt/global/openapi/core/ai/skill/api';
+import {
+  ExportSkillBodySchema,
+  type ExportSkillBody
+} from '@fastgpt/global/openapi/core/ai/skill/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -58,15 +61,13 @@ export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
   const { scope } = await authorize(req, body.skillId);
   return { scope, data: body };
 });
-async function handler(
-  req: ApiRequestProps,
-  res: ApiResponseType,
-  {
-    scope,
-    data: { skillId },
-    consume
-  }: { scope: string[]; data: z.output<typeof ExportSkillBodySchema>; consume: () => Promise<void> }
-) {
+async function handler({
+  req,
+  res,
+  scope,
+  data: { skillId },
+  consume
+}: ExportDownloadContext<ApiRequestProps, ApiResponseType, ExportSkillBody>) {
   const current = await authorize(req, skillId);
   assertExportScope(scope, current.scope);
   const { teamId, tmbId, skill } = current;

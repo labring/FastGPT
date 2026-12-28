@@ -46,12 +46,51 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function fail(frame: HTMLIFrameElement) {
-  Object.defineProperty(frame, 'contentDocument', {
-    value: { body: { textContent: JSON.stringify({ message: 'denied' }) } }
-  });
+// jsdom 不会加载 srcdoc，分别模拟附件保留空白文档和 JSON 替换文档后的外层 load。
+function respond(frame: HTMLIFrameElement, message?: string) {
+  const doc = frame.contentDocument!;
+  const target = doc.createElement('iframe');
+  doc.body.appendChild(target);
+  if (message) target.contentDocument!.body.textContent = JSON.stringify({ message });
   frame.dispatchEvent(new dom.window.Event('load'));
 }
+
+it.each(['attachment', 'json'])(
+  'keeps the original slow %s request until response and allows retry',
+  async (kind) => {
+    const start = () => download({ path: 'reports' }, { key: 'reports' });
+    const first = start();
+    const error = vi.fn();
+    const observed = first.catch(error);
+    await vi.advanceTimersByTimeAsync(3500);
+    const frame = document.querySelector('iframe')!;
+    expect(start()).toBe(first);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(mocks.post).toHaveBeenCalledOnce();
+    expect(document.querySelectorAll('iframe')).toHaveLength(1);
+    expect(mocks.toast).not.toHaveBeenCalled();
+    respond(frame, kind === 'json' ? 'first denied' : undefined);
+    await observed;
+    if (kind === 'json') {
+      expect(error).toHaveBeenCalledExactlyOnceWith(new Error('first denied'));
+      expect(mocks.toast).not.toHaveBeenCalled();
+    } else {
+      expect(error).not.toHaveBeenCalled();
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({
+        status: 'success',
+        title: 'common:download_started'
+      });
+    }
+    expect(frame.isConnected).toBe(false);
+    const retry = start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+    respond(document.querySelector('iframe')!);
+    await retry;
+    expect(document.querySelector('iframe')).toBeNull();
+  }
+);
+
 it('shares double clicks, keeps directory handoffs independent and never includes business data in URLs', async () => {
   const start = (path: string) => download({ path }, { key: path });
   const first = start('one');
@@ -65,18 +104,14 @@ it('shares double clicks, keeps directory handoffs independent and never include
   });
   const frames = document.querySelectorAll('iframe');
   expect(frames).toHaveLength(2);
-  expect(frames[0].src).toBe(
-    'https://example.com/prefix/api/core/ai/sandbox/export?ticket=a%2Bb%26c'
-  );
+  expect(frames[0].srcdoc).toContain('/prefix/api/core/ai/sandbox/export?ticket=a%2Bb%26c');
   expect(frames[0].referrerPolicy).toBe('no-referrer');
-  fail(frames[0]);
+  respond(frames[0], 'denied');
   await expect(first).rejects.toThrow('denied');
-  await vi.advanceTimersByTimeAsync(3000);
+  expect(frames[1].isConnected).toBe(true);
+  respond(frames[1]);
   await second;
   expect(mocks.toast).toHaveBeenCalledOnce();
-  expect(frames[1].isConnected).toBe(true);
-  fail(frames[1]);
-  expect(mocks.toast).toHaveBeenLastCalledWith({ status: 'error', title: 'denied' });
   expect(document.querySelector('iframe')).toBeNull();
 });
 it('limits directory handoffs and skips queued paths after a session change', async () => {
@@ -86,11 +121,19 @@ it('limits directory handoffs and skips queued paths after a session change', as
   const posted = () => mocks.post.mock.calls.map(([{ body }]) => body.path);
   expect(posted()).toEqual(['a', 'b']);
   expect(document.querySelectorAll('iframe')).toHaveLength(2);
-  await vi.advanceTimersByTimeAsync(3000);
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(posted()).toEqual(['a', 'b']);
+  document.querySelectorAll('iframe').forEach((frame) => respond(frame));
+  await vi.advanceTimersByTimeAsync(1);
   expect(posted()).toEqual(['a', 'b', 'c', 'd']);
+  const old = document.querySelectorAll('iframe');
   act(() => root.render(React.createElement(Harness, { scope: 'next' })));
   const next = start('e');
-  await vi.advanceTimersByTimeAsync(3000);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(old[0].isConnected).toBe(true);
+  respond(old[0], 'stale');
+  respond(old[1]);
+  respond(document.querySelector('iframe')!);
   await Promise.all([...requests, next]);
   expect(posted()).toEqual(['a', 'b', 'c', 'd', 'e']);
   expect(mocks.toast).toHaveBeenCalledTimes(3);
@@ -101,13 +144,15 @@ it('ignores a delayed ticket when the same component switches to a new resource'
   act(() => root.render(React.createElement(Harness, { scope: 'new' })));
   mocks.post.mockResolvedValueOnce(response('new-ticket'));
   const next = download({ chatId: 'new' });
-  await vi.advanceTimersByTimeAsync(3000);
-  await Promise.all([previous, next]);
+  await vi.advanceTimersByTimeAsync(1);
+  await previous;
   expect(mocks.post).toHaveBeenCalledTimes(2);
   expect(document.querySelectorAll('iframe')).toHaveLength(1);
   const frame = document.querySelector('iframe')!;
-  expect(frame.src).toContain('?ticket=new-ticket');
+  expect(frame.srcdoc).toContain('?ticket=new-ticket');
+  const timeout = expect(next).rejects.toThrow('dataset:archive.download_failed');
   await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  await timeout;
   expect(frame.isConnected).toBe(false);
   expect(frame.onload).toBeNull();
   expect(frame.onerror).toBeNull();
@@ -118,10 +163,11 @@ it('does not merge a new filter submission with a stale one', async () => {
   const previous = download({}, { isCurrent: () => active });
   active = false;
   const next = download();
-  await vi.advanceTimersByTimeAsync(3000);
-  await Promise.all([previous, next]);
+  await vi.advanceTimersByTimeAsync(1);
   expect(mocks.post).toHaveBeenCalledTimes(2);
   expect(document.querySelectorAll('iframe')).toHaveLength(1);
+  respond(document.querySelector('iframe')!);
+  await Promise.all([previous, next]);
 });
 
 it('can retry after precheck failure and ignores signing responses after unmount', async () => {

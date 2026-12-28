@@ -342,7 +342,7 @@ export const useUsageFilterController = ({
         pending: true
       };
       exportRef.current = submission;
-      // 下载交接后仍可能收到 409，同一筛选再次提交也须使旧的校验结果失效。
+      // 409 触发的范围刷新可能晚于下一次导出，同一筛选重试也须使旧校验失效。
       const isExportCurrent = () => exportRef.current === submission && submission.isCurrent();
       const requestCommonFilters = commonFilters;
       setExporting(true);
@@ -387,10 +387,10 @@ export const useUsageFilterController = ({
             subjectFilter: stateRef.current.subject,
             expectedScope: stateRef.current.scope
           },
-          { isCurrent: isExportCurrent, onLateError: handleError }
+          { isCurrent: isExportCurrent }
         );
       } catch (cause) {
-        await handleError(cause);
+        return handleError(cause);
       } finally {
         submission.pending = false;
         if (exportRef.current === submission) setExporting(false);

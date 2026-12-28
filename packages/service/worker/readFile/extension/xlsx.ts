@@ -82,7 +82,7 @@ export const readXlsxRawText = async (
   { sparseRows = false }: { sparseRows?: boolean } = {}
 ): Promise<ReadFileResponse> => {
   const { maxCells, ...limits } = getXlsxParseLimits(buffer.length);
-  if (sparseRows) await checkSparseWorkbook(buffer, buffer.length);
+  if (sparseRows) await checkSparseWorkbook({ buffer, sizeBytes: buffer.length });
   else await preflightXlsx({ buffer, limits: { ...limits, maxCells } });
 
   const workbook = XLSX.read(buffer, {
@@ -313,13 +313,18 @@ export async function validateDatasetBackupFile({
   sizeBytes: number;
   signal: AbortSignal;
 }) {
-  await checkSparseWorkbook(filePath, sizeBytes, signal);
+  await checkSparseWorkbook({ buffer: filePath, sizeBytes, signal });
 }
-async function checkSparseWorkbook(
-  buffer: Buffer | string,
-  sizeBytes: number,
-  signal?: AbortSignal
-) {
+
+async function checkSparseWorkbook({
+  buffer,
+  sizeBytes,
+  signal
+}: {
+  buffer: Buffer | string;
+  sizeBytes: number;
+  signal?: AbortSignal;
+}) {
   const { maxCells, ...limits } = getXlsxParseLimits(sizeBytes);
   // 旧备份会显式写空格。XML 扫描保留默认解析容量和一行表头的余量，实际数据另计。
   const maxCellElements = Math.min(

@@ -5,11 +5,11 @@ import {
   redisCacheAdapter,
   type RedisCacheAdapter
 } from '@fastgpt/dal/redis/adapter';
+import type { ExportPath } from '@fastgpt/global/openapi/download';
 import {
-  DownloadQuerySchema,
-  DownloadTicketSchema,
-  type ExportPath
-} from '@fastgpt/global/openapi/download';
+  BatchDownloadDatasetCollectionsQuerySchema,
+  GetDownloadTicketDatasetCollectionsResponseSchema
+} from '@fastgpt/global/openapi/core/dataset/collection/batchDownloadApi';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type { NodeApiRequest, NodeApiResponse } from '../../types/http';
 import { readRequestSessionCredentials } from '../../support/user/session/http';
@@ -26,13 +26,33 @@ export function assertExportScope(expected: string[], current: string[]) {
 }
 
 /** 凭证仅参与摘要，不入库。匿名外链没有登录凭证，由业务复核已验证的分享、访客与会话。 */
-function ticketKey(req: NodeApiRequest, path: ExportPath, ticket: string) {
+function ticketKey({
+  req,
+  path,
+  ticket
+}: {
+  req: NodeApiRequest;
+  path: ExportPath;
+  ticket: string;
+}) {
   const { channel, accessToken } = readRequestSessionCredentials(req);
   const digest = createHash('sha256')
     .update(JSON.stringify([path, channel, accessToken, req.headers?.authorization, ticket]))
     .digest('hex');
   return asRedisLogicalKey('export:ticket:' + digest);
 }
+
+type ExportPayload<Data> = { scope: string[]; data: Data };
+
+export type ExportDownloadContext<
+  Request extends NodeApiRequest,
+  Response extends NodeApiResponse,
+  Data
+> = ExportPayload<Data> & {
+  req: Request;
+  res: Response;
+  consume: () => Promise<void>;
+};
 
 /** 路由显式提供有界快照及实时复核。原文件归档保留独立的键空间和租约语义。 */
 export function createExportTicket<T extends z.ZodType>({
@@ -51,7 +71,7 @@ export function createExportTicket<T extends z.ZodType>({
   });
   return {
     sign<Request extends NodeApiRequest>(
-      prepare: (req: Request) => Promise<{ scope: string[]; data: z.input<T> }>
+      prepare: (req: Request) => Promise<ExportPayload<z.input<T>>>
     ) {
       return async (req: Request) => {
         if (req.method !== 'POST') throw new ApiHttpError(405, 'Method not allowed');
@@ -62,16 +82,12 @@ export function createExportTicket<T extends z.ZodType>({
         if (Buffer.byteLength(value) > maxBytes) throw DatasetErrEnum.archiveLimitExceeded;
         const ticket = randomBytes(32).toString('base64url');
         const expiresAt = new Date(Date.now() + ttlMs).toISOString();
-        await redis.set({ key: ticketKey(req, path, ticket), value, ttlMs });
-        return DownloadTicketSchema.parse({ ticket, expiresAt });
+        await redis.set({ key: ticketKey({ req, path, ticket }), value, ttlMs });
+        return GetDownloadTicketDatasetCollectionsResponseSchema.parse({ ticket, expiresAt });
       };
     },
     download<Request extends NodeApiRequest, Response extends NodeApiResponse>(
-      write: (
-        req: Request,
-        res: Response,
-        payload: { scope: string[]; data: z.output<T>; consume: () => Promise<void> }
-      ) => Promise<void>,
+      write: (context: ExportDownloadContext<Request, Response, z.output<T>>) => Promise<void>,
       reserveBeforeConsume = false
     ) {
       return async (req: Request, res: Response) => {
@@ -80,13 +96,16 @@ export function createExportTicket<T extends z.ZodType>({
         res.setHeader('Cache-Control', 'no-store, no-transform');
         res.setHeader('X-Accel-Buffering', 'no');
         res.setHeader('Referrer-Policy', 'no-referrer');
-        const { ticket } = parseApiInput({ req, querySchema: DownloadQuerySchema }).query;
-        const key = ticketKey(req, path, ticket);
+        const { ticket } = parseApiInput({
+          req,
+          querySchema: BatchDownloadDatasetCollectionsQuerySchema
+        }).query;
+        const key = ticketKey({ req, path, ticket });
         const value = reserveBeforeConsume ? await redis.get(key) : await redis.getAndDelete(key);
         if (!value || Buffer.byteLength(value) > maxBytes)
           throw DatasetErrEnum.archiveInvalidTicket;
         // 损坏的 Redis 值不应通过 JSON 解析异常或 Zod issue 回显给客户端或日志。
-        let payload: { scope: string[]; data: z.output<T> };
+        let payload: ExportPayload<z.output<T>>;
         try {
           const stored = envelope.parse(JSON.parse(value));
           payload = { scope: stored.scope, data: schema.parse(stored.data) };
@@ -95,7 +114,9 @@ export function createExportTicket<T extends z.ZodType>({
         }
         if (res.destroyed) return;
         try {
-          await write(req, res, {
+          await write({
+            req,
+            res,
             ...payload,
             consume: async () => {
               if ((await redis.getAndDelete(key)) !== value)

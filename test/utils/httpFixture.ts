@@ -80,10 +80,6 @@ class MemoryResponseSocket extends Socket {
     }
     callback();
   }
-
-  override _destroy(_error: Error | null, callback: (error: Error | null) => void) {
-    callback(null);
-  }
 }
 
 /**
@@ -95,6 +91,8 @@ export const createStreamingNextHttpContext = (
   const ctx = createNextHttpContext(options);
   const sink = new MemoryResponseSocket();
   ctx.res.assignSocket(sink);
+  // 每个夹具只处理一次请求。让 Socket 按原生流程发出 close，供 finished(res) 和断连监听收尾。
+  ctx.res.once('finish', () => sink.destroy());
   onTestFinished(() => {
     sink.destroy();
   });

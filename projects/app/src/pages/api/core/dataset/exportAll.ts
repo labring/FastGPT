@@ -1,6 +1,7 @@
 import {
   assertExportScope,
   createExportTicket,
+  type ExportDownloadContext,
   nativeDownloadOptions
 } from '@fastgpt/service/common/http/exportTicket';
 import { exportPaths } from '@fastgpt/global/openapi/download';
@@ -125,14 +126,12 @@ export const getDownloadTicket = ticket.sign(async (req: NextApiRequest) => {
   });
   return { scope, data: { ...body, readableCollectionIds } };
 });
-async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse,
-  {
-    scope,
-    data: { datasetId, readableCollectionIds: signedIds }
-  }: { scope: string[]; data: z.output<typeof schema> }
-) {
+async function handler({
+  req,
+  res,
+  scope,
+  data: { datasetId, readableCollectionIds: signedIds }
+}: ExportDownloadContext<NextApiRequest, NextApiResponse, z.output<typeof schema>>) {
   const current = await authorize(req, datasetId);
   assertExportScope(scope, current.scope);
   const { dataset, datasetTeamId, resource } = current;
