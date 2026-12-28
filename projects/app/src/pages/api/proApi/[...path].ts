@@ -3,14 +3,12 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { FastGPTProUrl } from '@fastgpt/service/common/system/constants';
 import { buildSameOriginUrl } from '@fastgpt/service/common/security/network';
-import { Readable } from 'stream';
-import { finished, pipeline } from 'node:stream/promises';
 import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
 import {
   resolveDeprecatedProAccountRoute,
   sendDeprecatedAccountRouteResponse
 } from '@/service/support/user/account/deprecatedSessionRoutes';
-import { createProxyClientAbortGuard } from '@/service/common/proxy';
+import { createProxyClientAbortGuard, forwardProxyBody } from '@/service/common/proxy';
 import {
   getContentDisposition,
   parseContentDispositionFilename
@@ -152,20 +150,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
     res.status(response.status);
 
-    if (response.body) {
-      const nodeStream = Readable.fromWeb(response.body as any);
-      await pipeline(nodeStream, res);
-    } else {
-      res.end();
-      await finished(res, { cleanup: true });
-    }
+    await forwardProxyBody(response.body, res);
   } catch (error) {
     // 客户端主动断开属于正常中止，静默收敛，避免触发服务端流错误日志与异常告警。
     if (abortGuard.isClientAbortError(error)) {
       return;
     }
 
-    // pipeline 失败可能已发送部分上游响应或销毁连接，交由入口记录错误，不能追加 JSON。
+    // 流转发失败可能已发送部分上游响应或销毁连接，交由入口记录错误，不能追加 JSON。
     if (res.headersSent || res.writableEnded || res.destroyed) {
       throw error;
     }

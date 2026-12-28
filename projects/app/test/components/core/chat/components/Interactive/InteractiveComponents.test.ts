@@ -1,6 +1,6 @@
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -10,7 +10,10 @@ import type {
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { rewriteHistoriesByInteractiveResponse } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 import RenderUserFormInteractive from '@/components/core/chat/components/AIResponseBox/RenderUserFormInteractive';
-import { FormInputComponent } from '@/components/core/chat/components/Interactive/InteractiveComponents';
+import {
+  FormInputComponent,
+  SelectOptionsComponent
+} from '@/components/core/chat/components/Interactive/InteractiveComponents';
 
 type CapturedFieldControl = {
   key: string;
@@ -26,7 +29,7 @@ type CapturedSubmitState = {
   isFileUploading: boolean;
   hasFileError: boolean;
   onSubmit: Parameters<
-    React.ComponentProps<typeof FormInputComponent>['SubmitButton']
+    NonNullable<React.ComponentProps<typeof FormInputComponent>['SubmitButton']>
   >[0]['onSubmit'];
 };
 
@@ -43,8 +46,8 @@ vi.mock('next-i18next', () => ({
 
 vi.mock('@chakra-ui/react', async () => {
   const { createElement } = await import('react');
-  const Div = ({ children }: { children?: React.ReactNode }) =>
-    createElement('div', null, children);
+  const Div = ({ children, w, maxW }: { children?: React.ReactNode; w?: string; maxW?: string }) =>
+    createElement('div', { 'data-w': w, 'data-max-w': maxW }, children);
   return {
     Box: Div,
     Button: ({
@@ -128,7 +131,8 @@ vi.mock('@/components/core/app/formRender', () => ({
       onFileErrorChange: props.onFileErrorChange
     });
 
-    return React.createElement('input', {
+    return React.createElement(props.inputType === 'textarea' ? 'textarea' : 'input', {
+      ...(props.inputType === 'textarea' ? {} : { type: 'text' }),
       'data-field': fieldKey,
       'data-value': JSON.stringify(props.value ?? null),
       'data-disabled': String(Boolean(props.isDisabled)),
@@ -142,10 +146,11 @@ describe('FormInputComponent special-character field keys', () => {
   let root: Root;
   let container: HTMLDivElement;
 
-  beforeEach(() => {
-    const dom = new JSDOM();
+  beforeEach(async () => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>');
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     testState.runtimeFileUploading = false;
@@ -153,6 +158,7 @@ describe('FormInputComponent special-character field keys', () => {
     testState.controls.clear();
     testState.submitState = undefined;
 
+    const { createRoot } = await import('react-dom/client');
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -497,11 +503,23 @@ describe('FormInputComponent special-character field keys', () => {
       }
     };
 
+    // 表单编辑与提交由交互面板内的 FormInputComponent 承接，气泡内 RenderUserFormInteractive 仅做只读回执展示。
     await act(async () => {
       root.render(
-        React.createElement(RenderUserFormInteractive, {
-          interactive: pendingCard,
-          isLastChild: true
+        React.createElement(FormInputComponent, {
+          key: pendingCard.interruptId,
+          interactiveParams: pendingCard.params,
+          defaultValues: { [plainKey]: '', [quotedKey]: '' },
+          SubmitButton: ({ onSubmit }) =>
+            React.createElement('button', {
+              type: 'button',
+              onClick: onSubmit((data) => {
+                testState.continueInteractive({
+                  interruptId: pendingCard.interruptId,
+                  text: JSON.stringify(data)
+                });
+              })
+            })
         })
       );
     });
@@ -526,7 +544,7 @@ describe('FormInputComponent special-character field keys', () => {
       [quotedKey]: '1'
     });
 
-    // 通过真实本地回写函数生成 submitted 卡片，再重渲染验证已提交态双字段均正常回显。
+    // 通过真实本地回写函数生成 submitted 卡片，再用只读 RenderUserFormInteractive 验证双字段均正常回显。
     const rewritten = rewriteHistoriesByInteractiveResponse({
       histories: [
         {
@@ -568,8 +586,7 @@ describe('FormInputComponent special-character field keys', () => {
     await act(async () => {
       root.render(
         React.createElement(RenderUserFormInteractive, {
-          interactive: submittedCard,
-          isLastChild: true
+          interactive: submittedCard
         })
       );
     });
@@ -579,7 +596,7 @@ describe('FormInputComponent special-character field keys', () => {
     expect(testState.controls.get(quotedKey)?.isDisabled).toBe(true);
   });
 
-  it('isolates form state when RenderUserFormInteractive switches to a new interrupt card', async () => {
+  it('isolates form state when FormInputComponent switches to a new interrupt card key', async () => {
     const submittedOldCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
       type: 'userInput',
       interruptId: 'int-old',
@@ -602,14 +619,13 @@ describe('FormInputComponent special-character field keys', () => {
     await act(async () => {
       root.render(
         React.createElement(RenderUserFormInteractive, {
-          interactive: submittedOldCard,
-          isLastChild: true
+          interactive: submittedOldCard
         })
       );
     });
     expect(testState.controls.get('first')?.value).toBe('A');
 
-    // 同挂载点切换为无默认值的必填单选新卡（异名字段），未选时必须拦截提交，不得串入旧值 A。
+    // 切换为无默认值的必填单选新卡（异名字段），未选时必须拦截提交，不得串入旧值 A。
     const pendingNewCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
       type: 'userInput',
       interruptId: 'int-new',
@@ -631,15 +647,30 @@ describe('FormInputComponent special-character field keys', () => {
       }
     };
 
-    await act(async () => {
-      root.render(
-        React.createElement(RenderUserFormInteractive, {
-          interactive: pendingNewCard,
-          isLastChild: true
-        })
-      );
-    });
+    const renderEditableCard = async (
+      card: Extract<ClientInteractiveCard, { type: 'userInput' }>
+    ) => {
+      await act(async () => {
+        root.render(
+          React.createElement(FormInputComponent, {
+            key: card.interruptId,
+            interactiveParams: card.params,
+            SubmitButton: ({ onSubmit }) =>
+              React.createElement('button', {
+                type: 'button',
+                onClick: onSubmit((data) => {
+                  testState.continueInteractive({
+                    interruptId: card.interruptId,
+                    text: JSON.stringify(data)
+                  });
+                })
+              })
+          })
+        );
+      });
+    };
 
+    await renderEditableCard(pendingNewCard);
     expect(testState.controls.get('second')?.value).toBeUndefined();
 
     await act(async () => {
@@ -683,15 +714,7 @@ describe('FormInputComponent special-character field keys', () => {
       }
     };
 
-    await act(async () => {
-      root.render(
-        React.createElement(RenderUserFormInteractive, {
-          interactive: pendingSameKeyCard,
-          isLastChild: true
-        })
-      );
-    });
-
+    await renderEditableCard(pendingSameKeyCard);
     expect(testState.controls.get('second')?.value).toBeUndefined();
 
     await act(async () => {
@@ -739,5 +762,128 @@ describe('FormInputComponent special-character field keys', () => {
     });
     expect(onValid).not.toHaveBeenCalled();
     expect(testState.controls.get('second')?.isInvalid).toBe(true);
+  });
+
+  it('blocks implicit Enter submission on inputs while preserving IME/textarea Enter and guarding disabled/uploading/fileError submits on external formId', async () => {
+    const onSubmitForm = vi.fn();
+    const inputForm: UserInputFormItemType[] = [
+      {
+        type: FlowNodeInputTypeEnum.input,
+        key: 'title',
+        label: 'title',
+        required: false,
+        defaultValue: 'ok'
+      },
+      {
+        type: FlowNodeInputTypeEnum.textarea,
+        key: 'notes',
+        label: 'notes',
+        required: false,
+        defaultValue: ''
+      },
+      {
+        type: FlowNodeInputTypeEnum.fileSelect,
+        key: 'files',
+        label: 'files',
+        required: false,
+        defaultValue: []
+      }
+    ];
+
+    const renderExternalForm = async (isDisabled = false, includeHandler = true) => {
+      await act(async () => {
+        root.render(
+          React.createElement(FormInputComponent, {
+            interactiveParams: { description: '', inputForm },
+            defaultValues: { title: 'ok', notes: '', files: [] },
+            formId: 'dock-form-guard',
+            ...(includeHandler ? { onSubmitForm } : {}),
+            isDisabled
+          })
+        );
+      });
+    };
+    const pressEnter = async (el: HTMLElement | null, init?: KeyboardEventInit) => {
+      el?.focus();
+      const evt = new window.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        ...init
+      });
+      await act(async () => {
+        el?.dispatchEvent(evt);
+      });
+      return evt;
+    };
+    const submitForm = async () => {
+      const form = container.querySelector<HTMLFormElement>('form#dock-form-guard');
+      expect(form).not.toBeNull();
+      const evt = new window.Event('submit', { bubbles: true, cancelable: true });
+      await act(async () => {
+        form?.dispatchEvent(evt);
+      });
+      return evt;
+    };
+
+    await renderExternalForm(false);
+    const textInput = container.querySelector<HTMLInputElement>('input[data-field="title"]');
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[data-field="notes"]');
+    // 单行 input 按 Enter 必须 preventDefault 拦截原生隐式提交；IME 组合键与 textarea 换行放行
+    expect((await pressEnter(textInput)).defaultPrevented).toBe(true);
+    expect((await pressEnter(textInput, { isComposing: true })).defaultPrevented).toBe(false);
+    expect((await pressEnter(textarea)).defaultPrevented).toBe(false);
+
+    // 独立验证缺 onSubmitForm / isDisabled / isFileUploading / hasFileError 四项提交守卫
+    await renderExternalForm(false, false);
+    expect((await submitForm()).defaultPrevented).toBe(true);
+
+    await renderExternalForm(true);
+    expect((await submitForm()).defaultPrevented).toBe(true);
+    expect(onSubmitForm).not.toHaveBeenCalled();
+
+    await renderExternalForm(false);
+    await act(async () => {
+      testState.controls.get('files')?.onChange?.([{ name: 'uploading.pdf' }]);
+    });
+    expect((await submitForm()).defaultPrevented).toBe(true);
+    expect(onSubmitForm).not.toHaveBeenCalled();
+
+    await act(async () => {
+      testState.controls.get('files')?.onChange?.([]);
+      testState.controls.get('files')?.onFileErrorChange?.(true);
+    });
+    expect((await submitForm()).defaultPrevented).toBe(true);
+    expect(onSubmitForm).not.toHaveBeenCalled();
+
+    // 守卫解除后表单提交正常放行
+    await act(async () => {
+      testState.controls.get('files')?.onFileErrorChange?.(false);
+    });
+    await submitForm();
+    expect(onSubmitForm).toHaveBeenCalledTimes(1);
+    expect(onSubmitForm.mock.calls[0]?.[0]).toEqual({
+      title: 'ok',
+      notes: '',
+      files: []
+    });
+  });
+
+  it('renders SelectOptionsComponent with responsive full width instead of hardcoded 250px', async () => {
+    await act(async () => {
+      root.render(
+        React.createElement(SelectOptionsComponent, {
+          interactiveParams: {
+            description: 'Choose',
+            userSelectOptions: [{ key: 'k1', value: 'Long option label' }]
+          },
+          onSelect: vi.fn()
+        })
+      );
+    });
+    const widthBox = container.querySelector<HTMLDivElement>('[data-w]');
+    expect(widthBox?.getAttribute('data-w')).toBe('100%');
+    expect(widthBox?.getAttribute('data-max-w')).toBe('100%');
+    expect(container.innerHTML).not.toContain('250px');
   });
 });

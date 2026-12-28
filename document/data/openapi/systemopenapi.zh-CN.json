@@ -2512,7 +2512,7 @@
           "streamMethod": "completionsV2Stream"
         },
         "summary": "发起会话 v2",
-        "description": "v2 对话接口兼容 GPT 的接口规范。\n\n**密钥使用规范**\n\n- 使用 APIKey 鉴权。调用 `chat/completions` 时，推荐在请求体传入 `body.appId`。\n- 为兼容 OpenAI SDK，也支持 `Authorization: Bearer <apiKey>-<appId>`，此时不需要传递 `body.appId`。\n- 有些 SDK 调用时，`BaseUrl` 需要添加 `v1` 路径，有些不需要，如果出现 404 情况，可补充 `v1` 重试。\n- appId 的优先级：`body.appId` , `<apiKey>-<appId>` , `apikey 关联的 appId(旧版适配)`\n\n**注意事项**\n\n- 接入方后端可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 如需通过 `authProxy` 代理团队成员身份，需要团队所有者在创建或编辑该 key 时开启 `authProxy`；代理身份仍需要具备目标应用和会话权限。（仅适用于 FastGPT >= v4.15.0）\n- 传入的 `model`，`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值，如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowNodeResponse` / `workflowDuration` 等）。\n\nShare 调用沿用相同的逐条事件协议，但会先按分享配置过滤公共字段；引用、运行状态和技能引用分别受 `showCite`、`showRunningStatus`、`showSkillReferences` 控制，知识库源文件下载仍受分享下载权限控制。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n非流式响应中的 `interactive` 只包含 `type` 和 `params`，会向下提取 children / loop / tool 包装中最深层的交互，并过滤 `entryNodeIds` / `memoryEdges` / `nodeOutputs` 等内部运行态字段。SSE 可能保留子流程包装，可沿 `params.childrenResponse` 读取内层交互；event 示例省略内部运行态字段，并分别展示不同载荷分支。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
+        "description": "v2 对话接口兼容 GPT 的接口规范。\n\n**密钥使用规范**\n\n- 使用 APIKey 鉴权。调用 `chat/completions` 时，推荐在请求体传入 `body.appId`。\n- 为兼容 OpenAI SDK，也支持 `Authorization: Bearer <apiKey>-<appId>`，此时不需要传递 `body.appId`。\n- 有些 SDK 调用时，`BaseUrl` 需要添加 `v1` 路径，有些不需要，如果出现 404 情况，可补充 `v1` 重试。\n- appId 的优先级：`body.appId` , `<apiKey>-<appId>` , `apikey 关联的 appId(旧版适配)`\n\n**注意事项**\n\n- 仅应用 Key 可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 如需通过 `authProxy` 代理团队成员身份，需要团队所有者在创建或编辑该 key 时开启 `authProxy`；代理身份仍需要具备目标应用和会话权限。（仅适用于 FastGPT >= v4.15.0）\n- 传入的 `model`，`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值，如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowNodeResponse` / `workflowDuration` 等）。\n\nShare 调用沿用相同的逐条事件协议，但会先按分享配置过滤公共字段；引用、运行状态和技能引用分别受 `showCite`、`showRunningStatus`、`showSkillReferences` 控制，知识库源文件下载仍受分享下载权限控制。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 chat_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE `event=interactive` 与非流式 `choices[].message.content[].interactive` 均返回包含 `type`、`params`、`interruptId`、`status`（及可选 `nodeName`）的扁平卡片。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 `interruptId` 精确指定目标交互）：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3457,7 +3457,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "交互式响应（FastGPT 自定义扩展）"
+                                              "deprecated": true,
+                                              "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -3806,6 +3807,49 @@
                                 "description": "是否显示技能引用",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "待响应的交互中断 ID"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [],
@@ -3819,7 +3863,7 @@
                                 "allOf": [
                                   {
                                     "example": "customer-42",
-                                    "description": "API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
+                                    "description": "仅应用 Key 可传入的业务用户 ID，个人密钥不能传入，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
                                     "type": "string",
                                     "maxLength": 1024
                                   }
@@ -4740,7 +4784,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "交互式响应（FastGPT 自定义扩展）"
+                                              "deprecated": true,
+                                              "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -5089,13 +5134,56 @@
                                 "description": "是否显示技能引用",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "待响应的交互中断 ID"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
                               "customUid"
                             ],
                             "title": "自定义使用者",
-                            "description": "通过 customUid 对接自己平台的使用者，不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。"
+                            "description": "仅应用 Key 可通过 customUid 标识业务用户，个人密钥不能传入。该字段不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。"
                           },
                           {
                             "type": "object",
@@ -5103,7 +5191,7 @@
                               "authProxy": {
                                 "allOf": [
                                   {
-                                    "description": "API Key 代理调用身份，与 customUid 互斥，外链会话不支持。按团队成员 ID 或用户名指定；二者同时传入时优先使用 tmbId，解析时过滤 username；tmbId 无效时不回退到用户名",
+                                    "description": "仅开启代理权限的个人密钥可用，与 customUid 互斥，外链会话不支持。按团队成员 ID 或用户名指定；二者同时传入时优先使用 tmbId，解析时过滤 username；tmbId 无效时不回退到用户名",
                                     "anyOf": [
                                       {
                                         "type": "object",
@@ -6074,7 +6162,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "交互式响应（FastGPT 自定义扩展）"
+                                              "deprecated": true,
+                                              "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -6423,6 +6512,49 @@
                                 "description": "是否显示技能引用",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "待响应的交互中断 ID"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -7355,7 +7487,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "交互式响应（FastGPT 自定义扩展）"
+                                          "deprecated": true,
+                                          "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -7704,6 +7837,49 @@
                             "description": "是否显示技能引用",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "待响应的交互中断 ID"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "默认身份",
@@ -7717,7 +7893,7 @@
                             "allOf": [
                               {
                                 "example": "customer-42",
-                                "description": "API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
+                                "description": "仅应用 Key 可传入的业务用户 ID，个人密钥不能传入，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
                                 "type": "string",
                                 "maxLength": 1024
                               }
@@ -8638,7 +8814,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "交互式响应（FastGPT 自定义扩展）"
+                                          "deprecated": true,
+                                          "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -8987,10 +9164,53 @@
                             "description": "是否显示技能引用",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "待响应的交互中断 ID"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "自定义使用者",
-                        "description": "通过 customUid 对接自己平台的使用者，不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。",
+                        "description": "仅应用 Key 可通过 customUid 标识业务用户，个人密钥不能传入。该字段不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。",
                         "required": [
                           "customUid"
                         ]
@@ -9939,7 +10159,8 @@
                                     {
                                       "type": "object",
                                       "additionalProperties": true,
-                                      "description": "交互式响应（FastGPT 自定义扩展）"
+                                      "deprecated": true,
+                                      "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                     }
                                   ],
                                   "x-fastgpt-union-parameter": {
@@ -10288,6 +10509,49 @@
                         "description": "是否显示技能引用",
                         "default": false,
                         "type": "boolean"
+                      },
+                      "interruptId": {
+                        "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "interruptAnswers": {
+                        "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "interruptId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "example": "int_abc123",
+                              "description": "待响应的交互中断 ID"
+                            },
+                            "payload": {
+                              "example": {
+                                "name": "Alice"
+                              },
+                              "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "additionalProperties": {}
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "interruptId"
+                          ]
+                        }
                       }
                     },
                     "required": [
@@ -10377,7 +10641,7 @@
                                     }
                                   }
                                 ],
-                                "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，只返回交互展示配置，不返回 entryNodeIds / memoryEdges / nodeOutputs 等内部运行态字段"
+                                "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段"
                               },
                               "reasoning_content": {
                                 "description": "思考过程内容（仅推理模型有）",
@@ -10555,6 +10819,8 @@
                               {
                                 "interactive": {
                                   "type": "userSelect",
+                                  "interruptId": "int_user_select_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "测试",
                                     "userSelectOptions": [
@@ -10597,6 +10863,8 @@
                               {
                                 "interactive": {
                                   "type": "userInput",
+                                  "interruptId": "int_user_input_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "测试",
                                     "inputForm": [
@@ -10607,7 +10875,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "string",
                                         "required": false,
                                         "list": [
                                           {
@@ -10623,7 +10890,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "number",
                                         "required": false,
                                         "list": [
                                           {
@@ -10666,12 +10932,12 @@
                   "interactiveUserSelect": {
                     "summary": "用户选择",
                     "description": "detail=true；收到 interactive 后展示选项，提交选择值继续执行。",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "interactiveUserInput": {
                     "summary": "表单输入",
                     "description": "detail=true；收到 interactive 后展示表单，提交表单 JSON 字符串继续执行。",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "event_answer": {
                     "summary": "answer · 回答增量",
@@ -10725,13 +10991,8 @@
                   },
                   "event_interactive": {
                     "summary": "interactive · 交互配置",
-                    "description": "分别展示用户选择、表单、Agent 追问、欠费暂停及子流程包装。包装类型通过 params.childrenResponse 取内层交互；示例省略工作流运行态字段，各分支不会在同一轮依次出现。",
-                    "value": ": 1. 用户选择：userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. 表单输入：userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent 追问：agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"需要确认查询范围后继续。\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"要查询哪个范围？\\\",\\\"options\\\":[{\\\"summary\\\":\\\"只查询当前电影\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"查询导演的全部作品\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"}}}\n\n: 4. 欠费暂停：paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"积分不足，请充值后继续。\"}}}\n\n: 5. 子工作流包装：childrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"childrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}}}\n\n: 6. 工具子流程包装：toolChildrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"toolChildrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"toolCallId\":\"call-search-1\"}}}\n\n: 7. 循环子流程包装：loopInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}},\"currentIndex\":0,\"loopResult\":[]}}}\n\n: 8. 循环运行包装：loopRunInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopRunInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"iteration\":1,\"loopHistory\":[]}}}\n\n"
-                  },
-                  "event_planStatus": {
-                    "summary": "planStatus · 计划生成状态",
-                    "description": "仅相关能力启用时发送；分别展示 generating 生成中和 updating 更新中。",
-                    "value": ": 1. 生成计划\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"generating\"}}\n\n: 2. 更新计划\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"updating\"}}\n\n"
+                    "description": "以下示例分别展示用户选择、表单输入、Agent 追问和欠费暂停。嵌套流程也返回扁平卡片。同一轮可收到多张卡片。续跑时保持同一 `chatId`，在 `interruptAnswers` 中用各卡的 `interruptId` 对应各自的答卷。",
+                    "value": ": 1. 用户选择：userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. 表单输入：userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent 追问：agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"需要确认查询范围后继续。\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"要查询哪个范围？\\\",\\\"options\\\":[{\\\"summary\\\":\\\"只查询当前电影\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"查询导演的全部作品\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"},\"interruptId\":\"interrupt-ask-1\",\"status\":\"pending\"}}\n\n: 4. 欠费暂停：paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"积分不足，请充值后继续。\"},\"interruptId\":\"interrupt-payment-1\",\"status\":\"pending\"}}\n\n"
                   },
                   "event_plan": {
                     "summary": "plan · Agent 计划",
@@ -10743,6 +11004,11 @@
                     "description": "加载技能说明时发送技能展示信息，仅相关能力启用时出现。",
                     "value": "event: skillCall\ndata: {\"skill\":{\"id\":\"skill-call-1\",\"skillName\":\"资料检索\",\"skillAvatar\":\"/icon/logo.svg\",\"description\":\"查询相关资料\",\"skillMdPath\":\"/skills/search/SKILL.md\"}}\n\n"
                   },
+                  "event_subAgentEvent": {
+                    "summary": "subAgentEvent · 子 Agent 事件",
+                    "description": "仅 detail=true 且开启运行状态时发送，按 toolCallPath 标识嵌套工具调用路径，透传 answer / fastAnswer / toolCall / toolParams / toolResponse / plan / skillCall 七类子事件。",
+                    "value": ": 1. 子 Agent 回答增量：answer\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"answer\",\"responseValueId\":\"sub-answer-1\",\"data\":{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"已检索到导演为新海诚。\"},\"index\":0,\"finish_reason\":null}]}}\n\n: 2. 子 Agent 工具调用：toolCall\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"toolCall\",\"responseValueId\":\"call-search-1\",\"data\":{\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"知识库搜索\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"{\\\"query\\\":\\\"铃芽之旅导演\\\"}\"}}}\n\n: 3. 多层嵌套子 Agent 计划：plan\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\",\"call-nested-2\"],\"event\":\"plan\",\"data\":{\"plan\":{\"planId\":\"sub-plan-1\",\"name\":\"核对演职员表\",\"steps\":[{\"id\":\"step-1\",\"name\":\"检索导演信息\",\"status\":\"in_progress\"}]}}}\n\n"
+                  },
                   "event_sandboxStatus": {
                     "summary": "sandboxStatus · 沙箱状态",
                     "description": "展示各个可见 phase；ready 表示可执行工具，failed 可携带 message，技能部署阶段可携带 skillName。这些是可选分支，并非固定执行顺序。",
@@ -10751,7 +11017,7 @@
                   "event_error": {
                     "summary": "error · 流式错误",
                     "description": "流已建立后的错误，包括仅 message 的通用错误，以及含 code / statusText / data 的业务错误；不能仅凭 HTTP 200 判断成功。",
-                    "value": ": 1. 通用错误\nevent: error\ndata: {\"message\":\"模型请求失败，请稍后重试\"}\n\n: 2. 业务错误\nevent: error\ndata: {\"code\":510001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"沙箱正在初始化，请稍后重试\",\"data\":null,\"httpStatus\":409}\n\n"
+                    "value": ": 1. 通用错误\nevent: error\ndata: {\"message\":\"模型请求失败，请稍后重试\"}\n\n: 2. 业务错误\nevent: error\ndata: {\"code\":511001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"沙箱正在初始化，请稍后重试\",\"data\":null,\"httpStatus\":409}\n\n"
                   }
                 }
               }
@@ -11230,7 +11496,7 @@
         ],
         "deprecated": true,
         "summary": "发起会话 v1",
-        "description": "v1 对话接口兼容 GPT 的接口。如果你的项目使用的是标准的 GPT 官方接口，可以直接通过修改 BaseUrl 和 Authorization 来访问 FastGPT 应用。\n\n**注意事项**\n\n- 接入方后端可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 传入的 `model`、`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值。如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowResponses` 等）。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n非流式响应中的 `interactive` 只包含 `type` 和 `params`，会向下提取 children / loop / tool 包装中最深层的交互，并过滤 `entryNodeIds` / `memoryEdges` / `nodeOutputs` 等内部运行态字段。SSE 可能保留子流程包装，可沿 `params.childrenResponse` 读取内层交互；event 示例省略内部运行态字段，并分别展示不同载荷分支。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
+        "description": "v1 对话接口兼容 GPT 的接口。如果你的项目使用的是标准的 GPT 官方接口，可以直接通过修改 BaseUrl 和 Authorization 来访问 FastGPT 应用。\n\n**注意事项**\n\n- 仅应用 Key 可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 传入的 `model`、`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值。如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowResponses` 等）。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 chat_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE `event=interactive` 与非流式 `choices[].message.content[].interactive` 均返回包含 `type`、`params`、`interruptId`、`status`（及可选 `nodeName`）的扁平卡片。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 `interruptId` 精确指定目标交互）：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
         "requestBody": {
           "content": {
             "application/json": {
@@ -12175,7 +12441,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "交互式响应（FastGPT 自定义扩展）"
+                                              "deprecated": true,
+                                              "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -12524,6 +12791,49 @@
                                 "description": "是否显示技能引用",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "待响应的交互中断 ID"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [],
@@ -12537,7 +12847,7 @@
                                 "allOf": [
                                   {
                                     "example": "customer-42",
-                                    "description": "API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
+                                    "description": "仅应用 Key 可传入的业务用户 ID，个人密钥不能传入，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
                                     "type": "string",
                                     "maxLength": 1024
                                   }
@@ -13458,7 +13768,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "交互式响应（FastGPT 自定义扩展）"
+                                              "deprecated": true,
+                                              "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -13807,13 +14118,56 @@
                                 "description": "是否显示技能引用",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "待响应的交互中断 ID"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
                               "customUid"
                             ],
                             "title": "自定义使用者",
-                            "description": "通过 customUid 对接自己平台的使用者，不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。"
+                            "description": "仅应用 Key 可通过 customUid 标识业务用户，个人密钥不能传入。该字段不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。"
                           },
                           {
                             "type": "object",
@@ -13821,7 +14175,7 @@
                               "authProxy": {
                                 "allOf": [
                                   {
-                                    "description": "API Key 代理调用身份，与 customUid 互斥，外链会话不支持。按团队成员 ID 或用户名指定；二者同时传入时优先使用 tmbId，解析时过滤 username；tmbId 无效时不回退到用户名",
+                                    "description": "仅开启代理权限的个人密钥可用，与 customUid 互斥，外链会话不支持。按团队成员 ID 或用户名指定；二者同时传入时优先使用 tmbId，解析时过滤 username；tmbId 无效时不回退到用户名",
                                     "anyOf": [
                                       {
                                         "type": "object",
@@ -14792,7 +15146,8 @@
                                             {
                                               "type": "object",
                                               "additionalProperties": true,
-                                              "description": "交互式响应（FastGPT 自定义扩展）"
+                                              "deprecated": true,
+                                              "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                             }
                                           ],
                                           "x-fastgpt-union-parameter": {
@@ -15141,6 +15496,49 @@
                                 "description": "是否显示技能引用",
                                 "default": false,
                                 "type": "boolean"
+                              },
+                              "interruptId": {
+                                "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "interruptAnswers": {
+                                "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                                "minItems": 1,
+                                "maxItems": 50,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "interruptId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "example": "int_abc123",
+                                      "description": "待响应的交互中断 ID"
+                                    },
+                                    "payload": {
+                                      "example": {
+                                        "name": "Alice"
+                                      },
+                                      "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "propertyNames": {
+                                            "type": "string"
+                                          },
+                                          "additionalProperties": {}
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "interruptId"
+                                  ]
+                                }
                               }
                             },
                             "required": [
@@ -16073,7 +16471,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "交互式响应（FastGPT 自定义扩展）"
+                                          "deprecated": true,
+                                          "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -16422,6 +16821,49 @@
                             "description": "是否显示技能引用",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "待响应的交互中断 ID"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "默认身份",
@@ -16435,7 +16877,7 @@
                             "allOf": [
                               {
                                 "example": "customer-42",
-                                "description": "API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
+                                "description": "仅应用 Key 可传入的业务用户 ID，个人密钥不能传入，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段",
                                 "type": "string",
                                 "maxLength": 1024
                               }
@@ -17356,7 +17798,8 @@
                                         {
                                           "type": "object",
                                           "additionalProperties": true,
-                                          "description": "交互式响应（FastGPT 自定义扩展）"
+                                          "deprecated": true,
+                                          "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                         }
                                       ],
                                       "x-fastgpt-union-parameter": {
@@ -17705,10 +18148,53 @@
                             "description": "是否显示技能引用",
                             "default": false,
                             "type": "boolean"
+                          },
+                          "interruptId": {
+                            "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "interruptAnswers": {
+                            "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                            "minItems": 1,
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "interruptId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "example": "int_abc123",
+                                  "description": "待响应的交互中断 ID"
+                                },
+                                "payload": {
+                                  "example": {
+                                    "name": "Alice"
+                                  },
+                                  "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string"
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "interruptId"
+                              ]
+                            }
                           }
                         },
                         "title": "自定义使用者",
-                        "description": "通过 customUid 对接自己平台的使用者，不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。",
+                        "description": "仅应用 Key 可通过 customUid 标识业务用户，个人密钥不能传入。该字段不改变鉴权成员及权限。发起对话时作为使用者和工作流 userId；管理对话时按该值限制使用者范围。",
                         "required": [
                           "customUid"
                         ]
@@ -18657,7 +19143,8 @@
                                     {
                                       "type": "object",
                                       "additionalProperties": true,
-                                      "description": "交互式响应（FastGPT 自定义扩展）"
+                                      "deprecated": true,
+                                      "description": "已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段"
                                     }
                                   ],
                                   "x-fastgpt-union-parameter": {
@@ -19006,6 +19493,49 @@
                         "description": "是否显示技能引用",
                         "default": false,
                         "type": "boolean"
+                      },
+                      "interruptId": {
+                        "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝",
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "interruptAnswers": {
+                        "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表",
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "interruptId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "example": "int_abc123",
+                              "description": "待响应的交互中断 ID"
+                            },
+                            "payload": {
+                              "example": {
+                                "name": "Alice"
+                              },
+                              "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）",
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "additionalProperties": {}
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "interruptId"
+                          ]
+                        }
                       }
                     },
                     "required": [
@@ -19095,7 +19625,7 @@
                                     }
                                   }
                                 ],
-                                "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，只返回交互展示配置，不返回 entryNodeIds / memoryEdges / nodeOutputs 等内部运行态字段"
+                                "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段"
                               },
                               "reasoning_content": {
                                 "description": "思考过程内容（仅推理模型有）",
@@ -19274,6 +19804,8 @@
                                 "type": "interactive",
                                 "interactive": {
                                   "type": "userSelect",
+                                  "interruptId": "int_user_select_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "测试",
                                     "userSelectOptions": [
@@ -19317,6 +19849,8 @@
                                 "type": "interactive",
                                 "interactive": {
                                   "type": "userInput",
+                                  "interruptId": "int_user_input_1",
+                                  "status": "pending",
                                   "params": {
                                     "description": "测试",
                                     "inputForm": [
@@ -19327,7 +19861,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "string",
                                         "required": false,
                                         "list": [
                                           {
@@ -19343,7 +19876,6 @@
                                         "description": "",
                                         "value": "",
                                         "defaultValue": "",
-                                        "valueType": "number",
                                         "required": false,
                                         "list": [
                                           {
@@ -19386,12 +19918,12 @@
                   "interactiveUserSelect": {
                     "summary": "用户选择",
                     "description": "detail=true；收到 interactive 后展示选项，提交选择值继续执行。",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "interactiveUserInput": {
                     "summary": "表单输入",
                     "description": "detail=true；收到 interactive 后展示表单，提交表单 JSON 字符串继续执行。",
-                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+                    "value": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
                   },
                   "event_answer": {
                     "summary": "answer · 回答增量",
@@ -19445,13 +19977,8 @@
                   },
                   "event_interactive": {
                     "summary": "interactive · 交互配置",
-                    "description": "分别展示用户选择、表单、Agent 追问、欠费暂停及子流程包装。包装类型通过 params.childrenResponse 取内层交互；示例省略工作流运行态字段，各分支不会在同一轮依次出现。",
-                    "value": ": 1. 用户选择：userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. 表单输入：userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent 追问：agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"需要确认查询范围后继续。\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"要查询哪个范围？\\\",\\\"options\\\":[{\\\"summary\\\":\\\"只查询当前电影\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"查询导演的全部作品\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"}}}\n\n: 4. 欠费暂停：paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"积分不足，请充值后继续。\"}}}\n\n: 5. 子工作流包装：childrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"childrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}}}\n\n: 6. 工具子流程包装：toolChildrenInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"toolChildrenInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"toolCallId\":\"call-search-1\"}}}\n\n: 7. 循环子流程包装：loopInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userSelect\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}},\"currentIndex\":0,\"loopResult\":[]}}}\n\n: 8. 循环运行包装：loopRunInteractive\nevent: interactive\ndata: {\"interactive\":{\"type\":\"loopRunInteractive\",\"params\":{\"childrenResponse\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}},\"iteration\":1,\"loopHistory\":[]}}}\n\n"
-                  },
-                  "event_planStatus": {
-                    "summary": "planStatus · 计划生成状态",
-                    "description": "仅相关能力启用时发送；分别展示 generating 生成中和 updating 更新中。",
-                    "value": ": 1. 生成计划\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"generating\"}}\n\n: 2. 更新计划\nevent: planStatus\ndata: {\"planStatus\":{\"status\":\"updating\"}}\n\n"
+                    "description": "以下示例分别展示用户选择、表单输入、Agent 追问和欠费暂停。嵌套流程也返回扁平卡片。同一轮可收到多张卡片。续跑时保持同一 `chatId`，在 `interruptAnswers` 中用各卡的 `interruptId` 对应各自的答卷。",
+                    "value": ": 1. 用户选择：userSelect\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"interrupt-select-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"userSelectOptions\":[{\"value\":\"Confirm\",\"key\":\"option1\"},{\"value\":\"Cancel\",\"key\":\"option2\"}]}}}\n\n: 2. 表单输入：userInput\nevent: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"interruptId\":\"interrupt-input-1\",\"status\":\"pending\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\n: 3. Agent 追问：agentAsk\nevent: interactive\ndata: {\"interactive\":{\"type\":\"agentAsk\",\"params\":{\"toolCallId\":\"ask-1\",\"arguments\":\"{\\\"reason\\\":\\\"需要确认查询范围后继续。\\\",\\\"blockerType\\\":\\\"user_choice\\\",\\\"questions\\\":[{\\\"question\\\":\\\"要查询哪个范围？\\\",\\\"options\\\":[{\\\"summary\\\":\\\"只查询当前电影\\\",\\\"value\\\":\\\"current_movie\\\"},{\\\"summary\\\":\\\"查询导演的全部作品\\\",\\\"value\\\":\\\"all_movies\\\"}]}]}\"},\"interruptId\":\"interrupt-ask-1\",\"status\":\"pending\"}}\n\n: 4. 欠费暂停：paymentPause\nevent: interactive\ndata: {\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"积分不足，请充值后继续。\"},\"interruptId\":\"interrupt-payment-1\",\"status\":\"pending\"}}\n\n"
                   },
                   "event_plan": {
                     "summary": "plan · Agent 计划",
@@ -19463,6 +19990,11 @@
                     "description": "加载技能说明时发送技能展示信息，仅相关能力启用时出现。",
                     "value": "event: skillCall\ndata: {\"skill\":{\"id\":\"skill-call-1\",\"skillName\":\"资料检索\",\"skillAvatar\":\"/icon/logo.svg\",\"description\":\"查询相关资料\",\"skillMdPath\":\"/skills/search/SKILL.md\"}}\n\n"
                   },
+                  "event_subAgentEvent": {
+                    "summary": "subAgentEvent · 子 Agent 事件",
+                    "description": "仅 detail=true 且开启运行状态时发送，按 toolCallPath 标识嵌套工具调用路径，透传 answer / fastAnswer / toolCall / toolParams / toolResponse / plan / skillCall 七类子事件。",
+                    "value": ": 1. 子 Agent 回答增量：answer\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"answer\",\"responseValueId\":\"sub-answer-1\",\"data\":{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"已检索到导演为新海诚。\"},\"index\":0,\"finish_reason\":null}]}}\n\n: 2. 子 Agent 工具调用：toolCall\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\"],\"event\":\"toolCall\",\"responseValueId\":\"call-search-1\",\"data\":{\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"知识库搜索\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"{\\\"query\\\":\\\"铃芽之旅导演\\\"}\"}}}\n\n: 3. 多层嵌套子 Agent 计划：plan\nevent: subAgentEvent\ndata: {\"toolCallPath\":[\"call-subagent-1\",\"call-nested-2\"],\"event\":\"plan\",\"data\":{\"plan\":{\"planId\":\"sub-plan-1\",\"name\":\"核对演职员表\",\"steps\":[{\"id\":\"step-1\",\"name\":\"检索导演信息\",\"status\":\"in_progress\"}]}}}\n\n"
+                  },
                   "event_sandboxStatus": {
                     "summary": "sandboxStatus · 沙箱状态",
                     "description": "展示各个可见 phase；ready 表示可执行工具，failed 可携带 message，技能部署阶段可携带 skillName。这些是可选分支，并非固定执行顺序。",
@@ -19471,7 +20003,7 @@
                   "event_error": {
                     "summary": "error · 流式错误",
                     "description": "流已建立后的错误，包括仅 message 的通用错误，以及含 code / statusText / data 的业务错误；不能仅凭 HTTP 200 判断成功。",
-                    "value": ": 1. 通用错误\nevent: error\ndata: {\"message\":\"模型请求失败，请稍后重试\"}\n\n: 2. 业务错误\nevent: error\ndata: {\"code\":510001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"沙箱正在初始化，请稍后重试\",\"data\":null,\"httpStatus\":409}\n\n"
+                    "value": ": 1. 通用错误\nevent: error\ndata: {\"message\":\"模型请求失败，请稍后重试\"}\n\n: 2. 业务错误\nevent: error\ndata: {\"code\":511001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"沙箱正在初始化，请稍后重试\",\"data\":null,\"httpStatus\":409}\n\n"
                   }
                 }
               }

@@ -264,6 +264,14 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
       teamId: new Types.ObjectId(teamId)
     });
     expect(Object.hasOwn(authMissingTmbId, 'tmbId')).toBe(false);
+    expect(Object.hasOwn(authMissingTmbId, 'source')).toBe(false);
+    expect(
+      ChatAuthCheckReadSchema.parse({
+        _id: new Types.ObjectId(id),
+        teamId: new Types.ObjectId(teamId),
+        source: ChatSourceEnum.test
+      }).source
+    ).toBe(ChatSourceEnum.test);
     const accessMissingTmbId = ChatAccessRecordReadSchema.parse({
       chatId: 'chat-no-tmb',
       teamId: new Types.ObjectId(teamId)

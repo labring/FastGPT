@@ -53,6 +53,7 @@ export const useChatTest = ({
       messages,
       responseChatItemId,
       interruptId,
+      interruptAnswers,
       controller,
       generatingMessage,
       variables
@@ -84,6 +85,7 @@ export const useChatTest = ({
           variables,
           responseChatItemId,
           ...(interruptId ? { interruptId } : {}),
+          ...(interruptAnswers && interruptAnswers.length > 0 ? { interruptAnswers } : {}),
           appId,
           appName: t('chat:chat_test_app', { name: appDetail.name }),
           chatId,

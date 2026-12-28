@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   WorkflowStopSignalCache,
+  getWorkflowRunStopReceiptKey,
   getWorkflowStopSignalKey,
   parseWorkflowStopSignalRunId,
   WORKFLOW_RUN_STOP_SIGNAL_TTL_SECONDS,
@@ -20,7 +21,9 @@ describe('WorkflowStopSignalCache', () => {
     delete: vi.fn(),
     evalScript: vi.fn(),
     get: vi.fn(),
-    set: vi.fn()
+    getMany: vi.fn(),
+    set: vi.fn(),
+    setPair: vi.fn()
   } as any;
 
   beforeEach(() => {
@@ -28,7 +31,9 @@ describe('WorkflowStopSignalCache', () => {
     redis.delete.mockResolvedValue(true);
     redis.evalScript.mockResolvedValue(1);
     redis.get.mockResolvedValue(null);
+    redis.getMany.mockResolvedValue([null, null]);
     redis.set.mockResolvedValue(undefined);
+    redis.setPair.mockResolvedValue(undefined);
   });
 
   it('builds the historical logical key with source type isolation', () => {
@@ -55,6 +60,7 @@ describe('WorkflowStopSignalCache', () => {
       value: expect.any(String),
       ttlMs: WORKFLOW_STOP_SIGNAL_TTL_SECONDS * 1000
     });
+    expect(redis.setPair).not.toHaveBeenCalled();
     expect(redis.set.mock.calls[0][0].value).not.toBe(redis.set.mock.calls[1][0].value);
   });
 
@@ -121,16 +127,38 @@ describe('WorkflowStopSignalCache', () => {
 
   it('isolates stop signals by runId while preserving backward compatibility for legacy values', async () => {
     const cache = new WorkflowStopSignalCache({ redis, logger });
+    const receiptKey = getWorkflowRunStopReceiptKey({ ...params, runId: 'run:a/1' });
+    expect(receiptKey).toBe('agent_runtime_stop_receipt:app:app-1:chat-1:run%3Aa%2F1');
+
+    // 碰撞隔离与 runId 强校验：独立命名空间 + RFC3986 逐段转义杜绝含 ':' chatId 与回执键碰撞
+    expect(getWorkflowRunStopReceiptKey({ ...params, chatId: 'foo', runId: 'r1' })).not.toBe(
+      getWorkflowStopSignalKey({ ...params, chatId: 'foo:stopped:r1' })
+    );
+    expect(() => getWorkflowRunStopReceiptKey({ ...params, runId: '' })).toThrow(
+      'sourceType, sourceId, chatId and runId must be non-empty strings'
+    );
+    expect(() => Reflect.apply(getWorkflowRunStopReceiptKey, undefined, [params])).toThrow(
+      'sourceType, sourceId, chatId and runId must be non-empty strings'
+    );
 
     await cache.set({ ...params, runId: 'run:a/1' });
-    expect(redis.set).toHaveBeenCalledWith({
-      key: 'agent_runtime_stopping:app:app-1:chat-1',
-      value: expect.stringMatching(/^run:run%3Aa%2F1:/),
-      ttlMs: WORKFLOW_RUN_STOP_SIGNAL_TTL_SECONDS * 1000
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(redis.setPair).toHaveBeenCalledTimes(1);
+    expect(redis.setPair).toHaveBeenCalledWith({
+      first: {
+        key: 'agent_runtime_stopping:app:app-1:chat-1',
+        value: expect.stringMatching(/^run:run%3Aa%2F1:/),
+        ttlMs: WORKFLOW_RUN_STOP_SIGNAL_TTL_SECONDS * 1000
+      },
+      second: {
+        key: receiptKey,
+        value: '1',
+        ttlMs: WORKFLOW_STOP_SIGNAL_TTL_SECONDS * 1000
+      }
     });
     expect(WORKFLOW_RUN_STOP_SIGNAL_TTL_SECONDS).toBe(600);
     expect(WORKFLOW_STOP_SIGNAL_TTL_SECONDS).toBe(60);
-    const storedValue = redis.set.mock.calls[0][0].value as string;
+    const storedValue = redis.setPair.mock.calls[0][0].first.value;
     expect(parseWorkflowStopSignalRunId(storedValue)).toBe('run:a/1');
 
     // 同 runId 命中，不同 runId 隔离；读取侧或写入侧缺省 runId 时兼容放行
@@ -154,5 +182,23 @@ describe('WorkflowStopSignalCache', () => {
       keys: ['agent_runtime_stopping:app:app-1:chat-1'],
       args: ['run:run%3Aa%2F1:', 'run:']
     });
+
+    // getMany 单 RTT 读回执全分支：主键被新 run 覆盖仍凭回执命中旧 run、新 run 为 false、读异常 fail-open
+    redis.getMany.mockResolvedValueOnce(['run:run-b:uuid', '1']);
+    await expect(
+      cache.isStopping({ ...params, runId: 'run:a/1' }, { includeRunReceipt: true })
+    ).resolves.toBe(true);
+    expect(redis.getMany).toHaveBeenLastCalledWith([
+      'agent_runtime_stopping:app:app-1:chat-1',
+      receiptKey
+    ]);
+    redis.getMany.mockResolvedValueOnce([null, null]);
+    await expect(
+      cache.isStopping({ ...params, runId: 'run-b' }, { includeRunReceipt: true })
+    ).resolves.toBe(false);
+    redis.getMany.mockRejectedValueOnce(new Error('mget failed'));
+    await expect(
+      cache.isStopping({ ...params, runId: 'run:a/1' }, { includeRunReceipt: true })
+    ).resolves.toBe(false);
   });
 });

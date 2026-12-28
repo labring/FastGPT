@@ -4078,6 +4078,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     private String status;
 
+    @JsonProperty("nodeName")
+    private String nodeName;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelect() {}
@@ -4110,6 +4113,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     public String status() {
       return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
     }
 
     @JsonAnySetter
@@ -4470,6 +4481,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     private String status;
 
+    @JsonProperty("nodeName")
+    private String nodeName;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInput() {}
@@ -4502,6 +4516,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     public String status() {
       return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
     }
 
     @JsonAnySetter
@@ -4561,6 +4583,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     private String status;
 
+    @JsonProperty("nodeName")
+    private String nodeName;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPause() {}
@@ -4593,6 +4618,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     public String status() {
       return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
     }
 
     @JsonAnySetter
@@ -4666,6 +4699,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     private String status;
 
+    @JsonProperty("nodeName")
+    private String nodeName;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAsk() {}
@@ -4698,6 +4734,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     public String status() {
       return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
     }
 
     @JsonAnySetter
@@ -4771,6 +4815,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     private String status;
 
+    @JsonProperty("nodeName")
+    private String nodeName;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreview() {}
@@ -4803,6 +4850,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("status")
     public String status() {
       return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
     }
 
     @JsonAnySetter

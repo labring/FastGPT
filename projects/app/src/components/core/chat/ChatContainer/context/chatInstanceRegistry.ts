@@ -9,11 +9,12 @@ export type ChatInstanceActions = {
   sendMessage: (input: ChatBoxInputType) => void;
   continueInteractive: (input: ChatBoxInputType) => void;
   fillInput: (input: ChatBoxInputType) => void;
+  focusInterrupt?: (interruptId: string) => void;
 };
 
 export type ChatInstanceDispatchStatus = 'sent' | 'not-found' | 'ambiguous';
 
-type ChatInstanceActionName = keyof ChatInstanceActions;
+type ChatInstanceActionName = 'sendMessage' | 'continueInteractive' | 'fillInput';
 
 type ExternalChatPrompt = {
   type: 'sendPrompt';

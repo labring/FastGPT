@@ -7,11 +7,11 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
-import {
-  chatCheckpointService,
-  WORKFLOW_INTERRUPT_EXPIRED_ERROR
-} from '@fastgpt/service/core/workflow/checkpoint/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { insertChatDoc } from '@test/utils/chatFixture';
@@ -144,13 +144,15 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
   ];
 
   it.each(versions)(
-    '$version strips forged inbound messages[].interactive, projects flat public { type, params } output, and persists checkpoint',
-    async ({ url, getHandler }) => {
+    '$version strips forged inbound messages[].interactive, projects flat public ClientInteractiveCard output without internal runtime fields, and persists checkpoint',
+    async ({ version, url, getHandler }) => {
       const chatId = `forged-${getNanoid(8)}`;
       const returnedCard = {
         type: 'userSelect' as const,
         interruptId: 'server-issued-int-1',
         status: 'pending' as const,
+        nodeName: 'Branch A Select',
+        parentToolCallId: 'internal-parent-tool-1',
         params: {
           description: 'Please pick',
           userSelectOptions: [{ key: 'a', value: 'A' }]
@@ -169,6 +171,8 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
                 priority: 1,
                 rootEntryNodeId: 'select_node',
                 sourceNodeId: 'select_node',
+                nodeName: 'Branch A Select',
+                parentToolCallId: 'internal-parent-tool-1',
                 prompt: { type: 'userSelect', params: returnedCard.params }
               }
             ],
@@ -204,12 +208,20 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       expect(JSON.stringify(dispatchArgs.histories)).not.toContain('secret_node');
       expect(dispatchArgs).not.toHaveProperty('lastInteractive');
 
-      // 非流式 detail 响应仅投影公开 { type, params }，零内部控制/运行态字段泄漏
+      // 非流式 detail 响应投影公开 ClientInteractiveCard 字段并剥离内部运行态字段；仅 v1 保留外层 type: 'interactive'
       expect(json.choices[0].message.content[0].interactive).toEqual({
         type: 'userSelect',
+        interruptId: 'server-issued-int-1',
+        status: 'pending',
+        nodeName: 'Branch A Select',
         params: returnedCard.params
       });
-      expect(JSON.stringify(json)).not.toContain('server-issued-int-1');
+      expect('type' in json.choices[0].message.content[0]).toBe(version === 'v1');
+      if (version === 'v1') {
+        expect(json.choices[0].message.content[0].type).toBe('interactive');
+      }
+      expect(JSON.stringify(json)).not.toContain('internal-parent-tool-1');
+      expect(JSON.stringify(json)).not.toContain('entryNodeIds');
 
       const savedCkpt = await chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
@@ -358,7 +370,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       })
     ).toBeNull();
 
-    // 显式传入已过期 interruptId 时在路由层直接返回 UserError，绝不调用 dispatchWorkFlow
+    // 显式传入已过期 interruptId 时在路由层直接返回标准化 ChatErrEnum.chatInterruptExpired（504003），绝不调用 dispatchWorkFlow
     workflowMocks.dispatchWorkFlow.mockClear();
     const staleJson = await callJsonRoute(v2Handler, '/api/v2/chat/completions', {
       chatId,
@@ -368,6 +380,86 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       messages: [{ role: 'user', content: 'A' }]
     });
     expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
-    expect(staleJson.message).toBe(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    expect(staleJson.statusText).toBe(ChatErrEnum.chatInterruptExpired);
+    expect(staleJson.code).toBe(504003);
+    expect(typeof staleJson.message).toBe('string');
+    expect(staleJson.message.length).toBeGreaterThan(0);
   });
+
+  it.each(versions)(
+    '$version blocks unauthorized callers and published draft execution for chatTest sessions',
+    async ({ url, getHandler }) => {
+      const baseAuth = {
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        app: { _id: appId, type: AppTypeEnum.workflow, teamId: testUser.teamId },
+        responseDetail: true,
+        showCite: true,
+        isTestChat: true,
+        canWrite: true,
+        authType: AuthUserTypeEnum.token,
+        sourceName: 'Draft Test',
+        publishSource: { type: ChatSourceEnum.test },
+        apikey: '',
+        responseAllData: false,
+        canReadModerationRecords: false,
+        hasVerifiedMember: false,
+        isAnonymousVisitor: false,
+        showRunningStatus: true
+      };
+
+      for (const badCase of [
+        { auth: { authType: AuthUserTypeEnum.apikey }, body: {} },
+        { auth: { canWrite: false }, body: {} },
+        { auth: {}, body: { authProxy: { tmbId: testUser.tmbId } } }
+      ]) {
+        workflowMocks.dispatchWorkFlow.mockClear();
+        authMocks.authChatCompletionHeaderRequest.mockResolvedValueOnce({
+          ...baseAuth,
+          ...badCase.auth
+        });
+        const res = await callJsonRoute(getHandler(), url, {
+          chatId: 'chat-test-blocked',
+          stream: false,
+          messages: [{ role: 'user', content: 'hi' }],
+          ...badCase.body
+        });
+        expect(res.statusText).toBe(ChatErrEnum.unAuthChat);
+        expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      }
+
+      // 合法编辑者亦禁止借线上已发布 completions 续跑 chatTest（含 stream: true，必须经 catch 走 sseErrRes 而非返回空 200）
+      workflowMocks.dispatchWorkFlow.mockClear();
+      authMocks.authChatCompletionHeaderRequest.mockResolvedValueOnce(baseAuth);
+      const editorRes = await callJsonRoute(getHandler(), url, {
+        chatId: 'chat-test-blocked',
+        stream: false,
+        messages: [{ role: 'user', content: 'hi' }]
+      });
+      expect(editorRes.message).toBe(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
+      expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+      authMocks.authChatCompletionHeaderRequest.mockResolvedValueOnce(baseAuth);
+      const streamReq = Object.assign(new IncomingMessage(new Socket()), {
+        method: 'POST',
+        url,
+        query: {},
+        headers: {},
+        body: {
+          chatId: 'chat-test-blocked',
+          stream: true,
+          messages: [{ role: 'user', content: 'hi' }]
+        }
+      });
+      const streamRes = new ServerResponse(streamReq);
+      let sseOutput = '';
+      streamRes.write = ((chunk: string | Uint8Array) => {
+        sseOutput += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+        return true;
+      }) as typeof streamRes.write;
+      await getHandler()(streamReq, streamRes);
+      expect(sseOutput).toContain(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
+      expect(workflowMocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    }
+  );
 });

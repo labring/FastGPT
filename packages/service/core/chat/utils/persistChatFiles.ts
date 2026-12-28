@@ -8,15 +8,53 @@ import { removeS3TTL } from '../../../common/s3/utils';
 const isFileValueWithKey = (file: unknown): file is { key: string } =>
   !!file && typeof file === 'object' && 'key' in file && typeof file.key === 'string' && !!file.key;
 
+/** 从表单值对象或数组中提取所有携带 file key 的文件项。 */
+const extractFileKeysFromRecord = (record: unknown): string[] => {
+  if (!record || typeof record !== 'object') return [];
+  const keys: string[] = [];
+  if (Array.isArray(record)) {
+    record.forEach((field) => {
+      if (isFileValueWithKey(field)) {
+        keys.push(field.key);
+      } else if (
+        field &&
+        typeof field === 'object' &&
+        'value' in field &&
+        Array.isArray(field.value)
+      ) {
+        field.value.forEach((file: unknown) => {
+          if (isFileValueWithKey(file)) {
+            keys.push(file.key);
+          }
+        });
+      }
+    });
+    return keys;
+  }
+  Object.values(record as Record<string, unknown>).forEach((fieldValue) => {
+    if (Array.isArray(fieldValue)) {
+      fieldValue.forEach((file) => {
+        if (isFileValueWithKey(file)) {
+          keys.push(file.key);
+        }
+      });
+    }
+  });
+  return keys;
+};
+
 /** 提取需要随对话持久化转正（移除临时 TTL）的私有 S3 文件 key，供事务路由预声明与落库共用。 */
 export const collectPersistChatFileKeys = ({
   contents,
   variables,
-  variableList
+  variableList,
+  interactiveFileKeys
 }: {
   contents: (UserChatItemType | AIChatItemType)[];
   variables?: Record<string, any>;
   variableList?: VariableItemType[];
+  /** 已按卡片 `fileSelect` 字段与会话范围鉴权提取的待转正交互文件 key（避免任意字符串/选项 key 误入转正）。 */
+  interactiveFileKeys?: readonly string[];
 }): string[] => {
   const contentFileKeys = contents
     .map((item) => {
@@ -33,30 +71,7 @@ export const collectPersistChatFileKeys = ({
           if ('text' in valueItem && valueItem.text?.content) {
             try {
               const parsed = JSON.parse(valueItem.text.content);
-              // 2.1 plugin input - 数组格式
-              if (Array.isArray(parsed)) {
-                parsed.forEach((field) => {
-                  if (field.value && Array.isArray(field.value)) {
-                    field.value.forEach((file: { key: string }) => {
-                      if (file.key && typeof file.key === 'string') {
-                        keys.push(file.key);
-                      }
-                    });
-                  }
-                });
-              }
-              // 2.2 form input - 对象格式 { "字段名": [{ key, url, ... }] }
-              else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                Object.values(parsed).forEach((fieldValue) => {
-                  if (Array.isArray(fieldValue)) {
-                    fieldValue.forEach((file) => {
-                      if (isFileValueWithKey(file)) {
-                        keys.push(file.key);
-                      }
-                    });
-                  }
-                });
-              }
+              keys.push(...extractFileKeysFromRecord(parsed));
             } catch {}
           }
 
@@ -67,6 +82,10 @@ export const collectPersistChatFileKeys = ({
     })
     .flat()
     .filter(Boolean) as string[];
+
+  const authorizedInteractiveKeys = (interactiveFileKeys ?? []).filter(
+    (key): key is string => typeof key === 'string' && key.length > 0
+  );
 
   const variableFileKeys: string[] = [];
   if (variables && variableList) {
@@ -84,7 +103,7 @@ export const collectPersistChatFileKeys = ({
     });
   }
 
-  return [...new Set([...contentFileKeys, ...variableFileKeys])];
+  return [...new Set([...contentFileKeys, ...authorizedInteractiveKeys, ...variableFileKeys])];
 };
 
 /**
@@ -98,17 +117,21 @@ export const persistChatFiles = async ({
   contents,
   variables,
   variableList,
+  interactiveFileKeys,
   tx
 }: {
   contents: (UserChatItemType | AIChatItemType)[];
   variables?: Record<string, any>;
   variableList?: VariableItemType[];
+  /** 已按卡片 `fileSelect` 字段与会话范围鉴权提取的待转正交互文件 key（避免任意字符串/选项 key 误入转正）。 */
+  interactiveFileKeys?: readonly string[];
   tx?: DbSession;
 }) => {
   const allFileKeys = collectPersistChatFileKeys({
     contents,
     variables,
-    variableList
+    variableList,
+    interactiveFileKeys
   });
 
   if (allFileKeys.length > 0) {

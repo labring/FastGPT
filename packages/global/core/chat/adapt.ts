@@ -558,23 +558,59 @@ export const mergeResumedAssistantValues = ({
     return next;
   };
 
-  const mergeIntoExisting = (incomingTool: ResumedIncomingToolFields): boolean => {
-    if (!incomingTool.id) return false;
+  const isUnresolvedTool = (tool: ToolModuleResponseItemType): boolean =>
+    tool.response === undefined ||
+    tool.response === null ||
+    tool.response === '' ||
+    tool.response === 'none';
 
-    for (let i = 0; i < mergedExisting.length; i++) {
-      const item = mergedExisting[i];
-      const toolIndex = item.tools?.findIndex((tool) => tool.id === incomingTool.id) ?? -1;
+  const mergeIntoExisting = (
+    incomingTool: ResumedIncomingToolFields,
+    incomingModelResponseId?: string,
+    allowExactOverwrite = false
+  ): boolean => {
+    if (!incomingTool.id) return false;
+    const matchesTool = (tool: ToolModuleResponseItemType, requireUnresolved: boolean): boolean =>
+      tool.id === incomingTool.id &&
+      (!requireUnresolved || isUnresolvedTool(tool)) &&
+      (!incomingTool.functionName ||
+        !tool.functionName ||
+        tool.functionName === incomingTool.functionName);
+
+    const tryBackfillAt = (index: number, requireUnresolved: boolean): boolean => {
+      const item = mergedExisting[index];
+      if (item.displayOnly) return false;
+      const toolIndex = item.tools?.findIndex((tool) => matchesTool(tool, requireUnresolved)) ?? -1;
       if (toolIndex !== -1 && item.tools) {
         const nextTools = [...item.tools];
         nextTools[toolIndex] = applyIncomingTool(nextTools[toolIndex], incomingTool);
-        mergedExisting[i] = { ...item, tools: nextTools };
+        mergedExisting[index] = { ...item, tools: nextTools };
         return true;
       }
 
-      if (item.tool?.id === incomingTool.id) {
-        mergedExisting[i] = { ...item, tool: applyIncomingTool(item.tool, incomingTool) };
+      if (item.tool && matchesTool(item.tool, requireUnresolved)) {
+        mergedExisting[index] = { ...item, tool: applyIncomingTool(item.tool, incomingTool) };
         return true;
       }
+      return false;
+    };
+
+    if (incomingModelResponseId) {
+      // 优先精确命中同 modelResponseId 的父响应组（同一响应内 tool_call_id 唯一，toolResponses 允许覆盖暂停前暂态输出）。
+      for (let i = 0; i < mergedExisting.length; i++) {
+        if (mergedExisting[i].modelResponseId !== incomingModelResponseId) continue;
+        if (tryBackfillAt(i, !allowExactOverwrite)) return true;
+      }
+      // 仅对缺少 modelResponseId 的存量旧记录降级回填；绝不跨不同 modelResponseId 误写兄弟分支。
+      for (let i = 0; i < mergedExisting.length; i++) {
+        if (mergedExisting[i].modelResponseId) continue;
+        if (tryBackfillAt(i, true)) return true;
+      }
+      return false;
+    }
+
+    for (let i = 0; i < mergedExisting.length; i++) {
+      if (tryBackfillAt(i, true)) return true;
     }
 
     return false;
@@ -583,6 +619,48 @@ export const mergeResumedAssistantValues = ({
   // 使用显式循环完成全部回填后再拼接 trailing，禁止把带副作用的回调赋给单次使用的 const 并展开，
   // 防止生产 SWC minifier 将其内联为 `[...mergedExisting, ...incoming.flatMap(...)]` 导致先展开旧快照再回填。
   for (const item of incoming) {
+    if (item.displayOnly) {
+      trailing.push(item);
+      continue;
+    }
+    // 多卡部分续跑时，未答的 carryover 卡片在 existing 中已存在：按 interruptId 原位刷新，避免重复追加。
+    // 若双方归属不同 modelResponseId（如并行双 Agent 均发出临时 toolCallId=call_0 的 agentAsk），严禁跨分支合并。
+    const incomingInterruptId = item.interactive?.interruptId;
+    if (incomingInterruptId) {
+      const incomingModelResponseId =
+        item.modelResponseId ?? item.interactive?.parentModelResponseId;
+      const existingCardIndex = mergedExisting.findIndex((existingItem) => {
+        if (existingItem.interactive?.interruptId !== incomingInterruptId) return false;
+        const existingModelResponseId =
+          existingItem.modelResponseId ?? existingItem.interactive.parentModelResponseId;
+        if (
+          incomingModelResponseId &&
+          existingModelResponseId &&
+          existingModelResponseId !== incomingModelResponseId
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (existingCardIndex !== -1) {
+        const { interactive: incomingCard, ...restIncoming } = item;
+        const existingCard = mergedExisting[existingCardIndex].interactive;
+        // 已有卡片已进入终态（submitted/expired）时，不被兄弟分支重发的旧 pending 副本回退。
+        const resolvedCard =
+          existingCard && existingCard.status !== 'pending' && incomingCard?.status === 'pending'
+            ? existingCard
+            : incomingCard;
+        mergedExisting[existingCardIndex] = {
+          ...mergedExisting[existingCardIndex],
+          interactive: resolvedCard
+        };
+        if (hasAIChatSemanticValue(restIncoming)) {
+          trailing.push(restIncoming);
+        }
+        continue;
+      }
+    }
+
     const hasTools = Boolean(item.tools?.length);
     const hasToolResponses = Boolean(item.toolResponses?.length);
     if (!hasTools && !hasToolResponses) {
@@ -593,7 +671,7 @@ export const mergeResumedAssistantValues = ({
     const unmergedTools: ToolModuleResponseItemType[] = [];
     if (item.tools) {
       for (const tool of item.tools) {
-        if (!mergeIntoExisting(tool)) {
+        if (!mergeIntoExisting(tool, item.modelResponseId)) {
           unmergedTools.push(tool);
         }
       }
@@ -602,7 +680,7 @@ export const mergeResumedAssistantValues = ({
     const unmergedToolResponses: NonNullable<AIChatItemValueItemType['toolResponses']> = [];
     if (item.toolResponses) {
       for (const toolRes of item.toolResponses) {
-        if (!mergeIntoExisting(toolRes)) {
+        if (!mergeIntoExisting(toolRes, item.modelResponseId, true)) {
           unmergedToolResponses.push(toolRes);
         }
       }
@@ -709,14 +787,19 @@ export const chats2GPTMessages = ({
         if (parsed.success) inputContexts.set(index - 1, parsed.data);
       }
     });
-  const resumedToolResponses = new Map<
-    string,
-    {
-      response: string;
-      content?: ToolModuleResponseItemType['content'];
-      subAgentRef?: ToolModuleResponseItemType['subAgentRef'];
-    }
-  >();
+  type ResumedToolResponseRecord = {
+    id: string;
+    response: string;
+    functionName?: string;
+    modelResponseId?: string;
+    content?: ToolModuleResponseItemType['content'];
+    subAgentRef?: ToolModuleResponseItemType['subAgentRef'];
+  };
+  const resumedToolResponsesById = new Map<string, ResumedToolResponseRecord[]>();
+  const toolOccurrenceCountById = new Map<string, number>();
+  const unresolvedToolCountById = new Map<string, number>();
+  const isUnresolvedToolResponse = (response?: string | null) =>
+    response === undefined || response === null || response === '' || response === 'none';
   // L2 剪枝记录按调用实例作用域分桶：
   // - `d:<dataId>:<callId>#<occ>` 绑定到历史 ChatItem 及同 item 内序次；
   // - `s:<callId>#<occ>` 仅作用于保存该剪枝记录的同一轮 ChatItem；
@@ -728,12 +811,42 @@ export const chats2GPTMessages = ({
     ChatCompletionMessageParam,
     { itemIndex: number; itemDataId?: string }
   >();
-  if (restoreAgentContext)
+  if (restoreAgentContext) {
+    const pendingUnresolvedTools: Array<{
+      id: string;
+      functionName?: string;
+      modelResponseId?: string;
+    }> = [];
     sourceMessages.forEach((item, itemIndex) => {
       if (item.obj === ChatRoleEnum.AI)
         item.value.forEach((value) => {
           if (value.displayOnly) return;
-          value.toolResponses?.forEach((result) => resumedToolResponses.set(result.id, result));
+          const valueTools = value.tools ?? (value.tool ? [value.tool] : []);
+          valueTools.forEach((tool) => {
+            if (!tool || tool.hideDetails || typeof tool.id !== 'string' || !tool.id.trim()) return;
+            const trimmedId = tool.id.trim();
+            toolOccurrenceCountById.set(
+              trimmedId,
+              (toolOccurrenceCountById.get(trimmedId) ?? 0) + 1
+            );
+            if (isUnresolvedToolResponse(tool.response)) {
+              pendingUnresolvedTools.push({
+                id: trimmedId,
+                ...(typeof tool.functionName === 'string' && tool.functionName.trim()
+                  ? { functionName: tool.functionName.trim() }
+                  : {}),
+                ...(value.modelResponseId ? { modelResponseId: value.modelResponseId } : {})
+              });
+            }
+          });
+          value.toolResponses?.forEach((result) => {
+            const list = resumedToolResponsesById.get(result.id) ?? [];
+            list.push({
+              ...result,
+              ...(value.modelResponseId ? { modelResponseId: value.modelResponseId } : {})
+            });
+            resumedToolResponsesById.set(result.id, list);
+          });
           if (value.contextPrunedToolCalls) {
             Object.entries(value.contextPrunedToolCalls).forEach(([key, placeholder]) => {
               if (!key || typeof placeholder !== 'string') return;
@@ -750,23 +863,104 @@ export const chats2GPTMessages = ({
           }
         });
     });
+    // 仅对不存在精确 modelResponseId 配对的未决工具累加计数，避免滚动升级混跑期新版配对工具挤占存量旧轮次兜底名额。
+    for (const pendingTool of pendingUnresolvedTools) {
+      const candidates = resumedToolResponsesById.get(pendingTool.id);
+      const hasExactScopedResume = Boolean(
+        pendingTool.modelResponseId &&
+        candidates?.some(
+          (record) =>
+            record.modelResponseId === pendingTool.modelResponseId &&
+            (!record.functionName ||
+              !pendingTool.functionName ||
+              record.functionName === pendingTool.functionName)
+        )
+      );
+      if (!hasExactScopedResume) {
+        unresolvedToolCountById.set(
+          pendingTool.id,
+          (unresolvedToolCountById.get(pendingTool.id) ?? 0) + 1
+        );
+      }
+    }
+  }
 
   const EXPIRED_INTERACTIVE_RESPONSE = 'Prompt expired before user replied.';
   const isClosedInteractiveCard = (status: InteractiveCardStatus) => status === 'expired';
+  // 跨 AI 消息迁移的并行交互卡（如双并行 Agent 依次作答 agentAsk 时，AI_1 的兄弟卡先标 expired 再于 AI_2 续答或双双过期）
+  // 仅在最后出现该 interruptId 的消息处投影，避免旧消息伪造重复的 EXPIRED_INTERACTIVE_RESPONSE 与 tool_call。
+  const laterInterruptIndexById = new Map<string, number>();
+  sourceMessages.forEach((msg, msgIndex) => {
+    if (msg.obj !== ChatRoleEnum.AI) return;
+    msg.value.forEach((val) => {
+      if (val.displayOnly || !val.interactive) {
+        return;
+      }
+      laterInterruptIndexById.set(val.interactive.interruptId, msgIndex);
+    });
+  });
+  const isSupersededExpiredCard = (
+    card: Pick<PersistedInteractiveCard, 'interruptId' | 'status'>,
+    itemIndex: number
+  ) =>
+    isClosedInteractiveCard(card.status) &&
+    (laterInterruptIndexById.get(card.interruptId) ?? -1) > itemIndex;
+  // 跨并行 Agent 共用同一 ask_user toolCallId（如均从 call_0 起始）时，仅在发生冲突时按 interruptId 确定性重映射，
+  // 既防止严格 LLM API 报重复 tool_call_id 400，又保持普通工具与既有单 Agent ID 语义零变化。
+  const usedAskToolCallIds = new Set<string>();
+  const resolveAskToolCallId = (ask: { interruptId: string; params: { toolCallId: string } }) => {
+    const rawId = ask.params.toolCallId;
+    if (!usedAskToolCallIds.has(rawId)) {
+      usedAskToolCallIds.add(rawId);
+      return rawId;
+    }
+    let candidate = `${rawId}__${ask.interruptId}`;
+    let suffix = 2;
+    while (usedAskToolCallIds.has(candidate)) {
+      candidate = `${rawId}__${ask.interruptId}_${suffix}`;
+      suffix += 1;
+    }
+    usedAskToolCallIds.add(candidate);
+    return candidate;
+  };
 
-  const getLatestInteractiveCard = (
+  /**
+   * 逆序查找当前 AI 消息中最后一张直调 query 续跑卡：
+   * - 跳过末尾并行 submit 型兄弟卡；
+   * - 多张直调 query 卡并存时优先返回最后一张未过期卡，防止回答首张卡后被末尾 expired 兄弟卡遮蔽导致重复注入裸 user 消息；
+   * - 仅当全部直调 query 卡均为 expired 时回退返回最后一张 expired 卡，保证全过期后放行新话题 Human 消息。
+   */
+  const getLatestQueryInteractiveCard = (
     item?: HistoricalChatItemType
   ): PersistedInteractiveCard | undefined => {
     if (item?.obj !== ChatRoleEnum.AI) return;
-    return item.value.findLast((value) => !value.displayOnly && value.interactive)?.interactive;
+    let latestClosed: PersistedInteractiveCard | undefined;
+    for (let i = item.value.length - 1; i >= 0; i--) {
+      const value = item.value[i];
+      if (
+        value.displayOnly ||
+        !value.interactive ||
+        value.interactive.parentToolCallId ||
+        getInteractiveContinuationMode(value.interactive.type) !== 'query'
+      ) {
+        continue;
+      }
+      if (!isClosedInteractiveCard(value.interactive.status)) {
+        return value.interactive;
+      }
+      latestClosed ??= value.interactive;
+    }
+    return latestClosed;
   };
 
   /** 新 Ask 只从扁平直调 PersistedInteractiveCard 读取；带 parentToolCallId 属于父工具续跑，不伪造为父模型的 ask_user 调用。 */
   const getAsk = (item?: HistoricalChatItemType) => {
-    const interactive = getLatestInteractiveCard(item);
-    if (!interactive || interactive.parentToolCallId || interactive.type !== 'agentAsk') return;
+    const interactive = getLatestQueryInteractiveCard(item);
+    if (!interactive || interactive.type !== 'agentAsk') return;
     const parsed = AgentAskInteractiveSchema.safeParse(interactive);
-    return parsed.success ? { ...parsed.data, status: interactive.status } : undefined;
+    return parsed.success
+      ? { ...parsed.data, interruptId: interactive.interruptId, status: interactive.status }
+      : undefined;
   };
   const getAskResponse = (
     ask: NonNullable<ReturnType<typeof getAsk>>,
@@ -806,13 +1000,54 @@ export const chats2GPTMessages = ({
   type NormalizedChatToolContext = {
     toolCall: ChatCompletionMessageToolCall;
     toolResponse: ChatCompletionToolMessageParam;
+    /** 若 toolCall.id 发生跨 Agent 冲突重映射，保留原始 toolCallId 供 value.toolCallIds 稳定排序。 */
+    rawToolCallId?: string;
   };
   const isNormalizedChatToolContext = (
     item: NormalizedChatToolContext | undefined
   ): item is NormalizedChatToolContext => Boolean(item);
 
+  const findResumedToolResponse = (
+    tool: Partial<ToolModuleResponseItemType>,
+    valueModelResponseId?: string
+  ): ResumedToolResponseRecord | undefined => {
+    const id = tool.id?.trim();
+    if (!id) return undefined;
+    const candidates = resumedToolResponsesById.get(id);
+    if (!candidates?.length) return undefined;
+    const toolFn = tool.functionName?.trim();
+    const matchesFn = (record: ResumedToolResponseRecord) =>
+      !record.functionName || !toolFn || record.functionName === toolFn;
+
+    // 1. 精确命中同 modelResponseId 的父响应分组（跨轮次多次暂停时取最新一条）。
+    if (valueModelResponseId) {
+      const exact = candidates.findLast(
+        (record) => record.modelResponseId === valueModelResponseId && matchesFn(record)
+      );
+      if (exact) return exact;
+    }
+
+    // 2. 兼容无 modelResponseId 的存量 toolResponses：绝不抢占其他不同 modelResponseId 的记录；
+    //    若历史中存在多条同 id 工具，绝不覆写已完成工具，仅在唯一未决候选时回填。
+    const unscoped = candidates.filter((record) => !record.modelResponseId && matchesFn(record));
+    const totalOccurrences = toolOccurrenceCountById.get(id) ?? 0;
+    if (unscoped.length > 0) {
+      if (totalOccurrences <= 1) return unscoped.at(-1);
+      if (!isUnresolvedToolResponse(tool.response)) return undefined;
+      return (unresolvedToolCountById.get(id) ?? 0) <= 1 ? unscoped.at(-1) : undefined;
+    }
+
+    // 3. 存量历史 tools[] 缺 modelResponseId 但恢复侧已携带 modelResponseId：仅在历史唯一出现该 id 时兼容回填。
+    if (!valueModelResponseId && totalOccurrences <= 1) {
+      return candidates.findLast(matchesFn);
+    }
+
+    return undefined;
+  };
+
   const normalizeChatToolContext = (
-    tool?: Partial<ToolModuleResponseItemType> | null
+    tool?: Partial<ToolModuleResponseItemType> | null,
+    valueModelResponseId?: string
   ): NormalizedChatToolContext | undefined => {
     // 仅用于展示进度的工具记录没有模型上下文，不能据此构造空参数、空响应的虚假调用。
     if (
@@ -823,7 +1058,7 @@ export const chats2GPTMessages = ({
     ) {
       return;
     }
-    const resumed = resumedToolResponses.get(tool.id);
+    const resumed = findResumedToolResponse(tool, valueModelResponseId);
     const response = resumed?.response ?? tool.response;
     if (typeof response !== 'string') return;
 
@@ -853,13 +1088,12 @@ export const chats2GPTMessages = ({
       }
     };
   };
-  /** 只消费实际展示的末次预览调用，避免把同轮语法校验失败的调用也补成已确认。 */
+  /** 只消费实际展示的末次直调预览调用，避免被并行的 submit 卡遮蔽，并保留同消息后序 agentAsk 覆盖语义。 */
   const getPreviewToolContext = (item?: HistoricalChatItemType) => {
     if (item?.obj !== ChatRoleEnum.AI) return;
-    const interactive = getLatestInteractiveCard(item);
-    // 真正子工作流内的预览由父工具恢复，不能伪造为父模型直接调用。
-    if (!interactive || interactive.parentToolCallId) return;
-    const preview = getWorkflowBuilderPreview(item.value);
+    const interactive = getLatestQueryInteractiveCard(item);
+    if (!interactive || interactive.type !== 'workflowBuilderPreview') return;
+    const preview = getWorkflowBuilderPreview([{ interactive }]);
     if (!preview) return;
     return { preview, toolCallId: preview.params.toolCallId, status: interactive.status };
   };
@@ -900,15 +1134,37 @@ export const chats2GPTMessages = ({
         !isClosedInteractiveCard(previousPreview.status) &&
         getWorkflowBuilderPreviewDecision({ preview: previousPreview.preview, userContent: item })
       );
-      const previousInteractiveIndex =
-        previous?.obj === ChatRoleEnum.AI
-          ? previous.value.findLastIndex((value) => !value.displayOnly && value.interactive)
-          : -1;
-      const previousInteractive =
-        previousInteractiveIndex >= 0 && previous?.obj === ChatRoleEnum.AI
-          ? previous.value[previousInteractiveIndex]?.interactive
-          : undefined;
-      const parentToolId = previousInteractive?.parentToolCallId;
+      // 对齐 getLatestQueryInteractiveCard：逆序优先命中最后一张非 expired 的子工具 query 卡，
+      // 防止末尾并行兄弟 expired 卡遮蔽已提交的子工具 query 卡导致 Human 回答被重复注入为裸 user 消息。
+      let previousChildInteractiveIndex = -1;
+      let previousChildInteractive: PersistedInteractiveCard | undefined;
+      if (previous?.obj === ChatRoleEnum.AI) {
+        let fallbackClosedIndex = -1;
+        for (let i = previous.value.length - 1; i >= 0; i--) {
+          const val = previous.value[i];
+          if (
+            val.displayOnly ||
+            !val.interactive ||
+            !val.interactive.parentToolCallId ||
+            getInteractiveContinuationMode(val.interactive.type) === 'submit'
+          ) {
+            continue;
+          }
+          if (!isClosedInteractiveCard(val.interactive.status)) {
+            previousChildInteractiveIndex = i;
+            previousChildInteractive = val.interactive;
+            break;
+          }
+          if (fallbackClosedIndex === -1) {
+            fallbackClosedIndex = i;
+          }
+        }
+        if (previousChildInteractiveIndex === -1 && fallbackClosedIndex !== -1) {
+          previousChildInteractiveIndex = fallbackClosedIndex;
+          previousChildInteractive = previous.value[fallbackClosedIndex]?.interactive;
+        }
+      }
+      const parentToolId = previousChildInteractive?.parentToolCallId;
       // submit 模式恢复时原地更新上一条 AI 消息（不会落盘独立的 Human 回复项）；
       // 若上一条 AI 自身在交互卡之后已写入对应 parentToolId 的 toolResponses，也说明该暂停已在本条内恢复完成。
       // 注意：多次连续暂停的 query 场景中，中间 AI 消息会在新交互卡之前携带前一次的过渡 toolResponses，因此仅检查交互卡之后的切片。
@@ -916,7 +1172,7 @@ export const chats2GPTMessages = ({
         parentToolId &&
         previous?.obj === ChatRoleEnum.AI &&
         previous.value
-          .slice(previousInteractiveIndex + 1)
+          .slice(previousChildInteractiveIndex + 1)
           .some(
             (value) =>
               !value.displayOnly &&
@@ -926,12 +1182,11 @@ export const chats2GPTMessages = ({
       const isChildToolReply = Boolean(
         !reserveSelect &&
         reserveTool &&
-        previousInteractive &&
+        previousChildInteractive &&
         parentToolId &&
-        getInteractiveContinuationMode(previousInteractive.type) !== 'submit' &&
-        !isClosedInteractiveCard(previousInteractive.status) &&
+        !isClosedInteractiveCard(previousChildInteractive.status) &&
         !previousResumedAfterInteractive &&
-        resumedToolResponses.has(parentToolId)
+        resumedToolResponsesById.has(parentToolId)
       );
       const value = item.value
         // Ask 和 Preview 的回答只作为紧邻工具的 response 消费一次，文件仍保留为多模态输入。
@@ -1118,18 +1373,22 @@ export const chats2GPTMessages = ({
         if (value.modelResponseId && !value.contextCheckpoint) {
           flushPendingRuntimeToolResponses();
           const contexts = reserveTool
-            ? (value.tools ?? []).map(normalizeChatToolContext).filter(isNormalizedChatToolContext)
+            ? (value.tools ?? [])
+                .map((tool) => normalizeChatToolContext(tool, value.modelResponseId))
+                .filter(isNormalizedChatToolContext)
             : [];
           const currentAsk = getAsk({ ...item, value: [value] });
           if (previewToolContext) contexts.push(previewToolContext);
-          if (reserveTool && currentAsk) {
+          if (reserveTool && currentAsk && !isSupersededExpiredCard(currentAsk, index)) {
             const response = isClosedInteractiveCard(currentAsk.status)
               ? EXPIRED_INTERACTIVE_RESPONSE
               : getAskResponse(currentAsk, next);
-            if (response !== undefined)
+            if (response !== undefined) {
+              const askToolCallId = resolveAskToolCallId(currentAsk);
               contexts.push({
+                rawToolCallId: currentAsk.params.toolCallId,
                 toolCall: {
-                  id: currentAsk.params.toolCallId,
+                  id: askToolCallId,
                   type: 'function',
                   function: {
                     name: 'ask_user',
@@ -1138,15 +1397,16 @@ export const chats2GPTMessages = ({
                 },
                 toolResponse: {
                   role: ChatCompletionRequestMessageRoleEnum.Tool,
-                  tool_call_id: currentAsk.params.toolCallId,
+                  tool_call_id: askToolCallId,
                   content: response
                 }
               });
+            }
           }
           contexts.sort(
             (a, b) =>
-              (value.toolCallIds?.indexOf(a.toolCall.id) ?? 0) -
-              (value.toolCallIds?.indexOf(b.toolCall.id) ?? 0)
+              (value.toolCallIds?.indexOf(a.rawToolCallId ?? a.toolCall.id) ?? 0) -
+              (value.toolCallIds?.indexOf(b.rawToolCallId ?? b.toolCall.id) ?? 0)
           );
           const assistant: ChatCompletionMessageParam = {
             dataId,
@@ -1287,18 +1547,20 @@ export const chats2GPTMessages = ({
         // Agent ask tool
         if (reserveTool && value.interactive) {
           const ask = getAsk({ ...item, value: [value] });
-          const response = ask
-            ? isClosedInteractiveCard(ask.status)
-              ? EXPIRED_INTERACTIVE_RESPONSE
-              : getAskResponse(ask, next)
-            : undefined;
+          const response =
+            ask && !isSupersededExpiredCard(ask, index)
+              ? isClosedInteractiveCard(ask.status)
+                ? EXPIRED_INTERACTIVE_RESPONSE
+                : getAskResponse(ask, next)
+              : undefined;
           if (ask && response !== undefined) {
+            const askToolCallId = resolveAskToolCallId(ask);
             appendAssistantToolCall({
-              id: ask.params.toolCallId,
+              id: askToolCallId,
               functionName: 'ask_user',
               params: ask.params.arguments
             });
-            appendToolMessage({ id: ask.params.toolCallId, response });
+            appendToolMessage({ id: askToolCallId, response });
           }
         }
 
@@ -1324,7 +1586,7 @@ export const chats2GPTMessages = ({
 
         if (reserveTool && hasTools) {
           const normalizedToolContexts = tools
-            .map((tool) => normalizeChatToolContext(tool))
+            .map((tool) => normalizeChatToolContext(tool, value.modelResponseId))
             .filter(isNormalizedChatToolContext);
 
           // 清除无效 tool 后，还有 tool 才推送

@@ -10,7 +10,8 @@ import {
   hasAiFoldableProcessingContent,
   hasAiInteractiveContent,
   hasAiProcessingContent,
-  hasAiStandaloneProcessingContent
+  hasAiStandaloneProcessingContent,
+  isWorkflowInteractiveOnlyValue
 } from './utils';
 
 /** 统一按正文与交互边界展示思考、工具调用和回答，回答及版本卡片始终在处理折叠之外。 */
@@ -102,8 +103,17 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
   });
   flushProcessingGroup(true);
 
+  const isCompactInteractiveGroup =
+    chatValue.length > 1 &&
+    chatValue.every((value) => isWorkflowInteractiveOnlyValue(value, visibility));
+
   return (
-    <Flex flexDirection={'column'} gap={4} fontSize={'16px'} lineHeight={1.75}>
+    <Flex
+      flexDirection={'column'}
+      gap={isCompactInteractiveGroup ? 2 : 4}
+      fontSize={'16px'}
+      lineHeight={1.75}
+    >
       {contentBlocks}
     </Flex>
   );
