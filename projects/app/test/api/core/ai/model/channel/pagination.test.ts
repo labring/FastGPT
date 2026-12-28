@@ -49,8 +49,8 @@ describe('AIProxy channel pagination', () => {
         url: `/api/core/ai/model/channel/${name}`,
         query: {
           channelType: 'system',
-          startTimestamp: '100',
-          endTimestamp: '200',
+          startTimestamp: '1787500800000',
+          endTimestamp: '1787500800100',
           offset,
           pageSize: '20'
         }
