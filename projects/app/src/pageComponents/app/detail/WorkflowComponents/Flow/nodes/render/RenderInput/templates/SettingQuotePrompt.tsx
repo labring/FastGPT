@@ -448,8 +448,15 @@ const LegacyQuoteModal = ({
           w="full"
           mb={4}
           textAlign="start"
-          text={t('workflow:quote_deprecated')}
-          _hover={{ textDecoration: 'underline' }}
+          cursor="pointer"
+          text={
+            <>
+              {t('workflow:quote_deprecated')}
+              <Box as="span" ms={1} textDecoration="underline" textUnderlineOffset="3px">
+                {t('workflow:quote_switch_to_new')}
+              </Box>
+            </>
+          }
           _focusVisible={{ outline: '2px solid currentColor', outlineOffset: '2px' }}
           onClick={switchToNewSettings}
         />

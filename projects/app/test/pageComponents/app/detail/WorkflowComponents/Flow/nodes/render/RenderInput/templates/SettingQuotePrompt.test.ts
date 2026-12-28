@@ -73,12 +73,15 @@ it('旧引用提示只出现一次，切换后立即使用新版默认值，取�
   const runtime = hydrateRuntime({ input: { nodes: [node], edges: [] }, t });
   const before = serializeRuntime(runtime);
   const { host, button } = await openQuoteModal(runtime);
-  const tips = Array.from(document.querySelectorAll('button')).filter(
-    (button) => button.textContent === 'workflow:quote_deprecated'
+  const tips = Array.from(document.querySelectorAll('button')).filter((button) =>
+    button.textContent?.includes('workflow:quote_deprecated')
   );
   expect(tips).toHaveLength(1);
+  const action = tips[0].querySelector('span')!;
+  expect(action.textContent).toBe('workflow:quote_switch_to_new');
+  expect(getComputedStyle(action).textDecoration).toBe('underline');
   expect(runtime.getHistory().canUndo).toBe(false);
-  await act(async () => tips[0].click());
+  await act(async () => action.click());
   expect(host.textContent).toContain('workflow:quote_reply_language');
   await act(async () => button('common:Cancel').click());
   const restored = hydrateRuntime({ input: serializeRuntime(runtime), t });
