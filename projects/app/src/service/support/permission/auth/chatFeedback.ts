@@ -9,7 +9,7 @@ import type { AuthModeType } from '@fastgpt/service/support/permission/type';
 /**
  * 校验应用反馈管理接口权限：
  * - 一律拒绝外链（`outLinkAuthData`）及非 `app` 来源会话；
- * - 允许绑定该应用的单应用 API Key（`ApiKeyTypeEnum.app`），与日志查询和会话批量删除保持一致；
+ * - 允许绑定该应用的单应用 API Key（`ApiKeyTypeEnum.app`），与会话批量删除保持一致；
  * - 登录成员及个人 API Key（含代理成员）要求具备应用日志查看权限（`AppReadChatLogPerVal`），
  *   或仅在允许工作流测试标注时具备写权限（`canWrite`，且受 `authChatTargetCrud` 的本人会话范围约束）。
  */

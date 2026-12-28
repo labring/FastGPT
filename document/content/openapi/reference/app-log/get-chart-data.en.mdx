@@ -9,7 +9,7 @@ description: 'Query time-series analytics for users, chats, and app performance 
 - **Method** : `POST`
 - **Path** : `/api/proApi/core/app/logs/getChartData`
 - **Module** : Applications / App Logs
-- **Authentication** : `Authorization: Bearer <apiKey>`—Supports **App API Key** ( `appId` optional) and **Personal API Key** ( `appId` required) (see [API Getting Started](/en/openapi/intro) )
+- **Authentication** `Authorization: Bearer <apiKey>`. Use a [personal API key](/en/openapi/intro) with permission to view chat logs for the specified `appId`. App API keys cannot access logs.
 - **Interactive Try-It-Out** : [Open in Scalar API Explorer](https://cloud.fastgpt.io/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/POST/proApi/core/app/logs/getChartData) (self-hosted instances: replace the origin with `<instance>/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/POST/proApi/core/app/logs/getChartData` )
 
 ## Description & Notes
@@ -20,10 +20,9 @@ Queries strictly within the exact absolute start and end timestamps without expa
 
 ### Request Body ( `application/json` )
 
-#### Shared Parameters Across Branches
-
 | Field          | Type               | Required | Default | Constraints & Description                                                                                                                                       |
 | -------------- | ------------------ | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appId`        | `string`           | Yes      | -       | Application ID. minLength: 1                                                                                                                                    |
 | `dateStart`    | `string`           | Yes      | -       | Inclusive start timestamp as an ISO string preserving timezone offset and milliseconds; buckets use this fixed offset (server timezone if omitted, `Z` for UTC) |
 | `dateEnd`      | `string`           | Yes      | -       | Inclusive end timestamp (server timezone if offset is omitted); preserves the exact boundary without date expansion                                             |
 | `source`       | `string` (enum)[]` | No       | -       | Chat source filter; omit for all sources, pass an empty array to match nothing                                                                                  |
@@ -31,22 +30,6 @@ Queries strictly within the exact absolute start and end timestamps without expa
 | `userTimespan` | `string` (enum)    | Yes      | -       | User analytics timespan. Allowed values: `day` , `week` , `month` , `quarter`                                                                                   |
 | `chatTimespan` | `string` (enum)    | Yes      | -       | Chat analytics timespan. Allowed values: `day` , `week` , `month` , `quarter`                                                                                   |
 | `appTimespan`  | `string` (enum)    | Yes      | -       | App analytics timespan. Allowed values: `day` , `week` , `month` , `quarter`                                                                                    |
-
-**Mutually Exclusive Branches ( `anyOf` )**
-
-- **Explicit App ID**
-
-Personal API keys and login sessions must pass `appId` ; an App API Key always uses the bound application.
-
-| Field   | Type     | Required | Default | Constraints & Description    |
-| ------- | -------- | -------- | ------- | ---------------------------- |
-| `appId` | `string` | Yes      | -       | Application ID. minLength: 1 |
-
-- **App API Key (no appId required)**
-
-When authorizing with an app-bound App API Key, omit `appId` and `sourceType` ; the server resolves the bound app with `sourceType` fixed to `app` . Personal keys and login sessions cannot omit `appId` , and an explicit `appId` does not override an App API Key binding.
-
-No extra branch-specific fields are required.
 
 ## Request Examples
 

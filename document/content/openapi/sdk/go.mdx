@@ -82,7 +82,7 @@ func main() {
 }
 ```
 
-- **密钥权限说明**：对话、对话管理与应用日志（`Apps.Logs`）接口同时支持个人 API Key 与应用 API Key（应用 Key 由服务端固定绑定单一应用，可省略 `WithDefaultAppID`）；`Datasets` 与 `Models.Catalog` 仅接受个人 API Key；`Models.List` 返回公开系统模型列表。
+- **密钥权限说明**：对话和对话管理接口同时支持个人 API Key 与应用 API Key（应用 Key 由服务端固定绑定单一应用，可省略 `WithDefaultAppID`）。`Apps.Logs` 需要有日志查看权限的个人密钥和应用 ID。`Datasets` 与 `Models.Catalog` 仅接受个人 API Key；`Models.List` 返回公开系统模型列表。
 
 ### 常用 `ClientOption`
 

@@ -9,7 +9,7 @@ description: 'Search FastGPT app chat logs by title or exact session ID. Get up 
 - **Method** : `POST`
 - **Path** : `/api/core/app/logs/search`
 - **Module** : Applications / App Logs
-- **Authentication** : `Authorization: Bearer <apiKey>`—Supports **App API Key** ( `appId` optional) and **Personal API Key** ( `appId` required) (see [API Getting Started](/en/openapi/intro) )
+- **Authentication** `Authorization: Bearer <apiKey>`. Use a [personal API key](/en/openapi/intro) with permission to view chat logs for the specified `appId`. App API keys cannot access logs.
 - **Interactive Try-It-Out** : [Open in Scalar API Explorer](https://cloud.fastgpt.io/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/POST/core/app/logs/search) (self-hosted instances: replace the origin with `<instance>/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/POST/core/app/logs/search` )
 
 ## Description & Notes
@@ -22,6 +22,7 @@ Search app chat logs with cursor-based pagination. The page size is fixed at 50 
 
 | Field              | Type               | Required | Default | Constraints & Description                                                                                                                                                  |
 | ------------------ | ------------------ | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appId`            | `string`           | Yes      | -       | Application ID. minLength: 1                                                                                                                                               |
 | `feedbackType`     | `string` (enum)    | No       | -       | Feedback filter: `all` (all logs), `has_feedback` (logs with feedback), `good` (likes), `bad` (dislikes). Allowed values: `all` , `has_feedback` , `good` , `bad`          |
 | `unreadOnly`       | `boolean`          | No       | -       | Whether to return only unread feedback (ignored when `feedbackType` is `all` )                                                                                             |
 | `errorFilter`      | `string` (enum)    | No       | -       | Error filter: `all` (all logs), `has_error` (error logs only). Allowed values: `all` , `has_error`                                                                         |
@@ -35,22 +36,6 @@ Search app chat logs with cursor-based pagination. The page size is fixed at 50 
 | `cursor`           | `object`           | No       | -       | The `nextCursor` from the previous response. Omit this field on the first page and pass the cursor unchanged for subsequent pages.                                         |
 | `cursor.timestamp` | `integer`          | Yes      | -       | Cursor timestamp in milliseconds. min: 0; max: 9007199254740991                                                                                                            |
 | `cursor.id`        | `string`           | Yes      | -       | Log ID in the cursor. pattern: `^[a-f\d]{24}$`                                                                                                                             |
-
-**Mutually Exclusive Branches ( `anyOf` )**
-
-- **Explicit App ID**
-
-Personal API keys and login sessions must pass `appId` ; an App API Key always uses the bound application.
-
-| Field   | Type     | Required | Default | Constraints & Description    |
-| ------- | -------- | -------- | ------- | ---------------------------- |
-| `appId` | `string` | Yes      | -       | Application ID. minLength: 1 |
-
-- **App API Key (no appId required)**
-
-When authorizing with an app-bound App API Key, omit `appId` and `sourceType` ; the server resolves the bound app with `sourceType` fixed to `app` . Personal keys and login sessions cannot omit `appId` , and an explicit `appId` does not override an App API Key binding.
-
-No extra branch-specific fields are required.
 
 ## Request Examples
 

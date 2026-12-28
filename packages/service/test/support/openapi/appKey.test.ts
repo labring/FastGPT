@@ -255,33 +255,22 @@ describe('application API key boundaries', () => {
     const { parseHeaderCert: mocked } =
       await import('@fastgpt/service/support/permission/auth/common');
     const { authApp } = await import('@fastgpt/service/support/permission/app/auth');
-    for (const per of [ReadPermissionVal, AppReadChatLogPerVal]) {
-      vi.mocked(mocked).mockResolvedValueOnce(cert);
-      const authenticated = await authApp({
-        req: createNextHttpContext().req,
-        authAppApiKey: true,
-        appId: new Types.ObjectId().toString(),
-        per
-      });
-      expect(authenticated.appId).toBe(appId);
-      expect(String(authenticated.app._id)).toBe(authenticated.appId);
-      expect(authenticated.permission).toMatchObject({
-        hasReadPer: true,
-        hasReadChatLogPer: true,
-        hasWritePer: false,
-        hasManagePer: false,
-        isOwner: false
-      });
-    }
     vi.mocked(mocked).mockResolvedValueOnce(cert);
-    await expect(
-      authApp({
-        req: createNextHttpContext().req,
-        authAppApiKey: true,
-        appId,
-        per: WritePermissionVal
-      })
-    ).rejects.toBe(AppErrEnum.unAuthApp);
+    const authenticated = await authApp({
+      req: createNextHttpContext().req,
+      authAppApiKey: true,
+      appId: new Types.ObjectId().toString(),
+      per: ReadPermissionVal
+    });
+    expect(authenticated.appId).toBe(appId);
+    expect(String(authenticated.app._id)).toBe(authenticated.appId);
+    expect(authenticated.permission.hasReadChatLogPer).toBe(false);
+    for (const per of [AppReadChatLogPerVal, WritePermissionVal]) {
+      vi.mocked(mocked).mockResolvedValueOnce(cert);
+      await expect(
+        authApp({ req: createNextHttpContext().req, authAppApiKey: true, appId, per })
+      ).rejects.toBe(AppErrEnum.unAuthApp);
+    }
     await updateOneAppDoc({ filter: { _id: appId }, update: { $set: { deleteTime: new Date() } } });
     await expect(getAppByApiKey(cert)).rejects.toBeDefined();
   });

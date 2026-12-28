@@ -25,9 +25,6 @@ import java.util.Optional;
  * AppsLogsSearchParams represents request parameters for {@code apps.logs.search} (POST /core/app/logs/search).
  */
 public final class AppsLogsSearchParams {
-  @JsonProperty("appId")
-  private final JsonField<String> appId;
-
   @JsonProperty("feedbackType")
   private final JsonField<String> feedbackType;
 
@@ -36,6 +33,9 @@ public final class AppsLogsSearchParams {
 
   @JsonProperty("errorFilter")
   private final JsonField<String> errorFilter;
+
+  @JsonProperty("appId")
+  private final JsonField<String> appId;
 
   @JsonProperty("dateStart")
   private final String dateStart;
@@ -62,10 +62,10 @@ public final class AppsLogsSearchParams {
   private final JsonField<AppsLogsSearchParamsCursor> cursor;
 
   private AppsLogsSearchParams(Builder builder) {
-    this.appId = builder.appId;
     this.feedbackType = builder.feedbackType;
     this.unreadOnly = builder.unreadOnly;
     this.errorFilter = builder.errorFilter;
+    this.appId = builder.appId;
     this.dateStart = Objects.requireNonNull(builder.dateStart, "dateStart must not be null");
     this.dateEnd = Objects.requireNonNull(builder.dateEnd, "dateEnd must not be null");
     this.sources = builder.sources;
@@ -82,10 +82,10 @@ public final class AppsLogsSearchParams {
 
   public Builder toBuilder() {
     Builder b = new Builder();
-    b.appId = this.appId;
     b.feedbackType = this.feedbackType;
     b.unreadOnly = this.unreadOnly;
     b.errorFilter = this.errorFilter;
+    b.appId = this.appId;
     b.dateStart = this.dateStart;
     b.dateEnd = this.dateEnd;
     b.sources = this.sources;
@@ -95,14 +95,6 @@ public final class AppsLogsSearchParams {
     b.searchType = this.searchType;
     b.cursor = this.cursor;
     return b;
-  }
-
-  /**
-   * 应用 ID
-   */
-  @JsonProperty("appId")
-  public JsonField<String> appId() {
-    return appId;
   }
 
   /**
@@ -129,6 +121,14 @@ public final class AppsLogsSearchParams {
   @JsonProperty("errorFilter")
   public JsonField<String> errorFilter() {
     return errorFilter;
+  }
+
+  /**
+   * 应用 ID，需具备日志查看权限，不支持应用 API Key
+   */
+  @JsonProperty("appId")
+  public JsonField<String> appId() {
+    return appId;
   }
 
   /**
@@ -197,10 +197,10 @@ public final class AppsLogsSearchParams {
   }
 
   public static final class Builder {
-    private JsonField<String> appId = JsonField.ofMissing();
     private JsonField<String> feedbackType = JsonField.ofMissing();
     private JsonField<Boolean> unreadOnly = JsonField.ofMissing();
     private JsonField<String> errorFilter = JsonField.ofMissing();
+    private JsonField<String> appId = JsonField.ofMissing();
     private String dateStart;
     private String dateEnd;
     private JsonField<List<String>> sources = JsonField.ofMissing();
@@ -211,29 +211,6 @@ public final class AppsLogsSearchParams {
     private JsonField<AppsLogsSearchParamsCursor> cursor = JsonField.ofMissing();
 
     private Builder() {}
-
-    /**
-     * 应用 ID
-     */
-    public Builder appId(String value) {
-      this.appId = JsonField.ofNullable(value);
-      return this;
-    }
-
-    public Builder appIdField(JsonField<String> field) {
-      this.appId = field == null ? JsonField.ofMissing() : field;
-      return this;
-    }
-
-    public Builder appIdNull() {
-      this.appId = JsonField.ofNull();
-      return this;
-    }
-
-    public Builder omitAppId() {
-      this.appId = JsonField.ofMissing();
-      return this;
-    }
 
     /**
      * 反馈类型：all-全部记录，has_feedback-包含反馈，good-包含赞，bad-包含踩
@@ -303,6 +280,29 @@ public final class AppsLogsSearchParams {
 
     public Builder omitErrorFilter() {
       this.errorFilter = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 应用 ID，需具备日志查看权限，不支持应用 API Key
+     */
+    public Builder appId(String value) {
+      this.appId = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder appIdField(JsonField<String> field) {
+      this.appId = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder appIdNull() {
+      this.appId = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitAppId() {
+      this.appId = JsonField.ofMissing();
       return this;
     }
 

@@ -182,10 +182,8 @@ export const authApp = async ({
   const app = await (async () => {
     if (result.apiKeyType === ApiKeyTypeEnum.app) {
       const app = await getAppByApiKey(result);
-      // 应用 Key 仅授予绑定应用的基础读与对话日志权限，绝不放行写/管理/所有者权限，且不伪装归属成员为 owner。
-      const permission = new AppPermission({
-        role: sumPer(ReadRoleVal, AppReadChatLogRoleVal)
-      });
+      // 跨使用者管理会话由 Chat 层按绑定应用授权，不授予应用日志权限。
+      const permission = new AppPermission({ role: ReadRoleVal });
       if (!permission.checkPer(per)) {
         return Promise.reject(AppErrEnum.unAuthApp);
       }

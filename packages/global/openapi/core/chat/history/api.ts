@@ -116,7 +116,7 @@ export const ClearChatHistoriesSchema = ClearChatHistoriesRawSchema.transform(
 export type ClearChatHistoriesType = z.infer<typeof ClearChatHistoriesRawSchema>;
 export type ClearChatHistoriesRuntimeType = z.infer<typeof ClearChatHistoriesSchema>;
 
-// Batch delete chat sessions schema (for log manager)
+// Batch delete chat sessions by resource, independent of customUid and authProxy.
 export const ChatBatchDeleteBodyRawSchema = createChatManagementTargetInputSchema({
   chatIds: z
     .array(ChatIdSchema.min(1))

@@ -1,5 +1,4 @@
 import { XLSX_CONTENT_TYPE } from '../../../../common/file/constants';
-import { createChatTargetQueryParameters } from '../../chat/api';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap, SystemOpenApiTagMap } from '../../../tag';
 import {
@@ -152,7 +151,7 @@ export const AppLogPath: OpenAPIPath = {
         resource: 'apps.logs',
         method: 'getTotalData'
       },
-      parameters: createChatTargetQueryParameters(GetTotalDataQuerySchema),
+      requestParams: { query: GetTotalDataQuerySchema },
       responses: {
         200: {
           description: '成功获取应用总体数据',

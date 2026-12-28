@@ -82,6 +82,12 @@ describe('Agent CLI Commands integration', () => {
   });
 
   it('enforces authModes and --yes destructive guard locally without HTTP calls', async () => {
+    const logs = getCliCommandSpecs().filter(
+      ({ path }) => path[0] === 'agent' && path[1] === 'logs'
+    );
+    expect(logs.map(({ path }) => path[2]).sort()).toEqual(['list', 'users']);
+    for (const command of logs) expect(command.authModes).toEqual(['token', 'personalKey']);
+
     const configDir = await makeTempDir();
     let calls = 0;
 

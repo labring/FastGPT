@@ -9,37 +9,20 @@ import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
 import { CliArgumentError } from '../../shared/errors';
 import { buildPaginationMeta, trimIfString } from '../../shared/input';
 import { createSuccessResult } from '../../shared/result';
-import type { CliResult, ResolvedCredential } from '../../shared/types';
+import type { CliResult } from '../../shared/types';
 
 const DEFAULT_LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-function resolveLogsAppId({
-  appId,
-  credential
-}: {
-  appId?: string;
-  credential?: Pick<ResolvedCredential, 'kind' | 'boundAppId'>;
-}): string | undefined {
+function resolveLogsAppId(appId?: string): string {
   const trimmed = trimIfString(appId);
-  if (!trimmed && credential?.kind !== 'appKey' && credential?.kind !== 'unknownApiKey') {
+  if (!trimmed) {
     throw new CliArgumentError(
-      'Agent ID is required for a user session or personal API Key.',
+      'Agent ID is required to query logs.',
       undefined,
       'Pass <agentId> or --id <agentId>.'
     );
   }
-  if (trimmed) {
-    ObjectIdSchema.parse(trimmed);
-  }
-  if (
-    credential?.kind === 'appKey' &&
-    credential.boundAppId &&
-    trimmed &&
-    trimmed !== credential.boundAppId
-  ) {
-    throw new CliArgumentError('Agent ID does not match the Agent bound to the active API Key.');
-  }
-  return trimmed;
+  return ObjectIdSchema.parse(trimmed);
 }
 
 /** 缺省时间窗口为最近 7 天，避免直接查询日志时必须手写起止时间戳。 */
@@ -75,7 +58,6 @@ function resolveLogDateRange({ dateStart, dateEnd }: { dateStart?: string; dateE
 export type AgentLogsService = {
   list: (params: {
     client: FastGptHttpClient;
-    credential?: Pick<ResolvedCredential, 'kind' | 'boundAppId'>;
     input: {
       appId?: string;
       dateStart?: string;
@@ -93,7 +75,6 @@ export type AgentLogsService = {
   }) => Promise<CliResult<SearchAppChatLogsResponse>>;
   listUsers: (params: {
     client: FastGptHttpClient;
-    credential?: Pick<ResolvedCredential, 'kind' | 'boundAppId'>;
     input: {
       appId?: string;
       dateStart?: string;
@@ -111,15 +92,15 @@ export type AgentLogsService = {
  */
 export function createAgentLogsService(): AgentLogsService {
   return {
-    list: async ({ client, credential, input }) => {
-      const appId = resolveLogsAppId({ appId: input.appId, credential });
+    list: async ({ client, input }) => {
+      const appId = resolveLogsAppId(input.appId);
       const { dateStart, dateEnd } = resolveLogDateRange({
         dateStart: input.dateStart,
         dateEnd: input.dateEnd
       });
 
       const validatedBody = SearchAppChatLogsBodySchema.parse({
-        ...(appId !== undefined ? { appId } : {}),
+        appId,
         dateStart,
         dateEnd,
         ...(input.sources !== undefined ? { sources: input.sources } : {}),
@@ -149,15 +130,15 @@ export function createAgentLogsService(): AgentLogsService {
       });
     },
 
-    listUsers: async ({ client, credential, input }) => {
-      const appId = resolveLogsAppId({ appId: input.appId, credential });
+    listUsers: async ({ client, input }) => {
+      const appId = resolveLogsAppId(input.appId);
       const { dateStart, dateEnd } = resolveLogDateRange({
         dateStart: input.dateStart,
         dateEnd: input.dateEnd
       });
 
       const validatedBody = GetLogUsersBodySchema.parse({
-        ...(appId !== undefined ? { appId } : {}),
+        appId,
         dateStart,
         dateEnd,
         ...(input.searchKey !== undefined ? { searchKey: input.searchKey } : {}),

@@ -40,6 +40,8 @@ dependencies {
 
 ### Synchronous Client & Chat Completions
 
+For app logs, use a personal API key with chat log access and specify the app ID in the request or client defaults. App keys can manage sessions across users in the bound app but cannot read logs.
+
 Pass the API key to the client builder. In the examples below, `apiKey` comes from
 your application's secret configuration and `appId` is the ID of the app you want to chat with.
 Unless you configure a different service URL, the SDK uses `https://cloud.fastgpt.cn`.

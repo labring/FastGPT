@@ -22,7 +22,7 @@ public class AsyncChatHistoriesResource {
 
   /**
    * 批量删除会话
-   * 物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。
+   * 物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。
    */
   public CompletableFuture<Void> batchDelete(ChatHistoriesBatchDeleteParams params) {
     return batchDelete(params, RequestOptions.none());
@@ -30,7 +30,7 @@ public class AsyncChatHistoriesResource {
 
   /**
    * 批量删除会话
-   * 物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。
+   * 物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。
    */
   public CompletableFuture<Void> batchDelete(ChatHistoriesBatchDeleteParams params, RequestOptions options) {
     return transport.executeVoidAsync(OperationSpecs.CHAT_HISTORIES_BATCH_DELETE, params, options);

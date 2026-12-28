@@ -16,6 +16,10 @@ import { Call } from '@test/utils/request';
 import getHistories from '@/pages/api/core/chat/history/getHistories';
 import updateHistory from '@/pages/api/core/chat/history/updateHistory';
 import clearHistories from '@/pages/api/core/chat/history/clearHistories';
+import batchDelete from '@/pages/api/core/chat/history/batchDelete';
+import searchLogs from '@/pages/api/core/app/logs/search';
+import getLogUsers from '@/pages/api/core/app/logs/getUsers';
+import exportLogs from '@/pages/api/core/app/logs/exportLogs';
 import listLogs from '@/pages/api/core/app/logs/list';
 import sandboxUpload from '@/pages/api/core/ai/sandbox/upload';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
@@ -52,6 +56,16 @@ const headers = { authorization: 'Bearer app-target-fixture-key' };
 let owner: Awaited<ReturnType<typeof getFakeUsers>>['owner'];
 let user: Awaited<ReturnType<typeof getFakeUsers>>['members'][number];
 
+const grantReadAccess = async () => {
+  await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
+    teamId: owner.teamId,
+    resourceType: PerResourceTypeEnum.app,
+    resourceId: appId,
+    collaborator: { tmbId: user.tmbId },
+    permission: ReadRoleVal
+  });
+};
+
 beforeEach(async () => {
   const fakeUsers = await getFakeUsers(1);
   owner = fakeUsers.owner;
@@ -81,6 +95,14 @@ beforeEach(async () => {
       tmbId: user.tmbId,
       type: ApiKeyTypeEnum.personal,
       apiKey: 'personal-target-fixture-key'
+    }
+  });
+  await openApiRepo.create({
+    data: {
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: ApiKeyTypeEnum.personal,
+      apiKey: 'personal-owner-fixture-key'
     }
   });
   await insertChatDocs(
@@ -131,11 +153,29 @@ describe('app API key implicit targets through real request handlers', () => {
     });
     expect(update.error).toBeUndefined();
     expect((await findOneChatDoc({ appId, chatId: 'bound-api' }))?.customTitle).toBe('renamed');
-    const dates = {
-      dateStart: new Date(Date.now() - 3600000).toISOString(),
-      dateEnd: new Date(Date.now() + 3600000).toISOString()
-    };
-    const logs = await Call(listLogs, { headers, body: dates });
+  });
+
+  it('denies application logs even when the key supplies an explicit appId', async () => {
+    const body = { appId, dateStart: '2026-01-01', dateEnd: '2026-01-02' };
+    for (const handler of [listLogs, searchLogs, getLogUsers]) {
+      expect((await Call(handler, { headers, body })).error).toBe(AppErrEnum.unAuthApp);
+    }
+    const exported = await Call(exportLogs, {
+      headers,
+      body: { ...body, title: 'logs', sourcesMap: {}, logKeys: [] }
+    });
+    expect(exported.error).toBe(AppErrEnum.unAuthApp);
+  });
+
+  it('keeps log access for an authorized personal key', async () => {
+    const logs = await Call(listLogs, {
+      headers: { authorization: 'Bearer personal-owner-fixture-key' },
+      body: {
+        appId,
+        dateStart: new Date(Date.now() - 3600000).toISOString(),
+        dateEnd: new Date(Date.now() + 3600000).toISOString()
+      }
+    });
     expect(logs.error).toBeUndefined();
     expect(logs.data.list.map((chat: { chatId: string }) => chat.chatId).sort()).toEqual([
       'bound-api',
@@ -143,16 +183,39 @@ describe('app API key implicit targets through real request handlers', () => {
     ]);
   });
 
-  it('only accepts customUid with an app key, even for a personal key owned by the app owner', async () => {
-    const chat = await findOneChatDoc({ appId, chatId: 'bound-api' });
-    await injectRepo(OpenApiRepoToken).create({
-      data: {
-        teamId: user.teamId,
-        tmbId: String(chat!.tmbId),
-        type: ApiKeyTypeEnum.personal,
-        apiKey: 'personal-owner-fixture-key'
+  it('allows cross-UID batch deletion only in the bound app without granting it to read-only members', async () => {
+    await grantReadAccess();
+    await insertChatDocs([
+      {
+        appId,
+        chatId: 'second-api',
+        outLinkUid: 'customer-43',
+        source: ChatSourceEnum.api,
+        teamId: owner.teamId,
+        tmbId: user.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        title: 'second-api'
       }
+    ]);
+    const chatIds = ['bound-api', 'second-api'];
+    const denied = await Call(batchDelete, {
+      headers: { authorization: 'Bearer personal-target-fixture-key' },
+      body: { appId, chatIds }
     });
+    expect(denied.error).toBe(AppErrEnum.unAuthApp);
+    expect(await findOneChatDoc({ appId, chatId: 'second-api' })).toBeTruthy();
+    const deleted = await Call(batchDelete, {
+      headers,
+      body: { appId: otherAppId, chatIds: [...chatIds, 'other-api'] }
+    });
+    expect(deleted.error).toBeUndefined();
+    for (const chatId of chatIds) {
+      expect(await findOneChatDoc({ appId, chatId })).toBeNull();
+    }
+    expect(await findOneChatDoc({ appId: otherAppId, chatId: 'other-api' })).toBeTruthy();
+  });
+
+  it('only accepts customUid with an app key, even for a personal key owned by the app owner', async () => {
     const personal = { authorization: 'Bearer personal-owner-fixture-key' };
     const target = { appId, customUid: 'customer-42' };
     const expectedError = {
@@ -201,7 +264,7 @@ describe('app API key implicit targets through real request handlers', () => {
     }
   });
 
-  it('uses the binding for completions, history and log requests even with a conflicting appId or SDK suffix', async () => {
+  it('uses the binding for completions and history requests even with a conflicting appId or SDK suffix', async () => {
     for (const authorization of [headers.authorization, `${headers.authorization}-${otherAppId}`]) {
       const { req } = createNextHttpContext({ headers: { authorization } });
       const auth = await authChatCompletionHeaderRequest({ req, appId: otherAppId });
@@ -210,19 +273,6 @@ describe('app API key implicit targets through real request handlers', () => {
     const list = await Call(getHistories, { headers, body: { appId: otherAppId } });
     expect(list.error).toBeUndefined();
     expect(list.data.list.map((chat: { chatId: string }) => chat.chatId)).toEqual(['bound-api']);
-    const logs = await Call(listLogs, {
-      headers,
-      body: {
-        appId: otherAppId,
-        dateStart: new Date(Date.now() - 3600000).toISOString(),
-        dateEnd: new Date(Date.now() + 3600000).toISOString()
-      }
-    });
-    expect(logs.error).toBeUndefined();
-    expect(logs.data.list.map((chat: { chatId: string }) => chat.chatId).sort()).toEqual([
-      'bound-api',
-      'bound-online'
-    ]);
     const change = await Call(updateHistory, {
       headers,
       body: { appId: otherAppId, chatId: 'other-api', customTitle: 'forbidden' }
@@ -324,13 +374,7 @@ describe('app API key implicit targets through real request handlers', () => {
     }
 
     // 2. 授予 ReadRoleVal 的个人 Key 对本人会话发起上传，越过 ReadPermissionVal 后被 !canWrite 拦截。
-    await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
-      teamId: owner.teamId,
-      resourceType: PerResourceTypeEnum.app,
-      resourceId: appId,
-      collaborator: { tmbId: user.tmbId },
-      permission: ReadRoleVal
-    });
+    await grantReadAccess();
     await insertChatDocs([
       {
         appId,

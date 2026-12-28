@@ -43,7 +43,7 @@ var appsLogsListUsersSpec = operationSpec{
 	IdentityCarrier:    carrierNone,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"appId", "offset", "pageSize", "dateStart", "dateEnd", "searchKey", "sources", "pageNum"},
+	BodyParams:         []string{"offset", "pageSize", "appId", "dateStart", "dateEnd", "searchKey", "sources", "pageNum"},
 }
 
 var appsLogsSearchSpec = operationSpec{
@@ -57,7 +57,7 @@ var appsLogsSearchSpec = operationSpec{
 	IdentityCarrier:    carrierNone,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"appId", "feedbackType", "unreadOnly", "errorFilter", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "searchType", "cursor"},
+	BodyParams:         []string{"feedbackType", "unreadOnly", "errorFilter", "appId", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "searchType", "cursor"},
 }
 
 var chatCompletionsV2Spec = operationSpec{
@@ -752,7 +752,7 @@ func newChatHistoriesResource(client *Client) *ChatHistoriesResource {
 }
 
 // 批量删除会话
-// 物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。
+// 物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。
 func (r *ChatHistoriesResource) BatchDelete(ctx context.Context, params ChatHistoriesBatchDeleteParams, opts ...RequestOption) error {
 	return r.client.doVoid(ctx, chatHistoriesBatchDeleteSpec, params, nil, opts...)
 }

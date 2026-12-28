@@ -106,7 +106,7 @@ try (FastGPTAsyncClient asyncClient = FastGPTAsyncClient.builder()
 
 ### Personal API keys vs. App API keys
 
-- **App API key (v4.18.0+)**: Bound to a single App on the server, so `defaultAppId` can be omitted on chat, chat-management, and App log (`apps().logs()`) calls; `datasets()` and `models().catalog()` require a Personal API key.
+- **App API key (v4.18.0+)**: Bound to a single App on the server, so `defaultAppId` can be omitted on chat and chat management calls. For `apps().logs()`, supply an app ID and a personal API key with chat log access. `datasets()` and `models().catalog()` require a Personal API key.
 - **Personal API key**: Accesses any permitted System OpenAPI resource in the team (including `datasets()`, `apps().logs()`, and `models().catalog()`). Set `defaultAppId(...)` or pass `appId` in params / `RequestOptions` to target a specific App. `models().list()` queries public system models without requiring a key.
 - **Credential rotation**: Supply `.apiKeyProvider(() -> tokenStore.getToken())` to resolve fresh tokens on every request.
 

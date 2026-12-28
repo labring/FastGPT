@@ -43,7 +43,7 @@ public final class AppsLogsGetTotalDataParams {
   }
 
   /**
-   * 应用 ID
+   * 应用 ID，需具备日志查看权限，不支持应用 API Key
    */
   @JsonProperty("appId")
   public JsonField<String> appId() {
@@ -56,7 +56,7 @@ public final class AppsLogsGetTotalDataParams {
     private Builder() {}
 
     /**
-     * 应用 ID
+     * 应用 ID，需具备日志查看权限，不支持应用 API Key
      */
     public Builder appId(String value) {
       this.appId = JsonField.ofNullable(value);

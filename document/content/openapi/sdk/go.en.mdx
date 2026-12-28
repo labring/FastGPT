@@ -82,7 +82,7 @@ func main() {
 }
 ```
 
-- **Key scopes**: Chat, chat-management, and App log (`Apps.Logs`) endpoints accept both Personal API keys and App API keys (`WithDefaultAppID` is optional for App API keys because the server binds the App automatically). `Datasets` and `Models.Catalog` require a Personal API key, while `Models.List` returns public system models without requiring a key.
+- **Key scopes**: Chat and chat management endpoints accept both Personal API keys and App API keys (`WithDefaultAppID` is optional for App API keys because the server binds the App automatically). For `Apps.Logs`, supply an app ID and a personal API key with chat log access. `Datasets` and `Models.Catalog` require a Personal API key, while `Models.List` returns public system models without requiring a key.
 
 ### Common `ClientOption` helpers
 

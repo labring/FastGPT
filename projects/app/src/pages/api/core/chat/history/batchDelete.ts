@@ -5,12 +5,14 @@ import { ChatBatchDeleteBodySchema } from '@fastgpt/global/openapi/core/chat/his
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { ReadPermissionVal, WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { deleteChatResourcesBySource } from '@fastgpt/service/core/chat/delete';
 
 const getBatchDeletePermission = (sourceType: ChatSourceTypeEnum) => {
   if (sourceType === ChatSourceTypeEnum.app) {
-    return AppReadChatLogPerVal;
+    return ReadPermissionVal;
   }
 
   if (sourceType === ChatSourceTypeEnum.skillEdit) {
@@ -29,7 +31,7 @@ const getBatchDeletePermission = (sourceType: ChatSourceTypeEnum) => {
   throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
 };
 
-/** 按当前凭证的资源日志管理权限物理删除选中的会话。 */
+/** 物理删除选中的会话，应用 Key 的会话管理范围由绑定应用决定。 */
 async function handler(req: ApiRequestProps) {
   const { sourceType, sourceId, chatIds } = parseApiInput({
     req,
@@ -44,6 +46,15 @@ async function handler(req: ApiRequestProps) {
     sourceId,
     per: getBatchDeletePermission(sourceType)
   });
+
+  // 普通应用先解析绑定范围。只有应用 Key 可独立管理会话，成员仍须具备日志权限。
+  if (
+    sourceType === ChatSourceTypeEnum.app &&
+    authResult.apiKeyType !== ApiKeyTypeEnum.app &&
+    !authResult.app?.permission?.hasReadChatLogPer
+  ) {
+    throw AppErrEnum.unAuthApp;
+  }
 
   await deleteChatResourcesBySource({
     sourceType: authResult.sourceType,

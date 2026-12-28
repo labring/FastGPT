@@ -29,6 +29,8 @@ go get github.com/fastgpt-apps/fastgpt-go@v0.1.0
 
 ## Quick Start & Authentication
 
+For app logs, use a personal API key with chat log access and specify the app ID in the request or client defaults. App keys can manage sessions across users in the bound app but cannot read logs.
+
 Supports both **Personal API Keys** (full System OpenAPI access) and **App API Keys** (bound to a single app; `appId` is optional):
 
 > [!NOTE]

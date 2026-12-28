@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { runNodeCase } from '../../support/runtime.mjs';
 import { appKeyWorld, roles } from '../../support/app-key.mjs';
 import { success, poll } from '../../support/scenario.mjs';
 import { runningFixture } from './app-key-chat-fixture.mjs';
 import { openEventStream } from '../../support/stream.mjs';
-import { redisTools } from '../../support/private.mjs';
 
 /** 覆盖应用 Key 的实际读写、统计、流和文件链路；每项自行建立独立 D0，允许单独复测。 */
 async function execute(context) {
@@ -80,65 +77,14 @@ async function execute(context) {
     });
     return { ids, one, two, online, shared, baseline };
   }
-  /** CSV 只从实际导出解析，保留逗号、换行和双引号，不用 split 行数代替集合比较。 */
-  function csv(text) {
-    const rows = [],
-      row = [];
-    let field = '',
-      quoted = false;
-    text = text.replace(/^\uFEFF/, '');
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (ch === '"') {
-        if (quoted && text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else quoted = !quoted;
-      } else if (!quoted && (ch === ',' || ch === '\n')) {
-        row.push(field.replace(/\r$/, ''));
-        field = '';
-        if (ch === '\n') rows.push(row.splice(0));
-      } else field += ch;
-    }
-    assert.equal(quoted, false, 'CSV 引号未闭合');
-    if (field || row.length) {
-      row.push(field.replace(/\r$/, ''));
-      rows.push(row);
-    }
-    return rows;
-  }
-  async function exportIds(body, key = Ka) {
-    // 产品按鉴权成员限每分钟一次；只读观察窗口结束，不清计数或重放已被限流的导出。
-    const redis = await redisTools(context, c);
-    const keyspace = redis.load('packages/dal/redis/runtime/keyspace.ts');
-    const rateKey = keyspace.toPhysicalRedisKey(
-      keyspace.createRedisLogicalKey({
-        namespace: 'rate-limit',
-        segments: ['member', 'export-chat-logs', 'member', String(key.tmbId)]
-      })
-    );
-    await poll(async () => assert.equal(await redis.client.exists(rateKey), 0), 70000);
-    const result = await w.keyRequest(key, '/api/core/app/logs/exportLogs', {
-      ...dates(),
-      title: 'ID,Details',
-      sourcesMap: {},
-      logKeys: ['sessionId'],
-      ...body
-    });
-    assert.equal(result.http, 200);
-    assert.match(result.contentType, /text\/csv/);
-    const rows = csv(result.raw);
-    // 导出固定追加 chatDetails，并保留变量列的尾部空列。
-    assert.deepEqual(rows[0], ['ID', 'Details', '']);
-    assert.ok(rows.slice(1).every((row) => row.length === 3));
-    const file = `${context.itemId}-export-${w.label('csv')}.csv`;
-    await writeFile(path.join(context.directory, file), result.raw);
-    context.attachments.push({ path: file, label: '实际 CSV 导出' });
-    return rows
-      .slice(1)
-      .map((row) => row[0])
-      .sort();
-  }
+  const exportBody = (appId) => ({
+    appId,
+    ...dates(),
+    title: 'ID',
+    sourcesMap: {},
+    logKeys: ['sessionId']
+  });
+
   /** 实际 S3 协议上传固定字节，记录摘要；签名 URL 不进入证据，应用清理后验证对象消失。 */
   async function file(key, appId, chatId) {
     const bytes = Buffer.from(w.label('file') + '\n');
@@ -371,9 +317,31 @@ async function execute(context) {
     return '列表固定绑定应用的 API 来源，隐式来源筛选拒绝、显式冲突不能覆盖；按 ID 仍可读取在线/分享会话，分页和消息详情与真实记录一致';
   }
   if (context.itemId === 'D2') {
-    const listed = await call('/core/app/logs/list', { ...dates(), pageSize: 100 });
+    const filter = { appId: W, ...dates(), pageSize: 100 };
+    const stats = {
+      appId: W,
+      ...dates(),
+      userTimespan: 'day',
+      chatTimespan: 'day',
+      appTimespan: 'day'
+    };
+    // Ka 归属成员无日志权限，Kb 归属成员有管理权限。两种应用 Key 都不能读取日志。
+    for (const key of [Ka, Kb, w.personal()]) {
+      for (const [route, body] of [
+        ['/core/app/logs/list', filter],
+        ['/core/app/logs/search', filter],
+        ['/core/app/logs/getUsers', filter],
+        ['/core/app/logs/exportLogs', exportBody(W)],
+        ['/proApi/core/app/logs/getChartData', stats],
+        [query('/proApi/core/app/logs/getTotalData', { appId: W }), undefined]
+      ]) {
+        await w.denied(await w.keyRequest(key, '/api' + route, body, body ? 'POST' : 'GET'));
+      }
+    }
+    const reader = w.personal('B');
+    const listed = await call('/core/app/logs/list', filter, 'POST', reader);
     assert.deepEqual(listed.list.map((row) => row.chatId).sort(), [...d.ids].sort());
-    const users = await call('/core/app/logs/getUsers', { ...dates(), pageSize: 100 });
+    const users = await call('/core/app/logs/getUsers', filter, 'POST', reader);
     const groups = new Map();
     for (const row of d.baseline.logs) {
       const id = row.userId + ':' + (row.publishSource?.type ?? row.source);
@@ -385,14 +353,8 @@ async function execute(context) {
       users.list.map((row) => (row.outLinkUid || row.tmbId) + ':' + row.count).sort(),
       [...groups.values()].map((row) => row.userId + ':' + row.count).sort()
     );
-    assert.deepEqual(await exportIds({}), [...d.ids].sort());
-    const total = await get('/proApi/core/app/logs/getTotalData', {});
-    const chart = await call('/proApi/core/app/logs/getChartData', {
-      ...dates(),
-      userTimespan: 'day',
-      chatTimespan: 'day',
-      appTimespan: 'day'
-    });
+    const total = await get('/proApi/core/app/logs/getTotalData', { appId: W }, reader);
+    const chart = await call('/proApi/core/app/logs/getChartData', stats, 'POST', reader);
     const sum = (field) => d.baseline.logs.reduce((n, row) => n + (row[field] ?? 0), 0);
     assert.equal(total.totalChats, 4);
     assert.equal(total.totalUsers, new Set(d.baseline.logs.map((row) => row.userId)).size);
@@ -405,21 +367,7 @@ async function execute(context) {
       chart.chatData.reduce((n, bucket) => n + bucket.summary.errorCount, 0),
       sum('errorCount')
     );
-    for (const route of [
-      '/core/app/logs/list',
-      '/core/app/logs/getUsers',
-      '/core/app/logs/exportLogs'
-    ])
-      await w.denied(
-        await w.keyRequest(w.personal(), '/api' + route, {
-          appId: W,
-          ...dates(),
-          title: 'ID',
-          logKeys: ['sessionId'],
-          sourcesMap: {}
-        })
-      );
-    return '免 appId 的日志/使用者/CSV/Pro 统计匹配真实桶；个人密钥仍受日志权限限制';
+    return '应用 Key 和无日志权限的个人密钥被拒绝，有权限的个人密钥查询结果与真实会话和统计桶一致';
   }
   if (context.itemId === 'D3') {
     const chatId = d.two.chatId,
@@ -479,11 +427,17 @@ async function execute(context) {
     assert.deepEqual(after.chats[0].publishSource, initial.publishSource);
     assert.ok(!after.items.find((row) => row.obj === 'Human').adminFeedback);
     await get('/core/chat/init', { chatId });
-    const logs = await call('/core/app/logs/list', {
-      ...dates(),
-      pageSize: 100,
-      chatSearch: chatId
-    });
+    const logs = await call(
+      '/core/app/logs/list',
+      {
+        appId: W,
+        ...dates(),
+        pageSize: 100,
+        chatSearch: chatId
+      },
+      'POST',
+      w.personal('B')
+    );
     assert.equal(logs.list[0].customFeedbacksCount, 0);
     return '跨作者标题/已读/用户及管理反馈逐步落库；关闭自定义反馈完成事务和统计，身份/来源及知识库保持原值';
   }
@@ -510,7 +464,7 @@ async function execute(context) {
         undefined,
         'DELETE'
       );
-      assert.deepEqual(await exportIds({ appId }), [...d.ids].sort());
+      await w.denied(await w.keyRequest(Ka, '/api/core/app/logs/exportLogs', exportBody(appId)));
       const records = await call('/core/chat/record/getPaginationRecords', {
         appId: W,
         chatId: item.chatId,

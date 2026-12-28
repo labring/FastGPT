@@ -47,10 +47,10 @@
                     "schema": {
                       "kind": "primitive",
                       "type": "string",
-                      "description": "应用 ID"
+                      "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
                     },
                     "required": false,
-                    "description": "应用 ID"
+                    "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
                   },
                   {
                     "name": "dateStart",
@@ -458,10 +458,10 @@
                     "schema": {
                       "kind": "primitive",
                       "type": "string",
-                      "description": "应用 ID"
+                      "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
                     },
                     "required": false,
-                    "description": "应用 ID"
+                    "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
                   }
                 ]
               },
@@ -538,9 +538,9 @@
               "pathParams": [],
               "queryParams": [],
               "bodyParams": [
-                "appId",
                 "offset",
                 "pageSize",
+                "appId",
                 "dateStart",
                 "dateEnd",
                 "searchKey",
@@ -552,16 +552,6 @@
               "requestSchema": {
                 "kind": "object",
                 "properties": [
-                  {
-                    "name": "appId",
-                    "schema": {
-                      "kind": "primitive",
-                      "type": "string",
-                      "description": "应用 ID"
-                    },
-                    "required": false,
-                    "description": "应用 ID"
-                  },
                   {
                     "name": "offset",
                     "schema": {
@@ -581,6 +571,16 @@
                     },
                     "required": false,
                     "description": "每页条数，默认 20，最大 500，超出自动按 500 处理"
+                  },
+                  {
+                    "name": "appId",
+                    "schema": {
+                      "kind": "primitive",
+                      "type": "string",
+                      "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
+                    },
+                    "required": false,
+                    "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
                   },
                   {
                     "name": "dateStart",
@@ -750,10 +750,10 @@
               "pathParams": [],
               "queryParams": [],
               "bodyParams": [
-                "appId",
                 "feedbackType",
                 "unreadOnly",
                 "errorFilter",
+                "appId",
                 "dateStart",
                 "dateEnd",
                 "sources",
@@ -768,16 +768,6 @@
               "requestSchema": {
                 "kind": "object",
                 "properties": [
-                  {
-                    "name": "appId",
-                    "schema": {
-                      "kind": "primitive",
-                      "type": "string",
-                      "description": "应用 ID"
-                    },
-                    "required": false,
-                    "description": "应用 ID"
-                  },
                   {
                     "name": "feedbackType",
                     "schema": {
@@ -807,6 +797,16 @@
                     },
                     "required": false,
                     "description": "报错筛选：all-全部记录，has_error-仅看报错"
+                  },
+                  {
+                    "name": "appId",
+                    "schema": {
+                      "kind": "primitive",
+                      "type": "string",
+                      "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
+                    },
+                    "required": false,
+                    "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
                   },
                   {
                     "name": "dateStart",
@@ -13684,7 +13684,7 @@
               "httpMethod": "POST",
               "path": "/core/chat/history/batchDelete",
               "summary": "批量删除会话",
-              "description": "物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。",
+              "description": "物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。",
               "requestContentType": "json",
               "responseMode": "void",
               "appIdCarrier": "body",
@@ -39498,10 +39498,10 @@
             "schema": {
               "kind": "primitive",
               "type": "string",
-              "description": "应用 ID"
+              "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
             },
             "required": false,
-            "description": "应用 ID"
+            "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
           },
           {
             "name": "dateStart",
@@ -39909,10 +39909,10 @@
             "schema": {
               "kind": "primitive",
               "type": "string",
-              "description": "应用 ID"
+              "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
             },
             "required": false,
-            "description": "应用 ID"
+            "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
           }
         ]
       },
@@ -39989,9 +39989,9 @@
       "pathParams": [],
       "queryParams": [],
       "bodyParams": [
-        "appId",
         "offset",
         "pageSize",
+        "appId",
         "dateStart",
         "dateEnd",
         "searchKey",
@@ -40003,16 +40003,6 @@
       "requestSchema": {
         "kind": "object",
         "properties": [
-          {
-            "name": "appId",
-            "schema": {
-              "kind": "primitive",
-              "type": "string",
-              "description": "应用 ID"
-            },
-            "required": false,
-            "description": "应用 ID"
-          },
           {
             "name": "offset",
             "schema": {
@@ -40032,6 +40022,16 @@
             },
             "required": false,
             "description": "每页条数，默认 20，最大 500，超出自动按 500 处理"
+          },
+          {
+            "name": "appId",
+            "schema": {
+              "kind": "primitive",
+              "type": "string",
+              "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
+            },
+            "required": false,
+            "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
           },
           {
             "name": "dateStart",
@@ -40201,10 +40201,10 @@
       "pathParams": [],
       "queryParams": [],
       "bodyParams": [
-        "appId",
         "feedbackType",
         "unreadOnly",
         "errorFilter",
+        "appId",
         "dateStart",
         "dateEnd",
         "sources",
@@ -40219,16 +40219,6 @@
       "requestSchema": {
         "kind": "object",
         "properties": [
-          {
-            "name": "appId",
-            "schema": {
-              "kind": "primitive",
-              "type": "string",
-              "description": "应用 ID"
-            },
-            "required": false,
-            "description": "应用 ID"
-          },
           {
             "name": "feedbackType",
             "schema": {
@@ -40258,6 +40248,16 @@
             },
             "required": false,
             "description": "报错筛选：all-全部记录，has_error-仅看报错"
+          },
+          {
+            "name": "appId",
+            "schema": {
+              "kind": "primitive",
+              "type": "string",
+              "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
+            },
+            "required": false,
+            "description": "应用 ID，需具备日志查看权限，不支持应用 API Key"
           },
           {
             "name": "dateStart",
@@ -42769,7 +42769,7 @@
       "httpMethod": "POST",
       "path": "/core/chat/history/batchDelete",
       "summary": "批量删除会话",
-      "description": "物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。",
+      "description": "物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。",
       "requestContentType": "json",
       "responseMode": "void",
       "appIdCarrier": "body",

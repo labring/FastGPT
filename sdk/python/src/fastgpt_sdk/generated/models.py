@@ -12,7 +12,7 @@ from ..options import FastGPTRequestModel, FastGPTResponseModel, Uploadable
 
 class AppsLogsGetChartDataReq(FastGPTRequestModel):
     """获取应用图表数据 请求参数（POST /proApi/core/app/logs/getChartData）"""
-    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID")
+    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，需具备日志查看权限，不支持应用 API Key")
     date_start: str = Field(validation_alias=AliasChoices("date_start", "dateStart"), serialization_alias="dateStart", description="开始时间（包含），ISO 字符串保留时区偏移及毫秒；统计使用该固定偏移，未带偏移时按服务器时区，Z 为 UTC")
     date_end: str = Field(validation_alias=AliasChoices("date_end", "dateEnd"), serialization_alias="dateEnd", description="结束时间（包含），未带偏移时按服务器时区；保持客户端选择的边界，不额外扩展日期")
     source: list[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | None = Field(default=None, description="对话来源筛选；省略表示全部来源，空数组表示无匹配")
@@ -75,7 +75,7 @@ class AppsLogsGetChartDataRes(FastGPTResponseModel):
 
 class AppsLogsGetTotalDataReq(FastGPTRequestModel):
     """获取应用总体数据统计 请求参数（GET /proApi/core/app/logs/getTotalData）"""
-    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID")
+    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，需具备日志查看权限，不支持应用 API Key")
 
 
 class AppsLogsGetTotalDataRes(FastGPTResponseModel):
@@ -89,9 +89,9 @@ class AppsLogsGetTotalDataRes(FastGPTResponseModel):
 
 class AppsLogsListUsersReq(FastGPTRequestModel):
     """获取日志用户列表 请求参数（POST /core/app/logs/getUsers）"""
-    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID")
     offset: int | None = Field(default=None, description="偏移量，从 0 开始")
     page_size: int | None = Field(default=None, validation_alias=AliasChoices("page_size", "pageSize"), serialization_alias="pageSize", description="每页条数，默认 20，最大 500，超出自动按 500 处理")
+    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，需具备日志查看权限，不支持应用 API Key")
     date_start: str = Field(validation_alias=AliasChoices("date_start", "dateStart"), serialization_alias="dateStart", description="开始时间")
     date_end: str = Field(validation_alias=AliasChoices("date_end", "dateEnd"), serialization_alias="dateEnd", description="结束时间")
     search_key: str | None = Field(default=None, validation_alias=AliasChoices("search_key", "searchKey"), serialization_alias="searchKey", description="搜索用户名")
@@ -121,10 +121,10 @@ class AppsLogsSearchReqCursor(FastGPTRequestModel):
 
 class AppsLogsSearchReq(FastGPTRequestModel):
     """搜索应用日志列表 请求参数（POST /core/app/logs/search）"""
-    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID")
     feedback_type: Literal["all", "has_feedback", "good", "bad"] | None = Field(default=None, validation_alias=AliasChoices("feedback_type", "feedbackType"), serialization_alias="feedbackType", description="反馈类型：all-全部记录，has_feedback-包含反馈，good-包含赞，bad-包含踩")
     unread_only: bool | None = Field(default=None, validation_alias=AliasChoices("unread_only", "unreadOnly"), serialization_alias="unreadOnly", description="是否仅显示未读反馈（当 feedbackType 为 all 时忽略）")
     error_filter: Literal["all", "has_error"] | None = Field(default=None, validation_alias=AliasChoices("error_filter", "errorFilter"), serialization_alias="errorFilter", description="报错筛选：all-全部记录，has_error-仅看报错")
+    app_id: str | None = Field(default=None, validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，需具备日志查看权限，不支持应用 API Key")
     date_start: str = Field(validation_alias=AliasChoices("date_start", "dateStart"), serialization_alias="dateStart", description="开始时间")
     date_end: str = Field(validation_alias=AliasChoices("date_end", "dateEnd"), serialization_alias="dateEnd", description="结束时间")
     sources: list[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | None = Field(default=None, description="对话来源筛选")

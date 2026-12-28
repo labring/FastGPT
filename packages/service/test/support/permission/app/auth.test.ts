@@ -105,7 +105,7 @@ describe('authApp', () => {
     expect(mockFindActiveById).toHaveBeenCalledWith({ id: requestedAppId });
   });
 
-  it('enforces ReadRoleVal and AppReadChatLogRoleVal only for app API keys', async () => {
+  it('grants only basic read permission for app API keys', async () => {
     setup();
     const makeReq = () =>
       Object.assign(createNextHttpContext().req, {
@@ -119,19 +119,22 @@ describe('authApp', () => {
         }
       });
 
-    for (const per of [ReadPermissionVal, AppReadChatLogPerVal]) {
-      const result = await authApp({ req: makeReq(), authAppApiKey: true, per });
-      expect(result.appId).toBe(appId);
-      expect(result.permission).toMatchObject({
-        hasReadPer: true,
-        hasReadChatLogPer: true,
-        hasWritePer: false,
-        hasManagePer: false,
-        isOwner: false
-      });
-    }
+    const result = await authApp({ req: makeReq(), authAppApiKey: true, per: ReadPermissionVal });
+    expect(result.appId).toBe(appId);
+    expect(result.permission).toMatchObject({
+      hasReadPer: true,
+      hasReadChatLogPer: false,
+      hasWritePer: false,
+      hasManagePer: false,
+      isOwner: false
+    });
 
-    for (const per of [WritePermissionVal, ManagePermissionVal, OwnerPermissionVal]) {
+    for (const per of [
+      AppReadChatLogPerVal,
+      WritePermissionVal,
+      ManagePermissionVal,
+      OwnerPermissionVal
+    ]) {
       await expect(authApp({ req: makeReq(), authAppApiKey: true, per })).rejects.toBe(
         AppErrEnum.unAuthApp
       );

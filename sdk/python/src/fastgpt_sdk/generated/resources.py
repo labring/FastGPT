@@ -158,7 +158,7 @@ _APPS_LOGS_LIST_USERS_SPEC = OperationSpec(
     identity_carrier=None,
     path_params=(),
     query_params=(),
-    body_params=("appId", "offset", "pageSize", "dateStart", "dateEnd", "searchKey", "sources", "pageNum"),
+    body_params=("offset", "pageSize", "appId", "dateStart", "dateEnd", "searchKey", "sources", "pageNum"),
 )
 
 _APPS_LOGS_SEARCH_SPEC = OperationSpec(
@@ -171,7 +171,7 @@ _APPS_LOGS_SEARCH_SPEC = OperationSpec(
     identity_carrier=None,
     path_params=(),
     query_params=(),
-    body_params=("appId", "feedbackType", "unreadOnly", "errorFilter", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "searchType", "cursor"),
+    body_params=("feedbackType", "unreadOnly", "errorFilter", "appId", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "searchType", "cursor"),
 )
 
 _CHAT_COMPLETIONS_V2_SPEC = OperationSpec(
@@ -852,9 +852,9 @@ class AppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         offset: int | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         search_key: str | NotGiven = NOT_GIVEN,
         sources: list[str] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
@@ -903,10 +903,10 @@ class AppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
@@ -1033,7 +1033,7 @@ class ChatHistoriesResource:
     ) -> None:
         """批量删除会话
 
-        物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。
+        物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。
         """
         self._client._request(
         spec=_CHAT_HISTORIES_BATCH_DELETE_SPEC,
@@ -3283,9 +3283,9 @@ class WithRawResponseAppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         offset: int | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         search_key: str | NotGiven = NOT_GIVEN,
         sources: list[str] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
@@ -3334,10 +3334,10 @@ class WithRawResponseAppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
@@ -3466,7 +3466,7 @@ class WithRawResponseChatHistoriesResource:
     ) -> APIResponse[None]:
         """批量删除会话
 
-        物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。
+        物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。
         """
         return cast(
             APIResponse[None],
@@ -5688,9 +5688,9 @@ class AsyncAppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         offset: int | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         search_key: str | NotGiven = NOT_GIVEN,
         sources: list[str] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
@@ -5739,10 +5739,10 @@ class AsyncAppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
@@ -5869,7 +5869,7 @@ class AsyncChatHistoriesResource:
     ) -> None:
         """批量删除会话
 
-        物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。
+        物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。
         """
         await self._client._request(
         spec=_CHAT_HISTORIES_BATCH_DELETE_SPEC,
@@ -8119,9 +8119,9 @@ class AsyncWithRawResponseAppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         offset: int | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         search_key: str | NotGiven = NOT_GIVEN,
         sources: list[str] | NotGiven = NOT_GIVEN,
         page_num: int | NotGiven = NOT_GIVEN,
@@ -8170,10 +8170,10 @@ class AsyncWithRawResponseAppsLogsResource:
         *,
         date_start: str,
         date_end: str,
-        app_id: str | NotGiven = NOT_GIVEN,
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
+        app_id: str | NotGiven = NOT_GIVEN,
         sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
@@ -8302,7 +8302,7 @@ class AsyncWithRawResponseChatHistoriesResource:
     ) -> APIResponse[None]:
         """批量删除会话
 
-        物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。
+        物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。
         """
         return cast(
             APIResponse[None],

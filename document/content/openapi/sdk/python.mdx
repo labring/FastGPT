@@ -96,7 +96,7 @@ asyncio.run(main())
 
 ### 个人密钥与应用 Key
 
-- **应用 API Key（v4.18.0+）**：在服务端固定绑定单个应用，调用对话、对话管理与应用日志（`apps.logs`）接口时可省略 `default_app_id`；`datasets` 与 `models.catalog` 仅接受个人密钥。
+- **应用 API Key（v4.18.0+）**：在服务端固定绑定单个应用，调用对话和对话管理接口时可省略 `default_app_id`。`apps.logs` 需要有日志查看权限的个人密钥和应用 ID。`datasets` 与 `models.catalog` 仅接受个人密钥。
 - **个人 API Key**：可访问创建成员有权限的全部 System OpenAPI 资源（含 `datasets`、`apps.logs` 与 `models.catalog`）；调用特定应用的对话与日志接口时，可通过 `default_app_id` 设置默认应用，或在单次请求中通过方法入参 `app_id` 切换目标应用；`models.list` 返回公开系统模型列表，不依赖密钥。
 - **动态密钥轮转**：`api_key` 支持传入可调用对象（同步客户端传 `Callable[[], str]`，异步客户端传同步或 `async` 回调），每次发请求时实时解析最新凭据。
 

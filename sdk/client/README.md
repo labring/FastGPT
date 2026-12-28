@@ -29,6 +29,8 @@ pnpm add --save-exact @fastgpt/sdk@0.1.0
 
 ## Quick Start & Authentication
 
+For app logs, use a personal API key with chat log access and specify the app ID in the request or client defaults. App keys can manage sessions across users in the bound app but cannot read logs.
+
 FastGPT SDK supports both **Personal API Keys** (full System OpenAPI access including datasets, multi-app chat, and model catalog) and **App API Keys** (scoped to a single bound app; `appId` is omitted automatically):
 
 ```ts

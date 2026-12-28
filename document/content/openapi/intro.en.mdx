@@ -31,10 +31,12 @@ Prepare a debugged, published application and available model quota, then create
 
 Legacy keys that store an `appId` remain personal keys. That ID is only the default App for `chat/completions`; the request body or SDK suffix can override it, and the owning member’s permissions still apply. Only explicitly created App keys enforce the App binding described below.
 
-| Type         | Scope                                                                                                    | Management                                                           |
-| ------------ | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| App key      | Chat and chat management endpoints for its bound app, including chat logs, chat files, and Sandbox files | App administrators view, create, and manage all keys on the same app |
-| Personal key | Team resources accessible to the owning member on endpoints that accept API keys                         | Members manage their own keys                                        |
+| Type         | Scope                                                                                                      | Management                                                           |
+| ------------ | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| App key      | Chat and chat management endpoints for its bound app, including chat and Sandbox files. Excludes app logs. | App administrators view, create, and manage all keys on the same app |
+| Personal key | Team resources accessible to the owning member on endpoints that accept API keys                           | Members manage their own keys                                        |
+
+If your integration uses an app key to query logs, switch those requests to a personal API key with chat log access and supply the target `appId`. Keep using the app key to manage sessions across users in the bound app.
 
 An app key grants access independently of its owning member's app permissions as long as the key, member, team, and bound app remain valid. Personal keys support `authProxy` when enabled by the team owner (FastGPT >= v4.15.0; see [identity proxy](/en/openapi/identity-proxy)). Only app keys can send `customUid` to identify external users. Specifying an app does not enable this field for personal keys.
 

@@ -93,7 +93,7 @@ To prevent leaking API keys into frontend bundles, instantiating `new FastGPT(..
 
 ### Personal API Keys vs. App API Keys
 
-- **App API key (v4.18.0+)**: Bound server-side to a single App. You can omit `defaultAppId` when calling chat, chat management, and `apps.logs` endpoints. `datasets` and `models.catalog` accept Personal API keys only.
+- **App API key (v4.18.0+)**: Bound server-side to a single App. You can omit `defaultAppId` when calling chat and chat management endpoints. For `apps.logs`, supply an app ID and a personal API key with chat log access. `datasets` and `models.catalog` accept Personal API keys only.
 - **Personal API key**: Accesses all permitted System OpenAPI resources (including `datasets`, `apps.logs`, and `models.catalog`). Configure `defaultAppId`, pass `appId` in the request params object, or derive a client with `client.withOptions({ defaultAppId })` when targeting an App. `models.list()` queries public system models without requiring an API key.
 - **Dynamic credential rotation**: `apiKey` accepts a sync or async callback `() => string | Promise<string>`, evaluated on each request.
 

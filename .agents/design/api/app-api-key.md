@@ -24,9 +24,9 @@
 
 **本期范围：只包括应用对话与对话管理。**
 
-- 包括对话运行、停止/续传、历史列表及改名/删除、消息查询/删除、用户与管理反馈、对话日志查询/导出/统计，以及这些能力必需的对话文件和沙盒文件操作。
-- 不包括应用创建/配置、工作流编辑、发布渠道/Key 管理、评测、知识库、模型管理、AgentSkill 和 Builder/Helper 对话。Key 的管理操作仍通过登录态完成。
-- 应用 Key 本身授权上述范围内的对话、日志、删除和配套文件操作，不再检查归属成员的应用 ACL。仍检查接口是否接受应用 Key、绑定应用是否一致、目标会话/文件是否属于该应用。customUid 只标记使用者，不代替业务后端的用户授权。
+- 包括对话运行、停止/续传、历史列表及改名/删除、消息查询/删除、用户与管理反馈，以及这些能力必需的对话文件和沙盒文件操作。
+- 不包括应用日志查询、导出、统计、应用创建/配置、工作流编辑、发布渠道/Key 管理、评测、知识库、模型管理、AgentSkill 和 Builder/Helper 对话。Key 的管理操作仍通过登录态完成。
+- 应用 Key 本身授权上述范围内的对话、跨使用者会话管理和配套文件操作，不再检查归属成员的应用 ACL。仍检查接口是否接受应用 Key、绑定应用是否一致、目标会话/文件是否属于该应用。customUid 只标记使用者，不代替业务后端的用户授权。
 
 ### 2. 发布页与页面文案
 
@@ -66,7 +66,7 @@
 ```
 
 - 应用 Key 的 **绑定 appId 是权威值**。请求中的 appId 或 `Bearer key-appId` 后缀都不覆盖绑定；即使不同，也只执行 Key 绑定应用，不因 ID 不一致报错。
-- 所有接受应用 Key 的对话、对话管理、日志和配套文件接口都允许省略 appId；鉴权统一读取 Key 绑定，返回固定的 `sourceType=app` 和 `sourceId=绑定 appId`，下游只使用该鉴权结果。语音和输入引导的旧 sourceType/sourceId 协议继续兼容。
+- 所有接受应用 Key 的对话、对话管理和配套文件接口都允许省略 appId；鉴权统一读取 Key 绑定，返回固定的 `sourceType=app` 和 `sourceId=绑定 appId`，下游只使用该鉴权结果。语音和输入引导的旧 sourceType/sourceId 协议继续兼容。
 - 仅凭证解析为应用 Key 时允许传入 `customUid`。个人密钥即使绑定了历史默认应用、使用 SDK 后缀或具备应用管理权限，指定该字段也会被拒绝。对话补全的 `null` 沿用省略语义，空字符串仍属于显式传值。会话管理、文件、沙盒等入口共用该限制。
 - 升级前，将依赖 `customUid` 的调用切换到同一应用的应用 Key，沿用原 `chatId` 与 `customUid`。不迁移已有记录。滚动升级过程中旧实例仍接受原调用，所有实例更新后限制才完全生效。回滚后旧行为恢复。
 - 个人密钥保持现有解析规则：completions 使用 `body.appId > key-appId 后缀`，其他应用接口使用个人密钥或登录态时仍显式传 appId。
@@ -152,15 +152,15 @@ authAppApiKey?: boolean; // 接受应用 Key，默认 false
 | --- | --- |
 | v1/v2 completions 共用 authChatCompletionHeaderRequest | 开启 authAppApiKey；统一绑定检查；跳过成员应用 ACL；应用 Key 拒绝 authProxy；仅应用 Key 可传 customUid |
 | authChatTargetCrud 与 history 服务 | 仅 sourceType=app 开启；应用 Key 使用团队+绑定应用范围，不按成员或 Key ID 筛会话；Skill/Builder/Helper 不放行 |
-| 日志 list/getUsers、导出、Pro 统计 | 应用 Key 校验绑定应用后直接获得该应用的对话日志访问；个人密钥/登录态仍要求 AppReadChatLogPerVal；补齐当前仅登录态的导出支持 |
-| 用户/管理反馈、批量删除与清空 | 应用 Key 在绑定应用内可执行；查询与更新必须带 teamId/appId；个人密钥/登录态保留原权限检查 |
+| 应用日志和 Pro 统计 | 应用 Key 只有应用基础读权限，不能查询、导出或统计日志。列表、搜索、用户和统计接口需显式传 appId，并使用有日志权限的个人密钥或登录态。导出仅支持有日志权限的登录态 |
+| 用户/管理反馈、批量删除与清空 | 应用 Key 在绑定应用内可跨使用者执行，无需日志权限；查询与更新必须带 teamId/appId；个人密钥/登录态保留原权限检查 |
 | 对话文件、必要的沙盒文件接口 | 应用 Key 使用已授权会话的实际应用与 uid；不额外要求归属成员的应用写权限，S3 key/目标记录仍须属于绑定应用和对应会话 |
 | 通用临时文件上传、知识库/模型等接口 | 不开启 authAppApiKey，应用 Key 默认拒绝；应用对话上传使用已绑定会话的上传接口 |
 | health | 两种类型均返回自身 type/appId；校验共享的凭证有效性，不能只因记录存在就返回 valid |
 
 `authApp` 仅在调用点显式开启 authAppApiKey 时进入应用 Key 分支；不能整体默认开放，否则同应用的配置/发布接口会被连带放开。不引入第二套 URL 路由名单或逐 Key 权限配置。
 
-`authChatTargetCrud` 返回可信 Key 类型与对话访问范围供下游复用；不能伪造归属成员为应用 owner 或赋予其完整应用管理角色。原有依赖 permission.hasReadChatLogPer 的判断需要增加应用 Key 分支，不能跳过成员鉴权后又在下游按成员权限过滤。尤其检查二次 authCert、文件写入前的 authApp（如 chat/init、authSandboxSession）：复用结果或透传开关和绑定约束。
+`authChatTargetCrud` 返回可信 Key 类型与对话访问范围供下游复用；不能伪造归属成员为应用 owner 或赋予其完整应用管理角色。会话管理按可信应用 Key 类型独立授权，日志接口仍须校验 permission.hasReadChatLogPer，不能跳过成员鉴权后又在下游按成员权限过滤。尤其检查二次 authCert、文件写入前的 authApp（如 chat/init、authSandboxSession）：复用结果或透传开关和绑定约束。
 
 应用 Key 的 getHistories 固定只列绑定应用的 API 来源会话，不接受省略 appId 时的 source 筛选；显式 appId/source 也不能覆盖绑定及 API 来源。按会话 ID 的查询、改名和删除仍可管理该应用其他来源；批量删除按明确目标处理，clearHistories 仍只清 API 来源。所有操作使用团队+绑定应用范围，不按 Key.tmbId 或 publishSource.id 限制会话。个人密钥和外链保持原规则；历史文件使用会话保存的 uid，不因 Key 交接改用新成员 ID。
 
@@ -217,7 +217,7 @@ authAppApiKey?: boolean; // 接受应用 Key，默认 false
 | --- | --- |
 | 模型与共享类型 | global/support/openapi；service/support/openapi/{schema,auth}；global/openapi/support/openapi |
 | 凭证与操作边界 | permission/{type,auth/common,auth/openapi,app/auth}；chat/auth；chatCompletion |
-| 对话管理 | chat/history、record、feedback、file、sandbox；app/logs；Pro 图表 |
+| 对话管理 | chat/history、record、feedback、file、sandbox。应用日志和 Pro 图表不接受应用 Key |
 | 管理页面 | components/support/apikey/Table；Publish/API；账号密钥页；个人标签统计 |
 | 生命周期 | Pro changeOwner、removeUserFromTeam、注销 cleanupTeams/residualCheck；App 删除服务 |
 | 回填 | migration/registry 尾部追加；对应版本任务目录；四种语言迁移文案 |
@@ -229,7 +229,7 @@ authAppApiKey?: boolean; // 接受应用 Key，默认 false
 | 类型与旧数据 | 两类新建；缺 type 的两种历史形态；非法/未知/冲突数据；新旧分类与列表一致 |
 | 范围与身份 | 两种鉴权开关独立生效；v1/v2 同应用成功；省略 appId 的兼容；body/后缀冲突；显式其他应用 ID 仍执行绑定应用；同应用的配置/发布/知识库接口仍拒绝；customUid 与 authProxy 边界 |
 | 管理权限 | 应用管理员管理其他成员的应用 Key；普通成员不可复制；个人 Key 始终仅本人；伪造类型/应用/成员字段无效 |
-| 对话与文件 | 应用 Key 归属成员无应用/日志/写权限或其 ACL 被移除后仍可调用及管理对话；个人密钥仍受这些权限限制；覆盖续聊/停止/恢复、历史/日志/导出、反馈、批量删除/清空与文件读写；跨应用 chatId/S3 文件拒绝；无关 Skill/Builder 不放行 |
+| 对话与文件 | 应用 Key 归属成员无应用/日志/写权限或其 ACL 被移除后仍可调用及管理对话；个人密钥仍受这些权限限制；覆盖续聊/停止/恢复、历史、反馈、批量删除/清空与文件读写；跨应用 chatId/S3 文件拒绝；无关 Skill/Builder 不放行 |
 | 生命周期 | 离职者在多个不同 owner 应用下的 Key 分别交接；owner 离职/主动转移/同步禁用/注销；异常回滚；原 Key 与 ID/额度不变；旧历史可访问；应用与团队删除 |
 | 回填 | 重放、断点、坏数据修复、CAS 冲突、并发创建/删除；旧字段和凭证不变；查询计划 |
 | UI | 分段切换的列表/按钮/表单隔离，调用文档入口可用；无权限状态；复制审计；账号页只列个人；历史绑定 Key 出现在应用 Tab |

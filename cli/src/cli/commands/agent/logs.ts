@@ -24,12 +24,12 @@ export function createAgentLogsCommandSpecs(): CliCommandSpec[] {
       path: ['agent', 'logs', 'list'],
       summary: 'Search FastGPT agent conversation logs with cursor pagination',
       risk: 'read',
-      authModes: ['token', 'personalKey', 'appKey'],
+      authModes: ['token', 'personalKey'],
       positionalArgs: [
         {
           name: 'agentId',
           required: false,
-          description: 'Agent ObjectId (or use --id; optional for App API Key)'
+          description: 'Agent ObjectId (or use --id)'
         }
       ],
       options: [
@@ -129,13 +129,12 @@ export function createAgentLogsCommandSpecs(): CliCommandSpec[] {
           ]
         }
       ],
-      execute: ({ positional, options, client, container, resolvedAuth }) => {
+      execute: ({ positional, options, client, container }) => {
         const activeClient = requireActiveClient(client, 'agent logs list');
         const appId = positional[0] ?? (typeof options.id === 'string' ? options.id : undefined);
 
         return container.agentLogsService.list({
           client: activeClient,
-          credential: resolvedAuth?.credential,
           input: {
             appId,
             dateStart: typeof options.dateStart === 'string' ? options.dateStart : undefined,
@@ -159,12 +158,12 @@ export function createAgentLogsCommandSpecs(): CliCommandSpec[] {
       path: ['agent', 'logs', 'users'],
       summary: 'List aggregated conversation users for a FastGPT agent',
       risk: 'read',
-      authModes: ['token', 'personalKey', 'appKey'],
+      authModes: ['token', 'personalKey'],
       positionalArgs: [
         {
           name: 'agentId',
           required: false,
-          description: 'Agent ObjectId (or use --id; optional for App API Key)'
+          description: 'Agent ObjectId (or use --id)'
         }
       ],
       options: [
@@ -217,13 +216,12 @@ export function createAgentLogsCommandSpecs(): CliCommandSpec[] {
           args: ['agent', 'logs', 'users', '68ad85a7463006c963799a05']
         }
       ],
-      execute: ({ positional, options, client, container, resolvedAuth }) => {
+      execute: ({ positional, options, client, container }) => {
         const activeClient = requireActiveClient(client, 'agent logs users');
         const appId = positional[0] ?? (typeof options.id === 'string' ? options.id : undefined);
 
         return container.agentLogsService.listUsers({
           client: activeClient,
-          credential: resolvedAuth?.credential,
           input: {
             appId,
             dateStart: typeof options.dateStart === 'string' ? options.dateStart : undefined,

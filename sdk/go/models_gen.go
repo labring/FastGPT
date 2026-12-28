@@ -10,7 +10,7 @@ import (
 
 // AppsLogsGetChartDataParams holds parameters for apps.logs.getChartData (POST /proApi/core/app/logs/getChartData).
 type AppsLogsGetChartDataParams struct {
-	// 应用 ID
+	// 应用 ID，需具备日志查看权限，不支持应用 API Key
 	AppID Opt[string] `json:"appId,omitzero"`
 	// 开始时间（包含），ISO 字符串保留时区偏移及毫秒；统计使用该固定偏移，未带偏移时按服务器时区，Z 为 UTC
 	DateStart string `json:"dateStart"`
@@ -110,7 +110,7 @@ type AppsLogsGetChartDataRes struct {
 
 // AppsLogsGetTotalDataParams holds parameters for apps.logs.getTotalData (GET /proApi/core/app/logs/getTotalData).
 type AppsLogsGetTotalDataParams struct {
-	// 应用 ID
+	// 应用 ID，需具备日志查看权限，不支持应用 API Key
 	AppID Opt[string] `json:"appId,omitzero"`
 }
 
@@ -130,12 +130,12 @@ type AppsLogsGetTotalDataRes struct {
 
 // AppsLogsListUsersParams holds parameters for apps.logs.listUsers (POST /core/app/logs/getUsers).
 type AppsLogsListUsersParams struct {
-	// 应用 ID
-	AppID Opt[string] `json:"appId,omitzero"`
 	// 偏移量，从 0 开始
 	Offset Opt[int] `json:"offset,omitzero"`
 	// 每页条数，默认 20，最大 500，超出自动按 500 处理
 	PageSize Opt[int] `json:"pageSize,omitzero"`
+	// 应用 ID，需具备日志查看权限，不支持应用 API Key
+	AppID Opt[string] `json:"appId,omitzero"`
 	// 开始时间
 	DateStart string `json:"dateStart"`
 	// 结束时间
@@ -177,8 +177,6 @@ type AppsLogsSearchParamsCursor struct {
 
 // AppsLogsSearchParams holds parameters for apps.logs.search (POST /core/app/logs/search).
 type AppsLogsSearchParams struct {
-	// 应用 ID
-	AppID Opt[string] `json:"appId,omitzero"`
 	// 反馈类型：all-全部记录，has_feedback-包含反馈，good-包含赞，bad-包含踩
 	// Allowed values: "all", "has_feedback", "good", "bad".
 	FeedbackType Opt[string] `json:"feedbackType,omitzero"`
@@ -187,6 +185,8 @@ type AppsLogsSearchParams struct {
 	// 报错筛选：all-全部记录，has_error-仅看报错
 	// Allowed values: "all", "has_error".
 	ErrorFilter Opt[string] `json:"errorFilter,omitzero"`
+	// 应用 ID，需具备日志查看权限，不支持应用 API Key
+	AppID Opt[string] `json:"appId,omitzero"`
 	// 开始时间
 	DateStart string `json:"dateStart"`
 	// 结束时间

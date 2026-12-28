@@ -9,7 +9,7 @@ description: 'Retrieve cumulative usage statistics for a FastGPT app, including 
 - **Method** : `GET`
 - **Path** : `/api/proApi/core/app/logs/getTotalData`
 - **Module** : Applications / App Logs
-- **Authentication** : `Authorization: Bearer <apiKey>`—Supports **App API Key** ( `appId` optional) and **Personal API Key** ( `appId` required) (see [API Getting Started](/en/openapi/intro) )
+- **Authentication** `Authorization: Bearer <apiKey>`. Use a [personal API key](/en/openapi/intro) with permission to view chat logs for the specified `appId`. App API keys cannot access logs.
 - **Interactive Try-It-Out** : [Open in Scalar API Explorer](https://cloud.fastgpt.io/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/GET/proApi/core/app/logs/getTotalData) (self-hosted instances: replace the origin with `<instance>/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/GET/proApi/core/app/logs/getTotalData` )
 
 ## Description & Notes
@@ -20,21 +20,9 @@ Retrieve cumulative application statistics including total users, total chats, a
 
 ### Query Parameters
 
-**Mutually Exclusive Branches ( `anyOf` )**
-
-- **Explicit App ID**
-
-Personal API keys and login sessions must pass `appId` ; an App API Key always uses the bound application.
-
 | Field   | Type     | Required | Default | Constraints & Description    |
 | ------- | -------- | -------- | ------- | ---------------------------- |
 | `appId` | `string` | Yes      | -       | Application ID. minLength: 1 |
-
-- **App API Key (no appId required)**
-
-When authorizing with an app-bound App API Key, omit `appId` and `sourceType` ; the server resolves the bound app with `sourceType` fixed to `app` . Personal keys and login sessions cannot omit `appId` , and an explicit `appId` does not override an App API Key binding.
-
-No extra branch-specific fields are required.
 
 ## Request Examples
 

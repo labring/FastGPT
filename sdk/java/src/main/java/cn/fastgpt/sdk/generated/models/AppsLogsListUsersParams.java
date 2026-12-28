@@ -25,14 +25,14 @@ import java.util.Optional;
  * AppsLogsListUsersParams represents request parameters for {@code apps.logs.listUsers} (POST /core/app/logs/getUsers).
  */
 public final class AppsLogsListUsersParams {
-  @JsonProperty("appId")
-  private final JsonField<String> appId;
-
   @JsonProperty("offset")
   private final JsonField<Long> offset;
 
   @JsonProperty("pageSize")
   private final JsonField<Long> pageSize;
+
+  @JsonProperty("appId")
+  private final JsonField<String> appId;
 
   @JsonProperty("dateStart")
   private final String dateStart;
@@ -50,9 +50,9 @@ public final class AppsLogsListUsersParams {
   private final JsonField<Long> pageNum;
 
   private AppsLogsListUsersParams(Builder builder) {
-    this.appId = builder.appId;
     this.offset = builder.offset;
     this.pageSize = builder.pageSize;
+    this.appId = builder.appId;
     this.dateStart = Objects.requireNonNull(builder.dateStart, "dateStart must not be null");
     this.dateEnd = Objects.requireNonNull(builder.dateEnd, "dateEnd must not be null");
     this.searchKey = builder.searchKey;
@@ -66,23 +66,15 @@ public final class AppsLogsListUsersParams {
 
   public Builder toBuilder() {
     Builder b = new Builder();
-    b.appId = this.appId;
     b.offset = this.offset;
     b.pageSize = this.pageSize;
+    b.appId = this.appId;
     b.dateStart = this.dateStart;
     b.dateEnd = this.dateEnd;
     b.searchKey = this.searchKey;
     b.sources = this.sources;
     b.pageNum = this.pageNum;
     return b;
-  }
-
-  /**
-   * 应用 ID
-   */
-  @JsonProperty("appId")
-  public JsonField<String> appId() {
-    return appId;
   }
 
   /**
@@ -99,6 +91,14 @@ public final class AppsLogsListUsersParams {
   @JsonProperty("pageSize")
   public JsonField<Long> pageSize() {
     return pageSize;
+  }
+
+  /**
+   * 应用 ID，需具备日志查看权限，不支持应用 API Key
+   */
+  @JsonProperty("appId")
+  public JsonField<String> appId() {
+    return appId;
   }
 
   /**
@@ -142,9 +142,9 @@ public final class AppsLogsListUsersParams {
   }
 
   public static final class Builder {
-    private JsonField<String> appId = JsonField.ofMissing();
     private JsonField<Long> offset = JsonField.ofMissing();
     private JsonField<Long> pageSize = JsonField.ofMissing();
+    private JsonField<String> appId = JsonField.ofMissing();
     private String dateStart;
     private String dateEnd;
     private JsonField<String> searchKey = JsonField.ofMissing();
@@ -152,29 +152,6 @@ public final class AppsLogsListUsersParams {
     private JsonField<Long> pageNum = JsonField.ofMissing();
 
     private Builder() {}
-
-    /**
-     * 应用 ID
-     */
-    public Builder appId(String value) {
-      this.appId = JsonField.ofNullable(value);
-      return this;
-    }
-
-    public Builder appIdField(JsonField<String> field) {
-      this.appId = field == null ? JsonField.ofMissing() : field;
-      return this;
-    }
-
-    public Builder appIdNull() {
-      this.appId = JsonField.ofNull();
-      return this;
-    }
-
-    public Builder omitAppId() {
-      this.appId = JsonField.ofMissing();
-      return this;
-    }
 
     /**
      * 偏移量，从 0 开始
@@ -229,6 +206,29 @@ public final class AppsLogsListUsersParams {
 
     public Builder omitPageSize() {
       this.pageSize = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 应用 ID，需具备日志查看权限，不支持应用 API Key
+     */
+    public Builder appId(String value) {
+      this.appId = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder appIdField(JsonField<String> field) {
+      this.appId = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder appIdNull() {
+      this.appId = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitAppId() {
+      this.appId = JsonField.ofMissing();
       return this;
     }
 

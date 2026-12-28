@@ -214,7 +214,7 @@ describe('Agent Domain Services (agent / folder / version / logs)', () => {
     ]);
   });
 
-  it('handles agent logs cursor pagination, default 7-day window, and appKey binding guards', async () => {
+  it('handles agent logs cursor pagination, default 7-day window, and required app ID', async () => {
     const logsService = createAgentLogsService();
     const seenBodies: Array<Record<string, unknown>> = [];
     const client = createMockClient(({ path, body }) => {
@@ -228,41 +228,27 @@ describe('Agent Domain Services (agent / folder / version / logs)', () => {
       return { total: 1, list: [{ outLinkUid: null, tmbId: 't1', name: 'root', count: 3 }] };
     });
 
-    // Session/personalKey requires explicit appId
-    await expect(
-      logsService.list({
-        client,
-        credential: { kind: 'token' },
-        input: {}
-      })
-    ).rejects.toBeInstanceOf(CliArgumentError);
+    await expect(logsService.list({ client, input: {} })).rejects.toBeInstanceOf(CliArgumentError);
+    await expect(logsService.listUsers({ client, input: {} })).rejects.toBeInstanceOf(
+      CliArgumentError
+    );
+    expect(seenBodies).toHaveLength(0);
 
-    // App API key allows omitting appId and rejects mismatching appId
-    await expect(
-      logsService.list({
-        client,
-        credential: { kind: 'appKey', boundAppId: AGENT_ID },
-        input: { appId: FOLDER_ID }
-      })
-    ).rejects.toBeInstanceOf(CliArgumentError);
-
-    const appKeyRes = await logsService.list({
+    const logs = await logsService.list({
       client,
-      credential: { kind: 'appKey', boundAppId: AGENT_ID },
-      input: { errorFilter: 'has_error', feedbackType: 'bad', unreadOnly: true }
+      input: { appId: AGENT_ID, errorFilter: 'has_error', feedbackType: 'bad', unreadOnly: true }
     });
-    expect(appKeyRes.meta).toEqual({
+    expect(logs.meta).toEqual({
       count: 1,
       hasMore: true,
       nextCursor: { timestamp: 1735689600000, id: AGENT_ID }
     });
-    expect(seenBodies[0]).not.toHaveProperty('appId');
+    expect(seenBodies[0].appId).toBe(AGENT_ID);
     expect(typeof seenBodies[0].dateStart).toBe('string');
     expect(typeof seenBodies[0].dateEnd).toBe('string');
 
     const usersRes = await logsService.listUsers({
       client,
-      credential: { kind: 'token' },
       input: { appId: AGENT_ID, searchKey: 'root', sources: ['online'], page: 1, pageSize: 20 }
     });
     expect(usersRes.meta).toMatchObject({ total: 1, count: 1, hasMore: false });

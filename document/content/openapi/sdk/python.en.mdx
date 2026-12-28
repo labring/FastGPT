@@ -96,7 +96,7 @@ asyncio.run(main())
 
 ### Personal API keys vs. App API keys
 
-- **App API key (v4.18.0+)**: Bound to a single App on the server, so `default_app_id` can be omitted on chat, chat-management, and App log (`apps.logs`) calls; `datasets` and `models.catalog` require a Personal API key.
+- **App API key (v4.18.0+)**: Bound to a single App on the server, so `default_app_id` can be omitted on chat and chat management calls. For `apps.logs`, supply an app ID and a personal API key with chat log access. `datasets` and `models.catalog` require a Personal API key.
 - **Personal API key**: Accesses any permitted System OpenAPI resource in the team (including `datasets`, `apps.logs`, and `models.catalog`). Set `default_app_id` or pass `app_id` directly to an App-scoped method to target a specific App. `models.list` queries public system models without requiring a key.
 - **Credential rotation**: Pass a callable (`Callable[[], str]` for sync, sync or `async` callable for async) as `api_key` to resolve fresh tokens on every request.
 

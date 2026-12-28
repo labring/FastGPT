@@ -1,5 +1,4 @@
 import { ChatIdSchema, ChatSourceWriteSchema } from '../../../../core/chat/schema';
-import { createAppApiKeyInputSchema } from '../../chat/api';
 import { ChatPublishSourceResponseSchema } from '../../../../core/chat/publishSource/type';
 import z from 'zod';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
@@ -16,17 +15,6 @@ import {
 } from '../../../../core/app/logs/type';
 import { SourceMemberSchema } from '../../../../support/user/type';
 import { BoolSchema, DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
-
-/** 保留 offset/page 两种分页方式，并为每种方式提供应用 Key 免 appId 分支。 */
-const createPaginatedAppLogInputSchema = <T extends z.ZodRawShape & { appId: z.ZodString }>(
-  shape: T
-) => {
-  const { appId, ...filters } = shape;
-  return z.intersection(
-    createAppApiKeyInputSchema(z.object({ appId })),
-    createPaginationSchema(filters)
-  );
-};
 
 const AppLogKeysItemSchema = AppLogKeysSchema.meta({
   description: '应用日志列配置'
@@ -147,12 +135,14 @@ const FeedbackLogParamSchema = z.object({
     description: '报错筛选：all-全部记录，has_error-仅看报错'
   })
 });
+const AppLogAppIdSchema = z.string().min(1).meta({
+  example: '68ad85a7463006c963799a05',
+  description: '应用 ID，需具备日志查看权限，不支持应用 API Key'
+});
+
 // Get App Chat Logs Query Parameters (based on GetAppChatLogsProps)
 const AppChatLogsFilterSchema = FeedbackLogParamSchema.extend({
-  appId: z.string().min(1).meta({
-    example: '68ad85a7463006c963799a05',
-    description: '应用 ID'
-  }),
+  appId: AppLogAppIdSchema,
   dateStart: DateSchema.meta({
     example: '2024-01-01T00:00:00.000Z',
     description: '开始时间'
@@ -187,9 +177,7 @@ const AppChatLogsFilterSchema = FeedbackLogParamSchema.extend({
     description: '对话内容搜索关键词'
   })
 });
-export const GetAppChatLogsBodySchema = createPaginatedAppLogInputSchema(
-  AppChatLogsFilterSchema.shape
-);
+export const GetAppChatLogsBodySchema = createPaginationSchema(AppChatLogsFilterSchema.shape);
 export type getAppChatLogsBody = z.infer<typeof GetAppChatLogsBodySchema>;
 // Get App Chat Logs Response
 export const GetAppChatLogsResponseSchema = z
@@ -224,29 +212,25 @@ export const AppChatLogsSearchCursorSchema = z.object({
 });
 export type AppChatLogsSearchCursor = z.infer<typeof AppChatLogsSearchCursorSchema>;
 
-const { appId: appIdSchema, ...appChatLogsFilterShape } = AppChatLogsFilterSchema.shape;
 const AppChatLogSearchTypeSchema = AppLogSearchTypeWriteSchema.optional().meta({
   description: '搜索类型：title 搜索标题，chatId 精确匹配会话 ID；省略时兼容旧搜索',
   example: 'title'
 });
 export type AppChatLogSearchType = NonNullable<z.infer<typeof AppChatLogSearchTypeSchema>>;
-export const SearchAppChatLogsBodySchema = z.intersection(
-  createAppApiKeyInputSchema(z.object({ appId: appIdSchema })),
-  z.object(appChatLogsFilterShape).extend({
-    chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
-      description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
-      example: 'chat123'
-    }),
-    searchType: AppChatLogSearchTypeSchema,
-    cursor: AppChatLogsSearchCursorSchema.optional().meta({
-      example: {
-        timestamp: 1735689600000,
-        id: '68ad85a7463006c963799a05'
-      },
-      description: '上一页响应中的 nextCursor；首屏请求省略，后续请求原样传入'
-    })
+export const SearchAppChatLogsBodySchema = AppChatLogsFilterSchema.extend({
+  chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
+    description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
+    example: 'chat123'
+  }),
+  searchType: AppChatLogSearchTypeSchema,
+  cursor: AppChatLogsSearchCursorSchema.optional().meta({
+    example: {
+      timestamp: 1735689600000,
+      id: '68ad85a7463006c963799a05'
+    },
+    description: '上一页响应中的 nextCursor；首屏请求省略，后续请求原样传入'
   })
-);
+});
 export type SearchAppChatLogsBody = z.infer<typeof SearchAppChatLogsBodySchema>;
 
 export const SearchAppChatLogsResponseSchema = z
@@ -269,81 +253,74 @@ export const ExportChatLogsResponseSchema = z.string().meta({
 export type exportChatLogsResponseType = z.infer<typeof ExportChatLogsResponseSchema>;
 
 /* Export chat log */
-export const ExportChatLogsBodySchema = createAppApiKeyInputSchema(
-  AppChatLogsFilterSchema.safeExtend({
-    chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
-      description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
-      example: 'chat123'
-    }),
-    searchType: AppChatLogSearchTypeSchema,
-    title: z.string().meta({
-      example: 'chat logs',
-      description: '标题'
-    }),
-    sourcesMap: z
-      .record(
-        z.string(),
-        z.object({
-          label: z.string().meta({
-            example: 'API',
-            description: '来源在导出文件中的展示名称'
-          })
+export const ExportChatLogsBodySchema = AppChatLogsFilterSchema.safeExtend({
+  chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
+    description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
+    example: 'chat123'
+  }),
+  searchType: AppChatLogSearchTypeSchema,
+  title: z.string().meta({
+    example: 'chat logs',
+    description: '标题'
+  }),
+  sourcesMap: z
+    .record(
+      z.string(),
+      z.object({
+        label: z.string().meta({
+          example: 'API',
+          description: '来源在导出文件中的展示名称'
         })
-      )
-      .meta({
-        example: { api: { label: 'API' }, online: { label: '在线' } },
-        description: '来源映射'
-      }),
-    logKeys: z.array(AppLogKeyWriteSchema).meta({
-      example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
-      description: '日志键'
-    })
+      })
+    )
+    .meta({
+      example: { api: { label: 'API' }, online: { label: '在线' } },
+      description: '来源映射'
+    }),
+  logKeys: z.array(AppLogKeyWriteSchema).meta({
+    example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
+    description: '日志键'
   })
-);
+});
 
 /* Get chart data */
 // Get Chart Data Request Body (based on getChartDataBody)
-export const GetChartDataBodySchema = createAppApiKeyInputSchema(
-  z.object({
-    appId: z.string().min(1).meta({
-      example: '68ad85a7463006c963799a05',
-      description: '应用 ID'
+export const GetChartDataBodySchema = z.object({
+  appId: AppLogAppIdSchema,
+  dateStart: DateSchema.meta({
+    example: '2024-01-01T00:00:00.000Z',
+    description:
+      '开始时间（包含），ISO 字符串保留时区偏移及毫秒；统计使用该固定偏移，未带偏移时按服务器时区，Z 为 UTC'
+  }),
+  dateEnd: DateSchema.meta({
+    example: '2024-12-31T23:59:59.999Z',
+    description: '结束时间（包含），未带偏移时按服务器时区；保持客户端选择的边界，不额外扩展日期'
+  }),
+  source: z
+    .array(ChatSourceWriteSchema)
+    .optional()
+    .meta({
+      example: [ChatSourceEnum.api, ChatSourceEnum.online],
+      description: '对话来源筛选；省略表示全部来源，空数组表示无匹配'
     }),
-    dateStart: DateSchema.meta({
-      example: '2024-01-01T00:00:00.000Z',
-      description:
-        '开始时间（包含），ISO 字符串保留时区偏移及毫秒；统计使用该固定偏移，未带偏移时按服务器时区，Z 为 UTC'
-    }),
-    dateEnd: DateSchema.meta({
-      example: '2024-12-31T23:59:59.999Z',
-      description: '结束时间（包含），未带偏移时按服务器时区；保持客户端选择的边界，不额外扩展日期'
-    }),
-    source: z
-      .array(ChatSourceWriteSchema)
-      .optional()
-      .meta({
-        example: [ChatSourceEnum.api, ChatSourceEnum.online],
-        description: '对话来源筛选；省略表示全部来源，空数组表示无匹配'
-      }),
-    offset: NumSchema.optional().default(1).meta({
-      example: 1,
-      description:
-        '用户留存偏移量，单位随 userTimespan 变化；未传时默认 1；仅统计所选时间范围内的后续活跃'
-    }),
-    userTimespan: AppLogTimespanWriteSchema.meta({
-      example: AppLogTimespanEnum.day,
-      description: '用户数据时间跨度'
-    }),
-    chatTimespan: AppLogTimespanWriteSchema.meta({
-      example: AppLogTimespanEnum.day,
-      description: '对话数据时间跨度'
-    }),
-    appTimespan: AppLogTimespanWriteSchema.meta({
-      example: AppLogTimespanEnum.day,
-      description: '应用数据时间跨度'
-    })
+  offset: NumSchema.optional().default(1).meta({
+    example: 1,
+    description:
+      '用户留存偏移量，单位随 userTimespan 变化；未传时默认 1；仅统计所选时间范围内的后续活跃'
+  }),
+  userTimespan: AppLogTimespanWriteSchema.meta({
+    example: AppLogTimespanEnum.day,
+    description: '用户数据时间跨度'
+  }),
+  chatTimespan: AppLogTimespanWriteSchema.meta({
+    example: AppLogTimespanEnum.day,
+    description: '对话数据时间跨度'
+  }),
+  appTimespan: AppLogTimespanWriteSchema.meta({
+    example: AppLogTimespanEnum.day,
+    description: '应用数据时间跨度'
   })
-);
+});
 export type getChartDataBody = z.infer<typeof GetChartDataBodySchema>;
 
 // User Statistics Data Point (based on AppChatLogUserData)
@@ -411,14 +388,9 @@ export const GetChartDataResponseSchema = z.object({
 export type getChartDataResponse = z.infer<typeof GetChartDataResponseSchema>;
 
 // Get Total Data Query Parameters (based on getTotalDataQuery)
-export const GetTotalDataQuerySchema = createAppApiKeyInputSchema(
-  z.object({
-    appId: z.string().min(1).meta({
-      example: '68ad85a7463006c963799a05',
-      description: '应用 ID'
-    })
-  })
-);
+export const GetTotalDataQuerySchema = z.object({
+  appId: AppLogAppIdSchema
+});
 export type getTotalDataQuery = z.infer<typeof GetTotalDataQuerySchema>;
 
 // Get Total Data Response (based on getTotalDataResponse)
@@ -447,11 +419,8 @@ export const GetTotalDataResponseSchema = z.object({
 export type getTotalDataResponse = z.infer<typeof GetTotalDataResponseSchema>;
 
 /* Get log users */
-export const GetLogUsersBodySchema = createPaginatedAppLogInputSchema({
-  appId: z.string().min(1).meta({
-    example: '68ad85a7463006c963799a05',
-    description: '应用 ID'
-  }),
+export const GetLogUsersBodySchema = createPaginationSchema({
+  appId: AppLogAppIdSchema,
   dateStart: DateSchema.meta({
     example: '2024-01-01T00:00:00.000Z',
     description: '开始时间'

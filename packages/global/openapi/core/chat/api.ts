@@ -286,17 +286,6 @@ const appApiKeyTargetMeta = {
   }
 } satisfies ZodOpenApiMetadata;
 
-/** 只包含 appId 的对话接口也使用相同 union；省略分支只接受未传 appId 的形态，显式传值由原分支校验格式。 */
-export const createAppApiKeyInputSchema = <T extends z.ZodRawShape>(schema: z.ZodObject<T>) =>
-  z.union([
-    schema.meta({
-      ...schema.meta(),
-      title: '显式指定应用',
-      description: '个人密钥或登录态必须传 appId；应用 Key 始终以 Key 绑定的应用为准。'
-    }),
-    schema.extend({ appId: z.never().optional() }).meta(appApiKeyTargetMeta)
-  ]);
-
 /** 不适用的分支显式拒绝此字段，并在文档中隐藏不可用的参数。 */
 const hideCustomUidMeta = {
   override: ({ jsonSchema }) => {

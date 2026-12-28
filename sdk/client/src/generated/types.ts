@@ -4,7 +4,7 @@ import type { Uploadable } from '../core/types';
 
 /** 获取应用图表数据 请求参数（POST /proApi/core/app/logs/getChartData） */
 export type AppsLogsGetChartDataReq = {
-  /** 应用 ID */
+  /** 应用 ID，需具备日志查看权限，不支持应用 API Key */
   appId?: string;
   /** 开始时间（包含），ISO 字符串保留时区偏移及毫秒；统计使用该固定偏移，未带偏移时按服务器时区，Z 为 UTC */
   dateStart: string;
@@ -100,7 +100,7 @@ export type AppsLogsGetChartDataRes = {
 
 /** 获取应用总体数据统计 请求参数（GET /proApi/core/app/logs/getTotalData） */
 export type AppsLogsGetTotalDataReq = {
-  /** 应用 ID */
+  /** 应用 ID，需具备日志查看权限，不支持应用 API Key */
   appId?: string;
 };
 
@@ -120,12 +120,12 @@ export type AppsLogsGetTotalDataRes = {
 
 /** 获取日志用户列表 请求参数（POST /core/app/logs/getUsers） */
 export type AppsLogsListUsersReq = {
-  /** 应用 ID */
-  appId?: string;
   /** 偏移量，从 0 开始 */
   offset?: number;
   /** 每页条数，默认 20，最大 500，超出自动按 500 处理 */
   pageSize?: number;
+  /** 应用 ID，需具备日志查看权限，不支持应用 API Key */
+  appId?: string;
   /** 开始时间 */
   dateStart: string;
   /** 结束时间 */
@@ -157,14 +157,14 @@ export type AppsLogsListUsersRes = {
 
 /** 搜索应用日志列表 请求参数（POST /core/app/logs/search） */
 export type AppsLogsSearchReq = {
-  /** 应用 ID */
-  appId?: string;
   /** 反馈类型：all-全部记录，has_feedback-包含反馈，good-包含赞，bad-包含踩 */
   feedbackType?: 'all' | 'has_feedback' | 'good' | 'bad';
   /** 是否仅显示未读反馈（当 feedbackType 为 all 时忽略） */
   unreadOnly?: boolean;
   /** 报错筛选：all-全部记录，has_error-仅看报错 */
   errorFilter?: 'all' | 'has_error';
+  /** 应用 ID，需具备日志查看权限，不支持应用 API Key */
+  appId?: string;
   /** 开始时间 */
   dateStart: string;
   /** 结束时间 */

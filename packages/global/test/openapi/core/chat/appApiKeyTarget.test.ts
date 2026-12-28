@@ -112,7 +112,10 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['/core/chat/inputGuide/query', QueryChatInputGuideBodySchema, { searchKey: '' }],
   ['/core/dataset/collection/read', ReadCollectionSourceBodySchema, { ...quote, collectionId: id }],
   ['/core/dataset/collection/export', ExportCollectionBodySchema, { ...quote, collectionId: id }],
-  ['/core/dataset/data/getQuoteData', GetQuoteDataBodySchema, { ...quote, id }],
+  ['/core/dataset/data/getQuoteData', GetQuoteDataBodySchema, { ...quote, id }]
+];
+
+const logCases: [string, z.ZodType, Record<string, unknown>][] = [
   ['/core/app/logs/list', log.GetAppChatLogsBodySchema, dates],
   ['/core/app/logs/search', log.SearchAppChatLogsBodySchema, dates],
   [
@@ -147,6 +150,12 @@ describe('application API key targets across dialogue APIs', () => {
       }
     }
   );
+
+  it.each(logCases)('%s requires an explicit appId for log access', (path, schema, input) => {
+    expect(schema.safeParse({ ...input, appId: id }).success).toBe(true);
+    expect(schema.safeParse(input).success).toBe(false);
+    expect(JSON.stringify(openAPIDocument.paths?.[path])).not.toContain('API Key（无需 appId');
+  });
 
   it('marks the public application log list API as deprecated', () => {
     expect(openAPIDocument.paths?.['/core/app/logs/list']?.post?.deprecated).toBe(true);

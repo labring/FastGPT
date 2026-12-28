@@ -155,7 +155,8 @@ export const ChatHistoryPath: OpenAPIPath = {
   '/core/chat/history/batchDelete': {
     post: {
       summary: '批量删除会话',
-      description: '物理删除选中的会话及其消息、响应和会话文件，需对应资源的日志管理权限。',
+      description:
+        '物理删除选中的会话及其消息、响应和会话文件。应用 Key 可跨使用者管理绑定应用的会话，无需日志权限。个人密钥与登录成员批量删除普通应用会话仍需日志查看权限。',
       tags: [DevApiTagsMap.chatHistory, SystemOpenApiTagMap.chatHistory],
       'x-fastgpt-sdk': {
         resource: 'chat.histories',

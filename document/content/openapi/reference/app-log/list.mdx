@@ -21,7 +21,7 @@ import { Alert } from '@/components/docs/Alert';
 - **HTTP 方法**：`POST`
 - **请求路径**：`/api/core/app/logs/list`
 - **所属模块**：应用管理 / 应用日志
-- **鉴权方式**：`Authorization: Bearer <apiKey>`—支持 **应用 API Key**（无需 `appId`）与 **个人密钥**（需传 `appId`）（详见 [API 入门：完成首次请求](/openapi/intro)）
+- **鉴权方式** `Authorization: Bearer <apiKey>`，使用有目标应用日志查看权限的[个人密钥](/openapi/intro)，并传入 `appId`。应用 API Key 无权访问日志。
 - **在线调试**：[在云服务 Scalar 调试台打开](https://cloud.fastgpt.cn/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/POST/core/app/logs/list)（自部署实例请将域名替换为 `<instance>/apidoc/systemopenapi#tag/%E5%BA%94%E7%94%A8%E6%97%A5%E5%BF%97/POST/core/app/logs/list`）
 
 ## 接口说明与注意事项
@@ -32,26 +32,11 @@ import { Alert } from '@/components/docs/Alert';
 
 ### Request Body 请求体（`application/json`）
 
-**互斥参数分支（`anyOf` 选填其一）**
-
-- **显式指定应用**
-
-个人密钥或登录态必须传 appId；应用 Key 始终以 Key 绑定的应用为准。
-
-| 字段    | 类型     | 必填 | 默认值 | 约束与说明           |
-| ------- | -------- | ---- | ------ | -------------------- |
-| `appId` | `string` | 是   | -      | 应用 ID。最小长度：1 |
-
-- **应用 API Key（无需 appId）**
-
-Authorization 使用绑定应用的 APP API Key 时无需传 appId 或 sourceType，服务端从 Key 绑定取得应用，sourceType 固定为 app。个人密钥和登录态不能使用此省略方式；显式传入 appId 时仍以 Key 绑定为准。
-
-该分支无需额外字段。
-
 #### 各分支公共字段
 
 | 字段           | 类型               | 必填 | 默认值 | 约束与说明                                                                                                                  |
 | -------------- | ------------------ | ---- | ------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `appId`        | `string`           | 是   | -      | 应用 ID。最小长度：1                                                                                                        |
 | `feedbackType` | `string` (enum)    | 否   | -      | 反馈类型：all- 全部记录，has_feedback- 包含反馈，good- 包含赞，bad- 包含踩。可选值：`all` , `has_feedback` , `good` , `bad` |
 | `unreadOnly`   | `boolean`          | 否   | -      | 是否仅显示未读反馈（当 feedbackType 为 all 时忽略）                                                                         |
 | `errorFilter`  | `string` (enum)    | 否   | -      | 报错筛选：all- 全部记录，has_error- 仅看报错。可选值：`all` , `has_error`                                                   |
