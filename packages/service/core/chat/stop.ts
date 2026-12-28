@@ -38,8 +38,11 @@ export const delAgentRuntimeStopSign = async (params: WorkflowStatusParams): Pro
 };
 
 /** 读取主动停止标记；Redis 读取失败时按未停止降级。 */
-export const shouldWorkflowStop = (params: WorkflowStatusParams): Promise<boolean> => {
-  return stopSignalCache.isStopping(params);
+export const shouldWorkflowStop = (
+  params: WorkflowStatusParams,
+  options?: { includeRunReceipt?: boolean }
+): Promise<boolean> => {
+  return stopSignalCache.isStopping(params, options);
 };
 
 /**

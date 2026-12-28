@@ -81,29 +81,60 @@ export const authOutLink = async ({
   };
 };
 
+/** 外链对话鉴权后延迟构造脱敏 question 的可信上下文（供 /shareAuth/start Hook 共用）。 */
+type OutLinkChatQuestionContext = {
+  appId: string;
+  teamId: string;
+  publishSource: { type: ChatSourceEnum.share; id: string };
+  outLinkUid: string;
+  hasVerifiedMember: boolean;
+};
+
+export type ResolveOutLinkChatQuestionFn = (ctx: OutLinkChatQuestionContext) => Promise<string>;
+
 /** 校验外链聊天请求并返回后续聊天鉴权所需的发布配置。 */
 export async function authOutLinkChatStart({
   shareId,
   outLinkUid,
   question,
+  resolveQuestion,
   req
 }: AuthOutLinkChatProps & {
   shareId: string;
+  /** 可选：仅在过期/配额/QPM 校验通过且配置了 hookUrl 时，按可信外链上下文延迟构造脱敏 question。 */
+  resolveQuestion?: ResolveOutLinkChatQuestionFn;
   req: NodeHttpRequest;
 }) {
   // get outLink and app
   const { outLinkConfig, appId } = await authOutLinkValid({ shareId });
   const appAccess = await authOutLinkAppAccess({ req, outLinkConfig });
+  const publishSource = { type: ChatSourceEnum.share, id: String(outLinkConfig._id) } as const;
 
   // 社区版保持历史行为；商业版校验改为本地执行，不再依赖 Pro HTTP 接口。
   const { uid } = isProVersion()
-    ? await authOutLinkLimit({ outLink: outLinkConfig, outLinkUid, question })
+    ? await authOutLinkLimit({
+        outLink: outLinkConfig,
+        outLinkUid,
+        question,
+        ...(resolveQuestion
+          ? {
+              resolveQuestion: () =>
+                resolveQuestion({
+                  appId: String(appId),
+                  teamId: String(outLinkConfig.teamId),
+                  publishSource,
+                  outLinkUid: appAccess?.tmbId ?? outLinkUid,
+                  hasVerifiedMember: Boolean(appAccess?.tmbId)
+                })
+            }
+          : {})
+      })
     : { uid: outLinkUid };
 
   // 需登录链接下 appAccess.tmbId 是校验过的访客，运行身份（runningUserInfo）与存档
   // 归属都取访客；免登录链接 appAccess 为 undefined，回退发布者但显式标记未校验成员身份。
   return {
-    publishSource: { type: ChatSourceEnum.share, id: String(outLinkConfig._id) },
+    publishSource,
     sourceName: outLinkConfig.name,
     teamId: outLinkConfig.teamId,
     tmbId: appAccess?.tmbId ?? outLinkConfig.tmbId,

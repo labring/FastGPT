@@ -388,6 +388,16 @@ describe('RedisCacheAdapter', () => {
     ).resolves.toBeUndefined();
     expect(multi.set).toHaveBeenNthCalledWith(1, 'fastgpt:cache:string', '1', 'PX', 60_000);
     expect(multi.set).toHaveBeenNthCalledWith(2, 'fastgpt:cache:total', '2', 'PX', 60_000);
+
+    multi.set.mockClear();
+    await expect(
+      adapter.setPair({
+        first: { key, value: '1', ttlMs: 600_000 },
+        second: { key: total, value: '2', ttlMs: 60_000 }
+      })
+    ).resolves.toBeUndefined();
+    expect(multi.set).toHaveBeenNthCalledWith(1, 'fastgpt:cache:string', '1', 'PX', 600_000);
+    expect(multi.set).toHaveBeenNthCalledWith(2, 'fastgpt:cache:total', '2', 'PX', 60_000);
   });
 
   it('rejects non-string pair values before opening a transaction', () => {

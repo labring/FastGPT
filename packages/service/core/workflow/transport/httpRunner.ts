@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import type {
   ChatGenerationEpochGuard,
   ChatGenerationStateDTO
@@ -1005,6 +1006,20 @@ export const resolveZombieTimeoutRound = async ({
         return toCommittedResult(latest.aiItem);
       }
       return { status: 'unknown' };
+    }
+  }
+
+  // 僵尸超时确认按失败结算后同步清理同 runId 孤儿 activeRun（保留底层冷断点），避免 Redis 降级期间持续 409。
+  if (runId) {
+    try {
+      await injectRepo(ChatCheckpointRepoToken).clearActiveRun?.({
+        sourceType,
+        sourceId: String(sourceId),
+        chatId,
+        runId
+      });
+    } catch {
+      // best-effort 清理：不影响已完成结算的状态返回。
     }
   }
 

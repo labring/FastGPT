@@ -318,15 +318,15 @@ export class RedisCacheAdapter {
     });
   };
 
-  /** 在一个事务中设置两个带相同 TTL 的字符串 key，保证成对刷新。 */
+  /** 在一个事务中设置两个带 TTL 的字符串 key（支持按 key 分别指定 TTL，缺省回退顶层 ttlMs）。 */
   setPair = ({
     first,
     second,
     ttlMs
   }: {
-    first: { key: RedisLogicalKey; value: string };
-    second: { key: RedisLogicalKey; value: string };
-    ttlMs: number;
+    first: { key: RedisLogicalKey; value: string; ttlMs?: number };
+    second: { key: RedisLogicalKey; value: string; ttlMs?: number };
+    ttlMs?: number;
   }) => {
     const operation = 'string.setPair';
     if (typeof first.value !== 'string' || typeof second.value !== 'string') {
@@ -335,15 +335,24 @@ export class RedisCacheAdapter {
         message: 'pair values must be strings'
       });
     }
-    const parsedTtlMs = parsePositiveInteger({ value: ttlMs, operation, field: 'ttlMs' });
+    const firstTtlMs = parsePositiveInteger({
+      value: first.ttlMs ?? ttlMs,
+      operation,
+      field: first.ttlMs !== undefined ? 'first.ttlMs' : 'ttlMs'
+    });
+    const secondTtlMs = parsePositiveInteger({
+      value: second.ttlMs ?? ttlMs,
+      operation,
+      field: second.ttlMs !== undefined ? 'second.ttlMs' : 'ttlMs'
+    });
 
     return this.operationExecutor.uncertainWrite({
       operation,
       execute: async () => {
         const result = await this.getCommandClient()
           .multi()
-          .set(toPhysicalRedisKey(first.key), first.value, 'PX', parsedTtlMs)
-          .set(toPhysicalRedisKey(second.key), second.value, 'PX', parsedTtlMs)
+          .set(toPhysicalRedisKey(first.key), first.value, 'PX', firstTtlMs)
+          .set(toPhysicalRedisKey(second.key), second.value, 'PX', secondTtlMs)
           .exec();
 
         if (

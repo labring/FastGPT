@@ -1,4 +1,3 @@
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { filterWorkflowEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { workflowScheduleMessages } from './schedule/messages';
@@ -60,7 +59,7 @@ import { ChatSourceTypeEnum, isSkipSaveChatId } from '@fastgpt/global/core/chat/
 import { isWorkflowSseResponseInitialized } from './context/streamResponse';
 import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
-import { WorkflowQueue } from './queue';
+import { isFatalRethrowError, WorkflowQueue } from './queue';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowMaxRunTimes, getWorkflowParallelMaxConcurrency } from '../constants';
 import { DEFAULT_WORKFLOW_MAX_CONCURRENCY } from './context/concurrency';
@@ -69,6 +68,7 @@ import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugi
 import { createWorkflowCheckpointContext } from '../checkpoint/context';
 import type { WorkflowCheckpointContext } from '../checkpoint/type';
 import type { WorkflowStepMemoContext } from '../memo/context';
+import type { WorkflowHotInterruptController } from '../interrupt/hotChannel';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
@@ -106,6 +106,8 @@ type Props = Pick<
   debugSchedule?: RunWorkflowProps['debugSchedule'];
   /** 服务端断点运行期上下文；未传入时由内核自动创建全新上下文。 */
   checkpointContext?: WorkflowCheckpointContext;
+  /** 可选根运行热中断控制器（运行期即时推卡与原子围栏热唤醒）。 */
+  hotInterruptController?: WorkflowHotInterruptController;
   /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
   debugResumeNodeIds?: string[];
   nodeResponseWriteConfig: WorkflowNodeResponseWriteConfig;
@@ -171,6 +173,7 @@ export async function dispatchWorkFlow({
   responseDetail,
   workflowStreamResponse,
   checkpointContext,
+  hotInterruptController,
   debugResumeNodeIds,
   usageSource,
   usageId,
@@ -477,6 +480,7 @@ export async function dispatchWorkFlow({
             usageId: newUsageId,
             concatUsage,
             checkpointContext: activeCheckpointContext,
+            hotInterruptController,
             debugResumeNodeIds
           });
           await closeWorkflowSinks();
@@ -497,7 +501,7 @@ export async function dispatchWorkFlow({
               : {})
           };
         } catch (error) {
-          if (isDbTransactionOutcomeUnknownError(error)) {
+          if (isFatalRethrowError(error)) {
             await closeWorkflowSinks().catch(() => undefined);
           } else {
             await closeWorkflowSinks();
@@ -648,7 +652,8 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               workflowRuntimeSummary,
               stopSignal: bridgedSignal,
               checkpointContext: activeCheckpointContext,
-              priorDagCursor
+              priorDagCursor,
+              hotInterruptController: data.hotInterruptController
             });
             let runError: unknown;
             try {
@@ -657,11 +662,14 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               runError = error;
               throw error;
             } finally {
-              if (isDbTransactionOutcomeUnknownError(runError)) {
+              if (isFatalRethrowError(runError)) {
                 await workflowQueue.flushUsage().catch(() => undefined);
               } else {
                 await workflowQueue.flushUsage();
               }
+            }
+            if (workflowQueue.fatalError) {
+              throw workflowQueue.fatalError;
             }
             const isStoppingNow = isStopRequested({
               stopSignal: bridgedSignal,
@@ -703,6 +711,9 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               debugResponse: workflowQueue.getDebugResponse(),
               workflowInteractiveResponse: suspendResult?.clientCard,
               workflowSuspendResult: suspendResult,
+              ...(workflowQueue.hotAnsweredInterrupts.length > 0
+                ? { hotAnsweredInterrupts: workflowQueue.hotAnsweredInterrupts }
+                : {}),
               ...(data.usageId ? { usageId: data.usageId } : {}),
               [DispatchNodeResponseKeyEnum.runTimes]: workflowQueue.workflowRunTimes,
               [DispatchNodeResponseKeyEnum.assistantResponses]: normalizeAIChatValue(

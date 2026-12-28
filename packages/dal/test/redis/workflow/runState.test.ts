@@ -337,4 +337,50 @@ describe('WorkflowRunStateStore 3-state machine (running / scheduled / terminal_
       reason: 'observer_timeout'
     });
   });
+
+  it('blocks shutdown handoff and stall recovery once marked nonReplayable, and distinguishes ok/conflict/missing', async () => {
+    const missingRunId = `run-state-nonreplay-missing-${createEntityId()}`;
+    expect(await store.markNonReplayable(missingRunId, 1)).toBe('missing');
+
+    const runId = `run-state-nonreplay-${createEntityId()}`;
+    await store.initRun({ runId, epoch: 1 });
+    expect((await store.getState(runId))?.nonReplayable).toBe(false);
+
+    expect(await store.markNonReplayable(runId)).toBe('ok');
+    expect((await store.getState(runId))?.nonReplayable).toBe(true);
+
+    const shutdownPlan = await store.planRecovery({ runId, fromEpoch: 1, trigger: 'shutdown' });
+    expect(shutdownPlan).toMatchObject({
+      decision: 'rejected',
+      reason: 'non_replayable',
+      epoch: 1
+    });
+    expect(shutdownPlan.state?.phase).toBe('running');
+
+    const stallPlan = await store.planRecovery({ runId, fromEpoch: 1, trigger: 'stall' });
+    expect(stallPlan).toMatchObject({
+      decision: 'settle_interrupted',
+      reason: 'non_replayable',
+      epoch: 2
+    });
+    expect(stallPlan.state?.phase).toBe('terminal_sealed');
+
+    // scheduled(2) 态或错 epoch 调 markNonReplayable 返回 conflict，且 activateScheduledEpoch(2) 正常放行
+    const raceRunId = `run-state-nonreplay-race-${createEntityId()}`;
+    await store.initRun({ runId: raceRunId, epoch: 1 });
+    expect(
+      (await store.planRecovery({ runId: raceRunId, fromEpoch: 1, trigger: 'shutdown' })).decision
+    ).toBe('schedule');
+    expect(await store.markNonReplayable(raceRunId, 1)).toBe('conflict');
+    expect(await store.markNonReplayable(raceRunId, 2)).toBe('conflict');
+    expect(await store.activateScheduledEpoch({ runId: raceRunId, targetEpoch: 2 })).toMatchObject({
+      decision: 'activated',
+      epoch: 2
+    });
+    expect(await store.markNonReplayable(raceRunId, 1)).toBe('conflict');
+    expect(await store.markNonReplayable(raceRunId, 2)).toBe('ok');
+    expect(
+      (await store.planRecovery({ runId: raceRunId, fromEpoch: 2, trigger: 'stall' })).decision
+    ).toBe('settle_interrupted');
+  });
 });
