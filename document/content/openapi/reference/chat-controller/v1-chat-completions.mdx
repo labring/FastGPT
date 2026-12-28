@@ -9,7 +9,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert icon="⚠️" context="warning">
   **接口已弃用**：`POST /api/v1/chat/completions` 为旧版兼容接口。新接入请迁移至 [发起会话
-  v2](/openapi/reference/chat-controller/v2-chat-completions)（`POST
+  v2](/zh-CN/openapi/reference/chat-controller/v2-chat-completions)（`POST
   /api/v2/chat/completions`），支持逐节点 `flowNodeResponse` SSE 事件流与完整的 `authProxy`
   代理能力。
 </Alert>
@@ -19,7 +19,7 @@ import { Alert } from '@/components/docs/Alert';
 - **HTTP 方法**：`POST`
 - **请求路径**：`/api/v1/chat/completions`
 - **所属模块**：对话 / 会话操作
-- **鉴权方式**：`Authorization: Bearer <apiKey>`—支持 **应用 API Key**（无需 `appId`）与 **个人密钥**（需传 `appId`）；另支持 `authProxy` 团队成员代理与 `outLinkAuthData` 外链分享（详见 [API 入门：完成首次请求](/openapi/intro)）
+- **鉴权方式**：`Authorization: Bearer <apiKey>`—支持 **应用 API Key**（无需 `appId`）与 **个人密钥**（需传 `appId`）；另支持 `authProxy` 团队成员代理与 `outLinkAuthData` 外链分享（详见 [API 入门：完成首次请求](/zh-CN/openapi/intro)）
 - **在线调试**：[在云服务 Scalar 调试台打开](https://cloud.fastgpt.cn/apidoc/systemopenapi#tag/%E4%BC%9A%E8%AF%9D%E6%93%8D%E4%BD%9C/POST/v1/chat/completions)（自部署实例请将域名替换为 `<instance>/apidoc/systemopenapi#tag/%E4%BC%9A%E8%AF%9D%E6%93%8D%E4%BD%9C/POST/v1/chat/completions`）
 
 ## 接口说明与注意事项
@@ -51,9 +51,9 @@ v1 对话接口兼容 GPT 的接口。如果你的项目使用的是标准的 GP
 - `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。
 - `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。
 
-非流式响应中的 `interactive` 只包含 `type` 和 `params`，会向下提取 children / loop / tool 包装中最深层的交互，并过滤 `entryNodeIds` / `memoryEdges` / `nodeOutputs` 等内部运行态字段。SSE 可能保留子流程包装，可沿 `params.childrenResponse` 读取内层交互；event 示例省略内部运行态字段，并分别展示不同载荷分支。
+无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 chat_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE `event=interactive` 与非流式 `choices[].message.content[].interactive` 均返回包含 `type`、`params`、`interruptId`、`status`（及可选 `nodeName`）的扁平卡片。
 
-接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流：
+接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 `interruptId` 精确指定目标交互）：
 
 - 用户选择：直接将选择结果作为 user message 的 content 传入。
 - 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。
@@ -64,17 +64,21 @@ v1 对话接口兼容 GPT 的接口。如果你的项目使用的是标准的 GP
 
 #### 各分支公共字段
 
-| 字段                  | 类型       | 必填 | 默认值  | 约束与说明                                                       |
-| --------------------- | ---------- | ---- | ------- | ---------------------------------------------------------------- |
-| `chatId`              | `string`   | 否   | -       | 会话 ID；未传入或传入空字符串时自动生成新会话 ID。最大长度：1024 |
-| `metadata`            | `object`   | 否   | -       | 元数据                                                           |
-| `messages`            | `object[]` | 否   | `[]`    | 消息列表                                                         |
-| `stream`              | `boolean`  | 否   | `false` | 是否流式返回                                                     |
-| `variables`           | `object`   | 否   | `{}`    | 全局变量或插件输入                                               |
-| `responseChatItemId`  | `string`   | 否   | -       | 自定义响应的 assistant 的消息 ID，如果不传入，则自动生成一个     |
-| `detail`              | `boolean`  | 否   | `false` | 是否返回详细信息，包括 reasoning_content, tool_calls, usage 等   |
-| `retainDatasetCite`   | `boolean`  | 否   | `false` | 是否保留数据集引用                                               |
-| `showSkillReferences` | `boolean`  | 否   | `false` | 是否显示技能引用                                                 |
+| 字段                             | 类型               | 必填 | 默认值  | 约束与说明                                                                           |
+| -------------------------------- | ------------------ | ---- | ------- | ------------------------------------------------------------------------------------ |
+| `chatId`                         | `string`           | 否   | -       | 会话 ID；未传入或传入空字符串时自动生成新会话 ID。最大长度：1024                     |
+| `metadata`                       | `object`           | 否   | -       | 元数据                                                                               |
+| `messages`                       | `object[]`         | 否   | `[]`    | 消息列表                                                                             |
+| `stream`                         | `boolean`          | 否   | `false` | 是否流式返回                                                                         |
+| `variables`                      | `object`           | 否   | `{}`    | 全局变量或插件输入                                                                   |
+| `responseChatItemId`             | `string`           | 否   | -       | 自定义响应的 assistant 的消息 ID，如果不传入，则自动生成一个                         |
+| `detail`                         | `boolean`          | 否   | `false` | 是否返回详细信息，包括 reasoning_content, tool_calls, usage 等                       |
+| `retainDatasetCite`              | `boolean`          | 否   | `false` | 是否保留数据集引用                                                                   |
+| `showSkillReferences`            | `boolean`          | 否   | `false` | 是否显示技能引用                                                                     |
+| `interruptId`                    | `string`           | 否   | -       | 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝。最小长度：1 |
+| `interruptAnswers`               | `object[]`         | 否   | -       | 多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表。最少项数：1；最多项数：50   |
+| `interruptAnswers[].interruptId` | `string`           | 是   | -       | 待响应的交互中断 ID。最小长度：1                                                     |
+| `interruptAnswers[].payload`     | `string \| object` | 否   | -       | 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）          |
 
 **互斥参数分支（`anyOf` 选填其一）**
 
@@ -162,24 +166,24 @@ curl --fail-with-body -X POST "https://cloud.fastgpt.cn/api/v1/chat/completions"
 
 **Content-Type** : `application/json`
 
-| 字段                                  | 类型              | 必填 | 默认值 | 约束与说明                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------- | ----------------- | ---- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                                  | `string`          | 是   | -      | 对话 ID（chatId）                                                                                                                                                                                                                                                                                                                                                  |
-| `title`                               | `string`          | 否   | -      | 未命名会话标题生成成功时返回的对话标题                                                                                                                                                                                                                                                                                                                             |
-| `model`                               | `""`              | 是   | -      | 模型名称，v1 接口固定为空字符串。固定值：`""`                                                                                                                                                                                                                                                                                                                      |
-| `usage`                               | `object`          | 是   | -      | Token 用量。v1 接口为占位值，需要时请从 responseData 计算                                                                                                                                                                                                                                                                                                          |
-| `usage.prompt_tokens`                 | `1`               | 是   | -      | 固定为 1，需要从 detail 中计算每一个节点的 token 数。固定值：`1`                                                                                                                                                                                                                                                                                                   |
-| `usage.completion_tokens`             | `1`               | 是   | -      | 固定为 1，需要从 detail 中计算每一个节点的 token 数。固定值：`1`                                                                                                                                                                                                                                                                                                   |
-| `usage.total_tokens`                  | `1`               | 是   | -      | 固定为 1，需要从 detail 中计算每一个节点的 token 数。固定值：`1`                                                                                                                                                                                                                                                                                                   |
-| `choices`                             | `object[]`        | 是   | -      | 回复选项列表                                                                                                                                                                                                                                                                                                                                                       |
-| `choices[].message`                   | `object`          | 是   | -      | 助手消息                                                                                                                                                                                                                                                                                                                                                           |
-| `choices[].message.role`              | `"assistant"`     | 是   | -      | 消息角色。固定值：`"assistant"`                                                                                                                                                                                                                                                                                                                                    |
-| `choices[].message.content`           | `string \| array` | 是   | -      | 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，只返回交互展示配置，不返回 entryNodeIds / memoryEdges / nodeOutputs 等内部运行态字段 |
-| `choices[].message.reasoning_content` | `string`          | 否   | -      | 思考过程内容（仅推理模型有）                                                                                                                                                                                                                                                                                                                                       |
-| `choices[].finish_reason`             | `string`          | 是   | -      | 完成原因，例如 stop                                                                                                                                                                                                                                                                                                                                                |
-| `choices[].index`                     | `number`          | 是   | -      | 选项索引                                                                                                                                                                                                                                                                                                                                                           |
-| `responseData`                        | `object[]`        | 否   | -      | 各节点详细响应数据（仅 detail=true 时返回）。每项是一个节点的执行结果，常见字段如 moduleName / moduleType / runningTime / quoteList 等                                                                                                                                                                                                                             |
-| `newVariables`                        | `object`          | 否   | -      | 工作流执行后更新的变量（仅 detail=true 时返回）                                                                                                                                                                                                                                                                                                                    |
+| 字段                                  | 类型              | 必填 | 默认值 | 约束与说明                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------- | ----------------- | ---- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                                  | `string`          | 是   | -      | 对话 ID（chatId）                                                                                                                                                                                                                                                                                                                                                                                |
+| `title`                               | `string`          | 否   | -      | 未命名会话标题生成成功时返回的对话标题                                                                                                                                                                                                                                                                                                                                                           |
+| `model`                               | `""`              | 是   | -      | 模型名称，v1 接口固定为空字符串。固定值：`""`                                                                                                                                                                                                                                                                                                                                                    |
+| `usage`                               | `object`          | 是   | -      | Token 用量。v1 接口为占位值，需要时请从 responseData 计算                                                                                                                                                                                                                                                                                                                                        |
+| `usage.prompt_tokens`                 | `1`               | 是   | -      | 固定为 1，需要从 detail 中计算每一个节点的 token 数。固定值：`1`                                                                                                                                                                                                                                                                                                                                 |
+| `usage.completion_tokens`             | `1`               | 是   | -      | 固定为 1，需要从 detail 中计算每一个节点的 token 数。固定值：`1`                                                                                                                                                                                                                                                                                                                                 |
+| `usage.total_tokens`                  | `1`               | 是   | -      | 固定为 1，需要从 detail 中计算每一个节点的 token 数。固定值：`1`                                                                                                                                                                                                                                                                                                                                 |
+| `choices`                             | `object[]`        | 是   | -      | 回复选项列表                                                                                                                                                                                                                                                                                                                                                                                     |
+| `choices[].message`                   | `object`          | 是   | -      | 助手消息                                                                                                                                                                                                                                                                                                                                                                                         |
+| `choices[].message.role`              | `"assistant"`     | 是   | -      | 消息角色。固定值：`"assistant"`                                                                                                                                                                                                                                                                                                                                                                  |
+| `choices[].message.content`           | `string \| array` | 是   | -      | 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（\{ type, params, interruptId, status, nodeName? \}），不包含任何服务端检查点或内部关联字段 |
+| `choices[].message.reasoning_content` | `string`          | 否   | -      | 思考过程内容（仅推理模型有）                                                                                                                                                                                                                                                                                                                                                                     |
+| `choices[].finish_reason`             | `string`          | 是   | -      | 完成原因，例如 stop                                                                                                                                                                                                                                                                                                                                                                              |
+| `choices[].index`                     | `number`          | 是   | -      | 选项索引                                                                                                                                                                                                                                                                                                                                                                                         |
+| `responseData`                        | `object[]`        | 否   | -      | 各节点详细响应数据（仅 detail=true 时返回）。每项是一个节点的执行结果，常见字段如 moduleName / moduleType / runningTime / quoteList 等                                                                                                                                                                                                                                                           |
+| `newVariables`                        | `object`          | 否   | -      | 工作流执行后更新的变量（仅 detail=true 时返回）                                                                                                                                                                                                                                                                                                                                                  |
 
 **Content-Type** : `text/event-stream`
 
@@ -329,6 +333,8 @@ detail=true；从 choices[].message.content 获取 interactive 展示配置。
             "type": "interactive",
             "interactive": {
               "type": "userSelect",
+              "interruptId": "int_user_select_1",
+              "status": "pending",
               "params": {
                 "description": "测试",
                 "userSelectOptions": [
@@ -375,6 +381,8 @@ detail=true；按表单字段名提交序列化 JSON，并保持 chatId。
             "type": "interactive",
             "interactive": {
               "type": "userInput",
+              "interruptId": "int_user_input_1",
+              "status": "pending",
               "params": {
                 "description": "测试",
                 "inputForm": [
@@ -385,7 +393,6 @@ detail=true；按表单字段名提交序列化 JSON，并保持 chatId。
                     "description": "",
                     "value": "",
                     "defaultValue": "",
-                    "valueType": "string",
                     "required": false,
                     "list": [
                       {
@@ -401,7 +408,6 @@ detail=true；按表单字段名提交序列化 JSON，并保持 chatId。
                     "description": "",
                     "value": "",
                     "defaultValue": "",
-                    "valueType": "number",
                     "required": false,
                     "list": [
                       {
@@ -480,7 +486,7 @@ detail=true；收到 interactive 后展示选项，提交选择值继续执行�
 
 ```text
 event: interactive
-data: {"interactive":{"type":"userSelect","params":{"description":"测试","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
+data: {"interactive":{"type":"userSelect","interruptId":"interrupt-select-1","status":"pending","params":{"description":"测试","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
 
 event: answer
 data: [DONE]
@@ -492,7 +498,7 @@ detail=true；收到 interactive 后展示表单，提交表单 JSON 字符串�
 
 ```text
 event: interactive
-data: {"interactive":{"type":"userInput","params":{"description":"测试","inputForm":[{"type":"input","key":"测试 1","label":"测试 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"测试 2","label":"测试 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}}}
+data: {"interactive":{"type":"userInput","interruptId":"interrupt-input-1","status":"pending","params":{"description":"测试","inputForm":[{"type":"input","key":"测试 1","label":"测试 1","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"测试 2","label":"测试 2","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]}]}}}
 
 event: answer
 data: [DONE]
@@ -624,54 +630,24 @@ data: {"title":"铃芽之旅导演"}
 
 #### `interactive` · 交互配置
 
-分别展示用户选择、表单、Agent 追问、欠费暂停及子流程包装。包装类型通过 `params.childrenResponse` 取内层交互；示例省略工作流运行态字段，各分支不会在同一轮依次出现。
+以下示例分别展示用户选择、表单输入、Agent 追问和欠费暂停。嵌套流程也返回扁平卡片。同一轮可收到多张卡片。续跑时保持同一 `chatId`，在 `interruptAnswers` 中用各卡的 `interruptId` 对应各自的答卷。
 
 ```text
 : 1. 用户选择：userSelect
 event: interactive
-data: {"interactive":{"type":"userSelect","params":{"description":"测试","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
+data: {"interactive":{"type":"userSelect","interruptId":"interrupt-select-1","status":"pending","params":{"description":"测试","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}
 
 : 2. 表单输入：userInput
 event: interactive
-data: {"interactive":{"type":"userInput","params":{"description":"测试","inputForm":[{"type":"input","key":"测试 1","label":"测试 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"测试 2","label":"测试 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}}}
+data: {"interactive":{"type":"userInput","interruptId":"interrupt-input-1","status":"pending","params":{"description":"测试","inputForm":[{"type":"input","key":"测试 1","label":"测试 1","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"测试 2","label":"测试 2","description":"","value":"","defaultValue":"","required":false,"list":[{"label":"","value":""}]}]}}}
 
 : 3. Agent 追问：agentAsk
 event: interactive
-data: {"interactive":{"type":"agentAsk","params":{"toolCallId":"ask-1","arguments":"{\"reason\":\"需要确认查询范围后继续。\",\"blockerType\":\"user_choice\",\"questions\":[{\"question\":\"要查询哪个范围？\",\"options\":[{\"summary\":\"只查询当前电影\",\"value\":\"current_movie\"},{\"summary\":\"查询导演的全部作品\",\"value\":\"all_movies\"}]}]}"}}}
+data: {"interactive":{"type":"agentAsk","params":{"toolCallId":"ask-1","arguments":"{\"reason\":\"需要确认查询范围后继续。\",\"blockerType\":\"user_choice\",\"questions\":[{\"question\":\"要查询哪个范围？\",\"options\":[{\"summary\":\"只查询当前电影\",\"value\":\"current_movie\"},{\"summary\":\"查询导演的全部作品\",\"value\":\"all_movies\"}]}]}"},"interruptId":"interrupt-ask-1","status":"pending"}}
 
 : 4. 欠费暂停：paymentPause
 event: interactive
-data: {"interactive":{"type":"paymentPause","params":{"description":"积分不足，请充值后继续。"}}}
-
-: 5. 子工作流包装：childrenInteractive
-event: interactive
-data: {"interactive":{"type":"childrenInteractive","params":{"childrenResponse":{"type":"userSelect","params":{"description":"测试","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}}}}}
-
-: 6. 工具子流程包装：toolChildrenInteractive
-event: interactive
-data: {"interactive":{"type":"toolChildrenInteractive","params":{"childrenResponse":{"type":"userInput","params":{"description":"测试","inputForm":[{"type":"input","key":"测试 1","label":"测试 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"测试 2","label":"测试 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}},"toolCallId":"call-search-1"}}}
-
-: 7. 循环子流程包装：loopInteractive
-event: interactive
-data: {"interactive":{"type":"loopInteractive","params":{"childrenResponse":{"type":"userSelect","params":{"description":"测试","userSelectOptions":[{"value":"Confirm","key":"option1"},{"value":"Cancel","key":"option2"}]}},"currentIndex":0,"loopResult":[]}}}
-
-: 8. 循环运行包装：loopRunInteractive
-event: interactive
-data: {"interactive":{"type":"loopRunInteractive","params":{"childrenResponse":{"type":"userInput","params":{"description":"测试","inputForm":[{"type":"input","key":"测试 1","label":"测试 1","description":"","value":"","defaultValue":"","valueType":"string","required":false,"list":[{"label":"","value":""}]},{"type":"numberInput","key":"测试 2","label":"测试 2","description":"","value":"","defaultValue":"","valueType":"number","required":false,"list":[{"label":"","value":""}]}]}},"iteration":1,"loopHistory":[]}}}
-```
-
-#### `planStatus` · 计划生成状态
-
-仅相关能力启用时发送；分别展示 generating 生成中和 updating 更新中。
-
-```text
-: 1. 生成计划
-event: planStatus
-data: {"planStatus":{"status":"generating"}}
-
-: 2. 更新计划
-event: planStatus
-data: {"planStatus":{"status":"updating"}}
+data: {"interactive":{"type":"paymentPause","params":{"description":"积分不足，请充值后继续。"},"interruptId":"interrupt-payment-1","status":"pending"}}
 ```
 
 #### `plan` · Agent 计划
@@ -690,6 +666,24 @@ data: {"plan":{"planId":"plan-1","name":"查询导演信息","steps":[{"id":"ste
 ```text
 event: skillCall
 data: {"skill":{"id":"skill-call-1","skillName":"资料检索","skillAvatar":"/icon/logo.svg","description":"查询相关资料","skillMdPath":"/skills/search/SKILL.md"}}
+```
+
+#### `subAgentEvent` · 子 Agent 事件
+
+仅 detail=true 且开启运行状态时发送，按 toolCallPath 标识嵌套工具调用路径，透传 answer / fastAnswer / toolCall / toolParams / toolResponse / plan / skillCall 七类子事件。
+
+```text
+: 1. 子 Agent 回答增量：answer
+event: subAgentEvent
+data: {"toolCallPath":["call-subagent-1"],"event":"answer","responseValueId":"sub-answer-1","data":{"choices":[{"delta":{"role":"assistant","content":"已检索到导演为新海诚。"},"index":0,"finish_reason":null}]}}
+
+: 2. 子 Agent 工具调用：toolCall
+event: subAgentEvent
+data: {"toolCallPath":["call-subagent-1"],"event":"toolCall","responseValueId":"call-search-1","data":{"tool":{"id":"call-search-1","toolName":"知识库搜索","toolAvatar":"/imgs/workflow/db.png","functionName":"dataset_search","params":"{\"query\":\"铃芽之旅导演\"}"}}}
+
+: 3. 多层嵌套子 Agent 计划：plan
+event: subAgentEvent
+data: {"toolCallPath":["call-subagent-1","call-nested-2"],"event":"plan","data":{"plan":{"planId":"sub-plan-1","name":"核对演职员表","steps":[{"id":"step-1","name":"检索导演信息","status":"in_progress"}]}}}
 ```
 
 #### `sandboxStatus` · 沙箱状态
@@ -757,5 +751,5 @@ data: {"message":"模型请求失败，请稍后重试"}
 
 : 2. 业务错误
 event: error
-data: {"code":510001,"statusText":"agentSandboxInitializing","message":"沙箱正在初始化，请稍后重试","data":null,"httpStatus":409}
+data: {"code":511001,"statusText":"agentSandboxInitializing","message":"沙箱正在初始化，请稍后重试","data":null,"httpStatus":409}
 ```
