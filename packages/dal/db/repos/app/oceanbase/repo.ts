@@ -322,7 +322,8 @@ const mapFullRow = (
   avatar: row.avatar,
   intro: row.intro ?? undefined,
   templateId: row.template_id,
-  updateTime: row.update_time ?? undefined,
+  // 方案 A 两态语义：保留 SQL NULL -> null，兼容 detail 等接口 OpenAPI z.coerce.date() 契约（undefined 会触发 Invalid Date 500）。
+  updateTime: row.update_time,
   createTime: row.create_time,
   modules: parseOceanBaseJsonColumn(row.modules_json),
   edges: parseOceanBaseJsonColumn(row.edges_json),
@@ -366,7 +367,8 @@ const mapListItemRow = (row: {
   intro: row.intro ?? undefined,
   tmbId: row.tmb_id,
   createTime: row.create_time,
-  updateTime: row.update_time ?? undefined,
+  // 保留 SQL NULL -> null，兼容 list / listV2 OpenAPI z.coerce.date() 契约（与 MongoDB 显式 null 行为一致）。
+  updateTime: row.update_time,
   pluginData: parseOceanBaseJsonColumn(row.plugin_data_json),
   inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission),
   publishedVersionId: row.published_version_id,
@@ -393,7 +395,7 @@ const mapPublishedLookupRow = (row: {
   name: row.name,
   intro: row.intro ?? undefined,
   tmbId: row.tmb_id,
-  updateTime: row.update_time ?? undefined,
+  updateTime: row.update_time,
   inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission),
   publishedVersionId: row.published_version_id
 });
@@ -408,7 +410,7 @@ const mapModelIssueScanRow = (row: {
   _id: row._id,
   teamId: row.team_id,
   publishedVersionId: row.published_version_id,
-  updateTime: row.update_time ?? undefined,
+  updateTime: row.update_time,
   modelIssues: parseOceanBaseJsonColumn(row.model_issues_json)
 });
 
@@ -453,7 +455,8 @@ const mapPartialRow = (
         result.templateId = row.template_id;
         break;
       case 'updateTime':
-        result.updateTime = row.update_time ?? undefined;
+        // 选中 updateTime 时保留 SQL NULL -> null；未选时不赋值以保持键省略。
+        result.updateTime = row.update_time;
         break;
       case 'createTime':
         result.createTime = row.create_time;
@@ -1127,7 +1130,7 @@ export class OceanBaseAppRepository
         ? {
             _id: row._id,
             publishedVersionId: row.published_version_id,
-            updateTime: row.update_time ?? undefined
+            updateTime: row.update_time
           }
         : null,
       AppPublishedLockReadSchema

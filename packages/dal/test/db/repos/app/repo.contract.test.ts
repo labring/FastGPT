@@ -5,6 +5,11 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  AppListItemSchema,
+  GetAppDetailResponseSchema
+} from '@fastgpt/global/openapi/core/app/common/api';
+import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
@@ -131,7 +136,12 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(loadedMinimal).not.toBeNull();
     expect(loadedMinimal?._id).toBe(rawMinimalId.toHexString());
     expect(loadedMinimal?.avatar).toBeUndefined();
-    expect(loadedMinimal?.updateTime).toBeUndefined();
+    if (backend.name === 'mongo') {
+      expect(loadedMinimal?.updateTime).toBeUndefined();
+    } else {
+      // OceanBase 方案 A 两态边界：SQL update_time NULL 统一映射为 null，保障 list/listV2/detail 的 z.coerce.date() 契约兼容。
+      expect(loadedMinimal?.updateTime).toBeNull();
+    }
     expect(loadedMinimal?.createTime).toBeUndefined();
     expect(loadedMinimal?.inheritPermission).toBeUndefined();
     expect(loadedMinimal?.intro).toBe('');
@@ -1144,6 +1154,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           name: 'Null UpdateTime App',
           intro: null,
           published_version_id: versionId,
+          model_issues_json: JSON.stringify([{ modelId: createEntityId(), status: 'disabled' }]),
           update_time: null,
           delete_time: null
         }
@@ -1161,29 +1172,87 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           delete_time: null
         }
       });
-      // 方案 A 两态语义：OceanBase SQL NULL 在读侧统一输出 undefined（不保留 *_is_null 三态哨兵）。
-      expect((await repo.findById({ id: nullUpdateTimeId }))?.updateTime).toBeUndefined();
-      expect((await repo.findById({ id: omittedUpdateTimeId }))?.updateTime).toBeUndefined();
+      // 方案 A 两态语义：OceanBase SQL update_time NULL 统一输出 null，与 list/listV2/detail OpenAPI z.coerce.date() 契约对齐（不保留 *_is_null 三态哨兵）。
+      const foundNullUpdateTime = await repo.findById({ id: nullUpdateTimeId });
+      expect(foundNullUpdateTime?.updateTime).toBeNull();
+      expect((await repo.findActiveById({ id: nullUpdateTimeId, teamId }))?.updateTime).toBeNull();
+      expect((await repo.findById({ id: omittedUpdateTimeId }))?.updateTime).toBeNull();
       const partialNullUpdateTimeRows = await repo.listPartialByTeamAndIds({
         teamId,
         ids: [nullUpdateTimeId],
         fields: ['updateTime']
       });
       expect(partialNullUpdateTimeRows).toHaveLength(1);
-      expect(partialNullUpdateTimeRows[0]?.updateTime).toBeUndefined();
+      expect(partialNullUpdateTimeRows[0]?.updateTime).toBeNull();
+      const partialOmittedUpdateTimeRows = await repo.listPartialByTeamAndIds({
+        teamId,
+        ids: [nullUpdateTimeId],
+        fields: ['name']
+      });
+      expect(partialOmittedUpdateTimeRows).toHaveLength(1);
+      expect(
+        Object.prototype.hasOwnProperty.call(partialOmittedUpdateTimeRows[0], 'updateTime')
+      ).toBe(false);
+
       const listRows = await repo.findList({ filter: { teamId } });
-      expect(
-        Object.prototype.hasOwnProperty.call(
-          listRows.find((r) => r._id === nullUpdateTimeId),
-          'updateTime'
-        )
-      ).toBe(false);
-      expect(
-        Object.prototype.hasOwnProperty.call(
-          listRows.find((r) => r._id === omittedUpdateTimeId),
-          'updateTime'
-        )
-      ).toBe(false);
+      const pageUnpinned = await repo.findListPage({
+        filter: { teamId },
+        pinnedFirst: false,
+        offset: 0,
+        limit: 10
+      });
+      const pagePinned = await repo.findListPage({
+        filter: { teamId },
+        pinnedFirst: true,
+        offset: 0,
+        limit: 10
+      });
+      const byIdsRows = await repo.listListItemsByIds({
+        teamId,
+        ids: [nullUpdateTimeId, omittedUpdateTimeId]
+      });
+      const publishedRows = await repo.listPublishedAppsByTeam({ teamId });
+      const candidateRows = await repo.listModelIssueCandidates({ teamId, category: 'agent' });
+      for (const rows of [
+        listRows,
+        pageUnpinned.list,
+        pagePinned.list,
+        byIdsRows,
+        publishedRows,
+        candidateRows
+      ]) {
+        const nullRow = rows.find((r) => r._id === nullUpdateTimeId);
+        expect(nullRow).toBeDefined();
+        expect(nullRow?.updateTime).toBeNull();
+      }
+      expect(listRows.find((r) => r._id === omittedUpdateTimeId)?.updateTime).toBeNull();
+
+      // 验证 listV2 / detail OpenAPI 响应 Schema 接收 SQL NULL 映射后的 updateTime: null 不报 Invalid Date 500。
+      const nullListItem = pagePinned.list.find((r) => r._id === nullUpdateTimeId);
+      expect(nullListItem).toBeDefined();
+      const parsedListItem = AppListItemSchema.parse({
+        ...nullListItem,
+        intro: nullListItem!.intro ?? '',
+        createTime: nullListItem!.createTime ?? new Date(0),
+        permission: new AppPermission({ isOwner: true }),
+        sourceMember: { name: 'owner', avatar: '', status: 'active' }
+      });
+      expect(parsedListItem.updateTime).toEqual(new Date(0));
+      const parsedDetail = GetAppDetailResponseSchema.parse({
+        ...foundNullUpdateTime,
+        intro: foundNullUpdateTime!.intro ?? '',
+        nodes: [],
+        edges: [],
+        permission: new AppPermission({ isOwner: true })
+      });
+      expect(parsedDetail.updateTime).toEqual(new Date(0));
+
+      // findActivePublishedLockById 使用 TolerantPersistedDateReadSchema，SQL NULL 仍归约为 undefined 供调用方回退并 CAS 写回。
+      expect(await repo.findActivePublishedLockById({ id: nullUpdateTimeId, teamId })).toEqual({
+        _id: nullUpdateTimeId,
+        publishedVersionId: versionId,
+        updateTime: undefined
+      });
 
       // 并发空值 CAS（matchUpdateTime: true）：SQL update_time IS NULL 匹配 undefined / null，拒绝非空 Date；写入 Date 后拒绝空值并仅匹配精确 Date。
       const scanRowNullTime = await repo.findModelIssueScanRow({
@@ -1191,7 +1260,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         teamId,
         publishedVersionId: versionId
       });
-      expect(scanRowNullTime?.updateTime).toBeUndefined();
+      expect(scanRowNullTime?.updateTime).toBeNull();
       expect(
         await repo.updateModelIssuesIfCurrent({
           expected: {
