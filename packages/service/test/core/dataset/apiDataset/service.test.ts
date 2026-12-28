@@ -10,6 +10,7 @@ const {
   actualRunInTransaction,
   mockListFiles,
   mockCreateApiFileCollectionsBatch,
+  mockPrepareApiFileCollectionsBatch,
   mockBulkInsertFolderCollections,
   mockBulkMoveCollectionsParent,
   mockListApiCollectionsForImport,
@@ -28,6 +29,7 @@ const {
   },
   mockListFiles: vi.fn(),
   mockCreateApiFileCollectionsBatch: vi.fn(),
+  mockPrepareApiFileCollectionsBatch: vi.fn(async () => ({})),
   mockBulkInsertFolderCollections: vi.fn(),
   mockBulkMoveCollectionsParent: vi.fn(),
   mockListApiCollectionsForImport: vi.fn(),
@@ -109,6 +111,7 @@ vi.mock('@fastgpt/service/core/dataset/collection/controller', async (importOrig
     cloneCollectionTagLabels: actual.cloneCollectionTagLabels,
     resolveCollectionCreateTxRepos: actual.resolveCollectionCreateTxRepos,
     createApiFileCollectionsBatch: mockCreateApiFileCollectionsBatch,
+    prepareApiFileCollectionsBatch: mockPrepareApiFileCollectionsBatch,
     bulkInsertFolderCollections: mockBulkInsertFolderCollections,
     bulkMoveCollectionsParent: mockBulkMoveCollectionsParent,
     // 整批事务的提交上限；数值本身由 controller 的单测覆盖，这里只要求被显式传入

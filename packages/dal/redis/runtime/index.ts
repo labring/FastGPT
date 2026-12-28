@@ -29,14 +29,21 @@ export {
   PositiveSafeIntegerSchema
 } from './schema';
 export {
+  isRedisError,
   isRedisOperationError,
+  RedisError,
   RedisInvalidArgumentError,
   RedisInvalidResponseError,
   RedisOperationError,
   RedisOperationExecutionError,
   RedisOperationTimeoutError
 } from './errors';
-export type { RedisOperationErrorCode, RedisOperationOutcome, RedisOperationRole } from './errors';
+export type {
+  RedisErrorCode,
+  RedisOperationErrorCode,
+  RedisOperationOutcome,
+  RedisOperationRole
+} from './errors';
 export {
   asRedisLogicalKey,
   createChildRedisScanPattern,

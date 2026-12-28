@@ -27,6 +27,7 @@ import { delImgByRelatedId } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { isRedisError } from '@fastgpt/dal/redis/runtime';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { scheduleBatchVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
@@ -267,8 +268,13 @@ export const bulkInsertFolderCollections = async ({
       successApiFileIds.push(...batch.map((doc) => doc.apiFileId));
     } catch (error) {
       // 外层事务调用方由外层 runInTransaction 统一处理回滚与重试，不得在此吞掉异常或做事务外回查；
-      // 成员离职拦截错误同样直接上抛，防止把 403 降级为局部目录建档失败。
-      if (externalTx || error === TeamErrEnum.userNotActive) {
+      // 成员离职拦截、Redis 写屏障/基础设施故障与提交结果未知同样直接上抛，防止被降级为局部目录失败计数。
+      if (
+        externalTx ||
+        error === TeamErrEnum.userNotActive ||
+        isRedisError(error) ||
+        isDbTransactionOutcomeUnknownError(error)
+      ) {
         throw error;
       }
       try {
@@ -600,8 +606,9 @@ export const formatCollectionParamsByDataset = async ({
 
 /**
  * 统一解析模型与分块配置、切分输入分块、校验 V1 条数上限与团队容量，并构造 `formattedData`。
+ * 需在外层事务与成员写屏障之外提前调用，避免外部模型/向量库统计占用写槽位与事务排空预算。
  */
-const prepareCollectionInsertInput = async ({
+export const prepareCollectionInsertInput = async ({
   dataset,
   rawText,
   importedTable,
@@ -719,6 +726,10 @@ const prepareCollectionInsertInput = async ({
   };
 };
 
+export type PreparedCollectionInsertInput = Awaited<
+  ReturnType<typeof prepareCollectionInsertInput>
+>;
+
 export const createCollectionAndInsertData = async ({
   dataset,
   rawText,
@@ -731,6 +742,7 @@ export const createCollectionAndInsertData = async ({
   asyncStaging = false,
   tx,
   modelAuthContext,
+  prepared,
   memberWriteCheckMode = 'active'
 }: {
   dataset: DatasetEntityType;
@@ -739,6 +751,8 @@ export const createCollectionAndInsertData = async ({
   imageIds?: string[];
   createCollectionParams: CreateOneCollectionParams;
   modelAuthContext?: DatasetModelAuthContext;
+  /** 事务外预计算好的模型、分块与向量额度校验结果；传入后事务内不再重复访问外部向量统计。 */
+  prepared?: PreparedCollectionInsertInput;
 
   backupParse?: boolean;
   /** 同步写入上限（用于已弃用的 V1 模板/备份接口兜底，超出后拒绝并提示迁移至异步 V2 接口）。 */
@@ -888,17 +902,19 @@ export const createCollectionAndInsertData = async ({
     chunkSize,
     indexSize,
     formattedData
-  } = await prepareCollectionInsertInput({
-    dataset,
-    rawText,
-    importedTable,
-    imageIds,
-    createCollectionParams,
-    backupParse,
-    maxChunks,
-    estimatedChunkCount,
-    modelAuthContext
-  });
+  } =
+    prepared ??
+    (await prepareCollectionInsertInput({
+      dataset,
+      rawText,
+      importedTable,
+      imageIds,
+      createCollectionParams,
+      backupParse,
+      maxChunks,
+      estimatedChunkCount,
+      modelAuthContext
+    }));
 
   const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
   // 自启事务与外传 tx 路径均在进入事务前预读同义词版本，避免在事务回调内读取同义词仓储。
@@ -1370,6 +1386,54 @@ export type CreateApiFileCollectionItem = {
  * 每篇文档独立绑定账单，解析完成后按集合设置选择下游阶段。
  * 全部写入共享事务，任一失败整体回滚；文件正文由解析队列处理，不在这里切块。
  */
+/**
+ * 在写屏障与数据库事务之外预计算 API 文件批量导入的模型配置与向量容量额度，
+ * 避免冷缓存下 `Vector.getVectorCount` 外部 I/O 占用成员写槽位与离职 5s 排空预算。
+ */
+export const prepareApiFileCollectionsBatch = async ({
+  dataset,
+  createCollectionParams,
+  indexLimitEstimate,
+  fileCount,
+  modelAuthContext
+}: {
+  dataset: DatasetEntityType;
+  createCollectionParams: Omit<
+    CreateOneCollectionParams,
+    'name' | 'apiFileId' | 'apiFileParentId' | 'parentId' | 'tx' | 'inheritPermission'
+  >;
+  indexLimitEstimate?: number;
+  fileCount: number;
+  modelAuthContext?: DatasetModelAuthContext;
+}) => {
+  const {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType
+  } = await formatCollectionParamsByDataset({ dataset, createCollectionParams, modelAuthContext });
+  const teamId = formatCreateCollectionParams.teamId;
+  const tmbId = formatCreateCollectionParams.tmbId;
+  await checkDatasetIndexLimit({ teamId, insertLen: indexLimitEstimate ?? fileCount });
+  const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
+
+  return {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType,
+    teamId,
+    tmbId,
+    requestedTags
+  };
+};
+
+export type PreparedApiFileCollectionsBatch = Awaited<
+  ReturnType<typeof prepareApiFileCollectionsBatch>
+>;
+
 export const createApiFileCollectionsBatch = async ({
   dataset,
   files,
@@ -1377,6 +1441,7 @@ export const createApiFileCollectionsBatch = async ({
   indexLimitEstimate,
   tx,
   modelAuthContext,
+  prepared,
   memberWriteCheckMode = 'active'
 }: {
   dataset: DatasetEntityType;
@@ -1390,23 +1455,31 @@ export const createApiFileCollectionsBatch = async ({
   indexLimitEstimate?: number;
   tx?: DbSession;
   modelAuthContext?: DatasetModelAuthContext;
+  /** 事务与写屏障之外预计算好的模型参数和额度结果；传入后事务内零外部向量统计。 */
+  prepared?: PreparedApiFileCollectionsBatch;
   memberWriteCheckMode?: MemberWriteBarrierCheckMode;
 }): Promise<{ collectionIds: string[] }> => {
   if (files.length === 0) return { collectionIds: [] };
 
-  // 1. 模型和训练参数整批计算；额度估算由上层业务策略决定。
+  // 1. 模型和训练参数整批计算；未预计算时在本层进入写屏障与事务之前完成。
   const {
     agentModelData,
     embeddingModelData,
     vlmModelData,
     formatCreateCollectionParams,
-    trainingType
-  } = await formatCollectionParamsByDataset({ dataset, createCollectionParams, modelAuthContext });
-  const teamId = formatCreateCollectionParams.teamId;
-  const tmbId = formatCreateCollectionParams.tmbId;
-  await checkDatasetIndexLimit({ teamId, insertLen: indexLimitEstimate ?? files.length });
-
-  const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
+    trainingType,
+    teamId,
+    tmbId,
+    requestedTags
+  } =
+    prepared ??
+    (await prepareApiFileCollectionsBatch({
+      dataset,
+      createCollectionParams,
+      indexLimitEstimate,
+      fileCount: files.length,
+      modelAuthContext
+    }));
   const create = async (writeTx: DbSession) => {
     // 预分配集合 ID，批量账单和集合在一个事务写入，避免按文件逐条往返 MongoDB。
     const ids = files.map(() => createEntityId());

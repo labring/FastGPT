@@ -40,6 +40,7 @@ import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   createCollectionAndInsertData,
+  prepareCollectionInsertInput,
   resolveCreateCollectionAndInsertTxRepos
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
@@ -179,6 +180,28 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
   // 在 S3 copy 外部副作用之前完成方言预检，防止混合模式拒绝事务前泄漏副本。
   const txOptions = withMongoCommitTimeout(repos);
 
+  const datasetModelFields = buildDatasetModelFields({
+    agent: agentModelData,
+    embedding: vectorModelData,
+    vlm: vlmModelData,
+    audio: audioModelData,
+    video: videoModelData
+  });
+  const sharedCollectionTemplate = {
+    datasetId,
+    teamId,
+    tmbId,
+    type: DatasetCollectionTypeEnum.file,
+    trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+    chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
+    chunkTriggerMinSize: 1000,
+    chunkSettingMode: ChunkSettingModeEnum.auto,
+    chunkSplitMode: DataChunkSplitModeEnum.paragraph,
+    chunkSize: 1024,
+    indexSize: 512,
+    customPdfParse: false
+  } as const;
+
   if (preparedFiles.length > 0) {
     // 锁外乐观预检：已达上限时快速拒绝，避免先做无效 S3 拷贝。
     await checkTeamDatasetLimit(teamId);
@@ -192,8 +215,37 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     }
   }
 
+  // 在进入写屏障、配额锁与事务之前完成一次模型配置与向量容量预检，避免事务内按文件重复访问外部向量统计。
+  const sharedPreparedCollectionInput =
+    preparedFiles.length > 0
+      ? await prepareCollectionInsertInput({
+          dataset: {
+            _id: datasetId,
+            parentId: parentId ? String(parentId) : null,
+            name,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            ...datasetModelFields,
+            avatar,
+            intro: '',
+            type: DatasetTypeEnum.dataset,
+            updateTime: new Date(),
+            inheritPermission: true
+          },
+          modelAuthContext: { modelHandle, authorizedIds },
+          createCollectionParams: {
+            ...sharedCollectionTemplate,
+            name: preparedFiles[0].name,
+            fileId: preparedFiles[0].newKey,
+            metadata: {
+              relatedImgId: preparedFiles[0].newKey
+            }
+          }
+        })
+      : undefined;
+
   const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
-  // 锁顺序：成员写屏障 → 配额锁 → DB 事务；上方 S3 拷贝保持在屏障之外避免长占位。
+  // 锁顺序：成员写屏障 → 配额锁 → DB 事务；上方 S3 拷贝与向量容量统计均保持在屏障之外避免长占位。
   const { response: result, createdCollections } = await withMemberResourceWriteBarrier({
     teamId,
     tmbId,
@@ -217,13 +269,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
               name,
               teamId: String(teamId),
               tmbId: String(tmbId),
-              ...buildDatasetModelFields({
-                agent: agentModelData,
-                embedding: vectorModelData,
-                vlm: vlmModelData,
-                audio: audioModelData,
-                video: videoModelData
-              }),
+              ...datasetModelFields,
               avatar,
               intro: '',
               type: DatasetTypeEnum.dataset,
@@ -247,28 +293,34 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
           const collections: Array<{ _id: string; name: string }> = [];
 
           for (const file of preparedFiles) {
+            const collectionParams = {
+              ...sharedCollectionTemplate,
+              datasetId: dataset._id,
+              name: file.name,
+              fileId: file.newKey,
+              metadata: {
+                relatedImgId: file.newKey
+              }
+            };
             const { collectionId } = await createCollectionAndInsertData({
               dataset,
               modelAuthContext: { modelHandle, authorizedIds },
-              createCollectionParams: {
-                datasetId: dataset._id,
-                teamId,
-                tmbId,
-                type: DatasetCollectionTypeEnum.file,
-                name: file.name,
-                fileId: file.newKey,
-                metadata: {
-                  relatedImgId: file.newKey
-                },
-                trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-                chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
-                chunkTriggerMinSize: 1000,
-                chunkSettingMode: ChunkSettingModeEnum.auto,
-                chunkSplitMode: DataChunkSplitModeEnum.paragraph,
-                chunkSize: 1024,
-                indexSize: 512,
-                customPdfParse: false
-              },
+              createCollectionParams: collectionParams,
+              ...(sharedPreparedCollectionInput
+                ? {
+                    prepared: {
+                      ...sharedPreparedCollectionInput,
+                      formatCreateCollectionParams: {
+                        ...sharedPreparedCollectionInput.formatCreateCollectionParams,
+                        datasetId: dataset._id,
+                        fileId: file.newKey,
+                        metadata: {
+                          relatedImgId: file.newKey
+                        }
+                      }
+                    }
+                  }
+                : {}),
               tx
             });
             collections.push({ _id: collectionId, name: file.name });

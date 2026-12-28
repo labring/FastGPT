@@ -38,12 +38,34 @@ describe('Redis keyspace', () => {
     );
   });
 
+  it('builds Redis Cluster hash-tag keys with encoded tag segments and safe outer braces', () => {
+    const key = createRedisLogicalKey({
+      namespace: 'member-write-fence',
+      hashTagSegments: ['team:{1}', 'tmb/2*']
+    });
+
+    expect(key).toBe('member-write-fence:{team%3A%7B1%7D:tmb%2F2%2A}');
+    expect(toPhysicalRedisKey(key)).toBe(
+      `${FASTGPT_REDIS_PREFIX}member-write-fence:{team%3A%7B1%7D:tmb%2F2%2A}`
+    );
+    expect(
+      createRedisLogicalKey({
+        namespace: 'member-write-fence',
+        version: 2,
+        hashTagSegments: ['team1', 'tmb1'],
+        segments: ['extra']
+      })
+    ).toBe('member-write-fence:v2:{team1:tmb1}:extra');
+  });
+
   it.each([
     () => createRedisLogicalKey({ namespace: '' }),
     () => createRedisLogicalKey({ namespace: 'chat space' }),
     () => createRedisLogicalKey({ namespace: 'chat', version: 0 }),
     () => createRedisLogicalKey({ namespace: 'chat', version: 1.2 }),
     () => createRedisLogicalKey({ namespace: 'chat', segments: [''] }),
+    () => createRedisLogicalKey({ namespace: 'chat', hashTagSegments: [] }),
+    () => createRedisLogicalKey({ namespace: 'chat', hashTagSegments: ['ok', ''] }),
     () => toPhysicalRedisKey(''),
     () => toPhysicalRedisKey('fastgpt:already-physical'),
     () => toLogicalRedisKey('other:key')

@@ -16,7 +16,7 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
  * 成员写屏障事务内状态核验策略：
  * - `active`（默认）：Web 会话交互式创建，严格要求成员状态为 `active`；
  * - `activeOrPendingLeave`：个人 API Key 创建路径，与鉴权口径一致，放行非停用转入的 `pendingLeave` 成员（离职 confirmLeave 时仍由栅栏排空并置 `leave` 阻断）；
- * - `notLeft`：后台定时同步复用历史 `dataset.tmbId` 的路径，允许 `active`/`pendingLeave`/`forbidden`，仅拦截已 `leave` 或不存在的成员。
+ * - `notLeft`：后台定时同步复用历史 `dataset.tmbId` 的路径，仅放行已知在队/暂停态（`active`/`pendingLeave`/`forbidden`），对 `leave`、历史 `waiting`、`unknown` 及缺失成员一律 fail-closed 拦截。
  */
 export type MemberWriteBarrierCheckMode = 'active' | 'activeOrPendingLeave' | 'notLeft';
 
@@ -74,7 +74,12 @@ export const assertActiveMemberInTx = async ({
     id: normalizedTmbId,
     tx
   });
-  if (!member || member.status === TeamMemberStatusEnum.leave) {
+  if (
+    !member ||
+    (member.status !== TeamMemberStatusEnum.active &&
+      member.status !== TeamMemberStatusEnum.pendingLeave &&
+      member.status !== TeamMemberStatusEnum.forbidden)
+  ) {
     return Promise.reject(TeamErrEnum.userNotActive);
   }
 };

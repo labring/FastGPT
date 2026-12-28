@@ -1,16 +1,20 @@
 import { Readable } from 'node:stream';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { RedisLeaseLostError } from '@fastgpt/dal/redis/caches/lease';
+import { RedisLeaseAcquireError, RedisLeaseLostError } from '@fastgpt/dal/redis/caches/lease';
 import { memberWriteBarrier } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   AgentSkillCategoryEnum,
@@ -21,10 +25,19 @@ import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import * as s3Deletion from '@fastgpt/service/common/s3/utils';
+import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage/import';
 import * as skillStorage from '@fastgpt/service/core/ai/skill/package/storage';
-import { createOneCollection } from '@fastgpt/service/core/dataset/collection/controller';
+import {
+  bulkInsertFolderCollections,
+  createCollectionAndInsertData,
+  createOneCollection
+} from '@fastgpt/service/core/dataset/collection/controller';
+import * as trainingRuntime from '@fastgpt/service/core/dataset/training/runtime';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
+import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
   assertActiveMemberInTx,
   resolveMemberWriteCheckModeFromAuthType,
@@ -33,6 +46,8 @@ import {
 } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
 import { getFakeUsers } from '@test/datas/users';
+import { getModelTestDefaults } from '@test/modelCache';
+import { findAgentSkillById, findAgentSkillDocs } from '@test/utils/agentSkillFixture';
 import { findAppById } from '@test/utils/appFixture';
 import { findResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -158,18 +173,26 @@ describe('memberWriteBarrier service orchestration', () => {
       return res;
     });
 
-    // 等待离职栅栏生效：此时 A 的任何新创建（以集合为例）立即被拒为 TeamErrEnum.userNotActive。
+    // 先用无写入探测等待离职栅栏生效，再触发真实 createOneCollection 验证立即拦截。
     await vi.waitFor(async () => {
       await expect(
-        createOneCollection({
+        withMemberResourceWriteBarrier({
           teamId,
           tmbId: leaving.tmbId,
-          datasetId: String(baseDataset._id),
-          name: 'Blocked Late Collection',
-          type: DatasetCollectionTypeEnum.virtual
+          fn: async () => 'probe'
         })
       ).rejects.toBe(TeamErrEnum.userNotActive);
     });
+
+    await expect(
+      createOneCollection({
+        teamId,
+        tmbId: leaving.tmbId,
+        datasetId: String(baseDataset._id),
+        name: 'Blocked Late Collection',
+        type: DatasetCollectionTypeEnum.virtual
+      })
+    ).rejects.toBe(TeamErrEnum.userNotActive);
     expect(events).toEqual(['create-entered']);
 
     // 3. 放行在途创建后，离职交接自动接管并把所有新创建资源一并转移给 target。
@@ -185,7 +208,6 @@ describe('memberWriteBarrier service orchestration', () => {
     expect(
       (await injectRepo(OutLinkRepoToken).findByIdInTeam({ id: created.outLinkId, teamId }))?.tmbId
     ).toBe(target.tmbId);
-    // 被拦截的迟到集合绝不能落库成为孤儿记录。
     expect(
       await injectRepo(DatasetCollectionRepoToken).listByDataset({
         teamId,
@@ -194,7 +216,7 @@ describe('memberWriteBarrier service orchestration', () => {
     ).toHaveLength(0);
   });
 
-  it('rejects writes for left members across collection and skill import without leaving orphan records', async () => {
+  it('rejects writes for left members across collection and skill import and verifies zero skill/version/ACL residue', async () => {
     const {
       owner,
       members: [leaving]
@@ -210,7 +232,6 @@ describe('memberWriteBarrier service orchestration', () => {
       }
     });
 
-    // 模拟成员已完成离职（状态为 leave）。
     await injectRepo(TeamMemberRepoToken).updateStatusByTeamAndId({
       teamId,
       id: leaving.tmbId,
@@ -218,7 +239,7 @@ describe('memberWriteBarrier service orchestration', () => {
       updateTime: new Date()
     });
 
-    // 1. 集合创建被事务内活跃校验拒绝，无孤儿集合与 ACL。
+    // 1. 集合创建被事务内活跃校验拒绝，无孤儿集合。
     await expect(
       createOneCollection({
         teamId,
@@ -236,7 +257,7 @@ describe('memberWriteBarrier service orchestration', () => {
       })
     ).toHaveLength(0);
 
-    // 2. Skill 导入在流式上传 S3 之后进入屏障，事务内识别成员已离职并回滚，无孤儿 Skill / ACL。
+    // 2. Skill 导入在流式上传 S3 之后进入屏障，事务内识别成员已离职并回滚，按真实集合核对 Skill、版本与 ACL 均零残留。
     vi.spyOn(skillStorage, 'uploadSkillPackageStream').mockResolvedValue({
       key: `agent-skills/${teamId}/mock-import.zip`
     });
@@ -255,8 +276,8 @@ describe('memberWriteBarrier service orchestration', () => {
       })
     ).rejects.toBe(TeamErrEnum.userNotActive);
 
-    const skills = await injectRepo(AgentSkillRepoToken).listActivePersonalFolders({ teamId });
-    expect(skills).toHaveLength(0);
+    const remainingSkills = await findAgentSkillDocs({ teamId });
+    expect(remainingSkills).toHaveLength(0);
     const perms = await findResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.agentSkill,
@@ -293,7 +314,6 @@ describe('memberWriteBarrier service orchestration', () => {
     });
     await fenceHeld.promise;
 
-    // A 被立即拦截，同团队 B 创建集合零阻塞且归属 B。
     await expect(
       createOneCollection({
         teamId,
@@ -317,14 +337,14 @@ describe('memberWriteBarrier service orchestration', () => {
     await fencePromise;
   });
 
-  it('rolls back cleanly and releases write slot when transaction fails or barrier lease is lost', async () => {
+  it('rolls back cleanly on business failure or pre-commit lease loss and verifies zero Skill/Version/ACL residue by exact ID', async () => {
     const {
       owner,
       members: [member]
     } = await getFakeUsers(1);
     const teamId = owner.teamId;
 
-    // 1. 事务中途抛出业务异常回滚后，资源与 ACL 均不残留，且写槽位已释放（后续离职栅栏立即通过）。
+    // 1. 事务中途抛出业务异常回滚后，资源与 ACL 均不残留，且写槽位已释放。
     await expect(
       withMemberResourceWriteBarrier({
         teamId,
@@ -366,7 +386,6 @@ describe('memberWriteBarrier service orchestration', () => {
       })
     ).toHaveLength(0);
 
-    // 槽位已释放，极短 drainTimeout 即可立即拿到离职栅栏。
     await expect(
       withMemberLeaveWriteFence({
         teamId,
@@ -376,7 +395,8 @@ describe('memberWriteBarrier service orchestration', () => {
       })
     ).resolves.toBe('drained-immediately');
 
-    // 2. 失租时 barrier.assertValid() 触发事务回滚且不落库孤儿资源。
+    // 2. 提交前失租时 barrier.assertValid() 触发事务回滚：按预分配 skillId 精确核对 Skill、版本与 ACL 全部零残留。
+    const preallocatedSkillId = createEntityId();
     vi.spyOn(memberWriteBarrier, 'withWriteSlot').mockImplementationOnce(async ({ fn }) =>
       fn({
         signal: AbortSignal.abort(
@@ -396,8 +416,9 @@ describe('memberWriteBarrier service orchestration', () => {
           runInTransaction(
             async (tx) => {
               await assertActiveMemberInTx({ teamId, tmbId: member.tmbId, tx });
-              await injectRepo(AgentSkillRepoToken).create({
+              const created = await injectRepo(AgentSkillRepoToken).create({
                 data: {
+                  id: preallocatedSkillId,
                   teamId,
                   tmbId: member.tmbId,
                   name: 'Lease Lost Skill',
@@ -408,19 +429,225 @@ describe('memberWriteBarrier service orchestration', () => {
                 },
                 tx
               });
+              expect(created._id).toBe(preallocatedSkillId);
+              await injectRepo(AgentSkillsVersionRepoToken).create({
+                data: {
+                  skillId: created._id,
+                  versionName: 'v0',
+                  storageKey: `agent-skills/${teamId}/lost.zip`,
+                  tmbId: member.tmbId,
+                  createdAt: new Date()
+                },
+                tx
+              });
+              await createResourceDefaultCollaborators({
+                resource: {
+                  _id: created._id,
+                  teamId,
+                  parentId: created.parentId,
+                  inheritPermission: created.inheritPermission,
+                  type: AgentSkillTypeEnum.skill
+                },
+                resourceType: PerResourceTypeEnum.agentSkill,
+                tmbId: member.tmbId,
+                tx
+              });
               barrier.assertValid();
             },
-            { repos: [TeamMemberRepoToken, AgentSkillRepoToken] }
+            {
+              repos: [
+                TeamMemberRepoToken,
+                AgentSkillRepoToken,
+                AgentSkillsVersionRepoToken,
+                ResourcePermissionRepoToken
+              ]
+            }
           )
       })
     ).rejects.toBeInstanceOf(RedisLeaseLostError);
 
+    expect(await findAgentSkillById(preallocatedSkillId)).toBeNull();
     expect(
-      await injectRepo(AgentSkillRepoToken).listActivePersonalFolders({ teamId })
+      (
+        await injectRepo(AgentSkillsVersionRepoToken).findPageBySkillId({
+          skillId: preallocatedSkillId
+        })
+      ).total
+    ).toBe(0);
+    expect(
+      await findResourcePermissionDocs({
+        teamId,
+        resourceType: PerResourceTypeEnum.agentSkill,
+        resourceId: preallocatedSkillId
+      })
     ).toHaveLength(0);
   });
 
-  it('enforces active, activeOrPendingLeave, and notLeft check modes consistently', async () => {
+  it('preserves promoted S3 rawText and enqueues training on post-commit lease loss, and preserves unknown commit errors without destructive S3 delete', async () => {
+    const {
+      owner,
+      members: [member]
+    } = await getFakeUsers(1);
+    const teamId = owner.teamId;
+    const defaults = getModelTestDefaults();
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: member.tmbId,
+        name: 'Async Staging Dataset',
+        type: DatasetTypeEnum.dataset,
+        agentModel: defaults.llm!.model,
+        vectorModel: defaults.embedding!.model
+      }
+    });
+
+    const uploadedKey = `dataset/${String(dataset._id)}/parse-source.txt`;
+    vi.spyOn(teamLimit, 'checkDatasetIndexLimit').mockResolvedValue({
+      totalPoints: 1000,
+      usedPoints: 0
+    });
+    vi.spyOn(getS3DatasetSource(), 'upload').mockResolvedValue(uploadedKey);
+    const scheduleDeleteSpy = vi
+      .spyOn(s3Deletion, 'scheduleS3Deletion')
+      .mockResolvedValue(undefined);
+    const enqueueSpy = vi
+      .spyOn(trainingRuntime, 'enqueueDatasetTrainingBatch')
+      .mockResolvedValue(undefined);
+
+    // 1. 事务提交成功后才触发失租（真实 MemberWriteBarrier.withWriteSlot）：
+    //    必须保留已提交 collectionId、继续投递训练队列，且严禁调用 scheduleS3Deletion(delayMs: 0) 误删已转正正文。
+    const origRunInTx = dalTransaction.runInTransaction;
+    const postCommitDelaySpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementationOnce(async (fn, options) => {
+        const res = await origRunInTx(fn, options);
+        // 事务已提交，模拟返回前短暂抖动导致短 TTL 过期。
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return res;
+      });
+    const shortTtlSpy = vi.spyOn(memberWriteBarrier, 'withWriteSlot');
+    const origWithWriteSlot = memberWriteBarrier.withWriteSlot.bind(memberWriteBarrier);
+    shortTtlSpy.mockImplementationOnce((opts) =>
+      origWithWriteSlot({ ...opts, ttlMs: 30, renewIntervalMs: 5 })
+    );
+
+    const created = await createCollectionAndInsertData({
+      dataset,
+      rawText: 'Promoted website body text',
+      asyncStaging: true,
+      createCollectionParams: {
+        teamId,
+        tmbId: member.tmbId,
+        datasetId: String(dataset._id),
+        name: 'Committed Page',
+        type: DatasetCollectionTypeEnum.link,
+        rawLink: 'https://example.com/committed'
+      }
+    });
+    expect(created.collectionId).toBeTruthy();
+    expect(scheduleDeleteSpy).not.toHaveBeenCalled();
+    expect(enqueueSpy).toHaveBeenCalledExactlyOnceWith({
+      teamId,
+      collectionIds: [created.collectionId]
+    });
+    postCommitDelaySpy.mockRestore();
+
+    // 2. 数据库提交抛 DbTransactionOutcomeUnknownError 且租约同时失效：
+    //    原样透传 DbTransactionOutcomeUnknownError（绝不被 RedisLeaseLostError 覆盖），且不触发 S3 立即删除。
+    scheduleDeleteSpy.mockClear();
+    enqueueSpy.mockClear();
+    const unknownOutcomeErr = new DbTransactionOutcomeUnknownError({
+      dialect: 'mongo',
+      datasource: 'main',
+      message: 'commit outcome unknown'
+    });
+    const unknownTxSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        throw unknownOutcomeErr;
+      });
+    shortTtlSpy.mockImplementationOnce((opts) =>
+      origWithWriteSlot({ ...opts, ttlMs: 30, renewIntervalMs: 5 })
+    );
+
+    await expect(
+      createCollectionAndInsertData({
+        dataset,
+        rawText: 'Ambiguous commit body text',
+        asyncStaging: true,
+        createCollectionParams: {
+          teamId,
+          tmbId: member.tmbId,
+          datasetId: String(dataset._id),
+          name: 'Unknown Outcome Page',
+          type: DatasetCollectionTypeEnum.link,
+          rawLink: 'https://example.com/unknown'
+        }
+      })
+    ).rejects.toBe(unknownOutcomeErr);
+    expect(scheduleDeleteSpy).not.toHaveBeenCalled();
+    expect(enqueueSpy).not.toHaveBeenCalled();
+    unknownTxSpy.mockRestore();
+  });
+
+  it('propagates Redis barrier errors and unknown commit outcomes from bulkInsertFolderCollections without downgrading to failedApiFileIds', async () => {
+    const {
+      owner,
+      members: [member]
+    } = await getFakeUsers(1);
+    const teamId = owner.teamId;
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: member.tmbId,
+        name: 'Folder Batch Dataset',
+        type: DatasetTypeEnum.dataset
+      }
+    });
+    const docs = [
+      {
+        _id: createEntityId(),
+        name: 'folder-a',
+        type: DatasetCollectionTypeEnum.folder,
+        apiFileId: 'api-folder-a',
+        apiFileParentId: null,
+        parentId: null
+      }
+    ];
+
+    const acquireErr = new RedisLeaseAcquireError({
+      key: 'member-write-inflight:test',
+      label: 'test',
+      cause: new Error('redis down')
+    });
+    vi.spyOn(memberWriteBarrier, 'withWriteSlot').mockRejectedValueOnce(acquireErr);
+    await expect(
+      bulkInsertFolderCollections({
+        teamId,
+        tmbId: member.tmbId,
+        datasetId: String(dataset._id),
+        docs
+      })
+    ).rejects.toBe(acquireErr);
+
+    const unknownErr = new DbTransactionOutcomeUnknownError({
+      dialect: 'mongo',
+      datasource: 'main',
+      message: 'commit unknown'
+    });
+    vi.spyOn(dalTransaction, 'runInTransaction').mockRejectedValueOnce(unknownErr);
+    await expect(
+      bulkInsertFolderCollections({
+        teamId,
+        tmbId: member.tmbId,
+        datasetId: String(dataset._id),
+        docs
+      })
+    ).rejects.toBe(unknownErr);
+  });
+
+  it('enforces active, activeOrPendingLeave, and notLeft check modes consistently including legacy waiting and unknown statuses', async () => {
     const {
       owner,
       members: [member]
@@ -434,15 +661,11 @@ describe('memberWriteBarrier service orchestration', () => {
     );
 
     // 1. active 状态：三种模式均放行。
-    await expect(
-      assertActiveMemberInTx({ teamId, tmbId: member.tmbId, mode: 'active' })
-    ).resolves.toBeUndefined();
-    await expect(
-      assertActiveMemberInTx({ teamId, tmbId: member.tmbId, mode: 'activeOrPendingLeave' })
-    ).resolves.toBeUndefined();
-    await expect(
-      assertActiveMemberInTx({ teamId, tmbId: member.tmbId, mode: 'notLeft' })
-    ).resolves.toBeUndefined();
+    for (const mode of ['active', 'activeOrPendingLeave', 'notLeft'] as const) {
+      await expect(
+        assertActiveMemberInTx({ teamId, tmbId: member.tmbId, mode })
+      ).resolves.toBeUndefined();
+    }
 
     // 2. pendingLeave（非停用转入）：active 拒，activeOrPendingLeave 与 notLeft 放行。
     await teamMemberRepo.updateStatusByTeamAndId({
@@ -478,17 +701,18 @@ describe('memberWriteBarrier service orchestration', () => {
       assertActiveMemberInTx({ teamId, tmbId: member.tmbId, mode: 'notLeft' })
     ).resolves.toBeUndefined();
 
-    // 4. leave 状态：三种模式全部 fail-closed 拒绝。
-    await teamMemberRepo.updateStatusByTeamAndId({
-      teamId,
-      id: member.tmbId,
-      status: TeamMemberStatusEnum.leave,
-      updateTime: new Date()
-    });
-    for (const mode of ['active', 'activeOrPendingLeave', 'notLeft'] as const) {
-      await expect(assertActiveMemberInTx({ teamId, tmbId: member.tmbId, mode })).rejects.toBe(
-        TeamErrEnum.userNotActive
+    // 4. leave / 历史 waiting / 未知未来状态：三种模式全部 fail-closed 拒绝。
+    const rawCol = connectionMongo.connection.db!.collection('team_members');
+    for (const blockedStatus of [TeamMemberStatusEnum.leave, 'waiting', 'future_unknown_status']) {
+      await rawCol.updateOne(
+        { _id: new Types.ObjectId(member.tmbId) },
+        { $set: { status: blockedStatus } }
       );
+      for (const mode of ['active', 'activeOrPendingLeave', 'notLeft'] as const) {
+        await expect(assertActiveMemberInTx({ teamId, tmbId: member.tmbId, mode })).rejects.toBe(
+          TeamErrEnum.userNotActive
+        );
+      }
     }
   });
 });

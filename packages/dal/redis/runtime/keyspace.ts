@@ -26,14 +26,20 @@ const ensureLogicalKey = (key: string) => {
   return key as RedisLogicalKey;
 };
 
-/** 构造新业务使用的逻辑 key；segment 使用 RFC3986 编码，禁止 Redis glob 字符泄漏。 */
+/**
+ * 构造新业务使用的逻辑 key；segment 使用 RFC3986 编码，禁止 Redis glob 字符泄漏。
+ * 若传入 `hashTagSegments`，会对各分段独立做 RFC3986 编码（防止注入 `{`/`}`/通配符），
+ * 再以 `:` 拼接并由单个 `{...}` 包裹，确保多键 Lua 脚本在 Redis Cluster 下落入同一槽位。
+ */
 export const createRedisLogicalKey = ({
   namespace,
   version,
+  hashTagSegments,
   segments = []
 }: {
   namespace: string;
   version?: number;
+  hashTagSegments?: readonly RedisKeySegment[];
   segments?: readonly RedisKeySegment[];
 }): RedisLogicalKey => {
   if (!namespacePattern.test(namespace)) {
@@ -41,6 +47,21 @@ export const createRedisLogicalKey = ({
   }
   if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
     throw new Error('Redis key version must be a positive integer');
+  }
+
+  let encodedHashTag: string | undefined;
+  if (hashTagSegments !== undefined) {
+    if (hashTagSegments.length === 0) {
+      throw new Error('Redis key hashTagSegments must not be empty');
+    }
+    const encodedTagParts = hashTagSegments.map((segment) => {
+      const value = String(segment);
+      if (!value) {
+        throw new Error('Redis key segment must not be empty');
+      }
+      return encodeRedisKeySegment(value);
+    });
+    encodedHashTag = `{${encodedTagParts.join(':')}}`;
   }
 
   const encodedSegments = segments.map((segment) => {
@@ -53,6 +74,7 @@ export const createRedisLogicalKey = ({
   const keyParts = [
     namespace,
     ...(version === undefined ? [] : [`v${version}`]),
+    ...(encodedHashTag === undefined ? [] : [encodedHashTag]),
     ...encodedSegments
   ];
 

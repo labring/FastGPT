@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
 import {
@@ -26,11 +27,14 @@ const silentLogger: MemberWriteBarrierLogger = {
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-export const MEMBER_WRITE_BARRIER_WRITE_TTL_MS = 30_000;
-export const MEMBER_WRITE_BARRIER_FENCE_TTL_MS = 30_000;
-export const MEMBER_WRITE_BARRIER_DRAIN_TIMEOUT_MS = 5_000;
-export const MEMBER_WRITE_BARRIER_WAIT_FENCE_TIMEOUT_MS = 10_000;
-export const MEMBER_WRITE_BARRIER_POLL_INTERVAL_MS = 25;
+const DEFAULT_WRITE_TTL_MS = 30_000;
+const DEFAULT_FENCE_TTL_MS = 30_000;
+const DEFAULT_DRAIN_TIMEOUT_MS = 5_000;
+const DEFAULT_WAIT_FENCE_TIMEOUT_MS = 10_000;
+const DEFAULT_POLL_INTERVAL_MS = 25;
+
+/** 本地耗时与超时计算统一使用单调时钟，避免系统时钟回拨/跳变影响租约与排空预算。 */
+const nowMs = () => performance.now();
 
 // 1. 若离职栅栏存在立即拒绝新写入；否则以 Redis 服务端 TIME 清理超时残骸并登记当前在途 token。
 const ENTER_WRITE_SCRIPT = `
@@ -150,7 +154,7 @@ export type MemberWriteBarrierTarget = {
   tmbId: string;
 };
 
-export type MemberWriteBarrierOptions = {
+type MemberWriteBarrierOptions = {
   redis?: MemberWriteBarrierRedis;
   /** 可选日志端口；缺省惰性复用当前已配置 `RedisRuntime` 的 logger，保持 DAL 零 OTel 直接依赖。 */
   logger?: MemberWriteBarrierLogger;
@@ -191,7 +195,11 @@ const parseMemberTarget = ({
   return { teamId: normalizedTeamId, tmbId: normalizedTmbId };
 };
 
-/** 生成成员离职排空栅栏的逻辑 key（按归一化 `teamId + tmbId` 物理隔离，绝不跨成员互斥）。 */
+/**
+ * 生成成员离职排空栅栏的逻辑 key：
+ * - 按归一化 `teamId + tmbId` 物理隔离，绝不跨成员互斥；
+ * - 使用 `{teamId:tmbId}` Hash Tag，保证与在途计数 key 在 Redis Cluster 下落入同一槽位。
+ */
 export const getMemberWriteFenceKey = (target: MemberWriteBarrierTarget) => {
   const { teamId, tmbId } = parseMemberTarget({
     ...target,
@@ -199,11 +207,14 @@ export const getMemberWriteFenceKey = (target: MemberWriteBarrierTarget) => {
   });
   return createRedisLogicalKey({
     namespace: 'member-write-fence',
-    segments: [teamId, tmbId]
+    hashTagSegments: [teamId, tmbId]
   });
 };
 
-/** 生成成员在途资源写入 ZSET 的逻辑 key（按归一化 `teamId + tmbId` 物理隔离）。 */
+/**
+ * 生成成员在途资源写入 ZSET 的逻辑 key：
+ * 与 `getMemberWriteFenceKey` 共享 `{teamId:tmbId}` Hash Tag，满足 Redis Cluster 多键原子脚本同槽约束。
+ */
 export const getMemberWriteInflightKey = (target: MemberWriteBarrierTarget) => {
   const { teamId, tmbId } = parseMemberTarget({
     ...target,
@@ -211,7 +222,7 @@ export const getMemberWriteInflightKey = (target: MemberWriteBarrierTarget) => {
   });
   return createRedisLogicalKey({
     namespace: 'member-write-inflight',
-    segments: [teamId, tmbId]
+    hashTagSegments: [teamId, tmbId]
   });
 };
 
@@ -292,7 +303,7 @@ export class MemberWriteBarrier {
   async withWriteSlot<T>({
     teamId,
     tmbId,
-    ttlMs = MEMBER_WRITE_BARRIER_WRITE_TTL_MS,
+    ttlMs = DEFAULT_WRITE_TTL_MS,
     renewIntervalMs,
     fn
   }: WithWriteSlotOptions<T>): Promise<T> {
@@ -308,7 +319,7 @@ export class MemberWriteBarrier {
     const label = `member-write-slot:${target.teamId}:${target.tmbId}`;
     const token = randomUUID();
 
-    const acquireStartedAt = Date.now();
+    const acquireStartedAt = nowMs();
     let enteredRaw: unknown;
     try {
       enteredRaw = await this.redis.evalScript({
@@ -373,11 +384,11 @@ export class MemberWriteBarrier {
   async withLeaveFence<T>({
     teamId,
     tmbId,
-    ttlMs = MEMBER_WRITE_BARRIER_FENCE_TTL_MS,
+    ttlMs = DEFAULT_FENCE_TTL_MS,
     renewIntervalMs,
-    drainTimeoutMs = MEMBER_WRITE_BARRIER_DRAIN_TIMEOUT_MS,
-    waitFenceTimeoutMs = MEMBER_WRITE_BARRIER_WAIT_FENCE_TIMEOUT_MS,
-    pollIntervalMs = MEMBER_WRITE_BARRIER_POLL_INTERVAL_MS,
+    drainTimeoutMs = DEFAULT_DRAIN_TIMEOUT_MS,
+    waitFenceTimeoutMs = DEFAULT_WAIT_FENCE_TIMEOUT_MS,
+    pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     onFenceContention,
     fn
   }: WithLeaveFenceOptions<T>): Promise<T> {
@@ -441,11 +452,11 @@ export class MemberWriteBarrier {
     };
 
     // 1. 抢占离职栅栏：被其他离职流程占用时有界等待，Redis 故障 fail-closed 不重试。
-    const waitFenceDeadline = Date.now() + parsedWaitFenceTimeoutMs;
+    const waitFenceDeadline = nowMs() + parsedWaitFenceTimeoutMs;
     let fenceExpiresAt = 0;
     let remainingInflight = -1;
     while (true) {
-      const attemptStartedAt = Date.now();
+      const attemptStartedAt = nowMs();
       let count: number;
       try {
         count = await evalFenceScript(1);
@@ -459,6 +470,11 @@ export class MemberWriteBarrier {
       }
       if (count >= 0) {
         fenceExpiresAt = attemptStartedAt + parsedTtlMs;
+        // 若单次 Redis 往返耗时已超过 fence TTL，则不能假定栅栏仍有效，直接清理并 fail-closed。
+        if (nowMs() >= fenceExpiresAt) {
+          await releaseFence();
+          throw new RedisLeaseLostError({ key: fenceKey, label });
+        }
         remainingInflight = count;
         break;
       }
@@ -467,22 +483,25 @@ export class MemberWriteBarrier {
         await onFenceContention();
       }
 
-      const remainingWaitMs = waitFenceDeadline - Date.now();
+      const remainingWaitMs = waitFenceDeadline - nowMs();
       if (remainingWaitMs <= 0) {
         throw new MemberWriteBarrierFenceUnavailableError(target);
       }
       await sleepMs(Math.min(parsedPollIntervalMs, remainingWaitMs));
+      if (nowMs() > waitFenceDeadline) {
+        throw new MemberWriteBarrierFenceUnavailableError(target);
+      }
     }
 
     // 2. 排空先于栅栏进入的全部在途创建：期间持续以严格 token 匹配续租 fence，防止长排空失租。
     if (remainingInflight > 0) {
-      const drainDeadline = Date.now() + parsedDrainTimeoutMs;
+      const drainDeadline = nowMs() + parsedDrainTimeoutMs;
       try {
         while (remainingInflight > 0) {
-          if (Date.now() >= fenceExpiresAt) {
+          if (nowMs() >= fenceExpiresAt) {
             throw new RedisLeaseLostError({ key: fenceKey, label });
           }
-          const remainingDrainMs = drainDeadline - Date.now();
+          const remainingDrainMs = drainDeadline - nowMs();
           if (remainingDrainMs <= 0) {
             throw new MemberWriteBarrierDrainTimeoutError({
               ...target,
@@ -492,13 +511,22 @@ export class MemberWriteBarrier {
 
           await sleepMs(Math.min(parsedPollIntervalMs, remainingDrainMs));
 
-          const pollStartedAt = Date.now();
+          const pollStartedAt = nowMs();
           const nextRemaining = await evalFenceScript(0);
           if (nextRemaining < 0) {
             throw new RedisLeaseLostError({ key: fenceKey, label });
           }
           fenceExpiresAt = pollStartedAt + parsedTtlMs;
           remainingInflight = nextRemaining;
+          if (nowMs() >= fenceExpiresAt) {
+            throw new RedisLeaseLostError({ key: fenceKey, label });
+          }
+          if (remainingInflight > 0 && nowMs() >= drainDeadline) {
+            throw new MemberWriteBarrierDrainTimeoutError({
+              ...target,
+              remaining: remainingInflight
+            });
+          }
         }
       } catch (error) {
         await releaseFence();
@@ -521,6 +549,12 @@ export class MemberWriteBarrier {
 
   /**
    * 写槽位与离职栅栏共用同一套心跳续租、本地到期看门狗、AbortSignal 与安全释放生命周期。
+   *
+   * 语义边界（严禁 Redis 租约覆盖数据库真实提交结果）：
+   * - 进入 `fn` 前以及数据库事务提交前由调用方显式执行 `assertValid()`，失租立即拒绝/回滚；
+   * - `fn` 正常返回代表数据库事务已提交，若提交后才检测到租约过期仅记高优 warn 并保留已提交结果，
+   *   绝不伪造回滚异常触发外层 S3 立即删除等破坏性补偿；
+   * - `fn` 抛出任何异常（尤其是 `DbTransactionOutcomeUnknownError`）时原样透传，绝不用失租异常覆盖原错误。
    */
   private async runWithHeartbeat<T>({
     key,
@@ -573,8 +607,10 @@ export class MemberWriteBarrier {
       return leaseLostError;
     };
 
+    const isLeaseExpired = () => Boolean(leaseLostError) || nowMs() >= leaseExpiresAt;
+
     const assertValid = () => {
-      if (!leaseLostError && Date.now() >= leaseExpiresAt) {
+      if (!leaseLostError && nowMs() >= leaseExpiresAt) {
         markLeaseLost();
       }
       if (leaseLostError) throw leaseLostError;
@@ -584,7 +620,7 @@ export class MemberWriteBarrier {
       clearExpiryTimer();
       if (!active || leaseLostError) return;
 
-      const remainingMs = leaseExpiresAt - Date.now();
+      const remainingMs = leaseExpiresAt - nowMs();
       if (remainingMs <= 0) {
         markLeaseLost();
         return;
@@ -594,7 +630,7 @@ export class MemberWriteBarrier {
         () => {
           expiryTimer = undefined;
           if (!active || leaseLostError) return;
-          if (Date.now() >= leaseExpiresAt) {
+          if (nowMs() >= leaseExpiresAt) {
             markLeaseLost();
           } else {
             scheduleExpiryCheck();
@@ -609,7 +645,7 @@ export class MemberWriteBarrier {
       if (!active || leaseLostError || renewalInFlight) return;
 
       renewalInFlight = true;
-      const renewStartedAt = Date.now();
+      const renewStartedAt = nowMs();
       try {
         const renewed = await renew();
         if (!active || leaseLostError) return;
@@ -627,7 +663,7 @@ export class MemberWriteBarrier {
         });
       } catch (error) {
         this.getLogger().warn('Member write barrier renew failed', { key, label, error });
-        if (Date.now() >= leaseExpiresAt) {
+        if (nowMs() >= leaseExpiresAt) {
           markLeaseLost();
         }
       } finally {
@@ -667,10 +703,24 @@ export class MemberWriteBarrier {
     try {
       assertValid();
       const result = await fn({ signal: abortController.signal, assertValid });
-      assertValid();
+      if (isLeaseExpired()) {
+        markLeaseLost();
+        this.getLogger().warn(
+          'Member write barrier lease lost after callback completed; preserving committed result',
+          { key, label }
+        );
+      }
       return result;
     } catch (error) {
-      assertValid();
+      if (isLeaseExpired()) {
+        const lost = markLeaseLost();
+        if (error !== lost) {
+          this.getLogger().warn(
+            'Member write barrier lease was lost while callback failed; preserving original error',
+            { key, label, error }
+          );
+        }
+      }
       throw error;
     } finally {
       active = false;
