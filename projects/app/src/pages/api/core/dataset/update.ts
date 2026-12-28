@@ -47,7 +47,7 @@ import {
 } from '@fastgpt/service/core/dataset/audit/config';
 import { ZodError } from 'zod';
 
-import { moveDataset } from '@/service/core/dataset/move';
+import { applyMoveDatasetInTx, moveDataset, prepareMoveDataset } from '@/service/core/dataset/move';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import { computedCollectionChunkSettings } from '@fastgpt/global/core/dataset/training/utils';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
@@ -166,10 +166,10 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }
 
-  if (parentId !== undefined) {
-    await moveDataset({ req, id, parentId });
-  }
   if (!hasOtherFields) {
+    if (parentId !== undefined) {
+      await moveDataset({ req, id, parentId });
+    }
     return;
   }
   // 插件元数据查询属于外部网络 I/O，留在事务外执行；密钥合并与目标地址绑定校验推迟到事务锁住最新记录后执行，
@@ -294,6 +294,11 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     );
   }
 
+  // 组合更新含 parentId 时，先在事务外完成移动鉴权与层级校验，真正写库放在下方同一事务内原子提交，
+  // 避免后续锁后配置校验（如改址重填密钥、apiDatasetServer 校验等）失败时遗留已移动目录和继承协作者副作用。
+  const preparedMove =
+    parentId !== undefined ? await prepareMoveDataset({ req, id, parentId }) : undefined;
+
   const datasetRepo = injectRepo(DatasetRepoToken);
   const onUpdate = async (tx: DbSession) => {
     // 资源范围以 dataset 归属为准：root 可以跨团队，用 header 的 teamId 锁不到目标库。
@@ -339,6 +344,11 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         throw new ApiRequestInputParseError(parsed.error, { inputSource: 'body' });
       }
     }
+
+    if (preparedMove) {
+      await applyMoveDatasetInTx({ prepared: preparedMove, tx });
+    }
+
     const needsEnableCollectionPermission =
       lockedApiDatasetServer?.permissionSync === true &&
       // folder 类型 dataset 永远不开启 collection 权限（它只承载子知识库，没有自己的 collection）

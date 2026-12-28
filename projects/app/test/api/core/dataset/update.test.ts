@@ -2358,6 +2358,157 @@ describe('externalDataset concurrent update and audit', () => {
       String((await injectRepo(DatasetRepoToken).findById({ id: movableExternal._id }))?.parentId)
     ).toBe(String(sharedFolder._id));
 
+    // 组合请求反例：同时传共享目录 parentId 与外部知识库改址配置（保留原掩码密钥）时，
+    // 锁后配置校验拒绝，且因移动与配置更新在同一事务内提交，必须回滚目录与协作者（均保持不变）；
+    // 对照组：保持原地址与掩码并更新 remoteDatasetId 时，目录移动、协作者继承与配置更新在同一事务内全部生效。
+    const { owner: comboOwner, members: comboMembers } = await getFakeUsers(1);
+    const comboReadMember = comboMembers[0];
+    const comboTeamId = String(comboOwner.teamId);
+    const comboSharedFolder = await createDatasetWithOwnerSnapshot({
+      teamId: comboTeamId,
+      tmbId: String(comboOwner.tmbId),
+      name: 'Shared External Combo Folder',
+      type: DatasetTypeEnum.folder
+    });
+    await setDatasetCollaborators({
+      datasetId: String(comboSharedFolder._id),
+      teamId: comboTeamId,
+      type: comboSharedFolder.type,
+      collaborators: [
+        { tmbId: String(comboOwner.tmbId), permission: OwnerRoleVal },
+        { tmbId: String(comboReadMember.tmbId), permission: ReadRoleVal }
+      ]
+    });
+    const comboExternal = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: comboTeamId,
+        tmbId: String(comboOwner.tmbId),
+        name: 'Combo External Dataset',
+        type: DatasetTypeEnum.externalDataset,
+        externalDatasetConfig: {
+          pluginId: 'dify',
+          source: 'system',
+          remoteDatasetId: 'kb-old',
+          secrets: {
+            baseUrl: 'https://dify.example.com',
+            apiKey: { secret: encryptSecret('sk-combo-secret') }
+          }
+        }
+      }
+    });
+    await runInTransaction((tx) =>
+      createResourceDefaultCollaborators({
+        resource: {
+          _id: String(comboExternal._id),
+          type: comboExternal.type,
+          teamId: String(comboExternal.teamId)
+        },
+        resourceType: PerResourceTypeEnum.dataset,
+        tmbId: String(comboExternal.tmbId),
+        tx
+      })
+    );
+    const comboBeforeClbs = toPermissionRows(
+      await getResourceOwnedClbs({
+        teamId: comboTeamId,
+        resourceId: String(comboExternal._id),
+        resourceType: PerResourceTypeEnum.dataset
+      })
+    );
+    expect(comboBeforeClbs).toHaveLength(1);
+
+    getExternalDatasetPluginDetail.mockResolvedValue({
+      pluginId: 'dify',
+      type: 'externalDataset',
+      version: '1.0.0',
+      supportedEvents: ['search', 'validate', 'listDatasets'],
+      secretSchema: {
+        type: 'object',
+        required: ['baseUrl', 'apiKey'],
+        properties: {
+          baseUrl: { type: 'string' },
+          apiKey: { type: 'string', isSecret: true }
+        }
+      }
+    });
+
+    const rejectedComboRes = await Call<UpdateDatasetBody, Record<string, never>, string>(
+      updateHandler,
+      {
+        auth: comboOwner,
+        body: {
+          id: String(comboExternal._id),
+          parentId: String(comboSharedFolder._id),
+          externalDatasetConfig: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'kb-new',
+            secrets: {
+              baseUrl: 'https://changed-dify.example.com',
+              apiKey: ExternalDatasetSecretMaskedValue
+            }
+          }
+        }
+      }
+    );
+    expect(rejectedComboRes.code).not.toBe(200);
+    const afterRejectedCombo = await injectRepo(DatasetRepoToken).findById({
+      id: comboExternal._id
+    });
+    expect(afterRejectedCombo?.parentId).toBeNull();
+    expect(afterRejectedCombo?.externalDatasetConfig?.secrets?.baseUrl).toBe(
+      'https://dify.example.com'
+    );
+    expect(afterRejectedCombo?.externalDatasetConfig?.remoteDatasetId).toBe('kb-old');
+    expect(
+      toPermissionRows(
+        await getResourceOwnedClbs({
+          teamId: comboTeamId,
+          resourceId: String(comboExternal._id),
+          resourceType: PerResourceTypeEnum.dataset
+        })
+      )
+    ).toEqual(comboBeforeClbs);
+
+    const acceptedComboRes = await Call<UpdateDatasetBody, Record<string, never>, string>(
+      updateHandler,
+      {
+        auth: comboOwner,
+        body: {
+          id: String(comboExternal._id),
+          parentId: String(comboSharedFolder._id),
+          externalDatasetConfig: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'kb-new',
+            secrets: {
+              baseUrl: 'https://dify.example.com',
+              apiKey: ExternalDatasetSecretMaskedValue
+            }
+          }
+        }
+      }
+    );
+    expect(acceptedComboRes.code).toBe(200);
+    const afterAcceptedCombo = await injectRepo(DatasetRepoToken).findById({
+      id: comboExternal._id
+    });
+    expect(String(afterAcceptedCombo?.parentId)).toBe(String(comboSharedFolder._id));
+    expect(afterAcceptedCombo?.externalDatasetConfig?.remoteDatasetId).toBe('kb-new');
+    const afterAcceptedClbs = toPermissionRows(
+      await getResourceOwnedClbs({
+        teamId: comboTeamId,
+        resourceId: String(comboExternal._id),
+        resourceType: PerResourceTypeEnum.dataset
+      })
+    );
+    expect(afterAcceptedClbs).toHaveLength(2);
+    expect(
+      afterAcceptedClbs.some(
+        (item) => item.tmbId === String(comboReadMember.tmbId) && item.permission === ReadRoleVal
+      )
+    ).toBe(true);
+
     // 相邻反例：原生知识库传未知 vectorModel 字段时保持既有兼容行为（不报错、不改库）
     const nativeDataset = await createDatasetWithOwnerSnapshot({
       teamId: String(owner.teamId),
