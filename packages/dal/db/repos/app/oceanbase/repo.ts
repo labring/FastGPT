@@ -237,6 +237,11 @@ const TEAM_MODEL_ISSUE_SCAN_INDEX_HINT_COLUMNS = [
   ...MODEL_ISSUE_SCAN_REST_COLUMNS
 ] as const;
 
+// 大团队（如占全表 90%）下，findListPage 计数分支在无更高选择性过滤（_id / tmb_id / 显式 types）且存在非覆盖过滤（searchKey 或 excludeHidden+parentScope）时，
+// 回表占比高会诱导 SeekDB CBO 退化为 TABLE FULL SCAN | apps；按是否带原生 parent_id 范围条件分别固定团队前缀索引，避免统一加提示影响高选择性查询。
+const LIST_COUNT_TEAM_PARENT_INDEX_HINT = sql<string>`/*+ INDEX(apps fg_app_team_parent_del_id) */ COUNT(*)`;
+const LIST_COUNT_TEAM_DEL_INDEX_HINT = sql<string>`/*+ INDEX(apps fg_app_team_del_pub_id) */ COUNT(*)`;
+
 const SCHEDULED_TRIGGER_DUE_COLUMNS = [
   '_id',
   'scheduled_trigger_config_json',
@@ -811,6 +816,37 @@ export class OceanBaseAppRepository
     }
 
     return q;
+  }
+
+  private selectListCountExpression(
+    normalized: NormalizedListFilter,
+    useJsonTable: boolean
+  ): RawBuilder<string> | undefined {
+    // 存在更高选择性过滤（_id / tmb_id / 显式 types）时保留 CBO 默认选路（PRIMARY / fg_app_team_tmb_id / fg_app_team_type_del_id）。
+    if (
+      normalized.scopedIds !== undefined ||
+      normalized.tmbIds !== undefined ||
+      normalized.types !== undefined
+    ) {
+      return undefined;
+    }
+
+    const hasNativeParentRange =
+      normalized.parentScope !== undefined &&
+      normalized.parentScope.kind !== 'none' &&
+      !(
+        useJsonTable &&
+        (normalized.parentScope.kind === 'parentIds' ||
+          normalized.parentScope.kind === 'rootOrParentIds')
+      );
+
+    if (hasNativeParentRange && (normalized.searchKey !== undefined || normalized.excludeHidden)) {
+      return LIST_COUNT_TEAM_PARENT_INDEX_HINT;
+    }
+    if (normalized.searchKey !== undefined) {
+      return LIST_COUNT_TEAM_DEL_INDEX_HINT;
+    }
+    return undefined;
   }
 
   private applyListSort<TO>(
@@ -2667,12 +2703,18 @@ export class OceanBaseAppRepository
       ? Math.floor(LARGE_IN_BUDGET_THRESHOLD / 2)
       : LARGE_IN_BUDGET_THRESHOLD;
     const filterOptions = { useJsonTableForLargeSets: totalParams > chunkThreshold };
+    const countIndexHint = this.selectListCountExpression(
+      normalized,
+      filterOptions.useJsonTableForLargeSets
+    );
 
     if (pinnedFirst) {
       // offset 达到安全整数上界时直接仅统计 total，避免 LIMIT/OFFSET 相加溢出 SeekDB INT64。
       if (safeOffset >= Number.MAX_SAFE_INTEGER) {
         const countRow = await this.applyNormalizedListFilter(
-          executor.selectFrom(AppTableName).select((eb) => eb.fn.countAll<string>().as('total')),
+          executor
+            .selectFrom(AppTableName)
+            .select((eb) => (countIndexHint ?? eb.fn.countAll<string>()).as('total')),
           normalized,
           filterOptions
         ).executeTakeFirstOrThrow();
@@ -2684,7 +2726,9 @@ export class OceanBaseAppRepository
       const joinedRows = await executor
         .selectFrom((eb) =>
           this.applyNormalizedListFilter(
-            eb.selectFrom(AppTableName).select((sub) => sub.fn.countAll<string>().as('__total')),
+            eb
+              .selectFrom(AppTableName)
+              .select((sub) => (countIndexHint ?? sub.fn.countAll<string>()).as('__total')),
             normalized,
             filterOptions
           ).as('c')
@@ -2772,7 +2816,9 @@ export class OceanBaseAppRepository
     }
 
     const countRow = await this.applyNormalizedListFilter(
-      executor.selectFrom(AppTableName).select((eb) => eb.fn.countAll<string>().as('total')),
+      executor
+        .selectFrom(AppTableName)
+        .select((eb) => (countIndexHint ?? eb.fn.countAll<string>()).as('total')),
       normalized,
       filterOptions
     ).executeTakeFirstOrThrow();

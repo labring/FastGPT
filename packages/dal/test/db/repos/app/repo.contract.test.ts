@@ -3938,21 +3938,26 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       const dominantFixture = Array.from({ length: 4_000 }, (_, i) => {
         const isDominant = i < 3_600;
         const isPublished = isDominant ? i < 30 : i % 20 === 0;
-        const type = isDominant
-          ? i < 142
-            ? i % 3 === 0
-              ? AppTypeEnum.simple
-              : i % 3 === 1
-                ? AppTypeEnum.chatAgent
-                : AppTypeEnum.workflow
-            : i < 152
-              ? AppTypeEnum.workflowTool
-              : i < 223
-                ? AppTypeEnum.folder
-                : i % 5 === 0
+        const isHiddenTarget = isDominant && i === 3_599;
+        const isTargetHit = isDominant && i < 230;
+        const isPinned = isDominant && i % 10 === 0;
+        const type = isHiddenTarget
+          ? AppTypeEnum.hidden
+          : isDominant
+            ? i < 142
+              ? i % 3 === 0
+                ? AppTypeEnum.simple
+                : i % 3 === 1
+                  ? AppTypeEnum.chatAgent
+                  : AppTypeEnum.workflow
+              : i < 152
+                ? AppTypeEnum.workflowTool
+                : i < 223
                   ? AppTypeEnum.folder
-                  : AppTypeEnum.simple
-          : AppTypeEnum.simple;
+                  : i % 5 === 0
+                    ? AppTypeEnum.folder
+                    : AppTypeEnum.simple
+            : AppTypeEnum.simple;
         const issues: Array<{
           modelId: string;
           status: 'disabled';
@@ -3981,12 +3986,20 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
             ancestor_ids: null,
             team_id: isDominant ? dominantTeamId : createEntityId(),
             tmb_id: isDominant ? dominantTmbId : createEntityId(),
-            name: `dominant-${i}`,
+            name: isHiddenTarget
+              ? 'Target-hidden-excluded'
+              : isTargetHit
+                ? `Target-dominant-${i}`
+                : `dominant-${i}`,
             type,
             update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
             create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
             published_version_id: isPublished ? createEntityId() : null,
             model_issues_json: modelIssuesJson,
+            is_pinned: isPinned ? 1 : 0,
+            pinned_at: isPinned
+              ? new Date(Date.UTC(2026, 11, 3, 0, Math.floor(i / 60), i % 60))
+              : null,
             delete_time: null
           }
         };
@@ -4206,6 +4219,163 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(dominantIterVersionPlans[0]).toContain('fg_app_team_del_pub_id');
       expect(dominantIterVersionPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN|\|\s*SORT\s*\|/i);
+
+      // 大团队 90% 占比下有命中的置顶搜索（对标 listV2 团队所有者搜索：searchKey='Target'、excludeHidden=true、rootOrParentIds([])、pinnedFirst=true，命中 230 条含 23 条置顶 + 1 条被排除的 hidden）：
+      // 断言首页与续页（含跨置顶/非置顶边界页、深页与越界页）重复 3 次 EXPLAIN 均保留单语句一致快照，总数、ID 顺序精确且整条 SQL（含计数 c 与明细 p）零全表扫描
+      const expectedDominantTargetPinnedIds = dominantRows
+        .slice(0, 230)
+        .sort((left, right) => {
+          const pinDiff = (right.is_pinned === 1 ? 1 : 0) - (left.is_pinned === 1 ? 1 : 0);
+          if (pinDiff !== 0) return pinDiff;
+          const leftTime = (left.is_pinned === 1 ? left.pinned_at : left.update_time)!.getTime();
+          const rightTime = (
+            right.is_pinned === 1 ? right.pinned_at : right.update_time
+          )!.getTime();
+          const timeDiff = rightTime - leftTime;
+          return timeDiff !== 0
+            ? timeDiff
+            : right._id > left._id
+              ? 1
+              : right._id < left._id
+                ? -1
+                : 0;
+        })
+        .map((row) => row._id);
+
+      const pinnedSearchFilter = {
+        teamId: dominantTeamId,
+        searchKey: 'Target',
+        excludeHidden: true,
+        parentScope: { kind: 'rootOrParentIds' as const, parentIds: [] as string[] }
+      };
+      for (const offset of [0, 10, 20, 90, 230]) {
+        for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+          let pageRes: { list: Array<{ _id: string }>; total: number } = { list: [], total: 0 };
+          const pagePlans = await explainNonTx(async () => {
+            pageRes = await repo.findListPage({
+              filter: pinnedSearchFilter,
+              pinnedFirst: true,
+              offset,
+              limit: 10,
+              includePinnedFields: true
+            });
+          });
+          expect(pageRes.total).toBe(230);
+          expect(pageRes.list.map((item) => item._id)).toEqual(
+            expectedDominantTargetPinnedIds.slice(offset, offset + 10)
+          );
+          expect(pagePlans).toHaveLength(1);
+          expect(pagePlans[0]).toMatch(
+            /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_parent_del_id\)\s*\|/
+          );
+          expect(pagePlans[0]).toMatch(
+            /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_pin_sort_id,Reverse\)\s*\|/
+          );
+          expect(pagePlans[0]).not.toMatch(/TABLE FULL SCAN|TOP-N SORT/i);
+        }
+      }
+
+      // 对称校验：无 parentScope 的大团队置顶搜索走 fg_app_team_del_pub_id 计数且无全扫；无 searchKey 的 excludeHidden+rootOnly 与非置顶搜索计数分支同样零全扫；
+      // 带 scopedIds（appIds）时不盲加团队前缀提示，保留主键定位
+      let dominantNoParentSearchRes: { list: Array<{ _id: string }>; total: number } = {
+        list: [],
+        total: 0
+      };
+      const dominantNoParentSearchPlans = await explainNonTx(async () => {
+        dominantNoParentSearchRes = await repo.findListPage({
+          filter: { teamId: dominantTeamId, searchKey: 'Target', excludeHidden: true },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        });
+      });
+      expect(dominantNoParentSearchRes.total).toBe(230);
+      expect(dominantNoParentSearchRes.list.map((item) => item._id)).toEqual(
+        expectedDominantTargetPinnedIds.slice(0, 10)
+      );
+      expect(dominantNoParentSearchPlans).toHaveLength(1);
+      expect(dominantNoParentSearchPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_del_pub_id\)\s*\|/
+      );
+      expect(dominantNoParentSearchPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_pin_sort_id,Reverse\)\s*\|/
+      );
+      expect(dominantNoParentSearchPlans[0]).not.toMatch(/TABLE FULL SCAN|TOP-N SORT/i);
+
+      let dominantUnpinnedSearchRes: { list: Array<{ _id: string }>; total: number } = {
+        list: [],
+        total: 0
+      };
+      const dominantUnpinnedSearchPlans = await explainNonTx(async () => {
+        dominantUnpinnedSearchRes = await repo.findListPage({
+          filter: pinnedSearchFilter,
+          pinnedFirst: false,
+          offset: 10,
+          limit: 10
+        });
+      });
+      expect(dominantUnpinnedSearchRes.total).toBe(230);
+      expect(dominantUnpinnedSearchRes.list).toHaveLength(10);
+      expect(dominantUnpinnedSearchPlans).toHaveLength(2);
+      expect(dominantUnpinnedSearchPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_parent_del_id\)\s*\|/
+      );
+      expect(dominantUnpinnedSearchPlans[1]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_update_id,Reverse\)\s*\|/
+      );
+
+      let dominantRootNoSearchRes: { list: Array<{ _id: string }>; total: number } = {
+        list: [],
+        total: 0
+      };
+      const dominantRootNoSearchPlans = await explainNonTx(async () => {
+        dominantRootNoSearchRes = await repo.findListPage({
+          filter: {
+            teamId: dominantTeamId,
+            excludeHidden: true,
+            parentScope: { kind: 'rootOnly' }
+          },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        });
+      });
+      expect(dominantRootNoSearchRes.total).toBe(3_599);
+      expect(dominantRootNoSearchRes.list).toHaveLength(10);
+      expect(dominantRootNoSearchPlans).toHaveLength(1);
+      expect(dominantRootNoSearchPlans[0]).toMatch(
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_parent_del_id\)\s*\|/
+      );
+      expect(dominantRootNoSearchPlans[0]).not.toMatch(/TABLE FULL SCAN|TOP-N SORT/i);
+
+      let dominantScopedSearchRes: { list: Array<{ _id: string }>; total: number } = {
+        list: [],
+        total: 0
+      };
+      const dominantScopedIds = [dominantRows[0]!._id, dominantRows[1]!._id];
+      const dominantScopedSearchPlans = await explainNonTx(async () => {
+        dominantScopedSearchRes = await repo.findListPage({
+          filter: {
+            ...pinnedSearchFilter,
+            appIds: dominantScopedIds
+          },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        });
+      });
+      expect(dominantScopedSearchRes.total).toBe(2);
+      expect(dominantScopedSearchRes.list.map((item) => item._id)).toEqual([
+        dominantRows[0]!._id,
+        dominantRows[1]!._id
+      ]);
+      expect(dominantScopedSearchPlans).toHaveLength(1);
+      expect(dominantScopedSearchPlans[0]).toMatch(
+        /TABLE (?:GET|RANGE SCAN)\s*\|\s*apps(?:\(PRIMARY\))?\s*\|/
+      );
+      expect(dominantScopedSearchPlans[0]).not.toMatch(
+        /TABLE FULL SCAN|fg_app_team_parent_del_id|fg_app_team_del_pub_id/i
+      );
     } finally {
       await harness.close();
     }
