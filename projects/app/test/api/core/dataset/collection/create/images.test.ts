@@ -16,7 +16,7 @@ const {
   mockAuthDatasetCollectionCreate,
   mockCheckDatasetIndexLimit,
   mockAssertUploadRateLimit,
-  mockGetTeamPlanStatus,
+  mockGetTeamFileUploadLimits,
   mockReadFile,
   mockGetFileS3Key,
   mockUploadImage2S3Bucket,
@@ -31,7 +31,7 @@ const {
   mockAuthDatasetCollectionCreate: vi.fn(),
   mockCheckDatasetIndexLimit: vi.fn(),
   mockAssertUploadRateLimit: vi.fn(),
-  mockGetTeamPlanStatus: vi.fn(),
+  mockGetTeamFileUploadLimits: vi.fn(),
   mockReadFile: vi.fn(),
   mockGetFileS3Key: {
     dataset: vi.fn()
@@ -78,8 +78,8 @@ vi.mock('@fastgpt/service/common/rateLimit/interface/upload', () => ({
   assertUploadRateLimit: mockAssertUploadRateLimit
 }));
 
-vi.mock('@fastgpt/service/support/wallet/sub/utils', () => ({
-  getTeamPlanStatus: mockGetTeamPlanStatus
+vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
+  getTeamFileUploadLimits: mockGetTeamFileUploadLimits
 }));
 
 vi.mock('node:fs', () => ({
@@ -176,7 +176,10 @@ describe('POST /api/core/dataset/collection/create/images', () => {
       model: 'vision-embedding'
     });
     mockGetDatasetVlmModel.mockReturnValue(undefined);
-    mockGetTeamPlanStatus.mockResolvedValue({ standard: { maxUploadFileCount: 10 } });
+    mockGetTeamFileUploadLimits.mockResolvedValue({
+      maxUploadFileCount: 10,
+      maxUploadFileSize: 50
+    });
     mockReadFile.mockResolvedValue(pngBuffer);
     mockGetFileS3Key.dataset.mockReturnValue({ fileKey: 'dataset/team/cat.png' });
     mockUploadImage2S3Bucket.mockResolvedValue('dataset/team/cat.png');
@@ -227,12 +230,37 @@ describe('POST /api/core/dataset/collection/create/images', () => {
       expiredTime: expect.any(Date)
     });
     expect(mockUploadImage2S3Bucket.mock.calls[0][1]).not.toHaveProperty('base64Img');
+    expect(mockGetTeamFileUploadLimits).toHaveBeenCalledExactlyOnceWith('team-id');
     expect(mockAssertUploadRateLimit).toHaveBeenCalledWith({
       identity: 'tmb-id',
       limit: 10,
       increment: 1
     });
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
+  });
+
+  it('charges the member for the whole batch before uploading either file', async () => {
+    const files = ['cat.png', 'dog.png'].map((filename) => ({
+      filename,
+      path: `/tmp/${filename}`,
+      mimetype: 'image/png'
+    }));
+    mockResolveMultipleFormData.mockResolvedValueOnce({
+      data: { datasetId, parentId, collectionName: 'Images' },
+      fileMetadata: files
+    });
+    const error = new Error('Upload limit exceeded');
+    mockAssertUploadRateLimit.mockRejectedValueOnce(error);
+
+    await expect(invokeHandler()).rejects.toBe(error);
+    expect(mockGetTeamFileUploadLimits).toHaveBeenCalledExactlyOnceWith('team-id');
+    expect(mockAssertUploadRateLimit).toHaveBeenCalledExactlyOnceWith({
+      identity: 'tmb-id',
+      limit: 10,
+      increment: 2
+    });
+    expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
+    expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png', '/tmp/dog.png']);
   });
 
   it('rejects empty image files', async () => {

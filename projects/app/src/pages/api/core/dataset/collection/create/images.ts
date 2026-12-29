@@ -4,7 +4,6 @@ import {
   getAssertedDatasetEmbeddingModel,
   getDatasetModelReference
 } from '@fastgpt/service/core/dataset/model';
-import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 import { NextAPI } from '@/service/middleware/entry';
 import { datasetImageCollectionFileType } from '@fastgpt/global/common/file/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -35,7 +34,7 @@ import path from 'node:path';
 
 import { assertUploadRateLimit } from '@fastgpt/service/common/rateLimit/interface/upload';
 import { getDatasetImageIndexCapability } from '@fastgpt/service/core/dataset/utils';
-import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
+import { getTeamFileUploadLimits } from '@fastgpt/service/support/wallet/sub/service';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
 
@@ -68,11 +67,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       insertLen: 1
     });
 
-    const planStatus = await getTeamPlanStatus({ teamId });
-    const uploadLimits = getFileUploadLimits({
-      teamPlan: planStatus.standard,
-      systemLimit: getSystemInstanceConfig().resource
-    });
+    const uploadLimits = await getTeamFileUploadLimits(teamId);
     await assertUploadRateLimit({
       identity: String(tmbId),
       limit: uploadLimits.maxUploadFileCount,
