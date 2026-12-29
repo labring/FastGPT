@@ -31,6 +31,7 @@ sources:
   - "packages/global/core/chat/publishSource/type.ts"
   - "packages/global/openapi/core/app/log/api.ts"
   - "projects/app/src/pages/api/core/app/logs/list.ts"
+  - "projects/app/src/pages/api/core/app/logs/exportLogs/getDownloadTicket.ts"
   - "projects/app/src/pages/api/core/app/logs/exportLogs.ts"
   - "projects/app/src/pages/api/core/app/logs/getUsers.ts"
   - "projects/app/src/pageComponents/app/detail/Logs/LogTable.tsx"
@@ -46,13 +47,14 @@ sources:
 routes:
   - "POST /api/core/app/logs/list"
   - "POST /api/core/app/logs/getUsers"
-  - "POST /api/core/app/logs/exportLogs"
+  - "POST /api/core/app/logs/exportLogs/getDownloadTicket"
+  - "GET /api/core/app/logs/exportLogs"
   - "GET /api/core/app/logs/getLogKeys"
   - "PUT /api/core/app/logs/updateLogKeys"
 related:
   - "FG-CHAT-HISTORY-FEEDBACK-001"
   - "FG-CHAT-CONVERSATION-005"
-baseline: "6b36b406219523b03f5d944b8b5380eeebd26e8a"
+baseline: "a7e312b6988950a7a878291d484b309d644f3d9c"
 ---
 
 # 日志调用渠道、渠道名兼容与 ID Tooltip

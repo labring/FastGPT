@@ -21,6 +21,19 @@ async function execute(context) {
     dateEnd: new Date(Date.now() + 60000).toISOString()
   });
 
+  async function assertLogExportDenied(key, appId) {
+    const result = await w.keyRequest(key, '/api/core/app/logs/exportLogs/getDownloadTicket', {
+      appId,
+      ...dates(),
+      title: 'ID',
+      logKeys: ['sessionId'],
+      sourcesMap: {}
+    });
+    const expected = appId === undefined ? 400 : 401;
+    assert.equal(result.http, expected);
+    assert.equal(result.json?.code, expected);
+  }
+
   /** 四种来源真实产生消息；源身份来自实际调用入口，基线不通过改 Chat.source 伪造。 */
   async function seed(appId = W, a = Ka, b = Kb) {
     const one = await w.completion(a, appId, { uid: c.run + '-u1' });
@@ -379,25 +392,10 @@ async function execute(context) {
       users.list.map((row) => (row.outLinkUid || row.tmbId) + ':' + row.count).sort(),
       [...groups.values()].map((row) => row.userId + ':' + row.count).sort()
     );
-    // exportLogs 仅限登录态：单应用 Key（省略或携带 appId）与个人 Key 均被拒绝。
-    await w.denied(
-      await w.keyRequest(Ka, '/api/core/app/logs/exportLogs', {
-        ...dates(),
-        title: 'ID',
-        logKeys: ['sessionId'],
-        sourcesMap: {}
-      }),
-      true
-    );
-    await w.denied(
-      await w.keyRequest(Ka, '/api/core/app/logs/exportLogs', {
-        appId: W,
-        ...dates(),
-        title: 'ID',
-        logKeys: ['sessionId'],
-        sourcesMap: {}
-      })
-    );
+    for (const key of [Ka, w.personal()]) {
+      await assertLogExportDenied(key);
+      await assertLogExportDenied(key, W);
+    }
     const total = await get('/proApi/core/app/logs/getTotalData', {});
     const chart = await call('/proApi/core/app/logs/getChartData', {
       ...dates(),
@@ -417,21 +415,9 @@ async function execute(context) {
       chart.chatData.reduce((n, bucket) => n + bucket.summary.errorCount, 0),
       sum('errorCount')
     );
-    for (const route of [
-      '/core/app/logs/list',
-      '/core/app/logs/getUsers',
-      '/core/app/logs/exportLogs'
-    ])
-      await w.denied(
-        await w.keyRequest(w.personal(), '/api' + route, {
-          appId: W,
-          ...dates(),
-          title: 'ID',
-          logKeys: ['sessionId'],
-          sourcesMap: {}
-        })
-      );
-    return '免 appId 的日志查询/使用者/Pro 统计匹配真实桶；exportLogs 对应用 Key 与个人密钥均拒绝，个人密钥仍受日志权限限制';
+    for (const route of ['/core/app/logs/list', '/core/app/logs/getUsers'])
+      await w.denied(await w.keyRequest(w.personal(), '/api' + route, { appId: W, ...dates() }));
+    return '免 appId 的日志查询/使用者/Pro 统计匹配真实桶；日志签票拒绝应用 Key 与个人密钥，个人密钥仍受日志权限限制';
   }
   if (context.itemId === 'D3') {
     const chatId = d.two.chatId,
@@ -522,15 +508,7 @@ async function execute(context) {
         undefined,
         'DELETE'
       );
-      await w.denied(
-        await w.keyRequest(Ka, '/api/core/app/logs/exportLogs', {
-          appId,
-          ...dates(),
-          title: 'ID',
-          logKeys: ['sessionId'],
-          sourcesMap: {}
-        })
-      );
+      await assertLogExportDenied(Ka, appId);
       const records = await call('/core/chat/record/getPaginationRecords', {
         appId: W,
         chatId: item.chatId,

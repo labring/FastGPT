@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readXlsxRows } from '../../../../test/utils/xlsx.ts';
 import { runNodeCase, Blocked } from '../../support/runtime.mjs';
 import { createScenario, required, success, permissionDenied } from '../../support/scenario.mjs';
 
@@ -86,7 +87,7 @@ async function execute(context) {
   const call = (route, { role = 'logViewer', ...body }) =>
     c.request({
       role,
-      kind: route === 'exportLogs' ? 'state' : 'key',
+      kind: 'key',
       route: '/api/core/app/logs/' + route,
       body: { ...base, ...body }
     });
@@ -209,33 +210,65 @@ async function execute(context) {
     // 导出接口只开放 Cookie；先确认两份登录态有效，失效登录不能充当无日志权限。
     await c.sessionInfo('logViewer');
     await c.sessionInfo('N');
-    // 正向控制先确认这三类请求满足当前契约，避免参数错误伪装成权限拒绝。
     const routes = [
       ['list', { pageSize: 2, pageNum: 1 }],
-      ['getUsers', { pageSize: 2, pageNum: 1 }],
-      [
-        'exportLogs',
-        {
-          title: 'FG-TEST logs',
-          sourcesMap: { api: { label: 'API' }, share: { label: '分享' } },
-          logKeys: ['sessionId', 'user', 'authUser']
-        }
-      ]
+      ['getUsers', { pageSize: 2, pageNum: 1 }]
     ];
     const foreign = required(f.foreignAppId, 'logs.foreignAppId');
     const foreignApp = await c.appInfo(foreign);
     if (!foreignApp || String(foreignApp.teamId) === c.fixture.teamId)
       throw new Blocked('logs.foreignAppId 必须是实际存在的其他团队应用');
     for (const [route, body] of routes) {
-      const positive = await call(route, body);
-      if (route === 'exportLogs') {
-        assert.equal(positive.http, 200);
-        assert.match(positive.contentType, /text\/csv/);
-      } else success(positive);
+      success(await call(route, body));
       permissionDenied(await call(route, { ...body, role: 'N' }));
       permissionDenied(await call(route, { ...body, appId: foreign }));
     }
-    return '三类日志接口均有正向控制；无日志权限成员和跨团队资源请求实际鉴权拒绝';
+
+    const route = '/api/core/app/logs/exportLogs';
+    const sign = (role, appId) =>
+      c.request({
+        role,
+        kind: 'state',
+        route: route + '/getDownloadTicket',
+        metadataOnly: true,
+        body: {
+          ...base,
+          appId,
+          title: 'ID,使用者,鉴权者',
+          sourcesMap: { api: { label: 'API' }, share: { label: '分享' } },
+          logKeys: ['sessionId', 'user', 'authUser']
+        }
+      });
+    permissionDenied(await sign('N', appId));
+    permissionDenied(await sign('logViewer', foreign));
+    const { ticket } = success(await sign('logViewer', appId));
+    assert.ok(typeof ticket === 'string' && ticket.length > 0);
+    context.secrets.add(ticket);
+    const download = (role) =>
+      c.request({
+        role,
+        kind: 'state',
+        route: route + '?' + new URLSearchParams({ ticket }),
+        method: 'GET',
+        raw: true
+      });
+
+    // 更换登录凭据不能取走附件，也不能消耗签票人的票据。
+    const denied = await download('N');
+    assert.equal(denied.status, 410);
+    assert.equal(denied.headers.get('content-disposition'), null);
+    assert.equal((await denied.json()).statusText, 'archiveInvalidTicket');
+    const file = await download('logViewer');
+    assert.equal(file.status, 200);
+    assert.match(file.headers.get('content-disposition'), /^attachment/i);
+    assert.match(
+      file.headers.get('content-type'),
+      /^application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/i
+    );
+    const [header, ...rows] = readXlsxRows(Buffer.from(await file.arrayBuffer()));
+    assert.deepEqual(header.slice(0, 3), ['ID', '使用者', '鉴权者']);
+    assert.deepEqual(rows.map(([id]) => id).sort(), records.map((r) => r.chatId).sort());
+    return '无日志权限和跨团队请求均被拒绝，换账号无法下载，签票人取得的 XLSX 与清单一致';
   }
 }
 
