@@ -84,6 +84,15 @@ const DEFAULT_OPTIONS = {
 } satisfies Required<PdfTextPostprocessOptions>;
 
 /**
+ * PDF 文本后处理（上游既有入口，保留原签名）：只返回整理后的纯文本。
+ * 需要逐页起始偏移（页码换算）时使用 `postprocessPdfPagesWithPageStarts`。
+ */
+export const postprocessPdfPages = (
+  pages: Pick<ParsedPage, 'height' | 'textItems'>[],
+  options: PdfTextPostprocessOptions = {}
+) => postprocessPdfPagesWithPageStarts(pages, options).text;
+
+/**
  * PDF 文本后处理的唯一入口：将坐标文本项恢复为更适合知识库切分的纯文本，
  * 同时返回「每一页正文在结果文本中的起始字符偏移」。
  *
@@ -295,7 +304,6 @@ const mergeLinesWithOffsets = (
   if (parts.length) parts.push('\n');
   return { text: parts.join(''), offsets };
 };
-
 
 const isStandaloneLine = (line: string) => {
   if (PAGE_NO_RE.test(line)) return true;

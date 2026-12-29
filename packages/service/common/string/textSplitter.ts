@@ -245,25 +245,6 @@ const countOccurrencesUpTo = (text: string, search: string, limit: number) => {
   return count;
 };
 
-const countRegexMatchesUpTo = (text: string, expression: RegExp, limit: number) => {
-  const regex = new RegExp(expression.source, expression.flags);
-  let count = 0;
-
-  if (!regex.global) {
-    return regex.test(text) ? 1 : 0;
-  }
-
-  while (count < limit) {
-    const match = regex.exec(text);
-    if (!match) return count;
-
-    count++;
-    if (match[0].length === 0) regex.lastIndex++;
-  }
-
-  return count;
-};
-
 const splitTextByCharLengthLimit: SplitTextByLengthLimit = ({
   text,
   maxLength,
@@ -427,7 +408,8 @@ const splitTextByCounterLengthLimit: SplitTextByLengthLimit = ({
   // code point 下标 → UTF-16 偏移（offsets 需要）
   const utf16Offsets: number[] = [0];
   if (offsets) {
-    for (const ch of textChars) utf16Offsets.push(utf16Offsets[utf16Offsets.length - 1] + ch.length);
+    for (const ch of textChars)
+      utf16Offsets.push(utf16Offsets[utf16Offsets.length - 1] + ch.length);
   }
   let start = 0;
   // token 模式下 overlap 也必须按同一个计数器计算，不能退回字符长度。
@@ -788,7 +770,8 @@ ${mdSplitString}
     }
     chunk += `${splitText2Lines[i]}\n`;
     if (chunkStart === undefined) chunkStart = lineOffsetFor(i);
-    chunkEnd = lineOffsetFor(i) !== undefined ? lineOffsetFor(i)! + splitText2Lines[i].length : undefined;
+    chunkEnd =
+      lineOffsetFor(i) !== undefined ? lineOffsetFor(i)! + splitText2Lines[i].length : undefined;
   }
 
   if (chunk && (chunk !== defaultChunk || chunks.length === 0)) {
@@ -1047,7 +1030,6 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       ];
     }
 
-    const isCustomStep = checkIsCustomStep(step);
     const isMarkdownSplit = checkIsMarkdownSplit(step);
 
     const { reg, maxLen, isCodeBlockStep } = stepReges[step];
@@ -1055,109 +1037,62 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       return splitByCodeBlocks(text, maxLen);
     }
 
-    // 自定义分隔符步：正文与区间必须同一口径。
-    // 正文按配置顺序逐个 replaceAll（左到右非重叠），这里单遍手工扫描同一语义，同时记录
-    // 「当前串下标 → 原文下标」映射（替换进去的 splitMarker 字符记 -1），按 marker 切段后直接取段起点，
-    // 不再另起正则重扫原文（分隔符互相重叠时两套口径会错位，首块会借到后文同文段的页码）。
-    let customOrigin: number[] | undefined;
+    // 自定义分隔符步（规则表中仅自定义步使用字符串分隔符，代码块步已在上方提前返回）：
+    // 按配置顺序在尚未切开的原文区间内查找分隔符，直接用区间切片生成正文与起点。
+    // 不替换成 marker（分隔符可能与 marker 内容重叠而把它切碎，既多出碎片又让段尾失真），
+    // 也不维护逐字下标映射（避免 O(字符数) 的额外时间与内存）。
+    if (typeof reg === 'string') {
+      let segments: Array<{ start: number; end: number }> = [{ start: 0, end: text.length }];
+      // 累计命中数：每个分隔符把每个现有段多切出一份，最终段数 = 累计命中 + 1。
+      // 命中即判超限（等价于旧实现 countOccurrencesUpTo 的提前停止），避免超限输入先建完全部段对象。
+      let matchCount = 0;
 
-    const replaceText = (() => {
-      if (typeof reg === 'string') {
-        if (isCustomStep) {
-          const seps = reg.split('|');
-          const marker = splitMarker;
-          // work[i] 对应原文 origin[i]；origin[i] < 0 表示该字符是被替换进去的 marker
-          let work = text;
-          let origin = Array.from({ length: text.length }, (_, i) => i);
+      reg.split('|').forEach((sep) => {
+        if (!sep) return;
+        const next: Array<{ start: number; end: number }> = [];
 
-          seps.forEach((sep) => {
-            if (maxChunks !== undefined) {
-              const occurrenceCount = countOccurrencesUpTo(work, sep, maxChunks);
-              assertChunkLimit(occurrenceCount + 1, maxChunks);
-            }
-
-            const next: string[] = [];
-            const nextOrigin: number[] = [];
-            let i = 0;
-            while (i < work.length) {
-              if (work.startsWith(sep, i)) {
-                next.push(marker);
-                for (let k = 0; k < marker.length; k++) nextOrigin.push(-1);
-                i += sep.length;
-                continue;
-              }
-              next.push(work[i]);
-              nextOrigin.push(origin[i]);
-              i++;
-            }
-            work = next.join('');
-            origin = nextOrigin;
-          });
-
-          customOrigin = origin;
-          return work;
-        }
-
-        let tmpText = text;
-        reg.split('|').forEach((itemReg) => {
-          if (maxChunks !== undefined) {
-            const occurrenceCount = countOccurrencesUpTo(tmpText, itemReg, maxChunks);
-            assertChunkLimit(occurrenceCount + 1, maxChunks);
+        segments.forEach(({ start, end }) => {
+          // 每段只 slice 一次、段内用相对游标查找：indexOf 查到段尾即止，
+          // 否则段数多且后续分隔符缺失时每段都会扫到全文末尾（O(N × K)）。
+          const part = text.slice(start, end);
+          let from = 0;
+          for (;;) {
+            const at = part.indexOf(sep, from);
+            if (at < 0) break;
+            matchCount++;
+            if (maxChunks !== undefined) assertChunkLimit(matchCount + 1, maxChunks);
+            if (at > from) next.push({ start: start + from, end: start + at });
+            from = at + sep.length;
           }
-
-          tmpText = tmpText.replaceAll(
-            itemReg,
-            (() => {
-              if (isMarkdownSplit) return `${splitMarker}$1`;
-              return `$1${splitMarker}`;
-            })()
-          );
+          if (from < part.length) next.push({ start: start + from, end });
         });
-        return tmpText;
-      }
 
-      if (maxChunks !== undefined) {
-        const matchCount = countRegexMatchesUpTo(text, reg, maxChunks);
-        assertChunkLimit(matchCount + 1, maxChunks);
-      }
+        segments = next;
+      });
 
-      return text.replace(
-        reg,
-        (() => {
-          if (isCustomStep) return splitMarker;
-          if (isMarkdownSplit) return `${splitMarker}$1`;
-          return `$1${splitMarker}`;
-        })()
-      );
-    })();
+      if (maxChunks !== undefined) assertChunkLimit(segments.length, maxChunks);
+
+      return segments
+        .map(({ start, end }) => ({
+          text: text.slice(start, end),
+          title: '',
+          chunkMaxSize: maxLen,
+          start
+        }))
+        .filter((item) => !!item.text.trim());
+    }
+
+    const replaceText = text.replace(
+      reg,
+      isMarkdownSplit ? `${splitMarker}$1` : `$1${splitMarker}`
+    );
 
     if (maxChunks !== undefined) {
       const markerCount = countOccurrencesUpTo(replaceText, splitMarker, maxChunks);
       assertChunkLimit(markerCount + 1, maxChunks);
     }
 
-    // 自定义分隔符步：按 marker 切段时同步记录每段在 replaceText 中的起点，
-    // 再经 customOrigin 映射回原文（前缀里含被替换掉的 marker → 段起点不可确定，记 undefined）。
-    const customSegments: Array<{ text: string; rawStart: number | undefined }> = [];
-    {
-      const origin = customOrigin;
-      let segStart = 0;
-      for (;;) {
-        const at = replaceText.indexOf(splitMarker, segStart);
-        const part = at >= 0 ? replaceText.slice(segStart, at) : replaceText.slice(segStart);
-        if (part.trim()) {
-          const rawStart = origin?.[segStart];
-          customSegments.push({
-            text: part,
-            rawStart: rawStart !== undefined && rawStart >= 0 ? rawStart : undefined
-          });
-        }
-        if (at < 0) break;
-        segStart = at + splitMarker.length;
-      }
-    }
-    const splitTexts = customSegments.map((segment) => segment.text);
-    let customSegCursor = 0;
+    const splitTexts = replaceText.split(splitMarker).filter((part) => part.trim());
 
     // split 丢了位置：按顺序回查每段在原始 text 中的起点（段与原文顺序一致，title 留在原处）
     let cursor = 0;
@@ -1165,25 +1100,16 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       .map((part) => {
         const matchTitle = isMarkdownSplit ? part.match(reg)?.[0] || '' : '';
         // 如果一个分块没有匹配到，则使用默认块大小，否则使用最大块大小
-        const chunkMaxSize = (() => {
-          if (isCustomStep) return maxLen;
-          return part.match(reg) === null ? chunkSize : maxLen;
-        })();
+        const chunkMaxSize = part.match(reg) === null ? chunkSize : maxLen;
         const body = isMarkdownSplit ? part.replace(matchTitle, '') : part;
 
         let start: number | undefined;
         if (props.withRanges) {
-          if (isCustomStep) {
-            // 自定义分隔符：直接取单遍扫描得到的段起点
-            const segment = customSegments[customSegCursor++];
-            start = segment?.rawStart;
-          } else {
-            const probe = matchTitle + body;
-            const at = probe ? text.indexOf(probe, cursor) : -1;
-            if (at >= 0) {
-              start = at + matchTitle.length;
-              cursor = at + probe.length;
-            }
+          const probe = matchTitle + body;
+          const at = probe ? text.indexOf(probe, cursor) : -1;
+          if (at >= 0) {
+            start = at + matchTitle.length;
+            cursor = at + probe.length;
           }
         }
 
@@ -1383,7 +1309,11 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
         tokenHardLimit
     ) {
       return [
-        { text: `${titleChunks[0]}${bodyChunks[0]}`, start: bodyRanged[0].start, end: bodyRanged[0].end },
+        {
+          text: `${titleChunks[0]}${bodyChunks[0]}`,
+          start: bodyRanged[0].start,
+          end: bodyRanged[0].end
+        },
         ...bodyRanged.slice(1)
       ];
     }
@@ -1823,9 +1753,7 @@ export const splitText2Chunks = (props: SplitProps): SplitResponse => {
     .map((chunk) => simpleText(chunk));
   assertChunkLimit(chunks.length, maxChunks);
 
-  const ranges = splitResult
-    .map((item) => item.ranges ?? item.chunks.map(() => undefined))
-    .flat();
+  const ranges = splitResult.map((item) => item.ranges ?? item.chunks.map(() => undefined)).flat();
   const rangesTrimmed = ranges
     // 区间去除首尾空白（切分切片常带分隔符空白；与 simpleText 后的块内容对齐）
     .map((range) => {

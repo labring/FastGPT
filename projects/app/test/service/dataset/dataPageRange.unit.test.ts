@@ -219,7 +219,6 @@ describe('splitText2Chunks withRanges（切分器给出实际区间）', () => {
       chunkSize: 512,
       maxSize: 8192,
       overlapRatio: 0.2,
-      chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
       customReg: ['##|。##'],
       withRanges: true
     });
@@ -239,6 +238,61 @@ describe('splitText2Chunks withRanges（切分器给出实际区间）', () => {
     ).toEqual([
       [1, 1],
       [1, 1],
+      [2, 2]
+    ]);
+  });
+
+  it('自定义分隔符与内部标记内容重叠（##|_）：按原文区间切分，切出正文与位置来自同一段', () => {
+    // '##|_'：先按 '##' 切（不能被 'SPLIT_HERE_SPLIT_HERE' 里的 '_' 切碎），再按 '_' 切
+    const rawText = '第一章##概述_第一章';
+    const { chunks, ranges } = splitText2Chunks({
+      text: rawText,
+      chunkSize: 512,
+      maxSize: 8192,
+      overlapRatio: 0.2,
+      customReg: ['##|_'],
+      withRanges: true
+    });
+    expect(chunks).toEqual(['第一章', '概述', '第一章']);
+    expect(ranges).toEqual([
+      { start: 0, end: 3 },
+      { start: 5, end: 7 },
+      { start: 8, end: 11 }
+    ]);
+    const pageBoundaries = [0, 5];
+    expect(
+      ranges!.map((r) => {
+        const page = resolvePageRange({ pageBoundaries, startChar: r!.start, endChar: r!.end });
+        return page ? [page.pageStart, page.pageEnd] : null;
+      })
+    ).toEqual([
+      [1, 1],
+      [2, 2],
+      [2, 2]
+    ]);
+
+    const single = splitText2Chunks({
+      text: '甲##乙_丙',
+      chunkSize: 512,
+      maxSize: 8192,
+      overlapRatio: 0.2,
+      customReg: ['##|_'],
+      withRanges: true
+    });
+    expect(single.chunks).toEqual(['甲', '乙', '丙']);
+    expect(single.ranges).toEqual([
+      { start: 0, end: 1 },
+      { start: 3, end: 4 },
+      { start: 5, end: 6 }
+    ]);
+    expect(
+      single.ranges!.map((r) => {
+        const page = resolvePageRange({ pageBoundaries: [0, 3], startChar: r!.start, endChar: r!.end });
+        return page ? [page.pageStart, page.pageEnd] : null;
+      })
+    ).toEqual([
+      [1, 1],
+      [2, 2],
       [2, 2]
     ]);
   });

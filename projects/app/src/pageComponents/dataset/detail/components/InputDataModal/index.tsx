@@ -36,6 +36,8 @@ const InputDataModal = ({
     isImporting,
     isUpdating,
     maxToken,
+    pageEnd,
+    pageStart,
     register,
     showTabs,
     submitData,
@@ -70,21 +72,46 @@ const InputDataModal = ({
       bg={'white'}
       boxShadow={'3.5'}
       title={
-        <Box
-          className={'textEllipsis'}
-          wordBreak={'break-all'}
-          fontSize={['xl', '20px']}
-          lineHeight={['28px', '26px']}
-          maxW={['calc(100vw - 96px)', '680px']}
-          fontWeight={'500'}
-          letterSpacing={'0.15px'}
-          color={'black'}
-          whiteSpace={'nowrap'}
-          overflow={'hidden'}
-          textOverflow={'ellipsis'}
-        >
-          {collection.sourceName || t('common:unknow_source')}
-        </Box>
+        <Flex alignItems={'center'} gap={'8px'} w={'100%'}>
+          <Box
+            className={'textEllipsis'}
+            wordBreak={'break-all'}
+            fontSize={['xl', '20px']}
+            lineHeight={['28px', '26px']}
+            maxW={['calc(100vw - 96px)', '680px']}
+            fontWeight={'500'}
+            letterSpacing={'0.15px'}
+            color={'black'}
+            whiteSpace={'nowrap'}
+            overflow={'hidden'}
+            textOverflow={'ellipsis'}
+          >
+            {collection.sourceName || t('common:unknow_source')}
+          </Box>
+          {/* 原始文件页码（IPD 1154869）：与卡片底栏同款样式，无值不渲染 */}
+          {pageStart !== null &&
+            pageStart !== undefined &&
+            pageEnd !== null &&
+            pageEnd !== undefined && (
+              <Box
+                flexShrink={0}
+                px={2}
+                py={1}
+                borderRadius={'sm'}
+                border={'1px'}
+                borderColor={'myGray.200'}
+                color={'myGray.600'}
+                fontSize={'mini'}
+                h={'24px'}
+                display={'flex'}
+                alignItems={'center'}
+              >
+                {pageStart === pageEnd
+                  ? t('dataset:chunk_page', { pageStart, pageEnd })
+                  : t('dataset:chunk_page_range', { pageStart, pageEnd })}
+              </Box>
+            )}
+        </Flex>
       }
       isLoading={initLoading}
       overflow={'hidden'}

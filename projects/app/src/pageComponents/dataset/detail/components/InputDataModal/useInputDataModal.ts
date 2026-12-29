@@ -204,6 +204,15 @@ export const useInputDataModal = ({
     control,
     name: 'imagePreivewUrl'
   });
+  // 原文件页码（保存正文后详情回填 null → 弹窗随表单隐藏页码）
+  const pageStart = useWatch({
+    control,
+    name: 'pageStart'
+  });
+  const pageEnd = useWatch({
+    control,
+    name: 'pageEnd'
+  });
   // Saved snapshot keyed by clientId, so newly-created rows can keep their UI identity.
   const savedIndexMapRef = useRef<Record<string, InputDataIndexType>>({});
   // One index can only have one create/update/delete request in flight.
@@ -708,6 +717,8 @@ export const useInputDataModal = ({
     isImporting,
     isUpdating,
     maxToken,
+    pageEnd,
+    pageStart,
     register,
     showTabs,
     submitData,
