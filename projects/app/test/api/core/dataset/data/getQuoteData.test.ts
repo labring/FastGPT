@@ -1,13 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GetQuoteDataBodySchema } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const VALID_ID = '68ad85a7463006c963799a05';
 const UNCITED_SIBLING_ID = '68ad85a7463006c963799a25';
@@ -681,5 +684,103 @@ describe('getQuoteData handler', () => {
     for (const key of internalKeys) {
       expect(directRes.data?.collection).not.toHaveProperty(key);
     }
+  });
+});
+
+describe('GET /api/core/dataset/data/detail HTTP error contract', () => {
+  const MISSING_DATA_ID = '690000000000000000000000';
+  const mockFindDatasetDataById = vi.fn();
+
+  const authenticatedActor = {
+    userId: '68ad85a7463006c963799a01',
+    teamId: '68ad85a7463006c963799a02',
+    tmbId: '68ad85a7463006c963799a03',
+    appId: '',
+    authType: AuthUserTypeEnum.token,
+    sourceName: undefined,
+    apikey: '',
+    isRoot: false,
+    sessionId: 'session-1'
+  };
+
+  // 隔离当前文件的顶层 mock，按用例加载真实 HTTP 入口、响应映射与分块鉴权链路。
+  const loadRealDetailHandler = async ({
+    authenticatedCert
+  }: {
+    authenticatedCert?: typeof authenticatedActor;
+  } = {}) => {
+    vi.resetModules();
+    vi.doUnmock('@fastgpt/service/common/http/entry');
+    vi.doUnmock('@fastgpt/service/common/response');
+    vi.doUnmock('@fastgpt/service/common/logger');
+    vi.doUnmock('@fastgpt/service/support/permission/dataset/auth');
+
+    if (authenticatedCert) {
+      vi.doMock('@fastgpt/service/support/permission/auth/common', async (importOriginal) => ({
+        ...(await importOriginal<
+          typeof import('@fastgpt/service/support/permission/auth/common')
+        >()),
+        parseHeaderCert: vi.fn().mockResolvedValue(authenticatedCert)
+      }));
+    } else {
+      vi.doUnmock('@fastgpt/service/support/permission/auth/common');
+    }
+
+    const { default: detailHandler } = await import('@/pages/api/core/dataset/data/detail');
+    return detailHandler;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFindDatasetDataById.mockResolvedValue(null);
+    datasetDataRepoOverrides.findById = mockFindDatasetDataById;
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(datasetDataRepoOverrides);
+    vi.resetModules();
+  });
+
+  it('returns HTTP 404 with DatasetErrEnum.unExistData when dataset data does not exist', async () => {
+    const detailHandler = await loadRealDetailHandler({ authenticatedCert: authenticatedActor });
+    const { req, res } = createNextHttpContext({
+      method: 'GET',
+      url: `/api/core/dataset/data/detail?id=${MISSING_DATA_ID}`,
+      query: { id: MISSING_DATA_ID }
+    });
+
+    await detailHandler(req, res);
+
+    expect(mockFindDatasetDataById).toHaveBeenCalledWith({ id: MISSING_DATA_ID });
+    expect(res.statusCode).toBe(404);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 501034,
+        statusText: DatasetErrEnum.unExistData,
+        message: 'Data Not Found or Deleted',
+        data: null
+      })
+    );
+  });
+
+  it('returns HTTP 401 with SessionErrEnum.accessMissing before querying dataset data when request is unauthenticated', async () => {
+    const detailHandler = await loadRealDetailHandler();
+    const { req, res } = createNextHttpContext({
+      method: 'GET',
+      url: `/api/core/dataset/data/detail?id=${MISSING_DATA_ID}`,
+      query: { id: MISSING_DATA_ID }
+    });
+
+    await detailHandler(req, res);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 401,
+        statusText: SessionErrEnum.accessMissing,
+        data: null
+      })
+    );
+    expect(mockFindDatasetDataById).not.toHaveBeenCalled();
   });
 });
