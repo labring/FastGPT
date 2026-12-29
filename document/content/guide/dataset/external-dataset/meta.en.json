@@ -1,0 +1,11 @@
+{
+  "title": "External Datasets",
+  "description": "Query Dify, RAGFlow, MaxKB, and Custom HTTP external Datasets in real time without data migration.",
+  "pages": [
+    "overview",
+    "dify",
+    "ragflow",
+    "maxkb",
+    "custom-http"
+  ]
+}

@@ -1,0 +1,53 @@
+---
+title: 接入 Dify 知识库
+description: 介绍如何在 FastGPT 中配置 Dify 只读外部知识库，包括适用版本、Dataset API Key 获取、建库步骤、能力边界与常见问题排查。
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**适用版本与前提条件**
+
+- **FastGPT**：v4.18 及以上，管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **Dify 知识库**（`dify-dataset`）插件。
+- **Dify 版本**：插件 `v1.0.0` 适配 Dify `v0.10+` / `v1.x`（云端 `https://api.dify.ai/v1` 及自托管实例），使用 `/v1/datasets/*` 知识库接口。
+
+</Alert>
+
+## 一、在 Dify 获取知识库 API Key
+
+1. 登录你的 Dify 控制台，进入顶部 **知识库** 页面。
+2. 点击左侧 **API** 入口，查看 **API 服务器** 地址（通常以 `/v1` 结尾，如 `https://api.dify.ai/v1` 或 `http://your-dify-host/v1`）。
+3. 点击右上角 **API 密钥 → 创建密钥**，复制生成的 **知识库专用 API Key**（以 `dataset-` 开头）。
+
+<Alert context="warning">
+
+请务必使用**知识库（Knowledge）API Key**（`dataset-` 开头），不要填写 Dify 应用（App）API Key，否则连接测试与知识库列表拉取会返回 `401` 或 `403` 鉴权错误。
+
+</Alert>
+
+## 二、在 FastGPT 创建 Dify 外部知识库
+
+1. 进入 FastGPT **知识库** 页面，点击右上角 **新建 → 外部知识库 → Dify 知识库**。
+2. 填写连接参数：
+
+| 字段                           | 必填 | 说明                                                                                         |
+| ------------------------------ | :--: | -------------------------------------------------------------------------------------------- |
+| **API 地址**（`baseUrl`）      |  是  | 默认 `https://api.dify.ai/v1`；自托管 Dify 请填写可被 `fastgpt-plugin` 服务访问的 `/v1` 地址 |
+| **知识库 API Key**（`apiKey`） |  是  | `dataset-` 开头的 Dify 知识库 API Key，服务端采用 AES-256-GCM 加密存储                       |
+
+3. 点击 **连接测试**；校验通过后在 **目标远端知识库** 下拉框中选择目标 Dify 知识库（超过 100 个库时支持分页加载或手动输入远端知识库 ID），点击确认创建。
+
+![创建 Dify 外部知识库弹窗，红框标注配置表单与连接测试按钮](/imgs/optimized/external-dataset/create-dify-modal.png.webp)
+
+## 三、检索、引文与文件下载能力说明
+
+- **完整 6 项协议支持**：支持连通性测试、知识库列表拉取、实时检索、单分块正文查看、文档分段原文分页浏览与原始文件下载。
+- **沿用 Dify 检索策略**：检索调用 `POST /datasets/{id}/retrieve` 且仅透传 `query`，完全沿用目标知识库在 Dify 侧配置的语义/全文/混合检索模式与 Dify 内部重排参数；若命中 Q&A 分段会自动拼接答案文本。
+- **版本兼容与安全下载**：下载原始文件时优先调用新版 `/download`，若旧版 Dify 返回 `404` / `405` 会自动回退到 `/upload-file`；单文件上限 `20 MiB`，且仅在文件地址与 `baseUrl` 同源时附带 Bearer 凭证。
+
+## 四、常见问题排查
+
+- **提示 401 / 403 鉴权失败**：确认填入的是 `dataset-` 开头的知识库 API Key，而非应用 API Key。
+- **自托管 Dify 连接超时**：确认 `baseUrl` 包含 `/v1` 后缀，且从 `fastgpt-plugin` 运行容器内部可以访问该地址（避免填写容器内无法路由的 `127.0.0.1`）。
+- **部分文档无法下载原文件**：仅通过本地文件上传创建的 Dify 文档提供源文件下载；网页同步、Notion 同步或手工创建的文档不支持原文件下载。

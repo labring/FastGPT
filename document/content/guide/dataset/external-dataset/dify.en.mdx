@@ -1,0 +1,53 @@
+---
+title: Connect a Dify Dataset
+description: Connect a read-only Dify external Dataset in FastGPT, including compatible Dify versions, Dataset API key setup, retrieval behavior, and troubleshooting.
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**Prerequisites and Version Compatibility**
+
+- **FastGPT**: v4.18 or later with the **Dify** (`dify-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
+- **Dify**: Plugin `v1.0.0` supports Dify `v0.10+` and `v1.x` (Dify Cloud `https://api.dify.ai/v1` and self-hosted instances) via the `/v1/datasets/*` API.
+
+</Alert>
+
+## 1. Create a Dataset API Key in Dify
+
+1. Sign in to Dify and open the **Knowledge** section.
+2. Open **API** in the left navigation and note the **API Server** URL (ending in `/v1`, such as `https://api.dify.ai/v1` or `http://your-dify-host/v1`).
+3. Click **API Key > Create Secret Key** and copy the **Dataset API key** (prefixed with `dataset-`).
+
+<Alert context="warning">
+
+Use a **Dataset API key** (`dataset-*`), not a Dify App API key. App keys fail connectivity checks and Dataset listing with HTTP `401` or `403`.
+
+</Alert>
+
+## 2. Create the External Dataset in FastGPT
+
+1. Open **Datasets** in FastGPT and choose **New > External Dataset > Dify**.
+2. Fill in the connection fields:
+
+| Field                          | Required | Description                                                                                                                       |
+| ------------------------------ | :------: | --------------------------------------------------------------------------------------------------------------------------------- |
+| **API Base URL** (`baseUrl`)   |   Yes    | Defaults to `https://api.dify.ai/v1`. For self-hosted Dify, enter the `/v1` base URL reachable from the `fastgpt-plugin` service. |
+| **Dataset API Key** (`apiKey`) |   Yes    | `dataset-` prefixed Dify Dataset API key (encrypted with AES-256-GCM at rest).                                                    |
+
+3. Click **Test Connection**, select your target remote Dataset from the dropdown (supports pagination or entering an exact Dataset ID), and save.
+
+![Create Dify external Dataset dialog with red highlight boxes on the configuration form and Test Connection button](/imgs/optimized/external-dataset/create-dify-modal.png.webp)
+
+## 3. Retrieval, Citations, and Downloads
+
+- **Full 6-event support**: Supports connectivity validation, Dataset listing, real-time retrieval, single-Chunk lookup, paginated source preview, and proxied file downloads.
+- **Preserves Dify retrieval settings**: Retrieval calls `POST /datasets/{id}/retrieve` with `query` only so the upstream Dify search mode and rerank configuration remain authoritative. Q&A pairs automatically include both question and answer text.
+- **Backward-compatible, secure downloads**: File downloads call `/download` first and fall back to `/upload-file` on HTTP `404`/`405`. Downloads are capped at `20 MiB`, and the Bearer header is sent only when the download URL shares the same origin as `baseUrl`.
+
+## 4. Troubleshooting
+
+- **HTTP `401` or `403` errors**: Verify that the credential starts with `dataset-` and comes from Dify's Knowledge API settings rather than an App.
+- **Connection timeout on self-hosted Dify**: Confirm `baseUrl` includes `/v1` and is routable from the `fastgpt-plugin` container (avoid `127.0.0.1` inside containerized deployments).
+- **Download unavailable on specific documents**: Only uploaded source files can be downloaded; web-synced, Notion-synced, or manually typed documents do not expose a raw file.

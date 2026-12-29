@@ -1,0 +1,139 @@
+---
+title: Connect a Custom HTTP Dataset
+description: Connect an in-house search service to FastGPT using the Custom HTTP external Dataset plugin and the standard 6-endpoint REST contract.
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**Prerequisites and Contract Version**
+
+- **FastGPT**: v4.18 or later with the **Custom HTTP** (`custom-http-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
+- **Contract**: Plugin `v1.0.0` uses **FastGPT External Dataset REST v1**, sharing the same two-step Dataset selector and 6-event flow as Dify, RAGFlow, and MaxKB.
+
+</Alert>
+
+## 1. Create the External Dataset in FastGPT
+
+1. Implement the standard REST routes in Section 2 under a single `{baseUrl}` on your backend service.
+2. Open **Datasets** in FastGPT, choose **New > External Dataset > Custom HTTP**, and enter the connection settings:
+
+| Field                                         | Required | Description                                                                                                              |
+| --------------------------------------------- | :------: | ------------------------------------------------------------------------------------------------------------------------ |
+| **API Base URL** (`baseUrl`)                  |   Yes    | Base URL of your REST service (for example `https://kb.example.com/api/v1`; trailing slashes are trimmed automatically). |
+| **Auth Header Name** (`authHeaderName`)       |    No    | HTTP authentication header name (default: `Authorization`).                                                              |
+| **Auth Header Value** (`authHeaderValue`)     |    No    | Secret authentication header value (such as `Bearer your-token`), encrypted at rest.                                     |
+| **Extra Headers (JSON)** (`extraHeadersJson`) |    No    | Optional JSON object of additional HTTP headers with string values (for example `{"X-Tenant":"acme"}`).                  |
+
+3. Click **Test Connection**, select your target Dataset from the list, and save.
+
+![Create Custom HTTP external Dataset dialog with red highlight boxes on the configuration form and Test Connection button](/imgs/optimized/external-dataset/create-custom-http-modal.png.webp)
+
+## 2. Standard 6-Endpoint REST Contract
+
+Expose the following routes under `{baseUrl}`:
+
+| Event                       | Method and Path                                                                | Required | Description                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------ | :------: | ------------------------------------------------------------------------------------------------------- |
+| `validate` / `listDatasets` | `GET {baseUrl}/datasets?page=1&pageSize=20&keyword=`                           | **Yes**  | `validate` calls `page=1&pageSize=1`; `listDatasets` passes `page`, `pageSize`, and optional `keyword`. |
+| `search`                    | `POST {baseUrl}/datasets/{datasetId}/search`                                   | **Yes**  | Runs real-time retrieval and returns a `chunks` array.                                                  |
+| `getDocument`               | `GET {baseUrl}/datasets/{datasetId}/documents/{documentId}?page=1&pageSize=20` | Optional | Returns document preview data as `chunks`, `text`, or `url`.                                            |
+| `getChunk`                  | `GET {baseUrl}/datasets/{datasetId}/documents/{documentId}/chunks/{chunkId}`   | Optional | Fetches a single cited Chunk on demand.                                                                 |
+| `downloadDocument`          | `GET {baseUrl}/datasets/{datasetId}/documents/{documentId}/download`           | Optional | Streams the original binary file (maximum `20 MiB`).                                                    |
+
+<Alert context="info">
+
+**Minimal integration (list + search only)**: If your service does not expose Chunk lookup, document preview, or file downloads yet, implement only `GET /datasets` and `POST /datasets/{datasetId}/search` and **omit `documentId`** from returned Chunks. FastGPT automatically hides or disables unsupported citation actions without errors while still rendering valid `http(s)://` `sourceUrl` links.
+
+</Alert>
+
+### 2.1 List Datasets and Connectivity Check (`GET /datasets`)
+
+Return HTTP `200` with JSON:
+
+```json
+{
+  "datasets": [
+    {
+      "id": "ds-prod-docs",
+      "name": "Product Help Center",
+      "description": "Public customer documentation"
+    }
+  ],
+  "hasMore": false
+}
+```
+
+### 2.2 Search (`POST /datasets/{datasetId}/search`)
+
+Request body (`Content-Type: application/json`; unset optional fields are omitted):
+
+```json
+{
+  "query": "How do external Datasets work?",
+  "topK": 10,
+  "maxTokens": 3000,
+  "scoreThreshold": 0.5,
+  "filter": { "env": "prod" },
+  "imageUrls": []
+}
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "requestId": "req-001",
+  "chunks": [
+    {
+      "id": "chunk-101",
+      "documentId": "doc-42",
+      "content": "FastGPT queries external Datasets in real time without duplicating Chunks.",
+      "title": "Overview",
+      "sourceName": "external-dataset-guide.md",
+      "sourceUrl": "https://docs.example.com/external-dataset",
+      "score": 0.86,
+      "chunkIndex": 0,
+      "metadata": { "category": "guide" }
+    }
+  ]
+}
+```
+
+- Only include a finite numeric `score` when the backend produces a real relevance score; never fabricate scores.
+- Only `http://` and `https://` `sourceUrl` values are retained; other schemes are stripped automatically.
+
+### 2.3 Document Preview (`GET /datasets/{datasetId}/documents/{documentId}`)
+
+Supports `page`, `pageSize`, `chunkId`, and `chunkIndex` query parameters and accepts three discriminated `kind` shapes:
+
+- `kind: "chunks"`: `{ kind: "chunks", documentId, title?, sourceUrl?, chunks: [{ id?, content, chunkIndex?, title?, metadata? }], total?, page?, pageSize?, hasMore? }`
+- `kind: "text"`: `{ kind: "text", documentId, title?, sourceUrl?, mimeType?: "text/plain" | "text/markdown", content }` (maximum `2 MiB`)
+- `kind: "url"`: `{ kind: "url", documentId, title?, url }` (`http://` / `https://` only)
+
+### 2.4 Single Chunk Lookup (`GET /datasets/{datasetId}/documents/{documentId}/chunks/{chunkId}`)
+
+Return HTTP `200` (or `404` when missing):
+
+```json
+{
+  "chunkId": "chunk-101",
+  "documentId": "doc-42",
+  "content": "FastGPT queries external Datasets in real time without duplicating Chunks.",
+  "title": "Overview",
+  "sourceName": "external-dataset-guide.md",
+  "chunkIndex": 0
+}
+```
+
+### 2.5 Source File Download (`GET /datasets/{datasetId}/documents/{documentId}/download`)
+
+- Return HTTP `200` with the raw binary file body (up to `20 MiB`).
+- Set `Content-Type` and `Content-Disposition: attachment; filename*=UTF-8''<url-encoded-name>` so filenames decode cleanly.
+
+## 3. Troubleshooting
+
+- **`Response JSON must contain a datasets array`**: Ensure `GET {baseUrl}/datasets?page=1&pageSize=1` returns a top-level `datasets` array.
+- **Invalid `extraHeadersJson` error**: Pass a valid JSON object (not an array) whose values are all strings.
+- **Document or Chunk ID mismatch**: Ensure the `documentId` and `chunkId` returned by `getDocument` and `getChunk` exactly match the requested path parameters.
