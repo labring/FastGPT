@@ -1,5 +1,6 @@
 import type { VerificationCodeType } from '@fastgpt/global/support/user/account/verification/type';
-import { createRedisLogicalKey, redisCacheAdapter } from '../adapter';
+import { redisCacheAdapter } from '../adapter';
+import { createRedisLogicalKey } from '../runtime/keyspace';
 
 type CooldownOwner = {
   type: VerificationCodeType;

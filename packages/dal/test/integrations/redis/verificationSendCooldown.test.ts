@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { VerificationCodeTypeEnum } from '@fastgpt/global/support/user/account/verification/constants';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis';
+import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
 import { verificationSendCooldown } from '@fastgpt/dal/redis/caches/verificationSendCooldown';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
