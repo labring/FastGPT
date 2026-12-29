@@ -23,13 +23,13 @@ import { Alert } from '@/components/docs/Alert';
 
 远程调试链路包含以下组件：
 
-| 组件                 | 作用                                                            |
-| -------------------- | --------------------------------------------------------------- |
-| FastGPT 主服务       | 提供开启、刷新、关闭调试通道的页面和 API。                      |
-| Plugin Server        | 管理 `connectionKey`、调试 source，并把调试调用转发给 Gateway。 |
-| Connection Gateway   | 维护 CLI WebSocket 长连接、session、mailbox 和调试调用流转。    |
-| Redis                | 保存 Gateway session、source owner 和 mailbox 数据。            |
-| `fastgpt-plugin dev` | 在开发者本地运行插件，并通过 WebSocket 连接 Gateway。           |
+| 组件                 | 作用                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------ |
+| FastGPT 主服务       | 提供开启、刷新、关闭调试通道的页面和 API。                                                 |
+| Plugin Server        | 管理 `connectionKey`、调试 `source`、活跃连接与本地插件 `metadata` 缓存，接收上行回调并转发调试调用。 |
+| Connection Gateway   | 业务无关的长连接池，维护 CLI WebSocket 连接（`gw.ws.v2`）、流式调用及多副本 Pod 间转发，并通过上行回调向 Plugin Server 上报连接事件与 metadata 帧。 |
+| Redis                | 保存 Gateway 节点心跳、连接轻路由（`gw:conn:*`）以及 Plugin Server 侧的调试连接与 metadata 缓存（不再保存 mailbox，也不再要求 Redis Stream）。 |
+| `fastgpt-plugin dev` | 在开发者本地运行插件，并通过 WebSocket 连接 Gateway。                                      |
 
 主路径如下：
 
@@ -44,9 +44,9 @@ import { Alert } from '@/components/docs/Alert';
 1. FastGPT 主服务已能正常访问 `fastgpt-plugin`，并且两侧的 `PLUGIN_TOKEN` / `AUTH_TOKEN` 一致。
 2. `fastgpt-plugin` 版本需要包含远程调试能力；建议与当前 FastGPT 版本要求的 plugin 版本保持一致。
 3. Gateway WebSocket 地址需要从开发者本地可访问，生产建议使用 HTTPS 反向代理暴露为 `wss://`。
-4. Gateway internal HTTP API 只允许 Plugin Server 所在内网访问。
-5. Gateway 使用的 Redis 必须支持 Stream。
-6. 所有生产密钥至少 32 位，且不要使用示例值、默认值或弱口令。
+4. Gateway internal HTTP API 只允许 Plugin Server 与同集群 Gateway Pod 所在内网访问。
+5. Gateway 必须能通过内网 HTTP 访问 Plugin Server 的 `POST /api/internal/connection-gateway/events` 上行回调接口；多副本 Gateway 部署时，各 Gateway Pod 之间需能通过 `CONNECTION_GATEWAY_PORT` 内网互通。
+6. 所有生产密钥不要使用示例值、默认值或弱口令：`AUTH_TOKEN` / `CONNECTION_GATEWAY_AUTH_TOKEN` 至少 32 位，`JWT_SECRET` 至少 16 位（建议至少 32 位强随机值）。
 
 ## 部署 Connection Gateway
 
@@ -69,25 +69,32 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      CONNECTION_GATEWAY_STATE_DRIVER: redis
       REDIS_URL: redis://default:mypassword@fastgpt-redis:6379
+      CONNECTION_GATEWAY_REDIS_PREFIX: gw:
       AUTH_TOKEN: ${CONNECTION_GATEWAY_AUTH_TOKEN}
-      CONNECTION_GATEWAY_AUTH_TOKEN: ${CONNECTION_GATEWAY_AUTH_TOKEN}
       JWT_SECRET: ${CONNECTION_GATEWAY_JWT_SECRET}
       CONNECTION_GATEWAY_PORT: 3000
       CONNECTION_GATEWAY_WS_PORT: 3001
       CONNECTION_GATEWAY_WS_PATH: /connection-gateway/v1
+      CONNECTION_GATEWAY_ROLES: inbound,outbound
+      CONNECTION_GATEWAY_UPSTREAM_SINKS: '{"plugin-debug":{"type":"http","url":"http://fastgpt-plugin:3000/api/internal/connection-gateway/events"}}'
     ports:
       - '3020:3000'
       - '3021:3001'
 ```
 
+- **`CONNECTION_GATEWAY_UPSTREAM_SINKS`（远程调试必填）**：配置 `plugin-debug` 命名空间的上行事件回调地址，默认推荐填写同网络内网地址（`http://fastgpt-plugin:3000/api/internal/connection-gateway/events`）。省略 `authToken` 字段时，Gateway 会自动复用自身的 `AUTH_TOKEN` 作为 Bearer Token。
+- **多副本 Pod 间直连转发（可选）**：未显式设置 `CONNECTION_GATEWAY_INTERNAL_URL` 时，Gateway 会按 `POD_IP`（K8s Downward API）→ 容器非回环 IPv4（优先 `eth0`）自动探测本机内网地址，确保多副本跨 Pod 转发可用。
+- **单副本本地开发（可选）**：可将 `CONNECTION_GATEWAY_STATE_DRIVER` 设为 `memory`，此时 Gateway 不依赖 Redis。
+
 端口说明：
 
 | 端口   | 用途                                                                             | 暴露要求                                                                                  |
 | ------ | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `3020` | Gateway HTTP API，对应容器内 `3000`，包含 `/health`、`/internal/*`、`/metrics`。 | 不需要公网暴露，Plugin Server 可通过内网访问即可（避开本地开发 AI Proxy 占用的 `3010`）。 |
+| `3020` | Gateway HTTP API，对应容器内 `3000`，包含 `/health`、`/internal/*`、`/metrics`。 | 不需要公网暴露，Plugin Server 与各 Gateway Pod 可通过内网访问即可（避开本地开发 AI Proxy 占用的 `3010`）。 |
 | `3021` | Gateway WebSocket，对应容器内 `3001`，默认路径 `/connection-gateway/v1`。        | 需要让开发者本地 CLI 可访问，通常通过反向代理暴露为公网 `wss://` 地址。                   |
-| Redis  | Gateway session、source owner 和 mailbox 存储。                                  | 不需要公网暴露；Redis 版本必须支持 Stream。                                               |
+| Redis  | 保存 Gateway 节点心跳、连接轻路由、分布式租约与 Plugin Server 调试缓存。         | 不需要公网暴露；不再要求 Redis 支持 Stream。                                              |
 
 ## 配置 Plugin Server
 
@@ -100,12 +107,18 @@ CONNECTION_GATEWAY_BASE_URL=http://connection-gateway:3000
 # 返回给本地 CLI 的 WebSocket 地址，必须能从开发者本地访问
 CONNECTION_GATEWAY_PUBLIC_URL=wss://debug-gateway.example.com/connection-gateway/v1
 
-# Plugin Server 调用 Gateway /internal/* 和 /metrics 的 bearer token
+# Plugin Server 调用 Gateway /internal/*、/metrics 及校验 Gateway 上行回调（/api/internal/connection-gateway/events）的 bearer token
 CONNECTION_GATEWAY_AUTH_TOKEN=replace-with-a-random-token-at-least-32-chars
 
-# Gateway connect token 的 HMAC secret，必须与 Connection Gateway 完全一致
+# Gateway connect token 的 HMAC secret，必须与 Connection Gateway 完全一致（生产强校验，建议至少 32 位）
 JWT_SECRET=replace-with-a-random-jwt-secret-at-least-32-chars
 ```
+
+可选调优环境变量（一般保持默认即可）：
+
+- `CONNECTION_GATEWAY_DEBUG_SESSION_TTL_MS`：活跃调试连接缓存滑动有效期（ms），默认 `86400000`（24 小时）。
+- `CONNECTION_GATEWAY_DEBUG_TICKET_TTL_MS`：短期 CLI `connectToken` 有效期（ms），默认 `300000`（5 分钟）。
+- `CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS`：等待本地调试插件流式响应的超时时间（ms），默认 `120000`（2 分钟）。
 
 配置后重启 `fastgpt-plugin`。`CONNECTION_GATEWAY_BASE_URL` 未配置时，Plugin Server 会关闭远程调试能力。
 
@@ -172,7 +185,7 @@ curl http://localhost:3020/health
 - `CONNECTION_GATEWAY_AUTH_TOKEN` 只给 Plugin Server 使用，本地 CLI 不需要也不应获取。
 - `connectionKey` 是长期调试连接密钥，只在开启或刷新调试通道时明文返回；泄露后应立即刷新或关闭调试通道。
 - 调试 source 命中后按远程调试路径处理，断连或 session 不存在时会失败，不会回退到生产插件运行时。
-- 多副本 Gateway 部署需要保证 session 删除请求能路由到持有 WebSocket 的节点，或接受 Redis session 删除后后续调用失败。
+- 多副本 Gateway 部署已内置基于轻路由 `podAddr` 的 Pod 间内网直连转发（覆盖状态查询、`send`、`stream` 与 `DELETE` 踢人），只需保证各 Gateway Pod 的 `CONNECTION_GATEWAY_PORT` 在内网互通且不对公网暴露。
 
 ## 连接与调用排障
 
@@ -182,7 +195,11 @@ curl http://localhost:3020/health
 
 ### CLI 已连接，但 FastGPT 显示 disconnected
 
-检查 Plugin Server 是否能访问 `CONNECTION_GATEWAY_BASE_URL`，并确认 `CONNECTION_GATEWAY_AUTH_TOKEN` 与 Gateway 配置一致。
+检查 `connection-gateway` 的 `CONNECTION_GATEWAY_UPSTREAM_SINKS` 是否正确配置了 `plugin-debug` 指向 `fastgpt-plugin` 的 `/api/internal/connection-gateway/events`；同时检查 `fastgpt-plugin` 能否访问 `CONNECTION_GATEWAY_BASE_URL`，以及两侧的 `CONNECTION_GATEWAY_AUTH_TOKEN` / `AUTH_TOKEN` 是否一致。
+
+### 旧版 CLI 连接被拒绝（`gateway.unsupported_protocol`）
+
+v2 网关使用 `gw.ws.v2` 协议，不再兼容旧版 `connection-gateway.ws.v1`。请升级开发者本地的 `@fastgpt-plugin/cli` 到配套版本后重新连接。
 
 ### 连接后调用工具超时
 
@@ -191,3 +208,38 @@ curl http://localhost:3020/health
 ### connect token 校验失败
 
 检查 Plugin Server 和 Connection Gateway 的 `JWT_SECRET` 是否完全一致。
+
+## 从旧版 Connection Gateway（v1）升级
+
+仅部署了可选组件 **Connection Gateway** 的环境需要执行本节步骤；未部署该组件的环境无需任何操作。
+
+### 破坏性变更与升级前提
+
+1. **必须同步升级三端（不支持混用）**：`connection-gateway`、`fastgpt-plugin` 和 `@fastgpt-plugin/cli` 需一起升级。旧版 CLI 连接新网关会被显式拒绝并返回 `gateway.unsupported_protocol`；FastGPT 主服务无需代码改动。
+2. **新增必填回调配置**：`connection-gateway` 必须配置 `CONNECTION_GATEWAY_UPSTREAM_SINKS`，将 `plugin-debug` 指向 `fastgpt-plugin` 的 `POST /api/internal/connection-gateway/events`（推荐内网地址）。
+3. **新增网络方向**：除了原有的 `fastgpt-plugin → connection-gateway` 与 `CLI → connection-gateway`，新增 `connection-gateway → fastgpt-plugin` 内网 HTTP 回调方向；多副本 Gateway 各 Pod 间需内网 HTTP 互通（端口 `CONNECTION_GATEWAY_PORT`）。
+4. **生产密钥强校验**：`connection-gateway` 与启用远程调试的 `fastgpt-plugin` 在生产环境均强制校验 `JWT_SECRET`（至少 16 位且禁止默认值，建议至少 32 位强随机值），且两侧须一致；`AUTH_TOKEN` 与 `CONNECTION_GATEWAY_AUTH_TOKEN` 须一致且至少 32 位。
+
+### 环境变量迁移对照
+
+| 变更类型 | 变量 | 说明 |
+| --- | --- | --- |
+| 新增（必填） | `CONNECTION_GATEWAY_UPSTREAM_SINKS` | Gateway 侧配置 `plugin-debug` 上行回调 URL；省略 `authToken` 时复用 Gateway `AUTH_TOKEN`。 |
+| 新增（推荐） | `CONNECTION_GATEWAY_STATE_DRIVER` | `redis`（多副本默认）或 `memory`（单副本本地开发）。 |
+| 新增（推荐） | `CONNECTION_GATEWAY_REDIS_PREFIX` | Gateway 独立 Redis 键前缀，默认 `gw:`。 |
+| 新增（可选） | `CONNECTION_GATEWAY_ROLES` | 默认 `inbound,outbound`；也可拆分为 `inbound` / `outbound` 独立部署。 |
+| 新增（可选） | `CONNECTION_GATEWAY_INTERNAL_URL` / `POD_IP` | 多副本直连转发地址；未配置时自动探测非回环 IPv4（优先 `eth0`）。 |
+| 新增（可选） | `CONNECTION_GATEWAY_HEARTBEAT_INTERVAL_MS`、`CONNECTION_GATEWAY_NODE_HEARTBEAT_TTL_MS`、`CONNECTION_GATEWAY_LEASE_TTL_MS`、`CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS`、`CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION`、`CONNECTION_GATEWAY_MAX_FRAME_BYTES` | 均提供合理默认值，可按需调整。 |
+| 已废弃（可删除） | `CONNECTION_GATEWAY_AUTH_TOKEN`（仅限 Gateway 容器）、`CONNECTION_GATEWAY_SESSION_TTL_MS`、`CONNECTION_GATEWAY_OWNER_LEASE_TTL_MS`、`CONNECTION_GATEWAY_MAILBOX_*`、`CONNECTION_GATEWAY_MAX_SESSIONS_PER_SUBJECT`、`CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_SESSION`、`CONNECTION_GATEWAY_MAX_ENVELOPE_BYTES`、`CONNECTION_GATEWAY_TCP_PORT` | Gateway 自身仅读取 `AUTH_TOKEN`；注意 `fastgpt-plugin` 服务仍需保留 `CONNECTION_GATEWAY_AUTH_TOKEN`。 |
+
+### 升级步骤
+
+1. 更新 `connection-gateway` 与 `fastgpt-plugin` 的环境变量及密钥（确保 `CONNECTION_GATEWAY_UPSTREAM_SINKS`、`AUTH_TOKEN` / `CONNECTION_GATEWAY_AUTH_TOKEN` 与 `JWT_SECRET` 配置正确），清理已废弃的旧变量。
+2. 先升级并重启 `fastgpt-plugin`，确保 `POST /api/internal/connection-gateway/events` 就绪。
+3. 再升级并重启 `connection-gateway`。**无需执行 Redis 数据迁移**：旧版 `connection-gateway:sessions:*` / `connection-gateway:mailbox:*` 键会自然过期，原有 `connectionKey` 保持有效，Redis 不再要求支持 Stream。
+4. 通知开发者升级 `@fastgpt-plugin/cli` 至配套版本并重新执行 `fastgpt-plugin dev --connect '<connectionUrl>'`。
+5. 按上文「验证」章节确认 `/health` 正常、调试通道状态从 `enabled` 变为 `connected` 且工具调用可由本地插件返回。
+
+### 回滚说明
+
+Redis 无破坏性结构变更且原有 `connectionKey` 兼容。如需回滚，请将 `connection-gateway`、`fastgpt-plugin` 与 `@fastgpt-plugin/cli` 同步回退至 v1 版本，恢复 v1 环境变量并重启服务，开发者使用旧版 CLI 重连即可。

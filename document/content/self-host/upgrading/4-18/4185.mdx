@@ -11,6 +11,8 @@ upgradeTags:
 
 如果你的服务使用个人 API Key 传入 `customUid`，请在升级前换用绑定同一应用的应用 API Key。继续已有对话时，请沿用原来的 `chatId` 和 `customUid`。无需迁移历史会话。
 
+如果部署了可选组件「系统插件的远程调试功能套件」（`connection-gateway`），升级到新版后需同步升级 `connection-gateway`、`fastgpt-plugin` 与 `@fastgpt-plugin/cli`，并新增 `CONNECTION_GATEWAY_UPSTREAM_SINKS` 回调配置，详见 [系统插件的远程调试功能套件配置](/self-host/config/remote-debug-suite)。未部署该可选组件的环境无需操作。
+
 ## 🐛 修复
 
 1. **[工作流与 Agent]** 在工作流工具中点击「重新开始」时，新会话会保留外链文件，不再沿用上次会话上传的附件。如有这类附件，系统会提示重新上传。
