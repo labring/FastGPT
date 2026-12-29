@@ -61,18 +61,17 @@ FastGPT 借助 `AI Proxy` 服务，可以连接到不同的模型提供商。同
 1. 渠道名：展示在外部的渠道名称，仅作标识;
 2. 协议类型：模型对应的协议类型，一般哪家提供的模型就选对于服务商即可。大多数都提供了 OpenAI 的协议，也可以选择 OpenAI 协议类型。
 3. 模型：当前渠道具体可以使用的模型，系统内置了主流的一些模型，如果下拉框中没有想要的选项，可以点击“新增模型”，[增加自定义模型](/self-host/config/model/intro#新增自定义模型);
-4. 模型映射：将 FastGPT 请求的模型，映射到具体提供的模型上。例如：
-
-```json
-{
-  "gpt-4o-test": "gpt-4o"
-}
-```
-
-FastGPT 中的模型为 `gpt-4o-test`，向 AI Proxy 发起请求时也是 `gpt-4o-test`。AI Proxy 在向上游发送请求时，实际的 `model` 为 `gpt-4o`。
-
-5. 代理地址：不要填完整的模型请求地址，要填写 `BaseUrl`，注意是否需要增加 `/v1`
+4. 如果模型调用标识与供应商的模型 ID 不同，在**模型映射**中点击**添加映射**。左侧选择本地模型，右侧填写供应商要求的完整模型 ID。两者相同时可跳过这一步。
+5. 在**代理地址**中填写供应商的 API 基础地址，保留所需的版本号，省略 `/chat/completions`。
 6. API 密钥：从模型厂商处获取的 API 凭证。注意部分厂商需要提供多个密钥组合，可以根据提示进行输入。
+
+<Alert context="info">
+
+以 [SparkRay 的 OpenAI 兼容接口](https://sparkray.ai/developers/openai-compatible) 为例，选择 **OpenAI** 协议，将**模型端点协议**设为 **Chat Completions**，**代理地址**填写 `https://api.sparkray.ai/v1`。
+
+假设当前渠道已添加本地模型 `team-chat`，且你的 API 密钥可以调用 `deepseek/v4.1-flash/chat`。在**模型映射**左侧选择 `team-chat`，右侧填写 `deepseek/v4.1-flash/chat`。AI Proxy 会将包含 `/chat` 的完整 ID 写入请求体的 `model` 字段。
+
+</Alert>
 
 最后点击“新建”，就能在“模型渠道”下看到刚刚配置的渠道。
 

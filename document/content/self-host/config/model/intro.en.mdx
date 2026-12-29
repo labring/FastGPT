@@ -67,18 +67,17 @@ Using Alibaba Bailian models as an example:
 1. Channel Name: A display label for the channel, used for identification only.
 2. Protocol Type: The API protocol for the model. Generally, select the provider that offers the model. Most providers support the OpenAI protocol, so you can also choose OpenAI as the protocol type.
 3. Models: The specific models available in this channel. The system includes popular models by default. If the model you need isn't in the dropdown, click "Add Model" to [add a custom model](/en/self-host/config/model/intro#add-a-custom-model).
-4. Model Mapping: Maps the model name in FastGPT requests to the actual model name at the provider. For example:
-
-```json
-{
-  "gpt-4o-test": "gpt-4o"
-}
-```
-
-In FastGPT, the model is `gpt-4o-test`, and requests to AI Proxy also use `gpt-4o-test`. When AI Proxy forwards the request upstream, the actual `model` value becomes `gpt-4o`.
-
-5. Proxy URL: Do not enter the full model request URL. Enter the `BaseUrl` instead, and check whether `/v1` needs to be appended.
+4. If the model IDs differ, click **Add mapping** under **Model Mapping**. Select the local model on the left and enter the provider's full model ID on the right. Skip this step if the IDs match.
+5. In **Base url**, enter the provider's API base URL with any required version prefix. Omit `/chat/completions`.
 6. API Key: The API credentials obtained from the model provider. Some providers require multiple keys — follow the on-screen prompts to enter them.
+
+<Alert context="info">
+
+To use [SparkRay's OpenAI-compatible API](https://sparkray.ai/developers/openai-compatible), select **OpenAI** under **Protocol Type**. Set **Model endpoint protocol** to **Chat Completions** and **Base url** to `https://api.sparkray.ai/v1`.
+
+Suppose you've added the local model `team-chat` and your API key can call `deepseek/v4.1-flash/chat`. Under **Model Mapping**, select `team-chat` on the left and enter `deepseek/v4.1-flash/chat` on the right. AI Proxy sends the full ID, including `/chat`, in the request body's `model` field.
+
+</Alert>
 
 Click "New" to save. The new channel will appear under "Model provider".
 
