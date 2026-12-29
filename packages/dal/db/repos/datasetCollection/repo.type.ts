@@ -1129,6 +1129,11 @@ export type DatasetCollectionRepository = {
   listIdAndDatasetByTeam: (
     params: { teamId: string } & DbReadOptions
   ) => Promise<DatasetCollectionIdDatasetDTO[]>;
+  /**
+   * 按团队分片查询未软删集合，忽略非法、重复和不存在的 ID。校验事务后，空输入或无效团队返回 []。
+   * 默认只返回 _id、datasetId。Mongo 交接可用 includeOwner 加查必需的 tmbId，
+   * onRowError 为 strict 时投影字段损坏即抛错，默认跳过坏行。
+   */
   listIdAndDatasetByIds: (
     params: {
       teamId: string;

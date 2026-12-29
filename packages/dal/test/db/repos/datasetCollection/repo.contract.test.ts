@@ -1056,7 +1056,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
 
     const items = Array.from({ length: total }, (_, idx) => ({
       teamId,
-      tmbId,
+      tmbId: idx === total - 1 ? createEntityId() : tmbId,
       datasetId,
       type: DatasetCollectionTypeEnum.file,
       name: `Batch-${idx}`,
@@ -1069,6 +1069,24 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     const allIds = created.map((item) => item._id);
     const foundExisting = await repo.findExistingIds({ teamId, ids: allIds });
     expect(foundExisting).toHaveLength(total);
+
+    const lookup = { teamId, collectionIds: [...allIds, 'invalid', allIds[0]] };
+    const byId = (a: { _id: string }, b: { _id: string }) => a._id.localeCompare(b._id);
+    const expected = [...created].sort(byId);
+    const pairs = await repo.listIdAndDatasetByIds(lookup);
+    expect(pairs.sort(byId)).toStrictEqual(
+      expected.map(({ _id, datasetId }) => ({ _id, datasetId }))
+    );
+    if (backend.dialect === 'mongo') {
+      const owners = await repo.listIdAndDatasetByIds({
+        ...lookup,
+        includeOwner: true,
+        onRowError: 'strict'
+      });
+      expect(owners.sort(byId)).toStrictEqual(
+        expected.map(({ _id, datasetId, tmbId }) => ({ _id, datasetId, tmbId }))
+      );
+    }
 
     // bulkUpdateParents 对非法 ID 单独标失败而不中断合法更新
     const folderId = createEntityId();
@@ -2092,7 +2110,24 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
         includeOwner: true,
         onRowError: 'strict'
       });
+    expect(await lookup([])).toEqual([]);
     expect(await lookup([deletedId, createEntityId()])).toEqual([]);
+    const missingOwner = new Types.ObjectId();
+    const datasetId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: { _id: missingOwner, teamId: row.teamId, datasetId }
+    });
+    const ids = [String(missingOwner)];
+    expect(await repo.listIdAndDatasetByIds({ teamId, collectionIds: ids })).toStrictEqual([
+      { _id: String(missingOwner), datasetId: String(datasetId) }
+    ]);
+    expect(
+      await repo.listIdAndDatasetByIds({ teamId: createEntityId(), collectionIds: ids })
+    ).toEqual([]);
+    await expect(lookup(ids)).rejects.toMatchObject({
+      recordId: String(missingOwner)
+    });
     await expect(lookup([String(id)])).rejects.toMatchObject({ recordId: String(id) });
     const foreign = createManagedDbSession({
       dialect: 'oceanbase',
@@ -2100,6 +2135,11 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
       nativeTx: null
     });
     try {
+      for (const collectionIds of [[], ['invalid'], [String(id)]]) {
+        await expect(
+          repo.listIdAndDatasetByIds({ teamId, collectionIds, tx: foreign.session })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+      }
       for (const member of [tmbId, 'invalid']) {
         await expect(
           repo.existsOwnedByMember!({ teamId, tmbId: member, tx: foreign.session })
@@ -2108,11 +2148,21 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
     } finally {
       await foreign.dispose('aborted');
     }
+    const model = getDbRuntime('mongo').bindMongoModel<
+      DatasetCollectionMongoDoc,
+      Model<DatasetCollectionMongoDoc>
+    >(datasetCollectionMongoCollection);
+    const { explain } = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () => lookup([deletedId, createEntityId()])
+    });
+    expect(explain.hasCollscan).toBe(false);
+    expect(explain.hasSort).toBe(false);
+    expect(explain.usesIndex('_id_')).toBe(true);
+
     const plan = await captureAndExplainMongoQuery({
-      model: getDbRuntime('mongo').bindMongoModel<
-        DatasetCollectionMongoDoc,
-        Model<DatasetCollectionMongoDoc>
-      >(datasetCollectionMongoCollection),
+      model,
       method: 'findOne',
       run: () => repo.existsOwnedByMember!({ teamId, tmbId })
     });
