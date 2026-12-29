@@ -6,6 +6,7 @@ import {
   isDebugToolSource,
   isSystemOrCommercialToolId,
   isTeamPluginSource,
+  mergeToolSetChildDescriptions,
   resolveSystemToolDetailSource,
   splitCombineToolId,
   splitToolsetToolPluginId
@@ -165,7 +166,7 @@ export const getAgentRuntimeTools = async ({
     versionId?: string;
     metadataLocale?: localeType;
   }): Promise<AgentRuntimeNode> => {
-    const uiLocale = metadataLocale ?? 'en';
+    const uiLocale = metadataLocale ?? lang ?? 'en';
     const systemToolRepo = SystemToolRepo.getInstance();
     const toolConfigSource = (() => {
       if (isDebugToolSource(runtimeSource)) return runtimeSource;
@@ -228,7 +229,7 @@ export const getAgentRuntimeTools = async ({
       avatar: toolDetail.avatar,
       name: selectPluginText(toolDetail.name, uiLocale),
       intro: selectPluginText(toolDetail.intro, uiLocale),
-      metadataLocale: uiLocale,
+      ...(metadataLocale !== undefined ? { metadataLocale } : {}),
       version: versionId ?? '',
       inputs,
       outputs: appendErrorOutput(schemaOutputs),
@@ -734,15 +735,24 @@ export const getAgentRuntimeTools = async ({
 
           if (systemToolId) {
             // System toolset 的子工具由系统工具仓库展开，可能包含内置运行配置。
+            const mergedToolConfig = tool.toolConfig?.systemToolSet
+              ? mergeToolSetChildDescriptions({
+                  savedToolConfig: tool.toolConfig,
+                  templateToolConfig: toolNode.toolConfig,
+                  savedMetadataLocale: tool.metadataLocale,
+                  templateMetadataLocale: tool.metadataLocale ?? lang
+                })
+              : toolNode.toolConfig;
             const children = await getSystemToolRunTimeNodeFromSystemToolset({
               toolSetNode: {
-                toolConfig: toolNode.toolConfig,
+                toolConfig: mergedToolConfig,
                 inputs: toolNode.inputs,
                 nodeId: pluginId,
-                metadataLocale: toolNode.metadataLocale,
+                metadataLocale: tool.metadataLocale,
                 version: toolNode.version
               },
-              teamId: isTeamPluginSource(runtimeSource) ? await getCurrentTeamId() : undefined
+              teamId: isTeamPluginSource(runtimeSource) ? await getCurrentTeamId() : undefined,
+              lang
             });
 
             return children.map((child) => buildSubApp(child));

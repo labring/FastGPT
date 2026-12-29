@@ -110,6 +110,181 @@ describe('tool set child descriptions', () => {
       }
     });
   });
+
+  it('derives system child name preservation from saved and template metadata locales', () => {
+    const savedToolConfig = {
+      systemToolSet: {
+        toolId: 'systemTool-metaso',
+        toolList: [
+          { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' },
+          { toolId: 'emptyName', name: '', description: '空名保留描述' }
+        ]
+      }
+    };
+    const enTemplateToolConfig = {
+      systemToolSet: {
+        toolId: 'systemTool-metaso',
+        toolList: [
+          { toolId: 'metasoSearch', name: 'Metaso Search', description: 'Default description' },
+          { toolId: 'emptyName', name: 'Fallback Name', description: 'Default empty description' },
+          { toolId: 'newChild', name: 'New Child', description: 'New default description' }
+        ]
+      }
+    };
+
+    for (const templateMetadataLocale of ['en', undefined] as const) {
+      expect(
+        mergeToolSetChildDescriptions({
+          savedToolConfig,
+          templateToolConfig: enTemplateToolConfig,
+          templateMetadataLocale
+        })
+      ).toMatchObject({
+        systemToolSet: {
+          toolList: [
+            { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' },
+            { toolId: 'emptyName', name: 'Fallback Name', description: '空名保留描述' },
+            { toolId: 'newChild', name: 'New Child', description: 'New default description' }
+          ]
+        }
+      });
+    }
+
+    expect(
+      mergeToolSetChildDescriptions({
+        savedToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [{ toolId: 'metasoSearch', name: 'Metaso Search', description: '自定义描述' }]
+          }
+        },
+        templateToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [{ toolId: 'metasoSearch', name: '秘塔搜索', description: '中文默认描述' }]
+          }
+        },
+        templateMetadataLocale: 'zh-CN'
+      })
+    ).toMatchObject({
+      systemToolSet: {
+        toolList: [{ toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' }]
+      }
+    });
+
+    expect(
+      mergeToolSetChildDescriptions({
+        savedToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [{ toolId: 'metasoSearch', name: 'Old EN Name', description: 'Pinned desc' }]
+          }
+        },
+        templateToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [
+              { toolId: 'metasoSearch', name: 'Metaso Search v2', description: 'New desc' }
+            ]
+          }
+        },
+        savedMetadataLocale: 'en',
+        templateMetadataLocale: 'en'
+      })
+    ).toMatchObject({
+      systemToolSet: {
+        toolList: [{ toolId: 'metasoSearch', name: 'Metaso Search v2', description: 'Pinned desc' }]
+      }
+    });
+  });
+
+  it('matches legacy full and relative system child IDs including internal slashes', () => {
+    expect(
+      mergeToolSetChildDescriptions({
+        savedToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [
+              {
+                toolId: 'systemTool-metaso/metasoSearch',
+                name: '秘塔搜索',
+                description: '自定义描述'
+              },
+              {
+                toolId: 'systemTool-metaso/catalog/search',
+                name: '目录搜索',
+                description: '斜线子工具描述'
+              }
+            ]
+          }
+        },
+        templateToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [
+              { toolId: 'metasoSearch', name: 'Metaso Search', description: 'Default description' },
+              { toolId: 'catalog/search', name: 'Catalog Search', description: 'Default catalog' }
+            ]
+          }
+        },
+        templateMetadataLocale: 'en'
+      })
+    ).toMatchObject({
+      systemToolSet: {
+        toolList: [
+          { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' },
+          { toolId: 'catalog/search', name: '目录搜索', description: '斜线子工具描述' }
+        ]
+      }
+    });
+
+    expect(
+      mergeToolSetChildDescriptions({
+        savedToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [
+              { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' },
+              { toolId: 'catalog/search', name: '目录搜索', description: '斜线子工具描述' }
+            ]
+          }
+        },
+        templateToolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [
+              {
+                toolId: 'systemTool-metaso/metasoSearch',
+                name: 'Metaso Search',
+                description: 'Default description'
+              },
+              {
+                toolId: 'systemTool-metaso/catalog/search',
+                name: 'Catalog Search',
+                description: 'Default catalog'
+              }
+            ]
+          }
+        },
+        templateMetadataLocale: 'en'
+      })
+    ).toMatchObject({
+      systemToolSet: {
+        toolList: [
+          {
+            toolId: 'systemTool-metaso/metasoSearch',
+            name: '秘塔搜索',
+            description: '自定义描述'
+          },
+          {
+            toolId: 'systemTool-metaso/catalog/search',
+            name: '目录搜索',
+            description: '斜线子工具描述'
+          }
+        ]
+      }
+    });
+  });
 });
 
 describe('shouldUseLegacyToolDescriptionFallback', () => {

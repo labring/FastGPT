@@ -170,7 +170,7 @@ describe('getSystemToolRunTimeNodeFromSystemToolset', () => {
     overrides: Partial<{
       toolId: string;
       source: string;
-      toolList: { toolId: string; name: string; description?: string }[];
+      toolList: { toolId: string; name: string; description: string }[];
       inputs: FlowNodeInputItemType[];
       nodeId: string;
       version: string;
@@ -226,8 +226,11 @@ describe('getSystemToolRunTimeNodeFromSystemToolset', () => {
   });
 
   it('uses the localized child intro', async () => {
+    const legacyTool = { toolId: 'child-1', name: '', description: '' };
+    // 兼容历史缺少 description 的工具清单项
+    Reflect.deleteProperty(legacyTool, 'description');
     const toolSetNode = makeToolSetNode({
-      toolList: [{ toolId: 'child-1', name: '', description: undefined }],
+      toolList: [legacyTool],
       metadataLocale: 'zh-CN'
     });
     const inputSchema = {
@@ -575,5 +578,94 @@ describe('getSystemToolRunTimeNodeFromSystemToolset', () => {
       toolId: 'systemTool-toolset-1/child-1',
       source: 'debug:tmbId:tmb-1'
     });
+  });
+
+  it('uses fallback lang when metadataLocale is missing and self-heals legacy English child names', async () => {
+    const toolSetNode = makeToolSetNode({
+      toolId: 'systemTool-metaso',
+      toolList: [{ toolId: 'metasoSearch', name: 'Metaso Search', description: '自定义描述' }]
+    });
+    mockToolDetail([
+      {
+        id: 'metasoSearch',
+        name: { en: 'Metaso Search', 'zh-CN': '秘塔搜索' },
+        description: { en: 'Search web', 'zh-CN': '搜索网页' }
+      }
+    ]);
+
+    const result = await getSystemToolRunTimeNodeFromSystemToolset({
+      toolSetNode,
+      lang: 'zh-CN'
+    });
+
+    expect(mockGetSystemToolDetail).toHaveBeenCalledWith({
+      pluginId: 'systemTool-metaso',
+      lang: 'zh-CN',
+      source: 'system',
+      version: undefined,
+      fallbackLatestVersion: true
+    });
+    expect(result[0].name).toBe('秘塔搜索');
+    expect(result[0].intro).toBe('自定义描述');
+    expect(result[0].metadataLocale).toBe('zh-CN');
+  });
+
+  it('keeps pinned metadataLocale en name even when called with lang zh-CN', async () => {
+    const toolSetNode = makeToolSetNode({
+      toolId: 'systemTool-metaso',
+      metadataLocale: 'en',
+      toolList: [{ toolId: 'metasoSearch', name: 'Metaso Search', description: 'Custom desc' }]
+    });
+    mockToolDetail([
+      {
+        id: 'metasoSearch',
+        name: { en: 'Metaso Search', 'zh-CN': '秘塔搜索' },
+        description: { en: 'Search web', 'zh-CN': '搜索网页' }
+      }
+    ]);
+
+    const result = await getSystemToolRunTimeNodeFromSystemToolset({
+      toolSetNode,
+      lang: 'zh-CN'
+    });
+
+    expect(mockGetSystemToolDetail).toHaveBeenCalledWith({
+      pluginId: 'systemTool-metaso',
+      lang: 'en',
+      source: 'system',
+      version: undefined,
+      fallbackLatestVersion: true
+    });
+    expect(result[0].name).toBe('Metaso Search');
+    expect(result[0].metadataLocale).toBe('en');
+  });
+
+  it('preserves uncorrupted legacy Chinese child name when called with lang en', async () => {
+    const toolSetNode = makeToolSetNode({
+      toolId: 'systemTool-metaso',
+      toolList: [{ toolId: 'metasoSearch', name: '秘塔搜索', description: '中文描述' }]
+    });
+    mockToolDetail([
+      {
+        id: 'metasoSearch',
+        name: { en: 'Metaso Search', 'zh-CN': '秘塔搜索' },
+        description: { en: 'Search web', 'zh-CN': '搜索网页' }
+      }
+    ]);
+
+    const result = await getSystemToolRunTimeNodeFromSystemToolset({
+      toolSetNode,
+      lang: 'en'
+    });
+
+    expect(mockGetSystemToolDetail).toHaveBeenCalledWith({
+      pluginId: 'systemTool-metaso',
+      lang: 'en',
+      source: 'system',
+      version: undefined,
+      fallbackLatestVersion: true
+    });
+    expect(result[0].name).toBe('秘塔搜索');
+    expect(result[0].intro).toBe('中文描述');
   });
 });

@@ -56,7 +56,11 @@ import { getAppVersionList } from '@/web/core/app/api/version';
 import { getTeamToolVersions } from '@/web/core/plugin/team/api';
 import type { SystemToolVersionType } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import { isDebugToolSource, splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
+import {
+  isDebugToolSource,
+  mergeToolSetChildDescriptions,
+  splitCombineToolId
+} from '@fastgpt/global/core/app/tool/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import { getNodeToolSetList } from '../../WorkflowComponents/Flow/nodes/components/ToolSetList';
@@ -288,7 +292,7 @@ const canShowVersionSelect = (tool: FlowNodeTemplateType) => {
   return source !== AppToolSourceEnum.mcp && source !== AppToolSourceEnum.http;
 };
 
-const mergeConfiguredTool = ({
+export const mergeConfiguredTool = ({
   nextTool,
   prevTool,
   formValues
@@ -337,11 +341,22 @@ const mergeConfiguredTool = ({
     })
   };
 
+  const { metadataLocale: templateMetadataLocale, ...mergedToolRest } = mergedTool;
+  const toolConfig = mergedTool.toolConfig
+    ? mergeToolSetChildDescriptions({
+        savedToolConfig: prevTool.toolConfig,
+        templateToolConfig: mergedTool.toolConfig,
+        savedMetadataLocale: prevTool.metadataLocale,
+        templateMetadataLocale
+      })
+    : prevTool.toolConfig;
+
   return {
-    ...mergedTool,
+    ...mergedToolRest,
+    ...(prevTool.metadataLocale !== undefined ? { metadataLocale: prevTool.metadataLocale } : {}),
     name: prevTool.name ?? mergedTool.name,
     intro: prevTool.intro ?? mergedTool.intro,
-    metadataLocale: prevTool.metadataLocale ?? mergedTool.metadataLocale
+    ...(toolConfig !== undefined ? { toolConfig } : {})
   };
 };
 
@@ -874,7 +889,7 @@ const ToolVersionSelect = ({
         appId: tool.pluginId,
         versionId,
         source: tool.source,
-        lang: tool.metadataLocale ?? 'en'
+        ...(tool.metadataLocale ? { lang: tool.metadataLocale } : {})
       });
       const mergedTool = mergeConfiguredTool({
         nextTool,
