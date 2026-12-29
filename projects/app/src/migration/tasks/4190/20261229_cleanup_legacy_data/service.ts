@@ -7,30 +7,50 @@ import { extractMongoBsonNumber } from '@fastgpt/dal/db/mongo/query';
 import { getSharedMongoConnection } from '@fastgpt/dal/db/mongo/runtime';
 import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { get } from 'lodash-es';
 import { Types } from 'mongoose';
 import { z } from 'zod';
 
-const subscriptions = () => getSharedMongoConnection().connection.collection('team_subscriptions');
+const subscriptions = () =>
+  getSharedMongoConnection().connection.collection<Row>('team_subscriptions');
 const fields = ['maxUploadFileSize', 'maxUploadFileCount'] as const;
 const resourcePaths = ['uploadFileMaxSize', 'uploadFileMaxAmount'];
 const planPaths = Object.values(StandardSubLevelEnum).flatMap((level) =>
   fields.map((field) => `subPlans.standard.${level}.${field}`)
 );
-type Row = { _id: Types.ObjectId } & Partial<Record<(typeof fields)[number], unknown>>;
+type Row = { _id: Types.ObjectId | string } & Partial<Record<(typeof fields)[number], unknown>>;
 
 export const CheckpointSchema = z.object({
-  endId: ObjectIdSchema.nullable(),
-  lastId: ObjectIdSchema.nullable(),
+  ranges: z
+    .array(
+      z.object({
+        type: strictEnum(['string', 'objectId'], {
+          reason: '断点必须按原始 BSON 类型恢复订阅主键，否则会漏扫'
+        }),
+        endId: z.string(),
+        lastId: z.string().nullable()
+      })
+    )
+    .max(2),
   scanned: z.int().nonnegative(),
   updated: z.int().nonnegative()
 });
 type Checkpoint = z.infer<typeof CheckpointSchema>;
 
 // 只在迁移中读取原始小数。系统配置最小为 1，套餐与订阅允许 0 表示继承。
-const buildPatch = (source: unknown, paths: readonly string[], location: string, minimum = 0) => {
+const buildPatch = ({
+  source,
+  paths,
+  location,
+  minimum = 0
+}: {
+  source: unknown;
+  paths: readonly string[];
+  location: string;
+  minimum?: number;
+}) => {
   const changes: Record<string, number> = {};
   for (const path of paths) {
     const raw: unknown = get(source, path);
@@ -53,35 +73,43 @@ export const roundUploadConfigs = async (context: SystemMigrationContext): Promi
   runInTransaction(
     async (tx) => {
       const repo = resolveRepoInstance(SystemInstanceConfigRepoToken, getDbRuntime('mongo'));
-      const docs = await repo.findOverridesByDomains({ domains: ['resource', 'commercial'], tx });
+      let scanned = 0;
       let updated = 0;
-      for (const { _id, domain, revision, overrides } of docs) {
-        const setEntries =
-          domain === 'resource'
-            ? buildPatch(overrides, resourcePaths, 'system_instance_configs.resource', 1)
-            : buildPatch(overrides, planPaths, 'system_instance_configs.commercial');
+      for (const domain of ['resource', 'commercial'] as const) {
+        const doc = await repo.findRawByDomain({ domain, tx });
+        if (!doc) continue;
+        scanned++;
+        const setEntries = buildPatch({
+          source: doc.overrides,
+          paths: domain === 'resource' ? resourcePaths : planPaths,
+          location: `system_instance_configs.${domain}`,
+          minimum: domain === 'resource' ? 1 : 0
+        });
         if (!Object.keys(setEntries).length) continue;
         const result = await repo.compareAndSetOverridesByRevision({
-          data: { id: _id, domain, expectedRevision: revision, setEntries },
+          data: {
+            id: doc._id,
+            domain,
+            expectedRevision: doc.revision,
+            matchMissingRevision: doc.revision === undefined,
+            setEntries
+          },
           tx
         });
         if (result.matchedCount !== 1) throw new Error(`Concurrent config change: ${domain}`);
         updated++;
       }
-      const last = await subscriptions().findOne(
-        {},
-        {
-          projection: { _id: 1 },
-          sort: { _id: -1 },
-          session: unwrapMongoSession(tx)
-        }
-      );
-      const next = {
-        endId: last ? String(last._id) : null,
-        lastId: null,
-        scanned: docs.length,
-        updated
-      };
+
+      // Mongo 范围比较只匹配相同 BSON 类型。分别固定上界，避免相同十六进制值互相覆盖。
+      const ranges: Checkpoint['ranges'] = [];
+      for (const type of ['string', 'objectId'] as const) {
+        const last = await subscriptions().findOne(
+          { _id: { $type: type } },
+          { projection: { _id: 1 }, sort: { _id: -1 }, session: unwrapMongoSession(tx) }
+        );
+        if (last) ranges.push({ type, endId: String(last._id), lastId: null });
+      }
+      const next = { ranges, scanned, updated };
       context.signal.throwIfAborted();
       await context.saveCheckpoint(next, tx);
       return next;
@@ -90,7 +118,7 @@ export const roundUploadConfigs = async (context: SystemMigrationContext): Promi
   );
 
 const buildUpdate = (row: Row) => {
-  const changes = buildPatch(row, fields, String(row._id));
+  const changes = buildPatch({ source: row, paths: fields, location: String(row._id) });
   return Object.keys(changes).length
     ? [{ updateOne: { filter: { _id: row._id }, update: { $set: changes } } }]
     : [];
@@ -104,12 +132,14 @@ export const roundUploadLimitBatch = async (
   runInTransaction(
     async (tx) => {
       const session = unwrapMongoSession(tx);
+      const [range, ...remaining] = checkpoint.ranges;
+      const toId = (id: string) => (range.type === 'string' ? id : new Types.ObjectId(id));
       const rows = await subscriptions()
-        .find<Row>(
+        .find(
           {
             _id: {
-              $lte: new Types.ObjectId(checkpoint.endId!),
-              ...(checkpoint.lastId ? { $gt: new Types.ObjectId(checkpoint.lastId) } : {})
+              $lte: toId(range.endId),
+              ...(range.lastId !== null ? { $gt: toId(range.lastId) } : {})
             }
           },
           { projection: { _id: 1, maxUploadFileSize: 1, maxUploadFileCount: 1 }, session }
@@ -127,10 +157,12 @@ export const roundUploadLimitBatch = async (
         }
       }
 
+      const lastId = rows.at(-1)?._id.toString() ?? null;
       const next = {
-        ...checkpoint,
-        lastId:
-          rows.length < systemMigrationBatchSize ? checkpoint.endId : String(rows.at(-1)!._id),
+        ranges:
+          rows.length < systemMigrationBatchSize || lastId === range.endId
+            ? remaining
+            : [{ ...range, lastId }, ...remaining],
         scanned: checkpoint.scanned + rows.length,
         updated: checkpoint.updated + operations.length
       };

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
 import { cleanupLegacyData } from '@/migration/tasks/4190/20261229_cleanup_legacy_data';
@@ -32,16 +34,15 @@ const createContext = () => {
 };
 
 describe('cleanupLegacyData', () => {
-  it('rounds resource and plan settings once without replacing other configuration', async () => {
+  it('increments missing and zero revisions once while preserving unrelated settings', async () => {
     await configs().insertMany([
       {
         domain: 'resource',
-        revision: 5,
         overrides: { uploadFileMaxSize: 0.4, uploadFileMaxAmount: 3.5, maxFolderDepth: 7 }
       },
       {
         domain: 'commercial',
-        revision: 3,
+        revision: 0,
         overrides: {
           subPlans: {
             standard: {
@@ -57,11 +58,11 @@ describe('cleanupLegacyData', () => {
     expect(await cleanupLegacyData(createContext())).toEqual({ scanned: 2, updated: 2 });
     expect(await cleanupLegacyData(createContext())).toEqual({ scanned: 2, updated: 0 });
     expect(await configs().findOne({ domain: 'resource' })).toMatchObject({
-      revision: 6,
+      revision: 1,
       overrides: { uploadFileMaxSize: 1, uploadFileMaxAmount: 4, maxFolderDepth: 7 }
     });
     expect(await configs().findOne({ domain: 'commercial' })).toMatchObject({
-      revision: 4,
+      revision: 1,
       overrides: {
         subPlans: {
           standard: {
@@ -124,6 +125,34 @@ describe('cleanupLegacyData', () => {
       current: 4,
       total: 4
     });
+    expect(await cleanupLegacyData(createContext())).toEqual({ scanned: 4, updated: 0 });
+  });
+
+  it('resumes a string cursor and processes ObjectIds with the same hex values independently', async () => {
+    const context = createContext();
+    const teamId = new Types.ObjectId();
+    const sharedId = new Types.ObjectId();
+    const secondId = new Types.ObjectId().toHexString();
+    const lastId = new Types.ObjectId().toHexString();
+    const base = { teamId, type: 'standard', maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 };
+    const rows = connectionMongo.connection.collection<
+      typeof base & { _id: string | Types.ObjectId; currentSubLevel: string }
+    >('team_subscriptions');
+    await rows.insertMany([
+      { ...base, _id: sharedId.toHexString(), currentSubLevel: 'free' },
+      { ...base, _id: secondId, currentSubLevel: 'basic' },
+      { ...base, _id: lastId, currentSubLevel: 'advanced', maxUploadFileCount: -1 },
+      { ...base, _id: sharedId, currentSubLevel: 'custom', maxUploadFileSize: 4.5 }
+    ]);
+    await expect(cleanupLegacyData(context)).rejects.toThrow(`maxUploadFileCount at ${lastId}`);
+    expect(await rows.countDocuments({ maxUploadFileCount: 3 })).toBe(2);
+    await rows.updateOne({ _id: lastId }, { $set: { maxUploadFileCount: 2.5 } });
+    expect(await cleanupLegacyData(context)).toEqual({ scanned: 4, updated: 4 });
+    const plans = await injectRepo(TeamSubscriptionRepoToken).listByTeam({
+      teamId: String(teamId)
+    });
+    expect(plans.map((p) => p.maxUploadFileSize).sort()).toEqual([2, 2, 2, 5]);
+    expect(plans.every((p) => p.maxUploadFileCount === 3)).toBe(true);
     expect(await cleanupLegacyData(createContext())).toEqual({ scanned: 4, updated: 0 });
   });
 
