@@ -337,5 +337,6 @@
   "view_citations": "인용 보기",
   "sandbox_connection_closed": "샌드박스 연결이 종료되었습니다",
   "sandbox_invalid_file_name": "파일 이름이 올바르지 않습니다",
-  "processing_parallel_tools": "도구 {{count}}개 병렬 실행 중"
+  "processing_parallel_tools": "도구 {{count}}개 병렬 실행 중",
+  "file_expired_reupload": "파일이 만료되었습니다. 다시 업로드해 주세요"
 }

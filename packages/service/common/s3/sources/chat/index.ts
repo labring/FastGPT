@@ -15,16 +15,87 @@ import { S3TtlPrefixKeySchema } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { S3Buckets } from '../../config/constants';
 import { scheduleS3Deletion } from '../../utils';
 import path from 'path';
-import { createOpaqueS3FileKey, getS3ParsedPrefix, isOpaqueS3FileKey } from '../../opaqueKey';
+import { createOpaqueS3FileKey, getS3ParsedPrefix } from '../../opaqueKey';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createUploadConstraints } from '../../utils/uploadConstraints';
 import { encodeS3ObjectKeySegment } from '../../keySanitizer';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import { getLogger, LogCategories } from '../../../logger';
 import { s3AccessLinkService } from '../../accessLink/accessLinkService';
 import { resolveS3DownloadMimeFallbackExtension } from '../../accessLink/utils';
+import { isFileNotFoundError } from '../../utils/assert';
 
 const logger = getLogger(LogCategories.INFRA.S3);
+
+type ExternalChatFileMetadata = Awaited<ReturnType<S3PrivateBucket['getFileMetadata']>>;
+
+/**
+ * 核验聊天对象存在性并读取元数据：
+ * 对象明确缺失时立即抛出 `chatFileExpired`，阻止写入失效下载别名；
+ * 非 404 的瞬态存储异常仅记告警并降级返回 `undefined`，避免误判为文件已过期。
+ */
+const resolveExternalChatFileMetadata = (
+  source: Pick<S3PrivateBucket, 'getFileMetadata'>,
+  key: string
+): Promise<ExternalChatFileMetadata> =>
+  source.getFileMetadata(key).catch((error) => {
+    if (error === CommonErrEnum.fileNotFound || isFileNotFoundError(error)) {
+      throw createChatFileExpiredError(error);
+    }
+    logger.warn('Failed to resolve chat file metadata from S3', {
+      key,
+      error
+    });
+    return undefined;
+  });
+
+/**
+ * 按已核验的对象元数据签发聊天外链：
+ * 存在性检查已在上游独立完成；此处仅在入参未提供文件名或无法推导安全后缀时消费元数据补全。
+ */
+const signExternalChatFileURL = async (
+  source: Pick<S3PrivateBucket, 'createExternalUrl'>,
+  {
+    key,
+    expiredHours,
+    filename,
+    fileMetadata
+  }: {
+    key: string;
+    expiredHours: number;
+    filename?: string;
+    fileMetadata: ExternalChatFileMetadata;
+  }
+) => {
+  const resolvedFilename = filename || fileMetadata?.filename;
+  // 复用 SDK 安全后缀规则判断是否已能从 filename 或 objectKey 推导后缀；
+  // 推导为空（例如无后缀展示名 cover / png、纯数字后缀或无后缀历史 key）时消费 S3 元数据补充真实后缀。
+  const needsMimeExtensionFallback = !s3AccessLinkService.resolveDownloadExtension({
+    filename,
+    objectKey: key
+  });
+  const fallbackExtension = needsMimeExtensionFallback
+    ? resolveS3DownloadMimeFallbackExtension(fileMetadata?.contentType) ||
+      (fileMetadata?.filename
+        ? s3AccessLinkService.resolveDownloadExtension({
+            filename: fileMetadata.filename,
+            objectKey: key
+          })
+        : '')
+    : '';
+
+  const externalUrl = await source.createExternalUrl({
+    key,
+    expiredHours,
+    filename: resolvedFilename,
+    ...(fallbackExtension ? { fallbackExtension } : {})
+  });
+  return {
+    ...externalUrl,
+    ...(resolvedFilename ? { filename: resolvedFilename } : {})
+  };
+};
 const getChatFileScope = ({
   sourceType,
   sourceId,
@@ -116,49 +187,17 @@ export class S3ChatSource extends S3PrivateBucket {
     filename?: string;
   }) {
     const { key, expiredHours = 1, external = false, filename } = params; // 默认一个小时
-    const needsFilenameMetadata = isOpaqueS3FileKey(key) && !filename;
-    // 复用 SDK 安全后缀规则判断是否已能从 filename 或 objectKey 推导后缀；
-    // 推导为空（例如无后缀展示名 cover / png、纯数字后缀或无后缀历史 key）时读取 S3 元数据以补充真实后缀。
-    const needsMimeExtensionFallback = !s3AccessLinkService.resolveDownloadExtension({
-      filename,
-      objectKey: key
-    });
-    const fileMetadata =
-      external && (needsFilenameMetadata || needsMimeExtensionFallback)
-        ? await this.getFileMetadata(key).catch((error) => {
-            if (error !== CommonErrEnum.fileNotFound) {
-              logger.warn('Failed to resolve chat file metadata from S3', {
-                key,
-                error
-              });
-            }
-            return undefined;
-          })
-        : undefined;
-
-    if (external) {
-      const resolvedFilename = filename || fileMetadata?.filename;
-      const fallbackExtension =
-        resolveS3DownloadMimeFallbackExtension(fileMetadata?.contentType) ||
-        (fileMetadata?.filename
-          ? s3AccessLinkService.resolveDownloadExtension({
-              filename: fileMetadata.filename,
-              objectKey: key
-            })
-          : '');
-
-      const externalUrl = await this.createExternalUrl({
-        key,
-        expiredHours,
-        filename: resolvedFilename,
-        ...(fallbackExtension ? { fallbackExtension } : {})
-      });
-      return {
-        ...externalUrl,
-        ...(resolvedFilename ? { filename: resolvedFilename } : {})
-      };
+    if (!external) {
+      return await this.createPreviewUrl({ key, expiredHours });
     }
-    return await this.createPreviewUrl({ key, expiredHours });
+
+    const fileMetadata = await resolveExternalChatFileMetadata(this, key);
+    return signExternalChatFileURL(this, {
+      key,
+      expiredHours,
+      filename,
+      fileMetadata
+    });
   }
 
   async createUploadChatFileURL(params: CheckChatFileKeys) {
@@ -348,19 +387,41 @@ export const createChatFilePreviewUrlGetter = (options?: {
   expiredHours?: number;
 }): S3ChatFilePreviewUrlGetter => {
   const s3ChatSource = getS3ChatSource();
+  const expiredHours = options?.expiredHours ?? 1;
   const resolvedFilenames = new Map<string, string>();
+  const metadataByKey = new Map<string, Promise<ExternalChatFileMetadata>>();
+  const urlByKeyAndFilename = new Map<string, Promise<string>>();
 
-  const getter: S3ChatFilePreviewUrlGetter = async (key: string, filename?: string) => {
-    const res = await s3ChatSource.createGetChatFileURL({
-      key,
-      external: true,
-      ...(filename ? { filename } : {}),
-      ...options
-    });
-    if ('filename' in res && typeof res.filename === 'string' && res.filename) {
-      resolvedFilenames.set(key, res.filename);
-    }
-    return res.url;
+  const getCachedMetadata = (key: string) => {
+    const cached = metadataByKey.get(key);
+    if (cached) return cached;
+
+    const pending = resolveExternalChatFileMetadata(s3ChatSource, key);
+    metadataByKey.set(key, pending);
+    return pending;
+  };
+
+  const getter: S3ChatFilePreviewUrlGetter = (key: string, filename?: string) => {
+    const cacheKey = `${key}\0${filename ?? ''}`;
+    const cachedUrl = urlByKeyAndFilename.get(cacheKey);
+    if (cachedUrl) return cachedUrl;
+
+    const pendingUrl = (async () => {
+      const res = await signExternalChatFileURL(s3ChatSource, {
+        key,
+        expiredHours,
+        filename,
+        fileMetadata: await getCachedMetadata(key)
+      });
+
+      if ('filename' in res && typeof res.filename === 'string' && res.filename) {
+        resolvedFilenames.set(key, res.filename);
+      }
+      return res.url;
+    })();
+
+    urlByKeyAndFilename.set(cacheKey, pendingUrl);
+    return pendingUrl;
   };
   getter.getResolvedFilename = (key: string) => resolvedFilenames.get(key);
 

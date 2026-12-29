@@ -21,10 +21,8 @@ async function handler(
 ): Promise<GetOAuthAuthorizeResponse> {
   assertOAuthRequestMethod({ req, res, method: 'GET' });
   await assertOAuthRateLimit({
-    id: 'oauth-authorize-query',
-    ip: getClientIpFromRequest(req),
-    limit: 60,
-    seconds: 60
+    policy: 'oauth-authorize-query',
+    ip: getClientIpFromRequest(req)
   });
 
   const identity = await authOAuthBrowserConsent(req);

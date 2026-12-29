@@ -55,6 +55,7 @@ import {
   recordSandboxPvcResizeFailed,
   recordSandboxRuntimeFailed,
   recordSandboxRuntimeSelfHealed,
+  recordSandboxVolumeMissingEvent,
   resetSandboxEventDedupeForTest,
   SANDBOX_LOG_MESSAGES
 } from '@fastgpt/service/core/ai/sandbox/observability/events';
@@ -420,5 +421,65 @@ describe('sandbox observability events', () => {
       context: { sandboxId: 'sbx-nested' }
     });
     expect(mocks.recordAdmissionMetric).toHaveBeenCalledTimes(2);
+  });
+
+  it('records structured volume-missing warning logs and ops_events entries', async () => {
+    recordSandboxVolumeMissingEvent({
+      operation: 'self_heal',
+      fallbackAction: 'restore_from_archive',
+      previousStatus: 'running',
+      resource: {
+        sandboxId: 'sbx-pvc-lost',
+        teamId: 'team-1',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        userId: 'user-1'
+      },
+      claimName: 'fastgpt-session-sbx-pvc-lost-0',
+      instanceId: 'pod-dead-1',
+      archive: {
+        objectKey: 'sandbox/archive-v2/sbx-pvc-lost/gen2.tar.zst',
+        generation: 'gen2',
+        sizeBytes: 2048
+      }
+    });
+    await flushMicrotasks();
+
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      SANDBOX_LOG_MESSAGES.volumeMissingWakeupFallbackArchive,
+      expect.objectContaining({
+        operation: 'self_heal',
+        errorCategory: 'volume_error',
+        fallbackAction: 'restore_from_archive',
+        previousStatus: 'running',
+        hasValidArchive: true,
+        runtime: 'kubernetes',
+        sandboxId: 'sbx-pvc-lost',
+        instanceId: 'pod-dead-1',
+        claimName: 'fastgpt-session-sbx-pvc-lost-0',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        teamId: 'team-1',
+        userId: 'user-1',
+        archiveObjectKey: 'sandbox/archive-v2/sbx-pvc-lost/gen2.tar.zst',
+        archiveGeneration: 'gen2',
+        archiveSizeBytes: 2048
+      })
+    );
+    expect(mocks.repoCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        domain: 'sandbox',
+        level: 'warn',
+        operation: 'self_heal',
+        category: 'volume_error',
+        resourceType: 'sandbox',
+        resourceId: 'sbx-pvc-lost',
+        detail: expect.objectContaining({
+          previousStatus: 'running',
+          instanceId: 'pod-dead-1',
+          claimName: 'fastgpt-session-sbx-pvc-lost-0'
+        })
+      })
+    });
   });
 });

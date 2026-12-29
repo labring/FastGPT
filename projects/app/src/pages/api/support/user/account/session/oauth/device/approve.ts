@@ -19,10 +19,8 @@ async function handler(
 ): Promise<void> {
   assertOAuthRequestMethod({ req, res, method: 'POST' });
   await assertOAuthRateLimit({
-    id: 'oauth-device-approve',
-    ip: getClientIpFromRequest(req),
-    limit: 60,
-    seconds: 60
+    policy: 'oauth-device-approve',
+    ip: getClientIpFromRequest(req)
   });
 
   const identity = await authOAuthBrowserApproval(req);

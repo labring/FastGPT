@@ -31,6 +31,7 @@ import { createExternalHttpFileSource, createS3FileSource } from '../../common/f
 import {
   prepareChatFiles,
   parseUrlToChatFileType,
+  rethrowChatFileReadError,
   validateChatFileInput,
   type FilePreparationContext
 } from './file/service';
@@ -444,9 +445,11 @@ export const getFileInfoFromUrl = async ({
   if (isShortChatFile && shortDownloadAccess) {
     const bucket = global.s3BucketMap?.[S3Buckets.private];
     if (!bucket) throw new Error('Private S3 bucket is not initialized');
-    const metadata = await bucket.client.getObjectMetadata({
-      key: shortDownloadAccess.objectKey
-    });
+    const metadata = await bucket.client
+      .getObjectMetadata({
+        key: shortDownloadAccess.objectKey
+      })
+      .catch(rethrowChatFileReadError);
     const sizeBytes = metadata?.contentLength;
     if (typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
       throw new Error('Chat file object has invalid metadata');
@@ -463,10 +466,12 @@ export const getFileInfoFromUrl = async ({
           contentType: shortDownloadAccess.responseContentType || metadata.contentType
         },
         getStream: async (signal) => {
-          const response = await bucket.client.downloadObject({
-            key: shortDownloadAccess.objectKey,
-            abortSignal: signal
-          });
+          const response = await bucket.client
+            .downloadObject({
+              key: shortDownloadAccess.objectKey,
+              abortSignal: signal
+            })
+            .catch(rethrowChatFileReadError);
           if (!response.body) throw new Error('Chat file object has no body');
           return response.body;
         }

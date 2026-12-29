@@ -13,7 +13,7 @@ import { OAuthGrantCache } from '@fastgpt/dal/redis/session/oauth/oauthGrant';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
 import { serviceEnv } from '../../../env';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { checkIPRateLimit } from '../../../common/rateLimit/interface/ip';
+import { checkIPRateLimit, type IpRateLimitPolicy } from '../../../common/rateLimit/interface/ip';
 import { isRequestFromTrustedProxy } from '../../../common/security/clientIp';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { getZodParseErrorInputSource } from '../../../common/zod/requestParseError';
@@ -171,18 +171,14 @@ export const assertOAuthRequestMethod = ({
 };
 
 /** OAuth API 统一限频守卫。 */
-export const assertOAuthRateLimit = async (params: {
-  id: string;
+export const assertOAuthRateLimit = async ({
+  policy,
+  ip
+}: {
+  policy: Extract<IpRateLimitPolicy, `oauth-${string}`>;
   ip: string | undefined;
-  limit: number;
-  seconds: number;
 }) => {
-  const allowed = await checkIPRateLimit({
-    id: params.id,
-    ip: params.ip ?? 'unknown',
-    limit: params.limit,
-    seconds: params.seconds
-  });
+  const allowed = await checkIPRateLimit({ policy, ip: ip ?? 'unknown' });
   if (!allowed) {
     throw new Error(ERROR_ENUM.tooManyRequest);
   }

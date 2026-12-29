@@ -2,22 +2,29 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { defineRateLimitInterface } from '../core';
 import { RateLimitSceneEnum } from '../type';
 
-export type CheckIPRateLimitParams = {
-  id: string;
-  ip: string;
-  limit: number;
-  seconds: number;
-  increment?: number;
-};
+/** 策略名也是 Redis 键的一部分。计数和 HTTP 超限提示共用同一份额度与窗口。 */
+export const ipRateLimitConfig = {
+  'wechat-login-qrcode': { limit: 10, seconds: 60 },
+  'puzzle-create': { limit: 30, seconds: 60 },
+  'puzzle-verify': { limit: 60, seconds: 60 },
+  'session-refresh': { limit: 120, seconds: 60 },
+  'oauth-device-code': { limit: 30, seconds: 60 },
+  'oauth-authorize-query': { limit: 60, seconds: 60 },
+  'oauth-authorize-approve': { limit: 60, seconds: 60 },
+  'oauth-device-query': { limit: 60, seconds: 60 },
+  'oauth-device-approve': { limit: 60, seconds: 60 },
+  'oauth-token': { limit: 120, seconds: 60 }
+} as const;
 
-const ipRateLimit = defineRateLimitInterface<CheckIPRateLimitParams>({
+export type IpRateLimitPolicy = keyof typeof ipRateLimitConfig;
+
+const ipRateLimit = defineRateLimitInterface<{ policy: IpRateLimitPolicy; ip: string }>({
   scene: RateLimitSceneEnum.Ip,
-  policy: ({ id }) => id,
+  policy: ({ policy }) => policy,
   failureMode: 'open',
   getKeySegments: ({ ip }) => ['ip', ip],
-  getLimit: ({ limit }) => limit,
-  getWindowSeconds: ({ seconds }) => seconds,
-  getIncrement: ({ increment }) => increment ?? 1,
+  getLimit: ({ policy }) => ipRateLimitConfig[policy].limit,
+  getWindowSeconds: ({ policy }) => ipRateLimitConfig[policy].seconds,
   createError: () => ERROR_ENUM.tooManyRequest
 });
 

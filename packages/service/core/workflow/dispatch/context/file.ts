@@ -1,5 +1,6 @@
 import type { AuthorizedFileManifestItem } from '@fastgpt/dal/redis/workflow/runPayload';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import {
   ChatFileTypeEnum,
   ChatRoleEnum,
@@ -43,6 +44,7 @@ import type { RawChatFileValue } from '../../../chat/fileStoreValue';
 import {
   parseUrlToChatFileType,
   prepareChatFiles,
+  rethrowChatFileReadError,
   type ChatFileInput,
   type PreparedChatFile
 } from '../../../chat/file/service';
@@ -547,7 +549,22 @@ export const fromAuthorizedManifest = ({
           return;
         }
         assertAuthorizedKey(fileKey);
-        const modelUrl = await getPreviewUrl(fileKey);
+        const modelUrl = await (async () => {
+          try {
+            return await getPreviewUrl(fileKey);
+          } catch (error) {
+            // 历史消息中已过期/缺失的文件不应阻断新轮次对话；当前输入文件则原样抛出可读过期提示。
+            if (source === 'history' && isChatFileExpiredError(error)) {
+              logger.warn('Skip unavailable workflow history file', {
+                key: fileKey,
+                message: error instanceof Error ? error.message : String(error)
+              });
+              return;
+            }
+            throw error;
+          }
+        })();
+        if (!modelUrl) return;
 
         return {
           identity: `chat:${fileKey}`,
@@ -677,7 +694,9 @@ export const fromAuthorizedManifest = ({
       if (!bucket) throw new Error('Private S3 bucket is not initialized');
       const objectKey = ref.source.objectKey;
 
-      const metadata = await bucket.client.getObjectMetadata({ key: objectKey });
+      const metadata = await bucket.client
+        .getObjectMetadata({ key: objectKey })
+        .catch(rethrowChatFileReadError);
       const sizeBytes = metadata?.contentLength;
       if (typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
         throw new Error('Workflow file object has invalid metadata');
@@ -695,10 +714,12 @@ export const fromAuthorizedManifest = ({
             contentType: metadata.contentType
           },
           getStream: async (signal) => {
-            const response = await bucket.client.downloadObject({
-              key: objectKey,
-              abortSignal: signal
-            });
+            const response = await bucket.client
+              .downloadObject({
+                key: objectKey,
+                abortSignal: signal
+              })
+              .catch(rethrowChatFileReadError);
             if (!response.body) throw new Error('Workflow file object has no body');
             return response.body;
           }

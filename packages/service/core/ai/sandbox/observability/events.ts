@@ -1,7 +1,7 @@
 /**
  * Agent Sandbox 统一结构化日志与异常事件持久化（`ops_events`，`domain: 'sandbox'`，`datasource: 'log'`）。
  *
- * - 统一收口全部 8 条 SigNoz 稳定 `body.__log_message` 与脱敏字段，绝不透传裸 `CommandExecutionError` 或 `rawBody`；
+ * - 统一收口全部 SigNoz 稳定 `body.__log_message` 与脱敏字段，绝不透传裸 `CommandExecutionError` 或 `rawBody`；
  * - 硬失败、`self_heal` 与孤儿 GC 命中 100% 实时非阻塞直写；高频准入拦截 `warn` 在 100% 精确记录 OTel Metrics 后，
  *   对日志与落库执行极简 60s 进程内去重（有界 Map，无定时器/无退出冲刷/无尾事件补偿）；
  * - 全部 DB 写入外包 `try/catch` Fail-open，绝不阻断沙盒主链路。
@@ -44,7 +44,14 @@ export const SANDBOX_LOG_MESSAGES = {
   admissionRejected: 'Sandbox admission rejected',
   orphanReconciled: 'Sandbox orphan reconciled',
   orphanReconciliationFailed: 'Sandbox orphan reconciliation failed',
-  pvcResizeFailed: 'Sandbox PVC resize failed'
+  pvcResizeFailed: 'Sandbox PVC resize failed',
+  volumeMissingWakeupFallbackArchive:
+    'Sandbox volume missing on wake-up; falling back to S3 archive',
+  volumeMissingWakeupRecreateEmpty:
+    'Sandbox volume missing without archive; recreating empty volume',
+  volumeMissingArchivePreserve: 'Sandbox volume missing on archive; preserving existing S3 archive',
+  volumeMissingArchiveCleanupEmpty:
+    'Sandbox volume missing on archive without backup; cleaning up empty instance'
 } as const;
 
 export type SandboxEventIdentityContext = {
@@ -569,6 +576,69 @@ export const recordSandboxPvcResizeFailed = (params: {
     durationMs: params.durationMs,
     extraLogFields: params.extraLogFields,
     sourceError: params.error
+  });
+};
+
+export type SandboxVolumeMissingFallbackAction =
+  | 'restore_from_archive'
+  | 'recreate_empty_volume'
+  | 'preserve_archive'
+  | 'cleanup_unarchived';
+
+const volumeMissingLogMessageByAction: Record<SandboxVolumeMissingFallbackAction, string> = {
+  restore_from_archive: SANDBOX_LOG_MESSAGES.volumeMissingWakeupFallbackArchive,
+  recreate_empty_volume: SANDBOX_LOG_MESSAGES.volumeMissingWakeupRecreateEmpty,
+  preserve_archive: SANDBOX_LOG_MESSAGES.volumeMissingArchivePreserve,
+  cleanup_unarchived: SANDBOX_LOG_MESSAGES.volumeMissingArchiveCleanupEmpty
+};
+
+/**
+ * 记录温态持久卷在 volume-manager 确认不存在（404）后的容灾处理事件：
+ * - 使用 `SANDBOX_LOG_MESSAGES` 中的 4 条稳定文案锚点写入结构化 `warn` 日志并异步持久化到 `ops_events`（`category: 'volume_error'`，fail-open）；
+ * - 仅在后端可观测与审计侧记录，不新增封闭枚举，不改变前端 UI 或对外响应协议。
+ */
+export const recordSandboxVolumeMissingEvent = (params: {
+  operation: Extract<SandboxEventOperation, 'self_heal' | 'archive'>;
+  fallbackAction: SandboxVolumeMissingFallbackAction;
+  previousStatus: string;
+  resource: SandboxEventResourceSnapshot;
+  claimName: string;
+  instanceId?: string;
+  archive?: {
+    objectKey: string;
+    generation?: string;
+    sizeBytes: number;
+  };
+}): void => {
+  const logMessage = volumeMissingLogMessageByAction[params.fallbackAction];
+  const archive = params.archive;
+  const detailSuffix = archive
+    ? ` (claimName=${params.claimName}, archiveObjectKey=${archive.objectKey}, archiveSizeBytes=${archive.sizeBytes})`
+    : ` (claimName=${params.claimName})`;
+
+  emitSandboxEvent({
+    logMessage,
+    level: 'warn',
+    operation: params.operation,
+    errorCategory: 'volume_error',
+    previousStatus: params.previousStatus,
+    message: `${logMessage}${detailSuffix}`,
+    context: {
+      ...extractResourceContext(params.resource),
+      claimName: params.claimName,
+      ...(params.instanceId ? { instanceId: params.instanceId } : {})
+    },
+    extraLogFields: {
+      fallbackAction: params.fallbackAction,
+      hasValidArchive: Boolean(archive),
+      ...(archive
+        ? {
+            archiveObjectKey: archive.objectKey,
+            ...(archive.generation ? { archiveGeneration: archive.generation } : {}),
+            archiveSizeBytes: archive.sizeBytes
+          }
+        : {})
+    }
   });
 };
 

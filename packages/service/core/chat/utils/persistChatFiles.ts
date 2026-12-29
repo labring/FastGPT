@@ -1,8 +1,27 @@
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { S3TtlClaimedForDeletionError } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import { removeS3TTL } from '../../../common/s3/utils';
+
+/**
+ * 将对话附件转正阶段命中的 TTL 回收认领异常收敛为可读业务错误。
+ * 仅在预创建、普通收尾与交互提交的对外错误出口调用，保持底层事务异常契约与未知提交结果语义不变。
+ */
+export const toChatFilePersistError = (error: unknown): unknown => {
+  if (
+    error instanceof S3TtlClaimedForDeletionError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      'name' in error &&
+      error.name === 'S3TtlClaimedForDeletionError')
+  ) {
+    return createChatFileExpiredError(error);
+  }
+  return error;
+};
 
 /** 是否是文件对象，且包含 key */
 const isFileValueWithKey = (file: unknown): file is { key: string } =>

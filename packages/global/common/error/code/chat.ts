@@ -7,7 +7,8 @@ export enum ChatErrEnum {
   chatIsGenerating = 'chatIsGenerating',
   chatEntryModerationBlocked = 'chatEntryModerationBlocked',
   chatInterruptExpired = 'chatInterruptExpired',
-  chatInterruptVersionChanged = 'chatInterruptVersionChanged'
+  chatInterruptVersionChanged = 'chatInterruptVersionChanged',
+  chatFileExpired = 'chatFileExpired'
 }
 const errList: Array<{
   statusText: ChatErrEnum;
@@ -38,6 +39,11 @@ const errList: Array<{
     statusText: ChatErrEnum.chatInterruptVersionChanged,
     message: i18nT('chat:interactive.error.version_changed'),
     httpStatus: 409
+  },
+  {
+    statusText: ChatErrEnum.chatFileExpired,
+    message: i18nT('chat:file_expired_reupload'),
+    httpStatus: 404
   }
 ];
 export default errList.reduce((acc, cur, index) => {

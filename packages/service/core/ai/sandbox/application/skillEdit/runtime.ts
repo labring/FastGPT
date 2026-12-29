@@ -57,7 +57,8 @@ import {
   preparePackageMirrors,
   prepareWorkDirectory,
   prepareSandbox,
-  type SandboxPrepareContext
+  type SandboxPrepareContext,
+  type SandboxPrepareStep
 } from '../runtime/prepare';
 import { deploySkillPackage } from '../runtime/skill/prepare';
 import { withAgentSandboxLease } from '../runtime/entrypoint';
@@ -240,29 +241,56 @@ export async function initSkillEditRuntimeSandbox({
             },
             {
               createConfig,
-              onUpgrade: reportCreating
+              onUpgrade: reportCreating,
+              allowUnsyncedSkillEdit: true
             }
           );
           runtimeState.client = client;
           lease.assertValid();
 
           const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
-          const latestInstance = await sandboxRepo.findBySandboxIdAndSource({
-            sandboxId: sessionId,
-            sourceType: ChatSourceTypeEnum.skillEdit,
-            sourceId: skillId
-          });
-          if (latestInstance?.versionId) {
+          const readLatestInstance = () =>
+            sandboxRepo.findBySandboxIdAndSource({
+              sandboxId: sessionId,
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: skillId
+            });
+          const initialSandbox = client.opensandbox;
+          const initialSandboxId = initialSandbox.id;
+          const initialInstance = await readLatestInstance();
+          if (initialInstance?.versionId || initialInstance?.storage?.archive) {
             runtimeState.shouldCleanupOnFailure = false;
           }
-          const effectiveInstance = latestInstance ?? existingInstance;
-          const shouldUnzipFromS3 =
-            !effectiveInstance || effectiveInstance.versionId !== targetVersionId;
-          const shouldCleanWorkspaceBeforeDeploy = Boolean(
-            existingInstance || latestInstance?.versionId
-          );
 
-          if (shouldUnzipFromS3) {
+          // 将是否需要从 S3 部署目标版本的判定放入 prepareSandbox 重放步骤内：
+          // 若准备目录阶段发生容器失效并伴随丢卷自愈（已清空 versionId），新容器重放时实时重查并强制部署目标版本。
+          let usedInitialSnapshot = false;
+          const syncSkillPackageStep: SandboxPrepareStep<SandboxPrepareContext> = async (
+            stepContext
+          ) => {
+            const sameInitialContainer = initialSandboxId
+              ? stepContext.sandbox.id === initialSandboxId
+              : stepContext.sandbox === initialSandbox;
+            const latestInstance =
+              sameInitialContainer && !usedInitialSnapshot
+                ? initialInstance
+                : await readLatestInstance();
+            usedInitialSnapshot = true;
+            if (latestInstance?.versionId || latestInstance?.storage?.archive) {
+              runtimeState.shouldCleanupOnFailure = false;
+            }
+            const effectiveInstance = latestInstance ?? existingInstance;
+            if (effectiveInstance && effectiveInstance.versionId === targetVersionId) {
+              addLog.info(
+                '[Sandbox] Skill sandbox resumed with existing volume, skip initial S3 download/unzip',
+                { sandboxId: sessionId }
+              );
+              return stepContext;
+            }
+
+            const shouldCleanWorkspaceBeforeDeploy = Boolean(
+              existingInstance || latestInstance?.versionId || latestInstance?.storage?.archive
+            );
             if (shouldCleanWorkspaceBeforeDeploy && effectiveInstance?.versionId) {
               // 清空工作区前先置空已部署版本标记，防止清空后解压失败导致回切旧版本跳过重解压。
               await sandboxRepo.updateRunningBySandboxId({
@@ -274,31 +302,23 @@ export async function initSkillEditRuntimeSandbox({
                 versionId: ''
               });
             }
-            const prepareSteps = [
-              preparePackageMirrors(),
-              prepareWorkDirectory(),
-              ...(shouldCleanWorkspaceBeforeDeploy ? [emptyWorkDirectory()] : []),
-              deploySkillPackage({
-                storageKey: currentVersion.storageKey,
-                skillsRootPath,
-                onProgress: reportProgress(sessionId)
-              })
-            ];
 
-            await prepareSandbox(prepareContext(client, lease), ...prepareSteps);
-          } else {
-            addLog.info(
-              '[Sandbox] Skill sandbox resumed with existing volume, skip initial S3 download/unzip',
-              {
-                sandboxId: sessionId
-              }
-            );
-            await prepareSandbox(
-              prepareContext(client, lease),
-              preparePackageMirrors(),
-              prepareWorkDirectory()
-            );
-          }
+            const cleanedContext = shouldCleanWorkspaceBeforeDeploy
+              ? await emptyWorkDirectory()(stepContext)
+              : stepContext;
+            return deploySkillPackage({
+              storageKey: currentVersion.storageKey,
+              skillsRootPath,
+              onProgress: reportProgress(sessionId)
+            })(cleanedContext);
+          };
+
+          await prepareSandbox(
+            prepareContext(client, lease),
+            preparePackageMirrors(),
+            prepareWorkDirectory(),
+            syncSkillPackageStep
+          );
 
           lease.assertValid();
           const newSandboxDoc = await sandboxRepo.updateRunningBySandboxId({
@@ -570,11 +590,7 @@ export async function getRunningSkillEditSandbox(params: { skillId: string; team
     status: SandboxStatusEnum.running
   });
 
-  if (!sandboxInfo) {
-    return;
-  }
-
-  if (sandboxInfo.teamId !== params.teamId) {
+  if (!sandboxInfo || sandboxInfo.teamId !== params.teamId || !sandboxInfo.versionId) {
     return;
   }
 
@@ -604,36 +620,62 @@ export async function streamSkillEditWorkspaceZip(params: {
     signal: params.signal,
     fn: async (lease) => {
       await params.onLeaseAcquired?.();
-      let sandboxInfo = await getRunningSkillEditSandbox(params);
-      if (!sandboxInfo) {
+      const isEditSandboxNotRunningError = (error: unknown) =>
+        error instanceof UserError && error.message === SkillErrEnum.editSandboxNotRunning;
+
+      const initAndLoadSandbox = async () => {
         const context = await getSkillEditRuntimeContext(params);
         await initSkillEditRuntimeSandbox({ context });
-        sandboxInfo = await getRunningSkillEditSandbox(params);
-        if (!sandboxInfo) {
+        const synced = await getRunningSkillEditSandbox(params);
+        if (!synced) {
           throw new UserError(SkillErrEnum.editSandboxNotRunning);
         }
-      }
+        return synced;
+      };
+
+      let sandboxInfo = (await getRunningSkillEditSandbox(params)) ?? (await initAndLoadSandbox());
       params.signal?.throwIfAborted();
       const packSignal = params.signal
         ? AbortSignal.any([lease.signal, params.signal])
         : lease.signal;
 
-      const client = await getSandboxClient({
-        sandboxId: sandboxInfo.sandboxId,
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        sourceId: params.skillId,
-        userId: ChatSourceTypeEnum.skillEdit,
-        chatId: EDIT_DEBUG_SANDBOX_CHAT_ID
-      });
+      const openClientAndPackStream = async () => {
+        const activeClient = await getSandboxClient({
+          sandboxId: sandboxInfo.sandboxId,
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: params.skillId,
+          userId: ChatSourceTypeEnum.skillEdit,
+          chatId: EDIT_DEBUG_SANDBOX_CHAT_ID
+        });
+        try {
+          const stream = await activeClient.runWithRecovery(() =>
+            openSkillEditPackStream({
+              sandbox: activeClient.opensandbox,
+              signal: packSignal,
+              applyIgnoreRules: false
+            })
+          );
+          return { activeClient, stream };
+        } catch (error) {
+          await disconnectSandbox(activeClient.opensandbox);
+          throw error;
+        }
+      };
+
+      let client: SandboxClient | null = null;
       let tarZstStream: Readable | null = null;
       try {
-        tarZstStream = await client.runWithRecovery(() =>
-          openSkillEditPackStream({
-            sandbox: client.opensandbox,
-            signal: packSignal,
-            applyIgnoreRules: false
-          })
-        );
+        try {
+          ({ activeClient: client, stream: tarZstStream } = await openClientAndPackStream());
+        } catch (error) {
+          // 激活或断连自愈阶段若因丢卷清空 versionId 被 runtime 统一拦截，在当前可重入租约内重新初始化同步权威版本后再导出。
+          if (!isEditSandboxNotRunningError(error)) {
+            throw error;
+          }
+          params.signal?.throwIfAborted();
+          sandboxInfo = await initAndLoadSandbox();
+          ({ activeClient: client, stream: tarZstStream } = await openClientAndPackStream());
+        }
 
         const streamController = new AbortController();
         const effectiveSignal = AbortSignal.any([packSignal, streamController.signal]);
@@ -700,7 +742,9 @@ export async function streamSkillEditWorkspaceZip(params: {
         throw mapped;
       } finally {
         tarZstStream?.destroy();
-        await disconnectSandbox(client.opensandbox);
+        if (client) {
+          await disconnectSandbox(client.opensandbox);
+        }
       }
     }
   });
