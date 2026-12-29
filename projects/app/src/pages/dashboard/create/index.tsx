@@ -44,6 +44,7 @@ import { headerValue2StoreHeader } from '@/components/common/secret/HeaderAuthCo
 import type { McpToolConfigType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import AppTypeCard from '@/pageComponents/app/create/AppTypeCard';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import {
@@ -80,6 +81,8 @@ const CreateAppsPage = () => {
   const { t } = useSafeTranslation();
   const router = useRouter();
   const { isPc } = useSystem();
+  const { feConfigs, initd } = useSystemStore();
+  const showTemplates = initd && !!feConfigs.isPlus;
   const { query } = router;
   const { parentId, appType } = query;
 
@@ -93,6 +96,7 @@ const CreateAppsPage = () => {
     () => getTemplateMarketItemList({ isQuickTemplate: true, type: selectedAppType }),
     {
       manual: false,
+      ready: showTemplates,
       refreshDeps: [selectedAppType]
     }
   );
@@ -320,7 +324,7 @@ const CreateAppsPage = () => {
               )}
             </Flex>
           </Box>
-          {templateData?.list && templateData.list.length > 0 && (
+          {showTemplates && templateData?.list && templateData.list.length > 0 && (
             <Box>
               <Flex justifyContent={'space-between'} mb={2.5}>
                 <Box color={'myGray.900'} fontWeight={'medium'}>
