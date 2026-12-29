@@ -21,6 +21,7 @@ const require = createRequire(import.meta.url);
 const _OriginalFunction = Function;
 const _JSONParse = JSON.parse.bind(JSON);
 const _JSONStringify = JSON.stringify.bind(JSON);
+const _StringReplace = String.prototype.replace;
 const _ObjectFreeze = Object.freeze;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -518,6 +519,11 @@ function writeLine(obj: any): void {
       workerRecycle: 'output_serialize'
     });
   }
+
+  // 使用初始化前缓存的 replace，转义常规和兜底响应，再按实际写出的字节数限长。
+  line = _StringReplace.call(line, /[\u2028\u2029]/g, (ch) =>
+    ch === '\u2028' ? '\\u2028' : '\\u2029'
+  );
 
   if (Buffer.byteLength(line, 'utf8') > REQUEST_LIMITS.maxOutputSize) {
     line = _JSONStringify({
