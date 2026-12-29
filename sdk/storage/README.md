@@ -94,6 +94,31 @@ const storage = createStorage({
 });
 ```
 
+#### 从 0.9.1 迁移 MinIO 子类（破坏性变更）
+
+本次直接移除 `MinioStorageAdapter` 的受保护字段 `minioClient`。仅通过 `createStorage` 或 `IStorage` 使用存储服务的调用方无需修改。自定义子类若访问 `this.minioClient`，升级前需替换这些调用并重新编译。
+
+例如，原来的 `this.minioClient.bucketExists(this.bucketName)` 可改用继承的 S3 客户端。请在子类所在项目直接声明 `@aws-sdk/client-s3` 依赖。以下示例只检查桶是否存在，保留权限和网络错误。调用 `ensureBucket()` 则可能在桶不存在时创建它。
+
+```ts
+import { HeadBucketCommand, NotFound } from '@aws-sdk/client-s3';
+import { MinioStorageAdapter } from '@fastgpt-sdk/storage';
+
+class CustomStorage extends MinioStorageAdapter {
+  async exists(): Promise<boolean> {
+    try {
+      await this.client.send(new HeadBucketCommand({ Bucket: this.bucketName }));
+      return true;
+    } catch (error) {
+      if (error instanceof NotFound) return false;
+      throw error;
+    }
+  }
+}
+```
+
+删除对象时请调用适配器的 `deleteObject`、`deleteObjectsByMultiKeys` 或 `deleteObjectsByPrefix`，以复用 MinIO 的校验和与超时处理。
+
 ### 阿里云 OSS
 
 ```ts
