@@ -738,5 +738,7 @@
   "scheduled_task_interval_placeholder": "请选择间隔时间",
   "scheduled_task_cron_empty_hint": "Cron 表达式不能为空",
   "scheduled_task_cron_invalid_summary": "表达式无效",
-  "scheduled_task_cron_placeholder": "如 0 9 * * *"
+  "scheduled_task_cron_placeholder": "如 0 9 * * *",
+  "scheduled_task_cron_prompt_placeholder": "告诉 FastGPT 你的需求",
+  "scheduled_task_cron_generate_label": "生成 Cron 表达式"
 }

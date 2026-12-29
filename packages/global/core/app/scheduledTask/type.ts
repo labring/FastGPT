@@ -56,7 +56,9 @@ export const ScheduledRuleSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('cron'),
     timezone: TimezoneSchema,
-    cronString: Cron5Field
+    cronString: Cron5Field,
+    /** AI 辅助生成时的自然语言描述，非空时摘要展示该描述（Figma「自定义」生成后态）。 */
+    cronPrompt: z.string().max(500).optional()
   })
 ]);
 export type ScheduledRuleType = z.infer<typeof ScheduledRuleSchema>;
@@ -94,7 +96,8 @@ export const ScheduledRuleDraftSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('cron'),
     timezone: z.string(),
-    cronString: z.string()
+    cronString: z.string(),
+    cronPrompt: z.string().max(500).optional()
   })
 ]);
 export type ScheduledRuleDraftType = z.infer<typeof ScheduledRuleDraftSchema>;
@@ -141,3 +144,15 @@ export type ScheduledTaskRecordType = ScheduledTaskInputType & {
   createdAt: Date;
   updatedAt: Date;
 };
+
+/** AI 辅助生成 Cron 请求体 */
+export const GenerateCronPromptBodySchema = z.object({
+  prompt: z.string().trim().min(1).max(500)
+});
+export type GenerateCronPromptBodyType = z.infer<typeof GenerateCronPromptBodySchema>;
+
+/** AI 辅助生成 Cron 响应 */
+export const GenerateCronPromptResponseSchema = z.object({
+  cron: z.string()
+});
+export type GenerateCronPromptResponseType = z.infer<typeof GenerateCronPromptResponseSchema>;

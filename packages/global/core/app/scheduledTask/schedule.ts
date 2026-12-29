@@ -73,3 +73,10 @@ export const nextRunAt = (
   if (!cron) return null;
   return nextByCron(cron, rule.timezone, from);
 };
+
+/** 校验 5 段 Cron 是否可被 cron-parser 解析（供无 cron-parser 直接依赖的应用层接口/UI 使用）。 */
+export const isValidCronExpression = (cron: string, timezone = 'UTC'): boolean => {
+  const trimmed = cron.trim();
+  if (trimmed.split(/\s+/).length !== 5) return false;
+  return nextByCron(trimmed, timezone, new Date()) !== null;
+};

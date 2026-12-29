@@ -737,5 +737,7 @@
   "scheduled_task_interval_placeholder": "간격을 선택하세요",
   "scheduled_task_cron_empty_hint": "Cron 표현식은 비워둘 수 없습니다",
   "scheduled_task_cron_invalid_summary": "잘못된 표현식",
-  "scheduled_task_cron_placeholder": "예: 0 9 * * *"
+  "scheduled_task_cron_placeholder": "예: 0 9 * * *",
+  "scheduled_task_cron_prompt_placeholder": "FastGPT에 필요한 내용을 알려주세요",
+  "scheduled_task_cron_generate_label": "Cron 표현식 생성"
 }

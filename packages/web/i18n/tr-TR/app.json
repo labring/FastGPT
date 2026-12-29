@@ -737,5 +737,7 @@
   "scheduled_task_interval_placeholder": "Lütfen aralık seçin",
   "scheduled_task_cron_empty_hint": "Cron ifadesi boş olamaz",
   "scheduled_task_cron_invalid_summary": "Geçersiz ifade",
-  "scheduled_task_cron_placeholder": "örn. 0 9 * * *"
+  "scheduled_task_cron_placeholder": "örn. 0 9 * * *",
+  "scheduled_task_cron_prompt_placeholder": "FastGPT'ye neye ihtiyacınız olduğunu söyleyin",
+  "scheduled_task_cron_generate_label": "Cron ifadesi oluştur"
 }

@@ -742,5 +742,7 @@
   "scheduled_task_interval_placeholder": "Select interval",
   "scheduled_task_cron_empty_hint": "Cron expression cannot be empty",
   "scheduled_task_cron_invalid_summary": "Invalid expression",
-  "scheduled_task_cron_placeholder": "e.g. 0 9 * * *"
+  "scheduled_task_cron_placeholder": "e.g. 0 9 * * *",
+  "scheduled_task_cron_prompt_placeholder": "Tell FastGPT what you need",
+  "scheduled_task_cron_generate_label": "Generate Cron expression"
 }

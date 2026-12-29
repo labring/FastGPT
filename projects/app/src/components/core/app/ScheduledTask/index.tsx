@@ -14,11 +14,11 @@ import type { TFunction } from 'next-i18next';
 import {
   Box,
   Button,
-  Checkbox,
   Flex,
   Grid,
   Input,
   Select,
+  Spinner,
   Switch,
   Text,
   Textarea
@@ -31,6 +31,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { getErrText } from '@fastgpt/global/common/error/utils';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
@@ -40,6 +41,7 @@ import {
   type ScheduledTaskClientItemType,
   type ScheduledTaskInputType
 } from '@fastgpt/global/core/app/scheduledTask/type';
+import { postGenerateCron } from '@/web/core/app/scheduledTask/api';
 import { nextRunAt } from '@fastgpt/global/core/app/scheduledTask/schedule';
 
 /** 工作副本任务项；新建草稿在创建前没有客户端 ID。 */
@@ -404,9 +406,20 @@ type RuleEditorProps = {
   onChange: (rule: AppScheduledTaskRuleType) => void;
   issues: ValidationIssue[];
   t: TFunction;
+  cronGenerating?: boolean;
+  onCronPromptChange?: (value: string) => void;
+  onGenerateCron?: () => void;
 };
 
-const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
+const RuleEditor = ({
+  rule,
+  onChange,
+  issues,
+  t,
+  cronGenerating,
+  onCronPromptChange,
+  onGenerateCron
+}: RuleEditorProps) => {
   const ruleError = (suffix: string) => issues.find((i) => i.path === `rule.${suffix}`)?.message;
 
   const ruleTypes: Array<{ value: AppScheduledTaskRuleType['type']; label: string }> = [
@@ -438,7 +451,7 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
         onChange({ type: 'once', timezone, runAt: '' });
         break;
       default:
-        onChange({ type: 'cron', timezone, cronString: '' });
+        onChange({ type: 'cron', timezone, cronString: '', cronPrompt: '' });
     }
   };
 
@@ -660,13 +673,128 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
                 boxShadow={cronHint ? `0 0 0 2.4px ${C.errorRing}` : undefined}
                 value={rule.cronString}
                 placeholder={t('app:scheduled_task_cron_placeholder')}
-                onChange={(e) => onChange({ ...rule, cronString: e.target.value })}
+                onChange={(e) =>
+                  onChange({ ...rule, cronString: e.target.value, cronPrompt: undefined })
+                }
               />
             </Field>
+            {onCronPromptChange && onGenerateCron && (
+              <CronAssistInput
+                value={rule.cronPrompt ?? ''}
+                loading={cronGenerating ?? false}
+                onChange={(v) => onCronPromptChange(v)}
+                onSubmit={onGenerateCron}
+              />
+            )}
           </Box>
         )}
       </Grid>
     </>
+  );
+};
+
+/** Cron AI 辅助输入框（Figma「自定义」辅助生成态：高 64、圆角 8，激活态彩色渐变描边，右下角发送按钮）。 */
+const CronAssistInput = ({
+  value,
+  loading,
+  onChange,
+  onSubmit
+}: {
+  value: string;
+  loading: boolean;
+  onChange: (v: string) => void;
+  onSubmit: () => void;
+}) => {
+  const { t } = useTranslation();
+  const [focused, setFocused] = useState(false);
+  const active = focused || value.trim().length > 0;
+  const canSubmit = value.trim().length > 0 && !loading;
+
+  return (
+    <Box
+      position={'relative'}
+      p={'1px'}
+      borderRadius={'9px'}
+      background={
+        active
+          ? 'linear-gradient(90deg, #A78BFA 0%, #F472B6 33%, #60A5FA 66%, #34D399 100%)'
+          : C.outline
+      }
+    >
+      <Flex
+        h={'62px'}
+        px={'12px'}
+        py={'8px'}
+        borderRadius={'8px'}
+        bg={'white'}
+        alignItems={loading ? 'center' : 'flex-start'}
+        gap={'8px'}
+      >
+        {loading && (
+          <Spinner
+            data-testid={'st-cron-loading'}
+            flexShrink={0}
+            thickness={'2px'}
+            speed={'0.8s'}
+            color={'myGray.500'}
+            emptyColor={'myGray.100'}
+            size={'sm'}
+          />
+        )}
+        <Textarea
+          id={'st-cron-prompt'}
+          value={value}
+          rows={2}
+          variant={'unstyled'}
+          resize={'none'}
+          flex={'1 1 0'}
+          minW={0}
+          pr={'32px'}
+          fontSize={'12px'}
+          lineHeight={'16px'}
+          color={C.label}
+          placeholder={t('app:scheduled_task_cron_prompt_placeholder')}
+          isDisabled={loading}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (canSubmit) onSubmit();
+            }
+          }}
+        />
+      </Flex>
+      <Button
+        position={'absolute'}
+        right={'10px'}
+        bottom={'10px'}
+        w={'24px'}
+        h={'24px'}
+        minW={'24px'}
+        minH={'24px'}
+        p={0}
+        borderRadius={'full'}
+        variant={'unstyled'}
+        display={'flex'}
+        alignItems={'center'}
+        justifyContent={'center'}
+        fontSize={'16px'}
+        lineHeight={'16px'}
+        bg={canSubmit ? C.primary : '#F0F2F5'}
+        color={canSubmit ? 'white' : '#8A95A7'}
+        _hover={{ bg: canSubmit ? C.primary : '#F0F2F5' }}
+        cursor={canSubmit ? 'pointer' : 'default'}
+        aria-label={t('app:scheduled_task_cron_generate_label')}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          if (canSubmit) onSubmit();
+        }}
+      >
+        ↑
+      </Button>
+    </Box>
   );
 };
 
@@ -697,6 +825,7 @@ const ScheduledTaskModal = ({
   /** 新任务未保存前处于「未设置」：草稿态，不走 toggle、不进工作副本。 */
   const [draft, setDraft] = useState<AppScheduledTaskType | null>(null);
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
+  const [cronGenerating, setCronGenerating] = useState(false);
   const [editingName, setEditingName] = useState(false);
   /** Original snapshot of the selected task for dirty/cancel. */
   const [baseline, setBaseline] = useState<AppScheduledTaskType | null>(() =>
@@ -780,6 +909,7 @@ const ScheduledTaskModal = ({
       setTasks((prev) => prev.map((task) => (task.id === selectedTask.id ? next : task)));
     }
   };
+  const onPatchRule = (rule: AppScheduledTaskRuleType) => patchEditing({ rule });
 
   /** 聚焦第一个出错字段（模板约定，不弹 toast）。 */
   const showIssues = (nextIssues: ValidationIssue[]) => {
@@ -894,6 +1024,23 @@ const ScheduledTaskModal = ({
     onClose();
   };
 
+  const handleGenerateCron = async () => {
+    if (!editing || editing.rule.type !== 'cron' || cronGenerating) return;
+    const prompt = (editing.rule.cronPrompt ?? '').trim();
+    if (!prompt) return;
+    setCronGenerating(true);
+    try {
+      const res = await postGenerateCron({ prompt });
+      if (editing.rule.type === 'cron') {
+        patchEditing({ rule: { ...editing.rule, cronString: res.cron, cronPrompt: prompt } });
+      }
+    } catch (error) {
+      toast({ status: 'error', title: getErrText(error) });
+    } finally {
+      setCronGenerating(false);
+    }
+  };
+
   const requestDelete = () => {
     if (!editing) return;
     if (isCreating) {
@@ -983,6 +1130,9 @@ const ScheduledTaskModal = ({
     const fields = cronValue.split(/\s+/).filter(Boolean);
     if (fields.length !== 5 || !nextRunAt(rule)) {
       return [text('Cron · '), text(t('app:scheduled_task_cron_invalid_summary'), true)];
+    }
+    if (rule.cronPrompt && rule.cronPrompt.trim()) {
+      return [text(rule.cronPrompt.trim())];
     }
     return [text('Cron · '), text(cronValue)];
   })();
@@ -1309,6 +1459,13 @@ const ScheduledTaskModal = ({
                   onChange={(rule) => patchEditing({ rule })}
                   issues={issues}
                   t={t}
+                  cronGenerating={cronGenerating}
+                  onCronPromptChange={(value) => {
+                    if (editing.rule.type === 'cron') {
+                      onPatchRule({ ...editing.rule, cronPrompt: value });
+                    }
+                  }}
+                  onGenerateCron={handleGenerateCron}
                 />
               </Section>
 

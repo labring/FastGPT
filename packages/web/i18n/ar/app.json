@@ -757,5 +757,7 @@
   "scheduled_task_interval_placeholder": "يرجى اختيار الفترة",
   "scheduled_task_cron_empty_hint": "لا يمكن أن يكون تعبير Cron فارغًا",
   "scheduled_task_cron_invalid_summary": "تعبير غير صالح",
-  "scheduled_task_cron_placeholder": "مثال 0 9 * * *"
+  "scheduled_task_cron_placeholder": "مثال 0 9 * * *",
+  "scheduled_task_cron_prompt_placeholder": "أخبر FastGPT بما تحتاجه",
+  "scheduled_task_cron_generate_label": "توليد تعبير Cron"
 }
