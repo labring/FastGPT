@@ -1,10 +1,8 @@
+import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
-import {
-  createMinioTimeoutTransport,
-  MinioStorageAdapter
-} from '../../../src/adapters/minio.adapter';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MinioStorageAdapter } from '../../../src/adapters/minio.adapter';
 
 const servers = new Set<http.Server>();
 
@@ -40,67 +38,75 @@ const withTimeout = async <T>(promise: Promise<T>, message: string): Promise<T> 
 };
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all([...servers].map(closeServer));
 });
 
-describe('MinIO timeout transport integration', () => {
-  it('destroys a real socket when the server never sends response headers', async () => {
-    const sockets = new Set<Socket>();
-    const server = http.createServer(() => {});
-    server.on('connection', (socket) => {
-      sockets.add(socket);
-      socket.once('close', () => sockets.delete(socket));
-    });
-    const port = await listen(server);
-    const transport = createMinioTimeoutTransport({ transport: http, timeoutMs: 50 });
-
-    const error = await new Promise<Error>((resolve, reject) => {
-      const request = transport.request({ host: '127.0.0.1', port, path: '/' });
-      request.once('error', resolve);
-      request.once('response', () => reject(new Error('Unexpected response')));
-      request.end();
-    });
-
-    expect(error.message).toBe('MinIO request timeout after 50ms');
-    await expect.poll(() => sockets.size, { timeout: 1000 }).toBe(0);
-    await closeServer(server);
+const createStorage = (port: number) =>
+  new MinioStorageAdapter({
+    vendor: 'minio',
+    bucket: 'test-bucket',
+    endpoint: `http://127.0.0.1:${port}`,
+    region: 'us-east-1',
+    forcePathStyle: true,
+    maxRetries: 1,
+    credentials: { accessKeyId: 'access-key', secretAccessKey: 'secret-key' }
   });
 
-  it('destroys a real socket when the response body never completes', async () => {
-    const sockets = new Set<Socket>();
-    const server = http.createServer((_request, response) => {
-      response.writeHead(200, { 'Content-Length': '100' });
-      response.write('partial');
+describe('MinIO deletion and timeout transport integration', () => {
+  it('sends Content-MD5 for the actual XML bytes and reads partial failures', async () => {
+    const key = '中文/team +&.txt';
+    const checksums: { header?: string | string[]; expected: string }[] = [];
+    const server = http.createServer(async (request, response) => {
+      const hash = createHash('md5');
+      for await (const chunk of request) hash.update(chunk);
+      checksums.push({ header: request.headers['content-md5'], expected: hash.digest('base64') });
+      response.writeHead(200, { 'Content-Type': 'application/xml' });
+      response.end(
+        '<DeleteResult><Error><Key>second</Key><Code>AccessDenied</Code></Error></DeleteResult>'
+      );
     });
-    server.on('connection', (socket) => {
-      sockets.add(socket);
-      socket.once('close', () => sockets.delete(socket));
-    });
-    const port = await listen(server);
-    const transport = createMinioTimeoutTransport({ transport: http, timeoutMs: 50 });
-    let responseComplete: boolean | undefined;
+    const storage = createStorage(await listen(server));
+    try {
+      const result = await storage.deleteObjectsByMultiKeys({ keys: [key, 'second'] });
+      expect(checksums).toHaveLength(1);
+      expect(checksums[0].header).toBe(checksums[0].expected);
+      expect(result.keys).toEqual(['second']);
+    } finally {
+      await storage.destroy();
+    }
+  });
 
-    await new Promise<void>((resolve, reject) => {
-      const request = transport.request({ host: '127.0.0.1', port, path: '/' }, (response) => {
-        response.resume();
-        response.once('end', () => reject(new Error('Unexpected complete response')));
-        response.once('error', () => {
-          responseComplete = response.complete;
-          resolve();
-        });
-        response.once('aborted', () => {
-          responseComplete = response.complete;
-          resolve();
-        });
+  it.each(['headers', 'body'])(
+    'closes the delete socket when waiting for response %s',
+    async (stage) => {
+      const { promise: received, resolve: notify } = Promise.withResolvers<Socket>();
+      const server = http.createServer((request, response) => {
+        request.resume();
+        if (stage === 'body') {
+          response.writeHead(200, { 'Content-Length': '100', 'Content-Type': 'application/xml' });
+          response.write('<DeleteResult>');
+        }
+        notify(request.socket);
       });
-      request.once('error', () => {});
-      request.end();
-    });
-
-    expect(responseComplete).toBe(false);
-    await expect.poll(() => sockets.size, { timeout: 1000 }).toBe(0);
-    await closeServer(server);
-  });
+      const storage = createStorage(await listen(server));
+      try {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const result =
+          stage === 'headers'
+            ? storage.deleteObject({ key: 'single' })
+            : storage.deleteObjectsByMultiKeys({ keys: ['batch'] });
+        const failure = expect(result).rejects.toThrow('MinIO request timeout after 60000ms');
+        const socket = await received;
+        await vi.advanceTimersByTimeAsync(60000);
+        await failure;
+        vi.useRealTimers();
+        await expect.poll(() => socket.destroyed, { timeout: 1000 }).toBe(true);
+      } finally {
+        await storage.destroy();
+      }
+    }
+  );
 
   it('closes a real download socket when the caller aborts after response headers', async () => {
     const sockets = new Set<Socket>();
@@ -116,15 +122,7 @@ describe('MinIO timeout transport integration', () => {
       socket.once('close', () => sockets.delete(socket));
     });
     const port = await listen(server);
-    const storage = new MinioStorageAdapter({
-      vendor: 'minio',
-      bucket: 'test-bucket',
-      endpoint: `http://127.0.0.1:${port}`,
-      region: 'us-east-1',
-      forcePathStyle: true,
-      maxRetries: 1,
-      credentials: { accessKeyId: 'access-key', secretAccessKey: 'secret-key' }
-    });
+    const storage = createStorage(port);
     const controller = new AbortController();
     const { body } = await storage.downloadObject({
       key: 'abort/file.bin',
@@ -154,15 +152,7 @@ describe('MinIO timeout transport integration', () => {
       socket.once('close', () => sockets.delete(socket));
     });
     const port = await listen(server);
-    const storage = new MinioStorageAdapter({
-      vendor: 'minio',
-      bucket: 'test-bucket',
-      endpoint: `http://127.0.0.1:${port}`,
-      region: 'us-east-1',
-      forcePathStyle: true,
-      maxRetries: 1,
-      credentials: { accessKeyId: 'access-key', secretAccessKey: 'secret-key' }
-    });
+    const storage = createStorage(port);
     const controller = new AbortController();
     const downloadPromise = storage.downloadObject({
       key: 'abort/waiting-for-headers.bin',

@@ -83,7 +83,6 @@ catalog:
   mermaid: ^11.16.1
   mime: ^4.1.0
   mime-types: 3.0.2
-  minio: 8.0.7
   mongodb-memory-server: ^12.1.0
   mongoose: ^8.24.10
   nanoid: ^5.1.16

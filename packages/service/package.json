@@ -61,7 +61,6 @@
     "mammoth": "^1.13.1",
     "mime": "catalog:",
     "mime-types": "catalog:",
-    "minio": "catalog:",
     "mongoose": "catalog:",
     "multer": "2.5.0",
     "mysql2": "^3.27.0",

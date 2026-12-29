@@ -76,6 +76,8 @@ const storage = createStorage({
 
 ### MinIO / 其他 S3 兼容
 
+MinIO 使用 AWS S3 客户端。连接 Sealos MinIO 时保留 `vendor: 'minio'` 并设置 `forcePathStyle: true`。此适配器会为批量删除请求添加 `Content-MD5`，包括按前缀删除和历史 key 删除。已有对象和配置无需迁移。
+
 ```ts
 import { createStorage } from '@fastgpt-sdk/storage';
 
@@ -91,6 +93,31 @@ const storage = createStorage({
   forcePathStyle: true
 });
 ```
+
+#### 从 0.9.1 迁移 MinIO 子类（破坏性变更）
+
+本次直接移除 `MinioStorageAdapter` 的受保护字段 `minioClient`。仅通过 `createStorage` 或 `IStorage` 使用存储服务的调用方无需修改。自定义子类若访问 `this.minioClient`，升级前需替换这些调用并重新编译。
+
+例如，原来的 `this.minioClient.bucketExists(this.bucketName)` 可改用继承的 S3 客户端。请在子类所在项目直接声明 `@aws-sdk/client-s3` 依赖。以下示例只检查桶是否存在，保留权限和网络错误。调用 `ensureBucket()` 则可能在桶不存在时创建它。
+
+```ts
+import { HeadBucketCommand, NotFound } from '@aws-sdk/client-s3';
+import { MinioStorageAdapter } from '@fastgpt-sdk/storage';
+
+class CustomStorage extends MinioStorageAdapter {
+  async exists(): Promise<boolean> {
+    try {
+      await this.client.send(new HeadBucketCommand({ Bucket: this.bucketName }));
+      return true;
+    } catch (error) {
+      if (error instanceof NotFound) return false;
+      throw error;
+    }
+  }
+}
+```
+
+删除对象时请调用适配器的 `deleteObject`、`deleteObjectsByMultiKeys` 或 `deleteObjectsByPrefix`，以复用 MinIO 的校验和与超时处理。
 
 ### 阿里云 OSS
 
@@ -214,7 +241,7 @@ pnpm --filter @fastgpt-sdk/storage test:integration:minio
 集成测试分为两层：
 
 - `test/integration/common`：26 个 `IStorage` 通用契约，每个启用的 provider 都运行完全相同的用例，包含 ETag、800 字节 Unicode key、预签名 headers、流式取消，以及 1000 条分页/批量删除边界。
-- `test/integration/minio`：11 个 MinIO 专项用例，覆盖中断运行后的桶重建、400/1000 条分页边界、URL 编码、公共策略、真实 HTTP socket 超时，以及等待响应头和读取响应体时的下载取消。
+- `test/integration/minio` 覆盖中断运行后的桶重建、400/1000 条分页边界、URL 编码、批删 XML 校验和、部分失败、公共策略、真实 HTTP socket 超时和下载取消。
 - `test/integration/transport`：2 个无需云凭证的 OSS/COS 真实 socket 取消用例。
 
 每个 provider 使用配置中的固定专用测试桶。云端 provider 每次 suite 启动和结束时只清理该桶中的对象并保留空桶，避免全局 bucket 名称删除后的最终一致性窗口；MinIO 专项测试仍会删除并重建桶以验证自动创建行为。不要对同一组测试配置并发运行集成测试。未启用的 provider 会被跳过。
