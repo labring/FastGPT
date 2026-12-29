@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GetQuoteDataBodySchema } from '@fastgpt/global/openapi/core/dataset/data/api';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
@@ -462,7 +464,7 @@ describe('getQuoteData handler', () => {
     expect(findByIdDatasetDataMock).not.toHaveBeenCalled();
   });
 
-  it('chat mode: rejects when dataset data not found', async () => {
+  it('chat mode: rejects with DatasetErrEnum.unExistData when dataset data not found', async () => {
     findByIdDatasetDataMock.mockResolvedValue(null);
     authChatTargetCrudMock.mockResolvedValue({
       sourceId: VALID_APP_ID,
@@ -480,10 +482,11 @@ describe('getQuoteData handler', () => {
     });
 
     expect(res.code).toBe(500);
-    expect(res.error).toBeDefined();
+    expect(res.error).toBeInstanceOf(UserError);
+    expect(res.error.message).toBe(DatasetErrEnum.unExistData);
   });
 
-  it('chat mode: rejects when collection not found', async () => {
+  it('chat mode: rejects with DatasetErrEnum.unExistCollection when collection not found', async () => {
     findByIdDatasetDataMock.mockResolvedValue({
       _id: VALID_ID,
       collectionId: 'col_1',
@@ -508,7 +511,19 @@ describe('getQuoteData handler', () => {
     });
 
     expect(res.code).toBe(500);
-    expect(res.error).toBeDefined();
+    expect(res.error).toBeInstanceOf(UserError);
+    expect(res.error.message).toBe(DatasetErrEnum.unExistCollection);
+  });
+
+  it('api mode: propagates DatasetErrEnum.unExistData when dataset data not found', async () => {
+    authDatasetDataMock.mockRejectedValueOnce(DatasetErrEnum.unExistData);
+
+    const res = await Call(handler, {
+      body: { id: VALID_ID }
+    });
+
+    expect(res.code).toBe(500);
+    expect(res.error).toBe(DatasetErrEnum.unExistData);
   });
 
   it('api mode: goes to authDatasetData when only id is provided', async () => {

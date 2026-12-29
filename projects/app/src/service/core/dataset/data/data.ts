@@ -371,7 +371,7 @@ export class DatasetDataOperation {
 
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findEditSnapshotById({ id: String(dataId) });
-    if (!mongoData) return Promise.reject('Data not found');
+    if (!mongoData) return Promise.reject(DatasetErrEnum.unExistData);
     // Mongoose 文档上的引用字段运行时为 ObjectId，提前归一为 string 避免向下游向量库与缓存透传非字符串。
     const teamId = String(mongoData.teamId);
     const datasetId = String(mongoData.datasetId);
@@ -545,7 +545,7 @@ export class DatasetDataOperation {
     // 1. 读取已存索引快照，保留 updateTime 用于提交时检查并发修改。
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findRebuildSnapshotById({ id: String(dataId) });
-    if (!mongoData) return Promise.reject('Data not found');
+    if (!mongoData) return Promise.reject(DatasetErrEnum.unExistData);
     // 包含高版本未知只读索引时中止整组重建，避免将其改写或静默丢弃。
     if (hasUnknownIndexType(mongoData.indexes)) {
       return Promise.reject('Unsupported dataset data index type cannot be rebuilt');
@@ -708,7 +708,7 @@ export class DatasetDataOperation {
   }: UpdateDatasetDataSystemIndexesProps) {
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findEditSnapshotById({ id: String(dataId) });
-    if (!mongoData) return Promise.reject('Data not found');
+    if (!mongoData) return Promise.reject(DatasetErrEnum.unExistData);
     const teamId = String(mongoData.teamId);
     const datasetId = String(mongoData.datasetId);
     const collectionId = String(mongoData.collectionId);
