@@ -10,10 +10,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  attestations: write
-  id-token: write
-  pull-requests: write
 
 jobs:
   sync-images:
@@ -34,7 +30,7 @@ jobs:
 
       - name: Sync images
         env:
-          PUSH_TOKEN: ${{ secrets.DOCS_IMGS_SYNC_TOKEN }}
+          GH_TOKEN: ${{ secrets.DOCS_IMGS_SYNC_TOKEN }}
         run: |
           # Create imgs directory if it doesn't exist
           mkdir -p fastgpt-img
@@ -53,9 +49,7 @@ jobs:
           git add .
           if ! git diff --cached --quiet; then
             git commit -m "Sync images from FastGPT document at $(date)"
-            # The checkout no longer persists the sync token, attach it only for this push
-            git remote set-url origin "https://x-access-token:${PUSH_TOKEN}@github.com/labring/fastgpt-img.git"
-            git push
+            git -c credential.https://github.com.helper='!gh auth git-credential' push
             echo "Images synced successfully"
           else
             echo "No changes to sync"
@@ -72,6 +66,9 @@ jobs:
         run: echo "datetime=$(date +'%Y%m%d%H%M%S')" >> $GITHUB_OUTPUT
 
   build-images:
+    permissions:
+      contents: read
+      packages: write
     needs: generate-timestamp
     runs-on: ubuntu-24.04
     timeout-minutes: 120

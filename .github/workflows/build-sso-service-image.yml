@@ -9,9 +9,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  attestations: write
-  id-token: write
 
 jobs:
   validate-version:
@@ -35,8 +32,6 @@ jobs:
     permissions:
       packages: write
       contents: read
-      attestations: write
-      id-token: write
     strategy:
       matrix:
         include:
@@ -66,13 +61,6 @@ jobs:
         with:
           driver-opts: |
             network=host
-      - name: Cache Docker layers
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-sso-service-buildx-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-sso-service-buildx-
       - name: Login to GitHub Container Registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -92,8 +80,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=fastgpt-sso-service image
           outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/fastgpt-sso-service",push-by-digest=true,push=true
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache
 
       - name: Export digest
         run: |
@@ -113,8 +99,6 @@ jobs:
     permissions:
       packages: write
       contents: read
-      attestations: write
-      id-token: write
     needs: [validate-version, build-fastgpt-sso-service-images]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
