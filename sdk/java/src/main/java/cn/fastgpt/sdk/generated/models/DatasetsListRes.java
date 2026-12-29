@@ -332,6 +332,9 @@ public final class DatasetsListRes {
     @JsonProperty("isActive")
     private Boolean isActive;
 
+    @JsonProperty("plannedDeprecationAt")
+    private String plannedDeprecationAt;
+
     @JsonProperty("isUpcomingDeprecation")
     private Boolean isUpcomingDeprecation;
 
@@ -412,6 +415,14 @@ public final class DatasetsListRes {
     @JsonProperty("isActive")
     public Boolean isActive() {
       return isActive;
+    }
+
+    /**
+     * 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+     */
+    @JsonProperty("plannedDeprecationAt")
+    public String plannedDeprecationAt() {
+      return plannedDeprecationAt;
     }
 
     /**

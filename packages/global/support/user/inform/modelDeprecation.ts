@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { EntityIdStringSchema } from '../../../common/string/entityId';
 import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import {
   ModelDeprecationInformChannelEnum,
@@ -5,6 +7,25 @@ import {
   ModelDeprecationInformRunKindEnum,
   ModelDeprecationInformRunStatusEnum
 } from './constants';
+
+/** 每日通知批次中每个模型的快照，剩余天数记录该模型命中的提醒节点。 */
+export const ModelDeprecationScheduleSchema = z.object({
+  modelId: EntityIdStringSchema.meta({
+    description: '系统模型 ID',
+    example: '68ad85a7463006c963799a05'
+  }),
+  name: z.string().meta({ description: '生成批次时的模型名称', example: 'GPT-5' }),
+  plannedDeprecationAt: z.iso.datetime({ offset: true }).meta({
+    description: '该模型本次提醒对应的下架时间',
+    example: '2027-03-31T00:00:00+08:00'
+  }),
+  daysRemaining: z
+    .number()
+    .int()
+    .positive()
+    .meta({ description: '当轮距下架的日历天数', example: 30 })
+});
+export type ModelDeprecationSchedule = z.infer<typeof ModelDeprecationScheduleSchema>;
 
 /** 模型下架通知渠道严格枚举：决定站内信/邮件/短信投递目标与幂等去重键，写路径及投递执行不可静默降级。 */
 export const ModelDeprecationInformChannelWriteSchema = strictEnum(

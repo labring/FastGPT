@@ -39,7 +39,8 @@ export type GetModelSummariesBody = z.infer<typeof GetModelSummariesBodySchema>;
 
 const DisplayModelIdentitySchema = z.object({
   modelId: z.string().meta({ description: '模型稳定 ID', example: '68ad85a7463006c963799a01' }),
-  isUpcomingDeprecation: LLMModelDocumentSchema.shape.isUpcomingDeprecation
+  isUpcomingDeprecation: LLMModelDocumentSchema.shape.isUpcomingDeprecation,
+  plannedDeprecationAt: LLMModelDocumentSchema.shape.plannedDeprecationAt
 });
 
 export const ModelSummarySchema = z.discriminatedUnion('status', [

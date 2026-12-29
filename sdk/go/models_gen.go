@@ -7364,6 +7364,8 @@ type DatasetsDetailResVectorModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7435,6 +7437,8 @@ type DatasetsDetailResAgentModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7461,6 +7465,8 @@ type DatasetsDetailResVLMModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7487,6 +7493,8 @@ type DatasetsDetailResAudioModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7513,6 +7521,8 @@ type DatasetsDetailResVideoModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -8301,6 +8311,8 @@ type ModelsCatalogResDataModelsItem struct {
 	IsActive *bool `json:"isActive,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 是否为测试模式
 	TestMode *bool  `json:"testMode,omitempty"`
 	Type     string `json:"type"`
@@ -8384,6 +8396,8 @@ type ModelsCatalogResDataModelsItemLLM struct {
 	IsActive *bool `json:"isActive,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 是否为测试模式
 	TestMode *bool `json:"testMode,omitempty"`
 	// LLM 每百万 Tokens 阶梯价格；缺省免费
@@ -8448,6 +8462,8 @@ type ModelsCatalogResDataModelsItemEmbedding struct {
 	IsActive *bool `json:"isActive,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 是否为测试模式
 	TestMode *bool `json:"testMode,omitempty"`
 	// 每固定计价单位的积分单价；缺省免费
@@ -8506,6 +8522,8 @@ type ModelsCatalogResDataModelsItemRerank struct {
 	IsActive *bool `json:"isActive,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 是否为测试模式
 	TestMode *bool `json:"testMode,omitempty"`
 	// 每固定计价单位的积分单价；缺省免费
@@ -8663,6 +8681,8 @@ type ModelsCatalogResDataModelsItemTTS struct {
 	IsActive *bool `json:"isActive,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 是否为测试模式
 	TestMode *bool `json:"testMode,omitempty"`
 	// TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费
@@ -8811,6 +8831,8 @@ type ModelsCatalogResDataModelsItemSTT struct {
 	IsActive *bool `json:"isActive,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 是否为测试模式
 	TestMode *bool `json:"testMode,omitempty"`
 	// STT 固定按每 60 秒或每百万 Tokens 计价；缺省免费
@@ -9135,6 +9157,8 @@ type ModelsSummaryResModelsItem struct {
 	ModelID string `json:"modelId"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型不存在
 	Status string `json:"status"`
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
@@ -9175,6 +9199,8 @@ type ModelsSummaryResModelsItemDeleted struct {
 	ModelID string `json:"modelId"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型不存在
 	// Fixed literal value: "deleted".
 	Status string `json:"status"`
@@ -9206,6 +9232,8 @@ type ModelsSummaryResModelsItemActive struct {
 	ModelID string `json:"modelId"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型类型，用于应用资源校验；旧版响应可能不包含此字段
 	// Allowed values: "llm", "embedding", "tts", "stt", "rerank".
 	Type *string `json:"type,omitempty"`

@@ -421,6 +421,9 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     private Boolean isUpcomingDeprecation;
 
+    @JsonProperty("plannedDeprecationAt")
+    private String plannedDeprecationAt;
+
     @JsonProperty("testMode")
     private Boolean testMode;
 
@@ -524,6 +527,14 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     public Boolean isUpcomingDeprecation() {
       return isUpcomingDeprecation;
+    }
+
+    /**
+     * 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+     */
+    @JsonProperty("plannedDeprecationAt")
+    public String plannedDeprecationAt() {
+      return plannedDeprecationAt;
     }
 
     /**
@@ -770,6 +781,9 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     private Boolean isUpcomingDeprecation;
 
+    @JsonProperty("plannedDeprecationAt")
+    private String plannedDeprecationAt;
+
     @JsonProperty("testMode")
     private Boolean testMode;
 
@@ -873,6 +887,14 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     public Boolean isUpcomingDeprecation() {
       return isUpcomingDeprecation;
+    }
+
+    /**
+     * 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+     */
+    @JsonProperty("plannedDeprecationAt")
+    public String plannedDeprecationAt() {
+      return plannedDeprecationAt;
     }
 
     /**
@@ -1071,6 +1093,9 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     private Boolean isUpcomingDeprecation;
 
+    @JsonProperty("plannedDeprecationAt")
+    private String plannedDeprecationAt;
+
     @JsonProperty("testMode")
     private Boolean testMode;
 
@@ -1174,6 +1199,14 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     public Boolean isUpcomingDeprecation() {
       return isUpcomingDeprecation;
+    }
+
+    /**
+     * 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+     */
+    @JsonProperty("plannedDeprecationAt")
+    public String plannedDeprecationAt() {
+      return plannedDeprecationAt;
     }
 
     /**
@@ -1524,6 +1557,9 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     private Boolean isUpcomingDeprecation;
 
+    @JsonProperty("plannedDeprecationAt")
+    private String plannedDeprecationAt;
+
     @JsonProperty("testMode")
     private Boolean testMode;
 
@@ -1627,6 +1663,14 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     public Boolean isUpcomingDeprecation() {
       return isUpcomingDeprecation;
+    }
+
+    /**
+     * 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+     */
+    @JsonProperty("plannedDeprecationAt")
+    public String plannedDeprecationAt() {
+      return plannedDeprecationAt;
     }
 
     /**
@@ -1915,6 +1959,9 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     private Boolean isUpcomingDeprecation;
 
+    @JsonProperty("plannedDeprecationAt")
+    private String plannedDeprecationAt;
+
     @JsonProperty("testMode")
     private Boolean testMode;
 
@@ -2018,6 +2065,14 @@ public final class ModelsCatalogRes {
     @JsonProperty("isUpcomingDeprecation")
     public Boolean isUpcomingDeprecation() {
       return isUpcomingDeprecation;
+    }
+
+    /**
+     * 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+     */
+    @JsonProperty("plannedDeprecationAt")
+    public String plannedDeprecationAt() {
+      return plannedDeprecationAt;
     }
 
     /**

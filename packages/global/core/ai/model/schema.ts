@@ -2,6 +2,7 @@
 import { ModelScopeEnum, ModelTypeEnum, REASONING_EFFORT_LEVELS } from '../constants';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
+import { getDeprecationDayStart } from './deprecation';
 import z from 'zod';
 
 export const ReasoningEffortLevelSchema = strictEnum(REASONING_EFFORT_LEVELS, {
@@ -196,6 +197,17 @@ export const ModelTypeWriteSchema = strictEnum(ModelTypeEnum, {
 /** 模型类型可选读契约：缺省或跨版本未知模型类型统一回退为 `undefined`，避免摘要/展示读取报错。 */
 export const ModelTypeOptionalReadSchema = optionalFallbackEnum(ModelTypeEnum);
 
+/** 支持管理员选择的日期及导出 JSON 中的绝对时间，拒绝无时区的本地时间。 */
+export const PlannedDeprecationAtSchema = z
+  .union([z.iso.date(), z.iso.datetime({ offset: true }), z.date()])
+  .transform(getDeprecationDayStart)
+  .pipe(z.date())
+  .nullish()
+  .meta({
+    description: '系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空',
+    example: '2027-03-31T00:00:00+08:00'
+  });
+
 const AIModelDocumentBaseSchema = PriceTypeSchema.extend({
   provider: z.string().trim().min(1),
   model: z.string().trim().min(1),
@@ -207,6 +219,7 @@ const AIModelDocumentBaseSchema = PriceTypeSchema.extend({
   tmbId: ObjectIdSchema.nullish(),
   teamId: ObjectIdSchema.nullish(),
   isActive: z.boolean().optional(),
+  plannedDeprecationAt: PlannedDeprecationAtSchema,
   isUpcomingDeprecation: z.boolean().optional().meta({
     description: '模型是否即将下架',
     example: true

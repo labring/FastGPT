@@ -2570,6 +2570,7 @@ class DatasetsDetailResVectorModel(FastGPTResponseModel):
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
     team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
     request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
@@ -2626,6 +2627,7 @@ class DatasetsDetailResAgentModel(FastGPTResponseModel):
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
     team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
     request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
@@ -2647,6 +2649,7 @@ class DatasetsDetailResVlmModel(FastGPTResponseModel):
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
     team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
     request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
@@ -2668,6 +2671,7 @@ class DatasetsDetailResAudioModel(FastGPTResponseModel):
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
     team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
     request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
@@ -2689,6 +2693,7 @@ class DatasetsDetailResVideoModel(FastGPTResponseModel):
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
     team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
     request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
@@ -2784,6 +2789,7 @@ class DatasetsListResListItemVectorModel(FastGPTResponseModel):
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
     team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
     request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
@@ -3092,6 +3098,7 @@ class ModelsCatalogResDataModelsItemVariant1(FastGPTResponseModel):
     avatar: str | None = Field(default=None, description="模型图标")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive", description="模型是否启用")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
     pricing: DatasetsDetailResAgentModelPricing | None = Field(default=None, description="LLM 每百万 Tokens 阶梯价格；缺省免费")
     type: Literal["llm"]
@@ -3120,6 +3127,7 @@ class ModelsCatalogResDataModelsItemVariant2(FastGPTResponseModel):
     avatar: str | None = Field(default=None, description="模型图标")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive", description="模型是否启用")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
     pricing: DatasetsDetailResVectorModelPricing | None = Field(default=None, description="每固定计价单位的积分单价；缺省免费")
     type: Literal["embedding"]
@@ -3142,6 +3150,7 @@ class ModelsCatalogResDataModelsItemVariant3(FastGPTResponseModel):
     avatar: str | None = Field(default=None, description="模型图标")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive", description="模型是否启用")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
     pricing: DatasetsDetailResVectorModelPricing | None = Field(default=None, description="每固定计价单位的积分单价；缺省免费")
     type: Literal["rerank"]
@@ -3175,6 +3184,7 @@ class ModelsCatalogResDataModelsItemVariant4(FastGPTResponseModel):
     avatar: str | None = Field(default=None, description="模型图标")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive", description="模型是否启用")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
     pricing: ModelsCatalogResDataModelsItemVariant4PricingVariant1 | ModelsCatalogResDataModelsItemVariant4PricingVariant2 | None = Field(default=None, description="TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费")
     type: Literal["tts"]
@@ -3198,6 +3208,7 @@ class ModelsCatalogResDataModelsItemVariant5(FastGPTResponseModel):
     avatar: str | None = Field(default=None, description="模型图标")
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive", description="模型是否启用")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
     pricing: ModelsCatalogResDataModelsItemVariant5PricingVariant1 | ModelsCatalogResDataModelsItemVariant4PricingVariant2 | None = Field(default=None, description="STT 固定按每 60 秒或每百万 Tokens 计价；缺省免费")
     type: Literal["stt"]
@@ -3317,12 +3328,14 @@ class ModelsSummaryReq(FastGPTRequestModel):
 class ModelsSummaryResModelsItemVariant1(FastGPTResponseModel):
     model_id: str = Field(validation_alias=AliasChoices("model_id", "modelId"), serialization_alias="modelId", description="模型稳定 ID")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     status: Literal["deleted"] = Field(description="模型不存在")
 
 
 class ModelsSummaryResModelsItemVariant2(FastGPTResponseModel):
     model_id: str = Field(validation_alias=AliasChoices("model_id", "modelId"), serialization_alias="modelId", description="模型稳定 ID")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    planned_deprecation_at: str | None = Field(default=None, validation_alias=AliasChoices("planned_deprecation_at", "plannedDeprecationAt"), serialization_alias="plannedDeprecationAt", description="系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空")
     type: Literal["llm", "embedding", "tts", "stt", "rerank"] | None = Field(default=None, description="模型类型，用于应用资源校验；旧版响应可能不包含此字段")
     vision: bool | None = Field(default=None, description="语言模型是否开启视觉能力；非语言模型或旧版响应不包含此字段")
     audio: bool | None = Field(default=None, description="语言模型是否开启音频识别能力；非语言模型或旧版响应不包含此字段")
