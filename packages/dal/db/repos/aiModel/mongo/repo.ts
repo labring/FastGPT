@@ -24,6 +24,9 @@ import {
   BulkSyncSystemAIModelOperationSchema,
   CreateAIModelWriteSchema,
   DeletedAIModelSummaryReadSchema,
+  ModelDeprecationPreviousStatusReadSchema,
+  ScheduledModelDeprecationWriteSchema,
+  ScheduledSystemModelReadSchema,
   UpdateAIModelSortOrderItemWriteSchema,
   type AIModelConfigPatch,
   type AIModelDefaultCheckDTO,
@@ -58,6 +61,7 @@ const AI_MODEL_FULL_PROJECTION = {
   teamId: 1,
   isActive: 1,
   isUpcomingDeprecation: 1,
+  plannedDeprecationAt: 1,
   requestUrl: 1,
   requestAuth: 1,
   testMode: 1,
@@ -79,6 +83,7 @@ const AI_MODEL_IDENTITY_PROJECTION = {
   model: 1,
   type: 1,
   isActive: 1,
+  plannedDeprecationAt: 1,
   isUpcomingDeprecation: 1
 } as const;
 
@@ -95,6 +100,7 @@ const AI_MODEL_STATUS_SUMMARY_PROJECTION = {
   model: 1,
   provider: 1,
   isActive: 1,
+  plannedDeprecationAt: 1,
   isUpcomingDeprecation: 1
 } as const;
 
@@ -117,6 +123,8 @@ const AI_MODEL_DEPRECATION_CONFIG_PROJECTION = {
   _id: 1,
   name: 1,
   scope: 1,
+  isActive: 1,
+  plannedDeprecationAt: 1,
   isUpcomingDeprecation: 1
 } as const;
 
@@ -262,6 +270,9 @@ export class MongoAIModelRepository
       doc.teamId = parsed.teamId === null ? null : this.oid(parsed.teamId);
     }
     if (parsed.isActive !== undefined) doc.isActive = parsed.isActive;
+    if (parsed.plannedDeprecationAt !== undefined) {
+      doc.plannedDeprecationAt = parsed.plannedDeprecationAt;
+    }
     if (parsed.isUpcomingDeprecation !== undefined) {
       doc.isUpcomingDeprecation = parsed.isUpcomingDeprecation;
     }
@@ -484,7 +495,7 @@ export class MongoAIModelRepository
     modelIds: readonly string[];
     tx?: DbSession;
   }): Promise<AIModelDeprecationConfigDTO[]> {
-    const readOpts = this.readOpts({ tx });
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const oids = this.validUniqueOids(modelIds);
     if (oids.length === 0) {
       return [];
@@ -504,6 +515,63 @@ export class MongoAIModelRepository
       }
     }
     return rows;
+  }
+
+  async *iterateScheduledSystemModels({
+    after,
+    through
+  }: Parameters<NonNullable<AIModelRepository['iterateScheduledSystemModels']>>[0]) {
+    const cursor = this.model
+      .find(
+        {
+          scope: ModelScopeEnum.system,
+          deleteTime: null,
+          isActive: true,
+          plannedDeprecationAt: {
+            $type: 'date',
+            ...(after && { $gt: after }),
+            ...(through && { $lte: through })
+          }
+        },
+        { _id: 1, name: 1, plannedDeprecationAt: 1, isUpcomingDeprecation: 1 },
+        this.readOpts({ forcePrimary: true })
+      )
+      .lean()
+      .cursor({ batchSize: 100 });
+    yield* this.iterateRows(cursor, ScheduledSystemModelReadSchema);
+  }
+
+  async applyScheduledDeprecation({
+    data,
+    tx
+  }: Parameters<NonNullable<AIModelRepository['applyScheduledDeprecation']>>[0]) {
+    const txOpts = this.txOpts(tx);
+    const { modelId, plannedDeprecationAt, action } =
+      ScheduledModelDeprecationWriteSchema.parse(data);
+    const warn = action === 'warn';
+    const before = await this.model
+      .findOneAndUpdate(
+        {
+          _id: this.oid(modelId),
+          scope: ModelScopeEnum.system,
+          deleteTime: null,
+          isActive: true,
+          plannedDeprecationAt,
+          ...(warn && { isUpcomingDeprecation: { $ne: true } })
+        },
+        {
+          $set: warn
+            ? { isUpcomingDeprecation: true }
+            : { isActive: false, isUpcomingDeprecation: false }
+        },
+        {
+          ...txOpts,
+          returnDocument: 'before',
+          projection: { _id: 1, isActive: 1, isUpcomingDeprecation: 1 }
+        }
+      )
+      .lean();
+    return this.parseNullable(before, ModelDeprecationPreviousStatusReadSchema);
   }
 
   async findByIdInScope({
@@ -780,7 +848,14 @@ export class MongoAIModelRepository
     for (const chunk of this.chunkBatch(oids)) {
       const result = await this.model.updateMany(
         { _id: buildEqOrInFilter(chunk), deleteTime: null },
-        { $set: { deleteTime, isActive: false, isUpcomingDeprecation: false } },
+        {
+          $set: {
+            deleteTime,
+            isActive: false,
+            isUpcomingDeprecation: false,
+            plannedDeprecationAt: null
+          }
+        },
         txOpts
       );
       deleted += result.modifiedCount;

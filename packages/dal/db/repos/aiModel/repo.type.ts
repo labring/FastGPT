@@ -10,7 +10,7 @@ import {
   ModelTypeWriteSchema
 } from '@fastgpt/global/core/ai/model/schema';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbSession } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 模型作用域查询/写过滤契约：团队作用域强制携带合法 `teamId`，成员级操作额外携带 `tmbId`。 */
 export const AIModelScopeFilterSchema = z.discriminatedUnion('scope', [
@@ -41,7 +41,7 @@ const AIModelClearableConfigFieldSchema = strictEnum(AI_MODEL_CLEARABLE_CONFIG_F
 /**
  * `ai_models` 完整文档读契约（宽出归一化）：
  * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、已弃用 `maxInputTokens` 阶梯）、原始 `config`（含 `null`/缺省/非法值及内部历史字段）、
- * 显式写入的 `tmbId`/`teamId: null`，以及可选顶层字段（`sortOrder`/`isActive`/`isUpcomingDeprecation`/`requestUrl`/`requestAuth`/`testMode`）的原始 `null` 与缺省区分，
+ * 显式写入的 `tmbId`/`teamId: null`，以及可选顶层字段（含启停状态、预警标记和下架日期）的原始 `null` 与缺省区分，
  * 交由业务边界 `formatDbModelToDocumentData` 统一规整或按文档合约校验（防 `parseList` 静默丢行，也防仓储层将显式非法 `null` 静默吞成缺省）。
  */
 export const AIModelDomainReadSchema = z.object({
@@ -56,6 +56,7 @@ export const AIModelDomainReadSchema = z.object({
   teamId: EntityIdSchema.nullish(),
   isActive: z.boolean().nullish(),
   isUpcomingDeprecation: z.boolean().nullish(),
+  plannedDeprecationAt: PersistedDateSchema.nullish(),
   requestUrl: z.string().nullish(),
   requestAuth: z.string().nullish(),
   testMode: z.boolean().nullish(),
@@ -81,17 +82,18 @@ export const AIModelDefaultCheckReadSchema = z.object({
 });
 export type AIModelDefaultCheckDTO = z.infer<typeof AIModelDefaultCheckReadSchema>;
 
-/** JSON 导入对齐身份窄读视图（仅投影 `_id/model/type`）。 */
+/** JSON 覆盖导入时对齐本地身份，保留变更前的状态及下架日期以撤销旧任务。 */
 export const AIModelIdentityReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   model: true,
   type: true,
   isActive: true,
+  plannedDeprecationAt: true,
   isUpcomingDeprecation: true
 });
 export type AIModelIdentityDTO = z.infer<typeof AIModelIdentityReadSchema>;
 
-/** 删除与模板去重共用的窄读视图（仅投影 `_id/name/model/provider`，不读取未消费的 `isActive`）。 */
+/** 模板去重等只需模型元数据的窄读视图，不读取启用与下架状态。 */
 export const AIModelSummaryReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   name: true,
@@ -100,9 +102,10 @@ export const AIModelSummaryReadSchema = AIModelDomainReadSchema.pick({
 });
 export type AIModelSummaryDTO = z.infer<typeof AIModelSummaryReadSchema>;
 
-/** 状态启停审计专用窄读视图（仅投影 `_id/name/model/provider/isActive`，保留窄投影空值归约契约）。 */
+/** 启停、删除时读取审计字段及变更前的下架状态。 */
 export const AIModelStatusSummaryReadSchema = AIModelSummaryReadSchema.extend({
   isActive: optionalNullToUndefined(z.boolean()),
+  plannedDeprecationAt: AIModelDomainReadSchema.shape.plannedDeprecationAt,
   isUpcomingDeprecation: optionalNullToUndefined(z.boolean())
 });
 export type AIModelStatusSummaryDTO = z.infer<typeof AIModelStatusSummaryReadSchema>;
@@ -145,22 +148,46 @@ export const AIModelIdentifierReadSchema = z.object({
 });
 export type AIModelIdentifierDTO = z.infer<typeof AIModelIdentifierReadSchema>;
 
-/** 跨作用域轻量回表模型展示名窄读视图（仅投影 `_id/name`，供下架通知模板使用）。 */
+/** 跨作用域轻量回表模型展示名窄读视图（仅投影 `_id/name`）。 */
 export const AIModelDisplayNameReadSchema = z.object({
   _id: EntityIdSchema,
   name: optionalNullToUndefined(z.string())
 });
 export type AIModelDisplayNameDTO = z.infer<typeof AIModelDisplayNameReadSchema>;
 
-/** 模型下架计划校验窄读视图（仅投影 `_id/name/scope/isUpcomingDeprecation`，保留窄投影空值归约契约）。 */
+/** 通知投递时按计划中的模型 ID 复核最新启停、预警与下架时间。 */
 export const AIModelDeprecationConfigReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   name: true,
+  plannedDeprecationAt: true,
   scope: true
 }).extend({
+  isActive: optionalNullToUndefined(z.boolean()),
   isUpcomingDeprecation: optionalNullToUndefined(z.boolean())
 });
 export type AIModelDeprecationConfigDTO = z.infer<typeof AIModelDeprecationConfigReadSchema>;
+
+/** 仅有原生下架时间的启用系统模型参与任务恢复和每日通知。 */
+export const ScheduledSystemModelReadSchema = AIModelDeprecationConfigReadSchema.pick({
+  _id: true,
+  name: true,
+  isUpcomingDeprecation: true
+}).extend({ plannedDeprecationAt: PersistedDateSchema });
+export type ScheduledSystemModelDTO = z.infer<typeof ScheduledSystemModelReadSchema>;
+
+/** 延迟任务只允许预警和停用两个动作。条件更新成功后返回变更前的最小状态。 */
+export const ScheduledModelDeprecationWriteSchema = z.object({
+  modelId: EntityIdStringSchema,
+  plannedDeprecationAt: PersistedDateSchema,
+  action: strictEnum(['warn', 'disable'], {
+    reason: '模型下架任务直接修改模型可用状态，拒绝未知动作'
+  })
+});
+export const ModelDeprecationPreviousStatusReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  isActive: true,
+  isUpcomingDeprecation: true
+});
 
 /** 创建单条/批量模型写契约。 */
 export const CreateAIModelWriteSchema = z.object({
@@ -175,6 +202,7 @@ export const CreateAIModelWriteSchema = z.object({
   teamId: EntityIdStringSchema.nullish(),
   isActive: z.boolean().optional(),
   isUpcomingDeprecation: z.boolean().optional(),
+  plannedDeprecationAt: PersistedDateSchema.nullish(),
   requestUrl: z.string().optional(),
   requestAuth: z.string().optional(),
   testMode: z.boolean().optional(),
@@ -191,6 +219,7 @@ export const AIModelConfigPatchSchema = z.object({
     name: z.string().min(1).optional(),
     isActive: z.boolean().optional(),
     isUpcomingDeprecation: z.boolean().optional(),
+    plannedDeprecationAt: CreateAIModelWriteSchema.shape.plannedDeprecationAt,
     requestUrl: z.string().optional(),
     requestAuth: z.string().optional(),
     testMode: z.boolean().optional(),
@@ -247,7 +276,7 @@ export type AIModelRepository = {
     tx?: DbSession;
   }) => Promise<AIModelDefaultCheckDTO[]>;
 
-  /** 窄投影读取系统模型 `_id/model/type` 身份列表（供 JSON 覆盖导入对齐使用）。 */
+  /** 窄投影读取未删除系统模型的身份与下架状态（供 JSON 覆盖导入对齐使用）。 */
   listSystemModelIdentities: (params?: { tx?: DbSession }) => Promise<AIModelIdentityDTO[]>;
 
   /** 窄投影读取作用域内全部模型 `_id/sortOrder`（固定 `_id DESC` 顺序，供排序提交校验使用）。 */
@@ -263,7 +292,7 @@ export type AIModelRepository = {
     tx?: DbSession;
   }) => Promise<AIModelSummaryDTO[]>;
 
-  /** 在作用域内按模型 ID 列表窄投影读取含启停状态的摘要信息（仅 `_id/name/model/provider/isActive`，供启停变更审计使用）。 */
+  /** 在作用域内读取未删除模型的审计字段与下架状态，跳过非法 ID。 */
   listStatusSummariesByIdsInScope: (params: {
     modelIds: readonly string[];
     scope: AIModelScopeFilter;
@@ -287,11 +316,24 @@ export type AIModelRepository = {
     params: { modelIds: readonly string[] } & DbReadOptions
   ) => Promise<AIModelDisplayNameDTO[]>;
 
-  /** 按模型 ID 列表窄投影读取系统模型的下架预警配置（供下架通知计划校验使用）。 */
+  /** 按模型 ID 列表读取未删除系统模型的启停、预警和下架日期，跳过非法 ID。 */
   listSystemDeprecationConfigsByIds: (params: {
     modelIds: readonly string[];
     tx?: DbSession;
   }) => Promise<AIModelDeprecationConfigDTO[]>;
+
+  /** 后台调度在事务外从主库遍历 (after, through] 内已排期、启用且未删除的系统模型，不承诺顺序。 */
+  iterateScheduledSystemModels?: (range: {
+    after?: Date;
+    through?: Date;
+  }) => AsyncIterable<ScheduledSystemModelDTO>;
+
+  /** 在状态事务中按日期匹配启用、未删除的系统模型，返回变更前的状态。非法输入抛错，过时或已处理返回 null。 */
+  applyScheduledDeprecation?: (
+    params: {
+      data: z.input<typeof ScheduledModelDeprecationWriteSchema>;
+    } & DbWriteOptions
+  ) => Promise<z.infer<typeof ModelDeprecationPreviousStatusReadSchema> | null>;
 
   /** 在作用域内按 ID 读取单条完整模型文档（非法 ID 返回 `null`）。 */
   findByIdInScope: (params: {

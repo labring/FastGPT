@@ -11,7 +11,8 @@ import {
 import { CollectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { S3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq/services/s3FileDelete';
 import { SkillDeleteMQService } from '@fastgpt/dal/redis/bullmq/services/skillDelete';
-import { createBinding, createLogger } from './bullmqTestHelpers';
+import { ModelDeprecationMQService } from '@fastgpt/dal/redis/bullmq/services/modelDeprecation';
+import { createBinding, createLogger, getWrappedProcessor } from './bullmqTestHelpers';
 
 describe('BullMQ business services', () => {
   beforeEach(() => {
@@ -21,6 +22,48 @@ describe('BullMQ business services', () => {
   it('keeps the default MQ singleton lazy until a queue operation is needed', () => {
     expect(appDeleteMQService).toBeInstanceOf(AppDeleteMQService);
     expect(datasetSyncMQService).toBeInstanceOf(DatasetSyncMQService);
+  });
+
+  it('deduplicates scheduled deprecation by model, action and date and validates the serialized payload', async () => {
+    const queue = {
+      getJob: vi.fn().mockResolvedValue(null),
+      add: vi.fn(),
+      remove: vi.fn()
+    };
+    const binding = createBinding({ queue });
+    const service = new ModelDeprecationMQService(binding);
+    const modelId = '68ad85a7463006c963799a07';
+    const plannedDeprecationAt = new Date('2027-01-31T00:00:00+08:00');
+    const task = { modelId, plannedDeprecationAt };
+    const data = { modelId, plannedDeprecationAt: plannedDeprecationAt.toISOString() };
+    const warn = `modelDeprecation:${modelId}:warn:${plannedDeprecationAt.getTime()}`;
+    const disable = `modelDeprecation:${modelId}:disable:${plannedDeprecationAt.getTime()}`;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(plannedDeprecationAt.getTime() - 1000);
+    try {
+      await service.addJob({ ...task, action: 'disable' }, plannedDeprecationAt.getTime());
+      await service.addJob({ ...task, action: 'warn' }, plannedDeprecationAt.getTime() - 2000);
+      queue.getJob.mockResolvedValueOnce({ getState: async () => 'delayed' });
+      await service.addJob({ ...task, action: 'disable' }, plannedDeprecationAt.getTime());
+    } finally {
+      now.mockRestore();
+    }
+    expect(queue.add.mock.calls).toEqual([
+      ['modelDeprecation', { ...data, action: 'disable' }, { jobId: disable, delay: 1000 }],
+      ['modelDeprecation', { ...data, action: 'warn' }, { jobId: warn, delay: 0 }]
+    ]);
+    await service.cancelJobs(task);
+    expect(queue.remove).toHaveBeenCalledWith(warn);
+    expect(queue.remove).toHaveBeenCalledWith(disable);
+
+    const process = vi.fn();
+    service.getWorker(process);
+    const run = getWrappedProcessor<{ data: typeof data & { action: string } }>(binding);
+    await run({ data: { ...data, action: 'warn' } });
+    expect(() => run({ data: { ...data, action: 'unknown' } })).toThrow();
+    expect(() =>
+      run({ data: { ...data, action: 'warn', plannedDeprecationAt: 'invalid' } })
+    ).toThrow();
+    expect(process).toHaveBeenCalledExactlyOnceWith({ ...task, action: 'warn' });
   });
 
   it('allows queue binding injection while keeping queue contracts in the service class', async () => {

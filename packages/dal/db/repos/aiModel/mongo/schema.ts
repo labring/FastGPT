@@ -34,6 +34,7 @@ export type AIModelMongoDoc = {
   teamId?: Types.ObjectId | null;
   isActive?: boolean;
   isUpcomingDeprecation?: boolean;
+  plannedDeprecationAt?: Date | null;
   deleteTime?: Date | null;
   requestUrl?: string;
   requestAuth?: string;
@@ -102,6 +103,7 @@ const aiModelSchema = new Schema<AIModelMongoDoc>(
     },
     isActive: Boolean,
     isUpcomingDeprecation: Boolean,
+    plannedDeprecationAt: Date,
     deleteTime: Date,
     requestUrl: String,
     requestAuth: String,
@@ -126,6 +128,18 @@ export const aiModelMongoCollection = defineMongoCollection<AIModelMongoDoc>({
   datasource: 'main',
   schema: aiModelSchema,
   indexes: [
+    {
+      key: { scope: 1, isActive: 1, plannedDeprecationAt: 1 },
+      options: {
+        name: 'fg_ai_model_planned_deprecation',
+        partialFilterExpression: {
+          scope: ModelScopeEnum.system,
+          deleteTime: null,
+          isActive: true,
+          plannedDeprecationAt: { $type: 'date' }
+        }
+      }
+    },
     {
       key: { scope: 1, model: 1, deleteTime: 1 },
       options: {

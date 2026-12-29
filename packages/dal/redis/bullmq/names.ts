@@ -11,6 +11,7 @@ export enum QueueNames {
   agentSkillCreate = 'agentSkillCreate',
   sandboxDiskCheck = 'sandboxDiskCheck',
   modelIssueScan = 'modelIssueScan',
+  modelDeprecation = 'modelDeprecation',
 
   // Workflow
   workflowRealtime = 'workflowRealtime',
