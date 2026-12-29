@@ -17,11 +17,17 @@ import type {
 import { datasetDataDocumentTrainingStatusByMode } from '@fastgpt/global/core/dataset/data/utils';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
 import { predictDataLimitLength } from '../../../../global/core/dataset/utils';
-import { createEntityId, type EntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  createEntityId,
+  normalizeEntityId,
+  type EntityId
+} from '@fastgpt/global/common/string/entityId';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { delImgByRelatedId } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { isRedisError } from '@fastgpt/dal/redis/runtime/errors';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { scheduleBatchVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
@@ -40,6 +46,7 @@ import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
@@ -93,6 +100,13 @@ import { getDeletableParseRawTextS3Key } from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
 import { assertWritableDataset } from '../externalDataset/service';
+import {
+  assertActiveMemberInTx,
+  runMemberResourceWriteTransaction,
+  withMemberResourceWriteBarrier,
+  type MemberWriteBarrierCheckMode
+} from '../../../support/user/memberWriteBarrier';
+import type { MemberWriteBarrierContext } from '@fastgpt/dal/redis/lease/memberWriteBarrier';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 
@@ -125,6 +139,7 @@ const resolveCreateCollectionsTxRepos = (
   );
 
   return [
+    TeamMemberRepoToken,
     DatasetCollectionRepoToken,
     DatasetRepoToken,
     ResourcePermissionRepoToken,
@@ -198,13 +213,15 @@ export const bulkInsertFolderCollections = async ({
   tmbId,
   datasetId,
   docs,
-  tx: externalTx
+  tx: externalTx,
+  memberWriteCheckMode = 'active'
 }: {
   teamId: string;
   tmbId: string;
   datasetId: string;
   docs: BulkInsertCollectionDoc[];
   tx?: DbSession;
+  memberWriteCheckMode?: MemberWriteBarrierCheckMode;
 }): Promise<{ successApiFileIds: string[]; failedApiFileIds: string[] }> => {
   const successApiFileIds: string[] = [];
   const failedApiFileIds: string[] = [];
@@ -223,23 +240,21 @@ export const bulkInsertFolderCollections = async ({
         parentId: doc.parentId ?? null,
         apiFileParentId: doc.apiFileParentId ?? undefined
       }));
-      const insertBatch = async (writeTx: DbSession) => {
-        await createCollections({
-          collections: batchCollections,
-          tx: writeTx
-        });
-      };
-
-      if (externalTx) {
-        await insertBatch(externalTx);
-      } else {
-        const repos = resolveCreateCollectionsTxRepos(batchCollections);
-        await runInTransaction(insertBatch, withMongoCommitTimeout(repos));
-      }
+      await createCollections({
+        collections: batchCollections,
+        tx: externalTx,
+        memberWriteCheckMode
+      });
       successApiFileIds.push(...batch.map((doc) => doc.apiFileId));
     } catch (error) {
-      // 外层事务调用方由外层 runInTransaction 统一处理回滚与重试，不得在此吞掉异常或做事务外回查。
-      if (externalTx) {
+      // 外层事务调用方由外层 runInTransaction 统一处理回滚与重试，不得在此吞掉异常或做事务外回查；
+      // 成员离职拦截、Redis 写屏障/基础设施故障与提交结果未知同样直接上抛，防止被降级为局部目录失败计数。
+      if (
+        externalTx ||
+        error === TeamErrEnum.userNotActive ||
+        isRedisError(error) ||
+        isDbTransactionOutcomeUnknownError(error)
+      ) {
         throw error;
       }
       try {
@@ -571,8 +586,9 @@ export const formatCollectionParamsByDataset = async ({
 
 /**
  * 统一解析模型与分块配置、切分输入分块、校验 V1 条数上限与团队容量，并构造 `formattedData`。
+ * 需在外层事务与成员写屏障之外提前调用，避免外部模型/向量库统计占用写槽位与事务排空预算。
  */
-const prepareCollectionInsertInput = async ({
+export const prepareCollectionInsertInput = async ({
   dataset,
   rawText,
   importedTable,
@@ -703,7 +719,9 @@ export const createCollectionAndInsertData = async ({
   estimatedChunkCount,
   asyncStaging = false,
   tx,
-  modelAuthContext
+  modelAuthContext,
+  prepared,
+  memberWriteCheckMode = 'active'
 }: {
   dataset: DatasetEntityType;
   rawText?: string;
@@ -711,6 +729,8 @@ export const createCollectionAndInsertData = async ({
   imageIds?: string[];
   createCollectionParams: CreateOneCollectionParams;
   modelAuthContext?: DatasetModelAuthContext;
+  /** 事务外预计算好的模型、分块与向量额度校验结果；传入后事务内不再重复访问外部向量统计。 */
+  prepared?: Awaited<ReturnType<typeof prepareCollectionInsertInput>>;
 
   backupParse?: boolean;
   /** 同步写入上限（用于已弃用的 V1 模板/备份接口兜底，超出后拒绝并提示迁移至异步 V2 接口）。 */
@@ -725,6 +745,8 @@ export const createCollectionAndInsertData = async ({
   asyncStaging?: boolean;
 
   tx?: DbSession;
+  /** 成员写屏障状态校验口径；交互式路径默认 `active`，后台定时同步显式传 `notLeft`。 */
+  memberWriteCheckMode?: MemberWriteBarrierCheckMode;
 }): Promise<CreateCollectionWithResultResponseType> => {
   assertWritableDataset(dataset);
 
@@ -770,8 +792,12 @@ export const createCollectionAndInsertData = async ({
 
     let collectionId = '';
     try {
-      collectionId = await runInTransaction(
-        async (activeTx) => {
+      collectionId = await runMemberResourceWriteTransaction({
+        teamId,
+        tmbId,
+        mode: memberWriteCheckMode,
+        checkAt: 'beforeCommit',
+        write: async (activeTx) => {
           const collection = await createOneCollection({
             ...formatCreateCollectionParams,
             tags: requestedTags,
@@ -798,9 +824,10 @@ export const createCollectionAndInsertData = async ({
             },
             activeTx
           );
+
           return createdId;
         },
-        withMongoCommitTimeout(
+        options: withMongoCommitTimeout(
           resolveCreateCollectionAndInsertTxRepos({
             datasetId,
             fileId: formatCreateCollectionParams.fileId,
@@ -808,7 +835,7 @@ export const createCollectionAndInsertData = async ({
             hasDataS3Ttl: true
           })
         )
-      );
+      });
     } catch (error) {
       if (!isDbTransactionOutcomeUnknownError(error)) {
         await scheduleS3Deletion({
@@ -848,17 +875,19 @@ export const createCollectionAndInsertData = async ({
     chunkSize,
     indexSize,
     formattedData
-  } = await prepareCollectionInsertInput({
-    dataset,
-    rawText,
-    importedTable,
-    imageIds,
-    createCollectionParams,
-    backupParse,
-    maxChunks,
-    estimatedChunkCount,
-    modelAuthContext
-  });
+  } =
+    prepared ??
+    (await prepareCollectionInsertInput({
+      dataset,
+      rawText,
+      importedTable,
+      imageIds,
+      createCollectionParams,
+      backupParse,
+      maxChunks,
+      estimatedChunkCount,
+      modelAuthContext
+    }));
 
   const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
   // 自启事务与外传 tx 路径均在进入事务前预读同义词版本，避免在事务回调内读取同义词仓储。
@@ -937,9 +966,13 @@ export const createCollectionAndInsertData = async ({
       formattedData.some(
         (item) => Boolean(item.imageId) && isS3ObjectKey(item.imageId, 'dataset')
       ));
-  const result = await runInTransaction(
-    create,
-    withMongoCommitTimeout(
+  const result = await runMemberResourceWriteTransaction({
+    teamId,
+    tmbId,
+    mode: memberWriteCheckMode,
+    checkAt: 'beforeCommit',
+    write: create,
+    options: withMongoCommitTimeout(
       resolveCreateCollectionAndInsertTxRepos({
         datasetId: String(dataset._id),
         fileId: formatCreateCollectionParams.fileId,
@@ -948,7 +981,7 @@ export const createCollectionAndInsertData = async ({
         ...(needsParse ? {} : { trainingMode })
       })
     )
-  );
+  });
   if (needsParse || result.results.insertLen > 0) {
     await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
   }
@@ -1005,6 +1038,7 @@ export const resolveCollectionCreateTxRepos = ({
 };
 
 const COLLECTION_CREATE_BASE_TX_REPOS = [
+  TeamMemberRepoToken,
   DatasetCollectionRepoToken,
   DatasetRepoToken,
   ResourcePermissionRepoToken
@@ -1026,7 +1060,8 @@ export const COLLECTION_ASYNC_STAGING_BASE_TX_REPOS = [
  */
 export async function createCollections({
   collections,
-  tx
+  tx,
+  memberWriteCheckMode = 'active'
 }: {
   collections: (Omit<CreateOneCollectionParams, 'tx'> & {
     _id?: string;
@@ -1035,6 +1070,7 @@ export async function createCollections({
     permissionSourceCollectionId?: string;
   })[];
   tx?: DbSession;
+  memberWriteCheckMode?: MemberWriteBarrierCheckMode;
 }) {
   if (collections.length === 0) return [];
 
@@ -1225,14 +1261,63 @@ export async function createCollections({
     return fn(tx);
   }
   const repos = resolveCreateCollectionsTxRepos(snapshottedCollections);
-  return runInTransaction(fn, withMongoCommitTimeout(repos));
+  const memberTargets = Array.from(
+    new Map(
+      snapshottedCollections.map((item) => {
+        const normalizedTeamId = normalizeEntityId(String(item.teamId));
+        const normalizedTmbId = normalizeEntityId(String(item.tmbId));
+        return [
+          `${normalizedTeamId}:${normalizedTmbId}`,
+          { teamId: normalizedTeamId, tmbId: normalizedTmbId }
+        ] as const;
+      })
+    ).entries()
+  )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, target]) => target);
+
+  const runUnderBarriers = (
+    index: number,
+    barriers: MemberWriteBarrierContext[]
+  ): Promise<DatasetCollectionDTO[]> => {
+    const target = memberTargets[index];
+    if (!target) {
+      return runInTransaction(async (activeTx) => {
+        const created = await fn(activeTx);
+        for (const memberTarget of memberTargets) {
+          await assertActiveMemberInTx({
+            teamId: memberTarget.teamId,
+            tmbId: memberTarget.tmbId,
+            tx: activeTx,
+            mode: memberWriteCheckMode
+          });
+        }
+        for (const barrier of barriers) {
+          await barrier.verifyValid();
+        }
+        return created;
+      }, withMongoCommitTimeout(repos));
+    }
+    return withMemberResourceWriteBarrier({
+      teamId: target.teamId,
+      tmbId: target.tmbId,
+      fn: (barrier) => runUnderBarriers(index + 1, [...barriers, barrier])
+    });
+  };
+
+  return runUnderBarriers(0, []);
 }
 
 /** 单条创建复用批量持久化，返回原有集合文档；外部传入的 _id 不得用于普通创建。 */
-export async function createOneCollection({ tx, ...props }: CreateOneCollectionParams) {
+export async function createOneCollection({
+  tx,
+  memberWriteCheckMode,
+  ...props
+}: CreateOneCollectionParams & { memberWriteCheckMode?: MemberWriteBarrierCheckMode }) {
   const [collection] = await createCollections({
     collections: [{ ...props, _id: undefined, training: undefined }],
-    tx
+    tx,
+    memberWriteCheckMode
   });
   return collection;
 }
@@ -1259,6 +1344,54 @@ export type CreateApiFileCollectionItem = {
 };
 
 /**
+ * 在写屏障与数据库事务之外预计算 API 文件批量导入的模型配置与向量容量额度，
+ * 避免冷缓存下 `Vector.getVectorCount` 外部 I/O 占用成员写槽位与离职 5s 排空预算。
+ */
+export const prepareApiFileCollectionsBatch = async ({
+  dataset,
+  createCollectionParams,
+  indexLimitEstimate,
+  fileCount,
+  modelAuthContext
+}: {
+  dataset: DatasetEntityType;
+  createCollectionParams: Omit<
+    CreateOneCollectionParams,
+    'name' | 'apiFileId' | 'apiFileParentId' | 'parentId' | 'tx' | 'inheritPermission'
+  >;
+  indexLimitEstimate?: number;
+  fileCount: number;
+  modelAuthContext?: DatasetModelAuthContext;
+}) => {
+  const {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType
+  } = await formatCollectionParamsByDataset({ dataset, createCollectionParams, modelAuthContext });
+  const teamId = formatCreateCollectionParams.teamId;
+  const tmbId = formatCreateCollectionParams.tmbId;
+  await checkDatasetIndexLimit({ teamId, insertLen: indexLimitEstimate ?? fileCount });
+  const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
+
+  return {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType,
+    teamId,
+    tmbId,
+    requestedTags
+  };
+};
+
+export type PreparedApiFileCollectionsBatch = Awaited<
+  ReturnType<typeof prepareApiFileCollectionsBatch>
+>;
+
+/**
  * 批量创建进入解析队列的 API 文件；模型参数只计算一次，集合、ACL 和队列批量写入。
  * 每篇文档独立绑定账单，解析完成后按集合设置选择下游阶段。
  * 全部写入共享事务，任一失败整体回滚；文件正文由解析队列处理，不在这里切块。
@@ -1269,7 +1402,9 @@ export const createApiFileCollectionsBatch = async ({
   createCollectionParams,
   indexLimitEstimate,
   tx,
-  modelAuthContext
+  modelAuthContext,
+  prepared,
+  memberWriteCheckMode = 'active'
 }: {
   dataset: DatasetEntityType;
   files: CreateApiFileCollectionItem[];
@@ -1282,22 +1417,31 @@ export const createApiFileCollectionsBatch = async ({
   indexLimitEstimate?: number;
   tx?: DbSession;
   modelAuthContext?: DatasetModelAuthContext;
+  /** 事务与写屏障之外预计算好的模型参数和额度结果；传入后事务内零外部向量统计。 */
+  prepared?: PreparedApiFileCollectionsBatch;
+  memberWriteCheckMode?: MemberWriteBarrierCheckMode;
 }): Promise<{ collectionIds: string[] }> => {
   if (files.length === 0) return { collectionIds: [] };
 
-  // 1. 模型和训练参数整批计算；额度估算由上层业务策略决定。
+  // 1. 模型和训练参数整批计算；未预计算时在本层进入写屏障与事务之前完成。
   const {
     agentModelData,
     embeddingModelData,
     vlmModelData,
     formatCreateCollectionParams,
-    trainingType
-  } = await formatCollectionParamsByDataset({ dataset, createCollectionParams, modelAuthContext });
-  const teamId = formatCreateCollectionParams.teamId;
-  const tmbId = formatCreateCollectionParams.tmbId;
-  await checkDatasetIndexLimit({ teamId, insertLen: indexLimitEstimate ?? files.length });
-
-  const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
+    trainingType,
+    teamId,
+    tmbId,
+    requestedTags
+  } =
+    prepared ??
+    (await prepareApiFileCollectionsBatch({
+      dataset,
+      createCollectionParams,
+      indexLimitEstimate,
+      fileCount: files.length,
+      modelAuthContext
+    }));
   const create = async (writeTx: DbSession) => {
     // 预分配集合 ID，批量账单和集合在一个事务写入，避免按文件逐条往返 MongoDB。
     const ids = files.map(() => createEntityId());
@@ -1350,22 +1494,26 @@ export const createApiFileCollectionsBatch = async ({
   };
   if (tx) return create(tx);
 
-  const result = await runInTransaction(
-    create,
-    withMongoCommitTimeout(
+  const result = await runMemberResourceWriteTransaction({
+    teamId,
+    tmbId,
+    mode: memberWriteCheckMode,
+    checkAt: 'beforeCommit',
+    write: create,
+    options: withMongoCommitTimeout(
       dedupeTxRepos([
-        ...resolveCreateCollectionsTxRepos(
-          files.map(() => ({
+        ...resolveCreateCollectionsTxRepos([
+          {
             datasetId: String(dataset._id),
             fileId: formatCreateCollectionParams.fileId,
             tags: requestedTags
-          }))
-        ),
+          }
+        ]),
         UsageRepoToken,
         UsageItemRepoToken
       ])
     )
-  );
+  });
   await enqueueDatasetTrainingBatch({
     teamId,
     collectionIds: result.collectionIds

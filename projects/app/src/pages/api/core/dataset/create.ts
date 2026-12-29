@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -38,6 +39,11 @@ import {
   withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
+import {
+  assertActiveMemberInTx,
+  resolveMemberWriteCheckModeFromAuthType,
+  withMemberResourceWriteBarrier
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 
@@ -63,7 +69,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
   } = parseApiInput({ req, bodySchema: CreateDatasetBodySchema }).body;
 
   // auth
-  const { teamId, tmbId, isRoot } = parentId
+  const { teamId, tmbId, isRoot, authType } = parentId
     ? await authDataset({
         req,
         datasetId: parentId,
@@ -163,76 +169,92 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
           isFolder
         });
       })();
-  const datasetId = await withTeamResourceQuotaLock(
-    { teamId, resource: isFolder ? 'datasetFolder' : 'dataset' },
-    async (lease) => {
-      // 目录和知识库分别计入不同配额，在配额锁内校验并持续持有至事务提交完成。
-      if (isFolder) {
-        await checkTeamDatasetFolderLimit({ teamId });
-      } else {
-        await checkTeamDatasetLimit(teamId);
-      }
 
-      const repos: DialectAwareRepoToken[] = [
-        DatasetRepoToken,
-        ResourcePermissionRepoToken,
-        ...(S3AvatarSource.extractManagedKey(avatar) ? [S3TtlRepoToken] : [])
-      ];
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
+  const datasetId = await withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      withTeamResourceQuotaLock(
+        { teamId, resource: isFolder ? 'datasetFolder' : 'dataset' },
+        async (lease) => {
+          // 目录和知识库分别计入不同配额，在配额锁内校验并持续持有至事务提交完成。
+          if (isFolder) {
+            await checkTeamDatasetFolderLimit({ teamId });
+          } else {
+            await checkTeamDatasetLimit(teamId);
+          }
 
-      return runInTransaction(async (tx) => {
-        const ancestorIds = isFolder
-          ? await getFolderAncestorIdsFromParentId({
-              parentId: parentId ? String(parentId) : null,
-              findFolder: (id) =>
-                datasetRepo.findParentLinkById({
-                  id: String(id),
-                  teamId: String(teamId),
-                  folderOnly: true,
-                  tx
+          const repos: DialectAwareRepoToken[] = [
+            TeamMemberRepoToken,
+            DatasetRepoToken,
+            ResourcePermissionRepoToken,
+            ...(S3AvatarSource.extractManagedKey(avatar) ? [S3TtlRepoToken] : [])
+          ];
+
+          return runInTransaction(async (tx) => {
+            await assertActiveMemberInTx({
+              teamId,
+              tmbId,
+              tx,
+              mode: memberWriteCheckMode
+            });
+
+            const ancestorIds = isFolder
+              ? await getFolderAncestorIdsFromParentId({
+                  parentId: parentId ? String(parentId) : null,
+                  findFolder: (id) =>
+                    datasetRepo.findParentLinkById({
+                      id: String(id),
+                      teamId: String(teamId),
+                      folderOnly: true,
+                      tx
+                    })
                 })
-            })
-          : undefined;
-        const dataset = await datasetRepo.create({
-          data: {
-            parentId: parentId ? String(parentId) : null,
-            ...(ancestorIds ? { ancestorIds } : {}),
-            name,
-            intro,
-            teamId: String(teamId),
-            tmbId: String(tmbId),
-            ...datasetModelFields,
-            avatar: avatar ?? preparedExternalDataset?.pluginDetail.icon,
-            type,
-            ...(!isExternalDataset && apiDatasetServer ? { apiDatasetServer } : {}),
-            ...(preparedExternalDataset && {
-              externalDatasetConfig: preparedExternalDataset.config
-            }),
-            // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
-            // folder 与 externalDataset 不开启 collection 权限。
-            ...(!isExternalDataset &&
-              apiDatasetServer?.permissionSync === true &&
-              !isFolder && { collectionPermissionEnabled: true }),
-            ...(!isExternalDataset && sangforFileParseConfig && { sangforFileParseConfig }),
-            // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
-            inheritPermission
-          },
-          tx
-        });
+              : undefined;
+            const dataset = await datasetRepo.create({
+              data: {
+                parentId: parentId ? String(parentId) : null,
+                ...(ancestorIds ? { ancestorIds } : {}),
+                name,
+                intro,
+                teamId: String(teamId),
+                tmbId: String(tmbId),
+                ...datasetModelFields,
+                avatar: avatar ?? preparedExternalDataset?.pluginDetail.icon,
+                type,
+                ...(!isExternalDataset && apiDatasetServer ? { apiDatasetServer } : {}),
+                ...(preparedExternalDataset && {
+                  externalDatasetConfig: preparedExternalDataset.config
+                }),
+                // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
+                // folder 与 externalDataset 不开启 collection 权限。
+                ...(!isExternalDataset &&
+                  apiDatasetServer?.permissionSync === true &&
+                  !isFolder && { collectionPermissionEnabled: true }),
+                ...(!isExternalDataset && sangforFileParseConfig && { sangforFileParseConfig }),
+                // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
+                inheritPermission
+              },
+              tx
+            });
 
-        await createResourceDefaultCollaborators({
-          resource: dataset,
-          resourceType: PerResourceTypeEnum.dataset,
-          tmbId,
-          tx
-        });
+            await createResourceDefaultCollaborators({
+              resource: dataset,
+              resourceType: PerResourceTypeEnum.dataset,
+              tmbId,
+              tx
+            });
 
-        await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-        lease.assertValid();
+            await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+            await barrier.verifyValid();
+            lease.assertValid();
 
-        return dataset._id;
-      }, withMongoCommitTimeout(repos));
-    }
-  );
+            return dataset._id;
+          }, withMongoCommitTimeout(repos));
+        }
+      )
+  });
 
   pushTrack.createDataset({
     type,

@@ -4,9 +4,9 @@ import {
   PerResourceTypeEnum,
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   createSkillFolder,
   updateParentFoldersUpdateTime
@@ -14,6 +14,10 @@ import {
 import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
+import {
+  resolveMemberWriteCheckModeFromAuthType,
+  runMemberResourceWriteTransaction
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import {
   CreateSkillFolderBodySchema,
@@ -37,7 +41,7 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
   }
 
   // If parentId is provided, verify write permission on the parent; otherwise check team permission
-  const { teamId, tmbId } = parentId
+  const { teamId, tmbId, authType } = parentId
     ? await authSkillNode({
         req,
         skillId: parentId,
@@ -52,9 +56,13 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
         per: TeamSkillCreatePermissionVal
       });
 
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
   // Create the folder within a transaction and copy collaborators from parent
-  const folderId = await runInTransaction(
-    async (tx) => {
+  const folderId = await runMemberResourceWriteTransaction({
+    teamId,
+    tmbId,
+    mode: memberWriteCheckMode,
+    write: async (tx) => {
       const folder = await createSkillFolder(
         {
           name,
@@ -77,8 +85,8 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
 
       return folder._id.toString();
     },
-    { repos: [AgentSkillRepoToken, ResourcePermissionRepoToken] }
-  );
+    options: { repos: [TeamMemberRepoToken, AgentSkillRepoToken, ResourcePermissionRepoToken] }
+  });
 
   updateParentFoldersUpdateTime({ parentId });
 

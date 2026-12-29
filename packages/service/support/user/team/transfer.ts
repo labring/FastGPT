@@ -43,6 +43,8 @@ import {
 } from '../../permission/model/cache';
 import { orgService } from '../../permission/org/service';
 import { resourcePermissionService } from '../../permission/resourcePermissionService';
+import { withTeamLock } from '../lock';
+import { withMemberLeaveWriteFence } from '../memberWriteBarrier';
 
 /** 成员离职指定转移人时需要按资源合并的非集合权限类型；刻意排除 team 级权限以避免团队管理/创建权限越权提升。 */
 const TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES: PerResourceTypeEnum[] = [
@@ -393,10 +395,28 @@ export async function transferTeamMemberResources({
   if (tx !== undefined) {
     return execute(tx);
   }
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const sourceTmbId = normalizeEntityId(String(fromTmbId));
+  // 锁顺序严格固定为：成员离职写栅栏 → 团队锁 → DB 事务，且预算超限释放双锁后再在事务外清缓存重试。
   return runWithMemberModelsCacheBudgetRecovery(() =>
-    runInTransaction(execute, {
-      repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
-      timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
+    withMemberLeaveWriteFence({
+      teamId: normalizedTeamId,
+      tmbId: sourceTmbId,
+      fn: (fence) =>
+        withTeamLock(normalizedTeamId, () =>
+          runInTransaction(
+            async (activeTx) => {
+              await fence.verifyValid();
+              const result = await execute(activeTx);
+              await fence.verifyValid();
+              return result;
+            },
+            {
+              repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
+              timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
+            }
+          )
+        )
     })
   );
 }

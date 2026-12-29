@@ -32,10 +32,16 @@ import {
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
-import { describe, it, expect, onTestFinished } from 'vitest';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
+import * as externalDatasetPluginProvider from '@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset';
+import * as externalDatasetService from '@fastgpt/service/core/dataset/externalDataset/service';
+import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
+import * as memberWriteBarrierService from '@fastgpt/service/support/user/memberWriteBarrier';
+import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
 
 describe('create dataset', () => {
   it('initializes issues for the selected model slots at creation', async () => {
@@ -667,4 +673,259 @@ describe('generic dataset creation parent checks', () => {
       }
     }
   );
+
+  it('creates externalDataset without local models while preparing plugin config outside member write barrier', async () => {
+    const {
+      members: [member]
+    } = await getFakeUsers(1);
+    await insertResourcePermissionDoc({
+      resourceType: 'team',
+      teamId: member.teamId,
+      resourceId: null,
+      tmbId: member.tmbId,
+      permission: TeamDatasetCreatePermissionVal
+    });
+
+    const models = getCachedSystemModelHandle()!.getAllModels();
+    onTestFinished(() => {
+      setModelTestSnapshot({ models });
+      vi.restoreAllMocks();
+    });
+    // 清空全部本地模型，验证外部只读知识库创建不依赖本地向量/文本/视觉模型。
+    setModelTestSnapshot({ models: [] });
+
+    vi.spyOn(externalDatasetPluginProvider, 'getExternalDatasetPluginDetail').mockResolvedValue({
+      pluginId: 'dify',
+      type: 'externalDataset',
+      version: '1.0.0',
+      icon: 'https://example.com/dify.svg',
+      supportedEvents: ['search', 'validate', 'listDatasets'],
+      secretSchema: {
+        type: 'object',
+        required: ['baseUrl', 'apiKey'],
+        properties: {
+          baseUrl: { type: 'string' },
+          apiKey: { type: 'string', isSecret: true }
+        }
+      }
+    } as Awaited<ReturnType<typeof externalDatasetPluginProvider.getExternalDatasetPluginDetail>>);
+
+    const events: string[] = [];
+    const origPrepare = externalDatasetService.prepareExternalDatasetConfigForSave;
+    vi.spyOn(externalDatasetService, 'prepareExternalDatasetConfigForSave').mockImplementation(
+      async (params) => {
+        events.push('prepareExternalDataset');
+        return origPrepare(params);
+      }
+    );
+    const origBarrier = memberWriteBarrierService.withMemberResourceWriteBarrier;
+    vi.spyOn(memberWriteBarrierService, 'withMemberResourceWriteBarrier').mockImplementation(
+      async (params) => {
+        events.push('barrier:enter');
+        try {
+          return await origBarrier(params);
+        } finally {
+          events.push('barrier:exit');
+        }
+      }
+    );
+    const origQuotaLock = teamLimit.withTeamResourceQuotaLock;
+    vi.spyOn(teamLimit, 'withTeamResourceQuotaLock').mockImplementation(async (params, fn) => {
+      events.push('quota:enter');
+      return origQuotaLock(params, fn);
+    });
+
+    const res = await Call<CreateDatasetBody, Record<string, never>, CreateDatasetResponse>(
+      createHandler,
+      {
+        auth: member,
+        body: {
+          name: 'External Dify KB',
+          intro: 'Read-only Dify',
+          type: DatasetTypeEnum.externalDataset,
+          externalDatasetConfig: {
+            pluginId: 'dify',
+            remoteDatasetId: 'kb-remote-1',
+            remoteDatasetName: 'Remote KB 1',
+            secrets: {
+              baseUrl: 'https://dify.example.com/v1',
+              apiKey: 'sk-plain-secret'
+            }
+          }
+        }
+      }
+    );
+
+    expect(res.error).toBeUndefined();
+    expect(res.code).toBe(200);
+    expect(events.indexOf('prepareExternalDataset')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('barrier:enter')).toBeGreaterThan(
+      events.indexOf('prepareExternalDataset')
+    );
+    expect(events.indexOf('quota:enter')).toBeGreaterThan(events.indexOf('barrier:enter'));
+
+    const created = await injectRepo(DatasetRepoToken).findById({ id: res.data });
+    expect(created?.type).toBe(DatasetTypeEnum.externalDataset);
+    expect(created?.avatar).toBe('https://example.com/dify.svg');
+    expect(created?.vectorModel).toBeUndefined();
+    expect(created?.agentModel).toBeUndefined();
+    expect(created?.collectionPermissionEnabled).not.toBe(true);
+    expect(created?.externalDatasetConfig?.pluginId).toBe('dify');
+    expect(created?.externalDatasetConfig?.remoteDatasetId).toBe('kb-remote-1');
+    expect(created?.externalDatasetConfig?.secrets?.apiKey).not.toBe('sk-plain-secret');
+
+    const collaborators = await findResourcePermissionDocs({
+      teamId: member.teamId,
+      resourceType: PerResourceTypeEnum.dataset,
+      resourceId: res.data
+    });
+    expect(collaborators.some((item) => String(item.tmbId) === member.tmbId)).toBe(true);
+  });
+
+  it('drains in-flight externalDataset creation on member leave and blocks late regular/external creation', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    await insertResourcePermissionDoc({
+      resourceType: 'team',
+      teamId,
+      resourceId: null,
+      tmbId: leaving.tmbId,
+      permission: TeamDatasetCreatePermissionVal
+    });
+
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+
+    vi.spyOn(externalDatasetPluginProvider, 'getExternalDatasetPluginDetail').mockResolvedValue({
+      pluginId: 'dify',
+      type: 'externalDataset',
+      version: '1.0.0',
+      icon: 'https://example.com/dify.svg',
+      supportedEvents: ['search', 'validate', 'listDatasets'],
+      secretSchema: {
+        type: 'object',
+        required: ['baseUrl', 'apiKey'],
+        properties: {
+          baseUrl: { type: 'string' },
+          apiKey: { type: 'string', isSecret: true }
+        }
+      }
+    } as Awaited<ReturnType<typeof externalDatasetPluginProvider.getExternalDatasetPluginDetail>>);
+
+    const origRunInTx = dalTransaction.runInTransaction;
+    const enteredTx = Promise.withResolvers<void>();
+    const releaseTx = Promise.withResolvers<void>();
+    let pausedFirstCreate = false;
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementation(async (fn, opts) => {
+        if (!pausedFirstCreate && opts?.repos?.includes(DatasetRepoToken)) {
+          pausedFirstCreate = true;
+          return origRunInTx(async (tx) => {
+            enteredTx.resolve();
+            await releaseTx.promise;
+            return fn(tx);
+          }, opts);
+        }
+        return origRunInTx(fn, opts);
+      });
+
+    // 1. 离队成员在途创建外部库进入写屏障后暂停于落库前。
+    const inFlightExternalPromise = Call<
+      CreateDatasetBody,
+      Record<string, never>,
+      CreateDatasetResponse
+    >(createHandler, {
+      auth: leaving,
+      body: {
+        name: 'In-Flight External KB',
+        intro: '',
+        type: DatasetTypeEnum.externalDataset,
+        externalDatasetConfig: {
+          pluginId: 'dify',
+          remoteDatasetId: 'kb-in-flight',
+          secrets: {
+            baseUrl: 'https://dify.example.com/v1',
+            apiKey: 'sk-in-flight'
+          }
+        }
+      }
+    });
+    await enteredTx.promise;
+
+    // 2. 并发触发离队交接：等待在途外部库落库后接管，同时立即阻断后续迟到的普通库与外部库创建。
+    const leavePromise = transferTeamMemberResources({
+      teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+
+    await vi.waitFor(async () => {
+      await expect(
+        memberWriteBarrierService.withMemberResourceWriteBarrier({
+          teamId,
+          tmbId: leaving.tmbId,
+          fn: async () => 'probe'
+        })
+      ).rejects.toBe(TeamErrEnum.userNotActive);
+    });
+
+    const lateRegularRes = await Call<
+      CreateDatasetBody,
+      Record<string, never>,
+      CreateDatasetResponse
+    >(createHandler, {
+      auth: leaving,
+      body: {
+        name: 'Blocked Late Regular KB',
+        intro: '',
+        type: DatasetTypeEnum.dataset
+      }
+    });
+    expect(lateRegularRes.error).toBe(TeamErrEnum.userNotActive);
+
+    const lateExternalRes = await Call<
+      CreateDatasetBody,
+      Record<string, never>,
+      CreateDatasetResponse
+    >(createHandler, {
+      auth: leaving,
+      body: {
+        name: 'Blocked Late External KB',
+        intro: '',
+        type: DatasetTypeEnum.externalDataset,
+        externalDatasetConfig: {
+          pluginId: 'dify',
+          remoteDatasetId: 'kb-late',
+          secrets: {
+            baseUrl: 'https://dify.example.com/v1',
+            apiKey: 'sk-late'
+          }
+        }
+      }
+    });
+    expect(lateExternalRes.error).toBe(TeamErrEnum.userNotActive);
+
+    // 3. 放行在途外部库创建并等待离队交接完成。
+    releaseTx.resolve();
+    const inFlightRes = await inFlightExternalPromise;
+    await leavePromise;
+    txSpy.mockRestore();
+
+    expect(inFlightRes.code).toBe(200);
+    const activeDatasets = await injectRepo(DatasetRepoToken).listActiveForList({
+      teamId,
+      access: { kind: 'all' },
+      parentScope: { kind: 'any' }
+    });
+    expect(activeDatasets.map((item) => item.name)).toEqual(['In-Flight External KB']);
+
+    const handedOver = await injectRepo(DatasetRepoToken).findById({ id: inFlightRes.data });
+    expect(String(handedOver?.tmbId)).toBe(target.tmbId);
+    expect(handedOver?.externalDatasetConfig?.remoteDatasetId).toBe('kb-in-flight');
+  });
 });

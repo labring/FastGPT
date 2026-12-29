@@ -160,7 +160,10 @@ overrides:
   '@types/react-dom': ^18
   'bullmq@5>uuid@9': ^11.1.1
   'cli-welcome>clear-any-console': 1.1.0
+  # hast-util-raw 读取 parse5 的分词器状态，须与下方 parse5 8 的版本匹配。
+  hast-util-raw@9: ^9.2.2
   katex@0.16: ^0.18.2
+  parse5@7: ^8.1.1
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
   qs@6: ^6.16.1

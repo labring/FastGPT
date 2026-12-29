@@ -1,0 +1,36 @@
+# gitleaks runs with its default rules. The places that hold test keys,
+# examples, and third-party code are left out, so that the scan fails on a
+# real leak and not on a fixture.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "tests, documentation, and third-party code"
+paths = [
+  '''(^|/)(tests?|testdata|__tests__|fixtures?|examples?|e2e)(/|$)''',
+  '''(^|/)[^/]*(_test|\.test|\.spec)\.[a-z]+$''',
+  '''(^|/)[^/]*test[^/]*\.(py|sh|rb)$''',
+  '''(^|/)[^/]*e2e[^/]*(/|$)''',
+  '''(^|/)(docs?|proposals?)/''',
+  '''\.(md|patch)$''',
+  '''\.example(\.|$)''',
+  '''(^|/)(vendor|node_modules|\.cache|dist)/''',
+]
+
+[[allowlists]]
+description = "what this repository leaves out"
+paths = [
+  '''(^|/)document/(content|scripts?)/''',
+  '''(^|/)monaco-editor[^/]*/''',
+]
+
+# Lines that hold a name or a character set, which the generic rule takes for a key.
+[[allowlists]]
+description = "names and character sets that look like keys"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''bucketName\s*===\s*''',
+  '''OAUTH_USER_CODE_ALPHABET\s*=\s*["']''',
+  '''let\s+(wrong_|valid_)?secret\s*=\s*["']''',
+]

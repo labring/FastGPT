@@ -37,8 +37,8 @@ export const PlanItemSchema = z.object({
   auditLogStoreDuration: z.number().nullish().meta({ description: '审计日志保存天数' }),
   ticketResponseTime: z.number().nullish().meta({ description: '工单响应时间' }),
   customDomain: z.number().nullish().meta({ description: '自定义域名数' }),
-  maxUploadFileSize: z.number().nullish().meta({ description: '最大上传文件大小' }),
-  maxUploadFileCount: z.number().nullish().meta({ description: '最大上传文件数' }),
+  maxUploadFileSize: z.int().nullish().meta({ description: '最大上传文件大小（MB）', example: 50 }),
+  maxUploadFileCount: z.int().nullish().meta({ description: '最大上传文件数', example: 10 }),
   canHideShareBrandOverride: z.boolean().optional().meta({
     description: '品牌标识控制权限覆盖，未设置时跟随套餐',
     example: true

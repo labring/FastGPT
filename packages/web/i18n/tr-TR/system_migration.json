@@ -103,5 +103,9 @@
   "migrations.20261203_backfill_user_external_accounts.description": "Başlangıçtan sonra arka planda bağımsız olarak mevcut harici kimlik doğrulama kullanıcılarını (WeChat, GitHub, Google, Microsoft ve kesin olarak tanımlanan SaaS WeCom) gruplar halinde tarar ve kullanıcı adlarını değiştirmeden user_external_accounts bağlamalarını geriye dönük doldurur. Genel SSO ve belirsiz wecom- hesapları giriş veya senkronizasyon sırasında otomatik tamamlanmak üzere atlanır ve ardından bağlama bütünlüğü doğrulanır.",
   "migrations.20261203_backfill_user_external_accounts.users": "Harici kimlik bağlamalarını doldur",
   "migrations.20261203_backfill_user_external_accounts.validation": "Harici kimlik bağlamalarını doğrula",
-  "migrations.20261203_backfill_user_external_accounts.result": "{{scannedCount}} kullanıcı tarandı, {{backfilledCount}} harici kimlik bağlaması dolduruldu ve giriş veya senkronizasyon sırasında çözümlenmek üzere {{skippedAmbiguousWecomCount}} belirsiz wecom- hesabı atlandı."
+  "migrations.20261203_backfill_user_external_accounts.result": "{{scannedCount}} kullanıcı tarandı, {{backfilledCount}} harici kimlik bağlaması dolduruldu ve giriş veya senkronizasyon sırasında çözümlenmek üzere {{skippedAmbiguousWecomCount}} belirsiz wecom- hesabı atlandı.",
+  "migrations.20261229_cleanup_legacy_data.name": "Eski hatalı verileri temizle",
+  "migrations.20261229_cleanup_legacy_data.description": "Yedek alın, App, Pro ve diğer tüm yazma süreçlerini yükseltip yeniden başlatın. Önceki yazma işlemleri bitince Sürüm Yükseltme bölümünden geçişi çalıştırın. Sistem ayarlarında, planlarda ve ekip aboneliklerinde dosya boyutu (MB) ve yükleme başına dosya sayısı yuvarlanır. Sistem alt sınırı 1’dir. Plan ve aboneliklerde 0 üst sınırı devralır.",
+  "migrations.20261229_cleanup_legacy_data.uploadLimits": "Dosya yükleme sınırlarını düzenle",
+  "migrations.20261229_cleanup_legacy_data.result": "{{scanned}} kayıt kontrol edildi, {{updated}} kayıt güncellendi."
 }

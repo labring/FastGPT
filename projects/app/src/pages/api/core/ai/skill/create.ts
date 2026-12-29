@@ -1,9 +1,9 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   createSkill,
   updateParentFoldersUpdateTime,
@@ -28,6 +28,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import {
+  resolveMemberWriteCheckModeFromAuthType,
+  runMemberResourceWriteTransaction
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -56,7 +60,7 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
   const requestedDescription = description?.trim() || '';
 
   // Authenticate user: if parentId exists, verify parent folder permission
-  const { teamId, tmbId } = parentId
+  const { teamId, tmbId, authType } = parentId
     ? await authSkillNode({
         req,
         skillId: parentId,
@@ -88,8 +92,12 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
 
   // Create a visible pending skill first. The slow package generation is handled by BullMQ.
   // E11000 from concurrent duplicate creation propagates as-is (409-like conflict)
-  const skillId = await runInTransaction(
-    async (tx) => {
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
+  const skillId = await runMemberResourceWriteTransaction({
+    teamId,
+    tmbId,
+    mode: memberWriteCheckMode,
+    write: async (tx) => {
       const newSkillId = await createSkill(
         {
           parentId: parentId || null,
@@ -122,10 +130,10 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
 
       return newSkillId;
     },
-    {
-      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken]
+    options: {
+      repos: [TeamMemberRepoToken, AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken]
     }
-  );
+  });
 
   updateParentFoldersUpdateTime({ parentId });
 

@@ -1,4 +1,5 @@
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
+import { resolveMemberWriteCheckModeFromAuthType } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
@@ -17,7 +18,7 @@ async function handler(req: ApiRequestProps) {
     bodySchema: CreateApiCollectionBodySchema
   }).body;
 
-  const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({
+  const { teamId, tmbId, isRoot, authType, dataset } = await authDatasetCollectionCreate({
     req,
     authToken: true,
     authApiKey: true,
@@ -48,6 +49,7 @@ async function handler(req: ApiRequestProps) {
       apiFiles: [fileDetail],
       teamId,
       tmbId,
+      memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType),
       dataset,
       targetParentId: body.parentId,
       authorizeChanges: (changes) =>
