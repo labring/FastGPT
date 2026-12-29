@@ -168,7 +168,7 @@ export async function rewriteAppWorkflowToDetail({
       const preview = await getClientToolPreviewNode({
         appId: id,
         versionId,
-        lang: metadataLocale ?? 'en',
+        lang: metadataLocale ?? lang ?? 'en',
         source,
         teamId,
         ...(viewerTmbId ? { tmbId: viewerTmbId } : {})
@@ -468,7 +468,9 @@ export async function rewriteAppWorkflowToDetail({
 
           node.toolConfig = mergeToolSetChildDescriptions({
             savedToolConfig: node.toolConfig,
-            templateToolConfig: preview.toolConfig
+            templateToolConfig: preview.toolConfig,
+            savedMetadataLocale: node.metadataLocale,
+            templateMetadataLocale: preview.metadataLocale ?? lang
           });
 
           // Latest version
@@ -570,9 +572,8 @@ export async function rewriteAppWorkflowToDetail({
                 await hydrateToolSelectDatasetInputs(mergedInputs);
 
                 formatToolInputSecrets({ inputs: mergedInputs, flowNodeType: data.flowNodeType });
-                // 旧工具用英文重建缺失文案，但不把回退语言写成历史 metadataLocale。
+                // 缺少历史 metadataLocale 时用请求语言重建缺失文案，但不把回退语言写成历史 metadataLocale。
                 const { metadataLocale: previewLocale, ...toolData } = data;
-                void previewLocale;
 
                 return {
                   ...toolData,
@@ -583,11 +584,17 @@ export async function rewriteAppWorkflowToDetail({
                   name: tool.name ?? data.name,
                   avatar: tool.avatar ?? data.avatar,
                   source: source ?? getAgentToolSource(data),
-                  toolConfig:
-                    (tool.toolConfig?.mcpToolSet && 'toolId' in tool.toolConfig.mcpToolSet) ||
-                    (tool.toolConfig?.httpToolSet && 'toolId' in tool.toolConfig.httpToolSet) ||
-                    (tool.toolConfig?.mcpTool && 'toolId' in tool.toolConfig.mcpTool) ||
-                    (tool.toolConfig?.httpTool && 'toolId' in tool.toolConfig.httpTool)
+                  toolConfig: tool.toolConfig?.systemToolSet
+                    ? mergeToolSetChildDescriptions({
+                        savedToolConfig: tool.toolConfig,
+                        templateToolConfig: data.toolConfig,
+                        savedMetadataLocale: tool.metadataLocale,
+                        templateMetadataLocale: previewLocale ?? lang
+                      })
+                    : (tool.toolConfig?.mcpToolSet && 'toolId' in tool.toolConfig.mcpToolSet) ||
+                        (tool.toolConfig?.httpToolSet && 'toolId' in tool.toolConfig.httpToolSet) ||
+                        (tool.toolConfig?.mcpTool && 'toolId' in tool.toolConfig.mcpTool) ||
+                        (tool.toolConfig?.httpTool && 'toolId' in tool.toolConfig.httpTool)
                       ? data.toolConfig
                       : (tool.toolConfig ?? data.toolConfig),
                   inputs: mergedInputs

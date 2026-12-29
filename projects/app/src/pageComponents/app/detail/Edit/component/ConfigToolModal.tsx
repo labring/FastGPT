@@ -40,6 +40,7 @@ import {
   getSystemToolSecretToolId,
   isDebugToolSource,
   isTeamPluginSource,
+  mergeToolSetChildDescriptions,
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -307,7 +308,7 @@ const canShowVersionSelect = (tool: FlowNodeTemplateType) => {
   return source !== AppToolSourceEnum.mcp && source !== AppToolSourceEnum.http;
 };
 
-const mergeConfiguredTool = ({
+export const mergeConfiguredTool = ({
   nextTool,
   prevTool,
   formValues
@@ -356,11 +357,22 @@ const mergeConfiguredTool = ({
     })
   };
 
+  const { metadataLocale: templateMetadataLocale, ...mergedToolRest } = mergedTool;
+  const toolConfig = mergedTool.toolConfig
+    ? mergeToolSetChildDescriptions({
+        savedToolConfig: prevTool.toolConfig,
+        templateToolConfig: mergedTool.toolConfig,
+        savedMetadataLocale: prevTool.metadataLocale,
+        templateMetadataLocale
+      })
+    : prevTool.toolConfig;
+
   return {
-    ...mergedTool,
+    ...mergedToolRest,
+    ...(prevTool.metadataLocale !== undefined ? { metadataLocale: prevTool.metadataLocale } : {}),
     name: prevTool.name ?? mergedTool.name,
     intro: prevTool.intro ?? mergedTool.intro,
-    metadataLocale: prevTool.metadataLocale ?? mergedTool.metadataLocale
+    ...(toolConfig !== undefined ? { toolConfig } : {})
   };
 };
 
@@ -922,7 +934,7 @@ const ToolVersionSelect = ({
         appId: tool.pluginId,
         versionId,
         source: tool.source,
-        lang: tool.metadataLocale ?? 'en'
+        ...(tool.metadataLocale ? { lang: tool.metadataLocale } : {})
       });
       const mergedTool = mergeConfiguredTool({
         nextTool,
