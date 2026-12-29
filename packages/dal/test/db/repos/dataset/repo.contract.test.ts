@@ -2216,6 +2216,17 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
           expect(plan.hasCollscan).toBe(false);
           expect(plan.usesIndex('fg_datasets_external_plugin_id')).toBe(true);
         }
+
+        aggSpy.mockClear();
+        const acrossBatches = await countActiveByExternalPluginIds({
+          pluginIds: [
+            'dify',
+            ...Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE - 1 }, (_, i) => `missing-${i}`),
+            'maxkb'
+          ]
+        });
+        expect(acrossBatches).toEqual(counts);
+        expect(aggSpy).toHaveBeenCalledTimes(2);
       } finally {
         aggSpy.mockRestore();
         await model.collection.deleteMany({ teamId: otherTeam });
