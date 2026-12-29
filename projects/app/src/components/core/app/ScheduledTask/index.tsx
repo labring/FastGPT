@@ -426,6 +426,7 @@ const RuleEditor = ({
     { value: 'daily', label: t('app:scheduled_task_rule_type_daily') },
     { value: 'weekly', label: t('app:scheduled_task_rule_type_weekly') },
     { value: 'interval', label: t('app:scheduled_task_rule_type_interval') },
+    { value: 'once', label: t('app:scheduled_task_rule_type_once') },
     { value: 'cron', label: t('app:scheduled_task_rule_type_cron') }
   ];
 
@@ -823,10 +824,27 @@ const ScheduledTaskModal = ({
   const [tasks, setTasks] = useState<AppScheduledTaskType[]>(workingCopyTasks);
   const [selectedId, setSelectedId] = useState<string | null>(workingCopyTasks[0]?.id ?? null);
   /** 新任务未保存前处于「未设置」：草稿态，不走 toggle、不进工作副本。 */
-  const [draft, setDraft] = useState<AppScheduledTaskType | null>(null);
+  // Figma「配置面板：定时任务弹窗默认状态」：从未配置过定时任务的客户第一次打开时，
+  // 直接展示「未命名任务」草稿表单供填写，而不是空态插图。
+  const [draft, setDraft] = useState<AppScheduledTaskType | null>(() =>
+    workingCopyTasks.length === 0
+      ? {
+          name: t('app:scheduled_task_unnamed'),
+          enabled: false,
+          rule: {
+            type: 'daily',
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+            time: ''
+          },
+          globalVariables: [],
+          presetText: '',
+          files: []
+        }
+      : null
+  );
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [cronGenerating, setCronGenerating] = useState(false);
-  const [editingName, setEditingName] = useState(false);
+  const [editingName, setEditingName] = useState(workingCopyTasks.length === 0);
   /** Original snapshot of the selected task for dirty/cancel. */
   const [baseline, setBaseline] = useState<AppScheduledTaskType | null>(() =>
     workingCopyTasks[0] ? JSON.parse(JSON.stringify(workingCopyTasks[0])) : null
@@ -1223,7 +1241,9 @@ const ScheduledTaskModal = ({
       showCloseButton={false}
       w={'800px'}
       maxW={['90vw', '800px']}
+      h={'737px'}
       maxH={'80vh'}
+      overflow={'hidden'}
       padding={'32px'}
       borderRadius={'10px'}
       boxShadow={'0 4px 10px #13336B1A, 0 0 1px #13336B1A'}
@@ -1249,7 +1269,7 @@ const ScheduledTaskModal = ({
       <Flex
         mt={'24px'}
         flex={'1 1 auto'}
-        minH={'559px'}
+        minH={0}
         minW={0}
         border={'1px solid'}
         borderColor={C.outline}
