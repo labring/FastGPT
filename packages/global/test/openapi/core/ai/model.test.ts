@@ -1,12 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
 import { ModelScopeEnum, ModelTypeEnum } from '../../../../core/ai/constants';
 import { AIModelDocumentDataSchema } from '../../../../core/ai/model/schema';
 import {
+  type CreateModelBody,
+  type ImportFromChannelBody,
+  type TestDraftModelBody,
+  type UpdateModelBody,
   ModelReferenceSchema,
   ModelTemplateReferenceSchema,
   ImportFromChannelBodySchema,
   ImportFromChannelResponseSchema,
+  TestDraftModelBodySchema,
   CreateModelBodySchema,
   CreateModelsFromTemplatesBodySchema,
   DeleteModelsBodySchema,
@@ -431,6 +436,12 @@ describe('admin system model API schemas', () => {
   });
 
   it('preserves legacy warnings and distinguishes omitted, cleared and scheduled dates', () => {
+    expectTypeOf<string>().toExtend<CreateModelBody['modelData']['plannedDeprecationAt']>();
+    expectTypeOf<string>().toExtend<UpdateModelBody['modelData']['plannedDeprecationAt']>();
+    expectTypeOf<string>().toExtend<TestDraftModelBody['modelData']['plannedDeprecationAt']>();
+    expectTypeOf<string>().toExtend<
+      ImportFromChannelBody['models'][number]['plannedDeprecationAt']
+    >();
     const modelId = '68ad85a7463006c963799a05';
     const modelData = {
       type: 'llm' as const,
@@ -474,6 +485,19 @@ describe('admin system model API schemas', () => {
       channelType: 'system'
     });
     expect(created.modelData.plannedDeprecationAt).toEqual(midnight);
+    const draft = {
+      ...created.modelData,
+      plannedDeprecationAt: '2027-03-31'
+    };
+    const channel = { channelId: 1, channelType: 'system' };
+    expect(
+      TestDraftModelBodySchema.parse({ ...channel, modelData: draft }).modelData
+        .plannedDeprecationAt
+    ).toEqual(midnight);
+    expect(
+      ImportFromChannelBodySchema.parse({ ...channel, models: [draft] }).models[0]
+        .plannedDeprecationAt
+    ).toEqual(midnight);
     const imported = ImportedSystemModelSchema.parse({
       ...created.modelData,
       modelId,

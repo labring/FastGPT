@@ -343,7 +343,7 @@ export const TestDraftModelBodySchema = z
       });
     }
   });
-export type TestDraftModelBody = z.infer<typeof TestDraftModelBodySchema>;
+export type TestDraftModelBody = z.input<typeof TestDraftModelBodySchema>;
 
 /* GET /api/core/ai/model/templates */
 export const ModelTemplateReferenceSchema = z.object({
@@ -535,7 +535,8 @@ export const CreateModelBodySchema = z.object({
     description: '可选：创建模型后同时关联追加的已有渠道 ID 列表，最多 200 个'
   })
 });
-export type CreateModelBody = z.infer<typeof CreateModelBodySchema>;
+export type CreateModelBody = z.input<typeof CreateModelBodySchema>;
+export type ParsedCreateModelBody = z.output<typeof CreateModelBodySchema>;
 
 export const CreateModelResponseSchema = z.object({
   modelId: ModelIdSchema
@@ -573,7 +574,8 @@ export const ImportFromChannelBodySchema = z.object({
       description: `按请求顺序创建的模型配置，单次最多 ${MAX_CHANNEL_IMPORT_MODELS} 条。model 使用原始上游 ID，isActive 缺省时启用`
     })
 });
-export type ImportFromChannelBody = z.infer<typeof ImportFromChannelBodySchema>;
+export type ImportFromChannelBody = z.input<typeof ImportFromChannelBodySchema>;
+export type ParsedImportFromChannelBody = z.output<typeof ImportFromChannelBodySchema>;
 
 const ImportFromChannelResultSchema = z.discriminatedUnion('status', [
   z.object({
@@ -698,7 +700,8 @@ export const UpdateModelBodySchema = z.object({
   modelData: UpdateModelDataSchema,
   channelType: ModelChannelTypeSchema
 });
-export type UpdateModelBody = z.infer<typeof UpdateModelBodySchema>;
+export type UpdateModelBody = z.input<typeof UpdateModelBodySchema>;
+export type ParsedUpdateModelBody = z.output<typeof UpdateModelBodySchema>;
 
 /* PUT /api/core/ai/model/updateStatus */
 export const UpdateModelStatusBodySchema = z.object({
