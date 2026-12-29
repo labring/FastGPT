@@ -85,14 +85,6 @@ jobs:
             env.NO_PROXY=${{ env.REGISTRY_HOST }}
           config: /tmp/buildkit/buildkitd.toml
 
-      - name: Cache Docker layers
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-sandbox-buildx-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-sandbox-buildx-
-
       - name: Set platform variables
         run: |
           REGISTRY="${{ github.server_url }}"
@@ -129,8 +121,6 @@ jobs:
             org.opencontainers.image.source=${{ env.SOURCE_URL }}
             org.opencontainers.image.description=fastgpt-code-sandbox image
           outputs: type=image,"name=${{ env.REGISTRY }}/${{ github.repository_owner }}/fastgpt-code-sandbox",push-by-digest=true,push=true
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache
 
       - name: Export digest
         run: |
