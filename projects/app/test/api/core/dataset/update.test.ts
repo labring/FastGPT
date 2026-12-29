@@ -2173,42 +2173,48 @@ describe('configured move depth', () => {
       type: DatasetCollectionTypeEnum.file
     });
 
-    // 模拟任务已处于 verifySkippedSync 阶段（且 syncedDs 已在前一批被弹出，仅剩另一托管库待复核）
+    // 模拟 Owner 扫描已经跳过托管库，任务正在处理下一页 ACL。
     const pendingTask = await taskRepo.create({
       data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
     });
     await taskRepo.claimExecution({
       id: pendingTask._id,
       teamId,
-      runId: 'run-verify-phase',
+      runId: 'run-acl-page',
       leaseMs: 60_000
     });
     await taskRepo.advanceProgress({
       id: pendingTask._id,
       teamId,
-      runId: 'run-verify-phase',
+      runId: 'run-acl-page',
       leaseMs: 60_000,
       stage: 'collectionOwners',
       expectedOwnerCursor: null,
-      markOwnersCompleted: true,
-      addSkippedSyncDatasetIds: [new Types.ObjectId().toHexString()]
+      markOwnersCompleted: true
     });
     await taskRepo.advanceProgress({
       id: pendingTask._id,
       teamId,
-      runId: 'run-verify-phase',
+      runId: 'run-acl-page',
       leaseMs: 60_000,
       stage: 'collectionAcls',
       expectedAclCursor: null,
-      markAclsScanned: true
+      collectionAclCursor: new Types.ObjectId().toHexString()
     });
 
     // 对照：已隔离任务绝不应被关闭托管误重开
     const isolatedTask = await taskRepo.create({
       data: { teamId, tmbId: isolatedLeaving.tmbId, targetTmbId: target.tmbId }
     });
+    await taskRepo.claimExecution({
+      id: isolatedTask._id,
+      teamId,
+      runId: 'isolate',
+      leaseMs: 60_000
+    });
     await taskRepo.isolateTask({
       id: isolatedTask._id,
+      runId: 'isolate',
       teamId,
       reason: 'corrupted_keep_isolated'
     });
@@ -2229,8 +2235,7 @@ describe('configured move depth', () => {
     // 未完成非隔离任务进度已同事务重置，已隔离任务保持隔离
     const afterDisablePending = await taskRepo.findById({ id: pendingTask._id, teamId });
     expect(afterDisablePending?.collectionOwnersCompletedAt).toBeUndefined();
-    expect(afterDisablePending?.collectionAclsScannedAt).toBeUndefined();
-    expect(afterDisablePending?.skippedSyncDatasetIds).toBeUndefined();
+    expect(afterDisablePending?.collectionAclCursor).toBeUndefined();
     expect(afterDisablePending?.collectionsCompletedAt).toBeUndefined();
     expect((await taskRepo.findById({ id: isolatedTask._id, teamId }))?.isolatedAt).toBeInstanceOf(
       Date

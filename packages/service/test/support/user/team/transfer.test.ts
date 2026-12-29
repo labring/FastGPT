@@ -911,8 +911,8 @@ describe('transferTeamMemberResources', () => {
   it('transferCoreMemberResourcesInTx hands over core resources while leaving collections untouched and accurately probes pending collection handover', async () => {
     const {
       owner,
-      members: [leaving, target, thirdParty]
-    } = await getFakeUsers(3);
+      members: [leaving, target, thirdParty, badColMember, badAclMember]
+    } = await getFakeUsers(5);
     const teamId = owner.teamId;
     const seed = createTeamHelpers(teamId);
 
@@ -982,9 +982,6 @@ describe('transferTeamMemberResources', () => {
     expect(hasPendingForCleanMember).toBe(false);
 
     // 即使成员唯一集合缺失 datasetId 或唯一集合 ACL 的 resourceId 损坏，探测仍必须返回 true（严禁漏建任务）。
-    const {
-      members: [badColMember, badAclMember]
-    } = await getFakeUsers(2);
     await connectionMongo.connection.collection('dataset_collections').insertOne({
       _id: new Types.ObjectId(),
       teamId: new Types.ObjectId(teamId),

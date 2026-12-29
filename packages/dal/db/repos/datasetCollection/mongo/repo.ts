@@ -1605,6 +1605,7 @@ export class MongoDatasetCollectionRepository
     tmbId,
     afterId,
     limit,
+    onRowError,
     tx,
     useReadReplica
   }: {
@@ -1612,12 +1613,10 @@ export class MongoDatasetCollectionRepository
     tmbId: string;
     afterId?: string;
     limit: number;
+    onRowError?: 'strict' | 'skip';
   } & DbReadOptions): Promise<{
     items: DatasetCollectionIdDatasetDTO[];
     nextCursor?: string;
-    rawPageCount?: number;
-    corruptedRowIds?: string[];
-    cursorCorrupted?: boolean;
   }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
@@ -1627,7 +1626,8 @@ export class MongoDatasetCollectionRepository
       return { items: [] };
     }
 
-    return this.findKeysetPageWithMeta({
+    return this.findKeysetPage({
+      onRowError,
       filter: {
         teamId: teamOid,
         tmbId: tmbOid,

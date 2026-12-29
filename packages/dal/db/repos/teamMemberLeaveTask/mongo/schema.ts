@@ -16,9 +16,7 @@ export type TeamMemberLeaveTaskMongoDoc = {
   leaseUntil?: Date | null;
   collectionOwnerCursor?: Types.ObjectId | null;
   collectionOwnersCompletedAt?: Date | null;
-  skippedSyncDatasetIds?: Types.ObjectId[];
   collectionAclCursor?: Types.ObjectId | null;
-  collectionAclsScannedAt?: Date | null;
   collectionsCompletedAt?: Date | null;
   channelCleanupCompletedAt?: Date | null;
   isolatedAt?: Date | null;
@@ -69,16 +67,8 @@ const TeamMemberLeaveTaskMongoSchema = new Schema<TeamMemberLeaveTaskMongoDoc>(
       type: Date,
       default: null
     },
-    skippedSyncDatasetIds: {
-      type: [{ type: Schema.Types.ObjectId }],
-      default: []
-    },
     collectionAclCursor: {
       type: Schema.Types.ObjectId,
-      default: null
-    },
-    collectionAclsScannedAt: {
-      type: Date,
       default: null
     },
     collectionsCompletedAt: {

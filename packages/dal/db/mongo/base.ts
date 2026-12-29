@@ -107,6 +107,8 @@ export type MongoKeysetPageOptions<TDoc, TCursorSchema extends z.ZodTypeAny> = {
   allowDiskUse?: boolean;
   /** 基于本页最后一条原始文档解析下一页游标（Warn & Skip 剔除页尾脏行时游标仍正常推进）。 */
   cursorSchema: TCursorSchema;
+  /** 交接等要求完整遍历的写路径不可跳过损坏行或提前截断游标。 */
+  onRowError?: 'skip' | 'strict';
   transformRaw?: (rawDoc: object) => unknown;
   readOpts: MongoReadOpts;
 };
@@ -633,6 +635,7 @@ export abstract class MongoRepositoryBase<
     maxLimit,
     allowDiskUse = false,
     cursorSchema,
+    onRowError,
     transformRaw,
     readSchema,
     readOpts
@@ -658,11 +661,11 @@ export abstract class MongoRepositoryBase<
     let nextCursor: z.output<TCursorSchema> | undefined;
     if (hasMore && pageRawDocs.length > 0) {
       const tailRaw = pageRawDocs[pageRawDocs.length - 1];
-      if (tailRaw !== undefined) {
-        const parsedCursor = cursorSchema.safeParse(tailRaw);
-        if (parsedCursor.success) {
-          nextCursor = parsedCursor.data;
-        }
+      if (onRowError === 'strict') {
+        nextCursor = this.parseRow(tailRaw, cursorSchema);
+      } else {
+        const cursor = cursorSchema.safeParse(tailRaw);
+        if (cursor.success) nextCursor = cursor.data;
       }
     }
 
@@ -672,97 +675,11 @@ export abstract class MongoRepositoryBase<
         : pageRawDocs;
 
     return {
-      items: this.parseList(docsToParse, readSchema),
+      items:
+        onRowError === 'strict'
+          ? docsToParse.map((doc) => this.parseRow(doc, readSchema))
+          : this.parseList(docsToParse, readSchema),
       ...(nextCursor !== undefined ? { nextCursor } : {})
-    };
-  }
-
-  /**
-   * 带损坏行元数据的键集分页（供离职交接等严禁静默跳过坏行的任务使用）：
-   * 保留 `rawPageCount`、`corruptedRowIds` 与 `cursorCorrupted`，便于编排层在页内出现坏行或坏游标时阻断错误完成。
-   */
-  protected async findKeysetPageWithMeta<
-    TCursorSchema extends z.ZodTypeAny,
-    TSchema extends z.ZodTypeAny = TReadSchema
-  >({
-    filter,
-    projection,
-    sort,
-    limit,
-    defaultLimit,
-    maxLimit,
-    allowDiskUse = false,
-    cursorSchema,
-    transformRaw,
-    readSchema,
-    readOpts
-  }: MongoKeysetPageOptions<TDoc, TCursorSchema> & { readSchema?: TSchema }): Promise<{
-    items: Array<z.output<TSchema>>;
-    nextCursor?: z.output<TCursorSchema>;
-    rawPageCount?: number;
-    corruptedRowIds?: string[];
-    cursorCorrupted?: boolean;
-  }> {
-    const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
-
-    const query = this.model.find(filter, projection, {
-      ...readOpts,
-      sort,
-      limit: safeLimit + 1
-    });
-    if (allowDiskUse) {
-      query.allowDiskUse(true);
-    }
-    const rawDocs = await query.lean();
-
-    const hasMore = rawDocs.length > safeLimit;
-    const pageRawDocs = hasMore ? rawDocs.slice(0, safeLimit) : rawDocs;
-
-    let nextCursor: z.output<TCursorSchema> | undefined;
-    let cursorCorrupted = false;
-    if (hasMore && pageRawDocs.length > 0) {
-      const tailRaw = pageRawDocs[pageRawDocs.length - 1];
-      if (tailRaw !== undefined) {
-        const parsedCursor = cursorSchema.safeParse(tailRaw);
-        if (parsedCursor.success) {
-          nextCursor = parsedCursor.data;
-        } else {
-          cursorCorrupted = true;
-        }
-      } else {
-        cursorCorrupted = true;
-      }
-    }
-
-    const schema = readSchema ?? this.readSchema;
-    const items: Array<z.output<TSchema>> = [];
-    const corruptedRowIds: string[] = [];
-
-    for (const rawDoc of pageRawDocs) {
-      const docToParse =
-        transformRaw !== undefined && isNonNullObject(rawDoc) ? transformRaw(rawDoc) : rawDoc;
-      const parsed = schema.safeParse(docToParse);
-      if (parsed.success) {
-        items.push(parsed.data as z.output<TSchema>);
-      } else {
-        const rawId =
-          isNonNullObject(rawDoc) && '_id' in rawDoc
-            ? (rawDoc as { _id?: unknown })._id
-            : undefined;
-        corruptedRowIds.push(rawId !== undefined && rawId !== null ? String(rawId) : 'unknown');
-      }
-    }
-
-    return {
-      items,
-      ...(nextCursor !== undefined ? { nextCursor } : {}),
-      ...(corruptedRowIds.length > 0 || cursorCorrupted
-        ? {
-            rawPageCount: pageRawDocs.length,
-            corruptedRowIds,
-            cursorCorrupted
-          }
-        : {})
     };
   }
 

@@ -73,6 +73,7 @@ export const transferMemberCollections = async ({
 
   while (true) {
     const { items: ownedCollections, nextCursor } = await collectionRepo.listOwnedIdAndDatasetPage({
+      onRowError: 'strict',
       teamId: normalizedTeamId,
       tmbId: normalizedFromTmbId,
       afterId: cursor,

@@ -570,6 +570,7 @@
   "log_confirm_leave_team": "【{{name}}】【{{memberName}}】üyesinin takımdan ayrılışını onayladı",
   "log_leave_team": "【{{name}}】takımdan ayrıldı",
   "audit_detail_transfer_recipient_label": "Kaynak devralan: ",
+  "audit_detail_transfer_fallback": "İlk alıcı etkin olmadığı için kaynaklar {{targetName}} adlı kişiye aktarıldı.",
   "audit_detail_transfer_recipient": "Kaynak devralan: {{targetName}}",
   "audit_system_operator": "Sistem",
   "sync_pending_leave_team_member": "Hesap Geçici Askıda",

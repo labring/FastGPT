@@ -1133,13 +1133,16 @@ export type DatasetCollectionRepository = {
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionIdDatasetDTO[]>;
   listOwnedIdAndDatasetPage: (
-    params: { teamId: string; tmbId: string; afterId?: string; limit: number } & DbReadOptions
+    params: {
+      teamId: string;
+      tmbId: string;
+      afterId?: string;
+      limit: number;
+      onRowError?: 'strict' | 'skip';
+    } & DbReadOptions
   ) => Promise<{
     items: DatasetCollectionIdDatasetDTO[];
     nextCursor?: string;
-    rawPageCount?: number;
-    corruptedRowIds?: string[];
-    cursorCorrupted?: boolean;
   }>;
   /** Mongo 异步离职交接专用：窄投影 `_id` 存在性探测，避免缺失 `datasetId` 等坏行被过滤导致漏建任务。 */
   existsOwnedByMember?: (

@@ -341,7 +341,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         nextModelSlots.audioModelId !== lockedDataset.audioModelId ||
         nextModelSlots.videoModelId !== lockedDataset.videoModelId);
     // 关闭外部权限托管（permissionSync: true -> false）时需同事务重置该团队待完成离职交接任务，
-    // 与 Worker verifySkippedSync 阶段落盘更新同一文档形成写冲突，消除跨复核批次漏转窗口。
+    // 与 Worker 每批推进游标或完成交接写同一文档，确保并发关闭时重新扫描此前跳过的集合。
     const isDisablingPermissionSync =
       hasApiDatasetServerUpdate &&
       !pending?.task &&

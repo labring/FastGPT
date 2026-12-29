@@ -247,6 +247,16 @@ describe('audit presenter summary', () => {
     }
   });
 
+  it('explains system fallback and retains the actual recipient even if their display name is missing', () => {
+    const metadata = {
+      fallbackReason: 'effective_target_inactive',
+      transferTmbId: '68ad85a7463006c963799b02'
+    };
+    expect(formatAuditSummary({ event: AuditEventEnum.CONFIRM_LEAVE_TEAM, metadata, t })).toBe(
+      'account_team:audit_detail_transfer_fallback(targetName=68ad85a7463006c963799b02)'
+    );
+  });
+
   it('formats transfer recipient summary for kick, confirmLeave, and leave events', () => {
     for (const event of [
       AuditEventEnum.KICK_OUT_TEAM,

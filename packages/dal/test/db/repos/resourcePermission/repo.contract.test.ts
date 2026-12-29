@@ -166,6 +166,38 @@ describe.each(
     await ctx.clearAll();
   });
 
+  it('probes collection ACLs even when strict handover cannot resolve a historical reference', async () => {
+    if (backend.dialect !== 'mongo') return;
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const id = new Types.ObjectId();
+    const resourceType = PerResourceTypeEnum.collection;
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId })).toBe(false);
+    await ctx.insertRawRow({
+      table: ResourcePermissionCollectionName,
+      row: {
+        _id: id,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        resourceType,
+        resourceId: 'invalid',
+        permission: ReadRoleVal
+      }
+    });
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId })).toBe(true);
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId: 'invalid' })).toBe(false);
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId: 'invalid', tmbId })).toBe(false);
+    await expect(
+      repo.findCollaboratorResourcePage({
+        teamId,
+        collaborator: { tmbId },
+        resourceType,
+        limit: 10,
+        onRowError: 'strict'
+      })
+    ).rejects.toMatchObject({ recordId: String(id) });
+  });
+
   it('upserts, finds, lists, filters collaborators, and respects team isolation and invalid IDs', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();

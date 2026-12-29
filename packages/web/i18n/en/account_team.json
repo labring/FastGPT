@@ -570,6 +570,7 @@
   "log_confirm_leave_team": "【{{name}}】confirmed member【{{memberName}}】left the team",
   "log_leave_team": "【{{name}}】left the team",
   "audit_detail_transfer_recipient_label": "Resources transferred to: ",
+  "audit_detail_transfer_fallback": "The original recipient is inactive. Resources were transferred to {{targetName}}.",
   "audit_detail_transfer_recipient": "Resources transferred to: {{targetName}}",
   "audit_system_operator": "System",
   "sync_pending_leave_team_member": "Account Pending Leave",

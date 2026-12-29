@@ -17,9 +17,7 @@ const TeamMemberLeaveTaskBaseReadSchema = z.object({
   leaseUntil: optionalNullToUndefined(PersistedDateSchema),
   collectionOwnerCursor: optionalNullToUndefined(EntityIdSchema),
   collectionOwnersCompletedAt: optionalNullToUndefined(PersistedDateSchema),
-  skippedSyncDatasetIds: optionalNullToUndefined(z.array(EntityIdSchema)),
   collectionAclCursor: optionalNullToUndefined(EntityIdSchema),
-  collectionAclsScannedAt: optionalNullToUndefined(PersistedDateSchema),
   collectionsCompletedAt: optionalNullToUndefined(PersistedDateSchema),
   channelCleanupCompletedAt: optionalNullToUndefined(PersistedDateSchema),
   isolatedAt: optionalNullToUndefined(PersistedDateSchema),
@@ -36,9 +34,7 @@ export const TeamMemberLeaveTaskReadSchema = TeamMemberLeaveTaskBaseReadSchema.t
     leaseUntil,
     collectionOwnerCursor,
     collectionOwnersCompletedAt,
-    skippedSyncDatasetIds,
     collectionAclCursor,
-    collectionAclsScannedAt,
     collectionsCompletedAt,
     channelCleanupCompletedAt,
     isolatedAt,
@@ -53,12 +49,7 @@ export const TeamMemberLeaveTaskReadSchema = TeamMemberLeaveTaskBaseReadSchema.t
       leaseUntil,
       collectionOwnerCursor,
       collectionOwnersCompletedAt,
-      skippedSyncDatasetIds:
-        skippedSyncDatasetIds && skippedSyncDatasetIds.length > 0
-          ? skippedSyncDatasetIds
-          : undefined,
       collectionAclCursor,
-      collectionAclsScannedAt,
       collectionsCompletedAt,
       channelCleanupCompletedAt,
       isolatedAt,
@@ -113,7 +104,7 @@ export type ClaimTeamMemberLeaveTaskResult =
   | { status: 'corrupted'; taskId: string; runId: string; errorMessage: string };
 
 /**
- * 判别联合进度推进契约：强制按阶段流转（Owner 分页 → ACL 分页 → 有界托管库复核 → 外部清理），
+ * 判别联合进度推进契约：强制按阶段流转（Owner 分页 → ACL 分页 → 外部清理），
  * 禁止跨阶段推进、跳过前置阶段或缺少预期游标/回退原因的非法写组合。
  */
 export type AdvanceTeamMemberLeaveTaskProgressInput = {
@@ -127,7 +118,6 @@ export type AdvanceTeamMemberLeaveTaskProgressInput = {
       expectedOwnerCursor: string | null;
       collectionOwnerCursor: string;
       markOwnersCompleted?: false;
-      addSkippedSyncDatasetIds?: readonly string[];
       fallback?: TeamMemberLeaveTaskFallbackInput;
     }
   | {
@@ -135,25 +125,13 @@ export type AdvanceTeamMemberLeaveTaskProgressInput = {
       expectedOwnerCursor: string | null;
       markOwnersCompleted: true;
       collectionOwnerCursor?: never;
-      addSkippedSyncDatasetIds?: readonly string[];
       fallback?: TeamMemberLeaveTaskFallbackInput;
     }
   | {
       stage: 'collectionAcls';
       expectedAclCursor: string | null;
       collectionAclCursor: string;
-      markAclsScanned?: false;
       markCollectionsCompleted?: false;
-      addSkippedSyncDatasetIds?: readonly string[];
-      fallback?: TeamMemberLeaveTaskFallbackInput;
-    }
-  | {
-      stage: 'collectionAcls';
-      expectedAclCursor: string | null;
-      markAclsScanned: true;
-      collectionAclCursor?: never;
-      markCollectionsCompleted?: false;
-      addSkippedSyncDatasetIds?: readonly string[];
       fallback?: TeamMemberLeaveTaskFallbackInput;
     }
   | {
@@ -161,23 +139,7 @@ export type AdvanceTeamMemberLeaveTaskProgressInput = {
       expectedAclCursor: string | null;
       markCollectionsCompleted: true;
       collectionAclCursor?: never;
-      markAclsScanned?: false;
       fallback?: TeamMemberLeaveTaskFallbackInput;
-    }
-  | {
-      stage: 'verifySkippedSync';
-      action: 'reopenHandover';
-      removeSkippedSyncDatasetIds: readonly string[];
-    }
-  | {
-      stage: 'verifySkippedSync';
-      action: 'popVerifiedBatch';
-      removeSkippedSyncDatasetIds: readonly string[];
-    }
-  | {
-      stage: 'verifySkippedSync';
-      action: 'markCollectionsCompleted';
-      removeSkippedSyncDatasetIds?: readonly string[];
     }
   | {
       stage: 'channelCleanup';
@@ -232,7 +194,7 @@ export type TeamMemberLeaveTaskRepository = {
   advanceProgress: (params: AdvanceTeamMemberLeaveTaskProgressInput) => Promise<boolean>;
 
   /**
-   * 将不可自动恢复的数据损坏任务持久化隔离（写入 `isolatedAt` / `isolationError` 并释放执行租约）：
+   * 仅当前有效执行者可以将不可恢复的损坏任务隔离（写入 `isolatedAt` / `isolationError` 并释放执行租约）：
    * 保留任务记录继续维持复邀与同步 409 守卫，同时从 `iteratePendingTasks` 排除，避免 Cron 死循环重投；
    * 人工修复数据并清除 `isolatedAt` 后可恢复正常执行。
    */
@@ -240,7 +202,7 @@ export type TeamMemberLeaveTaskRepository = {
     params: {
       id: string;
       teamId: string;
-      runId?: string;
+      runId: string;
       reason: string;
     } & DbWriteOptions
   ) => Promise<boolean>;

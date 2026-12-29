@@ -756,6 +756,7 @@ export class MongoResourcePermissionRepository
     resourceType,
     afterId,
     limit,
+    onRowError,
     tx,
     useReadReplica
   }: {
@@ -764,12 +765,10 @@ export class MongoResourcePermissionRepository
     resourceType: PerResourceTypeEnum;
     afterId?: string;
     limit: number;
+    onRowError?: 'strict' | 'skip';
   } & DbReadOptions): Promise<{
     items: ResourcePermissionCollaboratorResourceItemDTO[];
     nextCursor?: string;
-    rawPageCount?: number;
-    corruptedRowIds?: string[];
-    cursorCorrupted?: boolean;
   }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
@@ -789,7 +788,8 @@ export class MongoResourcePermissionRepository
       ...(afterId !== undefined ? { cursor: { id: afterId } } : {})
     });
 
-    return this.findKeysetPageWithMeta({
+    return this.findKeysetPage({
+      onRowError,
       filter,
       projection: RESOURCE_PERMISSION_PAGE_PROJECTION,
       sort: { _id: 1 },

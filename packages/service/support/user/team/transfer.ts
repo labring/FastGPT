@@ -310,17 +310,13 @@ export async function hasPendingCollectionHandoverInTx({
     if (hasOwned) return true;
   } else {
     const ownedPage = await collectionRepo.listOwnedIdAndDatasetPage({
+      onRowError: 'strict',
       teamId: normalizedTeamId,
       tmbId: normalizedTmbId,
       limit: 1,
       tx
     });
-    if (
-      ownedPage.items.length > 0 ||
-      ownedPage.nextCursor !== undefined ||
-      (ownedPage.corruptedRowIds?.length ?? 0) > 0 ||
-      ownedPage.cursorCorrupted === true
-    ) {
+    if (ownedPage.items.length > 0 || ownedPage.nextCursor !== undefined) {
       return true;
     }
   }
@@ -335,18 +331,14 @@ export async function hasPendingCollectionHandoverInTx({
   }
 
   const aclPage = await permRepo.findCollaboratorResourcePage({
+    onRowError: 'strict',
     teamId: normalizedTeamId,
     collaborator: { tmbId: normalizedTmbId },
     resourceType: PerResourceTypeEnum.collection,
     limit: 1,
     tx
   });
-  return (
-    aclPage.items.length > 0 ||
-    aclPage.nextCursor !== undefined ||
-    (aclPage.corruptedRowIds?.length ?? 0) > 0 ||
-    aclPage.cursorCorrupted === true
-  );
+  return aclPage.items.length > 0 || aclPage.nextCursor !== undefined;
 }
 
 /**
@@ -437,6 +429,7 @@ export async function transferTeamMemberResources({
     const collectionRepo = injectRepo(DatasetCollectionRepoToken);
     while (true) {
       const { items, nextCursor } = await permRepo.findCollaboratorResourcePage({
+        onRowError: 'strict',
         teamId: normalizedTeamId,
         collaborator: { tmbId: sourceTmbId },
         resourceType: PerResourceTypeEnum.collection,

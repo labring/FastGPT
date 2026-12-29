@@ -2061,6 +2061,30 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
     await ctx.clearAll();
   });
 
+  it('probes active collections without parsing bad rows, but rejects corrupt handover pages', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const row = {
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(tmbId),
+      type: DatasetCollectionTypeEnum.file,
+      name: 'old'
+    };
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: { ...row, _id: new Types.ObjectId(), deleteTime: new Date() }
+    });
+    expect(await repo.existsOwnedByMember?.({ teamId, tmbId })).toBe(false);
+    const id = new Types.ObjectId();
+    await ctx.insertRawRow({ table: DatasetColCollectionName, row: { ...row, _id: id } });
+    expect(await repo.existsOwnedByMember?.({ teamId, tmbId })).toBe(true);
+    expect(await repo.existsOwnedByMember?.({ teamId: 'invalid', tmbId })).toBe(false);
+    expect(await repo.existsOwnedByMember?.({ teamId, tmbId: 'invalid' })).toBe(false);
+    await expect(
+      repo.listOwnedIdAndDatasetPage({ teamId, tmbId, limit: 10, onRowError: 'strict' })
+    ).rejects.toMatchObject({ recordId: String(id) });
+  });
+
   it('supports listPage nameSortKey indexed sort, tag prefilters, tag updates, and audit display fault tolerance', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();

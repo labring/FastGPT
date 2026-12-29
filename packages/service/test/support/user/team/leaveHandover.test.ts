@@ -443,6 +443,67 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
     ).toBeNull();
   });
 
+  it.each(['valid', 'missing permission', 'string reference'] as const)(
+    'only finishes after processing the exact source ACL row (%s)',
+    async (kind) => {
+      const {
+        owner,
+        members: [leaving, target]
+      } = await getFakeUsers(2);
+      const { teamId } = owner;
+      await markMemberLeft(teamId, leaving.tmbId);
+      const ds = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: owner.tmbId,
+          name: 'Shared',
+          type: DatasetTypeEnum.dataset,
+          collectionPermissionEnabled: true
+        }
+      });
+      const col = await createCollection({
+        teamId,
+        datasetId: ds._id,
+        tmbId: owner.tmbId,
+        name: 'Shared'
+      });
+      const source = {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(leaving.tmbId),
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: kind === 'string reference' ? col._id : new Types.ObjectId(col._id),
+        ...(kind === 'missing permission' ? {} : { permission: ReadRoleVal })
+      };
+      const permissions = connectionMongo.connection.collection('resource_permissions');
+      await permissions.insertOne(source);
+      const repo = injectRepo(TeamMemberLeaveTaskRepoToken);
+      const task = await repo.create({
+        data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
+      });
+      await processTeamMemberLeaveHandoverTask({ teamId, taskId: task._id });
+      const valid = kind === 'valid';
+      const remaining = await repo.findById({ teamId, id: task._id });
+      if (valid) expect(remaining).toBeNull();
+      else {
+        expect(remaining?.isolatedAt).toBeInstanceOf(Date);
+        expect(remaining?.collectionAclCursor).toBeUndefined();
+        expect(remaining?.isolationError).toContain(String(source._id));
+      }
+      expect(await repo.existsByTeamAndTmb({ teamId, tmbId: leaving.tmbId })).toBe(!valid);
+      expect(await permissions.countDocuments({ _id: source._id, tmbId: source.tmbId })).toBe(
+        valid ? 0 : 1
+      );
+      const recipient = await findOneResourcePermissionDoc({
+        teamId,
+        tmbId: target.tmbId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: col._id
+      });
+      expect(recipient?.permission).toBe(valid ? ReadRoleVal : undefined);
+    }
+  );
+
   it('enforces single execution lease on concurrent workers (busy) and rolls back batch mutations on lease loss', async () => {
     const {
       owner,
@@ -773,10 +834,10 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
     const datasetRepo = injectRepo(DatasetRepoToken);
     const collectionRepo = injectRepo(DatasetCollectionRepoToken);
 
-    // 1. 构造 5 个外部托管知识库（超过 maxDatasetsPerBatch = 2，强制阶段 3 按 2 + 2 + 1 分批复核）：
+    // 1. 构造 5 个外部托管知识库（超过 maxDatasetsPerBatch = 2，触发分页截断）：
     //    - managedNoAclDs：集合 X 归 leaving 所有，但 leaving 没有任何个人 ACL（验证反例 ①：Owner 完成后关闭托管）；
     //    - managedPastAclDs：集合 Y 归 leaving 所有且含 leaving 个人 ACL（验证反例 ②：ACL 游标越过后再关闭托管）；
-    //    - managedStaySyncedDs[0..2]：始终保持托管，验证阶段 3 跨批有界复核严格 <= 2 把锁！
+    //    - managedStaySyncedDs[0..2]：始终保持托管，验证每批锁数量受限。
     const managedNoAclDs = await datasetRepo.create({
       data: {
         teamId,
@@ -861,7 +922,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       tmbId: leaving.tmbId,
       name: 'normal-col'
     });
-    // 给 pastAclSyncedCol（小 _id，会先被 ACL 游标扫过）与一个普通协作集合写入 ACL，保证 ACL 阶段至少 2 批
+    // 三个不同库触发 ACL 分页，确保关闭托管时游标已越过 pastAclSyncedCol。
     const collabCol = await createCollection({
       teamId,
       datasetId: normalDs._id,
@@ -882,6 +943,13 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
         resourceId: collabCol._id,
         tmbId: leaving.tmbId,
         permission: WriteRoleVal
+      },
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: staySyncedCols[0]._id,
+        tmbId: leaving.tmbId,
+        permission: ReadRoleVal
       }
     ]);
 
@@ -900,6 +968,20 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       return originalLockMeta(params);
     });
 
+    // 和 dataset/update 一样，同一事务修改托管配置并重置尚未完成的交接游标。
+    const disableSync = (id: string) =>
+      runInTransaction(
+        async (tx) => {
+          await datasetRepo.updateConfigById({
+            id,
+            data: { apiDatasetServerPatch: { permissionSync: false }, updateTime: new Date() },
+            tx
+          });
+          expect(await taskRepo.reopenPendingCollectionsForTeam({ teamId, tx })).toBe(1);
+        },
+        { repos: [DatasetRepoToken, TeamMemberLeaveTaskRepoToken] }
+      );
+
     let turnedOffNoAclAfterOwners = false;
     let turnedOffPastAclAfterCursorPassed = false;
     withTeamLockMock.mockImplementation(
@@ -908,25 +990,12 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
         fn: (ctx: ReturnType<typeof createMockLeaseContext>) => Promise<unknown>
       ) => {
         const snapshot = await taskRepo.findById({ id: task._id, teamId });
-        // 反例 ①：在 Owner 阶段已经完成（collectionOwnersCompletedAt != null）之后关闭 managedNoAclDs 托管
         if (snapshot?.collectionOwnersCompletedAt && !turnedOffNoAclAfterOwners) {
           turnedOffNoAclAfterOwners = true;
-          await connectionMongo.connection
-            .collection('datasets')
-            .updateOne(
-              { _id: new Types.ObjectId(managedNoAclDs._id) },
-              { $set: { 'apiDatasetServer.permissionSync': false } }
-            );
-        }
-        // 反例 ②：在 ACL 游标已经扫描完成（collectionAclsScannedAt != null）之后关闭 managedPastAclDs 托管
-        if (snapshot?.collectionAclsScannedAt && !turnedOffPastAclAfterCursorPassed) {
+          await disableSync(managedNoAclDs._id);
+        } else if (snapshot?.collectionAclCursor && !turnedOffPastAclAfterCursorPassed) {
           turnedOffPastAclAfterCursorPassed = true;
-          await connectionMongo.connection
-            .collection('datasets')
-            .updateOne(
-              { _id: new Types.ObjectId(managedPastAclDs._id) },
-              { $set: { 'apiDatasetServer.permissionSync': false } }
-            );
+          await disableSync(managedPastAclDs._id);
         }
         return fn(createMockLeaseContext());
       }
@@ -1001,143 +1070,6 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
     expect(await taskRepo.findById({ id: task._id, teamId })).toBeNull();
   });
 
-  it('re-scans and transfers zero-ACL collection when permissionSync is disabled on an already-popped dataset between verifySkippedSync batches', async () => {
-    const {
-      owner,
-      members: [leaving, target]
-    } = await getFakeUsers(2);
-    const teamId = owner.teamId;
-    await markMemberLeft(teamId, leaving.tmbId);
-
-    const datasetRepo = injectRepo(DatasetRepoToken);
-    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
-    const taskRepo = injectRepo(TeamMemberLeaveTaskRepoToken);
-
-    // 顺序创建 A、B、C 三个外部托管库（确保 _id 严格递增，Stage 3 第 1 批必先弹出 A/B、剩 C）
-    const createSyncedDs = (name: string) =>
-      datasetRepo.create({
-        data: {
-          teamId,
-          tmbId: owner.tmbId,
-          name,
-          type: DatasetTypeEnum.dataset,
-          collectionPermissionEnabled: true,
-          apiDatasetServer: {
-            apiServer: { baseUrl: 'https://example.com' },
-            permissionSync: true
-          }
-        }
-      });
-    const dsA = await createSyncedDs('VerifyPop Ds A');
-    const dsB = await createSyncedDs('VerifyPop Ds B');
-    const dsC = await createSyncedDs('VerifyPop Ds C');
-    // A 中集合归 leaving 所有且无任何个人 ACL（最严苛反例）
-    const colA = await createCollection({
-      teamId,
-      datasetId: dsA._id,
-      tmbId: leaving.tmbId,
-      name: 'zero-acl-col-in-A'
-    });
-    const colB = await createCollection({
-      teamId,
-      datasetId: dsB._id,
-      tmbId: leaving.tmbId,
-      name: 'col-in-B'
-    });
-    const colC = await createCollection({
-      teamId,
-      datasetId: dsC._id,
-      tmbId: leaving.tmbId,
-      name: 'col-in-C'
-    });
-
-    const task = await taskRepo.create({
-      data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
-    });
-
-    const maxDatasetsPerBatch = 2;
-    const perTxLockCounts = new Map<unknown, number>();
-    const originalLockMeta = datasetTransfer.lockDatasetCollectionPermissionMeta;
-    const lockMetaSpy = vi.spyOn(datasetTransfer, 'lockDatasetCollectionPermissionMeta');
-    lockMetaSpy.mockImplementation(async (params) => {
-      const prev = perTxLockCounts.get(params.tx) ?? 0;
-      perTxLockCounts.set(params.tx, prev + params.datasetIds.length);
-      return originalLockMeta(params);
-    });
-
-    let disabledAfterFirstVerifyPop = false;
-    withTeamLockMock.mockImplementation(
-      async (
-        _teamId: string,
-        fn: (ctx: ReturnType<typeof createMockLeaseContext>) => Promise<unknown>
-      ) => {
-        const snapshot = await taskRepo.findById({ id: task._id, teamId });
-        // 当阶段 3 第一批已经弹出前 2 个托管库（skippedSyncDatasetIds 从 3 个缩减至 1 个）时，
-        // 模拟管理员在同事务内关闭第一个已弹出库的托管并调用 reopenPendingCollectionsForTeam！
-        if (
-          !disabledAfterFirstVerifyPop &&
-          snapshot?.collectionAclsScannedAt &&
-          !snapshot.collectionsCompletedAt &&
-          (snapshot.skippedSyncDatasetIds?.length ?? 0) === 1
-        ) {
-          disabledAfterFirstVerifyPop = true;
-          const remainingId = snapshot.skippedSyncDatasetIds![0];
-          const poppedDatasetId = [dsA._id, dsB._id, dsC._id].find((id) => id !== remainingId)!;
-          expect(poppedDatasetId).toBeDefined();
-          // 精确让被弹出且包含零 ACL 集合的 dsA 关闭托管（若 dsA 恰好是最后剩的 1 个则不满足本用例前提）
-          expect(remainingId).not.toBe(dsA._id);
-          await runInTransaction(
-            async (tx) => {
-              await datasetRepo.updateConfigById({
-                id: dsA._id,
-                data: {
-                  apiDatasetServerPatch: { permissionSync: false },
-                  updateTime: new Date()
-                },
-                tx
-              });
-              const reopened = await taskRepo.reopenPendingCollectionsForTeam({ teamId, tx });
-              expect(reopened).toBe(1);
-            },
-            { repos: [DatasetRepoToken, TeamMemberLeaveTaskRepoToken] }
-          );
-        }
-        return fn(createMockLeaseContext());
-      }
-    );
-
-    try {
-      await processTeamMemberLeaveHandoverTask(
-        { taskId: task._id, teamId },
-        { batchSize: 10, maxDatasetsPerBatch }
-      );
-    } finally {
-      lockMetaSpy.mockRestore();
-    }
-
-    expect(disabledAfterFirstVerifyPop).toBe(true);
-    for (const count of perTxLockCounts.values()) {
-      expect(count).toBeLessThanOrEqual(maxDatasetsPerBatch);
-    }
-
-    // 即使 A 在第 1 批复核时已被弹出，关闭托管触发同事务重开后，A 中无个人 ACL 集合仍完整交接给 target
-    expect((await collectionRepo.findById({ id: colA._id }))?.tmbId).toBe(target.tmbId);
-    expect(
-      (
-        await findOneResourcePermissionDoc({
-          teamId,
-          resourceType: PerResourceTypeEnum.collection,
-          resourceId: colA._id,
-          tmbId: target.tmbId
-        })
-      )?.permission
-    ).toBe(OwnerRoleVal);
-    // 仍处于托管的 B、C 保持原样，最终任务彻底收敛删除
-    expect((await collectionRepo.findById({ id: colB._id }))?.tmbId).toBe(leaving.tmbId);
-    expect((await collectionRepo.findById({ id: colC._id }))?.tmbId).toBe(leaving.tmbId);
-    expect(await taskRepo.findById({ id: task._id, teamId })).toBeNull();
-  });
-
   it('persistently isolates corrupted collection/task rows and missing source member without infinite cron retries while preserving 409 guards, and skips worker registration on OceanBase', async () => {
     const {
       owner,
@@ -1166,6 +1098,18 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
         createTime: oldCreateTime
       }
     });
+    // 隔离写入未命中时，不能向队列报告处理成功。
+    taskRepoOverrides.isolateTask = vi.fn().mockResolvedValueOnce(false);
+    await expect(
+      processTeamMemberLeaveHandoverTask({ taskId: badColTask._id, teamId })
+    ).rejects.toBeInstanceOf(TeamMemberLeaveTaskLeaseLostError);
+    resetDalRepoOverrides(taskRepoOverrides);
+    await connectionMongo.connection
+      .collection('team_member_leave_tasks')
+      .updateOne(
+        { _id: new Types.ObjectId(badColTask._id) },
+        { $set: { leaseUntil: new Date(0) } }
+      );
     await processTeamMemberLeaveHandoverTask({ taskId: badColTask._id, teamId });
 
     const isolatedBadTask = await taskRepo.findById({ id: badColTask._id, teamId });

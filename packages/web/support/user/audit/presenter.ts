@@ -779,6 +779,14 @@ export const formatAuditSummary = ({
     case AuditEventEnum.CONFIRM_LEAVE_TEAM:
     case AuditEventEnum.LEAVE_TEAM: {
       const targetName = asNonEmptyString(processed.transferTargetName);
+      if (
+        event === AuditEventEnum.CONFIRM_LEAVE_TEAM &&
+        processed.fallbackReason === 'effective_target_inactive'
+      ) {
+        return t('account_team:audit_detail_transfer_fallback', {
+          targetName: targetName ?? asNonEmptyString(processed.transferTmbId) ?? '-'
+        });
+      }
       return targetName ? t('account_team:audit_detail_transfer_recipient', { targetName }) : '-';
     }
 

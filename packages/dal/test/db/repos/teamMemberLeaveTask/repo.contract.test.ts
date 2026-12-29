@@ -1,3 +1,4 @@
+import { MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import type { Model } from 'mongoose';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -9,29 +10,27 @@ import {
 } from '@fastgpt/dal/db/errors';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
-  DatasetColCollectionName,
   datasetCollectionMongoCollection,
   type DatasetCollectionMongoDoc
-} from '../../../db/repos/datasetCollection/mongo/schema';
+} from '../../../../db/repos/datasetCollection/mongo/schema';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
-  ResourcePermissionCollectionName,
   resourcePermissionMongoCollection,
   type ResourcePermissionMongoDoc
-} from '../../../db/repos/resourcePermission/mongo/schema';
+} from '../../../../db/repos/resourcePermission/mongo/schema';
 import { TeamMemberLeaveTaskRepoToken } from '@fastgpt/dal/db/repos/teamMemberLeaveTask/repo';
 import {
-  TeamMemberLeaveTaskCollectionName,
   teamMemberLeaveTaskMongoCollection,
   type TeamMemberLeaveTaskMongoDoc
-} from '../../../db/repos/teamMemberLeaveTask/mongo/schema';
+} from '../../../../db/repos/teamMemberLeaveTask/mongo/schema';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   captureAndExplainMongoQuery,
-  createMongoTestHarness,
+  createContractBackends,
+  runPhase1AHybridVerification,
   inspectMongoExplainResult,
-  type MongoTestHarness
+  type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -52,49 +51,46 @@ describe('TeamMemberLeaveTaskRepository runtime & dialect boundaries', () => {
     expect(TeamMemberLeaveTaskRepoToken.supportsDialect('mongo')).toBe(true);
     expect(TeamMemberLeaveTaskRepoToken.supportsDialect('oceanbase')).toBe(false);
 
-    const harness = await createMongoTestHarness({
-      collections: [teamMemberLeaveTaskMongoCollection]
+    await runPhase1AHybridVerification({
+      collections: [teamMemberLeaveTaskMongoCollection],
+      verify: async ({ assertRejectsOceanBaseTx }) => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const targetTmbId = createEntityId();
+        const data = { teamId, tmbId, targetTmbId };
+        const task = await repo.create({ data });
+        expect(await repo.existsByTeamAndTmb({ teamId, tmbId })).toBe(true);
+        const stale = { teamId: 'bad-team', id: 'bad-id', runId: 'old' };
+        await assertRejectsOceanBaseTx((tx) => repo.create({ data, tx }));
+        await assertRejectsOceanBaseTx((tx) => repo.findById({ ...stale, tx }));
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.advanceProgress({
+            ...stale,
+            leaseMs: 1000,
+            stage: 'collectionOwners',
+            expectedOwnerCursor: null,
+            markOwnersCompleted: true,
+            tx
+          })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.isolateTask({ ...stale, reason: 'invalid', tx })
+        );
+        await assertRejectsOceanBaseTx((tx) => repo.deleteCompletedByRun({ ...stale, tx }));
+        await assertRejectsOceanBaseTx((tx) => repo.deleteByTeam({ teamId, tx }));
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.reopenPendingCollectionsForTeam({ teamId, tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.existsPendingCollectionTarget({ teamId, targetTmbId, tx })
+        );
+        await assertRejectsOceanBaseTx((tx) => repo.existsByTeamAndTmb({ teamId, tmbId, tx }));
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.listActiveTmbIdsByTeamAndIds({ teamId, tmbIds: [], tx })
+        );
+        expect(await repo.findById({ id: task._id, teamId })).toMatchObject(data);
+      }
     });
-    const foreignObTx = createManagedDbSession({
-      dialect: 'oceanbase',
-      datasource: 'main',
-      nativeTx: {}
-    });
-    try {
-      await expect(
-        repo.findById({ id: 'bad-id', teamId: 'bad-team', tx: foreignObTx.session })
-      ).rejects.toThrow(DbConfigurationError);
-      await expect(
-        repo.advanceProgress({
-          id: 'bad-id',
-          teamId: 'bad-team',
-          runId: 'run-1',
-          leaseMs: 1000,
-          stage: 'collectionOwners',
-          expectedOwnerCursor: null,
-          markOwnersCompleted: true,
-          tx: foreignObTx.session
-        })
-      ).rejects.toThrow(DbConfigurationError);
-      await expect(
-        repo.deleteCompletedByRun({
-          id: 'bad-id',
-          teamId: 'bad-team',
-          runId: 'run-1',
-          tx: foreignObTx.session
-        })
-      ).rejects.toThrow(DbConfigurationError);
-      await expect(
-        repo.existsPendingCollectionTarget({
-          teamId: 'bad-team',
-          targetTmbId: 'bad-target',
-          tx: foreignObTx.session
-        })
-      ).rejects.toThrow(DbConfigurationError);
-    } finally {
-      foreignObTx.dispose();
-      await harness.close();
-    }
   });
 
   it('rejects pure OceanBase runtime resolution cleanly without fallbackMongo', async () => {
@@ -116,8 +112,16 @@ describe('TeamMemberLeaveTaskRepository runtime & dialect boundaries', () => {
   });
 });
 
-describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain verification', () => {
-  let harness!: MongoTestHarness;
+describe.each(
+  createContractBackends({
+    mongoCollections: [
+      teamMemberLeaveTaskMongoCollection,
+      datasetCollectionMongoCollection,
+      resourcePermissionMongoCollection
+    ]
+  })
+)('TeamMemberLeaveTaskRepository contract ($name)', (backend) => {
+  let ctx: ContractBackendContext;
   const repo = injectRepo(TeamMemberLeaveTaskRepoToken);
   const collectionRepo = injectRepo(DatasetCollectionRepoToken);
   const permRepo = injectRepo(ResourcePermissionRepoToken);
@@ -141,25 +145,38 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
     >(resourcePermissionMongoCollection);
 
   beforeAll(async () => {
-    harness = await createMongoTestHarness({
-      collections: [
-        teamMemberLeaveTaskMongoCollection,
-        datasetCollectionMongoCollection,
-        resourcePermissionMongoCollection
-      ]
-    });
+    ctx = await backend.setup();
   }, 90_000);
-
   afterAll(async () => {
-    await harness.close();
+    await backend.teardown();
+  });
+  beforeEach(async () => {
+    await ctx.clearAll();
   });
 
-  beforeEach(async () => {
-    await Promise.all([
-      getTaskModel().deleteMany({}),
-      getDatasetColModel().deleteMany({}, { includeDeleting: true }),
-      getResourcePermModel().deleteMany({})
-    ]);
+  it('finds every active member across the chunk boundary without duplicates or invalid IDs', async () => {
+    const teamId = createEntityId();
+    const ids = Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE + 1 }, () => new Types.ObjectId());
+    const team = new Types.ObjectId(teamId);
+    const target = new Types.ObjectId();
+    await getTaskModel().collection.insertMany(
+      ids.map((tmbId) => ({
+        _id: new Types.ObjectId(),
+        teamId: team,
+        tmbId,
+        targetTmbId: target,
+        effectiveTargetTmbId: target,
+        createTime: new Date(),
+        updateTime: new Date()
+      }))
+    );
+    const tmbIds = ids.map(String);
+    const found = await repo.listActiveTmbIdsByTeamAndIds({
+      teamId,
+      tmbIds: [...tmbIds, 'invalid', tmbIds[0].toUpperCase()]
+    });
+    expect(found.sort()).toEqual(tmbIds.sort());
+    expect(await repo.listActiveTmbIdsByTeamAndIds({ teamId: 'invalid', tmbIds })).toEqual([]);
   });
 
   it('enforces create uniqueness on (teamId, tmbId), normalizes uppercase IDs, and isolates tenants on findById', async () => {
@@ -200,15 +217,13 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
     expect(await repo.findById({ id: 'invalid', teamId })).toBeNull();
   });
 
-  it('handles $$NOW lease claim, corrupted isolation, $-prefixed literals, strict CAS advanceProgress, skippedSyncDatasetIds reset, and expired delete rejection', async () => {
+  it('handles $$NOW lease claim, corrupted isolation, $-prefixed literals, strict CAS advanceProgress, and expired delete rejection', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const targetTmbId = createEntityId();
     const fallbackOwnerId = createEntityId();
     const ownerCursor1 = createEntityId();
     const aclCursor1 = createEntityId();
-    const syncDsA = createEntityId();
-    const syncDsB = createEntityId();
 
     const task = await repo.create({
       data: { teamId, tmbId, targetTmbId }
@@ -287,7 +302,7 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
       })
     ).toBe(false);
 
-    // 3. 事务内推进 Owner 游标、记录 skippedSyncDatasetIds 并持久化 $ 前缀 fallbackReason，回滚时不落库。
+    // 3. 事务内推进 Owner 游标 并持久化 $ 前缀 fallbackReason，回滚时不落库。
     const literalFallbackReason = '$effective_target_inactive';
     await expect(
       runInTransaction(
@@ -300,7 +315,6 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
             stage: 'collectionOwners',
             expectedOwnerCursor: null,
             collectionOwnerCursor: ownerCursor1,
-            addSkippedSyncDatasetIds: [syncDsA, syncDsB],
             fallback: {
               effectiveTargetTmbId: fallbackOwnerId,
               reason: literalFallbackReason
@@ -317,9 +331,8 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
     const afterRollback = await repo.findById({ id: task._id, teamId });
     expect(afterRollback?.collectionOwnerCursor).toBeUndefined();
     expect(afterRollback?.effectiveTargetTmbId).toBe(targetTmbId);
-    expect(afterRollback?.skippedSyncDatasetIds).toBeUndefined();
 
-    // 正常提交推进 + skippedSyncDatasetIds + 回退持久化
+    // 正常提交推进 + 回退持久化
     const advancedOwner = await runInTransaction(
       (tx) =>
         repo.advanceProgress({
@@ -330,7 +343,6 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
           stage: 'collectionOwners',
           expectedOwnerCursor: null,
           collectionOwnerCursor: ownerCursor1,
-          addSkippedSyncDatasetIds: [syncDsA, syncDsB],
           fallback: {
             effectiveTargetTmbId: fallbackOwnerId,
             reason: literalFallbackReason
@@ -365,6 +377,10 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
       })
     ).toBe(false);
 
+    const isolateAsStaleWorker = () =>
+      repo.isolateTask({ id: task._id, teamId, runId: literalRunId, reason: 'stale' });
+    expect(await isolateAsStaleWorker()).toBe(false);
+
     // 新执行者 run-2 基于 DB $$NOW 接管已过期租约，并保留回退信息与字面量 fallbackReason
     const takeover = await repo.claimExecution({
       id: task._id,
@@ -375,12 +391,12 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
     expect(takeover.status).toBe('claimed');
     if (takeover.status !== 'claimed') throw new Error('expected takeover');
     expect(takeover.task.runId).toBe('run-2');
+    expect(await isolateAsStaleWorker()).toBe(false);
     expect(takeover.task.effectiveTargetTmbId).toBe(fallbackOwnerId);
     expect(takeover.task.fallbackReason).toBe(literalFallbackReason);
     expect(takeover.task.fallbackAt).toBeInstanceOf(Date);
-    expect(takeover.task.skippedSyncDatasetIds).toEqual(expect.arrayContaining([syncDsA, syncDsB]));
 
-    // 5. 完成 Owner → 校验错误 expectedAclCursor 拒写 → 推进 ACL → skippedSyncDatasetIds 非空时禁止跳过阶段 3 直接完结
+    // 5. 完成 Owner → 校验错误 expectedAclCursor 拒写 → 推进 ACL → 末页完结
     expect(
       await repo.advanceProgress({
         id: task._id,
@@ -414,99 +430,15 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
         collectionAclCursor: aclCursor1
       })
     ).toBe(true);
-    // skippedSyncDatasetIds 仍含 [syncDsA, syncDsB] 时，直接 markCollectionsCompleted 必须被数据库条件拒绝
     expect(
       await repo.advanceProgress({
         id: task._id,
         teamId,
         runId: 'run-2',
-        leaseMs: 60_000,
+        leaseMs: 60000,
         stage: 'collectionAcls',
         expectedAclCursor: aclCursor1,
         markCollectionsCompleted: true
-      })
-    ).toBe(false);
-    // 正确进入阶段 3（markAclsScanned）
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60_000,
-        stage: 'collectionAcls',
-        expectedAclCursor: aclCursor1,
-        markAclsScanned: true
-      })
-    ).toBe(true);
-
-    // 阶段 3：reopenHandover 清除已关闭托管的 syncDsA 并重置 Owner/ACL 阶段与游标
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60_000,
-        stage: 'verifySkippedSync',
-        action: 'reopenHandover',
-        removeSkippedSyncDatasetIds: [syncDsA]
-      })
-    ).toBe(true);
-    const afterReopen = await repo.findById({ id: task._id, teamId });
-    expect(afterReopen?.collectionOwnerCursor).toBeUndefined();
-    expect(afterReopen?.collectionOwnersCompletedAt).toBeUndefined();
-    expect(afterReopen?.collectionAclCursor).toBeUndefined();
-    expect(afterReopen?.collectionAclsScannedAt).toBeUndefined();
-    expect(afterReopen?.collectionsCompletedAt).toBeUndefined();
-    expect(afterReopen?.skippedSyncDatasetIds).toEqual([syncDsB]);
-
-    // 重走阶段 1/2 后在阶段 3 分批 popVerifiedBatch 与 markCollectionsCompleted
-    const syncDsC = createEntityId();
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60_000,
-        stage: 'collectionOwners',
-        expectedOwnerCursor: null,
-        markOwnersCompleted: true,
-        addSkippedSyncDatasetIds: [syncDsC]
-      })
-    ).toBe(true);
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60_000,
-        stage: 'collectionAcls',
-        expectedAclCursor: null,
-        markAclsScanned: true
-      })
-    ).toBe(true);
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60_000,
-        stage: 'verifySkippedSync',
-        action: 'popVerifiedBatch',
-        removeSkippedSyncDatasetIds: [syncDsB]
-      })
-    ).toBe(true);
-    expect((await repo.findById({ id: task._id, teamId }))?.skippedSyncDatasetIds).toEqual([
-      syncDsC
-    ]);
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60_000,
-        stage: 'verifySkippedSync',
-        action: 'markCollectionsCompleted',
-        removeSkippedSyncDatasetIds: [syncDsC]
       })
     ).toBe(true);
 
@@ -652,8 +584,7 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
       leaseMs: 60_000,
       stage: 'collectionOwners',
       expectedOwnerCursor: null,
-      markOwnersCompleted: true,
-      addSkippedSyncDatasetIds: [createEntityId()]
+      markOwnersCompleted: true
     });
     await repo.advanceProgress({
       id: pendingTask._id,
@@ -662,7 +593,7 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
       leaseMs: 60_000,
       stage: 'collectionAcls',
       expectedAclCursor: null,
-      markAclsScanned: true
+      collectionAclCursor: createEntityId()
     });
 
     await repo.claimExecution({
@@ -690,8 +621,15 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
       markCollectionsCompleted: true
     });
 
+    await repo.claimExecution({
+      id: isolatedTaskForReopen._id,
+      teamId: reopenTeam,
+      runId: 'isolated',
+      leaseMs: 60_000
+    });
     await repo.isolateTask({
       id: isolatedTaskForReopen._id,
+      runId: 'isolated',
       teamId: reopenTeam,
       reason: 'manual_isolation'
     });
@@ -721,8 +659,6 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
     expect(pendingAfterReopen?.collectionOwnerCursor).toBeUndefined();
     expect(pendingAfterReopen?.collectionOwnersCompletedAt).toBeUndefined();
     expect(pendingAfterReopen?.collectionAclCursor).toBeUndefined();
-    expect(pendingAfterReopen?.collectionAclsScannedAt).toBeUndefined();
-    expect(pendingAfterReopen?.skippedSyncDatasetIds).toBeUndefined();
     expect(pendingAfterReopen?.collectionsCompletedAt).toBeUndefined();
     // 确认 $unset 后原文档仍保持 collectionsCompletedAt: null 以便继续命中 fg_tmlt_team_target，且仍可正常继续阶段 1 推进
     expect(
@@ -832,7 +768,7 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
     expect(await repo.findById({ id: freshTask._id, teamId: teamB })).not.toBeNull();
   });
 
-  it('proves index completeness and explain(executionStats) across interleaved missing/null/soft-deleted rows, deep pagination, zero-hit queries, and corrupted row probes', async () => {
+  it('proves index completeness and explain(executionStats) across interleaved missing/null/soft-deleted rows, deep pagination, zero-hit queries, and tenant boundaries', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
     const leavingTmbId = createEntityId();
@@ -1122,8 +1058,6 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
         expect(stats.totalKeysExamined).toBeLessThanOrEqual(10);
         expect(stats.totalDocsExamined).toBeLessThanOrEqual(10);
       }
-      expect(colPage.corruptedRowIds ?? []).toEqual([]);
-      expect(colPage.cursorCorrupted ?? false).toBe(false);
       pagedColIds.push(...colPage.items.map((item) => item._id));
       colCursor = colPage.nextCursor;
       pageIndex += 1;
@@ -1251,55 +1185,5 @@ describe('TeamMemberLeaveTaskRepository live MongoDB contract & index explain ve
     expect(zeroHitRpExplain.explain.hasSort).toBe(false);
     expect(zeroHitRpExplain.explain.usesIndex('fg_rp_collection_tmb_page')).toBe(true);
     expect(zeroHitRpExplain.explain.explain.executionStats.totalKeysExamined).toBe(0);
-
-    // 4. 验证窄投影 existsOwnedByMember / existsCollectionCollaboratorAcl 与严格分页能准确捕获坏行
-    const corruptedTmbId = createEntityId();
-    const badColId = new Types.ObjectId();
-    await getDatasetColModel().collection.insertOne({
-      _id: badColId,
-      teamId: new Types.ObjectId(teamId),
-      tmbId: new Types.ObjectId(corruptedTmbId),
-      type: DatasetCollectionTypeEnum.virtual,
-      name: 'missing-dataset-id',
-      nameSortKey: 'missing-dataset-id'
-    });
-    expect(await collectionRepo.existsOwnedByMember?.({ teamId, tmbId: corruptedTmbId })).toBe(
-      true
-    );
-    const badColPage = await collectionRepo.listOwnedIdAndDatasetPage({
-      teamId,
-      tmbId: corruptedTmbId,
-      limit: 10
-    });
-    expect(badColPage.rawPageCount).toBe(1);
-    expect(badColPage.items).toEqual([]);
-    expect(badColPage.corruptedRowIds).toEqual([badColId.toHexString()]);
-
-    const badRpTmbId = createEntityId();
-    const badRpId = new Types.ObjectId();
-    await getResourcePermModel().collection.insertOne({
-      _id: badRpId,
-      teamId: new Types.ObjectId(teamId),
-      resourceType: PerResourceTypeEnum.collection,
-      tmbId: new Types.ObjectId(badRpTmbId),
-      resourceId: 'not-an-objectid',
-      permission: ReadRoleVal
-    });
-    expect(await permRepo.existsCollectionCollaboratorAcl?.({ teamId, tmbId: badRpTmbId })).toBe(
-      true
-    );
-    const badRpPage = await permRepo.findCollaboratorResourcePage({
-      teamId,
-      collaborator: { tmbId: badRpTmbId },
-      resourceType: PerResourceTypeEnum.collection,
-      limit: 10
-    });
-    expect(badRpPage.rawPageCount).toBe(1);
-    expect(badRpPage.items).toEqual([]);
-    expect(badRpPage.corruptedRowIds).toEqual([badRpId.toHexString()]);
-
-    expect(TeamMemberLeaveTaskCollectionName).toBe('team_member_leave_tasks');
-    expect(DatasetColCollectionName).toBe('dataset_collections');
-    expect(ResourcePermissionCollectionName).toBe('resource_permissions');
   });
 });

@@ -36,9 +36,7 @@ const TEAM_MEMBER_LEAVE_TASK_PROJECTION = {
   leaseUntil: 1,
   collectionOwnerCursor: 1,
   collectionOwnersCompletedAt: 1,
-  skippedSyncDatasetIds: 1,
   collectionAclCursor: 1,
-  collectionAclsScannedAt: 1,
   collectionsCompletedAt: 1,
   channelCleanupCompletedAt: 1,
   isolatedAt: 1,
@@ -66,6 +64,13 @@ const assertNonEmptyRunId = (runId: string): string => {
   }
   return runId;
 };
+
+/** 领取、过期和续租都以 Mongo 的当前时间为准。接管前的过期窗口同样禁止旧执行者写入。 */
+const activeRunFilter = (runId: string): FilterQuery<TeamMemberLeaveTaskMongoDoc> => ({
+  runId: assertNonEmptyRunId(runId),
+  isolatedAt: null,
+  $expr: { $gt: ['$leaseUntil', '$$NOW'] }
+});
 
 /** 成员离职异步交接临时任务 MongoDB 仓储实现。 */
 export class MongoTeamMemberLeaveTaskRepository
@@ -109,9 +114,7 @@ export class MongoTeamMemberLeaveTaskRepository
         leaseUntil: null,
         collectionOwnerCursor: null,
         collectionOwnersCompletedAt: null,
-        skippedSyncDatasetIds: [],
         collectionAclCursor: null,
-        collectionAclsScannedAt: null,
         collectionsCompletedAt: null,
         channelCleanupCompletedAt: null,
         isolatedAt: null,
@@ -233,7 +236,6 @@ export class MongoTeamMemberLeaveTaskRepository
 
   async advanceProgress(params: AdvanceTeamMemberLeaveTaskProgressInput): Promise<boolean> {
     const txOpts = this.txOpts(params.tx);
-    const safeRunId = assertNonEmptyRunId(params.runId);
     const safeLeaseMs = assertPositiveLeaseMs(params.leaseMs);
     const idOid = this.tryOid(params.id);
     const teamOid = this.tryOid(params.teamId);
@@ -244,11 +246,7 @@ export class MongoTeamMemberLeaveTaskRepository
     const filter: FilterQuery<TeamMemberLeaveTaskMongoDoc> = {
       _id: idOid,
       teamId: teamOid,
-      runId: safeRunId,
-      isolatedAt: null,
-      $expr: {
-        $gt: ['$leaseUntil', '$$NOW']
-      }
+      ...activeRunFilter(params.runId)
     };
 
     // Mongoose 8 不会自动强转聚合管道更新中的字段类型，所有 ObjectId 显式转换，外部字符串包 $literal。
@@ -277,15 +275,6 @@ export class MongoTeamMemberLeaveTaskRepository
         filter.collectionOwnersCompletedAt = null;
         filter.collectionOwnerCursor = expectedOwnerCursorOid;
 
-        const addSkippedOids =
-          params.addSkippedSyncDatasetIds && params.addSkippedSyncDatasetIds.length > 0
-            ? this.validUniqueOids(params.addSkippedSyncDatasetIds)
-            : [];
-        if (addSkippedOids.length > 0) {
-          setFields.skippedSyncDatasetIds = {
-            $setUnion: [{ $ifNull: ['$skippedSyncDatasetIds', []] }, addSkippedOids]
-          };
-        }
         if (params.markOwnersCompleted) {
           setFields.collectionOwnersCompletedAt = {
             $ifNull: ['$collectionOwnersCompletedAt', '$$NOW']
@@ -306,87 +295,17 @@ export class MongoTeamMemberLeaveTaskRepository
           return false;
         }
         filter.collectionOwnersCompletedAt = { $ne: null };
-        filter.collectionAclsScannedAt = null;
         filter.collectionsCompletedAt = null;
         filter.collectionAclCursor = expectedAclCursorOid;
 
         if (params.markCollectionsCompleted) {
-          // 强约束：仅当 skippedSyncDatasetIds 为空时才允许从 ACL 末页直接完结集合交接，否则必须进入有界托管复核阶段。
-          filter.$expr = {
-            $and: [
-              { $gt: ['$leaseUntil', '$$NOW'] },
-              { $eq: [{ $size: { $ifNull: ['$skippedSyncDatasetIds', []] } }, 0] }
-            ]
-          };
-          setFields.collectionAclsScannedAt = {
-            $ifNull: ['$collectionAclsScannedAt', '$$NOW']
-          };
-          setFields.collectionsCompletedAt = {
-            $ifNull: ['$collectionsCompletedAt', '$$NOW']
-          };
+          setFields.collectionsCompletedAt = '$$NOW';
         } else {
-          const addSkippedOids =
-            params.addSkippedSyncDatasetIds && params.addSkippedSyncDatasetIds.length > 0
-              ? this.validUniqueOids(params.addSkippedSyncDatasetIds)
-              : [];
-          if (addSkippedOids.length > 0) {
-            setFields.skippedSyncDatasetIds = {
-              $setUnion: [{ $ifNull: ['$skippedSyncDatasetIds', []] }, addSkippedOids]
-            };
-          }
-          if (params.markAclsScanned) {
-            setFields.collectionAclsScannedAt = {
-              $ifNull: ['$collectionAclsScannedAt', '$$NOW']
-            };
-          } else {
-            const nextAclCursorOid = this.tryOid(params.collectionAclCursor);
-            if (nextAclCursorOid === null) return false;
-            setFields.collectionAclCursor = nextAclCursorOid;
-          }
+          const nextAclCursorOid = this.tryOid(params.collectionAclCursor);
+          if (nextAclCursorOid === null) return false;
+          setFields.collectionAclCursor = nextAclCursorOid;
         }
         applyFallback(params.fallback);
-        break;
-      }
-
-      case 'verifySkippedSync': {
-        filter.collectionOwnersCompletedAt = { $ne: null };
-        filter.collectionAclsScannedAt = { $ne: null };
-        filter.collectionsCompletedAt = null;
-
-        const removeOids =
-          params.removeSkippedSyncDatasetIds && params.removeSkippedSyncDatasetIds.length > 0
-            ? this.validUniqueOids(params.removeSkippedSyncDatasetIds)
-            : [];
-
-        if (params.action === 'reopenHandover') {
-          if (removeOids.length === 0) {
-            return false;
-          }
-          setFields.skippedSyncDatasetIds = {
-            $setDifference: [{ $ifNull: ['$skippedSyncDatasetIds', []] }, removeOids]
-          };
-          setFields.collectionOwnerCursor = null;
-          setFields.collectionOwnersCompletedAt = null;
-          setFields.collectionAclCursor = null;
-          setFields.collectionAclsScannedAt = null;
-        } else if (params.action === 'popVerifiedBatch') {
-          if (removeOids.length === 0) {
-            return false;
-          }
-          setFields.skippedSyncDatasetIds = {
-            $setDifference: [{ $ifNull: ['$skippedSyncDatasetIds', []] }, removeOids]
-          };
-        } else {
-          setFields.skippedSyncDatasetIds =
-            removeOids.length > 0
-              ? {
-                  $setDifference: [{ $ifNull: ['$skippedSyncDatasetIds', []] }, removeOids]
-                }
-              : [];
-          setFields.collectionsCompletedAt = {
-            $ifNull: ['$collectionsCompletedAt', '$$NOW']
-          };
-        }
         break;
       }
 
@@ -401,9 +320,6 @@ export class MongoTeamMemberLeaveTaskRepository
       case 'abandonTeamDeleted': {
         setFields.collectionOwnersCompletedAt = {
           $ifNull: ['$collectionOwnersCompletedAt', '$$NOW']
-        };
-        setFields.collectionAclsScannedAt = {
-          $ifNull: ['$collectionAclsScannedAt', '$$NOW']
         };
         setFields.collectionsCompletedAt = {
           $ifNull: ['$collectionsCompletedAt', '$$NOW']
@@ -428,7 +344,7 @@ export class MongoTeamMemberLeaveTaskRepository
   }: {
     id: string;
     teamId: string;
-    runId?: string;
+    runId: string;
     reason: string;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -442,14 +358,14 @@ export class MongoTeamMemberLeaveTaskRepository
     const filter: FilterQuery<TeamMemberLeaveTaskMongoDoc> = {
       _id: idOid,
       teamId: teamOid,
-      ...(runId !== undefined ? { runId: assertNonEmptyRunId(runId) } : {})
+      ...activeRunFilter(runId)
     };
     const res = await this.model.updateOne(
       filter,
       [
         {
           $set: {
-            isolatedAt: { $ifNull: ['$isolatedAt', '$$NOW'] },
+            isolatedAt: '$$NOW',
             isolationError: { $literal: trimmedReason.slice(0, 1000) },
             runId: null,
             leaseUntil: null,
@@ -480,13 +396,7 @@ export class MongoTeamMemberLeaveTaskRepository
       },
       [
         {
-          $unset: [
-            'collectionOwnerCursor',
-            'collectionOwnersCompletedAt',
-            'collectionAclCursor',
-            'collectionAclsScannedAt',
-            'skippedSyncDatasetIds'
-          ]
+          $unset: ['collectionOwnerCursor', 'collectionOwnersCompletedAt', 'collectionAclCursor']
         },
         {
           $set: {
@@ -510,7 +420,6 @@ export class MongoTeamMemberLeaveTaskRepository
     runId: string;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
-    const safeRunId = assertNonEmptyRunId(runId);
     const idOid = this.tryOid(id);
     const teamOid = this.tryOid(teamId);
     if (idOid === null || teamOid === null) {
@@ -521,10 +430,7 @@ export class MongoTeamMemberLeaveTaskRepository
       {
         _id: idOid,
         teamId: teamOid,
-        runId: safeRunId,
-        $expr: {
-          $gt: ['$leaseUntil', '$$NOW']
-        },
+        ...activeRunFilter(runId),
         collectionsCompletedAt: { $ne: null },
         channelCleanupCompletedAt: { $ne: null }
       },
