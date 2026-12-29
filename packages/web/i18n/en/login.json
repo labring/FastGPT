@@ -27,7 +27,7 @@
   "oauth_success_title": "Authorization Successful",
   "oauth_switch_account": "Switch account",
   "oauth_title": "Sign-In Authorization",
-  "password_condition": "Password must be 4–60 characters",
+  "password_condition": "Password must be at most 60 characters",
   "password_tip": "At least 8 characters, including at least two of numbers, lowercase letters, uppercase letters, or special characters, with no spaces allowed",
   "policy_tip": "By using it, you have read and agree to <lineBreak/>our<termsLink> Terms </termsLink>&<privacyLink> Privacy Policy</privacyLink>",
   "privacy_policy": "Privacy Policy",
