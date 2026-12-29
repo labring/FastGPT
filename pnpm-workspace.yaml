@@ -160,7 +160,7 @@ overrides:
   '@types/react-dom': ^18
   'bullmq@5>uuid@9': ^11.1.1
   'cli-welcome>clear-any-console': 1.1.0
-  domutils@3: file:./packages/service/compat/domutils
+  domutils@3: 4.1.2
   # hast-util-raw 读取 parse5 的分词器状态，须与下方 parse5 8 的版本匹配。
   hast-util-raw@9: ^9.2.2
   katex@0.16: ^0.18.2
@@ -169,7 +169,7 @@ overrides:
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
   qs@6: ^6.16.1
-  'query-string@7.1.3>decode-uri-component': file:./sdk/storage/compat/decode-uri-component
+  'query-string@7.1.3>decode-uri-component': 0.5.1
   react: ^18
   react-dom: ^18
   'readdir-glob@3>minimatch@10': ^11.0.8
@@ -179,3 +179,9 @@ packageExtensions:
   '@alicloud/credentials@*':
     dependencies:
       debug: ^4.4.3
+
+# 旧选择器使用 domhandler 的 isTag，query-string 7 需要解码器的 ESM 默认导出。
+patchedDependencies:
+  cheerio-select@2.1.0: packages/service/patches/cheerio-select@2.1.0.patch
+  css-select@5.1.0: packages/service/patches/css-select@5.1.0.patch
+  query-string@7.1.3: packages/service/patches/query-string@7.1.3.patch

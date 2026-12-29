@@ -339,7 +339,7 @@ overrides:
   '@types/react-dom': ^18
   bullmq@5>uuid@9: ^11.1.1
   cli-welcome>clear-any-console: 1.1.0
-  domutils@3: file:./packages/service/compat/domutils
+  domutils@3: 4.1.2
   hast-util-raw@9: ^9.2.2
   katex@0.16: ^0.18.2
   mongodb-memory-server-core@11>mongodb@7: 7.8.0
@@ -347,13 +347,24 @@ overrides:
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
   qs@6: ^6.16.1
-  query-string@7.1.3>decode-uri-component: file:./sdk/storage/compat/decode-uri-component
+  query-string@7.1.3>decode-uri-component: 0.5.1
   react: ^18
   react-dom: ^18
   readdir-glob@3>minimatch@10: ^11.0.8
   textlint>glob@13: ^14.0.6
 
 packageExtensionsChecksum: sha256-n2WBeRAb8arF4yewIvrByuptxk2N5rGXAZZCplMikdY=
+
+patchedDependencies:
+  cheerio-select@2.1.0:
+    hash: a33b12a8861347501c492d0f0f303acc3bff77a73310a7c8b9e5ef40aec9affe
+    path: packages/service/patches/cheerio-select@2.1.0.patch
+  css-select@5.1.0:
+    hash: 0671e1edf539621089c3bae158d9cdc960f88e6270697926821aac040a7fc41e
+    path: packages/service/patches/css-select@5.1.0.patch
+  query-string@7.1.3:
+    hash: 316f904e0410a4fa5e5b3e1242425bb619c1bbf2c6a600339bf54dcdeab91942
+    path: packages/service/patches/query-string@7.1.3.patch
 
 importers:
 
@@ -3844,12 +3855,6 @@ packages:
   '@eslint/plugin-kit@0.7.3':
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
-
-  '@fastgpt-internal/decode-uri-component-cjs@file:sdk/storage/compat/decode-uri-component':
-    resolution: {directory: sdk/storage/compat/decode-uri-component, type: directory}
-
-  '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils':
-    resolution: {directory: packages/service/compat/domutils, type: directory}
 
   '@fastgpt-plugin/sdk-client@1.2.0-beta.4':
     resolution: {integrity: sha512-flIc3kxPzBkH7KGd8VWOWKd2RXBN4jqp6Hw5gfd3SWSupCOOltryHbIYY3UWI6NjU51PRqLIn9nhfCW2uSCm8w==}
@@ -16432,15 +16437,6 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@fastgpt-internal/decode-uri-component-cjs@file:sdk/storage/compat/decode-uri-component':
-    dependencies:
-      decode-uri-component: 0.5.1
-
-  '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils':
-    dependencies:
-      domhandler: 6.0.1
-      domutils: 4.1.2
-
   '@fastgpt-plugin/sdk-client@1.2.0-beta.4(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
@@ -20722,21 +20718,21 @@ snapshots:
 
   chardet@2.2.0: {}
 
-  cheerio-select@2.1.0:
+  cheerio-select@2.1.0(patch_hash=a33b12a8861347501c492d0f0f303acc3bff77a73310a7c8b9e5ef40aec9affe):
     dependencies:
       boolbase: 1.0.0
-      css-select: 5.1.0
+      css-select: 5.1.0(patch_hash=0671e1edf539621089c3bae158d9cdc960f88e6270697926821aac040a7fc41e)
       css-what: 6.1.0
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
+      domutils: 4.1.2
 
   cheerio@1.0.0-rc.12:
     dependencies:
-      cheerio-select: 2.1.0
+      cheerio-select: 2.1.0(patch_hash=a33b12a8861347501c492d0f0f303acc3bff77a73310a7c8b9e5ef40aec9affe)
       dom-serializer: 2.0.0
       domhandler: 5.0.3
-      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
+      domutils: 4.1.2
       htmlparser2: 8.0.2
       parse5: 8.1.1
       parse5-htmlparser2-tree-adapter: 7.1.0
@@ -21080,12 +21076,12 @@ snapshots:
       domutils: 2.8.0
       nth-check: 2.1.1
 
-  css-select@5.1.0:
+  css-select@5.1.0(patch_hash=0671e1edf539621089c3bae158d9cdc960f88e6270697926821aac040a7fc41e):
     dependencies:
       boolbase: 1.0.0
       css-what: 6.1.0
       domhandler: 5.0.3
-      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
+      domutils: 4.1.2
       nth-check: 2.1.1
 
   css-select@7.0.0:
@@ -23193,21 +23189,21 @@ snapshots:
     dependencies:
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
+      domutils: 4.1.2
       entities: 7.0.1
 
   htmlparser2@8.0.2:
     dependencies:
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
+      domutils: 4.1.2
       entities: 4.5.0
 
   htmlparser2@9.1.0:
     dependencies:
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
+      domutils: 4.1.2
       entities: 4.5.0
 
   http-cache-semantics@4.1.1: {}
@@ -24849,7 +24845,7 @@ snapshots:
       ipaddr.js: 2.5.0
       lodash: 4.18.1
       mime-types: 2.1.35
-      query-string: 7.1.3
+      query-string: 7.1.3(patch_hash=316f904e0410a4fa5e5b3e1242425bb619c1bbf2c6a600339bf54dcdeab91942)
       stream-json: 1.9.1
       through2: 4.0.2
       xml2js: 0.6.2
@@ -25906,9 +25902,9 @@ snapshots:
 
   quansync@1.0.0: {}
 
-  query-string@7.1.3:
+  query-string@7.1.3(patch_hash=316f904e0410a4fa5e5b3e1242425bb619c1bbf2c6a600339bf54dcdeab91942):
     dependencies:
-      decode-uri-component: '@fastgpt-internal/decode-uri-component-cjs@file:sdk/storage/compat/decode-uri-component'
+      decode-uri-component: 0.5.1
       filter-obj: 1.1.0
       split-on-first: 1.1.0
       strict-uri-encode: 2.0.0

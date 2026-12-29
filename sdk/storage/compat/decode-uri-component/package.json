@@ -1,9 +1,0 @@
-{
-  "name": "@fastgpt-internal/decode-uri-component-cjs",
-  "private": true,
-  "version": "1.0.0",
-  "main": "index.cjs",
-  "dependencies": {
-    "decode-uri-component": "0.5.1"
-  }
-}

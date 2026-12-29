@@ -1,0 +1,18 @@
+diff --git a/lib/esm/index.js b/lib/esm/index.js
+--- a/lib/esm/index.js
++++ b/lib/esm/index.js
+@@ -2,3 +2,5 @@
+ import { _compileToken as compileToken, prepareContext, } from "css-select";
+-import * as DomUtils from "domutils";
++import * as domutils from "domutils";
++import { isTag } from "domhandler";
++const DomUtils = { ...domutils, isTag };
+ import * as boolbase from "boolbase";
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -48,3 +48,3 @@
+ var css_select_1 = require("css-select");
+-var DomUtils = __importStar(require("domutils"));
++var DomUtils = { ...require("domutils"), isTag: require("domhandler").isTag };
+ var boolbase = __importStar(require("boolbase"));
