@@ -66,6 +66,7 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
   '@fastgpt/dal/redis/runtime/errors',
   '@fastgpt/dal/redis/bullmq',
   '@fastgpt/dal/redis/caches/lease',
+  '@fastgpt/dal/redis/caches/verificationSendCooldown',
   '@fastgpt/dal/redis/lease/memberWriteBarrier',
   '@fastgpt/dal/redis/session/account/schema',
   '@fastgpt/dal/redis/session/account/sessionToken'
