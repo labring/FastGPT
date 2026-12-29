@@ -324,6 +324,7 @@ describe('jsonRes HTTP status mapping', () => {
     [DatasetErrEnum.unExistData, 404],
     [DatasetErrEnum.externalChunkNotConfigured, 503],
     [ChatErrEnum.chatIsGenerating, 409],
+    [ChatErrEnum.chatFileExpired, 404],
     [UserErrEnum.invalidVerificationCode, 400],
     [UserErrEnum.sendVerificationCodeTooFrequently, 429],
     [UserErrEnum.verifyCodeTooFrequently, 429],

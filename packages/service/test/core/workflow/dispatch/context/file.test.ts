@@ -20,6 +20,8 @@ import { parseWorkflowAIInputFiles } from '@fastgpt/service/core/workflow/dispat
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { runWithTestWorkflowContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ChatFileTypeEnum,
@@ -934,7 +936,7 @@ describe('prepareWorkflowFileContext', () => {
     });
   });
 
-  it('reuses preview signer S3 metadata once for unnamed opaque images and skips metadata for non-opaque keys', async () => {
+  it('reuses preview signer S3 metadata once for unnamed opaque images and verifies non-opaque keys without overriding explicit names', async () => {
     const [
       { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
       { S3BaseBucket }
@@ -961,6 +963,15 @@ describe('prepareWorkflowFileContext', () => {
             contentLength: 12,
             contentType: 'image/png',
             metadata: { originFilename: encodeURIComponent('设计稿 logo.png') }
+          };
+        }
+        if (key === legacyNamedKey) {
+          return {
+            bucket: S3Buckets.private,
+            key,
+            contentLength: 24,
+            contentType: 'application/zip',
+            metadata: { originFilename: encodeURIComponent('server-side-name.zip') }
           };
         }
         throw new Error('metadata unavailable');
@@ -997,9 +1008,10 @@ describe('prepareWorkflowFileContext', () => {
       ).toBe('设计稿 logo.png');
       expect(query[1]?.file?.name).toBe('fedcba9876543210fedcba9876543210.png');
       expect(query[2]?.file?.name).toBe('demo.zip');
-      expect(getObjectMetadataSpy).toHaveBeenCalledTimes(2);
+      expect(getObjectMetadataSpy).toHaveBeenCalledTimes(3);
       expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(1, { key: opaqueImageKey });
       expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(2, { key: fallbackImageKey });
+      expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(3, { key: legacyNamedKey });
     } finally {
       global.chatBucket = originalChatBucket;
     }
@@ -1757,5 +1769,156 @@ describe('exportAuthorizedManifest / fromAuthorizedManifest — 未决类型探�
     expect([counts(), r.query]).toEqual([[1, expectedGet], query]);
     expect(ref).toMatchObject({ name: '附件', type: unknown });
     expect(ref?.source).toEqual({ type: 'externalHttp', url });
+  });
+});
+
+describe('prepareWorkflowFileContext & getSource — expired/missing chat S3 objects', () => {
+  const createS3NotFoundError = () =>
+    Object.assign(new Error('UnknownError'), {
+      name: 'NotFound',
+      $metadata: { httpStatusCode: 404 }
+    });
+
+  it('rejects current query opaque key with chatFileExpired before creating aliases, while skipping expired history keys', async () => {
+    const [
+      { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
+      { S3BaseBucket }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/sources/chat')>(
+        '@fastgpt/service/common/s3/sources/chat'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      )
+    ]);
+    const expiredQueryKey =
+      'chat/app/app-1/user-1/chat-1/file/11111111111111111111111111111111.docx';
+    const expiredHistoryKey =
+      'chat/app/app-1/user-1/chat-1/file/22222222222222222222222222222222.pdf';
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    vi.spyOn(privateBucket.client, 'getObjectMetadata').mockRejectedValue(createS3NotFoundError());
+    const chatSource = new S3ChatSource();
+    chatSource.getFileMetadata = S3BaseBucket.prototype.getFileMetadata.bind(privateBucket);
+    const createExternalUrlSpy = vi.spyOn(chatSource, 'createExternalUrl');
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = chatSource;
+    const getterSpy = vi
+      .spyOn(chatS3SourceModule, 'createChatFilePreviewUrlGetter')
+      .mockImplementation(actualCreateChatFilePreviewUrlGetter);
+
+    try {
+      // 1. 仅历史消息携带已过期附件时，不阻断新轮次文本对话且不写脏别名。
+      const historyResult = await prepareWorkflowFileContext({
+        query: [{ text: { content: '继续对话' } }],
+        histories: [
+          {
+            obj: ChatRoleEnum.Human,
+            value: [
+              {
+                file: {
+                  type: ChatFileTypeEnum.document,
+                  name: 'old.pdf',
+                  key: expiredHistoryKey,
+                  url: ''
+                }
+              },
+              { text: { content: '上一轮消息' } }
+            ]
+          }
+        ],
+        scope,
+        maxFileAmount: 20
+      });
+      expect(historyResult.histories).toEqual([
+        {
+          obj: ChatRoleEnum.Human,
+          value: [{ text: { content: '上一轮消息' } }]
+        }
+      ]);
+      expect(createExternalUrlSpy).not.toHaveBeenCalled();
+
+      // 2. 当前 query 携带已过期附件时，快速返回可读过期错误且不写脏别名。
+      let caughtError: unknown;
+      try {
+        await prepareWorkflowFileContext({
+          query: [
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'expired.docx',
+                key: expiredQueryKey,
+                url: ''
+              }
+            }
+          ],
+          histories: [],
+          scope,
+          maxFileAmount: 20
+        });
+      } catch (error) {
+        caughtError = error;
+      }
+
+      expect(caughtError).toBeInstanceOf(UserError);
+      expect(caughtError).toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
+      expect(getErrText(caughtError)).toBe('chat:file_expired_reupload');
+      expect(createExternalUrlSpy).not.toHaveBeenCalled();
+    } finally {
+      getterSpy.mockRestore();
+      global.chatBucket = originalChatBucket;
+    }
+  });
+
+  it('maps S3 404 from getObjectMetadata and downloadObject inside getSource to chatFileExpired', async () => {
+    const objectKey = 'chat/app/app-1/user-1/chat-1/legacy-report.docx';
+    const { fileContext, query } = await prepareWorkflowFileContext({
+      query: [
+        {
+          file: {
+            type: ChatFileTypeEnum.document,
+            name: 'legacy-report.docx',
+            key: objectKey,
+            url: ''
+          }
+        }
+      ],
+      histories: [],
+      scope,
+      maxFileAmount: 20,
+      getPreviewUrl: async () => 'https://files.example.com/signed/legacy-report.docx'
+    });
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+
+    const headSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockRejectedValueOnce(createS3NotFoundError());
+    await expect(fileContext.getSource(query[0]!.file!.url)).rejects.toMatchObject({
+      name: 'UserError',
+      message: ChatErrEnum.chatFileExpired
+    });
+
+    headSpy.mockResolvedValueOnce({
+      bucket: S3Buckets.private,
+      key: objectKey,
+      contentLength: 16,
+      contentType: 'application/octet-stream',
+      metadata: {}
+    });
+    const downloadSpy = vi
+      .spyOn(privateBucket.client, 'downloadObject')
+      .mockRejectedValueOnce(createS3NotFoundError());
+    const { source } = await fileContext.getSource(query[0]!.file!.url);
+    await expect(
+      source.materialize({ signal: new AbortController().signal })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: ChatErrEnum.chatFileExpired
+    });
+
+    headSpy.mockRestore();
+    downloadSpy.mockRestore();
   });
 });

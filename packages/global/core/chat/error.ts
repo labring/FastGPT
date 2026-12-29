@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ChatErrEnum } from '../../common/error/code/chat';
+import { CommonErrEnum } from '../../common/error/code/common';
 import { getErrResponse, UserError } from '../../common/error/utils';
 import { MODERATION_BLOCKED_ERROR_MESSAGE } from '../plugin/moderation/constants';
 
@@ -50,4 +51,22 @@ export const isChatEntryModerationError = (error: unknown): boolean => {
     errorResponse === ChatErrEnum.chatEntryModerationBlocked ||
     errorResponse?.statusText === ChatErrEnum.chatEntryModerationBlocked
   );
+};
+
+/** 构造对话附件已过期或不存在的业务错误，用于无法转换为可访问链接或读取正文时返回可读提示。 */
+export const createChatFileExpiredError = (cause?: unknown) =>
+  new UserError(
+    ChatErrEnum.chatFileExpired,
+    undefined,
+    cause !== undefined ? { cause } : undefined
+  );
+
+/** 判断错误是否表示对话附件已过期或不存在（兼容跨构建边界的 UserError 与错误码对象）。 */
+export const isChatFileExpiredError = (error: unknown): boolean => {
+  if (error === ChatErrEnum.chatFileExpired || error === CommonErrEnum.fileNotFound) return true;
+  if (typeof error === 'object' && error !== null) {
+    if ('message' in error && error.message === ChatErrEnum.chatFileExpired) return true;
+    if ('statusText' in error && error.statusText === ChatErrEnum.chatFileExpired) return true;
+  }
+  return false;
 };

@@ -2,6 +2,8 @@ import type { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { UserChatItemFileItemType } from '@fastgpt/global/core/chat/type';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
+import { isFileNotFoundError } from '../../../common/s3/utils/assert';
 import { validateFileUrlDomain } from '../../../common/security/fileUrlValidator';
 import {
   classifyUrlMediaType,
@@ -145,4 +147,12 @@ export const prepareChatFiles = async ({
     batchSize: 5
   });
   return parsed.filter((file): file is PreparedChatFile => file !== undefined);
+};
+
+/** 将 S3 对象缺失异常统一转换为聊天附件过期业务错误，其他异常原样上抛。 */
+export const rethrowChatFileReadError = (error: unknown): never => {
+  if (isFileNotFoundError(error)) {
+    throw createChatFileExpiredError(error);
+  }
+  throw error;
 };

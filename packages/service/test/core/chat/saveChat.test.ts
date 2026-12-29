@@ -46,6 +46,9 @@ import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { processError } from '@fastgpt/service/common/response';
 import {
   ChatSourceEnum,
   ChatFileTypeEnum,
@@ -3539,6 +3542,216 @@ describe('saveChat', () => {
         false
       );
       expect(ai2Values.some((v) => v.text?.content === 'All done')).toBe(true);
+    });
+
+    it('converts S3TtlClaimedForDeletionError during finalizeChatRound (file variables) into chatFileExpired 404 while preserving unknown transaction outcomes', async () => {
+      const chatId = 'finalize-claimed-var-file-chat';
+      const dataId = 'finalize-claimed-var-round-1';
+      const claimedVarKey = `chat/${ChatSourceTypeEnum.app}/${testAppId}/${testTmbId}/${chatId}/file/var-expired.pdf`;
+      const variableConfig = [
+        {
+          id: 'var-docs',
+          key: 'docs',
+          label: '文档',
+          description: '',
+          type: VariableInputEnum.file,
+          required: false,
+          valueType: WorkflowIOValueTypeEnum.arrayAny,
+          enums: []
+        }
+      ];
+      const roundProps = createMockProps(
+        {
+          chatId,
+          appChatConfig: { variables: variableConfig },
+          variables: {
+            docs: [
+              {
+                type: ChatFileTypeEnum.document,
+                name: 'report.pdf',
+                key: claimedVarKey,
+                url: ''
+              }
+            ]
+          },
+          userContent: {
+            dataId,
+            obj: ChatRoleEnum.Human,
+            value: [{ text: { content: '处理文件变量' } }]
+          },
+          aiContent: {
+            dataId,
+            obj: ChatRoleEnum.AI,
+            value: [{ text: { content: '已完成处理' } }]
+          }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+
+      // 1. 先预创建轮次（preChatRound 仅转正 Human 附件，不转正文件变量）。
+      const prepared = await preChatRound({
+        ...roundProps,
+        responseChatItemId: dataId
+      });
+
+      try {
+        // 2. 模拟定时清理任务认领文件变量的 TTL（deleting: true）。
+        const ttlDoc = await injectRepo(S3TtlRepoToken).create({
+          bucketName: S3Buckets.private,
+          minioKey: claimedVarKey,
+          expiredTime: new Date(Date.now() - 60_000)
+        });
+        expect(await injectRepo(S3TtlRepoToken).claimForDeletion({ id: ttlDoc._id })).toBe(true);
+
+        // 3. 普通收尾转正文件变量命中认领异常，对外映射为 404 chatFileExpired（不泄露桶名与对象 key）。
+        let caughtError: unknown;
+        try {
+          await finalizeChatRound({
+            ...roundProps,
+            chatId: prepared.chatId
+          });
+        } catch (error) {
+          caughtError = error;
+        }
+
+        expect(caughtError).toMatchObject({
+          name: 'UserError',
+          message: ChatErrEnum.chatFileExpired
+        });
+        const response = processError({ error: caughtError });
+        expect(response.httpStatus).toBe(404);
+        expect(response.statusText).toBe(ChatErrEnum.chatFileExpired);
+        expect(response.message).toBe('chat:file_expired_reupload');
+        expect(response.message).not.toContain(S3Buckets.private);
+        expect(response.message).not.toContain(claimedVarKey);
+
+        // 4. 事务提交结果未知（如 OceanBase 6225）仍原样上抛，不被错误转换。
+        const unknownErr = new DbTransactionOutcomeUnknownError('commit outcome unknown');
+        chatItemRepoOverrides.finalizePreparedItem = async () => {
+          throw unknownErr;
+        };
+        try {
+          await expect(
+            finalizeChatRound({
+              ...roundProps,
+              chatId: prepared.chatId
+            })
+          ).rejects.toBe(unknownErr);
+        } finally {
+          resetDalRepoOverrides(chatItemRepoOverrides);
+        }
+      } finally {
+        await prepared.releaseGenerationLease?.();
+      }
+    });
+
+    it('converts S3TtlClaimedForDeletionError during updateInteractiveChat (submit fileSelect) into chatFileExpired 404 and rolls back', async () => {
+      const chatId = 'interactive-claimed-file-chat';
+      const dataId = 'interactive-claimed-ai-1';
+      const claimedFileKey = `chat/${ChatSourceTypeEnum.app}/${testAppId}/${testTmbId}/${chatId}/file/interactive-expired.pdf`;
+      const inputCard: PersistedInteractiveCard = {
+        type: 'userInput',
+        interruptId: 'int-file-submit',
+        status: 'pending',
+        params: {
+          description: '请上传附件',
+          inputForm: [
+            {
+              key: 'attachments',
+              label: '附件',
+              required: true,
+              type: FlowNodeInputTypeEnum.fileSelect,
+              value: []
+            }
+          ]
+        }
+      };
+
+      const { activeCheckpoint, answeringInterrupt } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: dataId,
+        interruptId: 'int-file-submit',
+        prompt: {
+          type: 'userInput',
+          params: inputCard.params
+        }
+      });
+      await createAiChatItem(chatId, dataId, [{ interactive: inputCard }]);
+
+      const ttlDoc = await injectRepo(S3TtlRepoToken).create({
+        bucketName: S3Buckets.private,
+        minioKey: claimedFileKey,
+        expiredTime: new Date(Date.now() - 60_000)
+      });
+      expect(await injectRepo(S3TtlRepoToken).claimForDeletion({ id: ttlDoc._id })).toBe(true);
+
+      let caughtError: unknown;
+      try {
+        await updateInteractiveChat({
+          ...createMockProps(
+            {
+              chatId,
+              userContent: {
+                obj: ChatRoleEnum.Human,
+                value: [
+                  {
+                    text: {
+                      content: JSON.stringify({
+                        attachments: [
+                          {
+                            type: ChatFileTypeEnum.document,
+                            name: 'form.pdf',
+                            key: claimedFileKey,
+                            url: ''
+                          }
+                        ]
+                      })
+                    }
+                  }
+                ]
+              },
+              aiContent: {
+                obj: ChatRoleEnum.AI,
+                value: [{ text: { content: '表单已处理' } }]
+              }
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          ),
+          activeCheckpoint,
+          answeringInterrupt
+        });
+      } catch (error) {
+        caughtError = error;
+      }
+
+      expect(caughtError).toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
+      const response = processError({ error: caughtError });
+      expect(response.httpStatus).toBe(404);
+      expect(response.statusText).toBe(ChatErrEnum.chatFileExpired);
+      expect(response.message).toBe('chat:file_expired_reupload');
+
+      // 事务回滚：原 AI 卡片保持 pending，活跃断点未被删除。
+      const aiDoc = await findOneChatItemDoc({
+        appId: testAppId,
+        chatId,
+        dataId,
+        obj: ChatRoleEnum.AI
+      });
+      const aiValues = AIChatItemValueSchema.array().parse(aiDoc?.value ?? []);
+      expect(aiValues[0]?.interactive).toMatchObject({
+        interruptId: 'int-file-submit',
+        status: 'pending'
+      });
+      expect(
+        await chatCheckpointService.findByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId
+        })
+      ).not.toBeNull();
     });
   });
 });
