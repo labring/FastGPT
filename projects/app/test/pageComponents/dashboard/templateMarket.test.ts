@@ -18,8 +18,10 @@ vi.mock('@/web/common/system/useSystemStore', () => ({ useSystemStore: () => sta
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { team: { permission: state.permission } } })
 }));
-vi.mock('@/web/core/app/api/template', () => ({ getTemplateMarketItemList: state.list }));
-vi.mock('@/web/core/app/templates/api', () => ({ getTemplateTypes: state.categories }));
+vi.mock('@/web/core/app/api/template', () => ({
+  getTemplateMarketItemList: state.list,
+  getTemplateTagList: state.categories
+}));
 vi.mock('@fastgpt/web/hooks/useSystem', () => ({ useSystem: () => ({ isPc: true }) }));
 vi.mock('@fastgpt/web/hooks/useRequest', async () => {
   const { useRequest } = await import('ahooks');

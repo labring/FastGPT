@@ -9,8 +9,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { navbarWidth } from '@/components/Layout';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { getTemplateMarketItemList } from '@/web/core/app/api/template';
-import { getTemplateTypes } from '@/web/core/app/templates/api';
+import { getTemplateMarketItemList, getTemplateTagList } from '@/web/core/app/api/template';
 import type { TemplateTypeSchemaType } from '@fastgpt/global/core/app/type';
 import TeamPlanStatusCard from './TeamPlanStatusCard';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -67,7 +66,7 @@ const DashboardContainer = ({
   const { data: templateTags = [] } = useRequest(
     () =>
       currentTab === TabEnum.app_templates && canUseTemplates
-        ? getTemplateTypes().then((res) => [
+        ? getTemplateTagList().then((res) => [
             {
               typeId: AppTemplateTypeEnum.recommendation,
               typeName: userInfo?.team.isWecomTeam

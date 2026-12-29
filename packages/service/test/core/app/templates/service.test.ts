@@ -21,6 +21,7 @@ const { mocks, appTemplateRepoOverrides } = vi.hoisted(() => {
   const deleteByTemplateId = vi.fn<AppTemplateRepository['deleteByTemplateId']>();
   return {
     mocks: {
+      listWorkflows: vi.fn(),
       listAllTemplates,
       upsertByTemplateId,
       deleteByTemplateId,
@@ -34,6 +35,12 @@ const { mocks, appTemplateRepoOverrides } = vi.hoisted(() => {
     } satisfies Partial<AppTemplateRepository>
   };
 });
+
+vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
+  pluginClient: {
+    listWorkflows: mocks.listWorkflows
+  }
+}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -54,7 +61,10 @@ vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
   })
 }));
 
-import { getAppTemplateData } from '@fastgpt/service/core/app/templates/service';
+import {
+  getAppTemplateData,
+  pickPluginSystemTemplateDbConfig
+} from '@fastgpt/service/core/app/templates/service';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -66,16 +76,134 @@ beforeEach(() => {
 });
 
 describe('getAppTemplateData', () => {
-  it('does not expose retired community overrides even if they still have content', async () => {
+  it('passes through plugin avatar URL unchanged', async () => {
+    mocks.listWorkflows.mockResolvedValue([
+      {
+        templateId: 'question-classify',
+        name: 'Question classify',
+        intro: 'intro',
+        avatar:
+          'http://localhost:9000/fastgpt-public/system/plugin/workflow/templates/question-classify/logo',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        workflow: {
+          nodes: [],
+          edges: []
+        }
+      }
+    ]);
+    mocks.listAllTemplates.mockResolvedValue([]);
+
+    const [template] = await getAppTemplateData().get();
+
+    expect(mocks.listAllTemplates).toHaveBeenCalledTimes(1);
+    expect(template?.avatar).toBe(
+      'http://localhost:9000/fastgpt-public/system/plugin/workflow/templates/question-classify/logo'
+    );
+  });
+
+  it('keeps plugin workflow fields authoritative while applying editable database config', async () => {
+    const pluginWorkflow = {
+      nodes: [
+        {
+          nodeId: 'plugin-start',
+          flowNodeType: FlowNodeTypeEnum.workflowStart,
+          name: 'Plugin start',
+          inputs: [],
+          outputs: []
+        }
+      ],
+      edges: [],
+      chatConfig: {
+        welcomeText: 'plugin welcome'
+      }
+    };
+    const staleDbWorkflow = {
+      nodes: [
+        {
+          nodeId: 'stale-db-node',
+          flowNodeType: FlowNodeTypeEnum.workflowStart,
+          name: 'Stale DB node',
+          inputs: [
+            {
+              key: 'questionGuide',
+              valueType: 'hidden',
+              renderTypeList: ['hidden'],
+              label: 'core.app.Question Guide'
+            }
+          ],
+          outputs: []
+        }
+      ],
+      edges: [],
+      chatConfig: {
+        welcomeText: 'stale db welcome'
+      }
+    };
+
+    mocks.listWorkflows.mockResolvedValue([
+      {
+        templateId: 'githubIssue',
+        name: 'Plugin name',
+        intro: 'Plugin intro',
+        avatar: 'core/app/templates/githubIssue',
+        tags: ['plugin-tag'],
+        type: AppTypeEnum.workflow,
+        author: 'plugin author',
+        userGuide: {
+          type: 'link',
+          content: 'https://plugin.example.com'
+        },
+        workflow: pluginWorkflow,
+        order: 10
+      }
+    ]);
     mocks.listAllTemplates.mockResolvedValue([
       toAppTemplateRecord({
-        templateId: 'community-githubIssue',
-        name: 'Legacy',
-        isActive: true,
-        workflow: { nodes: [], edges: [] }
+        templateId: `${AppToolSourceEnum.community}-githubIssue`,
+        name: 'DB name',
+        intro: 'DB intro',
+        avatar: 'db-avatar',
+        tags: ['db-tag'],
+        type: AppTypeEnum.simple,
+        isActive: false,
+        isPromoted: true,
+        recommendText: 'DB recommend',
+        userGuide: {
+          type: 'link',
+          content: 'https://db.example.com'
+        },
+        workflow: staleDbWorkflow,
+        order: 1
       })
     ]);
-    expect(await getAppTemplateData().get()).toEqual([]);
+
+    const [template] = await getAppTemplateData().get();
+
+    expect(template).toMatchObject({
+      templateId: `${AppToolSourceEnum.community}-githubIssue`,
+      name: 'Plugin name',
+      intro: 'Plugin intro',
+      avatar: '/core/app/templates/githubIssue',
+      tags: ['plugin-tag'],
+      type: AppTypeEnum.workflow,
+      isActive: false,
+      isPromoted: true,
+      recommendText: 'DB recommend',
+      order: 1
+    });
+    expect(template?.workflow).toMatchObject({
+      nodes: pluginWorkflow.nodes,
+      edges: pluginWorkflow.edges,
+      chatConfig: {
+        welcomeText: 'plugin welcome'
+      }
+    });
+    expect(template?.workflow.nodes[0].nodeId).not.toBe('stale-db-node');
+    expect(template?.userGuide).toEqual({
+      type: 'link',
+      content: 'https://plugin.example.com'
+    });
   });
 
   it('keeps deleted reference snapshots from a database template workflow', async () => {
@@ -87,6 +215,7 @@ describe('getAppTemplateData', () => {
         icon: 'deleted-avatar'
       }
     ];
+    mocks.listWorkflows.mockResolvedValue([]);
     mocks.listAllTemplates.mockResolvedValue([
       toAppTemplateRecord({
         templateId: `${AppToolSourceEnum.commercial}-workflow-template`,
@@ -110,10 +239,10 @@ describe('getAppTemplateData', () => {
     expect(template?.workflow).toHaveProperty('referenceSnapshots', referenceSnapshots);
   });
 
-  it('keeps valid database templates when a snapshot is malformed', async () => {
-    mocks.listAllTemplates.mockResolvedValue([
-      toAppTemplateRecord({
-        templateId: 'commercial-valid',
+  it('keeps valid plugin templates when a snapshot is malformed', async () => {
+    mocks.listWorkflows.mockResolvedValue([
+      {
+        templateId: 'valid',
         name: 'Valid',
         intro: 'intro',
         avatar: 'avatar',
@@ -124,8 +253,9 @@ describe('getAppTemplateData', () => {
           edges: [],
           referenceSnapshots: [null, { reference: ['deleted', 'output'], sourceLabel: 'Source' }]
         }
-      })
+      }
     ]);
+    mocks.listAllTemplates.mockResolvedValue([]);
 
     const templates = await getAppTemplateData().get();
 
@@ -136,6 +266,7 @@ describe('getAppTemplateData', () => {
   });
 
   it('migrates legacy workflow fields before returning templates', async () => {
+    mocks.listWorkflows.mockResolvedValue([]);
     mocks.listAllTemplates.mockResolvedValue([
       toAppTemplateRecord({
         templateId: `${AppToolSourceEnum.commercial}-legacy-workflow`,
@@ -182,6 +313,7 @@ describe('getAppTemplateData', () => {
   });
 
   it('cleans legacy chat config fields in simple templates', async () => {
+    mocks.listWorkflows.mockResolvedValue([]);
     mocks.listAllTemplates.mockResolvedValue([
       toAppTemplateRecord({
         templateId: `${AppToolSourceEnum.commercial}-legacy-simple`,
@@ -199,6 +331,17 @@ describe('getAppTemplateData', () => {
     const [template] = await getAppTemplateData().get();
 
     expect(template?.workflow.chatConfig).not.toHaveProperty('_id');
+  });
+});
+
+describe('pickPluginSystemTemplateDbConfig', () => {
+  it('keeps experienceUrl when picking editable plugin template config', () => {
+    expect(
+      pickPluginSystemTemplateDbConfig({
+        templateId: `${AppToolSourceEnum.community}-demo`,
+        experienceUrl: 'https://demo.example.com'
+      })
+    ).toEqual({ experienceUrl: 'https://demo.example.com' });
   });
 });
 

@@ -20,10 +20,12 @@ import {
   type AppTemplateSchemaType,
   type AppTemplateStorageSchemaType
 } from '@fastgpt/global/core/app/type';
+import { UserTagsReadSchema } from '@fastgpt/global/support/user/type';
 import { SystemCacheKeyEnum } from '../../../common/cache/type';
 import { VersionedDataCache } from '../../../common/cache/versionedDataCache';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
+import { pluginClient } from '../../../thirdProvider/fastgptPlugin';
 import { migrateAppTemplateWorkflowToCurrent } from './utils';
 import { MAX_SYNC_DELETE_AFFECTED_ROWS, SyncDeleteLimitExceededError } from '../syncDeleteLimit';
 
@@ -42,8 +44,46 @@ type PluginSystemTemplateDbConfig = Pick<AppTemplateSchemaType, 'templateId'> &
     >
   >;
 
-// 兼容滚动升级期间旧版管理端提交的运营配置，不允许覆盖已退役模板的内容或头像。
-const pickPluginSystemTemplateDbConfig = (config: PluginSystemTemplateDbConfig) => ({
+const getFileTemplates = async (): Promise<AppTemplateSchemaType[]> => {
+  return (await pluginClient.listWorkflows()).map((template) => {
+    const raw = template as Record<string, unknown>;
+    const normalizedUserGuide = AppTemplateUserGuideOptionalReadSchema.parse(raw.userGuide);
+    const normalizedPromoteTags = UserTagsReadSchema.parse(raw.promoteTags);
+    const normalizedHideTags = UserTagsReadSchema.parse(raw.hideTags);
+    const { userGuide: _userGuide, promoteTags: _promoteTags, hideTags: _hideTags, ...rest } = raw;
+
+    return {
+      ...rest,
+      type: AppTypeReadSchema.parse(template.type),
+      avatar: template.avatar ?? '',
+      intro: template.intro ?? '',
+      ...(normalizedUserGuide !== undefined ? { userGuide: normalizedUserGuide } : {}),
+      ...(normalizedPromoteTags !== undefined ? { promoteTags: normalizedPromoteTags } : {}),
+      ...(normalizedHideTags !== undefined ? { hideTags: normalizedHideTags } : {})
+    };
+  }) as AppTemplateSchemaType[];
+};
+
+/**
+ * 归一化模版头像地址。plugin 返回的地址浏览器可直接访问，原样透传；
+ * 只兜底空值与不带前导斜杠的相对图标 key。
+ */
+const formatTemplateAvatar = (avatar?: string | null) => {
+  if (!avatar) {
+    return '';
+  }
+
+  if (avatar.startsWith('http://') || avatar.startsWith('https://') || avatar.startsWith('/')) {
+    return avatar;
+  }
+
+  return `/${avatar}`;
+};
+
+/**
+ * 社区模板由 fastgpt-plugin 维护内容，Mongo 只保存平台运营态配置。
+ */
+export const pickPluginSystemTemplateDbConfig = (config: PluginSystemTemplateDbConfig) => ({
   ...Object.fromEntries(
     Object.entries({
       isActive: config.isActive,
@@ -73,7 +113,10 @@ export const isCommercialTemaplte = (templateId: string) => {
   return templateId.startsWith(`${AppToolSourceEnum.commercial}-`);
 };
 
-/** 识别旧应用及旧管理端请求中的社区模板 ID。 */
+/**
+ * 判断模板是否来自 fastgpt-plugin 的系统模板列表。
+ * 系统模板的 workflow 和 userGuide 由 plugin 服务维护，本地数据库只保存展示和上下线等覆盖配置。
+ */
 export const isPluginSystemTemplate = (templateId: string) => {
   return templateId.startsWith(`${AppToolSourceEnum.community}-`);
 };
@@ -97,7 +140,7 @@ export type AppTemplateDataDeps = {
 };
 
 /**
- * 应用模板只展示商业版数据库模板，历史社区模板覆盖记录不参与列表和详情。
+ * 应用模板统一读写入口。Mongo 内容和 Plugin 模板按运营字段合并，缓存按共享版本刷新。
  * 多步写入必须运行在活跃托管事务中（自建 `runInTransaction` 或外层传入 `tx`），
  * 禁止非事务普通会话写入导致部分落库；缓存刷新统一通过 `tx.afterCommit(...)` 在提交后触发。
  */
@@ -124,7 +167,31 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
   }
 
   private async loadAppTemplates(): Promise<AppTemplateSchemaType[]> {
+    const originCommunityTemplates = await getFileTemplates();
+    const communityTemplates = originCommunityTemplates.map((template) => {
+      return {
+        ...template,
+        avatar: formatTemplateAvatar(template.avatar),
+        templateId: `${AppToolSourceEnum.community}-${template.templateId.split('.')[0]}`
+      };
+    });
+
     const dbTemplates = await this.appTemplateRepo.listAll();
+
+    // Merge db data to community templates
+    const communityTemplateConfig = communityTemplates.map((template) => {
+      const config = dbTemplates.find((t) => t.templateId === template.templateId);
+
+      if (config) {
+        return {
+          ...config,
+          ...template,
+          ...pickPluginSystemTemplateDbConfig(config)
+        };
+      }
+
+      return template;
+    });
 
     const commercialTemplates: AppTemplateSchemaType[] = dbTemplates
       .filter((t) => isCommercialTemaplte(t.templateId))
@@ -144,7 +211,12 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
         };
       });
 
-    return commercialTemplates
+    return [...communityTemplateConfig, ...commercialTemplates]
+      .map((template) => ({
+        ...template,
+        avatar: template.avatar ?? '',
+        intro: template.intro ?? ''
+      }))
       .map(migrateAppTemplateWorkflowToCurrent)
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }

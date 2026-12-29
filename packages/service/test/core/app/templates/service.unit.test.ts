@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RepoToken } from '@fastgpt/dal/db/container';
 import { DbBoundedDeleteBudgetError } from '@fastgpt/dal/db/errors';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
-import { AppTemplateReadSchema } from '@fastgpt/dal/db/repos/appTemplate/repo.type';
 import type {
   AppTemplateMetaRecord,
   AppTemplateRecord,
@@ -19,6 +18,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 const mocks = vi.hoisted(() => ({
   refreshAvatar: vi.fn<(...args: unknown[]) => Promise<void>>(),
   deleteAvatar: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  listWorkflows: vi.fn<() => Promise<unknown[]>>(),
   cacheRefresh: vi.fn<(...args: unknown[]) => Promise<number>>(),
   loggerWarn: vi.fn<(...args: unknown[]) => void>()
 }));
@@ -28,6 +28,10 @@ vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
     refreshAvatar: mocks.refreshAvatar,
     deleteAvatar: mocks.deleteAvatar
   })
+}));
+
+vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
+  pluginClient: { listWorkflows: mocks.listWorkflows }
 }));
 
 vi.mock('@fastgpt/dal/redis/caches', () => ({
@@ -142,6 +146,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.refreshAvatar.mockResolvedValue(undefined);
   mocks.deleteAvatar.mockResolvedValue(undefined);
+  mocks.listWorkflows.mockResolvedValue([]);
   mocks.cacheRefresh.mockResolvedValue(2);
 });
 
@@ -454,15 +459,13 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       name: 'Should strip',
       avatar: '/ignored.png',
       isActive: false,
-      recommendText: 'Hot',
-      experienceUrl: 'https://demo.example.com'
+      recommendText: 'Hot'
     });
     expect(communityRes).toEqual({ name: undefined });
     expect(appTemplateRepo.upsertByTemplateId).toHaveBeenCalledWith({
       templateId: 'community-github',
       isActive: false,
       recommendText: 'Hot',
-      experienceUrl: 'https://demo.example.com',
       unsetFields: ['name', 'intro', 'avatar', 'author', 'tags', 'type', 'userGuide', 'workflow'],
       tx: capturedSessions[0]
     });
@@ -589,8 +592,33 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     });
   });
 
-  it('normalizes unknown template type and userGuide.type from DB records without breaking the list', async () => {
+  it('normalizes unknown template type, userGuide.type, and tags from plugin and DB records without breaking the list', async () => {
     const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    mocks.listWorkflows.mockResolvedValueOnce([
+      {
+        templateId: 'valid',
+        name: 'Valid Community',
+        intro: 'valid',
+        avatar: '/v.png',
+        tags: ['agent'],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [] }
+      },
+      {
+        templateId: 'future',
+        name: 'Future Community',
+        intro: 'future',
+        avatar: '/f.png',
+        tags: ['agent'],
+        type: 'future_app_type',
+        isActive: true,
+        promoteTags: ['wecom', 'future_tag'],
+        hideTags: ['future_hide'],
+        userGuide: { type: 'video', link: 'https://example.com/video' },
+        workflow: { nodes: [], edges: [] }
+      }
+    ]);
     vi.mocked(appTemplateRepo.listAll).mockResolvedValueOnce([
       {
         _id: '000000000000000000000010',
@@ -613,6 +641,17 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     });
 
     const templates = await data.get();
+    expect(templates.map((item) => item.templateId)).toEqual([
+      'community-valid',
+      'community-future',
+      'commercial-future'
+    ]);
+    expect(templates.find((item) => item.templateId === 'community-future')).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      promoteTags: ['wecom'],
+      hideTags: [],
+      userGuide: { type: UNKNOWN_ENUM_VALUE, link: 'https://example.com/video' }
+    });
     expect(templates.find((item) => item.templateId === 'commercial-future')).toMatchObject({
       type: UNKNOWN_ENUM_VALUE,
       userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Future Guide' }
@@ -621,9 +660,9 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
 
   it('migrates mixed template batches with valid and future TTS modes without aborting the batch or synthesizing defaults', async () => {
     const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
-    const records = [
+    mocks.listWorkflows.mockResolvedValueOnce([
       {
-        templateId: 'commercial-tts-none',
+        templateId: 'tts-none',
         name: 'TTS None',
         intro: '',
         avatar: '',
@@ -633,7 +672,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
         workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'none' } } }
       },
       {
-        templateId: 'commercial-tts-web',
+        templateId: 'tts-web',
         name: 'TTS Web',
         intro: '',
         avatar: '',
@@ -643,7 +682,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
         workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'web' } } }
       },
       {
-        templateId: 'commercial-tts-model',
+        templateId: 'tts-model',
         name: 'TTS Model',
         intro: '',
         avatar: '',
@@ -653,7 +692,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
         workflow: { chatConfig: { ttsConfig: { type: 'model', model: 'tts-1', voice: 'alloy' } } }
       },
       {
-        templateId: 'commercial-tts-future-workflow',
+        templateId: 'tts-future-workflow',
         name: 'TTS Future Workflow',
         intro: '',
         avatar: '',
@@ -667,7 +706,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
         }
       },
       {
-        templateId: 'commercial-tts-future-simple',
+        templateId: 'tts-future-simple',
         name: 'TTS Future Simple',
         intro: '',
         avatar: '',
@@ -679,7 +718,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
         }
       },
       {
-        templateId: 'commercial-tts-omitted',
+        templateId: 'tts-omitted',
         name: 'TTS Omitted',
         intro: '',
         avatar: '',
@@ -688,12 +727,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
         isActive: true,
         workflow: { nodes: [], edges: [], chatConfig: {} }
       }
-    ];
-    vi.mocked(appTemplateRepo.listAll).mockResolvedValueOnce(
-      records.map((record) =>
-        AppTemplateReadSchema.parse({ _id: '000000000000000000000010', ...record })
-      )
-    );
+    ]);
 
     const data = new AppTemplateData({
       appTemplateRepo,
@@ -704,27 +738,27 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     const templates = await data.get();
     expect(templates).toHaveLength(6);
     expect(
-      templates.find((item) => item.templateId === 'commercial-tts-none')?.workflow?.chatConfig
+      templates.find((item) => item.templateId === 'community-tts-none')?.workflow?.chatConfig
         ?.ttsConfig
     ).toEqual({ type: 'none' });
     expect(
-      templates.find((item) => item.templateId === 'commercial-tts-web')?.workflow?.chatConfig
+      templates.find((item) => item.templateId === 'community-tts-web')?.workflow?.chatConfig
         ?.ttsConfig
     ).toEqual({ type: 'web' });
     expect(
-      templates.find((item) => item.templateId === 'commercial-tts-model')?.workflow?.chatConfig
+      templates.find((item) => item.templateId === 'community-tts-model')?.workflow?.chatConfig
         ?.ttsConfig
     ).toEqual({ type: 'model', model: 'tts-1', voice: 'alloy' });
     expect(
-      templates.find((item) => item.templateId === 'commercial-tts-future-workflow')?.workflow
+      templates.find((item) => item.templateId === 'community-tts-future-workflow')?.workflow
         ?.chatConfig?.ttsConfig
     ).toEqual({ type: 'none', model: 'future-tts' });
     expect(
-      templates.find((item) => item.templateId === 'commercial-tts-future-simple')?.workflow
+      templates.find((item) => item.templateId === 'community-tts-future-simple')?.workflow
         ?.chatConfig?.ttsConfig
     ).toEqual({ type: 'none', voice: 'nova' });
     expect(
-      templates.find((item) => item.templateId === 'commercial-tts-omitted')?.workflow?.chatConfig
+      templates.find((item) => item.templateId === 'community-tts-omitted')?.workflow?.chatConfig
         ?.ttsConfig
     ).toBeUndefined();
   });

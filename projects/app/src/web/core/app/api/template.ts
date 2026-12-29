@@ -1,10 +1,13 @@
 import { GET } from '@/web/common/api/request';
 import { normalizeListResponse } from '@/web/common/api/readBoundary';
 import { normalizeAppTemplateItem } from '@/web/core/app/readBoundary';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 import type { AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
+import { defaultTemplateTypes } from '@fastgpt/web/core/workflow/constants';
 import type {
   GetAppTemplateDetailQueryType,
   GetAppTemplateDetailResponseType,
+  GetTemplateTypesResponseType,
   ListAppTemplateQueryType,
   ListAppTemplateResponseType
 } from '@fastgpt/global/openapi/core/app/template/api';
@@ -28,4 +31,10 @@ export const getTemplateMarketItemDetail = async (
   }
 
   return normalizeAppTemplateItem(template);
+};
+
+export const getTemplateTagList = () => {
+  return useSystemStore.getState()?.feConfigs?.isPlus
+    ? GET<GetTemplateTypesResponseType>({ url: '/proApi/core/app/template/getTemplateTypes' })
+    : Promise.resolve(defaultTemplateTypes);
 };
