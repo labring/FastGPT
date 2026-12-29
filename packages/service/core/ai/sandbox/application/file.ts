@@ -6,7 +6,9 @@
 import { MAX_ARCHIVE_DEPTH } from '../constants';
 import type { OpenSandboxClient } from '../infrastructure/opensandbox/opensandbox';
 import { posix } from 'node:path';
+import { once } from 'node:events';
 import { Readable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import type { SandboxClient } from './runtime/client';
 import { readExternalFileBuffer } from '../../../../common/file/read/external';
 import { isSandboxDiskFullError } from '../infrastructure/opensandbox/errors';
@@ -25,7 +27,7 @@ export type SandboxUrlFile = {
 
 export type SandboxInputFileReader = (url: string) => Promise<Buffer>;
 
-type SandboxDirectoryArchive = {
+type SandboxDirectoryArchive = NodeJS.EventEmitter & {
   append: (source: Readable, data: { name: string }) => unknown;
 };
 
@@ -132,31 +134,28 @@ export async function writeUrlFilesToSandbox({
 /**
  * 解析沙盒下载目标路径并查询其类型与体积。
  *
- * 当 provider 查询不到元数据时，对根路径和以斜杠结尾的路径按目录兜底，避免下载根工作区时误判为单文件。
+ * 路径规范化与 provider 一致。缺少元数据时保留未知类型，不能凭末尾斜杠签发目录票据。
  */
 export async function resolveSandboxDownloadTarget(
   sandbox: SandboxClient,
   path: string
 ): Promise<{
   providerPath: string;
-  isDirectory: boolean;
+  isDirectory: boolean | undefined;
   size?: number;
 }> {
-  const providerPath = sandbox.resolveRuntimePath(path, {
+  const resolved = sandbox.resolveRuntimePath(path, {
     allowAbsolutePath: true,
     allowOutsideWorkspace: false
   });
+  const providerPath = posix.resolve(resolved);
   const fileInfoMap = await sandbox.runWithRecovery(() =>
     sandbox.opensandbox.getFileInfo([providerPath])
   );
   const fileInfo = fileInfoMap.get(providerPath);
-  const isDirectory =
-    fileInfo?.isDirectory ??
-    (path === '.' || path === '' || providerPath.endsWith('/') || path.endsWith('/'));
-
   return {
     providerPath,
-    isDirectory,
+    isDirectory: fileInfo?.isDirectory,
     size: typeof fileInfo?.size === 'number' ? fileInfo.size : undefined
   };
 }
@@ -172,14 +171,17 @@ export async function addDirectoryToArchive({
   archive,
   dirPath,
   archivePath,
-  depth = 0
+  depth = 0,
+  signal
 }: {
+  signal?: AbortSignal;
   sandbox: SandboxClient;
   archive: SandboxDirectoryArchive;
   dirPath: string;
   archivePath: string;
   depth?: number;
 }): Promise<void> {
+  signal?.throwIfAborted();
   if (depth > MAX_ARCHIVE_DEPTH) return;
 
   const providerDirPath = sandbox.resolveRuntimePath(dirPath, {
@@ -192,6 +194,7 @@ export async function addDirectoryToArchive({
       : await sandbox.opensandbox.listDirectory(providerDirPath);
 
   for (const entry of entries) {
+    signal?.throwIfAborted();
     const entryArchivePath = archivePath ? `${archivePath}/${entry.name}` : entry.name;
 
     if (entry.isDirectory) {
@@ -200,6 +203,7 @@ export async function addDirectoryToArchive({
         archive,
         dirPath: entry.path,
         archivePath: entryArchivePath,
+        signal,
         depth: depth + 1
       });
     } else {
@@ -207,9 +211,19 @@ export async function addDirectoryToArchive({
         allowAbsolutePath: true,
         allowOutsideWorkspace: false
       });
-      archive.append(Readable.from(sandbox.opensandbox.readFileStream(providerFilePath)), {
-        name: entryArchivePath
+      const source = Readable.from(sandbox.opensandbox.readFileStream(providerFilePath), {
+        objectMode: false
       });
+      try {
+        archive.append(source, { name: entryArchivePath });
+        // archiver 会立即把小文件读进内部 PassThrough。等 entry 完成再开下一份，避免排队整个目录。
+        await Promise.all([
+          finished(source, { cleanup: true, signal }),
+          once(archive, 'entry', { signal })
+        ]);
+      } finally {
+        source.destroy();
+      }
     }
   }
 }

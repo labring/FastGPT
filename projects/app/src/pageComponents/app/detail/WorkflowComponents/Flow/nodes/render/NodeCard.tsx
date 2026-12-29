@@ -153,7 +153,7 @@ const getCurrentSystemToolTemplate = async (node?: WorkflowNodeData) => {
       appId: node.pluginId,
       versionId: node.version ?? '',
       source: node.source,
-      lang: node.metadataLocale ?? 'en'
+      ...(node.metadataLocale ? { lang: node.metadataLocale } : {})
     });
   } catch {
     return;
@@ -907,12 +907,14 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
           appId: node.pluginId,
           versionId,
           source: node.source,
-          lang: node.metadataLocale ?? 'en'
+          ...(node.metadataLocale ? { lang: node.metadataLocale } : {})
         });
 
         if (!!template) {
+          const { metadataLocale: templateMetadataLocale, ...templateRest } = template;
           const versionTemplate = {
-            ...template,
+            ...templateRest,
+            ...(node.metadataLocale !== undefined ? { metadataLocale: node.metadataLocale } : {}),
             colorSchema:
               template.colorSchema ?? getColorSchemaByFlowNodeType(template.flowNodeType),
             name: node.name,
@@ -920,7 +922,9 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
             avatar: node.avatar,
             toolConfig: mergeToolSetChildDescriptions({
               savedToolConfig: node.toolConfig,
-              templateToolConfig: template.toolConfig
+              templateToolConfig: template.toolConfig,
+              savedMetadataLocale: node.metadataLocale,
+              templateMetadataLocale
             })
           };
           // 切换版本 = 用新版本模板整体覆盖节点数据，保留位置、折叠与已配置的工具输入。

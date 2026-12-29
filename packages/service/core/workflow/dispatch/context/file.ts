@@ -5,6 +5,7 @@ import {
   ChatRoleEnum,
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { isChatFileResolvedType } from '@fastgpt/global/core/chat/file/utils';
 import {
   ChatHistoryItemResSchema,
   type AIChatItemValueItemType,
@@ -245,6 +246,7 @@ const createWorkflowFileRegistry = () => {
   return {
     register,
     getByIdentity: (identity: string) => byIdentity.get(identity),
+    getRefIdentity: (ref: WorkflowFileRef) => refIdentity.get(ref),
     hasRef: (ref: WorkflowFileRef) => refIdentity.has(ref),
     getFileCount: () => byIdentity.size,
     context: {
@@ -255,6 +257,26 @@ const createWorkflowFileRegistry = () => {
       registerExternalFile
     }
   };
+};
+
+/** 区分显式显示名与分类器回落的完整 URL：无有效显示名时用路径 basename 兜底，避免含长查询串的完整 URL 或短链凭证进入 ref.name。 */
+const resolveExternalDisplayName = (params: {
+  explicitName?: string;
+  fallbackName?: string;
+  parsedName?: string;
+  parsedFilename?: string;
+  url: string;
+}) => {
+  const isAlias = (name: string) =>
+    isSignedDownloadAliasFilename({ url: params.url, filename: name });
+  const explicit = params.explicitName?.trim();
+  if (explicit && !isAlias(explicit)) return explicit;
+  const candidates = [params.fallbackName, params.parsedName, getFileNameFromUrl(params.url)];
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed && !isAbsoluteHttpUrl(trimmed) && !isAlias(trimmed)) return trimmed;
+  }
+  return params.parsedFilename?.trim() || 'file';
 };
 
 /** 优先采用带有效后缀的显示名称，否则复用探测文件名；均无格式时允许下载响应补充。 */
@@ -449,7 +471,7 @@ const createDerivedWorkflowFileContext = async ({
  *
  * - S3 `chatObject` 清单项在构造阶段仅做 `scope` 校验与元数据预登记，**绝不提前调用 S3 签发预签名 URL**；
  * - 仅在真正需要 `modelUrl`（调用 `register` / `getPreviewUrl`）时按 key 懒签发并请求级缓存；
- * - 外链若清单已带探测后的 `fileType`，在 `register` 时直接复用，跳过重复外部 HEAD 探测；
+ * - 外链仅在清单携带已决 `fileType`（`image / audio / video / document`）时于 `register` 阶段直接复用，跳过重复外部探测；未决或旧版 `unknown` / `file` 仍放行进入 `parseUrlToChatFileType` 探测；
  * - `getSource` 对已授权 `chatObject` 直接走私有 S3 内部流读取。
  */
 export const fromAuthorizedManifest = ({
@@ -537,7 +559,7 @@ export const fromAuthorizedManifest = ({
         };
       }
 
-      const fileUrl = 'url' in file && typeof file.url === 'string' ? file.url : undefined;
+      const fileUrl = originalUrl?.trim();
       if (!isAbsoluteHttpUrl(fileUrl) || !validateFileUrlDomain(fileUrl)) {
         if (source === 'query') {
           throw new UserError('Invalid workflow file URL');
@@ -563,31 +585,59 @@ export const fromAuthorizedManifest = ({
     const { identity, modelUrl, fileSource } = resolvedFile;
 
     const aliases = [modelUrl, ...(isAbsoluteHttpUrl(originalUrl) ? [originalUrl] : [])];
-    const existingRef = registry.getByIdentity(identity);
-    if (existingRef) return registry.register({ ref: existingRef, identity, aliases });
 
     if (fileSource.type === 'externalHttp') {
-      const manifestItem = manifestExternalByIdentity.get(identity);
-      if (manifestItem?.fileType) {
+      const canonicalUrl = identity.slice('external:'.length);
+      const reuseRegisteredRef = () => {
+        const candidate =
+          (canonicalUrl !== modelUrl ? resolve(canonicalUrl) : undefined) ?? resolve(modelUrl);
+        const registeredRef = candidate && (resolve(candidate.modelUrl) ?? candidate);
+        if (!registeredRef) return;
         return registry.register({
+          ref: registeredRef,
+          identity: registry.getRefIdentity(registeredRef) ?? identity,
+          aliases
+        });
+      };
+      const existingRef = reuseRegisteredRef();
+      if (existingRef) return existingRef;
+
+      const manifestItem = manifestExternalByIdentity.get(identity);
+      // 仅已决分类可直接短路复用；缺失、unknown 或滚动升级期旧节点写入的 file 均须进入探测，且不把兜底名传给探测器。
+      const resolved =
+        manifestItem && isChatFileResolvedType(manifestItem.fileType)
+          ? { type: manifestItem.fileType, filename: manifestItem.filename }
+          : await parseUrlToChatFileType({
+              url: modelUrl,
+              name: file.name,
+              type: file.type,
+              fileContext
+            });
+      if (!resolved) return;
+      return (
+        reuseRegisteredRef() ??
+        registry.register({
           ref: {
-            name: manifestItem.name || file.name || getFileNameFromUrl(modelUrl) || 'file',
-            ...(manifestItem.filename ? { filename: manifestItem.filename } : {}),
-            type: manifestItem.fileType,
+            name: resolveExternalDisplayName({
+              explicitName: file.name,
+              fallbackName: manifestItem?.name,
+              parsedName: 'name' in resolved ? resolved.name : undefined,
+              parsedFilename: resolved.filename,
+              url: modelUrl
+            }),
+            ...(resolved.filename ? { filename: resolved.filename } : {}),
+            type: resolved.type,
             modelUrl,
             source: fileSource
           },
           identity,
           aliases
-        });
-      }
-      const [parsed] = await prepareChatFiles({
-        files: [{ url: modelUrl, name: file.name, type: file.type }],
-        maxFiles: 1,
-        fileContext
-      });
-      return parsed ? resolve(parsed.url) : undefined;
+        })
+      );
     }
+
+    const existingRef = registry.getByIdentity(identity);
+    if (existingRef) return registry.register({ ref: existingRef, identity, aliases });
 
     // 私有文件缺名（如聊天协议 image_url 仅保留 key）时，复用预览签发阶段解析出的原始文件名。
     const resolvedName =
@@ -984,10 +1034,9 @@ const isPlainObjectRecord = (val: unknown): val is Record<string, unknown> =>
 
 const VALID_CHAT_FILE_TYPES = new Set<string>(Object.values(ChatFileTypeEnum));
 
+/** 仅已决分类（image / audio / video / document）写入跨进程清单，未决 unknown 与旧版 file 留空由 Worker 探测。 */
 const normalizeManifestFileType = (value: unknown): ChatFileTypeEnum | undefined =>
-  typeof value === 'string' && VALID_CHAT_FILE_TYPES.has(value)
-    ? (value as ChatFileTypeEnum)
-    : undefined;
+  isChatFileResolvedType(value) ? value : undefined;
 
 const MAX_MANIFEST_WALK_DEPTH = 16;
 
@@ -1118,22 +1167,24 @@ export const exportAuthorizedManifest = ({
     const rawName = typeof node.name === 'string' && node.name ? node.name : undefined;
     const rawFilename =
       typeof node.filename === 'string' && node.filename ? node.filename : undefined;
-    const rawType = normalizeManifestFileType(node.type);
+    // 保留对 unknown / 旧版 file 的对象形态识别，避免未决外链或无 name 文件变量从授权清单漏出；
+    // 真正写入 manifestItem.fileType 时由 recordCandidate 按 isChatFileResolvedType 过滤。
+    const hasChatFileType = typeof node.type === 'string' && VALID_CHAT_FILE_TYPES.has(node.type);
 
     const looksLikeChatFileKey =
-      rawKey !== undefined && (parseChatFileS3Key(rawKey) !== null || rawType !== undefined);
+      rawKey !== undefined && (parseChatFileS3Key(rawKey) !== null || hasChatFileType);
     const looksLikeExternalFile =
       rawKey === undefined &&
       rawUrl !== undefined &&
       isAbsoluteHttpUrl(rawUrl) &&
-      (rawType !== undefined || rawName !== undefined);
+      (hasChatFileType || rawName !== undefined);
 
     if (looksLikeChatFileKey) {
       recordCandidate({
         key: rawKey,
         name: rawName,
         filename: rawFilename,
-        type: rawType,
+        type: node.type,
         strict
       });
     } else if (looksLikeExternalFile) {
@@ -1141,7 +1192,7 @@ export const exportAuthorizedManifest = ({
         url: rawUrl,
         name: rawName,
         filename: rawFilename,
-        type: rawType,
+        type: node.type,
         strict: false
       });
     }

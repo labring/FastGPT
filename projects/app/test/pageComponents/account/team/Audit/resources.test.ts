@@ -28,7 +28,7 @@ vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   })
 }));
 vi.mock('@/web/support/user/team/operantionLog/api', () => ({ getOperationLogs: vi.fn() }));
-vi.mock('@/web/common/system/utils', () => ({ downloadFetch: vi.fn() }));
+vi.mock('@/web/common/system/useExportDownload', () => ({ useExportDownload: () => vi.fn() }));
 vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({

@@ -118,6 +118,7 @@ const ChatExportRawSchema = createOutLinkChatTargetInputSchema({
   }
 });
 
+/** 下载集合的所有数据块的签票请求体。POST /api/core/dataset/collection/export/getDownloadTicket */
 export const ExportCollectionBodyRawSchema = z.union([ChatExportRawSchema, BasicExportSchema]);
 export const ExportCollectionBodySchema = z.union([
   ChatExportRawSchema.transform(transformChatAuthTargetInput),

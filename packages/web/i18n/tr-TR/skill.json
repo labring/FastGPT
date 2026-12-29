@@ -22,7 +22,6 @@
   "empty_state_tip": "AI'a yeteneği nasıl değiştireceğini söyle,\nveya sonucu görmek için AI'dan yeteneği çalıştırmasını iste",
   "export_config": "Yapılandırmayı dışa aktar",
   "export_failed": "Dışa aktarılamadı",
-  "export_success": "Dışa aktarıldı",
   "export_sandbox_wait": "Yeteneği dışa aktarmadan önce sandbox'ın hazır olmasını bekle",
   "history_versions": "Geçmiş sürümler",
   "import_existing_skill": "Mevcut yeteneği içe aktar",

@@ -1,9 +1,14 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import http from 'http';
 import os from 'os';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import { pushChatLog } from '@fastgpt/service/core/chat/pushChatLog';
@@ -83,38 +88,59 @@ describe('pushChatLog 访问内网日志服务', () => {
     const chatId = 'push-chat-log-internal-chat';
     const teamId = createEntityId();
     const tmbId = createEntityId();
-    const [humanItem, aiItem] = await insertChatItemDocs([
+    const itemBase = { teamId, tmbId, sourceType: ChatSourceTypeEnum.app, appId, chatId };
+    const [humanItem, aiItem, aiLegacy] = await insertChatItemDocs([
       {
-        teamId,
-        tmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId,
-        chatId,
-        dataId: 'push-chat-log-human',
+        ...itemBase,
+        dataId: 'h1',
         obj: ChatRoleEnum.Human,
         value: [{ text: { content: 'question' } }]
       },
       {
-        teamId,
-        tmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId,
-        chatId,
-        dataId: 'push-chat-log-ai',
+        ...itemBase,
+        dataId: 'ai1',
         obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'answer' } }]
+        value: [{ text: { content: 'answer' } }],
+        durationSeconds: 2.5
+      },
+      {
+        ...itemBase,
+        dataId: 'ai-leg',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'legacy-answer' } }]
       }
     ]);
-    await insertChatDoc({
-      appId,
-      chatId,
-      teamId,
-      tmbId,
-      sourceType: ChatSourceTypeEnum.app,
-      source: 'test',
-      title: 'internal chat log'
+    await insertChatDoc({ ...itemBase, source: 'test', title: 'internal chat log' });
+    const respRepo = resolveRepoInstance(ChatItemResponseRepoToken);
+    await respRepo.createMany({
+      items: [
+        {
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId,
+          chatItemDataId: 'ai-leg',
+          data: {
+            id: 'n1',
+            nodeId: 'n1',
+            moduleName: 'chat',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            runningTime: 1.75
+          }
+        }
+      ]
     });
+    // 预热仓储模型与索引冷启动，避免首次查询计入 5s 推送等待超时。
+    await Promise.all([
+      injectRepo(ChatItemRepoToken).findLogPushItemById({ id: String(aiItem._id) }),
+      injectRepo(ChatRepoToken).findLogPushBySourceChatId({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId
+      })
+    ]);
 
+    const respListSpy = vi.spyOn(respRepo, 'listByChatItemDataIds');
     try {
       getTestInstanceConfig().security.checkInternalIp = true;
       mutableServiceEnv.CHAT_LOG_URL = `http://${privateHost}:${address.port}`;
@@ -127,18 +153,33 @@ describe('pushChatLog 访问内网日志服务', () => {
         chatItemIdAi: String(aiItem._id),
         appId
       });
-
       await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 5000 });
+      expect(respListSpy).not.toHaveBeenCalled();
       expect(received[0]).toMatchObject({
         url: '/api/chat/push',
         body: {
           chatId,
           question: 'question',
           answer: 'answer',
+          responseTime: 2500,
           sourceId: `test-${appId}`
         }
       });
+
+      pushChatLog({
+        chatId,
+        chatItemIdHuman: String(humanItem._id),
+        chatItemIdAi: String(aiLegacy._id),
+        appId
+      });
+      await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 5000 });
+      expect(respListSpy).toHaveBeenCalledTimes(1);
+      expect(received[1]).toMatchObject({
+        url: '/api/chat/push',
+        body: { answer: 'legacy-answer', responseTime: 1750 }
+      });
     } finally {
+      respListSpy.mockRestore();
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );

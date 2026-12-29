@@ -35,7 +35,7 @@ type SandboxGetHtmlPreviewLinkClientBody = SandboxClientBody<SandboxGetHtmlPrevi
  * share 模式下后端 schema 要求只传 outLinkAuthData，真实 appId 由鉴权解析。
  * 这里统一规整 sandbox 请求，避免各入口都重复判断分享外链上下文。
  */
-const normalizeSandboxRequest = <T extends SandboxRawTargetRequest>(data: T): T => {
+export const normalizeSandboxRequest = <T extends SandboxRawTargetRequest>(data: T): T => {
   const hasShareAuth = !!(data.outLinkAuthData?.shareId && data.outLinkAuthData.outLinkUid);
 
   if (!hasShareAuth || typeof data.appId !== 'string' || data.skillId) {
@@ -46,13 +46,13 @@ const normalizeSandboxRequest = <T extends SandboxRawTargetRequest>(data: T): T 
 };
 
 /**
- * 下载文件或目录（强制下载）
+ * 下载单文件（强制下载）
  */
 export const downloadSandbox = (data: SandboxDownloadClientBody) =>
   downloadFetch({
     url: '/api/core/ai/sandbox/download',
     body: normalizeSandboxRequest(data),
-    fallbackFilename: `download-${Date.now()}.zip`
+    fallbackFilename: `download-${Date.now()}`
   });
 
 /**

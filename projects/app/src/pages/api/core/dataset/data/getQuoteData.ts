@@ -14,7 +14,7 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { formatDatasetDataValue } from '@fastgpt/service/core/dataset/data/controller';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -81,7 +81,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
         id: dataId
       });
       if (!datasetData) {
-        return Promise.reject(new UserError(i18nT('common:data_not_found')));
+        return Promise.reject(new UserError(DatasetErrEnum.unExistData));
       }
       const normalizedCollectionId = isValidEntityId(datasetData.collectionId)
         ? normalizeEntityId(datasetData.collectionId)
@@ -107,7 +107,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
         })
       ]);
       if (!collection) {
-        return Promise.reject(new UserError('Can not find the collection'));
+        return Promise.reject(new UserError(DatasetErrEnum.unExistCollection));
       }
 
       return {

@@ -11,6 +11,7 @@ import {
 import { isUnselectedLogUserFilter } from '@fastgpt/global/core/app/logs/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
+import { DbConfigurationError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
 import { applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/query';
@@ -44,6 +45,7 @@ import {
   ChatInitDetailReadSchema,
   ChatLogPushReadSchema,
   ChatMetadataReadSchema,
+  ChatPersistRoundGuardSchema,
   ChatPublishSourceGuardReadSchema,
   ChatTitleStateReadSchema,
   ChatVariablesReadSchema,
@@ -1422,6 +1424,65 @@ export class MongoChatRepository
     return (res.matchedCount ?? 0) > 0;
   }
 
+  async touchActiveRoundForPersist({
+    sourceType,
+    sourceId,
+    chatId,
+    generationGuard,
+    tx
+  }: Parameters<NonNullable<ChatRepository['touchActiveRoundForPersist']>>[0]): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    if (!this.isInActiveTransaction(txOpts)) {
+      throw new DbConfigurationError(
+        'ChatRepository.touchActiveRoundForPersist requires an active transaction'
+      );
+    }
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || chatId.length === 0) {
+      return false;
+    }
+    const guard =
+      generationGuard !== undefined
+        ? ChatPersistRoundGuardSchema.parse(generationGuard)
+        : undefined;
+    const now = new Date();
+    // 严格推进既有 updateTime 至少 1ms（兼容 Mongo 4.4+ 的 $add），保证 WiredTiger 真实落写锁并触发并发 WriteConflict。
+    const res = await this.model.updateOne(
+      {
+        ...sourceFilter,
+        chatId,
+        cleanupId: { $exists: false },
+        ...(guard !== undefined
+          ? {
+              genRunId: guard.genRunId,
+              ...(guard.genEpoch !== undefined ? { genEpoch: guard.genEpoch } : {}),
+              genFinalized: { $ne: true }
+            }
+          : {})
+      },
+      [
+        {
+          $set: {
+            updateTime: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: [{ $type: '$updateTime' }, 'date'] },
+                    { $gte: ['$updateTime', now] }
+                  ]
+                },
+                { $add: ['$updateTime', 1] },
+                now
+              ]
+            }
+          }
+        }
+      ],
+      txOpts
+    );
+    return (res.modifiedCount ?? 0) === 1;
+  }
+
   async syncFeedbackFlags({
     sourceType,
     sourceId,
@@ -1723,9 +1784,13 @@ export class MongoChatRepository
           ...(needVariables ? { variables: 1 } : {}),
           ...(needVersionName ? { appVersionId: 1 } : {})
         },
-        withLocalReplicaReadOpts(readOpts, useReadReplica)
+        {
+          ...withLocalReplicaReadOpts(readOpts, useReadReplica),
+          // 反馈等筛选索引缺少 _id，导出必须按现有游标索引顺序流式读取，避免阻塞排序。
+          hint: { appId: 1, updateTime: -1, _id: -1 }
+        }
       )
-      .sort({ updateTime: -1 })
+      .sort({ updateTime: -1, _id: -1 })
       .limit(safeLimit)
       .lean()
       .cursor({ batchSize: safeBatchSize });

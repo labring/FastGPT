@@ -1,6 +1,18 @@
 import type { WorkflowTransportErrorPayload } from '@fastgpt/dal/redis/workflow/stream';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import {
+  getRegisteredErrorResponseEntry,
+  isServerConfigError,
+  isUserConfigError,
+  UserError
+} from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { PUBLIC_OUTLINK_ERROR_TEXT } from '@fastgpt/global/core/chat/utils';
+import {
+  ApiHttpError,
+  CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE,
+  isApiHttpError
+} from '../../../common/http/apiError';
 
 export type WorkflowServiceUnavailableReason =
   | 'queue_timeout'
@@ -112,4 +124,51 @@ export const createErrorFromWorkflowTransportPayload = (
     ...payload,
     message: payload.message || fallbackMessage
   });
+};
+
+/** 外链场景文本错误脱敏：保留已登记业务码文案，其余内部诊断文本统一替换为公开通用错误文案。 */
+export const sanitizeOutLinkErrorMessage = (value: unknown): string =>
+  typeof value === 'string' && getRegisteredErrorResponseEntry(value) !== undefined
+    ? value
+    : PUBLIC_OUTLINK_ERROR_TEXT;
+
+/**
+ * 外链出口统一错误脱敏（单事实源复用 `getRegisteredErrorResponseEntry`）：
+ * 保留 `UserError`（不含 `ServerConfigError`）、已登记 `ERROR_RESPONSE` 业务码与 HTTP 500/503 状态码，
+ * 仅将未登记的内部 5xx/诊断错误消息替换为 `PUBLIC_OUTLINK_ERROR_TEXT`。
+ */
+export const sanitizeOutLinkError = (error: unknown): unknown => {
+  if (error === undefined || error === null) return error;
+  if (isServerConfigError(error)) return new Error(PUBLIC_OUTLINK_ERROR_TEXT);
+  if (isWorkflowServiceUnavailableError(error)) return error;
+  if (isApiHttpError(error)) {
+    if (error.statusCode >= 500 && error.message !== CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE) {
+      return new ApiHttpError(error.statusCode, PUBLIC_OUTLINK_ERROR_TEXT);
+    }
+    return error;
+  }
+  if (isWorkflowTransportError(error)) {
+    if (
+      error.isUserError ||
+      (error.httpStatus < 500 && getRegisteredErrorResponseEntry(error) !== undefined) ||
+      error.message === CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE
+    ) {
+      return error;
+    }
+    return new WorkflowTransportError({
+      code: error.code,
+      httpStatus: error.httpStatus,
+      statusText: 'error',
+      message: PUBLIC_OUTLINK_ERROR_TEXT,
+      isUserError: false
+    });
+  }
+  if (
+    error instanceof UserError ||
+    isUserConfigError(error) ||
+    getRegisteredErrorResponseEntry(error) !== undefined
+  ) {
+    return error;
+  }
+  return new Error(PUBLIC_OUTLINK_ERROR_TEXT);
 };

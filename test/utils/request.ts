@@ -75,6 +75,9 @@ export async function StreamCall<B = any, Q = any, R = any>(
       setHeader(name: string, value: string) {
         headers[name] = value;
       },
+      removeHeader(name: string) {
+        delete headers[name];
+      },
       status(code: number) {
         res.statusCode = code;
         return res;

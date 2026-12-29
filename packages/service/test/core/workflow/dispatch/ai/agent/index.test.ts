@@ -2630,6 +2630,7 @@ describe('dispatchRunAgent user context', () => {
       'item5-llm-error',
       'item5-tool-then-done',
       'item5-tool-then-error',
+      'item5-tool-then-pause',
       'item5-ordinary-degrade'
     ] as const)(
       'flat chatAgent workflowStart->Agent propagates batch=5 6225 and degrades ordinary failure (%s)',
@@ -2650,7 +2651,11 @@ describe('dispatchRunAgent user context', () => {
           if (isFlow && typeof e.data === 'object' && e.data) flow.push(e.data);
         };
         const wBase = { ...app, chatId: 'c', chatItemDataId: 'i' };
-        const writer = createWorkflowNodeResponseWriter({ ...wBase, repo: { createMany } });
+        const writer = createWorkflowNodeResponseWriter({
+          ...wBase,
+          guardParentChat: false,
+          repo: { createMany }
+        });
         const sink = createWorkflowEntryNodeResponseSink({ writer, apiVersion: 'v2' });
         const memoCtx = new WorkflowStepMemoContext({
           ...app,
@@ -2662,11 +2667,29 @@ describe('dispatchRunAgent user context', () => {
         });
         const saveMemoSpy = vi.spyOn(memoCtx, 'saveMemo').mockResolvedValue(true);
         const err = new Error('upstream 500');
+        const isPause = scenario === 'item5-tool-then-pause';
         runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
           emitLlm(runtime, 'tool_calls', undefined, 1);
           emitTool(runtime, 'c1');
           emitLlm(runtime, 'tool_calls', undefined, 2);
           if (scenario !== 'item5-llm-error') emitTool(runtime, 'c2');
+          if (isPause) {
+            return {
+              ...loopRes(undefined, 'done'),
+              status: 'paused' as const,
+              pause: {
+                toolCallId: 'c_ask',
+                interactive: {
+                  type: 'agentAsk',
+                  params: {
+                    toolCallId: 'c_ask',
+                    arguments:
+                      '{"reason":"confirm","blockerType":"missing_required_input","question":"Ok?","options":["Yes","No"]}'
+                  }
+                }
+              }
+            };
+          }
           emitLlm(runtime, isDone ? 'stop' : 'error', isDone ? undefined : err, 3);
           return isDone ? loopRes(undefined, 'done') : loopRes(err);
         });
@@ -2709,14 +2732,10 @@ describe('dispatchRunAgent user context', () => {
         }
 
         await expect(runAgentInQueue(true, runOpts)).rejects.toBe(first6225);
-        await sink.close();
+        await expect(sink.close()).rejects.toBe(first6225);
         expect(saveMemoSpy).not.toHaveBeenCalled();
-        expect(batches.map((b) => b.length)).toEqual(scenario === 'item5-llm-error' ? [5] : [5, 1]);
-        if (batches.length === 2) {
-          expect(batches[0]).not.toContain(batches[1][0]);
-          expect(flow.at(-1)).toMatchObject({ id: batches[1][0], moduleName: master });
-        }
-        const wantErr = isDone ? [] : [{ moduleName: master, errorText: err.message }];
+        expect(batches.map((b) => b.length)).toEqual([5]);
+        const wantErr = isDone || isPause ? [] : [{ moduleName: master, errorText: err.message }];
         expect(flow.filter((d) => d.errorText)).toMatchObject(wantErr);
       }
     );

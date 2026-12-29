@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  captureAndExplainMongoQuery,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -883,6 +884,11 @@ describe.each(contractBackends)(
       await expect(
         repo.listByVersion({ teamId, datasetId, fileVersion: 1, tx: wrongDialectTx })
       ).rejects.toThrow(DbConfigurationError);
+      if (ctx.dialect === 'mongo') {
+        await expect(
+          repo.findExportPage!({ teamId: '', datasetId, fileVersion: 1, tx: wrongDialectTx })
+        ).rejects.toThrow(DbConfigurationError);
+      }
 
       const wrongDatasourceTx = createManagedDbSession({
         dialect: ctx.dialect,
@@ -1061,6 +1067,53 @@ describe('DatasetSynonymMappingRepository MongoDB legacy index & explain guards'
   afterEach(async () => {
     vi.restoreAllMocks();
     await closeDbRuntime();
+  });
+
+  it('pages export terms within one version using the normalized term index', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [datasetSynonymMappingMongoCollection]
+    });
+    try {
+      const repo = injectRepo(DatasetSynonymMappingRepoToken);
+      const model = harness.getModel(datasetSynonymMappingMongoCollection);
+      const scope = { teamId: createEntityId(), datasetId: createEntityId(), fileVersion: 1 };
+      const synonymFileId = createEntityId();
+      const page = repo.findExportPage!;
+      await expect(page({ ...scope, teamId: '' })).rejects.toThrow('Invalid dataset');
+      await expect(page({ ...scope, datasetId: '' })).rejects.toThrow('Invalid dataset');
+      expect(await page(scope)).toEqual({ items: [] });
+      await repo.createMany({
+        items: [
+          ...Array.from({ length: 251 }, (_, index) =>
+            makeMappingItem({ ...scope, synonymFileId, index: 250 - index })
+          ),
+          makeMappingItem({ ...scope, synonymFileId, fileVersion: 2, index: 0 })
+        ]
+      });
+      await model.collection.updateOne(
+        { standardizedTerm: 'Term_0250' },
+        { $set: { synonymTerms: null } }
+      );
+      const first = await page(scope);
+      expect(first.items).toHaveLength(250);
+      expect(first.nextCursor).toBe('term_0249');
+      expect(await page({ ...scope, cursor: first.nextCursor })).toEqual({
+        items: [{ standardizedTerm: 'Term_0250', synonymTerms: [] }]
+      });
+      for (const cursor of [undefined, first.nextCursor]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => page({ ...scope, cursor })
+        });
+        expect(
+          explain.usesIndex('teamId_1_datasetId_1_fileVersion_1_normalizedStandardizedTerm_1')
+        ).toBe(true);
+        expect(explain.hasSort).toBe(false);
+      }
+    } finally {
+      await harness.close();
+    }
   });
 
   it('upgrades all 4 legacy unnamed MongoDB indexes with zero missingIndexes and zero optionDriftWarnings', async () => {

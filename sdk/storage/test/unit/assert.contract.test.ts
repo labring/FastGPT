@@ -44,8 +44,6 @@ const createMinioStorage = (): GuardedStorage => {
   });
   const remoteCall = vi.fn(unexpectedRemoteCall);
   (storage as any).client.send = remoteCall;
-  (storage as any).minioClient.removeObject = remoteCall;
-  (storage as any).minioClient.removeObjects = remoteCall;
   return { storage, remoteCall };
 };
 

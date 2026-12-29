@@ -158,13 +158,18 @@ ${JSON.stringify(item.interactive, null, 2)}
       return;
     }
 
-    const responseData = await getChatItemResponseData({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: appId,
-      chatId,
-      chatItemDataId: chatItemAi.dataId ?? ''
-    });
-    const responseTime = responseData.reduce((acc, item) => acc + (item?.runningTime ?? 0), 0) || 0;
+    // 优先直读 chatitems.durationSeconds 避免日志推送放大读 chat_item_responses 与 S3；历史缺失时回退聚合。
+    const responseTime =
+      typeof chatItemAi.durationSeconds === 'number' && Number.isFinite(chatItemAi.durationSeconds)
+        ? chatItemAi.durationSeconds
+        : (
+            await getChatItemResponseData({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId,
+              chatItemDataId: chatItemAi.dataId ?? ''
+            })
+          ).reduce((acc, item) => acc + (item?.runningTime ?? 0), 0) || 0;
 
     const sourceIdPrefix = serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX;
 

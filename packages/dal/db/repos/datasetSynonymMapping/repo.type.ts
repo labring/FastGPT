@@ -56,6 +56,17 @@ export type DatasetSynonymMappingDeleteScope = {
 };
 
 export type DatasetSynonymMappingRepository = {
+  /** 固定团队、知识库和版本，按规范化术语升序每页 250 条，空页返回空列表，非法 ID 抛错。 */
+  findExportPage?: (params: {
+    teamId: string;
+    datasetId: string;
+    fileVersion: number;
+    cursor?: string;
+    tx?: DbSession;
+  }) => Promise<{
+    items: Pick<DatasetSynonymMappingDomainDTO, 'standardizedTerm' | 'synonymTerms'>[];
+    nextCursor?: string;
+  }>;
   listByVersion: (params: {
     teamId: string;
     datasetId: string;

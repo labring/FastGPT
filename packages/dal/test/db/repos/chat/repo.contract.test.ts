@@ -555,6 +555,26 @@ describe('ChatRepository live contract', () => {
               tx: foreignManaged.session
             })
           ).rejects.toThrow(DbConfigurationError);
+          if (backend.dialect === 'mongo') {
+            expect(repo.touchActiveRoundForPersist).toEqual(expect.any(Function));
+            const touch = repo.touchActiveRoundForPersist!.bind(repo);
+            const sid = createEntityId();
+            for (const item of [
+              { sourceId: sid, chatId: 'hybrid-chat' },
+              { sourceId: 'bad', chatId: 'hybrid-chat' },
+              { sourceId: sid, chatId: '' },
+              { sourceId: sid, chatId: 'hybrid-chat', generationGuard: { genRunId: '' } },
+              {
+                sourceId: sid,
+                chatId: 'hybrid-chat',
+                generationGuard: { genRunId: 'r1', genEpoch: -1 }
+              }
+            ]) {
+              await expect(
+                touch({ sourceType: ChatSourceTypeEnum.app, ...item, tx: foreignManaged.session })
+              ).rejects.toThrow(DbConfigurationError);
+            }
+          }
         } finally {
           await foreignManaged.dispose('aborted');
         }
@@ -1816,6 +1836,18 @@ describe('ChatRepository live contract', () => {
           expect(cursorListPlan.explain.hasSort).toBe(false);
           expect(cursorListPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
 
+          await repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'other-app-log',
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          });
           const exportFilteredPlan = await captureAndExplainMongoQuery({
             model,
             method: 'find',
@@ -1831,9 +1863,11 @@ describe('ChatRepository live contract', () => {
           });
           expect(exportFilteredPlan.explain.hasCollscan).toBe(false);
           expect(exportFilteredPlan.explain.hasSort).toBe(false);
-          expect(
-            exportFilteredPlan.explain.usesIndex('appId_1_hasGoodFeedback_1_updateTime_-1')
-          ).toBe(true);
+          expect(exportFilteredPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
+          const stats = exportFilteredPlan.explain.explain.executionStats;
+          expect(stats.nReturned).toBe(1);
+          expect(stats.totalDocsExamined).toBeLessThanOrEqual(6);
+          expect(stats.totalKeysExamined).toBeLessThanOrEqual(7);
 
           const historyPlan = await captureAndExplainMongoQuery({
             model,
@@ -3128,37 +3162,152 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         );
       });
 
-      it('returns false from lockForFeedbackUpdate for invalid sourceId, empty chatId, or missing chat', async () => {
-        const appId = createEntityId();
+      it('returns false from lockForFeedbackUpdate for invalid inputs and enforces touchActiveRoundForPersist guards', async () => {
+        const [teamId, tmbId, appId] = [0, 1, 2].map(createEntityId);
+        const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: appId, chatId: 'touch-c1' };
         await runInTransaction(
           async (tx) => {
-            expect(
-              await chatRepo.lockForFeedbackUpdate({
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId: 'bad',
-                chatId: 'any-chat',
-                tx
-              })
-            ).toBe(false);
-            expect(
-              await chatRepo.lockForFeedbackUpdate({
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId: appId,
-                chatId: '',
-                tx
-              })
-            ).toBe(false);
-            expect(
-              await chatRepo.lockForFeedbackUpdate({
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId: appId,
-                chatId: 'missing-chat',
-                tx
-              })
-            ).toBe(false);
+            expect([
+              await chatRepo.lockForFeedbackUpdate({ ...scope, sourceId: 'bad', tx }),
+              await chatRepo.lockForFeedbackUpdate({ ...scope, chatId: '', tx }),
+              await chatRepo.lockForFeedbackUpdate({ ...scope, chatId: 'missing-chat', tx })
+            ]).toEqual([false, false, false]);
           },
           { repos: [ChatRepoToken] }
         );
+        if (backend.dialect !== 'mongo') return;
+        expect(chatRepo.touchActiveRoundForPersist).toEqual(expect.any(Function));
+        const touch = chatRepo.touchActiveRoundForPersist!.bind(chatRepo);
+        await runInTransaction(
+          async (tx) => {
+            expect([
+              await touch({ ...scope, sourceId: 'bad', tx }),
+              await touch({ ...scope, chatId: '', tx }),
+              await touch({ ...scope, chatId: '   ', tx }),
+              await touch({ ...scope, chatId: 'missing-chat', tx })
+            ]).toEqual([false, false, false, false]);
+            for (const [guard, pathKey] of [
+              [{ genRunId: '' }, 'genRunId'],
+              [{ genRunId: 'r1', genEpoch: -1 }, 'genEpoch']
+            ] as const) {
+              const err = await touch({ ...scope, generationGuard: guard, tx }).catch(
+                (e: unknown) => e
+              );
+              expect(err).toBeInstanceOf(ZodError);
+              if (err instanceof ZodError)
+                expect(err.issues.some((i) => i.path.includes(pathKey))).toBe(true);
+            }
+          },
+          { repos: [ChatRepoToken] }
+        );
+        const inactiveM = createManagedDbSession({
+          dialect: 'mongo',
+          datasource: 'main',
+          nativeTx: { inTransaction: () => false }
+        });
+        const foreignM = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: {}
+        });
+        try {
+          for (const badTx of [inactiveM.session, foreignM.session]) {
+            for (const extra of [
+              {},
+              { sourceId: 'bad' },
+              { chatId: '' },
+              { generationGuard: { genRunId: '' } },
+              { generationGuard: { genRunId: 'r1', genEpoch: -1 } }
+            ]) {
+              await expect(touch({ ...scope, ...extra, tx: badTx })).rejects.toThrow(
+                DbConfigurationError
+              );
+            }
+          }
+        } finally {
+          await Promise.all([inactiveM.dispose('aborted'), foreignM.dispose('aborted')]);
+        }
+        const t0 = new Date(Date.now() + 60_000);
+        const pub = { type: ChatSourceEnum.online };
+        await chatRepo.createPublishSourceChat({
+          data: {
+            ...scope,
+            teamId,
+            tmbId,
+            publishSource: pub,
+            source: pub.type,
+            genRunId: 'r1',
+            now: t0
+          }
+        });
+        await chatRepo.claimGenerationEpoch?.({ data: { ...scope, genRunId: 'r1', genEpoch: 1 } });
+        const runTouch = (g?: { genRunId: string; genEpoch?: number }) =>
+          runInTransaction((tx) => touch({ ...scope, ...(g ? { generationGuard: g } : {}), tx }), {
+            repos: [ChatRepoToken]
+          });
+        expect([
+          await runTouch({ genRunId: 'r1', genEpoch: 1 }),
+          await runTouch({ genRunId: 'r1', genEpoch: 1 }),
+          await runTouch({ genRunId: 'r2', genEpoch: 1 }),
+          await runTouch({ genRunId: 'r1', genEpoch: 2 })
+        ]).toEqual([true, true, false, false]);
+        const [row] = await chatRepo.listHistoryStatuses({
+          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
+          chatIds: [scope.chatId]
+        });
+        expect(row?.updateTime.getTime()).toBe(t0.getTime() + 2);
+        await chatRepo.markRoundFailed({
+          ...scope,
+          generationGuard: { genRunId: 'r1', genEpoch: 1 }
+        });
+        expect(await runTouch({ genRunId: 'r1', genEpoch: 1 })).toBe(false);
+        const mark = { ...scope, cleanupId: createEntityId(), chatIds: [scope.chatId] };
+        await runInTransaction((tx) => chatRepo.markCleanupBatch({ ...mark, tx }), {
+          repos: [ChatRepoToken]
+        });
+        expect(await runTouch()).toBe(false);
+
+        // Legacy missing ($unset) & null updateTime docs + updateOne index explain check
+        const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+          chatMongoCollection
+        );
+        const rawBase = {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          sourceType: ChatSourceTypeEnum.app,
+          appId: new Types.ObjectId(appId),
+          source: ChatSourceEnum.online
+        };
+        const legacyDate = new Date('2025-01-01');
+        await model.collection.insertMany([
+          { ...rawBase, chatId: 'legacy-unset', updateTime: legacyDate },
+          { ...rawBase, chatId: 'legacy-null', updateTime: null },
+          ...Array.from({ length: 15 }, (_, i) => ({
+            ...rawBase,
+            chatId: `noise-${i}`,
+            updateTime: legacyDate
+          }))
+        ]);
+        await model.collection.updateOne(
+          { appId: rawBase.appId, chatId: 'legacy-unset' },
+          { $unset: { updateTime: '' } }
+        );
+        const touchChat = (chatId: string) =>
+          runInTransaction((tx) => touch({ ...scope, chatId, tx }), { repos: [ChatRepoToken] });
+        for (const legacyId of ['legacy-unset', 'legacy-null']) {
+          expect(await touchChat(legacyId)).toBe(true);
+          const updated = await model.collection.findOne({
+            appId: rawBase.appId,
+            chatId: legacyId
+          });
+          expect(updated?.updateTime).toBeInstanceOf(Date);
+        }
+        const touchPlan = await captureAndExplainMongoQuery({
+          model,
+          method: 'updateOne',
+          run: () => touchChat('legacy-null')
+        });
+        expect([touchPlan.explain.hasCollscan, touchPlan.explain.hasSort]).toEqual([false, false]);
       });
 
       it('serializes concurrent double-like and concurrent unlikes on the same chat via parent row lock', async () => {
@@ -4003,14 +4152,14 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         });
         expect(ascP2.map((r) => r.chatId)).toEqual(['asc-13', 'asc-12', 'asc-11']);
 
-        // OceanBase 索引含 _id 稳定按 _id 决胜；Mongo 无 cursor 场景保持原冻结索引排序，不额外引入边界回表排序。
-        if (backend.dialect === 'oceanbase') {
-          for (const extra of [
-            { tmbIds: [tmbId] },
-            { feedbackType: 'good' as const },
-            { feedbackType: 'bad' as const },
-            { errorFilter: 'has_error' as const }
-          ]) {
+        for (const extra of [
+          { tmbIds: [tmbId] },
+          { feedbackType: 'good' as const },
+          { feedbackType: 'bad' as const },
+          { errorFilter: 'has_error' as const }
+        ]) {
+          // Mongo 无游标的列表保持原索引排序。导出流在两库都用 _id 决定同一毫秒的顺序。
+          if (backend.dialect === 'oceanbase') {
             const pages = [
               ...(await chatRepo.listAppLogsPage({
                 filter: { ...sortFilter, ...extra },
@@ -4029,19 +4178,21 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               }))
             ];
             expect(pages.map((r) => r.chatId)).toEqual(expectedDesc);
-
-            const expAll = await Array.fromAsync(
-              chatRepo.openAppLogExportStream({
-                filter: { ...sortFilter, ...extra },
-                needVersionName: false,
-                needVariables: false,
-                limit: 6,
-                batchSize: 2
-              })
-            );
-            expect(expAll.map((r) => r.chatId)).toEqual(expectedDesc);
           }
 
+          const expAll = await Array.fromAsync(
+            chatRepo.openAppLogExportStream({
+              filter: { ...sortFilter, ...extra },
+              needVersionName: false,
+              needVariables: false,
+              limit: 6,
+              batchSize: 2
+            })
+          );
+          expect(expAll.map((r) => r.chatId)).toEqual(expectedDesc);
+        }
+
+        if (backend.dialect === 'oceanbase') {
           const ascNoTmb = await chatRepo.listAppLogsPage({
             filter: sortFilter,
             sort: { updateTime: 1 },

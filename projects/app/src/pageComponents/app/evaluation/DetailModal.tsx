@@ -1,7 +1,9 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import Pagination from '@fastgpt/web/components/common/Pagination';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ModelStatusLabel } from '@/components/Select/ModelStatusLabel';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import { useModelSummary } from '@/web/core/ai/model/useModelSummary';
 import {
   deleteEvalItem,
@@ -413,14 +415,12 @@ const EvaluationDetailModal = ({
     [t]
   );
 
-  const { runAsync: exportEval, loading: isDownloading } = useRequest(async () => {
-    await downloadFetch({
-      url: `/api/proApi/core/app/evaluation/exportItems?evalId=${evalDetail._id}`,
-      filename: `${evalDetail.name}.xlsx`,
-      body: {
-        title: t('dashboard_evaluation:evaluation_export_title'),
-        statusMap
-      }
+  const download = useExportDownload(exportPaths.exportItems, evalDetail._id);
+  const { run: exportEval, loading: isDownloading } = useRequest(async () => {
+    await download({
+      evalId: evalDetail._id,
+      title: t('dashboard_evaluation:evaluation_export_title'),
+      statusMap
     });
   });
 
@@ -565,9 +565,7 @@ const EvaluationDetailModal = ({
                 <Button
                   variant={'whitePrimary'}
                   leftIcon={<MyIcon name={'export'} w={4} />}
-                  onClick={async () => {
-                    await exportEval();
-                  }}
+                  onClick={() => exportEval()}
                   isLoading={isDownloading}
                 >
                   {t('dashboard_evaluation:export')}

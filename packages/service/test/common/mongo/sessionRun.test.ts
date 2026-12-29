@@ -1,3 +1,4 @@
+import { mongo } from 'mongoose';
 import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import { createMongoTransactionRunner, unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -30,6 +31,9 @@ const hasErrorLabel = (error: unknown, label: string): boolean =>
 const createSession = (): ClientSession => {
   const partial: Partial<ClientSession> = {
     withTransaction: vi.fn(),
+    startTransaction: vi.fn<ClientSession['startTransaction']>(),
+    inTransaction: vi.fn(() => true),
+    abortTransaction: vi.fn<ClientSession['abortTransaction']>(async () => undefined),
     endSession: vi.fn<ClientSession['endSession']>(async () => undefined),
     commitTransaction: vi.fn<ClientSession['commitTransaction']>()
   };
@@ -281,19 +285,11 @@ describe('mongoSessionRun', () => {
 
     const events: string[] = [];
 
-    // 1. 模拟驱动内 TransientTransactionError 重试（复用同一 ClientSession）：
+    // 1. 验证 Mongo 事务执行器的 TransientTransactionError 重试（复用同一 ClientSession）：
     // 第 1 轮回调全部丢弃，第 2 轮提交后按 FIFO 执行 tx.afterCommit 与 afterMongoCommit。
     const retriedSession = createSession();
     let driverAttempts = 0;
-    retriedSession.withTransaction = vi.fn(async (callback) => {
-      try {
-        await callback();
-      } catch (error) {
-        if (!hasErrorLabel(error, 'TransientTransactionError')) {
-          throw error;
-        }
-        await callback();
-      }
+    retriedSession.commitTransaction = vi.fn(async () => {
       events.push('mongo-committed');
     });
     vi.spyOn(connectionMongo, 'startSession').mockResolvedValueOnce(retriedSession);
@@ -317,7 +313,8 @@ describe('mongoSessionRun', () => {
       expect(events).toEqual([]);
 
       if (driverAttempts === 1) {
-        throw Object.assign(new Error('transient write conflict'), {
+        throw new mongo.MongoServerError({
+          message: 'transient write conflict',
           errorLabels: ['TransientTransactionError']
         });
       }
@@ -326,13 +323,12 @@ describe('mongoSessionRun', () => {
 
     expect(committed).toBe('mixed-ok');
     expect(driverAttempts).toBe(2);
+    expect(retriedSession.abortTransaction).toHaveBeenCalledOnce();
+    expect(retriedSession.commitTransaction).toHaveBeenCalledOnce();
     expect(events).toEqual(['mongo-committed', 'tx-before-2', 'legacy-middle-2', 'tx-after-2']);
 
     // 2. 业务异常回滚时，tx.afterCommit 与 afterMongoCommit 均不得触发。
     const rollbackSession = createSession();
-    rollbackSession.withTransaction = vi.fn(async (callback) => {
-      await callback();
-    });
     vi.spyOn(connectionMongo, 'startSession').mockResolvedValueOnce(rollbackSession);
 
     await expect(
@@ -347,18 +343,14 @@ describe('mongoSessionRun', () => {
         throw new Error('mixed-rollback');
       })
     ).rejects.toThrow('mixed-rollback');
+    expect(rollbackSession.abortTransaction).toHaveBeenCalledOnce();
+    expect(rollbackSession.commitTransaction).not.toHaveBeenCalled();
 
     expect(events).toEqual(['mongo-committed', 'tx-before-2', 'legacy-middle-2', 'tx-after-2']);
 
     // 3. 外层 DbTransactionConflictError 开启新 session 重试时，旧尝试的回调同样被丢弃。
     const conflictSession1 = createSession();
     const conflictSession2 = createSession();
-    conflictSession1.withTransaction = vi.fn(async (callback) => {
-      await callback();
-    });
-    conflictSession2.withTransaction = vi.fn(async (callback) => {
-      await callback();
-    });
     vi.spyOn(connectionMongo, 'startSession')
       .mockResolvedValueOnce(conflictSession1)
       .mockResolvedValueOnce(conflictSession2);
@@ -462,9 +454,6 @@ describe('mongoSessionRun', () => {
 
     const dalEvents: string[] = [];
     const roundTripDalSession = createSession();
-    roundTripDalSession.withTransaction = vi.fn(async (callback) => {
-      await callback();
-    });
     vi.spyOn(connectionMongo, 'startSession').mockResolvedValueOnce(roundTripDalSession);
 
     await runInTransaction(async (tx1) => {
@@ -491,9 +480,6 @@ describe('mongoSessionRun', () => {
     // 不得被默认重标为 'main' 后绕过 DAL 跨数据源隔离，且显式传入不匹配 datasource 必须 fail-closed。
     const logRoundTripEvents: string[] = [];
     const roundTripLogSession = createSession();
-    roundTripLogSession.withTransaction = vi.fn(async (callback) => {
-      await callback();
-    });
     vi.spyOn(connectionMongo, 'startSession').mockResolvedValueOnce(roundTripLogSession);
 
     await runInTransaction(

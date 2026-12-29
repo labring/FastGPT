@@ -10,7 +10,11 @@ import {
   collectStorageObjectKeyViolations,
   type InvalidStorageObjectKeyReason
 } from '@fastgpt-sdk/storage';
-import { getS3ParsedPrefix, isOpaqueS3ParsedObjectKey } from '../opaqueKey';
+import {
+  getS3ParsedPrefix,
+  isChatResponseOffloadKey,
+  isOpaqueS3ParsedObjectKey
+} from '../opaqueKey';
 import { getCurrentSiteAvatarKeys, isSiteAvatarObject } from '../siteAvatarReferences';
 
 export type { S3MQJobData } from '@fastgpt/dal/redis/bullmq';
@@ -146,7 +150,12 @@ const deleteS3Objects = async ({ prefix, bucketName, key, keys }: S3MQJobData) =
     await batchRun({
       arr: keysToDelete,
       fn: async (key) => {
-        if (isOpaqueS3ParsedObjectKey(key) || key.includes('-parsed/')) return;
+        if (
+          isOpaqueS3ParsedObjectKey(key) ||
+          isChatResponseOffloadKey(key) ||
+          key.includes('-parsed/')
+        )
+          return;
         const fileParsedPrefix = getS3ParsedPrefix(key);
         const result = (await bucket.client
           .deleteObjectsByPrefix({ prefix: fileParsedPrefix })

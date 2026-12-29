@@ -23,27 +23,6 @@ export const DatasetSizeLimitResponseSchema = z.undefined().meta({
 export type DatasetSizeLimitResponse = z.infer<typeof DatasetSizeLimitResponseSchema>;
 
 /* ============================================================================
- * API: 检查团队知识库导出频率限制
- * Route: GET /api/support/user/team/limit/exportDatasetLimit
- * Method: GET
- * Description: 检查指定知识库是否具备导出权限，并校验团队导出冷却时间
- * Tags: ['限流检查', 'Read']
- * ============================================================================ */
-
-export const ExportDatasetLimitQuerySchema = z.object({
-  datasetId: z.string().min(1).meta({
-    example: '68ad85a7463006c963799a05',
-    description: '需要导出的知识库 ID'
-  })
-});
-export type ExportDatasetLimitQuery = z.infer<typeof ExportDatasetLimitQuerySchema>;
-
-export const ExportDatasetLimitResponseSchema = z.undefined().meta({
-  description: '检查通过，无业务数据返回'
-});
-export type ExportDatasetLimitResponse = z.infer<typeof ExportDatasetLimitResponseSchema>;
-
-/* ============================================================================
  * API: 检查团队站点同步频率限制
  * Route: GET /api/support/user/team/limit/webSyncLimit
  * Method: GET

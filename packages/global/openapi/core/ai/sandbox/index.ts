@@ -1,3 +1,4 @@
+import { createExportPaths, exportPaths } from '../../../download';
 import { createChatTargetQueryParameters } from '../../chat/api';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
@@ -73,10 +74,18 @@ export const SandboxPath: OpenAPIPath = {
     }
   },
 
+  ...createExportPaths({
+    path: exportPaths.sandbox,
+    summary: '导出沙盒目录',
+    description: '校验会话及目录后申请 ZIP 下载凭证',
+    tags: [DevApiTagsMap.sandbox],
+    body: SandboxDownloadBodyRawSchema,
+    zip: true
+  }),
   '/core/ai/sandbox/download': {
     post: {
-      summary: '下载沙盒文件或目录',
-      description: '下载当前 Chat Session 中的指定文件，或将目录打包为 ZIP 下载',
+      summary: '下载沙盒单文件',
+      description: '下载当前 Chat Session 中的指定文件（目录请使用导出接口）',
       tags: [DevApiTagsMap.sandbox],
       requestBody: {
         content: {

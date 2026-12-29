@@ -5,12 +5,16 @@
 ## 架构
 
 ```
-HTTP Request → Hono Server
-                  ├─ JS One-shot Warm Pool → clean node worker.js → one task → exit
-                  └─ Python One-shot Warm Pool → clean python3 bootstrap → one task → exit
+HTTP Request → Hono (1000) → IPC → Scheduler (root)
+                                    ├─ JS pool → worker.js (65538) → one task → exit
+                                    └─ Python pool → bootstrap (65537) → one task → exit
 ```
 
-- **JS 进程池**：启动时预热 N 个干净 Node 子进程（默认 20）；每个进程只执行一个用户任务，随后销毁并异步补池
+Linux 镜像以 root 启动并派生独立调度器。HTTP 主进程在监听前清空附属组，切换到 UID/GID 1000，负责鉴权、请求校验和按 queueId 排队。调度器不监听端口，通过 IPC 接收健康查询及 JS/Python 任务，管理隔离进程池、代理请求和临时目录。每个新 worker 在执行用户代码前都会完成 chroot 和降权。
+
+不要强制设置容器 `--user 1000`，否则调度器无法初始化隔离环境。HTTP 进程停止时会断开 IPC，调度器随即清理进程池。调度器异常退出时 HTTP 服务也会退出，需要由部署平台重启容器。
+
+- **JS 进程池**：启动时预热 N 个干净 Node 子进程；每个进程只执行一个用户任务，随后销毁并异步补池
 - **JS 执行**：Node 子进程 + native seccomp/chroot/独立 UID + 安全 shim（冻结 Function 构造器、危险全局对象遮蔽、require 白名单）
 - **Python 执行**：预热 `SANDBOX_POOL_SIZE` 个干净 python3 进程，进程进入 native seccomp/chroot/降权后等待一条任务；执行用户代码后立即销毁并异步补充新的干净进程
 - **网络请求**：默认由 seccomp 禁止沙箱子进程的网络 syscall；统一通过父进程代理的 `SystemHelper.httpRequest()` / `system_helper.http_request()` 收口，内置 SSRF 防护
@@ -20,7 +24,7 @@ HTTP Request → Hono Server
 
 JS 和 Python 的空闲进程都只在执行用户代码前复用，执行后立即销毁。预热能隐藏大部分启动延迟，但 one-shot 的吞吐必然低于跨任务复用进程；容量规划应以 `test/benchmark` 在目标架构上的实测为准，不能沿用旧长驻 JS worker 的基准数据。
 
-资源占用由 `SANDBOX_POOL_SIZE`、两种语言的预热空闲进程、运行时包加载情况和 `SANDBOX_MAX_MEMORY_MB` 共同决定。
+Linux 需要为调度器额外预留一个常驻 Node 进程的内存。资源占用由 `SANDBOX_POOL_SIZE`、两种语言的预热空闲进程、运行时包加载情况和 `SANDBOX_MAX_MEMORY_MB` 共同决定。
 
 ## 快速开始
 

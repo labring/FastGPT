@@ -130,7 +130,7 @@ export type AuditListResponseType = z.infer<typeof AuditListResponseSchema>;
 
 /* ============================================================================
  * API: 导出团队审计日志
- * Route: POST /api/proApi/support/user/team/audit/export
+ * Route: POST /api/proApi/support/user/team/audit/export/getDownloadTicket
  * Method: POST
  * Description: 按当前筛选导出最多 50,000 条日志，超量拒绝，分页不影响导出。
  * Tags: ['团队管理']
@@ -139,8 +139,3 @@ export const AuditExportBodySchema = AuditFilterSchema.extend({
   locale: LanguageSchema.meta({ example: 'zh-CN', description: '导出表头、事件和详情的语言' })
 }).superRefine(validateAuditRange);
 export type AuditExportBodyType = z.infer<typeof AuditExportBodySchema>;
-export const AuditExportResponseSchema = z.string().meta({
-  description: '团队审计日志 XLSX 文件流',
-  format: 'binary'
-});
-export type AuditExportResponseType = z.infer<typeof AuditExportResponseSchema>;

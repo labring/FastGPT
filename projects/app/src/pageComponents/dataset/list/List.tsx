@@ -1,5 +1,7 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { postChangeOwner, resumeInheritPer } from '@/web/core/dataset/api';
 import ReferencedAppsPopover from '@/pageComponents/dashboard/ReferencedAppsPopover';
 import { Box, Flex, Grid, HStack, Checkbox } from '@chakra-ui/react';
@@ -15,8 +17,7 @@ import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { checkTeamExportDatasetLimit } from '@/web/support/user/team/api';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dynamic from 'next/dynamic';
 import { useContextSelector } from 'use-context-selector';
@@ -154,27 +155,20 @@ function List() {
     [editPerDatasetId, myDatasets]
   );
 
-  const { runAsync: exportDataset } = useRequest(
-    async ({ _id, name }: { _id: string; name: string }) => {
-      await checkTeamExportDatasetLimit(_id);
-
-      await downloadFetch({
-        url: `/api/core/dataset/exportAll?datasetId=${_id}`,
-        filename: `${name}.xlsx`
-      });
-    },
-    {
-      manual: true,
-      onBefore: () => {
-        setLoading(true);
-      },
-      onFinally() {
-        setLoading(false);
-      },
-      successToast: t('common:core.dataset.Start export'),
-      errorToast: t('common:dataset.Export Dataset Limit Error')
-    }
+  const download = useExportDownload(exportPaths.exportAll, parentId ?? '');
+  const { run: exportDataset, loading: isExporting } = useRequest(
+    (datasetId: string) => download({ datasetId }, { key: datasetId }),
+    { errorToast: t('common:dataset.Export Dataset Limit Error') }
   );
+
+  // 列表卸载会取消请求回调，遮罩要随列表一起释放。
+  useEffect(() => {
+    if (!isExporting) return;
+    setLoading(true);
+    return () => {
+      setLoading(false);
+    };
+  }, [isExporting, setLoading]);
 
   const { openConfirm, ConfirmModal } = useConfirm({
     type: 'delete'
@@ -424,7 +418,7 @@ function List() {
                                   icon: 'export',
                                   label: t('common:Export'),
                                   onClick: () => {
-                                    exportDataset(dataset);
+                                    exportDataset(dataset._id);
                                   }
                                 }
                               ]

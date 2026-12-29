@@ -82,21 +82,8 @@ export const readXlsxRawText = async (
   { sparseRows = false }: { sparseRows?: boolean } = {}
 ): Promise<ReadFileResponse> => {
   const { maxCells, ...limits } = getXlsxParseLimits(buffer.length);
-  // 旧备份会显式写空格。XML 扫描保留默认解析容量和一行表头的余量，实际数据另计。
-  const maxCellElements = Math.min(
-    limits.maxRows * limits.maxColumns,
-    Math.max(1_000_000, maxCells) + limits.maxColumns
-  );
-  const structure = await preflightXlsx({
-    buffer,
-    limits: sparseRows ? { ...limits, maxCellElements } : { ...limits, maxCells }
-  });
-  if (sparseRows && structure.worksheetCount !== 1) {
-    throw new Error('Excel dataset import requires exactly one worksheet');
-  }
-  if (sparseRows && structure.workbookMergedCellCount > 0) {
-    throw new Error('Excel dataset import does not support merged cells');
-  }
+  if (sparseRows) await checkSparseWorkbook({ buffer, sizeBytes: buffer.length });
+  else await preflightXlsx({ buffer, limits: { ...limits, maxCells } });
 
   const workbook = XLSX.read(buffer, {
     type: 'buffer',
@@ -315,3 +302,48 @@ ${data.slice(1).map(formatMarkdownTableRow).join('\n')}`;
     }
   };
 };
+
+/** 备份和导入共享结构预算。只对本站省略空单元格的备份按 XML 坐标直接计量非空格。 */
+export async function validateDatasetBackupFile({
+  filePath,
+  sizeBytes,
+  signal
+}: {
+  filePath: string;
+  sizeBytes: number;
+  signal: AbortSignal;
+}) {
+  await checkSparseWorkbook({ buffer: filePath, sizeBytes, signal });
+}
+
+async function checkSparseWorkbook({
+  buffer,
+  sizeBytes,
+  signal
+}: {
+  buffer: Buffer | string;
+  sizeBytes: number;
+  signal?: AbortSignal;
+}) {
+  const { maxCells, ...limits } = getXlsxParseLimits(sizeBytes);
+  // 旧备份会显式写空格。XML 扫描保留默认解析容量和一行表头的余量，实际数据另计。
+  const maxCellElements = Math.min(
+    limits.maxRows * limits.maxColumns,
+    Math.max(1_000_000, maxCells) + limits.maxColumns
+  );
+  const structure = await preflightXlsx({
+    buffer,
+    signal,
+    limits: {
+      ...limits,
+      maxCellElements,
+      maxBackupDataCells: typeof buffer === 'string' ? maxCells : undefined
+    }
+  });
+  if (structure.worksheetCount !== 1) {
+    throw new Error('Excel dataset import requires exactly one worksheet');
+  }
+  if (structure.workbookMergedCellCount > 0) {
+    throw new Error('Excel dataset import does not support merged cells');
+  }
+}

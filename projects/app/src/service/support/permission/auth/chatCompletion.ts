@@ -8,7 +8,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import type { ChatAuthCheckDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import {
   AuthUserTypeEnum,
@@ -247,8 +246,8 @@ export const authShareChatRequest = async ({
     apikey: '',
     authType,
     canReadModerationRecords: false,
-    // 工作流工具的分享运行需要把完整节点链路返回给运行面板；普通对话仍按公开字段过滤。
-    responseAllData: app.type === AppTypeEnum.workflowTool,
+    // 外链请求绝不放行 responseAllData；工作流工具经 filterOutLinkPluginNodeResponseData 裁剪。
+    responseAllData: false,
     showCite,
     outLinkUserId: uid,
     hasVerifiedMember,

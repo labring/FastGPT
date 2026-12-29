@@ -170,6 +170,33 @@ describe('proApi response forwarding', () => {
     });
   });
 
+  it('allows a native ticket GET through CSRF and preserves attachment or pre-stream JSON', async () => {
+    const request = {
+      path: '/api/proApi/support/user/team/audit/export?ticket=one-use',
+      method: 'GET',
+      headers: { Cookie: 'fastgpt_access_token=token' }
+    };
+    fetchUpstream.mockResolvedValueOnce(
+      new Response('xlsx-bytes', {
+        headers: {
+          'Content-Disposition': 'attachment; filename="logs.xlsx"',
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        }
+      })
+    );
+    expect(await sendRequest(request)).toMatchObject({
+      status: 200,
+      body: 'xlsx-bytes',
+      contentDisposition: 'attachment; filename="logs.xlsx"'
+    });
+    fetchUpstream.mockResolvedValueOnce(Response.json({ code: 410 }, { status: 410 }));
+    expect(await sendRequest(request)).toMatchObject({
+      status: 410,
+      contentType: 'application/json',
+      body: '{"code":410}'
+    });
+    expect(jsonResponses).toEqual([]);
+  });
   it('preserves a WeChat success acknowledgement without Content-Type', async () => {
     fetchUpstream.mockResolvedValue(new Response(new TextEncoder().encode('success')));
 
